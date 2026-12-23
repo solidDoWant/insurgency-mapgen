@@ -129,21 +129,26 @@ class Features:
         return sim
 
     def _with_doors(self, sim: SimMap) -> SimMap:
-        """`apply_doors`. A wall that an objective breaks (`BY_OBJECTIVE`) takes the links across it away like any other
-        board: until it is gone nobody gets through, and the walks are the same for the whole round. Only where an
-        objective has no route without such a link it stays."""
+        """`apply_doors`. The links across a wall that an objective takes away (`BY_OBJECTIVE`) are blocked, and only
+        the stages after it have them (`SimStage.opened_links`). Where an objective has no route without such a link,
+        the link is open for the whole round."""
+        waiting = [d for d in sim.doors if d.opening_mode == BY_OBJECTIVE]
         shut = apply_doors(sim, self.doors)
-        cut = set(stages_without_route(shut)) if any(d.opening_mode == BY_OBJECTIVE for d in sim.doors) else set()
-        if not cut:
+        if not waiting:
             return shut
+        cut = set(stages_without_route(shut))
         needed = {
             wall.entity
-            for wall in sim.doors
-            if wall.opening_mode == BY_OBJECTIVE
-            and cut - set(stages_without_route(apply_doors(_without_door(sim, wall.entity), self.doors)))
+            for wall in waiting
+            if cut - set(stages_without_route(apply_doors(_without_door(sim, wall.entity), self.doors)))
         }
         blocking = tuple(d for d in sim.doors if d.entity not in needed)
-        return replace(apply_doors(replace(sim, doors=blocking), self.doors), doors=sim.doors)
+        played = apply_doors(replace(sim, doors=blocking), self.doors)
+        # The links stay in the map, so that the later stages can take them.
+        waits = {d.entity for d in waiting}
+        edges = apply_doors(replace(sim, doors=tuple(d for d in sim.doors if d.entity not in waits)), self.doors).edges
+        links = {(e.source, e.target) for e in edges} - {(e.source, e.target) for e in played.edges}
+        return replace(played, doors=sim.doors, edges=edges, blocked_links=sim.blocked_links | links)
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""

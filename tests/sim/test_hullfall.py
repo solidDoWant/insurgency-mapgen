@@ -189,6 +189,10 @@ def _walk(
     for k in range(steps):
         action = level0env.scripted_policy(obs, jax.random.key(k))
         action = action._replace(move_point=jnp.tile(jnp.array(goal, jnp.float32), (2, 1)))
+        if ladder:
+            # A bot also has to look at the ladder to mount it, and the scripted view follows the enemy.
+            ahead = math.degrees(math.atan2(goal[1] - start[1], goal[0] - start[0]))
+            state = state._replace(motors=state.motors._replace(yaw=state.motors.yaw.at[:, 0].set(ahead)))
         result = stepper(state, action)
         state, obs = result.state, result.observation
         heights.append(np.asarray(state.motors.position)[0, 0, 2])

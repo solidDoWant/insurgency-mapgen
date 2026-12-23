@@ -48,7 +48,7 @@ def _sim(*heights: tuple[float, float]) -> SimMap:
 def test_areas_on_the_floor_pass() -> None:
     report = check_export(_sim((100, 0), (200, 0), (300, 10)), CollisionMesh(*_floor(0.0)), {})
     assert report["schema"] == "sim_export_check"
-    assert report["version"] == 3
+    assert report["version"] == 4
     assert report["areas"] == 3
     assert {name: c["count"] for name, c in report["checks"].items()} == dict.fromkeys(export_check.CHECKS, 0)
     assert failures(report) == []
@@ -163,6 +163,15 @@ def test_an_unknown_solid_class_fails_whatever_its_count() -> None:
         "check_coop: 1 brush entities of class 'func_mystery_wall', which the exporter does not know: add it to the "
         "solid or the left-out classes in mapgen.geometry.collision"
     ]
+
+
+def test_a_prop_without_a_model_fails_unless_the_export_allows_it() -> None:
+    props = {"missing": {"models/props/boat.mdl": 3}}
+    report = check_export(_sim((100, 0)), CollisionMesh(*_floor(0.0)), {}, props)
+    assert [line.split(",")[0] for line in failures(report)] == [
+        "check_coop: no model 'models/props/boat.mdl' for 3 solid props"
+    ]
+    assert failures(report, missing_models=True) == []
 
 
 @pytest.fixture

@@ -310,9 +310,12 @@ def _plate(tri: npt.NDArray[np.float64]) -> _Plate | None:
 
 
 def _is_open(tri: npt.NDArray[np.float64]) -> bool:
-    """Whether an edge of the triangles `tri` lacks the triangle on its other side, wound the same way."""
+    """Whether an edge of the triangles `tri` lacks the triangle on its other side, wound the same way. A triangle too
+    thin to have three corners here closes nothing: slivers alone would pass for a solid as large as their bounds."""
     _, corner = np.unique(np.round(tri.reshape(-1, 3) * 20.0), axis=0, return_inverse=True)
     ring = corner.reshape(-1, 3)
+    if (ring == np.roll(ring, 1, axis=1)).any():
+        return True
     edges = ring[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
     return sorted(map(tuple, edges.tolist())) != sorted(map(tuple, edges[:, ::-1].tolist()))
 

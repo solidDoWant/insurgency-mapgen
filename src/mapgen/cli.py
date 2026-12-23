@@ -1538,6 +1538,7 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
             hull_links=not arguments.no_hull_links,
             jobs=arguments.jobs,
             game_dir=arguments.game_dir,
+            missing_models=arguments.allow_missing_models,
         )
     except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1595,6 +1596,12 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         help="export N maps at once, one process each (default: as many as the cores, "
         "the free memory and the GPU's memory allow). "
         "The files are the same as with 1",
+    )
+    parser.add_argument(
+        "--allow-missing-models",
+        action="store_true",
+        help="export a map although the model of a solid prop is neither in the corpus nor in the map: the prop "
+        "is then missing from the mesh (the export check names it)",
     )
     parser.set_defaults(handler=_sim_export_regions)
 

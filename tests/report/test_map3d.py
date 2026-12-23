@@ -178,7 +178,7 @@ def test_loading_the_collision_mesh_marks_the_faces_of_static_props(monkeypatch:
         np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], np.float64),
         np.array([[0, 1, 2], [0, 1, 3]], np.int64),
     )
-    monkeypatch.setattr(collision, "static_prop_pieces", lambda bsp, root: iter([prop]))
+    monkeypatch.setattr(collision, "static_prop_pieces", lambda bsp, root, names: names.append("a.mdl") or iter([prop]))
     world = collision.load_collision_mesh(fixture)
     mesh = collision.load_collision_mesh(fixture, fixture.parent)
     count = len(world.faces)

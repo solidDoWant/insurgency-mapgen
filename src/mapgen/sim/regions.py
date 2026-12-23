@@ -1058,11 +1058,20 @@ _EXPORT_LOG = logging.getLogger("mapgen.export")
 
 
 def _export_one(
-    corpus: Path, out: Path, name: str, bsp: Path, *, is_outside: bool, hull_links: bool, game_dir: Path | None
+    corpus: Path,
+    out: Path,
+    name: str,
+    bsp: Path,
+    *,
+    is_outside: bool,
+    hull_links: bool,
+    game_dir: Path | None,
+    missing_models: bool = False,
 ) -> tuple[str, list[Path], list[str], list[tuple[str, float]], int]:
     """Export one map: the files written, the export check's failures, the seconds each part took and the most memory
     (bytes) this process has held."""
-    from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
+    # Only the export reads the BSP.
+    from mapgen.geometry.collision import prop_shapes, unknown_brush_classes  # noqa: PLC0415
     from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
     from mapgen.sim.export_check import check_export, failures, processor_name  # noqa: PLC0415 - it imports this module
 
@@ -1081,7 +1090,8 @@ def _export_one(
     lap("read map")
     if sim.map_name != name:
         raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
-    report = check_export(sim, mesh, unknown_brush_classes(open_bsp(bsp)))
+    read = open_bsp(bsp)
+    report = check_export(sim, mesh, unknown_brush_classes(read), prop_shapes(read, corpus))
     report["built_on"] = processor_name()
     lap("export check")
     out.mkdir(parents=True, exist_ok=True)
@@ -1101,11 +1111,29 @@ def _export_one(
     if sim.ray_visibility is not None:
         written.append(ray_visibility_path(map_path))
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024  # Linux counts it in KiB
-    return name, written, failures(report), seconds, peak
+    return name, written, failures(report, missing_models=missing_models), seconds, peak
+
+
+# A map's arguments for `_export_one`, in its order.
+_ExportItem = tuple[Path, Path, str, Path, bool, bool, Path | None, bool]
+
+
+def _export_item(item: _ExportItem) -> tuple[str, list[Path], list[str], list[tuple[str, float]], int]:
+    corpus, out, name, bsp, is_outside, hull_links, game_dir, missing_models = item
+    return _export_one(
+        corpus,
+        out,
+        name,
+        bsp,
+        is_outside=is_outside,
+        hull_links=hull_links,
+        game_dir=game_dir,
+        missing_models=missing_models,
+    )
 
 
 def _run_exports(
-    work: Mapping[str, tuple[Path, Path, str, Path, bool, bool, Path | None]], processes: int, device: int | None
+    work: Mapping[str, _ExportItem], processes: int, device: int | None
 ) -> tuple[dict[str, tuple[list[Path], list[str]]], dict[str, BaseException]]:
     """Export every map in `work`, `processes` at a time: the files and check failures of each map that ended, and
     the error of each map that did not."""
@@ -1122,7 +1150,7 @@ def _run_exports(
     if processes == 1:
         for name, item in work.items():
             try:
-                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5], game_dir=item[6]))
+                keep(name, _export_item(item))
             except Exception as error:
                 raise RegionError(f"the export failed for {name} ({error})") from error
     else:
@@ -1138,10 +1166,7 @@ def _run_exports(
                 max_tasks_per_child=1,
             ) as pool,
         ):
-            futures = {
-                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5], game_dir=item[6]): name
-                for name, item in work.items()
-            }
+            futures = {pool.submit(_export_item, item): name for name, item in work.items()}
             for future in as_completed(futures):
                 name = futures[future]
                 try:
@@ -1156,7 +1181,7 @@ def _run_exports(
             _EXPORT_LOG.warning("the worker for %s ran out of device memory; exporting it in this process", name)
             item = work[name]
             try:
-                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5], game_dir=item[6]))
+                keep(name, _export_item(item))
             except Exception as error:
                 broken[name] = error
     return results, broken
@@ -1171,6 +1196,7 @@ def export_sources(
     hull_links: bool = True,
     jobs: int | None = None,
     game_dir: Path | None = None,
+    missing_models: bool = False,
 ) -> list[Path]:
     """Write, for each corpus map in `names` and each map outside the corpus in `maps`, what
     `load_exported_sources` reads into `out`: the simulator map files
@@ -1184,7 +1210,8 @@ def export_sources(
     Each path in `maps` is a BSP with its nav (`<name>.nav`) and map script (`<name>.txt`) next to it, in any
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
     `game_dir` is the game install: each face of the mesh then holds the code of its material, read from it
-    (`mapgen.geometry.materials`); without it every face is unknown.
+    (`mapgen.geometry.materials`); without it every face is unknown. With `missing_models`, a solid prop whose model is
+    neither in the corpus nor in the map is only counted in the report; otherwise it fails the check.
     A name given twice is refused before anything is written. With `hull_links` false, no
     `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
     With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
@@ -1204,7 +1231,10 @@ def export_sources(
     bsps.update(outside)
     names_sorted = sorted(bsps)
     processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
-    work = {name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir) for name in names_sorted}
+    work = {
+        name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir, missing_models)
+        for name in names_sorted
+    }
     results, broken = _run_exports(work, processes, device)
     written: list[Path] = []
     reasons: list[str] = []

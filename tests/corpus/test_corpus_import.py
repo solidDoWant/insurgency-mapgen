@@ -159,6 +159,21 @@ def test_import_fails_when_a_prop_model_is_not_installed(tmp_path: Path, capsys:
     assert not out.exists()
 
 
+def test_import_takes_the_models_of_solid_prop_entities(tmp_path: Path) -> None:
+    game = _fake_install(tmp_path / "game")
+    path = game / "insurgency" / "maps" / "bravo_coop.bsp"
+    bsp = BSP(path)
+    bsp.ents.create_ent("prop_dynamic", model="models/props/pushonly.mdl", origin="0 0 0", angles="0 0 0", solid="6")
+    bsp.ents.create_ent("prop_dynamic", model="models/props/unused.mdl", origin="0 0 0", angles="0 0 0", solid="0")
+    # A model that the install does not have can be packed in the map.
+    bsp.ents.create_ent("prop_dynamic", model="models/props/packed.mdl", origin="0 0 0", angles="0 0 0", solid="6")
+    bsp.save(str(path))
+    out = tmp_path / "corpus"
+    assert main(["corpus", "import", str(game), str(out)]) == 0
+    names = {Path(name).name for name in _tree(out) if name.startswith("models/")}
+    assert names == {"crate.mdl", "crate.phy", "sign.mdl", "pushonly.mdl", "pushonly.phy"}
+
+
 def test_sightlines_on_an_imported_corpus_see_the_props_physics_models(tmp_path: Path) -> None:
     name = "fixture_checkpoint"
     reference = corpus_with_crates(tmp_path / "reference", models=True)

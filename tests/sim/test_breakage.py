@@ -26,13 +26,14 @@ from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.features import Features
 from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.hullfield import HullField
+from mapgen.sim.hullroutes import with_faces, with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0env import _pierce_rows, _wall_ahead
 from mapgen.sim.level0hook import Level0Hook, _walls_of
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level1env import Level1Env
-from mapgen.sim.map import SimDoor, SimObjective, SimStage, SimZone
+from mapgen.sim.map import SimDoor, SimMap, SimObjective, SimStage, SimZone, Vec3
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
@@ -40,6 +41,8 @@ from tests.sim.test_door_walk import GOAL, ROW, START, WALL
 from tests.sim.test_parity_guard import cases, check
 
 WINDOW, BOARD = world.WINDOW, replace(world.WINDOW, glass=False)
+# A shut door in the place of the board, which only an output opens: a shop door of siege.
+DOOR = replace(BOARD, kind="door", opening_mode="none")
 STAND = 75.0
 GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
 _source, _field = world.window_yard, world.window_field
@@ -443,12 +446,12 @@ def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
 
 
 @functools.cache
-def _objective_wall() -> tuple[RegionSource, HullField]:
-    """The yard with a board in its doorway that the first objective breaks, and nothing else does."""
-    source = _source(BOARD)
+def _objective_wall(door: SimDoor = BOARD) -> tuple[RegionSource, HullField]:
+    """The yard with a board or a door in its doorway that the first objective takes away, and nothing else does."""
+    source = _source(door)
     assert source.mesh is not None
     mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
-    mesh = breakage.with_facts(source.sim, mesh, {BOARD.entity: Fact(None, False, 0)})
+    mesh = breakage.with_facts(source.sim, mesh, {door.entity: Fact(None, False, 0)})
     field = map_world(source.sim, mesh).hull_field
     assert field is not None
     return RegionSource(source.sim, mesh), field
@@ -464,6 +467,117 @@ def test_the_outputs_of_an_objective_name_the_walls_that_it_breaks() -> None:
     at = {id(e): i for i, e in enumerate(vmf.entities)}
     found = breakage.walls_of_objectives(vmf, [(), ("cp3",), ("cache_b", "cache_b_zone")])
     assert found == {at[id(wall[0])]: 1, at[id(wall[1])]: 1, at[id(wall[2])]: 2}
+
+
+def test_the_outputs_of_an_objective_name_the_doors_that_it_opens() -> None:
+    """The three outputs of siege's fifth point open five doors, each name some seconds after the capture."""
+    vmf = VMF()
+    shops = [vmf.create_ent("func_door", targetname=f"GR_Doors_Shop{k}") for k in (1, 3, 2, 1, 2)]
+    other = [vmf.create_ent("func_door", targetname="gate"), vmf.create_ent("prop_door_rotating", targetname="house")]
+    point = vmf.create_ent("point_controlpoint", targetname="cp_5")
+    point.add_out(*(Output("OnCapturedBySecurity", f"GR_Doors_Shop{k}", "Open", delay=k) for k in (1, 2, 3)))
+    point.add_out(Output("OnCapturedBySecurity", "gate", "Close"), Output("OnCapturedBySecurity", "house", "Open"))
+    at = {id(e): i for i, e in enumerate(vmf.entities)}
+    assert breakage.walls_of_objectives(vmf, [("cp_4",), ("CP_5",)]) == {at[id(d)]: 1 for d in shops}
+    assert not {at[id(d)] for d in other} & set(breakage.walls_of_objectives(vmf, [("cp_5",)]))
+
+
+def test_the_capture_opens_a_door_in_its_own_round_for_rounds_and_for_sight() -> None:
+    source, field = _objective_wall(DOOR)
+    env = world.level2_env(source, START, GOAL, field=field, rounds=2)
+    batch = env.batch
+    waits = np.asarray(batch.breaking.falls[0]) == 0
+    assert waits.sum() == 1
+    taken = np.asarray(batch.state["breaking_taken"]).copy()
+    # The objective of the second round is taken.
+    taken[1, waits] = np.inf
+    places = np.asarray(batch.state["positions"]).copy()
+    through, beside = world.BOARD_PAIRS
+    places[:] = np.asarray(through, np.float32)
+    batch.state |= {"positions": places, "breaking_taken": taken}
+    seen = batch.eyes_to_floor(np.full((2, 1, 3), (WALL + 60.0, ROW, 0.0), np.float32))
+    assert seen is not None
+    assert np.asarray(seen)[:, 0, 0].tolist() == [False, True]
+
+    def open_line(r: int, pair: tuple[Any, Any]) -> bool:
+        core = {name: jnp.asarray(leaf[r]) for name, leaf in batch.state.items()}
+        at = jnp.asarray(pair, jnp.float32)
+        return bool(batch.shot_lines({**core, "positions": at, "eye_z": at[:, 2]})[0, 1])
+
+    assert [open_line(r, through) for r in range(2)] == [False, True]
+    assert [open_line(r, beside) for r in range(2)] == [False, False]
+
+
+def test_a_door_that_no_objective_opens_stays_a_wall() -> None:
+    source = _source(DOOR)
+    assert source.mesh is not None
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
+    field = map_world(source.sim, breakage.with_facts(source.sim, mesh, {})).hull_field
+    assert breakage.breakables_in(field) is None
+
+
+def _door_link(sim: SimMap) -> tuple[int, int]:
+    """The link of the yard through its doorway, by the areas on both sides of the wall."""
+    beside = [
+        (e.source, e.target)
+        for e in sim.edges
+        if all(abs(_centre(sim, a)[1] - ROW) < 64.0 for a in (e.source, e.target))
+        and _centre(sim, e.source)[0] < WALL < _centre(sim, e.target)[0]
+    ]
+    assert beside
+    return beside[0]
+
+
+def _centre(sim: SimMap, area: int) -> Vec3:
+    return next(a.center for a in sim.areas if a.id == area)
+
+
+def test_the_routes_lead_through_a_door_from_the_stage_after_its_objective_on() -> None:
+    source = _source(DOOR)
+    assert source.mesh is not None
+    link = _door_link(source.sim)
+    zone = SimZone("attack", 2, (_centre(source.sim, link[0]),), (link[0],))
+    goal = SimObjective("capture_zone", _centre(source.sim, link[1]), (link[1],))
+    sim = with_hull_links(
+        replace(source.sim, stages=tuple(SimStage(i, goal, zone, None) for i in range(3))), source.mesh
+    )
+    assert link in sim.blocked_links, "the hull walks through the shut door"
+    facts = breakage.with_door_links(sim, source.mesh, {DOOR.entity: Fact(None, False, 1)})
+    assert link in facts[DOOR.entity].links
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
+    marked = breakage.with_objective_walls(sim, breakage.with_facts(sim, mesh, facts))
+    played = Features(doors=DoorFeatures(doors=True, glass_blocks=True)).play_map(marked)
+    assert [link in s.opened_links for s in played.stages] == [False, False, True]
+    at = {a.id: i for i, a in enumerate(played.areas)}
+    direct = next(i for i, e in enumerate(played.edges) if (e.source, e.target) == link)
+    first = [played.stage_next_hops([link[1]], stage)[0][0, at[link[0]]] for stage in range(3)]
+    assert [int(f) == direct for f in first] == [False, False, True]
+    toward = [walks[0][at[link[0]]] for walks in map(played.objective_walks, range(3)) if walks is not None]
+    assert [int(f) == direct for f in toward] == [False, False, True]
+    assert [link in played.graph(stage=stage).edges for stage in range(3)] == [False, False, True]
+
+
+def test_doors_that_are_not_in_the_mesh_are_no_silent_result() -> None:
+    """The five shop doors of siege once stood at the origin of the map: their boxes were empty and the way open."""
+    source = _source(DOOR)
+    assert source.mesh is not None
+    link = _door_link(source.sim)
+    crossed = replace(DOOR, crossings=(link,))
+    shut = with_hull_links(replace(source.sim, doors=(crossed,)), source.mesh)
+    waits = {DOOR.entity: Fact(None, False, 0)}
+    assert breakage.faults(shut, source.mesh, breakage.with_door_links(shut, source.mesh, waits)) == []
+    assert len(breakage.faults(shut, source.mesh, waits)) == 1, "the doors open no link"
+    empty = with_faces(source.mesh, ~breakage._faces_of(source.mesh, DOOR))
+    bare = with_hull_links(replace(source.sim, doors=(crossed,)), empty)
+    assert len(breakage.faults(bare, empty, breakage.with_door_links(bare, empty, waits))) == 2
+
+
+def test_the_links_of_a_door_come_back_from_its_file(tmp_path: Path) -> None:
+    mesh = tmp_path / "yard.simmesh.npz"
+    mesh.write_bytes(b"mesh")
+    facts = {3: Fact(None, False, 5, ((7, 9), (9, 7))), 4: Fact(5.0, True)}
+    breakage.write_facts(facts, mesh, tmp_path / "yard.simbreaks.json")
+    assert breakage.read_facts(tmp_path / "yard.simbreaks.json", mesh) == facts
 
 
 def test_no_damage_breaks_a_wall_that_waits_for_its_objective() -> None:
@@ -515,9 +629,10 @@ def test_the_taken_objective_opens_the_wall_for_the_rest_of_the_round_and_no_lon
     assert not np.asarray(fresh.batch.state["breaking_taken"]).any()
 
 
+@pytest.mark.parametrize("door", [BOARD, DOOR], ids=["wall", "door"])
 @pytest.mark.parametrize("level", world.LEVELS)
-def test_a_fallen_wall_is_open_at_each_level_and_a_standing_one_is_not(level: str) -> None:
-    source, field = _objective_wall()
+def test_a_fallen_wall_is_open_at_each_level_and_a_standing_one_is_not(level: str, door: SimDoor) -> None:
+    source, field = _objective_wall(door)
     assert world.doorway_walk(level, source, field, broken=False) < WALL
     assert world.doorway_walk(level, source, field, broken=True) > WALL + 24.0
 
@@ -543,7 +658,8 @@ def test_a_link_across_a_wall_stays_only_where_an_objective_has_no_other_way() -
         assert (edge in features.play_map(sim).edges) is unmarked
         walled = breakage.with_objective_walls(sim, source.mesh)
         played = features.play_map(walled)
-        assert (edge in played.edges) is marked
+        assert edge in played.edges
+        assert ((edge.source, edge.target) not in played.blocked_links) is marked
         assert played.doors == walled.doors
         # From every area, not only from the spawns: whoever would stop at the standing wall has no other way.
         assert breakage.ways_into_walls(played, {BOARD.entity: 0})[0][1] == 0

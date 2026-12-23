@@ -49,7 +49,11 @@ What goes into the mesh:
   the prop. A model file is read from the models directory when it has one, else from the map's own
   pakfile (custom models a community map packs). Without either, rays pass through the prop.
 - ``prop_dynamic`` and ``prop_dynamic_override`` entities with a non-zero ``solid`` key, placed like static
-  props where they stand at the start of the round. ``prop_physics*`` stay out: the game removes some of them at
+  props where they stand at the start of the round, but not those that start with their collision off (spawnflag 256).
+- The windows of a vehicle are props of their own (surface property ``vehicleglass``). Every model of them has solid
+  contents, so they stop a body, a round, a blast and a grenade; people see through them, so their faces are marked in
+  ``glass_faces``. The fifth hit or one explosion takes them away in the game, which is not modelled.
+- ``prop_physics*`` stay out: the game removes some of them at
   load by a rule not known here.
 - With `player_clip`, the brushes of `FLOOR_BRUSH_ENTITIES` (buttons, lifts, moving and turning platforms, physics
   boxes) where they rest at the start of the round, as clip faces: a player stands on them, sight passes through.
@@ -485,7 +489,8 @@ def _placement(entity: Entity, model: Any, is_world: bool, floor_only: bool) -> 
     if wanted:
         return Matrix.from_angstr(entity["angles", "0 0 0"]), Vec.from_str(entity["origin", "0 0 0"])
     if classname in DOOR_BRUSH_ENTITIES and not floor_only:
-        return None, _door_offset(entity, model)
+        origin, shift = Vec.from_str(entity["origin", "0 0 0"]), _door_offset(entity, model)
+        return None, origin if shift is None else origin + shift
     return None
 
 
@@ -811,9 +816,9 @@ def _physics_pieces(bsp: BSP, models_root: Path | None, model: str) -> list[Conv
         raise PhyError(f"{path or model}: {error}") from error
 
 
-def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiece]:
-    """The box of a model's hull (``hull_min`` to ``hull_max`` of its ``.mdl``) as one convex piece; none when the
-    model has no ``.mdl`` under ``models_root`` or in the map, srctools cannot read it, or the box is empty."""
+def _read_model(bsp: BSP, models_root: Path | None, model: str) -> Model | None:
+    """A model's ``.mdl``: the loose file under ``models_root`` when there is one, else the one packed in the map;
+    None when neither exists or srctools cannot read it."""
     path = None if models_root is None else _model_file(models_root, model, ".mdl")
     try:
         if path is not None:
@@ -822,12 +827,20 @@ def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiec
         else:
             packed = _packed_model(bsp, model, ".mdl")
             if packed is None:
-                return []
+                return None
             system = ZipFileSystem("", bsp.pakfile)
             name = Path(model.replace("\\", "/").lower()).with_suffix(".mdl").as_posix()
         with system:
-            mdl = Model(system, system[name])
+            return Model(system, system[name])
     except (OSError, ValueError, KeyError, struct.error):
+        return None
+
+
+def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiece]:
+    """The box of a model's hull (``hull_min`` to ``hull_max`` of its ``.mdl``) as one convex piece; none when its
+    ``.mdl`` cannot be read (`_read_model`) or the box is empty."""
+    mdl = _read_model(bsp, models_root, model)
+    if mdl is None:
         return []
     low = np.array(tuple(mdl.hull_min), dtype=np.float64)
     high = np.array(tuple(mdl.hull_max), dtype=np.float64)
@@ -843,18 +856,29 @@ _DYNAMIC_PROP_CLASSES = frozenset({"prop_dynamic", "prop_dynamic_override"})
 # A closed rotating prop door blocks players where it stands: it collides as its model's physics shape.
 _PROP_DOOR_CLASS = "prop_door_rotating"
 _VPHYSICS_SOLIDITY = 6
+# A ``prop_dynamic`` with this spawnflag starts with its collision off, whatever its ``solid`` key says (Source SDK
+# 2013, ``SF_DYNAMICPROP_DISABLE_COLLISION``).
+_STARTS_WITHOUT_COLLISION = 256
+# The surface property of the models that are only the windows of a vehicle. Their materials are translucent.
+_SEE_THROUGH_SURFACE = "vehicleglass"
 
 
 def dynamic_props(bsp: BSP) -> list[StaticProp]:
     """The ``prop_dynamic`` and ``prop_dynamic_override`` entities as props placed where they stand at the start
-    of the round, with their ``solid`` key as the solidity. A missing or malformed key means not solid."""
+    of the round, with their ``solid`` key as the solidity. A missing or malformed key means not solid, and so does the
+    spawnflag that starts a prop without collision."""
     props = []
     for entity in bsp.ents.entities:
         classname = entity["classname", ""].lower()
         if (classname not in _DYNAMIC_PROP_CLASSES and classname != _PROP_DOOR_CLASS) or not entity["model", ""]:
             continue
         try:
-            solidity = _VPHYSICS_SOLIDITY if classname == _PROP_DOOR_CLASS else int(entity["solid", "0"].strip() or 0)
+            if classname == _PROP_DOOR_CLASS:
+                solidity = _VPHYSICS_SOLIDITY
+            elif int(entity["spawnflags", "0"].strip() or 0) & _STARTS_WITHOUT_COLLISION:
+                solidity = 0
+            else:
+                solidity = int(entity["solid", "0"].strip() or 0)
         except ValueError:
             continue
         if solidity:
@@ -896,6 +920,48 @@ def _solid_props(bsp: BSP, sky: SkyAreas) -> Iterator[StaticProp]:
 def solid_prop_count(bsp: BSP) -> int:
     """How many solid props a map has, whether or not their models can be found."""
     return sum(1 for _ in _solid_props(bsp, sky_areas(bsp)))
+
+
+def prop_shapes(bsp: BSP, models_root: Path | None) -> dict[str, Any]:
+    """The solid props of a map by what their models give: for the static props and for those of entities, how many have
+    a ``shape``, how many a model without one (``no_shape``: the game lets everything through them too), and how many no
+    model at all (``no_model``). ``missing`` names the models of the last kind with their numbers of props."""
+    shapes: dict[tuple[str, bool], str] = {}
+    missing: dict[str, int] = {}
+    sky = sky_areas(bsp)
+    report: dict[str, Any] = {}
+    for kind, props in (("static", bsp.props), ("entity", dynamic_props(bsp))):
+        counts = dict.fromkeys(("shape", "no_shape", "no_model"), 0)
+        for prop in props:
+            if not prop.solidity or sky.holds_point(prop.origin):
+                continue
+            model = prop.model
+            key = (model, prop.solidity == SOLID_BBOX)
+            if key not in shapes:
+                pieces = (_hull_box if key[1] else _physics_pieces)(bsp, models_root, model)
+                known = (models_root is not None and _model_file(models_root, model, ".mdl") is not None) or (
+                    _packed_model(bsp, model, ".mdl") is not None
+                )
+                shapes[key] = "shape" if pieces else "no_shape" if known else "no_model"
+            counts[shapes[key]] += 1
+            if shapes[key] == "no_model":
+                missing[model] = missing.get(model, 0) + 1
+        report[kind] = counts
+    return {**report, "missing": dict(sorted(missing.items()))}
+
+
+def _see_through_faces(
+    bsp: BSP, models_root: Path | None, props: list[tuple[str, tuple[NDArray[np.float64], NDArray[np.int64]]]]
+) -> NDArray[np.bool_]:
+    """Which faces of the props (each with its model's name) are those of a vehicle's windows."""
+    clear: dict[str, bool] = {}
+    marks = []
+    for model, (_, triangles) in props:
+        if model not in clear:
+            mdl = _read_model(bsp, models_root, model)
+            clear[model] = mdl is not None and mdl.surfaceprop.casefold() == _SEE_THROUGH_SURFACE
+        marks += [clear[model]] * len(triangles)
+    return np.array(marks, dtype=np.bool_)
 
 
 def static_prop_pieces(
@@ -980,8 +1046,7 @@ def load_collision_mesh(
     prop_models: list[str] = []
     props = []
     if models_root is not None or _packs_models(bsp):
-        names = () if reader is None else (prop_models,)
-        props = list(static_prop_pieces(bsp, models_root, *names))
+        props = list(static_prop_pieces(bsp, models_root, prop_models))
     solid = _merge(parts + props)
     sources += ["static_prop"] * (len(solid.faces) - len(world.faces))
     clips = list(ground_disps)
@@ -1010,6 +1075,9 @@ def load_collision_mesh(
         end = start + len(disp.triangles())
         no_floor_faces[start:end] = bool(disp.flags & NO_HULL_COLLISION)
         start = end
+    named_props = list(zip(prop_models, props, strict=True))
+    glass_faces = np.pad(brushes.glass_faces, (0, count - len(brush_sides)))
+    glass_faces[len(world.faces) : len(solid.faces)] = _see_through_faces(bsp, models_root, named_props)
     mesh = CollisionMesh(
         merged.vertices,
         merged.faces,
@@ -1017,7 +1085,7 @@ def load_collision_mesh(
         clip_faces,
         sheet_faces,
         no_floor_faces=no_floor_faces,
-        glass_faces=np.pad(brushes.glass_faces, (0, count - len(brush_sides))),
+        glass_faces=glass_faces,
         grate_faces=np.pad(brushes.grate_faces, (0, count - len(brush_sides))),
         pane_faces=np.pad(brushes.pane_faces, (0, count - len(brush_sides))),
         face_materials=None
@@ -1026,7 +1094,7 @@ def load_collision_mesh(
             reader,
             models_root=models_root,
             world_faces=len(world.faces),
-            props=list(zip(prop_models, props, strict=True)),
+            props=named_props,
             count=count,
         ),
     )
