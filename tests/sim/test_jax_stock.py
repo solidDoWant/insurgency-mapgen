@@ -1044,11 +1044,11 @@ def test_a_bot_that_is_hit_knows_who_shot_it() -> None:
 
 
 def test_a_running_enemy_is_heard_and_a_still_one_is_not() -> None:
-    # From 700 units away. The place is the area of the enemy: a bot that stands in it has nowhere to go.
+    # From 600 units away. The place is the area of the enemy: a bot that stands in it has nowhere to go.
     for moved, heard in ((200.0, True), (0.0, False)):
         bots = _Bots(_hold_map(zone=(5,)), nav=(2, 3, 4))
-        bots.call(QUIET, attacker=1, moved=300.0)
-        orders = bots.call(QUIET + 1.0, attacker=1, moved=300.0 + moved)
+        bots.call(QUIET, attacker=1, moved=400.0)
+        orders = bots.call(QUIET + 1.0, attacker=1, moved=400.0 + moved)
         assert (bots.mode[0] == LOOK) is heard
         assert int(orders.move_area[0]) == (1 if heard else 2)
 
@@ -1056,9 +1056,9 @@ def test_a_running_enemy_is_heard_and_a_still_one_is_not() -> None:
 def test_a_bot_turns_to_footsteps_with_a_clear_line_and_goes_there_only_in_combat() -> None:
     for own_shot, goes in ((-np.inf, False), (QUIET, True)):
         bots = _Bots(_hold_map(zone=(5,)), nav=(2, 3, 4))
-        bots.call(QUIET, attacker=1, moved=300.0)
+        bots.call(QUIET, attacker=1, moved=400.0)
         bots.own_shot = own_shot
-        bots.call(QUIET + 1.0, attacker=1, moved=500.0, open_line=True)
+        bots.call(QUIET + 1.0, attacker=1, moved=600.0, open_line=True)
         assert (bots.mode[0] == LOOK) is goes
 
 
