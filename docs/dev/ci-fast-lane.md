@@ -94,7 +94,7 @@ A stage that the run does not play is reported as `skipped`, never as passed. A 
 
 `GROUPS_SINCE` in `tests/ci/sim_due.py` is the time of the last large move of files between the groups. Older results do not count. When a new file time moves a few files, each of them can wait up to a day longer.
 
-The check runs `stage: quick` and `stage: daily` sum up the two sets, so a red daily stage does not hide the quick result. Their logs list the seconds that JAX compiled in each stage (`scripts/ci/run-result.py`). `stage: daily` also fails when GitHub did not answer, because the run then has no part.
+The check runs `stage: quick` and `stage: daily` sum up the two sets, so a red daily stage does not hide the quick result. Their logs list the seconds that JAX compiled in each stage (`scripts/ci/run-result.py`). The log of `stage: daily` ends with how many of the daily stages the run played, and a run that played none of its part is reported as skipped. `stage: daily` also fails when GitHub did not answer, because the run then has no part.
 
 `python3 scripts/agents/master-result.py` prints the failed tests of the newest quick stages and the newest result of each daily stage. For a red daily stage it names the last commit on which it was green. With a commit it prints the run of that commit.
 

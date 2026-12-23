@@ -219,8 +219,8 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("running=500", err)
 
     def test_a_stage_file_that_vanishes_while_listed_does_not_hide_the_running_stages(self) -> None:
-        # A stage that ends between the listing and the age check removes its file. A fake `stat` fails for
-        # that file, as the real one does once it is gone; the running stage listed after it still counts.
+        # A stage that ends between the listing and the age check removes its file. A fake `stat` removes that file
+        # before the real one looks at the listed files; the running stage listed after it still counts.
         gate = self.dir / "gate"
         gate.mkdir()
         (gate / "run.aaa").write_text("100\n")
@@ -228,7 +228,9 @@ class MemoryGate(unittest.TestCase):
         fake = self.dir / "bin"
         fake.mkdir()
         real_stat = subprocess.run(["sh", "-c", "command -v stat"], capture_output=True, text=True).stdout.strip()
-        (fake / "stat").write_text(f'#!/bin/sh\ncase "$*" in *run.aaa*) exit 1 ;; esac\nexec {real_stat} "$@"\n')
+        (fake / "stat").write_text(
+            f'#!/bin/sh\ncase "$*" in *run.aaa*) rm -f "{gate}/run.aaa" ;; esac\nexec {real_stat} "$@"\n'
+        )
         (fake / "stat").chmod(0o755)
         os.environ["PATH"] = f"{fake}{os.pathsep}{os.environ['PATH']}"
         try:

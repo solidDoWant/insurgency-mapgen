@@ -139,7 +139,8 @@ def all_stages_superseded(latest: dict[str, dict]) -> bool:
     The push check run of a superseded run ends as `success`, not `skipped`, so the stages decide. A run that
     posts no stage check run at all and still ends `success` skipped every stage too (its report task was
     skipped, so nothing says why). A failed push check run with no stage check runs is an infrastructure failure."""
-    stages = [r for name, r in latest.items() if name.startswith(STAGE_PREFIX)]
+    # The cleanup of the disk plays in every run.
+    stages = [r for name, r in latest.items() if name.startswith(STAGE_PREFIX) and name != f"{STAGE_PREFIX}cleanup"]
     if not stages:
         push = latest.get(PUSH_CHECK)
         return bool(push) and (push.get("conclusion") or "").lower() == "success"

@@ -6,7 +6,8 @@
 Two stages of ci.yaml run this, so the commit gets the check runs `stage: quick` and `stage: daily`, and a red
 daily stage does not hide what the quick ones say. Each waits until its stages have ended, prints a table with the
 seconds that JAX compiled in each, then the failed tests and the files that a stopped stage did not run
-(scripts/ci/stage-not-run.sh), and fails when one of its stages failed.
+(scripts/ci/stage-not-run.sh), and fails when one of its stages failed. The daily one ends with how many of the daily stages the run played. When it played
+none, it is reported as skipped, not as passed.
 
 The stages of a run write into one folder: ci-stages puts `STAGE.start`, `STAGE.log` and `STAGE.exit` (0, a status, or
 `skipped`) beside the file that STAGE_TABLE_FILE names. The daily stages are those in `$CI_SHARED_DIR/part-stages`.
@@ -82,6 +83,14 @@ def main(kind: str) -> int:
             print(f"INCOMPLETE: stage {name} was stopped, so these say nothing about this commit:")
             print("\n".join(missing[name]))
         print("\n".join(tests[:SHOWN]))
+    if kind == "daily":
+        played = sum(status != "skipped" for status in results.values())
+        note = f"this run played {played} of {len({p.stem for p in out.glob('*.start')} - set(RESULTS))} daily stages"
+        print(note)
+        if not played:
+            # ci-stages reports a stage that ends with a status and leaves this file as skipped, with its text.
+            Path(os.environ["STAGE_TABLE_FILE"]).with_suffix(".ended-early").write_text(f"{note}\n")
+            return 75
     return int(bool(failed))
 
 

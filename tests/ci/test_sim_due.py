@@ -54,6 +54,22 @@ def test_the_newest_result_of_a_stage_counts_and_a_skipped_or_unfinished_one_is_
     }
 
 
+def test_a_result_that_the_report_at_the_end_of_the_run_gave_counts() -> None:
+    def reported(name: str, result: str, title: str) -> dict[str, Any]:
+        now = datetime.fromtimestamp(NOW, UTC).isoformat()
+        times = {"started_at": now, "completed_at": now}
+        return {"name": f"stage: {name}", "conclusion": result, **times, "output": {"title": title}}
+
+    ended = sd.ended_stages(
+        [
+            reported("sim-5", "success", "sim-5 passed in 1350s"),
+            reported("sim-6", "failure", "sim-6 failed in 2282s"),
+            reported("sim-7", "failure", "sim-7 did not finish: the ci pod was deleted"),
+        ]
+    )
+    assert ended == {"sim-5": (NOW, True), "sim-6": (NOW, False)}
+
+
 def test_a_result_from_before_the_files_moved_between_the_groups_does_not_count() -> None:
     before = (NOW - datetime.fromisoformat(sd.GROUPS_SINCE).timestamp()) / HOUR + 1
     assert _history(_run(before, sim_5="success")).last == {}

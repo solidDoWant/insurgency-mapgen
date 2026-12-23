@@ -32,12 +32,11 @@ not-code:
   - "LICENSE"
   - ".github/renovate.json5"
   - ".github/renovate/**"
-# On push runs, before any stage: exit 0 means a newer commit is already master's head, so no stage
-# runs and the run ends as skipped (the command's first output line becomes the report text).
-superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"
 # Once per run, before any stage starts (docs/dev/ci-fast-lane.md, "Planned once per run"): builds the one
 # Python environment every stage uses, and on a pull request writes every stage's test files at
 # once and skips the stages with none, so no container starts for them. If it fails, the stages do both themselves.
+# In a quick push run whose commit is no longer master's head it skips every stage. A daily run plays its part whatever
+# is newer: it starts at most once in 40 minutes, so a rule for both would let merges keep it from ever playing.
 prepare: ./scripts/ci/prepare.sh
 env:
   # A push to master starts two runs, each with its own place in the cluster: .tekton/push.yaml plays the stages without

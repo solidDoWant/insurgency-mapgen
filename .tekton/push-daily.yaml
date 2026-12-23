@@ -16,6 +16,7 @@ metadata:
          !(f.endsWith(".md") || f.startsWith("docs/") || f.startsWith(".claude/") ||
          f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
+    # A run that has its place plays, also when a newer commit is master's head by then (scripts/ci/prepare.sh).
     # No cancel-in-progress: a newer push must not stop a run that has started. A cluster CronJob (infra-mk3) cancels the
     # superseded runs that still wait.
 spec:

@@ -56,6 +56,20 @@ class RunResult(unittest.TestCase):
         self.assertEqual(out.count("\nFAILED tests/sim/test_a.py::test_x[1]\n"), 1)
         self.assertNotIn("unit", out)
 
+    def test_the_daily_result_says_how_many_stages_were_played(self) -> None:
+        self.stage("sim-5", "0")
+        self.stage("sim-6", "skipped")
+        self.stage("sim-7", "skipped")  # not in this run's part
+        code, out = self.result("daily")
+        self.assertEqual((code, out.splitlines()[-1]), (0, "this run played 1 of 3 daily stages"))
+        self.assertFalse((self.out / "daily.ended-early").exists())
+
+    def test_a_daily_run_that_played_nothing_is_skipped_and_not_passed(self) -> None:
+        self.stage("sim-5", "skipped")
+        self.stage("sim-6", "skipped")
+        self.assertEqual(self.result("daily")[0], 75)
+        self.assertEqual((self.out / "daily.ended-early").read_text(), "this run played 0 of 2 daily stages\n")
+
     def test_a_stopped_stage_names_the_files_it_did_not_run(self) -> None:
         log = "NOT RUN tests/sim/test_b.py: 87 of 130 tests\nsim-2 stage stopped after its hang guard of 1800 s\n"
         self.stage("sim-2", "124", log)

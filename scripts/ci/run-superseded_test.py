@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests scripts/ci/run-superseded.sh against throwaway git repositories, and the ci.yaml key that calls it."""
+"""Tests scripts/ci/run-superseded.sh against throwaway git repositories, that scripts/ci/prepare.sh asks."""
 
 import pathlib
 import subprocess
@@ -61,9 +61,9 @@ class RunSuperseded(unittest.TestCase):
 
 
 class CiConfig(unittest.TestCase):
-    def test_ci_yaml_names_the_check(self) -> None:
-        text = (ROOT / "ci.yaml").read_text()
-        self.assertIn('superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"', text)
+    def test_no_rule_for_every_push_run_can_skip_the_daily_one(self) -> None:
+        self.assertNotIn("superseded-check:", (ROOT / "ci.yaml").read_text())
+        self.assertIn("run-superseded.sh", (ROOT / "scripts/ci/prepare.sh").read_text())
 
 
 if __name__ == "__main__":
