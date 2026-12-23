@@ -54,20 +54,20 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
-# Where the game's bot looked when a try began: units along its line to the attacker, negative behind it. It comes from
-# the places in the logs of these runs, not from the hits: the bot was moved between two tries, and its head was still
-# on the target of the try before. That one stood exactly behind it in the light room and straight ahead in the dark.
+# Where the head of the game's bot was when a try began: units along its line to the attacker, negative behind it, and in
+# how many of the tries that count. The bot was moved between two tries, and its head was still on the target of the try
+# before. So this follows from the order of the tries and the places in their logs, not from the hits.
 LOOKED_AT = {
-    ("bright", 300): -4916.0,
-    ("bright", 1000): -4216.0,
-    ("bright", 2500): -2716.0,
-    ("dark", 300): 5516.0,
-    ("dark", 1000): 6216.0,
-    ("dark", 2500): 7666.0,
+    ("bright", 300): {-4916.0: 20, 350.0: 2, 5516.0: 15},
+    ("bright", 1000): {-4216.0: 13, 1000.0: 40},
+    ("bright", 2500): {-2716.0: 25, -2766.0: 5},
+    ("dark", 300): {5516.0: 39, 5566.0: 17, -4916.0: 5},
+    ("dark", 1000): {6216.0: 23},
+    ("dark", 2500): {7666.0: 24, 7716.0: 5},
 }
 # What a bot does not have when a try begins.
 FORGOTTEN = {
-    *("look_at", "arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
+    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
@@ -137,17 +137,23 @@ def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_loop_cache()
 
 
-def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: float) -> None:
-    """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on the point
-    `looked_at` units ahead, and have their gun in hand with `magazine` rounds in it, a full one."""
+def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[float, int]) -> None:
+    """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on a point as
+    many units ahead as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
+    full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
-    point = np.array([[looked_at, 0.0, 0.0]], np.float32)
-    fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32), look_at=point)
+    fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
     for index, name in enumerate(StockState._fields):
         if name in FORGOTTEN:
             key = f"state.{env.defend_team}.{index}"
             team[key] = np.broadcast_to(np.asarray(getattr(fresh, name)), np.shape(team[key])).copy()
+        elif name == "look_at":
+            # Both postures get the same shares: which one a round holds is drawn.
+            ahead = np.repeat(list(looked_at), list(looked_at.values()))
+            points = np.zeros_like(np.asarray(team[f"state.{env.defend_team}.{index}"]))
+            points[:, 0, 0] = ahead[np.arange(len(points)) * len(ahead) // len(points)]
+            team[f"state.{env.defend_team}.{index}"] = points
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
     # A bot fired in that second, and the reload would come before the last rounds that count.
