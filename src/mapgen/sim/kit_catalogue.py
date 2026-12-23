@@ -116,7 +116,7 @@ def build(shop: Shop) -> Catalogue:
             part = guns.part(s, ROW_SLOTS)
             played, ammo = kit_table._played(pool, DrawnGun(name, part), 0)
             for extra in extras:
-                gun = with_extra(played, name, extra)
+                gun = with_extra(played, extra)
                 key = (name, repr(gun), ammo)
                 if key not in found:
                     found[key] = len(rows)

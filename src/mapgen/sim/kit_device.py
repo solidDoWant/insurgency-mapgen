@@ -34,7 +34,7 @@ from mapgen.sim.jaxbullets import share
 from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun
 from mapgen.sim.kit_items import Cart, Items, Shop
-from mapgen.sim.kit_table import KIND_OF, NIGHT_VISION, KitTable
+from mapgen.sim.kit_table import KIND_OF, KitTable
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.weapon_slots import LIST_PLACES, MAX_GUNS, MELEE_PLACE
 
@@ -370,7 +370,7 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     for i, (name, kind) in enumerate(zip(shop.names, shop.kinds, strict=True)):
         if kind == "gear":
             carried[i] = read("gear_weights", name)
-            night[i] = name in NIGHT_VISION
+            night[i] = name in pool.stats["night_vision"]
         elif kind == "explosive":
             held[i] = _whole(kit_values.WEAPON_WEIGHT_COUNT * kit_values.weapon_weight(name), name)
             explosive[i, ALL_KINDS.index(KIND_OF[name])] = 1
