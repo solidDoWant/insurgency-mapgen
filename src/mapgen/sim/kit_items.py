@@ -27,7 +27,7 @@ from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim import kit_draw, live_classes, weapon_slots, weapon_stats
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, Pool
-from mapgen.sim.kit_table import KIND_OF, NIGHT_VISION
+from mapgen.sim.kit_table import KIND_OF
 from mapgen.sim.weapon_slots import MAX_GUNS
 
 DONE: Final = 0
@@ -239,7 +239,7 @@ def build(pool: Pool, kinds: Sequence[str] = ALL_KINDS) -> Shop:
             change[i] = [row["weapon_slots"].get(k, 0) for k in WEAPON_SLOTS]
             worn[i, body.index(row["gear_slot"])] = 1
             x[i, at["extra_ammo"]] = sum(row["extra_ammo"].values()) / _COUNT
-            x[i, at["night_vision"]] = name in NIGHT_VISION
+            x[i, at["night_vision"]] = name in pool.stats["night_vision"]
             if name in pool.stats["gear"]:
                 x[i, armour] = weapon_stats.armour_vector(pool.stats, name)
             continue

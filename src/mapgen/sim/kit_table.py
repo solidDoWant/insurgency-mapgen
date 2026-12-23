@@ -82,7 +82,6 @@ def most_carried() -> tuple[int, ...]:
 
 EMPTY_HAND: Final = Gun(cycle=1.0, magazine=0, spares=0, chamber=False, tactical=1.0, empty=1.0, rack=0.0, draw=0.0)
 _ANY_GUN: Final = "weapon_m4a1"
-NIGHT_VISION: Final = frozenset({"sec_nightvision", "ins_nightvision"})
 # The most magazines a drawn gun carries, with the largest vest. A filler row holds as many, so every padded table has
 # arrays of the same shape.
 MOST_MAGAZINES: Final = 24
@@ -399,7 +398,7 @@ def _played(pool: Pool, gun: DrawnGun, extra: int) -> tuple[Gun, str]:
     if pool.stats["weapons"][gun.weapon]["class"] == MELEE_CLASS:
         return guns.table_row(pool.stats, gun.weapon), _no_ammo(pool)
     configured = weapon_stats.configure(pool.stats, gun.weapon, gun.upgrades)
-    played = with_extra(weapon_stats.gun(pool.stats, configured, kit_gear=False), gun.weapon, extra)
+    played = with_extra(weapon_stats.gun(pool.stats, configured, kit_gear=False), extra)
     if configured.ammo is None:
         raise kit_draw.KitDrawError(f"{gun.weapon} has no ammunition in the stat table")
     # The cone's edge, as `mapgen.sim.guns.theater_spread` reads it, with the spread factor of the upgrades (a choke),
@@ -546,7 +545,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         ).reshape(len(kits), -1),
         armour=np.asarray([armour_factors(pool, k.gear) for k in kits], np.float32),
         weights=np.asarray([kit_weight(k) for k in kits], np.float32),
-        night_vision=np.asarray([not NIGHT_VISION.isdisjoint(k.gear) for k in kits], bool),
+        night_vision=np.asarray([not set(pool.stats["night_vision"]).isdisjoint(k.gear) for k in kits], bool),
         kit_class=np.asarray([live_classes.names(pool.classes).index(k.template) for k in kits], np.int32),
         lives=np.asarray(lives, np.int32),
         budgets=np.asarray(budgets, np.int32),
@@ -698,7 +697,6 @@ __all__ = [
     "CELL_KITS",
     "KIND_OF",
     "LIVES",
-    "NIGHT_VISION",
     "KitTable",
     "Wardrobe",
     "armour_classes",

@@ -64,11 +64,13 @@ from mapgen.sim.guns import (
     GUNS,
     MEASURED,
     MELEE_CLASS,
-    QUIET_SHOT_DB,
     TABLE_FILE,
     TABLE_SHA256,
     Gun,
+    magazine_of,
     max_range,
+    measured_magazine,
+    shot_db,
     table_row,
     tracer_rounds,
     with_rates,
@@ -154,6 +156,8 @@ _WEAPON_KEYS: Final = (
     "ammo_clip/lose_rounds_reload",
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",
+    # The weapon's own magazine size, which wins over that of its ammunition (`mapgen.sim.guns.magazine_of`).
+    "ammo_clip/magsize_override",
     "ballistics/spread",
     "fov/fov_plr_ironsight",
     "recoil/recoil_vertical_range",
@@ -166,12 +170,20 @@ _WEAPON_KEYS: Final = (
 )
 _AMMO_KEYS: Final = (
     "bulletcount",
+    # The rounds of a magazine, and the most spare magazines (or loose rounds) that a player carries.
+    "magsize",
+    "carry",
     "suppressionincrement",
     "damage/",
     "penetrationpower/",
     "penetrationdamage/",
     *(f"damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS),
 )
+# The ammunition flag of magazine-fed guns.
+MAGAZINE_FLAG: Final = "AMMO_USE_MAGAZINES"
+NIGHT_VISION_ENTITY: Final = "nvg"
+# The sounds of one shot that others hear: unsilenced, and with a silencer.
+SHOT_SOUNDS: Final = ("shot_single", "shot_silent")
 _GEAR_KEYS: Final = (
     "penetration_power_loss",
     # The played counts come from `mapgen.sim.weapon_slots`, by the slot of the weapon.
@@ -405,8 +417,9 @@ def _mods(definition: theater_files.Node) -> dict[str, dict[str, Any]]:
     for weapon in block.children if block is not None else ():
         if weapon.value is None:
             values, abilities = _keep(_flat(weapon), _WEAPON_KEYS), _abilities(weapon)
-            if values or abilities:
-                out[weapon.name.lower()] = {"abilities": abilities, "values": values}
+            sounds = _sounds(weapon)
+            if values or abilities or sounds:
+                out[weapon.name.lower()] = {"abilities": abilities, "values": values, "sounds": sounds}
     return out
 
 
@@ -431,6 +444,43 @@ def _upgrade(definition: theater_files.Node) -> dict[str, Any]:
     }
 
 
+def _magazine_fed(ammo: theater_files.Node) -> bool:
+    """Whether the ammunition has the flag ``AMMO_USE_MAGAZINES``. A ``flags_clear`` takes the flag away from a
+    definition that imports it."""
+    named = {
+        key: any(MAGAZINE_FLAG in (c.value or "") for c in ammo.children if c.name.lower() == key)
+        for key in ("flags", "flags_clear")
+    }
+    return named["flags"] and not named["flags_clear"]
+
+
+def _night_vision(theater: theater_files.Theater) -> list[str]:
+    """The gear items whose ``entity`` is the night vision goggles, those of a conditional block (``?nightmap``) too."""
+    found: set[str] = set()
+
+    def walk(node: theater_files.Node) -> None:
+        if (node.leaf("entity") or "").lower() == NIGHT_VISION_ENTITY:
+            found.add(node.name.lower())
+        for child in node.children:
+            walk(child)
+
+    block = theater.root.child("player_gear")
+    if block is not None:
+        walk(block)
+        for item in _section(theater, "player_gear"):
+            walk(item)
+    return sorted(found)
+
+
+def _sounds(definition: theater_files.Node) -> dict[str, str]:
+    """The names of the shot sounds that a weapon, or a ``weapon_mods`` block of it, sets."""
+    block = definition.child("sounds")
+    if block is None:
+        return {}
+    named = {key: block.leaf(key) for key in SHOT_SOUNDS}
+    return {key: name.lower() for key, name in named.items() if name}
+
+
 def table(theater: theater_files.Theater) -> dict[str, Any]:
     """The stat table of `theater`: numbers and names only, see the module docstring."""
     weapons = {}
@@ -448,11 +498,12 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
             "ammo": _name(d, "ammo_clip/ammo_type"),
             "fire_modes": _fire_modes(d),
             "values": values,
+            "sounds": _sounds(d),
         }
     upgrades = {d.name.lower(): _upgrade(d) for d in _section(theater, "weapon_upgrades")}
     used = {w["ammo"] for w in weapons.values()} | {u["ammo_type_override"] for u in upgrades.values()}
     ammo = {
-        d.name.lower(): _keep(_flat(d), _AMMO_KEYS)
+        d.name.lower(): _keep(_flat(d), _AMMO_KEYS) | ({"magazine_fed": 1.0} if _magazine_fed(d) else {})
         for d in _section(theater, "ammo", theater_files.AMMO_CURVES)
         if d.name.lower() in used
     }
@@ -466,12 +517,37 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
         "weapons": weapons,
         "ammo": ammo,
         "gear": {k: v for k, v in gear.items() if v},
+        "night_vision": _night_vision(theater),
         "upgrades": upgrades,
         "player": player,
         SLOTS_KEY: weapon_slots.of_theater(theater),
     }
     check_ranges(doc)
     return doc
+
+
+def check_timings(doc: Mapping[str, Any]) -> None:
+    """Raise `WeaponStatsError` when a gun that fires bullets has no time of its own for a reload, a rack, a draw, a
+    holster or (with no ``rounds_per_minute``) a shot. No gun borrows another's: the times come from the gun's own view
+    model (`mapgen.sim.weapon_timings`) or from a measurement of it."""
+    lacking = []
+    for weapon, entry in sorted(doc["weapons"].items()):
+        if entry["class"] == MELEE_CLASS or entry["type"] != "ballistic":
+            continue
+        played = row(doc, weapon)
+        reload = (
+            ("first_round", "per_round", "finish", "interrupt")
+            if played.round_by_round
+            else ("tactical", "empty", "reload_fire_gap", "empty_fire_gap")
+        )
+        missing = [name for name in ("cycle", "rack", "draw", "holster", *reload) if getattr(played, name) is None]
+        if missing:
+            lacking.append(f"{weapon} ({', '.join(missing)})")
+    if lacking:
+        raise WeaponStatsError(
+            f"no times for {'; '.join(lacking)}: run `python -m mapgen.sim.weapon_timings` with the game's files "
+            "and the gun's view model, or measure the gun"
+        )
 
 
 def table_json(theater: theater_files.Theater) -> bytes:
@@ -554,6 +630,7 @@ class Configured:
     length: float  # what the upgrades add to the length of the gun, in units
     abilities: frozenset[str]
     mods: Mapping[str, Any]  # the weapon values that the upgrades replace (``weapon_mods``)
+    sounds: Mapping[str, str]  # the names of its shot sounds (`SHOT_SOUNDS`)
 
     @property
     def silenced(self) -> bool:
@@ -601,6 +678,7 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
     rates = dict.fromkeys(_RATE_KEYS, 1.0)
     abilities: set[str] = set()
     mods: dict[str, Any] = {}
+    sounds = dict(row.get("sounds", {}))
     for name in upgrades:
         upgrade = doc["upgrades"][name]
         own = upgrade["values"]
@@ -613,6 +691,7 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
         length += float(own.get("length", 0.0))
         mod = upgrade["mods"].get(weapon, {"abilities": (), "values": {}})
         mods.update(mod["values"])
+        sounds.update(mod.get("sounds", {}))
         abilities |= {*upgrade["abilities"], *mod["abilities"]}
         scope = float(upgrade["scope_by_weapon"].get(weapon, own.get("optics_fov_override/fov_wpn_scope", scope)))
         underbarrel = upgrade["attach_weapon"] or underbarrel
@@ -630,6 +709,7 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
         length=length,
         abilities=frozenset(abilities),
         mods=mods,
+        sounds=sounds,
     )
 
 
@@ -710,6 +790,15 @@ def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True
         for name, row_ in MEASURED.items()
     }
     (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)
+    if configured.ammo != doc["weapons"][weapon]["ammo"]:
+        # An ammunition upgrade brings the magazine and the carry limit of its own ammunition.
+        ammo = doc["ammo"].get(str(configured.ammo).lower(), {})
+        fed = magazine_of(
+            ammo,
+            played.magazine,
+            measured_magazine(weapon, _count(doc["weapons"][weapon]["values"], "ammo_clip/magsize_override")),
+        )
+        played = replace(played, magazine=fed, carry=_count(ammo, "carry"))
     if configured.magazine is not None:
         played = replace(played, magazine=configured.magazine)
     rates = configured.rates
@@ -726,7 +815,7 @@ def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True
     played = replace(
         played,
         silenced=configured.silenced,
-        shot_db=next((QUIET_SHOT_DB[u] for u in configured.upgrades if u in QUIET_SHOT_DB), played.shot_db),
+        shot_db=shot_db(configured.sounds, silenced=configured.silenced),
         tracer=tracer_rounds(configured.ammo),
         flashlight=FLASHLIGHT in configured.abilities,
         laser=LASER in configured.abilities,
@@ -1247,6 +1336,9 @@ def main(argv: list[str] | None = None) -> int:
     except WeaponStatsError as error:
         print(error, file=sys.stderr)
         return 1
+    # The table that is played; a table written to another path is only read.
+    if out == TABLE_FILE:
+        check_timings(doc)
     out.write_bytes(_stats_json(doc))
     _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))
     return 0

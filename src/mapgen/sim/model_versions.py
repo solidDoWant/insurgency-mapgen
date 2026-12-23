@@ -19,11 +19,11 @@ from mapgen.hashing import code_only
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 107
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 71
+GUN_VERSION: Final = 72
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 24
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 80
+HIT_MODEL_VERSION: Final = 81
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
@@ -53,6 +53,7 @@ MODEL_SOURCES: Final = {
         "level0guns.py",
         "weapon_stats.json",
         "weapon_timings.json",
+        "item_measurements.json",
         "weapon_slots.json",
         "theater_reads.json",
     ),
@@ -137,6 +138,7 @@ RULE_SOURCES: Final = {
         "launcher_table.json",
         "live_classes.json",
         "weapon_timings.json",
+        "item_measurements.json",
     ],
     "explosives": [
         "directhit",

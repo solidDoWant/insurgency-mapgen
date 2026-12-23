@@ -930,7 +930,8 @@ def test_a_value_outside_its_range_names_the_item_and_the_value(doc: dict[str, A
 
 def test_loading_refuses_a_table_with_a_value_outside_its_range(tmp_path: Path) -> None:
     doc = json.loads(ws.TABLE_FILE.read_text(encoding="utf-8"))
-    doc["weapons"]["weapon_m4a1"]["values"]["ammo_clip/clip_max_rounds"] = 1000.0
+    # The magazine of the m4a1 is that of its ammunition, not its clip size: the gun's own size wins over both.
+    doc["weapons"]["weapon_m4a1"]["values"]["ammo_clip/magsize_override"] = 1000.0
     path = tmp_path / "over.json"
     path.write_bytes(dumps(doc))
     (tmp_path / "over_slots.json").write_bytes(ws.weapon_slots.SLOTS_FILE.read_bytes())
@@ -1136,13 +1137,17 @@ def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(cha
 
 
 def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> None:
-    from mapgen.sim.guns import GUNS, MAGAZINE_SIZES, MEASURED  # noqa: PLC0415
+    from mapgen.sim.guns import GUNS, MEASURED, magazine_of, measured_magazine  # noqa: PLC0415
 
     doc = ws.load()
     assert set(GUNS) == set(MEASURED)
     for weapon, row in GUNS.items():
         values = doc["weapons"][weapon]["values"]
-        assert row.magazine == MAGAZINE_SIZES.get(weapon, int(values["ammo_clip/clip_max_rounds"])), weapon
+        ammo = doc["ammo"][doc["weapons"][weapon]["ammo"].lower()]
+        own = values.get("ammo_clip/magsize_override")
+        clip = int(values["ammo_clip/clip_max_rounds"])
+        own = measured_magazine(weapon, None if own is None else int(own))
+        assert row.magazine == magazine_of(ammo, clip, own), weapon
         assert row.spares == int(values["ammo_clip/clip_default"]), weapon
         assert row.round_by_round == bool(values.get("ballistics/singlereload", 0.0)), weapon
         if "rounds_per_minute" in values and not row.round_by_round:
@@ -1354,3 +1359,25 @@ def test_a_drawn_ksg_starts_with_loose_rounds_from_the_gear_and_can_reload() -> 
     played = ws.gun(doc, ws.configure(doc, "weapon_ksg"))
     # The vest's tubes hold more shells than the ammunition's carry limit allows.
     assert (played.round_by_round, played.magazine, played.spares) == (True, 14, 72)
+
+
+def test_every_gun_of_the_committed_table_has_times_of_its_own() -> None:
+    ws.check_timings(ws.load())
+
+
+def test_a_gun_with_no_times_is_an_error_that_names_it() -> None:
+    table = ws.load()
+    new = {**table["weapons"]["weapon_m4a1"]}
+    with pytest.raises(ws.WeaponStatsError, match=r"weapon_new_gun \(.*tactical"):
+        ws.check_timings({**table, "weapons": {**table["weapons"], "weapon_new_gun": new}})
+
+
+def test_the_magazines_are_the_ones_the_game_fired_and_the_upgrades_bring_their_own() -> None:
+    # An emptied full gun in the game. The ammunition of the glock17 says 15, of the mp40, sterling and c96 30.
+    table = ws.load()
+    fired = {"glock17": 17, "mp40": 32, "sterling": 34, "c96carbine": 20, "enfield": 10, "uzi": 30, "m16a1": 30}
+    assert {w: ws.gun(table, ws.configure(table, f"weapon_{w}")).magazine for w in fired} == fired
+    # M110: 10 rounds, 20 with the AP or HP ammunition (engine check of the magazine after a reload).
+    m110 = "weapon_sandstorm_m110"
+    assert ws.gun(table, ws.configure(table, m110)).magazine == 10
+    assert ws.gun(table, ws.configure(table, m110, ["ammo_ap_m14"])).magazine == 20

@@ -63,17 +63,11 @@ _TYPES: Final = {
     "pistol": "pistol",
 }
 LAUNCHERS: Final = ("weapon_rpg7", "weapon_at4", "weapon_law", "weapon_m79", "weapon_m79_smoke", "weapon_m79_napalm")
-# What no bot can use yet, because levels 1 and 2 have no rule for it: the M79 and the launchers under a gun.
+# What no bot can use yet, because levels 1 and 2 have no rule for it: the M79, and the launchers under a gun (every
+# upgrade with ``attach_weapon``, `_legal_items`).
 # The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when
 # its rule is built. The measured kits of the server's bots keep them: they pay nothing.
-NOT_PLAYED: Final = frozenset(
-    (
-        *(f"weapon_{n}" for n in ("m79", "m79_smoke", "m79_napalm")),
-        *(f"underbarrel_{gun}_{shell}" for gun in ("gp25", "m203", "ugl") for shell in ("he", "smoke")),
-        "underbarrel_m203_incid",
-        "underbarrel_rifle_grenade",
-    )
-)
+NOT_PLAYED: Final = frozenset(f"weapon_{n}" for n in ("m79", "m79_smoke", "m79_napalm"))
 _TOOLS: Final = ("weapon_healthkit", "weapon_defib")
 _ACCESSORY: Final = "accessory"
 _ARMOUR: Final = "armor"
@@ -203,6 +197,8 @@ def _legal_items(pool: Pool, team: str, template: str) -> _Legal:
     doc = pool.classes
 
     def may(kind: str, name: str) -> bool:
+        if kind == "weapon_upgrade" and pool.stats["upgrades"].get(name, {}).get("attach_weapon"):
+            return False
         return name not in NOT_PLAYED and live_classes.may_buy(doc, team, template, kind, name)
 
     guns: dict[str, list[str]] = {"primary": [], "secondary": []}
