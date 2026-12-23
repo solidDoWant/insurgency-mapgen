@@ -160,6 +160,8 @@ def kit_asks(  # noqa: PLR0917
     when the bot is sent to the place where its side resupplies. `core` and `owns` are those of all rounds and `on` (R)
     says which of them begin a second. Also gives what changes in the state of the kits' hook."""
     players = np.asarray(side.players)
+    # A finished round is over for the choice too: a play in one call stops looking at it, so `Level2Env.step` does.
+    on = on & ~core["round_over"]
     own, held = owns[hooks.kits], owns[hooks.holder]
     dead = ~core["alive"][:, players]
     stage = jnp.clip(core["stage"].astype(jnp.int32), 0, inputs["resupply"].shape[0] - 1)
@@ -168,7 +170,7 @@ def kit_asks(  # noqa: PLR0917
     sent = (area == target) & (goal != GOAL_LEAVE) & (target >= 0) & ~dead
     chosen, was_dead, was_sent = (own[f"choice_{n}"][:, players] for n in ("class", "dead", "sent"))
     ask = (chosen < 0) | (dead & ~was_dead) | (sent & ~was_sent)
-    ask &= ~core["round_over"][:, None] & on[:, None]
+    ask &= on[:, None]
     # A bot that the round plays without never spawns, so it takes no squad slot.
     rules = owns[hooks.rules]
     if "present" in rules:

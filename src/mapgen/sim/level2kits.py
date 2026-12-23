@@ -168,7 +168,7 @@ def _logp(logits: Any, choice: Any) -> Any:
     return jnp.take_along_axis(jax.nn.log_softmax(logits), choice[..., None], axis=-1)[..., 0]
 
 
-@partial(jax.jit, static_argnames=("net", "explore"))
+@partial(jax.jit, static_argnames=("net",))
 def choose(  # noqa: PLR0917
     net: KitNet, params: Any, items: Items, x: Any, budget: Any, ask: Any, free: Any, key: Any, explore: Any
 ) -> Chosen:
