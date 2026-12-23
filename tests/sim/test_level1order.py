@@ -10,8 +10,11 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from mapgen.sim import level1order
+from mapgen.sim import level1held, level1order
+from mapgen.sim.areafeatures import FEATURES, AreaFeatures
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level1areas import area_tables
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -22,12 +25,14 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.level1exam import Task, give_orders, group_inputs, task_order
 from mapgen.sim.level1order import (
+    GOALS,
     ROUTE_REJOIN,
+    UTILITY_KINDS,
+    WAYPOINTS,
     GoalOrder,
     HeldOrder,
     OrderError,
     hold_order,
-    next_waypoints,
     shortest_path,
 )
 from mapgen.sim.level1run import settings_of
@@ -48,6 +53,7 @@ from mapgen.sim.ordercontract import (
     UTILITY_SMOKE,
 )
 from mapgen.sim.policy import TeamOrders
+from tests.sim import orders_by_hand
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
 # A straight route of six areas along x, 200 units apart, and two areas off it: 7 lies 600 units off the route and
@@ -75,10 +81,75 @@ def _graph() -> nx.DiGraph[int]:
     return graph
 
 
+def _cache(centers: dict[int, Any], graph: nx.DiGraph[int]) -> AreaFeatures:
+    ids = tuple(sorted(centers))
+    size = len(ids)
+    places = np.array([centers[a] for a in ids], np.float64)
+    return AreaFeatures(ids, places, np.zeros((size, len(FEATURES)), np.float32), graph, np.zeros((size, size), bool))
+
+
+def _rows_of(ids: tuple[int, ...]) -> Any:
+    return lambda asked: np.where(np.isin(asked, ids), np.searchsorted(ids, asked), -1)
+
+
 def _waypoints(route: tuple[int, ...], position: tuple[float, float, float], area: int) -> tuple[int, ...]:
-    centers = {a: np.asarray(c) for a, c in CENTERS.items()}
-    held = HeldOrder(GoalOrder("take", route[-1], route=route), route, 0.0)
-    return next_waypoints(held, np.asarray(position), area, centers, lambda s, t: shortest_path(_graph(), s, t))
+    cache = _cache(CENTERS, _graph())
+    row = _rows_of(tuple(cache.ids))
+    held = level1held.held_rows([[HeldOrder(GoalOrder("take", route[-1], route=route), route, 0.0)]], row)
+    ahead = level1held.waypoints_ahead(
+        area_tables(cache, 4, WAYPOINTS), held, np.asarray([[position]], np.float32), row(np.array([[area]]))
+    )
+    return tuple(cache.ids[int(k)] for k in ahead[0, 0])
+
+
+def test_the_rows_of_many_bots_are_those_of_each_bot_by_hand() -> None:
+    """Random maps, orders and places: the compiled rows against the same rules bot by bot in Python. The lengths of
+    the links are drawn, so no two paths are equally long."""
+    rng, rounds, bots = np.random.default_rng(5), 4, 6
+    off_route = 0
+    for _ in range(6):
+        ids = sorted(int(a) for a in rng.choice(999, 40, replace=False))
+        centers = {a: np.round(rng.uniform(-1500.0, 1500.0, 3)) for a in ids}
+        graph: nx.DiGraph[int] = nx.DiGraph()
+        graph.add_nodes_from(ids)
+        for a in ids:
+            for b in rng.choice(ids, 3):
+                if a != b:
+                    graph.add_edge(a, int(b), distance=float(rng.uniform(50.0, 900.0)))
+        cache, row = _cache(centers, graph), _rows_of(tuple(ids))
+        area = rng.choice(ids, (rounds, bots))
+        held: list[list[HeldOrder | None]] = []
+        for r in range(rounds):
+            line: list[HeldOrder | None] = [None]
+            for i in range(1, bots):
+                goal, throw, *some = (int(a) for a in rng.choice(ids, 6))
+                order = GoalOrder(
+                    None if i == 1 else GOALS[int(rng.integers(len(GOALS)))],
+                    goal,
+                    float(rng.random()),
+                    tuple(some) if i % 2 else (),
+                    (1.0, 2.0, 3.0) if i == 2 else None,
+                    None if i == 3 else UTILITY_KINDS[int(rng.integers(len(UTILITY_KINDS)))],
+                    throw,
+                )
+                line.append(hold_order(order, int(area[r, i]), int(rng.integers(9)) * TICK, graph))
+            held.append(line)
+        near = np.array([[centers[int(a)] for a in line] for line in area])
+        position = np.round(near + rng.uniform(-400.0, 400.0, near.shape)).astype(np.float32)
+        tables = area_tables(cache, 4, WAYPOINTS)
+        rows = level1held.held_rows(held, row)
+        ahead = level1held.waypoints_ahead(tables, rows, position, row(area))
+        got = level1held.order_rows(tables, rows, position, ahead, 20)
+        want = orders_by_hand.order_rows(held, position, area, 20 * TICK, centers=centers, graph=graph)
+        assert got.keys() == want.keys()
+        for name, value in want.items():
+            np.testing.assert_allclose(np.asarray(got[name]), value, atol=1e-3, err_msg=name)
+        for r, i in np.ndindex(rounds, bots):
+            h = held[r][i]
+            if h is not None and h.route:
+                points = np.array([centers[a] for a in h.route])
+                off_route += orders_by_hand._nearest_on_route(position[r, i], points)[1] > ROUTE_REJOIN
+    assert off_route > 10
 
 
 def test_the_waypoints_are_the_next_three_route_areas_ahead_of_the_bot() -> None:

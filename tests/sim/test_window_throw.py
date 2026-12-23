@@ -17,6 +17,7 @@ from mapgen.sim.grenadeenv import ENTITIES, fly, scripted_policy
 from mapgen.sim.jaxexplosives import JaxExplosives
 from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
+from tests.sim.reached import reached_areas
 from tests.sim.test_parity_guard import cases, check
 
 FRAG = list(ENTITIES).index("frag")
@@ -103,9 +104,5 @@ def test_a_throw_that_a_whole_window_stops_short_opens_with_the_window(monkeypat
     assert bool(hook._entry(env.batch, broken, entry)[0])
     # What level 1 tells a bot about its throws follows.
     env._throw_tables = tables
-    env._area_order = [a.id for a in sim.areas]
-    env._area_row = {a.id: i for i, a in enumerate(sim.areas)}
-    source, target = sim.areas[here].id, sim.areas[there].id
     env.batch.state["breaking_taken"] = np.stack([np.asarray(whole["breaking_taken"]), broken["breaking_taken"]])
-    assert target not in env._throw_reach(source, 0)
-    assert target in env._throw_reach(source, 1)
+    assert reached_areas(env, here)[:, there].tolist() == [False, True]

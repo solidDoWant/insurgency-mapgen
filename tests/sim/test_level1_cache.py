@@ -24,6 +24,7 @@ from mapgen.sim.level1heads import (
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.map import SimObjective, SimStage
+from tests.sim.reached import reached_areas
 from tests.sim.test_level1_heads import _choices
 from tests.sim.test_level1env import _config, _region_map, _tables
 
@@ -40,8 +41,9 @@ def _env(cache: bool = True) -> Level1Env:
     config = replace(config, stage=replace(config.stage, features=features))
     plain = _env(cache=False)
     starts = np.unique(plain.batch.area_ids[:, plain._players])
-    reached = set.intersection(*(set(plain._throw_reach(int(a))) for a in starts)) - {int(a) for a in starts}
-    area = next(a for a in plain.sim_map.areas if a.id in reached)
+    row = {a.id: k for k, a in enumerate(plain.sim_map.areas)}
+    reached = np.all([reached_areas(plain, row[int(a)])[0] for a in starts], axis=0)
+    area = next(a for a, ok in zip(plain.sim_map.areas, reached, strict=True) if ok and a.id not in starts)
     stage = SimStage(0, SimObjective("cache", area.center, (area.id,)), None, None)
     # Only the attackers' explosives damage a cache.
     sim = replace(_region_map(), attacking_team=LEARNER_TEAM, stages=(stage,))
