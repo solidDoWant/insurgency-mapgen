@@ -4343,10 +4343,11 @@ class JaxEngagement:
         batch.state["kit_used"] = np.zeros(held.shape, bool)
         batch.state["ammo_estimate"] = state[_GUN + "estimate"].astype(np.float32)
         batch.state["mode_seen"] = np.array(mode_seen(state[_GUN + "fire_mode"], state[_GUN + "changing"]))
-        batch.state["magazine_size"] = np.asarray(self._guns.magazine)[held].astype(np.int32)
+        # Gathers on the device: a catalogue of chosen kits has too many rows to bring back.
+        batch.state["magazine_size"] = np.array(self._guns.magazine[held], np.int32)
         if _GUN + "hand" in state:
             batch.state["best_gun"] = np.array(state[_GUN + "hand"], np.int32)
-            reach = np.zeros(held.shape) if self._guns.melee is None else np.asarray(self._guns.melee)[held, 0]
+            reach = np.zeros(held.shape) if self._guns.melee is None else np.asarray(self._guns.melee[held, 0])
             batch.state["swing_reach"] = reach.astype(np.float32)
         return state
 
@@ -5550,21 +5551,28 @@ class JaxPolicies:
 
     def _gun_facts(self, weapons: Sequence[str | None]) -> None:
         """How far a stock bot hears a shot of each weapon, from where it fires each one from the hip at the place of a
-        lost enemy (NaN for a weapon it does not use that way), and the ranges by which it attacks with each one."""
+        lost enemy (NaN for a weapon it does not use that way), and the ranges by which and how it attacks with each."""
+        self._gun_range, self._gun_suppresses, self._gun_attacks, self._gun_moves = once(
+            weapons, "stock facts", lambda: self._weapon_facts(weapons)
+        )
+
+    @staticmethod
+    def _weapon_facts(weapons: Sequence[str | None]) -> tuple[Any, Any, Any, Any]:
         table = weapon_stats.load()["weapons"]
         classes = [table.get(w or "", {}).get("class") or "" for w in weapons]
         other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
-        self._gun_range = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
-        self._gun_suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
+        reach = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
+        suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
         ranges = fireperception.BOT_ATTACK_RANGES
         # "none" is the row of an empty hand, which fires nothing.
         unknown = sorted({w for w, c in zip(weapons, classes, strict=True) if w and w != "none" and c not in ranges})
         if unknown:
             raise ValueError(f"the game's bots have no attack ranges for {unknown}: their class is not known")
-        self._gun_attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
         # A bot does not attack with a launcher or a knife this way.
         moves = fireperception.BOT_ATTACK_MOVES
-        self._gun_moves = jnp.asarray([moves.get(c, moves["rifle_controlled_fire"]) for c in classes], jnp.float32)
+        moving = jnp.asarray([moves.get(c, moves["rifle_controlled_fire"]) for c in classes], jnp.float32)
+        attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
+        return reach, suppresses, attacks, moving
 
     def refill(self, weapons: Sequence[str]) -> None:
         """The guns of the catalogue changed (`JaxEngagement.refill`)."""
