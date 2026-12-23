@@ -329,7 +329,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
-        "retreat": {"arousal": j.SCARED, "lasts": j.SCARED_LOOK_LASTS, "asked": j.SCARED_LOOK_ASKED},
+        "retreat": {"arousal": j.SCARED, "lasts": j.SCARED_LOOK_LASTS},
         "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK, "seconds": level0recoil.KICK_TIME},
         "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
@@ -835,6 +835,26 @@ def test_a_scared_bot_stays_in_cover_and_attacks_again_once_it_calmed_down() -> 
     _excited(bots, 5.0)
     bots.call(QUIET + 0.3, attacker=4, seen_by=(0,))
     assert (bool(bots.state.scared[0]), bool(bots.state.attacks[0])) == (False, True)
+
+
+def test_a_scared_bot_decides_about_its_fire_only_when_it_asks_for_its_look() -> None:
+    def decisions(level: float) -> list[float]:
+        """The times at which a bot pressed its trigger, once its head was at rest."""
+        bots, times, ends = _Bots(_hold_map(zone=(5,))), [], -np.inf
+        bots.call(QUIET)
+        _excited(bots, level)
+        for i in range(60):
+            bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,))
+            if (end := float(bots.state.burst_end[0])) != ends and i > 30:
+                times.append(i / 10)
+            ends = end
+        return times
+
+    # A bot that attacks decides in each step, and one that is scared every 18 server ticks.
+    assert np.diff(decisions(5.0)) == pytest.approx(0.1)
+    scared = np.diff(decisions(10.0))
+    assert set(scared.round(1)) == {0.2, 0.3}
+    assert scared.mean() == pytest.approx(jaxstock.LOOK_ASKED, abs=0.02)
 
 
 def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
@@ -1577,7 +1597,7 @@ def test_a_look_at_the_same_enemy_is_refused_until_the_head_was_still_for_a_whil
             now = jnp.float32(i / 10)
             still = jnp.full(1, min(turned_at, i / 10), jnp.float32)
             begins, there = jnp.full(1, i == 0), jnp.full(1, i >= 2)
-            tracks_until, sighted = jaxstock._look_again(state, now, still, begins, there)
+            tracks_until, sighted, _ = jaxstock._look_again(state, now, still, begins, there)
             state = state._replace(tracks_until=tracks_until, sighted=sighted, time=now)
             until.append(float(tracks_until[0]))
             on.append(bool(sighted[0]))
@@ -1588,11 +1608,12 @@ def test_a_look_at_the_same_enemy_is_refused_until_the_head_was_still_for_a_whil
     # Asked at 0.28 and 0.56 s it is refused. At 0.84 s the head was still for 0.34 s, so the look goes on from there.
     assert late[:9] == pytest.approx([jaxstock.LOOK_LASTS] * 9)
     assert late[9] == pytest.approx(3 * jaxstock.LOOK_ASKED + jaxstock.LOOK_LASTS)
-    # On a retreat the look is longer and asked for more often, so the head comes to rest before it ends.
-    state = stock_state(1, 2)._replace(tracks_until=jnp.full(1, 1.0), sighted=jnp.ones(1, bool), time=jnp.float32(0.7))
-    no, yes, turned = jnp.zeros(1, bool), jnp.ones(1, bool), jnp.full(1, 0.45)
-    retreats, _ = jaxstock._look_again(state, jnp.float32(0.8), turned, no, yes, yes)
-    assert float(retreats[0]) == pytest.approx(0.75 + jaxstock.SCARED_LOOK_LASTS)
+    # On a retreat the look is longer, so the head comes to rest before it ends.
+    state = stock_state(1, 2)._replace(tracks_until=jnp.full(1, 1.0), sighted=jnp.ones(1, bool), time=jnp.float32(0.8))
+    no, yes, turned = jnp.zeros(1, bool), jnp.ones(1, bool), jnp.full(1, 0.5)
+    retreats, _, asks = jaxstock._look_again(state, jnp.float32(0.9), turned, no, yes, yes)
+    assert bool(asks[0])
+    assert float(retreats[0]) == pytest.approx(3 * jaxstock.LOOK_ASKED + jaxstock.SCARED_LOOK_LASTS)
     # The looks at an enemy follow each other without a gap where the head is still from the start.
     still, _ = ends(-1.0)
     assert all(until > i / 10 for i, until in enumerate(still))

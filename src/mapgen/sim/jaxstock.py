@@ -318,11 +318,12 @@ LOOK_ASKED: Final = 18.0 / 64.0
 # The cosine of the angle to its point below which a head counts as on it.
 LOOK_ON: Final = 0.98
 # A bot in a fight whose arousal is at least `SCARED` goes to cover instead of attacking (`CINSBotCombat::Update`). An
-# attack under way goes on. On the way it fires at an enemy that it sees, with a longer look that it asks for in each of
-# its updates (`CINSBotRetreatToCover::Update`).
+# attack under way goes on. On the way it looks at an enemy that it sees, with a longer look, and only in that moment
+# does it decide whether it fires. A timer of 0.25 s holds both, so with a think every 6th tick it is every 18th tick
+# again (`CINSBotRetreatToCover::Update`). A bot that attacks decides in each of its updates
+# (`CINSBotAttackInPlace::Update`).
 SCARED: Final = 8.0
 SCARED_LOOK_LASTS: Final = 1.0
-SCARED_LOOK_ASKED: Final = 6.0 / 64.0
 # The head turns at most this many degrees a second in a fight and out of one, times the factor of its arousal
 # (`CINSBotBody::GetMaxHeadAngularVelocity` at normal difficulty; `mapgen.sim.jaxmotor.bot_head_limit`). In the game's
 # runs it turned 23.0 degrees in each of up to six server ticks in a row: 920 times our servers' 1.6.
@@ -1226,19 +1227,19 @@ def _cosine(apart: Any) -> Any:
 
 def _look_again(  # noqa: PLR0917 - the pieces of one call
     state: StockState, now: Any, still: Any, begins: Any, on_point: Any, scared: Any = False
-) -> tuple[Any, Any]:
-    """When the look of each bot at its target ends, and whether its head was once on the point it follows. `begins`:
-    the first look at a target, which is never refused; `still`: when the head last turned fast; `scared`: whether
-    the bot retreats, with the look of a retreat."""
+) -> tuple[Any, Any, Any]:
+    """When the look of each bot at its target ends, whether its head was once on the point it follows, and whether it
+    asked for a look in this step. `begins`: the first look at a target, which is never refused; `still`: when the head
+    last turned fast; `scared`: whether the bot retreats, with the look of a retreat."""
     lasts = jnp.where(scared, SCARED_LOOK_LASTS, LOOK_LASTS)
-    every = jnp.where(scared, SCARED_LOOK_ASKED, LOOK_ASKED)
-    # The last look granted began at `start`. The bot has asked again every `every` seconds since.
+    # The last look granted began at `start`. The bot has asked again every `LOOK_ASKED` seconds since.
     start = state.tracks_until - lasts
-    asked = jnp.floor((now - start + _SLACK) / every)
-    asks_at = start + every * asked
-    granted = (asked >= 1.0) & (asks_at > state.time + _SLACK) & (asks_at - still >= LOOK_SETTLES - _SLACK)
+    asked = jnp.floor((now - start + _SLACK) / LOOK_ASKED)
+    asks_at = start + LOOK_ASKED * asked
+    asks = (asked >= 1.0) & (asks_at > state.time + _SLACK)
+    granted = asks & (asks_at - still >= LOOK_SETTLES - _SLACK)
     until = jnp.where(begins, now + lasts, jnp.where(granted, asks_at + lasts, state.tracks_until))
-    return until, on_point | (state.sighted & ~begins)
+    return until, on_point | (state.sighted & ~begins), asks | begins
 
 
 def _turn_head(  # noqa: PLR0917 - the pieces of one call
@@ -1257,9 +1258,9 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     passed: Any,
     draw: Any,
     scared: Any,
-) -> tuple[_Head, Any, Any, tuple[Any, Any]]:
+) -> tuple[_Head, Any, Any, tuple[Any, Any], Any]:
     """How the head of each bot follows its target `who`, how many degrees its order leads off that target (P x 2),
-    where the point it is on lies from the target (P x 3, without the aim error), and the two fields of `_look_again`.
+    where the point it is on lies from the target (P x 3, without the aim error), and what `_look_again` says.
     `begins`: a first look at the target; `goal`: the aim error of the point the bot wants to aim at."""
     now, line = obs.time, obs.positions[who] - obs.positions[obs.players]
     distance, stance = jnp.linalg.norm(line, axis=1), facts.agent_stance[who]
@@ -1278,7 +1279,7 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     kick = 0.0 if facts.aim_punch is None else facts.aim_punch
     beside = _apart(look, straight) - aim_error(distance, stance, off, turn) - _apart(bearings(line + gap), straight)
     on_point = _cosine(beside.at[:, 1].add(kick)) > LOOK_ON
-    tracks_until, sighted = _look_again(state, now, still, begins, on_point, scared)
+    tracks_until, sighted, asks = _look_again(state, now, still, begins, on_point, scared)
     # A bot without a motor has no head that stops.
     follows = jnp.where(driven & sighted, jnp.clip(tracks_until - now, 0.0, passed), passed)
     head, ahead = _follow(state, settings, now, follows, aware, off, gap, wanted, draw)
@@ -1288,7 +1289,7 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     # Nor does a bot whose look has ended turn back what the kicks of its gun turned.
     climb = 0.0 if facts.view_climb is None else facts.view_climb
     error = jnp.where(stopped[:, None], _apart(look, straight).at[:, 1].add(climb), error)
-    return head, error, ahead, (tracks_until, sighted)
+    return head, error, ahead, (tracks_until, sighted), asks
 
 
 def _shoot(  # noqa: PLR0917 - the pieces of one call
@@ -1338,7 +1339,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
     goal = aim_error(distance, stance, wanted, turn)
     begins = aware & (new | ~state.aware)
-    head, error, ahead, track = _turn_head(
+    head, error, ahead, track, asks = _turn_head(
         obs, facts, state, settings, who, begins, aware, still, wanted, goal, turn, look, passed, draws[:, 2], scared
     )
     # The game asks for all of this in one update: the attack delay is over, the head has been still for long enough and
@@ -1355,6 +1356,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
         & (now - since >= first_shot_delay(settings, distance, ranges) - _SLACK)
         & (steady_for >= steady_seconds(distance) - _SLACK)
         & (wide <= aim_tolerance(distance, seen_for, steady_for))
+        & (asks | ~scared)
     )
     length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
     burst_end = jnp.where(good, now + length, state.burst_end)
