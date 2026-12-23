@@ -140,7 +140,7 @@ from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField, drop_damage
-from mapgen.sim.jaxbullets import BulletHits, Hits
+from mapgen.sim.jaxbullets import BulletHits, Hits, once
 from mapgen.sim.jaxdrops import (
     GUN_SLOTS,
     ITEM,
@@ -457,6 +457,22 @@ def _is_input(value: Any) -> bool:
 def _is_device_tree(value: Any) -> bool:
     leaves = jax.tree_util.tree_leaves(value)
     return bool(leaves) and all(isinstance(leaf, jax.Array) for leaf in leaves)
+
+
+def _weapons_of(table: KitTable) -> tuple[str, ...]:
+    """The weapon of each row of the catalogue of `table`."""
+
+    def made() -> tuple[str, ...]:
+        return tuple(gun.weapon for gun in table.names)
+
+    found: tuple[str, ...] = once(table.names, "weapons", made)
+    return found
+
+
+def _catalogue_guns(table: KitTable) -> GunTables:
+    """The device tables of the guns of `table`; one set for every batch of a catalogue that they share."""
+    found: GunTables = once(table.names, "gun tables", lambda: gun_tables(table.guns))
+    return found
 
 
 def _device_inputs(owner: object) -> dict[str, Any]:
@@ -4046,7 +4062,7 @@ class JaxEngagement:
         self.held_weapons = self.weapons if held_weapons is None else tuple(held_weapons)
         # The weapon of each row of the gun catalogue; nothing without bullet damage.
         self.gun_names: tuple[str, ...] = (
-            tuple(gun.weapon for gun in kit_table.names)
+            _weapons_of(kit_table)
             if kit_table is not None
             else (*(bullet_weapons or ()), *(name for name in secondary_weapons or () if name is not None))
         )
@@ -4072,7 +4088,7 @@ class JaxEngagement:
         self._guns = (
             None
             if self.guns is None
-            else gun_tables(kit_table.guns)
+            else _catalogue_guns(kit_table)
             if kit_table is not None
             else gun_tables(self.guns + self.kits + tuple(g for g in self.secondaries or () if g is not None))
         )
@@ -4085,8 +4101,12 @@ class JaxEngagement:
 
     def _sights_table(self) -> Any:
         """The seconds to raise and to lower the sights of each gun of the catalogue."""
-        aimed = [sights_of(name) for name in self.gun_names]
-        return jnp.asarray([(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32)
+
+        def made() -> Any:
+            aimed = [sights_of(name) for name in self.gun_names]
+            return jnp.asarray([(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32)
+
+        return made() if self.kit_table is None else once(self.kit_table.names, "sights", made)
 
     def refill(self, table: KitTable, rows: Sequence[int]) -> None:
         """Plays `table`, which holds the catalogue of the old kit table with new guns in `rows` (`kit_table.write`). A
@@ -4095,8 +4115,8 @@ class JaxEngagement:
         old, self.kit_table = self.kit_table, table
         if old is None or self._guns is None or self._bullets is None:
             raise ValueError("only an engagement with drawn kits takes other ones")
-        self.gun_names = tuple(gun.weapon for gun in table.names)
-        self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
+        self.gun_names = _weapons_of(table)
+        self._carry = self._slots_array()
         self._sights_seconds = self._sights_table()
         grown = len(old.guns) != len(table.guns)
         if not grown and not len(rows):
@@ -4132,10 +4152,12 @@ class JaxEngagement:
         if kit_table is not None:
             return BulletHits(
                 ("",) * len(self.weapons),
-                [float(g.played_cycle or 0.0) for g in kit_table.guns],
+                once(kit_table.names, "cycles", lambda: [float(g.played_cycle or 0.0) for g in kit_table.guns]),
                 theater=theater,
                 suppression=suppression,
-                pellet_slots=[kit_table.most_pellets()] * len(self.weapons) if self.drops else kit_table.pellet_slots(),
+                pellet_slots=[once(kit_table.names, "pellets", kit_table.most_pellets)] * len(self.weapons)
+                if self.drops or kit_table.padded
+                else kit_table.pellet_slots(),
                 rows=kit_table.bullets,
             )
         if bullet_weapons is not None:
@@ -4226,7 +4248,7 @@ class JaxEngagement:
             ("could_see", batch.size(count_areas)),
             lambda: batch.padded(could_see(batch.sim_map.visibility, packed), False, (0, 1)),
         )
-        self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
+        self._carry = self._slots_array()
         zone, self._side = spawn_zone_table(batch)
         attacks = np.asarray(batch.team) == batch.sim_map.attacking_team
         # An attacker's own zone in each stage; the bots of the other team drop everything everywhere.
@@ -4490,6 +4512,12 @@ class JaxEngagement:
             core = {**core, "explosive_count": kept + gained, "grenade_gain": kept + gained - nades}
         return core, {**after, **items, **{_GUN + k: v for k, v in g.items()}}
 
+    def _slots_array(self) -> Any:
+        def made() -> Any:
+            return jnp.asarray(self._gun_slots(), jnp.int32)
+
+        return made() if self.kit_table is None else once(self.kit_table.names, "slots", made)
+
     def _gun_slots(self) -> list[int]:
         """The slot of each catalogue row."""
         if self.kit_table is not None:
@@ -4746,7 +4774,8 @@ class JaxEngagement:
             return None, None
         if not guns:
             raise ValueError("the aim punch needs guns and `bullet_weapons`")
-        return jnp.asarray(np.asarray(aim_punch, bool)), JaxEngagement._gun_recoils(guns)
+        recoils = once(guns, "bot recoils", lambda: JaxEngagement._gun_recoils(guns))
+        return jnp.asarray(np.asarray(aim_punch, bool)), recoils
 
     @staticmethod
     def _gun_recoils(guns: Sequence[str]) -> Any:

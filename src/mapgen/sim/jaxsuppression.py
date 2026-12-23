@@ -109,7 +109,9 @@ class Suppression:
     """The suppression values of one batch: each agent's ammo increment (A) and the player's resistance. `increments`
     gives the increments of the rows instead of the ones `weapons` have in the theater values."""
 
-    def __init__(self, weapons: Sequence[str], theater: str = "tug", increments: Sequence[float] | None = None) -> None:
+    def __init__(
+        self, weapons: Sequence[str], theater: str = "tug", increments: Sequence[float] | Any | None = None
+    ) -> None:
         values = theater_values.load()
         if increments is None:
             increments = [_cells(values, "weapon_ammo", w, theater).get("suppressionincrement", 0.0) for w in weapons]

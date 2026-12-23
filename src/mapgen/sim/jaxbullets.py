@@ -14,7 +14,7 @@ a tick keep their bytes.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
@@ -43,6 +43,27 @@ ORDER_PASSES: Final = 4
 DEFAULT_AIM: Final = "chest"
 # The most bodies one round is tested against: the target and the bodies nearest to its line.
 MAX_BODIES: Final = 4
+
+
+# What is worked out from the rows of a catalogue that all batches of a process share (`mapgen.sim.kit_device.build`),
+# by the id of the tuple it is worked out from. Each entry holds that tuple, so its id names nothing else.
+_SHARED: Final[dict[int, tuple[object, dict[str, Any]]]] = {}
+
+
+def share(rows: object) -> None:
+    """Keep what `once` works out from `rows`, which never change and are the same object in many batches."""
+    _SHARED.setdefault(id(rows), (rows, {}))
+
+
+def once(rows: object, name: str, make: Callable[[], Any]) -> Any:
+    """`make()`; for `rows` that are shared, worked out once and then the same object for every batch."""
+    held = _SHARED.get(id(rows))
+    if held is None:
+        return make()
+    found = held[1]
+    if name not in found:
+        found[name] = make()
+    return found[name]
 
 
 @dataclass(frozen=True)
@@ -113,10 +134,9 @@ class BulletHits:
         f = jnp.float32
         self.cells = jnp.asarray(hit_map.cells)
         self.left, self.bottom, self.step = hit_map.left, hit_map.bottom, hit_map.step
-        self.distances = jnp.asarray(table.distances, f)
-        self.damages = jnp.asarray(table.damages, f)
-        self.factors = jnp.asarray(table.factors, f)
-        self.max_ranges = jnp.asarray(table.max_ranges, jnp.float32)
+        # The rows of a catalogue that batches share are on the device once (`kit_table.once`).
+        for name in ("distances", "damages", "factors", "max_ranges"):
+            setattr(self, name, once(rows, name, lambda name=name: jnp.asarray(getattr(table, name), jnp.float32)))
         # The aim point of each hit group in each stance of each view (V * S x G x 2: across and up), NaN where a
         # stance has none of it: a shooter then aims at the chest.
         points = np.full((len(hit_map.cells), len(bullet_damage.HIT_GROUPS), 2), np.nan)
@@ -134,11 +154,16 @@ class BulletHits:
         # The suppression switch: the eye of each stance is the middle of its head group, as the hit map has it.
         self.suppression: jaxsuppression.Suppression | None = None
         if suppression:
-            self.suppression = jaxsuppression.Suppression(names, theater, None if rows is None else rows.suppression)
+            rise = None if rows is None else once(rows, "rise", lambda: jnp.asarray(rows.suppression, jnp.float32))
+            self.suppression = jaxsuppression.Suppression(names, theater, rise)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
         # A round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
         pierce = bullet_pierce.pierce_table(names, theater) if rows is None else rows.pierce
-        self.pierce = {k: jnp.asarray(getattr(pierce, k), f) for k in ("power_x", "power_y", "scale_x", "scale_y")}
+        self.pierce = once(
+            rows,
+            "pierce",
+            lambda: {k: jnp.asarray(getattr(pierce, k), f) for k in ("power_x", "power_y", "scale_x", "scale_y")},
+        )
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.

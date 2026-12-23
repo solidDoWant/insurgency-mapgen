@@ -1,8 +1,8 @@
 """The gun catalogue of chosen kits as tables on the device, and the kit that a cart is.
 
-`extend` puts every row of `mapgen.sim.kit_catalogue` behind those of a drawn kit table, so the guns of the engagement
-are fixed for every choice. `kit_of` then gives what `mapgen.sim.kit_table.table` gives for `Shop.kit`: a `Worn`, the
-kit of one bot as values of its own, without a row of a kit table.
+The catalogue of the engagement is every row of `mapgen.sim.kit_catalogue`, so its guns are fixed for every choice and
+the same for every batch of a process. `kit_of` then gives what `mapgen.sim.kit_table.table` gives for `Shop.kit`: a
+`Worn`, the kit of one bot as values of its own, without a row of a kit table.
 """
 
 from __future__ import annotations
@@ -26,10 +26,8 @@ from mapgen.sim import (
     weapon_stats,
     weightmotion,
 )
-from mapgen.sim.bullet_hits import DamageTable
-from mapgen.sim.bullet_pierce import PierceTable
 from mapgen.sim.explosive_use import ALL_KINDS
-from mapgen.sim.jaxbullets import BulletRows
+from mapgen.sim.jaxbullets import share
 from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun
 from mapgen.sim.kit_items import Cart, Items, Shop
@@ -108,8 +106,9 @@ def _whole(value: float, what: str) -> int:
     return int(value)
 
 
-def _extended(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue) -> tuple[KitTable, dict[str, int]]:
-    """`drawn` with a row for each of `catalogue` and then one for each knife. Returns the knives' rows by name."""
+def _catalogue_table(shop: Shop, catalogue: kit_catalogue.Catalogue) -> tuple[KitTable, dict[str, int]]:
+    """A kit table without kits whose catalogue is the empty hand, a row for each of `catalogue`, one for each knife and
+    the filler that `kit_table.padded` puts first. Returns it and the knives' rows by name."""
     pool = shop.pool
     knives = sorted(
         {
@@ -119,39 +118,107 @@ def _extended(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue) -
             if pool.slots["weapons"].get(name, {}).get("slot") == weapon_slots.MELEE_SLOT
         }
     )
+    none = np.zeros((1, 1, 1), np.int32)
+    empty = kit_table.table(pool, [], none[:0], none[0, :0])  # the empty hand alone
     more = [*catalogue.rows]
     at = {}
     for name in knives:
         gun, ammo = kit_table._played(pool, DrawnGun(name), 0)
-        at[name] = len(drawn.guns) + len(more)
+        at[name] = 1 + len(more)
         more.append((gun, ammo, DrawnGun(name)))
-    guns = [gun for gun, _, _ in more]
-    carried = max((g.spares or 0 for g in guns if not g.round_by_round), default=0)
-    if carried > kit_table.MOST_MAGAZINES or max(g.pellets for g in guns) > drawn.most_pellets():
-        raise ValueError(f"a catalogue gun has {carried} magazines or more pellets than the drawn table allows")
-    ammo = [a for _, a, _ in more]
-    new = kit_table.bullet_rows(pool.stats, ammo, [g.cutoff for g in guns])
-    old = drawn.bullets
-
-    def joined(kind: Any, a: Any, b: Any) -> Any:
-        return kind(*(np.concatenate([getattr(a, f), getattr(b, f)]) for f in kind.__dataclass_fields__))
-
-    slots = [kit_table._LIST_SLOTS.index(weapon_slots.slot_of(pool.slots, d.weapon)) for _, _, d in more]
+    carried = max((g.spares or 0 for g, _, _ in more if not g.round_by_round), default=0)
+    pellets = max(weapon_stats.pellets_of(pool.stats, name) for name in pool.stats["ammo"])
+    if carried > kit_table.MOST_MAGAZINES or max(g.pellets for g, _, _ in more) > pellets:
+        raise ValueError(f"a catalogue gun has {carried} magazines or more pellets than any ammunition")
+    # What `kit_table.padded` adds: the largest counts and the shortest cycle of any gun.
+    largest = replace(
+        kit_table.EMPTY_HAND,
+        magazine=1,
+        spares=kit_table.MOST_MAGAZINES,
+        pellets=pellets,
+        cycle=kit_table.fastest_cycle(),
+    )
+    more.append((largest, empty.ammo[0], empty.names[0]))
+    guns = (*empty.guns, *(gun for gun, _, _ in more))
+    ammo = (*empty.ammo, *(a for _, a, _ in more))
+    names = (*empty.names, *(d for _, _, d in more))
+    slots = [
+        -1
+        if d.weapon == kit_values.NO_WEAPON
+        else kit_table._LIST_SLOTS.index(weapon_slots.slot_of(pool.slots, d.weapon))
+        for d in names
+    ]
     return (
         replace(
-            drawn,
-            guns=(*drawn.guns, *guns),
-            names=(*drawn.names, *(d for _, _, d in more)),
-            ammo=(*drawn.ammo, *ammo),
-            bullets=BulletRows(
-                damage=joined(DamageTable, old.damage, new.damage),
-                pierce=joined(PierceTable, old.pierce, new.pierce),
-                suppression=(*old.suppression, *new.suppression),
-            ),
-            slots=np.concatenate([drawn.slots, np.asarray(slots, np.int32)]),
+            empty,
+            guns=guns,
+            names=names,
+            ammo=ammo,
+            bullets=kit_table.bullet_rows(pool.stats, ammo, [g.cutoff for g in guns]),
+            slots=np.asarray(slots, np.int32),
+            padded=True,
         ),
         at,
     )
+
+
+@dataclass(frozen=True)
+class _Shared:
+    """What no kit table changes: built once in a process."""
+
+    table: KitTable
+    tables: KitTables
+    at: dict[tuple[str, str, str], int]  # the row of a gun, by its weapon, its values and its ammunition
+
+
+_shared: dict[tuple[object, ...], _Shared] = {}
+
+
+def _build_shared(shop: Shop, catalogue: kit_catalogue.Catalogue) -> _Shared:
+    pool = shop.pool
+    guns = kit_catalogue.Guns(shop)
+    table, knives = _catalogue_table(shop, catalogue)
+    fields = _gun_tables(guns, catalogue, 1) | _item_tables(shop, guns.names)
+    order = live_classes.names(pool.classes)
+    knife = np.full(len(shop.classes), -1, np.int32)
+    for c, (team, template) in enumerate(shop.classes):
+        tools = pool.legal(team, template).tools
+        knife[c] = next((knives[t] for t in tools if t in knives), -1)
+    fields["knife"] = knife
+    fields["class_index"] = np.asarray([order.index(template) for _, template in shop.classes], np.int32)
+    fields["played"] = np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True))
+    at: dict[tuple[str, str, str], int] = {}
+    # All but the filler at the end.
+    for row in range(len(table.guns) - 1):
+        at.setdefault((table.names[row].weapon, repr(table.guns[row]), table.ammo[row]), row)
+    share(table.names)
+    share(table.bullets)
+    return _Shared(table, KitTables(**{name: jnp.asarray(value) for name, value in fields.items()}), at)
+
+
+def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None = None) -> DeviceCatalogue:
+    """The engagement table and the kit tables for `drawn` kits and every chosen one. The catalogue of the theater, its
+    device tables and its rows are the same objects for every `drawn`; only the kits of the returned table are those of
+    `drawn`, with their guns as rows of the catalogue."""
+    pool = shop.pool
+    catalogue = kit_catalogue.live() if catalogue is None else catalogue
+    key = (catalogue.theater, id(catalogue), shop.names, shop.upgrades, shop.classes)
+    shared = _shared.get(key)
+    if shared is None:
+        if catalogue.theater != kit_catalogue.theater_hash(pool):
+            raise ValueError("the gun catalogue is of another theater")
+        shared = _shared[key] = _build_shared(shop, catalogue)
+    rows = np.empty(len(drawn.guns), np.int32)
+    held = np.unique(drawn.kit_guns[drawn.kit_guns >= 0])
+    rows.fill(-1)
+    for row in held:
+        name, gun, ammo = drawn.names[row].weapon, repr(drawn.guns[row]), drawn.ammo[row]
+        if (name, gun, ammo) not in shared.at:
+            raise ValueError(f"the gun catalogue has no row for the drawn gun {drawn.names[row]}")
+        rows[row] = shared.at[name, gun, ammo]
+    kit_guns = np.where(drawn.kit_guns >= 0, rows[np.maximum(drawn.kit_guns, 0)], -1).astype(np.int32)
+    own = {f: getattr(drawn, f) for f in (*kit_table._KIT_FIELDS, "lives", "budgets")}
+    return DeviceCatalogue(replace(shared.table, **own | {"kit_guns": kit_guns}), shared.tables)
 
 
 class _Sets:
@@ -240,7 +307,7 @@ def _gun_tables(
     }
 
 
-def _item_tables(shop: Shop, drawn: KitTable, guns: Sequence[str]) -> dict[str, np.ndarray[Any, Any]]:
+def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, Any]]:
     """The fields of `KitTables` that are by fixed item, and the weights. `guns` names the guns of the shop."""
     pool = shop.pool
     u_count, n = len(shop.upgrades), len(shop.names)
@@ -279,7 +346,8 @@ def _item_tables(shop: Shop, drawn: KitTable, guns: Sequence[str]) -> dict[str, 
     armour = np.asarray(
         [kit_table.armour_factors(pool, g) for g in ([], *([shop.names[i]] for i in plated))], np.float32
     )
-    armour_class = kit_table.armour_classes(replace(drawn, armour=armour))
+    none = np.zeros((1, 1, 1), np.int32)
+    armour_class = kit_table.armour_classes(replace(kit_table.table(pool, [], none[:0], none[0, :0]), armour=armour))
     change = np.asarray(shop.items.change)[:, [WEAPON_SLOTS.index(s) for s in _HELD_SLOTS]]
     # No kit weighs more than every place filled with the heaviest thing.
     heaviest = (
@@ -303,26 +371,6 @@ def _item_tables(shop: Shop, drawn: KitTable, guns: Sequence[str]) -> dict[str, 
         "motion": motion,
         "change": change,
     }
-
-
-def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None = None) -> DeviceCatalogue:
-    """The engagement table and the kit tables for `drawn` kits and every chosen one."""
-    pool = shop.pool
-    catalogue = kit_catalogue.live() if catalogue is None else catalogue
-    if catalogue.theater != kit_catalogue.theater_hash(pool):
-        raise ValueError("the gun catalogue is of another theater")
-    guns = kit_catalogue.Guns(shop)
-    table, knives = _extended(shop, drawn, catalogue)
-    fields = _gun_tables(guns, catalogue, len(drawn.guns)) | _item_tables(shop, drawn, guns.names)
-    order = live_classes.names(pool.classes)
-    knife = np.full(len(shop.classes), -1, np.int32)
-    for c, (team, template) in enumerate(shop.classes):
-        tools = pool.legal(team, template).tools
-        knife[c] = next((knives[t] for t in tools if t in knives), -1)
-    fields["knife"] = knife
-    fields["class_index"] = np.asarray([order.index(template) for _, template in shop.classes], np.int32)
-    fields["played"] = np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True))
-    return DeviceCatalogue(table, KitTables(**{name: jnp.asarray(value) for name, value in fields.items()}))
 
 
 def cart_of(items: Items, klass: Any, budget: Any, choices: Any) -> Cart:

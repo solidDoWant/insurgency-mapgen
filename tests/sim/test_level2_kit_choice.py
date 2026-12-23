@@ -10,7 +10,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_draw, kit_table, level2exam
+from mapgen.sim import kit_device, kit_draw, kit_table, level2exam
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbatch import _device_inputs
 from mapgen.sim.level2commanders import SECOND_TICKS, play_whole
@@ -298,6 +298,37 @@ def _states(env: Level2Env) -> dict[str, np.ndarray[Any, Any]]:
     batch = env.batch
     states = {"core": batch.state, **{f"hook{i}": own for i, own in enumerate(batch.hook_state)}}
     return {f"{at}.{name}": np.asarray(own[name]) for at, own in states.items() for name in own}
+
+
+def test_the_catalogue_is_one_for_all_environments() -> None:
+    """One copy of it on the device for a process: its size costs a further environment nothing."""
+    one, two = _env(), Level2Env(_sim(), CONFIG, 5, explosive_tables=_tables())
+    assert one.kits is not None
+    assert two.kits is not None
+    assert one.shop is not None
+    # The kits are each environment's own, and their guns are rows of the shared catalogue.
+    assert one.kits.kits != two.kits.kits
+    assert one.kits.names is two.kits.names
+    assert one.kits.bullets is two.kits.bullets
+    assert one.kit_inputs()["tables"] is two.kit_inputs()["tables"]
+    held = [[_device_inputs(owner) for owner in env.batch._owners()] for env in (one, two)]
+    rows = len(one.kits.guns)
+    shared = own = 0
+    for a, b in zip(*held, strict=True):
+        for name in a:
+            for x, y in zip(jax.tree.leaves(a[name]), jax.tree.leaves(b[name]), strict=True):
+                if np.ndim(x) and len(x) == rows:
+                    shared, own = shared + (x is y), own + (x is not y)
+    assert shared > 30
+    assert not own
+    # Every gun that either side's classes can be dealt has its row.
+    for seed in range(12):
+        drawn = kit_table.plan(one.shop.pool, seed, 2, (0, 0, 1, 1), stock_sides=(1,))
+        table = kit_device.build(one.shop, drawn).table
+        for old, new in zip(drawn.kit_guns.ravel(), table.kit_guns.ravel(), strict=True):
+            assert (old < 0) == (new < 0)
+            if old >= 0:
+                assert (drawn.names[old].weapon, drawn.guns[old]) == (table.names[new].weapon, table.guns[new])
 
 
 @pytest.mark.parametrize("head", [False, True], ids=["always the same", "the network"])

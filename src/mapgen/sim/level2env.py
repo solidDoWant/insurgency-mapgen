@@ -69,6 +69,7 @@ from mapgen.sim.jaxbatch import (
     device_tree,
     peek,
 )
+from mapgen.sim.jaxbullets import once
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKitChange, JaxKits
 from mapgen.sim.jaxlayered import (
@@ -1494,17 +1495,21 @@ class Level2Env:
 
     def _read_kits(self) -> None:
         """What the kit reports tell of each gun and each kit."""
-        names = self.weapons if self.kits is None else [gun.weapon for gun in self.kits.names]
+        kits = self.kits
+
+        def classes() -> Any:
+            names = self.weapons if kits is None else [gun.weapon for gun in kits.names]
+            found = [ENGAGEMENT_CLASSES.index(c) if (c := engagement_class(w)) else -1 for w in names]
+            return jnp.asarray(np.asarray(found), jnp.int32)
+
         # The class of each bot's gun, or of each row of the drawn guns; -1 for a gun with none.
-        self._engagement = np.asarray(
-            [ENGAGEMENT_CLASSES.index(c) if (c := engagement_class(w)) else -1 for w in names]
-        )
+        self._engagement = classes() if kits is None else once(kits.names, "engagement classes", classes)
         self._kit_armour = None if self.kits is None else kit_table.armour_classes(self.kits)
 
     def _kit_classes(self) -> KitClasses:
         """What the kit reports tell of each gun and each kit."""
         armour = None if self._kit_armour is None else np.asarray(self._kit_armour, np.int32)
-        return KitClasses(np.asarray(self._engagement, np.int32), armour)
+        return KitClasses(self._engagement, armour)
 
     def _arm(self, agents: Sequence[AgentSpec]) -> Sequence[Gun] | None:
         """Deal the drawn kits, and build the kit blocks that the commander reads. Returns the fixed gun of each bot, or
