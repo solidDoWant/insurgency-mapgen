@@ -2157,9 +2157,18 @@ def test_the_batch_tells_a_stock_bot_that_its_walk_goes_on_with_a_jump() -> None
     links = jump_edges(replace(sim, edges=jumps))
     edge = np.array([[0, 2, -1, -1]])  # the walk of row 0: from the first area by edge 0, from the second by edge 2
     assert links.nonzero()[0].tolist() == [2]
-    batch: Any = SimpleNamespace(_jump=jnp.asarray(links), next_edge=lambda walk, area: jnp.asarray(edge)[walk, area])
+    order = {area.id: i for i, area in enumerate(sim.areas)}
+    source = jnp.asarray([order[e.source] for e in sim.edges])
+    batch: Any = SimpleNamespace(
+        _jump=jnp.asarray(links), _source=source, next_edge=lambda walk, area: jnp.asarray(edge)[walk, area]
+    )
+    batch.walk_edge = lambda *args: JaxBatch.walk_edge(batch, *args)
     core = {"walk": jnp.asarray([0, 0, 0, -1]), "area_index": jnp.asarray([0, 1, 2, 1])}
     assert JaxPolicies._leaps(batch, core).tolist() == [False, True, False, False]
+    # A path of its own that leaves the second area by another edge has no jump there.
+    (back,) = (i for i, e in enumerate(sim.edges) if (e.source, e.target) == (2, 1))
+    core["path_edges"] = jnp.asarray([[-1, -1], [-1, back], [-1, -1], [-1, -1]])
+    assert not JaxPolicies._leaps(batch, core).any()
 
 
 def _low(mode: int, *, later: bool = True, low: int = 0, arousal: float = 0.0, **facts: Any) -> tuple[int, int]:
