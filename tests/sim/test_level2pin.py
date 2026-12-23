@@ -173,16 +173,32 @@ def test_a_level2_run_refuses_a_wrong_hash_before_it_plays(tmp_path: Path) -> No
     assert refused["level1"]["reason"] == "the file differs from the pinned sha256"
 
 
-def test_a_level2_run_records_a_checked_checkpoint_and_stops_because_no_network_is_read_yet(tmp_path: Path) -> None:
+def test_a_level2_run_records_a_checked_checkpoint_and_gives_it_to_every_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     spec = _level1(tmp_path)
     config = tmp_path / "config.yaml"
     config.write_text(
-        f"curriculum: level2\nlevel2:\n  level1:\n    path: {spec.path}\n    sha256: {spec.sha256}\n", encoding="utf-8"
+        "curriculum: level2\nlevel2_train_maps: [a.json]\nlevel2_holdout_maps: [b.json]\n"
+        f"level2:\n  choose_kits: false\n  level1:\n    path: {spec.path}\n    sha256: {spec.sha256}\n",
+        encoding="utf-8",
     )
     run = tmp_path / "run"
-    with pytest.raises(Level2PinError, match="no function reads"):
+
+    class StartedError(Exception):
+        """The run has its stages and would play now."""
+
+    def start(run_dir: Path, environments: dict[str, Any], **_: Any) -> None:
+        # The record is there before anything plays.
+        record = json.loads((run_dir / "run.json").read_text())["level1"]
+        assert (record["check"], record["sha256"]) == ("ok", spec.sha256)
+        assert environments
+        assert {stage.env.lower for stage in environments.values()} == {LowerLevels(level1=spec)}
+        raise StartedError
+
+    monkeypatch.setattr(curriculum_run, "CurriculumTrainer", start)
+    with pytest.raises(StartedError):
         curriculum_run.train_curriculum(run, config=config)
-    assert json.loads((run / "run.json").read_text())["level1"]["sha256"] == spec.sha256
 
 
 def test_each_refusal_carries_its_record_for_run_json(tmp_path: Path) -> None:
@@ -354,8 +370,8 @@ def _before_the_launcher_choice(document: dict[str, Any]) -> None:
 
 def test_a_level1_checkpoint_with_the_throw_head_before_the_launcher_choice_is_refused(tmp_path: Path) -> None:
     current = fingerprint.level1_fingerprint(Level1Config(heads=True), None, _level1_params())
-    assert current["layout"]["action_heads"]["throw_kinds"] == [0, 1, 3, 2, 4, 5]
-    assert current["layout"]["action_heads"]["heads"]["throw"] == 1 + 6 * 13
+    assert current["layout"]["action_heads"]["throw_kinds"] == [0, 1, 3, 2, 4, 5, 6, 7]
+    assert current["layout"]["action_heads"]["heads"]["throw"] == 1 + 8 * 13
     old = copy.deepcopy(current)
     _before_the_launcher_choice(old)
     assert old["layout"]["action_heads"] != current["layout"]["action_heads"]

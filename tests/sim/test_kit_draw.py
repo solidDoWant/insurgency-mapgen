@@ -29,6 +29,7 @@ from mapgen.sim.kit_draw import (
 POOL = Pool.live()
 SUPPORT = "template_support_security_coop"
 RIFLEMAN = "template_rifleman_security_coop"
+FIGHTER = "template_coop_fighter"
 ROUNDS = 250
 type Rounds = list[tuple[tuple[int, int], tuple[list[DrawnKit], list[DrawnKit]]]]
 
@@ -122,7 +123,10 @@ def test_no_drawn_kit_pays_for_a_thing_that_no_bot_can_use(measured: bool) -> No
     rng = np.random.default_rng(0)
     # Each name is one of the theater, so a wrong one cannot hide an item that is still drawn.
     assert set(POOL.slots["weapons"]) | set(POOL.stats["upgrades"]) >= NOT_PLAYED
-    kits = [draw_kit(POOL, "security", RIFLEMAN, 120, rng, measured=measured) for _ in range(800)]
+    # The measured shares of a Rifleman hold no bundle, because too few people carried one. A class without shares of
+    # its own takes those of all classes, and they hold it.
+    classes = (("security", RIFLEMAN), ("insurgents", FIGHTER))
+    kits = [draw_kit(POOL, *who, 120, rng, measured=measured) for who in classes for _ in range(800)]
     held = {name for k in kits for name in (*k.weapons(), *(u for g in k.guns for u in g.upgrades))}
     assert not held & NOT_PLAYED
     assert {"weapon_rpg7", "weapon_geballteladung"} <= held
