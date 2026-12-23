@@ -19,14 +19,18 @@ Glass, fences and grates fill no box: people see through them. Both are kept apa
 `SightField.grate`), because glass stops a blast and both stop a thrown grenade and a rocket.
 
 A line is clear when none of the boxes at its sample points is solid. A sample reads one 32-bit word. Outside the
-grid every place is open."""
+grid every place is open.
+
+An edge of a solid is up to half a cell out of its place, and that shuts most of the clear long lines that the field
+shuts. So the worlds of levels 1 and 2 also hold what stops a view in cells of `VIEW_CELL` (`with_view`), and their
+batch looks through that grid (`view_grid_of`). The width of a cell is part of each grid (`origin`)."""
 
 from __future__ import annotations
 
 import math
 import weakref
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 import jax
@@ -44,6 +48,11 @@ from mapgen.sim.hullfield import HullField, MeshTriangles
 # The side of a cell on the ground and the height of a box, units.
 CELL: Final = 8.0
 RISE: Final = 4.0
+# The side of a cell of the grid that the bots of levels 1 and 2 look through (`with_view`).
+VIEW_CELL: Final = 4.0
+# The longest line of a field gets a sample every so many units of ground, whatever the side of its cells. Twice the
+# samples in cells of 4 units open no more of the clear lines (7.3% shut instead of 7.1% on siege_coop).
+SAMPLE_STEP: Final = CELL
 _WORD: Final = 32
 
 
@@ -69,7 +78,8 @@ class SightField:
     `origin` (4): the x and y of the middle of cell (0, 0), the height of the bottom, and the side of a cell. `glass`
     and `grate` hold the boxes of the glass and of the fences and grates in the same form, which `solid` leaves out:
     None when there is none. `fixed_glass` holds the part of the glass that never breaks (`mapgen.sim.breakage`).
-    `veils` holds the plants and view brushes (`mapgen.sim.foliage.Veils`), or None."""
+    `veils` holds the plants and view brushes (`mapgen.sim.foliage.Veils`), or None. `view` is the `solid` and the
+    `origin` of the same solids in smaller cells (`with_view`), None in a field that no batch looks through."""
 
     solid: npt.NDArray[np.uint32]
     origin: npt.NDArray[np.float32]
@@ -77,6 +87,7 @@ class SightField:
     grate: npt.NDArray[np.uint32] | None = None
     fixed_glass: npt.NDArray[np.uint32] | None = None
     veils: Any = None
+    view: tuple[npt.NDArray[np.uint32], npt.NDArray[np.float32]] | None = None
 
 
 def build_sight_field(
@@ -94,6 +105,20 @@ def build_sight_field(
     glass = apart("glass_faces")
     fixed = apart(FIXED_GLASS) if triangles.mesh.pane_faces.any() else glass
     return SightField(solid, origin, glass, apart("grate_faces"), fixed)
+
+
+def with_view(
+    field: HullField,
+    triangles: MeshTriangles,
+    box: npt.NDArray[np.float64],
+    z_span: tuple[float, float],
+    cell: float = VIEW_CELL,
+) -> HullField:
+    """`field`, the hull field of `triangles` over `box` and `z_span`, with what stops a view in cells of `cell` too."""
+    if field.sight is None:
+        raise SightFieldError("this hull field has no sight field: build it with hullfield.build_field")
+    view = _solid_boxes(hullfield.sight_triangles(triangles), _plates(triangles.mesh, None), box, z_span, cell)
+    return replace(field, sight=replace(field.sight, view=view))
 
 
 # The glass that no round breaks, among the masks of a mesh.
@@ -379,6 +404,28 @@ def _filled(
     return out
 
 
+class ViewGrid(tuple[Any, ...]):
+    """A `grid` of `lines_clear` for one map, its `solid` and `origin`, that says how many samples a line gets
+    (`samples`): the shape alone does not tell how wide the cells are. The number is part of the compiled program."""
+
+    samples: int
+
+    def __new__(cls, solid: Any, origin: Any, samples: int) -> ViewGrid:
+        grid = super().__new__(cls, (solid, origin))
+        grid.samples = samples
+        return grid
+
+
+jax.tree_util.register_pytree_node(
+    ViewGrid, lambda grid: (tuple(grid), grid.samples), lambda samples, parts: ViewGrid(*parts, samples)
+)
+
+
+def samples_of(grid: tuple[Any, ...]) -> int | None:
+    """The samples that `grid` asks for on a line, or None: then its cells are `CELL` wide and its shape says it."""
+    return grid.samples if isinstance(grid, ViewGrid) else None
+
+
 def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[Any], Any] | None = None) -> jax.Array:
     """Whether the straight line from `eye` to each of `ends` (points, k x 3) that share one ground position stays in
     open space of the field `grid`: its `solid` and `origin`, or those of several maps (map first) and the map's
@@ -387,9 +434,7 @@ def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[An
     if len(grid) == 3:
         origin = origin[grid[2]] if origin.ndim == 2 else origin
     nx, ny, words = solid.shape[-3:]
-    # The longest line in the field gets a sample in every cell. A line that rises through at most half of the field's
-    # height gets one in every box; a taller one can pass a sheet or a floor thinner than two boxes.
-    samples = max(math.ceil(math.hypot(nx, ny)), words * _WORD // 2) + 1
+    samples = samples_of(grid) or _samples((nx, ny, words), CELL)
     t = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
     ground = eye[:2] + (ends[0, :2] - eye[:2]) * t[:, None]
     at = jnp.round((ground - origin[:2]) / origin[3]).astype(jnp.int32)
@@ -408,11 +453,29 @@ def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[An
     return clear
 
 
+def _samples(shape: tuple[int, ...], cell: float) -> int:
+    """The samples of a line in a grid of `shape` (cells along x and y, words) with cells `cell` wide: the longest line
+    in the field gets one every `SAMPLE_STEP`. A line that rises through at most half of the field's height gets one in
+    every box; a taller one can pass a sheet or a floor thinner than two boxes."""
+    longest = math.hypot(shape[0], shape[1]) * cell / SAMPLE_STEP
+    return max(math.ceil(longest), shape[2] * _WORD // 2) + 1
+
+
 def grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
     """The `grid` of `lines_clear` for the sight field that comes with the hull field `field`."""
     if field.sight is None:
         raise SightFieldError("this hull field has no sight field: build it with hullfield.build_field")
     return jnp.asarray(field.sight.solid), jnp.asarray(field.sight.origin)
+
+
+def view_grid_of(field: HullField) -> tuple[jax.Array, ...]:
+    """The grid that the bots of a batch look through: the smaller cells of `with_view`, or `grid_of` for a field built
+    without them. A reader that takes a sample only every `CELL` units (`hullfield.blast_lines`) needs `grid_of`: it
+    would step over a thin wall here."""
+    if field.sight is None or field.sight.view is None:
+        return grid_of(field)
+    solid, origin = field.sight.view
+    return ViewGrid(jnp.asarray(solid), jnp.asarray(origin), _samples(solid.shape, float(origin[3])))
 
 
 def blast_grid_of(field: HullField, *, panes: bool = True) -> tuple[jax.Array, jax.Array]:
@@ -459,13 +522,19 @@ def line_clear(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
 __all__ = [
     "CELL",
     "RISE",
+    "SAMPLE_STEP",
+    "VIEW_CELL",
     "SightField",
     "SightFieldError",
+    "ViewGrid",
     "blast_grid_of",
     "build_sight_field",
     "grid_of",
     "line_clear",
     "lines_clear",
+    "samples_of",
     "solid_at",
     "solid_grid_of",
+    "view_grid_of",
+    "with_view",
 ]

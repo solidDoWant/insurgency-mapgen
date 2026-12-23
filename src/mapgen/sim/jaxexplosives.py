@@ -764,7 +764,7 @@ class JaxExplosives(ExplosiveSettings):
                 assert self._blast is not None
                 share = self._blast[kinds[i], sources[i]][area[:players]] & ~players_on_line(*line)
             else:
-                view = batch._sight_grid
+                view = batch._flash_grid
                 past = None if batch._breaking is None or view is None else past_boards(view)
                 share = flash_shares(grid, view, *line, self._line_reach, past)
             share = jnp.where(alive, share, 0.0).astype(shares.dtype)

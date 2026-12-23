@@ -243,7 +243,8 @@ def test_a_training_region_gives_its_world_walls_with_and_without_a_plugged_leve
     assert expected is not None
     assert env.batch._sight_grid is not None
     assert expected.sight is not None
-    assert np.array_equal(np.asarray(env.batch._sight_grid[0]), expected.sight.solid)
+    assert expected.sight.view is not None
+    assert np.array_equal(np.asarray(env.batch._sight_grid[0]), expected.sight.view[0])
     # The motor stops at the same walls.
     hook = env.batch.hooks[0]
     assert isinstance(hook, Level0Hook)

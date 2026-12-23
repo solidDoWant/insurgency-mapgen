@@ -234,8 +234,7 @@ from mapgen.sim.sight import (
     plant_chance,
     smoke_hides,
 )
-from mapgen.sim.sightfield import CELL as SIGHT_CELL
-from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
+from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of, view_grid_of
 from mapgen.sim.sights import of as sights_of
 from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH
 from mapgen.sim.weapon_slots import LIST_PLACES
@@ -1274,7 +1273,9 @@ class JaxBatch:
                 jnp.asarray(self.padded(np.asarray(table, bool), False, (0, 1))),
                 jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
             )
-        self._sight_grid = None if hull_field is None else grid_of(hull_field)
+        self._sight_grid = None if hull_field is None else view_grid_of(hull_field)
+        # What stops the light of a flash: `blast_lines` reads it with the hull field, in cells of the same width.
+        self._flash_grid = None if hull_field is None else grid_of(hull_field)
         # The plants and view brushes of the map (`mapgen.sim.foliage`).
         self._veils = foliage.veils_of(hull_field)
         self._floor_lines: Callable[[Any, Any], Any] | None = None
@@ -1872,7 +1873,7 @@ class JaxBatch:
 
             def lines(eyes: Any, ends: Any, taken: Any = None) -> Any:
                 gap = eyes - ends
-                short = jnp.minimum(SIGHT_CELL / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
+                short = jnp.minimum(grid[1][3] / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
                 table = self._breaking
 
                 def clear(eye: Any, end: Any, broken: Any) -> Any:

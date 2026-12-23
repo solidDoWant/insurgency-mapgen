@@ -587,7 +587,7 @@ def test_a_bot_that_looks_through_the_opening_keeps_its_gun_up(level: str) -> No
 def test_a_flash_blinds_through_the_opening_and_not_through_the_board() -> None:
     env = world.level2_env(_source(BOARD), START, GOAL, field=_field(BOARD))
     batch, table = env.batch, _table(BOARD)
-    grid, view = batch._hull_grid, batch._sight_grid
+    grid, view = batch._hull_grid, batch._flash_grid
     flash = jnp.array([WALL - 60.0, ROW, 12.0])
     eyes = jnp.array([[WALL + 60.0, ROW, 64.0], [WALL + 60.0, ROW + 80.0, 64.0]])
     feet = eyes - jnp.array([0.0, 0.0, 64.0])
