@@ -47,7 +47,9 @@ ENV_IGNORED = (
 )
 
 # Every test loads these; what they look up outside their imports does not decide a test's result.
-SHARED_TEST_FILES = frozenset({"tests/conftest.py", "tests/compile_budget.py", "tests/worker_exit.py"})
+SHARED_TEST_FILES = frozenset(
+    {"tests/conftest.py", "tests/compile_budget.py", "tests/crash_recovery.py", "tests/worker_exit.py"}
+)
 LOOKS_AT_THE_REPOSITORY = re.compile(
     r"\b(?:i?glob|rglob|iterdir|listdir|scandir|walk)\(|\bsubprocess\b|\bPopen\b|\bos\.(?:system|exec|spawn)"
     r"|\bimport_module\b|\bspec_from_file_location\b|\bSourceFileLoader\b|__import__|\brunpy\b|\bpkgutil\b"
