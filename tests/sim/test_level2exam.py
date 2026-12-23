@@ -328,7 +328,7 @@ def test_two_maps_with_a_death_log_play_in_workers_with_the_serial_bytes() -> No
                 workers=workers,
             )
         )
-        for workers in (1, 2)
+        for workers in (2, 1)
     ]
     assert reports[0] == reports[1]
     assert "deaths" in _load(reports[0])
