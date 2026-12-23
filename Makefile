@@ -597,8 +597,8 @@ SCRIPT_TESTS += scripts/scoreboard_test.py
 SCRIPT_TESTS += scripts/ty_test.py
 
 .PHONY: refresh-stage-tables
-refresh-stage-tables: ## Balance the simulator stages again: file times, shards and memory plans from the last full master runs ([RUNS=3]; needs kubectl). Commit the result.
-	python3 tests/ci/refresh_tables.py --runs $(or $(RUNS),3)
+refresh-stage-tables: ## Balance the simulator stages again: file times, shards and memory plans from the last quick and daily runs ([RUNS=12]; needs kubectl). Commit the result.
+	python3 tests/ci/refresh_tables.py --runs $(or $(RUNS),12)
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the three slow ones in parallel). Prints the time of each; a file that runs past SCRIPT_TEST_TIMEOUT seconds (default 300) fails.

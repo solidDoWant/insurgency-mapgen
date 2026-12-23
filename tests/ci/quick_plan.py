@@ -4,10 +4,12 @@
 
 It plays the stages of a quick run through the rule of scripts/ci/memory-gate.sh: a stage starts when its planned
 memory fits beside the running ones, and of the waiting ones the largest MiB x seconds goes first. The simulator groups
-take the recorded times of their files (tests/ci/file_seconds.json), the other stages the times below.
+take the recorded times of their files (tests/ci/file_seconds.json), the other stages those of
+tests/ci/stage_seconds.json. `make refresh-stage-tables` takes both from the last runs.
 Stages that the gate does not queue (`docs`, `scripts`, `chart`, `trace-package`) end before these.
 """
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -16,10 +18,12 @@ from tests.ci import sim_groups as sg
 
 LIMIT_SECONDS = 25 * 60
 POD_MIB = 8192 * 80 // 100
-# From the start of the pod to the start of the stages: the VM, the clone, the CI image, the Python environment.
-START_SECONDS = 180
-# The longest time of each on a master run of 2026-12-22, without its wait at the gate; `unit` ran all its files then.
-OTHER_STAGES = {"lint": 60, "unit": 980, "solve": 125}
+# From the start of the pod to the start of the stages (61 s on 2026-12-23): the VM, the clone, the CI image, the Python
+# environment.
+START_SECONDS = 90
+# The stages beside the simulator groups that wait at the gate: the longest time of each in the last runs, without that
+# wait.
+STAGE_FILE = "tests/ci/stage_seconds.json"
 
 
 def _gate_row(table: str, stage: str, root: Path) -> int:
@@ -55,7 +59,8 @@ def play(stages: dict[str, tuple[int, float]], budget: int = POD_MIB) -> float:
 
 
 def quick_stages(root: Path = sg.ROOT) -> dict[str, tuple[int, float]]:
-    found = {name: (planned_mib(name, root), float(seconds)) for name, seconds in OTHER_STAGES.items()}
+    others = json.loads((root / STAGE_FILE).read_text())
+    found = {name: (planned_mib(name, root), float(seconds)) for name, seconds in others.items()}
     for number, files in enumerate(sg.shard(root)[: sg.QUICK_GROUPS], 1):
         name = "sim" if number == 1 else f"sim-{number}"
         found[name] = (planned_mib(name, root), sg.planned_seconds(files, root))
