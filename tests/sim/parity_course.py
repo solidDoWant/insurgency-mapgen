@@ -441,12 +441,11 @@ def _look_along(plan: Course, env: Any) -> None:
 
 @functools.cache
 def level1(plan: Course) -> tuple[dict[str, Trace], dict[str, Trace]]:
-    """Level 1's learners and its scripted opponents, each under a `MOVE_TO` goal."""
+    """Level 1's learners under `_walker` and its scripted opponents, each under a `MOVE_TO` goal. The opponents play in
+    a world with no level 0 plugged in: a plugged one plays the opponents that take goals too, as a second learner."""
     from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL  # noqa: PLC0415
 
     half, goals = len(plan.routes), plan.areas(plan.goals())
-    env = world.level1_env(plan.build(), plan.starts()[0], _walker, rounds=2 * half, opponents="goals")
-    _look_along(plan, env)
     base = no_action(1)
 
     def go(walk: slice) -> Action:
@@ -460,7 +459,13 @@ def level1(plan: Course) -> tuple[dict[str, Trace], dict[str, Trace]]:
         )
 
     ours, theirs = go(slice(half)), go(slice(half, None))
-    return _walk(plan, env, lambda: env.step(ours, theirs))
+
+    def walk(**plug: Any) -> tuple[dict[str, Trace], dict[str, Trace]]:
+        env = world.level1_env(plan.build(), plan.starts()[0], _walker, rounds=2 * half, opponents="goals", **plug)
+        _look_along(plan, env)
+        return _walk(plan, env, lambda: env.step(ours, theirs))
+
+    return walk()[0], walk(combat=False)[1]
 
 
 @functools.cache
