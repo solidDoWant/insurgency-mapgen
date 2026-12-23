@@ -1,5 +1,7 @@
 """Which part of the daily stages a push run plays."""
 
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,7 @@ from tests.ci import sim_due as sd
 from tests.ci import sim_groups as sg
 
 HOUR = 3600.0
-NOW = datetime.fromisoformat(sd.GROUPS_SINCE).timestamp() + 1000 * HOUR
+NOW = datetime.fromisoformat(sd.FULL_SINCE).timestamp() + 1000 * HOUR
 NAMES = ["sim-5", "sim-6", "sim-7", "perf"]
 PLANS = dict.fromkeys(NAMES, (2000, 600.0))
 
@@ -36,8 +38,16 @@ def _run(hours: float, **results: str | None) -> list[dict[str, Any]]:
     ]
 
 
+def _files(**stages: str) -> dict[str, frozenset[str]]:
+    """Stages and their files, one letter each."""
+    return {name.replace("_", "-"): frozenset(files) for name, files in stages.items()}
+
+
+FILES = _files(sim_5="a", sim_6="b", sim_7="c", perf="p")
+
+
 def _history(*runs: list[dict[str, Any]]) -> sd.History:
-    return sd.read_history([str(i) for i in range(len(runs))], NAMES, NOW, lambda sha: runs[int(sha)])
+    return sd.read_history([str(i) for i in range(len(runs))], FILES, NOW, lambda sha: runs[int(sha)], lambda _: FILES)
 
 
 def test_the_newest_result_of_a_stage_counts_and_a_skipped_or_unfinished_one_is_none() -> None:
@@ -70,9 +80,61 @@ def test_a_result_that_the_report_at_the_end_of_the_run_gave_counts() -> None:
     assert ended == {"sim-5": (NOW, True), "sim-6": (NOW, False)}
 
 
-def test_a_result_from_before_the_files_moved_between_the_groups_does_not_count() -> None:
-    before = (NOW - datetime.fromisoformat(sd.GROUPS_SINCE).timestamp()) / HOUR + 1
+def test_a_result_from_before_a_daily_stage_played_all_its_tests_does_not_count() -> None:
+    before = (NOW - datetime.fromisoformat(sd.FULL_SINCE).timestamp()) / HOUR + 1
     assert _history(_run(before, sim_5="success")).last == {}
+
+
+def _regrouped(now: dict[str, frozenset[str]]) -> sd.History:
+    then = _files(sim_6="a", sim_7="bc", sim_8="d")
+    runs = _run(1, sim_6="success", sim_7="success", sim_8="failure")
+    return sd.read_history(["0"], now, NOW, lambda _: runs, lambda _: then)
+
+
+def test_a_regrouping_leaves_the_stages_counted_whose_files_it_did_not_change() -> None:
+    now = _files(sim_6="a", sim_7="b", sim_8="d", sim_9="c")
+    history = _regrouped(now)
+    assert {n: r.passed for n, r in history.last.items()} == {"sim-6": True, "sim-8": False}
+    plans = dict.fromkeys(now, (2000, 600.0))
+    assert sorted(sd.choose(history, {}, plans)) == ["sim-7", "sim-8", "sim-9"]  # the two new lists and the red one
+
+
+def test_a_result_follows_its_files_to_another_number() -> None:
+    history = _regrouped(_files(sim_6="d", sim_7="a", sim_8="cb"))
+    assert {n: r.passed for n, r in history.last.items()} == {"sim-6": False, "sim-7": True, "sim-8": True}
+
+
+def test_a_stage_with_a_file_more_or_less_has_no_result() -> None:
+    assert list(_regrouped(_files(sim_6="ae", sim_7="b", sim_8="d")).last) == ["sim-8"]
+
+
+def test_the_files_of_a_commit_are_worked_out_by_the_code_of_that_commit(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null"]
+        return subprocess.run(["git", *who, *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+
+    paths = ["Makefile", sg.PAUSED_FILE, sg.QUICK_FILE, "tests/__init__.py", *sg.EXTRA_FILES]
+    paths += [p.relative_to(sg.ROOT).as_posix() for p in (sg.ROOT / "tests" / "ci").glob("*.py")]
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(sg.ROOT / path, tmp_path / path)
+    (tmp_path / "tests" / "sim").mkdir()
+    one = "tests/sim/test_one.py"
+    # A file of the quick run too: without one the quick groups take any file.
+    for path in (one, min(sg.quick())):
+        (tmp_path / path).write_text("def test_it() -> None: ...\n")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    first = git("rev-parse", "HEAD").strip()
+    (tmp_path / "tests" / "sim" / "test_two.py").write_text("def test_it() -> None: ...\n")
+    then = sd.files_at(first, tmp_path)
+    holds = [name for name, files in then.items() if one in files]
+    assert len(holds) == 1
+    assert not sg.is_quick_group(holds[0])
+    assert then[holds[0]] == {one}  # without the file that came after that commit
+    assert then["perf"] == {"perf"}
+    assert set(sd.stages()) <= set(then)
 
 
 def test_a_stage_is_due_when_it_was_changed_is_red_or_has_no_result_of_the_last_day() -> None:

@@ -15,13 +15,18 @@ A change touches a stage when a test file of it changed, imports a changed file 
 stands beside the changed file in tests/ci/must_tests.txt. (Through other modules nearly every simulator test reaches
 nearly every change, which would choose nothing.) A stage counts as touched until it has run, for two runs at most.
 
+A result belongs to a list of test files, not to a stage's number: it counts for the stage that has that list now, also
+when the files have been shared out again since. The list of a commit is worked out by the code of that commit.
+
 The results come from the check runs of master's commits, and the changed files from GitHub's comparison of two
-commits, because CI clones only one. The part goes to `$CI_SHARED_DIR/part-stages`, which scripts/ci/memory-gate.sh and
-scripts/ci/master-lane.sh read. When GitHub does not answer, the run plays nothing, and its `daily`
-stage fails (scripts/ci/run-result.py), so that a lasting fault is seen.
+commits, because CI clones only one; the older commits are fetched for their lists. The part goes to
+`$CI_SHARED_DIR/part-stages`, which scripts/ci/memory-gate.sh and scripts/ci/master-lane.sh read. When GitHub does
+not answer, the run plays nothing, and its `daily` stage fails (scripts/ci/run-result.py), so that a lasting fault
+is seen.
 Only the standard library: this runs before any environment exists.
 """
 
+import functools
 import json
 import os
 import re
@@ -50,10 +55,16 @@ LONG_SECONDS = 140 * 60
 # A run starts at most this long after its commit was merged: it waits behind the run that holds the push slot.
 MAX_WAIT_S = 8 * 3600
 MAX_PAGES = 5
-# When the files were last shared out over the groups again. A stage's result from before that is about other files, so
-# it does not count. Set it when `make refresh-stage-tables` has moved files, or when QUICK_FILE or the number of
-# groups changes.
-GROUPS_SINCE = "2026-12-23T11:03:00Z"
+# Before this a run of master could play a part of a stage's tests and report it as the stage, so no result counts.
+FULL_SINCE = "2026-12-23T09:13:18Z"
+# Prints the test files of each daily simulator stage of the tree it runs in, by that tree's own rules.
+LIST_STAGES = """
+import json, sys
+sys.path.insert(0, ".")
+from tests.ci import select_tests as st, sim_groups
+names = [s for s in st.SPLIT_STAGES if s == "sim" or s.startswith("sim-")]
+print(json.dumps({s: sorted(st.stage_tests(s)) for s in names if not sim_groups.is_quick_group(s)}))
+"""
 # The title of a stage's check run. The report at the end of a run gives a check run the time of the report as its start
 # and its end, so for those the length of the stage stands only here.
 TOOK = re.compile(r" (?:passed|failed) in (\d+)s$")
@@ -61,6 +72,9 @@ TOOK = re.compile(r" (?:passed|failed) in (\d+)s$")
 MUST_WEIGHT = 10
 
 Runs = list[dict[str, Any]]
+# The test files of each stage. `perf` has none and stands for itself.
+Files = Mapping[str, frozenset[str]]
+Ends = dict[str, tuple[float, bool]]
 
 
 @dataclass
@@ -96,7 +110,7 @@ def ask(path: str) -> Any:
 
 def newest_commits(head: str, now: float) -> list[str]:
     """`head` and the commits before it that a run of the last day can have tested, newest first."""
-    oldest = max(now - MAX_AGE_S - MAX_WAIT_S, _time(GROUPS_SINCE))
+    oldest = max(now - MAX_AGE_S - MAX_WAIT_S, _time(FULL_SINCE))
     since = datetime.fromtimestamp(oldest, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     found: list[str] = []
     for page in range(1, MAX_PAGES + 1):
@@ -121,10 +135,10 @@ def _time(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
-def ended_stages(runs: Runs) -> dict[str, tuple[float, bool]]:
+def ended_stages(runs: Runs) -> Ends:
     """When each stage of a commit ended (or was reported, at the end of its run), and whether it passed. A stage that
     was skipped, or that never ended (its check run has no length, and names none), is left out."""
-    found: dict[str, tuple[float, bool]] = {}
+    found: Ends = {}
     for r in sorted(runs, key=lambda r: r.get("id") or 0):
         name = r["name"].removeprefix("stage: ")
         if name == r["name"] or r.get("conclusion") not in ("success", "failure"):
@@ -134,29 +148,66 @@ def ended_stages(runs: Runs) -> dict[str, tuple[float, bool]]:
         end = _time(r["completed_at"])
         took = TOOK.search((r.get("output") or {}).get("title") or "")
         start = min(_time(r["started_at"]), end - int(took[1])) if took else _time(r["started_at"])
-        if max(start, _time(GROUPS_SINCE)) < end:
+        if max(start, _time(FULL_SINCE)) < end:
             found[name] = (end, r["conclusion"] == "success")
     return found
 
 
+def _git(*args: str, root: Path = sim_groups.ROOT) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], check=False, cwd=root, capture_output=True, text=True)
+
+
+def fetch(commits: list[str], root: Path = sim_groups.ROOT) -> None:
+    """Brings these commits, newest first and each the parent of the one before it, into the clone."""
+    if not commits or all(_git("cat-file", "-e", f"{c}^{{commit}}", root=root).returncode == 0 for c in commits):
+        return
+    # Only a shallow clone takes a depth: it would cut the history of a full one.
+    shallow = _git("rev-parse", "--is-shallow-repository", root=root).stdout.strip() == "true"
+    depth = [f"--depth={len(commits)}"] if shallow else []
+    retry = str(sim_groups.ROOT / "scripts" / "ci" / "git-fetch-retry.sh")
+    subprocess.run(["sh", retry, "--quiet", "--no-tags", *depth, "origin", commits[0]], cwd=root, check=True)
+
+
+def files_now(names: list[str]) -> Files:
+    return {n: st.stage_tests(n) if n != "perf" else frozenset({n}) for n in names}
+
+
+@functools.cache
+def files_at(commit: str, root: Path = sim_groups.ROOT) -> Files:
+    """The daily stages of `commit` and their test files."""
+    with sim_groups.tree_at(commit, root) as tree:
+        out = subprocess.run([sys.executable, "-c", LIST_STAGES], cwd=tree, check=True, capture_output=True, text=True)
+    return {name: frozenset(files) for name, files in json.loads(out.stdout).items()} | {"perf": frozenset({"perf"})}
+
+
+def results_of(ended: Ends, then: Files, now: Files) -> Ends:
+    """The results of a commit whose stages had the files `then`, under the names that those files have `now`."""
+    by_files = {files: ended[name] for name, files in then.items() if name in ended}
+    return {name: by_files[files] for name, files in now.items() if files in by_files}
+
+
 def read_history(
-    commits: Iterable[str], names: list[str], now: float, read: Callable[[str], Runs] = check_runs
+    commits: Iterable[str],
+    files: Files,
+    now: float,
+    read: Callable[[str], Runs] = check_runs,
+    then: Callable[[str], Files] = files_at,
 ) -> History:
-    """The newest result of each daily stage. `commits` is newest first."""
+    """The newest result of each daily stage, `files` being their test files now. `commits` is newest first."""
     commits = list(commits)
     history = History()
     with ThreadPoolExecutor(8) as pool:
         for i in range(0, len(commits), 8):
             for sha, runs in zip(commits[i : i + 8], pool.map(read, commits[i : i + 8]), strict=True):
                 ended = ended_stages(runs)
-                if not any(name in ended for name in names):
+                listed = then(sha) if ended else {}
+                if not any(name in ended for name in listed):
                     continue
                 history.played.append(sha)
-                for name in names:
-                    if name in ended and name not in history.last:
-                        end, passed = ended[name]
+                for name, (end, passed) in results_of(ended, listed, files).items():
+                    if name not in history.last:
                         history.last[name] = Result(now - end, passed, len(history.played) - 1)
-            if len(history.last) == len(names) and len(history.played) >= 2:
+            if len(history.last) == len(files) and len(history.played) >= 2:
                 break
     return history
 
@@ -236,7 +287,9 @@ def main() -> None:
     try:
         head = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         now = time.time()
-        history = read_history(newest_commits(head, now), names, now)
+        commits = newest_commits(head, now)
+        fetch(commits)
+        history = read_history(commits, files_now(names), now)
         touch = recently_touched(history, names, head, changed_files)
         part = choose(history, touch, quick_plan.daily_stages(names))
         due = sum(n not in history.last or history.last[n].age > MAX_AGE_S for n in names)

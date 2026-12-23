@@ -205,3 +205,37 @@ def test_the_selector_shards_the_sim_files_once_however_many_stages_it_asks_abou
     finally:
         sc._shards.cache_clear()
     assert len(calls) == 1
+
+
+def _groups_of(root: Path) -> list[list[str]]:
+    return sg.shard(root, 3)
+
+
+def test_a_file_keeps_its_group_when_files_and_times_change(tmp_path: Path) -> None:
+    seconds = {f"tests/sim/test_{n}.py": 100.0 - 10 * i for i, n in enumerate("abcd")}
+    root = _tree(tmp_path, dict.fromkeys(seconds, 1), seconds)
+    sg.write_groups(_groups_of(root), root)
+    before = _groups_of(root)
+    # A time that would move half of the files, and a new file that is longer than all of them.
+    slow = {**seconds, "tests/sim/test_d.py": 500.0, "tests/sim/test_new.py": 600.0}
+    _tree(tmp_path, dict.fromkeys(slow, 1), slow)
+    after = _groups_of(root)
+    assert [[f for f in group if f in seconds] for group in after] == before
+    assert sum(a != b for a, b in zip(after, before, strict=True)) == 1
+
+
+def test_a_group_of_the_wrong_kind_is_not_kept(tmp_path: Path) -> None:
+    files = {"tests/sim/test_a.py": 1, "tests/sim/test_b.py": 1}
+    root = _tree(tmp_path, files, {})
+    # One quick group of two: the file that became a quick one must leave the daily group it had.
+    sg.write_groups([[], ["tests/sim/test_a.py", "tests/sim/test_b.py"]], root)
+    (root / sg.QUICK_FILE).write_text("tests/sim/test_a.py\n")
+    assert sg.shard(root, 2) == [["tests/sim/test_a.py"], ["tests/sim/test_b.py"]]
+
+
+def test_a_rebalance_moves_one_file_out_of_the_group_that_plans_too_much(tmp_path: Path) -> None:
+    seconds = {f"tests/sim/test_{n}.py": 300.0 for n in "abcd"}
+    root = _tree(tmp_path, dict.fromkeys(seconds, 1), seconds)
+    a, b, c, d = seconds
+    sg.write_groups([[a, b, c], [d], []], root)
+    assert sg.rebalanced(root, 3) == [[b, c], [d], [a]]
