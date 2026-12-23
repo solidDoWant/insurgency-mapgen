@@ -770,6 +770,8 @@ class StockFacts(NamedTuple):
     path_left: Any = None
     # P: the player's walk goes from its area to the next with a jump; None: not known.
     leaps: Any = None
+    # A: how often each agent has respawned in the round; None where nobody does.
+    agent_spawns: Any = None
 
 
 class TeamObservations(NamedTuple):

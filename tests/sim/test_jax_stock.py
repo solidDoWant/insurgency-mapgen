@@ -212,6 +212,7 @@ class _Bots:
         path_left: float | None = None,
         leaps: bool = False,
         walled: bool | None = None,
+        spawns: int = 0,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -251,6 +252,7 @@ class _Bots:
             path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
             leaps=jnp.full(3, leaps),
             view_walled=None if walled is None else jnp.full(3, walled),
+            agent_spawns=jnp.asarray([spawns, 0, 0, 0], jnp.int32),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
             gun_moves=None
             if attacks not in BOT_ATTACK_MOVES
@@ -363,10 +365,6 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "step_wait": list(j.STEP_WAIT),
             "death_chance": j.DEATH_CHANCE,
             "hit_range": j.HIT_RANGE,
-            "turn_for": j.TURN_FOR,
-            "turn_range": j.TURN_RANGE,
-            "turn_error": j.TURN_ERROR,
-            "turn_seconds": j.TURN_SECONDS,
             "keeps_aim": j.KEEPS_AIM,
             "look_hit": j.LOOK_HIT,
             "look_shot": j.LOOK_SHOT,
@@ -426,6 +424,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "after": j.ROCKET_AFTER,
             "again": j.ROCKET_AGAIN,
         },
+        "spawn_grace": j.SPAWN_GRACE,
         "suppress": {
             "hip_range": BOT_SUPPRESSES,
             "known": j.SUPPRESS_KNOWN,
@@ -978,6 +977,26 @@ def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> No
     assert up.index(True) == [bool(c.fire[0]) for c in calls].index(True) > 0
 
 
+def test_a_bot_fires_at_nobody_who_spawned_less_than_ten_seconds_ago() -> None:
+    fires = {}
+    for spawns in (0, 1):
+        bots = _Bots(_hold_map(zone=(5,)))
+        bots.call(QUIET)
+        calls = []
+        for i in range(150):
+            # The arousal stays the same, so the bot attacks all the time.
+            _excited(bots, 5.0)
+            calls.append(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), spawns=spawns))
+        fires[spawns] = [bool(c.fire[0]) for c in calls]
+        # It turns to them all the same.
+        assert int(calls[50].aim_agent[0]) == ATTACKER
+    first = fires[0].index(True)
+    assert first < 90
+    # The spawn is noticed at the first of these calls.
+    assert not any(fires[1][:100])
+    assert any(fires[1][100:])
+
+
 def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET)
@@ -1372,19 +1391,15 @@ def test_a_wall_close_ahead_of_the_eye_is_found_and_one_farther_away_or_behind_i
     assert JaxPolicies._view_walled(batch, {"view": views}, players).tolist() == [False, True]
 
 
-def test_a_bot_turns_to_a_near_enemy_it_lost_for_three_seconds() -> None:
-    # Bot 1 stands at 1,000 units and the attacker at 800, then at 850.
+def test_a_bot_keeps_its_head_on_an_enemy_it_lost_for_half_a_second_and_then_lets_go() -> None:
+    # Bot 1 stands at 1,000 units and the attacker at 800, then at 850. The line stays clear.
     bots = _Bots(_hold_map(zone=(5,)))
     assert _looks(bots.call(QUIET, attacker=7, moved=300.0, seen_by=(0,))) is None
     lost = [bots.call(QUIET + 0.1 * n, attacker=7, moved=350.0, open_line=True) for n in range(1, 41)]
     looks = [_looks(o) for o in lost]
-    # Its attack keeps the true place, then each half second draws an error of up to half the distance.
     assert looks[:4] == [850.0] * 4
-    later = [x for x in looks[10:29] if x is not None]
-    assert len(later) == 19
-    assert len(set(later)) >= 3
-    assert all(abs(x - 850.0) <= 75.0 for x in later)
-    assert looks[-1] is None
+    # The last look lasts half a second. Nothing turns it back after that, however near the enemy is.
+    assert looks[10:] == [None] * 30
 
 
 def test_a_bot_does_not_turn_to_a_lost_enemy_that_is_far_or_behind_a_wall() -> None:

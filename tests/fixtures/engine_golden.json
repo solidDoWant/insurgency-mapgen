@@ -6815,6 +6815,13 @@
       "note": "Seconds the head must be still before a shot, by range in units, with a straight line between the two; none below point_blank."
     },
     {
+      "name": "stock_bot.spawn_grace",
+      "expected": 10.0,
+      "source": "server_library",
+      "key": "CINSNextBot::CanAttackTarget",
+      "note": "Seconds after an enemy's spawn in which a stock bot does not fire at them: a constant of the code, compared with the time that CINSPlayer::Spawn sets."
+    },
+    {
       "name": "stock_bot.rockets",
       "expected": {
         "every": 1.0,
@@ -6914,10 +6921,6 @@
         ],
         "death_chance": 0.5,
         "hit_range": 1500,
-        "turn_for": 3,
-        "turn_range": 256,
-        "turn_error": 0.5,
-        "turn_seconds": 0.5,
         "keeps_aim": 0.5,
         "look_hit": 1,
         "look_shot": 0.75,
