@@ -591,13 +591,14 @@ def _learned_rows(  # noqa: PLR0917 - what a play left on the device
         member, took[..., None], 0
     ).max(axis=2)
     credit = spirit * team[..., None] + (1.0 - spirit) * jnp.take_along_axis(own, group, axis=2)
-    ends = jnp.minimum(first + (jnp.arange(kept.shape[1]) + 1) * every, end)
+    starts = first + jnp.arange(kept.shape[1]) * every
 
     def back(carry: tuple[Any, ...], at: tuple[Any, ...]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
         summed, adv, after, later, decided = carry
         brought_now, values, decision, tick = at
         summed = summed + brought_now
-        since = jnp.where(decided, (later - tick) * TICK + 1.0, jnp.maximum((end - tick) * TICK + 1.0, 1.0))
+        # From this second's start to the next decision's, or for the last one to the end of the play, at least 1 s.
+        since = jnp.where(decided, (later - tick) * TICK, jnp.maximum((end - tick) * TICK, 1.0))
         g = DISCOUNT_PER_SECOND ** since[:, None]
         new = summed + g * after - values + g * lam * adv
         now = decision[:, None]
@@ -617,7 +618,7 @@ def _learned_rows(  # noqa: PLR0917 - what a play left on the device
         credit.swapaxes(0, 1),
         value.swapaxes(0, 1),
         kept.swapaxes(0, 1),
-        jnp.broadcast_to(ends[:, None], (kept.shape[1], rounds)),
+        jnp.broadcast_to(starts[:, None], (kept.shape[1], rounds)),
     )
     _, (adv, target, reward) = jax.lax.scan(back, start, each, reverse=True)
     done = stages_done.astype(jnp.float32)
@@ -695,16 +696,17 @@ def _play(  # noqa: PLR0917
     began = env.time
     while not env.done and env.time < limit - 1e-6:
         calls = len(recorder.calls)
+        start = env.time  # when a decision of this second is made
         yield from env.playing(recorder, opponent)
         credit = env.spirit_credit(spirit, side)
         kits_at += [len(each_second)] * (len(recorder.kit_calls) - len(kits_at))
         each_second.append(credit)
         if len(recorder.calls) > calls:
             if seconds:
-                seconds[-1] = env.time - began
+                seconds[-1] = start - began
             team.append(np.zeros((env.config.rounds, len(env._players(side)))))
             seconds.append(0.0)
-            began = env.time - 1.0
+            began = start
         if team:
             team[-1] += credit
     if seconds:
