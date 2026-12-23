@@ -12,6 +12,11 @@ hidden: 64
 level2_seconds: 300
 level2_exam_seconds: 300
 level2_iterations: 1000
+# A training step plays 8 environments, each with its own map, weather, kits and difficulty, of 16 rounds each. For more
+# training on the same maps raise either number. Up to `level2_group_size` environments on one map play in one loop on the GPU.
+rollout_episodes: 8
+level2_rounds: 16
+level2_group_size: 8
 checkpoint_every: 50
 level2:
   # The commander reads the guns and the armour of each of its bots. Every life of a bot has a kit drawn from the live

@@ -160,6 +160,7 @@ from mapgen.sim.settings import (
     Level0Knobs,
     sample_settings,
 )
+from mapgen.sim.sidebyside import Playing, play_alone
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
@@ -446,6 +447,10 @@ class Level2Config:
     # scripted skills over the scripted level 0. Both commanded sides play the same ones. A side no
     # commander leads, the stock bots included, keeps its own policy over the scripted level 0.
     lower: level2lower.Lower | None = None
+    # The fewest guns and kits of the kit tables (`kit_table.padded`). A compiled step belongs to the shapes of its
+    # inputs, so tables of one size for every seed let all environments of a kind share their steps. No bot plays a
+    # row that only fills a table.
+    kit_rows: tuple[int, int] = (1, 1)
 
     @property
     def learned_below(self) -> bool:
@@ -1615,6 +1620,7 @@ class Level2Env:
                 budget=config.kit_budget,
                 stock_sides=(1,) if config.stock_defenders else (),
                 needs={0: needs} if needs else {},
+                least=config.kit_rows,
             )
         # What the commander chooses kits from; None in a stage where all kits are drawn.
         self.shop: Shop | None = None
@@ -2286,14 +2292,13 @@ class Level2Env:
 
     def tick(self) -> None:
         """One level-1 step (a decision step of the policies). Its outcomes go to the step's reward."""
-        self._ticks(1)
+        self._ticks(self.batch.frames(1) if self.level1 is None else self._level1_step(self.level1))
 
-    def _ticks(self, count: int) -> int:
-        """Up to `count` level-1 steps with no order given in between; how many were played before the rounds ended.
-        The scripted skills play them in one call to the device, and what the commanders and the reward need of each
-        tick is worked out after it. A learned level 1 decides in every tick, so it plays one."""
+    def _ticks(self, frames: Iterator[int]) -> int:
+        """Go through ticks that were played with no order given in between, and work out what the commanders and the
+        reward need of each; how many there were."""
         played, before = 0, self._scored()
-        for _ in self.batch.frames(count) if self.level1 is None else self._level1_step(self.level1):
+        for _ in frames:
             self._note_stage()
             self._snapshot()
             self.score_outcomes(*before)
@@ -2471,6 +2476,14 @@ class Level2Env:
         `commander` leads the learner's side (`Level2Config.learner`) and `opponent` the other side, when it is
         commanded; a commanded side with no policy keeps its standing orders. The reward is the outcomes of that
         second, the attackers' and the defenders' (the opposite): `StepReward.of(side)` is a side's own."""
+        return play_alone(self.playing(commander, opponent))
+
+    def playing(
+        self, commander: CommanderPolicy | None = None, opponent: CommanderPolicy | None = None
+    ) -> Playing[StepReward]:
+        """`step` as a play that can go side by side with those of other environments. The scripted skills play the
+        ticks between two orders in one call to the device. A learned level 1 decides in every tick, so there each is
+        played by itself, outside the calls that environments share."""
         other: Side = "defend" if self.config.learner == "attack" else "attack"
         # The orders are for bots that have their kits.
         self._choose_kits(self.config.learner, commander)
@@ -2483,7 +2496,10 @@ class Level2Env:
         left = max(1, round(COMMANDER_STEP / max(TICK, DECISION_STEP)))
         while left > 0 and not self.done:
             self._give_due_orders()
-            left -= self._ticks(self._ticks_to_orders(left))
+            if self.level1 is None:
+                left -= self._ticks((yield self.batch, self._ticks_to_orders(left)))
+            else:
+                left -= self._ticks(self._level1_step(self.level1))
         return StepReward(self._reward[0].copy(), self._reward[1].copy())
 
     def play(self, commander: CommanderPolicy | None, seconds: float | None = None) -> None:

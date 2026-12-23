@@ -171,6 +171,7 @@ from mapgen.sim.level0order import (
 )
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.map import LADDER_REACH
+from mapgen.sim.mapshare import shared_arrays
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
@@ -1238,7 +1239,7 @@ class Level0Hook:
     @field.setter
     def field(self, field: HullField | None) -> None:
         self._field = field
-        self._walls = None if field is None else _walls_of(field)
+        self._walls = None if field is None else shared_arrays([field], "hook", lambda: _walls_of(field))
 
     def inner_owners(self) -> tuple[object, ...]:
         """The policies this hook plays through, whose device arrays are inputs of its tick too."""

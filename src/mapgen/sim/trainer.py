@@ -679,6 +679,9 @@ class TrainConfig(BaseModel):
     # The most bots a level-2 team may have; measure a larger team with `mapgen sim infer-bench --team-size`.
     max_team_bots: int = Field(default=24, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
+    # The most environments that play in one loop on the device (`mapgen.sim.sidebyside`), 1: one after the other. It
+    # changes the speed and the memory of a run, not what is played.
+    level2_group_size: int = Field(default=1, ge=1)
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)

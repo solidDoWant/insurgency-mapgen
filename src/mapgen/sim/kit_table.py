@@ -133,11 +133,12 @@ class KitTable:
         return max(g.pellets for g in self.guns)
 
 
-def padded(t: KitTable, pellets: int) -> KitTable:
+def padded(t: KitTable, pellets: int, least: tuple[int, int] = (1, 1)) -> KitTable:
     """`t` with its catalogue and its kits filled up to a power of two. No life has a filler row. A step compiles for
     the shapes of its inputs, so the tables of most seeds then share one compiled step. `pellets` is the most bullets of
-    one shot in the theater."""
-    guns, kits = _filler(len(t.guns) + 1), _filler(len(t.kit_guns))
+    one shot in the theater. `least` is the fewest guns and kits of the filled tables: with enough of them, the tables
+    of all seeds have the same shape."""
+    guns, kits = _filler(len(t.guns) + 1, least[0]), _filler(len(t.kit_guns), least[1])
     carried = max((g.spares or 0 for g in t.guns if not g.round_by_round), default=0)
     if carried > MOST_MAGAZINES or t.most_pellets() > pellets:
         raise kit_draw.KitDrawError(f"a drawn gun has {carried} magazines and up to {t.most_pellets()} pellets")
@@ -324,9 +325,9 @@ def fastest_cycle() -> float:
     return 60.0 / max(float(v[key]) for v in values if key in v)
 
 
-def _filler(count: int) -> int:
-    """How many rows take `count` to the next power of two."""
-    return int(2 ** math.ceil(math.log2(max(count, 1)))) - count
+def _filler(count: int, least: int = 1) -> int:
+    """How many rows take `count` to the next power of two, and to at least `least`."""
+    return max(int(2 ** math.ceil(math.log2(max(count, 1)))), least) - count
 
 
 @cache
@@ -626,13 +627,14 @@ def plan(
     stock_sides: Sequence[int] = (),
     needs: Mapping[int, Collection[str]] | None = None,
     lives: int = LIVES,
+    least: tuple[int, int] = (1, 1),
 ) -> KitTable:
     """The kits of every life in `rounds` rounds. `sides` is the side (0 or 1) of each bot. `budget` fixes the supply
     points of both sides, as an exam does. The bots of `stock_sides` are the server's: each has the measured kit of a
     class, drawn with the share of our server's bots that have it, and the same one in each life. `needs` gives a side
     the kinds of explosives (`KIND_OF`) of which it always has one: in each round one of its bots holds one in all its
     lives. A round with fewer points than such a kit costs gives both sides that many. The other kits stay as they are
-    drawn."""
+    drawn. `least` is that of `padded`."""
     settings = settings or DrawSettings()
     must = _Needs(pool, needs or {})
     if set(must.names) & set(stock_sides):
@@ -679,7 +681,7 @@ def plan(
                     i = at[side][b]
                     out[r, i] = np.where(holds[b], out[r, i], rows[pick.integers(len(rows), size=lives)])
     most_pellets = max(weapon_stats.pellets_of(pool.stats, name) for name in pool.stats["ammo"])
-    return padded(table(pool, drawn.kits, out, budgets), most_pellets)
+    return padded(table(pool, drawn.kits, out, budgets), most_pellets, least)
 
 
 __all__ = [

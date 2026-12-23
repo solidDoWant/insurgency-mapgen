@@ -27,6 +27,7 @@ from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, Sim
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.routes import DEFAULT_PARAMS
 from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.sidebyside import play_alone
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import load_world, with_rays_like_nav
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
@@ -79,7 +80,7 @@ def test_a_learned_attacker_trains_against_the_scripted_defenders_of_the_exam(
     stage = Level2Environment(_config(tmp_path), tmp_path, 1)
     monkeypatch.setattr(Level2Environment, "_kind", lambda *_: "scripted")
     monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
-    env, opponent = stage._episode(load_world(BSP), "attack", 3, stage.start(None), 0, 0)
+    env, opponent = play_alone(stage._episode(load_world(BSP), "attack", 3, stage.start(None), 0, 0))
     assert opponent is None
     assert not env.config.opponent_commanded
     assert not env.config.stock_defenders
@@ -94,7 +95,7 @@ def test_training_draws_the_stock_bots_settings_and_an_environment_has_our_serve
     stage = Level2Environment(_config(tmp_path), tmp_path, 1)
     monkeypatch.setattr(Level2Environment, "_kind", lambda *_: "stock")
     monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
-    env, _ = stage._episode(load_world(BSP), "attack", 3, stage.start(None), 0, 0)
+    env, _ = play_alone(stage._episode(load_world(BSP), "attack", 3, stage.start(None), 0, 0))
     assert env.config.stock_settings == "drawn"
 
 

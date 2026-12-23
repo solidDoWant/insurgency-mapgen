@@ -249,6 +249,8 @@ NO_RULE: Final = {
     "setuptiming": "times the setup",
     "simdevice": "picks the device",
     "somerows": "runs a function for part of a batch, with the same result",
+    "mapshare": "one copy of the arrays of a map on the device, with the same values",
+    "sidebyside": "plays environments in one loop, each with the result it has alone",
     "startup": "prints progress",
     "workload": "the speed bench",
     "throwcache": "keeps built throw tables in a file, with the same result",
