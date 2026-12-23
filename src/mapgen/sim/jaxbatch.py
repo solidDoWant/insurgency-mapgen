@@ -3182,8 +3182,9 @@ class JaxCheckpointRules:
         for i, stage in enumerate(self.stages):
             for area in stage.objective_areas:
                 zone[i, g.index[area]] = True
-        places = [self._host_rules.respawn_places(i, int(attacks.sum()), int((~attacks).sum())) for i in range(count)]
-        width = max(1, *(len(side) for stage in places for side in stage))
+        players = int(attacks.sum()), int((~attacks).sum())
+        places = [self._host_rules.respawn_places(i, *players) for i in range(count)]
+        width = self._host_rules.most_places(*players)
         table = np.zeros((count, 2, width), dtype=np.int32)
         points = np.zeros((count, 2, width, 4), dtype=np.float32)
         sizes = np.zeros((count, 2), dtype=np.int32)
