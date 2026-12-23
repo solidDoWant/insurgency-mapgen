@@ -23,7 +23,7 @@ GUN_VERSION: Final = 71
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 24
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 80
+HIT_MODEL_VERSION: Final = 81
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
@@ -53,6 +53,7 @@ MODEL_SOURCES: Final = {
         "level0guns.py",
         "weapon_stats.json",
         "weapon_timings.json",
+        "item_measurements.json",
         "weapon_slots.json",
         "theater_reads.json",
     ),
@@ -137,6 +138,7 @@ RULE_SOURCES: Final = {
         "launcher_table.json",
         "live_classes.json",
         "weapon_timings.json",
+        "item_measurements.json",
     ],
     "explosives": [
         "directhit",

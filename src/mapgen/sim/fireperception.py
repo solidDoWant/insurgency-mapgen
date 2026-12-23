@@ -124,7 +124,7 @@ DISTANCE_NOISE: Final = (0.05, 0.4)
 
 
 def shot_level(silenced: bool, own: float | None = None) -> float:
-    """The sound level of a gun's shot, dB: its `own` when the gun has one (`mapgen.sim.guns.QUIET_SHOT_DB`), or that of
+    """The sound level of a gun's shot, dB: its `own` when the gun has one (`mapgen.sim.guns.shot_db`), or that of
     a silenced or a loud gun."""
     if own is not None:
         return own

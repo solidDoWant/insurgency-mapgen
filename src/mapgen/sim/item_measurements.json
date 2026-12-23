@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "about": "Values of items that the theater does not hold, measured in the game or read from the game's files.",
+  "magazine": {
+    "weapon_enfield": 10
+  },
+  "shot_sound_db": {
+    "weapon_welrod.single": 60.0
+  }
+}

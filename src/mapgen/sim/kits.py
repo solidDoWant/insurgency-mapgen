@@ -189,17 +189,17 @@ def with_vest(gun: Gun, weapon: str, vest: str | None, slots: Mapping[str, Any] 
     slots = weapon_slots.load() if slots is None else slots
     if vest is None or vest not in slots["gear"]:
         return gun
-    return with_extra(gun, weapon, weapon_slots.extra_ammo(slots, [vest], weapon))
+    return with_extra(gun, weapon_slots.extra_ammo(slots, [vest], weapon))
 
 
-def with_extra(gun: Gun, weapon: str, count: int) -> Gun:
-    """`gun` with `count` more magazines, or tubes for a gun with loose rounds, up to the carry limit of `weapon`."""
+def with_extra(gun: Gun, count: int) -> Gun:
+    """`gun` with `count` more magazines, or tubes for a gun with loose rounds, up to the carry limit of its
+    ammunition (``Gun.carry``)."""
     if gun.spares is None or not count:
         return gun
     extra = count * (max(gun.magazine or 1, 1) if gun.round_by_round else 1)
-    limit = guns.carry_limit(weapon)
     spares = gun.spares + extra
-    return replace(gun, spares=spares if limit is None else min(spares, max(limit, gun.spares)))
+    return replace(gun, spares=spares if gun.carry is None else min(spares, max(gun.carry, gun.spares)))
 
 
 def kit_guns(

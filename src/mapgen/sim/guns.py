@@ -12,7 +12,9 @@ Sources of the filled values:
 
 * ``cycle``: 60 / ``rounds_per_minute`` from the TUG theater; for the pump and bolt weapons, which have no
   ``rounds_per_minute``, the measured time between two shots (``fire[].cycle_seconds``).
-* ``magazine``: ``ammo_clip/clip_max_rounds``, except the weapons of `MAGAZINE_SIZES`.
+* ``magazine``: ``ammo_clip/magsize_override``, else the ``magsize`` of the ammunition when it is magazine-fed (flag
+  ``AMMO_USE_MAGAZINES``), else ``ammo_clip/clip_max_rounds`` (`magazine_of`).
+* ``carry``: the ``carry`` of the ammunition, the most spares that a vest can fill up to, in magazines or rounds.
   ``spares``: ``ammo_clip/clip_default``, the magazines carried for a magazine weapon and the loose rounds for a
   round-by-round weapon.
 * ``chamber``: the theater's ``closed_bolt`` (on when unset, as in the engine). Measured on the m4a1 and the m9: a
@@ -158,6 +160,7 @@ class Gun:
     ammo: str = ""  # the theater's ammunition type: two guns of one type share their magazines (`takes_magazines_of`)
     burst_only: bool = False
     no_interrupt: bool = False
+    carry: int | None = None  # the most spare magazines (or loose rounds) of its ammunition; None: unset
     # A melee weapon (else None): the reach of a swing from the eye in units, the health it takes, and what a swing from
     # behind adds to that.
     melee_range: float | None = None
@@ -274,9 +277,17 @@ def with_rates(
 
 _VALUES: Final = theater_values.load()
 
-# The weapon and the upgrade (of `weapon_mp5a4`) that name the shot sound of a third weapon, for loud and silenced shots
-# alike, dB. Measured in the game on `weapon_asval`; the upgrade names the same sound.
-QUIET_SHOT_DB: Final[Mapping[str, float]] = {"weapon_asval": 60.0, "weapon_mod_mp5sd6": 60.0}
+# What is measured and in no theater, one row an item (see the file's ``about``).
+MEASUREMENTS_FILE: Final = Path(__file__).with_name("item_measurements.json")
+_MEASUREMENTS: Final = json.loads(MEASUREMENTS_FILE.read_text(encoding="utf-8"))
+
+
+def shot_db(sounds: Mapping[str, str], *, silenced: bool = False) -> float | None:
+    """The measured level of the shot of a gun with the theater's shot `sounds`, dB; None for a sound with no
+    measurement, which is as loud as any gun (`mapgen.sim.fireperception.shot_db`)."""
+    name = sounds.get("shot_silent" if silenced else "shot_single", "")
+    level = _MEASUREMENTS["shot_sound_db"].get(name)
+    return None if level is None else float(level)
 
 
 def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float | None:
@@ -691,28 +702,12 @@ AUTO: Final = 2
 MODES: Final = (SEMI, BURST, AUTO)
 # The change of the fire mode of a gun with no view model time: the most common length of the others.
 STAND_IN_MODE_CHANGE: Final = 0.8437
-# Interim: a magazine weapon whose view model is not read (`mapgen.sim.weapon_timings`) takes the median of the measured
-# gaps.
-STAND_IN_FIRE_GAP: Final = 0.92
-STAND_IN_EMPTY_FIRE_GAP: Final = 1.515
 MEASURED.update(
     {
         weapon: replace(gun, reload_fire_gap=_RELOAD_FIRE_GAPS.get(weapon), empty_fire_gap=_EMPTY_FIRE_GAPS.get(weapon))
         for weapon, gun in MEASURED.items()
     }
 )
-# The magazine sizes that are not the theater's ``clip_max_rounds``: the size of magazine-fed ammunition wins over it
-# (static read of `CINSWeapon::GetMagazineCapacity`). The uzi and the m16a1 fired 30 rounds from full in the engine
-# check. Every other weapon's two sizes agree.
-MAGAZINE_SIZES: Final[Mapping[str, int]] = {
-    "weapon_car15": 30,
-    "weapon_enfield": 10,
-    "weapon_galil_sar": 35,
-    "weapon_m16a1": 30,
-    "weapon_ppsh41": 30,
-    "weapon_sten": 30,
-    "weapon_uzi": 30,
-}
 MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
@@ -801,8 +796,6 @@ def table_row(
         round_by_round=feed,
     )
     gaps = (timings["reload_fire_gap"], timings["empty_fire_gap"])
-    if entry.get("type") == "ballistic" and not feed:
-        gaps = (gaps[0] or STAND_IN_FIRE_GAP, gaps[1] or STAND_IN_EMPTY_FIRE_GAP)
     if feed and own.chamber_time is None:
         # Only a gun with ``tacticalreload`` has a longer start when it is empty, and each of those is measured.
         own = replace(own, chamber_time=0.0)
@@ -835,7 +828,10 @@ def table_row(
         cutoff=max_range(weapon),
         cycle=60.0 / rpm if rpm > 0 and not measured else own.cycle,
         cycle_measured=measured,
-        magazine=MAGAZINE_SIZES.get(weapon, count("ammo_clip/clip_max_rounds")),
+        magazine=magazine_of(
+            ammo, count("ammo_clip/clip_max_rounds"), measured_magazine(weapon, count("ammo_clip/magsize_override"))
+        ),
+        carry=None if ammo.get("carry") is None else int(ammo["carry"]),
         spares=count("ammo_clip/clip_default"),
         round_by_round=feed,
         chamber=chamber,
@@ -844,7 +840,7 @@ def table_row(
         burst_rounds=1 + int(values.get("bursts", ENGINE_BURSTS)) if bursts else 0,
         burst_delay=float(values.get("burst_delay", ENGINE_BURST_DELAY)) if bursts else 0.0,
         burst_only=modes == ["burst"],
-        shot_db=QUIET_SHOT_DB.get(weapon),
+        shot_db=shot_db(doc["weapons"][weapon].get("sounds", {})),
         tracer=tracer_rounds(ammo_type),
         has_semi="semi" in modes,
         semi_only=modes == ["semi"],
@@ -862,20 +858,25 @@ def takes_magazines_of(gun: Gun, other: Gun) -> bool:
     return gun.round_by_round or (other.magazine or 0) <= (gun.magazine or 0)
 
 
-def _carry_limits(values: Mapping[str, object]) -> dict[str, int]:
-    rows: Any = values["rows"]
-    return {
-        row["definition"]: int(row["tug"]["value"])
-        for row in rows
-        if row["section"] == "weapon_ammo" and row["key"] == "carry" and "value" in row["tug"]
-    }
+def measured_magazine(weapon: str, own: int | None) -> int | None:
+    """The magazine size of `weapon` that the game showed where no theater key gives it
+    (`MEASUREMENTS_FILE`), else its `own` ``ammo_clip/magsize_override``."""
+    size = _MEASUREMENTS["magazine"].get(weapon)
+    return own if size is None else int(size)
 
 
-# The most spares a player can carry for a weapon: the ``carry`` of its ammunition in the TUG theater, in magazines or
-# in loose rounds.
-CARRY_LIMITS: Final[Mapping[str, int]] = _carry_limits(_VALUES)
-# The limit of a pistol, which the theater values lack: that of the m9's ammunition.
-PISTOL_CARRY_LIMIT: Final = 10
+def magazine_of(ammo: Mapping[str, Any], clip: int | None, own: int | None = None) -> int | None:
+    """The rounds of a magazine of a gun with the ammunition `ammo` (an entry of the stat table): the gun's `own`
+    ``ammo_clip/magsize_override``; else the ammunition's ``magsize`` when it is magazine-fed; else its clip size
+    `clip`. Engine check (an emptied full gun): glock17 17 (own 17, ammunition 15), mp40 32 (own 32, ammunition 30),
+    uzi 30 (no own size, clip 32), m16a1 30 (clip 20), M110 with AP ammunition 20 (clip 10),
+    mg42 with its speed reload mod 200 (clip 250)."""
+    if own is not None:
+        return own
+    size = ammo.get("magsize") if ammo.get("magazine_fed") else None
+    return clip if size is None else int(size)
+
+
 _TABLE: Final = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
 GUNS: Final[dict[str, Gun]] = {weapon: table_row(_TABLE, weapon) for weapon in MEASURED}
 
@@ -888,13 +889,6 @@ def stat_table() -> Mapping[str, Any]:
 def weapon_class(weapon: str) -> str:
     """The theater's class of `weapon`."""
     return str(_TABLE["weapons"][weapon]["class"])
-
-
-def carry_limit(weapon: str) -> int | None:
-    """The most spares a player can carry for `weapon`, in magazines or in loose rounds; ``None`` where the theater
-    values do not say."""
-    pistol = _TABLE["weapons"].get(weapon, {}).get("class") == "pistol"
-    return CARRY_LIMITS.get(weapon, PISTOL_CARRY_LIMIT if pistol else None)
 
 
 def stat_row(weapon: str) -> Gun:
