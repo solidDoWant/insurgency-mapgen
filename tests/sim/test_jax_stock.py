@@ -2224,6 +2224,10 @@ def test_a_range_of_settings_draws_each_one_once_a_round() -> None:
         found.append(first)
     assert np.ptp(np.stack(found), axis=0).min() > 0.4
     assert stock_params("server").low == stock_params("server").high
+    # Training draws from the game's values to those of the plugin's layer, so that switching it on needs no training.
+    drawn = stock_params("drawn")
+    assert drawn.low == stock_params("default").low
+    assert drawn.high == stock_params("plugin").high
     # The kick of the gun goes to the engagement with the orders.
     kick = float(bots.call(QUIET + 0.2).view_kick[0])
     low, high = sorted((STOCK_SETTINGS["view_kick"][0], PLUGIN_SETTINGS["view_kick"]))

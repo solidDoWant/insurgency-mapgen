@@ -409,9 +409,10 @@ class Level2Config:
     # The bots of both teams raise their sights (`Level1Config.sights`). Off: only the kick of the stock bots is the one
     # with their sights up.
     sights: bool = False
-    # Which settings those stock bots have: our servers' (exams), the game's, a draw between the two (training), or our
-    # servers' with the bot settings of their respawn plugin (`plugin`, which nothing turns on by default).
-    stock_settings: SettingsChoice = "server"
+    # Which settings those stock bots have: our servers' (exams), the game's, our servers' with the bot settings of
+    # their respawn plugin (`plugin`), a draw between the game's and the plugin's (`drawn`, training), or a recorded
+    # server's (`mapgen.sim.recorded`).
+    stock_settings: SettingsChoice | tuple[tuple[str, float], ...] = "server"
     # The commander also hears of the recent fire its bots perceived (`CommanderObs.sound_place`). Off leaves these
     # inputs of the network at 0.
     recent_fire: bool = True

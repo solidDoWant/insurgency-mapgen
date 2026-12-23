@@ -640,10 +640,19 @@ class StockParams(NamedTuple):
     high: StockSettings
 
 
-def stock_params(settings: SettingsChoice = "server", **values: float) -> StockParams:
-    """The settings of our servers, the game's defaults, (`drawn`) a draw between the two for each round, or (`plugin`)
-    our servers with the respawn plugin's bot settings. `values` fixes single ones."""
-    ends = {"default": (0, 0), "server": (1, 1), "drawn": (0, 1), "plugin": (2, 2)}[settings]
+def stock_params(
+    settings: SettingsChoice | tuple[tuple[str, float], ...] = "server", **values: float
+) -> StockParams:
+    """The settings of our servers, the game's defaults, (`plugin`) our servers with the respawn plugin's bot settings,
+    or (`drawn`) a draw for each round between the game's and the plugin's: training covers both, so that switching the
+    plugin's layer on needs no new training. `values` fixes single ones. A tuple of (name, value) for every
+    setting plays those: a recorded server's (`mapgen.sim.recorded`)."""
+    if not isinstance(settings, str):
+        given = dict(settings)
+        if set(given) != set(STOCK_SETTINGS):
+            raise ValueError(f"a set of stock settings names each one; differs in {set(given) ^ set(STOCK_SETTINGS)}")
+        values, settings = {**given, **values}, "default"
+    ends = {"default": (0, 0), "server": (1, 1), "drawn": (0, 2), "plugin": (2, 2)}[settings]
     unknown = sorted(set(values) - set(STOCK_SETTINGS))
     if unknown:
         raise ValueError(f"{unknown} are not settings of the stock bots")
@@ -3087,7 +3096,9 @@ def fit_inputs(vector: Sequence[float]) -> FitInputs:
         reaction_time=ATTACKER_REACTION,
     )
     attack = replace(DEFAULT_PARAMS, reaction=ATTACKER_REACTION)
-    return FitInputs(engagement, attack, stock_params(), ATTACKER_REACTION, d_reaction, d_rate)
+    # The engine rounds that the fit compares with come from the round server, which runs the game's defaults: named
+    # here, so that a change of the simulator's default moves no calibration.
+    return FitInputs(engagement, attack, stock_params("default"), ATTACKER_REACTION, d_reaction, d_rate)
 
 
 __all__ = [

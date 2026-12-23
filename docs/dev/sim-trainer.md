@@ -292,7 +292,10 @@ The exam and training are not part of it yet.
 5. Training and exams started after the commit play the new values. Plugin behaviour is not played. The file keeps what
    only the respawn plugin runs (`betterbots.cfg`, `plugin.respawn.cfg`) as the separate layer `plugins.bm2_respawn`, which
    is off: `ServerSettings.with_plugin` switches it on, and `Level2Config.stock_settings="plugin"` gives stock bots its
-   values.
+   values. Training draws the stock bots' settings from the game's values to those of this layer
+   (`stock_settings="drawn"`), so switching it on needs no new training.
+6. A comparison with a recording of a server plays none of this: `mapgen.sim.recorded.recorded(cvars)` takes the
+   recording's `settings.cvars` and stops when one of them would not be applied.
 
 ## Skill knobs
 
