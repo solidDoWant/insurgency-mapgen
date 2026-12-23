@@ -583,10 +583,10 @@ def _learned_rows(  # noqa: PLR0917 - what a play left on the device
     one (`Level2Env.spirit_credit`), and discounted by the time between the two."""
     first, end = clock
     spirit, lam = numbers
-    attack = score_reward(brought, weights)
+    attack = score_reward({f"score.{name}": value for name, value in brought.items()}, weights)
     team = -attack if defends else attack
     mine = np.asarray(players)
-    kills, lost, took = (brought[f"score.{name}"][:, :, mine] for name in MEMBER_SCORES)
+    kills, lost, took = (brought[name][:, :, mine] for name in MEMBER_SCORES)
     group = jnp.clip(groups, 0, MAX_GROUPS - 1)
     member = jax.nn.one_hot(group, MAX_GROUPS) > 0
     own = weights.life * jnp.where(member, (kills - lost)[..., None], 0).sum(axis=2) + weights.objective * jnp.where(
