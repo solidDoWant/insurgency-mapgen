@@ -159,7 +159,8 @@ def test_a_ladder_rollout_is_byte_identical_for_the_same_seed() -> None:
 def _follow_next_link(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
     """A bot driven through the learner's action path (`level0io.action_intents`, no requested speed) that reads only
     the learner's next-link input: it walks at the ladder's foot and then up its face, and on a walk aims past the
-    next area's centre, so its move points never land on a centre, as a network's do not."""
+    next area's centre, so its move points never land on a centre, as a network's do not. It turns its view to the way
+    it asks for: a bot mounts a ladder only when it looks at it."""
     link = obs.next_link
     ladder = link[:, 0] > 0.5
     foot, top = link[:, 1:4], link[:, 4:7]
@@ -167,6 +168,9 @@ def _follow_next_link(obs: level0env.Observation, key: jax.Array) -> IntentArray
     offset = jnp.where((ladder & short_of_foot)[:, None], foot + 0.3 * (top - foot), 1.5 * top)
     offset = jnp.where(jnp.any(link != 0.0, axis=-1)[:, None], offset, 0.0)
     action = jnp.zeros((obs.time.shape[0], level0io.ACTION), jnp.float32).at[:, :3].set(offset)
+    way = jnp.degrees(jnp.arctan2(offset[:, 1], offset[:, 0]))
+    turn = jnp.where(jnp.linalg.norm(offset[:, :2], axis=-1) > 1e-6, (way - obs.yaw + 180.0) % 360.0 - 180.0, 0.0)
+    action = action.at[:, level0io.MOVE].set(turn / level0io.VIEW_SCALE)
     return level0io.action_intents(obs.position, action, lambda: obs.position)
 
 

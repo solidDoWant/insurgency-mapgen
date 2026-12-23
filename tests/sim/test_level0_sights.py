@@ -145,7 +145,11 @@ def test_half_of_the_firing_orders_raise_the_sights_and_the_switch_leaves_the_re
     assert off.motors.sights is None
     assert np.asarray(seen.sights).tolist() == [0.0] * 64
     assert plain.sights is None
-    np.testing.assert_array_equal(np.asarray(on.order.speed), np.asarray(off.order.speed))
+    # The slower gait with the sights up can put the goal within reach of the start: such an episode is drawn again, at
+    # another place and with another order. The others are the same with and without the switch.
+    same = np.all(np.asarray(on.motors.position) == np.asarray(off.motors.position), axis=(1, 2))
+    assert same.mean() > 0.9
+    np.testing.assert_array_equal(np.asarray(on.order.speed)[same], np.asarray(off.order.speed)[same])
 
 
 def test_a_learner_with_its_sights_up_takes_the_weapons_share_of_the_kick() -> None:
