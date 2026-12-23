@@ -1393,8 +1393,10 @@ def _flee(  # noqa: PLR0917 - the pieces of one call
     now, live = obs.time, obs.alive & obs.active
     since = jnp.where(live[:, None] & facts.danger_seen, jnp.minimum(state.danger_since, now), jnp.inf)
     before = jnp.where(jnp.isnan(state.time), -jnp.inf, state.time)
-    knows = now - since >= settings.recognise - _SLACK
-    new = knows & ~(before - state.danger_since >= settings.recognise - _SLACK)
+    # Each bot's own time, by its arousal.
+    recognise = jnp.asarray(settings.recognise)[..., None] - _SLACK
+    knows = now - since >= recognise
+    new = knows & ~(before - state.danger_since >= recognise)
     runs = (new & (facts.danger_away < FLEE_WITHIN)).any(axis=1)
     going = live & (now < state.flee_until - _SLACK) & (obs.nav_area != state.flee_to)
     to = jnp.where(runs, _hiding_spot(tables, obs, enemy_at), jnp.where(going, state.flee_to, -1))

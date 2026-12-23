@@ -1,6 +1,6 @@
 """A simulated stock bot fires at one attacker, as the game's own bot did in the engine runs of `stock_fire.*`.
 
-The simulated bot differs from the game's in some cells, for a reason nobody knows yet (ledger row `stock_bot.aim`).
+The simulated bot differs from the game's in some cells (ledger row `stock_bot.aim`).
 `KNOWN_GAPS` holds their size. A gap that closes, that changes its side or that grows fails here, as a new one does."""
 
 from __future__ import annotations
@@ -29,10 +29,13 @@ from tests.sim.support import with_rays_like_nav
 
 ROUNDS = 128
 WATCH = 10.0
-# The game's bot fired one magazine at most in a try, and the simulated bot reloads and fires on.
+# The game's bot fired one magazine at most in a try. The simulated bot reloads with two rounds left, as it has no cover
+# to run to, and fires on with a gun at rest and an aim that has settled.
 MAGAZINE = 30
-# (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 256 tries.
-KNOWN_GAPS = {("bright", 1000): 0.75}
+# (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
+# The game's bots of these cells began to fire later, as they first turned their head away, and by then their aim error
+# was gone. The simulated bot looks at its target from the start.
+KNOWN_GAPS = {("bright", 1000): 0.41, ("bright", 2500): 0.05, ("dark", 1000): 0.0}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -142,6 +145,19 @@ def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[
     env.batch.state["aim_punch"] = np.zeros_like(np.asarray(env.batch.state["aim_punch"]))
 
 
+def _agrees_outside_the_known_gap(
+    rate: float, error: float, game: float, tolerance: float, known: float | None
+) -> None:
+    agrees = abs(rate - game) <= tolerance
+    if known is None:
+        assert agrees, (rate, game, tolerance)
+    else:
+        assert not agrees, f"the gap is closed ({rate} against {game}): take it off the list"
+        assert (rate > game) == (known > 1.0), (rate, game)
+        worse = (rate / game - known) * (1.0 if known > 1.0 else -1.0)
+        assert worse <= error / game, (rate / game, known)
+
+
 @pytest.mark.usefixtures("target_stands_sideways")
 @pytest.mark.parametrize("light", ["bright", "dark"])
 @pytest.mark.parametrize("distance", [300, 1000, 2500])
@@ -173,7 +189,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
-    punch = np.zeros(2)
+    punch, first = np.zeros(2), np.ones(ROUNDS, bool)
+    clip = magazine
     for _ in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
         for name in ("gun_clip", "gun_estimate"):
@@ -185,7 +202,10 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
         batch.step()
         now = np.asarray(batch.state["health"])[:, 0]
-        counts = fired < MAGAZINE
+        left = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1]
+        first &= left <= clip
+        clip = left.copy()
+        counts = first & (fired < MAGAZINE)
         leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
         fired += leave
         hits += (health - now > 0.5) & counts
@@ -200,15 +220,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     parts = [(share, 2 * held[1] > shots), (1.0 - share, 2 * held[0] > shots)]
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
-    agrees = abs(rate - game) <= golden["tolerance"]
-    known = KNOWN_GAPS.get((light, distance))
-    if known is None:
-        assert agrees, (rate, game, golden["tolerance"])
-    else:
-        assert not agrees, f"the gap is closed ({rate} against {game}): take it off the list"
-        assert (rate > game) == (known > 1.0), (rate, game)
-        worse = (rate / game - known) * (1.0 if known > 1.0 else -1.0)
-        assert worse <= error / game, (rate / game, known)
+    _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0
