@@ -15,12 +15,12 @@ from mapgen.sim import directhit, explosives, grenadeenv
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import GONE_OFF, NOTHING, PENDING, ExplosiveFeatures
-from mapgen.sim.explosives import IMPACT_FRAG_PENETRATION
 from mapgen.sim.grenadeenv import BODY_SHARE
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import DROP_SECONDS, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
+from mapgen.sim.thrown import frag_names, values
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.parity_cases_life import contact_frag
 from tests.sim.test_batch_reload_throw import _team
@@ -131,7 +131,8 @@ _EYE_ALONE: Final = 1.0 - BODY_SHARE  # the eye without the body
 
 @pytest.mark.parametrize(("contact", "share"), [(True, _EYE_ALONE), (False, 0.0)])
 def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contact: bool, share: float) -> None:
-    assert READ["penetration_radius"] == IMPACT_FRAG_PENETRATION
+    item = frag_names().index("weapon_m26a2")
+    assert values("weapon_m26a2").penetration == READ["penetration_radius"]
     batch = _throw(M26)
     batch.step()
     hook = batch.hooks[2]
@@ -144,7 +145,8 @@ def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contac
     # 45 units from the eye: past the M67's 40, within the M26A2's 50.
     point = jnp.asarray(eye - [45.0, 0.0, 0.0])[None] - hook._rise[jnp.zeros(1, jnp.int32)]
     kinds, sources = jnp.zeros(1, jnp.int32), jnp.zeros(1, jnp.int32)
-    shares = hook._shares(batch, jnp.ones(1, bool), point, kinds, sources, core, {}, jnp.full(1, contact))
+    profiles = hook._profile(kinds, jnp.full(1, item if contact else -1))
+    shares = hook._shares(batch, jnp.ones(1, bool), point, kinds, sources, core, {}, profiles)
     assert float(shares[0, 1]) == pytest.approx(share)
 
 

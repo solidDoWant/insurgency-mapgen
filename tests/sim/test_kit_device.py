@@ -41,6 +41,7 @@ def test_a_chosen_kit_on_the_device_is_the_kit_table_s() -> None:
     none = np.zeros((1, 1, 1), np.int32)
     want = kit_table.table(shop.pool, kits, none, none[0])
     blocks, armour_classes = kit_table.kit_blocks(want), kit_table.armour_classes(want)
+    assert len(set(want.frags[want.frags >= 0].tolist())) > 1, "the carts hold one frag item at most"
     full = catalogue.table
 
     def gun(table: kit_table.KitTable, row: int) -> tuple[str, str, str, bytes] | None:
@@ -56,7 +57,7 @@ def test_a_chosen_kit_on_the_device_is_the_kit_table_s() -> None:
         for name, value, expected in (
             ("explosives", got.explosives[i], want.explosives[i]),
             ("launcher", got.launcher[i], want.launchers[i]),
-            ("impact frags", got.impact_frags[i], want.impact_frags[i]),
+            ("frags", got.frags[i], want.frags[i]),
             ("armour", got.armour[i], want.armour[i]),
             ("armour class", got.armour_class[i], armour_classes[i]),
             ("weight", got.weight[i], want.weights[i]),

@@ -154,6 +154,8 @@ RULE_SOURCES: Final = {
         "grenadeenv",
         "grenadetable",
         "jaxexplosives",
+        "thrown",
+        "theater_items.json",
     ],
     # What a bot sees, hears and is told.
     "perception": [

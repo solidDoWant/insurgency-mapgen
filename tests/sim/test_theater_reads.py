@@ -11,7 +11,9 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.sim import theater_reads, weightmotion
 
-THEATER = Path("/workspace/ref/tug2/theaters/vendor/tug-scripts-3.9/theater_tug_39_default_checkpoint.theater")
+THEATER = Path(
+    "/workspace/ref/tug2/theaters/vendor/tug-scripts-3.9/theater_tug_39_medicbomber_12p_default_checkpoint.theater"
+)
 READS = theater_reads.load()
 CURVES = READS["player"]["curves"]
 
@@ -61,6 +63,11 @@ def test_the_committed_reads_are_what_the_theater_gives_twice() -> None:
     first = dumps(theater_reads.document(theater_files.load_path(THEATER)))
     second = dumps(theater_reads.document(theater_files.load_path(THEATER)))
     assert first == second == theater_reads.READS_FILE.read_bytes()
+
+
+@pytest.mark.skipif(not THEATER.exists(), reason="the server theater is not on this machine")
+def test_the_committed_items_are_what_the_theater_gives() -> None:
+    assert dumps(theater_reads.items(theater_files.load_path(THEATER))) == theater_reads.ITEMS_FILE.read_bytes()
 
 
 _RAW = """
