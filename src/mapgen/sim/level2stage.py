@@ -47,7 +47,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import breakage, fingerprint, foliage, level2exam, level2kits, level2pin, sprinklers, startup
+from mapgen.sim import breakage, fingerprint, foliage, hostparts, level2exam, level2kits, level2pin, sprinklers, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -629,6 +629,8 @@ class Level2Environment:
     # -- the StageEnvironment protocol
 
     def start(self, checkpoint: bytes | None) -> _State:
+        play = hostparts.LEVEL2_LEARNED if self.env.learned_below else hostparts.LEVEL2
+        print(*hostparts.host_lines(play), sep="\n", flush=True)
         params = self._init()
         if checkpoint is not None:
             saved = serialization.msgpack_restore(checkpoint)
