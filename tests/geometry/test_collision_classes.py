@@ -207,6 +207,16 @@ def test_a_closed_door_is_solid_where_it_stands(classname: str) -> None:
     assert _bounds(classname) == _bounds("func_wall")
 
 
+@pytest.mark.parametrize("open_at_start", ["0", "1"])
+@pytest.mark.parametrize("classname", ["func_door", "func_door_rotating"])
+def test_a_door_stands_at_its_origin(classname: str, open_at_start: str) -> None:
+    # The compiler keeps the brushes of an entity relative to its origin.
+    keys = {"spawnflags": open_at_start, "movedir": "0 0 1"}
+    at_zero, moved = _bounds(classname, **keys), _bounds(classname, origin="100 -40 8", **keys)
+    for before, after in zip(at_zero, moved, strict=True):
+        assert after == pytest.approx((before[0] + 100, before[1] - 40, before[2] + 8))
+
+
 def test_a_door_that_starts_open_stands_one_size_along_movedir_away() -> None:
     (low, high) = _bounds("func_wall")
     (open_low, open_high) = _bounds("func_door", spawnflags="1", movedir="0 0 1")

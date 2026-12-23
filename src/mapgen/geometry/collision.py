@@ -489,7 +489,8 @@ def _placement(entity: Entity, model: Any, is_world: bool, floor_only: bool) -> 
     if wanted:
         return Matrix.from_angstr(entity["angles", "0 0 0"]), Vec.from_str(entity["origin", "0 0 0"])
     if classname in DOOR_BRUSH_ENTITIES and not floor_only:
-        return None, _door_offset(entity, model)
+        origin, shift = Vec.from_str(entity["origin", "0 0 0"]), _door_offset(entity, model)
+        return None, origin if shift is None else origin + shift
     return None
 
 
