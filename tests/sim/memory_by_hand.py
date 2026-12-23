@@ -25,6 +25,7 @@ from mapgen.sim.level1env import (
     _peek_or,
     _slow_errors,
 )
+from mapgen.sim.level1memory import SPOKEN_STREAM
 from mapgen.sim.settings import Concealment, Darkness, Glare
 from mapgen.sim.skillknobs import MARK_AGAIN, MARK_RANGE, MARK_WAIT
 from mapgen.sim.teamchannels import CHANNELS
@@ -197,7 +198,7 @@ class MemoryByHand:
             return None
         self._last_call = call
         count = sample.alive.shape[1]
-        rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, call]))
+        rng = np.random.default_rng(np.random.SeedSequence([self.seed, SPOKEN_STREAM, call]))
         noise = self.config.team_skills.mark_noise * rng.standard_normal((sample.alive.shape[0], count, count, 3))
         noise = noise * self._habit("place_error")[:, None]
         return Callout(sample.tick, sample.alive, sample.positions[:, None, :, :] + noise, self._velocity(sample))

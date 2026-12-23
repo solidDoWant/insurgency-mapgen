@@ -228,11 +228,11 @@ def _stream_numbers(path: Path) -> set[tuple[str, int]]:
     module = importlib.import_module(f"mapgen.sim.{path.stem}")
     found = set()
     for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if not isinstance(function, ast.FunctionDef):
+        if not isinstance(function, ast.FunctionDef) or (path.name, function.name) in _OTHER_SEEDS:
             continue
         for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
             name = ast.unparse(call.func)
-            if name == "stream":  # level 1's memory: the parts after the seed
+            if name == "stream" and path.stem == "level1memory":  # its helper takes the parts after the seed
                 number = call.args[0]
             elif name.endswith("SeedSequence") and isinstance(call.args[0], ast.List) and len(call.args[0].elts) > 1:
                 number = call.args[0].elts[1]
@@ -252,7 +252,6 @@ def test_no_two_numpy_streams_of_a_round_start_with_the_same_number(level: int) 
     for pattern in _ROUND_DRAWS[level]:
         for path in sorted(Path(level1env.__file__).parent.glob(pattern)):
             for function, number in _stream_numbers(path):
-                if (path.name, function) not in _OTHER_SEEDS:
-                    users[number].add(f"{path.name} {function}")
+                users[number].add(f"{path.name} {function}")
     assert len(users) >= 5, "the streams were not found, so this shows nothing"
     assert not {number: sorted(who) for number, who in users.items() if len(who) > 1}
