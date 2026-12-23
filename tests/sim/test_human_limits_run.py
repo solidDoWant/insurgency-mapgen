@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pytest
 
-from mapgen.sim import curriculum_run, level1run, trainer
+from mapgen.sim import curriculum_run, habits, level1run, trainer
 from mapgen.sim.trainer import TrainerError, write_run_info
 
 
@@ -111,6 +111,8 @@ def test_level_1_ranges_stay_as_they_were_when_the_switch_is_off() -> None:
         "aim_spread": [0.5, 4.0],
         "tracking_lag": [0.0, 0.3],
         "turn_rate": [180.0, 540.0],
+        # The habits have no measured range, so the switch leaves them alone.
+        **{name: list(limits) for name, limits in habits.RANGES.items()},
     }
     assert _ranges("off") == expected
     assert _ranges(None) == _ranges("all")

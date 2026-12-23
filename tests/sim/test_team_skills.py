@@ -28,7 +28,7 @@ _APART = 45  # ticks from one scripted sighting to the next: more than the longe
 
 def _called(skills: TeamSkills, after: int) -> np.ndarray:
     """Make learner 0 see an enemy for one tick only; return what learner 1 hears of it `after` ticks later."""
-    env = _env(MANY, team_skills=skills)
+    env = _env(MANY, habits=False, team_skills=skills)
     seen_at = 10
     speaker = int(np.flatnonzero(env.batch.team == LEARNER_TEAM)[0])
 
@@ -44,7 +44,7 @@ def _called(skills: TeamSkills, after: int) -> np.ndarray:
 
 
 def _played(skills: TeamSkills, *, callouts_only: bool = False) -> Level1Env:
-    env = _env(MANY, team_skills=skills)
+    env = _env(MANY, habits=False, team_skills=skills)
     if callouts_only:
         only_callouts(env)
     env.play(None, seconds=3.0)
@@ -65,7 +65,7 @@ def _heard_after(skills: TeamSkills, lasting: int) -> list[list[int]]:
     """Play four sightings by every learner, each `lasting` ticks long and clear of the others. For each sighting,
     round and speaker, return the ticks after its start at which a teammate hears it. The opponents shoot meanwhile, and
     the dead call nothing out, so nobody dies here."""
-    env = _env(MANY, team_skills=skills)
+    env = _env(MANY, habits=False, team_skills=skills)
     starts = [10 + _APART * n for n in range(4)]
     _sighting(env, lambda tick: any(start <= tick < start + lasting for start in starts))
     heard: dict[tuple[int, int, int], list[int]] = {}
@@ -113,7 +113,7 @@ def test_with_a_certain_call_and_no_jitter_a_sighting_arrives_after_exactly_the_
 
 
 def test_a_dead_player_calls_nothing_out() -> None:
-    env = _env(MANY, team_skills=EXACT)
+    env = _env(MANY, habits=False, team_skills=EXACT)
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
     env.step(None)
     alive = np.array(env.batch.state["alive"])
@@ -185,7 +185,7 @@ def test_the_team_knobs_are_registered_with_sourced_ledger_rows() -> None:
 
 @pytest.mark.parametrize("noise", [None, HealthNoise()])
 def test_a_bots_own_health_reads_only_unhurt_or_hurt(noise: HealthNoise | None) -> None:
-    env = _env(MANY, health_noise=noise)
+    env = _env(MANY, habits=False, health_noise=noise)
     env.play(None, seconds=1.0)
     seen = {float(v) for v in np.asarray(env.observation().health)[:, 0]}
     assert seen == {UNHURT}
@@ -199,13 +199,13 @@ def test_a_bots_own_health_reads_only_unhurt_or_hurt(noise: HealthNoise | None) 
 
 
 def test_replacing_the_skills_in_the_config_is_what_the_env_reads() -> None:
-    base = _env(MANY)
+    base = _env(MANY, habits=False)
     assert base.config.team_skills == TeamSkills()
     assert replace(base.config, team_skills=TeamSkills(mark_noise=1.0)).team_skills.mark_noise == 1.0
 
 
 def test_a_held_sighting_is_not_drawn_again_while_it_lasts() -> None:
-    env = _env(MANY, team_skills=TeamSkills())
+    env = _env(MANY, habits=False, team_skills=TeamSkills())
     _sighting(env, lambda tick: True)
     env.play(None, seconds=3.5)  # past the longest delay
     seen = []
@@ -219,7 +219,7 @@ def test_a_held_sighting_is_not_drawn_again_while_it_lasts() -> None:
 def _slot_filled_after(skills: TeamSkills) -> tuple[np.ndarray, np.ndarray, list[float]]:
     """Learner 0 alone sees one enemy, for one tick. R: the ticks until the enemy slot of learner 1 holds it (-1 for
     never) and until the callout is heard, and the ages that the slot then gives."""
-    env = _env(MANY, team_skills=skills)
+    env = _env(MANY, habits=False, team_skills=skills)
     team = np.asarray(env.batch.team)
     speaker, enemy = int(np.flatnonzero(team == LEARNER_TEAM)[0]), int(np.flatnonzero(team != LEARNER_TEAM)[0])
     memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
@@ -265,7 +265,7 @@ def test_a_callout_fills_the_enemy_slot_when_it_arrives_with_the_age_of_the_look
 
 def test_the_places_of_one_sighting_are_off_by_one_error_and_the_bot_knows_its_size() -> None:
     skills = TeamSkills(callout_chance=1.0, callout_delay=0.5, callout_jitter=0.0, mark_noise=100.0)
-    env = _env(MANY, team_skills=skills, position_noise=PositionNoise())
+    env = _env(MANY, habits=False, team_skills=skills, position_noise=PositionNoise())
     team = np.asarray(env.batch.team)
     players, enemies = np.flatnonzero(team == LEARNER_TEAM), np.flatnonzero(team != LEARNER_TEAM)
     rounds, start = env.config.rounds, 20
@@ -325,7 +325,7 @@ def _marking(env: Level1Env, sighting: range, *, away: float = 500.0) -> tuple[n
 
 
 def test_a_mark_gives_the_exact_place_once_in_a_sighting_after_the_time_of_a_callout() -> None:
-    env = _env(MANY, team_skills=TeamSkills(mark_chance=1.0))
+    env = _env(MANY, habits=False, team_skills=TeamSkills(mark_chance=1.0))
     ticks, off = _marking(env, range(100, 130))
     assert ticks.tolist() == [115]  # 1.5 s after the sighting began
     assert not off.any()
@@ -339,7 +339,7 @@ def test_a_mark_gives_the_exact_place_once_in_a_sighting_after_the_time_of_a_cal
 def test_a_mark_has_the_range_and_the_waits_of_the_game() -> None:
     golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
     read = next(r["expected"] for r in golden["static_reads"] if r["name"] == "team.enemy_mark")
-    env = _env(MANY, team_skills=TeamSkills(mark_chance=1.0))
+    env = _env(MANY, habits=False, team_skills=TeamSkills(mark_chance=1.0))
     assert _marking(env, range(100, 130), away=read["range"] - 1.0)[0].tolist() == [115]
     assert _marking(env, range(300, 330), away=read["range"] + 1.0)[0].size == 0
     # The mark at 315 reached nobody, and still the enemy can be marked again only after the wait.
@@ -351,7 +351,7 @@ def test_a_mark_has_the_range_and_the_waits_of_the_game() -> None:
 
 
 def test_a_mark_reaches_only_teammates_within_950_units() -> None:
-    env = _env(MANY, team_skills=TeamSkills(mark_chance=1.0))
+    env = _env(MANY, habits=False, team_skills=TeamSkills(mark_chance=1.0))
     assert _marking(env, range(100, 130), away=MARK_RANGE - 1.0)[0].size == 1
     assert _marking(env, range(300, 330), away=MARK_RANGE + 1.0)[0].size == 0
 
