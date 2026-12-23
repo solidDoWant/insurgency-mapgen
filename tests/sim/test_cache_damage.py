@@ -104,7 +104,7 @@ def test_a_cache_loses_the_damage_of_a_launcher_round_by_its_distance(backend: s
 
 
 def test_the_incendiary_rounds_of_the_table_are_not_playable_yet(backend: str) -> None:
-    # They burn (`areadamageamount`), so the formula of a blast is not theirs. What they take from a cache is not tested.
+    # They burn (`areadamageamount`), so a blast's formula is not theirs. What they take from a cache is not tested.
     burning = [r for r, row in load_table().items() if "areadamageamount" in row["blast"]]
     assert burning
     assert all(LAUNCHERS[r] is NOT_PLAYABLE for r in burning)
