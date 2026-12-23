@@ -50,7 +50,8 @@ src/mapgen/sim/level1memory.py tests/sim/test_level1memory.py
 src/mapgen/sim/level1recall.py tests/sim/test_level1memory.py
 src/mapgen/sim/level1senses.py tests/sim/test_level1senses.py tests/sim/test_fire_rows.py
 src/mapgen/sim/floorsight.py tests/sim/test_floor_sight.py
-src/mapgen/sim/level1hearing.py tests/sim/test_level1hearing.py tests/sim/test_live_grenades.py
+src/mapgen/sim/level1hearing.py tests/sim/test_level1hearing.py tests/sim/test_live_grenades.py tests/sim/test_level1known.py
+src/mapgen/sim/level1known.py tests/sim/test_level1known.py tests/sim/test_live_grenades.py
 src/mapgen/sim/level1heads.py tests/sim/test_level1_pickup_head.py
 src/mapgen/sim/level1heads.py tests/sim/test_level2pin.py
 src/mapgen/sim/level1run.py tests/sim/test_final_configs.py
