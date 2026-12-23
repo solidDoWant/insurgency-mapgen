@@ -979,6 +979,22 @@ def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:
     assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)).hip[0]) for i in range(30))
 
 
+def test_the_attack_delay_starts_again_when_the_enemy_comes_back_into_view() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET)
+    for i in range(5):
+        bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), open_line=True)
+    seen = float(bots.state.seen_for[0, ATTACKER])
+    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.1)
+    # The head stays on an enemy it loses for a moment.
+    bots.call(QUIET + 0.6, attacker=4, open_line=True)
+    assert int(bots.state.target[0]) == ATTACKER
+    bots.call(QUIET + 0.7, attacker=4, seen_by=(0,), open_line=True)
+    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.7)
+    # The time of the aim error goes on from where it was.
+    assert float(bots.state.seen_for[0, ATTACKER]) >= seen
+
+
 def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET)

@@ -1530,9 +1530,9 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     stance, body = facts.agent_stance[who], facts.agent_body[who]
     new = has & (target != state.target)
     distance = jnp.linalg.norm(line, axis=1)
-    # The game counts from the last time that the enemy came into view (`CKnownEntity::UpdateVisibilityStatus`), so its
-    # delay starts again after a loss. Not played: how often its bots lose an enemy while the head turns is not read.
-    since = jnp.where(new, now, state.since)
+    # The attack delay starts again when the enemy comes back into view, and the head may have left them for a moment
+    # (`CKnownEntity::UpdateVisibilityStatus`). The time of the aim error, `seen_for`, only goes on.
+    since = jnp.where(new | (sees & jnp.isnan(state.sees_since)), now, state.since)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
     again = new | (has & (draws[:, 3] < -jnp.expm1(-POSTURE_AGAIN * passed)))
     posture = jnp.where(again, drawn_posture(distance, draws[:, 1]), state.posture)
