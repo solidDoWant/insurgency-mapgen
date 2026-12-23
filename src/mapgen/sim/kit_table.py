@@ -514,7 +514,8 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         for name, count in kit.explosives:
             if name in KIND_OF:
                 explosives[k, ALL_KINDS.index(KIND_OF[name])] += count
-                if name in KIT_LAUNCHERS:
+                if KIND_OF[name] == "launcher":
+                    # A launcher that is not listed is an error: index 0 would fly it as an RPG-7.
                     launchers[k] = KIT_LAUNCHERS.index(name)
             elif name not in kit_draw.NOT_PLAYED:
                 raise kit_draw.KitDrawError(f"no rule for the explosive {name!r}")
