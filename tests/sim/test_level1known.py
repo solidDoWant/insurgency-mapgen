@@ -197,7 +197,8 @@ def _first_sight(env: Level1Env, spot: Any) -> Observation:
 
 def test_at_first_sight_the_inputs_of_a_live_grenade_and_a_dropped_one_are_equal() -> None:
     live, dropped = _env(contract=True), _env(contract=True)
-    spot = _throw(live, thrower=2, target=0, fuse_left=4000)
+    # It landed before the bot looks: a landing that is heard is a sound, not something the look tells.
+    spot = _throw(live, thrower=2, target=0, landed_ago=200, fuse_left=4000)
     _put(dropped, [(GRENADE, spot, FRAG)])
     a, b = (_first_sight(env, spot) for env in (live, dropped))
     assert len(_rows(a)) == 1
@@ -208,7 +209,7 @@ def test_at_first_sight_the_inputs_of_a_live_grenade_and_a_dropped_one_are_equal
 
 def test_a_dropped_grenade_beside_a_dropped_gun_differs_from_a_live_one_only_by_its_place() -> None:
     live, dropped = _env(contract=True), _env(contract=True)
-    spot = _throw(live, thrower=2, target=0, fuse_left=4000)
+    spot = _throw(live, thrower=2, target=0, landed_ago=200, fuse_left=4000)
     gun = (FIREARM, _offset(spot, 0.0, 30.0), 0)
     _put(live, [gun])
     _put(dropped, [gun, (GRENADE, spot, FRAG)])
