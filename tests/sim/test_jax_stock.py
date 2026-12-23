@@ -461,7 +461,8 @@ def test_a_sharpshooter_leaves_a_contested_point_at_one_in_8_seconds_in_a_fifth_
 
 
 def test_a_bot_fights_who_it_sees_and_goes_after_them_5_seconds_after_it_lost_them() -> None:
-    bots = _Bots(_hold_map())
+    # A bot turns to an enemy once it has recognised them, here at once.
+    bots = _Bots(_hold_map(), recognise=0.0)
     orders = bots.call(QUIET, attacker=5, seen_by=(0,))
     assert bots.mode[0] == COMBAT
     assert (int(orders.aim_agent[0]), int(orders.move_area[0])) == (ATTACKER, 2)
@@ -1140,9 +1141,9 @@ def test_a_bot_holds_its_trigger_for_a_bursts_time_after_it_last_aimed_well() ->
     assert not any(fired[60:])
 
 
-@pytest.mark.parametrize(("kick", "fires"), [(0.8, True), (1.6, False)])
+@pytest.mark.parametrize(("kick", "fires"), [(0.8, True), (2.0, False)])
 def test_a_bot_does_not_press_the_trigger_while_the_kick_holds_its_gun_off(kick: float, fires: bool) -> None:
-    # Two thirds of the target's width are 1.2 degrees at 1,000 units.
+    # Two thirds of the target's width are 1.2 degrees at 1,000 units, and 1.8 while the enemy is new.
     assert float(jaxstock.aim_tolerance(jnp.float32(1000.0), 9.0, 9.0)) == pytest.approx(1.22, abs=0.01)
     middle = aim_error(jnp.float32(1000.0), jnp.int32(0), jnp.float32(0.0))
     bots, fired = _Bots(_hold_map()), []
