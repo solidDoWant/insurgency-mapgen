@@ -142,8 +142,8 @@ _AIMING: Final = (
     "bot_attack_aimpenalty_time_frac_dark",
 )
 # Settings that the cfgs set and the game's library reads nowhere, or only in a debug print or in a function that
-# nothing calls (static read of `server_srv.so`): they change nothing on the server, so the simulator has no rule for them
-# either.
+# nothing calls (static read of `server_srv.so`): they change nothing on the server, so the simulator has no rule for
+# them either.
 UNREAD_BY_THE_GAME: Final = (
     "bot_aim_angularvelocity_frac_sprinting_target",
     "bot_attack_aimtolerance_newthreat_amt",
