@@ -904,6 +904,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_from_the_side": (_shot_from_the_side, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
+    # Played in the daily test_parity_puppets.py: it needs the world of all puppets, which nothing else here builds.
     "blind_fire": (_blind_fire, 0.0),
     "burst_fire": (_burst, 0.0),
     "semi_only_fire": (_semi_only, 0.0),
@@ -1128,6 +1129,7 @@ MAP_RULES = (
 )
 PUPPET_RULES = (
     *GUN_RULES,
+    "blind_fire",
     "spawn_rack_wait",
     "recoil_view_climb",
     "recoil_crouched",
