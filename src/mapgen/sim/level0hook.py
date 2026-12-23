@@ -1768,7 +1768,9 @@ class Level0Hook:
                 given = jnp.concatenate([jnp.ones((players.shape[0], 1)), own[f"aim_error.{team}"]], axis=1)
                 errors = errors.at[players].set(given)
                 turn_rates = turn_rates.at[players].set(own[f"turn_rate.{team}"])
-        first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
+        # A stock bot that aims at nobody has not recognised the enemy it sees yet, and leaves its head where it is.
+        own_aim = turn_rates[s] > 0.0
+        first_seen = jnp.where(seen.any(axis=-1) & ~own_aim, jnp.argmax(seen, axis=-1), -1)
         fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
         idles = idle_intents(s.shape[0])
         if "view_memory_tick" in core:

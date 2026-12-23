@@ -1402,6 +1402,15 @@ def test_the_head_turns_as_fast_as_the_games_bot() -> None:
     assert 2.0 < step(60, 10.0)[0] < 3.0
     np.testing.assert_allclose(step(60, 10.0, sighted=True), [23.0, 11.5], atol=0.01)
 
+    # A step of the simulator holds six server ticks: it starts slowly, and it does not run past the slow end.
+    def turn(turns_for: float, off: float) -> float:
+        view, wanted = jnp.zeros(2), jnp.asarray([off, 0.0])
+        return float(jaxmotor.bot_head_turn(rate, turns_for, view, wanted, sighted=False, dt=0.1)[0])
+
+    assert turn(0.0, 170.0) == pytest.approx(147.2 * (0 + 1 + 2 + 3 + 4 + 5) / 6 * (0.1 / 6) / 0.25, rel=0.01)
+    assert turn(0.25, -179.0) == pytest.approx(-147.2, abs=0.1)
+    assert 20.0 < turn(0.25, 30.0) < 29.0
+
 
 def test_the_head_goes_on_to_an_enemy_out_of_sight_until_its_look_ends() -> None:
     server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}

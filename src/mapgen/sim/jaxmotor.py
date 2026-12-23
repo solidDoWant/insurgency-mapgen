@@ -1236,6 +1236,7 @@ HEAD_STARTS: Final = 0.25
 HEAD_SLOWS: Final = 0.7
 HEAD_SLOWEST: Final = 0.02
 HEAD_PITCH: Final = 0.5
+SERVER_TICKS: Final = 64.0  # a second
 
 
 def bot_head_limit(rate: Any, turns_for: Any, view: Any, wanted: Any, sighted: Any) -> jax.Array:
@@ -1248,6 +1249,19 @@ def bot_head_limit(rate: Any, turns_for: Any, view: Any, wanted: Any, sighted: A
     slowed = jnp.where(sighted, 1.0, jnp.sin(jnp.pi / 2 * left))
     speed = rate * slowed * jnp.clip(turns_for / HEAD_STARTS, 0.0, 1.0)
     return jnp.stack([speed, HEAD_PITCH * speed])
+
+
+def bot_head_turn(rate: Any, turns_for: Any, view: Any, wanted: Any, *, sighted: Any, dt: float) -> jax.Array:
+    """How far the head of a stock bot turns in a step of `dt` seconds, yaw and pitch in degrees: server tick by server
+    tick, because its speed changes on the way (`bot_head_limit`)."""
+    ticks = max(1, round(dt * SERVER_TICKS))
+    part, change = dt / ticks, jnp.zeros(2, jnp.float32)
+    for i in range(ticks):
+        now = view + change
+        most = bot_head_limit(rate, turns_for + i * part, now, wanted, sighted) * part
+        left = wanted - now
+        change = change + jnp.clip(left.at[0].set(_wrap(left[0])), -most, most)
+    return change
 
 
 def prone_yaw_change(change: Any, offset: Any) -> jax.Array:
@@ -1796,12 +1810,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt, lean=state.lean)
     limit = jnp.where(bot_turn > 0.0, bot_turn * dt, limit)
 
-    def limit_to(to_yaw: Any, to_pitch: Any, turns_for: Any) -> Any:
+    def turn_to(to_yaw: Any, to_pitch: Any, turns_for: Any) -> jax.Array:
+        """The change of the view (yaw and pitch) in this step on its way to that direction."""
+        change = jnp.clip(jnp.stack([_wrap(to_yaw - state.yaw), to_pitch - state.pitch]), -limit, limit)
         if intent.turn_rate is None:
-            return limit
-        view = jnp.stack([state.yaw, state.pitch])
-        own = bot_head_limit(bot_turn, turns_for, view, jnp.stack([to_yaw, to_pitch]), aims) * dt
-        return jnp.where(bot_turn > 0.0, own, limit)
+            return change
+        view, wanted = jnp.stack([state.yaw, state.pitch]), jnp.stack([to_yaw, to_pitch])
+        return jnp.where(bot_turn > 0.0, bot_head_turn(bot_turn, turns_for, view, wanted, sighted=aims, dt=dt), change)
 
     if turns is None:
         turns = RoundTurns((jnp.zeros(2, jnp.float32) if state.punch is None else state.punch)[None], (0,), (0,))
@@ -1814,9 +1829,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - lag))
         # Its slow start counts for enemies only: the simulated looks at a place move with every step.
         turns_for = jnp.where(kind == AIM_AGENT, now - aim_since, HEAD_STARTS)
-        most = limit_to(yaw_l + error[0], pitch_l + error[1], turns_for)
-        dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -most[0], most[0])
-        dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -most[1], most[1])
+        dyaw, dpitch = turn_to(yaw_l + error[0], pitch_l + error[1], turns_for)
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
         # A bot with nothing to aim at looks along its way, up and down slopes too, as the game's path follower makes
@@ -1827,9 +1840,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         along = (kind == AIM_NONE) & walks & (~near | jnp.any(new != pos))
         way_yaw, way_pitch = look_at(new, goal)
         way_yaw, way_pitch = jnp.where(near, state.yaw, way_yaw), jnp.where(near, 0.0, way_pitch)
-        most = limit_to(way_yaw, way_pitch, HEAD_STARTS)
-        yaw = jnp.where(along, state.yaw + turned(jnp.clip(_wrap(way_yaw - state.yaw), -most[0], most[0])), yaw)
-        pitch = jnp.where(along, state.pitch + jnp.clip(way_pitch - state.pitch, -most[1], most[1]), pitch)
+        way_turn = turn_to(way_yaw, way_pitch, HEAD_STARTS)
+        yaw = jnp.where(along, state.yaw + turned(way_turn[0]), yaw)
+        pitch = jnp.where(along, state.pitch + way_turn[1], pitch)
         yaw, pitch = held(yaw, pitch)
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)

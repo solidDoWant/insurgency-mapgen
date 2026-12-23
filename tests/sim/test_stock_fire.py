@@ -244,9 +244,9 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
-    # A head that comes from behind has the full speed of the game's: 23.0 degrees a tick in the same runs.
+    # A head that comes from behind has the full speed of the game's: 23.0 degrees a server tick in the same runs.
     if min(LOOKED_AT[light, distance]) < 0:
-        assert fastest == pytest.approx(23.0, abs=0.1)
+        assert fastest == pytest.approx(23.0 * 64 * TICK, rel=0.01)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0
