@@ -4849,12 +4849,18 @@ class JaxPolicies:
         def pad(table: np.ndarray[Any, Any], axes: tuple[int, ...] = (0, 1)) -> np.ndarray[Any, Any]:
             return table if batch.bucket is None else batch.padded(table, -1, axes)
 
+        # A stock bot on a surface outside the nav, or on its way to one, walks as from and to the nav area there.
+        everywhere = np.arange(len(g.ids))
+        under = {m: botpath.nav_areas_under(sim) if m == "stock_bot" else everywhere for m in classes}
+
         def block(stage: int | None) -> list[np.ndarray[Any, Any]]:
             parts = []
             for m in classes:
                 goals = self._human_targets if self._by_class and m == "human" else self.targets
                 if goals:
-                    parts.append(sim.next_hops(goals, m) if stage is None else sim.stage_next_hops(goals, stage, m))
+                    goals = [int(g.ids[under[m][g.index[t]]]) for t in goals]
+                    walks = sim.next_hops(goals, m) if stage is None else sim.stage_next_hops(goals, stage, m)
+                    parts.append((walks[0][:, under[m]], walks[1][:, under[m]]))
                 else:
                     parts.append((np.full((1, len(g.ids)), -1, np.int32),) * 2)
             # Two bytes hold the edges of any walk, which passes each area once.
@@ -4877,7 +4883,7 @@ class JaxPolicies:
         for stage in range(max(1, stages)):
             for m in classes:
                 walks = sim.objective_walks(stage, m) if stage < stages else None
-                objective.append((none[0], none[0], none[0]) if walks is None else walks)
+                objective.append((none[0],) * 3 if walks is None else tuple(w[under[m]] for w in walks))
         rows = blocks[0][0].shape[0]
         toward = [pad(np.stack([w[k] for w in objective]).astype(np.int32), (1,)) for k in range(3)]
         first = np.concatenate([*(b[0] for b in blocks), toward[0]])
@@ -4951,8 +4957,14 @@ class JaxPolicies:
         ids = np.array(self.targets or (-1,), dtype=np.int32)
         self._target_ids = jnp.asarray(batch.padded(ids, np.iinfo(np.int32).max, (0,)))
         index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
-        self._target_index = jnp.asarray(batch.padded(index, 0, (0,)))
+        under = botpath.nav_areas_under(batch.sim_map) if self._by_class else np.arange(len(g.ids))
+        if self._by_class:
+            # Where the walk of each movement class to each target ends.
+            index = np.stack([index, under[index].astype(np.int32)])
+        self._target_index = jnp.asarray(batch.padded(index, 0, (index.ndim - 1,)))
         self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
+        # The id of the area that the stock bots count each area as.
+        self._nav_ids = jnp.asarray(batch.padded(g.ids[under].astype(np.int32), -1, (0,)))
         self._low_light = batch.low_light
         self._light = jnp.asarray(batch.padded(np.array([a.light for a in self.sim_map.areas], np.float32), 0.0, (0,)))
         if batch.bucket is not None:
@@ -5094,7 +5106,7 @@ class JaxPolicies:
             return None
         players = jnp.asarray(self._players[team])
         never = jnp.full(core["alive"].shape[0], -1, jnp.int32)
-        here = self._ids[core["area_index"]]
+        here = self._nav_ids[core["area_index"]]
         return StockFacts(
             agent_alive=core["alive"],
             agent_eyes=batch._eyes(core),
@@ -5325,7 +5337,7 @@ class JaxPolicies:
             alive=core["alive"][players],
             health=health_bit(jnp, core["health"][players], core["alive"][players]),
             positions=positions,
-            nav_area=self._ids[core["area_index"][players]],
+            nav_area=(self._nav_ids if team in self._stock_teams else self._ids)[core["area_index"][players]],
             enemies=enemies,
             squared_distance=squared_seen,
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
@@ -5378,10 +5390,11 @@ class JaxPolicies:
         lost = length < 0
         row = jnp.where(lost, self._objective_row + objective, row)
         length = jnp.where(lost, self._objective_hops[objective, start], length)
-        target = jnp.where(lost, self._objective_ends[objective, start], self._target_index[searched])
+        ends = self._target_index[self._class_index, searched] if self._by_class else self._target_index[searched]
+        target = jnp.where(lost, self._objective_ends[objective, start], ends)
         live = core["alive"] & ~core["round_over"]
         change = live & (move >= 0) & found & (length >= 0)
-        ignored = live & (move >= 0) & ~found & (move != self._ids[start])
+        ignored = live & (move >= 0) & ~found & (move != self._stands_in(start))
         # A walk read from another stage's rows is picked again from the agent's area, so a stage that loses
         # an area turns aside an agent already walking towards the same goal.
         walk = core["walk"]
@@ -5406,6 +5419,11 @@ class JaxPolicies:
             "progress": put("progress", jnp.zeros(count, jnp.float32)),
         }
         return (self._stay(core, walked, move) if "motor_driven" in core else walked), ignored
+
+    def _stands_in(self, area: Any) -> Any:
+        """The id of the area that each agent counts as standing in, from the one under it (`area`)."""
+        ids = self._ids[area]
+        return jnp.where(self._class_index == 1, self._nav_ids[area], ids) if self._by_class else ids
 
     def _choose_paths(self, batch: JaxBatch, before: State, core: State, kinds: Any, tick: Any) -> State:
         """`core` with the paths of the stock bots that ask for one now (`mapgen.sim.botpath`): each bot at the start
@@ -5480,7 +5498,7 @@ class JaxPolicies:
         stands in, or no move (-1) while on a walk. A bot whose walk goes to the area it stands in keeps it, so it
         ends at the area's centre. A route the host set goes on with -1."""
         here = core["area_index"]
-        stays = (move == self._ids[here]) & (core["goal"] != here)
+        stays = (move == self._stands_in(here)) & (core["goal"] != here)
         stops = (move < 0) & (core["walk"] >= 0)
         ends = core["motor_driven"] & core["alive"] & ~core["round_over"] & (stays | stops)
         still = {"walk": -1, "walk_from": here, "route_length": 0, "goal": here, "step_index": 0, "progress": 0.0}

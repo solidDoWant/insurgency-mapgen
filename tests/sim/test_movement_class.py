@@ -13,6 +13,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.botpath import nav_areas_under
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of, stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import JaxTeamPolicy
@@ -38,6 +39,12 @@ SPAWN = 3
 def _surface(sim: SimMap) -> int:
     (surface,) = sim.climb_areas
     return surface.id
+
+
+def _blind(sim: SimMap) -> SimMap:
+    """No room sees another, so that no stock bot stops for an enemy."""
+    blind = np.zeros_like(sim.visibility)
+    return replace(sim, visibility=blind, ray_visibility=blind)
 
 
 def _tables_holding(area: int) -> StockTables:
@@ -99,9 +106,16 @@ def _hooks(backend: str, sim: SimMap, target: int, stock_fn: Any = None) -> list
 
 
 def _play(
-    backend: str, sim: SimMap, target: int, *, seed: int = 5, stock_fn: Any = None, human_at: int = SPAWN
+    backend: str,
+    sim: SimMap,
+    target: int,
+    *,
+    seed: int = 5,
+    stock_fn: Any = None,
+    human_at: int = SPAWN,
+    stock_at: int = SPAWN,
 ) -> tuple[Any, bytes]:
-    agents = [AgentSpec(team=HUMAN, routes=((human_at,),)), AgentSpec(team=STOCK, routes=((SPAWN,),))]
+    agents = [AgentSpec(team=HUMAN, routes=((human_at,),)), AgentSpec(team=STOCK, routes=((stock_at,),))]
     batch = new_batch(
         backend,
         sim,
@@ -137,10 +151,32 @@ def test_a_human_like_agent_climbs_onto_a_surface_and_a_stock_defender_does_not(
     # The surface stands in area 2, and the map export links a surface from the areas next to it. The walk goes there.
     link = next(e for e in sim.climb_edges if e.target == surface)
     sim = replace(sim, climb_edges=(*sim.climb_edges, replace(link, source=2)))
-    played = apply_climbs(sim, ClimbFeatures(surfaces=True))
-    trace, _ = _play(backend, played, surface)
+    played = _blind(apply_climbs(sim, ClimbFeatures(surfaces=True)))
+    trace, _ = _play(backend, played, surface, human_at=1)
     assert (trace[-1, :, 0] == surface).all()
-    assert (trace[:, :, 1] == SPAWN).all()
+    # The game's bot walks to the nav area that the place is in, and stays below.
+    assert (trace[-1, :, 1] == 2).all()
+    assert (trace[:, :, 1] != surface).all()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_stock_bot_on_a_surface_outside_the_nav_walks_away_from_it(backend: str) -> None:
+    # It stepped or was pushed onto it. The game's bot starts its path at the nearest area of the nav.
+    sim = _climbs()
+    surface = _surface(sim)
+    played = _blind(apply_climbs(sim, ClimbFeatures(surfaces=True)))
+    # The human-like agent starts at the goal of both, away from the other.
+    trace, _ = _play(backend, played, SPAWN, stock_at=surface)
+    assert (trace[0, :, 1] == surface).all()
+    assert (trace[-1, :, 1] == SPAWN).all()
+
+
+def test_the_nav_area_of_a_surface_is_the_one_under_it() -> None:
+    sim = _climbs()
+    played = apply_climbs(sim, ClimbFeatures(surfaces=True))
+    under = nav_areas_under(played)
+    assert [played.areas[i].id for i in under] == [a.id for a in sim.areas] + [2]
+    assert nav_areas_under(sim).tolist() == list(range(len(sim.areas)))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -150,9 +186,7 @@ def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend
     # stock bot has: the facts, the aim error, the sprint rule, the turns of its head and the fire at a place. The
     # attacker stands in the defender's goal and no room sees another, because the two classes turn to a lost enemy by
     # different rules, and a bot that looks aside walks slower.
-    played = apply_climbs(_climbs(), ClimbFeatures())
-    blind = np.zeros_like(played.visibility)
-    played = replace(played, visibility=blind, ray_visibility=blind)
+    played = _blind(apply_climbs(_climbs(), ClimbFeatures()))
     stock = stock_defenders(_tables_holding(1))
 
     def unmarked(obs: Any, *rest: Any) -> Any:
