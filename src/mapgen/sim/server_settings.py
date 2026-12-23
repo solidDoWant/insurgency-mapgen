@@ -141,8 +141,8 @@ _AIMING: Final = (
     "bot_attack_aimpenalty_amt_frac_dark",
     "bot_attack_aimpenalty_time_frac_dark",
 )
-# Settings that the cfgs set and the game's library reads nowhere, or only in a debug print or in a function that nothing
-# calls (static read of `server_srv.so`): they change nothing on the server, so the simulator has no rule for them
+# Settings that the cfgs set and the game's library reads nowhere, or only in a debug print or in a function that
+# nothing calls (static read of `server_srv.so`): they change nothing on the server, so the simulator has no rule for them
 # either.
 UNREAD_BY_THE_GAME: Final = (
     "bot_aim_angularvelocity_frac_sprinting_target",
@@ -329,7 +329,8 @@ def _player_values(theaters: Path, name: str) -> dict[str, float]:
 
 
 def _digest(document: Mapping[str, Any]) -> str:
-    text = json.dumps({k: document.get(k) for k in ("settings", "plugins", "theater")}, sort_keys=True, separators=(",", ":"))
+    hashed = {k: document.get(k) for k in ("settings", "plugins", "theater")}
+    text = json.dumps(hashed, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
 

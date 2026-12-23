@@ -4,8 +4,8 @@ Every game value is a console variable (cvar) of the Insurgency server, read fro
 a round server by the operator; the field comment names the cvar. Movement
 speeds are not here: the game hard-codes them, and `mapgen.model.navgraph` keeps
 the estimates. A *profile* is a named set of settings. `owner-server`, which training and exams play, is read from the
-settings file of the owner's server (`mapgen.sim.server_settings`). It holds the game's own rules with that server's values;
-what the server's plugins do is off. `round-server`, the class's defaults, matches the
+settings file of the owner's server (`mapgen.sim.server_settings`). It holds the game's own rules with that server's
+values; what the server's plugins do is off. `round-server`, the class's defaults, matches the
 round servers of engine checks and calibration, which run no plugin.
 
 One field is not a game value and has no source in the game files: the cache's destroy
