@@ -302,6 +302,7 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "Enemy lives the bots took for each life they lost",
         "higher",
     ),
+    Family("exchange_ratio", "Exchange ratio", "Enemies the bots killed for each death of their own", "higher"),
     Family("objective_success", "Objectives taken", "Share of exam rounds where the bots took the objective", "higher"),
     Family("win_rate", "Round win rate", "Share of exam rounds the bots won", "higher"),
 )
