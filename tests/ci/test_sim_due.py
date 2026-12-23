@@ -147,18 +147,24 @@ def test_a_stage_is_due_when_it_was_changed_is_red_or_has_no_result_of_the_last_
     assert sd.choose(old, {}, PLANS) == ["perf", "sim-7", "sim-6"]  # never played, then the longest ago
 
 
-def test_red_stages_leave_half_of_the_first_part_to_the_oldest_ones_and_a_long_run_goes_on() -> None:
+def test_stages_without_a_result_come_before_changed_and_red_ones_and_a_long_run_goes_on() -> None:
     names = [f"sim-{n}" for n in range(5, 75)]
-    plans = dict.fromkeys(names, (2000, 600.0))  # three fit side by side, so the first part holds nine
-    red = names[:20]
+    plans = dict.fromkeys(names, (2000, 600.0))  # three fit side by side
+    red, waiting = names[:20], names[20:]
     history = sd.History(last={n: sd.Result(HOUR, False, 0) for n in red})
-    chosen = sd.choose(history, {}, plans)
-    first = chosen[:9]
-    assert qp.play({n: plans[n] for n in first}) <= sd.PART_SECONDS
-    assert (len(set(first) & set(red)), len(set(first) - set(red))) == (3, 6)
-    assert len(chosen) == 42  # fourteen times three in LONG_SECONDS
+    chosen = sd.choose(history, {names[0]: 5}, plans)
+    assert chosen == waiting[:42]  # fourteen times three in LONG_SECONDS
     assert qp.play({n: plans[n] for n in chosen}) <= sd.LONG_SECONDS
-    assert sd.choose(history, {}, {n: plans[n] for n in red}) == red  # nothing else is due
+    some = {n: plans[n] for n in [*red[:3], *waiting[:3]]}
+    assert sd.choose(history, {red[1]: 5}, some) == [*waiting[:3], red[1], red[0], red[2]]
+
+
+def test_a_long_stage_that_was_never_played_starts_first() -> None:
+    plans = {f"sim-{n}": (2000, 700.0) for n in range(6, 40)} | {"sim-slow-2": (2944, 1930.0)}
+    history = sd.History(last={"sim-6": sd.Result(30 * HOUR, True, 0)})
+    chosen = sd.choose(history, dict.fromkeys(plans, 1), plans)
+    assert chosen[0] == "sim-slow-2"
+    assert "sim-6" not in chosen[:10]  # it has a result, if an old one
 
 
 def test_a_stage_that_is_longer_than_a_part_is_played_alone() -> None:
