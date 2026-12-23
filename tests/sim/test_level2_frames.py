@@ -125,7 +125,8 @@ def test_single_ticks_of_a_round_against_stock_bots_give_the_same_bytes_both_way
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every tick starts from the state that `step` had, so a difference can't grow and can't be hidden either. With
-    the steps of the loop held apart by a loop of one pass, 22 of these 50 ticks differed."""
+    the steps of the loop held apart by a loop of one pass, 22 of 50 ticks differed (with seed 3, whose rounds now end
+    before that: this one has both still under way after 90)."""
     played = Level2Config(
         stage=LEVEL2_STAGES[-1],
         attackers=6,
@@ -139,7 +140,7 @@ def test_single_ticks_of_a_round_against_stock_bots_give_the_same_bytes_both_way
         stock_settings="drawn",
         time_limit=300.0,
     )
-    env = Level2Env(load_world(FIXTURE / "fixture_checkpoint.bsp"), played, 3)
+    env = Level2Env(load_world(FIXTURE / "fixture_checkpoint.bsp"), played, 4)
     batch, attack = env.batch, scripted_commander(env.sim_map, tables=env.tables)
     frames, ticks = batch.frames, []
 
