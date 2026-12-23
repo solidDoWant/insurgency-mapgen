@@ -3133,7 +3133,7 @@ class Level1Env:
 
     def _grenades_called(self) -> np.ndarray[Any, Any]:
         """R x A: the "grenade!" of each agent that reaches its team now, each as late as its caller is."""
-        called = np.zeros(np.asarray(self.batch.state["alive"]).shape, bool)
+        called = np.zeros(peek(self.batch.state, "alive").shape, bool)
         delays = np.rint(CHANNELS.sighting_delay * self._habit("callout_delay") / TICK).astype(np.int64)
         for delay in np.unique(delays):
             told = self._snapshot_at(int(self.batch.tick) - int(delay)) or self._history[0]
@@ -4360,8 +4360,10 @@ class Level1Env:
         """R x A x C: which living agent has a heard row of the landing of each grenade of `world`
         (`_grenade_world`), also when newer sounds took its slot in the observation."""
         assert self._landing_heard is not None
-        now = world["landed"] & grenades.recent(world["landed_tick"], int(self.batch.tick))
-        return np.asarray(self._landing_heard & now[:, None, :] & peek(self.batch.state, "alive")[:, :, None])
+        memory = self._habit("fire_memory")[None, :, None]
+        kept = grenades.recent(world["landed_tick"][:, None, :], int(self.batch.tick), memory)
+        now = world["landed"][:, None, :] & kept
+        return np.asarray(self._landing_heard & now & peek(self.batch.state, "alive")[:, :, None])
 
     def _speak(self, tick: int, world: dict[str, Any]) -> None:
         """Let the agents whose reload began, or whose grenade left the hand (`world` is `_grenade_world`), in this

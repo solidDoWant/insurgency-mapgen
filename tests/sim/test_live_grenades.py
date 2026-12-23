@@ -21,7 +21,7 @@ from mapgen.sim.sightfield import grid_of
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.weaponlights import CONE_FULL, FLASHLIGHT
 from tests.sim.test_hull_clip import _box_mesh
-from tests.sim.test_level1env import _config, _region_map, _tables
+from tests.sim.test_level1env import _config, _no_habits, _region_map, _tables
 
 SECOND = round(1 / TICK)
 
@@ -31,7 +31,8 @@ THICK_SMOKE = PositionNoise(near=0.0, per_range=0.0, concealment=Concealment(mis
 
 
 def _env(**kw: Any) -> Level1Env:
-    return Level1Env(_region_map(), _config(1, live_grenades=True, **kw), 3, explosive_tables=_tables())
+    config = _config(1, live_grenades=True, **kw)
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), episode=_no_habits(config, 3))
 
 
 def _own(env: Level1Env) -> dict[str, Any]:

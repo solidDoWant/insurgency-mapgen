@@ -4,13 +4,13 @@ are numbers to watch, not rules or rewards.
 
 **The rule for "perceived".** A policy decides once per decision step (10 Hz) from the observation it gets at the
 start of the step. A bot perceives a grenade at a decision when that observation holds it: the bot sees the grenade
-live in its view, it heard the landing in the last `RECENT_SECONDS`, or a living teammate has called "grenade!" (the
-call after `CHANNELS.sighting_delay`; it says nothing of which grenade, so it counts for every live grenade). The
-tally records the decision step at which each bot first perceived each grenade. A blast's damage counts as
-*perceived* only when that was at an earlier decision step than the one the blast went off in; a grenade first
-perceived at the start of its own blast's step, or never, counts as *unperceived*, because the policy had no row to
-act on. The sight and hearing rules are those of the observation rows (`mapgen.sim.grenadeperception`); whether the
-policy used the row does not matter.
+live in its view, it heard the landing in the last `RECENT_SECONDS` (times its habit `fire_memory`), or a living
+teammate has called "grenade!" (the call after `CHANNELS.sighting_delay`; it says nothing of which grenade, so it
+counts for every live grenade). The tally records the decision step at which each bot first perceived each grenade. A
+blast's damage counts as *perceived* only when that was at an earlier decision step than the one the blast went off
+in; a grenade first perceived at the start of its own blast's step, or never, counts as *unperceived*, because the
+policy had no row to act on. The sight and hearing rules are those of the observation rows
+(`mapgen.sim.grenadeperception`); whether the policy used the row does not matter.
 
 The damage is what the blast took off each victim (`command_damage` of the explosives hook; a death takes the health
 left). Units are health points. Friendly damage is the damage to teammates of the thrower other than the thrower. A
