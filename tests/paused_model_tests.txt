@@ -3,13 +3,15 @@
 # Why: training is frozen while the project gets the simulator's game rules right, so CI runs only the
 # simulator, map and build work in progress. Every CI stage, the pull request fast lane and the master runs
 # leave out the files listed here (tests/ci/select_tests.py, tests/ci/sim_groups.py, the Makefile).
+# A test of the simulator, of a reward or of an exam rule does not belong here: it runs once a day.
 #
 # How to run them: `make test-paused-models` runs exactly these files. Before the model work resumes, run
 # them, fix the ones worth keeping, and delete their lines here; CI then runs them in their stages again.
 #
-# Format: one test file per line, from the repository root. `#` starts a comment.
+# Format: one test file per line, from the repository root. `#` starts a comment. Each group of lines starts with the
+# reason why its files are paused (tests/ci/test_test_places.py checks that it has one).
 
-# The PPO trainer: losses, critics, checkpoints, resume, rehearsal and the hand-over between stages.
+# They train a network or test the PPO trainer (losses, critics, checkpoints, resume), and training is frozen.
 tests/sim/test_trainer.py
 tests/sim/test_ppo_guards.py
 tests/sim/test_team_critic.py
@@ -27,71 +29,31 @@ tests/sim/test_trainprofile.py
 tests/sim/test_network_shape.py
 tests/sim/test_ring_encoder.py
 
-# The level-0 curriculum and its stages: stage rewards, exams, plateau and advance rules, run configs.
+# They run a level-0 curriculum or one of its stages through the trainer, and training is frozen.
 tests/sim/test_curriculum_command.py
 tests/sim/test_curriculum_launcher_mix.py
 tests/sim/test_curriculum_run.py
 tests/sim/test_draw_shares.py
-tests/sim/test_weapon_draw_guard.py
-tests/sim/test_outcome_only_rewards.py
-tests/sim/test_level0_stage_rewards.py
-tests/sim/test_level0_orders_reward.py
-tests/sim/test_level0_damage_exams.py
-tests/sim/test_level0exam.py
-tests/sim/test_examcache.py
-tests/sim/test_exam_compiled_reset.py
-tests/sim/test_exam_weapon_programs.py
 tests/sim/test_first_exam_marks.py
-tests/sim/test_fire_rate.py
-tests/sim/test_resim.py
-tests/sim/test_weapon_exams.py
-
-# The movement stage and its exam.
 tests/sim/test_movementstage.py
-tests/sim/test_movementexam.py
-tests/sim/test_movementexam_fall_health.py
-tests/sim/test_movementexam_orders.py
-tests/sim/test_movementexam_slide.py
-tests/sim/test_movement_extra_regions.py
-tests/sim/test_movement_reward_ranking.py
-tests/sim/test_ladder_stage_widths.py
 
-# The aim, move-and-shoot, positional, pickup and grenade stages and their exams.
-tests/sim/test_aimexam.py
-tests/sim/test_extrapolating_lead.py
-tests/sim/test_ordered_aim_stage.py
-tests/sim/test_shootexam.py
-tests/sim/test_order_fire_scores.py
-tests/sim/test_reload_order_exam.py
-tests/sim/test_reload_timing.py
-tests/sim/test_positionalexam.py
-tests/sim/test_positionalhold.py
-tests/sim/test_pickupexam.py
-tests/sim/test_repeated_pickups.py
-
-# Degenerate policies, benchmarks against the scripted reference, the league and sweeps.
-tests/sim/test_degenerate_policies.py
+# Sweeps of training settings: no sweep runs while training is frozen.
 tests/sim/test_sweep.py
 tests/sim/test_sweep_driver.py
 
-# Level 1 and level 2: learned policies, rewards, trainers, pinned checkpoints, curricula and exams.
-tests/sim/test_level1_heads.py
-tests/sim/test_level1rewards.py
+# They train level 1 or level 2, or measure and pin trained checkpoints, and training is frozen.
 tests/sim/test_level1setupvalue.py
 tests/sim/test_level1run.py
 tests/sim/test_level1league.py
 tests/sim/test_level1pinned_pool.py
 tests/sim/test_level1_play_pool.py
-tests/sim/test_level1live.py
-tests/sim/test_level1blast.py
-tests/sim/test_level1concentration.py
-tests/sim/test_level1progress.py
-tests/sim/test_level1route.py
-tests/sim/test_level1team.py
 tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
 
-# Report and dashboard pages of training runs and sweeps, and the trainer's restart script.
+# It takes over 25 minutes and never finished in one run. It comes back as one file per stage, with shared episodes.
+tests/sim/test_degenerate_policies.py
+
+# Report and dashboard pages of training runs and sweeps, and the trainer's restart script: no training run writes them now.
 tests/report/test_dashboard_in_browser.py
 tests/report/test_live_in_browser.py
 tests/report/test_player.py

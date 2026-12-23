@@ -12,6 +12,9 @@ are placed longest first on the group with the least time so far, by the seconds
 with no time there come after those, by the number of test functions times a per-test estimate. No group may plan
 more than MAX_GROUP_SECONDS, under half of the 1,800 s hang guard of its stage in ci.yaml.
 
+The first QUICK_GROUPS groups hold the files of tests/ci/quick_tests.txt and nothing else: every push to master runs
+them. The other groups, the slow and pipeline groups and `perf` run once a day (tests/ci/sim_due.py).
+
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
 
@@ -25,7 +28,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 40
+GROUPS = 57
+# `sim` to `sim-4`: the groups that every push to master runs.
+QUICK_GROUPS = 4
 # Files outside tests/sim that play the simulator, so they run in the sim stages and not in `unit`.
 EXTRA_FILES = (
     "tests/build/test_puppet_brain.py",
@@ -42,14 +47,30 @@ MAX_GROUP_SECONDS = 800
 SECONDS_PER_TEST = 6.5  # the estimate for a file with no measured time (same value as tests/ci/select_tests.py)
 # The model and training tests that no CI stage runs for now (`make test-paused-models` runs them).
 PAUSED_FILE = "tests/paused_model_tests.txt"
+# The simulator tests that every push to master runs.
+QUICK_FILE = "tests/ci/quick_tests.txt"
+
+
+def _listed(path: Path) -> frozenset[str]:
+    if not path.is_file():
+        return frozenset()
+    return frozenset(line.split("#", 1)[0].strip() for line in path.read_text().splitlines()) - {""}
 
 
 def paused(root: Path = ROOT) -> frozenset[str]:
     """The test files tests/paused_model_tests.txt lists (empty when it is missing)."""
-    path = root / PAUSED_FILE
-    if not path.is_file():
-        return frozenset()
-    return frozenset(line.split("#", 1)[0].strip() for line in path.read_text().splitlines()) - {""}
+    return _listed(root / PAUSED_FILE)
+
+
+def quick(root: Path = ROOT) -> frozenset[str]:
+    """The simulator test files that every push to master runs (empty when the list is missing)."""
+    return _listed(root / QUICK_FILE)
+
+
+def is_quick_group(stage: str) -> bool:
+    """Whether `stage` is a numbered simulator stage that every push to master runs."""
+    number = re.fullmatch(r"sim(?:-(\d+))?", stage)
+    return number is not None and int(number[1] or 1) <= QUICK_GROUPS
 
 
 def pinned_files(makefile_text: str) -> set[str]:
@@ -95,11 +116,15 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
     table = {k: float(v) for k, v in json.loads(table_file.read_text()).items()} if table_file.is_file() else {}
     files = candidates(root, pinned)
     costs = {f: cost(root, f, table) for f in files}
+    every_push = quick(root)
+    # With no quick file (a test's small tree, or a commit from before the list) every group takes any file.
+    split = min(QUICK_GROUPS, groups - 1) if every_push & set(files) else 0
     loads = [0.0] * groups
     bins: list[list[str]] = [[] for _ in range(groups)]
     # Files with a measured time go first, so a new file joins the groups without moving any of them.
     for f in sorted(files, key=lambda f: (f not in table, -costs[f], f)):
-        i = min(range(groups), key=lambda g: (loads[g], g))
+        choice = range(split) if f in every_push else range(split, groups)
+        i = min(choice, key=lambda g: (loads[g], g))
         loads[i] += costs[f]
         bins[i].append(f)
     return [sorted(b) for b in bins]

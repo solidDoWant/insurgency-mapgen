@@ -1,0 +1,97 @@
+# The simulator tests that every push to master runs, in the stages `sim` to `sim-4`. All other simulator tests run once a
+# day (tests/ci/sim_due.py) or are paused (tests/paused_model_tests.txt).
+#
+# Format: one test file per line, from the repository root. `#` starts a comment. The run must stay under 25 minutes by
+# the recorded times: `python3 -m tests.ci.quick_plan` shows its plan, and tests/ci/test_quick_plan.py fails above that. To
+# add a file, take a slower one out.
+
+# The three levels play the same rules.
+tests/sim/test_parity_guard.py
+tests/sim/test_parity_learned.py
+
+# The files that failed most often on master and in landings on 2026-12-22. Three of them run once a day, because the
+# quick run has no room for their recorded times: test_config_traces.py (1,214 s), test_breakage.py (256 s) and
+# test_level2_cache.py (226 s).
+tests/sim/test_drops_engine.py
+tests/sim/test_engine_static_reads.py
+tests/sim/test_explosive_use.py
+tests/sim/test_fingerprint.py
+tests/sim/test_grenadeexam.py
+tests/sim/test_jax_stock.py
+tests/sim/test_kit_draw.py
+tests/sim/test_ledger.py
+tests/sim/test_level0_order_time.py
+tests/sim/test_level0_stage_rewards.py
+tests/sim/test_level1network_input.py
+tests/sim/test_level1_stages.py
+tests/sim/test_level2_defenders.py
+tests/sim/test_level2_kit_choice.py
+tests/sim/test_level2pin.py
+tests/sim/test_level2_skill.py
+tests/sim/test_loop_keys.py
+tests/sim/test_movement_follow_up.py
+tests/sim/test_off_switches.py
+tests/sim/test_parity_cases_bundle.py
+tests/sim/test_parity_cases_view.py
+tests/sim/test_random_keys.py
+tests/sim/test_ray_words.py
+tests/sim/test_rounds_after_the_move.py
+tests/sim/test_scripted_view.py
+tests/sim/test_stock_fire.py
+
+# Rule tests that call the function of the rule, without an environment.
+tests/sim/test_batch_view_turn.py
+tests/sim/test_breaks.py
+tests/sim/test_bullet_damage.py
+tests/sim/test_class_choice.py
+tests/sim/test_concealment.py
+tests/sim/test_crouch_areas.py
+tests/sim/test_drops.py
+tests/sim/test_explosives.py
+tests/sim/test_flash.py
+tests/sim/test_fog.py
+tests/sim/test_glare.py
+tests/sim/test_grenade_impact.py
+tests/sim/test_grenade_reaction.py
+tests/sim/test_ground.py
+tests/sim/test_holster.py
+tests/sim/test_hull_mover_cost.py
+tests/sim/test_hullfield_device.py
+tests/sim/test_hullfield_layers.py
+tests/sim/test_kit_weight.py
+tests/sim/test_kits.py
+tests/sim/test_level0order.py
+tests/sim/test_lighting.py
+tests/sim/test_mdl_sequences.py
+tests/sim/test_mechanics_inventory.py
+tests/sim/test_motor_hit_damage.py
+tests/sim/test_motor_side_back_speed.py
+tests/sim/test_movement.py
+tests/sim/test_movement_stop_distance.py
+tests/sim/test_next_hops.py
+tests/sim/test_parity_cases_effects.py
+tests/sim/test_parity_cases_gear.py
+tests/sim/test_parity_cases_mates.py
+tests/sim/test_parity_cases_sights.py
+tests/sim/test_parity_cases_switch.py
+tests/sim/test_ranges.py
+tests/sim/test_ray_filter.py
+tests/sim/test_reach.py
+tests/sim/test_region_floors.py
+tests/sim/test_region_ladders.py
+tests/sim/test_smoke_sphere.py
+tests/sim/test_theater_reads.py
+tests/sim/test_theater_values.py
+tests/sim/test_throw_flight.py
+tests/sim/test_tug_only_weapons.py
+tests/sim/test_turning.py
+tests/sim/test_view_change.py
+tests/sim/test_view_clamp.py
+tests/sim/test_wall_hits.py
+tests/sim/test_wall_penetration.py
+tests/sim/test_walls.py
+tests/sim/test_weapon_slots.py
+tests/sim/test_weapon_stat_audit.py
+tests/sim/test_weapon_stats.py
+tests/sim/test_weapon_timings.py
+tests/sim/test_weighted_pick.py
