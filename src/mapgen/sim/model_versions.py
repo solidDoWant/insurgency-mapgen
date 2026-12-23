@@ -197,6 +197,7 @@ RULE_SOURCES: Final = {
         "level1items",
         "level1order",
         "level1own",
+        "level1sight",
         "level2env",
         "level2lower",
         "ordercontract",

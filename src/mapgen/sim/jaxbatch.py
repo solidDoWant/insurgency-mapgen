@@ -719,6 +719,11 @@ def device_tree(state: Mapping[str, Any]) -> State:
     return state.device_tree() if isinstance(state, DeviceState) else dict(state)
 
 
+def as_held(state: Mapping[str, Any], name: str) -> Any:
+    """Entry `name` of `state` for a compiled function: on the device if it is there, without a copy to the host."""
+    return _device_value(state.raw(name)) if isinstance(state, DeviceState) else state[name]
+
+
 @jax.jit
 def _as_bytes(values: tuple[Any, ...]) -> Any:
     """All `values` in one row of bytes, in their order."""
@@ -1634,7 +1639,11 @@ class JaxBatch:
 
     def eyes(self) -> np.ndarray[Any, np.dtype[np.float32]]:
         """Each agent's eye at the batch's tick, R x A x 3, at the height of its stance."""
-        return np.asarray(_every_eye({k: peek(self.state, k) for k in _EYE_KEYS if k in self.state}))
+        return np.asarray(self.eyes_held())
+
+    def eyes_held(self) -> Any:
+        """`eyes`, left on the device."""
+        return _every_eye({k: as_held(self.state, k) for k in _EYE_KEYS if k in self.state})
 
     def _eyes(self, s: State) -> Any:
         """A x 3: each agent's eye (`eyes_of`)."""

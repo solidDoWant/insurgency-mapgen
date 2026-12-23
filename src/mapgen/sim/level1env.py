@@ -56,6 +56,7 @@ from mapgen.sim import (
     habits,
     kit_table,
     level1guns,
+    level1sight,
     stepperception,
     theater_values,
     weaponlights,
@@ -85,7 +86,6 @@ from mapgen.sim.explosive_use import (
     NEAREST_ENEMY,
     PENDING,
     ExplosiveCommand,
-    smoke_radii,
     ticks,
 )
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
@@ -102,6 +102,7 @@ from mapgen.sim.jaxbatch import (
     JaxEngagement,
     JaxPolicies,
     JaxTeam,
+    as_held,
     next_power_of_two,
     peek,
     round_keys,
@@ -196,11 +197,6 @@ from mapgen.sim.settings import (
 from mapgen.sim.sight import (
     DEFAULT_COVER,
     LOOK_TICKS,
-    Flash,
-    Smoke,
-    cover_chance,
-    flash_passes,
-    held_draws,
     region_table,
 )
 from mapgen.sim.simdevice import on_sim_device, to_device
@@ -223,21 +219,6 @@ SCRIPTED_FIRE: Final = ((4.0, "fire"), (12.0, "incendiary"))
 SCRIPTED_LAUNCH: Final = ((8.0, "launcher"),)
 # The fires of each kind a learner keeps in its observation.
 FIRE_SLOTS: Final = 2
-
-# The chance a fire is seen through a smoke cloud on the sight line: 0.9 at `SMOKED_FIRE_NEAR` units or less, 0.5 at
-# `SMOKED_FIRE_FAR` or more, a straight line between. From one capture at 720p (night map): the fire was mostly
-# visible through a cloud at 400 units and a faint glow showed in about half the frames at 1,000. Refine them if a
-# later capture disagrees. The fire landed about 8 s after the smoke and burned 15 s, inside the 25 s of the cloud.
-# A cloud that lands on the fire never hides it, and a fire without smoke has no range fade.
-SMOKED_FIRE_NEAR: Final = 400.0
-SMOKED_FIRE_FAR: Final = 1000.0
-SMOKED_FIRE_SEEN: Final = (0.9, 0.5)
-
-
-def smoked_fire_seen_chance(distance: Any) -> Any:
-    """The chance a fire `distance` units from the eye is seen through a cloud (`SMOKED_FIRE_SEEN`)."""
-    return np.interp(distance, (SMOKED_FIRE_NEAR, SMOKED_FIRE_FAR), SMOKED_FIRE_SEEN)
-
 
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
 # The share of the bots of a supply round that start with little ammunition. A model choice.
@@ -3022,83 +3003,50 @@ class Level1Env:
         area = None if stream == LAUNCHER_LOOK_STREAM else world["target"]
         return seen & self._clear_of_smoke_and_flash(world["where"], stream, area)
 
-    def _clear_of_smoke_and_flash(self, where: Any, stream: int, area: Any = None) -> Any:
-        """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
-        the rules our bots see each other by (`mapgen.sim.sight`): a chance that falls with the depth of the line in a
-        cloud, against a draw of `stream` that holds for a time. In the dark the chance is lower, as it is for a player
-        in `area` (R x C, `Darkness`); None for what makes its own light.
-        For a fire or a dropped item (by its `stream`), a cloud that holds the point itself (its centre is within the
-        smoke radius of the point) does not hide it: a fire is seen under the cloud that lands on it, because the
-        visible smoke rises off the ground. A cloud between the eye and the fire hides it with the chance
-        `1 - smoked_fire_seen_chance(range)`."""
-        state, tick = self.batch.state, int(self.batch.tick)
-        clear = np.ones((*peek(state, "alive").shape, where.shape[1]), bool)
-        radius, keys = self.batch.smoke_radius, jnp.asarray(peek(state, "sight_key"))
-        chance: Any = None if area is None else self._chance_in_the_dark(where, area)
-        if radius is not None and "smoke_center" in state:
-            in_dark = 1.0 if chance is None else chance
-            eyes, life = self.batch.eyes(), self.batch.smoke_life_ticks
-            centers, until = peek(state, "smoke_center"), peek(state, "smoke_until")
-            dust = _peek_or(state, "dust", np.zeros(until.shape, np.int32))
-            if stream in {FIRE_LOOK_STREAM, ITEM_LOOK_STREAM}:
-                radii = smoke_radii(np, until, peak=radius, tick=tick, life=life, dust=dust)
-                chance = self._fire_chance_past_smoke(eyes, where, centers, np.where(until > tick, radii, -1.0))
-            else:
-                noise = self.config.position_noise
-                cover = (noise.concealment if noise is not None else None) or DEFAULT_COVER
-                chance = jax.vmap(
-                    lambda e, w, c, u, d: cover_chance(e, w, tick, Smoke(c, u, radius, life, d), cover=cover)
-                )(*(jnp.asarray(x, jnp.float32) for x in (eyes, where, centers)), jnp.asarray(until), jnp.asarray(dust))
-            chance = in_dark * chance
-        if chance is not None:
-            shape = clear.shape[1:]
-            draws = jax.vmap(lambda key: held_draws(key, stream, shape, tick))(keys)
-            clear &= np.asarray(draws < chance)
-        if "blind_peak" in state:
-            flash = Flash(*(jnp.asarray(peek(state, k)) for k in ("blind_peak", "blind_from", "blind_ticks")))
-            clear &= np.asarray(jax.vmap(lambda f, key: flash_passes(f, tick, key))(flash, keys))[..., None]
-        return clear
-
-    def _chance_in_the_dark(self, where: Any, area: Any) -> np.ndarray[Any, Any] | None:
-        """R x A x C: the chance that each agent makes out a thing that lies at `where` (R x C x 3) in `area` (R x C),
-        as for a player who stands there (`Darkness`): the agent's own flashlight and night vision help. None where
-        darkness is not played."""
-        dark, state = self.batch.low_light, self.batch.state
-        if dark is None:
-            return None
-        light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
-        level = light[np.asarray(area)][:, None, :]
-        lit = peek(state, "siderail_on") & (peek(state, "siderail_kind") == weaponlights.FLASHLIGHT)
-        if lit.any():
-            yaw = np.degrees(peek(self.batch.hook_state[0], "perceived.view_yaw"))
-            pitch = np.zeros_like(yaw)
-            if "view" in state:
-                view = peek(state, "view")
-                looks = np.isfinite(view).all(axis=-1)
-                yaw, pitch = np.where(looks, view[..., 0], yaw), np.where(looks, view[..., 1], pitch)
-            beam = weaponlights.own_beam_light(self.batch.eyes(), yaw, pitch, lit=lit, points=jnp.asarray(where))
-            level = level + dark.full_light * np.asarray(beam)
-        goggles = peek(state, "night_vision_order") & peek(state, "night_vision_gear")
-        share = weaponlights.dark_share(level, dark.full_light, False, goggles, np)
-        strength = peek(state, "low_light_strength")[:, None, None]
-        chance = np.minimum(dark.miss_dark * self._habit("poor_light"), 1.0).astype(np.float32)[None, :, None]
-        return np.asarray(1.0 - strength * chance * share)
-
-    def _fire_chance_past_smoke(self, eyes: Any, where: Any, centers: Any, radii: Any) -> np.ndarray[Any, Any]:
-        """R x A x C: the chance that each eye sees each fire (`where`, R x C x 3) past the clouds (`centers`
-        R x K x 3, `radii` R x K, below 0 for one that is not up). A cloud holding a fire does not count for it; any
-        other cloud on the sight line leaves the chance `smoked_fire_seen_chance(range)`."""
-        up = (radii >= 0.0)[:, None, :] & ~(
-            ((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= radii[:, None, :] ** 2
+    def _onlookers(self) -> level1sight.Onlookers:
+        """Every agent as it looks now, from what the states hold."""
+        state, own = self.batch.state, self.batch.hook_state[0]
+        return level1sight.Onlookers(
+            {k: as_held(state, k) for k in level1sight.STATE_KEYS if k in state},
+            self.batch.eyes_held(),
+            as_held(own, "perceived.view_yaw") if "perceived.view_yaw" in own else None,
+            self._miss_dark,
         )
-        start = eyes[:, :, None, None, :]  # R x A x 1 x 1 x 3
-        line = where[:, None, :, None, :] - start  # R x A x C x 1 x 3
-        length = np.maximum((line**2).sum(-1), 1e-6)
-        along = np.clip(((centers[:, None, None] - start) * line).sum(-1) / length, 0.0, 1.0)  # R x A x C x K
-        nearest = start + along[..., None] * line
-        near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= radii[:, None, None, :] ** 2
-        through = (near & up[:, None]).any(-1)  # R x A x C
-        return np.asarray(np.where(through, smoked_fire_seen_chance(np.sqrt(length[..., 0])), 1.0))
+
+    @functools.cached_property
+    def _miss_dark(self) -> np.ndarray[Any, Any] | None:
+        """A: the chance that each agent misses a thing in full darkness; None where darkness is not played."""
+        dark = self.batch.low_light
+        return None if dark is None else np.minimum(dark.miss_dark * self._habit("poor_light"), 1.0).astype(np.float32)
+
+    @functools.cached_property
+    def _look_rules(self) -> level1sight.Looks:
+        noise, radius = self.config.position_noise, self.batch.smoke_radius
+        return level1sight.Looks(
+            None if radius is None else float(radius),
+            int(self.batch.smoke_life_ticks),
+            (noise.concealment if noise is not None else None) or DEFAULT_COVER,
+            self.batch.low_light,
+        )
+
+    @functools.cached_property
+    def _area_light(self) -> np.ndarray[Any, Any]:
+        return np.array([a.light for a in self.batch.sim_map.areas], np.float32)
+
+    def _clear_of_smoke_and_flash(self, where: Any, stream: int, area: Any = None) -> Any:
+        """R x A x C: who makes out the thing at each of `where` (R x C x 3) that lies in `area` (R x C; None for what
+        makes its own light), as `level1sight.clear_of_smoke_and_flash` says."""
+        level = None if area is None or self._look_rules.dark is None else self._area_light[np.asarray(area)]
+        found = level1sight.clear_of_smoke_and_flash(
+            self._onlookers(),
+            np.asarray(where, np.float32),
+            level,
+            int(self.batch.tick),
+            stream=stream,
+            past_smoke=stream in {FIRE_LOOK_STREAM, ITEM_LOOK_STREAM},
+            looks=self._look_rules,
+        )
+        return np.asarray(found)
 
     def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds the log has."""
