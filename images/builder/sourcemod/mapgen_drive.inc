@@ -997,8 +997,8 @@ bool PointReached(int client, const float from[3], const float target[3])
 }
 
 // Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
-// stands in the line of fire: `fire` turns false and the wished move (`dx`, `dy`, `scale`) steps
-// sideways out of the line.
+// stands in the line of fire: `fire` turns false. With `mapgen_puppet_step_aside` the wished move
+// (`dx`, `dy`, `scale`) also steps sideways out of the line.
 void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &fire, float &dx, float &dy, float &scale)
 {
     int userid = 0;
@@ -1142,8 +1142,11 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
         LogToGame("mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f",
             GetClientUserId(client), g_blockedBy[client], GetClientTeam(blocker), userid, miss, traced, RoundTime());
     }
-    Sidestep(eye, target, at, dx, dy);
-    scale = 1.0;
+    if (g_stepAside.BoolValue)
+    {
+        Sidestep(eye, target, at, dx, dy);
+        scale = 1.0;
+    }
 }
 
 // Whether `client` may fire at the player of user id `userid`: a living player of the other team

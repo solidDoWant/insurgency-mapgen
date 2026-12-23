@@ -6,8 +6,8 @@ function (`mapgen.sim.jaxscripted` or `mapgen.sim.jaxlayered`), the same
 function the simulator calls, as a batch of one round on the CPU backend, and
 answers with the policy's commands in wire form. Enemies farther than the simulator's sight range
 are dropped from the observations first (`within_sight_range`). A puppet's fire is dropped unless
-it aims at an enemy it sees with no teammate in the line of fire; a puppet with a teammate in the line
-steps sideways instead (`mapgen.build.puppet_level0.fire_decision`). A walk to a point keeps its
+it aims at an enemy it sees with no teammate in the line of fire (`mapgen.build.puppet_level0.fire_decision`).
+With `step_aside`, for scripted puppets only, a puppet with a teammate in the line also steps sideways. A walk to a point keeps its
 sideways spacing from the teammates just ahead (`spaced_move_point`). While a request carries a
 planted charge, a Security puppet inside its blast radius, or one whose walk leads into it, walks
 instead to the nearest nav area outside the radius (`escape_area`), as a player leaves a charge
@@ -421,7 +421,11 @@ class PuppetBrain:
         fire: bool = True,
         hold: bool = False,
         knobs: AimKnobs | None = None,
+        step_aside: bool = False,
     ) -> None:
+        # Whether a puppet that a teammate blocks steps out of the line of fire. Off unless the policy is a scripted
+        # one: a bot that a model plays moves only as the model decides. The plugin takes the same setting.
+        self.step_aside = step_aside
         self.sim_map = sim_map
         self.knobs = knobs or AimKnobs()
         self.seed = seed
@@ -562,6 +566,11 @@ class PuppetBrain:
             )
         return replace(wire, move="stop", aim=look, intent=intent, use=self._state(door) in PRESS_STATES)
 
+    def _decide(self, aim_at: int | None, observation: Observation) -> FireDecision:
+        """`fire_decision`, without its sideways move unless `step_aside`."""
+        decision = fire_decision(aim_at, observation)
+        return decision if self.step_aside else replace(decision, step=None)
+
     def _team_commands(self, step: PuppetStep, team: int, rows: Sequence[int]) -> list[WireCommand]:
         """The wire commands of one team's puppets, the observations `rows`, from that team's own policy and slots."""
         observations = [step.observations[i] for i in rows]
@@ -577,14 +586,14 @@ class PuppetBrain:
         commands, intents = brain_step(policy, slotted)
         commands = [self._user_ids(slots, c) for c in commands]
         commands = [
-            _fire_command(c, fire_decision(_aim_agent(c), o) if c.fire and self._fire else FireDecision(False))
+            _fire_command(c, self._decide(_aim_agent(c), o) if c.fire and self._fire else FireDecision(False))
             for o, c in zip(observations, commands, strict=True)
         ]
         if intents is not None:
             intents = [replace(i, aim_at=None if i.aim_at is None else slots.user[i.aim_at]) for i in intents]
             intents = [
                 _fire_intent(
-                    i, fire_decision(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position
+                    i, self._decide(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position
                 )
                 for o, i in zip(observations, intents, strict=True)
             ]
@@ -729,12 +738,17 @@ class PuppetBrain:
         )
 
 
-def replay_recording(data: bytes, sim_map: SimMap, factory: JaxPolicyFactory) -> list[list[bytes]]:
-    """Feed the requests of a recording to a new brain; the answers per round, as the brain wrote them."""
+def replay_recording(
+    data: bytes, sim_map: SimMap, factory: JaxPolicyFactory, *, step_aside: bool = True
+) -> list[list[bytes]]:
+    """Feed the requests of a recording to a new brain; the answers per round, as the brain wrote them.
+
+    `step_aside` is that of the brain that recorded: `attacker_brain`'s by default.
+    """
     document = json.loads(data)
     if not isinstance(document, Mapping) or document.get("schema_version") != RECORDING_SCHEMA_VERSION:
         raise PolicyFormatError(f"recording: schema_version must be {RECORDING_SCHEMA_VERSION}")
-    brain = PuppetBrain(sim_map, factory, int(document["seed"]))
+    brain = PuppetBrain(sim_map, factory, int(document["seed"]), step_aside=step_aside)
     answers: list[list[bytes]] = []
     for round_ in document["rounds"]:
         steps: Sequence[Mapping[str, object]] = round_["steps"]
@@ -820,4 +834,5 @@ def attacker_brain(
         factory = JaxLayeredAttackerFactory(*decode(ATTACK, genome_vector(ATTACK, strategy)))
     else:
         factory = JaxLayeredAttackerFactory() if intents else JaxScriptedAttackerFactory()
-    return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold, knobs=knobs)
+    # Every factory here is scripted.
+    return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold, knobs=knobs, step_aside=True)

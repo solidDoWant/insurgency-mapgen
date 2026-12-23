@@ -1066,6 +1066,7 @@ class BuildActivities:
                     PUPPET_AIM_KNOBS.convar_lines(),
                     insurgent_count=request.puppets_insurgent,
                     rack=request.puppet_rack,
+                    step_aside=brain.brain.step_aside,
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))

@@ -31,8 +31,9 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 - The check that a bullet can reach the target traces the barrel with the aim error taken back out
   (`aimed_barrel`): a wall or a prop in front of the target holds the shot, but the drawn error makes the
   bullets miss instead of stopping every shot at a far target.
-- It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`) and steps sideways
-  out of the line instead (`sidestep`); a shotgun's spread needs the wider `SHOTGUN_LINE_OF_FIRE_RADIUS`.
+- It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`); a shotgun's spread needs
+  the wider `SHOTGUN_LINE_OF_FIRE_RADIUS`. A scripted puppet also steps sideways out of the line (`sidestep`,
+  the setting `mapgen_puppet_step_aside`); a bot that a model plays does not.
 - A puppet that walks close behind a teammate keeps `LATERAL_SPACING` to its side (`spaced_move_point`),
   so a file of puppets in a corridor does not stand in each other's line of fire.
 - Every player id on the wire is the engine's userid: the observation lists a seen player under its

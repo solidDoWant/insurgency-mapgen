@@ -1588,7 +1588,7 @@ rows:
   - id: friendly_fire.bots_step_aside
     rule: "One of our bots that a teammate blocks walks sideways out of the line. It fires again only when every teammate is 32 units further from the line than the radius that held it."
     source: not_modelled
-    value: "neither is played: a blocked bot goes on with its order, and fires as soon as the teammate is outside the radius."
+    value: "neither is played, by decision: stepping aside is movement, a bot that a model plays moves as the model decides, and no behaviour is forced on it. A blocked bot goes on with its order, and fires as soon as the teammate is outside the radius. In the game the plugin's step aside is the setting `mapgen_puppet_step_aside`, off by default and for bots that a model plays; only the held fire stays. The build worker turns it on for its scripted puppets, which the simulator does not train against."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled
