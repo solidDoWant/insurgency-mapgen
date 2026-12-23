@@ -84,6 +84,7 @@ from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     AIM_NONE,
     FIRE_WEAPON,
+    HEAD_TICKS,
     NO_PRIMITIVE,
     PEEK_HOLD,
     PIE_CORNER,
@@ -1203,7 +1204,7 @@ class Level0Hook:
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
         idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32), prone=jnp.zeros(1, jnp.bool_))
-        idle = idle._replace(turn_rate=jnp.zeros(1, jnp.float32))
+        idle = idle._replace(turn_rate=jnp.zeros(1, jnp.float32), aim_path=jnp.zeros((1, HEAD_TICKS, 2), jnp.float32))
         return order_queue(jax.tree.map(lambda leaf: leaf[0], idle), math.ceil(self.latency))
 
     def learners_now(self, own: State, team: int) -> dict[str, Any]:
@@ -1761,6 +1762,7 @@ class Level0Hook:
         stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
         fires = jnp.zeros(agents, jnp.bool_)
         errors, turn_rates = jnp.zeros((agents, 3), jnp.float32), jnp.zeros(agents, jnp.float32)
+        paths = jnp.zeros((agents, HEAD_TICKS, 2), jnp.float32)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
@@ -1770,6 +1772,7 @@ class Level0Hook:
                 given = jnp.concatenate([jnp.ones((players.shape[0], 1)), own[f"aim_error.{team}"]], axis=1)
                 errors = errors.at[players].set(given)
                 turn_rates = turn_rates.at[players].set(own[f"turn_rate.{team}"])
+                paths = paths.at[players].set(own[f"aim_path.{team}"])
         # A stock bot that aims at nobody has not recognised the enemy it sees yet, and leaves its head where it is.
         own_aim = turn_rates[s] > 0.0
         first_seen = jnp.where(seen.any(axis=-1) & ~own_aim, jnp.argmax(seen, axis=-1), -1)
@@ -1807,6 +1810,7 @@ class Level0Hook:
             fire=fires[s] | placed,
             # A look at a place has no error.
             aim_error=errors[s].at[:, 1:].set(jnp.where(looks_there[:, None], 0.0, errors[s, 1:])),
+            aim_path=paths[s],
             turn_rate=turn_rates[s],
         )
         if "plant_request" not in core:

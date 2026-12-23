@@ -74,7 +74,7 @@ LOOKED_AT = {
 # What a bot does not have when a try begins.
 FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
-    *("tracks_until", "sighted", "attacks", "scared", "cover", "cover_until"),
+    *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")

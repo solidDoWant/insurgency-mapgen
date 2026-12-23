@@ -904,6 +904,43 @@ def test_a_scared_bot_decides_about_its_fire_only_when_it_asks_for_its_look() ->
     assert scared.mean() == pytest.approx(jaxstock.LOOK_ASKED, abs=0.02)
 
 
+def _first_shot(level: float, gun: str) -> int:
+    """The number of the first step in which a bot at arousal `level` fires at an enemy 2,000 units away."""
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, attacks=gun)
+    _excited(bots, level)
+    fires = [
+        bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks=gun).fire[0]) for i in range(60)
+    ]
+    return fires.index(True)
+
+
+def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun() -> None:
+    # The enemy is farther away than half the longest range of a submachine gun, and nearer than half that of a rifle.
+    longest = BOT_ATTACK_RANGES
+    assert jaxstock.SIGHTS_PART * longest["smg"][2] < 2000.0 < jaxstock.SIGHTS_PART * longest["rifle_controlled_fire"][2]
+    late = _first_shot(10.0, "smg") - _first_shot(10.0, "rifle_controlled_fire")
+    assert 2 <= late <= 3
+    # A bot that attacks has them up already.
+    assert _first_shot(5.0, "smg") == _first_shot(5.0, "rifle_controlled_fire")
+
+
+def test_the_attack_delay_starts_again_when_the_enemy_comes_back_into_view() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET)
+    for i in range(5):
+        bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), open_line=True)
+    seen = float(bots.state.seen_for[0, ATTACKER])
+    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.1)
+    # The head stays on an enemy it loses for a moment.
+    bots.call(QUIET + 0.6, attacker=4, open_line=True)
+    assert int(bots.state.target[0]) == ATTACKER
+    bots.call(QUIET + 0.7, attacker=4, seen_by=(0,), open_line=True)
+    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.7)
+    # The time of the aim error goes on from where it was.
+    assert float(bots.state.seen_for[0, ATTACKER]) >= seen
+
+
 def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET)
@@ -1647,7 +1684,12 @@ def test_a_head_whose_speed_is_set_late_goes_past_a_near_enemy() -> None:
     aware, off, gap = jnp.ones(1, bool), jnp.zeros(1), jnp.asarray([[5000.0, 0.0, 0.0]])
     seen = []
     for i in range(12):
-        head, gap = jaxstock._follow(state, settings, i / 10, 0.1, aware, off, gap, off, jnp.ones(1))
+        times = jnp.asarray([[0.05, 0.1]])
+        passed = jnp.full(1, 0.1)
+        head, gap, way = jaxstock._follow(state, settings, i / 10, passed, aware, off, gap, off, jnp.ones(1), times)
+        # The way within the step ends where the step ends.
+        np.testing.assert_allclose(way[1][:, -1], gap, atol=1e-3)
+        np.testing.assert_allclose(way[0][:, -1], head.off, atol=1e-3)
         state = state._replace(drift=head.drift, renew_at=head.renew_at, glide_rate=head.glide_rate)
         seen.append(float(gap[0, 0]))
     # The speed changes at 0.48 s, within a step: a fifth of the way past the enemy, then back.

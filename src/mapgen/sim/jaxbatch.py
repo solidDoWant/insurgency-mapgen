@@ -177,6 +177,7 @@ from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
 from mapgen.sim.jaxmotor import (
+    HEAD_TICKS,
     CROUCH_EYE_HEIGHT,
     PRONE_EYE_HEIGHT,
     STAND_EYE_HEIGHT,
@@ -5016,6 +5017,7 @@ class JaxPolicies:
             own[f"aim_group.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             if team in stock_teams:
                 own[f"aim_error.{team}"] = np.zeros((rounds, p, 2), dtype=np.float32)
+                own[f"aim_path.{team}"] = np.zeros((rounds, p, HEAD_TICKS, 2), dtype=np.float32)
                 own[f"turn_rate.{team}"] = np.zeros((rounds, p), dtype=np.float32)
                 own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
                 own[f"suppress_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
@@ -5785,6 +5787,9 @@ class JaxPolicies:
             # An aim stays until the next decision.
             new_core["aim_request"] = jnp.where(decide, aims, core["aim_request"])
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
+        # The way of a head within a step belongs to the step of its decision.
+        paths = {name: value for name, value in new_own.items() if name.startswith("aim_path.")}
+        new_own |= {name: jnp.where(decide, value, 0.0) for name, value in paths.items()}
         kept = {name: value for name, value in mates.items() if name.startswith(_MATES)}
         if self.fire_perception and self.position_noise is not None:
             # Where each agent last heard fire, for the view of the explosives hook.

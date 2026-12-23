@@ -46,6 +46,7 @@ import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jaxcache, jumping, settings, speedfactors, stamina, theater_reads, turning, weightmotion
+from mapgen.sim.constants import TICK
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.limits import (
@@ -293,6 +294,9 @@ class IntentArrays(NamedTuple):
     # 3: 1 where the bot's policy decides how far its aim is off (a stock bot's), then the yaw and pitch of that error
     # in degrees; 0 where the motor draws it. `None` (no leaves): the motor draws it for every bot.
     aim_error: Any = None
+    # `HEAD_TICKS` x 2: where in each server tick of the step the point lies that a stock bot's head turns to, in degrees
+    # of yaw and pitch from where it lies at the end. Counts for an enemy only. `None` (no leaves): it stands still.
+    aim_path: Any = None
     # How fast a stock bot turns its head at most, degrees a second (`bot_head_limit`); 0 for a person. `None` (no
     # leaves): everybody is one.
     turn_rate: Any = None
@@ -445,6 +449,8 @@ def armed_orders(obs: TeamObservations, orders: TeamOrders, *, busy: Any = False
     )
     if orders.aim_error is not None:
         out = out._replace(aim_error=jnp.where(attacks[:, None], 0.0, orders.aim_error))
+    if orders.aim_path is not None:
+        out = out._replace(aim_path=jnp.where(attacks[:, None, None], 0.0, orders.aim_path))
     if orders.hurry_over is not None:
         out = out._replace(hurry_over=jnp.where(attacks, KNIFE_SPRINT_RANGE, orders.hurry_over))
     return out
@@ -1237,6 +1243,7 @@ HEAD_SLOWS: Final = 0.7
 HEAD_SLOWEST: Final = 0.02
 HEAD_PITCH: Final = 0.5
 SERVER_TICKS: Final = 64.0  # a second
+HEAD_TICKS: Final = max(1, round(TICK * SERVER_TICKS))  # the server ticks in which a stock bot's head turns in a step
 
 
 def bot_head_limit(rate: Any, turns_for: Any, view: Any, wanted: Any, sighted: Any) -> jax.Array:
@@ -1251,15 +1258,19 @@ def bot_head_limit(rate: Any, turns_for: Any, view: Any, wanted: Any, sighted: A
     return jnp.stack([speed, HEAD_PITCH * speed])
 
 
-def bot_head_turn(rate: Any, turns_for: Any, view: Any, wanted: Any, *, sighted: Any, dt: float) -> jax.Array:
+def bot_head_turn(
+    rate: Any, turns_for: Any, view: Any, wanted: Any, *, sighted: Any, dt: float, path: Any = None
+) -> jax.Array:
     """How far the head of a stock bot turns in a step of `dt` seconds, yaw and pitch in degrees: server tick by server
-    tick, because its speed changes on the way (`bot_head_limit`)."""
+    tick, because its speed changes on the way (`bot_head_limit`), and so does the point it turns to: that lies `path`
+    (`IntentArrays.aim_path`) from `wanted`."""
     ticks = max(1, round(dt * SERVER_TICKS))
     part, change = dt / ticks, jnp.zeros(2, jnp.float32)
     for i in range(ticks):
         now = view + change
-        most = bot_head_limit(rate, turns_for + i * part, now, wanted, sighted) * part
-        left = wanted - now
+        goal = wanted if path is None else wanted + path[i]
+        most = bot_head_limit(rate, turns_for + i * part, now, goal, sighted) * part
+        left = goal - now
         change = change + jnp.clip(left.at[0].set(_wrap(left[0])), -most, most)
     return change
 
@@ -1810,13 +1821,14 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt, lean=state.lean)
     limit = jnp.where(bot_turn > 0.0, bot_turn * dt, limit)
 
-    def turn_to(to_yaw: Any, to_pitch: Any, turns_for: Any) -> jax.Array:
+    def turn_to(to_yaw: Any, to_pitch: Any, turns_for: Any, path: Any = None) -> jax.Array:
         """The change of the view (yaw and pitch) in this step on its way to that direction."""
         change = jnp.clip(jnp.stack([_wrap(to_yaw - state.yaw), to_pitch - state.pitch]), -limit, limit)
         if intent.turn_rate is None:
             return change
         view, wanted = jnp.stack([state.yaw, state.pitch]), jnp.stack([to_yaw, to_pitch])
-        return jnp.where(bot_turn > 0.0, bot_head_turn(bot_turn, turns_for, view, wanted, sighted=aims, dt=dt), change)
+        head = bot_head_turn(bot_turn, turns_for, view, wanted, sighted=aims, dt=dt, path=path)
+        return jnp.where(bot_turn > 0.0, head, change)
 
     if turns is None:
         turns = RoundTurns((jnp.zeros(2, jnp.float32) if state.punch is None else state.punch)[None], (0,), (0,))
@@ -1829,7 +1841,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - lag))
         # Its slow start counts for enemies only: the simulated looks at a place move with every step.
         turns_for = jnp.where(kind == AIM_AGENT, now - aim_since, HEAD_STARTS)
-        dyaw, dpitch = turn_to(yaw_l + error[0], pitch_l + error[1], turns_for)
+        path = None if intent.aim_path is None else jnp.where(kind == AIM_AGENT, intent.aim_path, 0.0)
+        dyaw, dpitch = turn_to(yaw_l + error[0], pitch_l + error[1], turns_for, path)
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
         # A bot with nothing to aim at looks along its way, up and down slopes too, as the game's path follower makes
