@@ -1,7 +1,8 @@
 """The first training step of every stage of the run configurations in `trainer/` builds: JAX traces its programs.
 
 No landing runs these configurations, so a type error in one of their combinations would show only in a training run.
-The large programs are traced and not compiled (`tests.sim.trace_only`), so nothing here checks a value.
+The large programs are traced and not compiled (`tests.sim.trace_only`), so nothing here checks a value. This file
+traces level 0's stages, `test_config_traces_level1.py` and `test_config_traces_level2.py` those of the other levels.
 """
 
 from __future__ import annotations
@@ -12,12 +13,10 @@ from pathlib import Path
 import jax
 import pytest
 
-from mapgen.sim import level1trainer
 from mapgen.sim.curriculum import LEVEL0_GRENADES, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_POSITIONAL
-from mapgen.sim.level2stage import LEVEL2
 from mapgen.sim.rehearsal import mix_episodes, rehearsal_counts
 from tests.sim import test_grenadeexam
-from tests.sim.run_configs import LEVEL0, STAGES0, STAGES1, level0_stages, level1_stage, level2_stage
+from tests.sim.run_configs import LEVEL0, STAGES0, level0_stages
 from tests.sim.trace_only import trace_only
 
 
@@ -76,17 +75,3 @@ def test_a_level0_stage_shares_a_batch_with_every_earlier_stage(
     with trace_only():
         state, _, _ = mix_episodes(env, earlier, LEVEL0.rehearsal_share, jax.random.key(0))
     assert state.step.shape == (env.episode_config().batch,)
-
-
-@pytest.mark.parametrize("name", STAGES1)
-def test_a_level1_stage_traces(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    sim, small, one, tables_for = level1_stage(name, monkeypatch)
-    with trace_only():
-        level1trainer.train([sim], small, one, tables_for=tables_for)
-
-
-@pytest.mark.parametrize("name", [s.name for s in LEVEL2])
-def test_a_level2_stage_traces(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    env = level2_stage(name, tmp_path, monkeypatch)
-    with trace_only():
-        env.step(env.start(None), 0)
