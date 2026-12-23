@@ -160,7 +160,8 @@ def test_a_chosen_kit_is_worn_from_the_start_then_after_a_death_and_at_a_resuppl
 
 
 def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
-    """A gun of the class of `_names` with a foregrip and an optic that change its recoil and its zoom."""
+    """A gun of the class of `_names` with a foregrip and an optic that change its recoil and its zoom. Of those, one
+    whose upgrades weigh something, where there is one: the theater gives most of them no weight."""
     shop = env.shop
     assert shop is not None
     guns = kit_catalogue.Guns(shop)
@@ -169,6 +170,8 @@ def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
     columns = list(weapon_stats.LAYOUT)
     recoil = [i for i, c in enumerate(columns) if c.startswith("recoil_")]
     zoom = columns.index("aimed_zoom")
+    weights = kit_table.theater_reads.load()["upgrade_weights"]
+    found: list[tuple[str, tuple[str, str]]] = []
     for g, name in enumerate(guns.names):
         if not np.asarray(shop.items.legal[klass])[shop.names.index(name)]:
             continue
@@ -180,8 +183,10 @@ def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
                 continue
             vector = weapon_stats.vector(doc, name, fitted)
             if (vector[recoil] != bare[recoil]).any() and vector[zoom] != bare[zoom]:
-                return name, (fitted[0], fitted[1])
-    raise AssertionError("no gun of the class takes a foregrip and an optic")
+                found.append((name, (fitted[0], fitted[1])))
+    if not found:
+        raise AssertionError("no gun of the class takes a foregrip and an optic")
+    return max(found, key=lambda one: sum(float(weights[u]["value"]) for u in one[1] if u in weights))
 
 
 def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> None:
@@ -217,7 +222,9 @@ def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> 
     # The weight is the bot's own, with what the theater gives each upgrade. It gives most of them none.
     weight = np.asarray(state["kit_weight"])[0]
     reads = kit_table.theater_reads.load()["upgrade_weights"]
-    assert weight[0] - weight[1] == sum(float(reads[u]["value"]) for u in fitted if u in reads)
+    heavier = sum(float(reads[u]["value"]) for u in fitted if u in reads)
+    assert heavier > 0
+    assert weight[0] - weight[1] == heavier
 
     # What plays: one row for both, and it is the gun that a drawn kit with these upgrades plays without kit choice.
     assert with_both == without
