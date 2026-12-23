@@ -9,7 +9,7 @@ enemy that it no longer sees, also when that enemy changes its gun.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from functools import cache
+from functools import cache, cached_property
 from typing import Any, Final
 
 import numpy as np
@@ -58,6 +58,17 @@ class EnemyGlances:
         # 0: the true weapon. Else 1 plus a share (in `_STEPS`) of the list of weapons of another class (`kits`).
         self.weapon_shift = np.zeros(size, np.int32)
 
+    @cached_property
+    def _wrong_guns(self) -> tuple[Any, Any, Any]:
+        """The stats of `class_weapons`, and for each row of the catalogue the ones of another weapon class: their
+        indexes, repeated to one length, and how many they are."""
+        others, classes = other_guns()
+        table = weapon_stats.load()["weapons"]
+        # A gun that is not in the table (an empty hand) has no class: the wrong read can be any of them.
+        kinds = [table[w]["class"] if w in table else None for w in self.weapons]
+        wrong = [np.flatnonzero(classes != kind) for kind in kinds]
+        return others, np.stack([np.resize(o, len(others)) for o in wrong]), np.array([len(o) for o in wrong])
+
     def watch(
         self,
         tick: int,
@@ -96,13 +107,7 @@ class EnemyGlances:
         """R x L x E x `weapon_stats.LAYOUT`: the stats that each of `players` reads off the gun it last saw in the hand
         of each of `enemies`, from the stats of each catalogue row (`stats`). A wrong read is a class-kit weapon of
         another weapon class."""
-        others, classes = other_guns()
-        table = weapon_stats.load()["weapons"]
-        # A gun that is not in the table (an empty hand) has no class: the wrong read can be any of them.
-        kinds = [table[w]["class"] if w in table else None for w in self.weapons]
-        wrong = [np.flatnonzero(classes != kind) for kind in kinds]
-        counts = np.array([len(o) for o in wrong])
-        lists = np.stack([np.resize(o, len(others)) for o in wrong])
+        others, lists, counts = self._wrong_guns
         rounds, looker = np.arange(len(enemies))[:, None, None], np.asarray(players)[None, :, None]
         shift, held = self.weapon_shift[rounds, looker, enemies], self.held[rounds, looker, enemies]
         pick = np.maximum(shift - 1, 0).astype(np.int64) * counts[held] // _STEPS

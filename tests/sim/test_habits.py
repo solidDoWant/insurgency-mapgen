@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import fireperception as fp
-from mapgen.sim import grenadeperception, habits, jaxguns, stepperception
+from mapgen.sim import grenadeperception, habits, jaxguns, level1sight, stepperception
 from mapgen.sim.constants import TICK
 from mapgen.sim.enemyevents import RELOAD, EnemyEvents
 from mapgen.sim.level1env import (
@@ -262,6 +262,24 @@ def test_poor_light_scales_how_often_a_target_in_the_dark_is_missed(monkeypatch:
     less, plain, always = seen(LOW), seen(1.0), seen(10.0)
     assert less > plain + 0.1
     assert always == 0.0  # the chance to miss stops at 1
+
+
+def test_poor_light_scales_the_chance_to_make_out_a_thing_on_the_ground_in_the_dark() -> None:
+    agents = 2
+    config = Level1Config(learners=1, opponents_count=1, rounds=1, low_light=Darkness(miss_dark=0.4))
+    env = Level1Env(_region_map(), config, 0, explosive_tables=_tables())
+    env._habits = np.ones((agents, len(HABITS)), np.float32)
+    env._habits[:, HABITS.index("poor_light")] = [LOW, 10.0]
+    state = {
+        **{k: jnp.zeros((1, agents), bool) for k in ("siderail_on", "night_vision_order", "night_vision_gear")},
+        "siderail_kind": jnp.zeros((1, agents), jnp.int32),
+        "low_light_strength": jnp.ones(1),
+    }
+    who = env._onlookers()._replace(state=state, view_yaw=jnp.zeros((1, agents)))
+    dark = env.batch.low_light
+    assert dark is not None
+    chance = np.asarray(level1sight.chance_in_the_dark(who, jnp.ones((1, 1, 3)), jnp.zeros((1, 1)), dark))[0, :, 0]
+    assert chance == pytest.approx([1.0 - 0.4 * LOW, 0.0], abs=1e-6)  # the chance to miss stops at 1
 
 
 def test_ammo_error_scales_the_error_of_the_count() -> None:

@@ -213,7 +213,7 @@ def test_every_row_that_needs_an_owner_names_the_decision_or_the_issue_that_sett
         ("mapgen.sim.curriculum.LEVEL0_STAGE", {"level0"}),
         ("mapgen.sim.kit_values.load", {"level0", "level2"}),
         # The environment's own code.
-        ("mapgen.sim.level1env.smoked_fire_seen_chance", {"level1"}),
+        ("mapgen.sim.level1env.MARK_SECONDS", {"level1"}),
         # The hull field of every level holds the collision mesh, and the features of every level hold the doors.
         ("mapgen.geometry.collision.SOLID_BRUSH_ENTITIES", {"level0", "level1", "level2"}),
         ("mapgen.geometry.collision.DOOR_BRUSH_ENTITIES", {"level0", "level1", "level2"}),

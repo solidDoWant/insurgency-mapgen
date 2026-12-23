@@ -546,7 +546,7 @@ rows:
     rule: A fire seen through a smoke cloud on the sight line is seen with a chance that falls with distance.
     source: model_choice
     value: "0.9 at 400 units or less, 0.5 at 1,000 units or more, a straight line between. It is from one capture at 720p on a night map."
-    implemented_at: [mapgen.sim.level1env.smoked_fire_seen_chance]
+    implemented_at: [mapgen.sim.level1sight.smoked_fire_seen_chance]
     engine_check: none
     parity_case: none
     used_by: [level1]

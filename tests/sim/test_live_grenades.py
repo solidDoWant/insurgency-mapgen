@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import grenadeperception
+from mapgen.sim import grenadeperception, level1sight
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
@@ -456,8 +456,10 @@ def _chance_with_flashlight(yaw: float) -> float:
         _set_state(env, "view", {0: (yaw, 0.0)})
     _set_state(env, "siderail_on", {0: True})
     _set_state(env, "siderail_kind", {0: FLASHLIGHT})
-    chance = env._chance_in_the_dark(np.broadcast_to(spot, (2, 1, 3)), np.zeros((2, 1), np.int32))
-    assert chance is not None
+    dark = env.batch.low_light
+    assert dark is not None
+    where = np.broadcast_to(spot, (2, 1, 3)).astype(np.float32)
+    chance = level1sight.chance_in_the_dark(env._onlookers(), where, np.full((2, 1), 1e-3, np.float32), dark)
     return float(chance[0, 0, 0])
 
 
