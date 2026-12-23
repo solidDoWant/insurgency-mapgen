@@ -270,9 +270,9 @@ def test_two_maps_keep_their_bytes_through_orders_a_death_and_a_taken_objective(
         alone.append(saved)
         jaxbatch.clear_loop_cache()
         jax.clear_caches()
-    # The yard has fewer areas than the fixture, so the group pads its tables of orders.
+    # The fixture has fewer areas than the yard, so the group pads its tables of orders.
     areas = [len(_maps()[k][0].areas) for k in maps]
-    assert areas[1] < areas[0]
+    assert areas[0] < areas[1]
     group = _joined(_config(False), maps)
     together = play_side_by_side([_taking_round(k) for k in maps], 2)
     _assert_same(alone, [saved for saved, _ in together])
@@ -289,7 +289,7 @@ def test_two_maps_keep_their_bytes_through_orders_a_death_and_a_taken_objective(
     faulty = play_side_by_side([_taking_round(k) for k in maps], 2)
     jaxbatch.clear_loop_cache()
     with pytest.raises(AssertionError):
-        _assert_same(alone[1:], [faulty[1][0]])
+        _assert_same(alone[:1], [faulty[0][0]])
     del group
 
 
