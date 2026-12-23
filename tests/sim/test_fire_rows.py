@@ -154,8 +154,9 @@ def test_a_fire_the_learner_does_not_see_is_heard_with_noise_and_not_seen() -> N
     assert not np.asarray(obs.flame_seen_known)[:, 0].any()
     assert np.asarray(obs.flame_heard_known)[:, 0, 0].all()
     heard = np.asarray(obs.flame_heard_distance)[:, 0, 0]
-    assert not np.allclose(heard, 300.0), "the distance carries noise"
-    assert np.all(np.abs(heard - 300.0) < 300.0)
+    assert not np.allclose(heard, 500.0), "the distance carries noise"
+    # The error at a quarter of the hearing range of 2,000 units is 14% of the distance (one standard deviation).
+    assert np.all(np.abs(heard - 500.0) < 4 * 0.1375 * 500.0)
 
 
 def test_a_fire_out_of_sight_and_out_of_hearing_never_appears() -> None:
