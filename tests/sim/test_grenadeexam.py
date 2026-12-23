@@ -14,13 +14,13 @@ from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
-from mapgen.sim.thrown import kinds
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS, flash_duration
 from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.grenadeenv import CHARGE, OPEN, OVER, THROW_SPEED, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
+from mapgen.sim.thrown import kinds
 from mapgen.sim.trainer import TrainConfig, read_config
 from tests.sim.test_regions import _line
 

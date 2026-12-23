@@ -638,9 +638,9 @@ def plan(
     """The kits of every life in `rounds` rounds. `sides` is the side (0 or 1) of each bot. `budget` fixes the supply
     points of both sides, as an exam does. The bots of `stock_sides` are the server's: each has the measured kit of a
     class, drawn with the share of our server's bots that have it, and the same one in each life. `needs` gives a side
-    the kinds of explosives (`thrown.kind_of`) of which it always has one: in each round one of its bots holds one in all its
-    lives. A round with fewer points than such a kit costs gives both sides that many. The other kits stay as they are
-    drawn. `least` is that of `padded`."""
+    the kinds of explosives (`thrown.kind_of`) of which it always has one: in each round one of its bots holds one in
+    all its lives. A round with fewer points than such a kit costs gives both sides that many. The other kits stay as
+    they are drawn. `least` is that of `padded`."""
     settings = settings or DrawSettings()
     must = _Needs(pool, needs or {})
     if set(must.names) & set(stock_sides):
