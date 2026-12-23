@@ -12,7 +12,8 @@ Every function takes leading axes: one bot's arrays or a batch.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -72,10 +73,25 @@ VIEW_ERROR_FEATURES: Final = 6
 HIT_BOX_CAP: Final = 4.0
 # The ordered target as the bot itself sees it: in sight, its offset in units of `MOVE_SCALE` and its view error.
 TARGET_FEATURES: Final = 1 + 3 + VIEW_ERROR_FEATURES
+# The skill knobs a level-0 network reads of its own bot, in the order of `Level0Input.skill`, each with its scale: the
+# motor's four (`mapgen.sim.settings.Level0Knobs`: seconds, degrees, seconds, degrees per second) and the habits
+# (`mapgen.sim.habits`) that act at level 0, which are factors.
+SKILL_SCALES: Final[Mapping[str, float]] = MappingProxyType(
+    {
+        "reaction_time": 0.6,
+        "aim_spread": 4.0,
+        "tracking_lag": 0.3,
+        "turn_rate": 360.0,
+        "poor_light": 1.0,
+        "misread": 1.0,
+        "ammo_error": 1.0,
+    }
+)
+SKILLS: Final = tuple(SKILL_SCALES)
 # The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, prone, reloading, weapon
-# ready, bipod down, sights up, the fire mode (`mapgen.sim.jaxguns.mode_seen`), the ammunition estimate, the ordered
-# target as seen and the view error of the order's aim point.
-OWN_FEATURES: Final = 3 + 2 + 6 + MODE_FEATURES + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
+# ready, bipod down, sights up, the fire mode (`mapgen.sim.jaxguns.mode_seen`), the ammunition estimate, the skill
+# knobs, the ordered target as seen and the view error of the order's aim point.
+OWN_FEATURES: Final = 3 + 2 + 6 + MODE_FEATURES + 1 + len(SKILLS) + TARGET_FEATURES + VIEW_ERROR_FEATURES
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link (its foot
 # is then the last place on the ground, its top the first after the jump).
@@ -142,6 +158,7 @@ class Level0Input(NamedTuple):
     bipod_down: Any = None  # the bot's bipod is down (None: no bipod in play)
     sights: Any = None  # how far the bot's sights are up, from 0 to 1 (None: no sights in play)
     fire_mode: Any = None  # the fire mode of the gun in hand, `mapgen.sim.jaxguns.mode_seen` (None: no gun in play)
+    skill: Any = None  # the bot's own skill knobs, in the order of `SKILLS` (`skill_input`)
 
 
 # The sightings a bot keeps of its target: enough to look back the longest tracking lag in steps of a tick.
@@ -175,6 +192,20 @@ def view_error(position: Any, view: Any, point: Any) -> jax.Array:
         jnp.minimum(boxes, HIT_BOX_CAP) / HIT_BOX_CAP,
     ]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
+
+
+def skill_input(motor: Any, habits: Mapping[str, Any]) -> jax.Array:
+    """The `Level0Input.skill` of bots with these motors (`mapgen.sim.jaxmotor.MotorState`) and `habits` (by name, one
+    number for each bot or one for all; one that is missing is 1). Level 0's own environment and the level-1 hook both
+    call it."""
+    batch = jnp.shape(motor.reaction_time)
+    columns = [getattr(motor, name) if hasattr(motor, name) else habits.get(name, 1.0) for name in SKILLS]
+    return jnp.stack([jnp.broadcast_to(jnp.asarray(c, jnp.float32), batch) for c in columns], axis=-1)
+
+
+def skill_features(skill: Any) -> jax.Array:
+    """`Level0Input.skill` scaled to about 1."""
+    return jnp.asarray(skill, jnp.float32) / jnp.asarray(tuple(SKILL_SCALES.values()), jnp.float32)
 
 
 def _target_columns(own: Level0Input, order: Order) -> list[jax.Array]:
@@ -272,15 +303,17 @@ def _bounded_view(view: Any) -> jax.Array:
 
 
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
-    """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ordered target as
-    the bot sees it and the view error of the order's aim point (`_target_columns`), the ray ring as three runs (every
-    ray's distance, then every floor, then every crouch gain), the launcher's inputs when `own` has them, then the own
-    weapon's stat vector when it has one, then the armour read off the target when it has one, then the own armour
-    class and the own weight when it has them, then the next link when it has one, then the lookahead
-    (`lookahead_input`), then the order in level 0's one order encoding
-    (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target out of sight, no knob."""
+    """The input of a level-0 network that takes orders: the bot's own state and its skill knobs scaled to about
+    1, the ordered target as the bot sees it and the view error of the order's aim point (`_target_columns`), the
+    ray ring as three runs (every ray's distance, then every floor, then every crouch gain), the launcher's
+    inputs when `own` has them, then the own weapon's stat vector when it has one, then the armour read off the
+    target when it has one, then the own armour class and the own weight when it has them, then the next link
+    when it has one, then the lookahead (`lookahead_input`), then the order in level 0's one order encoding
+    (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target out of sight."""
     if own.lookahead is None:
         raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
+    if own.skill is None:
+        raise ValueError("level 0's input needs the bot's skill knobs (level0io.skill_input)")
     rays = jnp.asarray(own.rays, jnp.float32)
     ring = jnp.swapaxes(rays, -1, -2).reshape(*rays.shape[:-2], -1)
     crouched = jnp.asarray(own.crouched)
@@ -297,6 +330,7 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         if own.fire_mode is None
         else jnp.asarray(own.fire_mode, jnp.float32),
         jnp.asarray(own.ammo_estimate, jnp.float32)[..., None] / AMMO_SCALE,
+        skill_features(own.skill),
         *_target_columns(own, order),
         ring,
     ]
@@ -389,6 +423,8 @@ __all__ = [
     "OWN_WEAPON_FEATURES",
     "OWN_WEIGHT_FEATURES",
     "SIGHTINGS",
+    "SKILLS",
+    "SKILL_SCALES",
     "SWITCH_CHOICES",
     "TARGET_FEATURES",
     "USE",

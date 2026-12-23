@@ -75,6 +75,7 @@ def _observation() -> Observation:
         yaw=jnp.where(aims, ahead, number(scale=90.0)),
         pitch=jnp.where(aims, up, number(scale=20.0)),
         knobs=number(len(KNOBS)),
+        skill=number(len(level0io.SKILLS)),
         waypoint=placed.waypoint,
         route_point=position + number(3, scale=100.0),
         target_position=target + 5.0,

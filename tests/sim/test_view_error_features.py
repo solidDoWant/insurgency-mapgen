@@ -3,7 +3,7 @@
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env
+from mapgen.sim import level0env, level0io
 from mapgen.sim.trainer import features
 
 
@@ -15,6 +15,7 @@ def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -
         yaw=jnp.full(1, yaw, jnp.float32),
         pitch=jnp.full(1, pitch, jnp.float32),
         knobs=jnp.zeros((1, len(level0env.KNOBS)), jnp.float32),
+        skill=jnp.ones((1, len(level0io.SKILLS)), jnp.float32),
         waypoint=zeros3,
         route_point=zeros3,
         target_position=jnp.asarray([target], jnp.float32),
@@ -37,7 +38,7 @@ def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -
 def _error(yaw: float, pitch: float, target: tuple[float, float, float]) -> np.ndarray:
     x = np.asarray(features(_observation(yaw, pitch, target)))[0]
     # After the three relative points, the five view angles and the knobs.
-    start = 3 * 3 + 5 + len(level0env.KNOBS)
+    start = 3 * 3 + 5 + len(level0env.KNOBS) + len(level0env.SKILL_RANGES)
     return np.asarray(x[start : start + 3])
 
 

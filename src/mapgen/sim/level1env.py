@@ -177,11 +177,11 @@ from mapgen.sim.settings import (
     EXAM_LOW_LIGHT,
     HABITS,
     HUMAN_AIM,
-    HUMAN_TURN,
     LOW_LIGHT,
     MEASURED_AIM_RANGE,
     ROUND_SERVER,
     SETTING_RANGES,
+    TURN_RATE_RANGE,
     Concealment,
     Darkness,
     GameSettings,
@@ -252,27 +252,10 @@ KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
     "reaction_time": (0.15, 0.6),
     "aim_spread": MEASURED_AIM_RANGE if HUMAN_AIM else (0.5, 4.0),
     "tracking_lag": (0.0, 0.3),
-    "turn_rate": (180.0, 600.0 if HUMAN_TURN else 540.0),
-    # The habits: factors on today's settings. Nobody has measured these ranges.
-    "place_error": (0.5, 2.0),
-    "poor_light": (0.4, 1.6),
-    "misread": (0.4, 1.6),
-    "fire_memory": (0.4, 1.6),
-    "callouts": (0.4, 1.6),
-    "callout_delay": (0.4, 1.6),
-    "notice": (0.4, 1.6),
-    "map_period": (0.4, 3.0),
-    "map_look": (0.5, 2.0),
-    "ammo_error": (0.3, 3.0),
+    "turn_rate": TURN_RATE_RANGE,
+    **habits.RANGES,
 }
 KNOB_NAMES: Final = tuple(KNOB_RANGES)
-# The knobs of which the lowest value is the best.
-_LOWER_IS_BETTER: Final = frozenset(
-    {"reaction_time", "aim_spread", "tracking_lag", "place_error", "poor_light", "misread"}
-    | {"callout_delay", "map_look", "ammo_error"}
-)
-# How often to look at the map is a trade-off, because each look costs time: it does not follow the skill.
-_NOT_SKILL: Final = frozenset({"map_period"})
 # The random stream of the habits, apart from that of the other draws of an episode.
 _HABIT_STREAM: Final = 0x4AB17
 # The settings the policies see, by `TrainingWaves` field: the respawn waves of the region.
@@ -595,18 +578,7 @@ def knobs_at(skill: float) -> Level0Knobs:
     """The level-0 knobs of a bot of `skill`: every knob that far from its worst end (0) to its best end (1) of
     `KNOB_RANGES`. A habit goes from its worst end over 1 (at skill 0.5) to its best end; `map_period` stays 1.
     The exams of level 1 and every bot of level 2 have their skill from here."""
-    values = {}
-    for name, (low, high) in KNOB_RANGES.items():
-        worst, best = (high, low) if name in _LOWER_IS_BETTER else (low, high)
-        if name in _NOT_SKILL:
-            values[name] = 1.0
-        elif name in HABITS:
-            values[name] = 1.0 + (
-                (worst - 1.0) * (1.0 - 2.0 * skill) if skill < 0.5 else (best - 1.0) * (2.0 * skill - 1.0)
-            )
-        else:
-            values[name] = worst * (1.0 - skill) + best * skill
-    return Level0Knobs(**values)
+    return Level0Knobs(**{name: habits.at(name, skill, *KNOB_RANGES[name]) for name in KNOB_NAMES})
 
 
 def draw_knobs(rng: np.random.Generator, seed: int, bots: int) -> tuple[Level0Knobs, ...]:
@@ -2015,8 +1987,8 @@ class Level1Env:
             len(agents),
             self._gun_weapons,
             seed,
-            armour=np.minimum(config.armour_misread * self._habit("misread"), 1.0)[None, :, None],
-            weapon=np.minimum(config.weapon_misread * self._habit("misread"), 1.0)[None, :, None],
+            armour=np.minimum(config.armour_misread * self._habit("misread"), 1.0).astype(np.float32)[None, :, None],
+            weapon=np.minimum(config.weapon_misread * self._habit("misread"), 1.0).astype(np.float32)[None, :, None],
         )
         # R x A: the armour class (an index into `ARMOUR_CLASSES`) each agent wears in each episode.
         self.armour_class: np.ndarray[Any, Any] | None = (
@@ -3109,7 +3081,7 @@ class Level1Env:
         goggles = peek(state, "night_vision_order") & peek(state, "night_vision_gear")
         share = weaponlights.dark_share(level, dark.full_light, False, goggles, np)
         strength = peek(state, "low_light_strength")[:, None, None]
-        chance = np.minimum(dark.miss_dark * self._habit("poor_light"), 1.0)[None, :, None]
+        chance = np.minimum(dark.miss_dark * self._habit("poor_light"), 1.0).astype(np.float32)[None, :, None]
         return np.asarray(1.0 - strength * chance * share)
 
     def _fire_chance_past_smoke(self, eyes: Any, where: Any, centers: Any, radii: Any) -> np.ndarray[Any, Any]:

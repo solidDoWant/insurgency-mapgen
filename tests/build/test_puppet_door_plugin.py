@@ -5,7 +5,14 @@ import json
 import re
 
 from mapgen.analyze.doors import BREAKABLE_BRUSH_CLASSES, DOOR_CLASSES, GLASS_SURFACE_CLASSES
-from mapgen.build.puppet_protocol import DOOR_STATES, DoorMapEntry, WireCommand, read_request, write_response
+from mapgen.build.puppet_protocol import (
+    DOOR_STATES,
+    WIRE_SCHEMA_VERSION,
+    DoorMapEntry,
+    WireCommand,
+    read_request,
+    write_response,
+)
 from mapgen.build.puppet_stuck import read_puppet_lines
 from mapgen.sim.doors import PLAYER_MODES
 from tests.build.puppet_source import SOURCEMOD, puppet_source
@@ -66,7 +73,8 @@ def test_the_door_report_the_plugin_writes_is_a_request_the_brain_reads() -> Non
     assert sorted(keys) == ["hammerid", "lump", "state"]
     assert 'request.Set("doors", doors)' in body
     request = {
-        "schema_version": 1,
+        "schema_version": WIRE_SCHEMA_VERSION,
+        "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
         "team": 2,
         "time": 1.0,
         "observations": [],

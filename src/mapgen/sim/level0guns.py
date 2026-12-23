@@ -301,6 +301,7 @@ def tick(
     burst: Any = False,
     semi: Any = False,
     next_gun: Any = None,
+    count_error: Any = 1.0,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
@@ -314,6 +315,7 @@ def tick(
     `next_gun` (a bot with a list of guns, `mapgen.sim.jaxguns.gun_list`): whether the order asks for the other gun now.
     As in the engagement of levels 1 and 2, the switch comes before the rest of the step: the gun put away keeps its
     rounds, its reload stops, and the new one waits the holster and draw times.
+    `count_error` is a factor on the error of the bot's own count of its rounds (the habit `ammo_error`).
     Returns the new state and the rounds fired (a scalar)."""
     if next_gun is not None:
         to = jnp.where(jnp.asarray(next_gun), jaxguns.next_gun(g), -1)
@@ -355,6 +357,7 @@ def tick(
         target=jnp.zeros(1, jnp.int32),
         key=key,
         noise=_NOISE,
+        noise_scale=count_error,
         reload_request=reload[None],
         burst=jnp.asarray(burst)[None],
         semi=jnp.asarray(semi)[None],

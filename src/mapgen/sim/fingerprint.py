@@ -53,7 +53,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 21: the input says whether the order sets off a charge.
 # 22: the input holds the fire mode of the gun in hand, and a change of the mode takes time.
 # 23: the input has a throw choice for the bundle.
-ORDER_INTERFACE_VERSION: Final = 23
+# 24: the input holds the bot's own skill knobs (`mapgen.sim.level0io.SKILLS`).
+ORDER_INTERFACE_VERSION: Final = 24
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 # 2: a map with a hull field is no longer cast as all zeros. 3: the ring is kept by world direction and turned to the
 # view at each read.

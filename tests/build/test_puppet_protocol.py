@@ -37,7 +37,9 @@ from mapgen.build.puppet_level0 import (
     theater_turn_limits,
 )
 from mapgen.build.puppet_protocol import (
+    WIRE_SCHEMA_VERSION,
     PlantedCharge,
+    PluginSkill,
     PuppetStep,
     StandInBrain,
     WireCommand,
@@ -118,7 +120,8 @@ def test_the_brain_finds_each_observation_s_area_from_its_position() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda d: d.update(schema_version=2), "schema_version"),
+        (lambda d: d.update(schema_version=3), "schema_version"),
+        (lambda d: d.pop("skill"), "skill"),
         (lambda d: d["observations"][0].update(nav_area=3), "nav_area"),
         (lambda d: d["observations"][0].update(health="full"), "health"),
         (lambda d: d["observations"][0].update(position=[1.0, 2.0]), "position"),
@@ -220,7 +223,7 @@ def test_the_wire_vocabulary_matches_the_plugin_source() -> None:
     assert stances is not None
     assert tuple(re.findall(r'"(\w+)"', directions.group(1))) == ("stop", "n", "ne", "e", "se", "s", "sw", "w", "nw")
     assert tuple(re.findall(r'"(\w+)"', stances.group(1))) == ("stand", "crouch", "prone")
-    assert re.search(r"#define WIRE_SCHEMA_VERSION 1\b", source)
+    assert re.search(rf"#define WIRE_SCHEMA_VERSION {WIRE_SCHEMA_VERSION}\b", source)
 
 
 def test_path_to_area_becomes_the_centre_of_the_next_area_on_the_shortest_walk() -> None:
@@ -261,11 +264,34 @@ def test_the_stand_in_brain_replays_fixed_answers_over_http() -> None:
     assert isinstance(brain.requests[0], PuppetStep)
 
 
+def test_a_request_says_which_skill_knobs_the_plugin_plays() -> None:
+    step = PuppetStep(team=2, time=1.0, observations=(), skill=PluginSkill(0.4, 0.2, 300.0))
+    body = json.loads(write_request(step))
+
+    assert read_request(json.dumps(body).encode(), lambda position: 0).skill == step.skill
+    add = _function(puppet_source(), "AddSkill")
+    assert re.findall(r'skill\.SetFloat\("(\w+)", (\w+)\.FloatValue\)', add) == [
+        ("reaction_time", "g_reactionTime"),
+        ("tracking_lag", "g_trackingLag"),
+        ("turn_rate", "g_turnRate"),
+    ]
+    assert "AddSkill(request);" in _function(puppet_source(), "Timer_Step")
+    del body["skill"]["turn_rate"]
+    with pytest.raises(PolicyFormatError, match=r"request\.skill"):
+        read_request(json.dumps(body).encode(), lambda position: 0)
+
+
+def test_a_plugin_of_an_older_version_is_refused_with_the_reason() -> None:
+    old = {"schema_version": 1, "team": 2, "time": 1.0, "observations": []}
+    with pytest.raises(PolicyFormatError, match="must be 2, not 1: the plugin mapgen_puppet and the brain are from"):
+        read_request(json.dumps(old).encode(), lambda position: 0)
+
+
 def test_the_stand_in_brain_refuses_a_malformed_request() -> None:
     answers = [read_response(_lines("responses.jsonl")[0])]
 
     with StandInBrain(answers, lambda position: 3) as brain:
-        post = urllib.request.Request(brain.url, data=b'{"schema_version": 1}', method="POST")
+        post = urllib.request.Request(brain.url, data=b'{"schema_version": 2}', method="POST")
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(post, timeout=5)
 
@@ -1971,7 +1997,7 @@ def test_a_command_without_an_intent_carries_its_aim_error_to_the_plugin() -> No
     assert "aim_error" not in sent[1]
     assert read_response(body) == [aimed, idle]
     sent[0]["aim_error"] = [1.25]
-    short = json.dumps({"commands": sent, "schema_version": 1}).encode()
+    short = json.dumps({"commands": sent, "schema_version": WIRE_SCHEMA_VERSION}).encode()
     with pytest.raises(PolicyFormatError, match="aim_error"):
         read_response(short)
     apply = _function(puppet_source(), "ApplyCommand")

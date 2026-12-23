@@ -46,6 +46,7 @@ from mapgen.sim.jaxmotor import (
     slide_seconds,
 )
 from mapgen.sim.level0env import LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
+from mapgen.sim.level0exam import pinned
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
 from mapgen.sim.regions import Region
@@ -618,6 +619,7 @@ def exam_config(
         holdout=holdout,
         batch=batch,
         knob_ranges=mid,
+        skill_ranges={name: pinned(name, "mid", *ends) for name, ends in training.skill_ranges.items()},
         fixed_maps=maps,
         goal_ranges=True,
         low_light_strength=EXAM_LIGHT,

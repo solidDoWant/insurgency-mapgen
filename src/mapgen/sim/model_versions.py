@@ -163,6 +163,7 @@ RULE_SOURCES: Final = {
         "fogsight",
         "glare",
         "grenadeperception",
+        "habits",
         "healthbit",
         "jaxsightmemory",
         "kitreport",

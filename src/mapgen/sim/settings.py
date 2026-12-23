@@ -442,6 +442,8 @@ HUMAN_AIM: Final = HUMAN_LIMITS_MODE in ("aim", "all")
 HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 * int(HUMAN_TURN) + 2200 * int(HUMAN_AIM)
 
 
+# The range the turn rate is drawn from, degrees per second.
+TURN_RATE_RANGE: Final = (180.0, 600.0 if HUMAN_TURN else 540.0)
 # The fields of `Level0Knobs` that are habits, in the order of the batch state (`mapgen.sim.habits`).
 HABITS: Final = (
     "place_error",
