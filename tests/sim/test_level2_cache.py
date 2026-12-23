@@ -23,7 +23,8 @@ from mapgen.sim.cacheattack import (
     stands_near,
 )
 from mapgen.sim.explosive_use import C4, FIRE, FLASH, FRAG, KINDS, LAUNCHER, SMOKE
-from mapgen.sim.jaxbatch import CACHE_HEALTH, _axes_of, _side_by_side
+from mapgen.sim.jaxbatch import CACHE_HEALTH, JaxEngagement, _axes_of, _side_by_side
+from mapgen.sim.jaxdrops import GRENADE, ITEM
 from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, JaxExplosives
 from mapgen.sim.joined import Joined
 from mapgen.sim.kitreport import REPORTED_KINDS
@@ -361,3 +362,25 @@ def test_a_lone_scripted_attacker_takes_the_cache_with_frags_and_lives() -> None
     env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=100.0)
     assert _won(env), (_health(env), env.time)
     assert np.asarray(env.batch.alive)[0, 0]
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_a_frag_picked_up_from_the_ground_can_be_thrown_at_the_cache(ordered: bool) -> None:
+    # The pickup is a caller's order (`order_pickups`): neither a commander nor the scripted skills give one.
+    env = _env(floor=True, kit=(("frag", 0),))
+    alive = np.array(env.batch.state["alive"])
+    alive[:, 1:PLAYERS] = False
+    env.batch.state["alive"] = alive
+    hook = next(i for i, h in enumerate(env.batch.hooks) if isinstance(h, JaxEngagement))
+    at = np.asarray(env.observation().position)[0, 0]
+    items = env.batch.hook_state[hook]
+    for name, value in (("kind", GRENADE), ("grenade_kind", FRAG), ("count", 1), ("pos", at)):
+        leaf = np.array(items[ITEM + name])
+        leaf[0, 0] = value
+        items[ITEM + name] = leaf
+    if ordered:
+        env.order_pickups([[True, False, False]], [[at, at, at]], [[GRENADE] * PLAYERS])
+    _play(env, 3.0)
+    _throw(env, FRAG, 1)
+    _play(env, 10.0)
+    assert (_health(env) < CACHE_HEALTH) == ordered, _health(env)
