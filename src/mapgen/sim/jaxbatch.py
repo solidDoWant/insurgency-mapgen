@@ -140,7 +140,7 @@ from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField, drop_damage
-from mapgen.sim.jaxbullets import BulletHits, Hits
+from mapgen.sim.jaxbullets import BulletHits, Hits, once
 from mapgen.sim.jaxdrops import (
     GUN_SLOTS,
     ITEM,
@@ -457,6 +457,22 @@ def _is_input(value: Any) -> bool:
 def _is_device_tree(value: Any) -> bool:
     leaves = jax.tree_util.tree_leaves(value)
     return bool(leaves) and all(isinstance(leaf, jax.Array) for leaf in leaves)
+
+
+def _weapons_of(table: KitTable) -> tuple[str, ...]:
+    """The weapon of each row of the catalogue of `table`."""
+
+    def made() -> tuple[str, ...]:
+        return tuple(gun.weapon for gun in table.names)
+
+    found: tuple[str, ...] = once(table.names, "weapons", made)
+    return found
+
+
+def _catalogue_guns(table: KitTable) -> GunTables:
+    """The device tables of the guns of `table`; one set for every batch of a catalogue that they share."""
+    found: GunTables = once(table.names, "gun tables", lambda: gun_tables(table.guns))
+    return found
 
 
 def _device_inputs(owner: object) -> dict[str, Any]:
@@ -2354,17 +2370,28 @@ class JaxBatch:
 
         return run
 
+    def _chooser(self) -> Any:
+        """The memory that has sides choose kits ahead of ticks (`mapgen.sim.level2memory`), or None."""
+        return next((h for h in self.hooks[self._playing :] if getattr(h, "choosing", False)), None)
+
     def _play_fn(self) -> Callable[..., Any]:
         """The loop of `play` over (round keys, (tick, core state, hook states), who saw whom, number of ticks): the
         last tick, the states after it and who saw whom in it."""
-        one = self._frame_fn()
+        one, chooser = self._frame_fn(), self._chooser()
 
         def loop(keys: Any, carry: tuple[Any, State, list[State]], sight: Any, count: Any) -> Any:
             first, start, start_own = carry
 
             def tick_once(c: tuple[Any, ...]) -> tuple[Any, ...]:
                 tick = c[0] + 1
-                s, own, seen = jax.vmap(one, in_axes=(0, 0, 0, None, None))(c[1], c[2], keys, tick, tick)
+                states = c[1], c[2]
+                if chooser is not None:
+                    # One call of a policy sees every round, so the choice of kits is ahead of the rounds of the tick.
+                    asks, some, own = chooser.kit_due(self, c[1], c[2], tick)
+                    states = jax.lax.cond(
+                        some, lambda x: chooser.kit_choose(self, *x, asks, tick), lambda x: x, (c[1], own)
+                    )
+                s, own, seen = jax.vmap(one, in_axes=(0, 0, 0, None, None))(*states, keys, tick, tick)
                 return tick, s, own, seen["sight"]
 
             def going(c: tuple[Any, ...]) -> Any:
@@ -3185,6 +3212,8 @@ class FramesTogether:
         """The loop of `JaxBatch._frames_fn` with a game axis first. Its clock is the same number for all games, so a
         step that runs once inside it (`_apart`) stays one, and every game has its own tick beside it."""
         first, owners, axes = group.first, group.owners, group.axes
+        # A play with rows has its choices made by the host, between two calls.
+        chooser = None if rows else first._chooser()
 
         def loop(inputs: Any, keys: Any, start: tuple[Any, State, list[State]], live: Any, count: Any) -> Any:
             with _cache_lock:
@@ -3206,7 +3235,25 @@ class FramesTogether:
                     return s, own, _row_of(layout or [], s, own, seen) if rows else ()
 
                 going = on(clock, state)
-                new, new_owns, row = jax.vmap(game, in_axes=(axes, 0, 0, 0, 0))(inputs, state, owns, keys, ticks + 1)
+                states = state, owns
+                if chooser is not None:
+
+                    def due(inputs: Any, s: State, own: list[State], tick: Any) -> Any:
+                        with _bound(owners, inputs):
+                            return chooser.kit_due(first, s, own, tick)
+
+                    def choose(inputs: Any, s: State, own: list[State], asks: Any, tick: Any) -> Any:
+                        with _bound(owners, inputs):
+                            return chooser.kit_choose(first, s, own, asks, tick)
+
+                    asks, some, held = jax.vmap(due, in_axes=(axes, 0, 0, 0))(inputs, state, owns, ticks + 1)
+                    states = jax.lax.cond(
+                        jnp.any(some & going),
+                        lambda x: jax.vmap(choose, in_axes=(axes, 0, 0, 0, 0))(inputs, *x, asks, ticks + 1),
+                        lambda x: x,
+                        (state, held),
+                    )
+                new, new_owns, row = jax.vmap(game, in_axes=(axes, 0, 0, 0, 0))(inputs, *states, keys, ticks + 1)
                 state, owns = _keep_finished(going, (new, new_owns), (state, owns))
                 kept = [kept[0].at[clock].set(row)] if rows else []
                 return (clock + 1, ticks + going, state, owns, *kept)
@@ -4015,7 +4062,7 @@ class JaxEngagement:
         self.held_weapons = self.weapons if held_weapons is None else tuple(held_weapons)
         # The weapon of each row of the gun catalogue; nothing without bullet damage.
         self.gun_names: tuple[str, ...] = (
-            tuple(gun.weapon for gun in kit_table.names)
+            _weapons_of(kit_table)
             if kit_table is not None
             else (*(bullet_weapons or ()), *(name for name in secondary_weapons or () if name is not None))
         )
@@ -4041,7 +4088,7 @@ class JaxEngagement:
         self._guns = (
             None
             if self.guns is None
-            else gun_tables(kit_table.guns)
+            else _catalogue_guns(kit_table)
             if kit_table is not None
             else gun_tables(self.guns + self.kits + tuple(g for g in self.secondaries or () if g is not None))
         )
@@ -4054,8 +4101,12 @@ class JaxEngagement:
 
     def _sights_table(self) -> Any:
         """The seconds to raise and to lower the sights of each gun of the catalogue."""
-        aimed = [sights_of(name) for name in self.gun_names]
-        return jnp.asarray([(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32)
+
+        def made() -> Any:
+            aimed = [sights_of(name) for name in self.gun_names]
+            return jnp.asarray([(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32)
+
+        return made() if self.kit_table is None else once(self.kit_table.names, "sights", made)
 
     def refill(self, table: KitTable, rows: Sequence[int]) -> None:
         """Plays `table`, which holds the catalogue of the old kit table with new guns in `rows` (`kit_table.write`). A
@@ -4064,8 +4115,8 @@ class JaxEngagement:
         old, self.kit_table = self.kit_table, table
         if old is None or self._guns is None or self._bullets is None:
             raise ValueError("only an engagement with drawn kits takes other ones")
-        self.gun_names = tuple(gun.weapon for gun in table.names)
-        self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
+        self.gun_names = _weapons_of(table)
+        self._carry = self._slots_array()
         self._sights_seconds = self._sights_table()
         grown = len(old.guns) != len(table.guns)
         if not grown and not len(rows):
@@ -4101,10 +4152,12 @@ class JaxEngagement:
         if kit_table is not None:
             return BulletHits(
                 ("",) * len(self.weapons),
-                [float(g.played_cycle or 0.0) for g in kit_table.guns],
+                once(kit_table.names, "cycles", lambda: [float(g.played_cycle or 0.0) for g in kit_table.guns]),
                 theater=theater,
                 suppression=suppression,
-                pellet_slots=[kit_table.most_pellets()] * len(self.weapons) if self.drops else kit_table.pellet_slots(),
+                pellet_slots=[once(kit_table.names, "pellets", kit_table.most_pellets)] * len(self.weapons)
+                if self.drops or kit_table.padded
+                else kit_table.pellet_slots(),
                 rows=kit_table.bullets,
             )
         if bullet_weapons is not None:
@@ -4195,7 +4248,7 @@ class JaxEngagement:
             ("could_see", batch.size(count_areas)),
             lambda: batch.padded(could_see(batch.sim_map.visibility, packed), False, (0, 1)),
         )
-        self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
+        self._carry = self._slots_array()
         zone, self._side = spawn_zone_table(batch)
         attacks = np.asarray(batch.team) == batch.sim_map.attacking_team
         # An attacker's own zone in each stage; the bots of the other team drop everything everywhere.
@@ -4290,10 +4343,11 @@ class JaxEngagement:
         batch.state["kit_used"] = np.zeros(held.shape, bool)
         batch.state["ammo_estimate"] = state[_GUN + "estimate"].astype(np.float32)
         batch.state["mode_seen"] = np.array(mode_seen(state[_GUN + "fire_mode"], state[_GUN + "changing"]))
-        batch.state["magazine_size"] = np.asarray(self._guns.magazine)[held].astype(np.int32)
+        # Gathers on the device: a catalogue of chosen kits has too many rows to bring back.
+        batch.state["magazine_size"] = np.array(self._guns.magazine[held], np.int32)
         if _GUN + "hand" in state:
             batch.state["best_gun"] = np.array(state[_GUN + "hand"], np.int32)
-            reach = np.zeros(held.shape) if self._guns.melee is None else np.asarray(self._guns.melee)[held, 0]
+            reach = np.zeros(held.shape) if self._guns.melee is None else np.asarray(self._guns.melee[held, 0])
             batch.state["swing_reach"] = reach.astype(np.float32)
         return state
 
@@ -4458,6 +4512,12 @@ class JaxEngagement:
             # The change of this tick: a dead agent's grenades lie on the ground, so they leave its count.
             core = {**core, "explosive_count": kept + gained, "grenade_gain": kept + gained - nades}
         return core, {**after, **items, **{_GUN + k: v for k, v in g.items()}}
+
+    def _slots_array(self) -> Any:
+        def made() -> Any:
+            return jnp.asarray(self._gun_slots(), jnp.int32)
+
+        return made() if self.kit_table is None else once(self.kit_table.names, "slots", made)
 
     def _gun_slots(self) -> list[int]:
         """The slot of each catalogue row."""
@@ -4715,7 +4775,8 @@ class JaxEngagement:
             return None, None
         if not guns:
             raise ValueError("the aim punch needs guns and `bullet_weapons`")
-        return jnp.asarray(np.asarray(aim_punch, bool)), JaxEngagement._gun_recoils(guns)
+        recoils = once(guns, "bot recoils", lambda: JaxEngagement._gun_recoils(guns))
+        return jnp.asarray(np.asarray(aim_punch, bool)), recoils
 
     @staticmethod
     def _gun_recoils(guns: Sequence[str]) -> Any:
@@ -5490,21 +5551,28 @@ class JaxPolicies:
 
     def _gun_facts(self, weapons: Sequence[str | None]) -> None:
         """How far a stock bot hears a shot of each weapon, from where it fires each one from the hip at the place of a
-        lost enemy (NaN for a weapon it does not use that way), and the ranges by which it attacks with each one."""
+        lost enemy (NaN for a weapon it does not use that way), and the ranges by which and how it attacks with each."""
+        self._gun_range, self._gun_suppresses, self._gun_attacks, self._gun_moves = once(
+            weapons, "stock facts", lambda: self._weapon_facts(weapons)
+        )
+
+    @staticmethod
+    def _weapon_facts(weapons: Sequence[str | None]) -> tuple[Any, Any, Any, Any]:
         table = weapon_stats.load()["weapons"]
         classes = [table.get(w or "", {}).get("class") or "" for w in weapons]
         other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
-        self._gun_range = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
-        self._gun_suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
+        reach = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
+        suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
         ranges = fireperception.BOT_ATTACK_RANGES
         # "none" is the row of an empty hand, which fires nothing.
         unknown = sorted({w for w, c in zip(weapons, classes, strict=True) if w and w != "none" and c not in ranges})
         if unknown:
             raise ValueError(f"the game's bots have no attack ranges for {unknown}: their class is not known")
-        self._gun_attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
         # A bot does not attack with a launcher or a knife this way.
         moves = fireperception.BOT_ATTACK_MOVES
-        self._gun_moves = jnp.asarray([moves.get(c, moves["rifle_controlled_fire"]) for c in classes], jnp.float32)
+        moving = jnp.asarray([moves.get(c, moves["rifle_controlled_fire"]) for c in classes], jnp.float32)
+        attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
+        return reach, suppresses, attacks, moving
 
     def refill(self, weapons: Sequence[str]) -> None:
         """The guns of the catalogue changed (`JaxEngagement.refill`)."""

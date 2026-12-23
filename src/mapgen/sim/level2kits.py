@@ -159,17 +159,18 @@ class Chosen(NamedTuple):
     free: Any  # x C, the classes that each bot could take
 
 
-def _pick(key: Any, logits: Any, explore: bool) -> Any:
-    return jax.random.categorical(key, logits) if explore else jnp.argmax(logits, axis=-1)
+def _pick(key: Any, logits: Any, explore: Any) -> Any:
+    # A draw and the best choice are one program.
+    return jnp.where(explore, jax.random.categorical(key, logits), jnp.argmax(logits, axis=-1))
 
 
 def _logp(logits: Any, choice: Any) -> Any:
     return jnp.take_along_axis(jax.nn.log_softmax(logits), choice[..., None], axis=-1)[..., 0]
 
 
-@partial(jax.jit, static_argnames=("net", "explore"))
+@partial(jax.jit, static_argnames=("net",))
 def choose(  # noqa: PLR0917
-    net: KitNet, params: Any, items: Items, x: Any, budget: Any, ask: Any, free: Any, key: Any, explore: bool
+    net: KitNet, params: Any, items: Items, x: Any, budget: Any, ask: Any, free: Any, key: Any, explore: Any
 ) -> Chosen:
     """The class and the kit of every bot of a side. `x` is `seen`, `budget` (R x P) the supply points, `ask` (R x P)
     who gets a new kit and `free` (R x C) the free squad slots of each class. A bot that is not asked takes no slot, and
@@ -223,61 +224,71 @@ KitPolicy = Callable[[KitRequest], Chosen]
 
 @dataclass(frozen=True)
 class KitCommander:
-    """A commander that also chooses kits: `orders` leads the bots as before, `kits` answers each `KitRequest`."""
+    """A commander that also chooses kits: `orders` leads the bots as before, `kits` answers each `KitRequest`. In a
+    play in one call with `choosing` false nobody is asked, so that who leads a side is no part of the program."""
 
     orders: Any
     kits: KitPolicy
+    choosing: bool = True
 
     def __call__(self, obs: Any) -> Any:
         return self.orders(obs)
 
+    def compiled(self) -> tuple[Any, Any]:
+        """The orders' commander inside a play in one call; the kits' policy is its `compiled_kits`."""
+        return self.orders.compiled()
 
-def policy_of(  # noqa: PLR0917
-    net: KitNet, params: Any, shop: Shop, limit: float, key: Any = None, calls: list[dict[str, Any]] | None = None
-) -> KitPolicy:
+
+@dataclass(frozen=True)
+class _ChooseNet:
+    """The head as a function of a play in one call (`mapgen.sim.level2commanders.KitSide.decide`): a part of the
+    program. It reads the head's weights, the shop's items and the bits of its key."""
+
+    net: KitNet
+    limit: float
+
+    def __call__(  # noqa: PLR0917
+        self, inputs: Any, obs: Any, budget: Any, ask: Any, free: Any, count: Any
+    ) -> tuple[Any, Any, dict[str, Any]]:
+        params, items, bits, explore = inputs
+        x = seen(features(obs, self.limit), obs.alive)
+        k = jax.random.fold_in(jax.random.wrap_key_data(bits), count)
+        out = choose(self.net, params, items, x, budget, ask, free, k, explore)
+        record = {"seen": x, "budget": budget, "klass": out.klass, "choices": out.choices}
+        return out.klass, out.choices, record | {"free": out.free, "logp": out.logp, "value": out.value}
+
+
+class NetKits:
     """The head as a policy for kits. `params` are the commander's and `limit` is the round's time limit (`features`).
-    Without a `key` it takes its best choice each time. `calls` gets what each call saw and chose, for the update."""
-    own, count = weights(params), 0
+    Without a `key` it takes its best choice each time. `count`, the calls so far, seeds each one, those inside a play
+    too."""
 
-    def policy(request: KitRequest) -> Chosen:
-        nonlocal count
-        x = seen(features(request.inputs, limit), request.inputs.alive)
-        k = jax.random.key(0) if key is None else jax.random.fold_in(key, count)
-        count += 1
-        out = choose(net, own, shop.items, x, request.budget, request.ask, request.free, k, key is not None)
-        if calls is not None:
-            row = {"seen": x, "budget": request.budget, "ask": request.ask, **out._asdict()}
-            calls.append({name: np.asarray(v) for name, v in row.items()})
+    def __init__(self, net: KitNet, params: Any, shop: Shop, limit: float, key: Any = None) -> None:
+        self.net, self.own, self.shop, self.limit, self.key = net, weights(params), shop, limit, key
+        self.count = 0
+
+    def __call__(self, request: KitRequest) -> Chosen:
+        x = seen(features(request.inputs, self.limit), request.inputs.alive)
+        k = jax.random.key(0) if self.key is None else jax.random.fold_in(self.key, self.count)
+        self.count += 1
+        explore = self.key is not None
+        out = choose(self.net, self.own, self.shop.items, x, request.budget, request.ask, request.free, k, explore)
         return out
 
-    return policy
+    def compiled_kits(self, budgets: np.ndarray[Any, Any]) -> tuple[_ChooseNet, Any]:
+        del budgets
+        bits = jax.random.key_data(jax.random.key(0) if self.key is None else self.key)
+        inputs = (self.own, self.shop.items, bits, jnp.asarray(self.key is not None))
+        return _ChooseNet(self.net, self.limit), inputs
 
 
-def training_rows(  # noqa: PLR0917
-    calls: Sequence[Mapping[str, np.ndarray[Any, Any]]],
-    at: Sequence[int],
-    rewards: np.ndarray[Any, Any],
-    last: np.ndarray[Any, Any],
-    gamma: float,
-    lam: float,
-) -> dict[str, np.ndarray[Any, Any]]:
-    """The decisions of one rollout, one row each. `at` is the second (a row of `rewards`) that each call began."""
-    asked, value = np.zeros(rewards.shape, bool), np.zeros(rewards.shape)
-    for s, call in zip(at, calls, strict=True):
-        asked[s], value[s] = call["ask"], np.where(call["ask"], call["value"], 0.0)
-    advantage, target = returns(rewards, asked, value, last, gamma, lam)
-    names = ("seen", "budget", "klass", "choices", "free", "logp")
-    out = {k: np.concatenate([call[k][call["ask"]] for call in calls]) for k in names}
-    for name, table in (("advantage", advantage), ("target", target)):
-        out[name] = np.concatenate([table[s][call["ask"]] for s, call in zip(at, calls, strict=True)]).astype(
-            np.float32
-        )
-    return out
+def policy_of(net: KitNet, params: Any, shop: Shop, limit: float, key: Any = None) -> NetKits:
+    """`NetKits`."""
+    return NetKits(net, params, shop, limit, key)
 
 
-def fixed_kits(shop: Shop, klass: int, names: Sequence[str]) -> KitPolicy:
-    """A policy that always buys the same: the items of `names` in their order, each that the points pay for. An upgrade
-    goes on the last gun bought before it. For tests and measurements."""
+def _fixed_choices(shop: Shop, klass: int, names: Sequence[str], budget: int) -> np.ndarray[Any, Any]:
+    """The choices that buy the items of `names` in their order, each that the points pay for."""
 
     def choice_of(cart: Cart, name: str) -> int:
         if name in shop.names:
@@ -285,32 +296,61 @@ def fixed_kits(shop: Shop, klass: int, names: Sequence[str]) -> KitPolicy:
         guns = int((np.asarray(cart.guns) >= 0).sum())
         return len(shop.names) + (max(guns, 1) - 1) * len(shop.upgrades) + shop.upgrades.index(name)
 
-    def cart_of(budget: int) -> np.ndarray[Any, Any]:
-        cart, row, left = kit_items.start(shop.items, klass, budget), list[int](), list(names)
-        # First the gear that changes slots, then the rest.
-        for _ in range(2):
-            for name in tuple(left):
-                choice = choice_of(cart, name)
-                if bool(kit_items.mask(shop.items, cart)[choice]):
-                    cart = kit_items.take(shop.items, cart, choice)
-                    row.append(choice)
-                    left.remove(name)
-            cart = kit_items.take(shop.items, cart, DONE)
-            row.append(DONE)
-        return np.asarray(row + [DONE] * (MAX_CHOICES - len(row)), np.int32)
+    cart, row, left = kit_items.start(shop.items, klass, budget), list[int](), list(names)
+    # First the gear that changes slots, then the rest.
+    for _ in range(2):
+        for name in tuple(left):
+            choice = choice_of(cart, name)
+            if bool(kit_items.mask(shop.items, cart)[choice]):
+                cart = kit_items.take(shop.items, cart, choice)
+                row.append(choice)
+                left.remove(name)
+        cart = kit_items.take(shop.items, cart, DONE)
+        row.append(DONE)
+    return np.asarray(row + [DONE] * (MAX_CHOICES - len(row)), np.int32)
 
-    kept: dict[int, np.ndarray[Any, Any]] = {}
 
-    def policy(request: KitRequest) -> Chosen:
-        for points in np.unique(request.budget):
-            kept.setdefault(int(points), cart_of(int(points)))
+def _choose_fixed(  # noqa: PLR0917 - the arguments of `KitSide.decide`
+    inputs: Any, obs: Any, budget: Any, ask: Any, free: Any, count: Any
+) -> tuple[Any, Any, None]:
+    del obs, free, count
+    klass, table = inputs
+    return jnp.full(ask.shape, klass, jnp.int32), table[budget], None
+
+
+class FixedKits:
+    """A policy that always buys the same: the items of `names` in their order, each that the points pay for. An upgrade
+    goes on the last gun bought before it. For tests and measurements."""
+
+    def __init__(self, shop: Shop, klass: int, names: Sequence[str]) -> None:
+        self.shop, self.klass, self.names = shop, klass, tuple(names)
+        self.count = 0
+        self._kept: dict[int, np.ndarray[Any, Any]] = {}
+
+    def _of(self, budget: int) -> np.ndarray[Any, Any]:
+        if budget not in self._kept:
+            self._kept[budget] = _fixed_choices(self.shop, self.klass, self.names, budget)
+        return self._kept[budget]
+
+    def __call__(self, request: KitRequest) -> Chosen:
+        self.count += 1
         shape = request.ask.shape
-        choices = np.stack([[kept[int(b)] for b in row] for row in request.budget])
+        choices = np.stack([[self._of(int(b)) for b in row] for row in request.budget])
         zero = np.zeros(shape, np.float32)
-        free = np.ones((*shape, len(shop.classes)), bool)
-        return Chosen(np.full(shape, klass, np.int32), choices, zero, zero, free)
+        free = np.ones((*shape, len(self.shop.classes)), bool)
+        return Chosen(np.full(shape, self.klass, np.int32), choices, zero, zero, free)
 
-    return policy
+    def compiled_kits(self, budgets: np.ndarray[Any, Any]) -> tuple[Callable[..., Any], Any]:
+        """Inside a play the choices are looked up by the points of the bot, of those that `budgets` has."""
+        table = np.zeros((int(budgets.max(initial=0)) + 1, MAX_CHOICES), np.int32)
+        for points in np.unique(budgets):
+            table[points] = self._of(int(points))
+        return _choose_fixed, (np.int32(self.klass), table)
+
+
+def fixed_kits(shop: Shop, klass: int, names: Sequence[str]) -> FixedKits:
+    """`FixedKits`."""
+    return FixedKits(shop, klass, names)
 
 
 def shop_of(kinds: Sequence[str] = ALL_KINDS) -> Shop:
@@ -319,32 +359,109 @@ def shop_of(kinds: Sequence[str] = ALL_KINDS) -> Shop:
 
 # --- training ------------------------------------------------------------------------------------------------
 
+# The training rows that a play keeps for each of its rounds. A decision beyond them replaces a kept one at random, so
+# every decision is kept with the same chance. It plays on as any other; the training log counts those that were left.
+POOL_ROWS: Final = 256
+
+
+def room(  # noqa: PLR0917
+    rounds: int, seconds: int, players: int, width: int, classes: int, rows: int = POOL_ROWS
+) -> dict[str, Any]:
+    """The entries of a play that keeps training rows, at its start: `rows` of them for each round, and what each bot
+    was asked in each second."""
+    return {
+        "commander.pool.count": jnp.zeros(rounds, jnp.int32),
+        "commander.pool.seen": jnp.zeros((rounds, rows, width), jnp.float32),
+        "commander.pool.budget": jnp.zeros((rounds, rows), jnp.int32),
+        "commander.pool.klass": jnp.zeros((rounds, rows), jnp.int32),
+        # A row that no decision filled is a finished cart: it must stay a legal decision.
+        "commander.pool.choices": jnp.full((rounds, rows, MAX_CHOICES), DONE, jnp.int32),
+        "commander.pool.free": jnp.ones((rounds, rows, classes), bool),
+        "commander.pool.logp": jnp.zeros((rounds, rows), jnp.float32),
+        "commander.pool.second": jnp.zeros((rounds, rows), jnp.int32),
+        "commander.pool.player": jnp.zeros((rounds, rows), jnp.int32),
+        "commander.kit.asked": jnp.zeros((rounds, seconds, players), bool),
+        "commander.kit.value": jnp.zeros((rounds, seconds, players), jnp.float32),
+    }
+
+
+def keep(own: Mapping[str, Any], ask: Any, record: Mapping[str, Any], second: Any, key: Any) -> dict[str, Any]:
+    """The entries of one round (`room`) with the decisions of the bots that `ask` (P): `record` holds a row of each
+    bot, `second` is the second of the play that they begin, and `key` draws which rows stay when there are more
+    decisions than room (a reservoir)."""
+    rows = own["commander.pool.budget"].shape[0]
+    names = tuple(n for n in record if n != "value")  # a value is kept by the second, below
+
+    def one(carry: tuple[Any, ...], bot: Any) -> tuple[Any, None]:
+        count, pool = carry
+        p, k = bot
+        at = jnp.where(count < rows, count, jax.random.randint(k, (), 0, jnp.maximum(count + 1, 1)))
+        # A place past the end is dropped.
+        at = jnp.where(ask[p] & (at < rows), at, rows)
+        values = {**{n: record[n][p] for n in names}, "second": second, "player": p}
+        pool = {n: pool[n].at[at].set(v.astype(pool[n].dtype), mode="drop") for n, v in values.items()}
+        return (count + ask[p].astype(count.dtype), pool), None
+
+    pool = {n: own[f"commander.pool.{n}"] for n in (*names, "second", "player")}
+    players = jnp.arange(ask.shape[0])
+    (count, pool), _ = jax.lax.scan(
+        one, (own["commander.pool.count"], pool), (players, jax.random.split(key, len(players)))
+    )
+
+    def log(name: str, value: Any) -> Any:
+        found = own[name]
+        return found.at[second].set(jnp.where(ask, value.astype(found.dtype), found[second]))
+
+    return {
+        **{f"commander.pool.{n}": v for n, v in pool.items()},
+        "commander.pool.count": count,
+        "commander.kit.asked": log("commander.kit.asked", ask),
+        "commander.kit.value": log("commander.kit.value", record["value"]),
+    }
+
 
 def returns(  # noqa: PLR0917
-    rewards: np.ndarray[Any, Any],
-    asked: np.ndarray[Any, Any],
-    value: np.ndarray[Any, Any],
-    last: np.ndarray[Any, Any],
-    gamma: float,
-    lam: float,
-) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    rewards: Any, asked: Any, value: Any, last: Any, gamma: Any, lam: Any
+) -> tuple[Any, Any]:
     """The advantage and the target of each decision (S x R x P; 0 where `asked` is false). `rewards` (S x R x P) is the
     reward of each second, `asked` marks the seconds that began with a decision of the bot, `value` holds the head's
     value there, and `last` (R x P) the value of the state after the last second. A decision lasts to the bot's next
     one: generalised advantage estimation over these steps."""
-    advantage, target = np.zeros_like(rewards), np.zeros_like(rewards)
-    ahead, carry = np.array(last, float), np.zeros_like(last, float)  # the discounted future of a decision made now
-    since = np.zeros_like(ahead)  # the rewards since then
-    gone = np.ones_like(ahead)  # the discount from now to the next decision
-    for s in range(len(rewards) - 1, -1, -1):
-        since, gone = rewards[s] + gamma * since, gamma * gone
-        delta = since + gone * ahead - value[s]
-        gain = delta + gone * lam * carry
-        now = asked[s]
-        advantage[s], target[s] = np.where(now, gain, 0.0), np.where(now, gain + value[s], 0.0)
-        ahead, carry = np.where(now, value[s], ahead), np.where(now, gain, carry)
-        since, gone = np.where(now, 0.0, since), np.where(now, 1.0, gone)
-    return advantage, target
+
+    def back(carry: tuple[Any, ...], at: tuple[Any, ...]) -> tuple[tuple[Any, ...], tuple[Any, Any]]:
+        # The discounted future of a decision made now, the rewards since then, and the discount to the next decision.
+        ahead, ahead_gain, since, gone = carry
+        reward, now, worth = at
+        since, gone = reward + gamma * since, gamma * gone
+        delta = since + gone * ahead - worth
+        gain = delta + gone * lam * ahead_gain
+        out = jnp.where(now, gain, 0.0), jnp.where(now, gain + worth, 0.0)
+        ahead, ahead_gain = jnp.where(now, worth, ahead), jnp.where(now, gain, ahead_gain)
+        return (ahead, ahead_gain, jnp.where(now, 0.0, since), jnp.where(now, 1.0, gone)), out
+
+    zero = jnp.zeros_like(jnp.asarray(last, jnp.float32))
+    start = (zero + jnp.asarray(last, jnp.float32), zero, zero, zero + 1.0)
+    each = (jnp.asarray(rewards, jnp.float32), jnp.asarray(asked), jnp.asarray(value, jnp.float32))
+    return jax.lax.scan(back, start, each, reverse=True)[1]
+
+
+@jax.jit
+def pool_rows(kits: Mapping[str, Any], rewards: Any, gamma: Any, lam: Any) -> dict[str, Any]:
+    """The kept rows of a play that ran to the end of its rounds (R x rows of them, those with ``weight``) with their
+    advantages. `kits` are the entries of `room` and `rewards` (S x R x P) is the reward of each second. ``asked`` and
+    ``dropped`` count the decisions and those that no row kept."""
+    asked = kits["commander.kit.asked"].swapaxes(0, 1)
+    value = kits["commander.kit.value"].swapaxes(0, 1)
+    advantage, target = returns(rewards, asked, value, jnp.zeros(asked.shape[1:], jnp.float32), gamma, lam)
+    count = kits["commander.pool.count"]
+    rounds, rows = kits["commander.pool.budget"].shape
+    r = jnp.arange(rounds)[:, None]
+    second, player = kits["commander.pool.second"], kits["commander.pool.player"]
+    out = {n: kits[f"commander.pool.{n}"] for n in ("seen", "budget", "klass", "choices", "free", "logp")}
+    out["advantage"], out["target"] = advantage[second, r, player], target[second, r, player]
+    out["weight"] = (jnp.arange(rows)[None] < count[:, None]).astype(jnp.float32)
+    out = {n: v.reshape(rounds * rows, *v.shape[2:]) for n, v in out.items()}
+    return out | {"asked": count.sum()[None], "dropped": jnp.maximum(count - rows, 0).sum()[None]}
 
 
 def evaluate(net: KitNet, params: Any, items: Items, batch: Mapping[str, Any]) -> tuple[Any, Any, Any]:
@@ -402,16 +519,17 @@ def loss(  # noqa: PLR0917
     }
 
 
-def training_batch(rows: Mapping[str, np.ndarray[Any, Any]]) -> dict[str, Any]:
-    """The decisions of an update with normalised advantages, filled up to a power of two: a new count of decisions
-    then seldom needs a new compile."""
-    count = len(rows["logp"])
-    size = 2 ** int(np.ceil(np.log2(max(count, 1))))
-    out = {k: np.concatenate([v, np.repeat(v[:1], size - count, axis=0)]) for k, v in rows.items()}
-    gain = rows["advantage"]
-    out["advantage"] = (out["advantage"] - gain.mean()) / (gain.std() + 1e-6)
-    out["weight"] = (np.arange(size) < count).astype(np.float32)
-    return {k: jnp.asarray(v) for k, v in out.items()}
+@jax.jit
+def training_batch(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The decisions of an update, the rows of the plays one after the other (`pool_rows`), with their advantages
+    normalised over those that a decision filled."""
+    out = {n: jnp.concatenate([f[n] for f in rows]) for n in rows[0] if n not in ("asked", "dropped")}
+    weight, gain = out["weight"], out["advantage"]
+    count = jnp.maximum(weight.sum(), 1.0)
+    mean = (gain * weight).sum() / count
+    spread = jnp.sqrt((weight * (gain - mean) ** 2).sum() / count)
+    out["advantage"] = (gain - mean) / (spread + 1e-6)
+    return out
 
 
 __all__ = [
@@ -431,7 +549,6 @@ __all__ = [
     "seen_width",
     "shop_of",
     "training_batch",
-    "training_rows",
     "values",
     "weights",
 ]

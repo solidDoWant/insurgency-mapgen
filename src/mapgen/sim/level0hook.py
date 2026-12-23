@@ -80,6 +80,7 @@ from mapgen.sim.hullfield import (
     players_move,
 )
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State, peek
+from mapgen.sim.jaxbullets import once
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     AIM_NONE,
@@ -952,7 +953,11 @@ class Level0Hook:
         if launcher is not None and level0 is not None and switches is not None and switches.launcher:
             self.launcher = level0launcher.times_of(launcher)
             self._kit_times = level0launcher.kit_times()
-            self._holsters = jnp.asarray([_holster_of(gun) for gun in gun_catalogue] or [0.0], jnp.float32)
+            self._holsters = once(
+                gun_catalogue,
+                "holsters",
+                lambda: jnp.asarray([_holster_of(gun) for gun in gun_catalogue] or [0.0], jnp.float32),
+            )
             if switches.loadout_guns is not None:
                 self.launcher_vector = _launcher_vector(launcher, switches.loadout_guns, switches.loadout_bursts)
         self._launcher_row = launcher
@@ -965,21 +970,26 @@ class Level0Hook:
         if switches is not None and switches.own_weight:
             if not gun_catalogue:
                 raise ValueError("level 0 reads its own weight, so it needs the gun catalogue")
-            kit = kit_values.load()
-            carried = [kit_values.carried_weight(kit, w if isinstance(w, str) else w.weapon) for w in gun_catalogue]
-            self.gun_weights = jnp.asarray(carried, jnp.float32) / weightmotion.MAX_WEIGHT
+
+            def weights() -> Any:
+                kit = kit_values.load()
+                carried = [kit_values.carried_weight(kit, w if isinstance(w, str) else w.weapon) for w in gun_catalogue]
+                return jnp.asarray(carried, jnp.float32) / weightmotion.MAX_WEIGHT
+
+            self.gun_weights = once(gun_catalogue, "carried", weights)
         # The recoil of each gun (`mapgen.sim.level0recoil`): a learner fires the rounds of the gun in its hand, and the
         # engagement's count of them kicks its view, as in level 0's own environment. A learner stands for a puppet, so
         # its aim punch turns no bullet and the engagement's `aim_punch` stays 0.
         self.recoil_tables: Any = None
         self._stock_mates: Any = None
         if level0 is not None and gun_catalogue:
-            self.recoil_tables = gun_recoils(gun_catalogue)
+            self.recoil_tables = once(gun_catalogue, "recoils", lambda: gun_recoils(gun_catalogue))
         if switches is not None and switches.loadout_guns is not None:
             if not gun_catalogue:
                 raise ValueError("level 0 reads the stat vector of its own weapon, so it needs the gun catalogue")
-            self.gun_vectors = jnp.asarray(
-                gun_vectors(gun_catalogue, switches.loadout_guns, switches.loadout_bursts, switches.loadout_drawn)
+            read = (switches.loadout_guns, switches.loadout_bursts, switches.loadout_drawn)
+            self.gun_vectors = once(
+                gun_catalogue, f"vectors {read}", lambda: jnp.asarray(gun_vectors(gun_catalogue, *read))
             )
         self.policies, self.level0 = policies, level0
         # The teams a learned level 0 plays, in the order of the learners' rows (each team's by agent index).

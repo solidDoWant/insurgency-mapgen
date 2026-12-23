@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import functools
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_draw, kit_table, level2exam
+from mapgen.sim import kit_catalogue, kit_device, kit_draw, kit_table, level2exam, weapon_stats
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbatch import JaxEngagement, _device_inputs
-from mapgen.sim.jaxkits import JaxKits
-from mapgen.sim.kit_draw import Pool
+from mapgen.sim.kit_draw import DrawnGun
+from mapgen.sim.level0hook import Level0Hook
+from mapgen.sim.level2commanders import SECOND_TICKS, play_whole
 from mapgen.sim.level2env import (
     KIT_STAGE,
     KNOB_RANGES,
@@ -26,7 +27,7 @@ from mapgen.sim.level2env import (
     saved_scripted_round,
     scripted_commander,
 )
-from mapgen.sim.level2kits import KitCommander, KitPolicy, fixed_kits
+from mapgen.sim.level2kits import KIT_HEAD, KitCommander, KitNet, KitPolicy, fixed_kits, initial, policy_of
 from mapgen.sim.weapon_slots import MAX_GUNS
 from tests.sim.test_level2_cache import SPAWN, _sim, _tables
 
@@ -158,6 +159,85 @@ def test_a_chosen_kit_is_worn_from_the_start_then_after_a_death_and_at_a_resuppl
     assert _worn(env, 1) == ([gun], {"launcher": 1})
 
 
+def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
+    """A gun of the class of `_names` with a foregrip and an optic that change its recoil and its zoom. Of those, one
+    whose upgrades weigh something, where there is one: the theater gives most of them no weight."""
+    shop = env.shop
+    assert shop is not None
+    guns = kit_catalogue.Guns(shop)
+    klass = _names()[0]
+    doc = shop.pool.stats
+    columns = list(weapon_stats.LAYOUT)
+    recoil = [i for i, c in enumerate(columns) if c.startswith("recoil_")]
+    zoom = columns.index("aimed_zoom")
+    weights = kit_table.theater_reads.load()["upgrade_weights"]
+    found: list[tuple[str, tuple[str, str]]] = []
+    for g, name in enumerate(guns.names):
+        if not np.asarray(shop.items.legal[klass])[shop.names.index(name)]:
+            continue
+        bare = weapon_stats.vector(doc, name, ())
+        for chosen in guns.sets(g, ("underbarrel", "optics")):
+            fitted = guns.part(chosen, ("underbarrel", "optics"))
+            may = np.asarray(shop.items.upgrade_legal[klass])
+            if len(fitted) != 2 or not all(may[shop.upgrades.index(u)] for u in fitted):
+                continue
+            vector = weapon_stats.vector(doc, name, fitted)
+            if (vector[recoil] != bare[recoil]).any() and vector[zoom] != bare[zoom]:
+                found.append((name, (fitted[0], fitted[1])))
+    if not found:
+        raise AssertionError("no gun of the class takes a foregrip and an optic")
+    return max(found, key=lambda one: sum(float(weights[u]["value"]) for u in one[1] if u in weights))
+
+
+def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> None:
+    """A catalogue row has no underbarrel and no optics. Scripted bots read neither: between the same gun with and
+    without them only the weight can differ, which comes from the kit of the bot."""
+    env = _env(replace(CONFIG, kit_budget=1000))
+    shop = env.shop
+    assert shop is not None
+    gun, fitted = _fitted_gun(env)
+    bare, full = _policy(env, gun), _policy(env, gun, *fitted)
+
+    def kits(request: Any) -> Any:
+        one, two = full(request), bare(request)
+        first = np.arange(PLAYERS)[None] == 0
+        return two._replace(choices=np.where(first[..., None], np.asarray(one.choices), np.asarray(two.choices)))
+
+    env._choose_kits("attack", KitCommander(lambda _: env.standing_orders(), kits))
+    env.step(KitCommander(lambda _: env.standing_orders(), kits))
+    state = env.batch.state
+    with_both, without = (int(np.asarray(state["gun_row"])[0, p]) for p in (0, 1))
+
+    # The theater gives the two bots another recoil and another zoom. The commander's block holds neither, because it
+    # holds only what is played (`weapon_stats.played_columns`).
+    doc = shop.pool.stats
+    one, two = (weapon_stats.vector(doc, gun, upgrades) for upgrades in (fitted, ()))
+    assert (one != two).any()
+    blocks = np.asarray(state["kit_block"])[0]
+    played = np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True))
+    for player, vector in ((0, one), (1, two)):
+        block = weapon_stats.kit_block(np.where(played, vector, 0.0).astype(np.float32), None, None)
+        np.testing.assert_array_equal(blocks[player], block)
+
+    # The weight is the bot's own, with what the theater gives each upgrade. It gives most of them none.
+    weight = np.asarray(state["kit_weight"])[0]
+    reads = kit_table.theater_reads.load()["upgrade_weights"]
+    heavier = sum(float(reads[u]["value"]) for u in fitted if u in reads)
+    assert heavier > 0
+    assert weight[0] - weight[1] == heavier
+
+    # What plays: one row for both, and it is the gun that a drawn kit with these upgrades plays without kit choice.
+    assert with_both == without
+    assert kit_table._played(shop.pool, DrawnGun(gun, fitted), 0) == kit_table._played(shop.pool, DrawnGun(gun), 0)
+    engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
+    assert engagement.gun_names[with_both] == gun
+    # No scripted bot that stands for a player has a recoil that reads the gun: only the server's bots punch.
+    assert engagement._recoils is None
+    motor = next(h for h in env.batch.hooks if isinstance(h, Level0Hook))
+    assert motor.recoil_tables is None
+    assert motor.gun_vectors is None
+
+
 def _same(one: Any, two: Any) -> None:
     left, right = _device_inputs(one), _device_inputs(two)
     assert left.keys() == right.keys()
@@ -166,71 +246,6 @@ def _same(one: Any, two: Any) -> None:
             assert a.shape == b.shape, name
             assert a.dtype == b.dtype, name
             np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=name)
-
-
-@pytest.mark.parametrize(("room", "count"), [(None, 40), (1, 120)])
-def test_kits_written_into_a_running_batch_give_the_tables_of_a_new_one(
-    room: int | None, count: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if room is not None:
-        # Too small for the kits, so that the tables grow.
-        monkeypatch.setattr(Level2Env, "_kit_room", lambda self, agents: room)
-    config = replace(CONFIG, stock_defenders=True)
-    env = _env(config)
-    pool = Pool.live()
-    drawn = tuple(dict.fromkeys(kit_table.plan(pool, 77, 4, [0] * 6 + [1] * 6).kits))
-    assert len(drawn) >= count
-    assert env.shop is not None
-    assert env._wardrobe is not None
-    size = len(env._wardrobe.table.kits)
-    rows: list[int] = []
-    # Drawn kits stand for chosen ones, a few at a time as in a round.
-    monkeypatch.setattr(type(env.shop), "kit", lambda self, klass, choices: drawn[choices[0]])
-    for picks in np.arange(count).reshape(8, -1, 1):
-        rows += env._add_kits(np.zeros(len(picks), np.int32), picks)
-    assert env.kits is not None
-    assert (len(env.kits.kits) > size) == (room is not None)
-    alone = kit_table.table(pool, drawn[:count], np.zeros((1, 1, 1), np.int32), np.zeros((1, 1), np.int32))
-    for k, row in enumerate(rows):
-        assert env.kits.kits[row] == drawn[k]
-        for name in ("explosives", "launchers", "armour", "weights", "night_vision", "kit_class", "capacity"):
-            np.testing.assert_array_equal(getattr(env.kits, name)[row], getattr(alone, name)[k])
-        for mine, theirs in zip(env.kits.kit_guns[row], alone.kit_guns[k], strict=True):
-            assert (mine < 0) == (theirs < 0)
-            if theirs >= 0:
-                a, b = kit_table.of_guns(env.kits, [mine]), kit_table.of_guns(alone, [theirs])
-                assert (a.guns, a.names, a.ammo) == (b.guns, b.names, b.ammo)
-                np.testing.assert_array_equal(a.slots, b.slots)
-                np.testing.assert_array_equal(a.bullets.damage.damages, b.bullets.damage.damages)
-                np.testing.assert_array_equal(a.bullets.pierce.power_y, b.bullets.pierce.power_y)
-                assert a.bullets.suppression == b.bullets.suppression
-    engage = env.batch.hooks[env._engage]
-    assert isinstance(engage, JaxEngagement)
-    whole = JaxEngagement(
-        ["rifle"] * (PLAYERS + FOES),
-        kit_table=env.kits,
-        team_kill_credit=True,
-        drops=True,
-        aim_punch=[False] * PLAYERS + [True] * FOES,
-        suppression=True,
-    )
-    # Every table of the engagement, so that a new one that `refill` forgets shows here.
-    mine = _device_inputs(engage)
-    for name, table in _device_inputs(whole).items():
-        for a, b in zip(jax.tree.leaves(mine[name]), jax.tree.leaves(table), strict=True):
-            np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=name)
-    assert engage.gun_names == whole.gun_names
-    assert engage._bullets is not None
-    assert whole._bullets is not None
-    for a, b in zip(engage._bullets.inner_owners(), whole._bullets.inner_owners(), strict=True):
-        _same(a, b)
-    assert env._kit_hook is not None
-    fresh = JaxKits(env.kits, changes=True)
-    fresh._curves = {}
-    fresh._load(env.kits)
-    _same(env._kit_hook, fresh)
-    assert env._kits is not None
-    np.testing.assert_array_equal(env._kits[rows], kit_table.kit_blocks(env.kits)[rows])
 
 
 def test_a_saved_round_goes_on_with_the_chosen_kits() -> None:
@@ -358,3 +373,73 @@ def test_the_exam_plays_the_commanders_own_kits_beside_drawn_ones() -> None:
         assert row["gain"] == 0.25
         assert row["no_cache_explosive_chosen"] == 0.4
         assert row["no_cache_explosive_drawn"] == 0.0
+
+
+def _states(env: Level2Env) -> dict[str, np.ndarray[Any, Any]]:
+    batch = env.batch
+    states = {"core": batch.state, **{f"hook{i}": own for i, own in enumerate(batch.hook_state)}}
+    return {f"{at}.{name}": np.asarray(own[name]) for at, own in states.items() for name in own}
+
+
+def test_the_catalogue_is_one_for_all_environments() -> None:
+    """One copy of it on the device for a process: its size costs a further environment nothing."""
+    one, two = _env(), Level2Env(_sim(), CONFIG, 5, explosive_tables=_tables())
+    assert one.kits is not None
+    assert two.kits is not None
+    assert one.shop is not None
+    # The kits are each environment's own, and their guns are rows of the shared catalogue.
+    assert one.kits.kits != two.kits.kits
+    assert one.kits.names is two.kits.names
+    assert one.kits.bullets is two.kits.bullets
+    assert one.kit_inputs()["tables"] is two.kit_inputs()["tables"]
+    held = [[_device_inputs(owner) for owner in env.batch._owners()] for env in (one, two)]
+    rows = len(one.kits.guns)
+    shared = own = 0
+    for a, b in zip(*held, strict=True):
+        for name in a:
+            for x, y in zip(jax.tree.leaves(a[name]), jax.tree.leaves(b[name]), strict=True):
+                if np.ndim(x) and len(x) == rows:
+                    shared, own = shared + (x is y), own + (x is not y)
+    assert shared > 30
+    assert not own
+    # Every gun that either side's classes can be dealt has its row.
+    for seed in range(12):
+        drawn = kit_table.plan(one.shop.pool, seed, 2, (0, 0, 1, 1), stock_sides=(1,))
+        table = kit_device.build(one.shop, drawn).table
+        for old, new in zip(drawn.kit_guns.ravel(), table.kit_guns.ravel(), strict=True):
+            assert (old < 0) == (new < 0)
+            if old >= 0:
+                assert (drawn.names[old].weapon, drawn.guns[old]) == (table.names[new].weapon, table.guns[new])
+
+
+@pytest.mark.parametrize("head", [False, True], ids=["always the same", "the network"])
+def test_a_play_in_one_call_chooses_the_kits_that_the_seconds_choose(head: bool) -> None:
+    seconds = 30
+    _, gun, launcher = _names()
+
+    def lead(env: Level2Env) -> KitCommander:
+        assert env.shop is not None
+        kits: Any = _policy(env, gun, launcher)
+        if head:
+            net = KitNet()
+            weights = initial(net, env.shop.items, jax.random.key(1), kit_stats=True)
+            kits = policy_of(net, {"params": {KIT_HEAD: weights}}, env.shop, 120.0, jax.random.key(7))
+        return KitCommander(scripted_commander(env.sim_map, tables=env.tables), kits)
+
+    env = _env()
+    one = lead(env)
+    for _ in range(seconds):
+        env.step(one)
+    old = _states(env)
+
+    env = _env()
+    two = lead(env)
+    play_whole(env, two, count=seconds * SECOND_TICKS)
+    new = _states(env)
+
+    # Asked before the first spawn and again later: after a death or on the way to a resupply.
+    counts = [cast(Any, c.kits).count for c in (two, one)]
+    assert counts[0] == counts[1] > 1
+    assert sorted(old) == sorted(new)
+    differ = [name for name in old if old[name].tobytes() != new[name].tobytes()]
+    assert not differ, {name: int((old[name] != new[name]).sum()) for name in differ}

@@ -78,7 +78,7 @@ import numpy as np
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import AUTO
 from mapgen.sim.hullfield import CELL, _extent, _heights
-from mapgen.sim.jaxguns import NONE, STOWED, put_away
+from mapgen.sim.jaxguns import NONE, STOWED, put_away, takes_spares
 
 FREE: Final = 0
 FIREARM: Final = 1
@@ -128,7 +128,7 @@ class CarryRules(NamedTuple):
     """What the theater says of the carried weapons. C catalogue rows, A agents."""
 
     slot: Any  # C: the slot of each gun (`GUN_SLOTS`), -1 for an empty hand
-    fits: Any  # C x C: whether the spares carried for the second gun load into the first (`GunTables.fits`)
+    fits: Any  # C x 3: what tells whether the spares of one gun load into another (`GunTables.fits`)
     chamber: Any  # C: the clip of the gun counts a round in its chamber (`GunTables.chamber`)
     capacity: Any  # A x 2: the guns that each slot of an agent holds, by its gear; it can be 0 or less
     explosives: Any  # A: the kinds of explosives that an agent can hold
@@ -142,7 +142,7 @@ def plain_rules(guns: int, agents: int, fits: Any = None, chamber: Any = None) -
     without `chamber` no gun holds a round in its chamber."""
     return CarryRules(
         slot=jnp.full(guns, PRIMARY, jnp.int32),
-        fits=jnp.eye(guns, dtype=bool) if fits is None else fits,
+        fits=jnp.stack([jnp.arange(1, guns + 1), *jnp.zeros((2, guns), jnp.int32)], axis=-1) if fits is None else fits,
         chamber=jnp.zeros(guns, bool) if chamber is None else chamber,
         capacity=jnp.ones((agents, len(GUN_SLOTS)), jnp.int32),
         explosives=jnp.full(agents, NO_LIMIT, jnp.int32),
@@ -376,12 +376,12 @@ def _take_gun(
     dropped = _gun_items(pos[None], rows[lost][None], away["list_clip"][lost][None])
     items = _put(items, dropped, drops[None])
     before = jnp.maximum(rows[lost], 0)
-    fits = drops & ((before == new) | rules.fits[new, before])
+    fits = drops & ((before == new) | takes_spares(rules.fits, new, before))
     mags = jnp.where(fits, away["list_mags"][lost], 0)
     pack: dict[str, Any] = {}
     if "pack_kit" in one:
         packed = jnp.maximum(one["pack_kit"], 0)
-        unpacks = has & ~fits & (one["pack_kit"] >= 0) & ((packed == new) | rules.fits[new, packed])
+        unpacks = has & ~fits & (one["pack_kit"] >= 0) & ((packed == new) | takes_spares(rules.fits, new, packed))
         mags = jnp.where(unpacks, one["pack_mags"], mags)
         stows = drops & ~fits & (away["list_mags"][lost] > 0).any()
         pack = {

@@ -11,22 +11,30 @@ holds several commanders and picks one by a number, so that who leads a side is 
 
 ``commander.*`` of the memory's state holds what this needs, ``commander.log.*`` (rounds, then seconds of play) the
 score and the groups of the standing orders at the end of each second and which decisions were kept, and
-``commander.row.*`` what was kept. Nothing of a play goes to the host before `Whole.read_back`."""
+``commander.row.*`` what was kept. Nothing of a play goes to the host before `Whole.read_back`.
+
+A side that chooses kits (`KitSide`) is asked before the first tick of each second of play, ahead of the rounds of the
+tick and for all of them at once, since one call of its policy sees every round: `kit_asks` says which bots want a kit
+and `kit_apply` puts the choices into the bots' state. `mapgen.sim.level2env.Level2Env.step` does the same between
+two ticks."""
 
 from __future__ import annotations
 
 import functools
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import kit_device, level2kits
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import DeviceState, FramesTogether, device_tree
+from mapgen.sim.jaxkits import CHOSEN, ENTRIES, where
 from mapgen.sim.level2env import (
     COMMANDER_STEP,
     CommanderChannels,
@@ -36,14 +44,14 @@ from mapgen.sim.level2env import (
     Level2EnvError,
     observe,
 )
-from mapgen.sim.level2memory import MEMBER_SCORES, ROUND_SCORES
-from mapgen.sim.level2orders import no_orders, order_fields, queued
+from mapgen.sim.level2memory import MEMBER_SCORES, ROUND_SCORES, KitHooks
+from mapgen.sim.level2orders import GOAL_LEAVE, no_orders, order_fields, queued
 from mapgen.sim.level2reports import delivered, ticks_back
 from mapgen.sim.policy import DECISION_STEP
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import State
-    from mapgen.sim.level2env import Level2Env
+    from mapgen.sim.level2env import Level2Env, Side
 
 _SCORES: Final = (*ROUND_SCORES, *MEMBER_SCORES)
 # The ticks of a second of play, as `Level2Env.step` plays them.
@@ -117,11 +125,115 @@ class Either:
 
 
 @dataclass(frozen=True)
+class KitSide:
+    """A side that chooses kits: its bots and the classes of the shop that are its team's. In a play in one call it
+    also has the index of its `Led` in `Leading.sides`, its policy as a function of the loop, and the number of the
+    counter of its policy's calls; two sides of one policy share it."""
+
+    team: int
+    players: tuple[int, ...]
+    defends: bool
+    classes: tuple[bool, ...]
+    lead: int = -1
+    decide: Callable[..., Any] | None = None
+    counter: int = 0
+    room: bool = False  # whether the play has room for training rows of the choices (`level2kits.room`)
+
+
+class Asks(NamedTuple):
+    """Of one side: who wants a new kit (R x P), and the free squad slots of each class for each round (R x C)."""
+
+    ask: Any
+    free: Any
+
+
+# The fields of the order state that say where a bot goes (`Orders`).
+_AREA: Final = order_fields(no_orders(1)).index("area")
+_GOAL: Final = order_fields(no_orders(1)).index("goal_kind")
+
+
+@functools.partial(jax.jit, static_argnames=("side", "hooks"))
+def kit_asks(  # noqa: PLR0917
+    side: KitSide, hooks: KitHooks, inputs: Mapping[str, Any], core: Any, owns: Any, on: Any
+) -> tuple[Asks, State]:
+    """Who of `side` wants a new kit at the start of a second of play: before the first spawn, after each death, and
+    when the bot is sent to the place where its side resupplies. `core` and `owns` are those of all rounds and `on` (R)
+    says which of them begin a second. Also gives what changes in the state of the kits' hook."""
+    players = np.asarray(side.players)
+    # A finished round is over for the choice too: a play in one call stops looking at it, so `Level2Env.step` does.
+    on = on & ~core["round_over"]
+    own, held = owns[hooks.kits], owns[hooks.holder]
+    dead = ~core["alive"][:, players]
+    stage = jnp.clip(core["stage"].astype(jnp.int32), 0, inputs["resupply"].shape[0] - 1)
+    target = inputs["resupply"][stage, int(side.defends)][:, None]
+    area, goal = (held[f"state.{side.team}.{k}"] for k in (_AREA, _GOAL))
+    sent = (area == target) & (goal != GOAL_LEAVE) & (target >= 0) & ~dead
+    chosen, was_dead, was_sent = (own[f"choice_{n}"][:, players] for n in ("class", "dead", "sent"))
+    ask = (chosen < 0) | (dead & ~was_dead) | (sent & ~was_sent)
+    ask &= on[:, None]
+    # A bot that the round plays without never spawns, so it takes no squad slot.
+    rules = owns[hooks.rules]
+    if "present" in rules:
+        ask &= rules["present"][:, players]
+    new = {
+        "choice_dead": own["choice_dead"].at[:, players].set(jnp.where(on[:, None], dead & (was_dead | ask), was_dead)),
+        "choice_sent": own["choice_sent"].at[:, players].set(jnp.where(on[:, None], sent, was_sent)),
+    }
+    mine = np.asarray(side.classes)
+    kept = jnp.where(ask, -1, chosen)
+    taken = (kept[..., None] == jnp.arange(len(mine))).sum(1)
+    free = jnp.maximum(jnp.where(mine, inputs["items"].seats, 0) - taken, 0).astype(jnp.int32)
+    return Asks(ask, free), new
+
+
+@functools.partial(jax.jit, static_argnames=("side", "hooks"))
+def kit_apply(  # noqa: PLR0917
+    side: KitSide,
+    hooks: KitHooks,
+    inputs: Mapping[str, Any],
+    core: Any,
+    owns: Any,
+    ask: Any,
+    klass: Any,
+    choices: Any,
+    first: Any,
+) -> tuple[State, dict[int, State]]:
+    """What the choices (R x P classes and R x P x `kit_items.MAX_CHOICES`) of the bots that `ask` change in the core
+    state and in the hooks' states. Before the first tick of a play (`first`) the bots wear their first kit at once, so
+    that nobody throws an item of the drawn one; its guns come with the resupply of the first tick."""
+    players = np.asarray(side.players)
+    budget = inputs["budgets"][:, players]
+    carts = jax.vmap(jax.vmap(functools.partial(kit_device.cart_of, inputs["items"])))(klass, budget, choices)
+    worn = jax.vmap(jax.vmap(functools.partial(kit_device.kit_of, inputs["tables"])))(carts)
+
+    def put(array: Any, mask: Any, value: Any) -> Any:
+        return array.at[:, players].set(where(mask, value.astype(array.dtype), array[:, players]))
+
+    at_once = ask & first
+    new: State = {}
+    for field, name in ENTRIES.items():
+        value = getattr(worn, field)
+        new[CHOSEN + name] = put(core[CHOSEN + name], ask, value)
+        new[name] = put(core[name], at_once, value)
+    new["kit_chosen"] = put(core["kit_chosen"], ask, ask)
+    new["kit_next"] = put(core["kit_next"], ask, jnp.zeros_like(klass))
+    kits = owns[hooks.kits]
+    changes = {hooks.kits: {"choice_class": put(kits["choice_class"], ask, klass)}}
+    if hooks.explosives >= 0:
+        count = owns[hooks.explosives]["count"]
+        items = worn.explosives[..., : count.shape[-1]]
+        new["explosive_count"] = put(core["explosive_count"], at_once, items)
+        changes[hooks.explosives] = {"count": put(count, at_once, items)}
+    return new, changes
+
+
+@dataclass(frozen=True)
 class Leading:
     """The commanders of a play: a part of the program. `sides` in the order of the memory's commanded teams."""
 
     sides: tuple[Led, ...]
     every: int  # the ticks of a second of play
+    kits: tuple[KitSide, ...] = ()  # the sides that choose kits, in the order of `sides`
 
     def before(  # noqa: PLR0917 - the pieces of one tick
         self, inputs: Mapping[str, Any], holder: int, at: int, owns: list[State], core: Mapping[str, Any], tick: Any
@@ -135,6 +247,69 @@ class Leading:
             own,
         )
         return [*owns[:at], new, *owns[at + 1 :]]
+
+    def kit_due(
+        self, inputs: Mapping[str, Any], hooks: KitHooks, core: Any, owns: list[State], tick: Any
+    ) -> tuple[list[Asks], Any, list[State]]:
+        """Ahead of tick `tick`, with the states of all rounds: who wants a kit (`kit_asks`), whether anybody does, and
+        the hook states after that look."""
+        due = tick - 1 == owns[hooks.memory]["commander.next"]
+        asks, owns = [], list(owns)
+        for j, side in enumerate(self.kits):
+            asked, new = kit_asks(side, hooks, inputs["kit"], core, owns, due & inputs["choosing"][j])
+            owns[hooks.kits] = {**owns[hooks.kits], **new}
+            asks.append(asked)
+        return asks, jnp.stack([a.ask.any() for a in asks]).any(), owns
+
+    def kit_choose(  # noqa: PLR0917
+        self,
+        inputs: Mapping[str, Any],
+        hooks: KitHooks,
+        core: Any,
+        owns: list[State],
+        asks: Sequence[Asks],
+        tick: Any,
+    ) -> tuple[Any, list[State]]:
+        """The states of all rounds after the policies chose for the bots of `asks` (`kit_due`). A side of which nobody
+        asks changes nothing, and its policy's calls don't count."""
+        now = tick - 1
+        for j, (side, asked) in enumerate(zip(self.kits, asks, strict=True)):
+            assert side.decide is not None
+            mine = owns[hooks.memory]
+
+            def look(own: State, core: Any, at: int = side.lead) -> tuple[Any, State]:
+                return self.observed(inputs, at, own, core, now)
+
+            obs, kept = jax.vmap(look)(mine, core)
+            obs = jax.tree.map(lambda v: v[:, 0], obs)
+            counter = f"commander.kit.calls{side.counter}"
+            budget = inputs["kit"]["budgets"][:, np.asarray(side.players)]
+            klass, choices, record = side.decide(
+                inputs["choosers"][j], obs, budget, asked.ask, asked.free, mine[counter][0]
+            )
+            new, changes = kit_apply(side, hooks, inputs["kit"], core, owns, asked.ask, klass, choices, now == 0)
+            changes[hooks.memory] = {**kept, counter: mine[counter] + 1}
+            if side.room:
+
+                def key_of(bits: Any, count: Any, r: Any) -> Any:
+                    # A stream of its own beside the orders' commander's, which folds in its decisions.
+                    key = jax.random.fold_in(jax.random.wrap_key_data(bits), 2**30)
+                    return jax.random.fold_in(jax.random.fold_in(key, count), r)
+
+                keys = jax.vmap(key_of)(mine["commander.key"], mine[counter], mine["commander.round"])
+                head = f"commander.kitrow.{side.team}."
+                room = {f"commander.{n.removeprefix(head)}": v for n, v in mine.items() if n.startswith(head)}
+                chosen = asked.ask & inputs["kit_records"][j]
+                kept_rows = jax.vmap(level2kits.keep)(room, chosen, record, mine["commander.seconds"], keys)
+                changes[hooks.memory] |= {head + n.removeprefix("commander."): v for n, v in kept_rows.items()}
+            before = {i: {n: owns[i][n] for n in found} for i, found in changes.items()}
+            some = asked.ask.any()
+            new, changes = jax.tree.map(
+                functools.partial(jnp.where, some), (new, changes), ({n: core[n] for n in new}, before)
+            )
+            core = {**core, **new}
+            owns = [{**own, **changes.get(i, {})} for i, own in enumerate(owns)]
+        return core, owns
 
     def _second(self, inputs: Mapping[str, Any], own: State, held: Mapping[int, Any], core: Any, now: Any) -> State:
         """The start of a second of play, after tick `now`."""
@@ -178,7 +353,8 @@ class Leading:
         stage = core["stage"].astype(jnp.int32)
         kit = None
         if inputs["kits"] is not None:
-            kit = inputs["kits"][core["kit_row"][players]]
+            # A chosen kit is no row of a table: then each bot's block is state of its own.
+            kit = core["kit_block"][players] if "kit_block" in core else inputs["kits"][core["kit_row"][players]]
         elif f"commander.{team}.kit" in own:
             kit = own[f"commander.{team}.kit"]
         obs = observe(
@@ -239,6 +415,7 @@ class PlayLog(NamedTuple):
     end: Any  # the tick after which it ended
     every: int  # the ticks of a second of play
     stages_done: Any  # R
+    kits: Mapping[str, Any] = MappingProxyType({})
 
 
 def _entries(env: Level2Env, sides: tuple[Led, ...], every: int) -> State:
@@ -279,6 +456,36 @@ def _entries(env: Level2Env, sides: tuple[Led, ...], every: int) -> State:
         shape = np.shape(own[f"score.{name}"])
         state[f"commander.log.score.{name}"] = np.zeros((rounds, seconds, *shape[1:]), np.int32)
     return state
+
+
+def _kit_sides(
+    env: Level2Env, sides: Sequence[Led], given: Mapping[str, Any], by_team: Mapping[int, Side], *, record: bool
+) -> tuple[tuple[KitSide, ...], dict[str, Any], list[Any]]:
+    """The sides that choose kits, in the order of `sides`, what the loop reads for them, and the policies, one for
+    each counter."""
+    learner = env.config.learner
+    found, inputs, choosing, records, policies = [], [], [], [], []
+    for lead, led in enumerate(sides):
+        name = by_team[led.team]
+        mine = env._sides[name]
+        policy = getattr(given[name], "kits", None)
+        if env.shop is None or policy is None or not mine.commanded:
+            continue
+        assert env.kits is not None
+        compiled = getattr(policy, "compiled_kits", None)
+        if compiled is None:
+            raise Level2EnvError("a play in one call needs a policy for kits that runs inside it")
+        decide, arrays = compiled(np.asarray(env.kits.budgets))
+        if policy not in policies:
+            policies.append(policy)
+        room = isinstance(policy, level2kits.NetKits)
+        side = env.kit_side(name)
+        found.append(replace(side, lead=lead, decide=decide, counter=policies.index(policy), room=room))
+        inputs.append(jax.tree.map(jnp.asarray, arrays))
+        choosing.append(jnp.asarray(getattr(given[name], "choosing", True)))
+        records.append(jnp.asarray(record and name == learner))
+    data = {"choosers": inputs, "choosing": choosing, "kit_records": records}
+    return tuple(found), data, policies
 
 
 def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entries: State, core: State) -> State:
@@ -347,6 +554,7 @@ class Whole:
     start: State  # the score at the start
     first_tick: Any
     learner: int  # the team whose kept decisions the log gives
+    choosers: Sequence[Any] = ()  # the policies for kits, by the number of their counter
 
     @property
     def batch(self) -> Any:
@@ -382,14 +590,23 @@ class Whole:
             end,
             self.leading.every,
             device_tree(batch.state)["stages_done"],
+            {
+                f"commander.{n.removeprefix(f'commander.kitrow.{self.learner}.')}": v
+                for n, v in own.items()
+                if n.startswith(f"commander.kitrow.{self.learner}.")
+            },
         )
         rest = {n: v for n, v in own.items() if not n.startswith("commander.")}
         # What `read_back` gives the host: the counters of the commanders.
-        self.counters = {"commander.decisions": own["commander.decisions"]} | {
-            f"commander.{side.team}.replan": own[f"commander.{side.team}.replan"]
-            for side in self.leading.sides
-            if side.decide is not None
-        }
+        self.counters = (
+            {"commander.decisions": own["commander.decisions"]}
+            | {
+                f"commander.{side.team}.replan": own[f"commander.{side.team}.replan"]
+                for side in self.leading.sides
+                if side.decide is not None
+            }
+            | {f"commander.kit.calls{j}": own[f"commander.kit.calls{j}"] for j in range(len(self.choosers))}
+        )
         batch.hook_state[at] = DeviceState(rest)
         self.end = end
         return log
@@ -410,6 +627,8 @@ class Whole:
         end, counters = jax.device_get((self.end, self.counters))
         env.batch.tick = int(end)
         env._decisions = int(counters["commander.decisions"][0])
+        for j, policy in enumerate(self.choosers):
+            policy.count = int(counters[f"commander.kit.calls{j}"][0])
         for name, mine in env._sides.items():
             key = f"commander.{mine.team}.replan"
             if key in counters and env._sides[name].commanded:
@@ -428,8 +647,8 @@ def prepare_whole(
     learner's side and `opponent` the other one. It plays to their end, or `count` ticks. With `record`, what the
     learner's commander keeps of its decisions is stored."""
     batch, config = env.batch, env.config
-    if config.choose_kits or env.level1 is not None:
-        raise Level2EnvError("a play in one call is without kit choice and over the scripted level-1 skills")
+    if env.level1 is not None:
+        raise Level2EnvError("a play in one call is over the scripted level-1 skills")
     learner = config.learner
     given = {learner: commander, ("defend" if learner == "attack" else "attack"): opponent}
     by_team = {side.team: (name, side.commanded) for name, side in env._sides.items()}
@@ -443,15 +662,27 @@ def prepare_whole(
         records.append(record and name == learner and led is not None)
         inputs.append(None if arrays is None else jax.tree.map(jnp.asarray, arrays))
     every = SECOND_TICKS
-    leading = Leading(tuple(sides), every)
+    names = {team: name for team, (name, _) in by_team.items()}
+    kit_sides, kit_data, policies = _kit_sides(env, sides, given, names, record=record)
+    leading = Leading(tuple(sides), every, kit_sides)
     ticks = np.arange(batch.limit_ticks + 2)
     at = batch.hooks.index(env.memory)
     before = device_tree(batch.hook_state[at])
     start = {name: jnp.asarray(before[f"score.{name}"]) for name in _SCORES}
     entries = {name: jnp.asarray(value) for name, value in _entries(env, leading.sides, every).items()}
+    for j, policy in enumerate(policies):
+        entries[f"commander.kit.calls{j}"] = jnp.full(config.rounds, policy.count, jnp.int32)
+    for side in kit_sides:
+        if side.room:
+            seconds = entries["commander.log.asked"].shape[1]
+            width = level2kits.seen_width(kit_stats=env.config.kit_stats)
+            room = level2kits.room(config.rounds, seconds, len(side.players), width, len(side.classes))
+            entries |= {f"commander.kitrow.{side.team}.{n.removeprefix('commander.')}": v for n, v in room.items()}
     given_inputs = {
         "sides": inputs,
         "records": [jnp.asarray(value) for value in records],
+        "kit": env.kit_inputs() if kit_sides else None,
+        **kit_data,
         "kits": None if env._kits is None or env.kits is None else jnp.asarray(env._kits),
         "seconds": jnp.asarray((ticks * TICK).astype(np.float32)),
         "is_cache": jnp.asarray(env._is_cache),
@@ -461,16 +692,29 @@ def prepare_whole(
     env.memory.lead(batch, leading, given_inputs)
     most = batch.limit_ticks if count is None else count
     mine = env._sides[learner].team
-    return Whole(env, leading, at, batch.tick, most, start, jnp.asarray(batch.tick, jnp.int32), mine)
+    return Whole(env, leading, at, batch.tick, most, start, jnp.asarray(batch.tick, jnp.int32), mine, policies)
 
 
 def play_whole(env: Level2Env, commander: Any, opponent: Any = None, *, count: int | None = None) -> PlayLog:
-    """`prepare_whole`, the play and `Whole.read_back`: it is `Level2Env.step` until the rounds are done, without kit
-    choice and over the scripted skills."""
+    """`prepare_whole`, the play and `Whole.read_back`: it is `Level2Env.step` until the rounds are done, over the
+    scripted skills."""
     whole = prepare_whole(env, commander, opponent, count=count)
     log = whole.alone()
     whole.read_back()
     return log
 
 
-__all__ = ["SECOND_TICKS", "Either", "Leading", "Led", "PlayLog", "Whole", "play_whole", "prepare_whole"]
+__all__ = [
+    "SECOND_TICKS",
+    "Asks",
+    "Either",
+    "KitSide",
+    "Leading",
+    "Led",
+    "PlayLog",
+    "Whole",
+    "kit_apply",
+    "kit_asks",
+    "play_whole",
+    "prepare_whole",
+]

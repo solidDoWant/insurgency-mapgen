@@ -267,7 +267,8 @@ def _classes(who: Reporters, kits: KitClasses, own: State, core: Mapping[str, An
     gun = owns[who.engagement]
     rows = gun["gun_list_kit"][:, :MAX_GUNS] if "gun_list_kit" in gun else gun["gun_kit"][:, None]
     first = jnp.take_along_axis(rows, (rows >= 0).argmax(axis=1)[:, None], axis=1)[:, 0]
-    return jnp.where(first < 0, -1, kits.guns[jnp.maximum(first, 0)]), kits.armour[core["kit_row"]]
+    worn = core["kit_armour_class"] if "kit_armour_class" in core else kits.armour[core["kit_row"]]
+    return jnp.where(first < 0, -1, kits.guns[jnp.maximum(first, 0)]), worn
 
 
 def _known(seen: Any, alive: Any, here: Any, known: Any) -> Any:

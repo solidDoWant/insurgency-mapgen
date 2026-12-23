@@ -162,7 +162,7 @@ class _Rollout:
     seconds: Any  # T
     final: Any  # R x P: the value after the last decision
     outcomes: dict[str, float]
-    # The kits that the commander chose, one row for each choice (`level2kits.training_rows`); None without any.
+    # Kit choices: none, a learned lower level takes no chosen kit.
     kits: dict[str, Any] | None = None
 
 
@@ -450,15 +450,8 @@ class _Recorder:
         limit: float,
         key: Any,
         explore: bool,
-        shop: Shop | None = None,
     ) -> None:
         self.args = (net, params, tables, limit)
-        # The kits chosen, when the environment has a shop.
-        self.kit_calls: list[dict[str, Any]] = []
-        self.kits = None
-        if shop is not None:
-            kit_key = jax.random.fold_in(key, _KIT_STREAM) if explore else None
-            self.kits = level2kits.policy_of(kit_net_of(net), params, shop, limit, kit_key, self.kit_calls)
         self.key, self.explore = key, explore
         self.calls: list[tuple[Any, ...]] = []
         self.stages: list[Any] = []
@@ -474,27 +467,6 @@ class _Recorder:
         return orders
 
 
-def _kit_rows(  # noqa: PLR0917
-    env: Level2Env, recorder: _Recorder, at: list[int], rewards: list[Any], final: Any, lam: float
-) -> dict[str, Any] | None:
-    """The kit decisions of a rollout with their advantages. After the last second a living bot is worth what the
-    commander's own value says, and a dead one what the head says of its next kit; a finished round is worth nothing."""
-    if not recorder.kit_calls:
-        return None
-    net, params, _, limit = recorder.args
-    side = env.config.learner
-    last = np.zeros(final.shape)
-    if not env.done:
-        obs = env.observation(side)
-        assert env.kits is not None
-        budget = np.asarray(env.kits.budgets[:, env._players(side)], np.int32)
-        x = level2kits.seen(features(obs, limit), obs.alive)
-        new = np.asarray(level2kits.values(kit_net_of(net), level2kits.weights(params), x, budget))
-        last = np.where(np.asarray(obs.alive), final, new)
-        last = np.where(np.asarray(env.batch.state["round_over"])[:, None], 0.0, last)
-    return level2kits.training_rows(recorder.kit_calls, at, np.stack(rewards), last, DISCOUNT_PER_SECOND, lam)
-
-
 # The random stream of the kit head beside those of the commander's calls, which count from 0.
 _KIT_STREAM: Final = 2**31 - 1
 
@@ -508,6 +480,8 @@ def lower_levels(config: TrainConfig) -> LowerLevels | None:
 # The guns and kits of an environment's kit tables, at least. With 16 rounds, 6 attackers and 24 defenders, 12 seeds
 # drew up to 2677 guns and 1312 kits.
 KIT_ROWS: Final = (4096, 2048)
+# The most kit decisions, as a share, that may find no training row (`level2kits.POOL_ROWS`).
+KIT_DROPPED_MOST: Final = 0.001
 PROGRESS_SECONDS = 30.0
 _WORKER: Level2Environment | None = None
 
@@ -562,6 +536,29 @@ def _normalized(advantage: Any, alive: Any) -> Any:
     return (advantage - mean) / (std + 1e-6)
 
 
+@functools.partial(jax.jit, static_argnames=("players", "defends", "weights"))
+def _credit(
+    brought: dict[str, Any],
+    groups: Any,
+    spirit: Any,
+    *,
+    players: tuple[int, ...],
+    defends: bool,
+    weights: RewardWeights,
+) -> Any:
+    """What each bot of `players` is credited with for each second of a play (R x S x P, `Level2Env.spirit_credit`)."""
+    attack = score_reward({f"score.{name}": value for name, value in brought.items()}, weights)
+    team = -attack if defends else attack
+    mine = np.asarray(players)
+    kills, lost, took = (brought[name][:, :, mine] for name in MEMBER_SCORES)
+    group = jnp.clip(groups, 0, MAX_GROUPS - 1)
+    member = jax.nn.one_hot(group, MAX_GROUPS) > 0
+    own = weights.life * jnp.where(member, (kills - lost)[..., None], 0).sum(axis=2) + weights.objective * jnp.where(
+        member, took[..., None], 0
+    ).max(axis=2)
+    return spirit * team[..., None] + (1.0 - spirit) * jnp.take_along_axis(own, group, axis=2)
+
+
 @functools.partial(jax.jit, static_argnames=("players", "defends", "weights", "every", "objectives"))
 def _learned_rows(  # noqa: PLR0917 - what a play left on the device
     brought: dict[str, Any],
@@ -583,16 +580,7 @@ def _learned_rows(  # noqa: PLR0917 - what a play left on the device
     one (`Level2Env.spirit_credit`), and discounted by the time between the two."""
     first, end = clock
     spirit, lam = numbers
-    attack = score_reward({f"score.{name}": value for name, value in brought.items()}, weights)
-    team = -attack if defends else attack
-    mine = np.asarray(players)
-    kills, lost, took = (brought[name][:, :, mine] for name in MEMBER_SCORES)
-    group = jnp.clip(groups, 0, MAX_GROUPS - 1)
-    member = jax.nn.one_hot(group, MAX_GROUPS) > 0
-    own = weights.life * jnp.where(member, (kills - lost)[..., None], 0).sum(axis=2) + weights.objective * jnp.where(
-        member, took[..., None], 0
-    ).max(axis=2)
-    credit = spirit * team[..., None] + (1.0 - spirit) * jnp.take_along_axis(own, group, axis=2)
+    credit = _credit(brought, groups, spirit, players=players, defends=defends, weights=weights)
     starts = first + jnp.arange(kept.shape[1]) * every
 
     def back(carry: tuple[Any, ...], at: tuple[Any, ...]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
@@ -671,7 +659,18 @@ def _play_whole_rollout(
         return picked.reshape(picked.shape[0] * picked.shape[1], *picked.shape[2:])
 
     rows = {name: flat(value) for name, value in log.rows.items()}
-    return {**rows, "advantage": flat(adv), "target": flat(target)}, found
+    rows |= {"advantage": flat(adv), "target": flat(target)}
+    if log.kits:
+        credit = _credit(
+            log.brought,
+            log.groups[team],
+            numbers[0],
+            players=tuple(int(p) for p in env._players(side)),
+            defends=side == "defend",
+            weights=env.config.reward,
+        )
+        rows["kits"] = level2kits.pool_rows(log.kits, credit.swapaxes(0, 1), DISCOUNT_PER_SECOND, numbers[1])
+    return rows, found
 
 
 def _spirit(stage: int, fraction: float) -> float:
@@ -694,14 +693,12 @@ def _play(  # noqa: PLR0917
     team: list[np.ndarray[Any, Any]] = []
     seconds: list[float] = []
     each_second: list[np.ndarray[Any, Any]] = []
-    kits_at: list[int] = []  # the second of each call for kits
     began = env.time
     while not env.done and env.time < limit - 1e-6:
         calls = len(recorder.calls)
         start = env.time  # when a decision of this second is made
         yield from env.playing(recorder, opponent)
         credit = env.spirit_credit(spirit, side)
-        kits_at += [len(each_second)] * (len(recorder.kit_calls) - len(kits_at))
         each_second.append(credit)
         if len(recorder.calls) > calls:
             if seconds:
@@ -747,7 +744,7 @@ def _play(  # noqa: PLR0917
         np.asarray(seconds[:count], np.float64),
         final,
         {"return": float(blend.sum(axis=0).mean()), "objectives": float(done.mean()), "win_rate": won},
-        _kit_rows(env, recorder, kits_at, each_second, final, lam),
+        None,
     )
 
 
@@ -863,14 +860,14 @@ class Level2Environment:
 
     @property
     def _whole(self) -> bool:
-        """Whether a rollout is one call to the device: without kit choice and over the scripted skills."""
-        return not self.env.choose_kits and self.env.lower is None
+        """Whether a rollout is one call to the device: over the scripted skills."""
+        return self.env.lower is None
 
     # -- the StageEnvironment protocol
 
     def start(self, checkpoint: bytes | None) -> _State:
-        play = hostparts.LEVEL2_LEARNED if self.env.learned_below else hostparts.LEVEL2
-        play = hostparts.LEVEL2_SCRIPTED if self._whole else play
+        play = hostparts.LEVEL2 if self.env.choose_kits else hostparts.LEVEL2_SCRIPTED
+        play = play if self._whole else hostparts.LEVEL2_LEARNED
         print(*hostparts.host_lines(play), sep="\n", flush=True)
         params = self._init()
         if checkpoint is not None:
@@ -957,12 +954,17 @@ class Level2Environment:
     def _draw(self, step: int, i: int, salt: int) -> float:
         return float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, salt])).random())
 
-    def _either(self, env: Level2Env, side: Side, params: Any, which: int, key: Any = None) -> Either:
+    def _either(self, env: Level2Env, side: Side, params: Any, which: int, key: Any = None) -> Any:
         """The commander of `side` in a play in one call: the scripted one (`which` 0) or the network's of `params` (1).
-        Both are in the program."""
+        Both are in the program, and so is the choice of kits, which only the network's makes."""
         limit = float(self.env.time_limit or 0.0)
         net = NetCommander(self.net, params, env.tables, limit, env.config.rounds, key)
-        return Either((scripted_of(side, env.sim_map, env.tables), net), which)
+        both = Either((scripted_of(side, env.sim_map, env.tables), net), which)
+        if env.shop is None:
+            return both
+        kit_key = None if key is None else jax.random.fold_in(key, _KIT_STREAM)
+        head = level2kits.policy_of(kit_net_of(self.net), params, env.shop, limit, kit_key)
+        return level2kits.KitCommander(both, head, choosing=which == 1)
 
     def _kind(self, state: _State, step: int, i: int, side: Side) -> str:
         """Who leads the other side, drawn from the mix by the seed: the current model (self-play), a checkpoint
@@ -1052,7 +1054,7 @@ class Level2Environment:
             found = yield from _play_whole_rollout(env, learner, opponent, spirit, c.gae_lambda)
             found[1]["side"] = float(side == "defend")
             return found
-        recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True, env.shop)
+        recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True)
         roll = yield from _play(env, recorder, opponent, spirit, limit, c.gae_lambda)
         roll.outcomes["side"] = float(side == "defend")
         if not len(roll.seconds):
@@ -1141,9 +1143,11 @@ class Level2Environment:
         batch: dict[str, Any] = _one_batch(flat)
         batch["advantage"] = _normalized(batch["advantage"], batch["alive"])
         if kits:
-            batch["kits"] = level2kits.training_batch({k: np.concatenate([f[k] for f in kits]) for k in kits[0]})
+            batch["kits"] = level2kits.training_batch(kits)
         params, opt_state, stats, epochs = self._epochs(state.params, state.opt_state, batch)
-        self._training_log(step, spirit, returns, batch, stats, epochs, sum(len(f["logp"]) for f in kits))
+        # The decisions of each episode and those without a row, still on the device: the log reads them.
+        counts = [(f["asked"], f["dropped"]) for f in kits]
+        self._training_log(step, spirit, returns, batch, stats, epochs, counts, first=state.step == 0)
         hall = state.hall
         if (state.step + 1) % HALL_EVERY == 0:
             hall = (*hall, params)
@@ -1157,11 +1161,22 @@ class Level2Environment:
         batch: dict[str, Any],
         stats: dict[str, Any],
         epochs: Any,
-        kit_choices: int,
+        counts: list[tuple[Any, Any]],
+        *,
+        first: bool,
     ) -> None:
-        """The line of one training step: its one read of the update."""
+        """The line of one training step: its one read of the update. A first step whose play had too few training rows
+        for the kit decisions (`KIT_DROPPED_MOST`) stops the training. `counts` are the decisions and the ones left
+        without a row, of each episode."""
         shares = head_share_counts(batch["actions"], batch["alive"])
-        stats, shares, epochs = jax.device_get((stats, shares, epochs))
+        stats, shares, epochs, counts = jax.device_get((stats, shares, epochs, counts))
+        choices, left = (int(sum(np.sum(c[i]) for c in counts)) for i in (0, 1))
+        # The update is made and then thrown away with the run: the first step is the start-up check.
+        if first and left > KIT_DROPPED_MOST * choices:
+            raise TrainerError(
+                f"{left} of {choices} kit decisions found no training row: raise level2kits.POOL_ROWS "
+                f"({level2kits.POOL_ROWS} for each round)"
+            )
         self._log(
             {
                 "step": step + 1,
@@ -1180,7 +1195,7 @@ class Level2Environment:
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
                 **{name: round(float(v), 6) for name, v in shares.items()},
                 **({k: round(float(v), 6) for k, v in stats.items() if k.startswith("kit_")}),
-                **({"kit_choices": kit_choices} if kit_choices else {}),
+                **({"kit_choices": choices, "kit_dropped": left} if choices else {}),
             }
         )
 
