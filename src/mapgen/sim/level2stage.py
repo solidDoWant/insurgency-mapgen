@@ -365,7 +365,7 @@ class _DecideNet:
         if base is None:
             actions = greedy(logits)
         else:
-            key = jax.random.fold_in(base, call)
+            key = jax.random.fold_in(jax.random.wrap_key_data(base), call)
             keys = jax.random.split(key, len(logits))
             drawn = []
             for k, head in zip(keys, logits, strict=True):
@@ -402,7 +402,9 @@ class NetCommander:
         return orders
 
     def compiled(self) -> tuple[_DecideNet, tuple[Any, ...]]:
-        return _DecideNet(self.net, self.limit, self.rounds), (self.params, self.tables, self.key)
+        # A typed key is no input of a step: its bits are.
+        key = None if self.key is None else jax.random.key_data(self.key)
+        return _DecideNet(self.net, self.limit, self.rounds), (self.params, self.tables, key)
 
 
 def commander_of(net: Net, params: Any, tables: AttackTables, limit: float, shop: Shop | None = None) -> Any:
