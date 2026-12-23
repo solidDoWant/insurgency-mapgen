@@ -40,7 +40,7 @@ def _idle(env: Level1Env, _task: level1exam.Task) -> Level1Policy:
 
 @pytest.mark.parametrize("stage", LEVEL1, ids=lambda s: s.name)
 def test_a_good_scripted_bot_reaches_the_bar_and_a_bot_that_does_nothing_does_not(stage: Any) -> None:
-    config = Level1Config(stage=stage.stage, rounds=16, episode_seconds=10.0, heads=True)
+    config = Level1Config(stage=stage.stage, rounds=16, episode_seconds=10.0, heads=True, area_rows=32)
 
     def tables(_map: SimMap) -> Any:
         return _tables()
