@@ -34,6 +34,8 @@ from mapgen.sim.teamchannels import CHANNELS
 
 Memory = dict[str, Any]
 LONG_AGO: Final = -(10**6)
+# The stream of the errors of the places called out (`host_draws`). No other draw of a round has this number.
+SPOKEN_STREAM: Final = 14
 
 
 class Rules(NamedTuple):
@@ -83,7 +85,7 @@ def host_draws(seed: int, tick: int, rounds: int, agents: int) -> Draws:
     ]
     out = Draws(
         np.stack(call, axis=1),
-        stream(3, max(arriving_call(tick), 0)).standard_normal((*pair, 3)),
+        stream(SPOKEN_STREAM, max(arriving_call(tick), 0)).standard_normal((*pair, 3)),
         stream(SEEN_STREAM, tick).standard_normal((*pair, 3)),
         stream(GLANCE_STREAM, tick).random((*pair, 4)),
     )

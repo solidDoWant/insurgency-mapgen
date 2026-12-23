@@ -36,7 +36,7 @@ LAYOUT: Final = {
     "draw_scale": DRAW_SCALE,
     "version": 2,
 }
-ORDER_STREAM: Final = 9
+ORDER_STREAM: Final = 12
 _LIVES: Final = 8  # a bot that lives more often starts again at its first order
 
 
