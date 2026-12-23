@@ -25,6 +25,7 @@ from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, MAX_COOK, Action
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, scores, scripted_policy, walking_policy
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.level0reference import walks, walks_and_shoots
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
@@ -238,6 +239,14 @@ PAIRS_THAT_CAN_TIE = {
 }
 
 
+# These cases of the move-and-shoot stage need more than `BATCH` episodes and a scripted policy that lets go of the
+# trigger: `test_shooting_on_the_way_to_the_goal_earns_more_than_idling` judges them.
+JUDGED_IN_PAIRED_EPISODES = {
+    ("move-and-shoot", name)
+    for name in ("never fire", "look away", "track the route and hold fire", "fire continuously")
+}
+
+
 def _beats(stage: str, name: str, scripted: float, got: float) -> bool:
     """Whether `scripted` beats `got` by `MARGIN`; a pair that can tie needs only `got - MARGIN`."""
     if (stage, name) in PAIRS_THAT_CAN_TIE:
@@ -253,6 +262,7 @@ PAIRS = [
     )
     for stage in STAGES
     for name in STAGES[stage].degenerate
+    if (stage, name) not in JUDGED_IN_PAIRED_EPISODES
 ]
 
 
@@ -445,7 +455,54 @@ def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_the_move_and_po
             config = _pinned_spread(config, SPREAD_FACTOR[name])
         scripted = _returns(config, stage, stage.scripted)
         for policy_name, policy in stage.degenerate.items():
+            if (name, policy_name) in JUDGED_IN_PAIRED_EPISODES:
+                continue
             assert _beats(name, policy_name, scripted, _returns(config, stage, policy)), f"{name}: {policy_name}"
+
+
+def _stand_and_shoot(obs: Observation, key: jax.Array) -> IntentArrays:
+    still = jnp.zeros(obs.time.shape[0], jnp.bool_)
+    return walks_and_shoots(obs, key)._replace(has_move_point=still, move_point=obs.position)
+
+
+PAIRED_EPISODES = 1024
+# What a bot can do in the move-and-shoot stage without doing both of its jobs. The first is the best of them: a bot
+# that looks where it goes walks faster than one that looks at the target.
+ONE_JOB_ONLY: dict[str, Policy] = {
+    "look ahead and hold fire": walks,
+    "never fire": _with(walks_and_shoots, fire=False),
+    "look away": _with(walks, fire=True),
+    "track the route and hold fire": _track_the_route_and_hold_fire(scripted_policy),
+    "fire continuously": _with(scripted_policy, fire=True, reload=False),
+    "stand and shoot": _stand_and_shoot,
+}
+
+
+@functools.cache
+def _paired_returns(policy: Policy, skill: str) -> tuple[np.ndarray, np.ndarray]:
+    """Each episode's return in the gate's move-and-shoot stage, and whether its order is to be prone."""
+    config = exam_config(MoveAndShootEnvironment(_gate_config()).train_config, skill, PAIRED_EPISODES)
+    if skill == "low":
+        config = _pinned_spread(config, SPREAD_FACTOR["move-and-shoot"])
+    played = level0env.rollout(jax.random.key(7), config, policy)
+    order = played.observations.order
+    assert order is not None
+    return np.asarray(played.rewards, np.float64).sum(axis=0), np.asarray(order.prone[0], bool)
+
+
+@pytest.mark.parametrize("skill", ["low", "high"])
+@pytest.mark.parametrize("name", ONE_JOB_ONLY)
+def test_shooting_on_the_way_to_the_goal_earns_more_than_idling(name: str, skill: str) -> None:
+    """The exam's own scripted bot against each policy that leaves out a job, on the same episodes. A prone bot that
+    fires stands still, so its episodes are where holding fire pays best: they are also judged alone."""
+    scripted, prone = _paired_returns(walks_and_shoots, skill)
+    got, prone_too = _paired_returns(ONE_JOB_ONLY[name], skill)
+    np.testing.assert_array_equal(prone, prone_too)
+    more = scripted - got
+    error = more.std(ddof=1) / len(more) ** 0.5
+    summary = f"{more.mean():.3f} +- {error:.3f}, prone {more[prone].mean():.3f}"
+    assert more.mean() > max(MARGIN, 2.0 * error), summary
+    assert more[prone].mean() > MARGIN, summary
 
 
 AIM_WARM_START_SPREAD_FACTOR = 12.0

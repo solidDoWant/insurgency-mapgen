@@ -86,3 +86,6 @@ reward_goal: 5.0
 reward_fall: 20.0
 reward_time: 0.5
 reward_hit: 1.0
+# A hit pays this many times reward_hit in the move-and-shoot stage: there it competes with the goal, and at 1 a bot
+# that walks on and never fires earns as much as one that shoots.
+reward_move_and_shoot_hit: 3.0
