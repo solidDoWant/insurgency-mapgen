@@ -103,11 +103,12 @@ def test_the_noise_of_a_fire_is_standard_normal_and_its_own_while_it_burns() -> 
     assert noise.shape == (50, 10, 20, 2)
     assert abs(noise.mean()) < 0.03
     assert abs(noise.std() - 1.0) < 0.03
-    # Each round, listener, fire, number and team has a draw of its own.
-    assert np.unique(noise).size > 0.999 * noise.size
-    assert not np.isin(np.asarray(level1senses.fire_noise(keys, 3, jnp.asarray(start), 10)), noise).any()
-    # A new fire in one place leaves the draws of the others as they are.
+    # Each round, listener, fire and number has a draw of its own; 32 bits repeat about 24 of 20,000 by chance.
+    assert np.unique(noise).size > 0.998 * noise.size
+    other = np.asarray(level1senses.fire_noise(keys, 3, jnp.asarray(start), 10))
+    assert (other != noise).mean() > 0.998, "each team has its own"
+    # A new fire in one place gets new draws and leaves those of the others as they are.
     start[:, 0] += 1
     later = np.asarray(level1senses.fire_noise(keys, 2, jnp.asarray(start), 10))
     assert np.array_equal(later[:, :, 1:], noise[:, :, 1:])
-    assert not np.isin(later[:, :, 0], noise[:, :, 0]).any()
+    assert (later[:, :, 0] != noise[:, :, 0]).mean() > 0.99
