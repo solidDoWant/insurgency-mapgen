@@ -294,8 +294,8 @@ class IntentArrays(NamedTuple):
     # 3: 1 where the bot's policy decides how far its aim is off (a stock bot's), then the yaw and pitch of that error
     # in degrees; 0 where the motor draws it. `None` (no leaves): the motor draws it for every bot.
     aim_error: Any = None
-    # `HEAD_TICKS` x 2: where in each server tick of the step lies the point that a stock bot's head turns to, in degrees
-    # of yaw and pitch from where it lies at the end. Counts for an enemy only. `None` (no leaves): it stands still.
+    # `HEAD_TICKS` x 2: where in each server tick of the step lies the point that a stock bot's head turns to, in
+    # degrees of yaw and pitch from where it lies at the end. For an enemy only. `None` (no leaves): it stands still.
     aim_path: Any = None
     # How fast a stock bot turns its head at most, degrees a second (`bot_head_limit`); 0 for a person. `None` (no
     # leaves): everybody is one.
