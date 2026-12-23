@@ -251,7 +251,7 @@ BONE: Final = ((4.0, 8.7, 46.5), (13.1, 11.7, 21.6), (0.0, 0.0, 6.4))
 HULL_MIDDLE: Final = (36.0, 18.0, 12.0)
 # The part of the vertical distance that counts for that direction.
 HULL_UP: Final = 0.5
-# The hit group in the orders of the bots. Their `aim_error` starts from its middle.
+# Their `aim_error` starts from the target's centre line (`bullet_hits.CENTRE_LINE`), at the height of this group.
 GUT: Final = bullet_damage.HIT_GROUPS.index("stomach")
 _SLACK = 1e-3
 # A head that turns faster than this, in degrees a second to the side or up, is not still
@@ -950,7 +950,7 @@ def _group_middles() -> tuple[float, ...]:
 
 
 def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
-    """The degrees (yaw and pitch) between the middle of the hit group in a bot's orders and where it points, at a
+    """The degrees (yaw and pitch) between `bullet_hits.CENTRE_LINE` of the target and where a bot points, at a
     target `distance` away in `stance` with an aim that is `off` units off. `turn` (radians) is how far the target's
     body is turned to its left from facing the shooter."""
     left, behind, up = jnp.moveaxis(jnp.asarray(BONE, jnp.float32)[stance], -1, 0)
@@ -1728,7 +1728,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         reload=reload,
         hurry_over=hurry,
         aim_error=error,
-        aim_group=jnp.full(count, GUT, jnp.int32),
+        aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),
         look=jnp.concatenate(
             [(live & ~sees & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1
         ),

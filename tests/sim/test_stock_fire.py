@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import jaxstock, level2env
+from mapgen.sim import bullet_hits, jaxstock, level2env
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxbatch import JaxEngagement, JaxPolicies, clear_loop_cache
+from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
@@ -96,8 +98,33 @@ def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jaxstock, "POSTURE_AGAIN", 0.0)
 
 
-def _start_as_in_the_game(env: Level2Env, engagement: int) -> None:
-    """Let the try begin now: the bots know of nobody, are excited like the game's one, and have their gun in hand."""
+# The way the game's target looked in all of these runs, radians: its right side was to the bot, which aimed 8.7 units
+# behind it in every try in which its aim settled. The simulated bot looks along 0.
+SIDEWAYS = -math.pi / 2.0
+
+
+@pytest.fixture
+def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The attacker of `_line` keeps its right side to the bot. Its own motor would turn it to the bot."""
+    facing, bodies = JaxEngagement._facing, JaxPolicies._stock_bodies
+
+    def stock_bodies(self: JaxPolicies, core: Any, own: Any, sight: Any) -> Any:
+        out = bodies(self, core, own, sight)
+        return {**out, **{name: out[name].at[0].set(SIDEWAYS) for name in ("stock.view", "stock.body")}}
+
+    monkeypatch.setattr(
+        JaxEngagement, "_facing", staticmethod(lambda core, own, sight: facing(core, own, sight).at[0].set(SIDEWAYS))
+    )
+    monkeypatch.setattr(JaxPolicies, "_stock_bodies", stock_bodies)
+    # A step compiled without the patches would play on without them, and one with them in later tests.
+    clear_loop_cache()
+    yield
+    clear_loop_cache()
+
+
+def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any]) -> None:
+    """Let the try begin now: the bots know of nobody, are excited like the game's one, and have their gun in hand with
+    `magazine` rounds in it, a full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
     fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
@@ -107,11 +134,15 @@ def _start_as_in_the_game(env: Level2Env, engagement: int) -> None:
             team[key] = np.broadcast_to(np.asarray(getattr(fresh, name)), np.shape(team[key])).copy()
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
-    # The target turned to the bot and stood: its body stayed 45 degrees to the left of its view.
-    batch = env.batch
-    batch.hook_state[0]["stock.body"] = np.asarray(batch.hook_state[0]["stock.view"]) + np.radians(45.0)
+    # A bot fired in that second, and the reload would come before the last rounds that count.
+    for name in ("gun_clip", "gun_estimate"):
+        rounds = np.array(guns[name])
+        rounds[:, 1] = magazine
+        guns[name] = rounds
+    env.batch.state["aim_punch"] = np.zeros_like(np.asarray(env.batch.state["aim_punch"]))
 
 
+@pytest.mark.usefixtures("target_stands_sideways")
 @pytest.mark.parametrize("light", ["bright", "dark"])
 @pytest.mark.parametrize("distance", [300, 1000, 2500])
 def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
@@ -136,8 +167,9 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     # The attacker outlives every hit, has no rounds and stays where it is.
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
     places, health = np.asarray(batch.state["positions"]).copy(), np.asarray(batch.state["health"])[:, 0]
+    magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
     env.play(scripted_commander(env.sim_map), seconds=1 / 64)
-    _start_as_in_the_game(env, engagement)
+    _start_as_in_the_game(env, engagement, magazine)
     fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
@@ -161,6 +193,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         shots += np.where(counts, leave, 0)
         held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
+    assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
     assert shots.sum() > 25 * ROUNDS
     assert held[STANCES.index("prone")].sum() == 0
     game, share = golden["expected"], CROUCHED[light, distance]
@@ -179,6 +212,28 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0
+
+
+def test_a_stock_bot_aims_from_the_same_line_at_every_side_of_a_target() -> None:
+    bullets = BulletHits(["weapon_aks74u"] * 2, [0.092] * 2)
+    places = jnp.asarray([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0]])
+
+    def aim(group: int, facing: float) -> tuple[float, float]:
+        up, turn = bullets._aim_point(
+            stance=jnp.zeros(2, jnp.int32),
+            aim_group=jnp.full(2, group),
+            distance=jnp.full(2, 300.0),
+            positions=places,
+            target=jnp.asarray([1, 0]),
+            facing=jnp.asarray([0.0, facing]),
+        )
+        return float(up[0]), float(turn[0])
+
+    front, right, left = (aim(bullet_hits.CENTRE_LINE, turn) for turn in (math.pi, -math.pi / 2, math.pi / 2))
+    assert front == right == left == (pytest.approx(jaxstock._group_middles()[0]), 0.0)
+    # The middle of the stomach lies off that line in the side view.
+    stomach = bullet_hits.bullet_damage.HIT_GROUPS.index("stomach")
+    assert abs(aim(stomach, -math.pi / 2)[1]) > 0.01
 
 
 def test_the_aim_of_a_stock_bot_climbs_with_the_gun_in_its_hand() -> None:

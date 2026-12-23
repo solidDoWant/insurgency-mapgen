@@ -78,6 +78,7 @@ from mapgen.sim import (
     areagrid,
     breakage,
     bullet_damage,
+    bullet_hits,
     bullet_pierce,
     deafness,
     drowning,
@@ -3886,6 +3887,7 @@ class JaxEngagement:
         if "armour_groups" in own:
             # The factor of the group the shooter aims at.
             aimed = self._aim_group(core, own)
+            aimed = jnp.where(aimed == bullet_hits.CENTRE_LINE, bullet_damage.HIT_GROUPS.index("stomach"), aimed)
             rate = rate * own["armour_groups"][nearest, aimed]
         # A blinded shooter aims worse by its flash strength.
         blind = (
