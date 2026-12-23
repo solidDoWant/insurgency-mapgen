@@ -28,9 +28,12 @@ SMALL = Level0Config(
 
 
 def _with_goal_for(state: level0env.Level0State, speed: float, crouch: bool) -> level0env.Level0State:
-    """`state` with the order's speed and stance (never prone, whose crawl has one speed), and the goal placed as a reset places it for that order."""
+    """`state` with the order's speed and stance (never prone, whose crawl has one speed), and the goal placed as a
+    reset places it for that order."""
     shape = state.step.shape
-    order = state.order._replace(speed=jnp.full(shape, speed, jnp.float32), crouch=jnp.full(shape, crouch), prone=jnp.zeros(shape, jnp.bool_))
+    order = state.order._replace(
+        speed=jnp.full(shape, speed, jnp.float32), crouch=jnp.full(shape, crouch), prone=jnp.zeros(shape, jnp.bool_)
+    )
     state = state._replace(order=order)
     distance = level0env.goal_distance(state)
     return state._replace(goal=jax.vmap(level0env._route_point)(state.route, state.route_arc, distance))

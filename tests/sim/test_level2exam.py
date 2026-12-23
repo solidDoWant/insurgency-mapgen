@@ -31,8 +31,8 @@ from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
-# Six against one take the point in every round at every tier and skill. With even teams a cell of two rounds loses one by
-# chance, and the rules that compare cells then judge that chance.
+# Six against one take the point in every round at every tier and skill. With even teams a cell of two rounds loses one
+# by chance, and the rules that compare cells then judge that chance.
 ONE_SIDED = dataclasses.replace(CONFIG, attackers=6, defenders=1)
 BUDGET_OK = 0.5
 # Long enough for the slowest capture time of the sweep: 60 s with one attacker in the zone.
