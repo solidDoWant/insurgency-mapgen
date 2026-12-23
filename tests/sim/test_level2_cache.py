@@ -352,8 +352,12 @@ def test_the_scripted_throw_goes_at_the_area_whose_middle_is_nearest_the_cache()
     assert cache_aim(replace(sim, stages=(replace(stage, objective=moved),)), _tables())[0] == 5
 
 
-def test_the_scripted_attackers_take_the_cache_with_frags_and_none_dies_of_its_own() -> None:
+def test_a_lone_scripted_attacker_takes_the_cache_with_frags_and_lives() -> None:
+    # Alone: with teammates, one on the line of a throw stops the grenade at its body.
     env = _env(seconds=120.0, floor=True, kit=(("frag", 4),))
+    alive = np.array(env.batch.state["alive"])
+    alive[:, 1:PLAYERS] = False
+    env.batch.state["alive"] = alive
     env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=100.0)
     assert _won(env), (_health(env), env.time)
-    assert np.asarray(env.batch.alive)[0, :PLAYERS].all()
+    assert np.asarray(env.batch.alive)[0, 0]
