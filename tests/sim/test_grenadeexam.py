@@ -13,13 +13,14 @@ import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage, kit_table
+from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS, flash_duration
 from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.grenadeenv import CHARGE, OPEN, OVER, THROW_SPEED, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
+from mapgen.sim.thrown import kinds
 from mapgen.sim.trainer import TrainConfig, read_config
 from tests.sim.test_regions import _line
 
@@ -216,7 +217,7 @@ def test_the_exam_rules_match_the_declared_pass_rule() -> None:
 
 def test_the_stage_throws_every_kind_that_a_kit_holds_and_a_hand_throws() -> None:
     thrown = {ALL_KINDS[kind] for kind in grenadestage.ORDER_KINDS}
-    assert thrown == set(kit_table.KIND_OF.values()) - {"launcher"}
+    assert thrown == set(kinds().values()) - {"launcher"}
     assert tuple(grenadeenv.ENTITIES) == curriculum.THROW_GRENADES
 
 

@@ -36,7 +36,7 @@ from mapgen.sim.jaxbullets import share
 from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun
 from mapgen.sim.kit_items import Cart, Items, Shop
-from mapgen.sim.kit_table import KIND_OF, KitTable
+from mapgen.sim.kit_table import KitTable
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.weapon_slots import LIST_PLACES, MAX_GUNS, MELEE_PLACE
 
@@ -378,13 +378,14 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
             night[i] = name in pool.stats["night_vision"]
         elif kind == "explosive":
             held[i] = _whole(kit_values.WEAPON_WEIGHT_COUNT * kit_values.weapon_weight(name), name)
-            explosive[i, ALL_KINDS.index(KIND_OF[name])] = 1
-            if KIND_OF[name] == "frag" and buyable[i]:
+            # `Shop` sells only items with a kind.
+            item_kind = thrown.kind_of(name)
+            assert item_kind is not None
+            explosive[i, ALL_KINDS.index(item_kind)] = 1
+            if buyable[i]:
                 # Any bot can buy it, so an item that cannot be played stops the build.
-                try:
-                    frags.append((not thrown.frag(name).contact, name, i, items.index(name)))
-                except (thrown.ThrownError, ValueError) as error:
-                    raise kit_draw.KitDrawError(str(error)) from error
+                held_frags = kit_table._frags(name, item_kind, 1, items)
+                frags += [(not contact, name, i, row) for contact, row in held_frags]
             if name in KIT_LAUNCHERS:
                 launcher[i] = KIT_LAUNCHERS.index(name)
                 rank[i] = 1 + sorted(shop.names).index(name)

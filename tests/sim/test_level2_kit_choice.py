@@ -10,7 +10,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_catalogue, kit_device, kit_draw, kit_table, level2exam, weapon_stats
+from mapgen.sim import kit_catalogue, kit_device, kit_draw, kit_table, level2exam, thrown, weapon_stats
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbatch import JaxEngagement, _device_inputs
 from mapgen.sim.kit_draw import DrawnGun
@@ -65,7 +65,7 @@ def _names() -> tuple[int, str, str]:
     assert shop is not None
     for klass, (team, _) in enumerate(shop.classes):
         legal = np.flatnonzero(np.asarray(shop.items.legal[klass]))
-        launchers = [shop.names[i] for i in legal if kit_table.KIND_OF.get(shop.names[i]) == "launcher"]
+        launchers = [shop.names[i] for i in legal if thrown.kind_of(shop.names[i]) == "launcher"]
         guns = [shop.names[i] for i in legal if shop.kinds[i] == "gun" and float(shop.items.slot[i]) == 0]
         if team == "security" and launchers and guns:
             return klass, guns[0], launchers[0]

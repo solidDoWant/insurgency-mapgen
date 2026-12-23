@@ -14,11 +14,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import thrown
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
-from mapgen.sim.kit_table import KIND_OF, table
+from mapgen.sim.kit_table import table
 from mapgen.sim.launcher_flight import (
     KIT_LAUNCHERS,
     area_grid,
@@ -437,7 +438,7 @@ def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
 
 
 def test_every_launcher_that_a_kit_can_hold_is_listed() -> None:
-    assert {name for name, kind in KIND_OF.items() if kind == "launcher"} == set(KIT_LAUNCHERS)
+    assert {name for name, kind in thrown.kinds().items() if kind == "launcher"} == set(KIT_LAUNCHERS)
 
 
 def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
