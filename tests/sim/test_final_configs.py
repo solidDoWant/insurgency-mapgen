@@ -21,6 +21,7 @@ from mapgen.sim.level1trainer import Level1TrainConfig, train
 from mapgen.sim.level2pin import Level2PinError
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.trainer import TrainConfig, read_config
+from tests.conftest import release_compiled_loops
 from tests.sim.support import load_world
 
 pytestmark = pytest.mark.xdist_group("final_configs")
@@ -83,6 +84,7 @@ def test_the_level1_run_trains_with_every_switch_on() -> None:
 
 def test_the_level2_run_trains_its_last_stage(tmp_path: Path) -> None:
     """One PPO step of two episodes: the policy leads the attackers in one and the defenders in the other."""
+    release_compiled_loops()  # what the level-1 runs above compiled is not needed, and this needs the room
     hold = tmp_path / "holdout_copy" / "holdout_copy.bsp"
     hold.parent.mkdir()
     for suffix in (".bsp", ".nav", ".txt"):
