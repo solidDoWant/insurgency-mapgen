@@ -360,10 +360,10 @@ def test_a_mark_fills_the_enemy_slot_of_a_teammate(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(level1memory, "MARK_RANGE", 1e6)
     skills = TeamSkills(callout_chance=0.0, callout_delay=0.0, callout_jitter=0.0, mark_chance=1.0)
     # The range is compiled in: neither an older program may play here, nor this one later.
-    level1recall.record.clear_cache()
+    level1recall.record.clear_cache()  # ty: ignore[missing-attribute]
     try:
         filled, _, ages = _slot_filled_after(skills)
     finally:
-        level1recall.record.clear_cache()
+        level1recall.record.clear_cache()  # ty: ignore[missing-attribute]
     assert (filled == 0).all()
     assert ages == pytest.approx([0.0] * len(ages))
