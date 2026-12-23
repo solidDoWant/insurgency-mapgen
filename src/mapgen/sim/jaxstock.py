@@ -256,8 +256,8 @@ BLOAT_FADE: Final = (0.4, 1.2)
 BLOAT_RANGE: Final = 700.0
 # A bot whose attack delay is over raises its sights at a target beyond the hip range of its gun, for `SIGHTS_HOLD`
 # seconds, once the target is within the angle of this cosine of its view. Farther away than this part of the longest
-# range of its gun it does not fire without them. A bot that attacks holds them up from the start
-# (`CINSBotAttackRifle::Update`), so this holds up only one that retreats.
+# range of its gun it does not fire without them, nearer it fires while they go up. A bot that attacks holds them up
+# from the start (`CINSBotAttackRifle::Update`). One that retreats has them down but for this.
 SIGHTS_HOLD: Final = 1.0
 SIGHTS_LOOK: Final = 0.9
 SIGHTS_PART: Final = 0.5
@@ -1391,7 +1391,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     wide = jnp.hypot(wide[:, 0], wide[:, 1] + kick)
     decides = aware & sees & (asks | ~scared) & (distance <= ranges[..., 2])
     decides &= now - since >= first_shot_delay(settings, distance, ranges) - _SLACK
-    raises = decides & (distance > ranges[..., 0]) & (~driven | (_cosine(_apart(look, straight)) > SIGHTS_LOOK))
+    raises = decides & (distance >= ranges[..., 0]) & (~driven | (_cosine(_apart(look, straight)) > SIGHTS_LOOK))
     good = (
         decides
         & (~scared | (distance <= SIGHTS_PART * ranges[..., 2]) | (now < state.aims_until - _SLACK))
@@ -2250,6 +2250,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         route_kind=jnp.where(runs, botpath.FASTEST, jnp.asarray(_ROUTES, jnp.int32)[mode]),
         aim_error=error,
         aim_path=path,
+        hip=scared & (now >= aim.aims_until - _SLACK),
         turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), *HEAD_SPEED)
         * arousal_factor(arousal, settings.turn_calm, settings.turn_middle, settings.turn_high),
         aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),

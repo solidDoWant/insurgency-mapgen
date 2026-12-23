@@ -864,6 +864,8 @@ class TeamOrders(NamedTuple):
     # P x `jaxmotor.HEAD_TICKS` x 2: how that changes within the step (`jaxmotor.IntentArrays.aim_path`). Only a
     # stock-bot policy sets it.
     aim_path: Any = None
+    # P: it keeps its sights down whatever it does (`jaxmotor.IntentArrays.hip`). Only a stock-bot policy sets it.
+    hip: Any = None
     # P: how fast the head turns at most, degrees a second (`mapgen.sim.jaxmotor.bot_head_limit`). Only a stock-bot
     # policy sets it; `None`: as fast as a person's.
     turn_rate: Any = None

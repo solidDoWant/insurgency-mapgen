@@ -938,6 +938,24 @@ def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun
     assert _first_shot(5.0, "smg") == _first_shot(5.0, "rifle_controlled_fire")
 
 
+def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> None:
+    gun = "rifle_controlled_fire"
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, attacks=gun)
+    _excited(bots, 10.0)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks=gun) for i in range(60)]
+    up = [not bool(c.hip[0]) for c in calls]
+    # They go up with its first shot, which this gun does not hold back at this distance.
+    assert up.index(True) == [bool(c.fire[0]) for c in calls].index(True) > 0
+
+
+def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET)
+    _excited(bots, 5.0)
+    assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)).hip[0]) for i in range(30))
+
+
 def test_the_attack_delay_starts_again_when_the_enemy_comes_back_into_view() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET)

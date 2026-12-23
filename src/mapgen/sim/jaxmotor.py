@@ -297,6 +297,9 @@ class IntentArrays(NamedTuple):
     # `HEAD_TICKS` x 2: where in each server tick of the step lies the point that a stock bot's head turns to, in
     # degrees of yaw and pitch from where it lies at the end. For an enemy only. `None` (no leaves): it stands still.
     aim_path: Any = None
+    # It keeps its sights down where the rule for scripted bots (`level0order.sights_wanted`) raises them: a stock bot
+    # that retreats and has not pressed its aim button. `None` (no leaves): the rule alone.
+    hip: Any = None
     # How fast a stock bot turns its head at most, degrees a second (`bot_head_limit`); 0 for a person. `None` (no
     # leaves): everybody is one.
     turn_rate: Any = None
