@@ -81,7 +81,7 @@ def hold(
     order with no utility). `counts` (R x L x K) are the explosives each bot carries, `on` the switch of each kind of
     `ALL_KINDS`."""
     old = {name: memory[f"utility.{team}.{name}"] for name in _STATE}
-    got = _hold(old, new, kind, area, jnp.asarray(tick, jnp.int32), counts, on)
+    got = _hold(old, new, kind, area, tick, counts, on)
     return {**memory, **{f"utility.{team}.{name}": value for name, value in got.items()}}
 
 
@@ -117,7 +117,7 @@ def watch(
     without explosives), `ids` the nav area id of each area row, `players` (L) the agent indices of the team, `areas`
     (R x L) the area id each of them stands in and `agents` the number of agents."""
     state = {name: memory[f"utility.{team}.{name}"] for name in _STATE}
-    done, failed = _watch(state, own, ids, players, areas, jnp.asarray(tick, jnp.int32), agents)
+    done, failed = _watch(state, own, ids, players, areas, tick, agents)
     return {**memory, f"utility.{team}.done": done, f"utility.{team}.failed": failed}
 
 

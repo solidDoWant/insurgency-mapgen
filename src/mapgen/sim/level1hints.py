@@ -130,7 +130,7 @@ def take(
     each round the enemies `alive`, the `pool` of lives, the reinforcement `countdown` in ticks and whether it is
     `running`, and `feed_deaths`, the enemy deaths the kill feed shows now."""
     state = {name: memory[f"hint.{name}"] for name in _STATE}
-    new = _take(state, jnp.asarray(tick, jnp.int32), receives, alive, pool, countdown, running, feed_deaths)
+    new = _take(state, tick, receives, alive, pool, countdown, running, feed_deaths)
     return {**memory, **{f"hint.{name}": value for name, value in new.items()}}
 
 
@@ -157,7 +157,7 @@ def _reading(s: Mapping[str, Any], tick: Any, deaths: Any) -> dict[str, Any]:
 
 def reading(memory: Mapping[str, Any], *, tick: Any, feed_deaths: Any) -> dict[str, Any]:
     """The inputs of the observation at `tick` (R x L), given the enemy deaths (R) the kill feed shows now."""
-    return _reading({name: memory[f"hint.{name}"] for name in _STATE}, jnp.asarray(tick, jnp.int32), feed_deaths)
+    return _reading({name: memory[f"hint.{name}"] for name in _STATE}, tick, feed_deaths)
 
 
 def silent(shape: tuple[int, ...]) -> dict[str, np.ndarray[Any, Any]]:

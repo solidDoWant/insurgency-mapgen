@@ -3477,6 +3477,8 @@ class Level1Env:
         """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
         ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.deadline`);
         NaN where the bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
+        if not self._utility_given:  # read after every step: without an order nothing comes from the device
+            return np.full((self.config.rounds, len(self._team_players(team))), np.nan)
         since = np.asarray(self.remembers[f"utility.{team}.since"])
         done = np.asarray(self.remembers[f"utility.{team}.done"])
         return np.where(done >= 0, (done - since).astype(np.float64) * TICK, np.nan)

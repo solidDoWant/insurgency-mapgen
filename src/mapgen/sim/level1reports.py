@@ -127,7 +127,7 @@ def send(memory: Mapping[str, Any], *, team: int, rules: Rules, tick: Any, core:
     pickup that changed its kit. `core` holds `respawns`, `night_vision_gear` and, where the stage has them,
     `explosive_count`, `kit_row` and `resupplied`; `gun` the engagement's gun lists (read with kits)."""
     state = {name: memory[f"kit.{team}.{name}"] for name in _STATE}
-    new = _send(state, rules, jnp.asarray(tick, jnp.int32), core, gun)
+    new = _send(state, rules, tick, core, gun)
     return {**memory, **{f"kit.{team}.{name}": new[name] for name in _STATE if name != "lost"}}
 
 
@@ -147,7 +147,7 @@ def reading(memory: Mapping[str, Any], *, team: int, tick: Any) -> dict[str, Any
     """`ally_known` and `ally_report_age` (R x L x L) at `tick`: whether a teammate's report has reached the team, and
     its age in seconds. A bot's own row stays unknown."""
     names = ("sent", "when", "sent_at")
-    return _reading(*(memory[f"kit.{team}.{name}"] for name in names), jnp.asarray(tick, jnp.int32))
+    return _reading(*(memory[f"kit.{team}.{name}"] for name in names), tick)
 
 
 __all__ = ["NEVER", "SHARE_TICKS", "Rules", "reading", "send", "setup"]
