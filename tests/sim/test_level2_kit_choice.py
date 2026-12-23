@@ -10,9 +10,11 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_device, kit_draw, kit_table, level2exam
+from mapgen.sim import kit_catalogue, kit_device, kit_draw, kit_table, level2exam, weapon_stats
 from mapgen.sim.explosive_use import ALL_KINDS
-from mapgen.sim.jaxbatch import _device_inputs
+from mapgen.sim.jaxbatch import JaxEngagement, _device_inputs
+from mapgen.sim.kit_draw import DrawnGun
+from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level2commanders import SECOND_TICKS, play_whole
 from mapgen.sim.level2env import (
     KIT_STAGE,
@@ -155,6 +157,78 @@ def test_a_chosen_kit_is_worn_from_the_start_then_after_a_death_and_at_a_resuppl
     env.tick()
     env.tick()
     assert _worn(env, 1) == ([gun], {"launcher": 1})
+
+
+def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
+    """A gun of the class of `_names` with a foregrip and an optic that change its recoil and its zoom."""
+    shop = env.shop
+    assert shop is not None
+    guns = kit_catalogue.Guns(shop)
+    klass = _names()[0]
+    doc = shop.pool.stats
+    columns = list(weapon_stats.LAYOUT)
+    recoil = [i for i, c in enumerate(columns) if c.startswith("recoil_")]
+    zoom = columns.index("aimed_zoom")
+    for g, name in enumerate(guns.names):
+        if not np.asarray(shop.items.legal[klass])[shop.names.index(name)]:
+            continue
+        bare = weapon_stats.vector(doc, name, ())
+        for chosen in guns.sets(g, ("underbarrel", "optics")):
+            fitted = guns.part(chosen, ("underbarrel", "optics"))
+            may = np.asarray(shop.items.upgrade_legal[klass])
+            if len(fitted) != 2 or not all(may[shop.upgrades.index(u)] for u in fitted):
+                continue
+            vector = weapon_stats.vector(doc, name, fitted)
+            if (vector[recoil] != bare[recoil]).any() and vector[zoom] != bare[zoom]:
+                return name, (fitted[0], fitted[1])
+    raise AssertionError("no gun of the class takes a foregrip and an optic")
+
+
+def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> None:
+    """A catalogue row has no underbarrel and no optics. Scripted bots read neither: what differs between the same gun
+    with and without them is the weight and what the commander reads, and both come from the kit of the bot."""
+    env = _env(replace(CONFIG, kit_budget=1000))
+    shop = env.shop
+    assert shop is not None
+    klass = _names()[0]
+    gun, fitted = _fitted_gun(env)
+    bare, full = _policy(env, gun), _policy(env, gun, *fitted)
+
+    def kits(request: Any) -> Any:
+        one, two = full(request), bare(request)
+        first = np.arange(PLAYERS)[None] == 0
+        return two._replace(choices=np.where(first[..., None], np.asarray(one.choices), np.asarray(two.choices)))
+
+    env._choose_kits("attack", KitCommander(lambda _: env.standing_orders(), kits))
+    env.step(KitCommander(lambda _: env.standing_orders(), kits))
+    state = env.batch.state
+    with_both, without = (int(np.asarray(state["gun_row"])[0, p]) for p in (0, 1))
+
+    # What the theater names: the recoil and the zoom of the commander's block, and the weight.
+    doc = shop.pool.stats
+    blocks = np.asarray(state["kit_block"])[0]
+    for player, upgrades in ((0, fitted), (1, ())):
+        vector = np.where(
+            np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True)),
+            weapon_stats.vector(doc, gun, upgrades),
+            0.0,
+        ).astype(np.float32)
+        np.testing.assert_array_equal(blocks[player], weapon_stats.kit_block(vector, None, None))
+    assert (blocks[0] != blocks[1]).any()
+    weight = np.asarray(state["kit_weight"])[0]
+    reads = kit_table.theater_reads.load()["upgrade_weights"]
+    assert weight[0] - weight[1] == sum(float(reads[u]["value"]) for u in fitted if u in reads) > 0
+
+    # What plays: one row for both, and it is the gun that a drawn kit with these upgrades plays without kit choice.
+    assert with_both == without
+    assert kit_table._played(shop.pool, DrawnGun(gun, fitted), 0) == kit_table._played(shop.pool, DrawnGun(gun), 0)
+    engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
+    assert engagement.gun_names[with_both] == gun
+    # No scripted bot that stands for a player has a recoil that reads the gun: only the server's bots punch.
+    assert engagement._recoils is None
+    motor = next(h for h in env.batch.hooks if isinstance(h, Level0Hook))
+    assert motor.recoil_tables is None
+    assert motor.gun_vectors is None
 
 
 def _same(one: Any, two: Any) -> None:
