@@ -437,27 +437,28 @@ def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
 
 
 def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
-    # Round 0 plays an RPG-7 and round 1 an AT4: the same shot, at the same area.
+    # One round each for the RPG-7, the AT4 and the LAW: the same shot, at the same area.
     held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
     bare = DrawnKit(RIFLEMAN, "security")
-    kits = table(POOL, [*held, bare], np.array([[[0], [2]], [[1], [2]]]), np.zeros((2, 2)))
-    assert kits.launchers.tolist() == [0, 1, 0]
+    kits = table(POOL, [*held, bare], np.array([[[0], [3]], [[1], [3]], [[2], [3]]]), np.zeros((3, 2)))
+    assert kits.launchers.tolist() == [0, 1, 2, 0]
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     hook = _hook(
         "jax",
         _tables(sim),
         [{}, {}],
-        [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(2)],
+        [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(3)],
         features=ALL_ON,
         definitions=ROCKET,
     )
     batch = new_batch(
-        "jax", sim, agents, seed=1, rounds=2, time_limit=30.0, hooks=(JaxKits(kits), hook), ends_on_arrival=False
+        "jax", sim, agents, seed=1, rounds=3, time_limit=30.0, hooks=(JaxKits(kits), hook), ends_on_arrival=False
     )
     for _ in range(12):
         batch.step()
     speeds = np.asarray(batch.hook_state[1]["launch_speed"])[:, 0]
-    tops = [load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in KIT_LAUNCHERS]
-    assert tops == [2600, 3500]
+    # The LAW fires the AT4's rocket (theater: ``rocket_at4``), not the RPG-7's.
+    tops = [2600, 3500, 3500]
+    assert [load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in KIT_LAUNCHERS[:2]] == tops[:2]
     np.testing.assert_allclose(speeds, tops, rtol=1e-3)

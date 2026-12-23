@@ -180,17 +180,25 @@ def test_the_hands_go_through_the_measured_times_of_the_launcher() -> None:
 def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
     times = level0launcher.kit_times()
     hands = level0launcher.step(
-        level0launcher.fresh((2,)),
+        level0launcher.fresh((3,)),
         times,
-        wants=jnp.array([True, True]),
-        held=jnp.array([1, 1]),
-        free=jnp.array([True, True]),
+        wants=jnp.array([True] * 3),
+        held=jnp.array([1] * 3),
+        free=jnp.array([True] * 3),
         now=jnp.float32(0.0),
-        holster=jnp.array([0.5, 0.5]),
+        holster=jnp.array([0.5] * 3),
     )
     alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
     assert alone[0] != alone[1]
     np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
+
+
+def test_a_law_is_taken_out_and_put_away_in_the_times_of_its_own_view_model() -> None:
+    times = level0launcher.times_of("weapon_law")
+    assert times == level0launcher.Times(1.0468, 1.0, 1.2903, 0.0)
+    assert tuple(float(column[KIT_LAUNCHERS.index("weapon_law")]) for column in level0launcher.kit_times()) == (
+        pytest.approx(tuple(times))
+    )
 
 
 class _Pressed(NamedTuple):
