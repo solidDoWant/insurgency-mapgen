@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -835,6 +836,24 @@ def test_a_scared_bot_stays_in_cover_and_attacks_again_once_it_calmed_down() -> 
     _excited(bots, 5.0)
     bots.call(QUIET + 0.3, attacker=4, seen_by=(0,))
     assert (bool(bots.state.scared[0]), bool(bots.state.attacks[0])) == (False, True)
+
+
+def test_a_chase_under_way_goes_on_when_the_bot_gets_too_aroused() -> None:
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET, attacker=4, seen_by=(0,))
+    lost = QUIET + CHASE_AFTER + 0.1
+    assert int(bots.call(lost, attacker=4).move_area[0]) == 4
+    _excited(bots, 10.0)
+    assert int(bots.call(lost + 0.1, attacker=4).move_area[0]) == 4
+    # The chase ends with the sight of its enemy, and the fight asks about the arousal again.
+    assert int(bots.call(lost + 0.2, attacker=4, seen_by=(0,)).move_area[0]) == 1
+    assert bool(bots.state.scared[0])
+    # One that was too aroused before the time of the chase stays in cover.
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET)
+    _excited(bots, 10.0)
+    bots.call(QUIET + 0.1, attacker=4, seen_by=(0,))
+    assert int(bots.call(lost + 0.2, attacker=4).move_area[0]) == 1
 
 
 def test_a_scared_bot_decides_about_its_fire_only_when_it_asks_for_its_look() -> None:
@@ -1929,6 +1948,78 @@ def test_a_stock_bot_walks_the_nav_way_round_and_never_an_inferred_link(stock_bo
         before = now
     assert ((1, 3) in steps) is stock_bots
     assert ((1, 2) in steps and (2, 3) in steps) or stock_bots
+
+
+def _cover_map() -> SimMap:
+    """The defender spawns in area 1, in sight of the attacker in area 3. The one hiding spot is in area 2, 300 units
+    the other way, where the attacker sees nobody. No way leads the attacker out of its area."""
+    places, half = {2: -300.0, 1: 0.0, 3: 1000.0}, {2: 100.0, 1: 200.0, 3: 800.0}
+    areas = tuple(
+        SimArea(
+            i,
+            (x, 0.0, 0.0),
+            0,
+            tuple((x + a * half[i], b * 40.0, 0.0) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))),
+            None,
+            hiding_spots=((x, 0.0, 0.0),) if i == 2 else (),
+        )
+        for i, x in places.items()
+    )
+    edges = [
+        SimEdge(a, b, abs(places[a] - places[b]), abs(places[a] - places[b]) / RUN_SPEED, "walk")
+        for a, b in ((1, 2), (2, 1), (1, 3))
+    ]
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (0.0, 0.0, 0.0), (1,)),
+        SimZone("a", ATTACK, ((places[3], 0.0, 0.0),), (3,)),
+        SimZone("d", DEFEND, ((0.0, 0.0, 0.0),), (1,)),
+    )
+    sees = {1: [2, 3], 2: [1], 3: [1]}
+    return with_rays_like_nav(
+        SimMap("cover", ATTACK, areas, tuple(edges), visibility_matrix(list(places), sees), (stage,))
+    )
+
+
+def test_a_scared_bot_arrives_at_a_free_spot_stays_there_and_leaves_once_it_is_calm() -> None:
+    agents = [AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((1,),))]
+
+    def walk(level: float) -> tuple[Any, Callable[[float, int], tuple[Any, Any]]]:
+        """A round whose bot keeps this arousal, and a function that sets another one and plays on."""
+        policies = stock_policies(_cover_map(), attackers=ATTACK, defenders=DEFEND)
+        batch = JaxBatch(_cover_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(policies,), ends_on_arrival=False)
+        batch.step()
+        names = {n: f"state.{DEFEND}.{StockState._fields.index(n)}" for n in ("arousal", "aroused_at", "attacks")}
+
+        def play(arousal: float, ticks: int) -> tuple[Any, Any]:
+            state = batch.hook_state[0]
+            state[names["arousal"]] = np.full((1, 1), arousal, np.float32)
+            state[names["aroused_at"]] = np.full((1, 1), np.inf, np.float32)
+            state[names["attacks"]] = np.zeros((1, 1), bool)
+            areas, places = [], []
+            for _ in range(ticks):
+                batch.step()
+                areas.append(int(batch.area_ids[0, 1]))
+                places.append(float(np.asarray(batch.positions)[0, 1, 0]))
+            return np.asarray(areas), np.asarray(places)
+
+        return play(level, 100), play
+
+    (areas, places), play = walk(9.0)
+    arrival = int((areas == 2).argmax())
+    # The border of the spot's area is 200 units away: about a second at a run.
+    assert 0 < arrival <= 15
+    assert (areas[arrival:] == 2).all()
+    # It goes on to the spot and stands there, for longer than the time of one way.
+    assert np.abs(places[30:] + 300.0).max() < 48.0
+    areas, places = play(9.0, int(jaxstock.COVER_FOR / TICK) + 20)
+    assert (areas == 2).all()
+    assert np.abs(places + 300.0).max() < 48.0
+    areas, _ = play(0.0, 80)
+    assert areas[-1] != 2
+    # A calm bot doesn't go there.
+    (areas, _), _ = walk(5.0)
+    assert (areas != 2).all()
 
 
 def _long_map() -> SimMap:

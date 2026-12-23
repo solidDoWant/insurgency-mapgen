@@ -317,11 +317,11 @@ LOOK_SETTLES: Final = 0.3
 LOOK_ASKED: Final = 18.0 / 64.0
 # The cosine of the angle to its point below which a head counts as on it.
 LOOK_ON: Final = 0.98
-# A bot in a fight whose arousal is at least `SCARED` goes to cover instead of attacking (`CINSBotCombat::Update`). An
-# attack under way goes on. On the way it looks at an enemy that it sees, with a longer look, and only in that moment
-# does it decide whether it fires. A timer of 0.25 s holds both, so with a think every 6th tick it is every 18th tick
-# again (`CINSBotRetreatToCover::Update`). A bot that attacks decides in each of its updates
-# (`CINSBotAttackInPlace::Update`).
+# A bot in a fight whose arousal is at least `SCARED` goes to cover instead of attacking (`CINSBotCombat::Update`). What
+# runs above the fight goes on: an attack, a chase (`CINSBotPursue::Update`), the fire at a lost enemy's place. On the
+# way it looks at an enemy that it sees, with a longer look, and only in that moment does it decide whether it fires. A
+# timer of 0.25 s holds both, so with a think every 6th tick it is every 18th tick again
+# (`CINSBotRetreatToCover::Update`). A bot that attacks decides in each of its updates (`CINSBotAttackInPlace::Update`).
 SCARED: Final = 8.0
 SCARED_LOOK_LASTS: Final = 1.0
 # The head turns at most this many degrees a second in a fight and out of one, times the factor of its arousal
@@ -1727,12 +1727,16 @@ def _scared(  # noqa: PLR0917 - the pieces of one call
     enemy_at: Any,
 ) -> tuple[Any, Any, Any, Any]:
     """Which bots attack, which are too aroused for that and retreat, and where those go (P, -1 for nowhere) until
-    when. `keeps`: an attack under way still has its enemy."""
+    when. `keeps`: an attack under way still has its enemy. A chase and the fire at a lost enemy's place go on, too:
+    the fight asks about the arousal only when nothing runs above it."""
     now = obs.time
     going = state.scared & obs.alive & obs.active & (state.cover >= 0)
     going &= (obs.nav_area != state.cover) & (now < state.cover_until - _SLACK)
     attacks = fights & state.attacks & keeps
-    afraid = fights & ~attacks & ~going & (arousal >= SCARED)
+    chased = (state.mode == COMBAT) & (state.time - state.last_seen >= CHASE_AFTER - _SLACK)
+    chased &= jnp.isneginf(state.cover_until) & state.was_alive
+    under_way = ~state.scared & ~sees & (chased | (now < state.suppress_until - _SLACK))
+    afraid = fights & ~attacks & ~going & ~under_way & (arousal >= SCARED)
     # A bot that arrived asks again: the nearest cover is then where it is, unless the enemy can see that by now.
     spot = jnp.where(going, state.cover, jnp.where(afraid, _hiding_spot(tables, obs, enemy_at), -1))
     until = jnp.where(going, state.cover_until, jnp.where(spot >= 0, now + COVER_FOR, -jnp.inf))
@@ -2140,7 +2144,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         # A bot that throws stops where it stands.
         throws = live & (now < nades.throw_at + THROW_SECONDS)
         stands, fires, target = stands | throws, fires & ~throws, jnp.where(throws, -1, target)
-    reload, cover, until = scripted_reload(obs, share=0.0), state.cover, state.cover_until
+    reload = scripted_reload(obs, share=0.0)
+    cover, until = jnp.full(count, -1, jnp.int32), jnp.full(count, -jnp.inf, jnp.float32)
     seen_target = jnp.where(sees & aware, nearest, -1)
     hides = settled & (mode != GUARD)
     posture = _postures(
