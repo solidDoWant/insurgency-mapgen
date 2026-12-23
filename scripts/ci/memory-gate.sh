@@ -296,10 +296,27 @@ if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request
 	[ "$pr" -le 0 ] || mine=$pr
 fi
 mysecs=${MEMORY_EXPECTED_SECONDS:-$(expected_seconds "$label")}
-# The stages that the last full run did not reach before its time limit go first (tests/ci/sim_due.py).
-if grep -qxF -- "$label" "${CI_SHARED_DIR:-/nonexistent}/first-stages" 2>/dev/null; then
-	mysecs=$((mysecs * 100))
+# The daily stages of this run (tests/ci/sim_due.py names them) start only when no other stage waits, in the order of the
+# file, and none starts any more PART_START_SECONDS after the first one did. One that did not start is
+# reported as skipped: ci-stages does that for a failed stage with a file `STAGE.ended-early` beside its table file.
+part_file=${CI_SHARED_DIR:-/nonexistent}/part-stages
+part_seconds=${PART_START_SECONDS:-2400}
+in_part=
+settle=${MEMORY_GATE_SETTLE:-3}
+planned=$mysecs
+place=$(grep -nxF -- "$label" "$part_file" 2>/dev/null | cut -d: -f1)
+if [ -n "$place" ]; then
+	in_part=1
+	settle=${MEMORY_GATE_SETTLE:-30} # until the containers of the other stages have started
+	mysecs=$((-place * 1000000 / mine)) # behind every other stage, which would wait for this one otherwise
 fi
+others_wait() {
+	local name
+	while read -r _ _ name; do
+		[ -z "$name" ] || grep -qxF -- "$name" "$part_file" || return 0
+	done < <(live wait)
+	return 1
+}
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
 stale=${MEMORY_GATE_STALE:-60}
 poll=${MEMORY_GATE_POLL:-2}
@@ -348,7 +365,7 @@ take_lock() {
 }
 
 # Give the other stages a moment to register, so the order really holds.
-[ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || sleep "${MEMORY_GATE_SETTLE:-3}"
+[ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || sleep "$settle"
 # A waiting stage's file holds its MiB and its expected seconds.
 echo "$mine $mysecs" >"$dir/wait.$label"
 started=$SECONDS
@@ -358,6 +375,22 @@ while true; do
 	if ! take_lock; then
 		echo "::: memory gate: $label starts ungated: the gate directory $dir is gone" >&2
 		break
+	fi
+	if [ -n "$in_part" ]; then
+		if [ -f "$dir/part-started" ] && [ $(($(date +%s) - $(cat "$dir/part-started"))) -ge "$part_seconds" ]; then
+			rmdir "$lock" 2>/dev/null
+			rm -f "$dir/wait.$label"
+			note="not started: the daily stages of this run had used their $((part_seconds / 60)) minutes; a later run plays it"
+			echo "::: memory gate: $label $note" >&2
+			[ -z "${STAGE_TABLE_FILE:-}" ] || echo "$note" >"${STAGE_TABLE_FILE%.table}.ended-early"
+			exit 75
+		fi
+		if others_wait; then
+			touch "$dir/wait.$label"
+			rmdir "$lock" 2>/dev/null
+			sleep "$poll"
+			continue
+		fi
 	fi
 	running_list=$(live run)
 	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
@@ -377,6 +410,7 @@ while true; do
 	if [ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || { [ "$ahead" -eq 0 ] &&
 		{ [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; }; then
 		echo "$mine" >"$dir/run.$label"
+		[ -z "$in_part" ] || [ -f "$dir/part-started" ] || date +%s >"$dir/part-started"
 		rm -f "$dir/wait.$label"
 		rmdir "$lock"
 		break
@@ -391,7 +425,7 @@ while true; do
 done
 # The seconds spent waiting, for the stage's table line (MEMORY_GATE_WAITED_FILE), so a slow stage can be told from a queued one.
 [ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
-echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running ${running:-0} MiB, waited $((SECONDS - started)) s, planned run $mysecs s" >&2
+echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running ${running:-0} MiB, waited $((SECONDS - started)) s, planned run $planned s" >&2
 
 # The stage's own limit. ci-stages names the container `stage-LABEL` and sets STAGE_TABLE_FILE to a file `LABEL.table`,
 # so a gate that runs anywhere else touches no container. The name must match: every stage reaches the same dockerd, and

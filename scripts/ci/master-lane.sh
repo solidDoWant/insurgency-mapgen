@@ -31,6 +31,8 @@ api=${MASTER_LANE_API:-https://api.github.com}
 reason=
 base=
 decide() {
+  # A daily stage that this run chose (tests/ci/sim_due.py) plays all its tests: it is there because it is due or red.
+  if grep -qxF -- "$stage" "${CI_SHARED_DIR:-/nonexistent}/part-stages" 2>/dev/null; then reason="its turn of the daily stages"; return 1; fi
   if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
     # Several stages fetch at once in one source tree; the lock lets one do it. The CI image has no flock(1)
     # or curl, so the lock and the API call come from Python.

@@ -27,7 +27,7 @@ class PushRuns:
         return getattr(self._port, name)
 
     def commit_check_runs(self, sha):
-        runs = self._port.commit_check_runs(sha)
+        runs = [r for r in self._port.commit_check_runs(sha) if r["name"] not in master_guard.SUM_STAGES]
         shown = [r for r in runs if not SIM_STAGE.match(r["name"])]
         for i, push in enumerate(shown):
             if push["name"] != master_guard.PUSH_CHECK or push.get("status") != "completed" or not failed(push):

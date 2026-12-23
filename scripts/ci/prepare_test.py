@@ -90,7 +90,9 @@ class Prepare(unittest.TestCase):
             self.assertTrue((shared / "venv.ready").is_file())
             self.assertEqual((shared / "plan" / "sim").read_text(), "tests/sim/test_a.py\n")
             skipped = [line.split(" ", 1) for line in (shared / "skip").read_text().splitlines()]
-            self.assertEqual(sorted(stage for stage, _ in skipped), ["perf", "scripts", "sim-2", "solve"])
+            self.assertEqual(
+                sorted(stage for stage, _ in skipped), ["daily", "perf", "quick", "scripts", "sim-2", "solve"]
+            )
             self.assertIn("sim-2 skipped: no test of it reaches the changed files", dict(skipped)["sim-2"])
 
     def test_a_pull_request_that_reaches_a_script_test_starts_the_scripts_stage(self) -> None:
@@ -98,7 +100,7 @@ class Prepare(unittest.TestCase):
         with tmp:
             self.assertEqual(result.returncode, 0, result.stderr)
             skipped = [line.split(" ", 1)[0] for line in (shared / "skip").read_text().splitlines()]
-            self.assertEqual(skipped, ["perf"])
+            self.assertEqual(skipped, ["perf", "quick", "daily"])
 
     def test_a_push_builds_the_environment_and_plans_nothing(self) -> None:
         result, shared, tmp = run("push")

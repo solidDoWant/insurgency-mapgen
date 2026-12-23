@@ -37,6 +37,13 @@ class PushRunsTest(unittest.TestCase):
             self.assertEqual(verdict["kind"], "success", name)
             self.assertIn(f"`stage: {name}`: `{TEST}`", reports["r1"])
 
+    def test_the_two_results_of_a_run_count_for_nothing_of_their_own(self):
+        red = f"FAILED {TEST} - x"
+        stages = [("lint", "success"), ("sim-9", "failure", red), ("daily", "failure", red), ("quick", "success")]
+        verdict, reports = self.judge(*stages)
+        self.assertEqual(verdict["kind"], "success")
+        self.assertNotIn("stage: daily", reports["r1"])
+
     def test_another_failed_stage_still_counts(self):
         unit = "tests/ci/test_y.py::test_two"
         verdict, reports = self.judge(

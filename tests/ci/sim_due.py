@@ -1,18 +1,22 @@
-"""Whether a push run is a quick one, or the full run of the day.
+"""Which daily stages a push run plays after its quick stages: one part of the day's set.
 
     python3 -m tests.ci.sim_due      (a `skip` line of ci.yaml's prepare command for each stage left out)
 
 Every push to master runs `lint`, `unit` and the quick simulator groups (tests/ci/quick_tests.txt). The daily stages
-(the other simulator groups, the slow and pipeline groups, `perf`) take hours and master has one push slot, so a push
-run plays them only when the last full run started over MAX_AGE_S ago. That run tests every merge since then, and
-refills the golden cache (the saved JAX compiles), which all runs start from. Nothing cancels it: later push runs wait.
+(the other simulator groups, the slow and pipeline groups, `perf`) take hours and master has one push slot, so each
+push run plays a part of them that is planned at PART_SECONDS. A daily stage is due when a change touched it, when its
+last result is a failure, or when it has no result in the last MAX_AGE_S. Changed and failed stages get at most half of
+the part before the oldest ones get their turn, so that a stage that stays red cannot keep the others out.
 `SIM_STAGES_PERIODIC: "1"` in ci.yaml turns this on; without it every push run runs every stage.
 
-When the last full run started comes from the check runs of master's commits. One that was stopped at its time limit
-counts too: without that a run that never fits its limit would start again at each merge and no quick run would get
-the slot. The stages that it did not reach go first in the next full run (`$CI_SHARED_DIR/first-stages`, which
-scripts/ci/memory-gate.sh reads). A run that died early does not count. When GitHub or git does not answer, the run is
-a quick one: it still gives its result in time, and the next push asks again.
+A change touches a stage when a test file of it changed, imports a changed file itself, names a changed data file, or
+stands beside the changed file in tests/ci/must_tests.txt. (Through other modules nearly every simulator test reaches
+nearly every change, which would choose nothing.) A stage counts as touched until it has run, for two runs at most.
+
+The results come from the check runs of master's commits, and the changed files from GitHub's comparison of two
+commits, because CI clones only one. The part goes to `$CI_SHARED_DIR/part-stages`, which scripts/ci/memory-gate.sh and
+scripts/ci/master-lane.sh read. When GitHub does not answer, the run plays only the quick stages, and its `daily`
+stage fails (scripts/ci/run-result.py), so that a lasting fault is seen.
 Only the standard library: this runs before any environment exists.
 """
 
@@ -23,24 +27,49 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from tests.ci import quick_plan, sim_groups
 from tests.ci import select_tests as st
-from tests.ci import sim_groups
 
 SWITCH = "SIM_STAGES_PERIODIC"
-REASON = "not tested in this run: the full run of the day tests these"
+REASON = "not tested in this run: each push run tests a part of the daily stages"
 API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
+MUST_FILE = "tests/ci/must_tests.txt"
 MAX_AGE_S = 24 * 3600
-# A full run starts at most this long after its commit was merged: it waits behind the run that holds the push slot.
+PART_SECONDS = 30 * 60
+# A run starts at most this long after its commit was merged: it waits behind the run that holds the push slot.
 MAX_WAIT_S = 8 * 3600
 MAX_PAGES = 5
-# A full run that went on for this long counts, however many of its stages it reached.
-LONG_RUN_S = 3600
+# When the files were last shared out over the groups again. A stage's result from before that is about other files, so
+# it does not count. Set it when `make refresh-stage-tables` has moved files, or when QUICK_FILE or the number of
+# groups changes.
+GROUPS_SINCE = "2026-12-23T05:54:00Z"
+# A test file that must_tests.txt names for a changed file counts as much as this many that only import it.
+MUST_WEIGHT = 10
+
+Runs = list[dict[str, Any]]
+
+
+@dataclass
+class Result:
+    """The newest result of a stage."""
+
+    age: float  # seconds since it ended
+    passed: bool
+    run: int  # 0 for the newest commit with a run, 1 for the one before it, ...
+
+
+@dataclass
+class History:
+    last: dict[str, Result] = field(default_factory=dict)
+    # The commits whose quick stages ran, newest first.
+    played: list[str] = field(default_factory=list)
 
 
 def stages() -> list[str]:
@@ -59,9 +88,9 @@ def ask(path: str) -> Any:
 
 
 def newest_commits(head: str, now: float) -> list[str]:
-    """`head` and the commits before it that a full run of the last day can have tested, newest first. From GitHub,
-    because CI clones only one commit."""
-    since = datetime.fromtimestamp(now - MAX_AGE_S - MAX_WAIT_S, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """`head` and the commits before it that a run of the last day can have tested, newest first."""
+    oldest = max(now - MAX_AGE_S - MAX_WAIT_S, _time(GROUPS_SINCE))
+    since = datetime.fromtimestamp(oldest, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     found: list[str] = []
     for page in range(1, MAX_PAGES + 1):
         query = urllib.parse.urlencode({"sha": head, "since": since, "per_page": 100, "page": page})
@@ -72,69 +101,145 @@ def newest_commits(head: str, now: float) -> list[str]:
     return found
 
 
-def check_runs(sha: str) -> list[dict[str, Any]]:
+def check_runs(sha: str) -> Runs:
     return ask(f"commits/{sha}/check-runs?per_page=100")["check_runs"]
+
+
+def changed_files(base: str, head: str) -> list[str]:
+    """The files that differ between two commits (GitHub names at most 300)."""
+    return [f["filename"] for f in ask(f"compare/{base}...{head}")["files"]]
 
 
 def _time(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
-def full_run(runs: list[dict[str, Any]], names: list[str]) -> tuple[float, list[str]] | None:
-    """When the full run of a commit started, and the stages it did not reach. None when it had none, or one that died
-    early."""
-    wanted = {f"stage: {name}" for name in names}
-    # A stage that never ended is reported without its times, so GitHub gives it no duration.
-    ran = {
-        r["name"]: (_time(r["started_at"]), _time(r["completed_at"]))
-        for r in runs
-        if r["name"] in wanted
-        and r.get("conclusion") in ("success", "failure")
-        and r.get("started_at")
-        and r.get("completed_at")
-        and _time(r["completed_at"]) > _time(r["started_at"])
-    }
-    if not ran:
-        return None
-    start, end = min(s for s, _ in ran.values()), max(e for _, e in ran.values())
-    if 2 * len(ran) < len(wanted) and end - start < LONG_RUN_S:
-        return None
-    return start, [name for name in names if f"stage: {name}" not in ran]
+def ended_stages(runs: Runs) -> dict[str, tuple[float, bool]]:
+    """When each stage of a commit ended, and whether it passed. A stage that was skipped, or that never ended (it is
+    reported without its times, so GitHub gives it no duration), is left out."""
+    found: dict[str, tuple[float, bool]] = {}
+    for r in sorted(runs, key=lambda r: r.get("id") or 0):
+        name = r["name"].removeprefix("stage: ")
+        if name == r["name"] or r.get("conclusion") not in ("success", "failure"):
+            continue
+        if not r.get("started_at") or not r.get("completed_at"):
+            continue
+        if max(_time(r["started_at"]), _time(GROUPS_SINCE)) < _time(r["completed_at"]):
+            found[name] = (_time(r["completed_at"]), r["conclusion"] == "success")
+    return found
 
 
-def decide(
-    commits: Iterable[str], names: list[str], now: float, read: Callable[[str], list[dict[str, Any]]] = check_runs
-) -> tuple[bool, str, list[str]]:
-    """Whether this is the full run of the day, why, and the stages that the last one did not reach. `commits` is
-    newest first."""
+def read_history(
+    commits: Iterable[str], names: list[str], now: float, read: Callable[[str], Runs] = check_runs
+) -> History:
+    """The newest result of each daily stage. `commits` is newest first."""
     commits = list(commits)
+    history = History()
     with ThreadPoolExecutor(8) as pool:
         for i in range(0, len(commits), 8):
             for sha, runs in zip(commits[i : i + 8], pool.map(read, commits[i : i + 8]), strict=True):
-                if (last := full_run(runs, names)) is not None:
-                    age = now - last[0]
-                    return age > MAX_AGE_S, f"the last full run started {age / 3600:.1f} h ago, on {sha[:10]}", last[1]
-    return True, f"no full run on the last {len(commits)} commits", []
+                ended = ended_stages(runs)
+                if "unit" not in ended:
+                    continue
+                history.played.append(sha)
+                for name in names:
+                    if name in ended and name not in history.last:
+                        end, passed = ended[name]
+                        history.last[name] = Result(now - end, passed, len(history.played) - 1)
+            if len(history.last) == len(names) and len(history.played) >= 2:
+                break
+    return history
+
+
+def must_tests(root: Path = sim_groups.ROOT) -> dict[str, set[str]]:
+    """The test files that must run after a change of a source file."""
+    found: dict[str, set[str]] = {}
+    for line in (root / MUST_FILE).read_text().splitlines():
+        source, *tests = line.split("#", 1)[0].split() or [""]
+        if source:
+            found.setdefault(source, set()).update(tests)
+    return found
+
+
+def touched(changed: list[str], names: list[str]) -> dict[str, int]:
+    """How strongly each stage is touched by these changed files; a stage that is not touched is left out."""
+    must = must_tests()
+    weight = dict.fromkeys(st.own_and_importing_tests(changed), 1)
+    for source in changed:
+        for test in must.get(source, ()):
+            weight[test] = MUST_WEIGHT
+    found: dict[str, int] = {}
+    for test, value in weight.items():
+        stage = st.file_stage(test)
+        if stage in names:
+            found[stage] = found.get(stage, 0) + value
+    return found
+
+
+def recently_touched(
+    history: History, names: list[str], head: str, changes: Callable[[str, str], list[str]]
+) -> dict[str, int]:
+    """The stages that a change touched since the last run, or since the run before it if they have not run since."""
+    found: dict[str, int] = {}
+    for number, base in enumerate(history.played[:2]):
+        if base == head:
+            continue
+        for name, value in touched(changes(base, head), names).items():
+            last = history.last.get(name)
+            if last is None or last.run >= number:
+                found[name] = max(found.get(name, 0), value)
+    return found
+
+
+def choose(history: History, touch: Mapping[str, int], plans: Mapping[str, tuple[int, float]]) -> list[str]:
+    """The part of this run: the daily stages it plays, the most important first."""
+    changed = sorted(touch, key=lambda n: (-touch[n], n))
+    red = [n for n in plans if n in history.last and not history.last[n].passed and n not in touch]
+    red.sort(key=lambda n: -history.last[n].age)
+    old = [n for n in plans if n not in history.last or history.last[n].age > MAX_AGE_S]
+    old.sort(key=lambda n: -history.last[n].age if n in history.last else float("-inf"))
+    part: dict[str, tuple[int, float]] = {}
+
+    def take(waiting: list[str], limit: float) -> None:
+        for name in waiting:
+            if name in part:
+                continue
+            # One stage always fits: some take longer than a part.
+            if not part or quick_plan.play({**part, name: plans[name]}) <= limit:
+                part[name] = plans[name]
+
+    take([*changed, *red], PART_SECONDS / 2 if old else PART_SECONDS)
+    take(old, PART_SECONDS)
+    take([*changed, *red], PART_SECONDS)
+    return list(part)
 
 
 def main() -> None:
     if os.environ.get(SWITCH) != "1":
         return
     names = stages()
-    unreached: list[str] = []
+    part: list[str] = []
+    known = True
     try:
         head = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         now = time.time()
-        full, why, unreached = decide(newest_commits(head, now), names, now)
+        history = read_history(newest_commits(head, now), names, now)
+        touch = recently_touched(history, names, head, changed_files)
+        part = choose(history, touch, quick_plan.daily_stages(names))
+        due = sum(n not in history.last or history.last[n].age > MAX_AGE_S for n in names)
+        red = sum(not r.passed for r in history.last.values())
+        why = f"{due} of {len(names)} have no result of the last day, {red} are red, a change touched {len(touch)}"
     except Exception as e:
-        full, why = False, f"cannot tell when the last full run was: {type(e).__name__}: {e}"
-    print(f"prepare: this is {'the full run of the day' if full else 'a quick run'} ({why})", file=sys.stderr)
-    if not full:
-        for name in names:
+        known = False
+        why = f"no part, because their results are unknown: {type(e).__name__}: {e}"
+    print(f"prepare: daily stages: {why}; this run plays {' '.join(part) or 'none'}", file=sys.stderr)
+    if part and os.environ.get("CI_SHARED_DIR"):
+        Path(os.environ["CI_SHARED_DIR"], "part-stages").write_text("\n".join(part) + "\n")
+    for name in names:
+        if name not in part:
             print(f"{name} {REASON}")
-    elif unreached and os.environ.get("CI_SHARED_DIR"):
-        print(f"prepare: these go first, the last full run did not reach them: {' '.join(unreached)}", file=sys.stderr)
-        Path(os.environ["CI_SHARED_DIR"], "first-stages").write_text("\n".join(unreached) + "\n")
+    if known and not part:
+        print("daily no daily stage is due")
 
 
 if __name__ == "__main__":

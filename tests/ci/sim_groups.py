@@ -13,7 +13,8 @@ with no time there come after those, by the number of test functions times a per
 more than MAX_GROUP_SECONDS, under half of the 1,800 s hang guard of its stage in ci.yaml.
 
 The first QUICK_GROUPS groups hold the files of tests/ci/quick_tests.txt and nothing else: every push to master runs
-them. The other groups, the slow and pipeline groups and `perf` run once a day (tests/ci/sim_due.py).
+them. The other groups, the slow and pipeline groups and `perf` run in parts, about once a day each
+(tests/ci/sim_due.py).
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """

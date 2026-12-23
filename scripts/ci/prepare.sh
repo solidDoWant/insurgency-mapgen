@@ -13,7 +13,7 @@
 #   - On a push, a `skip` line for each split stage whose test files are all paused
 #     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
 #     already leaves such a stage empty.
-#   - On a push, a `skip` line for each daily stage unless the last full run started over 24 hours ago
+#   - On a push, a `skip` line for each daily stage but the part that this run plays
 #     (tests/ci/sim_due.py, off without SIM_STAGES_PERIODIC=1).
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
 # as before; the command always exits 0.
@@ -86,6 +86,8 @@ plan() {
   {
     # `perf` runs on master only (ci.yaml).
     echo "perf perf runs on master only; a pull request does not gate its rates"
+    echo "quick quick sums up a push run only"
+    echo "daily daily sums up a push run only"
     for file in "$dir"/*; do
       stage=${file##*/}
       if [ "$stage" != unit ] && [ ! -s "$file" ]; then
@@ -114,7 +116,7 @@ periodic_sim() {
   local lines
   # The lines are added only when the command succeeds, so a failure leaves every stage to run.
   lines=$(python3 -m tests.ci.sim_due) || {
-    echo "prepare: cannot tell whether the full run of the day is due; every stage runs" >&2
+    echo "prepare: cannot tell which daily stages are due; every stage runs" >&2
     return 0
   }
   [ -z "$lines" ] || printf '%s\n' "$lines" >>"$shared/skip"

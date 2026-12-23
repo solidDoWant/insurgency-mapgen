@@ -1,74 +1,122 @@
-"""When a push run runs the simulator stages itself, and when it leaves them to a later run."""
+"""Which part of the daily stages a push run plays."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.ci import quick_plan as qp
 from tests.ci import sim_due as sd
 from tests.ci import sim_groups as sg
 
 HOUR = 3600.0
-NOW = 1_800_000_000.0
-NAMES = ["sim", "sim-2", "sim-3", "sim-4"]
+NOW = datetime.fromisoformat(sd.GROUPS_SINCE).timestamp() + 1000 * HOUR
+NAMES = ["sim-5", "sim-6", "sim-7", "perf"]
+PLANS = dict.fromkeys(NAMES, (2000, 600.0))
 
 
-def _runs(hours: float, *conclusions: str | None, minutes: float = 30) -> list[dict[str, Any]]:
-    """A run that started `hours` ago; a stage with no conclusion was reported as failed, without its times."""
-    start = NOW - hours * HOUR
-    names = [*NAMES, "unit"]
+def _run(hours: float, **results: str | None) -> list[dict[str, Any]]:
+    """The check runs of a run that ended `hours` ago; one with None never ended, so it has no times."""
 
     def text(seconds: float) -> str:
         return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    end = start + minutes * 60
+    end = NOW - hours * HOUR
     return [
         {
-            "name": f"stage: {n}",
-            "conclusion": c or "failure",
-            "started_at": text(start if c else end),
+            "id": i,
+            "name": f"stage: {name.replace('_', '-')}",
+            "conclusion": result or "failure",
+            "started_at": text(end - 600 if result else end),
             "completed_at": text(end),
         }
-        for n, c in zip(names, conclusions, strict=False)
+        for i, (name, result) in enumerate({"unit": "success", **results}.items())
     ]
 
 
-QUICK = _runs(0.1, "skipped", "skipped", "skipped", "skipped", "success")
+def _history(*runs: list[dict[str, Any]]) -> sd.History:
+    return sd.read_history([str(i) for i in range(len(runs))], NAMES, NOW, lambda sha: runs[int(sha)])
 
 
-@pytest.mark.parametrize(
-    ("history", "due"),
-    [
-        ([QUICK, _runs(1, *["success"] * 4)], False),
-        ([QUICK, _runs(23, *["success"] * 4)], False),
-        ([QUICK, _runs(25, *["success"] * 4)], True),
-        ([_runs(1, *["failure"] * 4)], False),  # a red run is a result too
-        ([_runs(1, "success", None, None, None), _runs(26, *["success"] * 4)], True),  # it died early
-        ([_runs(5, "success", None, None, None, minutes=230)], False),  # stopped at its time limit
-        ([[]] * 20 + [_runs(1, *["success"] * 4)], False),  # superseded runs have no stages
-        ([QUICK] * 5, True),  # never seen
-        ([], True),
-    ],
-)
-def test_the_full_run_comes_a_day_after_the_start_of_the_last_one(
-    history: list[list[dict[str, Any]]], due: bool
-) -> None:
-    assert sd.decide([str(i) for i in range(len(history))], NAMES, NOW, lambda sha: history[int(sha)])[0] is due
+def test_the_newest_result_of_a_stage_counts_and_a_skipped_or_unfinished_one_is_none() -> None:
+    history = _history(
+        [],  # superseded: no stage at all
+        _run(1, sim_5="skipped", sim_6="failure", sim_7=None),
+        _run(3, sim_5="success", sim_6="success", sim_7="success"),
+    )
+    assert history.played == ["1", "2"]
+    assert {n: (r.age / HOUR, r.passed, r.run) for n, r in history.last.items()} == {
+        "sim-5": (3, True, 1),
+        "sim-6": (1, False, 0),
+        "sim-7": (3, True, 1),
+    }
 
 
-def test_the_stages_that_a_stopped_full_run_did_not_reach_are_named() -> None:
-    history = [_runs(25, "success", None, "failure", None, minutes=230)]
-    full, _, unreached = sd.decide(["0"], NAMES, NOW, lambda sha: history[0])
-    assert (full, unreached) == (True, ["sim-2", "sim-4"])
+def test_a_result_from_before_the_files_moved_between_the_groups_does_not_count() -> None:
+    before = (NOW - datetime.fromisoformat(sd.GROUPS_SINCE).timestamp()) / HOUR + 1
+    assert _history(_run(before, sim_5="success")).last == {}
 
 
-def test_a_quick_run_keeps_the_quick_groups_and_leaves_out_every_other_simulator_stage() -> None:
+def test_a_stage_is_due_when_it_was_changed_is_red_or_has_no_result_of_the_last_day() -> None:
+    fresh = _history(_run(1, sim_5="success", sim_6="success", sim_7="success", perf="success"))
+    assert sd.choose(fresh, {}, PLANS) == []
+    assert sd.choose(fresh, {"sim-7": 1, "sim-6": 5}, PLANS) == ["sim-6", "sim-7"]
+    red = _history(_run(1, sim_5="success", sim_6="failure", sim_7="success", perf="success"))
+    assert sd.choose(red, {}, PLANS) == ["sim-6"]
+    old = _history(_run(1, sim_5="success"), _run(25, sim_6="success"), _run(30, sim_7="success"))
+    assert sd.choose(old, {}, PLANS) == ["perf", "sim-7", "sim-6"]  # never played, then the longest ago
+
+
+def test_a_part_stays_in_its_time_and_red_stages_leave_half_of_it_to_the_oldest_ones() -> None:
+    names = [f"sim-{n}" for n in range(5, 45)]
+    plans = dict.fromkeys(names, (2000, 600.0))  # three fit side by side, so a part holds nine
+    red = names[:20]
+    history = sd.History(last={n: sd.Result(HOUR, False, 0) for n in red})
+    part = sd.choose(history, {}, plans)
+    assert qp.play({n: plans[n] for n in part}) <= sd.PART_SECONDS
+    assert (len(set(part) & set(red)), len(set(part) - set(red))) == (3, 6)
+    assert len(sd.choose(history, {}, {n: plans[n] for n in red})) == 9  # nothing else is due
+
+
+def test_a_stage_that_is_longer_than_a_part_is_played_alone() -> None:
+    assert sd.choose(sd.History(), {}, {"sim-slow": (2000, 5000.0), "perf": (3000, 300.0)}) == ["sim-slow"]
+
+
+def test_a_changed_stage_stays_first_until_it_has_run_but_for_two_runs_at_most(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sd, "touched", lambda changed, names: dict.fromkeys(changed, 1))
+    changes = {"0": ["sim-5"], "1": ["sim-5", "sim-6", "sim-7"], "2": ["perf"]}
+    history = _history(_run(1, sim_6="success"), _run(2, sim_5="success", sim_7="success"), _run(3, perf="success"))
+    touch = sd.recently_touched(history, NAMES, "head", lambda base, head: changes[base])
+    # sim-6 has run since its change; sim-7 changed after the run before the last one and has not run since.
+    assert touch == {"sim-5": 1, "sim-7": 1}
+
+
+def test_a_change_touches_the_stages_of_its_own_tests() -> None:
+    names = sd.stages()
+    file = next(f for f in sg.shard()[sg.QUICK_GROUPS] if f.startswith("tests/sim/"))
+    importers = set(sd.st.own_and_importing_tests([file]))
+    assert file in importers
+    touch = sd.touched([file], names)
+    assert set(touch) == {sd.st.file_stage(f) for f in importers} & set(names)
+    assert touch[f"sim-{sg.QUICK_GROUPS + 1}"] == 1
+    source, tests = next((s, t) for s, t in sd.must_tests().items() if any(sd.st.file_stage(f) in names for f in t))
+    touch = sd.touched([source], names)
+    assert max(touch.values()) >= sd.MUST_WEIGHT, (source, tests)
+
+
+def test_the_files_of_the_must_list_exist() -> None:
+    for source, tests in sd.must_tests().items():
+        for file in (source, *tests):
+            assert (sg.ROOT / file).is_file(), f"{sd.MUST_FILE} names {file}"
+
+
+def test_every_push_run_keeps_the_quick_stages() -> None:
     names = set(sd.stages())
     quick = {"sim"} | {f"sim-{n}" for n in range(2, sg.QUICK_GROUPS + 1)}
-    assert not names & quick
-    assert not names & {"lint", "unit", "solve", "docs", "scripts"}
+    assert not names & {*quick, "lint", "unit", "solve", "docs", "scripts"}
     assert names | quick >= {f"sim-{n}" for n in range(2, sg.GROUPS + 1)} | {"sim-slow", "sim-pipeline", "perf"}
+    assert set(qp.daily_stages(sorted(names))) == names
 
 
 def _lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -76,46 +124,40 @@ def _lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
     return capsys.readouterr().out.splitlines()
 
 
-def test_a_quick_run_names_what_it_skips_and_so_does_a_run_without_an_answer(
+def test_a_run_writes_its_part_and_skips_the_other_daily_stages(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(sd, "newest_commits", lambda head, now: [head])
-    monkeypatch.setattr(sd, "decide", lambda *_: (False, "fresh", []))
+    monkeypatch.setenv("CI_SHARED_DIR", str(tmp_path))
+    monkeypatch.setattr(sd, "newest_commits", lambda head, now: [])
     monkeypatch.delenv(sd.SWITCH, raising=False)
     assert _lines(capsys) == []
     monkeypatch.setenv(sd.SWITCH, "1")
-    assert _lines(capsys) == [f"{name} {sd.REASON}" for name in sd.stages()] != []
+    monkeypatch.setattr(sd, "choose", lambda *_: ["perf", "sim-9"])
+    skipped = _lines(capsys)
+    assert skipped == [f"{name} {sd.REASON}" for name in sd.stages() if name not in ("perf", "sim-9")] != []
+    assert (tmp_path / "part-stages").read_text() == "perf\nsim-9\n"
     # The red-master guard takes a skipped stage with this word for a cancelled run.
     assert "superseded:" not in sd.REASON
 
-    def no_answer(*_: object) -> tuple[bool, str]:
+
+def test_a_run_plays_only_the_quick_stages_when_github_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def no_answer(*_: object) -> list[str]:
         raise OSError("no route")
 
-    monkeypatch.setattr(sd, "decide", lambda *_: (True, "a day ago", ["sim-9", "perf"]))
-    monkeypatch.setenv("CI_SHARED_DIR", str(tmp_path))
-    assert _lines(capsys) == []
-    assert (tmp_path / "first-stages").read_text() == "sim-9\nperf\n"
-    monkeypatch.setattr(sd, "decide", no_answer)
-    assert len(_lines(capsys)) == len(sd.stages())
-
-
-def test_earlier_commits_come_from_github(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """CI's clone holds one commit, so git alone can't say when the stages last ended."""
     monkeypatch.setenv(sd.SWITCH, "1")
-    now = sd.datetime.now(UTC)
-    start, end = (now - timedelta(hours=2)).isoformat(), now.isoformat()
-    fresh = [
-        {"name": f"stage: {name}", "conclusion": "success", "started_at": start, "completed_at": end}
-        for name in sd.stages()
-    ]
+    monkeypatch.setenv("CI_SHARED_DIR", str(tmp_path))
+    monkeypatch.setattr(sd, "newest_commits", no_answer)
+    # `daily` is not skipped: it finds no stage and fails, so a lasting fault is seen.
+    assert [line.split()[0] for line in _lines(capsys)] == sd.stages()
+    assert not (tmp_path / "part-stages").exists()
 
-    def answer(path: str) -> Any:
-        if path.startswith("commits?"):
-            return [{"sha": "new"}, {"sha": "old"}]
-        return {"check_runs": fresh if path.startswith("commits/old/") else []}
 
-    monkeypatch.setattr(sd, "ask", answer)
-    sd.main()
-    printed = capsys.readouterr()
-    assert "on old" in printed.err
-    assert len(printed.out.splitlines()) == len(sd.stages())
+def test_the_daily_result_is_skipped_when_no_stage_is_due(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(sd.SWITCH, "1")
+    monkeypatch.setattr(sd, "newest_commits", lambda head, now: [])
+    monkeypatch.setattr(sd, "choose", lambda *_: [])
+    assert [line.split()[0] for line in _lines(capsys)] == [*sd.stages(), "daily"]
