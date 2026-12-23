@@ -44,6 +44,7 @@ from mapgen.sim import fingerprint, level0order, level1handover
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.hostparts import LEVEL1, host_lines
 from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
 from mapgen.sim.league import League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet, head_on
@@ -1275,6 +1276,7 @@ def train(
     net = net or default_net(level1)
     _check_net(level1, net)
     start_at = _start_checkpoint(config, run_dir, start_from, resume)
+    print(*host_lines(LEVEL1), sep="\n", flush=True)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net, level0)
