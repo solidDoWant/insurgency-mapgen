@@ -58,7 +58,7 @@ shift
 expected_mib() {
 	case $1 in
 	sim) echo 2112 ;;
-	sim-2) echo 2560 ;;
+	sim-2) echo 2368 ;;
 	sim-3) echo 2048 ;;
 	sim-4) echo 2048 ;;
 	sim-5) echo 2048 ;;
