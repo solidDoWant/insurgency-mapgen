@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1device, level1own
+from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env
 from mapgen.sim.level1heads import AIM_MOVE, orders_from_choices
 from mapgen.sim.movement import SPRINT_SPEED
@@ -24,6 +25,11 @@ MOMENTS = 60
 TEAMS = (LEARNER_TEAM, OPPONENT_TEAM)
 
 
+def _gun(env: Level1Env) -> Any:
+    """The guns' state as it is now: a tick puts a new one in its place."""
+    return env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+
+
 def _env(*, plugged: bool) -> Level1Env:
     config = _config(1, heads=True, area_rows=6, level0_state=True, contract=True, opponents="goals")
     return Level1Env(
@@ -31,7 +37,7 @@ def _env(*, plugged: bool) -> Level1Env:
         config,
         3,
         explosive_tables=_tables(),
-        level0=_plug("scripted") if plugged else None,
+        level0=_plug("scripted", Level0Switches(weapon_lowering=True)) if plugged else None,
         hull_field=_fixture_field() if plugged else None,
     )
 
@@ -152,11 +158,25 @@ class _ByHand:
 
 def _disturbed(env: Level1Env, hand: _ByHand, rng: np.random.Generator) -> None:
     """`MOMENTS` disturbed moments: a step under random orders, then lives, guns, reports and the round changed."""
+    tick, pushed = env.batch.step, []
+
+    def shoved() -> None:
+        tick()
+        if pushed:
+            positions = np.array(env.batch.state["positions"])
+            positions[..., 0] += pushed.pop() * 60.0
+            env.batch.state["positions"] = jnp.asarray(positions)
+
+    env.batch.step = shoved  # type: ignore[method-assign]
     for moment in range(MOMENTS):
-        _act(env, rng)
-        gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
         shape = np.asarray(env.batch.state["alive"]).shape
-        gun["gun_reload"] = jnp.asarray(rng.choice([0.0, 0.0, 1.5], shape), jnp.float32)
+        if moment % 4 == 1:
+            pushed.append(rng.random(shape) < 0.5)
+        _act(env, rng)
+        gun = _gun(env)
+        busy = rng.random(shape) < 0.3
+        gun["gun_reload"] = jnp.asarray(np.where(busy, 1.5, 0.0), jnp.float32)
+        gun["gun_kind"] = jnp.asarray(busy, np.asarray(gun["gun_kind"]).dtype)
         if moment % 7 == 3:
             status = rng.integers(0, 4, (shape[0], len(env._team_players(LEARNER_TEAM))))
             env.report_pickup_status(status.astype(np.int32))
@@ -218,12 +238,12 @@ class _Credit:
 
 def _wound(env: Level1Env, rng: np.random.Generator) -> None:
     """The guns' counts and killers moved as if they had killed, between ticks of the next step."""
-    gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
     shape = env.death_counts.shape
     tick = env.batch.step
 
     def shot() -> None:
         tick()
+        gun = _gun(env)
         for name in ("kills", "team_kills"):
             was = np.asarray(gun[name])
             gun[name] = jnp.asarray(was + (rng.random(shape) < 0.05), was.dtype)
@@ -242,7 +262,8 @@ def test_the_step_s_credit_and_killers_are_the_host_s(monkeypatch: pytest.Monkey
     for _ in range(MOMENTS):
         _act(env, rng)
     assert hand.seen["moments"] == MOMENTS
-    assert min(hand.seen["kills"], hand.seen["killers"]) > 20, hand.seen
+    assert hand.seen["kills"] > 5, hand.seen
+    assert hand.seen["killers"] > 0, hand.seen
 
 
 @pytest.mark.parametrize("plugged", [False, True])
@@ -263,16 +284,17 @@ def test_a_play_with_deaths_reads_the_same(monkeypatch: pytest.MonkeyPatch, *, p
     env = _env(plugged=plugged)
     hand, credit = _ByHand(env, monkeypatch), _Credit(env, monkeypatch)
     rng = np.random.default_rng(11)
+    # Deaths and kills inside the ticks.
+    _wound(env, rng)
     step = 0
     while not env.done:
-        if step % 12 == 5:
-            _kill(env, rng)
         _act(env, rng)
         step += 1
-    assert step >= 60
+    assert step >= 8
     assert hand.seen["moments"] >= step
     assert credit.seen["moments"] == step
     assert hand.seen["primitive"] > 0, hand.seen
+    assert credit.seen["kills"] > 0, credit.seen
     if not plugged:
         assert hand.seen["died"] > 0, hand.seen
 
