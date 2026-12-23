@@ -67,7 +67,9 @@ def _away(env: Level2Env) -> AttackTables:
     any area (so it stops where it stands, far from the objective too), the choices have no hold positions, and the
     place away from a charge is neither a place of the stage nor the one for a new kit."""
     tables = env.tables
-    assert tables.choices is not None and tables.shelter is not None and tables.cache_reach is not None
+    assert tables.choices is not None
+    assert tables.shelter is not None
+    assert tables.cache_reach is not None
     near = choice_tables(env.sim_map, replace(env.config.scripted, hold_radius=0.0), tables)
     named = {int(a) for t in (near.places, tables.resupply) for a in np.asarray(t).ravel()}
     far = next(a.id for a in env.sim_map.areas if a.id not in named)
@@ -99,7 +101,8 @@ def test_every_order_of_the_scripted_defenders_can_be_said() -> None:
     orders = scripted_defend_commander(env.sim_map)(obs)
     assert _lost(env, obs, orders, env.tables) == {}
     goal = np.asarray(orders.goal_kind)
-    assert (goal == GOAL_HOLD).any() and (goal == GOAL_TAKE).any()
+    assert (goal == GOAL_HOLD).any()
+    assert (goal == GOAL_TAKE).any()
     # Without the hold positions among the choices, orders are lost.
     assert env.tables.choices is not None
     zone = np.asarray(env.tables.zone)

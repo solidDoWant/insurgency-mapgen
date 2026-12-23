@@ -21,9 +21,9 @@ from mapgen.sim.level2policy import (
     TOKEN,
     Inputs,
     Masks,
-    open_masks,
     Net,
     log_prob,
+    open_masks,
     ppo_loss,
 )
 from mapgen.sim.level2stage import LEVEL2

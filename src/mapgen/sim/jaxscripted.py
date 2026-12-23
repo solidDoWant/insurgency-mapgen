@@ -583,12 +583,12 @@ def scripted_policies(
 
 
 __all__ = [
-    "AttackState",
-    "AttackTables",
     "CHOICE_FEATURES",
     "CHOICE_SCALE",
-    "Choices",
     "PLACES",
+    "AttackState",
+    "AttackTables",
+    "Choices",
     "DefendState",
     "DefendTables",
     "JaxScriptedAttackerFactory",
