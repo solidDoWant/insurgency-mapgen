@@ -27,7 +27,8 @@ from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, Sim
 from mapgen.sim.policy import STANCES
 from tests.sim.support import with_rays_like_nav
 
-ROUNDS = 128
+# As many tries as the measured sizes of the gaps come from: at 1,000 units the rate of 128 tries scatters by a quarter.
+ROUNDS = 512
 WATCH = 10.0
 # The game's bot fired one magazine at most in a try. The simulated bot reloads with two rounds left, as it has no cover
 # to run to, and fires on with a gun at rest and an aim that has settled.
