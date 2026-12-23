@@ -13,11 +13,13 @@ difference of two readings.
 * ``score.stage_tick``: the tick at which the stage of the round began.
 
 ``last.*`` holds what the score compares a tick with: the core state ahead of it.
+The orders on their way are in ``queue.TEAM.*`` (`mapgen.sim.level2orders`): `before` puts those that are due in force.
 What the bots report is in ``side.TEAM.*``, ``report.TEAM.*`` and ``kit.*`` (`mapgen.sim.level2reports`)."""
 
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -26,8 +28,21 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.jaxbatch import JaxCheckpointRules, JaxEngagement, device_tree
+from mapgen.sim.constants import TICK
+from mapgen.sim.jaxbatch import JaxCheckpointRules, JaxEngagement, device_tree, next_power_of_two
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.level2orders import (
+    Orderers,
+    Orders,
+    OrderTables,
+    empty_queue,
+    fallen_due,
+    given,
+    jitters,
+    known_kit,
+    order_fields,
+    queued,
+)
 from mapgen.sim.level2reports import (
     Delivered,
     KitClasses,
@@ -93,6 +108,14 @@ class Commanded:
     sounds: bool
     kits: KitClasses
     armour: np.ndarray[Any, Any] | None  # R x A: the armour class of each agent without drawn kits
+    latency: float
+    longest_latency: float  # as `longest_delay`
+    sync_jitter: float
+    kinds: tuple[bool, ...]  # for each kind of explosive whether the stage has it; empty without any
+    tables: OrderTables
+    held: (
+        Mapping[str, np.ndarray[Any, Any]] | None
+    )  # the orders at the start; None: a policy of the first hook has them
 
 
 class Level2Memory:
@@ -101,9 +124,10 @@ class Level2Memory:
     def __init__(self, commanded: Commanded) -> None:
         self.commanded = commanded
         self.put_kits(commanded.kits)
+        self.put_tables(commanded.tables)
 
     def trace_key(self) -> Hashable:
-        return self._engage, self._rules, self._who
+        return self._engage, self._rules, self._who, self._orderers
 
     def setup(self, batch: JaxBatch) -> State:
         hooks = list(batch.hooks)
@@ -142,7 +166,19 @@ class Level2Memory:
         state: State = {f"last.{name}": np.zeros_like(np.asarray(batch.state[name])) for name in LAST}
         state |= {f"score.{name}": np.zeros(rounds, np.int32) for name in (*ROUND_SCORES, "stage_tick")}
         state |= {f"score.{name}": np.zeros((rounds, agents), np.int32) for name in MEMBER_SCORES}
-        return state | reports
+        self._orderers = Orderers(self._who.teams, 0 if told.held is None else None, told.kinds)
+        # The commander decides once a second at most, and an order can fall due in the tick of a decision.
+        slots = math.ceil(max(told.latency, told.longest_latency)) + 2
+        orders = empty_queue(self._orderers, rounds, slots) | dict(told.held or {})
+        for team in told.teams:
+            orders[f"side.{team}.latency"] = np.full(rounds, ticks_back(told.latency), np.int32)
+        decisions = next_power_of_two(round(batch.limit_ticks * TICK) + 2)
+        orders |= jitters(self._orderers, rounds, decisions, seed=told.seed, spread=told.sync_jitter)
+        return state | reports | orders
+
+    def put_tables(self, tables: OrderTables) -> None:
+        """Take what the map tells of the areas that an order can name."""
+        self.tables = OrderTables(*(jnp.asarray(value) for value in tables))
 
     def put_kits(self, kits: KitClasses) -> None:
         """Take the classes of a kit table with new kits."""
@@ -154,7 +190,28 @@ class Level2Memory:
     def before(self, batch: JaxBatch, core: State, owns: list[State], *, tick: Any) -> tuple[State, list[State]]:
         at = batch.hooks.index(self)
         mine = {**owns[at], **{f"last.{name}": core[name] for name in LAST}}
-        return core, [*owns[:at], mine, *owns[at + 1 :]]
+        owns = [*owns[:at], mine, *owns[at + 1 :]]
+        for side in range(len(self._orderers.teams)):
+            changes = due_given(self._orderers, self.tables, side, at, owns, core, tick - 1)
+            owns = [{**own, **changes.get(i, {})} for i, own in enumerate(owns)]
+        return core, owns
+
+    def give(self, batch: JaxBatch, side: int, orders: Orders | None = None, decision: int = 0) -> None:
+        """Put orders for the `side`-th commanded side in force now: `orders` (R x P), or without them those on their
+        way that are due."""
+        at, first = batch.hooks.index(self), self._orderers.held_by
+        owns = {i: device_tree(batch.hook_state[i]) for i in {at, at if first is None else first}}
+        core = {name: value for name, value in device_tree(batch.state).items() if name in ("stage", "area_index")}
+        changes = _given_jit(self._orderers, side, at, self.tables, owns, core, batch.tick, orders, decision)
+        for i, new in changes.items():
+            batch.hook_state[i].update(new)
+
+    def send(self, batch: JaxBatch, team: int, orders: Orders, decision: int) -> None:
+        """The orders (R x P) of the `decision`-th decision, made now, go to the bots of `team`."""
+        own = batch.hook_state[batch.hooks.index(self)]
+        prefixes = (f"queue.{team}.", f"side.{team}.latency")
+        mine = {name: value for name, value in device_tree(own).items() if name.startswith(prefixes)}
+        own.update(_queued_jit(mine, team, orders, batch.tick, decision))
 
     def after(self, batch: JaxBatch, core: State, owns: list[State], *, seen: State, tick: Any) -> list[State]:
         at = batch.hooks.index(self)
@@ -190,6 +247,68 @@ class Level2Memory:
         found, new = _delivered_jit(mine, team, batch.tick, decision)
         own.update(new)
         return found
+
+
+def due_given(  # noqa: PLR0917 - the arguments of `given`
+    who: Orderers, tables: OrderTables, side: int, at: int, owns: Any, core: Mapping[str, Any], now: Any
+) -> dict[int, State]:
+    """What changes in the states of the hooks, by their index, when the orders of the `side`-th commanded side that are
+    due after tick `now` of one round come into force. The memory is the hook `at`."""
+    ready, orders, decision, queue = fallen_due(owns[at], who.teams[side][0], now)
+    changes = _in_force(who, tables, side, at, owns, core, orders, decision, now)
+    before = {i: {name: owns[i][name] for name in new} for i, new in changes.items()}
+    changes = jax.tree.map(lambda new, old: jnp.where(ready, new, old), changes, before)
+    return {**changes, at: {**changes[at], **queue}}
+
+
+def _in_force(  # noqa: PLR0917 - the arguments of `given`
+    who: Orderers,
+    tables: OrderTables,
+    side: int,
+    at: int,
+    owns: Any,
+    core: Mapping[str, Any],
+    orders: Orders,
+    decision: Any,
+    now: Any,
+) -> dict[int, State]:
+    own, team = owns[at], who.teams[side][0]
+    holder = at if who.held_by is None else who.held_by
+    names = [f"state.{team}.{k}" for k in range(len(order_fields(orders)) + 2)]
+    draws = own[f"draw2.{team}.jitter"]
+    held = [owns[holder][name] for name in names]
+    jitter = draws[decision % draws.shape[0]]
+    mine, leaves = given(who, tables, side, own, held, core, orders, jitter, known_kit(own, team, now), now)
+    changes = {at: mine}
+    changes[holder] = {**changes.get(holder, {}), **dict(zip(names, leaves, strict=True))}
+    return changes
+
+
+@functools.partial(jax.jit, static_argnums=(0, 1, 2))
+def _given_jit(  # noqa: PLR0917 - the arguments of `given`
+    who: Orderers,
+    side: int,
+    at: int,
+    tables: OrderTables,
+    owns: Any,
+    core: State,
+    now: Any,
+    orders: Orders | None,
+    decision: Any,
+) -> dict[int, State]:
+    def one(owns: Any, core: State, orders: Orders | None) -> dict[int, State]:
+        if orders is None:
+            return due_given(who, tables, side, at, owns, core, now)
+        return _in_force(who, tables, side, at, owns, core, orders, decision, now)
+
+    new: dict[int, State] = jax.vmap(one)(owns, core, orders)
+    return new
+
+
+@functools.partial(jax.jit, static_argnums=1)
+def _queued_jit(own: State, team: int, orders: Orders, now: Any, decision: Any) -> State:
+    new: State = jax.vmap(queued, in_axes=(0, None, 0, None, None))(own, team, orders, now, decision)
+    return new
 
 
 # What `recorded` reads of the core state.
