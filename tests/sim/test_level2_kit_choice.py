@@ -185,8 +185,8 @@ def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
 
 
 def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> None:
-    """A catalogue row has no underbarrel and no optics. Scripted bots read neither: what differs between the same gun
-    with and without them is the weight and what the commander reads, and both come from the kit of the bot."""
+    """A catalogue row has no underbarrel and no optics. Scripted bots read neither: between the same gun with and
+    without them only the weight differs, which comes from the kit of the bot."""
     env = _env(replace(CONFIG, kit_budget=1000))
     shop = env.shop
     assert shop is not None
@@ -204,17 +204,18 @@ def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> 
     state = env.batch.state
     with_both, without = (int(np.asarray(state["gun_row"])[0, p]) for p in (0, 1))
 
-    # What the theater names: the recoil and the zoom of the commander's block, and the weight.
+    # The theater gives the two bots another recoil and another zoom. The commander's block holds neither, because it
+    # holds only what is played (`weapon_stats.played_columns`).
     doc = shop.pool.stats
+    one, two = (weapon_stats.vector(doc, gun, upgrades) for upgrades in (fitted, ()))
+    assert (one != two).any()
     blocks = np.asarray(state["kit_block"])[0]
-    for player, upgrades in ((0, fitted), (1, ())):
-        vector = np.where(
-            np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True)),
-            weapon_stats.vector(doc, gun, upgrades),
-            0.0,
-        ).astype(np.float32)
-        np.testing.assert_array_equal(blocks[player], weapon_stats.kit_block(vector, None, None))
-    assert (blocks[0] != blocks[1]).any()
+    played = np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True))
+    for player, vector in ((0, one), (1, two)):
+        block = weapon_stats.kit_block(np.where(played, vector, 0.0).astype(np.float32), None, None)
+        np.testing.assert_array_equal(blocks[player], block)
+
+    # The weight is the bot's own, with every upgrade.
     weight = np.asarray(state["kit_weight"])[0]
     reads = kit_table.theater_reads.load()["upgrade_weights"]
     assert weight[0] - weight[1] == sum(float(reads[u]["value"]) for u in fitted if u in reads) > 0
