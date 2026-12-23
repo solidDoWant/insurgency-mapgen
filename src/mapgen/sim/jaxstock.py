@@ -75,7 +75,13 @@ from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SM
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam, bodies_beside_lines
 from mapgen.sim.jaxguns import BODY_RADIUS, DRAW_SECONDS
-from mapgen.sim.jaxmotor import HEAD_TICKS, armed_orders, scripted_reload
+from mapgen.sim.jaxmotor import (
+    HEAD_TICKS,
+    PRONE_EYE_HEIGHT,
+    SIGHTED_CROUCH_EYE_HEIGHT,
+    armed_orders,
+    scripted_reload,
+)
 from mapgen.sim.jaxscripted import (
     AttackTables,
     JaxTeamPolicy,
@@ -374,8 +380,12 @@ POSTURE_AGAIN: Final = 0.41
 STANDS_FROM: Final = 75.0
 # The bone the game's bots aim at: how far it is to the left of the target's feet, behind them and above them, as its
 # body faces, standing, crouched and prone (`bullet_hits.STANCES`). Measured on a player with a rifle whose body and
-# eyes faced the same way. Nobody measured the side and the depth of a prone player's.
-BONE: Final = ((4.0, 8.7, 46.5), (13.1, 11.7, 21.6), (0.0, 0.0, 6.4))
+# eyes faced the same way. Nobody measured the side and the depth of a prone player's. The standing height is that
+# of the bullets' own directions at a standing player with a rifle, from seven distances and eye heights of the bot
+# (46.6 to 47.0, median 46.75).
+BONE: Final = ((4.0, 8.7, 46.75), (13.1, 11.7, 21.6), (0.0, 0.0, 6.4))
+# The eye above the feet of a stock bot by its stance (`bullet_hits.STANCES`): it attacks with its sights up.
+EYES: Final = (STAND_EYE_HEIGHT, SIGHTED_CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT)
 # The height of the middle of the target's hull in the same stances: the aim error points from there to the bone.
 HULL_MIDDLE: Final = (36.0, 18.0, 12.0)
 # The part of the vertical distance that counts for that direction.
@@ -1319,10 +1329,12 @@ def _group_middles() -> tuple[float, ...]:
     )
 
 
-def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
+def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0, eye: Any = STAND_EYE_HEIGHT) -> Any:
     """The degrees (yaw and pitch) between `bullet_hits.CENTRE_LINE` of the target and where a bot points, at a
     target `distance` away in `stance` with an aim that is `off` units off. `turn` (radians) is how far the target's
-    body is turned to its left from facing the shooter."""
+    body is turned to its left from facing the shooter. `eye` is how high the shooter's eye is above the target's
+    feet: the bot looks from there to a bone that lies behind or in front of the target's centre line, where the hit
+    test meets the bullet."""
     left, behind, up = jnp.moveaxis(jnp.asarray(BONE, jnp.float32)[stance], -1, 0)
     rise = HULL_UP * (up - jnp.asarray(HULL_MIDDLE, jnp.float32)[stance])
     side = left * jnp.cos(turn) - behind * jnp.sin(turn)
@@ -1330,7 +1342,9 @@ def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
     # The error lies across the line of fire, all of it: in the game it was up to 51 units there.
     more = off / jnp.sqrt(side**2 + rise**2)
     # The left of a target that faces the shooter is on the shooter's right, where the yaw is negative.
-    x, y = -side * (1.0 + more), up + rise * more - jnp.asarray(_group_middles(), jnp.float32)[stance]
+    middle = jnp.asarray(_group_middles(), jnp.float32)[stance]
+    # The line from the eye to a point `deep` behind the centre line passes that line between the two heights.
+    x, y = -side * (1.0 + more), up + rise * more - middle + (eye - middle) * deep / jnp.maximum(distance, 1.0)
     away = jnp.maximum(distance + deep, 1.0)
     return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / away[..., None]))
 
@@ -1358,6 +1372,11 @@ def attack_stance(posture: Any, area: Any, here: Any) -> Any:
     A bot whose orders take it to another `area` (-1: none) than the one it is in, as to cover, stands and fires on
     the way: 343 of 377 such rounds of the game's bots left standing."""
     return jnp.where((area < 0) | (area == here), posture, 0)
+
+
+def _eye_over(facts: StockFacts, obs: TeamObservations, line: Any) -> Any:
+    """How high the eye of each bot is above the feet of its target, `line` (P x 3) leading from its feet to theirs."""
+    return jnp.asarray(EYES, jnp.float32)[facts.agent_stance[obs.players]] - line[:, 2]
 
 
 class _Aim(NamedTuple):
@@ -1488,6 +1507,7 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     `begins`: a first look at the target; `goal`: the aim error of the point the bot wants to aim at."""
     now, line = obs.time, obs.positions[who] - obs.positions[obs.players]
     distance, stance = jnp.linalg.norm(line, axis=1), facts.agent_stance[who]
+    eye = _eye_over(facts, obs, line)
     straight, driven = bearings(line), ~jnp.isnan(look[:, 0])
     # The point the head is on moves on with its target. A new target finds it where it was, and there it has the aim
     # error in it already. A bot without a motor has no view that lags.
@@ -1501,7 +1521,9 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     state = state._replace(drift=jnp.where(begins, 0.0, state.drift))
     off = jnp.where(begins, wanted, state.off)
     kick = 0.0 if facts.aim_punch is None else facts.aim_punch
-    beside = _apart(look, straight) - aim_error(distance, stance, off, turn) - _apart(bearings(line + gap), straight)
+    beside = (
+        _apart(look, straight) - aim_error(distance, stance, off, turn, eye) - _apart(bearings(line + gap), straight)
+    )
     on_point = _cosine(beside.at[:, 1].add(kick)) > LOOK_ON
     tracks_until, sighted, asks = _look_again(state, now, still, begins, on_point, scared)
     # A bot without a motor has no head that stops.
@@ -1511,13 +1533,15 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     times = passed[:, None] * jnp.arange(1, HEAD_TICKS + 1) / HEAD_TICKS
     head, ahead, on_way = _follow(state, settings, now, follows, aware, off, gap, wanted, draw, times)
     ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
-    error = aim_error(distance, stance, head.off, turn) + _apart(bearings(line + ahead), straight)
+    error = aim_error(distance, stance, head.off, turn, eye) + _apart(bearings(line + ahead), straight)
     stopped = driven & sighted & (follows <= _SLACK) & (passed > 0.0)
     # Nor does a bot whose look has ended turn back what the kicks of its gun turned.
     climb = 0.0 if facts.view_climb is None else facts.view_climb
     error = jnp.where(stopped[:, None], _apart(look, straight).at[:, 1].add(climb), error)
     ways = jax.vmap(
-        lambda o, g: aim_error(distance, stance, o, turn) + _apart(bearings(line + g), straight), in_axes=1, out_axes=1
+        lambda o, g: aim_error(distance, stance, o, turn, eye) + _apart(bearings(line + g), straight),
+        in_axes=1,
+        out_axes=1,
     )(*on_way)
     path = (ways - error[:, None] + 180.0) % 360.0 - 180.0
     path = jnp.where((aware & driven & ~stopped & (passed <= TICK + _SLACK))[:, None, None], path, 0.0)
@@ -1573,7 +1597,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     wanted = aim_offset(settings, distance, facts.agent_light[who], seen_for, steady_for)
     # `line` leads to the target, and a body that faces the shooter points back along it.
     turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
-    goal = aim_error(distance, stance, wanted, turn)
+    goal = aim_error(distance, stance, wanted, turn, _eye_over(facts, obs, line))
     begins = aware & (new | ~state.aware)
     head, (error, path), ahead, track, asks = _turn_head(
         obs, facts, state, settings, who, begins, aware, still, wanted, goal, turn, look, passed, draws[:, 2], scared

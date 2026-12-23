@@ -176,6 +176,57 @@ def _start_as_in_the_game(
         env.batch.state[name] = np.zeros_like(np.asarray(env.batch.state[name]))
 
 
+def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
+    """The tries of `env`: the number of its engagement hook, and for each try the rounds fired, the rounds of the
+    first magazine and how many of them hit, and those rounds by stance; with them the highest aim punch and the
+    fastest turn of a head."""
+    batch = env.batch
+    engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
+    # The game counts each bullet that hurts, and two rounds can leave in one tick: count rounds, not ticks.
+    hook = batch.hooks[engagement]
+    assert isinstance(hook, JaxEngagement)
+    hook.count_rounds = True
+    for name in ("rounds_fired", "rounds_hit"):
+        batch.hook_state[engagement][name] = np.zeros((ROUNDS, 2), np.int32)
+    # The attacker outlives every hit, has no rounds and stays where it is.
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
+    places = np.asarray(batch.state["positions"]).copy()
+    landed = np.zeros(ROUNDS, np.int32)
+    magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
+    env.play(scripted_commander(env.sim_map), seconds=1 / 64)
+    _start_as_in_the_game(env, engagement, magazine, looked_at)
+    fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
+    held = np.zeros((len(STANCES), ROUNDS), dtype=int)
+    stance = f"stance.{env.defend_team}"
+    punch, first = np.zeros(2), np.ones(ROUNDS, bool)
+    clip, yaw, fastest = magazine, np.asarray(batch.state["view"])[:, 1, 0], 0.0
+    for _ in range(round(WATCH / TICK)):
+        guns = batch.hook_state[engagement]
+        for name in ("gun_clip", "gun_estimate"):
+            rounds = np.array(guns[name])
+            rounds[:, 0] = 0
+            guns[name] = rounds
+        batch.state["positions"] = places.copy()
+        # Nor does the attacker's spawn protect it.
+        batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
+        batch.step()
+        before, yaw = yaw, np.asarray(batch.state["view"])[:, 1, 0]
+        fastest = max(fastest, np.nanmax(np.abs((yaw - before + 180.0) % 360.0 - 180.0)))
+        left = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1]
+        first &= left <= clip
+        clip = left.copy()
+        counts = first & (fired < MAGAZINE)
+        leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
+        fired += leave
+        total = np.asarray(batch.hook_state[engagement]["rounds_hit"])[:, 1]
+        hits += np.where(counts, total - landed, 0)
+        landed = total
+        shots += np.where(counts, leave, 0)
+        held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
+        punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
+    return engagement, fired, shots, hits, held, punch, fastest
+
+
 def _agrees_outside_the_known_gap(
     rate: float, error: float, game: float, tolerance: float, known: float | None
 ) -> None:
@@ -210,42 +261,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     )
     env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch
-    engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
-    # The attacker outlives every hit, has no rounds and stays where it is.
-    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
-    places, health = np.asarray(batch.state["positions"]).copy(), np.asarray(batch.state["health"])[:, 0]
-    magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
-    env.play(scripted_commander(env.sim_map), seconds=1 / 64)
-    _start_as_in_the_game(env, engagement, magazine, LOOKED_AT[light, distance])
-    fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
-    held = np.zeros((len(STANCES), ROUNDS), dtype=int)
-    stance = f"stance.{env.defend_team}"
-    punch, first = np.zeros(2), np.ones(ROUNDS, bool)
-    clip, yaw, fastest = magazine, np.asarray(batch.state["view"])[:, 1, 0], 0.0
-    for _ in range(round(WATCH / TICK)):
-        guns = batch.hook_state[engagement]
-        for name in ("gun_clip", "gun_estimate"):
-            rounds = np.array(guns[name])
-            rounds[:, 0] = 0
-            guns[name] = rounds
-        batch.state["positions"] = places.copy()
-        # Nor does the attacker's spawn protect it.
-        batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
-        batch.step()
-        before, yaw = yaw, np.asarray(batch.state["view"])[:, 1, 0]
-        fastest = max(fastest, np.nanmax(np.abs((yaw - before + 180.0) % 360.0 - 180.0)))
-        now = np.asarray(batch.state["health"])[:, 0]
-        left = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1]
-        first &= left <= clip
-        clip = left.copy()
-        counts = first & (fired < MAGAZINE)
-        leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
-        fired += leave
-        hits += (health - now > 0.5) & counts
-        health = now
-        shots += np.where(counts, leave, 0)
-        held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
-        punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
+    tries = _fire(env, LOOKED_AT[light, distance])
+    engagement, fired, shots, hits, held, punch, fastest = tries[:7]
     assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
     assert shots.sum() > 25 * ROUNDS
     assert held[STANCES.index("prone")].sum() == 0

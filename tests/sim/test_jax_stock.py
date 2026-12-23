@@ -1581,6 +1581,18 @@ def test_a_moving_head_keeps_the_aim_off_until_it_was_still_for_a_second() -> No
     assert [float(aim_offset(GAME, 300.0, 1.0, 60.0, still)) for still in (0.0, 0.5, 1.0)] == [50.0, 25.0, 0.0]
 
 
+@pytest.mark.parametrize("eye", [69.0, 53.0, 16.0])
+@pytest.mark.parametrize("distance", [141.0, 300.0, 1000.0])
+def test_a_stock_bot_looks_from_its_eye_to_the_bone(distance: float, eye: float) -> None:
+    """The bone of a standing target that faces the bot lies 8.7 units behind its centre line. The line from the eye
+    to the bone passes the centre line, where the hit test meets the bullet, between the two heights: in the game's
+    own bullets 45.0 units up from a prone bot 141 units away and 47.0 from a standing one 854 away."""
+    degrees = aim_error(jnp.float32(distance), jnp.int32(0), jnp.float32(0.0), jnp.float32(0.0), eye)
+    middle = bullet_hits.committed_map().middle("stand", "stomach")
+    height = middle + distance * np.tan(np.radians(float(degrees[1])))
+    assert height == pytest.approx((46.75 * distance + eye * 8.7) / (distance + 8.7), abs=0.01)
+
+
 def test_the_aim_error_points_from_the_middle_of_the_hull_past_the_bone() -> None:
     def point(stance: int, off: float, turn: float = 0.0) -> np.ndarray[Any, Any]:
         """Where the bot points, units to the target's left and above its feet, for a target far away."""
@@ -1591,11 +1603,11 @@ def test_the_aim_error_points_from_the_middle_of_the_hull_past_the_bone() -> Non
         sign = bullet_hits.seen_view(0.0, np)[1]
         return far * np.tan(np.radians(degrees)) * np.array([sign, 1.0]) + np.array([0.0, middle])
 
-    assert point(0, 0.0) == pytest.approx([4.0, 46.5], abs=0.05)
+    assert point(0, 0.0) == pytest.approx([4.0, 46.75], abs=0.05)
     assert point(1, 0.0) == pytest.approx([13.1, 21.6], abs=0.05)
-    # A bone 4 units to the side and 10.5 above the middle, of which half counts. All 30 units are across the line.
-    long = np.hypot(4.0, 5.25)
-    assert point(0, 30.0) == pytest.approx([4.0 + 30.0 * 4.0 / long, 46.5 + 30.0 * 5.25 / long], abs=0.1)
+    # A bone 4 units to the side and 10.75 above the middle, of which half counts. All 30 units are across the line.
+    long = np.hypot(4.0, 5.375)
+    assert point(0, 30.0) == pytest.approx([4.0 + 30.0 * 4.0 / long, 46.75 + 30.0 * 5.375 / long], abs=0.1)
     # In the game's tries the largest error was 22 units to the target's right and 46 up, with its body turned.
     assert np.hypot(*(point(0, 50.0, 45.0) - point(0, 0.0, 45.0))) == pytest.approx(50.0, abs=0.1)
     # The bone hangs on the body: measured 8.3 to the left and 2.5 to the right with the body turned 45 degrees.
