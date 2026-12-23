@@ -91,13 +91,14 @@ IntentFields = frozenset(idle_intents(1)._fields)
     [
         {"lean_blocked": True},
         {"climbing": True},
+        {"grounded": False},
         {
             "has_move_point": jnp.bool_(True),
             "move_point": jnp.array([1e6, 0.0, 0.0], jnp.float32),
             "speed": jnp.float32(250.0),
         },
     ],
-    ids=["wall", "ladder", "sprint"],
+    ids=["wall", "ladder", "air", "sprint"],
 )
 def test_a_leaning_bot_goes_back_upright_when_the_game_refuses_the_lean(refusal: dict[str, Any]) -> None:
     leaned = _held(_upright(), 20)
@@ -105,6 +106,11 @@ def test_a_leaning_bot_goes_back_upright_when_the_game_refuses_the_lean(refusal:
     first = _held(leaned, 1, **refusal)
     assert 0.0 < float(first.lean) < 1.0
     assert float(_held(leaned, 20, **refusal).lean) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_no_lean_starts_in_the_air() -> None:
+    assert float(_held(_upright(), 20, grounded=False).lean) == 0.0
+    assert float(_held(_upright(), 20, grounded=True).lean) == 1.0
 
 
 def test_a_deployed_bipod_refuses_the_lean() -> None:

@@ -15,6 +15,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.geometry.materials import NAMES
 from mapgen.sim import bullet_pierce, roundfield
 from mapgen.sim.bullet_pierce import solid_on_line
+from mapgen.sim.hullfield import mesh_triangles
 from mapgen.sim.level0env import _pierce_rows
 from mapgen.sim.wall_penetration import BRUSH_MATERIAL
 
@@ -131,12 +132,36 @@ def test_on_an_open_line_only_glass_that_does_not_break_costs_a_round_power(
     assert used == pytest.approx([shut, clear], abs=0.1)
 
 
+def test_player_clip_stops_a_hull_and_neither_a_round_nor_sight() -> None:
+    """A clip brush 4 units thick. The share of its damage that a round keeps behind one was measured in the game."""
+    grid, codes = _world((2.0, 6.0, 0.0, 128.0), marked=("clip_faces",), material=BRUSH)
+    line = jnp.array([-60.0, 0.0, 50.0]), jnp.array([60.0, 0.0, 50.0])
+    costs = roundfield.costs(bullet_pierce.wall_costs())
+    curves = tuple(rows[0] for rows in _pierce_rows(["weapon_m4a1"]))
+    # The field for rounds holds nothing of the brush, and sight passes it, so the line to a target behind it is open.
+    assert _through((grid, codes), 0.0, np.zeros(1), 50.0).tolist() == [0.0]
+    used = bullet_pierce.line_use(grid, *line, materials=codes, costs=costs, shut=jnp.bool_(False))
+    left = float(bullet_pierce.factor_after(used, 120.0, curves))
+    assert left == pytest.approx(float(GOLDEN["pane_share.player_clip.weapon_m4a1.first"]["expected"]))
+
+    corners = [(x, y, z) for z in (0.0, 128.0) for y in (-100.0, 100.0) for x in (2.0, 6.0)]
+    mesh = CollisionMesh(corners, FACES, clip_faces=np.ones(len(FACES), np.bool_))
+    hull = mesh_triangles(mesh)
+    assert len(hull.tri) == len(FACES)
+    assert hull.sight is not None
+    assert len(hull.sight.tri) == 0
+
+
 def test_terrain_that_a_player_falls_through_stops_a_round() -> None:
     """A displacement flagged "no hull collision", 40 units over the floor: a hull goes through it, a round does not."""
     points = [(x, y, 40.0) for y in (-100.0, 100.0) for x in (0.0, 60.0)]
     marks = {name: np.ones(2, np.bool_) for name in ("sheet_faces", "no_floor_faces")}
     codes = np.full(2, WOOD, np.uint8)
     mesh = CollisionMesh(points, [(0, 1, 3), (0, 3, 2)], face_materials=codes, **marks)
+    hull = mesh_triangles(mesh)
+    assert len(hull.tri) == 0
+    assert hull.sight is not None
+    assert len(hull.sight.tri) == 2
     field = roundfield.round_field(roundfield.round_triangles(mesh), BOX, (-50.0, 300.0))
     grid = jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin)
 

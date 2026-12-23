@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
@@ -185,6 +187,18 @@ def _beams(eyes: Any, sight: Any = None) -> np.ndarray:
 )
 def test_a_user_sees_by_the_cone_of_its_own_flashlight(target: tuple[float, float], light: float) -> None:
     assert _beams([(0, 0, 0), (*target, 0), (0, -5000, 0)])[0, 1] == pytest.approx(light, abs=1e-4)
+
+
+def test_the_beam_has_the_numbers_read_from_the_client_library() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text("utf-8"))
+    (read,) = (r["expected"] for r in golden["static_reads"] if r["name"] == "sight.flashlight")
+    assert read == {
+        "cone": 2.0 * wl.CONE_HALF_ANGLE,
+        "reach": wl.CONE_REACH,
+        "full": wl.CONE_FULL,
+        "others_reach": wl.OTHERS_REACH,
+        "others_radius": wl.OTHERS_RADIUS,
+    }
 
 
 def test_another_player_sees_only_a_ball_of_light_at_the_end_of_the_beam() -> None:
