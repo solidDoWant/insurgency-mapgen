@@ -574,7 +574,7 @@ rows:
     rule: A bot sees a fire or a dropped item inside its field of view when no wall or cover is on the line from its eye. It has seen the shots of the players it saw.
     source: model_choice
     value: "The line runs through the sight field (`sight.walls`) and ends a cell before the thing: 4 units over the floor for an item, a grenade or a charge. A fire has 13 flame points over its burn radius, each with two ends, 36 and 66 units over the floor (the flames are 72 units tall), and one clear line to any of them is enough, so a waist-high wall rarely hides a fire. A closed door hides the points behind it. The field of view is 90 degrees to all of these. A bot knows what it dropped itself wherever it looks. It hears a fire from all sides. For the rounds left in a dropped gun a bot counts the shots of the players it saw at that tick, with its view cone and smoke. Only level 1 plays this, so there is no second level to compare: level 2's commander reads neither fires nor dropped items, and its code sees none by itself. Not measured in the game."
-    implemented_at: [mapgen.sim.jaxbatch.JaxBatch.eyes_to_floor]
+    implemented_at: [mapgen.sim.floorsight.wanted_lines]
     engine_check: none
     parity_case: none
     used_by: [level1]
