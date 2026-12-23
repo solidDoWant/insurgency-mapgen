@@ -220,7 +220,8 @@ def test_each_kind_of_thing_that_a_bot_looks_at_has_a_stream_of_its_own() -> Non
 _ROUND_DRAWS = {1: ("level1*.py", "kit_table.py"), 2: ("level2*.py", "kit_table.py")}
 # These start from a seed of their own: an exam's, from which its rounds get theirs, or a training run's.
 _OTHER_SEEDS = {("level1exam.py", "group_inputs"), ("level2exam.py", "_skills"), ("level2stage.py", "_draw"),
-                ("level2stage.py", "_episode")}  # fmt: skip
+                ("level2stage.py", "_episode"),
+                ("level2stage.py", "_pick")}  # fmt: skip
 
 
 def _stream_numbers(path: Path) -> set[tuple[str, int]]:
