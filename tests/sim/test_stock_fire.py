@@ -40,9 +40,9 @@ MAGAZINE = 30
 KNOWN_GAPS = {("dark", 300): 1.34, ("bright", 2500): 0.46}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
-# on its way to the enemy. The motor gets only the place of the point at the end of a tick of the simulator (6.4 server
-# ticks), so where the point passes early, the head turns back before it is up to speed.
-KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.167}
+# on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
+# place of the point in each server tick, and that made the head at 2,500 units only a little faster (0.167 before).
+KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.238}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
