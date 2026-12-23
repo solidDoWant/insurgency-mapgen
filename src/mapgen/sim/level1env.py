@@ -80,7 +80,6 @@ from mapgen.sim.areafeatures import FEATURES, AreaFeatures
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.breakage import break_range
 from mapgen.sim.bullet_damage import FULL_HEALTH
-from mapgen.sim.cacheattack import cache_needs
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosive_use import (
@@ -1828,9 +1827,6 @@ class Level1Env:
         # deals its own.
         self.kits: KitTable | None = None if outer is None else outer.kits
         if config.drawn_kits and outer is None:
-            # The server's bots keep their kits, also when they attack a cache.
-            attackers = self.sim_map.attacking_team
-            needs = cache_needs(self.sim_map, features.explosives.enabled()) if attackers != config.stock_team else ()
             self.kits = kit_table.plan(
                 Pool.live(),
                 seed,
@@ -1838,7 +1834,6 @@ class Level1Env:
                 [int(a.team == OPPONENT_TEAM) for a in agents],
                 budget=config.kit_budget,
                 stock_sides=[i for i, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)) if team == config.stock_team],
-                needs={int(attackers == OPPONENT_TEAM): needs} if needs else {},
             )
         if self.kits is not None:
             self._kit_armour = kit_table.armour_classes(self.kits)

@@ -2383,7 +2383,7 @@ rows:
   - id: kit.supply_points
     rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
     source: theater
-    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. In a round about a cache one bot of the attackers holds an explosive or a fire that destroys one, in all its lives (model choice); fewer points than that costs are raised for both sides. The server's bots keep their kits."
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
     engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: kit_supply_points
@@ -2399,14 +2399,14 @@ rows:
     used_by: [level1, level2]
     owner: "#4346"
   - id: kit.commander_choice
-    rule: "In the last stage of level 2 the commander picks the class and the kit of each of its bots, within the squad slots, the class rules and the supply points of the round."
+    rule: "In the last stage of level 2 the commander picks the class and the kit of each of its bots freely, within the squad slots, the class rules and the supply points of the round. No rule, mask, reward or changed kit makes sure that a team holds an explosive for a cache, neither in chosen nor in drawn kits."
     source: model_choice
-    value: "Asked before the first spawn, at each death for the next life, and when the bot is sent to the area where its side resupplies. It is looked at once per second, so a bot that dies and spawns within one second keeps its kit unasked. In a round that starts midway with drawn kits the first question comes at the next death or resupply. The bot wears the kit at its next spawn or resupply and keeps it in later lives. The guns of the first choice come with a resupply at the start of the round, which counts as one of the four quick ones of that life (row `w64.resupply`). The kits before that stage, those of the scripted sides and those of the server's bots are drawn. The exam plays the same rounds with drawn kits beside it and reports the difference; no pass rule reads it. Not trained yet."
+    value: "Asked before the first spawn, at each death for the next life, and when the bot is sent to the area where its side resupplies. It is looked at once per second, so a bot that dies and spawns within one second keeps its kit unasked. In a round that starts midway with drawn kits the first question comes at the next death or resupply. The bot wears the kit at its next spawn or resupply and keeps it in later lives. The guns of the first choice come with a resupply at the start of the round, which counts as one of the four quick ones of that life (row `w64.resupply`). The kits before that stage, those of the scripted sides and those of the server's bots are drawn. The exam plays the same rounds with drawn kits beside it and reports the difference; no pass rule reads it. Not trained yet. That the choice is free is the owner's decision of 2026-12-23: the commander and the bots learn what to carry for a cache."
     implemented_at: [mapgen.sim.level2kits.choose]
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#3963: an operator decision (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928)"
+    owner: "#3963: an operator decision (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928); the free choice: decided by the owner on 2026-12-23"
   - id: kit.placed_charges
     rule: "A player can carry an M79 grenade launcher in an explosive place."
     source: not_modelled

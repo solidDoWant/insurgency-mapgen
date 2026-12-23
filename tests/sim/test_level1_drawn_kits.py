@@ -277,7 +277,7 @@ def test_a_combat_run_of_the_trainer_plays_drawn_kits() -> None:
 
 
 @pytest.mark.parametrize("attacks", [LEARNER_TEAM, OPPONENT_TEAM])
-def test_the_team_that_must_destroy_a_cache_always_has_an_explosive_for_it(attacks: int) -> None:
+def test_no_team_that_must_destroy_a_cache_is_made_to_hold_an_explosive(attacks: int) -> None:
     region = _region_map()
     site = cache_sites(region)[-1]
     tasks = Task("take", site, 0.5, cache=True), Task("hold", site, 0.5, cache=True)
@@ -285,7 +285,6 @@ def test_the_team_that_must_destroy_a_cache_always_has_an_explosive_for_it(attac
     sim, config = cache_round(region, config, tasks if attacks == LEARNER_TEAM else tasks[::-1])
     env = Level1Env(sim, config, 3, explosive_tables=_tables())
     assert env.kits is not None
-    kinds = [ALL_KINDS.index(k) for k in ("frag", "launcher")]
-    held = env.kits.explosives[env.kits.lives][..., kinds].any(axis=-1).all(axis=2)
-    assert held[:, env.batch.team == attacks].any(axis=1).all()
-    assert not held[:, env.batch.team != attacks].any(axis=1).all()
+    kinds = [ALL_KINDS.index(k) for k in ("frag", "launcher", "fire", "incendiary")]
+    held = env.kits.explosives[env.kits.lives][..., kinds].any(axis=-1)  # R x A x L
+    assert not held[:, env.batch.team == attacks].any(axis=(1, 2)).all()

@@ -13,7 +13,7 @@ from mapgen.sim import jaxbatch, kit_table, level1guns, level2env, level2exam, u
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, peek
 from mapgen.sim.jaxstock import COMBAT, HOLD, HOLDER, LOOK, StockState
-from mapgen.sim.kit_draw import EXAM_BUDGETS
+from mapgen.sim.kit_draw import EXAM_BUDGETS, Pool
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level2env import (
     LEVEL2_STAGES,
@@ -121,16 +121,18 @@ def test_the_drawn_kits_refuse_what_they_cannot_play() -> None:
             replace(CONFIG, **wrong)
 
 
-def test_a_team_that_must_destroy_a_cache_always_has_an_explosive_for_it() -> None:
+def test_no_team_that_must_destroy_a_cache_is_made_to_hold_an_explosive() -> None:
     caches = next(s for s in LEVEL2_STAGES if s.name == "level2-caches")
     config = replace(CONFIG, stage=caches, rounds=16, kit_budget=2)
     env = Level2Env(test_level2_cache._sim(), config, 5, explosive_tables=test_level2_cache._tables())
     assert env.kits is not None
-    kinds = [ALL_KINDS.index(k) for k in ("frag", "launcher", "fire", "incendiary")]
-    held = env.kits.explosives[env.kits.lives][..., kinds].any(axis=-1).all(axis=2)
     attack = env._players("attack")
-    assert held[:, attack].any(axis=1).all()
-    assert not np.delete(held, attack, axis=1).any(axis=1).all()
+    sides = [int(i not in attack) for i in range(env.batch.team.size)]
+    drawn = kit_table.plan(Pool.live(), 5, 16, sides, budget=2, least=config.kit_rows)
+    held = env.kits.explosives[env.kits.lives]
+    assert (held == drawn.explosives[drawn.lives]).all()
+    kinds = [ALL_KINDS.index(k) for k in ("frag", "launcher", "fire", "incendiary")]
+    assert not held[:, attack][..., kinds].any(axis=(1, 2, 3)).all()
 
 
 def _read_one_by_one(state: Any, name: str) -> np.ndarray[Any, Any]:

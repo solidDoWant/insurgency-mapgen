@@ -3,7 +3,8 @@
 A level-1 goal is an area: take it, hold it, move to it or leave it. In a share of the training rounds
 (`level1trainer.Level1TrainConfig.cache_share`) the goal is a cache instead: one side must destroy it, the other side
 keeps it. `cache_round` turns the region and the config of a game into those of such a round: the map gets one stage
-with the cache and a spawn zone for each side, and the attackers carry what destroys a cache.
+with the cache and a spawn zone for each side, with frags and launchers on. What a bot carries comes from its own kit:
+no rule makes sure that an attacker holds something that destroys a cache.
 
 The rules are the ones of level 2 and of the game: only the attackers' explosives and fires damage a cache
 (`mapgen.sim.jaxexplosives`), the checkpoint rules end the round when it falls, and a bot gets a new kit in its own
