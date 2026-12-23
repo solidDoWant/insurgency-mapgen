@@ -712,11 +712,13 @@ def _as_bytes(values: tuple[Any, ...]) -> Any:
 
 
 def _apart(fn: Callable[[Any], Any], start: Any, tick: Any) -> Any:
-    """`fn(start)`, which has the structure of `start`, as a computation of its own inside a larger program: the body
-    of a loop of one pass. XLA fuses nothing across it, so it rounds as the program of `fn` alone does. Fused with the
-    steps beside it, a multiplication and an addition can become one operation with another last digit. `tick` is a
-    traced number from 0 on, so the compiler does not see that the loop has one pass."""
-    return jax.lax.while_loop(lambda c: c[0], lambda c: (tick < 0, fn(c[1])), (tick >= 0, start))[1]
+    """`fn(start)`, which has the structure of `start`, as a computation of its own inside a larger program: a branch
+    that is always taken. XLA fuses nothing across it. Fused with the steps beside it, a multiplication and an addition
+    can become one operation with another last digit. A loop of one pass gave other last digits than the program of `fn`
+    alone in level 0's timers, and this form gave none in the same ticks. That is measured, not promised by XLA: small
+    programs exist where a branch rounds otherwise too. `tick` is a traced number from 0 on, so the compiler does not
+    see that the branch is always taken."""
+    return jax.lax.cond(tick >= 0, fn, lambda value: value, start)
 
 
 # An entry in a row of `JaxBatch.frames`: where it is from, its name, type and shape (`JaxBatch._layout`).
