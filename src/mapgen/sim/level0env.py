@@ -2975,8 +2975,12 @@ def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArra
 
 
 def _can_fire(state: Level0State) -> jax.Array:
-    """Whether each bot (learner, target) has its eyes out of the water: under it nobody fires."""
-    return jnp.ones(2, jnp.bool_) if state.under_water is None else state.under_water == 0.0
+    """Whether each bot (learner, target) has its eyes out of the water where it stands: under it nobody fires. Read
+    from the places and not from `under_water`, which is still 0 on the first step of an episode."""
+    if state.under_water is None:
+        return jnp.ones(2, jnp.bool_)
+    heads = jax.vmap(_eyes_of)(state.motors, state.motors.position)
+    return ~drowning.submerged(jnp, state.water[state.map_id], heads)
 
 
 def _target_fires(state: Level0State) -> jax.Array:
@@ -4376,15 +4380,17 @@ def _falls(
     return positions.at[..., 2].set(held), (speed, state.fall_lost + hullfield.fall_damage(landed)), landed
 
 
+def _eyes_of(motor: MotorState, at: jax.Array) -> jax.Array:
+    """Where the eyes of a bot that stands at `at` are."""
+    head = leaned_points(motor._replace(position=at))[1]
+    return head + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
+
+
 def _under_water(state: Level0State, motion: _Motion, positions: jax.Array) -> tuple[jax.Array, jax.Array]:
     """The seconds that the eyes of each bot (batch x 2) are under water after this step, and the health it costs."""
 
-    def eyes(motor: MotorState, at: jax.Array) -> jax.Array:
-        head = leaned_points(motor._replace(position=at))[1]
-        return head + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
-
     bots = ((LEARNER, motion.learner), (TARGET, motion.target))
-    heads = jnp.stack([jax.vmap(eyes)(motor, positions[:, i]) for i, motor in bots], axis=1)
+    heads = jnp.stack([jax.vmap(_eyes_of)(motor, positions[:, i]) for i, motor in bots], axis=1)
     below = jax.vmap(lambda one, at: drowning.submerged(jnp, state.water[one], at))(state.map_id, heads)
     under, lost = drowning.step(jnp, state.under_water, below, state.dt[:, None])
     return under.astype(jnp.float32), lost.astype(jnp.float32)
