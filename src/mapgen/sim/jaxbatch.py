@@ -4957,11 +4957,14 @@ class JaxPolicies:
         ids = np.array(self.targets or (-1,), dtype=np.int32)
         self._target_ids = jnp.asarray(batch.padded(ids, np.iinfo(np.int32).max, (0,)))
         index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
+        under = botpath.nav_areas_under(batch.sim_map) if self._by_class else np.arange(len(g.ids))
         if self._by_class:
             # Where the walk of each movement class to each target ends.
-            index = np.stack([index, botpath.nav_areas_under(batch.sim_map)[index].astype(np.int32)])
+            index = np.stack([index, under[index].astype(np.int32)])
         self._target_index = jnp.asarray(batch.padded(index, 0, (index.ndim - 1,)))
         self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
+        # The id of the area that the stock bots count each area as.
+        self._nav_ids = jnp.asarray(batch.padded(g.ids[under].astype(np.int32), -1, (0,)))
         self._low_light = batch.low_light
         self._light = jnp.asarray(batch.padded(np.array([a.light for a in self.sim_map.areas], np.float32), 0.0, (0,)))
         if batch.bucket is not None:
@@ -5103,7 +5106,7 @@ class JaxPolicies:
             return None
         players = jnp.asarray(self._players[team])
         never = jnp.full(core["alive"].shape[0], -1, jnp.int32)
-        here = self._ids[core["area_index"]]
+        here = self._nav_ids[core["area_index"]]
         return StockFacts(
             agent_alive=core["alive"],
             agent_eyes=batch._eyes(core),
@@ -5334,7 +5337,7 @@ class JaxPolicies:
             alive=core["alive"][players],
             health=health_bit(jnp, core["health"][players], core["alive"][players]),
             positions=positions,
-            nav_area=self._ids[core["area_index"][players]],
+            nav_area=(self._nav_ids if team in self._stock_teams else self._ids)[core["area_index"][players]],
             enemies=enemies,
             squared_distance=squared_seen,
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
@@ -5391,7 +5394,7 @@ class JaxPolicies:
         target = jnp.where(lost, self._objective_ends[objective, start], ends)
         live = core["alive"] & ~core["round_over"]
         change = live & (move >= 0) & found & (length >= 0)
-        ignored = live & (move >= 0) & ~found & (move != self._ids[start])
+        ignored = live & (move >= 0) & ~found & (move != self._stands_in(start))
         # A walk read from another stage's rows is picked again from the agent's area, so a stage that loses
         # an area turns aside an agent already walking towards the same goal.
         walk = core["walk"]
@@ -5416,6 +5419,11 @@ class JaxPolicies:
             "progress": put("progress", jnp.zeros(count, jnp.float32)),
         }
         return (self._stay(core, walked, move) if "motor_driven" in core else walked), ignored
+
+    def _stands_in(self, area: Any) -> Any:
+        """The id of the area that each agent counts as standing in, from the one under it (`area`)."""
+        ids = self._ids[area]
+        return jnp.where(self._class_index == 1, self._nav_ids[area], ids) if self._by_class else ids
 
     def _choose_paths(self, batch: JaxBatch, before: State, core: State, kinds: Any, tick: Any) -> State:
         """`core` with the paths of the stock bots that ask for one now (`mapgen.sim.botpath`): each bot at the start
@@ -5490,7 +5498,7 @@ class JaxPolicies:
         stands in, or no move (-1) while on a walk. A bot whose walk goes to the area it stands in keeps it, so it
         ends at the area's centre. A route the host set goes on with -1."""
         here = core["area_index"]
-        stays = (move == self._ids[here]) & (core["goal"] != here)
+        stays = (move == self._stands_in(here)) & (core["goal"] != here)
         stops = (move < 0) & (core["walk"] >= 0)
         ends = core["motor_driven"] & core["alive"] & ~core["round_over"] & (stays | stops)
         still = {"walk": -1, "walk_from": here, "route_length": 0, "goal": here, "step_index": 0, "progress": 0.0}

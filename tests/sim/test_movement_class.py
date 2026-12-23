@@ -41,6 +41,12 @@ def _surface(sim: SimMap) -> int:
     return surface.id
 
 
+def _blind(sim: SimMap) -> SimMap:
+    """No room sees another, so that no stock bot stops for an enemy."""
+    blind = np.zeros_like(sim.visibility)
+    return replace(sim, visibility=blind, ray_visibility=blind)
+
+
 def _tables_holding(area: int) -> StockTables:
     """Stock-defender tables with the one place `area`: the bot (agent 1) guards it in the first seconds."""
     place = Places(jnp.asarray([[area]], jnp.int32), jnp.ones((1, 1), jnp.float32), jnp.ones(1, jnp.float32))
@@ -145,8 +151,8 @@ def test_a_human_like_agent_climbs_onto_a_surface_and_a_stock_defender_does_not(
     # The surface stands in area 2, and the map export links a surface from the areas next to it. The walk goes there.
     link = next(e for e in sim.climb_edges if e.target == surface)
     sim = replace(sim, climb_edges=(*sim.climb_edges, replace(link, source=2)))
-    played = apply_climbs(sim, ClimbFeatures(surfaces=True))
-    trace, _ = _play(backend, played, surface)
+    played = _blind(apply_climbs(sim, ClimbFeatures(surfaces=True)))
+    trace, _ = _play(backend, played, surface, human_at=1)
     assert (trace[-1, :, 0] == surface).all()
     # The game's bot walks to the nav area that the place is in, and stays below.
     assert (trace[-1, :, 1] == 2).all()
@@ -158,7 +164,8 @@ def test_a_stock_bot_on_a_surface_outside_the_nav_walks_away_from_it(backend: st
     # It stepped or was pushed onto it. The game's bot starts its path at the nearest area of the nav.
     sim = _climbs()
     surface = _surface(sim)
-    played = apply_climbs(sim, ClimbFeatures(surfaces=True))
+    played = _blind(apply_climbs(sim, ClimbFeatures(surfaces=True)))
+    # The human-like agent starts at the goal of both, away from the other.
     trace, _ = _play(backend, played, SPAWN, stock_at=surface)
     assert (trace[0, :, 1] == surface).all()
     assert (trace[-1, :, 1] == SPAWN).all()
@@ -179,9 +186,7 @@ def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend
     # stock bot has: the facts, the aim error, the sprint rule, the turns of its head and the fire at a place. The
     # attacker stands in the defender's goal and no room sees another, because the two classes turn to a lost enemy by
     # different rules, and a bot that looks aside walks slower.
-    played = apply_climbs(_climbs(), ClimbFeatures())
-    blind = np.zeros_like(played.visibility)
-    played = replace(played, visibility=blind, ray_visibility=blind)
+    played = _blind(apply_climbs(_climbs(), ClimbFeatures()))
     stock = stock_defenders(_tables_holding(1))
 
     def unmarked(obs: Any, *rest: Any) -> Any:
