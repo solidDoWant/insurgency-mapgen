@@ -5,14 +5,15 @@
     python3 tests/ci/refresh_tables.py --logs LOG...       # or from files, one per run, oldest first
 
 A quick run plays the first groups and a daily run a part of the others, so it reads every run and counts each stage
-that ran in full; of a stage that a limit stopped, only the times that raise an entry. It writes three files;
-review and commit them, and set GROUPS_SINCE in tests/ci/sim_due.py when many files moved:
+that ran in full; of a stage that a limit stopped, only the times that raise an entry. It writes four files;
+review and commit them. A daily stage whose files changed is due again (tests/ci/sim_due.py):
 
 - tests/ci/file_seconds.json: the longest time of each simulator test file over the runs, when the table has no
   entry for it or a clearly wrong one (over 20 s off, and by a factor of 1.5 or more). The longest, not the median: a
   loaded node takes twice as long as a free one, and a hang guard stops the stage of the slow run. A stage that was
   stopped cuts the time of its last file, so its times only raise an entry. Files that are gone are dropped. The
-  shards (tests/ci/sim_groups.py) follow from this table.
+  shards (tests/ci/sim_groups.py) keep their files.
+- tests/ci/sim_groups.json: the group of each file. A file moves only out of a group that now plans too much.
 - tests/ci/stage_seconds.json: the longest time of `lint`, `unit` and `solve`, without their wait for memory.
 - the master plans of the `sim` stages in scripts/ci/memory-gate.sh. A stage with one worker peaks at about the peak
   of its heaviest file, and a file's peak is at most the lowest peak of the stages it ran in. So a stage plans
@@ -248,7 +249,8 @@ def refresh(logs: list[str], root: Path = sim_groups.ROOT) -> None:
     others_file.write_text(json.dumps(others, indent=2) + "\n")
     before = sim_groups.shard(root)
     seconds_file.write_text(json.dumps(table, indent=2) + "\n")
-    after = sim_groups.shard(root)
+    after = sim_groups.rebalanced(root)
+    sim_groups.write_groups(after, root)
     found = plans(after, runs, (root / "ci.yaml").read_text())
     gate_file.write_text(with_plans(gate_file.read_text(), found))
     print(f"{len(runs)} runs, {sum(old.get(k) != v for k, v in table.items())} file times changed")

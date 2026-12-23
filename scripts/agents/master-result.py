@@ -6,7 +6,7 @@
 
 A push run plays the quick stages and a part of the daily ones (tests/ci/sim_due.py). It posts one check run per stage,
 with the failing test names at the start of its text (ci-tools' ci-report). This reads them with `gh` and needs nothing
-else. For a red daily stage it names the last commit on which the stage was green: what broke it came after that.
+else than the clone. For a red daily stage it names the last commit on which the stage was green: what broke it came after that.
 Exit status: 0 everything passed, 1 something failed, 2 no run found.
 """
 
@@ -83,15 +83,21 @@ def report(title: str, stages: Stages) -> tuple[list[str], bool]:
 
 
 def report_daily(history: list[tuple[str, Stages]], daily: list[str], now: float) -> tuple[list[str], bool]:
-    """The newest result of each daily stage. `history` is newest first."""
+    """The newest result of each daily stage. `history` is newest first. As in sim_due, a result belongs to the test
+    files that the stage had, whatever its number was then."""
+    files = sim_due.files_now(daily)
+    found = []
+    for sha, stages in history:
+        ended = sim_due.ended_stages(list(stages.values()))
+        then = sim_due.files_at(sha) if ended else {}
+        # The check run of each of today's stages, under the name that it had then.
+        by_files = {listed: name for name, listed in then.items() if name in ended}
+        runs = {name: stages[by_files[listed]] for name, listed in files.items() if listed in by_files}
+        found.append((sha, runs, sim_due.results_of(ended, then, files)))
     red: list[str] = []
     green, old, never = 0, 0, []
     for name in daily:
-        results = [
-            (sha, stages[name], ended[name])
-            for sha, stages in history
-            if name in stages and name in (ended := sim_due.ended_stages(list(stages.values())))
-        ]
+        results = [(sha, runs[name], ended[name]) for sha, runs, ended in found if name in ended]
         if not results:
             never.append(name)
             continue
@@ -125,10 +131,11 @@ def main(argv: list[str]) -> int:
         print("\n".join(lines))
         return int(bad)
     daily = sim_due.stages()
-    since = datetime.fromisoformat(sim_due.GROUPS_SINCE).timestamp()
+    since = datetime.fromisoformat(sim_due.FULL_SINCE).timestamp()
     shas = [
         c["sha"] for c in commits() if datetime.fromisoformat(c["commit"]["committer"]["date"]).timestamp() >= since
     ]
+    sim_due.fetch(shas)
     with ThreadPoolExecutor(8) as pool:
         history = list(zip(shas, pool.map(stage_runs, shas), strict=True))
     for sha, stages in history:

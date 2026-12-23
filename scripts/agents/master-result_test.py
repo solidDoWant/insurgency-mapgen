@@ -49,6 +49,10 @@ RUNS = {
 }
 
 
+def files(names: list[str]) -> dict[str, frozenset[str]]:
+    return {name: frozenset({name}) for name in names}
+
+
 def answer(path: str) -> Any:
     if path.startswith("commits?"):
         found = [{"sha": sha, "commit": {"committer": {"date": "2026-12-23T07:00:00Z"}}} for sha in RUNS]
@@ -67,7 +71,10 @@ class MasterResult(unittest.TestCase):
         with (
             mock.patch.object(mr, "ask", answer),
             mock.patch.object(mr.sim_due, "stages", lambda: DAILY),
-            mock.patch.object(mr.sim_due, "GROUPS_SINCE", "2026-12-23T06:00:00Z"),
+            mock.patch.object(mr.sim_due, "FULL_SINCE", "2026-12-23T06:00:00Z"),
+            mock.patch.object(mr.sim_due, "fetch", lambda commits: None),
+            mock.patch.object(mr.sim_due, "files_now", files),
+            mock.patch.object(mr.sim_due, "files_at", lambda sha: files(DAILY)),
             contextlib.redirect_stdout(out),
         ):
             return mr.main(list(argv)), out.getvalue()
