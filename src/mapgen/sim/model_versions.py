@@ -271,6 +271,8 @@ NO_RULE: Final = {
     "ranges": "reports exam results",
     "record": "writes recordings",
     "sanity": "flags odd rounds after they are played",
+    # No digest of the values either: a changed server setting must not refuse a checkpoint. What reads them is listed.
+    "server_settings": "reads the server's settings from their data file",
     "setuptiming": "times the setup",
     "simdevice": "picks the device",
     "somerows": "runs a function for part of a batch, with the same result",
