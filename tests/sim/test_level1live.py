@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -156,9 +157,47 @@ def _fought(plug: Level0Plug) -> list[Any]:
     return _fight(plug).recordings()
 
 
+def _only_fires(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """A level 0 that holds the trigger, whatever the order."""
+    del params, own
+    return to_intents(order)._replace(fire=jnp.bool_(True)), carry
+
+
 def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None:
-    rounds = [(int(r.rounds.sum()), int(r.hits.sum())) for r in _fought(Level0Plug(_fires_and_throws))]
-    assert rounds == [(11, 4), (6, 3)]
+    """The rounds are those that leave the magazines, and a round hits in the ticks in which somebody loses health. No
+    grenade is thrown: a thrower has no hand for its gun for most of such a short fight, and a blast hurts too."""
+    # Long enough for the guns to be racked first.
+    config = replace(_config(1, opponents="shooting"), episode_seconds=8.0)
+    env = Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(_only_fires),
+        hull_field=_fixture_field(),
+    )
+    recorder = Recorder(env, LEARNER_TEAM, "take", env.sim_map.areas[0].id)
+
+    def seen() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+        return np.asarray(gun["gun_clip"]).copy(), np.asarray(env.batch.state["health"]).copy()
+
+    states = [seen()]
+    for _ in range(80):
+        env.step(no_action_batch(env))
+        recorder.step()
+        states.append(seen())
+    clips, health = (np.stack(values) for values in zip(*states, strict=True))
+    for r, rec in enumerate(recorder.recordings()):
+        assert rec.rounds is not None
+        assert rec.hits is not None
+        left = np.maximum(-np.diff(clips[:, r], axis=0), 0)
+        # The first row is the start. The recording ends with the round.
+        fired, hits = rec.rounds[1:], rec.hits[1:]
+        assert fired.sum() > hits.sum() > 0
+        np.testing.assert_array_equal(fired, left[: len(fired)])
+        hurt = (np.diff(health[:, r], axis=0) < 0).any(axis=-1)
+        np.testing.assert_array_equal(hits.any(axis=-1), hurt[: len(hits)])
 
 
 def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell() -> None:
