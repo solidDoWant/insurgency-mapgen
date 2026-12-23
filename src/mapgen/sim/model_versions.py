@@ -201,6 +201,7 @@ RULE_SOURCES: Final = {
         "policy",
         "routes",
         "spawnplaces",
+        "spawnpoints",
         "team_skills",
         "utilityorder",
     ],

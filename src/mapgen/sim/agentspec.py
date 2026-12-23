@@ -25,7 +25,8 @@ class AgentSpec:
     own generator. A route is a sequence of area ids, joined by the quickest
     walkable path; it starts where the agent spawns. `spots` are the points of
     the starts, one for each route; without them an agent starts at the middle
-    of the first area. `loadout` is the kit the
+    of the first area. `yaws` is the way each of these points faces (degrees,
+    NaN: not known), one for each route or none. `loadout` is the kit the
     agent observes it carries, None when the round gives it no known kit.
     """
 
@@ -34,6 +35,7 @@ class AgentSpec:
     gait: str = "run"
     loadout: LoadoutView | None = None
     spots: tuple[Vec3, ...] = ()
+    yaws: tuple[float, ...] = ()
 
 
 def expand_route(
