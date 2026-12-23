@@ -255,6 +255,10 @@ BLOAT_RANGE: Final = 700.0
 RIFLE_RANGES: Final = fireperception.BOT_ATTACK_RANGES["rifle_controlled_fire"]
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
 IDLE_SLOT: Final = 4.0
+# The bots think during the freeze before a round too (`GameSettings.preround_time`, 15 s on the round server), so most
+# of them have chosen a spawn point to guard by the time they can move: this share, by a third of the slots.
+FREEZE: Final = 15.0
+CHOSE_IN_FREEZE: Final = 1.0 - (2.0 / 3.0) ** (FREEZE / IDLE_SLOT)
 
 # Rockets (`CINSBotTacticalMonitor::Update`, `CINSBotFireRPG`, with the game's settings `ins_bot_rpg_*`, which our
 # servers leave alone). Once in this many seconds a bot that sees an enemy and holds a rocket launcher looks whether the
@@ -1922,7 +1926,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     retakes = obs.counterattack & ~contested
     quiet = ~obs.counterattack & ~contested
     holds = quiet & (facts.kit_class == _holder_class()) & (tables.holds.total[stage] > 0)
-    guarding = quiet & ~holds & (idle_draw(obs.players, now) < 0.5)
+    begins = jnp.isnan(state.time) & (now < IDLE_SLOT)
+    chose = begins & (jax.random.uniform(jax.random.fold_in(key, 5), (count,)) < CHOSE_IN_FREEZE)
+    guarding = quiet & ~holds & ((idle_draw(obs.players, now) < 0.5) | chose)
     pick = _pick(tables.zone_areas, stage, draws[:, 6])
     goal = jnp.where(
         hunts,
