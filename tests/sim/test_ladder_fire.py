@@ -12,7 +12,7 @@ import pytest
 from mapgen.analyze import objective_profile
 from mapgen.model import sightlines
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import explosive_use, jaxbatch, level0env, level1env
+from mapgen.sim import explosive_use, jaxbatch, level0env, level1recall
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT, idle_intents, motor_state, motor_step
 from mapgen.sim.level0env import scripted_policy
@@ -145,6 +145,6 @@ def test_a_standing_eye_sees_over_a_66_unit_wall_in_level_0() -> None:
 
 def test_the_level_1_and_analyzer_eyes_are_the_same_69() -> None:
 
-    modules = (jaxbatch, level1env, explosive_use, objective_profile, sightlines)
+    modules = (jaxbatch, level1recall, explosive_use, objective_profile, sightlines)
     assert [getattr(m, "EYE_HEIGHT") for m in modules] == [69.0] * len(modules)  # noqa: B009
     assert rays.EYE_STANDING == 69
