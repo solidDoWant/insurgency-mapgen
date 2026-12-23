@@ -4924,6 +4924,10 @@ class JaxPolicies:
         # No gun reloads by itself: scripted teams order their reloads and read the size of a magazine for it.
         self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.guns is not None for h in batch.hooks)
         self._publish_requests(batch, rounds)
+        if self.fire_perception and self.position_noise is not None:
+            # Nobody has heard fire yet (`_heard_points`).
+            batch.state["view_heard_point"] = np.zeros((*batch.alive.shape, 3), np.float32)
+            batch.state["view_heard_tick"] = np.full(batch.alive.shape, -1, np.int32)
         self._setup_lights(batch, rounds)
         return {
             **own,

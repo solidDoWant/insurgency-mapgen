@@ -1033,12 +1033,10 @@ class Level0Hook:
         batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
         # The bots that pull the trigger themselves: a learner's gun fires when its level 0 says so, whatever the bot
         # sees. A scripted bot fires at an enemy it has seen for its reaction time, or at a place it was told.
-        # Without a learner and a bot of the game there is no such entry, and the fight then works out no line of fire
-        # that nothing reads.
-        if len(learners) or self.policies._stock_teams:
-            triggers = np.zeros(batch.alive.shape, bool)
-            triggers[:, learners] = True
-            batch.state["own_trigger"] = triggers
+        # The entry is there in every world: the ticks are a compiled loop, which adds no entry.
+        triggers = np.zeros(batch.alive.shape, bool)
+        triggers[:, learners] = True
+        batch.state["own_trigger"] = triggers
         # The aim error (yaw and pitch, degrees) of a bot that turns its own view: it is on its bullets, not on its
         # view.
         batch.state["shot_error"] = np.zeros((*batch.alive.shape, 2), np.float32)
@@ -1486,11 +1484,8 @@ class Level0Hook:
             lowered = lowered | (moved.bipod_ready_at > now + jnp.float32(TICK))
         hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered | (climb_link >= 0))
         # A scripted bot that fires at a place has no enemy there: it pulls the trigger itself, once it points there.
-        pulls = {}
-        if "own_trigger" in core:
-            told = ~jnp.isnan(self._fire_places(rest, core["alive"].shape[0])[p, 0])
-            at_place = live & told & intents.fire & self._points_there(moved, intents)
-            pulls = {"own_trigger": core["own_trigger"].at[p[count:]].set(at_place[count:])}
+        told = ~jnp.isnan(self._fire_places(rest, core["alive"].shape[0])[p, 0])
+        at_place = live & told & intents.fire & self._points_there(moved, intents)
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
@@ -1500,7 +1495,7 @@ class Level0Hook:
             "climbing": core["climbing"].at[p].set(climb_link >= 0),
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
-            **pulls,
+            "own_trigger": core["own_trigger"].at[p[count:]].set(at_place[count:]),
             "view": view,
             "kick_ahead": ahead,
             "body_yaw": core["body_yaw"].at[p].set(body_yaw(moved)),
