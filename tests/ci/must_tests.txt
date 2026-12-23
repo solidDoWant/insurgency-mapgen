@@ -17,6 +17,7 @@ src/mapgen/sim/export_check.py tests/sim/test_region_ladders.py tests/sim/test_e
 src/mapgen/sim/guns.py tests/sim/test_jax_guns.py
 src/mapgen/sim/hullfield.py tests/sim/test_field_walls.py
 src/mapgen/sim/hullfield.py tests/sim/test_hullfield.py
+src/mapgen/sim/jaxbatch.py tests/sim/test_level1games.py
 src/mapgen/sim/jaxbatch.py tests/sim/test_loop_keys.py
 src/mapgen/sim/jaxbatch.py tests/sim/test_random_keys.py
 src/mapgen/sim/jaxdrops.py tests/sim/test_drops_engine.py
@@ -42,6 +43,7 @@ src/mapgen/sim/level0hook.py tests/sim/test_level0hook.py
 src/mapgen/sim/level0hook.py tests/sim/test_step_together.py
 src/mapgen/sim/level0order.py tests/sim/test_level0hook.py
 src/mapgen/sim/level1env.py tests/sim/test_level1_ally_report.py
+src/mapgen/sim/level1env.py tests/sim/test_level1_combat.py tests/sim/test_level1games.py
 src/mapgen/sim/level1env.py tests/sim/test_off_switches.py
 src/mapgen/sim/level1heads.py tests/sim/test_level1_pickup_head.py
 src/mapgen/sim/level1heads.py tests/sim/test_level2pin.py

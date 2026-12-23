@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -198,24 +199,20 @@ def test_the_wave_waits_until_enough_of_the_team_is_dead() -> None:
 
 
 def _kill_learner_in_engagement(env: Level1Env, victim: int) -> None:
-    """Make the engagement hook kill `victim` in the first tick it runs, as a bullet would."""
+    """Make the engagement hook kill `victim` in every tick from now, as a bullet would."""
     hook, batch = env._engagement, env.batch
     real = hook.tick
-    done: list[bool] = []
 
     def tick(batch: Any, core: Any, own: Any, **kw: Any) -> Any:
         core, own = real(batch, core, own, **kw)
-        if not done:
-            done.append(True)
-            core = {**core, "alive": core["alive"].at[victim].set(False), "health": core["health"].at[victim].set(0.0)}
+        core = {**core, "alive": core["alive"].at[victim].set(False), "health": core["health"].at[victim].set(0.0)}
         return core, own
 
     hook.tick = tick  # type: ignore[method-assign]
-    # The batch finds its compiled steps by the hooks' settings, which this patch does not change: under the hook's own
-    # name it would play the plain step of an earlier env, or leave the patched one for a later env.
-    index = batch.hooks.index(hook)
-    name = ("hook", index, "kills", victim)
-    batch._jit_hooks[index] = batch._tick_fn(name, functools.partial(batch._hook_fn, index), (0, 0, 0, 0, None))
+    # The batch finds its compiled tick by the hooks' settings, which this patch does not change: it would play the
+    # plain tick of an earlier env, or leave the patched one for a later env. So this env gets a program of its own.
+    assert batch.one_program
+    batch._jit_frames = jax.jit(batch._frames_fn())
 
 
 def test_a_death_that_a_wave_undoes_in_the_same_step_is_still_a_death() -> None:
