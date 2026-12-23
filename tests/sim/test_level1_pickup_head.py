@@ -17,6 +17,7 @@ from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NONE, PICKUP_NOT_FOUND, P
 from mapgen.sim.level1env import Level0Plug, Level1Env, Observation
 from mapgen.sim.level1heads import HEAD_SIZES, head_masks, scripted_choices
 from mapgen.sim.level1learned import action_with_heads
+from tests.sim.items_by_hand import Compiled
 from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1env import _config, _region_map, _tables
 
@@ -52,7 +53,7 @@ def _seen_by_all(env: Level1Env) -> Observation:
     rounds, learners = np.asarray(env.observation().alive).shape
     visible = np.zeros((rounds, learners, CAPACITY), bool)
     visible[:, :, 0] = True
-    env.known_items().see_items(_items(rounds), visible, np.zeros((rounds, learners, 3)), env.time)
+    Compiled(env=env).see_items(_items(rounds), visible, np.zeros((rounds, learners, 3)), env.time)
     return env.observation()
 
 

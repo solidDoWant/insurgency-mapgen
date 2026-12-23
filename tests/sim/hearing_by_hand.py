@@ -24,6 +24,7 @@ from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1hearing import CHARGE_LOOK_STREAM, GRENADE_LOOK_STREAM, LAUNCHER_LOOK_STREAM
 from mapgen.sim.simdevice import to_device
 from mapgen.sim.voiceperception import DEATH_DB, GATE_SECONDS, GRENADE, RELOAD, TRIGGERS, VOICE_DB, death_range
+from tests.sim.items_by_hand import clear_of_smoke_and_flash, grenade_tables
 
 # The tick of an empty row of heard sounds: older than any tick a row can be read at. Not the least integer, so that
 # its negative still fits.
@@ -450,7 +451,7 @@ class HearingByHand:
         hook, _ = self._grenade_hook()
         state = self.batch.state
         area = peek(state, "area_index")
-        sight = self.env._grenade_tables(hook)["sight"]
+        sight = grenade_tables(hook)["sight"]
         area_sees = sight[area[:, :, None], world["target"][:, None, :]] | (
             area[:, :, None] == world["target"][:, None, :]
         )
@@ -468,7 +469,7 @@ class HearingByHand:
         )
         # A round in flight and its impact make their own light.
         area = None if stream == LAUNCHER_LOOK_STREAM else world["target"]
-        return seen & self.env._clear_of_smoke_and_flash(world["where"], stream, area)
+        return seen & clear_of_smoke_and_flash(self.env, world["where"], stream, area)
 
     def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds the log has."""

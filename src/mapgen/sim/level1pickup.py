@@ -59,7 +59,7 @@ def play_setup(  # noqa: PLR0917
     own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
     while not env.done:
         env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-    return env.repeated_pickups.orders, env.repeated_pickups.repeated
+    return env.repeated_pickups
 
 
 def repeated_pickups(

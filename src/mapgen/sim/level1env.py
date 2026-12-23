@@ -57,6 +57,7 @@ from mapgen.sim import (
     level1guns,
     level1hearing,
     level1held,
+    level1items,
     level1memory,
     level1recall,
     level1senses,
@@ -104,7 +105,7 @@ from mapgen.sim.jaxbatch import (
     peek,
     round_keys,
 )
-from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
+from mapgen.sim.jaxdrops import ITEM
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, JaxExplosives
 from mapgen.sim.jaxguns import MODE_FEATURES, agent_tables, capacity, spare_loads
 from mapgen.sim.jaxkits import JaxKits
@@ -144,14 +145,14 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS, MISREAD_CURVE
-from mapgen.sim.level0order import ORDER_LATENCY, PICKUP_DONE, PICKUP_NOT_FOUND, sights_wanted
+from mapgen.sim.level0order import ORDER_LATENCY, sights_wanted
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1glances import wrong_guns
 from mapgen.sim.level1hearing import CHARGE_LOOK_STREAM, GRENADE_LOOK_STREAM
 from mapgen.sim.level1hints import EnemyHints
-from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS, KnownItems, RepeatedPickups
+from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS
 from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1mates import map_shows
 from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
@@ -520,8 +521,6 @@ def _draws(*parts: int) -> np.random.Generator:
     return np.random.default_rng(np.random.SeedSequence(parts))
 
 
-# A bot is at most this far from what it dropped in the same tick, in units.
-DROP_REACH: Final = 64.0
 # The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
 # of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
 ITEM_LOOK_STREAM: Final = 0x10_0011
@@ -1411,7 +1410,7 @@ class TickStart(NamedTuple):
     before: tuple[Any, Any, Any, Any]
     kills: Any
     mates: Any
-    items: dict[str, np.ndarray[Any, Any]] | None
+    items: dict[str, Any] | None
 
 
 def scripted_commands(intents: IntentArrays) -> TeamOrders:
@@ -1804,7 +1803,6 @@ class Level1Env:
             raise Level1EnvError("live grenades need a stage with explosives on")
         if config.voice_lines and not config.live_grenades:
             raise Level1EnvError("voice lines need live grenades, whose heard rows carry them")
-        self._grenade_static: dict[str, Any] | None = None
         self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
@@ -2003,18 +2001,10 @@ class Level1Env:
         # Each team's orders as they were given: (game second, held orders), oldest first. A teammate's plan shows
         # in the ally rows `SHARE_DELAY` after the order was given.
         self._order_log: dict[int, list[tuple[float, level1held.HeldRows]]] = {}
-        # With the contract on: each team's memory of the dropped items its bots saw, fed each tick when the drops
-        # switch plays drops (`_feed_items`).
-        self._known_items: dict[int, KnownItems] = {}
-        # With the contract on: each team's pickup orders, as the item handles (R x L lists, None for none), whether
-        # each bot holds one (R x L) and the point level 0 goes to (R x L x 3).
-        self._pickups: dict[int, tuple[list[list[tuple[int, int] | None]], Any, Any]] = {}
-        self._pickup_kinds: dict[int, Any] = {}
+        # With the contract on, `remembers` holds the dropped items each bot saw (`level1items`), fed each tick when
+        # the drops switch plays drops (`_feed_items`), and the pickup orders. These teams have given one.
+        self._pickups: set[int] = set()
         self._feeds_items = drops
-        # The pickup orders given at a spot where the bot's pickup just ended `not found` (information for the exam).
-        self.repeated_pickups = RepeatedPickups()
-        # With it, each team's R x L x A count of the rounds each bot saw each agent fire since it saw it reload.
-        self._seen_fired: dict[int, np.ndarray[Any, Any]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         plays_lives = config.respawn_lives and features.respawns
@@ -2125,6 +2115,9 @@ class Level1Env:
         for team in (LEARNER_TEAM, OPPONENT_TEAM):
             mine = int((teams == team).sum())
             self.remembers.update(level1memory.events_setup(config.rounds, team, mine, size - mine))
+        if config.contract:
+            seats = {t: int((teams == t).sum()) for t in (LEARNER_TEAM, OPPONENT_TEAM) if (teams == t).any()}
+            self.remembers.update(level1items.setup(config.rounds, seats, size))
         burns = self._explosives is not None and bool(self._explosives.fire_values)
         self.remembers.update(
             level1senses.setup(
@@ -2349,7 +2342,7 @@ class Level1Env:
             reserved.update(self._ally_plan_reading(team, position, remembered))
         body = self._body_reading(team)
         fire = self._fire_reading(team) if self.config.fire_rows else {}
-        items = self._item_reading(team, position) if self.config.contract else {}
+        items = dict(self._item_reading(team, position)) if self.config.contract else {}
         item_sight = {"item_in_sight": items.pop("item_in_sight")} if items else {}
         own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
         if own_flames:
@@ -2767,15 +2760,6 @@ class Level1Env:
         """The thrown grenades (`level1hearing.grenade_world`) and R x A x C: which agent sees which live one now."""
         return self._sight_now(GRENADE_LOOK_STREAM)
 
-    def _grenade_tables(self, hook: JaxExplosives) -> dict[str, Any]:
-        """The fixed tables of the explosives hook, copied from the device once."""
-        if self._grenade_static is None:
-            self._grenade_static = {
-                "sight": np.asarray(hook._sight),
-                "fuse": np.asarray(hook._fuse),
-            }
-        return self._grenade_static
-
     def _onlookers(self) -> level1sight.Onlookers:
         """Every agent as it looks now, from what the states hold."""
         state, own = self.batch.state, self.batch.hook_state[0]
@@ -2805,21 +2789,6 @@ class Level1Env:
     @functools.cached_property
     def _area_light(self) -> np.ndarray[Any, Any]:
         return np.array([a.light for a in self.batch.sim_map.areas], np.float32)
-
-    def _clear_of_smoke_and_flash(self, where: Any, stream: int, area: Any = None) -> Any:
-        """R x A x C: who makes out the thing at each of `where` (R x C x 3) that lies in `area` (R x C; None for what
-        makes its own light), as `level1sight.clear_of_smoke_and_flash` says."""
-        level = None if area is None or self._look_rules.dark is None else self._area_light[np.asarray(area)]
-        found = level1sight.clear_of_smoke_and_flash(
-            self._onlookers(),
-            np.asarray(where, np.float32),
-            level,
-            int(self.batch.tick),
-            stream=stream,
-            past_smoke=stream == ITEM_LOOK_STREAM,
-            looks=self._look_rules,
-        )
-        return np.asarray(found)
 
     def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds heard."""
@@ -2880,32 +2849,6 @@ class Level1Env:
             tick=int(self.batch.tick),
         )
         return reading
-
-    def _in_view(self, where: Any) -> np.ndarray[Any, Any]:
-        """R x A x C: which agent has each of the points `where` (R x C x 3) in its field of view, as grenades are seen
-        (`grenadeperception.in_view`). All of them without the fight, which keeps the views."""
-        own, positions = self.batch.hook_state[0], peek(self.batch.state, "positions")
-        if "perceived.view_yaw" not in own:
-            return np.ones((*positions.shape[:2], where.shape[1]), bool)
-        return grenades.in_view(where, positions, np.degrees(np.asarray(peek(own, "perceived.view_yaw"), np.float64)))
-
-    def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any, lies: Any) -> Any:
-        """R x P x K: which of `players` see each of `points` (in the areas `point_area`) where a thing `lies` (R x K)
-        now: inside its view and by the exact line from the eye when the batch has the sight grid, else by the areas,
-        and past the dark, the smoke up and the flash blindness (`_clear_of_smoke_and_flash`), as grenades are
-        seen."""
-        throws = self._throws_hook()
-        wanted = np.zeros((*peek(self.batch.state, "alive").shape, np.shape(points)[1]), bool)
-        area, alive = peek(self.batch.state, "area_index"), peek(self.batch.state, "alive")
-        inside = self._in_view(np.asarray(points))
-        wanted[:, players] = (alive[:, :, None] & lies[:, None, :] & inside)[:, players]
-        clear = self.batch.eyes_to_floor(points, wanted)
-        if clear is None:
-            table = self._grenade_tables(self._grenade_hook()[0])["sight"] if throws else np.asarray(self.batch._vis)
-            clear = np.asarray(items_in_sight(table, area, np.asarray(point_area))) & inside
-        if throws or self.batch.low_light is not None:
-            clear = clear & self._clear_of_smoke_and_flash(np.asarray(points), ITEM_LOOK_STREAM, np.asarray(point_area))
-        return clear[:, players]
 
     def _core_sensed(self) -> dict[str, Any]:
         state = self.batch.state
@@ -3304,8 +3247,8 @@ class Level1Env:
                     raise Level1EnvError("action.urgency must not hold NaN")
                 new = np.clip(new, 0.0, 1.0)
             own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
-        if team in self._known_items:
-            self._known_items[team].decide()
+        if self.config.contract:
+            self.remembers = level1items.decide(self.remembers, team=team)
         if pickup is not None and pickup[0] is not None:
             self._hold_pickups(team, *pickup)
 
@@ -3321,29 +3264,16 @@ class Level1Env:
                 self.batch.state[name] = held
 
     def _hold_pickups(self, team: int, slot: Any, has_pickup: Any, point: Any) -> None:
-        """Keep each bot's pickup order: the handle of the item in the slot it named, as the decision saw the slots
-        (`KnownItems.ordered_item`), and the point level 0 goes to. A bot with no pickup holds none."""
-        items = self.known_items(team)
-        slot, has_pickup = np.asarray(slot), np.asarray(has_pickup, bool)
-        handles = [
-            [items.ordered_item(r, i, int(slot[r, i])) if has_pickup[r, i] else None for i in range(slot.shape[1])]
-            for r in range(slot.shape[0])
-        ]
-        held = np.asarray([[h is not None for h in row] for row in handles], bool).reshape(slot.shape)
-        point = np.asarray(point, np.float32)
-        for r, i in np.argwhere(held).tolist():
-            handle = handles[r][i]
-            if handle is not None:
-                self.repeated_pickups.order((team, r, i), handle, point[r, i], self.time)
-        self._pickups[team] = (handles, held, np.where(held[..., None], np.asarray(point, np.float32), 0.0))
-        kinds = np.asarray(
-            [
-                [-1 if h is None else items.ordered_kind(r, i, int(slot[r, i])) for i, h in enumerate(row)]
-                for r, row in enumerate(handles)
-            ],
-            np.int32,
-        ).reshape(slot.shape)
-        self._pickup_kinds[team] = kinds
+        """Keep each bot's pickup order (`level1items.hold`) and give it to level 0."""
+        self.remembers = level1items.hold(
+            self.remembers,
+            team=team,
+            slot=jnp.asarray(slot),
+            has_pickup=jnp.asarray(has_pickup, bool),
+            point=jnp.asarray(point, jnp.float32),
+            tick=int(self.batch.tick),
+        )
+        self._pickups.add(team)
         self._write_pickups(team)
 
     def _pickup_rows(self) -> dict[int, Any]:
@@ -3360,43 +3290,41 @@ class Level1Env:
         rows = self._pickup_rows()
         if team not in rows or PICKUP_HAS not in own:
             return
-        _, held, point = self._pickups[team]
-        kind = np.where(held, self._pickup_kinds[team], -1).astype(np.int32)
-        for name, value in ((PICKUP_HAS, held), (PICKUP_POINT, point), (PICKUP_KIND, kind)):
-            whole = np.array(own[name])
-            whole[:, rows[team]] = value
-            own[name] = whole
+        entries = ((PICKUP_HAS, "has"), (PICKUP_POINT, "point"), (PICKUP_KIND, "kind"))
+        for name, held in entries:
+            whole = jnp.asarray(as_held(own, name))
+            own[name] = whole.at[:, jnp.asarray(rows[team])].set(self.remembers[f"pickup.{team}.{held}"])
 
     def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head
         gave level 0 (`mapgen.sim.level0order.Order`), none before the first or after `not found`."""
         shape = (self.config.rounds, len(self._team_players(team)))
-        if team not in self._pickups:
+        if f"pickup.{team}.has" not in self.remembers:
             return np.zeros(shape, bool), np.zeros((*shape, 3), np.float32)
-        _, held, point = self._pickups[team]
-        return held.copy(), point.copy()
+        return np.array(self.remembers[f"pickup.{team}.has"]), np.array(self.remembers[f"pickup.{team}.point"])
+
+    @property
+    def repeated_pickups(self) -> tuple[int, int]:
+        """The pickup orders given so far, and those of them that went back to a spot where the bot's pickup had just
+        ended `not found` (information for the exam, read once a play)."""
+        sums = [
+            sum(
+                int(np.asarray(v).sum()) for k, v in self.remembers.items() if k.startswith("pickup.") and k.endswith(n)
+            )
+            for n in (".orders", ".repeated")
+        ]
+        return sums[0], sums[1]
 
     def report_pickup_status(self, status: Any, team: int = LEARNER_TEAM) -> None:
-        """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots: a `not found`
-        marks the ordered item in the bot's memory (`KnownItems.mark_not_found`), so the next decision removes its
-        slot unless the bot sees the item again first; a `not found` or a `done` ends the bot's pickup order. The
-        bots' own level-0 rows (`level1own.OwnTrack`) show the status reported last."""
+        """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots
+        (`level1items.report`). The bots' own level-0 rows (`level1own.OwnTrack`) show the status reported last."""
         if team in self._tracks:
             self._tracks[team].report_pickup(status)
         if team not in self._pickups:
             return
-        handles, held, point = self._pickups[team]
-        status = np.asarray(status)
-        items = self.known_items(team)
-        for r, i in zip(*np.nonzero(held & np.isin(status, (PICKUP_NOT_FOUND, PICKUP_DONE))), strict=True):
-            if status[r, i] == PICKUP_NOT_FOUND:
-                items.mark_not_found(int(r), int(i), handles[r][i])
-                self.repeated_pickups.not_found((team, int(r), int(i)), point[r, i], self.time)
-            else:
-                self.repeated_pickups.done((team, int(r), int(i)))
-            handles[r][i] = None
-            held[r, i] = False
-            point[r, i] = 0.0
+        self.remembers = level1items.report(
+            self.remembers, team=team, status=jnp.asarray(status), tick=int(self.batch.tick)
+        )
         self._write_pickups(team)
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
@@ -3575,107 +3503,74 @@ class Level1Env:
     def _nav_graph(self) -> Any:
         return self.sim_map.graph()
 
-    def known_items(self, team: int = LEARNER_TEAM) -> KnownItems:
-        """The memory of the dropped items that `team`'s bots saw (`mapgen.sim.level1items`). Needs the contract
-        switch. A decision (`set_action`) removes the slots still marked `not found`."""
-        if not self.config.contract:
-            raise Level1EnvError("the known items need the contract switch")
-        if team not in self._known_items:
-            class_rows, magazines = self._item_catalogue()
-            self._known_items[team] = KnownItems(
-                self.config.rounds,
-                len(self._team_players(team)),
-                class_rows,
-                magazines,
-                tuple(k if k in GRENADE_KINDS else None for k in self.explosives.kinds()),
-                FILL_PRIOR,
-            )
-        return self._known_items[team]
-
-    def _item_catalogue(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    @functools.cached_property
+    def _item_tables(self) -> tuple[Any, Any, Any]:
         """The class row (engagement class, then the played stats or zeros without them) and the magazine of each gun of
-        the engagement's catalogue; empty without guns."""
+        the engagement's catalogue, and the grenade columns (`level1items.catalogue`); as they are at the first use."""
         tables = self._engagement._guns
-        if tables is None:
-            return np.zeros((0, CLASS_WIDTH), np.float32), np.zeros(0, np.int32)
-        rows = np.zeros((len(self._gun_weapons), CLASS_WIDTH), np.float32)
-        rows[:, : len(ENGAGEMENT_CLASSES)] = self._gun_classes[:, None] == np.arange(len(ENGAGEMENT_CLASSES))
-        if self._gun_stats is not None:
-            rows[:, len(ENGAGEMENT_CLASSES) :] = self._gun_stats
-        return rows, np.asarray(tables.magazine, np.int32)[: len(rows)]
+        rows = np.zeros((0 if tables is None else len(self._gun_weapons), CLASS_WIDTH), np.float32)
+        magazines: Any = np.zeros(0, np.int32)
+        if tables is not None:
+            rows[:, : len(ENGAGEMENT_CLASSES)] = self._gun_classes[:, None] == np.arange(len(ENGAGEMENT_CLASSES))
+            if self._gun_stats is not None:
+                rows[:, len(ENGAGEMENT_CLASSES) :] = self._gun_stats
+            magazines = jnp.asarray(tables.magazine)[: len(rows)]
+        columns = tuple(k if k in GRENADE_KINDS else None for k in self.explosives.kinds())
+        return level1items.catalogue(rows, magazines, columns)
 
-    def _world_items(self) -> dict[str, np.ndarray[Any, Any]]:
-        """The engagement's item state (`mapgen.sim.jaxdrops.initial_items`), R rows, on the host."""
-        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return {k: peek(own, k).copy() for k in own if k.startswith(ITEM)}
-
-    def _feed_items(self, before: dict[str, np.ndarray[Any, Any]]) -> None:
-        """Each team's item memory after one tick of drops: a bot that sees where an agent dropped items this tick
-        (a death or a swap) gets them as a drop it saw (its own when it swapped), then every living bot sees the
-        items in sight of its eye (`_sees_points`). Each bot counts the rounds it saw each agent fire since it last saw
-        that agent reload, by the sight between players, for the fill of a gun it saw dropped."""
-        after = self._world_items()
-        items = ItemTables(*(after[ITEM + name] for name in ItemTables._fields))
-        state = self.batch.state
-        area, alive = peek(state, "area_index"), np.asarray(peek(state, "alive"), bool)
-        positions = np.asarray(peek(state, "positions"), np.float64)
-        lies = after[ITEM + "kind"] != FREE
-        sees = self._sees_points(np.arange(area.shape[1]), after[ITEM + "pos"], after[ITEM + "area"], lies)
-        # A bot sees the shots of the players it sees, and its own.
-        watches = peek(state, "pair_sight") | np.eye(area.shape[1], dtype=bool)
-        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        shots = np.asarray(peek(own, "gun_shots"), np.int64) if "gun_shots" in own else np.zeros(area.shape, np.int64)
-        reloading = np.asarray(peek(state, "reloading"), bool) if "reloading" in state else np.zeros(area.shape, bool)
-        fresh = (after[ITEM + "kind"] != FREE) & (
-            (before[ITEM + "kind"] == FREE) | (after[ITEM + "pos"] != before[ITEM + "pos"]).any(axis=-1)
+    @functools.cached_property
+    def _item_rules(self) -> level1items.Rules:
+        teams = tuple(
+            (team, tuple(int(p) for p in self._team_players(team)))
+            for team in (LEARNER_TEAM, OPPONENT_TEAM)
+            if self._team_players(team).size
         )
-        # The agent that dropped each new item stood at its position. One that came back to life elsewhere in this tick
-        # is no longer near, and then no other one is taken for its owner.
-        drops: dict[tuple[int, int], list[int]] = {}
-        near: set[tuple[int, int]] = set()
-        for r, n in np.argwhere(fresh).tolist():
-            gap = ((positions[r] - after[ITEM + "pos"][r, n]) ** 2).sum(axis=-1)
-            drops.setdefault((r, int(np.argmin(gap))), []).append(n)
-            if gap.min() <= DROP_REACH**2:
-                near.add((r, int(np.argmin(gap))))
-        for team in (LEARNER_TEAM, OPPONENT_TEAM):
-            players = self._team_players(team)
-            if players.size == 0:
-                continue
-            memory = self.known_items(team)
-            visible = sees[:, players] & alive[:, players, None]
-            watch = watches[:, players] & alive[:, players, None]
-            fired = self._seen_fired.setdefault(team, np.zeros(watch.shape, np.int64))
-            fired += np.where(watch, shots[:, None, :], 0)
-            fired[watch & reloading[:, None, :]] = 0
-            for (r, dropper), dropped in sorted(drops.items()):
-                for i, p in enumerate(players.tolist()):
-                    # A bot knows what it dropped itself, wherever it looks.
-                    own_drop = p == dropper and (r, dropper) in near
-                    if visible[r, i, dropped[0]] or (own_drop and alive[r, p]):
-                        where = after[ITEM + "pos"][r, dropped[0]]
-                        memory.see_drop(
-                            r,
-                            i,
-                            dropped,
-                            items=items,
-                            where=where,
-                            now=self.time,
-                            here=positions[r, p],
-                            own=own_drop,
-                            rounds_seen_fired=int(fired[r, i, dropper]),
-                        )
-            memory.see_items(items, visible, positions[:, players], self.time)
-            self.repeated_pickups.saw_items(
-                team, visible & (after[ITEM + "kind"] != FREE)[:, None, :], after[ITEM + "pos"]
-            )
+        obscured = self._throws_hook() or self.batch.low_light is not None
+        return level1items.Rules(teams, self._look_rules, obscured, ITEM_LOOK_STREAM, FILL_PRIOR)
+
+    def _world_items(self) -> dict[str, Any]:
+        """The engagement's item state (`mapgen.sim.jaxdrops.initial_items`), R rows, on the device."""
+        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        return {k.removeprefix(ITEM): as_held(own, k) for k in own if k.startswith(ITEM)}
+
+    def _item_map(self) -> level1items.Tables:
+        """The tables of the item memory, with the sight grid as the batch has it now."""
+        # The areas' sight is used only without the grid.
+        sight = self._grenade_hook()[0]._sight if self._throws_hook() else self.batch._vis
+        return level1items.Tables(
+            *self._item_tables, self.batch._sight_grid, self.batch._breaking, sight, jnp.asarray(self._area_light)
+        )
+
+    def _item_core(self) -> dict[str, Any]:
+        """The entries of the core state that the item memory reads."""
+        names = (*level1sight.STATE_KEYS, *("alive", "positions", "area_index", "reloading", "breaking_taken"))
+        return {k: as_held(self.batch.state, k) for k in (*names, "pair_sight") if k in self.batch.state}
+
+    def _feed_items(self, before: Mapping[str, Any]) -> None:
+        """Each bot's item memory after one tick of drops (`level1items.feed`); `before` is `_world_items` before it."""
+        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        shots = as_held(own, "gun_shots") if "gun_shots" in own else np.zeros(self.death_counts.shape, np.int32)
+        self.remembers = level1items.feed(
+            self._item_map(),
+            self.remembers,
+            rules=self._item_rules,
+            items=self._world_items(),
+            before={k: before[k] for k in ("kind", "pos")},
+            core=self._item_core(),
+            who=self._onlookers(),
+            shots=shots,
+            tick=int(self.batch.tick),
+        )
 
     def _item_reading(self, team: int, position: Any) -> dict[str, Any]:
-        """The item slots of `team`'s bots. An item is in sight when the sight test of this tick (`_feed_items`, the
-        only writer of a sighting's time) saw it."""
-        memory = self.known_items(team)
-        rows = memory.rows(np.asarray(position), self.time, memory.seen_since(self.time - TICK / 2))
-        return {n: to_device(v) for n, v in rows.items()}
+        """The item slots of `team`'s bots (`level1items.rows`)."""
+        return level1items.rows(
+            self.remembers,
+            team=team,
+            class_rows=self._item_tables[0],
+            positions=jnp.asarray(position, jnp.float32),
+            tick=int(self.batch.tick),
+        )
 
     def _team_players(self, team: int) -> np.ndarray[Any, Any]:
         return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)
@@ -3846,7 +3741,7 @@ class Level1Env:
         }
         if self.config.combat:
             at = hooks.index(self._engagement)
-            reads[at] = (*GUN_READS, *(name for name in self.batch.hook_state[at] if name.startswith(ITEM)))
+            reads[at] = GUN_READS
         for hook, names in (
             (self._explosives, GRENADE_READS),
             (self._resupply, ("next_tick",)),

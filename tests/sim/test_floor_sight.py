@@ -18,6 +18,7 @@ from mapgen.sim.jaxbatch import JaxBatch, eyes_of
 from mapgen.sim.jaxdrops import FREE, ITEM
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.sightfield import grid_of
+from tests.sim.items_by_hand import Compiled, compiled_sees, sees_points
 from tests.sim.level1_mind import put
 from tests.sim.test_fire_sight import _env, _ignite, _radius, _seen_fire
 from tests.sim.test_hull_clip import _box_mesh
@@ -68,8 +69,11 @@ def _ahead(origin: Any, x: float, y: float = 0.0) -> np.ndarray[Any, Any]:
 
 def _sees_item(env: Level1Env, at: np.ndarray[Any, Any], lies: bool = True) -> bool:
     points, area = np.broadcast_to(at, (2, 1, 3)), np.zeros((2, 1), np.int32)
-    seen = env._sees_points(np.array([0]), points, area, np.full((2, 1), lies))
+    seen = sees_points(env, np.array([0]), points, area, np.full((2, 1), lies))
     assert seen.shape == (2, 1, 1)
+    if lies:
+        # The compiled rule of the item memory says the same.
+        assert np.array_equal(seen, compiled_sees(env, points, area)[:, [0]])
     assert seen.all() == seen.any()
     return bool(seen.all())
 
@@ -165,9 +169,9 @@ def test_a_bot_learns_of_a_dropped_gun_only_when_no_wall_is_between() -> None:
         env._feed_items(start.items)
         assert (np.asarray(env._world_items()[ITEM + "kind"]) != FREE).any(), "the enemy dropped nothing"
         places = np.asarray(env.batch.state["positions"])[:, env._players]
-        seen = np.asarray(env.known_items().rows(places, env.time)["item_known"])
+        seen = Compiled(env=env).rows(places, env.time)["item_known"]
         assert seen[:, 0].any(axis=-1).all() == seen[:, 0].any()
-        at = [slot.position for row in env.known_items().slots for slot in row[0]]
+        at = [slot.position for row in Compiled(env=env).slots for slot in row[0]]
         assert all(origin[0] + 180.0 < p[0] < origin[0] + 400.0 for p in at), f"an item before the wall: {at}"
         return bool(seen[:, 0].any())
 

@@ -16,6 +16,7 @@ from mapgen.sim.jaxdrops import FIREARM, ITEM_CENTRE_HEIGHT, ItemTables
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level1env import OPPONENT_TEAM, Level0Plug, Level1Config, Level1Env
 from mapgen.sim.level1heads import head_masks
+from tests.sim.items_by_hand import Compiled
 from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1_pickup_head import CAPACITY, ROWS, _decide, pickups_played
 from tests.sim.test_level1env import _region_map, _tables
@@ -61,7 +62,7 @@ def _remember_item_at(env: Level1Env, where: np.ndarray[Any, Any]) -> None:
     items = ItemTables(kind=kind, pos=pos, gun=zeros, rounds=zeros, count=zeros, grenade_kind=zeros)
     visible = np.zeros((rounds, learners, CAPACITY), bool)
     visible[:, :, 0] = True
-    env.known_items().see_items(items, visible, _learner_positions(env), env.time)
+    Compiled(env=env).see_items(items, visible, _learner_positions(env), env.time)
 
 
 def _lay_item_in_front_of_learner_0(env: Level1Env) -> None:
@@ -78,7 +79,7 @@ def _lay_item_in_front_of_learner_0(env: Level1Env) -> None:
         own["item_area"][r, 0] = np.asarray(state["area_index"])[r, p]
     visible = np.zeros((env.config.rounds, env.learners, np.asarray(own["item_kind"]).shape[1]), bool)
     visible[:, :, 0] = True
-    env.known_items().see_items(
+    Compiled(env=env).see_items(
         ItemTables(**{f: np.asarray(own["item_" + f]) for f in ItemTables._fields}),
         visible,
         _learner_positions(env),

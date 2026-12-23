@@ -195,8 +195,9 @@ READERS: Final[dict[str, str]] = {
     "sim/level1cache.py cache_sites ray_visibility": "view",
     "sim/level1env.py Level1Env._hearing_map JaxExplosives._sight": "view",
     "sim/level1env.py Level1Env._hearing_tables _sight_grid": "view",
-    "sim/level1env.py Level1Env._sees_points _vis": HANDS_ON,
-    "sim/level1env.py Level1Env._sees_points items_in_sight": "view",
+    "sim/level1env.py Level1Env._item_map _sight_grid": HANDS_ON,
+    "sim/level1env.py Level1Env._item_map _vis": HANDS_ON,
+    "sim/level1items.py sees_items items_in_sight": "view",
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": "view",
     "sim/level1env.py Level1Env._sense_tables JaxExplosives._sight": "view",
     "sim/level1env.py Level1Env._sense_tables _sight_grid": "view",
@@ -244,7 +245,7 @@ WAITS: Final[dict[str, str]] = {
 # (`mapgen.sim.breakage`). The fields still hold it, so a reader that doesn't ask takes the opening for a wall.
 IN_PLAY: Final = frozenset({
     "bipod", "breakage", "flashlines", "floorsight", "jaxbatch", "jaxdrops", "jaxexplosives", "launcher_flight",
-    "leaning", "level0env", "level0hook", "level1env", "sight",
+    "leaning", "level0env", "level0hook", "level1env", "level1items", "sight",
 })  # fmt: skip
 OPEN: Final = "open"
 AREAS: Final = "closed: the table of the areas knows no board"
@@ -288,7 +289,7 @@ BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/level0env.py _walls_along line_use": OPEN,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": OPEN,
     "sim/level0hook.py own_rays.cast.one rays.recast": SMALL,
-    "sim/level1env.py Level1Env._sees_points items_in_sight": AREAS,
+    "sim/level1items.py sees_items items_in_sight": AREAS,
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": AREAS,
     "sim/level1env.py Level1Env._hearing_map JaxExplosives._sight": AREAS,
     "sim/level1env.py Level1Env._hearing_tables _sight_grid": OPEN,
