@@ -36,7 +36,7 @@ not-code:
 # Python environment every stage uses, and on a pull request writes every stage's test files at
 # once and skips the stages with none, so no container starts for them. If it fails, the stages do both themselves.
 # In a quick push run whose commit is no longer master's head it skips every stage. A daily run plays its part whatever
-# is newer: it starts at most once in 40 minutes, so a rule for both would let merges keep it from ever playing.
+# is newer: it starts at most once in 70 minutes, so a rule for both would let merges keep it from ever playing.
 prepare: ./scripts/ci/prepare.sh
 env:
   # A push to master starts two runs, each with its own place in the cluster: .tekton/push.yaml plays the stages without

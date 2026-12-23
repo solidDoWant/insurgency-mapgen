@@ -439,7 +439,7 @@ class MemoryGate(unittest.TestCase):
         self.addCleanup(os.environ.__setitem__, "PATH", path)
 
     def test_daily_stages_go_on_after_their_time_while_no_newer_commit_waits(self) -> None:
-        self.daily_after(2400, newest="mine")
+        self.daily_after(4200, newest="mine")
         late = self.launch("late", 100, settle="0")
         late.communicate(timeout=60)
         self.assertEqual(late.returncode, 0)
@@ -451,13 +451,13 @@ class MemoryGate(unittest.TestCase):
         self.assertEqual(late.returncode, 75)
 
     def test_a_newer_commit_does_not_stop_the_daily_stages_before_their_time(self) -> None:
-        self.daily_after(2300, newest="other")
+        self.daily_after(4100, newest="other")
         late = self.launch("late", 100, settle="0")
         late.communicate(timeout=60)
         self.assertEqual(late.returncode, 0)
 
     def test_no_daily_stage_starts_once_its_time_is_over_and_a_newer_commit_waits(self) -> None:
-        self.daily_after(2400, newest="other")
+        self.daily_after(4200, newest="other")
         os.environ["STAGE_TABLE_FILE"] = str(self.dir / "late.table")
         self.addCleanup(os.environ.pop, "STAGE_TABLE_FILE", None)
         late = self.launch("late", 100, settle="0")

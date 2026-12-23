@@ -1,7 +1,7 @@
 # The daily stages (ci.yaml `push-run: daily`): the simulator tests that are too slow for every push. A run plays the
 # stages that are due (tests/ci/sim_due.py). It has its own place in the cluster beside the quick run (push.yaml), so
 # neither waits for the other. Merges that come while it runs wait as one run: the newest. When one waits, the running
-# run starts no more stages after 40 minutes (scripts/ci/memory-gate.sh) and leaves the rest to it.
+# run starts no more stages after 70 minutes (scripts/ci/memory-gate.sh) and leaves the rest to it.
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
@@ -40,7 +40,7 @@ spec:
       value: "{{ revision }}"
     - name: repo
       value: "{{ repo_owner }}/{{ repo_name }}"
-  # The clock includes the wait for the run before (about an hour, since that one starts no stage after 40 minutes when
+  # The clock includes the wait for the run before (up to about 100 minutes, since that one starts no stage after 70 minutes when
   # this one waits). The stages of a run start within 2.5 hours (PART_LIMIT_SECONDS in scripts/ci/memory-gate.sh).
   timeouts:
     pipeline: 4h
