@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1exam
 from mapgen.sim.curriculum import StageDeclaration

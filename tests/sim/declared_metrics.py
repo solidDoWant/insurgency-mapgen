@@ -39,21 +39,8 @@ GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
 TINY = {"hidden": 8, "rollout_episodes": 8, "exam_episodes": 32, "episode_seconds": 2.0}
 SETTINGS: TrainConfig = read_config(GATE_CONFIG).model_copy(update=TINY)
 STAGES: dict[str, StageDeclaration] = {s.name: s for s in curriculum_run.stages_for(SETTINGS)}
-# The stages whose rules and exams are designed after the simulator phase. This list may only shrink.
-NOT_DESIGNED = {
-    "level1-1-one-v-one",
-    "level1-2-many-v-many",
-    "level1-3-many-v-many-respawns",
-    "level1-4-many-v-many-fire",
-    "level1-5-weapon-cache",
-    "level2-many-v-many-respawns",
-    "level2-one-checkpoint",
-    "level2-several-checkpoints",
-    "level2-caches",
-    "level2-counterattacks",
-    "level2-kits",
-}
-DESIGNED = [name for name in STAGES if name not in NOT_DESIGNED]
+# The exams of the level-0 stages are played here; those of levels 1 and 2 in `test_stage_bars_level*.py`.
+DESIGNED = [name for name, stage in STAGES.items() if stage.level == 0]
 # The stages whose exams each test file plays, so that no file takes too long. A new stage must be put here.
 FILES = {
     "test_declared_metrics.py": ("level0-5-grenades",),

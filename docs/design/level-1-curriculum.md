@@ -400,11 +400,11 @@ The pass rules are a minimum, not the stop. This is the owner's stage-completion
 - The result of a stage is its best hold-out checkpoint, not its last one. The next stage starts from that checkpoint.
 - The run folder records for each stage: passed or not, plateaued or not, the plateau window (its first and last checkpoint), whether the step cap was reached, and the best checkpoint.
 
-The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages are declared in it with their switches and replay fields, but with no metric and no pass rule yet. The level-1 trainer runs each stage to its number of iterations (`mapgen.sim.level1run`) and starts the next one from its last checkpoint (`mapgen.sim.level1handover`). It has no plateau rule and no exam between the stages yet, so it cannot choose the best checkpoint.
+The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages are declared in it with their switches, replay fields, two metrics (win rate and exchange ratio against the scripted benchmark, `level1exam.stage_exam`) and a rule on each: a win rate of at least 0.55 and an exchange ratio at least the benchmark's (pass rules 1 and 5 at mid skill). The level-1 trainer runs each stage to its number of iterations (`mapgen.sim.level1run`) and starts the next one from its last checkpoint (`mapgen.sim.level1handover`). It has no plateau rule and no exam between the stages yet, so it cannot choose the best checkpoint.
 
 ## Dashboard fields
 
-Each stage declares its metrics and its replay fields, so the dashboard shows a new stage with no change. The level-1 stages declare only their replay fields yet, and the dashboard does not show level-1 runs.
+Each stage declares its metrics and its replay fields, so the dashboard shows a new stage with no change. The level-1 stages declare their replay fields, the win rate and the exchange ratio; the other metrics below are not declared yet, and the dashboard does not show level-1 runs.
 
 ### Metrics
 
