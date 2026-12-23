@@ -66,7 +66,7 @@ class EnemyEvents:
     """The events each of `observers` has noticed of each of `targets` (agent numbers), for every round."""
 
     def __init__(
-        self, rounds: int, observers: Any, targets: Any, seed: int, stream: int = 0, notice: Any = 1.0
+        self, rounds: int, observers: Any, targets: Any, seed: int, stream: int = 0, *, notice: Any = 1.0
     ) -> None:
         """`stream` tells this tracker's draws from another tracker's of the same seed. `notice` (one number or one per
         observer) is a factor on its chance to notice an event."""

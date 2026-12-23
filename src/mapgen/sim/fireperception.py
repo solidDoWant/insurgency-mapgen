@@ -262,13 +262,12 @@ def observe_fire(
     bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * jnp.where(line[rows, nearest], 0.0, far)
     to_gun = (line & from_origin)[rows, nearest]
     distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * jnp.where(to_gun, 0.0, far)
-    bearing_sd, distance_sd = bearing_sd * place_error, distance_sd * place_error
     delta = to_shooter[rows, nearest]
     true_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0]))
-    noisy_yaw = true_yaw + bearing_sd * jax.random.normal(k_bearing, true_yaw.shape)
+    noisy_yaw = true_yaw + bearing_sd * place_error * jax.random.normal(k_bearing, true_yaw.shape)
     noisy_yaw = (noisy_yaw + 180.0) % 360.0 - 180.0
     noisy_distance = jnp.maximum(
-        distance[rows, nearest] * (1.0 + distance_sd * jax.random.normal(k_distance, true_yaw.shape)), 0.0
+        distance[rows, nearest] * (1.0 + distance_sd * place_error * jax.random.normal(k_distance, true_yaw.shape)), 0.0
     )
 
     # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin.
