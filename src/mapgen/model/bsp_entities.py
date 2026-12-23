@@ -65,8 +65,8 @@ class CheckpointEntity:
     origin: Vec3
     bounds: tuple[Vec3, Vec3] | None
     source: Literal["bsp", "script"] = "bsp"
-    # Targetname of the spawn zone holding a spawn point; None for orphans and other classes.
-    spawn_zone: str | None = None
+    # Targetnames of the spawn zones of its team that hold a spawn point, sorted; none for orphans and other classes.
+    spawn_zones: tuple[str, ...] = ()
     # A spawn point that no zone of its team contains.
     orphaned: bool = False
     # Remaining keys that link entities (control point, block zone), sorted.
@@ -135,25 +135,21 @@ def merge_script_entities(model: CheckpointEntities, script: MapScript) -> Check
 
 
 def assign_spawn_points(entities: list[CheckpointEntity]) -> list[CheckpointEntity]:
-    """Give each spawn point the zone of its team that contains it, else mark it orphaned.
+    """Give each spawn point the zones of its team that contain it, else mark it orphaned.
 
-    Zones may share a targetname, so the name alone does not identify one. When zones overlap,
-    the zone whose targetname sorts first wins.
+    Zones may share a targetname, so the name alone does not identify one. Where the zones of two stages overlap, a
+    point serves in both: a zone that goes on switches on every point of its team inside it (`CINSSpawnZone::Enable` in
+    the server library, static read).
     """
-    zones = sorted(
-        (e for e in entities if e.classname == "ins_spawnzone" and e.volume is not None),
-        key=lambda z: (z.targetname or "", z.origin),
-    )
+    zones = [e for e in entities if e.classname == "ins_spawnzone" and e.volume is not None]
     out: list[CheckpointEntity] = []
     for ent in entities:
         if ent.classname != "ins_spawnpoint":
             out.append(ent)
             continue
-        zone = next(
-            (z for z in zones if z.team == ent.team and z.volume is not None and z.volume.contains(ent.origin)),
-            None,
-        )
-        out.append(replace(ent, spawn_zone=zone.targetname if zone else None, orphaned=zone is None))
+        inside = [z for z in zones if z.team == ent.team and z.volume is not None and z.volume.contains(ent.origin)]
+        names = tuple(sorted({z.targetname for z in inside if z.targetname is not None}))
+        out.append(replace(ent, spawn_zones=names, orphaned=not inside))
     return out
 
 

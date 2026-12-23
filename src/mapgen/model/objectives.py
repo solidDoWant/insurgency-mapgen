@@ -184,10 +184,7 @@ def _spawn_zone(
     points = tuple(
         e.origin
         for e in entities.entities
-        if e.classname == "ins_spawnpoint"
-        and e.team == team
-        and e.spawn_zone is not None
-        and e.spawn_zone.lower() == lowered
+        if e.classname == "ins_spawnpoint" and e.team == team and lowered in map(str.lower, e.spawn_zones)
     )
     blocks = tuple(sorted({value for z in zones for key, value in z.links if key == "blockzone"}))
     areas = set(locator.inside([z.volume for z in zones if z.volume is not None]))

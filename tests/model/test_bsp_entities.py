@@ -48,27 +48,34 @@ def test_spawn_point_goes_to_the_zone_of_its_team_that_contains_it() -> None:
     zones = [_zone("a", 2, _box((0, 0, 0), (10, 10, 10))), _zone("b", 3, _box((0, 0, 0), (10, 10, 10)))]
     out = assign_spawn_points([*zones, _point(3, (5, 5, 5))])
     point = out[-1]
-    assert (point.spawn_zone, point.orphaned) == ("b", False)
+    assert (point.spawn_zones, point.orphaned) == (("b",), False)
+
+
+def test_spawn_point_where_two_zones_overlap_belongs_to_both() -> None:
+    zones = [_zone("a", 2, _box((0, 0, 0), (10, 10, 10))), _zone("b", 2, _box((5, 0, 0), (15, 10, 10)))]
+    first, both = assign_spawn_points([*zones, _point(2, (2, 5, 5)), _point(2, (7, 5, 5))])[2:]
+    assert first.spawn_zones == ("a",)
+    assert both.spawn_zones == ("a", "b")
 
 
 def test_spawn_point_outside_every_zone_or_in_the_wrong_teams_zone_is_orphaned() -> None:
     zones = [_zone("a", 2, _box((0, 0, 0), (10, 10, 10)))]
     outside, wrong_team = assign_spawn_points([*zones, _point(2, (11, 5, 5)), _point(3, (5, 5, 5))])[1:]
-    assert (outside.spawn_zone, outside.orphaned) == (None, True)
-    assert (wrong_team.spawn_zone, wrong_team.orphaned) == (None, True)
+    assert (outside.spawn_zones, outside.orphaned) == ((), True)
+    assert (wrong_team.spawn_zones, wrong_team.orphaned) == ((), True)
 
 
 def test_containment_uses_brush_planes_not_the_bounding_box() -> None:
     zones = [_zone("w", 2, _wedge())]
     inside, cut_corner = assign_spawn_points([*zones, _point(2, (2, 2, 5)), _point(2, (9, 9, 5))])[1:]
-    assert inside.spawn_zone == "w"
+    assert inside.spawn_zones == ("w",)
     assert cut_corner.orphaned
 
 
 def test_point_on_the_boundary_is_contained_and_just_past_it_is_not() -> None:
     zones = [_zone("a", 2, _box((0, 0, 0), (10, 10, 10)))]
     on_face, past = assign_spawn_points([*zones, _point(2, (10, 5, 5)), _point(2, (10.5, 5, 5))])[1:]
-    assert on_face.spawn_zone == "a"
+    assert on_face.spawn_zones == ("a",)
     assert past.orphaned
 
 
@@ -121,15 +128,15 @@ def test_corpus_bsps_list_every_checkpoint_entity_with_world_bounds(corpus_dir: 
         for ent in result.entities:
             if ent.classname in ("ins_spawnzone", "trigger_capture_zone", "ins_blockzone"):
                 assert ent.bounds is not None, (name, ent.targetname)
-            if ent.classname == "ins_spawnpoint" and ent.spawn_zone is not None:
+            for held_by in ent.spawn_zones:
                 assert any(
                     z.bounds is not None
                     and z.team == ent.team
-                    and z.targetname == ent.spawn_zone
+                    and z.targetname == held_by
                     and all(z.bounds[0][i] - 0.01 <= ent.origin[i] <= z.bounds[1][i] + 0.01 for i in range(3))
                     for z in zones
                 ), (name, ent.origin)
-            assert ent.orphaned == (ent.classname == "ins_spawnpoint" and ent.spawn_zone is None)
+            assert ent.orphaned == (ent.classname == "ins_spawnpoint" and not ent.spawn_zones)
 
 
 @pytest.mark.corpus
@@ -137,8 +144,8 @@ def test_corpus_reading_twice_gives_equal_entities(corpus_dir: Path, corpus_maps
     name = corpus_maps[0]
     path = corpus_dir / name / f"{name}.bsp"
     first, second = read_bsp_entities(path), read_bsp_entities(path)
-    assert [(e.classname, e.targetname, e.origin, e.bounds, e.spawn_zone) for e in first.entities] == [
-        (e.classname, e.targetname, e.origin, e.bounds, e.spawn_zone) for e in second.entities
+    assert [(e.classname, e.targetname, e.origin, e.bounds, e.spawn_zones) for e in first.entities] == [
+        (e.classname, e.targetname, e.origin, e.bounds, e.spawn_zones) for e in second.entities
     ]
 
 
