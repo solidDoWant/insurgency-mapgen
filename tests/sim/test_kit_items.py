@@ -104,9 +104,9 @@ def test_the_update_sees_the_probabilities_of_the_rollout_and_every_weight_learn
     rng = np.random.default_rng(3)
     rows["advantage"] = rng.normal(size=len(logp)).astype(np.float32)
     rows["target"] = rng.normal(size=len(logp)).astype(np.float32)
-    batch = level2kits.training_batch(rows)
-    assert float(batch["weight"].sum()) == len(logp)
-    assert len(batch["logp"]) == 16
+    rows["weight"] = np.ones(len(logp), np.float32)
+    batch = level2kits.training_batch([rows, rows])
+    assert float(batch["weight"].sum()) == len(batch["logp"]) == 2 * len(logp)
 
     def objective(p: Any) -> Any:
         return level2kits.loss(net, p, shop.items, batch, 0.2, 0.5, 0.01)[0]
