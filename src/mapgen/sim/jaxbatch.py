@@ -84,6 +84,7 @@ from mapgen.sim import (
     deafness,
     drowning,
     fireperception,
+    floorsight,
     foliage,
     habits,
     jaxcache,
@@ -257,7 +258,7 @@ CACHE_HEALTH: Final = 200.0
 # Folded into the tick key of the checkpoint rules (plus the side) to draw who takes which spawn point.
 _SPAWN_STREAM: Final = 0x5A
 # Lines from eyes to things on the floor that are cast in one call (`JaxBatch.eyes_to_floor`).
-FLOOR_LINES: Final = 2048
+FLOOR_LINES: Final = floorsight.BLOCK
 _CAPTURING, _COUNTER = 0, 1
 
 State = dict[str, Any]
@@ -1969,15 +1970,7 @@ class JaxBatch:
         if self._floor_lines is None:
 
             def lines(eyes: Any, ends: Any, taken: Any = None) -> Any:
-                gap = eyes - ends
-                short = jnp.minimum(grid[1][3] / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
-                table = self._breaking
-
-                def clear(eye: Any, end: Any, broken: Any) -> Any:
-                    past = breakage.past_boards(table, 0, broken, eye, end, grid)
-                    return eye_line_clear(grid, eye, end) | past
-
-                return jax.vmap(clear)(eyes, ends + gap * short, taken)
+                return floorsight.lines(grid, self._breaking, eyes, ends, taken)
 
             self._floor_lines = jax.jit(lines)
         eyes, ends = self.eyes()[rounds, agents], ends[rounds, things]

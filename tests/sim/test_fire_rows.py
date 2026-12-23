@@ -19,11 +19,12 @@ from mapgen.sim.explosive_use import (
 )
 from mapgen.sim.fire import FireValues
 from mapgen.sim.jaxbatch import round_keys
-from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.observation_sources import LEVEL1 as SOURCES
 from mapgen.sim.observation_sources import Source
+from tests.sim.level1_mind import put
 from tests.sim.test_level1env import _region_map, _tables
 
 FIELDS = (
@@ -74,6 +75,7 @@ def _env(
         sound_db=sound_db,
     )
     env._explosives.fire_values = dict.fromkeys(FIRE_KINDS, values)
+    env.__dict__.pop("_sense_rules", None)  # worked out in the steps before, from the values of the stage
     return env
 
 
@@ -208,7 +210,7 @@ def _seen_share(env: Level1Env, samples: int = 80) -> float:
     base, seen = int(env.batch.tick), []
     for i in range(samples):
         env.batch.tick = base + i
-        env._flame_memory.clear()
+        put(env, f"fire.{LEARNER_TEAM}.tag", -1)
         env.batch.state["sight_key"] = round_keys(i, 0, len(env.batch.keys))
         seen.append(np.asarray(env.observation().flame_seen_known)[:, 0, 0])
     return float(np.mean(seen))

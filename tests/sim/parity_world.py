@@ -2025,7 +2025,7 @@ def health_reading_level1(health: float) -> float:
     """What level 1's learner reads as its own health when its health is `health`."""
     env = level1_env(yard(), FLOOR_START)
     env.batch.state["health"][0, 0] = health
-    reading = env._health_reading(np.asarray([0]), np.ones((1, 1), np.bool_))
+    reading = env._body_reading(LEARNER_TEAM)
     return float(np.asarray(reading["health"])[0, 0])
 
 
