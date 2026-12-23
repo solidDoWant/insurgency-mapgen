@@ -530,7 +530,9 @@ def test_the_brain_holds_fire_while_a_teammate_stands_in_the_line_of_fire_and_st
     if not movement_helpers:
         # The bot moves as its policy says: the same wire command as with nothing to shoot through, but no fire.
         clear = PuppetBrain(two_route_map(), factory, SEED)
-        free = read_response(clear.handle(write_request(PuppetStep(ATTACK, seen.time, (replace(seen, allies=()),)))))[0]
+        # The teammate stands off the line, so the players keep their slots.
+        off = replace(seen, allies=(Contact(13, (60.0, 200.0, 0.0)),))
+        free = read_response(clear.handle(write_request(PuppetStep(ATTACK, seen.time, (off,)))))[0]
         assert free.fire
         assert wire.move == free.move
         if intents:
