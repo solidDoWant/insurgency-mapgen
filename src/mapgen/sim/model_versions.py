@@ -207,6 +207,7 @@ RULE_SOURCES: Final = {
         "level1held",
         "level1hints",
         "level1items",
+        "level1known",
         "level1order",
         "level1own",
         "level1senses",

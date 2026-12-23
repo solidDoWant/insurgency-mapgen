@@ -219,8 +219,11 @@ LEVEL1: Final[dict[str, Source]] = {
     # launchers on, the same rows hold the launcher rounds it sees in flight and the firing and impact it hears.
     "grenade_known": P,
     "grenade_position": P,
-    "grenade_landed_ago": P,
+    "grenade_first_ago": P,
+    "grenade_seen_ago": P,
+    "grenade_in_view": P,
     "grenade_kind": P,
+    "grenade_values": P,
     "grenade_heard_ago": P,
     "grenade_heard_bearing": P,
     "grenade_heard_distance": P,

@@ -2,8 +2,9 @@
 heard (landings, launcher rounds, shouts, deaths, windows that break).
 
 What a player may know is said in `mapgen.sim.grenadeperception` and `mapgen.sim.voiceperception`. `listen` plays one
-tick for all rounds at once and goes with what it remembers: entries `heard.*` and `voice.*` of the memory
-(`mapgen.sim.level1memory`), rounds first. `reading` is what goes into the observation.
+tick for all rounds at once and goes with what it remembers: entries `heard.*`, `voice.*` and `known.*`
+(`mapgen.sim.level1known`: the explosives that lie somewhere) of the memory (`mapgen.sim.level1memory`), rounds first.
+`reading` is what goes into the observation.
 """
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import deafness, floorsight, level1senses, level1sight
+from mapgen.sim import deafness, floorsight, level1known, level1senses, level1sight
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import C4, GONE_OFF, PENDING
+from mapgen.sim.explosive_use import C4, GONE_OFF, PENDING, SMOKE
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE
 from mapgen.sim.grenadeperception import SLOTS
+from mapgen.sim.jaxdrops import GRENADE as GRENADE_ITEM
 from mapgen.sim.jaxexplosives import NO_CHARGE
 from mapgen.sim.launcher_flight import area_under
 from mapgen.sim.sightfield import RISE
@@ -34,6 +36,7 @@ NEVER: Final = int(np.iinfo(np.int32).min // 2)
 _ALL_DEATHS: Final = int(np.iinfo(np.int32).max)
 GRENADE_LOOK_STREAM: Final = 0x10_000F
 LAUNCHER_LOOK_STREAM: Final = 0x10_0010
+KNOWN_LOOK_STREAM: Final = 0x10_0017
 CHARGE_LOOK_STREAM: Final = 0x10_0013
 # The entries of the explosives' state that are read (those of a stage that has them).
 OWN_KEYS: Final = (
@@ -58,6 +61,7 @@ class Rules(NamedTuple):
     voice: float | None  # the range of a shout; None: no voice lines
     death: float
     broken: float | None  # the range of a window that breaks; None: nothing breaks
+    charge_slot: int = -1  # the command column that says where a charge went off
 
 
 class Tables(NamedTuple):
@@ -71,6 +75,7 @@ class Tables(NamedTuple):
     windows: tuple[Any, Any, Any] | None  # D x 3 centres, D glass windows, D the damage that breaks each
     place_error: Any  # A, `mapgen.sim.habits`
     memory_ticks: Any  # A: how long a heard sound stays
+    values: Any = None  # `level1known.explosive_values`
 
 
 def setup(rounds: int, agents: int, *, commands: int, windows: int, voice: bool, seed: int) -> dict[str, Any]:
@@ -83,6 +88,7 @@ def setup(rounds: int, agents: int, *, commands: int, windows: int, voice: bool,
         "heard.distance": jnp.zeros((rounds, agents, SLOTS), jnp.float32),
         # Which agent heard the landing of each grenade command (a command's next landing replaces its entry).
         "heard.landing": jnp.zeros((rounds, agents, commands), jnp.bool_),
+        **level1known.setup(rounds, agents),
     }
     if windows:
         state["heard.broken"] = jnp.zeros((rounds, windows), jnp.bool_)
@@ -204,7 +210,9 @@ def seen_in(
     sight grid, else by the areas, in its view and past smoke, dark and flash. `stream` gives its look draws."""
     where, target = world["where"].astype(jnp.float32), world["target"]
     area = core["area_index"]
-    live = world["live"][:, None, :] & core["alive"][:, :, None]
+    # `live` is R x C, or R x A x C where each agent looks for its own.
+    wanted = world["live"] if world["live"].ndim == 3 else world["live"][:, None, :]
+    live = wanted & core["alive"][:, :, None]
     if tables.grid is not None:
         ends = where + jnp.asarray([0.0, 0.0, RISE], jnp.float32)
         clear = floorsight.wanted_lines(
@@ -305,6 +313,82 @@ def _sounds(
     return blocks, memory
 
 
+def _lying_world(
+    rules: Rules, own: Mapping[str, Any], items: Mapping[str, Any] | None, world: Mapping[str, Any], tick: Any
+) -> dict[str, Any]:
+    """Everything that lies somewhere, as columns of one kind (`mapgen.sim.level1known`): the thrown grenades that
+    have landed (`world`), the launcher duds, the charges and the dropped grenades."""
+    blocks = [(world["where"], world["target"], world["kind"], world["live"])]
+    if rules.launcher is not None:
+        events = round_events(rules, own, tick)
+        dud = events["impact_live"] & ~own["launch_armed"]
+        blocks.append((events["impact_where"], own["command_target"], own["command_kind"], dud))
+    if rules.charges:
+        charges = charge_world(own, tick)
+        blocks.append((charges["where"], charges["target"], charges["kind"], charges["live"]))
+    if items is not None:
+        blocks.append((items["pos"], items["area"], items["grenade_kind"], items["kind"] == GRENADE_ITEM))
+    where, area, kind, there = (jnp.concatenate(field, axis=1) for field in zip(*blocks, strict=True))
+    return {
+        "where": where.astype(jnp.float32),
+        "area": area.astype(jnp.int32),
+        "kind": kind.astype(jnp.int32),
+        "there": there,
+    }
+
+
+def _blasts(rules: Rules, own: Mapping[str, Any], world: Mapping[str, Any], since: Any, tick: Any) -> dict[str, Any]:
+    """The blasts after `since` up to `tick`, one column per command: of a thrown grenade, of a charge (only the
+    column it goes off in: a throw or a planting of one ends in the same state) and of an armed launcher round."""
+    kind = own["command_kind"]
+    launcher = kind == EXPLOSIVE_KINDS.index("launcher")
+    charge = (kind == C4) & (jnp.arange(kind.shape[1]) == rules.charge_slot)
+    of_throw = (kind != C4) & ~launcher
+    made = (own["command_state"] == GONE_OFF) & (own["blast_tick"] > since[:, None]) & (own["blast_tick"] <= tick)
+    where, reach = world["where"], jnp.where(kind == SMOKE, rules.landing, rules.impact)
+    where = jnp.where(charge[..., None], own["land_point"].astype(jnp.float32), where)
+    if rules.launcher is not None:
+        of_round = launcher & own["launch_armed"]
+        where = jnp.where(launcher[..., None], own["launch_point"].astype(jnp.float32), where)
+    else:
+        of_round = jnp.zeros_like(made)
+    return {"made": made & (of_throw | charge | of_round), "where": where, "kind": kind, "reach": reach}
+
+
+def _keep_known(
+    rules: Rules,
+    tables: Tables,
+    memory: dict[str, Any],
+    lying: Mapping[str, Any],
+    *,
+    core: Mapping[str, Any],
+    own: Mapping[str, Any],
+    world: Mapping[str, Any],
+    who: level1sight.Onlookers,
+    tick: Any,
+) -> tuple[dict[str, Any], Any]:
+    """The remembered explosives after this tick, and which agent sees one now (R x A)."""
+    look = {"where": lying["where"], "target": lying["area"], "live": lying["there"]}
+    seen = seen_in(rules, tables, look, core=core, who=who, stream=GRENADE_LOOK_STREAM, tick=tick)
+    gone = (
+        level1known.blasted(memory, _blasts(rules, own, world, memory["known.tick"], tick), core["positions"])
+        & core["alive"][:, :, None]
+    )
+    # An agent looks at the places of its own rows where nothing lies any more.
+    empty = memory["known.used"] & ~level1known.present(memory, lying)
+    rounds, agents, kept = empty.shape
+    mine = jnp.repeat(jnp.eye(agents, dtype=bool), kept, axis=1)
+    places = {
+        "where": memory["known.place"].reshape(rounds, agents * kept, 3),
+        "target": memory["known.area"].reshape(rounds, agents * kept),
+        "live": mine[None] & empty.reshape(rounds, 1, agents * kept),
+    }
+    looked = seen_in(rules, tables, places, core=core, who=who, stream=KNOWN_LOOK_STREAM, tick=tick)
+    looked = (looked & mine[None]).reshape(rounds, agents, agents, kept).any(axis=2)
+    memory = level1known.take_in(memory, lying, seen, gone | looked, positions=core["positions"], tick=tick)
+    return memory, seen.any(axis=-1)
+
+
 @functools.partial(jax.jit, static_argnames=("rules",))
 def listen(
     rules: Rules,
@@ -316,18 +400,17 @@ def listen(
     who: level1sight.Onlookers,
     deaths: Any,
     tick: Any,
+    items: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Any]:
     """One tick of live grenades: the players whose reload began, or whose grenade left the hand, shout it, and the
     agents alive and in range hear the sounds made. A second call for the same tick replaces the first. Returns the
-    memory after it and which agent sees a live grenade or a lying charge now (R x A). `deaths` (R x A) counts how
-    often each has died."""
+    memory after it and which agent sees an explosive that lies somewhere now (R x A). `deaths` (R x A) counts how
+    often each has died. `items` are the dropped items (`mapgen.sim.jaxdrops`); None without drops."""
     memory = dict(memory)
     agents = core["alive"].shape[1]
     world = grenade_world(own, tick)
-    sees = seen_in(rules, tables, world, core=core, who=who, stream=GRENADE_LOOK_STREAM, tick=tick).any(axis=-1)
-    if rules.charges:
-        charges = charge_world(own, tick)
-        sees |= seen_in(rules, tables, charges, core=core, who=who, stream=CHARGE_LOOK_STREAM, tick=tick).any(axis=-1)
+    lying = _lying_world(rules, own, items, world, tick)
+    memory, sees = _keep_known(rules, tables, memory, lying, core=core, own=own, world=world, who=who, tick=tick)
     if rules.voice is not None:
         reloading = core["reloading"].astype(jnp.bool_)
         began = reloading & ~memory["voice.reloading"]
@@ -377,28 +460,6 @@ def listen(
     return memory, sees
 
 
-def _seen_rows(seen: Any, where: Any, positions: Any, landed_ago: Any, kind: Any) -> dict[str, Any]:
-    """The nearest `SLOTS` grenades of each player of `seen` (R x P x C). `positions` is R x P x 3, `landed_ago`
-    and `kind` are R x C."""
-    gap = where[:, None, :, :] - positions[:, :, None, :]
-    distance = jnp.linalg.norm(gap, axis=-1)
-    picked = jnp.argsort(jnp.where(seen, distance, jnp.inf), axis=-1, stable=True)[..., :SLOTS]
-    pad = SLOTS - picked.shape[-1]
-    if pad > 0:
-        picked = jnp.concatenate([picked, jnp.zeros((*picked.shape[:-1], pad), picked.dtype)], axis=-1)
-    real = jnp.arange(SLOTS) < seen.shape[-1]
-    known = jnp.take_along_axis(seen, picked, axis=-1) & real
-    position = jnp.take_along_axis(gap, picked[..., None], axis=2)
-    ago = jnp.take_along_axis(jnp.broadcast_to(landed_ago[:, None, :], seen.shape), picked, axis=-1)
-    kinds = jnp.take_along_axis(jnp.broadcast_to(kind[:, None, :], seen.shape), picked, axis=-1)
-    return {
-        "grenade_known": known,
-        "grenade_position": jnp.where(known[..., None], position, 0.0).astype(jnp.float32),
-        "grenade_landed_ago": jnp.where(known, ago, 0.0).astype(jnp.float32),
-        "grenade_kind": jnp.where(known, kinds, -1).astype(jnp.int32),
-    }
-
-
 @functools.partial(jax.jit, static_argnames=("rules",))
 def reading(
     rules: Rules,
@@ -411,22 +472,25 @@ def reading(
     who: level1sight.Onlookers,
     tick: Any,
 ) -> dict[str, Any]:
-    """The `Observation.grenade_*` fields of `players` (P): the grenades in sight now, and the sounds heard."""
-    blocks = [(grenade_world(own, tick), GRENADE_LOOK_STREAM)]
-    # A launcher round adds its columns, in flight and where it stopped, and so does a lying charge.
+    """The `Observation.grenade_*` fields of `players` (P): the explosives remembered or seen, and the sounds
+    heard."""
+    passing = None
     if rules.launcher is not None:
-        blocks.append((_round_world(tables, own, round_events(rules, own, tick)), LAUNCHER_LOOK_STREAM))
-    if rules.charges:
-        blocks.append((charge_world(own, tick), CHARGE_LOOK_STREAM))
-    seen = jnp.concatenate(
-        [seen_in(rules, tables, world, core=core, who=who, stream=stream, tick=tick) for world, stream in blocks],
-        axis=-1,
+        # A round in flight and its blast are seen as they are; a dud that lies is among the remembered.
+        events = round_events(rules, own, tick)
+        events = {**events, "impact_live": events["impact_live"] & own["launch_armed"]}
+        rounds = _round_world(tables, own, events)
+        seen = seen_in(rules, tables, rounds, core=core, who=who, stream=LAUNCHER_LOOK_STREAM, tick=tick)
+        passing = {"seen": seen, "where": rounds["where"], "kind": rounds["kind"], "made": rounds["landed_tick"]}
+    rows = level1known.rows(
+        memory,
+        players,
+        positions=core["positions"],
+        alive=core["alive"],
+        passing=passing,
+        values=tables.values,
+        tick=tick,
     )
-    where, landed_tick, kind = (
-        jnp.concatenate([world[k] for world, _ in blocks], axis=1) for k in ("where", "landed_tick", "kind")
-    )
-    ago = (jnp.maximum(tick - landed_tick, 0) * TICK).astype(jnp.float32)
-    rows = _seen_rows(seen[:, players], where, core["positions"][:, players], ago, kind)
     made = memory["heard.tick"][:, players]
     known = (made >= tick - tables.memory_ticks[players][None, :, None]) & core["alive"][:, players, None]
     return {

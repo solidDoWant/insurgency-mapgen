@@ -8,9 +8,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import grenadeperception, level1hearing, level1sight
+from mapgen.sim import grenadeperception, level1hearing, level1known, level1sight
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KINDS, PENDING
+from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import LYING, JaxExplosives
@@ -29,6 +29,12 @@ SECOND = round(1 / TICK)
 
 # Smoke that our bots never see through, to test that smoke hides a grenade: by default they partly see into it.
 THICK_SMOKE = PositionNoise(near=0.0, per_range=0.0, concealment=Concealment(miss_per_depth=1.0))
+
+
+def _look(env: Level1Env) -> Observation:
+    """What the bots see after the tick has been recorded, which is when they take in what lies there."""
+    env._hear()
+    return env.observation()
 
 
 def _env(**kw: Any) -> Level1Env:
@@ -117,11 +123,12 @@ def test_a_live_grenade_in_view_shows_its_place_kind_and_age_but_nothing_of_its_
     env = _env()
     spot = _throw(env, thrower=2, target=0, kind=FLASH, landed_ago=15)
     _facing(env, 0, spot, area=0)
-    obs = env.observation()
-    assert np.asarray(obs.grenade_known)[:, 0].tolist() == [[True, False, False, False]] * 2
+    obs = _look(env)
+    assert np.asarray(obs.grenade_known)[:, 0].tolist() == [[True] + [False] * 7] * 2
     np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[100.0, 0.0, 0.0]] * 2, atol=1e-3)
-    np.testing.assert_allclose(np.asarray(obs.grenade_landed_ago)[:, 0, 0], 1.5, atol=1e-6)
-    assert np.asarray(obs.grenade_kind)[0, 0].tolist() == [FLASH, -1, -1, -1]
+    # The bot did not see it land: its times are those of its own sight.
+    np.testing.assert_allclose(np.asarray(obs.grenade_first_ago)[:, 0, 0], 0.0)
+    assert np.asarray(obs.grenade_kind)[0, 0].tolist() == [FLASH] + [-1] * 7
 
 
 def test_the_fuse_time_left_changes_no_observed_field() -> None:
@@ -130,8 +137,8 @@ def test_the_fuse_time_left_changes_no_observed_field() -> None:
         spot = _throw(env, thrower=2, target=0, landed_ago=2, fuse_left=fuse)
         _facing(env, 0, spot, area=0)
         _facing(env, 1, spot, area=0, yaw=90.0)
-    assert _view(near.observation()) == _view(far.observation())
-    assert np.asarray(near.observation().grenade_known).any()
+    assert _view(_look(near)) == _view(_look(far))
+    assert np.asarray(_look(near).grenade_known).any()
 
 
 def test_a_grenade_outside_the_view_and_the_hearing_range_never_appears() -> None:
@@ -141,7 +148,7 @@ def test_a_grenade_outside_the_view_and_the_hearing_range_never_appears() -> Non
     _stand(env, 0, _offset(spot, reach + 1.0, 0.0), 0.0, 0)  # beyond hearing, looking away
     _stand(env, 1, _offset(spot, reach + 1.0, 50.0), 0.0, 0)
     _listen(env, 5)
-    obs = env.observation()
+    obs = _look(env)
     assert not np.asarray(obs.grenade_known)[:, :2].any()
     assert not np.asarray(obs.grenade_heard_known)[:, :2].any()
     assert not np.asarray(obs.ally_saw_grenade).any()
@@ -152,7 +159,7 @@ def test_a_landing_behind_the_bot_is_heard_but_not_seen() -> None:
     spot = _throw(env, thrower=2, target=0, landed_ago=3)
     _stand(env, 0, _offset(spot, -500.0, 0.0), 180.0, 0)  # the grenade is behind, 500 units away
     _listen(env, 3)
-    obs = env.observation()
+    obs = _look(env)
     assert not np.asarray(obs.grenade_known)[:, 0].any()
     known = np.asarray(obs.grenade_heard_known)[:, 0]
     assert known[:, 0].all()
@@ -178,7 +185,7 @@ def test_a_grenade_that_has_gone_off_is_no_longer_seen() -> None:
     env = _env()
     spot = _throw(env, thrower=2, target=0, landed_ago=30, fuse_left=0)
     _facing(env, 0, spot, area=0)
-    assert not np.asarray(env.observation().grenade_known).any()
+    assert not np.asarray(_look(env).grenade_known).any()
 
 
 def _callouts(env: Level1Env, steps: int) -> list[tuple[float, bool]]:
@@ -186,7 +193,7 @@ def _callouts(env: Level1Env, steps: int) -> list[tuple[float, bool]]:
     out = []
     for _ in range(steps):
         env.step(None)
-        out.append((env.time, bool(np.asarray(env.observation().ally_saw_grenade)[:, 0, 1].all())))
+        out.append((env.time, bool(np.asarray(_look(env).ally_saw_grenade)[:, 0, 1].all())))
     return out
 
 
@@ -215,7 +222,7 @@ def test_the_observation_is_the_same_bytes_in_two_runs() -> None:
         out = b""
         for _ in range(3):
             env.step(None)
-            out += _view(env.observation())
+            out += _view(_look(env))
         return out
 
     assert run() == run()
@@ -226,10 +233,10 @@ def test_the_fields_are_absent_with_the_switch_off_and_the_input_grows_by_the_ne
     on = _env().observation()
     assert off.grenade_known is None
     assert off.ally_saw_grenade is None
-    slots = grenadeperception.SLOTS
+    slots, seen = grenadeperception.SLOTS, level1known.ROWS
     learners = np.asarray(on.alive).shape[1]
     # The last column is how deaf the bot is.
-    added = slots * 3 + slots + slots + slots * len(KINDS) + 4 * slots + learners + 1
+    added = seen * (3 + 4 + 1 + len(level1known.VALUES)) + 4 * slots + learners + 1
     assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == added
 
 
@@ -265,7 +272,7 @@ def test_a_wall_on_the_eye_line_hides_a_grenade_in_an_area_in_sight(wall: bool) 
         boxes.append((x - 60.0, y - 100.0, z, x - 40.0, y + 100.0, z + 120.0))
     around = np.array([x - 200.0, y - 200.0, x + 200.0, y + 200.0])
     env.batch._sight_grid = grid_of(build_field(_box_mesh(boxes), around, (z - 100.0, z + 256.0)))
-    assert bool(np.asarray(env.observation().grenade_known)[0, 0].any()) is not wall
+    assert bool(np.asarray(_look(env).grenade_known)[0, 0].any()) is not wall
 
 
 def test_a_smoke_cloud_between_the_bot_and_a_grenade_hides_it() -> None:
@@ -274,8 +281,8 @@ def test_a_smoke_cloud_between_the_bot_and_a_grenade_hides_it() -> None:
         spot = _throw(env, thrower=2, target=0, landed_ago=2)
         _facing(env, 0, spot, area=0, back=300.0)
     _cloud(smoked, 0, spot)
-    assert np.asarray(clear.observation().grenade_known)[:, 0, 0].all()
-    assert not np.asarray(smoked.observation().grenade_known)[:, 0].any()
+    assert np.asarray(_look(clear).grenade_known)[:, 0, 0].all()
+    assert not np.asarray(_look(smoked).grenade_known)[:, 0].any()
 
 
 def test_a_level_1_round_plays_a_smoke_that_is_gone_after_25_seconds() -> None:
@@ -305,8 +312,8 @@ def test_a_fully_blinded_bot_sees_no_grenade() -> None:
         leaf = np.array(blind.batch.state[key])
         leaf[:, 0] = value
         _put(blind, key, leaf)
-    assert np.asarray(sighted.observation().grenade_known)[:, 0, 0].all()
-    assert not np.asarray(blind.observation().grenade_known)[:, 0].any()
+    assert np.asarray(_look(sighted).grenade_known)[:, 0, 0].all()
+    assert not np.asarray(_look(blind).grenade_known)[:, 0].any()
 
 
 def test_a_grenade_dropped_by_a_dead_holder_lies_where_the_holder_fell_from_the_drop() -> None:
@@ -324,10 +331,10 @@ def test_a_grenade_dropped_by_a_dead_holder_lies_where_the_holder_fell_from_the_
     _set_state(env, "alive", {2: False})
     _set_state(env, "positions", {2: fell})
     _facing(env, 0, spot, area=0)
-    obs = env.observation()
+    obs = _look(env)
     assert np.asarray(obs.grenade_known)[:, 0, 0].all()
     np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[100.0, 40.0, 0.0]] * 2, atol=1e-3)
-    np.testing.assert_allclose(np.asarray(obs.grenade_landed_ago)[:, 0, 0], 10 * TICK, atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs.grenade_first_ago)[:, 0, 0], 0.0)
 
 
 def _in_hand_grenade_of_a_dead_holder(env: Level1Env, *, fuse_left: int, drop_ago: int | None) -> np.ndarray[Any, Any]:
@@ -351,15 +358,15 @@ def _in_hand_grenade_of_a_dead_holder(env: Level1Env, *, fuse_left: int, drop_ag
     return spot
 
 
-def test_a_dropped_in_hand_grenade_shows_the_time_since_the_drop_whatever_fuse_is_left() -> None:
+def test_a_dropped_in_hand_grenade_shows_the_time_since_it_was_seen_whatever_fuse_is_left() -> None:
     ages = []
     for fuse_left in (15, 35):
         env = _env()
         _in_hand_grenade_of_a_dead_holder(env, fuse_left=fuse_left, drop_ago=6)
-        obs = env.observation()
+        obs = _look(env)
         assert np.asarray(obs.grenade_known)[:, 0, 0].all()
-        ages.append(np.asarray(obs.grenade_landed_ago)[:, 0, 0])
-    np.testing.assert_allclose(ages[0], 6 * TICK, atol=1e-6)
+        ages.append(np.asarray(obs.grenade_first_ago)[:, 0, 0])
+    np.testing.assert_allclose(ages[0], 0.0)
     np.testing.assert_array_equal(ages[0], ages[1])
 
 
@@ -368,7 +375,7 @@ def test_a_holder_killed_by_its_own_in_hand_grenade_leaves_no_landing_to_see_or_
     spot = _in_hand_grenade_of_a_dead_holder(env, fuse_left=0, drop_ago=None)
     _stand(env, 1, _offset(spot, -500.0), 180.0, 0)
     _listen(env, 20)
-    obs = env.observation()
+    obs = _look(env)
     assert not np.asarray(obs.grenade_known)[:, 0].any()
     assert not np.asarray(obs.grenade_heard_distance)[:, 1].any()
 
@@ -379,7 +386,7 @@ def test_two_landings_from_one_thrower_are_heard_with_their_own_errors() -> None
         spot = _throw(env, thrower=2, target=0, landed_ago=landed_ago)
         _stand(env, 0, _offset(spot, -1500.0), 180.0, 0)
         _listen(env, landed_ago)
-        obs = env.observation()
+        obs = _look(env)
         return np.asarray(obs.grenade_heard_bearing)[0, 0, 0], np.asarray(obs.grenade_heard_distance)[0, 0, 0]
 
     first, second = heard(3), heard(4)
@@ -393,7 +400,7 @@ def test_the_kind_and_thrower_of_an_unseen_grenade_change_neither_the_heard_rows
         spot = _throw(env, thrower=thrower, target=0, kind=kind, landed_ago=3)
         _stand(env, 0, _offset(spot, -500.0), 180.0, 0)  # behind the bot: heard, not seen
         _listen(env, 3)
-        obs = env.observation()
+        obs = _look(env)
         assert np.asarray(obs.grenade_heard_known)[:, 0, 0].all()
         fields = [f for f in obs._fields if f.startswith("grenade_heard") or f == "ally_saw_grenade"]
         return b"".join(np.asarray(getattr(obs, f))[:, 0].tobytes() for f in fields)
@@ -420,13 +427,14 @@ def test_a_lying_charge_of_either_team_is_seen_like_a_grenade_with_no_age(owner:
     spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[0]
     _charge(env, owner, spot, 0)
     _facing(env, 0, spot, area=0)
-    obs = env.observation()
-    assert np.asarray(obs.grenade_known)[:, 0].tolist() == [[True, False, False, False]] * 2
+    obs = _look(env)
+    assert np.asarray(obs.grenade_known)[:, 0].tolist() == [[True] + [False] * 7] * 2
     np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[100.0, 0.0, 0.0]] * 2, atol=1e-3)
-    assert np.asarray(obs.grenade_kind)[0, 0].tolist() == [C4, -1, -1, -1]
-    assert np.asarray(obs.grenade_landed_ago)[:, 0, 0].tolist() == [0.0, 0.0]
+    assert np.asarray(obs.grenade_kind)[0, 0].tolist() == [C4] + [-1] * 7
+    assert np.asarray(obs.grenade_first_ago)[:, 0, 0].tolist() == [0.0, 0.0]
+    env.batch.tick += 1
     _stand(env, 0, _offset(spot, -100.0), 180.0, 0)
-    assert not np.asarray(env.observation().grenade_known)[:, 0].any(), "it lies behind the bot"
+    assert not np.asarray(_look(env).grenade_in_view)[:, 0].any(), "it lies behind the bot"
 
 
 def test_a_teammate_calls_out_a_lying_charge() -> None:
@@ -476,7 +484,7 @@ def test_a_thing_that_lies_in_the_dark_is_missed_unless_a_flashlight_or_night_vi
         _facing(env, 0, spot, area=0)
         for key, value in state.items():
             _set_state(env, key, {0: value})
-        known = np.asarray(env.observation().grenade_known)[:, 0].any(axis=-1)
+        known = np.asarray(_look(env).grenade_known)[:, 0].any(axis=-1)
         assert known.all() == known.any()
         return bool(known.all())
 

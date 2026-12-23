@@ -1274,6 +1274,9 @@ _LEVEL1_FEATURES: Final = Features(
     doors=DoorFeatures(doors=True, glass_blocks=True),
     climbs=ClimbFeatures(ladders=True, surfaces=True),
     slide=True,
+    # The dead drop what they carry from the first stage on: a bot that only ever saw live grenades would learn that
+    # every grenade on the floor goes off.
+    drops=True,
 )
 _LEVEL1_FIELDS: Final = (
     "position",
@@ -1320,7 +1323,7 @@ LEVEL1_MANY_V_MANY: Final = _level1("level1-2-many-v-many", LEVEL1_1V1.name, rep
 LEVEL1_RESPAWNS: Final = _level1(
     "level1-3-many-v-many-respawns",
     LEVEL1_MANY_V_MANY.name,
-    replace(_LEVEL1_FEATURES, teammates=True, respawns=True, training_waves=True, loadout_variety=True, drops=True),
+    replace(_LEVEL1_FEATURES, teammates=True, respawns=True, training_waves=True, loadout_variety=True),
 )
 
 # The respawn stage with fire on: a molotov and an incendiary are explosive kinds, a scripted opponent throws them
@@ -1335,7 +1338,6 @@ LEVEL1_FIRE: Final = _level1(
         respawns=True,
         training_waves=True,
         loadout_variety=True,
-        drops=True,
         explosives=replace(_LEVEL1_FEATURES.explosives, fire=True, launcher=True),
     ),
 )

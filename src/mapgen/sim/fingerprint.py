@@ -266,6 +266,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level1heads,
         level1hints,
         level1items,
+        level1known,
         level1learned,
         level1observations,
         level1order,
@@ -314,6 +315,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             if config.live_grenades and config.stage.features.explosives.launcher
             else None,
             "respawn_lives": config.respawn_lives,
+            # What the grenade rows hold: every lying explosive, remembered (`level1known`).
+            **({"explosive_memory": level1known.ROWS} if config.live_grenades else {}),
             # The armour one-hots join the input with the switch on.
             **({"armour_classes": True} if config.armour_classes else {}),
             # Whose kits the bots play. A checkpoint trained on the fixed kits of the slots is retrained.
