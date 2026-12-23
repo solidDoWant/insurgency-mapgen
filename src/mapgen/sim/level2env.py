@@ -957,8 +957,10 @@ class _DecideAttack:
 
     params: ScriptedParams
 
-    def __call__(self, tables: AttackTables, obs: CommanderObs, rounds: Any) -> Orders:
-        return _scripted_orders(tables, obs, self.params)
+    def __call__(
+        self, tables: AttackTables, obs: CommanderObs, rounds: Any, call: Any
+    ) -> tuple[Orders, dict[str, Any]]:
+        return _scripted_orders(tables, obs, self.params), {}
 
 
 @dataclass(frozen=True, eq=False)

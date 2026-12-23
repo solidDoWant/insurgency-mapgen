@@ -2316,29 +2316,41 @@ class JaxBatch:
     def play(self, count: int) -> None:
         """Play up to `count` ticks, ending once every round is over, in one call of one compiled loop that keeps no
         row for the host: the ticks of `frames`, of which the states after the last one are left."""
+        self.tick = int(self.prepare_play(count)())
+
+    def prepare_play(self, count: int) -> Callable[[], Any]:
+        """`play`, ready to run: what goes to the device is there. The call plays, leaves the states and gives the last
+        tick on the device; the caller sets `tick` from it."""
         if not all(isinstance(hook, JaxHook) for hook in self.hooks):
             raise ValueError("play needs JAX hooks only")
-        if self.finished:
-            return
         if self._jit_play is None:
             self._jit_play = self._kept_fn(("play", repr(self._asked())), self._play_fn)
+        fn, keys = self._jit_play, jnp.asarray(self.keys)
         carry = (
             jnp.asarray(self.tick, jnp.int32),
             device_tree(self.state),
             [device_tree(o) for o in self.hook_state],
         )
-        tick, state, own, sight = self._jit_play(jnp.asarray(self.keys), carry, jnp.asarray(count, jnp.int32))
-        self.state, self.hook_state = DeviceState(state), list[State](DeviceState(e) for e in own)
-        self.tick, self.sight, self.mates_seen = int(tick), sight, None
+        carry = jax.tree.map(jnp.asarray, carry)
+        rounds, agents = self.alive.shape
+        sight = jnp.zeros((rounds, agents, agents), bool) if self.sight is None else jnp.asarray(self.sight)
+        most = jnp.asarray(count, jnp.int32)
+
+        def run() -> Any:
+            tick, state, own, seen = fn(keys, carry, sight, most)
+            self.state, self.hook_state = DeviceState(state), list[State](DeviceState(e) for e in own)
+            self.sight, self.mates_seen = seen, None
+            return tick
+
+        return run
 
     def _play_fn(self) -> Callable[..., Any]:
-        """The loop of `play` over (round keys, (tick, core state, hook states), number of ticks): the last tick, the
-        states after it and who saw whom in it."""
+        """The loop of `play` over (round keys, (tick, core state, hook states), who saw whom, number of ticks): the
+        last tick, the states after it and who saw whom in it."""
         one = self._frame_fn()
 
-        def loop(keys: Any, carry: tuple[Any, State, list[State]], count: Any) -> tuple[Any, State, list[State], Any]:
+        def loop(keys: Any, carry: tuple[Any, State, list[State]], sight: Any, count: Any) -> Any:
             first, start, start_own = carry
-            rounds, agents = start["alive"].shape
 
             def tick_once(c: tuple[Any, ...]) -> tuple[Any, ...]:
                 tick = c[0] + 1
@@ -2348,7 +2360,6 @@ class JaxBatch:
             def going(c: tuple[Any, ...]) -> Any:
                 return (c[0] < first + count) & ~jnp.all(c[1]["round_over"])
 
-            sight = jnp.zeros((rounds, agents, agents), bool)
             return jax.lax.while_loop(going, tick_once, (first, start, start_own, sight))
 
         return loop
@@ -3052,8 +3063,39 @@ class FramesTogether:
             )
         return shown
 
+    def prepare_play(self, counts: Sequence[int]) -> Callable[[], Any]:
+        """`JaxBatch.prepare_play` of every batch in one loop, each up to its own number of `counts`. The call plays and
+        gives the last tick of each batch on the device; the caller sets their `tick` from it."""
+        first = self.batches[0]
+        group = self._group()
+        batches = [*self.batches, *[first] * (self.size - len(self.batches))]
+        most = np.zeros(self.size, np.int32)
+        most[: len(self.batches)] = counts
+        ticks = np.array([b.tick for b in batches], np.int32)
+        state = _patched_tree([b.state for b in self.batches], self.size)
+        hooks = range(len(first.hooks))
+        owns = [_patched_tree([b.hook_state[i] for b in self.batches], self.size) for i in hooks]
+        args = jax.tree.map(jnp.asarray, (np.stack([b.keys for b in batches]), (ticks, state, owns), most > 0, most))
+        assert self._key is not None
+        key = self._key(self._shapes, args)
+        key = _Key((*key.parts, "play"))
+        fn = _kept_step(key)
+        if fn is None:
+            fn = _keep_step(key, jax.jit(self._loop(group, rows=False)))
+
+        def run() -> list[Any]:
+            after, state, owns = fn(group.inputs, *args)
+            stacked, stacked_owns = _Stacked(state), [_Stacked(own) for own in owns]
+            for k, b in enumerate(self.batches):
+                b.state = _rows(stacked, k)
+                b.hook_state = list[State](_rows(own, k) for own in stacked_owns)
+                b.sight, b.mates_seen = None, None
+            return [after[k] for k in range(len(self.batches))]
+
+        return run
+
     @staticmethod
-    def _loop(group: _StepTogether) -> Callable[..., Any]:
+    def _loop(group: _StepTogether, *, rows: bool = True) -> Callable[..., Any]:
         """The loop of `JaxBatch._frames_fn` with a game axis first. Its clock is the same number for all games, so a
         step that runs once inside it (`_apart`) stays one, and every game has its own tick beside it."""
         first, owners, axes = group.first, group.owners, group.axes
@@ -3062,28 +3104,31 @@ class FramesTogether:
             with _cache_lock:
                 _traces["step"] += 1
             shape_of = functools.partial(jax.tree.map, lambda v: jax.ShapeDtypeStruct(v.shape[1:], v.dtype))
-            layout = first._layout(shape_of(start[1]), shape_of(start[2]))
+            layout = first._layout(shape_of(start[1]), shape_of(start[2])) if rows else None
 
-            def on(state: State) -> Any:
-                return live & ~jnp.all(state["round_over"], axis=1)
+            def on(clock: Any, state: State) -> Any:
+                # Without rows `count` is a number for each game.
+                return live & ~jnp.all(state["round_over"], axis=1) & (clock < count)
 
             def play(c: tuple[Any, ...]) -> tuple[Any, ...]:
-                clock, ticks, state, owns, rows = c
+                clock, ticks, state, owns, *kept = c
 
                 def game(inputs: Any, s: State, own: list[State], keys: Any, tick: Any) -> tuple[Any, ...]:
                     with _bound(owners, inputs):
                         one = jax.vmap(first._frame_fn(), in_axes=(0, 0, 0, None, None))
                         s, own, seen = one(s, own, keys, tick, clock)
-                    return s, own, _row_of(layout, s, own, seen)
+                    return s, own, _row_of(layout or [], s, own, seen) if rows else ()
 
-                going = on(state)
+                going = on(clock, state)
                 new, new_owns, row = jax.vmap(game, in_axes=(axes, 0, 0, 0, 0))(inputs, state, owns, keys, ticks + 1)
                 state, owns = _keep_finished(going, (new, new_owns), (state, owns))
-                return clock + 1, ticks + going, state, owns, rows.at[clock].set(row)
+                kept = [kept[0].at[clock].set(row)] if rows else []
+                return (clock + 1, ticks + going, state, owns, *kept)
 
-            rows = jnp.zeros((first._most, live.shape[0], _row_size(layout)), jnp.uint8)
-            begin = (jnp.int32(0), *start, rows)
-            return jax.lax.while_loop(lambda c: (c[0] < count) & jnp.any(on(c[2])), play, begin)[1:]
+            begin = (jnp.int32(0), *start)
+            if rows:
+                begin = (*begin, jnp.zeros((first._most, live.shape[0], _row_size(layout or [])), jnp.uint8))
+            return jax.lax.while_loop(lambda c: jnp.any(on(c[0], c[2])), play, begin)[1:]
 
         return loop
 
