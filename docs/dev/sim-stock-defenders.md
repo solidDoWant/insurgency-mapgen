@@ -15,6 +15,8 @@ The rules are the game's own, read from the server library (`CINSBotActionCheckp
 5. **Hold.** A sharpshooter goes to a hiding spot within 620 units of path around the point, crouches there and stays. It leaves when it sees an enemy or when the point changes, and now and then when attackers are in the zone. About one in eight of our server's bots has this class. The class comes with the drawn kits, so without them no bot holds a spot.
 6. **Guard.** The bot stands still. In about a third of the 4-second slots it goes to a spawn point of its team and guards it for 5 to 15 seconds.
 
+A bot gets excited, and that changes how it aims. Suppression and its own fire raise its arousal by 0.5 a second, a fight by 0.25, and quiet lowers it by 0.25. With our servers' settings, the head of a calm bot follows its target in 0.76 seconds and that of a fully excited one in 0.34. The time to recognise a target falls from 0.64 to 0.4 seconds.
+
 A bot that sees its first enemy calls it out. When the line ends, the teammates in range know the enemy. The range is larger for a teammate that the speaker sees.
 
 When the active stage changes, every bot drops its task. A dead bot forgets everything.
@@ -25,7 +27,7 @@ A bot that sees no enemy still turns its head: to an enemy it lost within 256 un
 
 - The sound of a bullet that passes within 100 units, and that of a grenade.
 - The retreat of a hurt or afraid bot, and the bots' lines other than the sighting. The throws, the reload in cover and the flight from a grenade are played (rows `stock_bot.grenades`, `stock_bot.cover` and `stock_bot.grenade_flight` of the ledger).
-- Arousal. In the library it changes only how fast a bot turns its head, how it tracks and how fast it notices. The parts for the aim penalty, the tolerance and the attack delay are computed and never read.
+- The effect of arousal on how fast a bot can turn its head at most: even a calm bot turns half a circle in 0.23 seconds.
 
 The length of the sighting line is not read. The simulator uses 1.5 seconds, and that is a choice.
 

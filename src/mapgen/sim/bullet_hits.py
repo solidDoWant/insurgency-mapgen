@@ -56,6 +56,9 @@ VIEWS: Final = ("front", "side")
 FRONT_DEGREES: Final = 45.0
 # A cell that no hitbox covers.
 MISS: Final = -1
+# In place of a hit group: the shooter aims at the centre line of the target, whichever side it shows, at the height of
+# the middle of the stomach in the front map. A stock bot counts its own aim error from there.
+CENTRE_LINE: Final = len(bullet_damage.HIT_GROUPS)
 # The units beside every target at which a round passes that leaves a quarter turn or more off its aim point.
 BEHIND: Final = 1e6
 # The measured map's group numbers (the Source SDK's hit groups) of `bullet_damage.HIT_GROUPS`, in order.
@@ -374,6 +377,7 @@ def interp(x: Any, xs: Any, ys: Any) -> jax.Array:
 
 
 __all__ = [
+    "CENTRE_LINE",
     "MISS",
     "STANCES",
     "VIEWS",

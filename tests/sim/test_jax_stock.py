@@ -17,7 +17,7 @@ from mapgen.build.bot_settings import BOT_SETTINGS
 from mapgen.model.nav import HidingSpotFlag
 from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, live_classes, stepperception
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE
+from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
     TICK,
@@ -171,6 +171,9 @@ class _Bots:
         danger: tuple[bool, float] = (False, np.inf),
         halt: int | None = None,
         knife: bool = False,
+        view: tuple[float, float] | None = None,
+        aim_punch: float | None = None,
+        crouched: tuple[int, ...] = (),
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -194,7 +197,8 @@ class _Bots:
             agent_open=jnp.full((3, 4), open_line),
             sees_teammate=jnp.full((3, 3), mates) & ~jnp.eye(3, dtype=bool),
             agent_light=jnp.full(4, light),
-            agent_stance=jnp.zeros(4, jnp.int32),
+            agent_stance=jnp.asarray([0, *(int(p in crouched) for p in range(3))], jnp.int32),
+            agent_body=jnp.full(4, jnp.nan, jnp.float32),
             lit_time=jnp.asarray([time if p in lit_by else -1.0 for p in range(3)], jnp.float32),
             lit_user=jnp.asarray([ATTACKER if p in lit_by else -1 for p in range(3)], jnp.int32),
             flashed=jnp.asarray([p in flashed for p in range(3)]),
@@ -204,6 +208,8 @@ class _Bots:
             danger_seen=jnp.zeros((3, 8), bool).at[0, 0].set(danger[0]),
             danger_away=jnp.full((3, 8), jnp.inf).at[0, 0].set(danger[1]),
             halt=None if halt is None else jnp.full(3, halt, jnp.int32),
+            view=None if view is None else jnp.tile(jnp.asarray(view, jnp.float32), (3, 1)),
+            aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
         )
         obs = TeamObservations(
             time=jnp.float32(time),
@@ -298,6 +304,17 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "forget": FORGET,
         },
         "retake": {"hunt_from": list(HUNT_FROM), "spot_wait": list(j.SPOT_WAIT)},
+        "arousal": {
+            "every": j.AROUSAL_EVERY,
+            "suppressed": j.SUPPRESSED,
+            "fired_lately": j.FIRED_LATELY,
+            "in_combat": j.IN_COMBAT,
+            "rises_suppressed": j.AROUSAL_SUPPRESSED,
+            "rises_fire": j.AROUSAL_FIRE,
+            "rises_combat": j.AROUSAL_COMBAT,
+            "falls": j.AROUSAL_FALLS,
+            "middle": j.AROUSAL_MIDDLE,
+        },
         "guard": {"seconds": list(GUARD_SECONDS), "leave": list(LEAVE_GUARD)},
         "hold": {
             "class": j.HOLDER,
@@ -444,7 +461,8 @@ def test_a_sharpshooter_leaves_a_contested_point_at_one_in_8_seconds_in_a_fifth_
 
 
 def test_a_bot_fights_who_it_sees_and_goes_after_them_5_seconds_after_it_lost_them() -> None:
-    bots = _Bots(_hold_map())
+    # A bot turns to an enemy once it has recognised them, here at once.
+    bots = _Bots(_hold_map(), recognise=0.0)
     orders = bots.call(QUIET, attacker=5, seen_by=(0,))
     assert bots.mode[0] == COMBAT
     assert (int(orders.aim_agent[0]), int(orders.move_area[0])) == (ATTACKER, 2)
@@ -997,18 +1015,36 @@ def test_a_moving_head_keeps_the_aim_off_until_it_was_still_for_a_second() -> No
 
 
 def test_the_aim_error_points_from_the_middle_of_the_hull_past_the_bone() -> None:
-    def point(stance: int, off: float) -> np.ndarray[Any, Any]:
-        """Where the bot points, units to the target's left and above the feet of a target 1,000 units away."""
-        degrees = np.asarray(aim_error(jnp.float32(1000.0), jnp.int32(stance), jnp.float32(off)))
+    def point(stance: int, off: float, turn: float = 0.0) -> np.ndarray[Any, Any]:
+        """Where the bot points, units to the target's left and above its feet, for a target far away."""
+        far, turned = 1e5, jnp.float32(np.radians(turn))
+        degrees = np.asarray(aim_error(jnp.float32(far), jnp.int32(stance), jnp.float32(off), turned), np.float64)
         middle = bullet_hits.committed_map().middle(bullet_hits.STANCES[stance], "stomach")
         # The bullets turn the shooter's left into the side of a target that faces them with the same sign.
         sign = bullet_hits.seen_view(0.0, np)[1]
-        return 1000.0 * np.tan(np.radians(degrees)) * np.array([sign, 1.0]) + np.array([0.0, middle])
+        return far * np.tan(np.radians(degrees)) * np.array([sign, 1.0]) + np.array([0.0, middle])
 
-    assert point(0, 0.0) == pytest.approx([8.0, 46.6], abs=0.01)
-    assert point(1, 0.0) == pytest.approx([18.0, 21.6], abs=0.01)
-    # A bone 8 units to the side and 10.6 above the middle, of which half counts: mostly to the side.
-    assert point(0, 30.0) == pytest.approx([8.0 + 30.0 * 8.0 / 9.596, 46.6 + 30.0 * 5.3 / 9.596], abs=0.01)
+    assert point(0, 0.0) == pytest.approx([4.0, 46.5], abs=0.05)
+    assert point(1, 0.0) == pytest.approx([13.1, 21.6], abs=0.05)
+    # A bone 4 units to the side and 10.5 above the middle, of which half counts. All 30 units are across the line.
+    long = np.hypot(4.0, 5.25)
+    assert point(0, 30.0) == pytest.approx([4.0 + 30.0 * 4.0 / long, 46.5 + 30.0 * 5.25 / long], abs=0.1)
+    # In the game's tries the largest error was 22 units to the target's right and 46 up, with its body turned.
+    assert np.hypot(*(point(0, 50.0, 45.0) - point(0, 0.0, 45.0))) == pytest.approx(50.0, abs=0.1)
+    # The bone hangs on the body: measured 8.3 to the left and 2.5 to the right with the body turned 45 degrees.
+    assert point(0, 0.0, -45.0)[0] == pytest.approx(8.3, abs=1.0)
+    assert point(0, 0.0, 45.0)[0] == pytest.approx(-2.5, abs=1.0)
+
+
+def test_the_body_of_a_standing_target_stays_behind_its_view_and_a_moving_one_turns_with_it() -> None:
+    def body(before: float, view: float, speed: float) -> float:
+        return float(np.degrees(body_behind(np, np.radians(before), np.radians(view), speed)))
+
+    assert body(0.0, 30.0, 0.0) == pytest.approx(0.0)
+    assert body(0.0, 90.0, 0.0) == pytest.approx(45.0)
+    assert body(0.0, -90.0, 0.0) == pytest.approx(-45.0)
+    assert body(170.0, -170.0, 0.0) % 360.0 == pytest.approx(170.0)
+    assert body(0.0, 90.0, 100.0) == pytest.approx(90.0)
 
 
 def test_the_time_in_sight_adds_up_over_two_sights_and_starts_again_after_the_bot_forgot() -> None:
@@ -1023,8 +1059,8 @@ def test_the_time_in_sight_adds_up_over_two_sights_and_starts_again_after_the_bo
     assert seen_for(31.0) == pytest.approx(2.0, abs=0.2)
 
 
-def test_the_first_shot_waits_for_the_recognition_the_delay_and_a_still_head() -> None:
-    for settings, distance, seconds in ((GAME, 1000.0, 0.34), (OURS, 1000.0, 1.025), (OURS, 2500.0, 1.55)):
+def test_the_attack_delay_and_the_time_of_a_still_head_grow_with_the_distance() -> None:
+    for settings, distance, seconds in ((GAME, 1000.0, 0.26), (OURS, 1000.0, 0.225), (OURS, 2500.0, 0.75)):
         assert float(first_shot_delay(settings, distance)) == pytest.approx(seconds, abs=1e-4)
     assert [float(steady_seconds(d)) for d in (100.0, 500.0, 1750.0, 3000.0, 5000.0)] == pytest.approx(
         [0.0, 0.3, 0.525, 0.75, 0.75]
@@ -1074,18 +1110,138 @@ def _shots(bots: _Bots, seconds: float) -> list[bool]:
     return [bool(bots.call(QUIET + i / 10, attacker=3, seen_by=(0,)).fire[0]) for i in range(int(seconds * 10))]
 
 
-def test_our_servers_bots_fire_bursts_of_1_to_3_seconds_with_short_pauses() -> None:
+def test_a_calm_bot_of_our_servers_fires_once_its_head_was_still_and_then_holds_the_trigger() -> None:
     server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
-    fired = "".join("x" if f else "." for f in _shots(_Bots(_hold_map(), **server), 30.0))
-    first, *rest = [r for r in fired.replace(".", " ").split() if r]
-    # Recognition and delay end after 1.025 s, then the head must be still for 0.39 s. The earliest of the engine's bots
-    # fired after 1.36 s.
-    assert fired.index("x") == 15
-    bursts = [first, *rest[:-1]]
-    assert len(bursts) > 4
-    assert all(9 <= len(b) <= 31 for b in bursts)
-    pauses = [len(p) for p in fired.strip(".").replace("x", " ").split()]
-    assert set(pauses) <= {4, 5}  # the engine's bots paused 0.36 s here
+    fired = _shots(_Bots(_hold_map(), **server), 10.0)
+    # It recognises its enemy after 0.8 x 0.8 s and turns to them, and then its head must be still for 0.39 s. The
+    # attack delay of 0.225 s runs from the first sight and is over long before.
+    assert fired.index(True) == 11
+    # Each decision in which all is well presses the trigger again, so without a kick there is no pause.
+    assert all(fired[11:])
+
+
+@pytest.mark.parametrize(("delay", "first"), [(0.01, 14), (10.0, 26)])
+def test_the_attack_delay_runs_beside_the_recognition_and_the_still_head(delay: float, first: int) -> None:
+    # Recognition ends after 1 s and the head is still 0.39 s later. The attack delay is 0.26 times `delay` here.
+    assert _shots(_Bots(_hold_map(), recognise=1.0, attack_delay=delay), 4.0).index(True) == first
+
+
+def test_a_bot_does_not_turn_to_an_enemy_before_it_recognises_them() -> None:
+    bots = _Bots(_hold_map(), recognise=1.0)
+    aims = [int(bots.call(QUIET + i / 10, attacker=3, seen_by=(0,)).aim_agent[0]) for i in range(15)]
+    assert aims == [-1] * 10 + [ATTACKER] * 5
+
+
+def test_a_bot_holds_its_trigger_for_a_bursts_time_after_it_last_aimed_well() -> None:
+    bots, fired = _Bots(_hold_map(), burst_min=1.0, burst_max=1.0), []
+    for i in range(80):
+        # After 5 s something turns its view 20 degrees away.
+        fired.append(bool(bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=(20.0 * (i >= 50), 0.0)).fire[0]))
+    assert all(fired[40:59])
+    assert not any(fired[60:])
+
+
+@pytest.mark.parametrize(("kick", "fires"), [(0.8, True), (2.0, False)])
+def test_a_bot_does_not_press_the_trigger_while_the_kick_holds_its_gun_off(kick: float, fires: bool) -> None:
+    # Two thirds of the target's width are 1.2 degrees at 1,000 units, and 1.8 while the enemy is new.
+    assert float(jaxstock.aim_tolerance(jnp.float32(1000.0), 9.0, 9.0)) == pytest.approx(1.22, abs=0.01)
+    middle = aim_error(jnp.float32(1000.0), jnp.int32(0), jnp.float32(0.0))
+    bots, fired = _Bots(_hold_map()), []
+    for i in range(60):
+        call = bots.call(
+            QUIET + i / 10, attacker=3, seen_by=(0,), view=(float(middle[0]), float(middle[1])), aim_punch=kick
+        )
+        fired.append(bool(call.fire[0]))
+    # Its aim error is gone after 3.2 s. Before that it wants to aim too high, and a kick can bring its gun just there.
+    assert any(fired[40:]) == fires
+
+
+def test_a_new_enemy_widens_the_aim_a_bot_fires_with() -> None:
+    def times(distance: float, seen: float, steady: float) -> float:
+        wide, narrow = (jaxstock.aim_tolerance(jnp.float32(distance), *t) for t in ((seen, steady), (9.0, 9.0)))
+        return float(jnp.tan(jnp.radians(wide)) / jnp.tan(jnp.radians(narrow)))
+
+    assert times(1000.0, 0.0, 9.0) == pytest.approx(1.5)
+    assert times(1000.0, 0.2, 9.0) == pytest.approx(1.25)
+    assert times(350.0, 0.0, 9.0) == pytest.approx(1.25)
+    # A head that still turns keeps it wide, but not after 0.8 s of sight.
+    assert times(1000.0, 0.7, 0.0) == pytest.approx(1.5)
+    assert times(1000.0, 0.9, 0.0) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("distance", "crouched", "moves"), [(300.0, (0,), True), (300.0, (), False), (1000.0, (0,), False)]
+)
+def test_a_crouched_bot_that_stands_up_near_its_enemy_moves_its_head(
+    distance: float, crouched: tuple[int, ...], moves: bool
+) -> None:
+    bots, off = _Bots(_hold_map()), []
+    for i in range(100):
+        bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), moved=distance - 1000.0, crouched=crouched)
+        off.append(float(bots.state.off[0]))
+    assert (max(off[50:]) > 10.0) == moves
+
+
+def _arousal(bots: _Bots, start: float, seconds: int, **call: Any) -> list[float]:
+    """The arousal of bot 1 at the end of each of `seconds` seconds."""
+    levels = []
+    for i in range(seconds * 10):
+        bots.call(start + i / 10, **call)
+        levels.append(float(bots.state.arousal[0]))
+    return levels[9::10]
+
+
+def test_fire_and_a_fight_excite_a_bot_and_quiet_calms_it() -> None:
+    # The enemy it watches does not make it fire before its attack delay is over.
+    bots = _Bots(_hold_map(), attack_delay=100.0)
+    # It is in a fight from its second decision on: a quarter each second, up to 5.
+    assert _arousal(bots, QUIET, 4, attacker=3, seen_by=(0,)) == [0.0, 0.25, 0.5, 0.75]
+    assert _arousal(bots, QUIET + 4, 30, attacker=3, seen_by=(0,))[-1] == 5.0
+    firing = _Bots(_hold_map())
+    assert _arousal(firing, QUIET, 12, attacker=3, seen_by=(0,))[-1] > 4.0
+    # Nobody to fight: it falls by a quarter each second. A dead bot is calm.
+    firing.state = firing.state._replace(known_at=jnp.full((3, 4), -jnp.inf), mode=jnp.zeros(3, jnp.int32))
+    high = float(firing.state.arousal[0])
+    late = _arousal(firing, QUIET + 40, 4)
+    assert late == [high - 0.25 * i for i in range(1, 5)]
+    firing.call(QUIET + 50, alive=(False, True, True))
+    assert float(firing.state.arousal[0]) == 0.0
+
+
+def test_a_flashed_bot_gets_no_excitement_from_shots_it_does_not_fire() -> None:
+    free, stopped = (_Bots(_hold_map()) for _ in range(2))
+    assert _arousal(free, QUIET, 6, attacker=3, seen_by=(0,))[-1] > 1.25
+    # Stopped before it began to fight, it stays calm.
+    assert _arousal(stopped, QUIET, 6, attacker=3, seen_by=(0,), flashed=(0,)) == [0.0] * 6
+    assert np.isneginf(float(stopped.state.fired_at[0]))
+
+
+def test_suppression_excites_a_bot_that_has_no_enemy() -> None:
+    assert _arousal(_Bots(_hold_map()), QUIET, 4, suppression=36.0) == [0.5, 1.0, 1.5, 2.0]
+    assert _arousal(_Bots(_hold_map()), QUIET, 4, suppression=35.0) == [0.0] * 4
+    assert _arousal(_Bots(_hold_map()), QUIET, 30, suppression=80.0)[-1] == 7.0
+
+
+def test_a_bots_arousal_sets_the_speed_of_its_head_and_of_its_recognition() -> None:
+    levels = jnp.asarray([0.0, 2.75, 5.0, 7.5, 10.0, 12.5])
+    factor = np.asarray(jaxstock.arousal_factor(levels, 1.9, 1.6, 0.85))
+    assert factor == pytest.approx([1.9, 1.78, 1.6, 1.3, 0.85, 0.85])
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+
+    def play(level: float) -> tuple[int, float]:
+        """The decision of bot 1's first shot at a new enemy, and how far off its aim is two seconds after it began."""
+        bots = _Bots(_hold_map(), **server)
+        bots.call(QUIET)
+        bots.state = bots.state._replace(arousal=jnp.full(3, level))
+        fired, off = [], []
+        for i in range(1, 30):
+            fired.append(bool(bots.call(QUIET + i / 10, attacker=3, seen_by=(0,)).fire[0]))
+            off.append(float(bots.state.off[0]))
+        return fired.index(True), off[20]
+
+    (calm_shot, calm_off), (excited_shot, excited_off) = play(0.0), play(10.0)
+    assert excited_shot < calm_shot
+    assert excited_off < calm_off
 
 
 def test_a_burst_climbs_as_the_games_bots_measured_it() -> None:
@@ -1427,6 +1583,7 @@ def _rocket_run(
             sees_teammate=jnp.zeros((2, 2), bool),
             agent_light=jnp.ones(4),
             agent_stance=jnp.zeros(4, jnp.int32),
+            agent_body=jnp.full(4, jnp.nan),
             lit_time=jnp.full(2, -1.0),
             lit_user=jnp.full(2, -1, jnp.int32),
             kit_class=jnp.full(2, -1, jnp.int32),

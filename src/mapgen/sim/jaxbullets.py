@@ -127,6 +127,9 @@ class BulletHits:
                     if (hit_map.cells[shape] == g).any():
                         points[shape, g] = hit_map.aim_point(stance, group, view)
         points = np.where(np.isnan(points), points[:, [bullet_damage.HIT_GROUPS.index(DEFAULT_AIM)]], points)
+        # `bullet_hits.CENTRE_LINE`, the same for every view.
+        front = points[: len(bullet_hits.STANCES), [bullet_damage.HIT_GROUPS.index("stomach")]] * (0.0, 1.0)
+        points = np.concatenate([points, np.tile(front, (len(bullet_hits.VIEWS), 1, 1))], axis=1)
         self.across, self.middles = jnp.asarray(points[..., 0], f), jnp.asarray(points[..., 1], f)
         # The suppression switch: the eye of each stance is the middle of its head group, as the hit map has it.
         self.suppression: jaxsuppression.Suppression | None = None
