@@ -119,14 +119,25 @@ _FIELDS: Final = ("position", "command", "policy_value", "policy_top_actions", "
 _RATIO: Final = StageMetric("lives_ratio", "Lives ratio (taken per lost)", "higher")
 _SUCCESS: Final = StageMetric("objective_success", "Objectives taken", "higher")
 _WIN: Final = StageMetric("win_rate", "Round win rate", "higher")
+_BAR: Final = f"{level2exam.ATTACK_FACTOR:g} times the scripted commander's"
+_LEAD: Final = StageMetric(level2exam.ATTACK_LEAD, f"Attack, above {_BAR}", "higher")
+_STOCK_LEAD: Final = StageMetric(level2exam.STOCK_LEAD, f"Attack on the stock bots, above {_BAR}", "higher")
+_DEFEND_LEAD: Final = StageMetric(
+    level2exam.DEFEND_LEAD,
+    f"Defence, objectives lost under {level2exam.DEFEND_FACTOR:g} times the scripted defenders'",
+    "higher",
+)
+_HELD: Final = StageMetric(level2exam.RULES_HELD, "Share of the exam's rules that hold", "higher")
 
 
 def _declare(index: int, name: str, starts_from: str | None) -> StageDeclaration:
+    """A stage passes when its exams hold every rule (`level2exam.pass_rules` and the defend exam's), the learning rule
+    of the design among them: the leads say how far the measures are past its bars. A tie with the scripted commander
+    is no pass."""
     objective = LEVEL2_STAGES[index].features.objectives != "none"
-    metrics = (_SUCCESS, _WIN) if objective else (_RATIO,)
-    rules = (
-        (ExamRule("objective_success", "scripted", 0.0),) if objective else (ExamRule("lives_ratio", "scripted", 0.0),)
-    )
+    leads = (_LEAD, _STOCK_LEAD, *((_DEFEND_LEAD,) if objective else ()))
+    metrics = (*((_SUCCESS, _WIN) if objective else (_RATIO,)), *leads, _HELD)
+    rules = (*(ExamRule(m.key, "value", 0.0) for m in leads), ExamRule(_HELD.key, "value", 1.0))
     return StageDeclaration(LEVEL2_STAGES[index], 2, metrics, rules, _FIELDS, starts_from=starts_from)
 
 
@@ -1230,7 +1241,7 @@ class Level2Environment:
         """The environment of the exams: the training one, with the exam's number of defenders in every round."""
         return replace(self.env, defenders=self.config.level2_defenders, defender_range=None)
 
-    def _defend_exam(self, params: Any, hold: dict[str, SimMap]) -> None:
+    def _defend_exam(self, params: Any, hold: dict[str, SimMap]) -> dict[str, Any]:
         """The policy's defenders against the scripted attackers, next to the scripted defenders."""
         c = self.config
         limit = float(c.level2_exam_seconds)
@@ -1247,8 +1258,10 @@ class Level2Environment:
             seed=c.exam_seed,
             config=self._exam_config(),
             workers=startup.auto_workers(),
+            rule_rounds=c.level2_exam_rule_rounds,
         )
         level2exam.write_defend(report, self.run_dir)
+        return report
 
     def exam(self, state: _State) -> dict[str, Any]:
         _, hold = self.maps()
@@ -1267,27 +1280,14 @@ class Level2Environment:
             config=self._exam_config(),
             reference=self._scripted,
             workers=startup.auto_workers(),
+            rule_rounds=c.level2_exam_rule_rounds,
         )
         level2exam.write(report, self.run_dir)
-        if self.stage.features.objectives != "none":
-            self._defend_exam(state.params, hold)
-        name = "objective_success" if self.stage.features.objectives != "none" else "lives_ratio"
-        summary = {
-            who: {
-                name: round(level2exam.mean_cross(report["results"][who]), 6),
-                "win_rate": round(
-                    float(
-                        np.mean([v["win_rate"] for n, v in report["results"][who].items() if n.startswith("cross/")])
-                    ),
-                    6,
-                ),
-            }
-            for who in ("policy", "benchmark")
-        }
+        defend = self._defend_exam(state.params, hold) if self.stage.features.objectives != "none" else None
         return {
-            "holdout": {"policy": summary["policy"], "scripted": summary["benchmark"]},
-            "rules": report["rules"],
-            "passed_exam": report["passed"],
+            "holdout": level2exam.stage_scores(report, defend),
+            "rules": report["rules"] | (defend["rules"] if defend else {}),
+            "passed_exam": report["passed"] and (defend is None or defend["passed"]),
         }
 
 

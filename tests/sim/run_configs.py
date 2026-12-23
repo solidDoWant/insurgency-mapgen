@@ -81,6 +81,7 @@ def level2_stage(name: str, run_dir: Path, patch: pytest.MonkeyPatch) -> Any:
             "level2_exam_seconds": 2.0,
             "level2_rounds": 1,
             "level2_exam_rounds": 1,
+            "level2_exam_rule_rounds": 0,
             "rollout_episodes": 2,
             "ppo_epochs": 1,
         }
