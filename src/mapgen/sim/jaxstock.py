@@ -343,6 +343,10 @@ SIGHTS_PART: Final = 0.5
 # The ranges of the attack delay of a bot whose gun nobody named.
 RIFLE_RANGES: Final = fireperception.BOT_ATTACK_RANGES["rifle_controlled_fire"]
 RIFLE_MOVES: Final = fireperception.BOT_ATTACK_MOVES["rifle_controlled_fire"]
+# A bot fires at nobody who spawned less than this many seconds ago (`CINSNextBot::CanAttackTarget`, a constant of the
+# game's code and no setting). It turns and aims as at any other. Who is alive when a round begins spawned before the
+# freeze, which is longer.
+SPAWN_GRACE: Final = 10.0
 # A bot that moves slower than this many units a second counts as still (`UTIL_IsMoving`).
 STILL_UNDER: Final = 1.0
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
@@ -714,6 +718,9 @@ class StockState(NamedTuple):
     saw_mate: Any  # P x P: the teammates it saw at the last call
     positions: Any  # A x 3: where the agents were at the last call
     time: Any  # scalar: the time of the last call, NaN before the first
+    # A: when each agent spawned, -inf for who was there from the start, and its respawns at the last call.
+    spawned_at: Any
+    spawns: Any
     drawn: Any  # len(STOCK_SETTINGS): where this round's settings lie between the ends of `StockParams`
     target: Any  # the enemy it aims at, -1 for none
     since: Any  # when it began to see that enemy without a break
@@ -870,6 +877,8 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         stood_since=jnp.full(players, jnp.inf, jnp.float32),
         view_checked=jnp.full(players, -jnp.inf, jnp.float32),
         reloading=jnp.zeros(players, jnp.bool_),
+        spawned_at=jnp.full(agents or players, -jnp.inf, jnp.float32),
+        spawns=jnp.zeros(agents or players, jnp.int32),
     )
 
 
@@ -1558,10 +1567,11 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     seen_for: Any,
     draws: Any,
     scared: Any,
+    spawned_at: Any,
 ) -> tuple[Any, Any, tuple[Any, Any], _Aim, Any]:
     """Whether each bot fires at its `target` (-1 for none), whether it has recognised it, how many degrees its aim is
     off (P x 2, yaw and pitch) and how that changes within the step (`TeamOrders.aim_path`), and the point its head is
-    on (P x 3, without the aim error)."""
+    on (P x 3, without the aim error). `spawned_at` (A): when each agent spawned."""
     now, has, who = obs.time, target >= 0, jnp.maximum(target, 0)
     line = obs.positions[who] - obs.positions[obs.players]
     stance, body = facts.agent_stance[who], facts.agent_body[who]
@@ -1612,6 +1622,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     wide = jnp.hypot(wide[:, 0], wide[:, 1] + kick)
     decides = aware & sees & (asks | ~scared) & (distance <= ranges[..., 2])
     decides &= now - since >= first_shot_delay(settings, distance, ranges) - _SLACK
+    decides &= now - spawned_at[who] >= SPAWN_GRACE - _SLACK
     raises = decides & (distance >= ranges[..., 0]) & (~driven | (_cosine(_apart(look, straight)) > SIGHTS_LOOK))
     good = (
         decides
@@ -2600,6 +2611,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     keeps &= now - jnp.maximum(still_since, state.fired_at + IDLE_FIRED) <= ATTACK_IDLE + _SLACK
     attacks, scared, scared_to, scared_until = _scared(tables, obs, state, arousal, fights, keeps, sees, enemy_at)
     begins = attacks & ~(state.attacks & keeps)
+    spawns = state.spawns if facts.agent_spawns is None else facts.agent_spawns
+    spawned_at = jnp.where((spawns != state.spawns) & ~jnp.isnan(state.time), now, state.spawned_at)
     fires, aware, (error, path), aim, head_at = _shoot(
         obs,
         facts,
@@ -2610,6 +2623,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         know.seen_for[mine, jnp.maximum(target, 0)],
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 3))], axis=1),
         scared,
+        spawned_at,
     )
     # In its cover a scared bot fires no round: the retreat ends there before it comes to its fire, and the fight starts
     # it again (`CINSBotRetreatToCover::Update`).
@@ -2771,6 +2785,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         saw_mate=facts.sees_teammate,
         positions=obs.positions,
         time=now,
+        spawned_at=spawned_at,
+        spawns=spawns,
     )
     # Nor does a bot that throws, or runs from a grenade, change its weapon or go at an enemy with its knife.
     armed = armed_orders(obs, orders, busy=busy | throws | flees)

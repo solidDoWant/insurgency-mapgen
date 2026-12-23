@@ -1693,6 +1693,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4381"
+  - id: stock_bot.spawn_grace
+    rule: "A stock bot does not fire at a player who spawned less than 10 s ago. It turns to them and aims all the same."
+    source: engine
+    value: "Static read of `CINSNextBot::CanAttackTarget`, which every shot of a gun at an enemy asks (`CINSNextBot::FireWeaponAtEnemy`): the time since the target's spawn, set in `CINSPlayer::Spawn`, against a constant of the code, not a setting. Its sights go up only after this test, too. A player who is there when a round begins spawned before the freeze (15 s on our servers), so the rule counts for respawns alone. Not measured in the running game, and how often it holds a shot back in a match is not known. Fire at an area to suppress it does not ask this."
+    implemented_at: [mapgen.sim.jaxstock._shoot]
+    engine_check: tests/sim/test_jax_stock.py::test_a_bot_fires_at_nobody_who_spawned_less_than_ten_seconds_ago
+    parity_case: none
+    used_by: [level2]
+    owner: none
   - id: stock_bot.path_cost
     rule: "A stock bot walks by the game's path cost. A bot on its way to guard a place takes a way of its own, much longer than the shortest one, and chooses it again every 1.5 s. The others go nearly the shortest way."
     source: engine

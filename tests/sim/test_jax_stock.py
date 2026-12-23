@@ -212,6 +212,7 @@ class _Bots:
         path_left: float | None = None,
         leaps: bool = False,
         walled: bool | None = None,
+        spawns: int = 0,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -251,6 +252,7 @@ class _Bots:
             path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
             leaps=jnp.full(3, leaps),
             view_walled=None if walled is None else jnp.full(3, walled),
+            agent_spawns=jnp.asarray([spawns, 0, 0, 0], jnp.int32),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
             gun_moves=None
             if attacks not in BOT_ATTACK_MOVES
@@ -426,6 +428,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "after": j.ROCKET_AFTER,
             "again": j.ROCKET_AGAIN,
         },
+        "spawn_grace": j.SPAWN_GRACE,
         "suppress": {
             "hip_range": BOT_SUPPRESSES,
             "known": j.SUPPRESS_KNOWN,
@@ -976,6 +979,26 @@ def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> No
     up = [not bool(c.hip[0]) for c in calls]
     # They go up with its first shot, which this gun does not hold back at this distance.
     assert up.index(True) == [bool(c.fire[0]) for c in calls].index(True) > 0
+
+
+def test_a_bot_fires_at_nobody_who_spawned_less_than_ten_seconds_ago() -> None:
+    fires = {}
+    for spawns in (0, 1):
+        bots = _Bots(_hold_map(zone=(5,)))
+        bots.call(QUIET)
+        calls = []
+        for i in range(150):
+            # The arousal stays the same, so the bot attacks all the time.
+            _excited(bots, 5.0)
+            calls.append(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), spawns=spawns))
+        fires[spawns] = [bool(c.fire[0]) for c in calls]
+        # It turns to them all the same.
+        assert int(calls[50].aim_agent[0]) == ATTACKER
+    first = fires[0].index(True)
+    assert first < 90
+    # The spawn is noticed at the first of these calls.
+    assert not any(fires[1][:100])
+    assert any(fires[1][100:])
 
 
 def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:

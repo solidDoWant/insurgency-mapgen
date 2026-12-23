@@ -5676,6 +5676,7 @@ class JaxPolicies:
         here = self._nav_ids[core["area_index"]]
         return StockFacts(
             agent_alive=core["alive"],
+            agent_spawns=core["respawns"],
             agent_eyes=batch._eyes(core),
             agent_area=here,
             health=core["health"][players],
