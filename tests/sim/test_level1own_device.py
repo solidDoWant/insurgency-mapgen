@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1own
+from mapgen.sim import level1device, level1own
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env
 from mapgen.sim.level1heads import AIM_MOVE, orders_from_choices
 from mapgen.sim.movement import SPRINT_SPEED
@@ -287,5 +287,26 @@ def test_a_planted_fault_shows(monkeypatch: pytest.MonkeyPatch) -> None:
         hand = _ByHand(env, monkeypatch)
         with pytest.raises(AssertionError):
             _disturbed(env, hand, np.random.default_rng(7))
+    finally:
+        jax.clear_caches()
+
+
+def test_a_planted_fault_in_the_credit_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = level1device.credit_tick
+
+    def no_teammate_kills(credit: Any, **kw: Any) -> Any:
+        return real(credit, **{**kw, "now_mates": kw["mates"]})
+
+    monkeypatch.setattr(level1device, "credit_tick", no_teammate_kills)
+    # The compiled functions hold the rules they were traced with.
+    jax.clear_caches()
+    try:
+        env = _env(plugged=False)
+        _Credit(env, monkeypatch)
+        rng = np.random.default_rng(5)
+        _wound(env, rng)
+        with pytest.raises(AssertionError, match="Arrays are not equal"):
+            for _ in range(MOMENTS):
+                _act(env, rng)
     finally:
         jax.clear_caches()
