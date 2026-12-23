@@ -298,7 +298,7 @@ class CommanderKnobs:
     latency: float = 0.0  # seconds an order arrives late
     report_delay: float = 0.0  # age of the picture, seconds
     report_drop: float = 0.0  # chance a report is lost
-    history: float = 30.0  # seconds of history attended over
+    history: float = 30.0  # seconds after which it forgets where an enemy was seen
     adapts: float = 0.0  # 1 when it adapts to the opponent's patterns within a round
     temperature: float = 0.0  # decision noise
     sync_jitter: float = 0.0  # timing jitter on coordinated orders, seconds
@@ -1507,7 +1507,9 @@ class Level2Env:
                 sight = peek(state, "sight")[:, side.players][:, :, foes]
                 where = peek(state, "positions")[:, foes]
                 side.sightings.record(self.time, sight, where, self.episode.knobs.report_drop)
-                side.sightings.prune(self.time, self.episode.knobs.report_delay, side.decided_at)
+                side.sightings.prune(
+                    self.time, self.episode.knobs.report_delay, side.decided_at, self.episode.knobs.history
+                )
             # Nothing older than the longest delay a report can have is read again.
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
@@ -2036,7 +2038,7 @@ class Level2Env:
             # events was delivered since the side's last decision.
             delay = self.episode.knobs.report_delay
             sees = queue.sees_enemy(self._sides[side].decided_at, self.time, delay)
-            tokens = queue.known_enemies(self.time, delay)
+            tokens = queue.known_enemies(self.time, delay, self.episode.knobs.history)
         heard = self._heard(side)
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":

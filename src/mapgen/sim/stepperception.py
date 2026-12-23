@@ -151,10 +151,12 @@ def hear_steps(
     walled: Any,
     key: Any,
     hearing: Any = None,
+    place_error: Any = 1.0,
 ) -> StepBuffers:
     """The buffers after the steps `made` (A) in one tick. `players` is the P agent ids, `alive` (P) who of them lives,
     `walled` (P x A) where a wall is between the two. `hearing` (P, or None for 1) is the share of a sound's gain that
-    each player hears (`mapgen.sim.deafness`)."""
+    each player hears (`mapgen.sim.deafness`). `place_error` (one number or P x 1) is the players' habit
+    (`mapgen.sim.habits`), a factor on the errors."""
     gap = positions[None, :, :] - positions[players][:, None, :]
     distance = jnp.linalg.norm(gap, axis=-1)
     share = volume * jnp.where(climbing, 10.0 ** ((LADDER_DB - STEP_DB) / 20.0), 1.0)
@@ -165,7 +167,7 @@ def hear_steps(
     own = players[:, None] == jnp.arange(positions.shape[0])[None, :]
     heard = made[None, :] & alive[:, None] & ~own & (distance <= reach)
     far = jnp.clip(distance / jnp.maximum(reach, 1.0), 0.0, 1.0)
-    noise = jax.random.normal(key, (*distance.shape, 2))
+    noise = jax.random.normal(key, (*distance.shape, 2)) * jnp.asarray(place_error, jnp.float32)[..., None]
     yaw = jnp.degrees(jnp.arctan2(gap[..., 1], gap[..., 0]))
     yaw = yaw + (BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far) * noise[..., 0]
     error = (DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far) * noise[..., 1]

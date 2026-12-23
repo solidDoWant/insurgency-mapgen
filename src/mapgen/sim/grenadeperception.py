@@ -169,8 +169,12 @@ def joined(blocks: Sequence[Sounds]) -> Sounds:
 class SoundLog:
     """The last `SLOTS` sounds each agent of R rounds heard, newest first, as they were in the tick they were made."""
 
-    def __init__(self, rounds: int, agents: int, key: Any) -> None:
+    def __init__(self, rounds: int, agents: int, key: Any, *, place_error: Any = 1.0, memory: Any = 1.0) -> None:
+        """`place_error` and `memory` are the habits of each agent (`mapgen.sim.habits`): factors on errors and on the
+        seconds a sound stays."""
         self._key = key
+        self._place_error = np.broadcast_to(np.asarray(place_error, np.float64), (agents,))
+        self._memory = np.broadcast_to(np.asarray(memory, np.float64), (agents,))
         self._tick = np.full((rounds, agents, SLOTS), _NEVER, np.int64)
         self._bearing = np.zeros((rounds, agents, SLOTS), np.float64)
         self._distance = np.zeros((rounds, agents, SLOTS), np.float64)
@@ -195,7 +199,7 @@ class SoundLog:
         own = sounds.maker[:, None, :] == np.arange(agents)[None, :, None]
         heard = made[:, None, :] & alive[:, :, None] & (distance <= reach) & (reach > 0.0) & ~own
         far = np.clip(distance / np.maximum(reach, 1.0), 0.0, 1.0)
-        z = landing_noise(self._key, tick, rounds, agents)[:, :, None, :]
+        z = landing_noise(self._key, tick, rounds, agents)[:, :, None, :] * self._place_error[None, :, None, None]
         bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
         distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
         bearing = np.degrees(np.arctan2(gap[..., 1], gap[..., 0])) + bearing_sd * z[..., 0]
@@ -211,7 +215,7 @@ class SoundLog:
     def rows(self, players: Any, *, tick: int, alive: Any) -> HeardRows:
         """What the living agents of `players` (agent ids) heard in the last `RECENT_SECONDS`, at `tick`."""
         made = self._tick[:, players]
-        known = recent(made, tick) & alive[:, players, None]
+        known = recent(made, tick, self._memory[players][None, :, None]) & alive[:, players, None]
         ago = np.where(known, tick - made, 0) * TICK
         return HeardRows(
             known=known,
@@ -221,9 +225,9 @@ class SoundLog:
         )
 
 
-def recent(made: Any, tick: int) -> Any:
-    """Whether a sound made at tick `made` is still in the rows at `tick`."""
-    return made >= tick - round(RECENT_SECONDS / TICK)
+def recent(made: Any, tick: int, memory: Any = 1.0) -> Any:
+    """Whether a sound made at tick `made` is still in the rows at `tick`; `memory` is a factor on the time it stays."""
+    return made >= tick - np.rint(RECENT_SECONDS * np.asarray(memory) / TICK).astype(np.int64)
 
 
 def _one_landing(key: Any, r: Any, player: Any, tick: Any) -> Any:

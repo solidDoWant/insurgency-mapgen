@@ -85,6 +85,7 @@ from mapgen.sim import (
     drowning,
     fireperception,
     foliage,
+    habits,
     jaxcache,
     jaxsuppression,
     level0recoil,
@@ -1692,9 +1693,10 @@ class JaxBatch:
             return viewers
         seen: Any = jnp.ones((), jnp.float32)
         if dark is not None:
-            seen = seen * (1.0 - s["low_light_strength"] * dark.miss_dark * self._dark_share(s, glare, dark))
+            most = jnp.minimum(dark.miss_dark * _per_viewer(s, "poor_light"), 1.0)
+            seen = seen * (1.0 - s["low_light_strength"] * most * self._dark_share(s, glare, dark))
         if glare is not None:
-            seen = seen * (1.0 - self._dazzled(s, glare))
+            seen = seen * (1.0 - jnp.minimum(self._dazzled(s, glare) * _per_viewer(s, "poor_light"), 1.0))
         return viewers._replace(miss=1.0 - seen)
 
     def _dark_share(self, s: State, glare: Glare | None, dark: Darkness) -> Any:
@@ -4101,6 +4103,7 @@ class JaxEngagement:
                 # The error stream is its own, so the kill rolls do not change with the noise.
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
+                noise_scale=habits.of(core, "ammo_error"),
                 # A switch ends the old gun's reload in this tick: the press was not for the new gun.
                 # Nor was it for the new gun of a bot that respawns in this tick: it asked for its old gun.
                 reload_request=jnp.asarray(core.get("reload_request", False)) & (held["kind"] == NO_RELOAD) & ~reborn,
@@ -4680,6 +4683,11 @@ def _clear_eyes(s: State, mask: Any) -> State:
     return {k: jnp.where(mask, 0, s[k]) for k in ("blind_peak", "blind_from", "blind_ticks", "flashed_until") if k in s}
 
 
+def _per_viewer(s: State, name: str, viewers: Any = slice(None)) -> Any:
+    """V x 1: the habit `name` (`mapgen.sim.habits`) of each of `viewers`, to scale what a viewer sees of each agent."""
+    return jnp.broadcast_to(jnp.asarray(habits.of(s, name), jnp.float32), s["alive"].shape)[viewers][:, None]
+
+
 def _flash_peak(s: State) -> Any:
     """A: the peak of each agent's flash blindness, 0 for a stock bot: its sight and its aim take none."""
     return jnp.where(s["sees_in_flash"], 0.0, s["blind_peak"]) if "sees_in_flash" in s else s["blind_peak"]
@@ -5243,7 +5251,9 @@ class JaxPolicies:
         positions = core["positions"]
         seen_by = sight[players]
         away = jnp.where(seen_by, jnp.sqrt(squared[players]), jnp.inf).min(axis=0)
-        sd = jnp.where(jnp.isfinite(away), noise.near + noise.per_range * away, 0.0)
+        # The error is that of the player whose place for the agent is the best: with one habit, the nearest one's.
+        off = (noise.near + noise.per_range * jnp.sqrt(squared[players])) * _per_viewer(core, "place_error", players)
+        sd = jnp.where(jnp.isfinite(away), jnp.where(seen_by, off, jnp.inf).min(axis=0), 0.0)
         if noise.concealment is not None:
             depth = self._concealment_depth(core, players, smoke_radius, tick, smoke_life)
             nearest = jnp.argmin(jnp.where(seen_by, squared[players], jnp.inf), axis=0)
@@ -5262,7 +5272,8 @@ class JaxPolicies:
             share = weaponlights.dark_share(light, dark.full_light, shows, goggles[players])
             # The team places a target as well as the player that sees it best in the dark.
             strength = core["low_light_strength"] * dark.per_dark
-            sd = sd + jnp.where(jnp.isfinite(away), strength * jnp.where(seen_by, share, 1.0).min(axis=0), 0.0)
+            share = share * _per_viewer(core, "poor_light", players)
+            sd = sd + jnp.where(jnp.isfinite(away), strength * jnp.where(seen_by, share, jnp.inf).min(axis=0), 0.0)
         noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
         mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)
         shown = jnp.where(mine[:, None], positions, noisy)
@@ -5561,6 +5572,7 @@ class JaxPolicies:
                 positions=positions,
                 alive=walks[p],
                 walled=walled[p],
+                place_error=_per_viewer(core, "place_error", p),
                 key=jax.random.fold_in(key, _STEP_STREAM + team),
                 hearing=None if hearing is None else hearing[p],
             )
@@ -5646,6 +5658,8 @@ class JaxPolicies:
                 key=jax.random.fold_in(key, _FIRE_STREAM + team),
                 noise=self.position_noise,
                 hearing=None if hearing is None else hearing[p],
+                place_error=jnp.broadcast_to(habits.of(core, "place_error"), core["alive"].shape)[p],
+                memory=jnp.broadcast_to(habits.of(core, "fire_memory"), core["alive"].shape)[p],
             )
             out.update({f"{_FIRE}{name}.{team}": value for name, value in updated._asdict().items()})
         if self.footsteps:

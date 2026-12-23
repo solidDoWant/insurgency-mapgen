@@ -65,8 +65,12 @@ def roughly(count: Any) -> Any:
 class EnemyEvents:
     """The events each of `observers` has noticed of each of `targets` (agent numbers), for every round."""
 
-    def __init__(self, rounds: int, observers: Any, targets: Any, seed: int, stream: int = 0) -> None:
-        """`stream` tells this tracker's draws from another tracker's of the same seed."""
+    def __init__(
+        self, rounds: int, observers: Any, targets: Any, seed: int, stream: int = 0, notice: Any = 1.0
+    ) -> None:
+        """`stream` tells this tracker's draws from another tracker's of the same seed. `notice` (one number or one per
+        observer) is a factor on its chance to notice an event."""
+        self.notice = np.broadcast_to(np.asarray(notice, np.float64), (len(np.asarray(observers)),))[None, :, None]
         self.observers, self.targets = np.asarray(observers), np.asarray(targets)
         self.seed = seed
         self.stream = stream
@@ -96,7 +100,8 @@ class EnemyEvents:
         own, foes = self.observers, self.targets
         distance = np.linalg.norm(positions[:, own][:, :, None, :] - positions[:, foes][:, None, :, :], axis=-1)
         cover = False if covered is None else covered
-        chance = notice_chance(distance, cover)
+        chance = np.minimum(notice_chance(distance, cover) * self.notice, 1.0)
+        shot_chance = np.minimum(notice_chance(distance, cover, shot=True) * self.notice, 1.0)
         rng = np.random.default_rng(np.random.SeedSequence([self.seed, TRACKER_STREAM, self.stream, tick]))
         draws = rng.random((*sight.shape, 3))
         fired = (np.asarray(shots)[:, own] > 0)[:, :, None]
@@ -105,7 +110,7 @@ class EnemyEvents:
         landed = fired & sight & np.asarray(hurt)[:, foes][:, None, :] & (draws[..., 0] < chance)
         self.at[..., HIT] = np.where(landed, tick, self.at[..., HIT])
         theirs = np.asarray(shots)[:, foes][:, None, :]
-        seen_fire = sight & (theirs > 0) & (draws[..., 2] < notice_chance(distance, cover, shot=True))
+        seen_fire = sight & (theirs > 0) & (draws[..., 2] < shot_chance)
         fresh = (tick - self.at[..., SHOT]) * TICK > BURST_GAP
         self.rounds_in_burst = np.where(
             seen_fire, np.where(fresh, 0, self.rounds_in_burst) + theirs, self.rounds_in_burst
