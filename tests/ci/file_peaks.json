@@ -27,7 +27,6 @@
   "tests/sim/test_curriculum_launcher_mix.py": 2020,
   "tests/sim/test_curriculum_run.py": 4027,
   "tests/sim/test_curriculum_trainer.py": 821,
-  "tests/sim/test_degenerate_policies.py": 2574,
   "tests/sim/test_drawtime.py": 781,
   "tests/sim/test_drop_link_floor.py": 615,
   "tests/sim/test_dropfall.py": 735,

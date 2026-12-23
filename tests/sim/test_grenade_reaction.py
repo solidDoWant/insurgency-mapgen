@@ -13,7 +13,7 @@ from mapgen.sim.explosives import throw_speed
 from mapgen.sim.grenade_reaction import measure
 from mapgen.sim.movement import RUN_SPEED
 from mapgen_trace.v2 import HumanTrace, parse_v2
-from tests.sim.test_degenerate_policies import _blast_points, _throws
+from tests.sim.degenerate_shared import blast_points, throws
 
 RATE = 16
 THROWER = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
@@ -109,11 +109,11 @@ def test_a_person_already_running_away_at_the_landing_is_not_reacting() -> None:
 def test_a_target_leaves_a_grenade_after_the_reaction_time_of_people(monkeypatch: pytest.MonkeyPatch) -> None:
     # The median time after which people move off a grenade near them, in 752 recorded rounds.
     people = 1.02
-    episode, config = _throws()
+    episode, config = throws()
     action = grenadeenv.aimed(episode, 11)
     with monkeypatch.context() as never:
         never.setattr(grenadeenv, "REACTION_SECONDS", 1e9)
-        blast = _blast_points(episode, action, config)
+        blast = blast_points(episode, action, config)
     # A target on the blast point: its distance from the blast is only what it ran.
     ran = grenadeenv.throw(episode._replace(target=blast), action, config)
     assert np.any(ran.dwell > people)
