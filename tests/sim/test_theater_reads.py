@@ -11,7 +11,9 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.sim import theater_reads, weightmotion
 
-THEATER = Path("/workspace/ref/tug2/theaters/vendor/tug-scripts-3.9/theater_tug_39_medicbomber_12p_default_checkpoint.theater")
+THEATER = Path(
+    "/workspace/ref/tug2/theaters/vendor/tug-scripts-3.9/theater_tug_39_medicbomber_12p_default_checkpoint.theater"
+)
 READS = theater_reads.load()
 CURVES = READS["player"]["curves"]
 
