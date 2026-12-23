@@ -6773,7 +6773,7 @@
         "hip_range": {
           "smg": 300.0,
           "rifle_automatic_fire": 480.0,
-          "lmg": 200.0
+          "lmg": 1.0
         },
         "known": 1.0,
         "seconds": [
@@ -6797,6 +6797,59 @@
       "source": "server_library",
       "key": "CINSBotSuppressTarget",
       "note": "How a bot fires at the place where it lost an enemy: the hip-fire range of the weapon classes that do it, the seconds it knew the enemy before, how long it fires, how long an enemy must be in sight to end it, and the swing of its aim in units and radians a second, to the side and up. CINSBotCombat::Update starts it (0x706d86) after CINSNextBot::ShouldSuppressThreat (0x74a800)."
+    },
+    {
+      "name": "stock_bot.attack_ranges",
+      "expected": {
+        "pistol": [
+          48.0,
+          240.0,
+          1200.0
+        ],
+        "smg": [
+          300.0,
+          480.0,
+          2800.0
+        ],
+        "rifle_automatic_fire": [
+          480.0,
+          600.0,
+          4200.0
+        ],
+        "rifle_controlled_fire": [
+          300.0,
+          1200.0,
+          4800.0
+        ],
+        "lmg": [
+          1.0,
+          600.0,
+          4200.0
+        ],
+        "shotgun": [
+          480.0,
+          360.0,
+          2000.0
+        ],
+        "sniper_rifle": [
+          1.0,
+          1800.0,
+          7200.0
+        ],
+        "launcher": [
+          200.0,
+          2000.0,
+          4000.0
+        ],
+        "melee": [
+          200.0,
+          50.0,
+          150.0
+        ]
+      },
+      "source": "server_library",
+      "key": "CINSNextBot::GetAttackDelay",
+      "note": "The hip-fire, the desired and the longest range of a bot in units by the weapon class, without a scope: CINSNextBot::GetMaxHipFireAttackRange (0x75e920), GetDesiredAttackRange (0x75e310) and GetMaxAttackRange (0x75e150), each times its console variable bot_range_frac_*, 1 by default. The class numbers are those of WeaponClassToString (0x30df50)."
     },
     {
       "name": "stock_bot.sharing",

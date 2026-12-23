@@ -15,15 +15,16 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.build.bot_settings import BOT_SETTINGS
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, live_classes, stepperception
+from mapgen.sim import bullet_hits, jaxstock, kit_draw, ledger, level0recoil, live_classes, stepperception, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
-from mapgen.sim.fireperception import BOT_SUPPRESSES
+from mapgen.sim.fireperception import BOT_ATTACK_RANGES, BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
     TICK,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
+    JaxPolicies,
     agent_squared_distances,
     clear_loop_cache,
     loop_traces,
@@ -174,6 +175,7 @@ class _Bots:
         view: tuple[float, float] | None = None,
         aim_punch: float | None = None,
         crouched: tuple[int, ...] = (),
+        attacks: str | None = None,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -210,6 +212,7 @@ class _Bots:
             halt=None if halt is None else jnp.full(3, halt, jnp.int32),
             view=None if view is None else jnp.tile(jnp.asarray(view, jnp.float32), (3, 1)),
             aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
+            gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
         )
         obs = TeamObservations(
             time=jnp.float32(time),
@@ -343,6 +346,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "noise": j.SWING_NOISE,
             "width": j.SUPPRESS_WIDE,
         },
+        "attack_ranges": {name: list(ranges) for name, ranges in BOT_ATTACK_RANGES.items()},
     }
     assert played == {group: READS[group] for group in played}
 
@@ -1065,6 +1069,43 @@ def test_the_attack_delay_and_the_time_of_a_still_head_grow_with_the_distance() 
     assert [float(steady_seconds(d)) for d in (100.0, 500.0, 1750.0, 3000.0, 5000.0)] == pytest.approx(
         [0.0, 0.3, 0.525, 0.75, 0.75]
     )
+
+
+def test_the_attack_delay_goes_by_the_class_of_the_gun() -> None:
+    def delay(gun: str, distance: float) -> float:
+        return float(first_shot_delay(OURS, distance, BOT_ATTACK_RANGES[gun]))
+
+    hip, desired, longest = 0.5625, 0.225, 0.75
+    assert [delay("smg", d) for d in (300.0, 450.0, 500.0, 1000.0)] == pytest.approx([hip, desired, longest, longest])
+    assert [delay("rifle_automatic_fire", d) for d in (450.0, 550.0, 1000.0)] == pytest.approx([hip, desired, longest])
+    assert delay("rifle_controlled_fire", 1000.0) == pytest.approx(desired)
+    # The desired range of a shotgun ends before its hip-fire range.
+    assert [delay("shotgun", d) for d in (350.0, 400.0)] == pytest.approx([hip, longest])
+
+
+def test_every_gun_of_the_drawn_kits_has_attack_ranges() -> None:
+    pool = kit_draw.Pool.live()
+    kits = [pool.legal(team, name) for name, row in pool.classes["classes"].items() for team in row["team"]["value"]]
+    guns = {gun for kit in kits for slot in kit.guns.values() for gun in slot} | {
+        gun for kit in kits for gun in kit.launchers
+    }
+    assert len(guns) > 40
+    assert {weapon_stats.load()["weapons"][gun]["class"] for gun in guns} <= set(BOT_ATTACK_RANGES)
+    views = JaxPolicies.__new__(JaxPolicies)
+    views._gun_facts(["weapon_aks74u", None])
+    assert np.asarray(views._gun_attacks).tolist() == [
+        list(BOT_ATTACK_RANGES[c]) for c in ("smg", "rifle_controlled_fire")
+    ]
+    with pytest.raises(ValueError, match="weapon_nobody_knows"):
+        views._gun_facts(["weapon_nobody_knows"])
+
+
+@pytest.mark.parametrize(("gun", "fires"), [("pistol", False), ("shotgun", False), ("smg", True)])
+def test_a_bot_does_not_fire_beyond_the_longest_range_of_its_gun(gun: str, fires: bool) -> None:
+    # 2,100 units.
+    bots = _Bots(_hold_map())
+    calls = [bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), moved=1100.0, attacks=gun).fire[0] for i in range(120)]
+    assert any(map(bool, calls)) == fires
 
 
 def _watch(bots: _Bots, places: list[int]) -> list[float]:

@@ -56,7 +56,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import bullet_damage, bullet_hits, live_classes
+from mapgen.sim import bullet_damage, bullet_hits, fireperception, live_classes
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
@@ -197,7 +197,6 @@ DARK_TIME: Final = 1.6
 HEAD_ERROR: Final = 50.0
 # Fire (`CINSNextBot::FireWeaponAtEnemy`): the seconds the head must be still, at most the first and at least the last
 # range, a straight line between them, and none nearer than `POINT_BLANK`.
-HIP_RANGE: Final = 300.0
 STEADY: Final = ((500.0, 0.3), (3000.0, 0.75))
 POINT_BLANK: Final = 150.0
 # The bot fires while its view, the kick of its gun counted in, is near enough to the point it wants to aim at. That
@@ -211,9 +210,8 @@ BLOAT: Final = 1.5
 BLOAT_SEEN: Final = 0.8
 BLOAT_FADE: Final = (0.4, 1.2)
 BLOAT_RANGE: Final = 700.0
-# The ranges of the attack delay. The game has a set for each class of gun; these are the assault rifle's.
-DESIRED_RANGE: Final = 1200.0
-MAX_RANGE: Final = 3600.0
+# The ranges of the attack delay of a bot whose gun nobody named.
+RIFLE_RANGES: Final = fireperception.BOT_ATTACK_RANGES["rifle_controlled_fire"]
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
 IDLE_SLOT: Final = 4.0
 
@@ -297,9 +295,9 @@ class StockSettings(NamedTuple):
     tracking: Any  # seconds in which its head comes to where it wants to aim
     recognise: Any  # seconds until it recognises a target it sees
     attack_delay: Any  # seconds from then to its first shot, times the factor of the range:
-    delay_hip: Any  # up to `HIP_RANGE`
-    delay_desired: Any  # up to `DESIRED_RANGE`
-    delay_max: Any  # up to `MAX_RANGE`
+    delay_hip: Any  # up to the longest range of a shot from the hip
+    delay_desired: Any  # up to the desired range
+    delay_max: Any  # up to the longest range
     delay_out: Any  # beyond
     burst_min: Any  # seconds it holds the trigger, a draw between the two
     burst_max: Any
@@ -922,12 +920,15 @@ def _aroused(
     return own, level, jnp.where(due, now + AROUSAL_EVERY, state.aroused_at)
 
 
-def first_shot_delay(settings: StockSettings, distance: Any) -> Any:
-    """The attack delay: the seconds a target must be in sight before the bot may fire at it."""
+def first_shot_delay(settings: StockSettings, distance: Any, ranges: Any = RIFLE_RANGES) -> Any:
+    """The attack delay: the seconds a target must be in sight before the bot may fire at it. `ranges` (... x 3) are
+    those of its gun (`mapgen.sim.fireperception.BOT_ATTACK_RANGES`)."""
+    hip, desired, longest = jnp.moveaxis(jnp.asarray(ranges, jnp.float32), -1, 0)
+    # The game compares in this order: the hip range of a shotgun, larger than its desired one, only counts within that.
     factor = jnp.select(
-        [distance <= HIP_RANGE, distance <= DESIRED_RANGE, distance <= MAX_RANGE],
-        [settings.delay_hip, settings.delay_desired, settings.delay_max],
-        settings.delay_out,
+        [distance > longest, distance > desired, distance > hip],
+        [settings.delay_out, settings.delay_max, settings.delay_desired],
+        settings.delay_hip,
     )
     return settings.attack_delay * factor
 
@@ -1069,13 +1070,15 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     # the view is near enough to where it wants to aim. Each such update presses the trigger again for a burst's time.
     # A motor's view and the line it follows both lead from feet to feet, and the error counts from there.
     # The point the bot wants to aim at has the aim error in it, so the lag of the head and the kick are what counts.
+    ranges = jnp.asarray(RIFLE_RANGES) if facts.gun_attacks is None else facts.gun_attacks[obs.players]
     goal = aim_error(distance, stance, wanted, turn)
     wide = jnp.where(driven[:, None], _apart(look, straight), error) - goal
     kick = 0.0 if facts.aim_punch is None else facts.aim_punch
     wide = jnp.hypot(wide[:, 0], wide[:, 1] + kick)
     good = (
         aware
-        & (now - since >= first_shot_delay(settings, distance) - _SLACK)
+        & (distance <= ranges[..., 2])
+        & (now - since >= first_shot_delay(settings, distance, ranges) - _SLACK)
         & (steady_for >= steady_seconds(distance) - _SLACK)
         & (wide <= aim_tolerance(distance, seen_for, steady_for))
     )
