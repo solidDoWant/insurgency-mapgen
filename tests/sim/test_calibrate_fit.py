@@ -29,7 +29,8 @@ from mapgen.sim.calibrate import (
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
 from tests.sim.test_calibrate import NAMES, _candidates, build, fit_log_lines, write_run
 
-THREE = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+# Three candidates that play differently: from a share of 0.5 on the two short rounds of these tests end alike.
+THREE = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.9)]).T
 
 
 def _spreads(maps: list[MapInput]) -> dict[str, dict[str, float | None]]:
