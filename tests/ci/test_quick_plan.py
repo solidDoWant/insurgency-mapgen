@@ -30,6 +30,14 @@ def test_the_plan_starts_a_stage_when_its_memory_fits(stages: dict[str, tuple[in
     assert qp.play(stages, budget=1000) == seconds
 
 
+def test_the_plan_lets_unit_go_first_and_a_late_stage_ask_after_the_others() -> None:
+    stages = {"sim": (600, 100.0), "sim-2": (600, 100.0), "unit": (600, 50.0)}
+    # `unit` takes the first place that becomes free, before the bigger stage that waits too.
+    assert qp.play(stages, budget=1000, late=frozenset({"unit"})) == 250.0
+    assert qp.play(stages, budget=1200, late=frozenset({"unit"})) == 150.0
+    assert qp.play(stages, budget=1200) == 150.0
+
+
 def test_every_gated_stage_of_a_quick_run_is_in_the_plan() -> None:
     assert set(qp.quick_stages()) == {
         "lint",
