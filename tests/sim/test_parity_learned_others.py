@@ -1,4 +1,4 @@
-"""The rules of the guard's other tables, played over a learned level 1 (see `test_parity_learned.py`)."""
+"""The guard's rules of squads, puppets, sight and glass over a learned level 1 (see `test_parity_learned.py`)."""
 
 from __future__ import annotations
 
