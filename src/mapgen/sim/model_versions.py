@@ -252,6 +252,7 @@ NO_RULE: Final = {
     "episode_record": "writes recordings",
     "export_check": "checks exported maps",
     "features": "the switches of a stage, which the run's own config records",
+    "items": "makes the item tables and refuses mixed ones",
     "jaxcache": "compiles",
     "mdl_sequences": "reads model files for `weapon_timings.json`",
     "ranges": "reports exam results",

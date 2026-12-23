@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -50,6 +51,7 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.sim import (
     bullet_damage,
+    items,
     kit_values,
     kits,
     level0recoil,
@@ -1337,7 +1339,8 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 1
     # The table that is played; a table written to another path is only read.
-    if out == TABLE_FILE:
+    # `mapgen.sim.items` checks this itself, after it has read the timings that need the new table.
+    if out == TABLE_FILE and not os.environ.get(items.MAKING):
         check_timings(doc)
     out.write_bytes(_stats_json(doc))
     _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))

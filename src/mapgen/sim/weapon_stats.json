@@ -3037,8 +3037,8 @@
   },
   "schema_version": 4,
   "theater": {
-    "file": "theater_tug_39_default_checkpoint.theater",
-    "merged_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b"
+    "file": "theater_tug_39_medicbomber_12p_default_checkpoint.theater",
+    "merged_sha256": "5833182cb7d03e3c2106a2ece2672134813f0e7f3e9b00f1b62488c7200ab6d8"
   },
   "upgrades": {
     "9mmsidearm_2": {
