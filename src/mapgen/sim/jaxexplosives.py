@@ -2089,10 +2089,10 @@ class JaxExplosives(ExplosiveSettings):
             own["press_at"] = press_at
             own["land_row"] = land_row
             own["land_from"] = land_from
-        if land_impact is not None:
-            own["land_impact"] = land_impact
             own["stood_at"] = jnp.where(alive[:, None], positions, jnp.nan)
             own["stood_in"] = area
+        if land_impact is not None:
+            own["land_impact"] = land_impact
         if local is not None and release is not None:
             own["local"], own["release"] = local, release
             if drop_tick is not None:
