@@ -51,6 +51,10 @@ REASON = "not tested in this run: each daily run tests the stages that are due"
 API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
 MUST_FILE = "tests/ci/must_tests.txt"
 MAX_AGE_S = 24 * 3600
+# What the run tools write in the report of a stage that they stop before the run's time limit (a stage that passes its
+# own hang guard says something else).
+RUN_LIMIT = "stopped after its limit: the run's time limit"
+FAILED_TEST = re.compile(r"^(FAILED|ERROR) ", re.M)
 LONG_SECONDS = 140 * 60
 # A run starts at most this long after its commit was merged: it waits behind the run that holds the push slot.
 MAX_WAIT_S = 8 * 3600
@@ -144,6 +148,11 @@ def ended_stages(runs: Runs) -> Ends:
         if name == r["name"] or r.get("conclusion") not in ("success", "failure"):
             continue
         if not r.get("started_at") or not r.get("completed_at"):
+            continue
+        output = r.get("output") or {}
+        report = output.get("text") or ""
+        # Stopped because the run reached its limit, with no failed test by then: the stage has no result.
+        if r["conclusion"] == "failure" and RUN_LIMIT in report and not FAILED_TEST.search(report):
             continue
         end = _time(r["completed_at"])
         took = TOOK.search((r.get("output") or {}).get("title") or "")

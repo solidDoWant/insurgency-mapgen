@@ -50,6 +50,15 @@ def _history(*runs: list[dict[str, Any]]) -> sd.History:
     return sd.read_history([str(i) for i in range(len(runs))], FILES, NOW, lambda sha: runs[int(sha)], lambda _: FILES)
 
 
+def test_a_stage_stopped_by_the_limit_of_its_run_has_no_result() -> None:
+    stopped = f"ci-stages: {sd.RUN_LIMIT}"
+    reports = {"sim-5": stopped, "sim-6": f"FAILED tests/sim/test_x.py::test_x\n{stopped}", "sim-7": "hang guard of 1800 s"}
+    runs = _run(1, sim_5="failure", sim_6="failure", sim_7="failure")
+    for run in runs:
+        run["output"] = {"text": reports[run["name"].removeprefix("stage: ")]}
+    assert set(sd.ended_stages(runs)) == {"sim-6", "sim-7"}
+
+
 def test_the_newest_result_of_a_stage_counts_and_a_skipped_or_unfinished_one_is_none() -> None:
     history = _history(
         [],  # superseded: no stage at all

@@ -349,7 +349,7 @@ mysecs=${MEMORY_EXPECTED_SECONDS:-$(expected_seconds "$label")}
 # for this one to end. None at all starts after PART_LIMIT_SECONDS. One that did not start is
 # reported as skipped: ci-stages does that for a failed stage with a file `STAGE.ended-early` beside its table file.
 part_file=${CI_SHARED_DIR:-/nonexistent}/part-stages
-part_seconds=${PART_START_SECONDS:-2400}
+part_seconds=${PART_START_SECONDS:-4200}
 part_limit=${PART_LIMIT_SECONDS:-9000}
 in_part=
 settle=${MEMORY_GATE_SETTLE:-3}
