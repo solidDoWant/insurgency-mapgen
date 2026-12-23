@@ -7037,10 +7037,10 @@
       "sha256": "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483",
       "note": "static read; offsets are file offsets of server_srv.so"
     },
-      "source": "client_library": {
+    "client_library": {
       "file": "server/insurgency/bin/client.so",
       "sha256": "a535d60580b81036170d9f7299526180a93db28427e4a0ce40bcfb1429b9dea0",
       "note": "static read; offsets are file offsets of client.so"
-      "source": }
+    }
   }
 }
