@@ -7240,11 +7240,14 @@
       "name": "stock_bot.sharing",
       "expected": {
         "unseen_share": 0.65,
-        "forget": 30
+        "forget": 30,
+        "call_every": 1.5,
+        "call_seen": 5.0,
+        "call_waits": 8.0
       },
       "source": "server_library",
       "key": "CINSNextBot",
-      "note": "The part of ins_bot_enemy_seen_notify_distance within which a teammate out of the speaker's sight learns of an enemy, and the seconds without news after which a bot forgets one."
+      "note": "The part of ins_bot_enemy_seen_notify_distance within which a teammate out of the speaker's sight learns of an enemy, and the seconds without news after which a bot forgets one. CINSNextBot::Update (0x73b440) counts every 1.5 s the enemies that the bot saw in the last 5 s. CINSBotChatter::ReportEnemies (0x749240) makes one line when the count is above 0 and it made none since it was 0, about the first such enemy by player number, whatever the bot knew before; the line is dropped after 8 s. GetActiveStatement (0x7490d0) lets one bot of a team speak at a time, the line that waits longest first, and CINSBotChatter::Update (0x749670) drops a waiting line about the enemy that is being called out. IVision::AddKnownEntity (0x795fc0) also sets the place and the time of an enemy that is known already. It is called for the walker of a step when the bot knows an enemy and does not fire (CINSBotTacticalMonitor::OnHeardFootsteps 0x7302a0), for the shooter of a shot it hears when it sees its enemy or its nav area is potentially visible from the shooter's (OnWeaponFired 0x730730), and for whoever hits it, at any distance (CINSBotMainAction::OnInjured 0x7440e0)."
     },
     {
       "name": "stock_bot.places",

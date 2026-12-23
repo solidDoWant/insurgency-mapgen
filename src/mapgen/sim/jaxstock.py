@@ -31,8 +31,9 @@ The rules are those of the game's checkpoint action for its own bots (static rea
 A bot that sees no attacker sprints while its goal is far (`HURRY_OVER`, `HURRY_RETAKE`, `HURRY_CHASE`), and runs the
 rest.
 
-A bot that sees the first enemy of a fight calls it out. When the line ends (`VOICE_SECONDS`), the teammates in range
-know the enemy: `share_seen` units for those the speaker sees, `share_unseen` for the others.
+A bot that sees an enemy after it saw none for `CALL_SEEN` seconds calls it out, once no teammate speaks. When the line
+ends (`VOICE_SECONDS`), the teammates in range know the enemy: `share_seen` units for those the speaker sees,
+`share_unseen` for the others. A hit, a shot and footsteps are news of an enemy too (`_learn`).
 
 A bot that a flash stops does nothing until its time is over (`_stand_flashed`).
 
@@ -74,7 +75,13 @@ from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SM
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam, bodies_beside_lines
 from mapgen.sim.jaxguns import BODY_RADIUS, DRAW_SECONDS
-from mapgen.sim.jaxmotor import HEAD_TICKS, armed_orders, scripted_reload
+from mapgen.sim.jaxmotor import (
+    HEAD_TICKS,
+    PRONE_EYE_HEIGHT,
+    SIGHTED_CROUCH_EYE_HEIGHT,
+    armed_orders,
+    scripted_reload,
+)
 from mapgen.sim.jaxscripted import (
     AttackTables,
     JaxTeamPolicy,
@@ -242,7 +249,13 @@ FLEE_WITHIN: Final = 1.0
 LOST_KINDS: Final = (FRAG, FIRE, INCENDIARY, FLASH)
 # How long the voice line of a first sighting takes. The length of the lines is not read; this is a choice.
 VOICE_SECONDS: Final = 1.5
-# Units within which a bot that is hit knows who shot it.
+# Callouts (`CINSBotChatter::ReportEnemies`): each bot counts every `CALL_EVERY` seconds the enemies that it saw in the
+# last `CALL_SEEN` seconds. When there are some after there were none, it wants to call one out. One bot of a team
+# speaks at a time; the others wait, for `CALL_WAITS` seconds at most.
+CALL_EVERY: Final = 1.5
+CALL_SEEN: Final = 5.0
+CALL_WAITS: Final = 8.0
+# A bot that knew an enemy or fought turns to who hit it within these units.
 HIT_RANGE: Final = 1500.0
 # Where the head of a bot turns when it sees no enemy (`CINSNextBot::UpdateLookingAroundForEnemies` and the handlers of
 # `CINSBotTacticalMonitor`). To an enemy lost less than `TURN_FOR` seconds ago, within `TURN_RANGE` units and with a
@@ -367,8 +380,12 @@ POSTURE_AGAIN: Final = 0.41
 STANDS_FROM: Final = 75.0
 # The bone the game's bots aim at: how far it is to the left of the target's feet, behind them and above them, as its
 # body faces, standing, crouched and prone (`bullet_hits.STANCES`). Measured on a player with a rifle whose body and
-# eyes faced the same way. Nobody measured the side and the depth of a prone player's.
-BONE: Final = ((4.0, 8.7, 46.5), (13.1, 11.7, 21.6), (0.0, 0.0, 6.4))
+# eyes faced the same way. Nobody measured the side and the depth of a prone player's. The standing height is that
+# of the bullets' own directions at a standing player with a rifle, from seven distances and eye heights of the bot
+# (46.6 to 47.0, median 46.75).
+BONE: Final = ((4.0, 8.7, 46.75), (13.1, 11.7, 21.6), (0.0, 0.0, 6.4))
+# The eye above the feet of a stock bot by its stance (`bullet_hits.STANCES`): it attacks with its sights up.
+EYES: Final = (STAND_EYE_HEIGHT, SIGHTED_CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT)
 # The height of the middle of the target's hull in the same stances: the aim error points from there to the bone.
 HULL_MIDDLE: Final = (36.0, 18.0, 12.0)
 # The part of the vertical distance that counts for that direction.
@@ -688,6 +705,9 @@ class StockState(NamedTuple):
     last_seen: Any  # when it last saw any enemy
     say_at: Any  # when its callout ends, inf for none
     say_who: Any  # the enemy it calls out
+    say_since: Any  # since when it waits with a callout for the others to end theirs, inf for none
+    counts_at: Any  # when it counts next whom it saw lately
+    called_out: Any  # bool: it made its callout since it last saw nobody for `CALL_SEEN` seconds
     look_after: Any  # when it follows a sound again
     health: Any  # its health at the last call
     was_alive: Any
@@ -779,6 +799,9 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         last_seen=jnp.full(players, -jnp.inf, jnp.float32),
         say_at=jnp.full(players, jnp.inf, jnp.float32),
         say_who=jnp.zeros(players, jnp.int32),
+        say_since=jnp.full(players, jnp.inf, jnp.float32),
+        counts_at=jnp.full(players, -jnp.inf, jnp.float32),
+        called_out=jnp.zeros(players, jnp.bool_),
         look_after=jnp.full(players, -jnp.inf, jnp.float32),
         health=jnp.zeros(players, jnp.float32),
         was_alive=jnp.zeros(players, jnp.bool_),
@@ -1306,10 +1329,12 @@ def _group_middles() -> tuple[float, ...]:
     )
 
 
-def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
+def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0, eye: Any = STAND_EYE_HEIGHT) -> Any:
     """The degrees (yaw and pitch) between `bullet_hits.CENTRE_LINE` of the target and where a bot points, at a
     target `distance` away in `stance` with an aim that is `off` units off. `turn` (radians) is how far the target's
-    body is turned to its left from facing the shooter."""
+    body is turned to its left from facing the shooter. `eye` is how high the shooter's eye is above the target's
+    feet: the bot looks from there to a bone that lies behind or in front of the target's centre line, where the hit
+    test meets the bullet."""
     left, behind, up = jnp.moveaxis(jnp.asarray(BONE, jnp.float32)[stance], -1, 0)
     rise = HULL_UP * (up - jnp.asarray(HULL_MIDDLE, jnp.float32)[stance])
     side = left * jnp.cos(turn) - behind * jnp.sin(turn)
@@ -1317,7 +1342,9 @@ def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
     # The error lies across the line of fire, all of it: in the game it was up to 51 units there.
     more = off / jnp.sqrt(side**2 + rise**2)
     # The left of a target that faces the shooter is on the shooter's right, where the yaw is negative.
-    x, y = -side * (1.0 + more), up + rise * more - jnp.asarray(_group_middles(), jnp.float32)[stance]
+    middle = jnp.asarray(_group_middles(), jnp.float32)[stance]
+    # The line from the eye to a point `deep` behind the centre line passes that line between the two heights.
+    x, y = -side * (1.0 + more), up + rise * more - middle + (eye - middle) * deep / jnp.maximum(distance, 1.0)
     away = jnp.maximum(distance + deep, 1.0)
     return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / away[..., None]))
 
@@ -1345,6 +1372,11 @@ def attack_stance(posture: Any, area: Any, here: Any) -> Any:
     A bot whose orders take it to another `area` (-1: none) than the one it is in, as to cover, stands and fires on
     the way: 343 of 377 such rounds of the game's bots left standing."""
     return jnp.where((area < 0) | (area == here), posture, 0)
+
+
+def _eye_over(facts: StockFacts, obs: TeamObservations, line: Any) -> Any:
+    """How high the eye of each bot is above the feet of its target, `line` (P x 3) leading from its feet to theirs."""
+    return jnp.asarray(EYES, jnp.float32)[facts.agent_stance[obs.players]] - line[:, 2]
 
 
 class _Aim(NamedTuple):
@@ -1475,6 +1507,7 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     `begins`: a first look at the target; `goal`: the aim error of the point the bot wants to aim at."""
     now, line = obs.time, obs.positions[who] - obs.positions[obs.players]
     distance, stance = jnp.linalg.norm(line, axis=1), facts.agent_stance[who]
+    eye = _eye_over(facts, obs, line)
     straight, driven = bearings(line), ~jnp.isnan(look[:, 0])
     # The point the head is on moves on with its target. A new target finds it where it was, and there it has the aim
     # error in it already. A bot without a motor has no view that lags.
@@ -1488,7 +1521,9 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     state = state._replace(drift=jnp.where(begins, 0.0, state.drift))
     off = jnp.where(begins, wanted, state.off)
     kick = 0.0 if facts.aim_punch is None else facts.aim_punch
-    beside = _apart(look, straight) - aim_error(distance, stance, off, turn) - _apart(bearings(line + gap), straight)
+    beside = (
+        _apart(look, straight) - aim_error(distance, stance, off, turn, eye) - _apart(bearings(line + gap), straight)
+    )
     on_point = _cosine(beside.at[:, 1].add(kick)) > LOOK_ON
     tracks_until, sighted, asks = _look_again(state, now, still, begins, on_point, scared)
     # A bot without a motor has no head that stops.
@@ -1498,13 +1533,15 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     times = passed[:, None] * jnp.arange(1, HEAD_TICKS + 1) / HEAD_TICKS
     head, ahead, on_way = _follow(state, settings, now, follows, aware, off, gap, wanted, draw, times)
     ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
-    error = aim_error(distance, stance, head.off, turn) + _apart(bearings(line + ahead), straight)
+    error = aim_error(distance, stance, head.off, turn, eye) + _apart(bearings(line + ahead), straight)
     stopped = driven & sighted & (follows <= _SLACK) & (passed > 0.0)
     # Nor does a bot whose look has ended turn back what the kicks of its gun turned.
     climb = 0.0 if facts.view_climb is None else facts.view_climb
     error = jnp.where(stopped[:, None], _apart(look, straight).at[:, 1].add(climb), error)
     ways = jax.vmap(
-        lambda o, g: aim_error(distance, stance, o, turn) + _apart(bearings(line + g), straight), in_axes=1, out_axes=1
+        lambda o, g: aim_error(distance, stance, o, turn, eye) + _apart(bearings(line + g), straight),
+        in_axes=1,
+        out_axes=1,
     )(*on_way)
     path = (ways - error[:, None] + 180.0) % 360.0 - 180.0
     path = jnp.where((aware & driven & ~stopped & (passed <= TICK + _SLACK))[:, None, None], path, 0.0)
@@ -1530,9 +1567,9 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     stance, body = facts.agent_stance[who], facts.agent_body[who]
     new = has & (target != state.target)
     distance = jnp.linalg.norm(line, axis=1)
-    # The game counts from the last time that the enemy came into view (`CKnownEntity::UpdateVisibilityStatus`), so its
-    # delay starts again after a loss. Not played: how often its bots lose an enemy while the head turns is not read.
-    since = jnp.where(new, now, state.since)
+    # The attack delay starts again when the enemy comes back into view, and the head may have left them for a moment
+    # (`CKnownEntity::UpdateVisibilityStatus`). The time of the aim error, `seen_for`, only goes on.
+    since = jnp.where(new | (sees & jnp.isnan(state.sees_since)), now, state.since)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
     again = new | (has & (draws[:, 3] < -jnp.expm1(-POSTURE_AGAIN * passed)))
     posture = jnp.where(again, drawn_posture(distance, draws[:, 1]), state.posture)
@@ -1560,7 +1597,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     wanted = aim_offset(settings, distance, facts.agent_light[who], seen_for, steady_for)
     # `line` leads to the target, and a body that faces the shooter points back along it.
     turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
-    goal = aim_error(distance, stance, wanted, turn)
+    goal = aim_error(distance, stance, wanted, turn, _eye_over(facts, obs, line))
     begins = aware & (new | ~state.aware)
     head, (error, path), ahead, track, asks = _turn_head(
         obs, facts, state, settings, who, begins, aware, still, wanted, goal, turn, look, passed, draws[:, 2], scared
@@ -1683,6 +1720,9 @@ class _Knowledge(NamedTuple):
     last_seen: Any
     say_at: Any
     say_who: Any
+    say_since: Any
+    counts_at: Any
+    called_out: Any
 
 
 def _struck(obs: TeamObservations, facts: StockFacts, state: StockState, foes: Any, live: Any) -> jax.Array:
@@ -1806,15 +1846,43 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     )
 
 
+def _call_out(state: StockState, now: Any, live: Any, seen: Any, some: Any) -> tuple[Any, Any, Any, Any, Any]:
+    """The callouts after this call: when each bot's line ends, whom it names, since when it waits with it, when the bot
+    counts next, and whether it made one (the `StockState` fields `say_at` to `called_out`). `some`: it saw an enemy
+    lately that it still knows."""
+    speaks = live & jnp.isfinite(state.say_at) & (now < state.say_at - _SLACK)
+    waits = live & jnp.isfinite(state.say_since) & (now - state.say_since <= CALL_WAITS + _SLACK)
+    due = live & (now >= state.counts_at - _SLACK)
+    wants = due & some & ~state.called_out & ~speaks & ~waits
+    called_out = live & jnp.where(due, some, state.called_out)
+    # The game names the first one by number.
+    who = jnp.where(seen.any(axis=1), seen.argmax(axis=1), state.lost_who)
+    who = jnp.where(wants & (who >= 0), who, state.say_who).astype(jnp.int32)
+    since = jnp.where(wants, now, jnp.where(waits, state.say_since, jnp.inf))
+    # Nobody waits with what another one says at the moment. The longest wait comes next.
+    speaker, busy = who[jnp.argmax(speaks)], speaks.any()
+    first = jnp.argmin(since)
+    starts = (jnp.arange(since.shape[0]) == first) & jnp.isfinite(since) & ~busy
+    named = jnp.where(busy, speaker, who[first])
+    since = jnp.where(starts | (who == named), jnp.inf, since)
+    say_at = jnp.where(starts, now + VOICE_SECONDS, jnp.where(speaks, state.say_at, jnp.inf))
+    return say_at, who, since, jnp.where(due, now + CALL_EVERY, state.counts_at), called_out
+
+
 def _learn(  # noqa: PLR0917 - the pieces of one call
-    obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, foes: Any, live: Any
+    tables: StockTables,
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    settings: StockSettings,
+    foes: Any,
+    live: Any,
 ) -> _Knowledge:
     now, agents = obs.time, obs.positions.shape[0]
     away = jnp.sqrt(obs.squared_distance)
     seen = obs.enemies & live[:, None] & foes[None, :]
     keep = foes[None, :] & live[:, None] & (now - state.known_at <= FORGET + _SLACK)
     known_at = jnp.where(keep, state.known_at, -jnp.inf)
-    knew_none = jnp.isneginf(known_at).all(axis=1)
     # A bot that stands where it last knew an enemy and does not see them has nothing left to follow.
     gone = (state.mode == COMBAT)[:, None] & (obs.nav_area[:, None] == state.where) & ~seen
     gone &= (now - state.last_seen >= CHASE_AFTER - _SLACK)[:, None]
@@ -1824,23 +1892,27 @@ def _learn(  # noqa: PLR0917 - the pieces of one call
     speaks = live & (now >= state.say_at - _SLACK)
     learns, named = _told(facts, state, settings, away[:, obs.players], speaks)
     learns = learns & live[:, None] & foes[None, :]
-    struck = _struck(obs, facts, state, foes, live) & (away <= HIT_RANGE)
+    # The steps of an enemy are news for a bot that knows one and does not fire, and a shot it hears for one that sees
+    # an enemy or whose area could see the shooter's. A hit is news from any distance.
+    shots, steps = _sounds(obs, facts, state, settings, foes)
+    steps &= (~jnp.isneginf(known_at).all(axis=1) & ~(facts.shot_time[obs.players] > state.time))[:, None]
+    open_to = _bit(tables.sees, _row(tables, obs.nav_area)[:, None], _row(tables, facts.agent_area)[None, :])
+    shots &= seen.any(axis=1)[:, None] | open_to | (obs.nav_area[:, None] == facts.agent_area[None, :])
+    news = (_struck(obs, facts, state, foes, live) | steps | shots) & live[:, None] & foes[None, :]
     where = jnp.where(learns & (named >= 0)[None, :], named[None, :], state.where)
-    where = jnp.where(seen | struck, facts.agent_area[None, :], where)
-    known_at = jnp.where(seen | struck | learns, now, known_at)
+    where = jnp.where(seen | news, facts.agent_area[None, :], where)
+    known_at = jnp.where(seen | news | learns, now, known_at)
 
-    first = live & seen.any(axis=1) & knew_none & jnp.isinf(state.say_at)
-    nearest = jnp.where(seen, away, jnp.inf).argmin(axis=1).astype(jnp.int32)
-    say_at = jnp.where(first, now + VOICE_SECONDS, jnp.where(speaks | ~live, jnp.inf, state.say_at))
+    last_seen = jnp.where(seen.any(axis=1), now, state.last_seen)
+    some = (now - last_seen <= CALL_SEEN + _SLACK) & ~jnp.isneginf(known_at).all(axis=1)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
     seen_for = jnp.where(jnp.isneginf(known_at), 0.0, state.seen_for + jnp.where(seen, passed, 0.0))
     return _Knowledge(
         known_at,
         seen_for,
         where.astype(jnp.int32).reshape(-1, agents),
-        jnp.where(seen.any(axis=1), now, state.last_seen),
-        say_at,
-        jnp.where(first, nearest, state.say_who),
+        last_seen,
+        *_call_out(state, now, live, seen, some),
     )
 
 
@@ -2376,6 +2448,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         known_at=jnp.where(again[:, None], -jnp.inf, state.known_at),
         target=jnp.where(again, -1, state.target),
         say_at=jnp.where(again, jnp.inf, state.say_at),
+        say_since=jnp.where(again, jnp.inf, state.say_since),
+        counts_at=jnp.where(again, -jnp.inf, state.counts_at),
+        called_out=state.called_out & ~again,
         look_after=jnp.where(again, -jnp.inf, state.look_after),
         burst_end=jnp.where(again, -jnp.inf, state.burst_end),
         aims_until=jnp.where(again, -jnp.inf, state.aims_until),
@@ -2409,7 +2484,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     called = state.called & ~fresh
     look_after = jnp.where(live, state.look_after, -jnp.inf)
 
-    know = _learn(obs, facts, state, settings, foes, live)
+    know = _learn(tables, obs, facts, state, settings, foes, live)
     seen = obs.enemies & live[:, None] & foes[None, :]
     sees = seen.any(axis=1)
     nearest = jnp.where(seen, obs.squared_distance, jnp.inf).argmin(axis=1)

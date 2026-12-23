@@ -4804,18 +4804,13 @@ class JaxEngagement:
         punch's state goes into `after`; a dead bot starts again without one."""
         if self._punched is None:
             return core
-        old = level0recoil.RecoilState(*(own[f"punch.{name}"] for name in level0recoil.RecoilState._fields))
-        keys = jax.random.split(jax.random.fold_in(key, 3), len(self.weapons))
-        nobody = jnp.zeros(len(self.weapons), jnp.bool_)
-        crouched, prone = core.get("crouched", nobody), core.get("prone", nobody)
-        # Without the sights in play these bots stand for the game's, which fire with theirs up at every range.
-        up = core.get("sights", jnp.ones(len(self.weapons), jnp.float32))
+        old, tables, keys, crouched, prone, up = self._punch_inputs(core, own, key)
         new, turned = jax.vmap(
             lambda table, state, shots, k, down, flat, aimed: level0recoil.after_shots(
                 table, state, shots, k, TICK, crouched=down & ~flat, prone=flat, aimed=aimed
             )
         )(
-            jax.tree.map(lambda leaf: leaf[core["gun_row"]], self._recoils),
+            tables,
             old,
             core["shots_fired"],
             keys,
@@ -4841,6 +4836,35 @@ class JaxEngagement:
             "kick_ahead": jnp.where(self._punched[:, None], jnp.where(fires[:, None], left, 0.0), core["kick_ahead"]),
             "view_climb": climb.astype(jnp.float32),
         }
+
+    def _punch_inputs(self, core: State, own: State, key: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """What the recoil of the game's own bots reads in this tick: the state before its rounds, the gun in each
+        hand, the keys of the kicks, and who crouches, lies and has the sights how far up."""
+        old = level0recoil.RecoilState(*(own[f"punch.{name}"] for name in level0recoil.RecoilState._fields))
+        tables = jax.tree.map(lambda leaf: leaf[core["gun_row"]], self._recoils)
+        keys = jax.random.split(jax.random.fold_in(key, 3), len(self.weapons))
+        nobody = jnp.zeros(len(self.weapons), jnp.bool_)
+        crouched, prone = core.get("crouched", nobody), core.get("prone", nobody)
+        # Without the sights in play these bots stand for the game's, which fire with theirs up at every range.
+        up = core.get("sights", jnp.ones(len(self.weapons), jnp.float32))
+        return old, tables, keys, crouched, prone, up
+
+    def _kicks_between(self, core: State, own: State, key: Any) -> Any:
+        """A x K x 2 (degrees), or None: what the rounds before it in this tick add to each round's direction. A level
+        0 learner's come from `mapgen.sim.level0hook`; the game's own bots take the aim punch too
+        (`mapgen.sim.level0recoil.bot_kick_between`)."""
+        between = core.get("kick_between")
+        # Without a motor's view no round takes a punch (`_view_error`).
+        if self._punched is None or between is None or "view" not in core:
+            return between
+        old, tables, keys, crouched, prone, up = self._punch_inputs(core, own, key)
+        share = core.get("bot_view_kick", jnp.full(len(self.weapons), level0recoil.BOT_VIEW_KICK[1]))
+        mine = jax.vmap(
+            lambda table, state, k, part, down, flat, aimed: level0recoil.bot_kick_between(
+                table, state, k, between.shape[1], part, crouched=down & ~flat, prone=flat, aimed=aimed
+            )
+        )(tables, old, keys, share, crouched, prone, up)
+        return jnp.where(self._punched[:, None, None], mine, between)
 
     @staticmethod
     def _mark_gunfire_hits(core: State, hit: Any, tick: Any) -> State:
@@ -4925,6 +4949,7 @@ class JaxEngagement:
             cuts = self._swings(core, fired=fired, tables=tables, target=target, lines=lines) * friendly
             if "armour_groups" in own:
                 cuts = cuts * own["armour_groups"][None, :, bullet_damage.HIT_GROUPS.index("chest")]
+        between = self._kicks_between(core, own, key)
         hits = self._bullets.tick(
             key=key,
             shots=jnp.where(fired & ~swings, guns["shots"], 0),
@@ -4946,7 +4971,7 @@ class JaxEngagement:
             facing=facing,
             # The rounds are those of the gun in hand: from the kit, after a switch or picked up.
             weapon_rows=guns["kit"],
-            kicks=jnp.radians(core["kick_between"]) if "kick_between" in core else None,
+            kicks=None if between is None else jnp.radians(between),
             health=core["health"],
             first_at=guns["shot_at"],
             cycle=tables.cycle,

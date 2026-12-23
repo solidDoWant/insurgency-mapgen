@@ -139,9 +139,12 @@ def _stage(index: int, zone: tuple[int, ...], attack_spawn: int, defend_spawn: i
 
 
 def _hold_map(
-    zone: tuple[int, ...] = (1,), spots: dict[int, tuple[int, ...]] | None = None, hidden: tuple[int, int] | None = None
+    zone: tuple[int, ...] = (1,),
+    spots: dict[int, tuple[int, ...]] | None = None,
+    hidden: tuple[int, int] | None = None,
+    apart: int = 0,
 ) -> SimMap:
-    """The corridor, where every area sees every other one but the two of `hidden`."""
+    """The corridor, where every area sees every other one but the two of `hidden`, and none the area `apart`."""
     areas = tuple(_area(i, (spots or {}).get(i, ())) for i in sorted(CENTRES))
     edges = tuple(
         SimEdge(s, t, abs(CENTRES[s] - CENTRES[t]), abs(CENTRES[s] - CENTRES[t]) / 220, "walk")
@@ -150,7 +153,7 @@ def _hold_map(
         if 1 <= t <= 6
     )
     ids = [a.id for a in areas]
-    sees = {i: [j for j in ids if j != i and {i, j} != set(hidden or ())] for i in ids}
+    sees = {i: [j for j in ids if j != i and {i, j} != set(hidden or ()) and apart not in (i, j)] for i in ids}
     stages = (_stage(0, zone, 6, 2), _stage(1, (6,), 1, 5))
     return with_rays_like_nav(SimMap("hold_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
 
@@ -373,6 +376,9 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         "sharing": {
             "unseen_share": STOCK_SETTINGS["share_unseen"][0] / STOCK_SETTINGS["share_seen"][0],
             "forget": FORGET,
+            "call_every": j.CALL_EVERY,
+            "call_seen": j.CALL_SEEN,
+            "call_waits": j.CALL_WAITS,
         },
         "retake": {"hunt_from": list(HUNT_FROM), "spot_wait": list(j.SPOT_WAIT)},
         "arousal": {
@@ -979,6 +985,22 @@ def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:
     assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)).hip[0]) for i in range(30))
 
 
+def test_the_attack_delay_starts_again_when_the_enemy_comes_back_into_view() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET)
+    for i in range(5):
+        bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), open_line=True)
+    seen = float(bots.state.seen_for[0, ATTACKER])
+    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.1)
+    # The head stays on an enemy it loses for a moment.
+    bots.call(QUIET + 0.6, attacker=4, open_line=True)
+    assert int(bots.state.target[0]) == ATTACKER
+    bots.call(QUIET + 0.7, attacker=4, seen_by=(0,), open_line=True)
+    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.7)
+    # The time of the aim error goes on from where it was.
+    assert float(bots.state.seen_for[0, ATTACKER]) >= seen
+
+
 def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET)
@@ -1119,6 +1141,74 @@ def test_our_servers_callout_range_is_shorter() -> None:
     assert np.isneginf(np.asarray(bots.state.known_at[1:, ATTACKER])).all()
 
 
+def _knows(bots: _Bots, p: int = 0) -> bool:
+    return bool(np.isfinite(np.asarray(bots.state.known_at[p, ATTACKER])))
+
+
+def test_a_bot_calls_an_enemy_out_again_once_it_saw_nobody_for_five_seconds() -> None:
+    bots = _Bots(_hold_map(hidden=(2, 5)))
+    ends = []
+    for i in range(200):
+        # It sees the enemy for 1 s at 0, 4 and 12 s, and it knows them all the time.
+        t = i / 10
+        sees = any(at <= t < at + 1.0 for at in (0.0, 4.0, 12.0))
+        bots.call(QUIET + t, attacker=5, seen_by=(0,) if sees else ())
+        if np.isfinite(float(bots.state.say_at[0])):
+            ends.append(round(float(bots.state.say_at[0]) - QUIET, 1))
+    assert _knows(bots)
+    first, *others = sorted(set(ends))
+    assert first == pytest.approx(VOICE_SECONDS)
+    # It counts every 1.5 s, so the second line begins up to that much later.
+    assert len(others) == 1
+    assert 12.0 + VOICE_SECONDS <= others[0] <= 12.0 + VOICE_SECONDS + jaxstock.CALL_EVERY
+
+
+def test_one_bot_of_a_team_speaks_at_a_time_and_nobody_repeats_its_line() -> None:
+    bots = _Bots(_hold_map())
+    bots.call(QUIET, attacker=5, seen_by=(0, 1, 2))
+    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [True, False, False]
+    assert np.isinf(np.asarray(bots.state.say_since)).all()
+    # One that has another enemy to name waits for the end of the line.
+    bots.state = bots.state._replace(
+        say_since=jnp.asarray([jnp.inf, QUIET, jnp.inf]), say_who=jnp.asarray([ATTACKER, 2, 0], jnp.int32)
+    )
+    bots.call(QUIET + 1.0, attacker=5)
+    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [True, False, False]
+    bots.call(QUIET + VOICE_SECONDS, attacker=5)
+    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [False, True, False]
+
+
+@pytest.mark.parametrize(("knew", "fires", "news"), [(True, False, True), (False, False, False), (True, True, False)])
+def test_the_steps_of_an_enemy_are_news_for_a_bot_that_knows_one_and_does_not_fire(
+    knew: bool, fires: bool, news: bool
+) -> None:
+    bots = _Bots(_hold_map(hidden=(2, 5)))
+    bots.call(QUIET, attacker=2, moved=100.0)
+    if knew:
+        bots.state = bots.state._replace(known_at=bots.state.known_at.at[0, ATTACKER].set(QUIET - 9.0))
+    if fires:
+        bots.own_shot = QUIET + 1.0
+    bots.call(QUIET + 1.0, attacker=2, moved=420.0)
+    assert (float(bots.state.known_at[0, ATTACKER]) == pytest.approx(QUIET + 1.0)) == news
+
+
+@pytest.mark.parametrize(("hidden", "news"), [((2, 4), False), ((2, 6), True)])
+def test_a_shot_is_news_where_the_areas_could_see_each_other(hidden: tuple[int, int], news: bool) -> None:
+    bots = _Bots(_hold_map(hidden=hidden))
+    bots.call(QUIET, attacker=4)
+    bots.call(QUIET + 0.1, attacker=4, fires_at=3)
+    assert _knows(bots) == news
+
+
+def test_a_hit_is_news_from_any_distance() -> None:
+    bots = _Bots(_hold_map(hidden=(2, 4)))
+    bots.call(QUIET, attacker=4)
+    # No sound of the shot reaches the bot.
+    bots.call(QUIET + 0.1, attacker=4, fires_at=1, gun=0.0, health=(60.0, 100.0, 100.0))
+    assert CENTRES[4] - CENTRES[2] > jaxstock.HIT_RANGE
+    assert _knows(bots)
+
+
 def test_a_callout_dies_with_its_speaker() -> None:
     bots = _Bots(_hold_map())
     bots.call(QUIET, attacker=5, seen_by=(0,))
@@ -1131,7 +1221,7 @@ def _lured(**shot: Any) -> float:
     """The share of 40 seeds in which bot 1 goes to look at a shot from area 1, 1,000 units away."""
     found = 0
     for seed in range(40):
-        bots = _Bots(_hold_map(zone=(5,)), seed)
+        bots = _Bots(_hold_map(zone=(5,), apart=1), seed)
         bots.call(QUIET, attacker=1)
         orders = bots.call(QUIET + 0.1, attacker=1, fires_at=3, **shot)
         found += int(orders.move_area[0]) == 1
@@ -1148,7 +1238,7 @@ def _going(shots: int, attacker: int, **shot: Any) -> float:
     `attacker`."""
     found = 0
     for seed in range(60):
-        bots = _Bots(_hold_map(zone=(5,)), seed)
+        bots = _Bots(_hold_map(zone=(5,), apart=attacker), seed)
         bots.call(QUIET, attacker=attacker)
         areas = [
             int(bots.call(QUIET + 0.1 * n, attacker=attacker, fires_at=3, **shot).move_area[0])
@@ -1368,7 +1458,7 @@ def test_a_bot_goes_to_the_highest_rank_first_and_to_the_nearest_of_equal_ones()
 
 
 def test_a_shot_does_not_call_a_bot_off_the_footsteps_it_follows() -> None:
-    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots = _Bots(_hold_map(zone=(5,), apart=2), nav=(3, 3, 3))
     bots.call(QUIET, attacker=2)
     bots.list_places((1, jaxstock.STEP_RANK, QUIET + 9.0))
     bots.call(QUIET + 0.1, attacker=2)
@@ -1494,6 +1584,18 @@ def test_a_moving_head_keeps_the_aim_off_until_it_was_still_for_a_second() -> No
     assert [float(aim_offset(GAME, 300.0, 1.0, 60.0, still)) for still in (0.0, 0.5, 1.0)] == [50.0, 25.0, 0.0]
 
 
+@pytest.mark.parametrize("eye", [69.0, 53.0, 16.0])
+@pytest.mark.parametrize("distance", [141.0, 300.0, 1000.0])
+def test_a_stock_bot_looks_from_its_eye_to_the_bone(distance: float, eye: float) -> None:
+    """The bone of a standing target that faces the bot lies 8.7 units behind its centre line. The line from the eye
+    to the bone passes the centre line, where the hit test meets the bullet, between the two heights: in the game's
+    own bullets 45.0 units up from a prone bot 141 units away and 47.0 from a standing one 854 away."""
+    degrees = aim_error(jnp.float32(distance), jnp.int32(0), jnp.float32(0.0), jnp.float32(0.0), eye)
+    middle = bullet_hits.committed_map().middle("stand", "stomach")
+    height = middle + distance * np.tan(np.radians(float(degrees[1])))
+    assert height == pytest.approx((46.75 * distance + eye * 8.7) / (distance + 8.7), abs=0.01)
+
+
 def test_the_aim_error_points_from_the_middle_of_the_hull_past_the_bone() -> None:
     def point(stance: int, off: float, turn: float = 0.0) -> np.ndarray[Any, Any]:
         """Where the bot points, units to the target's left and above its feet, for a target far away."""
@@ -1504,11 +1606,11 @@ def test_the_aim_error_points_from_the_middle_of_the_hull_past_the_bone() -> Non
         sign = bullet_hits.seen_view(0.0, np)[1]
         return far * np.tan(np.radians(degrees)) * np.array([sign, 1.0]) + np.array([0.0, middle])
 
-    assert point(0, 0.0) == pytest.approx([4.0, 46.5], abs=0.05)
+    assert point(0, 0.0) == pytest.approx([4.0, 46.75], abs=0.05)
     assert point(1, 0.0) == pytest.approx([13.1, 21.6], abs=0.05)
-    # A bone 4 units to the side and 10.5 above the middle, of which half counts. All 30 units are across the line.
-    long = np.hypot(4.0, 5.25)
-    assert point(0, 30.0) == pytest.approx([4.0 + 30.0 * 4.0 / long, 46.5 + 30.0 * 5.25 / long], abs=0.1)
+    # A bone 4 units to the side and 10.75 above the middle, of which half counts. All 30 units are across the line.
+    long = np.hypot(4.0, 5.375)
+    assert point(0, 30.0) == pytest.approx([4.0 + 30.0 * 4.0 / long, 46.75 + 30.0 * 5.375 / long], abs=0.1)
     # In the game's tries the largest error was 22 units to the target's right and 46 up, with its body turned.
     assert np.hypot(*(point(0, 50.0, 45.0) - point(0, 0.0, 45.0))) == pytest.approx(50.0, abs=0.1)
     # The bone hangs on the body: measured 8.3 to the left and 2.5 to the right with the body turned 45 degrees.
