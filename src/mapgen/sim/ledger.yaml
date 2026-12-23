@@ -59,7 +59,7 @@ rows:
     used_by: [movement, level0]
     owner: "#3923"
   - id: move.stuck_recovery
-    rule: A scripted bot that is stuck jumps and steps half aside. Each recovery goes to the other side. A learned level 0 has no such rule.
+    rule: A scripted bot that is stuck jumps and steps half aside. Each recovery goes to the other side. A learned level 0 has no such rule, in the simulator or in the game (the plugin's setting `mapgen_puppet_movement_helpers` is off for it).
     source: engine
     value: "Stuck is under 20 units/s for 1.0 s. Recovery lasts 0.5 s. The values are `STUCK_SPEED`, `STUCK_SECONDS` and `RECOVER_SECONDS` of `mapgen.build.puppet_level0`, from `GuardStuck` and `Sidestep` of the plugin's `mapgen_drive.inc`. The jump is played at levels 1 and 2 with `jumping` on; without it the bot only steps aside."
     implemented_at: [mapgen.sim.stuckguard.guard_step]
@@ -1588,7 +1588,7 @@ rows:
   - id: friendly_fire.bots_step_aside
     rule: "One of our bots that a teammate blocks walks sideways out of the line. It fires again only when every teammate is 32 units further from the line than the radius that held it."
     source: not_modelled
-    value: "neither is played, by decision: stepping aside is movement, a bot that a model plays moves as the model decides, and no behaviour is forced on it. A blocked bot goes on with its order, and fires as soon as the teammate is outside the radius. In the game the plugin's step aside is the setting `mapgen_puppet_step_aside`, off by default and for bots that a model plays; only the held fire stays. The build worker turns it on for its scripted puppets, which the simulator does not train against."
+    value: "neither is played, by decision: stepping aside is movement, a bot that a model plays moves as the model decides, and no behaviour is forced on it. A blocked bot goes on with its order, and fires as soon as the teammate is outside the radius. In the game the plugin's step aside is the setting `mapgen_puppet_movement_helpers`, off by default and for bots that a model plays; only the held fire stays. The build worker turns it on for its scripted puppets. The same setting turns on the plugin's stuck recovery (row `move.stuck_recovery`) and the brain's spacing of 64 units beside a teammate ahead, for the same bots. The simulator plays neither the step aside nor the spacing for its scripted bots, a difference from the game."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled

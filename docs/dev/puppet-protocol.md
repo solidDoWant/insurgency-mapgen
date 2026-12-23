@@ -150,7 +150,13 @@ Then the plugin looks for a teammate in the line of fire. The plugin checks two 
 
 The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun (`ksg`, `m590`, `spas12`, `toz`), it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. When a teammate blocks the shot, the puppet does not fire, and tries again in the next tick.
 
-The setting `mapgen_puppet_step_aside` (default 0) also makes a blocked puppet walk sideways at full speed, away from the side of the teammate. The build worker turns it on for its scripted brain. It stays off for bots that a model plays: how they move is what the model decides, and the simulator does not play this step (ledger row `friendly_fire.bots_step_aside`).
+The setting `mapgen_puppet_movement_helpers` (default 0) turns on three helpers that move a puppet by themselves. The build worker turns it on for its scripted brain. It stays off for bots that a model plays: how they move is what the model decides, and the simulator gives a learned level 0 none of them.
+
+| Helper | Scripted puppets | Bots that a model plays | Simulator |
+|---|---|---|---|
+| A blocked puppet walks sideways out of the line of fire, at full speed, away from the side of the teammate | yes | no | not played (ledger row `friendly_fire.bots_step_aside`) |
+| A walk keeps 64 units beside a teammate ahead (see below) | yes | no | not played |
+| [Stuck recovery](#stuck-line) | yes | no | played for scripted bots (ledger row `move.stuck_recovery`) |
 
 After a teammate blocks the shot, the puppet holds fire for longer. The radius grows by 32 units (`LINE_OF_FIRE_RELEASE_MARGIN`) until no teammate comes within it. A rifle then fires again only when every teammate is at least 64 units from the shot, and a shotgun when every teammate is at least 96 units from it. Without this margin, a teammate at the edge of the radius let the puppet fire in every second tick. The Python form is `mapgen.build.puppet_level0.LineOfFireHold`.
 
@@ -162,9 +168,9 @@ mapgen_puppet line_of_fire uid=U blocker=B team=T target=A miss=D trace=E t=S
 
 `U` is the user id of the puppet and `B` the user id of the teammate that blocks. `T` is the team of that teammate. `A` is the user id of the target. `D` is the distance in units from the body of the teammate to the nearest line (0 when the trace hit it). `E` is the entity index that the trace hit, or -1 when it hit nothing. Count these lines to see how often the check holds the fire. The `blocked=` field of the `input` line is a user id, not a flag. It shows only the tick in which the plugin wrote the line.
 
-The brain applies the same radius check (along the line to the target, without the view) to the observation before it answers (`mapgen.build.puppet_level0.fire_decision`). The brain does not know the weapon, so it uses the 32-unit radius. A blocked command or intent gets `fire` false. With `step_aside` (the scripted brain), a blocked command also moves in the compass direction across the line, and a blocked intent walks to a point 64 units (`SIDESTEP_DISTANCE`) across the line.
+The brain applies the same radius check (along the line to the target, without the view) to the observation before it answers (`mapgen.build.puppet_level0.fire_decision`). The brain does not know the weapon, so it uses the 32-unit radius. A blocked command or intent gets `fire` false. With `movement_helpers` (the scripted brain), a blocked command also moves in the compass direction across the line, and a blocked intent walks to a point 64 units (`SIDESTEP_DISTANCE`) across the line.
 
-The brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
+With `movement_helpers`, the brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
 
 ## Trigger and reload
 

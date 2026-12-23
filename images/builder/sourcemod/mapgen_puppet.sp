@@ -284,7 +284,7 @@ ConVar g_trackingLag;
 ConVar g_decisionNoise;
 ConVar g_turnLimit[TURN_STATES];
 ConVar g_sprintSpeed;
-ConVar g_stepAside;
+ConVar g_movementHelpers;
 // The decision steps the aim of each puppet is held back by, drawn at each decision step (DrawDecisionLag).
 int g_heldSteps[MAXPLAYERS + 1];
 Handle g_forceRespawn = null;
@@ -528,7 +528,7 @@ public void OnPluginStart()
     RackCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
-    g_stepAside = CreateConVar("mapgen_puppet_step_aside", "0", "1: a puppet that a teammate blocks walks sideways out of the line of fire. For scripted puppets only: a bot that a model plays moves as it decides", _, true, 0.0, true, 1.0);
+    g_movementHelpers = CreateConVar("mapgen_puppet_movement_helpers", "0", "1: a puppet that a teammate blocks steps out of the line of fire, and a stuck puppet jumps and steps aside. For scripted puppets only: a bot that a model plays moves as it decides", _, true, 0.0, true, 1.0);
     AutoExecConfig(true, "mapgen_puppet");
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("round_end", Event_RoundEnd, EventHookMode_Post);

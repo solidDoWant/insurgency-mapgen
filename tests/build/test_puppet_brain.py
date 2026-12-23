@@ -514,20 +514,20 @@ def test_the_brain_orders_a_reload_by_the_rule_of_the_simulator(
     assert [c.intent is not None and c.intent.reload for c in wire] == [intents and reloads, False]
 
 
-@pytest.mark.parametrize("step_aside", [True, False])
+@pytest.mark.parametrize("movement_helpers", [True, False])
 @pytest.mark.parametrize("intents", [True, False])
 def test_the_brain_holds_fire_while_a_teammate_stands_in_the_line_of_fire_and_steps_aside_only_if_set(
-    intents: bool, step_aside: bool
+    intents: bool, movement_helpers: bool
 ) -> None:
     # Puppet 12 at (50, 100) aims at enemy 90 at (400, 100); teammate 13 stands 10 units ahead on that line.
     seen = replace(_observation(12, 0.1, 50.0, seen=True), allies=(Contact(13, (60.0, 100.0, 0.0)),))
     factory = _FireAtSlot(PUPPET_SLOTS + 1, intents)
-    brain = PuppetBrain(two_route_map(), factory, SEED, step_aside=step_aside)
+    brain = PuppetBrain(two_route_map(), factory, SEED, movement_helpers=movement_helpers)
     request = write_request(PuppetStep(ATTACK, seen.time, (seen,)))
     wire = read_response(brain.handle(request))[0]
 
     assert not wire.fire
-    if not step_aside:
+    if not movement_helpers:
         # The bot moves as its policy says: the same wire command as with nothing to shoot through, but no fire.
         clear = PuppetBrain(two_route_map(), factory, SEED)
         free = read_response(clear.handle(write_request(PuppetStep(ATTACK, seen.time, (replace(seen, allies=()),)))))[0]
@@ -551,9 +551,20 @@ def test_the_brain_holds_fire_while_a_teammate_stands_in_the_line_of_fire_and_st
 DEFEND = 3
 
 
-def test_the_scripted_brain_of_the_build_worker_steps_aside_and_no_other_brain_does_by_default() -> None:
-    assert attacker_brain(two_route_map(), SEED).step_aside
-    assert not PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED).step_aside
+@pytest.mark.parametrize("helpers", [True, False])
+def test_a_walk_keeps_beside_a_teammate_ahead_only_with_the_movement_helpers(helpers: bool) -> None:
+    brain = PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED, movement_helpers=helpers)
+    observation = replace(_observation(12, 0.1, 50.0, False), allies=(Contact(13, (150.0, 100.0, 0.0)),))
+    intent = Intent(move_point=(350.0, 100.0, 0.0))
+
+    kept = brain._kept_apart(intent, observation)
+
+    assert (kept.move_point != intent.move_point) is helpers
+
+
+def test_the_scripted_brain_of_the_build_worker_has_the_movement_helpers_and_no_other_brain_by_default() -> None:
+    assert attacker_brain(two_route_map(), SEED).movement_helpers
+    assert not PuppetBrain(two_route_map(), JaxScriptedAttackerFactory(), SEED).movement_helpers
 
 
 def _two_team_requests(rounds: int = 1) -> list[bytes]:
