@@ -19,7 +19,7 @@ from srctools.vmf import VMF, Output
 
 import tests.sim.parity_world as world
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, bullet_pierce, grenadeperception, hullfield, jumping, launcher_flight, roundfield
+from mapgen.sim import breakage, bullet_pierce, hullfield, jumping, launcher_flight, roundfield
 from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
@@ -32,11 +32,11 @@ from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0env import _pierce_rows, _wall_ahead
 from mapgen.sim.level0hook import Level0Hook, _walls_of
 from mapgen.sim.level0tables import map_world
-from mapgen.sim.level1env import Level1Env
 from mapgen.sim.map import SimDoor, SimMap, SimObjective, SimStage, SimZone, Vec3
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
+from tests.sim.hearing_by_hand import HearingByHand, SoundLog
 from tests.sim.test_door_walk import GOAL, ROW, START, WALL
 from tests.sim.test_parity_guard import cases, check
 
@@ -361,7 +361,7 @@ def test_a_window_that_breaks_is_heard_once_by_everybody_near_it() -> None:
     broken[0, 0] = np.inf
     # Only the state of the breakables is read.
     env: Any = SimpleNamespace(batch=SimpleNamespace(state={"breaking_taken": whole}), _broken=None)
-    read = functools.partial(Level1Env._breaking_sounds, env, table)
+    read = functools.partial(HearingByHand._breaking_sounds, env, table)
     assert not read().made.any()
     env.batch.state["breaking_taken"] = broken
     sounds = read()
@@ -372,7 +372,7 @@ def test_a_window_that_breaks_is_heard_once_by_everybody_near_it() -> None:
     # One bot is 900 units from the window and one is 1100. The bot nearest to it broke it and hears it too.
     window = np.asarray(table.centre[0, 0])
     places = window + np.array([[[10.0, 0.0, 0.0], [900.0, 0.0, 0.0], [1100.0, 0.0, 0.0]]])
-    log = grenadeperception.SoundLog(1, 3, jax.random.PRNGKey(0))
+    log = SoundLog(1, 3, jax.random.PRNGKey(0))
     heard = log.hear(sounds, tick=1, positions=places, alive=np.ones((1, 3), bool))
     assert heard[0, :, 0].tolist() == [True, True, False]
 
@@ -381,7 +381,7 @@ def test_the_breaking_of_a_board_makes_no_sound_that_is_known() -> None:
     table = _table(BOARD)
     state = {"breaking_taken": np.full((1, table.health.shape[1]), np.inf, np.float32)}
     env: Any = SimpleNamespace(batch=SimpleNamespace(state=state), _broken=None)
-    assert not Level1Env._breaking_sounds(env, table).made.any()
+    assert not HearingByHand._breaking_sounds(env, table).made.any()
 
 
 def test_an_exported_map_without_its_file_plays_with_whole_windows_and_says_so_once(

@@ -12,13 +12,14 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
-from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LAUNCHER_DB, round_events
+from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LAUNCHER_DB
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.launcher_flight import round_values
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.sightfield import grid_of
+from tests.sim.hearing_by_hand import round_events
 from tests.sim.support import BACKENDS
 from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_launcher_flight import _fired
@@ -324,6 +325,7 @@ def test_the_firing_is_heard_at_the_level_of_the_launcher_the_environment_plays(
     for distance, heard in ((reach - 1.0, True), (reach + 1.0, False)):
         env = _env()
         _hook(env).launcher_entity = entity
+        env.__dict__.pop("_hearing_rules")  # worked out at the start, from the launcher of the stage
         spot = np.asarray(_hook_tables(env)["centers"])[0]
         _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
         _stand(env, 0, _offset(spot, -distance), 180.0, 0)

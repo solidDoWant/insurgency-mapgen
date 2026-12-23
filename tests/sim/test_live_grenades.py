@@ -8,13 +8,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import grenadeperception, level1sight
+from mapgen.sim import grenadeperception, level1hearing, level1sight
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import LYING, JaxExplosives
-from mapgen.sim.level1env import GRENADE_LOOK_STREAM, LAUNCHER_LOOK_STREAM, Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1hearing import GRENADE_LOOK_STREAM, LAUNCHER_LOOK_STREAM
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.settings import Concealment, Darkness, PositionNoise
 from mapgen.sim.sightfield import grid_of
@@ -93,7 +94,7 @@ def _listen(env: Level1Env, ago: int) -> None:
     now = int(env.batch.tick)
     for tick in range(now - ago, now + 1):
         env.batch.tick = tick
-        env._hear(tick, env._grenade_world())
+        env._hear()
 
 
 def _offset(spot: Any, dx: float, dy: float = 0.0) -> np.ndarray[Any, Any]:
@@ -494,5 +495,17 @@ def test_a_round_in_flight_is_as_easy_to_see_in_the_dark() -> None:
     where, area = np.zeros((2, 1, 3), np.float32), np.zeros((2, 1), np.int32)
     world = {"where": where, "target": area, "live": np.ones((2, 1), bool)}
     _facing(env, 0, where[0, 0], area=0)
-    assert np.asarray(env._seen_in(world, LAUNCHER_LOOK_STREAM))[:, 0].all()
-    assert not np.asarray(env._seen_in(world, GRENADE_LOOK_STREAM))[:, 0].any()
+
+    def seen(stream: int) -> Any:
+        return level1hearing.seen_in(
+            env._hearing_rules,
+            env._hearing_tables(),
+            world,
+            core=env._core_heard(),
+            who=env._onlookers(),
+            stream=stream,
+            tick=int(env.batch.tick),
+        )
+
+    assert np.asarray(seen(LAUNCHER_LOOK_STREAM))[:, 0].all()
+    assert not np.asarray(seen(GRENADE_LOOK_STREAM))[:, 0].any()

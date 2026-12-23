@@ -25,6 +25,7 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.settings import DEFAULT_KNOBS, HABITS, AmmoNoise, Darkness, Level0Knobs, PositionNoise, SettingsError
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.hearing_by_hand import SoundLog, Sounds
 from tests.sim.host_trackers import EnemyEvents, EnemyGlances, MatePlaces
 from tests.sim.level1_mind import held, put, record
 from tests.sim.test_darkness import _lit, _play
@@ -163,9 +164,9 @@ def test_a_heard_landing_is_placed_and_remembered_by_the_habits() -> None:
     places[:, :, 0] = -300.0
     alive = np.ones((1, 2), bool)
 
-    def log(**habit: Any) -> grenadeperception.SoundLog:
-        out = grenadeperception.SoundLog(1, 2, jax.random.PRNGKey(2), **habit)
-        sounds = grenadeperception.Sounds(made, where, np.array([[-1]]), np.array([[75.0]]))
+    def log(**habit: Any) -> SoundLog:
+        out = SoundLog(1, 2, jax.random.PRNGKey(2), **habit)
+        sounds = Sounds(made, where, np.array([[-1]]), np.array([[75.0]]))
         assert out.hear(sounds, tick=10, positions=places, alive=alive).all()
         return out
 

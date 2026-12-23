@@ -35,7 +35,7 @@ from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import _field_with_doors, region_world
-from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
+from mapgen.sim.level1env import LEARNER_TEAM, Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
 from mapgen.sim.level1order import UTILITY_KINDS
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.movement import RUN_SPEED
@@ -2083,7 +2083,7 @@ def health_reading_level1(health: float) -> float:
     """What level 1's learner reads as its own health when its health is `health`."""
     env = level1_env(yard(), FLOOR_START)
     env.batch.state["health"][0, 0] = health
-    reading = env._health_reading(np.asarray([0]), np.ones((1, 1), np.bool_))
+    reading = env._body_reading(LEARNER_TEAM)
     return float(np.asarray(reading["health"])[0, 0])
 
 

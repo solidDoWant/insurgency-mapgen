@@ -16,8 +16,9 @@ from mapgen.sim.firesight import FLAME_HEIGHT
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxbatch import JaxBatch, eyes_of
 from mapgen.sim.jaxdrops import FREE, ITEM
-from mapgen.sim.level1env import Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.sightfield import grid_of
+from tests.sim.level1_mind import put
 from tests.sim.test_fire_sight import _env, _ignite, _radius, _seen_fire
 from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level1env import _config, _region_map, _tables
@@ -37,6 +38,7 @@ def _world(env: Level1Env, spot: Any, wall: float | None, height: float = WAIST)
     around = np.array([x - 600.0, y - 400.0, x + 600.0, y + 400.0])
     env.batch._sight_grid = grid_of(build_field(_box_mesh(boxes), around, (z - 100.0, z + 256.0)))
     env.batch._floor_lines = None
+    env.__dict__.pop("_sense_tables", None)
 
 
 def _look(env: Level1Env, yaw: float) -> None:
@@ -86,10 +88,9 @@ def test_an_item_behind_a_waist_high_wall_is_seen_from_beside_it_only() -> None:
 
 def _looks_at_fire(env: Level1Env) -> bool:
     """Whether bot 0 sees the fire now. The observation also holds a fire it saw before."""
-    state = env.batch.state
-    start, kind, area = (np.asarray(state[k]).reshape(2, -1) for k in ("fire_start", "fire_kind", "fire_area"))
-    centre = np.asarray(state["fire_center"]).reshape(2, -1, 3)
-    return bool(env._sees_fires(np.array([0]), centre, area, start, kind).any(axis=-1).all())
+    put(env, f"fire.{LEARNER_TEAM}.tag", -1)
+    seen = np.asarray(env._fire_reading(LEARNER_TEAM)["flame_seen_known"])[:, 0]
+    return bool(seen.any(axis=-1).all())
 
 
 def test_an_item_and_a_fire_behind_the_back_are_seen_after_the_turn() -> None:
