@@ -108,6 +108,7 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `path_error` | Path error | ↓ | Mean distance in map units from the bot to its route |
 | `return` | Return | ↑ | Mean total reward of an exam episode |
 | `lives_ratio` | Lives ratio | ↑ | Enemy lives the bots took for each life they lost |
+| `exchange_ratio` | Exchange ratio | ↑ | Enemies the bots killed for each death of their own |
 | `objective_success` | Objectives taken | ↑ | Share of exam rounds where the bots took the objective |
 | `win_rate` | Round win rate | ↑ | Share of exam rounds the bots won |
 
