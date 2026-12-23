@@ -60,3 +60,22 @@ def test_the_scripted_commander_reaches_the_bar_and_no_orders_do_not(stage: Any)
     idle = {"holdout": {"policy": played["idle"], "scripted": played["good"]}}
     assert stage.meets_rules(good, None), played
     assert not stage.meets_rules(idle, None), played
+
+
+class _Built(Exception):
+    pass
+
+
+def test_the_exam_takes_the_benchmark_commander_with_map_tables_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = next(s for s in LEVEL2 if s.stage.features.objectives == "cache")
+    config = Level2Config(stage=stage.stage, drawn_kits=True)
+    build = level2exam.benchmark_commander(config)
+    assert build is not level2exam.scripted_commander
+
+    def asked(got: Level2Config) -> Any:
+        assert got.stage == stage.stage
+        raise _Built
+
+    monkeypatch.setattr(level2exam, "benchmark_commander", asked)
+    with pytest.raises(_Built):
+        level2exam.run(_idle, maps={"fixture_checkpoint": _sim("cache")}, inference_p99_ms=0.5, config=config)
