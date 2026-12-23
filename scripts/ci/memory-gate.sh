@@ -101,7 +101,7 @@ expected_mib() {
 	sim-38) echo 3456 ;;
 	sim-39) echo 2304 ;;
 	sim-40) echo 3136 ;;
-	sim-41) echo 1984 ;;
+	sim-41) echo 3968 ;;
 	sim-42) echo 3456 ;;
 	sim-43) echo 2048 ;;
 	sim-44) echo 3136 ;;

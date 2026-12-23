@@ -19,6 +19,7 @@ from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL2, LEVEL2_LEARNED
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig
 from mapgen.sim.trainer import TrainConfig, read_config
+from tests.conftest import release_compiled_loops
 from tests.sim.host_transfers import READ, UPLOAD, transfers
 from tests.sim.level0_shared import quick_compiles
 from tests.sim.lower_levels import level0_checkpoint, level1_checkpoint
@@ -162,6 +163,7 @@ _done: dict[str, Seen] = {}
 
 def _seen(play: str, factory: pytest.TempPathFactory) -> Seen:
     if play not in _done:
+        release_compiled_loops()  # an earlier play's programs and this one's do not both fit the stage
         with quick_compiles():
             _done[play] = PLAYS[play](factory.mktemp("play"))
     return _done[play]
