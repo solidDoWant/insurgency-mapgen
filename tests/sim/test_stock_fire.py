@@ -172,7 +172,10 @@ def _start_as_in_the_game(
         rounds = np.array(guns[name])
         rounds[:, 1] = magazine
         guns[name] = rounds
-    for name in ("aim_punch", "kick_ahead", "view_climb"):
+    # The attacker fired in that second too. The game's puppet had no gun, so its bot was never suppressed: a
+    # suppressed bot stands.
+    guns["suppression_hold"] = np.zeros_like(np.asarray(guns["suppression_hold"]))
+    for name in ("aim_punch", "kick_ahead", "view_climb", "suppression"):
         env.batch.state[name] = np.zeros_like(np.asarray(env.batch.state[name]))
 
 
@@ -261,11 +264,12 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     )
     env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch
-    tries = _fire(env, LOOKED_AT[light, distance])
-    engagement, fired, shots, hits, held, punch, fastest = tries[:7]
+    engagement, _, shots, hits, held, punch, fastest = _fire(env, LOOKED_AT[light, distance])
     assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
     assert shots.sum() > 25 * ROUNDS
     assert held[STANCES.index("prone")].sum() == 0
+    # Half of them crouch, as `_bots_of_the_game_runs` sets it: nothing in the scene stands a bot up.
+    assert (2 * held[1] > shots).mean() == pytest.approx(0.5, abs=0.1)
     game, share = golden["expected"], CROUCHED[light, distance]
     parts = [(share, 2 * held[1] > shots), (1.0 - share, 2 * held[0] > shots)]
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
