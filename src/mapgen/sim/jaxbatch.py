@@ -4849,12 +4849,18 @@ class JaxPolicies:
         def pad(table: np.ndarray[Any, Any], axes: tuple[int, ...] = (0, 1)) -> np.ndarray[Any, Any]:
             return table if batch.bucket is None else batch.padded(table, -1, axes)
 
+        # A stock bot on a surface outside the nav, or on its way to one, walks as from and to the nav area there.
+        everywhere = np.arange(len(g.ids))
+        under = {m: botpath.nav_areas_under(sim) if m == "stock_bot" else everywhere for m in classes}
+
         def block(stage: int | None) -> list[np.ndarray[Any, Any]]:
             parts = []
             for m in classes:
                 goals = self._human_targets if self._by_class and m == "human" else self.targets
                 if goals:
-                    parts.append(sim.next_hops(goals, m) if stage is None else sim.stage_next_hops(goals, stage, m))
+                    goals = [int(g.ids[under[m][g.index[t]]]) for t in goals]
+                    walks = sim.next_hops(goals, m) if stage is None else sim.stage_next_hops(goals, stage, m)
+                    parts.append((walks[0][:, under[m]], walks[1][:, under[m]]))
                 else:
                     parts.append((np.full((1, len(g.ids)), -1, np.int32),) * 2)
             # Two bytes hold the edges of any walk, which passes each area once.
@@ -4877,7 +4883,7 @@ class JaxPolicies:
         for stage in range(max(1, stages)):
             for m in classes:
                 walks = sim.objective_walks(stage, m) if stage < stages else None
-                objective.append((none[0], none[0], none[0]) if walks is None else walks)
+                objective.append((none[0],) * 3 if walks is None else tuple(w[under[m]] for w in walks))
         rows = blocks[0][0].shape[0]
         toward = [pad(np.stack([w[k] for w in objective]).astype(np.int32), (1,)) for k in range(3)]
         first = np.concatenate([*(b[0] for b in blocks), toward[0]])
@@ -4951,7 +4957,10 @@ class JaxPolicies:
         ids = np.array(self.targets or (-1,), dtype=np.int32)
         self._target_ids = jnp.asarray(batch.padded(ids, np.iinfo(np.int32).max, (0,)))
         index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
-        self._target_index = jnp.asarray(batch.padded(index, 0, (0,)))
+        if self._by_class:
+            # Where the walk of each movement class to each target ends.
+            index = np.stack([index, botpath.nav_areas_under(batch.sim_map)[index].astype(np.int32)])
+        self._target_index = jnp.asarray(batch.padded(index, 0, (index.ndim - 1,)))
         self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
         self._low_light = batch.low_light
         self._light = jnp.asarray(batch.padded(np.array([a.light for a in self.sim_map.areas], np.float32), 0.0, (0,)))
@@ -5378,7 +5387,8 @@ class JaxPolicies:
         lost = length < 0
         row = jnp.where(lost, self._objective_row + objective, row)
         length = jnp.where(lost, self._objective_hops[objective, start], length)
-        target = jnp.where(lost, self._objective_ends[objective, start], self._target_index[searched])
+        ends = self._target_index[self._class_index, searched] if self._by_class else self._target_index[searched]
+        target = jnp.where(lost, self._objective_ends[objective, start], ends)
         live = core["alive"] & ~core["round_over"]
         change = live & (move >= 0) & found & (length >= 0)
         ignored = live & (move >= 0) & ~found & (move != self._ids[start])

@@ -13,6 +13,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.botpath import nav_areas_under
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of, stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import JaxTeamPolicy
@@ -99,9 +100,16 @@ def _hooks(backend: str, sim: SimMap, target: int, stock_fn: Any = None) -> list
 
 
 def _play(
-    backend: str, sim: SimMap, target: int, *, seed: int = 5, stock_fn: Any = None, human_at: int = SPAWN
+    backend: str,
+    sim: SimMap,
+    target: int,
+    *,
+    seed: int = 5,
+    stock_fn: Any = None,
+    human_at: int = SPAWN,
+    stock_at: int = SPAWN,
 ) -> tuple[Any, bytes]:
-    agents = [AgentSpec(team=HUMAN, routes=((human_at,),)), AgentSpec(team=STOCK, routes=((SPAWN,),))]
+    agents = [AgentSpec(team=HUMAN, routes=((human_at,),)), AgentSpec(team=STOCK, routes=((stock_at,),))]
     batch = new_batch(
         backend,
         sim,
@@ -140,7 +148,28 @@ def test_a_human_like_agent_climbs_onto_a_surface_and_a_stock_defender_does_not(
     played = apply_climbs(sim, ClimbFeatures(surfaces=True))
     trace, _ = _play(backend, played, surface)
     assert (trace[-1, :, 0] == surface).all()
-    assert (trace[:, :, 1] == SPAWN).all()
+    # The game's bot walks to the nav area that the place is in, and stays below.
+    assert (trace[-1, :, 1] == 2).all()
+    assert (trace[:, :, 1] != surface).all()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_stock_bot_on_a_surface_outside_the_nav_walks_away_from_it(backend: str) -> None:
+    # It stepped or was pushed onto it. The game's bot starts its path at the nearest area of the nav.
+    sim = _climbs()
+    surface = _surface(sim)
+    played = apply_climbs(sim, ClimbFeatures(surfaces=True))
+    trace, _ = _play(backend, played, SPAWN, stock_at=surface)
+    assert (trace[0, :, 1] == surface).all()
+    assert (trace[-1, :, 1] == SPAWN).all()
+
+
+def test_the_nav_area_of_a_surface_is_the_one_under_it() -> None:
+    sim = _climbs()
+    played = apply_climbs(sim, ClimbFeatures(surfaces=True))
+    under = nav_areas_under(played)
+    assert [played.areas[i].id for i in under] == [a.id for a in sim.areas] + [2]
+    assert nav_areas_under(sim).tolist() == list(range(len(sim.areas)))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

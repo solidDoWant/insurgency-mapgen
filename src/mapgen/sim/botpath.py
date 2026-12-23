@@ -29,6 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.model.navgraph import STEP_HEIGHT
 from mapgen.sim.map import SimMap
 
 # No path at all, the game's route types, and `FASTEST` for a bot that asks for a new path as often as a guard.
@@ -87,6 +88,29 @@ def path_tables(sim_map: SimMap, pad: Callable[[Any, float, Sequence[int]], Any]
         jnp.asarray(pad(factor.astype(np.float32), 1.0, (0,))),
         jnp.asarray(pad(np.array([a.id for a in sim_map.areas], np.int32), 0, (0,))),
     )
+
+
+def nav_areas_under(sim_map: SimMap) -> np.ndarray[Any, np.dtype[np.int64]]:
+    """For each area (by index) the one that the game's bots count as standing in: a surface that only a jump reaches
+    (`mapgen.sim.climbs`) isn't in the game's nav. `CINSPathFollower::ComputePath` starts at the nav area nearest to the
+    bot (`GetNearestNavArea`, static read), so there it is the highest one under the surface, else the nearest."""
+    index = {a.id: i for i, a in enumerate(sim_map.areas)}
+    walked = {a for e in sim_map.edges if e.stock_bots for a in (e.source, e.target)}
+    jumped = {e.target for e in sim_map.edges if e.kind == "jump" and not e.stock_bots}
+    under = np.arange(len(sim_map.areas))
+    surfaces = np.array(sorted(index[a] for a in jumped - walked), np.int64)
+    if not len(surfaces):
+        return under
+    corners = np.array([a.corners for a in sim_map.areas], np.float64)
+    low, high = corners.min(axis=1), corners.max(axis=1)
+    centers = np.array([a.center for a in sim_map.areas], np.float64)
+    nav = np.setdiff1d(under, surfaces)
+    for i in surfaces:
+        beside = np.maximum(0.0, np.maximum(low[nav] - centers[i], centers[i] - high[nav]))
+        over = (beside[:, :2] == 0.0).all(axis=1) & (low[nav, 2] <= centers[i][2] + STEP_HEIGHT)
+        rank = np.where(over, -high[nav, 2], np.inf) if over.any() else np.linalg.norm(beside, axis=1)
+        under[i] = nav[np.argmin(rank)]
+    return under
 
 
 def preference(area_id: Any, bot: Any, now: Any) -> Any:
