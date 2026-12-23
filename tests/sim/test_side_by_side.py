@@ -92,7 +92,9 @@ def test_a_group_that_is_not_full_gives_the_same_bytes() -> None:
 
 def _kit_round(seed: int, seconds: int) -> Playing[dict[str, Any]]:
     """The whole state of an environment whose commander chooses kits, another one after the first deaths."""
-    config = replace(kit_choice.CONFIG, knob_ranges={**kit_choice.KNOBS, "latency": (0.1, 0.9)})
+    # Kit tables of one size, as in training: without it each environment's tables, and so its programs, depend on the
+    # kits that it drew.
+    config = replace(kit_choice.CONFIG, knob_ranges={**kit_choice.KNOBS, "latency": (0.1, 0.9)}, kit_rows=KIT_ROWS)
     env = Level2Env(kit_choice._sim(), config, seed, explosive_tables=_tables())
     _, gun, launcher = kit_choice._names()
     lead = scripted_commander(env.sim_map, tables=env.tables)
