@@ -503,7 +503,7 @@ def _interval(successes: int, tries: int, z: float = 1.96) -> tuple[float, float
 )
 def test_the_chance_of_a_counterattack_is_the_share_that_the_game_drew(case: str, alive: int, attackers: int) -> None:
     captures, counters = (GOLDEN[f"counterattack.{case}.{key}"] for key in ("captures", "counterattacks"))
-    chance = counterattack_odds(alive, attackers)
+    chance = counterattack_odds(alive, attackers, 6)  # the fixture server ran a lobby of 6
     if chance == 0.0:
         assert counters == 0 < captures
     else:
