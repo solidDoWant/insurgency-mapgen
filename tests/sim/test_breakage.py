@@ -571,7 +571,7 @@ def test_a_bot_that_looks_through_the_opening_keeps_its_gun_up(level: str) -> No
         taken = _taken(table, gone)
         if level == "level0":
             state: Any = SimpleNamespace(
-                sight_solid=solid[None], sight_origin=origin[None], map_id=jnp.int32(0), wall_reach=40.0, gun=None,
+                sight_solid=solid[None], sight_origin=origin, map_id=jnp.int32(0), wall_reach=40.0, gun=None,
                 has_hull=jnp.bool_(True), breaking=table, breaking_taken=taken,
             )  # fmt: skip
             return [bool(_wall_ahead(state, bot)) for bot in bots]
