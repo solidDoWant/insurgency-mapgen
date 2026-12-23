@@ -14,7 +14,8 @@ The rules are those of the game's checkpoint action for its own bots (static rea
   `CHASE_AFTER` seconds after it lost sight it walks to where it last knew them, and forgets them when it stands there
   and sees nobody, or after `FORGET` seconds without news.
 - look: it walks to a place that caught its attention, and is done when it gets there: an enemy shot or footsteps
-  it heard, or where a teammate fell.
+  it heard, where it lost an enemy, or where a teammate fell. It keeps up to `PLACES` such places, goes to the most
+  important one first and to the nearest of equal ones (`_listed`).
 - counterattack: it goes from hiding spot to hiding spot in the zone, `SPOT_WAIT` seconds each. At each pick it may
   instead go for the attacker nearest to the point: the chance grows from 0 at 20 s to 1 at 60 s, counted from its own
   first look at the counterattack. With attackers in the zone it goes to a random area of the zone.
@@ -80,13 +81,43 @@ from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
 from mapgen.sim.stepperception import LOOK_STEPS, STEP_EVERY, told_steps
 
-# A stock bot sprints while the end of its path is farther than this in a straight line
-# (`CINSBotActionCheckpoint::ShouldHurry`, a static read of the server library). A bot that investigates also sprints
-# while more than 1440 units of path are left, which is nearly the same rule. A bot that retakes the point and a bot
-# that chases an enemy have their own distances; the chase's is one of path in the game.
+# When a stock bot begins to sprint, and when it stops (static reads of the server library). It begins while the end of
+# its path is farther than `HURRY_OVER` in a straight line (`CINSBotActionCheckpoint::ShouldHurry`). A bot that
+# investigates begins with more than `HURRY_PATH` units of path left, and never with less than `CALM_PATH`
+# (`CINSBotInvestigate::ShouldHurry`). A bot that retakes the point begins at any distance until it sees its hiding
+# spot (`CINSBotCaptureCP::ShouldHurry`). A sprint goes on when these rules no longer ask for it, because
+# `CINSBotBody::UpdatePosture` sets no other posture then. It ends with an attack, a reload, the crouch at a hiding spot
+# and the start of a walk that is a movement request: to a place to investigate, a spot of the point or a lost enemy.
+# Such a walk also sets the run again now and then on its way (`CINSBotLocomotion::AdjustPosture`), which a bot that
+# still asks for the sprint ignores; the walk to a guard's place never does.
 HURRY_OVER: Final = 1400.0
-HURRY_RETAKE: Final = 1500.0
-HURRY_CHASE: Final = 2600.0
+HURRY_PATH: Final = 1440.0
+CALM_PATH: Final = 180.0
+# Seconds from one such moment to the next. The path is followed every 4th tick (`ins_bot_path_update_interval` 0.05).
+# The moment comes when a timer of 33 ticks ends on such a tick; else the timer starts again with 65 ticks. So it takes
+# 33 + 3 x 65 ticks of 1/64 s.
+RUN_AGAIN: Final = 228.0 / 64.0
+# At the same moment a walk to a place to investigate, and no other one, sets a low posture for a bot that is excited or
+# suppressed (`CINSBotLocomotion::GetDesiredPostureForRequest`, movement type 2): a crouch above the arousal `LOW_OVER`,
+# or while it is suppressed, and prone from `PRONE_FROM` on. The posture stays as a sprint does.
+LOW_OVER: Final = 5
+PRONE_FROM: Final = 8
+# What a bot does about the silhouette of an enemy it catches sight of (`CINSBotTacticalMonitor::CheckPosture` and
+# `CINSBotVision::GetSilhouetteType`). It asks at most once in `SILHOUETTE_EVERY` seconds, and only while it stands and
+# does not hurry (here: does not sprint). From an area with more light than `LIGHT_MEDIUM`, an enemy within
+# `SILHOUETTE_CLOSE` that stands in less than `LIGHT_LOW` and moves at most `STILL_SPEED` is a dark one. For that the
+# bot goes down for the seconds of `DARK_PRONE` where `idle_draw` for slots of a second is above `DARK_PRONE_OVER` (41%
+# of the seconds) and crouches for those of `DARK_CROUCH` in the others. No attack's posture replaces this one before
+# its time is over. The postures for every other silhouette have a lower priority than an attack's, which replaces them
+# at once, so they are not played.
+SILHOUETTE_EVERY: Final = 10.0
+SILHOUETTE_CLOSE: Final = 1200.0
+LIGHT_LOW: Final = 0.4
+LIGHT_MEDIUM: Final = 0.7
+STILL_SPEED: Final = 50.0
+DARK_PRONE_OVER: Final = 0.8
+DARK_PRONE: Final = (5.0, 10.0)
+DARK_CROUCH: Final = (5.0, 8.0)
 # Units (x-y) from the objective within which a stock bot follows an attacker or a sound.
 REACH: Final = 4000.0
 # Seconds without news after which a bot forgets an enemy.
@@ -172,6 +203,16 @@ SHOT_OPEN: Final = (0.75, 5.0)
 STEP_WAIT: Final = (4, 7)
 # The chance that a bot goes to where it noticed a teammate die.
 DEATH_CHANCE: Final = 0.5
+# The places a bot is to look at (`CINSNextBot::AddInvestigation`, `SortAndRemoveInvestigations`): at most `PLACES`, the
+# highest rank first and the nearest of equal ranks. A new one in the area of a listed one or within `PLACE_APART` units
+# of it does not count. One that is over `PLACE_FOR` seconds old or within `PLACE_DONE` units of the bot goes, but only
+# when another one comes up or when the bot is through with one: until then it walks on to an old place. The ranks of an
+# attacker in a counterattack, footsteps, a weapon light, a lost enemy, a dead teammate, a shot and the contested point:
+PLACES: Final = 10
+PLACE_APART: Final = 120.0
+PLACE_FOR: Final = 10.0
+PLACE_DONE: Final = 36.0
+HUNT_RANK, STEP_RANK, LIGHT_RANK, LOST_RANK, DEATH_RANK, SHOT_RANK, POINT_RANK = 7, 6, 5, 4, 3, 2, 0
 # Seconds at a hiding spot of the point, on guard at a spawn point, and until a guard answers a capture.
 SPOT_WAIT: Final = (1.0, 5.0)
 GUARD_SECONDS: Final = (5.0, 15.0)
@@ -214,6 +255,10 @@ BLOAT_RANGE: Final = 700.0
 RIFLE_RANGES: Final = fireperception.BOT_ATTACK_RANGES["rifle_controlled_fire"]
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
 IDLE_SLOT: Final = 4.0
+# The bots think during the freeze before a round too (`GameSettings.preround_time`, 15 s on the round server), so most
+# of them have chosen a spawn point to guard by the time they can move: this share, by a third of the slots.
+FREEZE: Final = 15.0
+CHOSE_IN_FREEZE: Final = 1.0 - (2.0 / 3.0) ** (FREEZE / IDLE_SLOT)
 
 # Rockets (`CINSBotTacticalMonitor::Update`, `CINSBotFireRPG`, with the game's settings `ins_bot_rpg_*`, which our
 # servers leave alone). Once in this many seconds a bot that sees an enemy and holds a rocket launcher looks whether the
@@ -232,7 +277,7 @@ ROCKET_LIMIT: Final = 4.0
 ROCKET_AFTER: Final = 0.75
 ROCKET_AGAIN: Final = 3.0
 
-_CROUCH = STANCES.index("crouch")
+_CROUCH, _PRONE = STANCES.index("crouch"), STANCES.index("prone")
 # How a bot that attacks in place holds itself: the shares of `STANCES` at two distances to its target, a straight line
 # between them and the nearer one outside. Shares measured, cause unknown: the posture of most rounds in the first
 # attacks of 37 calm bots. The bot draws again `POSTURE_AGAIN` times a second on average. That rate gives as many
@@ -545,6 +590,13 @@ class StockState(NamedTuple):
     arousal: Any  # how excited it is, from 0
     aroused_at: Any  # when that changes next
     fired_at: Any  # when it last fired
+    sprints: Any  # bool: it goes on sprinting until something ends that
+    low: Any  # the low posture it keeps in the same way, an index into `STANCES`, 0 for none
+    low_until: Any  # until when nothing but a reload or a run to cover replaces that posture
+    silhouette_at: Any  # when it next asks what silhouette its enemy has
+    places: Any  # P x `PLACES`: the areas it is to look at, the first one first, -1 past the last one
+    place_ranks: Any  # how important each of them is
+    place_until: Any  # when each of them is out of date
 
 
 def stock_state(players: int, agents: int | None = None) -> StockState:
@@ -610,6 +662,13 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         arousal=jnp.zeros(players, jnp.float32),
         aroused_at=jnp.full(players, -jnp.inf, jnp.float32),
         fired_at=jnp.full(players, -jnp.inf, jnp.float32),
+        sprints=jnp.zeros(players, jnp.bool_),
+        low=jnp.zeros(players, jnp.int8),
+        low_until=jnp.full(players, -jnp.inf, jnp.float32),
+        silhouette_at=jnp.full(players, -jnp.inf, jnp.float32),
+        places=jnp.full((players, PLACES), -1, jnp.int32),
+        place_ranks=jnp.zeros((players, PLACES), jnp.int8),
+        place_until=jnp.zeros((players, PLACES), jnp.float32),
     )
 
 
@@ -775,6 +834,12 @@ def _pick(places: Places, stage: Any, draw: Any) -> Any:
     return jnp.where(places.total[stage] > 0, picked, -1)
 
 
+def _goes_to(tables: StockTables, stage: Any, area: Any) -> Any:
+    """Whether the defenders of the stage can go to each `area` (any shape)."""
+    at = jnp.clip(jnp.searchsorted(tables.reach, area), 0, tables.reach.shape[0] - 1)
+    return (tables.reach[at] == area) | (tables.zone_areas.areas[stage] == area[..., None]).any(axis=-1)
+
+
 def _between(bounds: tuple[float, float], draw: Any) -> Any:
     return bounds[0] + (bounds[1] - bounds[0]) * draw
 
@@ -821,13 +886,15 @@ def _sounds(
 def _alerted(  # noqa: PLR0917 - the pieces of one call
     obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, foes: Any, draws: Any
 ) -> tuple[jax.Array, jax.Array]:
-    """The place that catches the attention of each bot now (P, an area or -1) and the seconds until another sound
-    can. A shot goes before an enemy's weapon light, that before footsteps, and all before a teammate's death."""
+    """The places that catch the attention of each bot now, by an enemy's footsteps, weapon light and shot and by a
+    teammate's death (P x 4, an area or -1 each), and the seconds until another sound or light can. Of these three
+    only one counts at a time; which one comes first within a decision is not known, so the highest rank does."""
     now = obs.time
     away = jnp.sqrt(obs.squared_distance)
     loud_enough, walks = _sounds(obs, facts, state, settings, foes)
+    combat = now - facts.shot_time[obs.players] < COMBAT_FOR - _SLACK
     # The best chance first; each case that fails leaves the draw to the next one.
-    looks = (state.mode == LOOK)[:, None]
+    looks = (state.places[:, 0] >= 0)[:, None]
     chances = [
         jnp.where(facts.agent_ahead & facts.agent_open, SHOT_SEEN[0], 0.0),
         jnp.where(facts.agent_open & ~looks, SHOT_OPEN[0], 0.0),
@@ -835,14 +902,15 @@ def _alerted(  # noqa: PLR0917 - the pieces of one call
     ]
     short = 1.0 - (1.0 - chances[0]) * (1.0 - chances[1])
     drawn = short + (1.0 - short) * chances[2]
-    heard = jnp.where(loud_enough & (drawn > 0.0), away, jnp.inf)
+    heard = jnp.where(loud_enough & (drawn > 0.0) & ~combat[:, None], away, jnp.inf)
     who = jnp.arange(heard.shape[0]), heard.argmin(axis=1)
     # A draw that fails starts no wait, so each further shot of a burst draws again.
     goes = jnp.isfinite(heard.min(axis=1)) & (draws[:, 0] < drawn[who])
     shot_at = jnp.where(goes, facts.agent_area[who[1]], -1)
     shot_wait = jnp.where(draws[:, 0] < short[who], SHOT_SEEN[1], SHOT_WAIT)
 
-    walks = jnp.where(walks, away, jnp.inf)
+    # A bot that is not in combat only turns to footsteps with a clear line (`_look`).
+    walks = jnp.where(walks & (combat[:, None] | ~facts.agent_open), away, jnp.inf)
     step_at = jnp.where(jnp.isfinite(walks.min(axis=1)), facts.agent_area[walks.argmin(axis=1)], -1)
 
     fell = state.was_alive & ~obs.alive
@@ -852,13 +920,52 @@ def _alerted(  # noqa: PLR0917 - the pieces of one call
     death_at = jnp.where(notices.any(axis=1) & (draws[:, 1] < DEATH_CHANCE), where, -1)
 
     low, high = STEP_WAIT
-    wait = jnp.where(shot_at >= 0, shot_wait, low + jnp.floor((high + 1 - low) * draws[:, 2]))
     follows = now >= state.look_after - _SLACK
     lit = (facts.lit_user >= 0) & (facts.lit_time >= 0.0) & (facts.lit_time > state.time)
     light_at = jnp.where(lit, facts.agent_area[jnp.maximum(facts.lit_user, 0)], -1)
-    sound = jnp.where(shot_at >= 0, shot_at, jnp.where(light_at >= 0, light_at, step_at))
-    place = jnp.where(follows & (sound >= 0), sound, death_at)
-    return place, jnp.where(follows & (sound >= 0), wait, 0.0)
+    step_at = jnp.where(follows, step_at, -1)
+    light_at = jnp.where(follows & (step_at < 0), light_at, -1)
+    shot_at = jnp.where(follows & (step_at < 0) & (light_at < 0), shot_at, -1)
+    wait = jnp.where(shot_at >= 0, shot_wait, low + jnp.floor((high + 1 - low) * draws[:, 2]))
+    sound = (step_at >= 0) | (light_at >= 0) | (shot_at >= 0)
+    return jnp.stack([step_at, light_at, shot_at, death_at], axis=1), jnp.where(sound, wait, 0.0)
+
+
+class _Places(NamedTuple):
+    """The places each bot is to look at (the `StockState` fields of the same names)."""
+
+    places: Any
+    place_ranks: Any
+    place_until: Any
+
+
+def _listed(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables, obs: TeamObservations, kept: _Places, new: Any, ranks: Any, done: Any
+) -> _Places:
+    """The list of each bot after the places `new` (P x N, -1 for none) of the `ranks` (N) came up, and without its
+    first one where it is through with that (`done`)."""
+    now, held = obs.time, kept.places.shape[1]
+    old = kept.places.at[:, 0].set(jnp.where(done, -1, kept.places[:, 0]))
+    tidies = done | (new >= 0).any(axis=1)
+    areas = jnp.concatenate([old, new], axis=1)
+    rank = jnp.concatenate([kept.place_ranks, jnp.broadcast_to(ranks, new.shape)], axis=1).astype(jnp.int8)
+    until = jnp.concatenate([kept.place_until, jnp.full(new.shape, now + PLACE_FOR, jnp.float32)], axis=1)
+    at = tables.centers[_row(tables, areas)]
+    away = jnp.linalg.norm(at - obs.positions[obs.players][:, None], axis=-1)
+    near = jnp.linalg.norm(at[:, held:, None] - at[:, None], axis=-1) < PLACE_APART
+    near |= areas[:, held:, None] == areas[:, None]
+    earlier = jnp.arange(areas.shape[1])[None, :] < jnp.arange(held, areas.shape[1])[:, None]
+    twice = (near & earlier[None] & (areas >= 0)[:, None]).any(axis=2)
+    stays = (areas >= 0) & (now <= until + _SLACK) & (away >= PLACE_DONE)
+    stays = stays.at[:, held:].set(stays[:, held:] & ~twice)
+    order = jnp.lexsort((away, -rank, ~stays), axis=1)[:, :held]
+
+    def taken(values: Any, before: Any) -> Any:
+        return jnp.where(tidies[:, None], jnp.take_along_axis(values, order, axis=1), before)
+
+    return _Places(
+        taken(jnp.where(stays, areas, -1), kept.places), taken(rank, kept.place_ranks), taken(until, kept.place_until)
+    )
 
 
 def no_facts(obs: TeamObservations) -> StockFacts:
@@ -1600,6 +1707,8 @@ def _stand_flashed(
     def held(value: Any, other: Any) -> Any:
         return None if value is None else jnp.where(off, other, value).astype(value.dtype)
 
+    listed = {name: jnp.where(off[:, None], getattr(state, name), getattr(new, name)) for name in _Places._fields}
+
     orders = orders._replace(
         move_area=held(orders.move_area, obs.nav_area if facts.halt is None else facts.halt),
         stance=held(orders.stance, facts.agent_stance[obs.players]),
@@ -1614,6 +1723,7 @@ def _stand_flashed(
     task = ("mode", "area", "stage", "leave_at", "called", "counter_since", "look_after")
     new = new._replace(
         **{name: held(getattr(new, name), getattr(state, name)) for name in task},
+        **listed,
         # A callout that has begun ends in its time.
         say_at=held(new.say_at, jnp.where(jnp.isinf(state.say_at), jnp.inf, new.say_at)),
         target=held(new.target, -1),
@@ -1622,6 +1732,95 @@ def _stand_flashed(
         fired_at=held(new.fired_at, state.fired_at),
     )
     return orders, new
+
+
+class _Posture(NamedTuple):
+    """The posture each bot keeps (the `StockState` fields of the same names)."""
+
+    sprints: Any
+    low: Any
+    low_until: Any
+    silhouette_at: Any
+
+
+def _dark_silhouette(obs: TeamObservations, facts: StockFacts, state: StockState, who: Any) -> Any:
+    """Whether the agent `who` (P) is a dark silhouette near each bot."""
+    passed = obs.time - state.time
+    speed = jnp.linalg.norm((obs.positions - state.positions)[:, :2], axis=1) / jnp.where(passed > 0, passed, jnp.inf)
+    light = facts.agent_light
+    return (
+        (light[obs.players] > LIGHT_MEDIUM)
+        & (light[who] < LIGHT_LOW)
+        & (speed[who] <= STILL_SPEED)
+        & (jnp.sqrt(obs.squared_distance[jnp.arange(who.shape[0]), who]) < SILHOUETTE_CLOSE)
+    )
+
+
+def _postures(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables,
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    mode: Any,
+    area: Any,
+    key: jax.Array,
+    *,
+    target: Any,
+    settled: Any,
+    recognise: Any,
+) -> _Posture:
+    """The posture of each bot on its way to `area` (P, -1 for none). An attack on the `target` it recognised (P, -1 for
+    none), a reload and the crouch at a hiding spot (`settled`) end a sprint and a low posture. `recognise`: the seconds
+    until a bot recognises an enemy."""
+    now, aware = obs.time, target >= 0
+    reloads = jnp.zeros_like(settled) if obs.reloading is None else obs.reloading
+    stops = aware | settled | reloads
+    goal, at = _row(tables, area), obs.positions[obs.players]
+    far = jnp.linalg.norm(tables.centers[goal] - at, axis=1) > HURRY_OVER
+    same = (area == state.area) & (mode == state.mode)
+    if facts.path_left is not None:
+        # The path is that of the last decision's goal.
+        known = (mode == LOOK) & same & ~jnp.isnan(facts.path_left)
+        looks = (facts.path_left > HURRY_PATH) | (far & (facts.path_left >= CALM_PATH))
+        far = jnp.where(known, looks, far)
+    here = _row(tables, obs.nav_area)
+    asks = (area >= 0) & (far | ((mode == RETAKE) & ~_bit(tables.sees, here, goal)))
+    requested = (area >= 0) & ((mode == LOOK) | (mode == RETAKE) | (mode == COMBAT))
+    # Each bot's own phase of the timer: the golden ratio spreads them.
+    last, slot = (jnp.floor(t / RUN_AGAIN + obs.players * 0.618034) for t in (state.time, now))
+    ends = requested & (~same | (slot > last))
+    if facts.leaps is not None:
+        # The path follower sets the run posture on the way to a ledge or a gap (`CINSPathFollower::Update`).
+        ends |= (area >= 0) & facts.leaps
+    # The low posture of an excited bot on its way to a place to investigate.
+    level = jnp.floor(state.arousal)
+    excited = level > LOW_OVER
+    if obs.suppression is not None:
+        excited |= obs.suppression > SUPPRESSED
+    excited &= (mode == LOOK) & same & (slot > last)
+    if facts.leaps is not None:
+        excited &= ~facts.leaps
+    low = jnp.where(ends, 0, state.low)
+    low = jnp.where(excited, jnp.where(level < PRONE_FROM, _CROUCH, _PRONE), low)
+    low = jnp.where(asks | stops, 0, low)
+    # The posture for a dark silhouette, at the first sight of it. The attack begins later and cannot replace it.
+    due = aware & (now >= state.silhouette_at - _SLACK)
+    stands = facts.agent_stance[obs.players] == 0
+    since = state.known_since[jnp.arange(target.shape[0]), jnp.maximum(state.target, 0)]
+    fought = (state.target >= 0) & (state.time - since >= recognise - _SLACK)
+    dark = due & ~fought & stands & ~state.sprints & _dark_silhouette(obs, facts, state, jnp.maximum(target, 0))
+    prone = idle_draw(obs.players, now, 1.0) > DARK_PRONE_OVER
+    draw = jax.random.uniform(jax.random.fold_in(key, 3), dark.shape)
+    seconds = jnp.where(prone, _between(DARK_PRONE, draw), _between(DARK_CROUCH, draw))
+    held = (now < state.low_until - _SLACK) & ~reloads
+    until = jnp.where(dark & ~held & ~reloads, now + seconds, jnp.where(held, state.low_until, -jnp.inf))
+    low = jnp.where(held, state.low, jnp.where(dark & ~reloads, jnp.where(prone, _PRONE, _CROUCH), low))
+    return _Posture(
+        (asks | (state.sprints & ~ends)) & ~stops & jnp.isneginf(until),
+        low.astype(jnp.int8),
+        until,
+        jnp.where(due, now + SILHOUETTE_EVERY, state.silhouette_at),
+    )
 
 
 @stock_bot_policy
@@ -1646,6 +1845,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         look_at=jnp.where(again[:, None], 0.0, state.look_at),
         glide_rate=jnp.where(again[:, None], 0.0, state.glide_rate),
         fired_at=jnp.where(again, -jnp.inf, state.fired_at),
+        low_until=jnp.where(again, -jnp.inf, state.low_until),
+        silhouette_at=jnp.where(again, -jnp.inf, state.silhouette_at),
         was_alive=state.was_alive & ~again,
     )
     facts = no_facts(obs) if obs.stock is None else obs.stock
@@ -1674,17 +1875,26 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     holding = mode == HOLD
     fights = live & ~jnp.isneginf(know.known_at).all(axis=1) & (sees | ~holding)
     threat = jnp.where(sees, nearest, know.known_at.argmax(axis=1)).astype(jnp.int32)
+    there = obs.nav_area == area
 
     look = _look(obs, facts, state, settings, foes, live, know, draws[:, 9:11])
 
-    # What the engine's events call the bot to. A bot in a fight does not care.
-    place, wait = _alerted(obs, facts, state, settings, foes, draws)
-    alerted = live & ~fights & ~holding & (place >= 0)
-    look_after = jnp.where(alerted & (wait > 0), now + wait, look_after)
+    # What the engine's events call the bot to. A bot in a fight or at its hiding spot goes there later.
+    places, wait = _alerted(obs, facts, state, settings, foes, draws)
+    look_after = jnp.where(live & (wait > 0), now + wait, look_after)
+    rows, before = jnp.arange(count), jnp.maximum(state.target, 0)
+    loses = (state.target >= 0) & foes[before] & ~seen[rows, before]
+    places = jnp.concatenate([places, jnp.where(loses, facts.agent_area[before], -1)[:, None]], axis=1)
+    # The bots go only where the defenders of the stage can go: the walk tables hold no other area.
+    places = jnp.where(live[:, None] & _goes_to(tables, stage, places), places, -1)
+    ranks = jnp.asarray([STEP_RANK, LIGHT_RANK, SHOT_RANK, DEATH_RANK, LOST_RANK], jnp.int8)
+    kept = _Places(jnp.where(fresh[:, None], -1, state.places), state.place_ranks, state.place_until)
+    # An enemy ends the look at a place, as the arrival there does.
+    kept = _listed(tables, obs, kept, places, ranks, live & (mode == LOOK) & (there | fights))
+    alerted = live & ~fights & ~holding & (kept.places[:, 0] >= 0)
 
-    # A task ends: a fight with nobody left to fight, a look where it arrived, a guard or a hiding spot in its time.
+    # A task ends: a fight with nobody left to fight, a look with no place left, a guard or a hiding spot in its time.
     capturing = _capturing(tables, obs, stage, foes)
-    there = obs.nav_area == area
     guards = (mode == GUARD) | (mode == RETAKE)
     stay = jnp.where(mode == GUARD, _between(GUARD_SECONDS, draws[:, 3]), _between(SPOT_WAIT, draws[:, 3]))
     leave_at = jnp.where(guards & there & jnp.isinf(leave_at), now + stay, leave_at)
@@ -1698,9 +1908,11 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         leaves
         | (mode == IDLE)
         | ((mode == COMBAT) & ~fights)
-        | ((mode == LOOK) & there)
+        | ((mode == LOOK) & (kept.places[:, 0] < 0))
         | (guards & (now >= leave_at - _SLACK))
     )
+    # A bot that leaves its hiding spot goes to the listed places first.
+    alerted |= leaves & ~fights & (kept.places[:, 0] >= 0)
     free = live & ~fights & ~alerted & over
 
     # The next task of a free bot.
@@ -1714,7 +1926,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     retakes = obs.counterattack & ~contested
     quiet = ~obs.counterattack & ~contested
     holds = quiet & (facts.kit_class == _holder_class()) & (tables.holds.total[stage] > 0)
-    guarding = quiet & ~holds & (idle_draw(obs.players, now) < 0.5)
+    begins = jnp.isnan(state.time) & (now < IDLE_SLOT)
+    chose = begins & (jax.random.uniform(jax.random.fold_in(key, 5), (count,)) < CHOSE_IN_FREEZE)
+    guarding = quiet & ~holds & ((idle_draw(obs.players, now) < 0.5) | chose)
     pick = _pick(tables.zone_areas, stage, draws[:, 6])
     goal = jnp.where(
         hunts,
@@ -1738,17 +1952,22 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     area = jnp.where(free, goal, area)
     leave_at = jnp.where(free, jnp.inf, leave_at)
     called = called & ~free
+    # The walk to an attacker or to the contested point is a look at a place too, which others can come before.
+    goes = free & (hunts | contested) & _goes_to(tables, stage, goal)
+    first = _Places(goal, jnp.where(hunts, HUNT_RANK, POINT_RANK), now + PLACE_FOR)
+    kept = _Places(
+        *(
+            old.at[:, 0].set(jnp.where(goes, one, old[:, 0]).astype(old.dtype))
+            for old, one in zip(kept, first, strict=True)
+        )
+    )
     mode = jnp.where(alerted, LOOK, jnp.where(fights, COMBAT, mode))
-    area = jnp.where(alerted, place, area)
+    area = jnp.where(alerted, kept.places[:, 0], area)
 
     # A fighting bot stands while it sees an enemy or has just lost one, then goes where it last knew them.
     chases = fights & ~sees & (now - know.last_seen >= CHASE_AFTER - _SLACK)
     area = jnp.where(fights, jnp.where(chases, know.where[jnp.arange(count), threat], -1), area)
-    # The bots go only where the defenders of the stage can go: the walk tables hold no other area.
-    at = jnp.clip(jnp.searchsorted(tables.reach, area), 0, tables.reach.shape[0] - 1)
-    follows = (mode == LOOK) | (mode == COMBAT)
-    in_zone = (tables.zone_areas.areas[stage][None, :] == area[:, None]).any(axis=1)
-    lost = follows & (area >= 0) & (tables.reach[at] != area) & ~in_zone
+    lost = ((mode == LOOK) | (mode == COMBAT)) & (area >= 0) & ~_goes_to(tables, stage, area)
     mode = jnp.where(lost & (mode == LOOK), IDLE, mode)
     area = jnp.where(lost, -1, area)
 
@@ -1799,18 +2018,22 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         throws = live & (now < nades.throw_at + THROW_SECONDS)
         stands, fires, target = stands | throws, fires & ~throws, jnp.where(throws, -1, target)
     reload, cover, until = scripted_reload(obs, share=0.0), state.cover, state.cover_until
-    hurry = jnp.where(
-        sees, jnp.inf, jnp.select([mode == RETAKE, mode == COMBAT], [HURRY_RETAKE, HURRY_CHASE], HURRY_OVER)
+    seen_target = jnp.where(sees & aware, nearest, -1)
+    hides = settled & (mode != GUARD)
+    posture = _postures(
+        tables, obs, facts, state, mode, area, key, target=seen_target, settled=hides, recognise=settings.recognise
     )
+    sprints = posture.sprints
     away = jnp.zeros(count, jnp.bool_)
     if reload is not None:
         cover, until, now_reloads = _take_cover(tables, obs, state, fights, know.where[jnp.arange(count), threat])
         away = until > -jnp.inf
         # A bot on its way to cover runs all the way, and one without cover stands. In a retreat only it decides about
         # the reload.
-        area, hurry = jnp.where(away, cover, area), jnp.where(away & (cover >= 0), 0.0, hurry)
+        area, sprints = jnp.where(away, cover, area), jnp.where(away, cover >= 0, sprints)
         stands = jnp.where(away, (cover < 0) | busy, stands)
         reload = jnp.where(away, now_reloads, reload)
+        sprints &= ~reload
     # A bot that fires at a lost enemy's place stands still, and fires on there when an enemy shows up for a moment. A
     # throw, the way to cover and the run from a grenade come first.
     suppress_at, swing, lost_enemy = _suppress(
@@ -1823,15 +2046,27 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     target, error = jnp.where(suppresses, -1, target), jnp.where(suppresses[:, None], swing, error)
     # It runs all the way and does nothing else. After that it goes on with its task, at the place of that task.
     task_area = area
-    area, hurry = jnp.where(flees, flee_to, area), jnp.where(flees, 0.0, hurry)
+    area, sprints = jnp.where(flees, flee_to, area), sprints | flees
+    # A dead bot keeps its posture. One that sees an enemy does not sprint, but the way to cover or from a grenade does.
+    runs = away | flees
+    posture = _Posture(
+        jnp.where(live, sprints, state.sprints),
+        jnp.where(live, jnp.where(runs, 0, posture.low), state.low).astype(jnp.int8),
+        jnp.where(runs, -jnp.inf, posture.low_until),
+        posture.silhouette_at,
+    )
+    sprints = posture.sprints
+    hurry = jnp.where(sprints & (~sees | away | flees), 0.0, jnp.inf)
     fires, target = fires & ~flees, jnp.where(flees, -1, target)
     reload = None if reload is None else reload & ~flees
     halt = obs.nav_area if facts.halt is None else facts.halt
     goal = jnp.where(stands & ~flees, halt, jnp.where(area >= 0, area, obs.nav_area))
     fights_in = attack_stance(jnp.where(calm, aim.posture, 0), area, obs.nav_area)
+    stance = jnp.where(sees | follows, fights_in, jnp.where(settled & ~flees, _CROUCH, posture.low))
+    stance = jnp.where(jnp.isneginf(posture.low_until), stance, posture.low)
     orders = TeamOrders(
         move_area=jnp.where(live, goal, -1).astype(jnp.int32),
-        stance=jnp.where(live, jnp.where(sees | follows, fights_in, (settled & ~flees) * _CROUCH), 0).astype(jnp.int32),
+        stance=jnp.where(live, stance, 0).astype(jnp.int32),
         aim_agent=target.astype(jnp.int32),
         fire=fires,
         reload=reload,
@@ -1869,6 +2104,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         arousal=arousal,
         aroused_at=aroused_at,
         fired_at=jnp.where(fires | suppresses, now, state.fired_at),
+        **posture._asdict(),
+        **kept._asdict(),
         look_after=look_after,
         health=facts.health,
         was_alive=obs.alive,

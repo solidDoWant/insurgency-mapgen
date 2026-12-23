@@ -40,6 +40,11 @@ def distance_travelled(xp: Any, fraction: Any, fraction_knots: Any, distance_kno
     return d0 + (d1 - d0) * t
 
 
+def jump_edges(sim_map: SimMap) -> np.ndarray[Any, Any]:
+    """Which edges of the map a player passes only with a jump."""
+    return np.array([e.kind == "jump" for e in sim_map.edges], dtype=bool)
+
+
 class _Geometry:
     """Per-area and per-edge arrays of a simulator map."""
 

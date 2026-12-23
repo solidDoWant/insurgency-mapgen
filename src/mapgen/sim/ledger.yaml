@@ -96,11 +96,11 @@ rows:
     used_by: [level2]
     owner: "#3916"
   - id: move.stock_hurry
-    rule: A stock bot sprints while its goal is far, and runs the rest. It does not fire while it sprints.
+    rule: A stock bot that began to sprint goes on until something else sets its posture. It does not fire while it sprints.
     source: engine
-    value: "It hurries while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`). A bot that investigates also hurries with more than 1440 units of path left; the simulator plays 1400 in a straight line for both. A bot that retakes the point hurries beyond 1500, and one that chases an enemy beyond 2600 units of path (the simulator: in a straight line). A retreat always hurries, but no simulated bot retreats. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
-    implemented_at: [mapgen.sim.jaxstock.HURRY_OVER]
-    engine_check: tests/sim/test_jax_stock.py::test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest
+    value: "It begins while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`); a chase has no distance of its own (`CINSBotPursue::ShouldHurry`). A bot that investigates begins with more than 1440 units of path left, never with less than 180. A bot that retakes the point begins at any distance until it sees its hiding spot; the simulator asks whether the two areas see each other. `CINSBotBody::UpdatePosture` asks every 0.5 s (the simulator: at each decision) and sets nothing when the answer is no, so the sprint goes on, also after a death. It ends with an attack, a reload, the crouch at a hiding spot, and the start of a walk to a place to investigate, a spot of the point or a lost enemy. On such a walk `CINSBotLocomotion::AdjustPosture` sets the run again every 228 ticks (3.56 s) unless the bot still asks for the sprint. This time follows from the two timers that `UpdateMovement` and `Approach` share. A guard's walk is no such walk. On the way to a climb or a jump over a gap `CINSPathFollower::Update` sets the run posture as well: the simulator does so in the area that the walk leaves with a jump. For the low postures see `stock_bot.low_posture`. A retreat always hurries. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots. Known gap: the bots stand too much. 2 scripted attackers against 25 bots, the assault phase, share of the time that they stand, walk up to 100 units/s, run and sprint: contact 0.60, 0.16, 0.08, 0.15 (recorded 0.25, 0.13, 0.29, 0.33), embassy 0.68, 0.21, 0.06, 0.04 (recorded 0.22, 0.14, 0.34, 0.31). The scripted attackers live shorter than the recorded people (a median of 34 and 18 s against 115 and 133) and take no point. The recorded bots stand as little when nobody shot near them for a minute (0.31 and 0.23), so that is not the reason. Two differences are known. The recorded bots walk 1.9 and 2.5 times the shortest way between two stands of 4 s (medians), the simulated ones take the shortest way: by a static read `CINSNextBotPathCost` multiplies the cost of each area by a number from 1 to 101 that depends on the area, the bot and a clock of 10 s, and adds a cost for areas on the way of teammates. But the turns of the recorded bots do not follow such a clock, so this cause is not proven. And the bots at a sharpshooter's spot have 17 to 21% of the bots' time, recorded sharpshooters 5 to 12%."
+    implemented_at: [mapgen.sim.jaxstock._postures]
+    engine_check: tests/sim/test_jax_stock.py::test_a_sprint_goes_on_until_something_ends_it
     parity_case: none
     used_by: [level2]
     owner: "#4381"
@@ -1006,7 +1006,7 @@ rows:
   - id: round.preround
     rule: The game holds the players in place and blocks damage and attacks for a time before the round starts.
     source: engine
-    value: "15 s (`GameSettings.preround_time`), the default of `mp_timer_preround` and `mp_timer_preround_first` in the server library. A server can set other times. The simulated round starts when this time is over, with its whole clock left, and the spawn protection (`round.spawn_protection`) and the first draw of a gun (`w17.racking`) count the wait. Static read: `CINSWeapon::DefaultDeploy` starts its timers at the spawn and asks for no state of the round, so at the start a gun is racked unless its rack takes longer than the wait. Leaving the wait out changes nothing else in the round. Static read, quite sure: `CINSPlayer::IsMoveFrozen` holds every player (`CanPlayerMovePreRound` is false in checkpoint), `CINSRules::FPlayerCanTakeDamage` lets nobody be hurt, and `CINSWeapon::GetDesiredIdleState` lets no gun fire and no grenade be primed until the round runs. Not read: what else a player can do in the wait (turn its view, change its stance or its kit). None of it moves or hurts anyone."
+    value: "15 s (`GameSettings.preround_time`), the default of `mp_timer_preround` and `mp_timer_preround_first` in the server library. A server can set other times. The simulated round starts when this time is over, with its whole clock left, and the spawn protection (`round.spawn_protection`) and the first draw of a gun (`w17.racking`) count the wait. Static read: `CINSWeapon::DefaultDeploy` starts its timers at the spawn and asks for no state of the round, so at the start a gun is racked unless its rack takes longer than the wait. The game's bots think in the wait too: by its end most of them have chosen a spawn point to guard, so they set off as the round begins (`mapgen.sim.jaxstock.CHOSE_IN_FREEZE`; recorded on two maps, 68% and 70% of them left within 3 s and 50% after a later spawn). Leaving the wait out changes nothing else in the round. Static read, quite sure: `CINSPlayer::IsMoveFrozen` holds every player (`CanPlayerMovePreRound` is false in checkpoint), `CINSRules::FPlayerCanTakeDamage` lets nobody be hurt, and `CINSWeapon::GetDesiredIdleState` lets no gun fire and no grenade be primed until the round runs. Not read: what else a player can do in the wait (turn its view, change its stance or its kit). None of it moves or hurts anyone."
     implemented_at: [mapgen.sim.jaxprotection.JaxSpawnProtection]
     engine_check: tests/sim/test_spawn_protection.py::test_a_round_starts_when_the_wait_before_it_is_over
     parity_case: spawn_protection
@@ -1631,14 +1631,23 @@ rows:
     used_by: [level2]
     owner: "#4255"
   - id: stock_bot.hearing
-    rule: "A stock bot out of combat goes to look at a shot, at an enemy's weapon light or laser, at footsteps and at the place where a teammate died. A silencer cuts the range of a shot. A bot that is hit knows the shooter."
+    rule: "A stock bot out of combat goes to look at a shot, at an enemy's weapon light or laser, at footsteps, at the place where it lost an enemy and at the one where a teammate died. A silencer cuts the range of a shot. A bot that is hit knows the shooter."
     source: engine
-    value: "The pairs are the game's default and our servers' value: training draws between them for each round, the exam plays our servers'. `ins_bot_silenced_weapon_sound_reduction` 0.35, 0.65, `ins_bot_friendly_death_hearing_distance` 100, 200. A shot draws the bot with 90% when the shooter is in its view cone with a clear line. If not, with 75% when the line is clear and the bot has no other place to look at. If not, with 67% within 1,000 units. After the first two it reacts to no shot for 5 s, after the third for 10 s. A draw that fails starts no wait, so each further shot of a burst draws again (static read of `CINSBotInvestigationMonitor::OnWeaponFired`). The 75% case has one more condition that was not read. The clear line is that of the nav areas. Of several shots in one step only the nearest one draws. Not played: a bullet that passes within 100 units (`sound.bullet_passes`), and the sound of a grenade within 3,000 units. Footsteps: 800 units at a full run, and only the first bot in range, in the order of the players, hears each walker (static read of `CINSPlayer::PostThink`). A death: 50%. A hit within 1,500 units."
+    value: "The pairs are the game's default and our servers' value: training draws between them for each round, the exam plays our servers'. `ins_bot_silenced_weapon_sound_reduction` 0.35, 0.65, `ins_bot_friendly_death_hearing_distance` 100, 200. A shot draws the bot with 90% when the shooter is in its view cone with a clear line. If not, with 75% when the line is clear and the bot has no place to look at. If not, with 67% within 1,000 units. After the first two it reacts to no shot for 5 s, after the third for 10 s. A draw that fails starts no wait, so each further shot of a burst draws again (static read of `CINSBotInvestigationMonitor::OnWeaponFired`). The 75% case has one more condition that was not read. The clear line is that of the nav areas. Of several shots in one step only the nearest one draws. Not played: a bullet that passes within 100 units (`sound.bullet_passes`), and the sound of a grenade within 3,000 units. Footsteps: 800 units at a full run, and only the first bot in range, in the order of the players, hears each walker (static read of `CINSPlayer::PostThink`). A death: 50%. A hit within 1,500 units."
     implemented_at: [mapgen.sim.jaxstock._alerted]
     engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4376"
+  - id: stock_bot.places
+    rule: "A stock bot keeps up to 10 places to look at. It goes to the most important one first, to the nearest of equal ones, and then to the next."
+    source: engine
+    value: "Static read of the server library (`CINSNextBot::AddInvestigation`, `SortAndRemoveInvestigations`, `CINSBotInvestigate`). The order: an attacker in a counterattack, footsteps, a weapon light, the place where it lost an enemy, a teammate's death, a shot, the contested point. A place in the area of a listed one or within 120 units of it does not count. One that is over 10 s old or within 36 units goes when another one comes up or when the bot is through with one. An enemy ends the walk to the first place; the others wait until the fight is over. A shot is no reason while the bot fired in the last 5 s. Footsteps with a clear line only turn its head, unless it fired in that time. The middle of the area stands for the place. Not played: one death in five sends the bot to the killer instead."
+    implemented_at: [mapgen.sim.jaxstock._listed]
+    engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
+    parity_case: none
+    used_by: [level2]
+    owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4381"
   - id: stock_bot.look
     rule: "A stock bot that sees no enemy turns its head to one it just lost, to who hit it, and to a shot or footsteps with a clear line."
     source: engine
@@ -1748,6 +1757,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
+  - id: stock_bot.low_posture
+    rule: "An excited or suppressed stock bot goes crouched or prone to a place that it investigates. One in the light that catches sight of a still enemy in the dark near by goes down."
+    source: engine
+    value: "At each moment when a walk sets the run again (see `move.stock_hurry`), a walk to a place to investigate sets a crouch instead while the whole part of the arousal is over 5 or the bot is suppressed, and prone from 8 on. It stays until something else sets a posture. The walks to the point and to a lost enemy have movement types without this rule. Silhouettes (`CINSBotTacticalMonitor::CheckPosture`, at most every 10 s, only for a bot that stands and does not hurry): from an area with light over 0.70, an enemy within 1,200 units that stands in light under 0.40 and moves at up to 50 units/s is a dark one. The bot goes prone for 5 to 10 s in 41% of the cases, else it crouches for 5 to 8 s, and no attack replaces that posture. For all other silhouettes the priority of the posture is 5. The attack that begins at the same moment sets its own with 7, so these are not played. All of this is a static read of the server library. Not built: the posture of an attack also stays after it in the game; in the simulator the bot stands up."
+    implemented_at: [mapgen.sim.jaxstock._postures]
+    engine_check: tests/sim/test_jax_stock.py::test_the_low_postures_go_by_the_numbers_read_from_the_server_library
+    parity_case: none
+    used_by: [level2]
+    owner: "#4381"
   - id: stock_bot.difficulty
     rule: "The difficulty of the game's bots scales their aim error, attack delay and time to recognise."
     source: engine

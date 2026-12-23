@@ -5884,6 +5884,60 @@
       "note": "gearDefinition_t::ComputeDamageModification and CTheaterPlayerSettings::ComputeDamageModification are called only from CINSPlayer::TraceAttack (0x69ac60, 0x69ae10), the trace path of bullets. CINSRules::RadiusDamage (0x231060) deals blast damage through CBaseEntity::TakeDamage (0x2316c8), which does not pass through the hit-group factors. The game multiplies blast damage by the explosive_damage_frac of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there and armour changes nothing. The stock checkpoint theater sets it, through default_gear_test: light armour 0.75, heavy armour 0.5."
     },
     {
+      "name": "stock_bot.low_posture",
+      "expected": {
+        "crouch_above_arousal": 5,
+        "prone_from_arousal": 8,
+        "silhouette_every": 10.0,
+        "silhouette_close": 1200.0,
+        "light_low": 0.4,
+        "light_medium": 0.7,
+        "still_speed": 50.0,
+        "dark_prone_over": 0.8,
+        "dark_prone_seconds": [
+          5.0,
+          10.0
+        ],
+        "dark_crouch_seconds": [
+          5.0,
+          8.0
+        ]
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x74ef30",
+        "0x74f7b0",
+        "0x7316a0",
+        "0x732058",
+        "0x759420",
+        "0x7475e0",
+        "0x6e3189"
+      ],
+      "note": "GetDesiredPostureForRequest: only movement type 2 asks for the arousal; Investigate moves with it, CaptureCP with 6, Pursue with 9. CheckPosture sets posture 1 or 6 at priority 7 for silhouette type 0 within bot_silhouette_range_close, and 2 or 6 at priority 5 in the other cases. SetPosture replaces an unexpired posture only with a higher priority; the attacks set theirs with 7. The path follower sets posture 7 while its goal segment is of type 2 (climb) or 3 (jump over a gap)."
+    },
+    {
+      "name": "move.stock_hurry",
+      "expected": {
+        "straight": 1400.0,
+        "investigate_path": 1440.0,
+        "investigate_calm": 180.0,
+        "run_again_ticks": 228
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x7269c0",
+        "0x713410",
+        "0x702d00",
+        "0x71a230",
+        "0x747820",
+        "0x74dd5c",
+        "0x74f7b0",
+        "0x74fdf9",
+        "0x7507e2"
+      ],
+      "note": "The ShouldHurry of the checkpoint action, of Investigate, CaptureCP and Pursue. CINSBotBody::UpdatePosture sets posture 13 for 0.6 s at priority 4 on YES and nothing else; an expired posture stays. UpdateMovement sets 12 when it starts a movement request. Approach calls AdjustPosture, which sets 12 at priority 3 for a request, when the timer at 0x4968 is over, and sets it to 0.5 s; UpdateMovement sets the same timer to 1 s when it finds it over, after it has followed the path, which it does every 0.05 s. At 64 ticks a second that is 33 ticks and then 65 until the end falls on every 4th tick: 33 + 3 x 65."
+    },
+    {
       "name": "melee.swing_sweep_seconds",
       "expected": [
         0.1,
@@ -6877,6 +6931,34 @@
       "source": "server_library",
       "key": "CINSNextBot",
       "note": "The part of ins_bot_enemy_seen_notify_distance within which a teammate out of the speaker's sight learns of an enemy, and the seconds without news after which a bot forgets one."
+    },
+    {
+      "name": "stock_bot.places",
+      "expected": {
+        "most": 10,
+        "apart": 120.0,
+        "seconds": 10.0,
+        "done_within": 36.0,
+        "ranks": {
+          "hunt": 7,
+          "footsteps": 6,
+          "light": 5,
+          "lost_enemy": 4,
+          "death": 3,
+          "shot": 2,
+          "point": 0
+        }
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x73ba60",
+        "0x73a130",
+        "0x733030",
+        "0x713330",
+        "0x713960",
+        "0x72ff10"
+      ],
+      "note": "CINSNextBot::AddInvestigation, SortAndRemoveInvestigations and InvestigationDistanceSort: the list of the places a bot investigates. A new one in the area of a listed one or within 120 units of one is left out. The list is sorted by priority, then by the straight distance to the bot, and tidied (over 10 s old, within 36 units, more than 10) when a place comes up and when an investigation ends (CINSBotInvestigate::OnEnd, which drops the first one). CINSBotInvestigate::Update walks to the first one."
     },
     {
       "name": "suppression.blast.amount_blast_flag",

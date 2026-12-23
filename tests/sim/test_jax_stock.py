@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,7 @@ from mapgen.sim import (
     weapon_stats,
 )
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.areageometry import jump_edges
 from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_ATTACK_RANGES, BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
@@ -39,10 +41,15 @@ from mapgen.sim.jaxbatch import (
     agent_squared_distances,
     clear_loop_cache,
     loop_traces,
+    walk_units,
 )
 from mapgen.sim.jaxstock import (
+    CALM_PATH,
     CHASE_AFTER,
     COMBAT,
+    DARK_CROUCH,
+    DARK_PRONE,
+    DARK_PRONE_OVER,
     FIT_PARAMETERS,
     FORGET,
     GUARD,
@@ -51,17 +58,24 @@ from mapgen.sim.jaxstock import (
     HOLD_LEAVES,
     HOLD_SLOT,
     HUNT_FROM,
-    HURRY_CHASE,
     HURRY_OVER,
-    HURRY_RETAKE,
+    HURRY_PATH,
     IDLE,
     IDLE_SLOT,
     LEAVE_GUARD,
+    LIGHT_LOW,
+    LIGHT_MEDIUM,
     LOOK,
+    LOW_OVER,
     POSTURE_AGAIN,
     POSTURES,
+    PRONE_FROM,
     REACH,
     RETAKE,
+    RUN_AGAIN,
+    SILHOUETTE_CLOSE,
+    SILHOUETTE_EVERY,
+    STILL_SPEED,
     STOCK_CVARS,
     STOCK_SETTINGS,
     VOICE_SECONDS,
@@ -152,6 +166,7 @@ class _Bots:
         self.key = jax.random.key(seed)
         self.nav = list(nav)
         self.shot = (-np.inf, -1)
+        self.own_shot = -np.inf
 
     def call(
         self,
@@ -171,6 +186,7 @@ class _Bots:
         counterattack: bool = False,
         moved: float = 0.0,
         light: float = 1.0,
+        target_light: float | None = None,
         suppression: float | None = None,
         lit_by: tuple[int, ...] = (),
         flashed: tuple[int, ...] = (),
@@ -188,6 +204,8 @@ class _Bots:
         crouched: tuple[int, ...] = (),
         attacks: str | None = None,
         respawned: tuple[int, ...] = (),
+        path_left: float | None = None,
+        leaps: bool = False,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -203,14 +221,14 @@ class _Bots:
             agent_eyes=jnp.asarray(positions + np.array([0.0, 0.0, 64.0], np.float32)),
             agent_area=jnp.asarray([attacker, *self.nav], jnp.int32),
             health=jnp.asarray(health, jnp.float32),
-            shot_time=jnp.asarray([self.shot[0], -np.inf, -np.inf, -np.inf], jnp.float32),
+            shot_time=jnp.asarray([self.shot[0], *[self.own_shot] * 3], jnp.float32),
             shot_target=jnp.asarray([self.shot[1], -1, -1, -1], jnp.int32),
             gun_range=jnp.full(4, gun, jnp.float32),
             gun_silenced=jnp.full(4, silenced),
             agent_ahead=jnp.full((3, 4), ahead),
             agent_open=jnp.full((3, 4), open_line),
             sees_teammate=jnp.full((3, 3), mates) & ~jnp.eye(3, dtype=bool),
-            agent_light=jnp.full(4, light),
+            agent_light=jnp.full(4, light).at[ATTACKER].set(light if target_light is None else target_light),
             agent_stance=jnp.asarray([0, *(int(p in crouched) for p in range(3))], jnp.int32),
             agent_body=jnp.full(4, jnp.nan, jnp.float32),
             lit_time=jnp.asarray([time if p in lit_by else -1.0 for p in range(3)], jnp.float32),
@@ -224,6 +242,8 @@ class _Bots:
             halt=None if halt is None else jnp.full(3, halt, jnp.int32),
             view=None if view is None else jnp.tile(jnp.asarray(view, jnp.float32), (3, 1)),
             aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
+            path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
+            leaps=jnp.full(3, leaps),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
         )
         obs = TeamObservations(
@@ -266,6 +286,22 @@ class _Bots:
     @property
     def mode(self) -> list[int]:
         return [int(m) for m in self.state.mode]
+
+    def list_places(self, *places: tuple[int, int, float]) -> None:
+        """Gives every bot these places to look at: the area, the rank and when it is out of date."""
+        for name, column in zip(("places", "place_ranks", "place_until"), zip(*places, strict=True), strict=True):
+            before = getattr(self.state, name)
+            row = before.at[:, : len(places)].set(jnp.asarray(column, before.dtype))
+            self.state = self.state._replace(**{name: row})
+
+    def forget_places(self) -> None:
+        """Empties the lists. An attacker in area 6 stands in the zone of area 5, so the bots begin with that one."""
+        self.state = self.state._replace(places=jnp.full_like(self.state.places, -1))
+
+    @property
+    def listed(self) -> list[int]:
+        """The places the first bot is to look at, the first one first."""
+        return [int(a) for a in self.state.places[0] if a >= 0]
 
 
 # A time in a slot of `idle_draw` in which bots 1, 2 and 3 all stand still, and one in which bot 1 guards.
@@ -340,6 +376,21 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "middle": j.AROUSAL_MIDDLE,
         },
         "guard": {"seconds": list(GUARD_SECONDS), "leave": list(LEAVE_GUARD)},
+        "places": {
+            "most": j.PLACES,
+            "apart": j.PLACE_APART,
+            "seconds": j.PLACE_FOR,
+            "done_within": j.PLACE_DONE,
+            "ranks": {
+                "hunt": j.HUNT_RANK,
+                "footsteps": j.STEP_RANK,
+                "light": j.LIGHT_RANK,
+                "lost_enemy": j.LOST_RANK,
+                "death": j.DEATH_RANK,
+                "shot": j.SHOT_RANK,
+                "point": j.POINT_RANK,
+            },
+        },
         "hold": {
             "class": j.HOLDER,
             "reach": j.SPOT_REACH,
@@ -389,6 +440,22 @@ def test_a_third_of_the_idle_slots_send_a_bot_to_guard_a_spawn_point() -> None:
     assert 0.31 < share < 0.36
     # One draw holds for the whole slot.
     assert float(idle_draw(jnp.int32(3), jnp.float32(8.0))) == float(idle_draw(jnp.int32(3), jnp.float32(11.9)))
+
+
+def test_most_bots_set_off_as_the_round_begins_because_they_chose_a_place_in_the_freeze_before() -> None:
+    def leave(time: float) -> float:
+        found = []
+        for seed in range(30):
+            bots = _Bots(_hold_map(), seed, nav=(3, 3, 3))
+            bots.call(time)
+            found += [m == GUARD for m in bots.mode]
+        return float(np.mean(found))
+
+    # Four slots of 4 s, a third of them each. In the game 68% and 70% on two maps had left their spawn after 3 s.
+    slots = float(np.mean([idle_draw(jnp.int32(p), jnp.float32(0.1)) < 0.5 for p in DEFENDERS]))
+    assert leave(0.1) == pytest.approx(slots + (1.0 - slots) * 0.78, abs=0.12)
+    # A bot that comes later begins with the slot it is in.
+    assert leave(QUIET) == 0.0
 
 
 def test_a_bot_with_nothing_to_do_stands_still_and_then_guards_a_spawn_point_for_5_to_15_seconds() -> None:
@@ -699,6 +766,7 @@ def test_a_guard_that_crouches_at_its_post_stands_up_to_run_from_a_grenade() -> 
     bots.call(QUIET)
     post = {"mode": jnp.full(3, GUARD, jnp.int32), "area": jnp.full(3, 2, jnp.int32)}
     bots.state = bots.state._replace(**post, leave_at=jnp.full(3, 1e6, jnp.float32))
+    bots.forget_places()
     assert int(bots.call(QUIET + 0.1).stance[0]) == STANCES.index("crouch")
     for step in range(10):
         orders = bots.call(QUIET + 0.2 + step / 10, danger=(True, 0.5))
@@ -976,12 +1044,92 @@ def test_a_bot_that_is_hit_knows_who_shot_it() -> None:
 
 
 def test_a_running_enemy_is_heard_and_a_still_one_is_not() -> None:
+    # From 600 units away. The place is the area of the enemy: a bot that stands in it has nowhere to go.
     for moved, heard in ((200.0, True), (0.0, False)):
         bots = _Bots(_hold_map(zone=(5,)), nav=(2, 3, 4))
-        bots.call(QUIET, attacker=2)
-        orders = bots.call(QUIET + 1.0, attacker=2, moved=moved)
+        bots.call(QUIET, attacker=1, moved=400.0)
+        orders = bots.call(QUIET + 1.0, attacker=1, moved=400.0 + moved)
         assert (bots.mode[0] == LOOK) is heard
-        assert int(orders.move_area[0]) == 2
+        assert int(orders.move_area[0]) == (1 if heard else 2)
+
+
+def test_a_bot_turns_to_footsteps_with_a_clear_line_and_goes_there_only_in_combat() -> None:
+    for own_shot, goes in ((-np.inf, False), (QUIET, True)):
+        bots = _Bots(_hold_map(zone=(5,)), nav=(2, 3, 4))
+        bots.call(QUIET, attacker=1, moved=400.0)
+        bots.own_shot = own_shot
+        bots.call(QUIET + 1.0, attacker=1, moved=600.0, open_line=True)
+        assert (bots.mode[0] == LOOK) is goes
+
+
+def test_a_bot_goes_to_the_highest_rank_first_and_to_the_nearest_of_equal_ones() -> None:
+    fresh = QUIET + 9.0
+    # The bot stands in area 3. A light in area 4 comes up: footsteps go first, then the light, then the nearer shot.
+    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots.call(QUIET, attacker=4)
+    bots.list_places((1, jaxstock.SHOT_RANK, fresh), (2, jaxstock.SHOT_RANK, fresh), (5, jaxstock.STEP_RANK, fresh))
+    bots.call(QUIET + 0.1, attacker=4, lit_by=(0,))
+    assert bots.listed == [5, 4, 2, 1]
+    # It takes one after the other, each at once when it is through with the one before.
+    for k, at in enumerate((5, 4, 2), start=2):
+        assert (bots.mode[0], int(bots.state.area[0])) == (LOOK, at)
+        bots.nav[0] = at
+        bots.call(QUIET + k / 10, attacker=4)
+    assert bots.listed == [1]
+    bots.nav[0] = 1
+    bots.call(QUIET + 0.6, attacker=4)
+    assert (bots.mode[0], bots.listed) == (IDLE, [])
+
+
+def test_a_shot_does_not_call_a_bot_off_the_footsteps_it_follows() -> None:
+    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots.call(QUIET, attacker=2)
+    bots.list_places((1, jaxstock.STEP_RANK, QUIET + 9.0))
+    bots.call(QUIET + 0.1, attacker=2)
+    for k in range(2, 30):
+        bots.call(QUIET + k / 10, attacker=2, fires_at=1, ahead=True, open_line=True)
+        assert bots.state.area[0] == 1
+    assert bots.listed == [1, 2]
+
+
+def test_a_listed_place_goes_when_it_is_old_or_near_but_only_once_another_event_tidies_the_list() -> None:
+    def left(*, lit: int | None, until: float = 9.0, listed: int = 1) -> list[int]:
+        bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+        bots.call(QUIET)
+        bots.list_places((5, jaxstock.STEP_RANK, QUIET + 9.0), (listed, jaxstock.SHOT_RANK, QUIET + until))
+        bots.call(QUIET + 0.1, attacker=lit or 6, lit_by=() if lit is None else (0,))
+        return bots.listed
+
+    assert left(lit=None, until=0.0) == [5, 1]
+    assert left(lit=4, until=0.0) == [5, 4]
+    assert left(lit=4) == [5, 4, 1]
+    assert left(lit=4, listed=3) == [5, 4]
+    # A place that is listed already, or lies within 120 units of one, does not count: area 6 is a unit from area 5.
+    assert left(lit=5) == left(lit=6) == [5, 1]
+
+
+def test_the_list_holds_ten_places_and_drops_the_last_one() -> None:
+    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots.call(QUIET)
+    bots.list_places(*((1, jaxstock.SHOT_RANK, QUIET + 9.0) for _ in range(jaxstock.PLACES)))
+    bots.call(QUIET + 0.1, attacker=4, lit_by=(0,))
+    assert bots.listed == [4, *[1] * (jaxstock.PLACES - 1)]
+
+
+def test_a_bot_that_loses_an_enemy_goes_on_with_its_places_after_the_fight() -> None:
+    bots = _Bots(_hold_map(zone=(1,)), nav=(3, 3, 3), recognise=0.0)
+    bots.call(QUIET)
+    bots.list_places((1, jaxstock.STEP_RANK, QUIET + 9.0), (2, jaxstock.SHOT_RANK, QUIET + 9.0))
+    bots.call(QUIET + 0.1)
+    # The sight of the enemy ends the walk to the first place, and the place where it lost them goes on the list.
+    bots.call(QUIET + 0.2, attacker=4, seen_by=(0,))
+    assert (bots.mode[0], bots.listed) == (COMBAT, [2])
+    bots.call(QUIET + 0.3, attacker=4)
+    assert (bots.mode[0], bots.listed) == (COMBAT, [4, 2])
+    # Once it knows of nobody any more it looks at those.
+    bots.state = bots.state._replace(known_at=jnp.full((3, 4), -jnp.inf))
+    bots.call(QUIET + 0.4)
+    assert (bots.mode[0], int(bots.state.area[0])) == (LOOK, 4)
 
 
 def test_half_of_the_deaths_a_bot_sees_draw_it_to_the_place() -> None:
@@ -1690,7 +1838,7 @@ def _long_map() -> SimMap:
     )
 
 
-def test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest() -> None:
+def test_a_stock_bot_sprints_on_past_1400_units_until_its_walk_sets_the_run_again() -> None:
     # An attacker in the zone calls the bot there.
     agents = [AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((1,),))]
     policies = stock_policies(_long_map(), attackers=ATTACK, defenders=DEFEND)
@@ -1700,25 +1848,235 @@ def test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest
         batch.step()
         places.append(float(np.asarray(batch.positions)[0, 1, 0]))
     speeds, left = np.diff(places) / TICK, 2500.0 - np.asarray(places[:-1])
-    # The first decisions and the step across the limit are neither.
-    far, near = left[5:] > 1400.0 + 30.0, (left[5:] < 1400.0) & (left[5:] > 30.0)
-    assert far.sum() > 20
-    assert near.sum() > 50
-    np.testing.assert_allclose(speeds[5:][far], SPRINT_SPEED, rtol=1e-3)
-    np.testing.assert_allclose(speeds[5:][near], RUN_SPEED, rtol=1e-3)
+    # The first decisions and the step across the change are neither.
+    times = np.arange(1, 150) * TICK
+    asks = left > HURRY_PATH
+    ends = next(t for k in range(1, 20) if (t := (k - 0.618034) * RUN_AGAIN) > times[asks][-1] + 0.5)
+    fast, slow = (times > 0.6) & (times < ends - 0.2), (times > ends + 0.6) & (left > 30.0)
+    assert (fast & ~asks).sum() > 3
+    assert slow.sum() > 10
+    np.testing.assert_allclose(speeds[fast], SPRINT_SPEED, rtol=1e-3)
+    np.testing.assert_allclose(speeds[slow], RUN_SPEED, rtol=1e-3)
 
 
-def test_a_stock_bot_sprints_from_the_distance_of_its_task_and_never_in_sight_of_an_attacker() -> None:
+# Two times with no moment between them at which a walk sets the run again, for any of the three bots.
+def _calm_pair() -> tuple[float, float]:
+    def slot(t: float) -> list[int]:
+        return [int(np.floor(t / RUN_AGAIN + p * 0.618034)) for p in DEFENDERS]
+
+    return next((t, t + 0.3) for k in range(500) if slot((t := QUIET + k / 10) - 0.05) == slot(t + 0.35))
+
+
+def _on_the_way(mode: int, area: int, *, sprints: bool, nav: int = 2, **facts: Any) -> tuple[bool, bool]:
+    """Whether the first bot, on its way to `area`, sprints at the next decision, and whether it keeps the sprint."""
+    before, now = _calm_pair()
+    now = facts.pop("now", now)
+    bots = _Bots(_hold_map(zone=(1, 5), hidden=facts.pop("hidden", None)), nav=(nav, 3, 4))
+    bots.call(before, counterattack=facts.get("counterattack", False))
+    bots.state = bots.state._replace(
+        mode=jnp.full(3, mode, jnp.int32), area=jnp.full(3, area, jnp.int32), sprints=jnp.full(3, sprints)
+    )
+    bots.forget_places()
+    if mode == LOOK:
+        bots.list_places((area, jaxstock.SHOT_RANK, now + 9.0))
+    orders = bots.call(now, **facts)
+    return float(orders.hurry_over[0]) == 0.0, bool(bots.state.sprints[0])
+
+
+def test_a_sprint_goes_on_until_something_ends_it() -> None:
+    assert CENTRES[2] - CENTRES[1] < HURRY_OVER
+    # Nothing asks for a sprint 1000 units from the goal: each task only goes on with one.
+    for mode in (GUARD, LOOK):
+        assert _on_the_way(mode, 1, sprints=True) == (True, True)
+        assert _on_the_way(mode, 1, sprints=False) == (False, False)
+    # An enemy it recognises, and a reload.
+    seen: dict[str, Any] = {"attacker": 4, "seen_by": (0,), "open_line": True, "ahead": True}
+    assert _on_the_way(GUARD, 1, sprints=True, **seen)[0] is False
+    assert _on_the_way(GUARD, 1, sprints=True, rounds=20.0, reloading=True) == (False, False)
+    # The crouch at a hiding spot of the point, but not a guard's place.
+    assert _on_the_way(RETAKE, 2, sprints=True, counterattack=True) == (False, False)
+    assert _on_the_way(GUARD, 2, sprints=True)[1] is True
+
+
+def test_a_walk_to_a_place_to_look_at_sets_the_run_again_and_a_guards_walk_does_not() -> None:
+    before, _ = _calm_pair()
+    later = before + RUN_AGAIN
+    assert _on_the_way(LOOK, 1, sprints=True, now=later) == (False, False)
+    assert _on_the_way(GUARD, 1, sprints=True, now=later) == (True, True)
+    # A new walk begins with a run.
     bots = _Bots(_hold_map())
-    orders = bots.call(QUIET, seen_by=(2,))
-    assert orders.hurry_over.tolist() == [HURRY_OVER, HURRY_OVER, np.inf]
-    orders = bots.call(QUIET + CHASE_AFTER + 0.1)
-    assert bots.mode[2] == COMBAT
-    assert float(orders.hurry_over[2]) == HURRY_CHASE
-    bots = _Bots(_hold_map())
-    orders = bots.call(QUIET, counterattack=True)
+    bots.state = bots.state._replace(sprints=jnp.ones(3, jnp.bool_))
+    bots.call(QUIET, counterattack=True)
     assert bots.mode == [RETAKE] * 3
-    assert orders.hurry_over.tolist() == [HURRY_RETAKE] * 3
+    assert [bool(s) for s in bots.state.sprints] == [False, True, True]
+
+
+def test_a_climb_or_a_jump_over_a_gap_ends_a_sprint() -> None:
+    for mode in (GUARD, LOOK):
+        assert _on_the_way(mode, 1, sprints=True, leaps=True) == (False, False)
+    # Unless the bot still asks for it.
+    assert _on_the_way(LOOK, 1, sprints=True, leaps=True, path_left=HURRY_PATH + 1) == (True, True)
+
+
+def test_the_batch_tells_a_stock_bot_that_its_walk_goes_on_with_a_jump() -> None:
+    sim = _shortcut_map(stock_bots=True)
+    jumps = tuple(replace(e, kind="jump") if (e.source, e.target) == (2, 3) else e for e in sim.edges)
+    links = jump_edges(replace(sim, edges=jumps))
+    edge = np.array([[0, 2, -1, -1]])  # the walk of row 0: from the first area by edge 0, from the second by edge 2
+    assert links.nonzero()[0].tolist() == [2]
+    batch: Any = SimpleNamespace(_jump=jnp.asarray(links), next_edge=lambda walk, area: jnp.asarray(edge)[walk, area])
+    core = {"walk": jnp.asarray([0, 0, 0, -1]), "area_index": jnp.asarray([0, 1, 2, 1])}
+    assert JaxPolicies._leaps(batch, core).tolist() == [False, True, False, False]
+
+
+def _low(mode: int, *, later: bool = True, low: int = 0, arousal: float = 0.0, **facts: Any) -> tuple[int, int]:
+    """The stance of the first bot on its way to area 1, at a moment when a walk sets its posture again (`later`) or
+    before one, and the low posture it keeps."""
+    before, now = _calm_pair()
+    bots = _Bots(_hold_map(zone=(1, 5)), recognise=0.0)
+    bots.call(before)
+    bots.state = bots.state._replace(
+        mode=jnp.full(3, mode, jnp.int32),
+        area=jnp.full(3, 1, jnp.int32),
+        low=jnp.full(3, low, jnp.int8),
+        arousal=jnp.full(3, arousal, jnp.float32),
+    )
+    bots.forget_places()
+    if mode == LOOK:
+        bots.list_places((1, jaxstock.SHOT_RANK, now + 9.0))
+    orders = bots.call(before + RUN_AGAIN if later else now, **facts)
+    return int(orders.stance[0]), int(bots.state.low[0])
+
+
+def test_an_excited_bot_goes_crouched_or_prone_to_a_place_that_it_investigates() -> None:
+    crouch, prone = STANCES.index("crouch"), STANCES.index("prone")
+    # The game takes the whole part of the level.
+    steps = ((LOW_OVER + 0.9, 0), (LOW_OVER + 1.0, crouch), (PRONE_FROM - 0.1, crouch), (PRONE_FROM, prone))
+    for arousal, stance in steps:
+        assert _low(LOOK, arousal=arousal) == (stance, stance)
+        # A guard's walk is no such walk, and nothing changes between two of these moments.
+        assert _low(GUARD, arousal=arousal) == (0, 0)
+        assert _low(LOOK, arousal=arousal, later=False) == (0, 0)
+    assert _low(LOOK, suppression=40.0) == (crouch, crouch)
+    # One that asks for a sprint does so.
+    assert _low(LOOK, arousal=6.0, path_left=HURRY_PATH + 1) == (0, 0)
+
+
+def test_a_low_posture_stays_until_something_else_sets_one() -> None:
+    crouch = STANCES.index("crouch")
+    assert _low(LOOK, low=crouch, later=False) == (crouch, crouch)
+    assert _low(GUARD, low=crouch) == (crouch, crouch)
+    # The bot has calmed down, and its walk sets the run again.
+    assert _low(LOOK, low=crouch) == (0, 0)
+    assert _low(LOOK, low=crouch, later=False, leaps=True) == (0, 0)
+    # An attack on an enemy it recognised takes its own posture.
+    assert _low(LOOK, low=crouch, later=False, attacker=4, seen_by=(0,))[1] == 0
+
+
+def _sights(
+    moved: float = 0.0, start: float = 0.0, sprints: bool = False, asked: float = -np.inf, **sight: Any
+) -> tuple[list[int], list[float]]:
+    """The low posture of each bot, 1000 units or more from an enemy it recognises at once, and for how long."""
+    bots = _Bots(_hold_map(), nav=(2, 2, 2), recognise=0.0)
+    bots.call(QUIET, attacker=3, moved=start)
+    bots.state = bots.state._replace(sprints=jnp.full(3, sprints), silhouette_at=jnp.full(3, asked, jnp.float32))
+    now = QUIET + 0.5
+    orders = bots.call(now, attacker=3, moved=moved, seen_by=(0, 1, 2), **sight)
+    held = np.asarray(bots.state.low_until)
+    low = [int(v) for v in np.where(np.isfinite(held), np.asarray(bots.state.low), 0)]
+    if any(low):
+        assert orders.stance.tolist() == low
+        # No attack replaces it before its time is over.
+        assert bots.call(now + 4.9, attacker=3, seen_by=(0, 1, 2), **sight).stance.tolist() == low
+        assert bots.call(now + 10.1, attacker=3, seen_by=(0, 1, 2), **sight) is not None
+        assert np.isneginf(np.asarray(bots.state.low_until)).all()
+    return low, [float(v) for v in held - now]
+
+
+def test_a_bot_goes_down_for_a_still_enemy_in_the_dark_that_it_sees_from_the_light() -> None:
+    assert CENTRES[3] - CENTRES[2] < SILHOUETTE_CLOSE
+    dark: dict[str, Any] = {"light": LIGHT_MEDIUM + 0.1, "target_light": LIGHT_LOW - 0.1}
+    low, seconds = _sights(**dark)
+    drawn = np.asarray(jaxstock.idle_draw(jnp.asarray(DEFENDERS), jnp.float32(QUIET + 0.5), 1.0)) > DARK_PRONE_OVER
+    assert low == [STANCES.index("prone") if p else STANCES.index("crouch") for p in drawn]
+    for p, s in zip(drawn, seconds, strict=True):
+        least, most = DARK_PRONE if p else DARK_CROUCH
+        assert least - 1e-3 <= s <= most + 1e-3
+    # Every other silhouette, a bot that sprints, and one that asked a moment ago.
+    nothing = [0, 0, 0]
+    assert _sights(light=LIGHT_MEDIUM - 0.1, target_light=LIGHT_LOW - 0.1)[0] == nothing
+    assert _sights(light=1.0, target_light=LIGHT_LOW + 0.1)[0] == nothing
+    assert _sights(moved=0.5 * STILL_SPEED + 5.0, **dark)[0] == nothing
+    beyond = SILHOUETTE_CLOSE - 990.0
+    assert _sights(start=beyond, moved=beyond, **dark)[0] == nothing
+    assert _sights(sprints=True, **dark)[0] == nothing
+    assert _sights(asked=QUIET + SILHOUETTE_EVERY, **dark)[0] == nothing
+
+
+def test_a_bot_that_investigates_begins_to_sprint_by_the_length_of_its_path() -> None:
+    for path, sprints in ((HURRY_PATH + 1, True), (HURRY_PATH - 1, False)):
+        assert _on_the_way(LOOK, 1, sprints=False, path_left=path) == (sprints, sprints)
+        # A guard goes by the straight line alone.
+        assert _on_the_way(GUARD, 1, sprints=False, path_left=path) == (False, False)
+    # 2000 units in a straight line are enough, unless the path says that it is there.
+    assert _on_the_way(LOOK, 1, sprints=False, nav=3, path_left=CALM_PATH + 1) == (True, True)
+    assert _on_the_way(LOOK, 1, sprints=False, nav=3, path_left=CALM_PATH - 1) == (False, False)
+
+
+def test_a_bot_that_retakes_the_point_sprints_until_it_sees_its_hiding_spot() -> None:
+    assert _on_the_way(RETAKE, 1, sprints=False, counterattack=True) == (False, False)
+    assert _on_the_way(RETAKE, 1, sprints=False, counterattack=True, hidden=(1, 2)) == (True, True)
+
+
+def test_a_bot_that_chases_an_enemy_sprints_from_1400_units() -> None:
+    for nav, sprints in ((2, False), (3, True)):
+        bots = _Bots(_hold_map(), nav=(nav, 3, 4))
+        bots.call(QUIET, attacker=1, seen_by=(0,))
+        orders = bots.call(QUIET + CHASE_AFTER + 0.1, attacker=1)
+        assert bots.mode[0] == COMBAT
+        assert int(orders.move_area[0]) == 1
+        assert (float(orders.hurry_over[0]) == 0.0) is sprints
+
+
+def test_a_bot_that_sees_an_attacker_does_not_sprint() -> None:
+    orders = _Bots(_hold_map()).call(QUIET, seen_by=(2,))
+    assert float(orders.hurry_over[2]) == np.inf
+
+
+def test_the_sprint_goes_by_the_numbers_read_from_the_server_library() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    (read,) = (r["expected"] for r in golden["static_reads"] if r["name"] == "move.stock_hurry")
+    assert read == {
+        "straight": HURRY_OVER,
+        "investigate_path": HURRY_PATH,
+        "investigate_calm": CALM_PATH,
+        "run_again_ticks": RUN_AGAIN * 64,
+    }
+
+
+def test_the_low_postures_go_by_the_numbers_read_from_the_server_library() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    (read,) = (r["expected"] for r in golden["static_reads"] if r["name"] == "stock_bot.low_posture")
+    assert read == {
+        "crouch_above_arousal": LOW_OVER,
+        "prone_from_arousal": PRONE_FROM,
+        "silhouette_every": SILHOUETTE_EVERY,
+        "silhouette_close": SILHOUETTE_CLOSE,
+        "light_low": LIGHT_LOW,
+        "light_medium": LIGHT_MEDIUM,
+        "still_speed": STILL_SPEED,
+        "dark_prone_over": DARK_PRONE_OVER,
+        "dark_prone_seconds": list(DARK_PRONE),
+        "dark_crouch_seconds": list(DARK_CROUCH),
+    }
+
+
+def test_the_walk_table_gives_the_length_of_each_walk() -> None:
+    # Edges 0: 1 -> 0, 1: 2 -> 1, 2: 3 -> 2, 3: 0 -> 1. Area 4 has no walk.
+    first = np.array([[-1, 0, 1, 2, -1], [3, -1, 1, 2, -1]])
+    target, distance = np.array([0, 1, 2, 1]), np.array([10.0, 20.0, 30.0, 40.0])
+    assert walk_units(first, target, distance).tolist() == [[0, 10, 30, 60, 0], [40, 0, 20, 50, 0]]
+    assert walk_units(np.full((1, 2), -1), np.array([], int), np.array([])).tolist() == [[0, 0]]
 
 
 def _rocket_run(

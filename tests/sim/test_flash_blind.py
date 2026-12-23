@@ -189,7 +189,8 @@ def test_a_flash_ends_the_walk_of_a_bot_in_the_last_area_of_its_way(backend: str
     """Areas of 600 units: a bot that walks from area 3 to guard area 2 is flashed at the edge of it, 300 units before
     the centre where its walk ends."""
     sim, goal = wide_corridor_map(600.0), 2
-    agents = [AgentSpec(DEFEND, ((3,),)), AgentSpec(DEFEND, ((3,),))]
+    # The other bot starts far behind: a teammate that is near pushes a stopped bot too (`mapgen.sim.keepapart`).
+    agents = [AgentSpec(DEFEND, ((6,),)), AgentSpec(DEFEND, ((3,),))]
     stock = JaxTeam(stock_defenders(_tables_holding(goal)), stock_state, stock_params())
     hooks = [_FlashAt(goal), on_motor(JaxPolicies(sim, {DEFEND: stock}, [goal]), (DEFEND,))]
     batch = new_batch(backend, sim, agents, seed=5, rounds=1, time_limit=30.0, ends_on_arrival=False, hooks=hooks)
@@ -204,10 +205,8 @@ def test_a_flash_ends_the_walk_of_a_bot_in_the_last_area_of_its_way(backend: str
         if len(places) == HELD:
             break
     assert until, "the bot came into the area"
-    # It slides to a stand first. The other bot, which is not flashed yet, comes along behind it, and a teammate that
-    # near pushes a stopped bot too (`mapgen.sim.keepapart`).
-    alone = next((i for i, gap in enumerate(gaps) if gap < keepapart.REACH), HELD)
-    assert alone > 30
-    held = np.asarray(places[10 : min(alone, HELD - 1)])
+    assert min(gaps) > keepapart.REACH
+    # It slides to a stand first.
+    held = np.asarray(places[10 : HELD - 1])
     assert np.ptp(held) < 0.5
     assert held.min() > 900.0 + 100.0

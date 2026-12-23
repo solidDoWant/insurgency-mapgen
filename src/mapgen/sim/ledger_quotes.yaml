@@ -34,7 +34,7 @@ tests/sim/test_hullfall.py::test_a_250_unit_drop_takes_the_engines_damage_from_t
 tests/sim/test_hullfall.py::test_a_fall_lands_at_the_speed_of_contact_whatever_the_step: "static read of the default of `sv_gravity`: 800"
 tests/sim/test_hullfall.py::test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed: "static read: damage from a landing speed of 560, death at 720"
 tests/sim/test_hullfield.py::test_a_step_of_18_units_is_climbed_and_one_higher_is_a_wall: "static read of the default of `sv_stepsize`: 18"
-tests/sim/test_jax_stock.py::test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest: "static read of `CINSBotActionCheckpoint::ShouldHurry`: 1400 units"
+tests/sim/test_jax_stock.py::test_a_sprint_goes_on_until_something_ends_it: "static read of `CINSBotActionCheckpoint::ShouldHurry` and `CINSBotBody::UpdatePosture`: 1400 units, a sprint goes on"
 tests/sim/test_jax_stock.py::test_the_stock_bots_play_at_the_normal_difficulty_everywhere: "static read of the default of `ins_bot_difficulty`: 1; the config of the test server"
 tests/sim/test_keepapart.py::test_the_push_is_fifty_units_a_second_away_from_the_teammates_within_reach: "static read of `CINSNextBot::AvoidPlayers`: 72 units and 50 units a second"
 tests/sim/test_ladder_fire.py::test_a_motor_on_a_ladder_fires_no_round_and_off_it_fires: "`ladder.up.fires` of the golden file: false"
