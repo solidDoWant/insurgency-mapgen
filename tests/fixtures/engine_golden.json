@@ -5884,6 +5884,67 @@
       "note": "gearDefinition_t::ComputeDamageModification and CTheaterPlayerSettings::ComputeDamageModification are called only from CINSPlayer::TraceAttack (0x69ac60, 0x69ae10), the trace path of bullets. CINSRules::RadiusDamage (0x231060) deals blast damage through CBaseEntity::TakeDamage (0x2316c8), which does not pass through the hit-group factors. The game multiplies blast damage by the explosive_damage_frac of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there and armour changes nothing. The stock checkpoint theater sets it, through default_gear_test: light armour 0.75, heavy armour 0.5."
     },
     {
+      "name": "sight.flashlight",
+      "expected": {
+        "cone": 48.0,
+        "reach": 2600.0,
+        "full": 130.0,
+        "others_reach": 200.0,
+        "others_radius": 100.0
+      },
+      "source": "client_library",
+      "key": "r_flashlightfov",
+      "note": "The beam in the user's own picture: the defaults of r_flashlightfov, r_flashlightfar and r_flashlightlinear. In the picture of another player: the units the client follows the beam and the radius of the light where it ends."
+    },
+    {
+      "name": "stock_bot.chase",
+      "expected": {
+        "seconds": 5.0
+      },
+      "source": "server_library",
+      "key": "CINSBotCombat::OnStart",
+      "note": "Seconds after a stock bot lost sight of its enemy at which it goes after them, at the difficulties 0 and 1 (0x706200; 3 at difficulty 2, 2 at 3)."
+    },
+    {
+      "name": "stock_bot.cover",
+      "expected": {
+        "low_rounds": 0.1,
+        "cover_for": 15.0,
+        "search": 2000.0,
+        "tries": 20
+      },
+      "source": "server_library",
+      "key": "CINSBotAttack::Update",
+      "note": "The share of the magazine below which a fighting stock bot leaves for cover, for how long at most, and the units and the number of hiding spots that CINSNextBot::UpdateCover (0x73b0a7) and GetHidingCover (0x73494f) search."
+    },
+    {
+      "name": "stock_bot.grenade_flight",
+      "expected": {
+        "within": 1.0,
+        "cover_for": 15.0
+      },
+      "source": "server_library",
+      "key": "CINSBotTacticalMonitor::OnSight",
+      "note": "A detonator with damage above 0 that comes into view nearer than this share of its damage radius sends the bot to cover (CINSBotRetreatToCover) for up to these seconds (0x730a40)."
+    },
+    {
+      "name": "stock_bot.grenades",
+      "expected": {
+        "name_after": 3.0,
+        "named_for": 10.0,
+        "named_radius": 100.0,
+        "point_for": 40.0,
+        "point_radius": 250.0,
+        "think_every": 1.0,
+        "range": 900.0,
+        "mate_margin": 32.0,
+        "again": 3.0
+      },
+      "source": "server_library",
+      "key": "CINSBotCombat::Update",
+      "note": "The stock bots' grenades: seconds after the loss of an enemy at which the place is named at difficulty 1, and for how long and with which radius (0x7073da, 0x707446); the same for a point of a counterattack (CINSNextBotManager::GenerateCPGrenadeTargets); seconds between looks (CINSBotTacticalMonitor::Update); the range (default of ins_bot_max_grenade_range); the margin around a teammate (CINSNextBotManager::UpdateGrenadeTargets); seconds between two throws of a bot (CINSBotThrowGrenade::OnStart)."
+    },
+    {
       "name": "stock_bot.low_posture",
       "expected": {
         "crouch_above_arousal": 5,
@@ -6926,11 +6987,13 @@
           ]
         ],
         "noise": 5.0,
-        "width": 15.0
+        "width": 15.0,
+        "recent": 3.0,
+        "last_rounds": 0.2
       },
       "source": "server_library",
       "key": "CINSBotSuppressTarget",
-      "note": "How a bot fires at the place where it lost an enemy: the hip-fire range of the weapon classes that do it, the seconds it knew the enemy before, how long it fires, how long an enemy must be in sight to end it, and the swing of its aim in units and radians a second, to the side and up. CINSBotCombat::Update starts it (0x706d86) after CINSNextBot::ShouldSuppressThreat (0x74a800)."
+      "note": "How a bot fires at the place where it lost an enemy: the hip-fire range of the weapon classes that do it, the seconds it knew the enemy before, how long it fires, how long an enemy must be in sight to end it, and the swing of its aim in units and radians a second, to the side and up. CINSBotCombat::Update starts it (0x706d86) after CINSNextBot::ShouldSuppressThreat (0x74a800). In the first `recent` seconds after the loss (CKnownEntity::IsVisibleRecently, 0x75c030) the place must be beyond the hip-fire range; with less than `last_rounds` of the magazine left the bot begins at any time."
     },
     {
       "name": "stock_bot.attack_ranges",

@@ -421,6 +421,27 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "swing": [list(p) for p in j.SWING],
             "noise": j.SWING_NOISE,
             "width": j.SUPPRESS_WIDE,
+            "recent": j.CALM,
+            "last_rounds": j.LAST_ROUNDS,
+        },
+        "chase": {"seconds": j.CHASE_AFTER},
+        "grenades": {
+            "name_after": j.NAME_AFTER,
+            "named_for": j.NAMED_FOR,
+            "named_radius": j.NAMED_RADIUS,
+            "point_for": j.POINT_FOR,
+            "point_radius": j.POINT_RADIUS,
+            "think_every": j.THINK_EVERY,
+            "range": j.THROW_RANGE,
+            "mate_margin": j.MATE_MARGIN,
+            "again": j.THROW_AGAIN,
+        },
+        "grenade_flight": {"within": j.FLEE_WITHIN, "cover_for": j.COVER_FOR},
+        "cover": {
+            "low_rounds": j.LOW_ROUNDS,
+            "cover_for": j.COVER_FOR,
+            "search": j.COVER_SEARCH,
+            "tries": j.COVER_TRIES,
         },
         "attack_ranges": {name: list(ranges) for name, ranges in BOT_ATTACK_RANGES.items()},
     }
@@ -638,6 +659,9 @@ def test_what_keeps_a_bot_from_firing_at_a_lost_enemys_place() -> None:
     # Our servers' 5 s leave time for it after the 3 s in which that range counts.
     server = _suppresses(_Bots(_hold_map(), suppress_for=5.0), 1.5, 1500.0)
     assert server.index(True) == 29
+    # With less than a fifth of the magazine left it begins after the setting's time too, but not with more.
+    assert _suppresses(_Bots(_hold_map()), 1.5, 1500.0, rounds=5.0).index(True) == 29
+    assert not any(_suppresses(_Bots(_hold_map()), 1.5, 1500.0, rounds=7.0))
 
 
 def test_a_bot_that_fires_at_a_place_stands_still_and_stops_a_second_after_an_enemy_shows_up() -> None:
@@ -728,7 +752,7 @@ def test_a_bot_with_an_almost_empty_gun_runs_to_a_hiding_spot_out_of_sight_and_r
     fight: dict[str, Any] = {"attacker": 4, "seen_by": (0,)}
     orders = bots.call(QUIET, **fight, rounds=3.0)
     assert (int(orders.move_area[0]), bool(orders.reload[0])) == (2, False)
-    # Area 3 is as near as area 1, but the enemy sees it.
+    # Area 3 is as near as area 1, and the enemy sees it.
     orders = bots.call(QUIET + 0.1, **fight, rounds=2.0)
     assert (int(orders.move_area[0]), float(orders.hurry_over[0]), bool(orders.reload[0])) == (1, 0.0, False)
     bots.nav[0] = 1
@@ -739,6 +763,10 @@ def test_a_bot_with_an_almost_empty_gun_runs_to_a_hiding_spot_out_of_sight_and_r
     assert (int(orders.move_area[0]), bool(orders.reload[0])) == (1, False)
     bots.nav[0] = 2
     assert int(bots.call(QUIET + 8.0, **fight, rounds=30.0).move_area[0]) == 2
+    # Of the two spots, which are as near, it takes the one that the enemy does not see.
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,), 3: (1,)}, hidden=(3, 4)))
+    bots.call(QUIET, **fight, rounds=3.0)
+    assert int(bots.call(QUIET + 0.1, **fight, rounds=2.0).move_area[0]) == 3
 
 
 def _runs(danger: tuple[bool, float], *more: tuple[bool, float], **call: Any) -> list[int]:
