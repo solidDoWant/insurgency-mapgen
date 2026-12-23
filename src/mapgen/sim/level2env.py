@@ -1546,7 +1546,7 @@ class Level2Env:
         self._kit_hook = (
             None
             if self.kits is None
-            else JaxKits(self.kits, changes=True, blocks=self._kits, armour_classes=self._kit_armour)
+            else JaxKits(self.kits, changes=True, blocks=self._kits, armour_classes=kit_table.armour_classes(self.kits))
             if config.choose_kits
             else JaxKits(self.kits)
         )

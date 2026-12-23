@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import functools
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import jax
 import numpy as np
@@ -13,6 +13,7 @@ import pytest
 from mapgen.sim import kit_draw, kit_table, level2exam
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbatch import _device_inputs
+from mapgen.sim.level2commanders import SECOND_TICKS, play_whole
 from mapgen.sim.level2env import (
     KIT_STAGE,
     KNOB_RANGES,
@@ -24,7 +25,7 @@ from mapgen.sim.level2env import (
     saved_scripted_round,
     scripted_commander,
 )
-from mapgen.sim.level2kits import KitCommander, KitPolicy, fixed_kits
+from mapgen.sim.level2kits import KIT_HEAD, KitCommander, KitNet, KitPolicy, fixed_kits, initial, policy_of
 from mapgen.sim.weapon_slots import MAX_GUNS
 from tests.sim.test_level2_cache import SPAWN, _sim, _tables
 
@@ -291,3 +292,42 @@ def test_the_exam_plays_the_commanders_own_kits_beside_drawn_ones() -> None:
         assert row["gain"] == 0.25
         assert row["no_cache_explosive_chosen"] == 0.4
         assert row["no_cache_explosive_drawn"] == 0.0
+
+
+def _states(env: Level2Env) -> dict[str, np.ndarray[Any, Any]]:
+    batch = env.batch
+    states = {"core": batch.state, **{f"hook{i}": own for i, own in enumerate(batch.hook_state)}}
+    return {f"{at}.{name}": np.asarray(own[name]) for at, own in states.items() for name in own}
+
+
+@pytest.mark.parametrize("head", [False, True], ids=["always the same", "the network"])
+def test_a_play_in_one_call_chooses_the_kits_that_the_seconds_choose(head: bool) -> None:
+    seconds = 30
+    _, gun, launcher = _names()
+
+    def lead(env: Level2Env) -> KitCommander:
+        assert env.shop is not None
+        kits: Any = _policy(env, gun, launcher)
+        if head:
+            net = KitNet()
+            weights = initial(net, env.shop.items, jax.random.key(1), kit_stats=True)
+            kits = policy_of(net, {"params": {KIT_HEAD: weights}}, env.shop, 120.0, jax.random.key(7))
+        return KitCommander(scripted_commander(env.sim_map, tables=env.tables), kits)
+
+    env = _env()
+    one = lead(env)
+    for _ in range(seconds):
+        env.step(one)
+    old = _states(env)
+
+    env = _env()
+    two = lead(env)
+    play_whole(env, two, count=seconds * SECOND_TICKS)
+    new = _states(env)
+
+    # Asked before the first spawn and again later: after a death or on the way to a resupply.
+    counts = [cast(Any, c.kits).count for c in (two, one)]
+    assert counts[0] == counts[1] > 1
+    assert sorted(old) == sorted(new)
+    differ = [name for name in old if old[name].tobytes() != new[name].tobytes()]
+    assert not differ, {name: int((old[name] != new[name]).sum()) for name in differ}
