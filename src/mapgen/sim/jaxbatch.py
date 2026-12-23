@@ -178,6 +178,7 @@ from mapgen.sim.jaxguns import (
 )
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
+    HEAD_TICKS,
     PRONE_EYE_HEIGHT,
     STAND_EYE_HEIGHT,
     is_behind,
@@ -793,6 +794,8 @@ def next_power_of_two(n: int) -> int:
 
 # The fields of `TeamOrders` that ask something of a bot's charge. They live in the core state only.
 _CHARGE_ASKS: Final = ("detonate", "plant", "take_back")
+# The orders that go into the state of the batch and not into that of the policies.
+_TO_THE_CORE: Final = ("switch_to", "hurry_over", "route_kind", "view_kick", *_CHARGE_ASKS)
 
 
 def _with_ask(asks: Any, players: Any, ask: Any, observed: Any) -> Any:
@@ -1130,6 +1133,8 @@ class JaxBatch:
             "aim_punch": np.zeros((rounds, count), dtype=np.float32),
             # How many degrees up the kicks of this tick turned the view of a stock bot that did not turn it back.
             "view_climb": np.zeros((rounds, count), dtype=np.float32),
+            # The part of the pitch of its view kick that each agent gets if it is a stock bot. Its policy writes it.
+            "bot_view_kick": np.full((rounds, count), level0recoil.BOT_VIEW_KICK[1], dtype=np.float32),
             # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
             # this tick.
             "reached": np.zeros((rounds, count, count), dtype=bool),
@@ -4326,10 +4331,11 @@ class JaxEngagement:
         if "kick_ahead" not in core:
             return core
         # A bot turns its view back between two rounds. While it holds its trigger the kick of the last tick is left.
-        share = jnp.stack([jnp.float32(1.0), jnp.float32(level0recoil.BOT_VIEW_KICK)])
+        part = core["bot_view_kick"]
+        share = jnp.stack([jnp.ones_like(part), part], axis=1)
         fires = self._punched & core["alive"] & (core["shots_fired"] > 0)
         left = level0recoil.last_turn(self._recoils.cycle[core["gun_row"]])[:, None] * after["punch.kick"] * share
-        climb = jnp.where(self._punched & core["alive"], turned[:, 1] * level0recoil.BOT_VIEW_KICK, 0.0)
+        climb = jnp.where(self._punched & core["alive"], turned[:, 1] * part, 0.0)
         return {
             **core,
             "kick_ahead": jnp.where(self._punched[:, None], jnp.where(fires[:, None], left, 0.0), core["kick_ahead"]),
@@ -5016,7 +5022,9 @@ class JaxPolicies:
             own[f"aim_group.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             if team in stock_teams:
                 own[f"aim_error.{team}"] = np.zeros((rounds, p, 2), dtype=np.float32)
+                own[f"aim_path.{team}"] = np.zeros((rounds, p, HEAD_TICKS, 2), dtype=np.float32)
                 own[f"turn_rate.{team}"] = np.zeros((rounds, p), dtype=np.float32)
+                own[f"hip.{team}"] = np.zeros((rounds, p), dtype=bool)
                 own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
                 own[f"suppress_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
@@ -5700,6 +5708,8 @@ class JaxPolicies:
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
         route_kinds = jnp.zeros(agents, jnp.int32)
+        view_kick = core.get("bot_view_kick")
+        view_kicks = jnp.zeros(agents, jnp.float32) if view_kick is None else view_kick
         charge_asks = {name: jnp.zeros(agents, jnp.bool_) for name in _CHARGE_ASKS}
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
@@ -5735,13 +5745,15 @@ class JaxPolicies:
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
                 # A weapon switch or a trigger is a request of one tick: it lives in the core state only.
-                if value is not None and field not in ("switch_to", "hurry_over", "route_kind", *_CHARGE_ASKS):
+                if value is not None and field not in _TO_THE_CORE:
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
             if orders.switch_to is not None:
                 switches = switches.at[players].set(jnp.where(observed.alive, orders.switch_to, -1).astype(jnp.int32))
             charge_asks = {n: _with_ask(a, players, getattr(orders, n), observed) for n, a in charge_asks.items()}
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
+            if orders.view_kick is not None:
+                view_kicks = view_kicks.at[players].set(orders.view_kick)
             if orders.route_kind is not None:
                 route_kinds = route_kinds.at[players].set(orders.route_kind.astype(jnp.int32))
             reload = scripted_reload(observed) if orders.reload is None else orders.reload
@@ -5779,12 +5791,16 @@ class JaxPolicies:
                 for name in ("plant", "take_back")
                 if f"{name}_request" in core
             },
+            **({"bot_view_kick": jnp.where(decide, view_kicks, view_kick)} if view_kick is not None else {}),
             **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
         if "aim_request" in core:
             # An aim stays until the next decision.
             new_core["aim_request"] = jnp.where(decide, aims, core["aim_request"])
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
+        # The way of a head within a step belongs to the step of its decision.
+        paths = {name: value for name, value in new_own.items() if name.startswith("aim_path.")}
+        new_own |= {name: jnp.where(decide, value, 0.0) for name, value in paths.items()}
         kept = {name: value for name, value in mates.items() if name.startswith(_MATES)}
         if self.fire_perception and self.position_noise is not None:
             # Where each agent last heard fire, for the view of the explosives hook.

@@ -15,8 +15,7 @@ Whose bullets follow the aim punch: only those of a shooter that the engine coun
 nothing added, for everyone else. A learner stands for a puppet, which is not a bot to the engine: its bullets leave
 along its view, and only the view kick moves its next round. In the engine, the rounds of a burst that a puppet holds
 are no wider than its single shots. A stock bot's bullets do follow the punch (`follows_punch`), and the pitch of its
-view kick is also multiplied by the cvar `bot_recoil_multiplier`. No simulated stock bot has recoil yet, so nothing
-sets `follows_punch` and the multiplier is not modelled.
+view kick is also multiplied by the cvar `bot_recoil_multiplier` (`BOT_VIEW_KICK`).
 
 Each bullet leaves in a cone around its line: a draw of `spread_offset`, as the game draws a pellet, scaled by
 `spread_factor`.
@@ -67,8 +66,9 @@ from mapgen.sim.jaxmotor import RoundTurns
 # next round (6 ticks later) replaces.
 KICK_FULL: Final = 1.8496
 KICK_TIME: Final = 0.1
-# The part of the pitch of its view kick that one of the game's own bots gets (`bot_recoil_multiplier`).
-BOT_VIEW_KICK: Final = 0.8
+# The part of the pitch of its view kick that one of the game's own bots gets (`bot_recoil_multiplier`): the game's
+# default and the value of our servers (`mapgen.build.bot_settings`).
+BOT_VIEW_KICK: Final = (0.8, 0.3)
 
 
 def _tick_turns() -> np.ndarray:

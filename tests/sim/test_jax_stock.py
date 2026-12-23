@@ -331,7 +331,8 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
         "retreat": {"arousal": j.SCARED, "lasts": j.SCARED_LOOK_LASTS},
-        "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK, "seconds": level0recoil.KICK_TIME},
+        "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK[0], "seconds": level0recoil.KICK_TIME},
+        "sights": {"holds": j.SIGHTS_HOLD, "look": j.SIGHTS_LOOK, "part": j.SIGHTS_PART},
         "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
             "combat": j.HEAD_SPEED[0],
@@ -866,6 +867,18 @@ def test_a_scared_bot_stays_in_cover_and_attacks_again_once_it_calmed_down() -> 
     assert (bool(bots.state.scared[0]), bool(bots.state.attacks[0])) == (False, True)
 
 
+@pytest.mark.parametrize(("level", "fires"), [(10.0, False), (5.0, True)])
+def test_a_scared_bot_fires_no_round_in_its_cover(level: float, fires: bool) -> None:
+    # The enemy sees no part of the area of the spot, but the bot sees them for a moment.
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.nav[0] = 1
+    bots.call(QUIET)
+    _excited(bots, level)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(50)]
+    assert bool(bots.state.scared[0]) == (not fires)
+    assert any(bool(c.fire[0]) for c in calls) == fires
+
+
 def test_a_chase_under_way_goes_on_when_the_bot_gets_too_aroused() -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
     bots.call(QUIET, attacker=4, seen_by=(0,))
@@ -902,6 +915,45 @@ def test_a_scared_bot_decides_about_its_fire_only_when_it_asks_for_its_look() ->
     scared = np.diff(decisions(10.0))
     assert set(scared.round(1)) == {0.2, 0.3}
     assert scared.mean() == pytest.approx(jaxstock.LOOK_ASKED, abs=0.02)
+
+
+def _first_shot(level: float, gun: str) -> int:
+    """The number of the first step in which a bot at arousal `level` fires at an enemy 2,000 units away."""
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, attacks=gun)
+    _excited(bots, level)
+    fires = [bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks=gun).fire[0]) for i in range(60)]
+    return fires.index(True)
+
+
+def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun() -> None:
+    # The enemy is farther away than half the longest range of a submachine gun, and nearer than half that of a rifle.
+    longest = BOT_ATTACK_RANGES
+    assert (
+        jaxstock.SIGHTS_PART * longest["smg"][2] < 2000.0 < jaxstock.SIGHTS_PART * longest["rifle_controlled_fire"][2]
+    )
+    late = _first_shot(10.0, "smg") - _first_shot(10.0, "rifle_controlled_fire")
+    assert 2 <= late <= 3
+    # A bot that attacks has them up already.
+    assert _first_shot(5.0, "smg") == _first_shot(5.0, "rifle_controlled_fire")
+
+
+def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> None:
+    gun = "rifle_controlled_fire"
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, attacks=gun)
+    _excited(bots, 10.0)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks=gun) for i in range(60)]
+    up = [not bool(c.hip[0]) for c in calls]
+    # They go up with its first shot, which this gun does not hold back at this distance.
+    assert up.index(True) == [bool(c.fire[0]) for c in calls].index(True) > 0
+
+
+def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET)
+    _excited(bots, 5.0)
+    assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)).hip[0]) for i in range(30))
 
 
 def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
@@ -1647,7 +1699,12 @@ def test_a_head_whose_speed_is_set_late_goes_past_a_near_enemy() -> None:
     aware, off, gap = jnp.ones(1, bool), jnp.zeros(1), jnp.asarray([[5000.0, 0.0, 0.0]])
     seen = []
     for i in range(12):
-        head, gap = jaxstock._follow(state, settings, i / 10, 0.1, aware, off, gap, off, jnp.ones(1))
+        times = jnp.asarray([[0.05, 0.1]])
+        passed = jnp.full(1, 0.1)
+        head, gap, way = jaxstock._follow(state, settings, i / 10, passed, aware, off, gap, off, jnp.ones(1), times)
+        # The way within the step ends where the step ends.
+        np.testing.assert_allclose(way[1][:, -1], gap, atol=1e-3)
+        np.testing.assert_allclose(way[0][:, -1], head.off, atol=1e-3)
         state = state._replace(drift=head.drift, renew_at=head.renew_at, glide_rate=head.glide_rate)
         seen.append(float(gap[0, 0]))
     # The speed changes at 0.48 s, within a step: a fifth of the way past the enemy, then back.
@@ -1846,6 +1903,11 @@ def test_training_draws_each_setting_between_the_games_and_our_servers_value_onc
         found.append(first)
     assert np.ptp(np.stack(found), axis=0).min() > 0.4
     assert stock_params("server").low == stock_params("server").high
+    # The kick of the gun goes to the engagement with the orders.
+    kick = float(bots.call(QUIET + 0.2).view_kick[0])
+    low, high = sorted(STOCK_SETTINGS["view_kick"])
+    assert kick == pytest.approx(0.8 - 0.5 * found[-1][StockSettings._fields.index("view_kick")], abs=1e-5)
+    assert low <= kick <= high
     assert StockSettings._fields == tuple(STOCK_SETTINGS)
 
 

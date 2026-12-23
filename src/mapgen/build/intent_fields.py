@@ -63,6 +63,8 @@ NOT_NEEDED: Final[dict[str, str]] = {
     "aim_error": "only the simulator's stock bots set it; the brain draws the aim error of a puppet itself",
     "turn_rate": "only the simulator's stock bots set it; a puppet turns at the speed of a person",
     "move_next": "the area after the next one, which level 0 reads as its lookahead; the motor never reads it",
+    "aim_path": "only the simulator's stock bots set it: how their aim point moves within a step",
+    "hip": "only the simulator's stock bots set it; a puppet's sights follow `sights`",
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.

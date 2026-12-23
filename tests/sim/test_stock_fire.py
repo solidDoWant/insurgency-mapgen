@@ -37,12 +37,12 @@ MAGAZINE = 30
 # At 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone, and the
 # round after it hit. The simulated bot's first pause comes too early for that. In the dark at 300 units it hits as
 # often as the game's up to round 15, and then too often: many bots of the game never settle.
-KNOWN_GAPS = {("dark", 300): 1.39, ("bright", 2500): 0.22}
+KNOWN_GAPS = {("dark", 300): 1.34, ("bright", 2500): 0.46}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
-# on its way to the enemy. The motor gets only the place of the point at the end of a tick of the simulator (6.4 server
-# ticks), so where the point passes early, the head turns back before it is up to speed.
-KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.167}
+# on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
+# place of the point in each server tick, and that made the head at 2,500 units only a little faster (0.167 before).
+KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.238}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -74,7 +74,7 @@ LOOKED_AT = {
 # What a bot does not have when a try begins.
 FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
-    *("tracks_until", "sighted", "attacks", "scared", "cover", "cover_until"),
+    *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
@@ -317,6 +317,7 @@ def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick
         "gun_row": jnp.zeros(3, jnp.int32),
         "kick_ahead": jnp.full((3, 2), 7.0),
         "view_climb": jnp.zeros(3),
+        "bot_view_kick": jnp.asarray([0.8, 0.8, 0.3]),
     }
     after: dict[str, Any] = {}
     out = engagement._punch(core, own, after, jax.random.key(0))
