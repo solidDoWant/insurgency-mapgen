@@ -1894,6 +1894,15 @@ rows:
     parity_case: impact_fuse
     used_by: [level0, level1, level2]
     owner: "#4240"
+  - id: w45.contact_frag
+    rule: "The M26A2 is a frag without a fuse: it goes off at its first contact, and is a dud when that contact is a player."
+    source: engine
+    value: "Static read of the server library (`ImpactGrenadeTouch`, `HandleGrenadeImpact`, `ResolveFlyCollisionCustom`) and the checkpoint theater of the server: `grenade_m26a2` has `ImpactDetonation`, no `FuseTime`, no `ArmDelay`, the damage and radius of the M67 and a penetration radius of 50 (M67: 40). Triggers do not set it off, anything else does, a whole pane too, so it flies as the molotov does and leaves the hand when a frag does. A player who is touched, teammate or enemy, takes the impact damage and nothing goes off (`MakeDud`). A thrower who dies with it in the hand drops it, and it goes off where it lands (the molotov's measured 0.47 s). It cannot be cooked. Levels 1 and 2 play it for a drawn kit: a kit with M67 and M26A2 throws its M67 first, and a grenade picked up is of the kind of the picker's kit. Scripted and learned bots choose and aim it as any frag, and do not see which of the two they hold. Not watched in a running game."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_contact_frag.py::test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius
+    parity_case: contact_frag
+    used_by: [level1, level2]
+    owner: "#3962"
   - id: w45.grenade_bounce
     rule: "After its first contact a grenade loses speed, slides along the floor and stops."
     source: measured

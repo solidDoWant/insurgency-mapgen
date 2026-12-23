@@ -66,6 +66,8 @@ KIND_OF: Final[Mapping[str, str]] = {
     "weapon_c4_clicker": "c4",
     "weapon_c4_ied": "c4",
 }
+# The frags that go off at their first contact (`mapgen.sim.explosives.IMPACT_FRAG_PENETRATION`).
+IMPACT_FRAGS: Final = frozenset({"weapon_m26a2"})
 
 
 def most_carried() -> tuple[int, ...]:
@@ -106,6 +108,7 @@ class KitTable:
     ]  # K x LIST_PLACES catalogue rows, -1 for none; the first is the gun in hand, the last the knife
     explosives: np.ndarray[Any, Any]  # K x len(ALL_KINDS)
     launchers: np.ndarray[Any, Any]  # K: which of `launcher_flight.KIT_LAUNCHERS` it holds, 0 with none
+    impact_frags: np.ndarray[Any, Any]  # K: how many of its frags are `IMPACT_FRAGS`; it throws them last
     armour: np.ndarray[Any, Any]  # K x G damage factors
     weights: np.ndarray[Any, Any]  # K: what the kit weighs, for how its bearer speeds up and stops
     night_vision: np.ndarray[Any, Any]  # K: whether the kit has night vision goggles
@@ -167,6 +170,7 @@ def padded(t: KitTable, pellets: int, least: tuple[int, int] = (1, 1)) -> KitTab
         kit_guns=rows(t.kit_guns, kits),
         explosives=rows(t.explosives, kits),
         launchers=rows(t.launchers, kits),
+        impact_frags=rows(t.impact_frags, kits),
         armour=rows(t.armour, kits),
         capacity=rows(t.capacity, kits),
         kit_class=np.concatenate([t.kit_class, np.full(kits, -1, np.int32)]),
@@ -183,6 +187,7 @@ _KIT_FIELDS: Final = (
     "kit_guns",
     "explosives",
     "launchers",
+    "impact_frags",
     "armour",
     "weights",
     "night_vision",
@@ -499,6 +504,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
 
     explosives = np.zeros((len(kits), len(ALL_KINDS)), np.int32)
     launchers = np.zeros(len(kits), np.int32)
+    impact_frags = np.zeros(len(kits), np.int32)
     for k, kit in enumerate(kits):
         places: dict[str, int] = {}
         for i, gun in enumerate(kit.guns):
@@ -514,6 +520,8 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         for name, count in kit.explosives:
             if name in KIND_OF:
                 explosives[k, ALL_KINDS.index(KIND_OF[name])] += count
+                if name in IMPACT_FRAGS:
+                    impact_frags[k] += count
                 if KIND_OF[name] == "launcher":
                     # A launcher that is not listed is an error: index 0 would fly it as an RPG-7.
                     launchers[k] = KIT_LAUNCHERS.index(name)
@@ -528,6 +536,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         kit_guns=kit_guns,
         explosives=explosives,
         launchers=launchers,
+        impact_frags=impact_frags,
         slots=np.asarray(
             [-1, *(_LIST_SLOTS.index(weapon_slots.slot_of(pool.slots, gun.weapon)) for gun, _ in rows)], np.int32
         ),

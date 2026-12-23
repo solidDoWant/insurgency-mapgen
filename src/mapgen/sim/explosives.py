@@ -103,6 +103,13 @@ CHARGE_THROW_SPEED: Final = 400.0
 # 0x2d519a). Its own files do not set the key. Not measured.
 BUNDLE_THROW_SPEED: Final = 750.0
 PRONE_CHARGE_THROW_SPEED: Final = 350.0
+# `weapon_m26a2` throws `grenade_m26a2`: the damage and the radius of the M67, this `DetonatePenetrationRadius`, no
+# `FuseTime` and `ImpactDetonation` (the checkpoint theater of the server, `theater_tug_39_default_weapon.theater`).
+# Static read of the server library: with no fuse no timer starts (`CBaseGrenade::UsesGrenadeTimer`), and the first
+# touch of anything but a trigger sets it off (`ImpactGrenadeTouch`, `HandleGrenadeImpact`; it has no `ArmDelay`, so it
+# is never too early). A player who is touched takes the impact damage and the grenade is a dud
+# (`CGrenadeThrownBase::ResolveFlyCollisionCustom`: `MakeDud` replaces the think that would set it off).
+IMPACT_FRAG_PENETRATION: Final = 50.0
 # The grenades thrown by hand. The throw matrix is one for all of them; a charge has its own reach.
 THROWN: Final = ("grenade_anm14", "grenade_f1", "grenade_m18", "grenade_m67", "grenade_m84", "grenade_molotov")
 # A grenade lands on the floor; the aim point is this high above the centre of the target area.
