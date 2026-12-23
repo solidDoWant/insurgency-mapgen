@@ -1190,12 +1190,13 @@ def _looks(orders: Any) -> float | None:
     return float(orders.look[0, 1]) if orders.look[0, 0] > 0.0 else None
 
 
-def _turned_away(bots: _Bots, orders: Any) -> bool:
-    """Whether bot 1 is told to look at the point that the game takes for a bot before a wall."""
+def _turned_away(bots: _Bots, orders: Any, area: int | None = None) -> bool:
+    """Whether bot 1 is told to look at the point that the game takes for a bot before a wall, from `area` or from the
+    one it is in."""
     if not orders.look[0, 0] > 0.0:
         return False
     yaw = np.radians(337.5)
-    here = np.array([CENTRES[bots.nav[0]], 0.0, 0.0])
+    here = np.array([CENTRES[bots.nav[0] if area is None else area], 0.0, 0.0])
     point = np.add(here, [1000 * np.cos(yaw), 1000 * np.sin(yaw), 38.0])
     return bool(np.allclose(orders.look[0, 1:], point, atol=0.01))
 
@@ -1238,7 +1239,8 @@ def test_a_reload_that_begins_looks_for_a_wall_at_once() -> None:
     for n in range(30):
         bots.nav[0] = 2 + n % 2
         orders = bots.call(QUIET + 0.1 * n, walled=True, view=(0.0, 0.0), rounds=10.0, reloading=n >= 5)
-        looked.append(_turned_away(bots, orders))
+        # The point stays where the bot stood when it asked: in area 3.
+        looked.append(_turned_away(bots, orders, area=3))
     # One look of a second, although the bot walks, and none for the reload that goes on.
     assert looked.index(True) == 5
     assert sum(looked) == pytest.approx(10, abs=1)

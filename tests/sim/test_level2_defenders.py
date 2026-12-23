@@ -31,6 +31,7 @@ from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.sidebyside import play_alone
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import load_world, with_rays_like_nav
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
 from tests.sim.test_level2env import BSP
 from tests.sim.test_level2stage import _config
@@ -222,12 +223,14 @@ def _square() -> SimMap:
 def test_a_stock_defender_of_level_2_that_stands_before_a_wall_turns_away_from_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A floor far below the whole map, so that the world has a sight grid. Every ray is made to meet a wall.
-    floor = CollisionMesh([(-9000, -9000, -200), (9000, -9000, -200), (0, 9000, -200)], [(0, 1, 2)])
+    # A floor, so that the world has a sight grid, and a wall that hides the attacker. Every ray from an eye along a
+    # view is made to meet a wall.
+    floor = (-4300.0, -200.0, -40.0, 1400.0, 1400.0, -20.0)
+    ground = _box_mesh([floor, (-2100.0, -1000.0, -20.0, -1900.0, 1000.0, 600.0)])
     monkeypatch.setattr(jaxbatch, "walled_ahead", lambda grid, eyes, views, reach: jnp.ones(eyes.shape[0], bool))
     clear_loop_cache()
     config = replace(CONFIG, attackers=1, defenders=6, rounds=2, stock_defenders=True)
-    env = Level2Env(map_world(_square(), floor), config, SEED)
+    env = Level2Env(map_world(_square(), ground), config, SEED)
     turned = np.zeros((2, 6), bool)
     for _ in range(400):
         env.tick()

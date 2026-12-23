@@ -1692,7 +1692,7 @@ def _view_wall(
     checks |= reloading & ~state.reloading
     view_checked = jnp.where(checks, now, state.view_checked)
     yaw = jnp.radians(VIEW_YAW)
-    # The motor's view goes from feet to feet, so the rise above the eye counts from the feet.
+    # The motor adds a standing eye's height to a place it looks at, so the rise above the eye counts from the feet.
     out = jnp.asarray([VIEW_FAR * jnp.cos(yaw), VIEW_FAR * jnp.sin(yaw), VIEW_UP], jnp.float32)
     walled = jnp.zeros_like(live)
     if facts.view is not None:
