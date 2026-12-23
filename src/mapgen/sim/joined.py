@@ -111,9 +111,11 @@ def line_samples(nx: int, ny: int) -> int:
 def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     """`hullfield.hull_sight` in the hull grid `grid` of one map, joined or not. That module builds the maps, and maps
     built by other code are refused, so the reading of a joined grid is here."""
-    floors, free, origin = grid
+    floors = grid[0]
     if not isinstance(floors, Joined):
+        # A grid of several maps with their number as a fourth entry too (level 0's state).
         return hullfield.hull_sight(grid, eye, other)
+    free, origin = grid[1:]
     (nx, ny), cells = floors.shape[:2], hullfield.CELL
     numbers, over = line_numbers(floors, lambda: 0)
     t = over(numbers, 1.0)
