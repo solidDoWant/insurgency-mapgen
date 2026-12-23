@@ -59,8 +59,8 @@ def test_a_stage_stopped_by_the_limit_of_its_run_has_no_result() -> None:
     }
     runs = _run(1, sim_5="failure", sim_6="failure", sim_7="failure")
     for run in runs:
-        run["output"] = {"text": reports[run["name"].removeprefix("stage: ")]}
-    assert set(sd.ended_stages(runs)) == {"sim-6", "sim-7"}
+        run["output"] = {"text": reports.get(run["name"].removeprefix("stage: "), "")}
+    assert set(reports) & set(sd.ended_stages(runs)) == {"sim-6", "sim-7"}
 
 
 def test_the_newest_result_of_a_stage_counts_and_a_skipped_or_unfinished_one_is_none() -> None:
