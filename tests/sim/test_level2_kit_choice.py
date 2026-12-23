@@ -186,7 +186,7 @@ def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
 
 def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> None:
     """A catalogue row has no underbarrel and no optics. Scripted bots read neither: between the same gun with and
-    without them only the weight differs, which comes from the kit of the bot."""
+    without them only the weight can differ, which comes from the kit of the bot."""
     env = _env(replace(CONFIG, kit_budget=1000))
     shop = env.shop
     assert shop is not None
@@ -214,10 +214,10 @@ def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> 
         block = weapon_stats.kit_block(np.where(played, vector, 0.0).astype(np.float32), None, None)
         np.testing.assert_array_equal(blocks[player], block)
 
-    # The weight is the bot's own, with every upgrade.
+    # The weight is the bot's own, with what the theater gives each upgrade. It gives most of them none.
     weight = np.asarray(state["kit_weight"])[0]
     reads = kit_table.theater_reads.load()["upgrade_weights"]
-    assert weight[0] - weight[1] == sum(float(reads[u]["value"]) for u in fitted if u in reads) > 0
+    assert weight[0] - weight[1] == sum(float(reads[u]["value"]) for u in fitted if u in reads)
 
     # What plays: one row for both, and it is the gun that a drawn kit with these upgrades plays without kit choice.
     assert with_both == without
