@@ -187,7 +187,7 @@ SPOT_FREE: Final = 50.0
 SPOT_AHEAD: Final = 8.0
 # The table holds this many areas around each one, so that enough of them lie ahead.
 COVER_NEAR: Final = 64
-# A hiding spot has cover in a direction when a wall stands within these units (x, y) of a crouched eye there
+# A hiding spot has cover in a direction when something solid stands within these units (x, y) of a crouched eye there
 # (`HidingSpot::SetCoverFlags`, `TestCoverDirection`; `cover_direction` says which one counts for a point).
 COVER_EYE: Final = 37.0
 COVER_WAYS: Final = {
@@ -900,8 +900,15 @@ def _spot_covers(sim_map: SimMap) -> tuple[Any, Any]:
     steps = np.linspace(0.0, 1.0, 13, dtype=np.float32)[:, None]
     points = spots[:, None, None] + ways[:, None] * steps
     solid = np.asarray(sightfield.solid_at(sightfield.view_grid_of(sim_map.hull_field), jnp.asarray(points)))
+    # The game's line stops at everything, so glass, fences and grates are cover too.
+    stops, sight = solid, sim_map.hull_field.sight
+    if sight is not None:
+        for clear in (sight.glass, sight.grate):
+            if clear is not None:
+                grid = jnp.asarray(clear), jnp.asarray(sight.origin)
+                stops = stops | np.asarray(sightfield.solid_at(grid, jnp.asarray(points)))
     # A line that begins in a wall counts as none.
-    blocked = solid[..., 1:].any(axis=-1) & ~solid[..., 0]
+    blocked = stops[..., 1:].any(axis=-1) & ~solid[..., 0]
     bits = (blocked * np.array(list(COVER_WAYS), np.int32)).sum(axis=1)
     covers = np.zeros(len(areas), np.int32)
     np.bitwise_or.at(covers, np.repeat(np.arange(len(areas)), counts), bits)
