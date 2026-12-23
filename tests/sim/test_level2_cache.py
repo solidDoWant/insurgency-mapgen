@@ -7,16 +7,18 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, grenadetable
+from mapgen.sim import explosives, grenadetable, level2env
 from mapgen.sim.cacheattack import cache_plan, cache_reach, shelter_areas
 from mapgen.sim.explosive_use import C4, FIRE, FLASH, FRAG, KINDS, LAUNCHER, SMOKE
-from mapgen.sim.jaxbatch import CACHE_HEALTH
+from mapgen.sim.jaxbatch import CACHE_HEALTH, _axes_of, _side_by_side
 from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, JaxExplosives
+from mapgen.sim.joined import Joined
 from mapgen.sim.kitreport import REPORTED_KINDS
 from mapgen.sim.level2env import (
     KNOB_RANGES,
@@ -241,6 +243,36 @@ def test_a_charge_takes_the_cache_from_nearer_than_a_frag_and_from_its_own_area(
     assert reach[CACHE][C4]
     assert not reach[CACHE][FRAG]
     assert not cache_reach(_sim(), _tables(), [k != "c4" for k in KINDS])[..., C4].any()
+
+
+def _other_map(tables: Any, more: str) -> Any:
+    """`tables` as those of a map with one more route, or with one more area: the last one again."""
+    if more == "routes":
+        return tables._replace(
+            waypoints=jnp.concatenate([tables.waypoints, tables.waypoints[:, :1]], axis=1),
+            lengths=jnp.concatenate([tables.lengths, tables.lengths[:, :1]], axis=1),
+        )
+    return tables._replace(
+        area_ids=jnp.append(tables.area_ids, tables.area_ids[-1] + 1),
+        cache_reach=jnp.concatenate([tables.cache_reach, tables.cache_reach[:, -1:]], axis=1),
+    )
+
+
+@pytest.mark.parametrize("more", ["routes", "areas"])
+def test_the_scripted_commander_orders_alike_beside_a_map_with_other_counts(more: str) -> None:
+    """Environments on different maps that play in one loop read their tables joined (`jaxbatch._side_by_side`)."""
+    env = _env(rounds=4)
+    params = env.config.scripted
+    maps = [env.tables, _other_map(env.tables, more)]
+    obs = env.observation()
+    joined = jax.tree.map(lambda a, b: _side_by_side([a, b]), *maps)
+    axes = jax.tree.map(lambda x: _axes_of(x, True), joined, is_leaf=lambda x: isinstance(x, Joined))
+    both = jax.tree.map(lambda x: jnp.stack([x, x]), obs)
+    together = jax.vmap(lambda t, o: level2env._scripted_orders(t, o, params), in_axes=(axes, 0))(joined, both)
+    for k, tables in enumerate(maps):
+        alone = level2env._scripted_orders(tables, obs, params)
+        for mine, theirs in zip(jax.tree.leaves(together), jax.tree.leaves(alone), strict=True):
+            np.testing.assert_array_equal(mine[k], theirs)
 
 
 def test_the_network_can_order_the_way_back_for_a_new_kit_and_a_fire_grenade() -> None:
