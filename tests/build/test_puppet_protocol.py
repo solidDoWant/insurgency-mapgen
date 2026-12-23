@@ -916,12 +916,13 @@ def test_each_queued_command_gets_the_random_seed_of_its_own_command_number() ->
     # Without the symbol the number itself is the seed: still one seed per command.
     assert "return commandNumber & 0x7fffffff;" in seed
 
-    # Every queued command takes a new number, and in an aim-distance try its seed comes from that number,
+    # Every queued command takes a new number, and in an aim-distance or counterattack try its seed comes from it,
     # so no two commands (and no two shots) of the try share a seed. Other commands keep the seed 0.
     frame = _function(source, "OnGameFrame")
     number = frame.index("g_commandNumber++;")
     write = frame.index(
-        "WriteCommandInt(USERCMD_RANDOM_SEED, MeasureAimRangeSeeds(client) ? CommandSeed(g_commandNumber) : 0);"
+        "WriteCommandInt(USERCMD_RANDOM_SEED, "
+        "MeasureAimRangeSeeds(client) || CounterattackOn() ? CommandSeed(g_commandNumber) : 0);"
     )
     queue = frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
     assert number < write < queue
