@@ -183,7 +183,9 @@ def test_the_exam_reports_the_pickup_orders_and_the_repeated_ones_only_for_a_sta
     on = _report(LEVEL1_RESPAWNS.stage)
     assert on == {"orders": 0, "repeated": 0}  # the scripted stand-in gives no pickup order
     assert json.dumps(on) == json.dumps(_report(LEVEL1_RESPAWNS.stage))
-    assert _report(LEVEL1[1].stage) == {"not_measured": NO_DROPS}
+    stage = LEVEL1[1].stage  # every stage has drops; the report must still say so where one has none
+    without = replace(stage, features=replace(stage.features, drops=False))
+    assert _report(without) == {"not_measured": NO_DROPS}
 
 
 def test_a_level_2_stage_plays_drops_only_with_the_contract() -> None:
