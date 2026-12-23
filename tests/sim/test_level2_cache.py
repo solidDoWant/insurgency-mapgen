@@ -168,7 +168,7 @@ def test_the_scripted_commander_destroys_the_cache_also_after_its_team_used_up_i
         own = env.batch.hook_state[1]
         own["count"] = np.zeros_like(own["count"])
         env.batch.state["explosive_count"] = np.zeros_like(env.batch.state["explosive_count"])
-        env._sides["attack"].status["thrown"][:] = (1 << 6) - 1
+        env._sides["attack"].status["thrown"][:] = (1 << len(REPORTED_KINDS)) - 1
         env._snapshot()
     commander = scripted_commander(env.sim_map, tables=env.tables)
     first = commander(env.observation())
