@@ -857,9 +857,10 @@ def _holster_of(gun: str | DrawnGun) -> float:
 
 class Level0Hook:
     """A JAX hook that wraps `policies` and plays `level0` (a frozen level 0: `(carry, input, order) -> (intents,
-    carry)`) for the players of `team` through the motor, and the scripted level 0 for the players of
-    `scripted_teams`: each goes to the next area of the walk its policy chose (`route_intents`). With `level0` None
-    no team is learned. Enemies block each other as the engine's players do (`hullfield.players_move`).
+    carry)`) for the players of `team` (one team, or several that share the level 0) through the motor, and the
+    scripted level 0 for the players of `scripted_teams`: each goes to the next area of the walk its policy chose
+    (`route_intents`). With `level0` None no team is learned. Enemies block each other as the engine's players do
+    (`hullfield.players_move`).
 
     `carry` is one bot's carry before the first step; `latency` the level-0 steps a learner's order waits on average
     (`latency_steps`, `waits_less`); `knobs` the level-0 knobs of each agent of the batch, by agent index (reaction,
@@ -875,7 +876,7 @@ class Level0Hook:
     def __init__(
         self,
         policies: JaxPolicies,
-        team: int,
+        team: int | Sequence[int],
         level0: Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]] | None,
         carry: Any,
         *,
@@ -931,7 +932,10 @@ class Level0Hook:
             self.gun_vectors = jnp.asarray(
                 gun_vectors(gun_catalogue, switches.loadout_guns, switches.loadout_bursts, switches.loadout_drawn)
             )
-        self.policies, self.team, self.level0 = policies, team, level0
+        self.policies, self.level0 = policies, level0
+        # The teams a learned level 0 plays, in the order of the learners' rows (each team's by agent index).
+        teams = (team,) if isinstance(team, int) else tuple(team)
+        self.learned_teams: tuple[int, ...] = teams if level0 is not None else ()
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
         # Whether every bot can jump, and whether the learners' jumps are ordered as the scripted bots' are: the
@@ -940,13 +944,13 @@ class Level0Hook:
         self.ray_step, self.ray_crouch, self.ray_refresh = ray_step, ray_crouch, ray_refresh
         if rays % ray_refresh:
             raise ValueError(f"a ring of {rays} rays does not divide into {ray_refresh} parts")
-        self.scripted_teams = tuple(sorted(set(scripted_teams) - ({team} if level0 is not None else set())))
+        self.scripted_teams = tuple(sorted(set(scripted_teams) - set(self.learned_teams)))
 
     def _weights(self, players: int) -> list[float]:
         """The weight each bot carries, as in level 0's own environment. The catalogue starts with the weapon of each
-        learner. A drawn kit brings its own weight (`_of_kit`)."""
+        agent. A drawn kit brings its own weight (`_of_kit`)."""
         kit = kit_values.load()
-        named = self.gun_catalogue[: self._learners]
+        named = [self.gun_catalogue[int(i)] for i in self._players[: self._learners]] if self.gun_catalogue else []
         carried = [w if isinstance(w, str) else w.weapon for w in named]
         carried += [DEFAULT_WEAPON] * (players - len(carried))
         return [kit_values.carried_weight(kit, w) for w in carried]
@@ -971,9 +975,16 @@ class Level0Hook:
         held = core["kit_weight"] / weightmotion.MAX_WEIGHT if "kit_weight" in core else self.gun_weights
         return held[learners][:, None]
 
+    def _learner_agents(self, batch: JaxBatch) -> np.ndarray[Any, Any]:
+        """The agents a learned level 0 plays, one team after the other, and each team's rows (`team_rows`)."""
+        agents = [np.flatnonzero(batch.team == team) for team in self.learned_teams]
+        ends = np.cumsum([0, *(len(team) for team in agents)])
+        self.team_rows = {t: slice(int(a), int(b)) for t, a, b in zip(self.learned_teams, ends, ends[1:], strict=False)}
+        return np.concatenate([np.zeros(0, np.int64), *agents])
+
     def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
         own = self.policies.setup(batch)
-        learners = np.flatnonzero(batch.team == self.team) if self.level0 is not None else np.zeros(0, np.int64)
+        learners = self._learner_agents(batch)
         scripted = np.flatnonzero(np.isin(batch.team, self.scripted_teams))
         players = np.concatenate([learners, scripted])
         # The learners come first: `_learners` of them, then the scripted bots.
@@ -1155,12 +1166,14 @@ class Level0Hook:
         idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32), prone=jnp.zeros(1, jnp.bool_))
         return order_queue(jax.tree.map(lambda leaf: leaf[0], idle), math.ceil(self.latency))
 
-    def learners_now(self, own: State) -> dict[str, Any]:
-        """What the hook's state `own` holds of the learners' bodies and level 0 (R x L leaves): their `motor`, the
-        `carry` under the order rules and the `velocity` of the last step."""
-        mine, count = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names]), self._learners
-        cut = jax.tree.map(lambda leaf: np.asarray(leaf)[:, :count], {k: mine[k] for k in ("motor", "velocity")})
-        return {**cut, "carry": mine["carry"]}
+    def learners_now(self, own: State, team: int) -> dict[str, Any]:
+        """What the hook's state `own` holds of the bodies and level 0 of `team`'s learners (R x L leaves): their
+        `motor`, the `carry` under the order rules and the `velocity` of the last step."""
+        mine, rows = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names]), self.team_rows[team]
+        # The learners come first among the players, so their rows are the same in all three.
+        return jax.tree.map(
+            lambda leaf: np.asarray(leaf)[:, rows], {k: mine[k] for k in ("motor", "velocity", "carry")}
+        )
 
     def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
         """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
@@ -1177,7 +1190,7 @@ class Level0Hook:
         trace: only a level 0 with the same params (`frozen_level0`) and the same field object share a program."""
         return (
             self.policies.trace_key(),
-            self.team,
+            self.learned_teams,
             self.scripted_teams,
             self.level0,
             _Same(self.field),
@@ -1234,11 +1247,7 @@ class Level0Hook:
         if jax.tree.leaves(script_queue):
             intents, script_queue = jax.vmap(delayed_order)(script_queue, intents, mine["early"][count:])
         if count:
-            team_tree = self.policies._tree[self.team]
-            state = jax.tree_util.tree_unflatten(
-                team_tree, [rest[f"state.{self.team}.{k}"] for k in range(team_tree.num_leaves)]
-            )
-            orders, ordered = self._with_move_points(batch, self._orders(state, own), positions[learners], ordered)
+            orders, ordered = self._with_move_points(batch, self._orders(rest, own), positions[learners], ordered)
             orders, queue = jax.vmap(delayed_order)(mine["queue"], orders, mine["early"][:count])
             hands, orders, launches = self._hands(core, hands, orders, present[learners], now)
             orders = self._with_charges(batch, core, orders)
@@ -1791,10 +1800,17 @@ class Level0Hook:
             batch._eyes(core)[players], core["positions"][players], *(core[name][players] for name in names)
         )
 
-    def _orders(self, state: Any, own: State) -> Order:
-        """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""
+    def _orders(self, policies: State, own: State) -> Order:
+        """The learners' orders this tick: level 1's intents (in the state of the `policies`), and with `pickups` its
+        pickup orders."""
+        given = []
+        for team in self.learned_teams:
+            tree = self.policies._tree[team]
+            leaves = [policies[f"state.{team}.{k}"] for k in range(tree.num_leaves)]
+            given.append(jax.tree_util.tree_unflatten(tree, leaves).order)
+        order = jax.tree.map(lambda *teams: jnp.concatenate(teams), *given)
         pickup = (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]) if self.pickups else None
-        orders: Order = jax.vmap(_order_of)(state.order, pickup)
+        orders: Order = jax.vmap(_order_of)(order, pickup)
         if not self.sights:
             return orders._replace(sights=None)
         return orders if orders.sights is not None else orders._replace(sights=sights_wanted(orders))
@@ -2417,7 +2433,7 @@ class Level0Hook:
         """The learners' reload, throw, use and aim requests and their team orders, from what level 0 carries out
         (after the latency and the conflict rules), never from level 1's order itself. A request is made at a
         decision step, as the policies make theirs."""
-        p, team = self._players[: self._learners], self.team
+        p = self._players[: self._learners]
         orders = command(intents._replace(move_to=jnp.full_like(intents.move_to, -1)), requests=True)
         decide = tick % self.policies._every == 0
         reload = orders.reload & live
@@ -2451,8 +2467,9 @@ class Level0Hook:
         own = dict(own)
         for field in TeamOrders._fields:
             value = getattr(orders, field)
-            if value is not None and f"{field}.{team}" in own:
-                own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
+            for team, rows in self.team_rows.items():
+                if value is not None and f"{field}.{team}" in own:
+                    own[f"{field}.{team}"] = value[rows].astype(own[f"{field}.{team}"].dtype)
         return core, own
 
 

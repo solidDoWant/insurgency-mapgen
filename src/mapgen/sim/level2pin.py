@@ -25,7 +25,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint
@@ -41,6 +41,9 @@ from mapgen.sim.level1pin import (
 from mapgen.sim.perceptionsettings import read_perception
 from mapgen.sim.settings import PositionNoise, SettingsError
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainerError
+
+if TYPE_CHECKING:
+    from mapgen.sim.level2lower import PlayedLower
 
 KEYS: Final = ("level0", "level1")
 # The switches of `Level2Config` that the `level2:` mapping may set beside the lower levels.
@@ -69,6 +72,12 @@ class LowerLevels:
 
     level1: Level0Spec = field(default_factory=Level0Spec)
     level0: Level0Spec = field(default_factory=Level0Spec)
+
+    def load(self) -> PlayedLower:
+        """The levels, loaded from their files, once per process."""
+        from mapgen.sim.level2load import load_lower  # noqa: PLC0415 - it imports this module
+
+        return load_lower(self)
 
 
 def parse_lower_levels(level2: Mapping[str, Any]) -> LowerLevels:

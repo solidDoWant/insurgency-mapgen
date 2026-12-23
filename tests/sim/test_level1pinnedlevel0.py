@@ -17,11 +17,12 @@ from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.sim import explosives, fingerprint, level0env, level0loadout, level1run, weapon_stats
+from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0hook import frozen_level0, gun_vectors, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0tables import region_hull_field, region_world
-from mapgen.sim.level1env import Level0Plug, Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level0Plug, Level1Env, no_action
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1pin import Level0PinError, Level0Spec, pin_level0, pinned_plug
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, checkpoint_level0, train
@@ -70,6 +71,16 @@ def _pinned(root: Path, move_x: float, fire: bool = False) -> LiveLevel0:
     plugged = pinned_plug(pin_level0(_checkpoint(root, move_x, fire)))
     assert plugged is not None
     return plugged
+
+
+def _away(env: Level1Env, team: int) -> Action:
+    """Everybody of `team` goes to the end of the map that is farther away along x: a bot that is told to stay in its
+    area does not play the move of its network."""
+    x = np.asarray(env.batch.positions)[:, np.asarray(env.batch.team) == team, 0]
+    ends = sorted(env.sim_map.areas, key=lambda area: float(area.center[0]))
+    base = [np.broadcast_to(leaf, (len(x), *np.shape(leaf))) for leaf in no_action(x.shape[1]) if leaf is not None]
+    goal = np.where(x > 0.0, ends[0].id, ends[-1].id).astype(np.int32)
+    return Action(np.full(x.shape, MOVE_TO, np.int32), goal, *base[2:])
 
 
 def _play(plug: Level0Plug, ticks: int = 10) -> Level1Env:
@@ -126,6 +137,31 @@ def test_a_pinned_level0_checkpoint_moves_the_learners_of_a_level1_env(
     assert (east_x - _learner_x(west) > 50.0).all(), east_x - _learner_x(west)
     # The scripted level 0 walks the order's way. From the west wall, where two of them start, that leads east too.
     assert (np.abs(east_x - _learner_x(scripted)) > 50.0).any()
+
+
+def _play_both(plug: Level0Plug) -> Level1Env:
+    """A game as the league and the exam play it: a level-1 policy commands each seat."""
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="goals"),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=_fixture_field(),
+    )
+    mine, theirs = (_away(env, team) for team in (LEARNER_TEAM, OPPONENT_TEAM))
+    for _ in range(10):
+        env.step(mine, theirs)
+    return env
+
+
+def test_a_pinned_level0_checkpoint_moves_both_seats_of_a_league_game(tmp_path: Path) -> None:
+    # The league swaps the seats, so the policy in training sits in the second seat in half of its games.
+    east, west = (
+        np.asarray(_play_both(_pinned(tmp_path / name, move).plug).batch.positions)[..., 0]
+        for name, move in (("east", 1.0), ("west", -1.0))
+    )
+    assert (east - west > 50.0).all(), east - west
 
 
 def test_no_gradient_reaches_the_parameters_of_a_pinned_level0(tmp_path: Path) -> None:

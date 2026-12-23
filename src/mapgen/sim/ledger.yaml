@@ -512,7 +512,7 @@ rows:
     implemented_at: [mapgen.sim.settings.Level0Knobs]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_aims_as_far_behind_a_crossing_target_as_people_do
     parity_case: tracking_lag
-    used_by: [level0, level1]
+    used_by: [level0, level1, level2]
     owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   # Sight, visibility and sound.
   - id: sight.area_matrix
@@ -1940,12 +1940,12 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
+    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
     implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
-    switch: {level1: stage.features.explosives.c4}
+    parity_case: unguarded
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"
   - id: c4.set_off_by_blast
     rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."
@@ -1963,9 +1963,9 @@ rows:
     value: "level 1 has a throw choice for the charge, open where a charge gets from the bot (its own reach), and one more head for the charge: set it off, plant it, take it back. Setting it off and taking it back are open while the charge lies, and planting while the bot carries one and stands at a surface. Level 1 sees whether its charge lies and where, and the surface. Level 0 gets the surface or the charge as an aim point and the way to the charge as a move point; it has no input or output of its own for them. An order of level 2 for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the blast does not reach the bot. The order counts as done when the charge lies. The scripted attackers of a cache throw a charge when nothing else that they carry reaches it, from any area that the throw reaches, and in the area of the cache they plant it at the first surface that they come near to. Then they go to their spawn zone or, where the blast gets there, to the nearest area to it that does not see the cache or is over 1400 units from it; the charge goes off on the way."
     implemented_at: [mapgen.sim.level1env.Level1Env.charge_choices]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
-    switch: {level1: stage.features.explosives.c4}
+    parity_case: unguarded
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"
   - id: c4.hold
     rule: "A bot in training does not set its charge off while the blast would reach it."

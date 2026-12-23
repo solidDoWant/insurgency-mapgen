@@ -349,6 +349,24 @@ def build_tables(
     )
 
 
+def no_throws(sim: SimMap) -> ExplosiveTables:
+    """The tables of `sim` for rounds in which nobody carries an explosive: no throw lands and no blast reaches. The
+    landing table has one row, which an index past it reads too, so it stays small on a whole map."""
+    from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
+
+    document = theater_values.load()
+    radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
+    nothing = np.zeros((len(sim.areas), (len(sim.areas) + 7) // 8), np.uint8)
+    return ExplosiveTables(
+        sim.nav_sha256,
+        radii,
+        throw_speed(document).value,
+        tuple(nothing for _ in radii),
+        nothing,
+        grenadetable.no_landings(),
+    )
+
+
 def tables_path(map_path: Path) -> Path:
     """The `.npy` tables file that belongs to the simulator map JSON file at `map_path`."""
     name = map_path.name.removesuffix(".simmap.json") if map_path.name.endswith(".simmap.json") else map_path.stem

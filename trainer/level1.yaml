@@ -20,9 +20,9 @@ level1:
   # bot knows its own armour and reads an enemy's off its model.
   armour_classes: true
   # The bot orders everything a player can: gait, stance, aim, fire, reload, throw, bipod and peek, not only where to go.
-  # `level0_state`, what its level 0 is doing, stays out for now: it is refused over a trained level 0, and a policy that
-  # plays the second seat of a league game does not get it.
   heads: true
+  # It knows what its level 0 is doing: stance, reload, the part of the order that is under way.
+  level0_state: true
   # What it sees and hears is as wrong as a player's. An empty mapping takes the default values; a cloud of smoke and
   # a light in the eyes hide an enemy. Low light does too, by its own default (`low_light`).
   position_noise:

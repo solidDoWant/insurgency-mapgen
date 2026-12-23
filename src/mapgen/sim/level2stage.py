@@ -47,7 +47,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import breakage, fingerprint, foliage, level2exam, level2kits, sprinklers, startup
+from mapgen.sim import breakage, fingerprint, foliage, level2exam, level2kits, level2pin, sprinklers, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -69,7 +69,7 @@ from mapgen.sim.level2env import (
     scripted_commander,
     start_time,
 )
-from mapgen.sim.level2pin import environment_of
+from mapgen.sim.level2pin import LowerLevels, environment_of
 from mapgen.sim.level2policy import (
     CONTEXT,
     ENEMY_TOKEN,
@@ -334,7 +334,8 @@ class _ExamCommanders:
     limit: float = 0.0
 
     def __call__(self, sim: SimMap) -> Any:
-        env = Level2Env(sim, self.env, 0)
+        # Only the map's tables are read, which no lower level changes.
+        env = Level2Env(sim, replace(self.env, lower=None), 0)
         tables = env.tables
         if self.kind == "learned":
             return commander_of(self.net, self.params, tables, self.limit, env.shop)
@@ -401,6 +402,14 @@ def _kit_rows(  # noqa: PLR0917
 
 # The random stream of the kit head beside those of the commander's calls, which count from 0.
 _KIT_STREAM: Final = 2**31 - 1
+
+
+def lower_levels(config: TrainConfig) -> LowerLevels | None:
+    """The learned lower levels that the `level2:` mapping of a run names; None when both are scripted."""
+    lower = level2pin.parse_lower_levels(config.level2)
+    return None if lower == LowerLevels() else lower
+
+
 PROGRESS_SECONDS = 30.0
 _WORKER: Level2Environment | None = None
 
@@ -555,6 +564,10 @@ class Level2Environment:
         self._maps: tuple[dict[str, SimMap], dict[str, SimMap]] | None = None
         self.stage = LEVEL2_STAGES[index]
         switches: dict[str, Any] = {"drawn_kits": True, **environment_of(config.level2)}
+        lower = lower_levels(config)
+        if lower is not None and switches.get("choose_kits", switches["drawn_kits"]):
+            # Said at the start of the run, not when its last stage begins.
+            raise TrainerError("no commander chooses kits over learned lower levels yet: set `choose_kits: false`")
         # The switch is for the stage that teaches it.
         switches["choose_kits"] = self.stage.name == KIT_STAGE and switches.get("choose_kits", switches["drawn_kits"])
         self.env = Level2Config(
@@ -565,6 +578,7 @@ class Level2Environment:
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
             **switches,
+            lower=lower,
         )
         self.net = Net(width=config.hidden)
         self.kit_net = kit_net_of(self.net)
@@ -699,8 +713,9 @@ class Level2Environment:
         training map, saved some seconds in) and the opponent's commander (none for the benchmark defenders)."""
         other: Side = "defend" if side == "attack" else "attack"
         kind = self._kind(state, step, i, side)
-        # The attackers' benchmark opponents are policies of their own, the ones the exam plays.
-        alone = side == "attack" and kind in ("scripted", "stock")
+        # The attackers' benchmark opponents are policies of their own, the ones the exam plays. Over learned lower
+        # levels the scripted defenders' commander leads bots that play those levels too.
+        alone = side == "attack" and (kind == "stock" or (kind == "scripted" and not self.env.learned_below))
         config = replace(
             self.env,
             learner=side,
@@ -717,7 +732,8 @@ class Level2Environment:
             foe = None if alone else scripted_of(other, probe.sim_map, probe.tables)
             while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
                 probe.step(scripted, foe)
-            env = Level2Env.from_state(sim, config, probe.save())
+            # A round over a learned level 1 has no saved state, so it plays on where it is.
+            env = probe if probe.level1 is not None else Level2Env.from_state(sim, config, probe.save())
         if alone:
             return env, None
         if kind == "model":
@@ -880,7 +896,7 @@ class Level2Environment:
 
     def _inference_ms(self, params: Any, sim: SimMap) -> float:
         """p99 of the commander's call on the exam's team, as milliseconds per tick (it runs once a second)."""
-        env = Level2Env(sim, self.env, 0)
+        env = Level2Env(sim, replace(self.env, lower=None), 0)
         policy = commander_of(self.net, params, env.tables, float(self.env.time_limit or 0.0))
         obs = env.observation()
         np.asarray(policy(obs).group)

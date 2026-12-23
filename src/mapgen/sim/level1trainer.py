@@ -1262,7 +1262,7 @@ def train(
     Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
     iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training(start)` is called
     before the PPO iterations, with the number of updates already done (non-zero when resuming). A `level0` plays
-    the learners' team through the motor in every league game (none: the batch's own walk). Each checkpoint's
+    both teams through the motor in every league game (none: the batch's own walk). Each checkpoint's
     fingerprint file and the resume file record which level 0 that is (`level0_identity`); a resume over another
     level 0 raises `Level1InputError`.
 

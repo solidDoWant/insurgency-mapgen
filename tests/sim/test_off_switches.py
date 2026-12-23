@@ -79,11 +79,9 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the exam sets it for its games against the server's own bots": ("stock_team",),
         "players whose flashlight is always on; a bot switches its own on by order": ("position_noise.glare.lit",),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
-        "open: the state of the bot's level 0, once the bots in the second seat of a league game have it": (
-            "level0_state",
-        ),
     },
     "level2": {
+        "open: it names the trained level 1 and level 0, and neither is trained yet": ("lower",),
         "open: levels 1 and 2 turn the jump on once their bots take the run-up that a gap needs": ("jumping",),
         "a drawn kit brings its own armour": ("armour_classes",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
