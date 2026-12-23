@@ -440,7 +440,8 @@ def _in_light(light: float, miss: float = 1.0) -> Level1Env:
     areas = tuple(replace(a, light=light) for a in _region_map().areas)
     config = _charge_env().config
     config = replace(config, low_light=Darkness(miss_dark=miss))
-    env = Level1Env(replace(_region_map(), areas=areas), config, 3, explosive_tables=_tables())
+    sim_map = replace(_region_map(), areas=areas)
+    env = Level1Env(sim_map, config, 3, explosive_tables=_tables(), episode=_no_habits(config, 3))
     env.batch.state["low_light_strength"] = np.ones_like(np.asarray(env.batch.state["low_light_strength"]))
     return env
 
