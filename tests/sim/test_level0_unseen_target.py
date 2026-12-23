@@ -39,15 +39,37 @@ def _play(state: Level0State, obs: Observation, steps: int) -> tuple[Level0State
     return state, seen
 
 
-def test_a_target_behind_a_wall_is_unknown_and_the_view_does_not_turn_to_it() -> None:
+def _without_target(state: Level0State) -> Level0State:
+    return state._replace(has_target=jnp.zeros_like(state.has_target))
+
+
+def _mirrored_target(state: Level0State) -> Level0State:
+    """The target and its route on the other side of the bot."""
+    own, target = state.motors.position[:, 0], state.motors.position[:, 1]
+    shift = (2.0 * (own - target)).at[:, 2].set(0.0)
+    motors = state.motors._replace(position=state.motors.position.at[:, 1].add(shift))
+    return state._replace(motors=motors, target_route=state.target_route + shift[:, None])
+
+
+def test_a_target_behind_a_wall_is_unknown_and_the_view_does_not_depend_on_it() -> None:
     state, first = reset(jax.random.key(3), CONFIG)
-    state = placed(_walled(state))
-    _, observed = _play(state, first, 6)
+    _, observed = _play(placed(_walled(state)), first, 6)
     for obs in observed:
         assert bool(np.all(np.asarray(obs.target_never_seen)))
         np.testing.assert_array_equal(np.asarray(obs.target_seen), np.asarray(obs.position))
-        np.testing.assert_allclose(np.asarray(obs.yaw), np.asarray(first.yaw), rtol=1e-6, atol=1e-4)
-        np.testing.assert_allclose(np.asarray(obs.pitch), np.asarray(first.pitch), rtol=1e-6, atol=1e-4)
+    # The view moves: a bot with nothing to aim at looks along its way (`view.along_way`), not at the target.
+    way = np.asarray(observed[-2].waypoint) - np.asarray(observed[-1].position)
+    off = np.asarray(observed[-1].yaw) - np.degrees(np.arctan2(way[:, 1], way[:, 0]))
+    np.testing.assert_allclose((off + 180.0) % 360.0 - 180.0, 0.0, atol=1.0)
+    for other in (_mirrored_target, _without_target):
+        _, changed = _play(placed(_walled(other(state))), first, 6)
+        for obs, expected in zip(changed, observed, strict=True):
+            np.testing.assert_array_equal(np.asarray(obs.yaw), np.asarray(expected.yaw))
+            np.testing.assert_array_equal(np.asarray(obs.pitch), np.asarray(expected.pitch))
+    # The control: with an open line the view does depend on where the target is.
+    _, seen = _play(placed(_open(state)), first, 6)
+    _, seen_mirrored = _play(placed(_open(_mirrored_target(state))), first, 6)
+    assert not np.array_equal(np.asarray(seen[-1].yaw), np.asarray(seen_mirrored[-1].yaw))
 
 
 def test_the_target_appears_when_it_comes_into_sight_and_the_memory_holds_once_it_hides() -> None:
