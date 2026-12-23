@@ -190,7 +190,7 @@ from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.map import Movement, SimMap, crouch_only
-from mapgen.sim.mapshare import shared_arrays
+from mapgen.sim.mapshare import shared_arrays, shared_ids
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -2994,9 +2994,9 @@ class _StepTogether:
 
 
 def _shared_leaves() -> set[int]:
-    """The ids of the arrays of the held shared map tables (`shared_table`)."""
+    """The ids of the arrays that batches of one map share (`shared_table`, `shared_arrays`)."""
     with _cache_lock:
-        return {id(leaf) for tables in _map_tables.values() for leaf in jax.tree.leaves(tables)}
+        return shared_ids() | {id(leaf) for tables in _map_tables.values() for leaf in jax.tree.leaves(tables)}
 
 
 class FramesTogether:
