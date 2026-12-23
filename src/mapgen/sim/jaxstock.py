@@ -307,6 +307,16 @@ HEAD_STILL: Final = 100.0
 # the target. A sound, who hit it and the place of a lost enemy it looks at without that lag: with a place, the function
 # sets the point itself.
 HEAD_RENEWS: Final = (0.8, 1.2)
+# The attack asks for that look at its enemy again and again (`CINSBotAttack::Update`), and each look lasts `LOOK_LASTS`
+# seconds. A new look at the same enemy is refused until the head has been still for `LOOK_SETTLES`
+# (`PlayerBody::AimHeadTowards`, `nb_head_aim_settle_duration`). A head that was once on its point stops where it is
+# when its look ends (`PlayerBody::Upkeep`), and so does the point, until a look is granted again. The attack asks every
+# 0.25 s, but a bot thinks only every 6th tick (`nb_update_frequency`), so it is every 18th.
+LOOK_LASTS: Final = 0.3
+LOOK_SETTLES: Final = 0.3
+LOOK_ASKED: Final = 18.0 / 64.0
+# The cosine of the angle to its point below which a head counts as on it.
+LOOK_ON: Final = 0.98
 # The head turns at most this many degrees a second in a fight and out of one, times the factor of its arousal
 # (`CINSBotBody::GetMaxHeadAngularVelocity` at normal difficulty; `mapgen.sim.jaxmotor.bot_head_limit`). In the game's
 # runs it turned 23.0 degrees in each of up to six server ticks in a row: 920 times our servers' 1.6.
@@ -559,6 +569,8 @@ class StockState(NamedTuple):
     posture: Any  # an index into `STANCES`: how it fights this target in place
     rise_at: Any  # when it stands up for a tick again if it fights crouched
     aware: Any  # whether its head follows `target`: it has recognised it
+    tracks_until: Any  # when the last look at `target` that was granted ends
+    sighted: Any  # whether its head was once on the point it follows
     look_at: Any  # P x 3: the point in the world its head is on or turns to, the aim error left out
     look_until: Any  # when that look ends, -inf for none
     look_first: Any  # bool: only a look of the same rank ends it early, which a sound of footsteps is not
@@ -631,6 +643,8 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         drift=jnp.zeros(players, jnp.float32),
         renew_at=jnp.full(players, -jnp.inf, jnp.float32),
         glide_rate=jnp.zeros((players, 3), jnp.float32),
+        tracks_until=jnp.zeros(players, jnp.float32),
+        sighted=jnp.zeros(players, jnp.bool_),
         bearing=jnp.zeros((players, 2), jnp.float32),
         rise_at=jnp.zeros(players, jnp.float32),
         aware=jnp.zeros(players, jnp.bool_),
@@ -1137,6 +1151,8 @@ class _Aim(NamedTuple):
     posture: Any
     rise_at: Any
     aware: Any
+    tracks_until: Any
+    sighted: Any
 
 
 def bearings(line: Any) -> Any:
@@ -1179,6 +1195,7 @@ def _follow(  # noqa: PLR0917 - the pieces of one call
     """How the head follows the target of each bot that is `aware` of one, and where the point it is on lies from that
     target (P x 3, without the aim error) at the end of this step, up to which the motor turns the view.
 
+    `passed` is the time in this step in which the head follows its target at all: none for a bot whose look has ended.
     `gap` is where that point lies now, and `off` how far off the aim is. Both keep their speed up to `renew_at`, within
     a step too, and then get the one that ends them in one tracking time."""
     ends = now + passed
@@ -1190,6 +1207,70 @@ def _follow(  # noqa: PLR0917 - the pieces of one call
     renew_at = jnp.where(renews, now + before + settings.tracking * _between(HEAD_RENEWS, draw), state.renew_at)
     after = passed - before
     return _Head(off + drift * after, drift, renew_at, rate), gap + rate * after[:, None]
+
+
+def _cosine(apart: Any) -> Any:
+    """The cosine of the angle between two directions near the horizon that are `apart` (P x 2, yaw and pitch)."""
+    return jnp.cos(jnp.radians(apart[:, 0])) * jnp.cos(jnp.radians(apart[:, 1]))
+
+
+def _look_again(state: StockState, now: Any, still: Any, begins: Any, on_point: Any) -> tuple[Any, Any]:
+    """When the look of each bot at its target ends, and whether its head was once on the point it follows. `begins`:
+    the first look at a target, which is never refused; `still`: when the head last turned fast."""
+    # The last look granted began at `start`. The attack has asked again every `LOOK_ASKED` seconds since.
+    start = state.tracks_until - LOOK_LASTS
+    asked = jnp.floor((now - start + _SLACK) / LOOK_ASKED)
+    asks_at = start + LOOK_ASKED * asked
+    granted = (asked >= 1.0) & (asks_at > state.time + _SLACK) & (asks_at - still >= LOOK_SETTLES - _SLACK)
+    until = jnp.where(begins, now + LOOK_LASTS, jnp.where(granted, asks_at + LOOK_LASTS, state.tracks_until))
+    return until, on_point | (state.sighted & ~begins)
+
+
+def _turn_head(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    settings: StockSettings,
+    who: Any,
+    begins: Any,
+    aware: Any,
+    still: Any,
+    wanted: Any,
+    goal: Any,
+    turn: Any,
+    look: Any,
+    passed: Any,
+    draw: Any,
+) -> tuple[_Head, Any, Any, tuple[Any, Any]]:
+    """How the head of each bot follows its target `who`, how many degrees its order leads off that target (P x 2),
+    where the point it is on lies from the target (P x 3, without the aim error), and the two fields of `_look_again`.
+    `begins`: a first look at the target; `goal`: the aim error of the point the bot wants to aim at."""
+    now, line = obs.time, obs.positions[who] - obs.positions[obs.players]
+    distance, stance = jnp.linalg.norm(line, axis=1), facts.agent_stance[who]
+    straight, driven = bearings(line), ~jnp.isnan(look[:, 0])
+    # The point the head is on moves on with its target. A new target finds it where it was, and there it has the aim
+    # error in it already. A bot without a motor has no view that lags.
+    old = state.look_at - obs.positions[obs.players]
+    first = _directions(bearings(old) - goal) * jnp.linalg.norm(old, axis=1)[:, None] - line
+    # The point of a head that stands still does not move on with its target.
+    stood = state.sighted & (state.tracks_until <= state.time + _SLACK)
+    was_at = jnp.where(stood[:, None], obs.positions[who], state.positions[who])
+    gap = jnp.where(begins[:, None], first, state.look_at - was_at)
+    gap = jnp.where((aware & driven)[:, None], gap, 0.0)
+    state = state._replace(drift=jnp.where(begins, 0.0, state.drift))
+    off = jnp.where(begins, wanted, state.off)
+    kick = 0.0 if facts.aim_punch is None else facts.aim_punch
+    beside = _apart(look, straight) - aim_error(distance, stance, off, turn) - _apart(bearings(line + gap), straight)
+    on_point = _cosine(beside.at[:, 1].add(kick)) > LOOK_ON
+    tracks_until, sighted = _look_again(state, now, still, begins, on_point)
+    # A bot without a motor has no head that stops.
+    follows = jnp.where(driven & sighted, jnp.clip(tracks_until - now, 0.0, passed), passed)
+    head, ahead = _follow(state, settings, now, follows, aware, off, gap, wanted, draw)
+    ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
+    error = aim_error(distance, stance, head.off, turn) + _apart(bearings(line + ahead), straight)
+    stopped = driven & sighted & (follows <= _SLACK) & (passed > 0.0)
+    error = jnp.where(stopped[:, None], _apart(look, straight), error)
+    return head, error, ahead, (tracks_until, sighted)
 
 
 def _shoot(  # noqa: PLR0917 - the pieces of one call
@@ -1237,19 +1318,10 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     # `line` leads to the target, and a body that faces the shooter points back along it.
     turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
     goal = aim_error(distance, stance, wanted, turn)
-    # The point the head is on moves on with its target. A new target finds it where it was, and there it has the aim
-    # error in it already. A bot without a motor has no view that lags.
     begins = aware & (new | ~state.aware)
-    old = state.look_at - obs.positions[obs.players]
-    first = _directions(bearings(old) - goal) * jnp.linalg.norm(old, axis=1)[:, None] - line
-    gap = jnp.where(begins[:, None], first, state.look_at - state.positions[who])
-    gap = jnp.where((aware & driven)[:, None], gap, 0.0)
-    state = state._replace(drift=jnp.where(begins, 0.0, state.drift))
-    head, ahead = _follow(
-        state, settings, now, passed, aware, jnp.where(begins, wanted, state.off), gap, wanted, draws[:, 2]
+    head, error, ahead, track = _turn_head(
+        obs, facts, state, settings, who, begins, aware, still, wanted, goal, turn, look, passed, draws[:, 2]
     )
-    ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
-    error = aim_error(distance, stance, head.off, turn) + _apart(bearings(line + ahead), straight)
     # The game asks for all of this in one update: the attack delay is over, the head has been still for long enough and
     # the view is near enough to where it wants to aim. Each such update presses the trigger again for a burst's time.
     # A motor's view and the line it follows both lead from feet to feet, and the error counts from there.
@@ -1278,6 +1350,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
         posture,
         rise_at,
         aware,
+        *track,
     )
     return fires, aware, error, aim, obs.positions[who] + ahead
 

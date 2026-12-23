@@ -329,6 +329,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
+        "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
             "combat": j.HEAD_SPEED[0],
             "calm": j.HEAD_SPEED[1],
@@ -1514,6 +1515,47 @@ def test_a_head_whose_speed_is_set_late_goes_past_a_near_enemy() -> None:
     assert seen[3] == pytest.approx(0.0, abs=1.0)
     assert seen[4] == pytest.approx(-1000.0 * (1.0 - 0.02 / 0.4), abs=1.0)
     assert abs(seen[-1]) < 210.0
+
+
+def test_a_look_at_the_same_enemy_is_refused_until_the_head_was_still_for_a_while() -> None:
+    def ends(turned_at: float) -> tuple[list[float], list[bool]]:
+        """When the look ends after each decision, and whether the head was on its point, for a head that comes to its
+        point after 0.2 s and turned fast for the last time at `turned_at`."""
+        state, until, on = stock_state(1, 2), [], []
+        for i in range(13):
+            now = jnp.float32(i / 10)
+            still = jnp.full(1, min(turned_at, i / 10), jnp.float32)
+            begins, there = jnp.full(1, i == 0), jnp.full(1, i >= 2)
+            tracks_until, sighted = jaxstock._look_again(state, now, still, begins, there)
+            state = state._replace(tracks_until=tracks_until, sighted=sighted, time=now)
+            until.append(float(tracks_until[0]))
+            on.append(bool(sighted[0]))
+        return until, on
+
+    late, on = ends(0.5)
+    assert on == [False] * 2 + [True] * 11
+    # Asked at 0.28 and 0.56 s it is refused. At 0.84 s the head was still for 0.34 s, so the look goes on from there.
+    assert late[:9] == pytest.approx([jaxstock.LOOK_LASTS] * 9)
+    assert late[9] == pytest.approx(3 * jaxstock.LOOK_ASKED + jaxstock.LOOK_LASTS)
+    # The looks at an enemy follow each other without a gap where the head is still from the start.
+    still, _ = ends(-1.0)
+    assert all(until > i / 10 for i, until in enumerate(still))
+
+
+def test_a_head_whose_look_ended_stays_where_it_is() -> None:
+    # It is 5 degrees beside its enemy, and it was on its point before.
+    bots = _Bots(_hold_map())
+    for i in range(30):
+        bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=(0.0, 0.0))
+    time = QUIET + 3.0
+    turned = bots.state._replace(still=jnp.full(3, time), sighted=jnp.ones(3, bool))
+    bots.state = turned._replace(tracks_until=jnp.full(3, time - 0.2))
+    calls = bots.call(time, attacker=3, seen_by=(0,), view=(5.0, 1.0))
+    np.testing.assert_allclose(calls.aim_error[0], [5.0, 1.0], atol=0.05)
+    # A look that still lasts brings the head back.
+    bots.state = turned._replace(tracks_until=jnp.full(3, time + 1.0))
+    calls = bots.call(time, attacker=3, seen_by=(0,), view=(5.0, 1.0))
+    assert abs(float(calls.aim_error[0, 0])) < 4.0
 
 
 def test_a_bot_looks_ahead_on_its_way_and_a_new_life_starts_at_the_origin() -> None:
