@@ -101,6 +101,37 @@ def test_in_a_short_range_duel_the_shotgun_shots_are_spaced_by_its_cycle() -> No
     assert rifle_rounds > sum(int(s["shots"][0]) for s in states[:10])
 
 
+def test_in_the_kill_rate_model_only_a_gun_with_pellets_hits_an_enemy_beside_its_target() -> None:
+    # Two defenders stand on one spot, so whatever is on the line to one of them is on the line to the other.
+    def both_in_one_tick(pellets: int) -> int:
+        agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),)), AgentSpec(DEFEND, ((10,),))]
+        engagement = JaxEngagement(
+            ["rifle"] * 3,
+            reactions=[0.1] * 3,
+            rate_scales=[1.0, 0.0, 0.0],
+            guns=[replace(PUMP, pellets=pellets), RIFLE, RIFLE],
+            ammo_noise=EXACT_COUNT,
+        )
+        batch = JaxBatch(
+            corridor_map(),
+            agents,
+            seed=3,
+            rounds=32,
+            time_limit=20.0,
+            hooks=(ReloadOrders(), engagement),
+            ends_on_arrival=False,
+        )
+        count = 0
+        for _ in range(60):
+            before = np.asarray(batch.state["alive"])[:, 1:].copy()
+            batch.step()
+            count += int((before & ~np.asarray(batch.state["alive"])[:, 1:]).all(axis=1).sum())
+        return count
+
+    assert both_in_one_tick(9) > 0
+    assert both_in_one_tick(1) == 0
+
+
 def test_an_empty_gun_fires_nothing_while_it_reloads_and_takes_a_magazine_without_the_extra_round() -> None:
     states = _steps(_duel([RIFLE, RIFLE]), 80)
     empty_at = next(i for i, s in enumerate(states) if s["clip"][0] == 0)
