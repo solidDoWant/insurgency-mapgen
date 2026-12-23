@@ -1145,15 +1145,9 @@ class Level2Environment:
         if kits:
             batch["kits"] = level2kits.training_batch(kits)
         params, opt_state, stats, epochs = self._epochs(state.params, state.opt_state, batch)
-        asked = sum((f["asked"] for f in kits), jnp.zeros(1, jnp.int32))
-        dropped = sum((f["dropped"] for f in kits), jnp.zeros(1, jnp.int32))
-        choices, left = (int(v[0]) for v in jax.device_get((asked, dropped)))
-        if state.step == 0 and left > KIT_DROPPED_MOST * choices:
-            raise TrainerError(
-                f"{left} of {choices} kit decisions found no training row: raise level2kits.POOL_ROWS "
-                f"({level2kits.POOL_ROWS} for each round)"
-            )
-        self._training_log(step, spirit, returns, batch, stats, epochs, (choices, left))
+        # The decisions of each episode and those without a row, still on the device: the log reads them.
+        counts = [(f["asked"], f["dropped"]) for f in kits]
+        self._training_log(step, spirit, returns, batch, stats, epochs, counts, first=state.step == 0)
         hall = state.hall
         if (state.step + 1) % HALL_EVERY == 0:
             hall = (*hall, params)
@@ -1167,11 +1161,22 @@ class Level2Environment:
         batch: dict[str, Any],
         stats: dict[str, Any],
         epochs: Any,
-        kit_choices: tuple[int, int],
+        counts: list[tuple[Any, Any]],
+        *,
+        first: bool,
     ) -> None:
-        """The line of one training step: its one read of the update."""
+        """The line of one training step: its one read of the update. A first step whose play had too few training rows
+        for the kit decisions (`KIT_DROPPED_MOST`) stops the training. `counts` are the decisions and the ones left
+        without a row, of each episode."""
         shares = head_share_counts(batch["actions"], batch["alive"])
-        stats, shares, epochs = jax.device_get((stats, shares, epochs))
+        stats, shares, epochs, counts = jax.device_get((stats, shares, epochs, counts))
+        choices, left = (int(sum(np.sum(c[i]) for c in counts)) for i in (0, 1))
+        # The update is made and then thrown away with the run: the first step is the start-up check.
+        if first and left > KIT_DROPPED_MOST * choices:
+            raise TrainerError(
+                f"{left} of {choices} kit decisions found no training row: raise level2kits.POOL_ROWS "
+                f"({level2kits.POOL_ROWS} for each round)"
+            )
         self._log(
             {
                 "step": step + 1,
@@ -1190,7 +1195,7 @@ class Level2Environment:
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
                 **{name: round(float(v), 6) for name, v in shares.items()},
                 **({k: round(float(v), 6) for k, v in stats.items() if k.startswith("kit_")}),
-                **({"kit_choices": kit_choices[0], "kit_dropped": kit_choices[1]} if kit_choices[0] else {}),
+                **({"kit_choices": choices, "kit_dropped": left} if choices else {}),
             }
         )
 

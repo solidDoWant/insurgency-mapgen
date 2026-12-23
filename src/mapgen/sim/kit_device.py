@@ -19,6 +19,7 @@ import numpy as np
 
 from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim import (
+    bullet_damage,
     kit_catalogue,
     kit_items,
     kit_table,
@@ -108,6 +109,30 @@ def _whole(value: float, what: str) -> int:
     return int(value)
 
 
+def _empty_table(pool: Any) -> KitTable:
+    """A kit table with no kit and the empty hand as its only gun."""
+    ammo = kit_table._no_ammo(pool)
+    none = np.zeros(0, np.int32)
+    return KitTable(
+        guns=(kit_table.EMPTY_HAND,),
+        names=(DrawnGun(kit_values.NO_WEAPON),),
+        ammo=(ammo,),
+        bullets=kit_table.bullet_rows(pool.stats, [ammo], [kit_table.EMPTY_HAND.cutoff]),
+        kits=(),
+        kit_guns=np.zeros((0, LIST_PLACES), np.int32),
+        explosives=np.zeros((0, len(ALL_KINDS)), np.int32),
+        launchers=none,
+        armour=np.zeros((0, len(bullet_damage.HIT_GROUPS)), np.float32),
+        weights=np.zeros(0, np.float32),
+        night_vision=np.zeros(0, bool),
+        kit_class=none,
+        slots=np.full(1, -1, np.int32),
+        capacity=np.zeros((0, len(_HELD_SLOTS)), np.int32),
+        lives=np.zeros((0, 0, 0), np.int32),
+        budgets=np.zeros((0, 0), np.int32),
+    )
+
+
 def _catalogue_table(shop: Shop, catalogue: kit_catalogue.Catalogue) -> tuple[KitTable, dict[str, int]]:
     """A kit table without kits whose catalogue is the empty hand, a row for each of `catalogue`, one for each knife and
     the filler that `kit_table.padded` puts first. Returns it and the knives' rows by name."""
@@ -120,8 +145,7 @@ def _catalogue_table(shop: Shop, catalogue: kit_catalogue.Catalogue) -> tuple[Ki
             if pool.slots["weapons"].get(name, {}).get("slot") == weapon_slots.MELEE_SLOT
         }
     )
-    none = np.zeros((1, 1, 1), np.int32)
-    empty = kit_table.table(pool, [], none[:0], none[0, :0])  # the empty hand alone
+    empty = _empty_table(pool)
     more = [*catalogue.rows]
     at = {}
     for name in knives:
@@ -359,8 +383,7 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     armour = np.asarray(
         [kit_table.armour_factors(pool, g) for g in ([], *([shop.names[i]] for i in plated))], np.float32
     )
-    none = np.zeros((1, 1, 1), np.int32)
-    armour_class = kit_table.armour_classes(replace(kit_table.table(pool, [], none[:0], none[0, :0]), armour=armour))
+    armour_class = kit_table.armour_classes(replace(_empty_table(pool), armour=armour))
     change = np.asarray(shop.items.change)[:, [WEAPON_SLOTS.index(s) for s in _HELD_SLOTS]]
     # No kit weighs more than every place filled with the heaviest thing.
     heaviest = (
