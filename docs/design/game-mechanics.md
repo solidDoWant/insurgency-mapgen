@@ -3687,7 +3687,7 @@ A nav area's WALK attribute does not slow a simulated player. The stock defender
 
 A network reads a weapon as a list of numbers, the stat vector. `mapgen.sim.weapon_stats` makes it. The vector is the only path from the theater to a network input.
 
-The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the ammo that a firearm or an upgrade uses, every weapon upgrade, the armour and the chest, stomach and head factors of the player. A weapon of the table has one of the 9 classes of the class one-hot: 8 firearm classes and `melee`. Grenades, C4 and the healthkit are not in the table, and the vector refuses them. The defibrillator is in the table, because the theater gives it the class `melee`. A melee weapon has only the fire cycle (`meleeweaponidletime`), `melee_range` and `melee_damage`. Its other values are 0, and they do not set the ranges of the scales. A firearm has 0 for `melee_range` and `melee_damage`. The table holds only numbers, names and the hash of the merged theater. The same theater gives the same bytes, also when its definitions are in another order.
+The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the ammo that a firearm or an upgrade uses, every weapon upgrade, the armour and the chest, stomach and head factors of the player. A weapon of the table has one of the 9 classes of the class one-hot: 8 firearm classes and `melee`. Grenades, C4 and the healthkit are not in the table, and the vector refuses them. The defibrillator is in the table, because the theater gives it the class `melee`. A melee weapon has only the fire cycle (`meleeweaponidletime`), `melee_range` and `melee_damage`. Its other values are 0. A firearm has 0 for `melee_range` and `melee_damage`. The table holds only numbers, names and the hash of the merged theater. The same theater gives the same bytes, also when its definitions are in another order.
 
 | Source | Merged sha256 | Command | Commit |
 |---|---|---|---|
@@ -3721,9 +3721,34 @@ Scales:
 - Linear: 2 * (x - lo) / (hi - lo) - 1.
 - Log: the linear scale on log(1 + x), log(1 + lo) and log(1 + hi).
 
-The `lo` and `hi` of each value are in the table under `scales`. They are the smallest and largest value over every weapon of the table: bare, with each upgrade that it allows, and with each legal pair of those upgrades. The script computes them when it makes the table. Nothing is fitted at run time. Every value of the TUG table is in [-1, 1]. The script refuses a theater in which a value is the same for every weapon, because that slot would always read 0. A range smaller than 0.001 times its largest value (`weapon_stats.CONSTANT_SPREAD`) counts as the same value, because the scale would turn a rounding difference into -1 to 1. For this reason the vector has no slot for `recoil_punch_additive_max`, `recoil_rest_max_shots`, the base, move, stand and max `Recoil*FracByWeight` curves, or the armour's `penetration_power_loss`. Over the TUG firearms, each of them has one value. The damage samples still read `penetration_power_loss`.
+The `lo` and `hi` of each value are fixed numbers in `weapon_stats.SCALES`. They are written by hand, with room for weapons that do not exist yet. They are not fitted to the table, so a new weapon leaves the vector of every other weapon bit for bit the same. A value outside its range is an error that names the weapon, its upgrades, the value and the range. `weapon_stats.load` checks every weapon, bare and with each upgrade, the script checks each legal pair too, and nothing is clipped.
 
-The table stores the layout and its version (`weapon_stats.LAYOUT_VERSION`) under `layout`. `weapon_stats.load` refuses a table for another layout. `weapon_stats.fingerprint` is the sha256 of the layout and the scales.
+| Value | Scale | Range |
+|---|---|---|
+| `fire_cycle` (seconds) | log | 0 to 4 |
+| `magazine` (rounds) | log | 0 to 250 |
+| `spare_magazines` | log | 0 to 50 |
+| `reload_empty`, `reload_tactical` (seconds) | log | 0 to 30 |
+| `spread` (degrees) | log | 0 to 15 |
+| `recoil_vertical_lo`, `_hi` | linear | -5 to 30 |
+| `recoil_lateral_lo`, `_hi` | linear | -15 to 15 |
+| `recoil_aim_punch_lo`, `_hi` | linear | 0 to 12 |
+| `recoil_additive_factor` | linear | 0 to 2 |
+| `recoil_rest_rate` | linear | 0 to 60 |
+| `recoil_rest_per_shot` | linear | 0 to 8 |
+| `recoil_rest_delay` | linear | 0 to 1 |
+| `recoil_reset_time` | linear | 0 to 5 |
+| `recoil_crouch_at_<weight>` | linear | 0 to 1.5 |
+| `aimed_zoom` | log | 1 to 32 |
+| `rack` (seconds) | log | 0 to 15 |
+| `cycling_burst_count` | linear | 0 to 10 |
+| `cycling_burst_delay` (seconds) | linear | 0 to 2 |
+| `melee_range` (units) | linear | 0 to 200 |
+| `melee_damage` (health) | linear | 0 to 500 |
+
+Some values have no slot, because over the TUG firearms each has one value: `recoil_punch_additive_max`, `recoil_rest_max_shots`, the base, move, stand and max `Recoil*FracByWeight` curves, and the armour's `penetration_power_loss`. The damage samples still read `penetration_power_loss`.
+
+The table stores the layout and its version (`weapon_stats.LAYOUT_VERSION`) under `layout`. `weapon_stats.load` refuses a table for another layout. `weapon_stats.fingerprint` is the sha256 of the layout, its version and `SCALES`. It holds no table, weapon or measured time. So a new or changed weapon leaves a trained model valid, and a changed layout or scale does not.
 
 Level 0 reads the vector of the learner's own weapon behind `episode_loadout`, also with `orders`, and the armour vector of the armour class that it reads off the target behind `armour_seen`, also with `orders` (`level0loadout.weapon_vectors` and `armour_vectors`, see [the trainer guide](../dev/sim-trainer.md)). A column the episode does not play reads 0. A level-0 checkpoint trained with these inputs records `weapon_stats.fingerprint` and the marker `weapon_draw` in its layout. With `weapon_draw`, the episode plays the drawn gun with its perturbed stats: in the `aim` and `full` modes the gun starts unracked and waits its drawn rack time before the first shot, `rack` is a played column, every drawn episode is longer by the mean rack time, and the marker reads `drawn_gun_racked`.
 

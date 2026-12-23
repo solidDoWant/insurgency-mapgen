@@ -68,10 +68,12 @@ def _column(name: str) -> int:
 
 
 def _expected_scaled(name: str, value: float) -> float:
-    """`value` on the table's committed scale of `name`: affine on its range, or on the range of log(1 + x)."""
-    scale = _stats_table()["scales"][name]
-    lo, hi, x = float(scale["lo"]), float(scale["hi"]), value
-    if scale["kind"] == "log1p":
+    """`value` on the fixed scale of `name`: affine on its range, or on the range of log(1 + x)."""
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    kind, lo, hi = weapon_stats.SCALES[name]
+    x = value
+    if kind == "log1p":
         lo, hi, x = np.log1p(lo), np.log1p(hi), np.log1p(x)
     return float(2 * (x - lo) / (hi - lo) - 1)
 

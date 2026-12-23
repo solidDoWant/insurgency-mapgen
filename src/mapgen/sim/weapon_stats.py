@@ -21,10 +21,9 @@ continuous values.
 
 Each value has a fixed scale to about [-1, 1]: one-hots and flags are -1 or 1, damage is health / 100 * 2 - 1,
 and every other value is affine on its own range (``linear``) or on the range of log(1 + x) (``log1p``). The
-ranges come from every weapon of the table, bare, with each upgrade it allows and with each legal pair of them,
-when the table is regenerated (`scales`); they are written into the table and never fitted at run time.
-Regeneration refuses a theater on which a value has the same number for every weapon: such a slot would
-always read 0.
+ranges are `SCALES`, written by hand with room for weapons that do not exist yet. They are not fitted to any
+table: a new weapon leaves every other weapon's inputs as they were. A value outside its range is an error that
+names the weapon and the value (`check_ranges`, run by `load` and by regeneration); nothing is clipped.
 
 The theater holds no reload or rack times. Until they are measured for every weapon, a weapon takes the ones it
 lacks from the stand-in of `mapgen.sim.kits.STAND_INS`, or else from the measured weapon of its class
@@ -44,6 +43,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Final
 
+import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
@@ -67,7 +67,6 @@ from mapgen.sim.guns import (
     QUIET_SHOT_DB,
     TABLE_FILE,
     TABLE_SHA256,
-    TUG_TIMES,
     Gun,
     max_range,
     table_row,
@@ -75,7 +74,7 @@ from mapgen.sim.guns import (
     with_rates,
 )
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 # The key of the weapon slots (`mapgen.sim.weapon_slots`) in the table in memory; they are written to their own file.
 SLOTS_KEY: Final = "slots"
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
@@ -218,26 +217,49 @@ _RECOIL_NUMBERS: Final = (
 )
 _RECOIL_CURVES: Final = (("crouch", "crouch"),)
 
-# Every continuous value of the vector and its scale kind; the order is the layout order.
-CONTINUOUS: Final[tuple[tuple[str, str], ...]] = (
-    ("fire_cycle", "log1p"),
-    ("magazine", "log1p"),
-    ("spare_magazines", "log1p"),
-    ("reload_empty", "log1p"),
-    ("reload_tactical", "log1p"),
-    ("spread", "log1p"),
-    *((f"recoil_{name}_{end}", "linear") for name, _ in _RECOIL_RANGES for end in ("lo", "hi")),
-    *((name, "linear") for name, _ in _RECOIL_NUMBERS),
-    *((f"recoil_{curve}_at_{weight}", "linear") for weight in RECOIL_WEIGHTS for curve, _ in _RECOIL_CURVES),
-    ("aimed_zoom", "log1p"),
-    ("rack", "log1p"),
+# The fixed scale of every continuous value of the vector: its kind and the range that maps to [-1, 1], in layout
+# order. Hand-made, with room for weapons that do not exist yet; the figures in the comments are the reason for the
+# room, not a source. A change of a range changes every model's input (`fingerprint`).
+SCALES: Final[Mapping[str, tuple[str, float, float]]] = {
+    # Seconds between rounds: any machine gun is above 0 (1,500 rounds a minute is 0.04), a slow bolt takes 2 to 3.
+    "fire_cycle": ("log1p", 0.0, 4.0),
+    # Rounds: up to the largest belt or drum a soldier carries.
+    "magazine": ("log1p", 0.0, 250.0),
+    # Magazines besides the one in the gun.
+    "spare_magazines": ("log1p", 0.0, 50.0),
+    # Seconds; a long tube loaded round by round takes 12 today, a belt-fed gun about 10.
+    "reload_empty": ("log1p", 0.0, 30.0),
+    "reload_tactical": ("log1p", 0.0, 30.0),
+    # Degrees of the cone; a wide shotgun is 5.
+    "spread": ("log1p", 0.0, 15.0),
+    # The kick of one shot in degrees. Vertical climbs; a lateral or aim-punch value may pull to either side.
+    "recoil_vertical_lo": ("linear", -5.0, 30.0),
+    "recoil_vertical_hi": ("linear", -5.0, 30.0),
+    "recoil_lateral_lo": ("linear", -15.0, 15.0),
+    "recoil_lateral_hi": ("linear", -15.0, 15.0),
+    "recoil_aim_punch_lo": ("linear", 0.0, 12.0),
+    "recoil_aim_punch_hi": ("linear", 0.0, 12.0),
+    "recoil_additive_factor": ("linear", 0.0, 2.0),
+    "recoil_rest_rate": ("linear", 0.0, 60.0),
+    "recoil_rest_per_shot": ("linear", 0.0, 8.0),
+    "recoil_rest_delay": ("linear", 0.0, 1.0),
+    "recoil_reset_time": ("linear", 0.0, 5.0),
+    # The share of the kick left in a crouch.
+    "recoil_crouch_at_200": ("linear", 0.0, 1.5),
+    "recoil_crouch_at_400": ("linear", 0.0, 1.5),
+    "recoil_crouch_at_640": ("linear", 0.0, 1.5),
+    # Magnification through the sights; 1 is none, the strongest scope of the game is about 11.
+    "aimed_zoom": ("log1p", 1.0, 32.0),
+    "rack": ("log1p", 0.0, 15.0),
     # The rounds of a burst and the seconds after its last round (0 for a weapon with no burst mode).
-    ("cycling_burst_count", "linear"),
-    ("cycling_burst_delay", "linear"),
-    # A melee weapon's reach and the health one swing takes (0 for a firearm).
-    ("melee_range", "linear"),
-    ("melee_damage", "linear"),
-)
+    "cycling_burst_count": ("linear", 0.0, 10.0),
+    "cycling_burst_delay": ("linear", 0.0, 2.0),
+    # A melee weapon's reach in units and the health one swing takes (0 for a firearm; a player has 100).
+    "melee_range": ("linear", 0.0, 200.0),
+    "melee_damage": ("linear", 0.0, 500.0),
+}
+# Every continuous value of the vector and its scale kind; the order is the layout order.
+CONTINUOUS: Final[tuple[tuple[str, str], ...]] = tuple((name, kind) for name, (kind, _, _) in SCALES.items())
 # The values a melee weapon has. Its other continuous values are 0 in the vector and stay out of their ranges.
 _MELEE_VALUES: Final = ("fire_cycle", "melee_range", "melee_damage")
 # The columns of the stat vector that only a melee weapon fills. A bot with one in hand reads them.
@@ -448,7 +470,7 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
         "player": player,
         SLOTS_KEY: weapon_slots.of_theater(theater),
     }
-    doc["scales"] = scales(doc)
+    check_ranges(doc)
     return doc
 
 
@@ -468,6 +490,10 @@ def _slots_file(table_file: Path) -> Path:
     )
 
 
+# The table files whose values `load` has found inside `SCALES`.
+_CHECKED: set[str] = set()
+
+
 def load(path: Path = TABLE_FILE) -> dict[str, Any]:
     """The table at `path`, with the weapon slots of the same theater under `SLOTS_KEY`. Raises `WeaponStatsError`
     when its schema or its layout is not this module's, or when the slots were read from another theater."""
@@ -481,15 +507,29 @@ def load(path: Path = TABLE_FILE) -> dict[str, Any]:
     slots = weapon_slots.load(slots_file)
     if slots["theater"] != doc["theater"]:
         raise WeaponStatsError(f"{path} and {slots_file} hold different theaters; regenerate them")
-    return {**doc, SLOTS_KEY: slots}
+    loaded = {**doc, SLOTS_KEY: slots}
+    # `load` is called often; each pair of files is checked once.
+    key = hashlib.sha256(path.read_bytes() + slots_file.read_bytes()).hexdigest()
+    if key not in _CHECKED:
+        # The first call may come while a step is traced; the table is constant, so compute it as plain numbers.
+        with jax.ensure_compile_time_eval():
+            check_ranges(loaded, pairs=False)
+        _CHECKED.add(key)
+    return loaded
 
 
-def fingerprint(doc: Mapping[str, Any]) -> str:
-    """The sha256 of the layout version, the layouts and the scales of `doc`, and of the measured reload and rack
-    times (`mapgen.sim.guns.TUG_TIMES`) with the weapons that have them: two tables with the same fingerprint
-    give the same vector for the same weapon stats, and a weapon that gains a measurement changes it."""
+def fingerprint() -> str:
+    """The sha256 of what the vector means: the layout version, the layouts and the fixed scales (`SCALES`). No
+    table, weapon or measurement is part of it, so a new or changed weapon leaves a trained model valid."""
     return hashlib.sha256(
-        dumps({"layout": doc["layout"], "scales": doc["scales"], "measured_times": TUG_TIMES}),
+        dumps(
+            {
+                "version": LAYOUT_VERSION,
+                "layout": list(LAYOUT),
+                "armour": list(ARMOUR_LAYOUT),
+                "scales": {name: list(scale) for name, scale in SCALES.items()},
+            }
+        )
     ).hexdigest()
 
 
@@ -807,7 +847,7 @@ def _changes_stats(upgrade: Mapping[str, Any]) -> bool:
     )
 
 
-def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
+def configurations(doc: Mapping[str, Any], *, pairs: bool = True) -> Iterator[Configured]:
     """Every weapon of the table bare, with each upgrade that fits it, changes a stat and is played, and with
     each legal pair of those, in name order."""
     for weapon in sorted(doc["weapons"]):
@@ -817,7 +857,7 @@ def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
             for name, upgrade in sorted(doc["upgrades"].items())
             if weapon in upgrade["allowed_weapons"] and _changes_stats(upgrade)
         ]
-        for count in (1, 2):
+        for count in (1, 2) if pairs else (1,):
             for chosen in combinations(fitting, count):
                 try:
                     yield configure(doc, weapon, chosen)
@@ -827,41 +867,32 @@ def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
                     continue
 
 
-def scales(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """The scale of each continuous value: its kind and its range over `configurations`."""
-    seen: dict[str, list[float]] = {name: [] for name, _ in CONTINUOUS}
-    for configured in configurations(doc):
+def check_ranges(doc: Mapping[str, Any], *, pairs: bool = True) -> None:
+    """Raises `WeaponStatsError`, naming the weapon, its upgrades and the value, when a value of a configured weapon
+    of the table is outside its range of `SCALES`. Without `pairs`, only bare weapons and single upgrades are read;
+    a pair outside a range still raises when its vector is built."""
+    for configured in configurations(doc, pairs=pairs):
+        item = " + ".join((configured.weapon, *configured.upgrades))
         for name, value in raw_values(doc, configured).items():
             if configured.weapon_class != MELEE_CLASS or name in _MELEE_VALUES:
-                seen[name].append(value)
-    return {
-        name: {"kind": kind, "lo": min(seen[name], default=0.0), "hi": max(seen[name], default=0.0)}
-        for name, kind in CONTINUOUS
-    }
+                _scaled(name, value, item)
 
 
-# A range narrower than this share of its size counts as one number: the scale would stretch a rounding
-# difference over [-1, 1].
-CONSTANT_SPREAD: Final = 1e-3
+def scaled_bounds(name: str) -> tuple[str, float, float]:
+    """The kind of the value `name` and the ends of its range as the scale is affine on them (log(1 + x) applied
+    for ``log1p``)."""
+    kind, lo, hi = SCALES[name]
+    return (kind, math.log1p(lo), math.log1p(hi)) if kind == "log1p" else (kind, lo, hi)
 
 
-def constant_scales(doc: Mapping[str, Any]) -> list[str]:
-    """The values whose range is one number over the whole table, or nearly (`CONSTANT_SPREAD`): their slot
-    would always read 0, or turn a rounding difference into a full -1 to 1."""
-    out = []
-    for name, scale in doc["scales"].items():
-        lo, hi = float(scale["lo"]), float(scale["hi"])
-        if hi - lo <= CONSTANT_SPREAD * max(abs(lo), abs(hi)):
-            out.append(name)
-    return sorted(out)
-
-
-def _scaled(scale: Mapping[str, Any], value: float) -> float:
-    lo, hi, x = float(scale["lo"]), float(scale["hi"]), value
-    if scale["kind"] == "log1p":
-        lo, hi, x = (math.log1p(max(v, 0.0)) for v in (lo, hi, x))
-    if hi <= lo:
-        return 0.0
+def _scaled(name: str, value: float, item: str) -> float:
+    """`value` of `item` on the fixed scale `name`. Raises `WeaponStatsError` outside the range."""
+    _, low, high = SCALES[name]
+    # The theater's numbers and the timings are decimals: an end of a range is inside it.
+    if not low - 1e-6 <= value <= high + 1e-6:
+        raise WeaponStatsError(f"{item}: {name} is {value:g}, outside the range {low:g} to {high:g} of the input scale")
+    kind, lo, hi = scaled_bounds(name)
+    x = math.log1p(max(value, 0.0)) if kind == "log1p" else value
     return 2.0 * (x - lo) / (hi - lo) - 1.0
 
 
@@ -898,7 +929,7 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
         out[f"damage_head_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
     for name, value in raw.items():
         if configured.weapon_class != MELEE_CLASS or name in _MELEE_VALUES:
-            out[name] = _scaled(doc["scales"][name], value)
+            out[name] = _scaled(name, value, " + ".join((weapon, *upgrades)))
     modes = set(row["fire_modes"])
     out["projectile_pellets"] = pellet_descriptor(pellets_of(doc, configured.ammo))
     out["fire_semi"] = _flag("semi" in modes)
@@ -926,7 +957,7 @@ def gun_vector(doc: Mapping[str, Any], weapon: str, played: Gun, kit: Mapping[st
     kit values it reads them from. The other values are `vector`'s."""
     out = dict(zip(LAYOUT, (float(x) for x in vector(doc, weapon)), strict=True))
     for name, value in {**_gun_values(played), **_kit_recoil(kit, weapon)}.items():
-        out[name] = _scaled(doc["scales"][name], value)
+        out[name] = _scaled(name, value, weapon)
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
     return np.asarray([out[name] for name in LAYOUT], dtype=np.float32)
@@ -994,7 +1025,7 @@ def _underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.
     seconds = _UNDERBARREL.get(launcher, {}).get(host, {}).get("empty")
     if seconds is not None:
         for name in ("reload_empty", "reload_tactical"):
-            out[LAYOUT.index(name)] = _scaled(doc["scales"][name], seconds)
+            out[LAYOUT.index(name)] = _scaled(name, seconds, f"{launcher} under {host}")
     return out
 
 
@@ -1077,7 +1108,7 @@ def played_vector(
         raw["spare_magazines"] = float(played.spares or 0)
     if bullet_damage:
         raw["spread"] = math.degrees(played.spread)
-    out = {name: _scaled(doc["scales"][name], value) for name, value in raw.items()}
+    out = {name: _scaled(name, value, weapon) for name, value in raw.items()}
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
     out.update(_ability_columns(played))
@@ -1123,10 +1154,10 @@ def played_kit_vectors(
     return np.stack(blocks) if blocks else np.zeros((0, KIT_WIDTH), np.float32)
 
 
-def kit_fingerprint(doc: Mapping[str, Any]) -> str:
-    """The sha256 of `KIT_LAYOUT` and the table's `fingerprint`: what a network reading kit blocks depends on."""
+def kit_fingerprint() -> str:
+    """The sha256 of `KIT_LAYOUT` and `fingerprint`: what a network reading kit blocks depends on."""
     return hashlib.sha256(
-        dumps({"kit_layout": list(KIT_LAYOUT), "kit_layout_version": KIT_LAYOUT_VERSION, "table": fingerprint(doc)})
+        dumps({"kit_layout": list(KIT_LAYOUT), "kit_layout_version": KIT_LAYOUT_VERSION, "table": fingerprint()})
     ).hexdigest()
 
 
@@ -1211,10 +1242,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     out = Path(args[1]) if len(args) == 2 else TABLE_FILE
-    doc = table(theater_files.load_path(Path(args[0])))
-    constant = constant_scales(doc)
-    if constant:
-        print(f"these values are the same for every weapon, so their slot always reads 0: {constant}", file=sys.stderr)
+    try:
+        doc = table(theater_files.load_path(Path(args[0])))
+    except WeaponStatsError as error:
+        print(error, file=sys.stderr)
         return 1
     out.write_bytes(_stats_json(doc))
     _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))
@@ -1229,7 +1260,6 @@ __all__ = [
     "ARMOUR_ITEMS",
     "ARMOUR_LAYOUT",
     "CLASSES",
-    "CONSTANT_SPREAD",
     "CONTINUOUS",
     "DAMAGE_RANGES",
     "DESCRIPTOR_BLOCKS",
@@ -1252,6 +1282,7 @@ __all__ = [
     "PLAYED_DAMAGE",
     "PLAYED_SPREAD",
     "RECOIL_WEIGHTS",
+    "SCALES",
     "SCHEMA_VERSION",
     "SILENCER",
     "SLOTS_KEY",
@@ -1261,9 +1292,9 @@ __all__ = [
     "Configured",
     "WeaponStatsError",
     "armour_vector",
+    "check_ranges",
     "configurations",
     "configure",
-    "constant_scales",
     "fingerprint",
     "fitted_values",
     "gun",
@@ -1279,7 +1310,7 @@ __all__ = [
     "played_vector",
     "raw_values",
     "row",
-    "scales",
+    "scaled_bounds",
     "single_reload",
     "stand_in",
     "table",

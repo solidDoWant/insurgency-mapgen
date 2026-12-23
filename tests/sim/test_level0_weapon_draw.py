@@ -59,9 +59,9 @@ def _expected(index: int, factors: np.ndarray) -> dict[str, float]:
 
 
 def _scaled(name: str, value: float) -> float:
-    scale = weapon_stats.load()["scales"][name]
-    lo, hi, x = float(scale["lo"]), float(scale["hi"]), value
-    if scale["kind"] == "log1p":
+    kind, lo, hi = weapon_stats.SCALES[name]
+    x = value
+    if kind == "log1p":
         lo, hi, x = np.log1p(lo), np.log1p(hi), np.log1p(x)
     return float(2 * (x - lo) / (hi - lo) - 1)
 
@@ -189,7 +189,7 @@ def test_a_damage_only_checkpoint_reads_retrain_against_a_drawn_gun_run() -> Non
     drawn = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="full", weapon_draw=True))
     assert damage_only["layout"]["observation"]["weapon_draw"] == "damage_only"
     assert drawn["layout"]["observation"]["weapon_draw"] == level0weapons.WEAPON_DRAW
-    assert drawn["layout"]["observation"]["weapon_pool"] == list(level0weapons.pool().weapons)
+    assert drawn["training"]["weapon_pool"] == list(level0weapons.pool().weapons)
     assert compare(damage_only, drawn) == Verdict("retrain", ("observation",))
     assert compare(drawn, drawn) == Verdict("ok")
 

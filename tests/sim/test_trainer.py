@@ -709,7 +709,7 @@ def test_a_run_with_the_episode_loadout_trains_on_the_weapon_and_armour_stat_vec
     assert width == trainer.feature_count() + len(weapon_stats.LAYOUT) + len(weapon_stats.ARMOUR_LAYOUT)
     assert fingerprint.level0_input_width(state.params) == width
     document = fingerprint.level0_fingerprint(run.config, state.params)
-    assert document["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint(weapon_stats.load())
+    assert document["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint()
 
 
 def test_ppo_calls_look_the_map_tables_up_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

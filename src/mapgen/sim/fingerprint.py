@@ -8,6 +8,9 @@ turn and aim limits, hit model, ladders, weapon lowering and the exam rules. `co
 - `reexamine`: only model versions differ. Run the level's exams on the checkpoint; keep it if it passes.
 - `ok`: nothing the level depends on changed.
 
+A level-0 fingerprint also has a `training` part (the weapons the run drew), a record that `compare` does not
+read: a weapon reaches a model as its values alone, on fixed scales (`mapgen.sim.weapon_stats.SCALES`).
+
 A checkpoint with no fingerprint file is `retrain` naming `fingerprint`: its layout cannot be confirmed.
 
 The fingerprint is written beside a checkpoint as `step-N.fingerprint.json` (the checkpoint's own bytes do not
@@ -186,10 +189,13 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     if config.jumping:
         # A network that never could choose the jump has learnt nothing about it.
         layout["action_heads"]["jump"] = True
+    # What the run drew its weapons from: a record only. A model reads a weapon's values, so another table, pool or
+    # held-out set does not refuse it (`compare` does not read this part).
+    training: dict[str, Any] = {}
     if config.episode_loadout:
         # The loadout inputs are the weapon stat vector and, with `armour_seen`, the armour vector: their layout and
         # their scales are the input's.
-        layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
+        layout["observation"]["weapon_stats"] = weapon_stats.fingerprint()
         # Which values of the vector follow the episode's draw: a checkpoint that learnt that only the damage
         # changes cannot read a vector whose gun values change too.
         # The run switch, not the gun mode: the curriculum's stages fingerprint the run's config, whose `guns` is not
@@ -197,14 +203,12 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         drawn_gun = config.weapon_draw
         layout["observation"]["weapon_draw"] = level0weapons.WEAPON_DRAW if drawn_gun else level0loadout.WEAPON_DRAW
         if drawn_gun:
-            # The weapons the run draws and those held out of it: another pool is another training distribution.
             drawn = level0weapons.pool()
-            layout["observation"]["weapon_pool"] = list(drawn.weapons)
-            layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
-            layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
-            # The upgraded forms the draw may play: another set is another training distribution.
-            layout["observation"]["weapon_upgrades"] = [[w, u] for w, u in drawn.variants]
-            layout["observation"]["weapon_upgrade_share"] = drawn.upgrade_share
+            training["weapon_pool"] = list(drawn.weapons)
+            training["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
+            training["weapon_perturbation"] = list(drawn.perturbation)
+            training["weapon_upgrades"] = [[w, u] for w, u in drawn.variants]
+            training["weapon_upgrade_share"] = drawn.upgrade_share
 
         # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw,
         # those of the run's gun mode. With it, those of each gun mode, because a curriculum
@@ -243,7 +247,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         "turn_aim_limits": mv.TURN_AIM_LIMITS_VERSION,
         "weapon_lowering": mv.WEAPON_LOWERING_VERSION,
     }
-    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
+    document = {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
+    return {**document, "training": training} if training else document
 
 
 def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, params: Any = None) -> Fingerprint:
@@ -317,7 +322,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             **({"enemy_model": "misread"} if config.armour_classes or config.kit_stats else {}),
             # Which gun stats the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
-                "table": weapon_stats.fingerprint(weapon_stats.load()),
+                "table": weapon_stats.fingerprint(),
                 "guns": level1guns.LAYOUT,
                 "enemy_gun": config.kit_stats,
                 "played": list(weapon_stats.played_columns(bullet_damage=True)),
@@ -411,7 +416,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
 
     kit = (
         {
-            "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
+            "kit": weapon_stats.kit_fingerprint(),
             # Every bot plays its own gun and its rounds hit by hit group, so the damage columns are played.
             "played": list(weapon_stats.played_columns(bullet_damage=True)),
         }
