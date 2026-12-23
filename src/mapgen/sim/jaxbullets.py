@@ -134,9 +134,11 @@ class BulletHits:
         f = jnp.float32
         self.cells = jnp.asarray(hit_map.cells)
         self.left, self.bottom, self.step = hit_map.left, hit_map.bottom, hit_map.step
-        # The rows of a catalogue that batches share are on the device once (`kit_table.once`).
-        for name in ("distances", "damages", "factors", "max_ranges"):
-            setattr(self, name, once(rows, name, lambda name=name: jnp.asarray(getattr(table, name), jnp.float32)))
+        # The rows of a catalogue that batches share are on the device once (`once`).
+        self.distances, self.damages, self.factors, self.max_ranges = (
+            once(rows, name, lambda name=name: jnp.asarray(getattr(table, name), jnp.float32))
+            for name in ("distances", "damages", "factors", "max_ranges")
+        )
         # The aim point of each hit group in each stance of each view (V * S x G x 2: across and up), NaN where a
         # stance has none of it: a shooter then aims at the chest.
         points = np.full((len(hit_map.cells), len(bullet_damage.HIT_GROUPS), 2), np.nan)

@@ -51,7 +51,7 @@ from mapgen.sim.policy import DECISION_STEP
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import State
-    from mapgen.sim.level2env import Level2Env
+    from mapgen.sim.level2env import Level2Env, Side
 
 _SCORES: Final = (*ROUND_SCORES, *MEMBER_SCORES)
 # The ticks of a second of play, as `Level2Env.step` plays them.
@@ -231,7 +231,7 @@ class Leading:
 
     sides: tuple[Led, ...]
     every: int  # the ticks of a second of play
-    kits: tuple[KitSide, ...] = ()  # the sides that choose kits, the learner's first
+    kits: tuple[KitSide, ...] = ()  # the sides that choose kits, in the order of `sides`
 
     def before(  # noqa: PLR0917 - the pieces of one tick
         self, inputs: Mapping[str, Any], holder: int, at: int, owns: list[State], core: Mapping[str, Any], tick: Any
@@ -457,7 +457,7 @@ def _entries(env: Level2Env, sides: tuple[Led, ...], every: int) -> State:
 
 
 def _kit_sides(
-    env: Level2Env, sides: Sequence[Led], given: Mapping[str, Any], by_team: Mapping[int, str], *, record: bool
+    env: Level2Env, sides: Sequence[Led], given: Mapping[str, Any], by_team: Mapping[int, Side], *, record: bool
 ) -> tuple[tuple[KitSide, ...], dict[str, Any], list[Any]]:
     """The sides that choose kits, in the order of `sides`, what the loop reads for them, and the policies, one for
     each counter."""
