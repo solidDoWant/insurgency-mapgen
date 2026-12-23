@@ -259,7 +259,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "jaxbatch.FramesTogether.frames",
             ),
             uploads=(
-                "jaxbatch.JaxBatch._kept_fn",
                 "jaxbatch.FramesTogether.frames",
                 "jaxbatch._patched_tree",
             ),
