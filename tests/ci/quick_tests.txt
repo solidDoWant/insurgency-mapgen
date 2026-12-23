@@ -10,6 +10,7 @@
 tests/sim/test_parity_guard.py
 tests/sim/test_parity_gaits.py
 tests/sim/test_parity_learned.py
+tests/sim/test_parity_learned_moves.py
 tests/sim/test_parity_learned_others.py
 
 # The files that failed most often on master and in landings on 2026-12-22. Fifteen of them are daily, because they take
