@@ -11,7 +11,7 @@ from tests.sim.level0_shared import quick_compiles
 
 
 class TestAimStages(HandOver):
-    NAMES = part("aim")
+    NAMES = part("aim")[:2]  # the others: `test_stage_handover_aim_rest.py`
 
 
 def test_a_load_that_changes_the_network_of_a_aim_stage_is_found(

@@ -43,6 +43,7 @@ CHECKS: Final = (
     "tests/sim/test_learnability_track.py",
     "tests/sim/test_stage_handover_movement.py",
     "tests/sim/test_stage_handover_aim.py",
+    "tests/sim/test_stage_handover_aim_rest.py",
     "tests/sim/test_stage_handover_sequence.py",
     "tests/sim/test_stage_handover_positional.py",
 )
