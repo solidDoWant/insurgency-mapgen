@@ -28,6 +28,7 @@ REPO = "repos/solidDoWant/insurgency-mapgen"
 PAGES = 4
 # A pytest summary line, or the header of a failed unittest (the `scripts` stage).
 FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) ([^\s(]\S*)|^(?:FAIL|ERROR): (\S+ \(\S+\))")
+NOT_RUN = re.compile(r"^NOT RUN \S+: \d+ of \d+ tests$", re.M)
 SHOWN = 40
 Stages = dict[str, dict[str, Any]]
 SUMS = ("quick", "daily")  # the stages that only sum up others
@@ -57,6 +58,8 @@ def failures(name: str, run: dict[str, Any], more: str = "") -> list[str]:
     tests = failed_tests(run)
     title = (run.get("output") or {}).get("title") or run["conclusion"]
     lines = [f"  {name}: " + (f"{len(tests)} failed" if tests else f"no failed test named: {title}") + more]
+    text = (run.get("output") or {}).get("text") or ""
+    lines += [f"    {missed}" for missed in dict.fromkeys(NOT_RUN.findall(text))]
     lines += [f"    {test}" for test in tests[:SHOWN]]
     return lines + ([f"    and {len(tests) - SHOWN} more"] if len(tests) > SHOWN else [])
 

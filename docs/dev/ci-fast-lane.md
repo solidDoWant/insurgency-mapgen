@@ -1,6 +1,6 @@
 # CI fast lane
 
-A pull request gets a short CI run, the fast lane. A push to `master` gets a quick run and a part of the daily tests. No label gives a pull request a full run.
+A pull request gets a short CI run, the fast lane. A push to `master` gets a quick run and, beside it, a daily run that plays the slow tests that are due. No label gives a pull request a full run.
 
 ## What a pull request runs
 
@@ -77,18 +77,20 @@ A docs or dashboard merge therefore runs no JAX stage, unless it changes a page 
 
 Every simulator test file has one of three places. `tests/ci/test_test_places.py` fails when a file has none.
 
-- **Quick**, on every push to `master`: the files in `tests/ci/quick_tests.txt`. They run in the stages `sim` to `sim-4`, beside `lint`, `unit`, `solve`, `docs`, `scripts` and the chart checks. The list holds the parity guard, the files that failed most often, and rule tests that call the function of the rule. The run is planned from the recorded file times. `python3 -m tests.ci.quick_plan` prints the plan, and `tests/ci/test_quick_plan.py` fails when it is over 25 minutes. To add a file, take a slower one out.
-- **Daily**, a part of them in each push run: all other files, in `sim-5` to `sim-57`, `sim-slow` to `sim-slow-3` and `sim-pipeline`. `perf` runs then too.
+- **Quick**, on every push to `master`: the files in `tests/ci/quick_tests.txt`. The parity tests run in `sim` to `sim-4`, which start first. The others run in `sim-5`. `lint`, `unit`, `solve`, `docs`, `scripts` and the chart checks run beside them. The list holds the parity guard, the files that failed most often, and rule tests that call the function of the rule. The run is planned from the recorded file times. `python3 -m tests.ci.quick_plan` prints the plan, and `tests/ci/test_quick_plan.py` fails when it is over 25 minutes. To add a file, take a slower one out.
+- **Daily**, when they are due: all other files, in `sim-6` to `sim-57`, `sim-slow` to `sim-slow-3` and `sim-pipeline`. `perf` runs then too.
 - **Paused**: the files in `tests/paused_model_tests.txt`, in groups that each start with the reason. No run plays them.
 
-Each push run plays its quick stages first, then one part of the daily stages, planned at 30 minutes. `tests/ci/sim_due.py` chooses the part before any stage starts, from the check runs of master's commits:
+A push starts two runs: the quick one (`.tekton/push.yaml`) and the daily one (`.tekton/push-daily.yaml`, the stages with `push-run: daily` in `ci.yaml`). Each has its own place in the cluster. A quick run never waits for daily stages. Of each kind one runs at a time. Runs that wait while newer pushes come are cancelled, and the newest one stays.
+
+`tests/ci/sim_due.py` chooses the stages of a daily run before any of them starts, from the check runs of master's commits. They start in this order:
 
 - First the stages whose own tests the push touched: a test file that changed, imports a changed file itself, names a changed data file, or stands beside the changed file in `tests/ci/must_tests.txt`. A stage stays touched until it has run, for two runs at most.
 - Then the red stages, the oldest result first. A red stage is due until it is green.
 - Then the stages without a result in the last 24 hours, the oldest first.
-- While old stages wait, touched and red stages together get at most half of the part.
+- While old stages wait, touched and red stages together get at most half of the first 30 minutes.
 
-A stage that is not in the part is reported as `skipped`, never as passed. No stage of the part starts once 40 minutes have passed since the first one started (`PART_START_SECONDS` in `scripts/ci/memory-gate.sh`). A running stage ends, and the others are reported as `skipped` and stay due. On a day with few merges some stages do not run.
+A stage that the run does not play is reported as `skipped`, never as passed. A daily run can start stages for 40 minutes after its first one (`PART_START_SECONDS` in `scripts/ci/memory-gate.sh`). After that it starts no more once `master` has a newer commit. The running stages end. The others are reported as `skipped` and stay due, and the run of the newer commit plays them. Without a newer commit the run goes on through its list for at most 2.5 hours (`PART_LIMIT_SECONDS`). So the set gets through on a day with a merge every 20 minutes and on a day with few merges. A newer commit that changes only documents also ends the run, but starts no new one. The next push plays the rest.
 
 `GROUPS_SINCE` in `tests/ci/sim_due.py` is the time of the last large move of files between the groups. Older results do not count. When a new file time moves a few files, each of them can wait up to a day longer.
 

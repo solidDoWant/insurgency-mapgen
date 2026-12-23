@@ -22,6 +22,7 @@ metadata:
     # would never finish one (no cache promotion, no guard result). A run that
     # has not started waits in Pending behind the CI pod's anti-affinity below.
     # A cluster CronJob (infra-mk3) cancels superseded Pending runs.
+    # The daily stages have their own run (push-daily.yaml), so this one is short and its result comes soon.
 spec:
   pipelineRef:
     resolver: cluster
@@ -85,8 +86,8 @@ spec:
       # for a node and for the run ahead. Same as the pipeline limit above.
       timeout: 4h
       podTemplate:
-        # At most one master push run in the cluster: the term matches other
-        # push runs on any node (every CI node has the same kubernetes.io/os),
+        # At most one of these runs in the cluster: the term matches the other
+        # runs of this file on any node (every CI node has the same kubernetes.io/os),
         # so a newer master run waits in Pending. When it starts, the
         # superseded check skips it if master has moved on, so a burst of
         # merges coalesces to the running run and the newest one.
@@ -103,6 +104,7 @@ spec:
                     tekton.dev/pipelineTask: ci
                     pipelinesascode.tekton.dev/repository: insurgency-mapgen
                     pipelinesascode.tekton.dev/event-type: push
+                    pipelinesascode.tekton.dev/original-prname: insurgency-mapgen-push
       sidecarSpecs:
         - name: dind
           computeResources:

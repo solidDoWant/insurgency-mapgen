@@ -56,6 +56,14 @@ class RunResult(unittest.TestCase):
         self.assertEqual(out.count("\nFAILED tests/sim/test_a.py::test_x[1]\n"), 1)
         self.assertNotIn("unit", out)
 
+    def test_a_stopped_stage_names_the_files_it_did_not_run(self) -> None:
+        log = "NOT RUN tests/sim/test_b.py: 87 of 130 tests\nsim-2 stage stopped after its hang guard of 1800 s\n"
+        self.stage("sim-2", "124", log)
+        code, out = self.result("quick")
+        self.assertEqual(code, 1)
+        self.assertIn("INCOMPLETE: stage sim-2 was stopped", out)
+        self.assertIn(log, out)
+
     def test_it_waits_for_its_stages_and_not_for_the_others(self) -> None:
         self.stage("unit", None)
         self.stage("sim-5", None)

@@ -57,11 +57,17 @@ def answer(path: str) -> Any:
 
 
 class MasterResult(unittest.TestCase):
+    def test_a_stopped_stage_names_the_files_it_did_not_run(self) -> None:
+        missed = "NOT RUN tests/sim/test_b.py: 87 of 130 tests"
+        lines = mr.failures("sim-2", check(1, "sim-2", "failure", f"FAILED tests/x.py::a\n---\n{missed}\nstopped\n"))
+        self.assertEqual(lines, ["  sim-2: 1 failed", f"    {missed}", "    tests/x.py::a"])
+
     def run_main(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with (
             mock.patch.object(mr, "ask", answer),
             mock.patch.object(mr.sim_due, "stages", lambda: DAILY),
+            mock.patch.object(mr.sim_due, "GROUPS_SINCE", "2026-12-23T06:00:00Z"),
             contextlib.redirect_stdout(out),
         ):
             return mr.main(list(argv)), out.getvalue()

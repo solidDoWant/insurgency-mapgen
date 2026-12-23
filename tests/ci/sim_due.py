@@ -1,13 +1,15 @@
-"""Which daily stages a push run plays after its quick stages: one part of the day's set.
+"""Which daily stages a daily run plays: the ones that are due, the most important first.
 
     python3 -m tests.ci.sim_due      (a `skip` line of ci.yaml's prepare command for each stage left out)
 
-Every push to master runs `lint`, `unit` and the quick simulator groups (tests/ci/quick_tests.txt). The daily stages
-(the other simulator groups, the slow and pipeline groups, `perf`) take hours and master has one push slot, so each
-push run plays a part of them that is planned at PART_SECONDS. A daily stage is due when a change touched it, when its
-last result is a failure, or when it has no result in the last MAX_AGE_S. Changed and failed stages get at most half of
-the part before the oldest ones get their turn, so that a stage that stays red cannot keep the others out.
-`SIM_STAGES_PERIODIC: "1"` in ci.yaml turns this on; without it every push run runs every stage.
+Every push to master starts a quick run (.tekton/push.yaml: `lint`, `unit`, the simulator groups of
+tests/ci/quick_tests.txt) and a daily run (.tekton/push-daily.yaml: the other simulator groups, the slow and pipeline
+groups, `perf`). The daily stages take hours, so a daily run plays the ones that are due: a change touched it, its last
+result is a failure, or it has no result in the last MAX_AGE_S. They start in the order of the list. When a newer push
+waits, the run ends after about PART_SECONDS (scripts/ci/memory-gate.sh) and the next one goes on, so in that first
+part changed and failed stages get at most half before the oldest ones get their turn: a stage that stays red cannot
+keep the others out. Without a newer push the run goes on through the list, up to LONG_SECONDS.
+`SIM_STAGES_PERIODIC: "1"` in ci.yaml turns this on; without it a daily run runs every daily stage.
 
 A change touches a stage when a test file of it changed, imports a changed file itself, names a changed data file, or
 stands beside the changed file in tests/ci/must_tests.txt. (Through other modules nearly every simulator test reaches
@@ -15,7 +17,7 @@ nearly every change, which would choose nothing.) A stage counts as touched unti
 
 The results come from the check runs of master's commits, and the changed files from GitHub's comparison of two
 commits, because CI clones only one. The part goes to `$CI_SHARED_DIR/part-stages`, which scripts/ci/memory-gate.sh and
-scripts/ci/master-lane.sh read. When GitHub does not answer, the run plays only the quick stages, and its `daily`
+scripts/ci/master-lane.sh read. When GitHub does not answer, the run plays nothing, and its `daily`
 stage fails (scripts/ci/run-result.py), so that a lasting fault is seen.
 Only the standard library: this runs before any environment exists.
 """
@@ -38,18 +40,19 @@ from tests.ci import quick_plan, sim_groups
 from tests.ci import select_tests as st
 
 SWITCH = "SIM_STAGES_PERIODIC"
-REASON = "not tested in this run: each push run tests a part of the daily stages"
+REASON = "not tested in this run: each daily run tests the stages that are due"
 API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
 MUST_FILE = "tests/ci/must_tests.txt"
 MAX_AGE_S = 24 * 3600
 PART_SECONDS = 30 * 60
+LONG_SECONDS = 140 * 60
 # A run starts at most this long after its commit was merged: it waits behind the run that holds the push slot.
 MAX_WAIT_S = 8 * 3600
 MAX_PAGES = 5
 # When the files were last shared out over the groups again. A stage's result from before that is about other files, so
 # it does not count. Set it when `make refresh-stage-tables` has moved files, or when QUICK_FILE or the number of
 # groups changes.
-GROUPS_SINCE = "2026-12-23T05:54:00Z"
+GROUPS_SINCE = "2026-12-23T09:00:00Z"
 # A test file that must_tests.txt names for a changed file counts as much as this many that only import it.
 MUST_WEIGHT = 10
 
@@ -68,7 +71,7 @@ class Result:
 @dataclass
 class History:
     last: dict[str, Result] = field(default_factory=dict)
-    # The commits whose quick stages ran, newest first.
+    # The commits on which a daily stage ran, newest first.
     played: list[str] = field(default_factory=list)
 
 
@@ -139,7 +142,7 @@ def read_history(
         for i in range(0, len(commits), 8):
             for sha, runs in zip(commits[i : i + 8], pool.map(read, commits[i : i + 8]), strict=True):
                 ended = ended_stages(runs)
-                if "unit" not in ended:
+                if not any(name in ended for name in names):
                     continue
                 history.played.append(sha)
                 for name in names:
@@ -192,7 +195,7 @@ def recently_touched(
 
 
 def choose(history: History, touch: Mapping[str, int], plans: Mapping[str, tuple[int, float]]) -> list[str]:
-    """The part of this run: the daily stages it plays, the most important first."""
+    """The daily stages that this run plays, the most important first."""
     changed = sorted(touch, key=lambda n: (-touch[n], n))
     red = [n for n in plans if n in history.last and not history.last[n].passed and n not in touch]
     red.sort(key=lambda n: -history.last[n].age)
@@ -211,6 +214,9 @@ def choose(history: History, touch: Mapping[str, int], plans: Mapping[str, tuple
     take([*changed, *red], PART_SECONDS / 2 if old else PART_SECONDS)
     take(old, PART_SECONDS)
     take([*changed, *red], PART_SECONDS)
+    # A longer run plays these too.
+    take(old, LONG_SECONDS)
+    take([*changed, *red], LONG_SECONDS)
     return list(part)
 
 

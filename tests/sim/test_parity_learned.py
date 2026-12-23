@@ -1,6 +1,7 @@
 """The parity guard for level 2 over a learned level 1: every situation the guard plays in level 2's world, played again
 with a level 1 that decides through its own observation and action. The decisions are scripted (the bot carries out its
-order), so only the rules of the world can differ (see `test_parity_guard.py`)."""
+order), so only the rules of the world can differ (see `test_parity_guard.py`). This file plays the rules of that file,
+and `test_parity_learned_others.py` those of the guard's other files."""
 
 from __future__ import annotations
 
@@ -12,7 +13,8 @@ import pytest
 from tests.sim import parity_world as world
 from tests.sim import test_parity_guard as guard
 
-RULES = tuple(rule for rule in guard.RULES if rule not in guard.NO_LEVEL_2 and rule != "side_walk_distance")
+ALL_RULES = tuple(rule for rule in guard.RULES if rule not in guard.NO_LEVEL_2 and rule != "side_walk_distance")
+RULES = tuple(rule for rule in ALL_RULES if rule in guard.RULES_HERE)
 
 
 def _forget_worlds() -> None:

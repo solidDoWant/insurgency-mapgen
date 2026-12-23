@@ -13,7 +13,7 @@
 #   - On a push, a `skip` line for each split stage whose test files are all paused
 #     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
 #     already leaves such a stage empty.
-#   - On a push, a `skip` line for each daily stage but the part that this run plays
+#   - In a daily run (CI_PUSH_RUN=daily), a `skip` line for each daily stage but the part that this run plays
 #     (tests/ci/sim_due.py, off without SIM_STAGES_PERIODIC=1).
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
 # as before; the command always exits 0.
@@ -129,7 +129,7 @@ if [ "${CI_EVENT:-}" = pull_request ]; then
   plan
 else
   paused
-  periodic_sim
+  [ "${CI_PUSH_RUN:-}" != daily ] || periodic_sim
 fi
 wait "$env_pid"
 exit 0

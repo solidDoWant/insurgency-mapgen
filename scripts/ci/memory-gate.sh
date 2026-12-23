@@ -55,63 +55,63 @@ shift
 # `sim` shard's plan fits the pull request pod. docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim) echo 2048 ;;
+	sim) echo 2112 ;;
 	sim-2) echo 2112 ;;
-	sim-3) echo 2496 ;;
-	sim-4) echo 3008 ;;
-	sim-5) echo 2048 ;;
-	sim-6) echo 2048 ;;
-	sim-7) echo 2048 ;;
-	sim-8) echo 2048 ;;
-	sim-9) echo 2048 ;;
+	sim-3) echo 2112 ;;
+	sim-4) echo 2112 ;;
+	sim-5) echo 2112 ;;
+	sim-6) echo 2304 ;;
+	sim-7) echo 2112 ;;
+	sim-8) echo 2112 ;;
+	sim-9) echo 2304 ;;
 	sim-10) echo 2112 ;;
-	sim-11) echo 2048 ;;
-	sim-12) echo 2048 ;;
-	sim-13) echo 2048 ;;
-	sim-14) echo 2048 ;;
-	sim-15) echo 2048 ;;
-	sim-16) echo 2048 ;;
-	sim-17) echo 2048 ;;
-	sim-18) echo 2432 ;;
-	sim-19) echo 2048 ;;
-	sim-20) echo 2048 ;;
-	sim-21) echo 2048 ;;
-	sim-22) echo 2048 ;;
-	sim-23) echo 2048 ;;
+	sim-11) echo 2112 ;;
+	sim-12) echo 2624 ;;
+	sim-13) echo 2112 ;;
+	sim-14) echo 2624 ;;
+	sim-15) echo 2624 ;;
+	sim-16) echo 2176 ;;
+	sim-17) echo 2112 ;;
+	sim-18) echo 2112 ;;
+	sim-19) echo 2112 ;;
+	sim-20) echo 2112 ;;
+	sim-21) echo 2112 ;;
+	sim-22) echo 2112 ;;
+	sim-23) echo 2112 ;;
 	sim-24) echo 2112 ;;
-	sim-25) echo 2048 ;;
-	sim-26) echo 2368 ;;
-	sim-27) echo 2048 ;;
-	sim-28) echo 2048 ;;
-	sim-29) echo 2048 ;;
-	sim-30) echo 2048 ;;
-	sim-31) echo 2560 ;;
-	sim-32) echo 2048 ;;
+	sim-25) echo 2624 ;;
+	sim-26) echo 2112 ;;
+	sim-27) echo 2112 ;;
+	sim-28) echo 2112 ;;
+	sim-29) echo 2112 ;;
+	sim-30) echo 2112 ;;
+	sim-31) echo 2112 ;;
+	sim-32) echo 2112 ;;
 	sim-33) echo 2304 ;;
-	sim-34) echo 2048 ;;
-	sim-35) echo 2048 ;;
-	sim-36) echo 2048 ;;
-	sim-37) echo 2048 ;;
-	sim-38) echo 2048 ;;
-	sim-39) echo 2048 ;;
-	sim-40) echo 2048 ;;
-	sim-41) echo 2048 ;;
-	sim-42) echo 2048 ;;
-	sim-43) echo 2048 ;;
-	sim-44) echo 2048 ;;
+	sim-34) echo 2112 ;;
+	sim-35) echo 2112 ;;
+	sim-36) echo 2112 ;;
+	sim-37) echo 2624 ;;
+	sim-38) echo 2112 ;;
+	sim-39) echo 2112 ;;
+	sim-40) echo 2112 ;;
+	sim-41) echo 2112 ;;
+	sim-42) echo 2112 ;;
+	sim-43) echo 2112 ;;
+	sim-44) echo 2112 ;;
 	sim-45) echo 2112 ;;
-	sim-46) echo 2688 ;;
+	sim-46) echo 2112 ;;
 	sim-47) echo 2112 ;;
-	sim-48) echo 2048 ;;
-	sim-49) echo 2048 ;;
-	sim-50) echo 2048 ;;
-	sim-51) echo 2048 ;;
-	sim-52) echo 2048 ;;
-	sim-53) echo 2752 ;;
-	sim-54) echo 2048 ;;
-	sim-55) echo 2048 ;;
-	sim-56) echo 2048 ;;
-	sim-57) echo 2048 ;;
+	sim-48) echo 2112 ;;
+	sim-49) echo 2112 ;;
+	sim-50) echo 2624 ;;
+	sim-51) echo 2112 ;;
+	sim-52) echo 2304 ;;
+	sim-53) echo 2112 ;;
+	sim-54) echo 2624 ;;
+	sim-55) echo 2112 ;;
+	sim-56) echo 2112 ;;
+	sim-57) echo 2112 ;;
 	sim-pipeline) echo 3968 ;;
 	sim-slow) echo 1600 ;;
 	sim-slow-2) echo 2944 ;;
@@ -131,11 +131,12 @@ expected_mib() {
 # times of its files in tests/ci/file_seconds.json. A master run replaces them.
 # `sim` and `sim-2` to `sim-57` are sharded from the file times (tests/ci/sim_groups.py), so each holds 800 s, the bound the shards
 # plan under; tests/ci/test_sim_groups.py bounds the plan and this value.
+# `sim-5` plans less than `sim` to `sim-4`, so the parity tests start before everything else that is long.
 # `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json. `perf` holds about the
 # time of its push runs (164 to 221 s). `lint` holds an estimate for a loaded pod: `make lint` takes 7 s on a free machine.
 expected_seconds() {
 	case $1 in
-	sim-5) echo 800 ;;
+	sim-5) echo 700 ;;
 	sim-8) echo 800 ;;
 	sim) echo 800 ;;
 	sim-9) echo 800 ;;
@@ -196,7 +197,7 @@ expected_seconds() {
 	sim-slow-2) echo 1930 ;;
 	sim-pipeline) echo 974 ;;
 	sim-slow) echo 1320 ;;
-	unit) echo 135 ;;
+	unit) echo 564 ;;
 	solve) echo 75 ;;
 	lint) echo 60 ;;
 	perf) echo 250 ;;
@@ -297,10 +298,12 @@ if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request
 fi
 mysecs=${MEMORY_EXPECTED_SECONDS:-$(expected_seconds "$label")}
 # The daily stages of this run (tests/ci/sim_due.py names them) start only when no other stage waits, in the order of the
-# file, and none starts any more PART_START_SECONDS after the first one did. One that did not start is
+# file. PART_START_SECONDS after the first one did, none starts any more once master has a newer commit: its run waits
+# for this one to end. None at all starts after PART_LIMIT_SECONDS. One that did not start is
 # reported as skipped: ci-stages does that for a failed stage with a file `STAGE.ended-early` beside its table file.
 part_file=${CI_SHARED_DIR:-/nonexistent}/part-stages
 part_seconds=${PART_START_SECONDS:-2400}
+part_limit=${PART_LIMIT_SECONDS:-9000}
 in_part=
 settle=${MEMORY_GATE_SETTLE:-3}
 planned=$mysecs
@@ -316,6 +319,22 @@ others_wait() {
 		[ -z "$name" ] || grep -qxF -- "$name" "$part_file" || return 0
 	done < <(live wait)
 	return 1
+}
+# Whether master has moved past the commit of this run. The waiting stages share one question a minute.
+newer_commit() {
+	local asked="$dir/newer-asked" head
+	[ ! -f "$dir/newer" ] || return 0
+	[ $(($(date +%s) - $(stat -c %Y "$asked" 2>/dev/null || echo 0))) -ge "${PART_ASK_SECONDS:-60}" ] || return 1
+	touch "$asked"
+	head=$(timeout 30 git ls-remote origin refs/heads/master 2>/dev/null | cut -f1)
+	[ -n "$head" ] && [ "$head" != "$(git rev-parse HEAD 2>/dev/null)" ] || return 1
+	touch "$dir/newer"
+}
+part_is_over() {
+	local ran
+	[ -f "$dir/part-started" ] || return 1
+	ran=$(($(date +%s) - $(cat "$dir/part-started")))
+	[ "$ran" -ge "$part_limit" ] || { [ "$ran" -ge "$part_seconds" ] && newer_commit; }
 }
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
 stale=${MEMORY_GATE_STALE:-60}
@@ -372,15 +391,18 @@ started=$SECONDS
 last_log=$SECONDS
 log_every=${MEMORY_GATE_LOG_EVERY:-60}
 while true; do
+	over=
+	# Before the lock: the question to GitHub can take longer than a lock is held.
+	[ -z "$in_part" ] || ! part_is_over || over=1
 	if ! take_lock; then
 		echo "::: memory gate: $label starts ungated: the gate directory $dir is gone" >&2
 		break
 	fi
 	if [ -n "$in_part" ]; then
-		if [ -f "$dir/part-started" ] && [ $(($(date +%s) - $(cat "$dir/part-started"))) -ge "$part_seconds" ]; then
+		if [ -n "$over" ]; then
 			rmdir "$lock" 2>/dev/null
 			rm -f "$dir/wait.$label"
-			note="not started: the daily stages of this run had used their $((part_seconds / 60)) minutes; a later run plays it"
+			note="not started: the daily stages of this run had used their time; a later run plays it"
 			echo "::: memory gate: $label $note" >&2
 			[ -z "${STAGE_TABLE_FILE:-}" ] || echo "$note" >"${STAGE_TABLE_FILE%.table}.ended-early"
 			exit 75
