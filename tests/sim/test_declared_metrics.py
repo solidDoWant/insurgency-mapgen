@@ -17,12 +17,11 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimexam, curriculum_run, level0env, preflight
-from mapgen.sim.curriculum import CURRICULUM, FALL_HEALTH_CASES, LEVEL0_MOVEMENT, LEVEL1, StageDeclaration
+from mapgen.sim.curriculum import FALL_HEALTH_CASES, LEVEL0_MOVEMENT, LEVEL1, StageDeclaration
 from mapgen.sim.level2stage import LEVEL2
 from tests.sim.declared_metrics import (
     DESIGNED,
     FILES,
-    NOT_DESIGNED,
     SETTINGS,
     STAGES,
     check_exam,
@@ -58,12 +57,10 @@ def test_a_stage_has_a_rule_that_can_fail_it_and_every_rule_judges_a_declared_me
     assert stage.main_metric in declared
 
 
-def test_only_stages_above_level_0_wait_for_their_design() -> None:
-    waiting = {s.name: s for s in (*CURRICULUM, *LEVEL2) if s.name in NOT_DESIGNED}
-    assert set(waiting) == NOT_DESIGNED
-    assert all(s.level > 0 for s in waiting.values())
-    # A level-1 stage that has rules is designed: it leaves the list.
-    assert not [s.name for s in LEVEL1 if s.rules]
+def test_every_stage_above_level_0_declares_a_rule_on_a_declared_metric() -> None:
+    for stage in (*LEVEL1, *LEVEL2):
+        assert any(rule.gate and not rule.unused for rule in stage.rules), stage.name
+        assert {rule.metric for rule in stage.rules} <= {m.key for m in stage.metrics}, stage.name
 
 
 def test_a_run_whose_bots_can_fall_is_judged_on_the_health_its_falls_cost() -> None:

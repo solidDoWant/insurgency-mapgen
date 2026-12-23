@@ -47,7 +47,7 @@ import multiprocessing
 import os
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Final, cast
@@ -230,6 +230,23 @@ def _scripted_defenders(env: Level2Env) -> CommanderPolicy:
 
     policy: CommanderPolicy = scripted_of("defend", env.sim_map, env.tables)
     return policy
+
+
+@dataclass(frozen=True)
+class _Benchmark:
+    """The scripted attack commander with the map tables of an environment that plays `config`: without them it has no
+    way to throw at a weapon cache. A module-level object, so that the exam's workers can build it."""
+
+    config: Level2Config
+
+    def __call__(self, sim: SimMap) -> CommanderPolicy:
+        env = Level2Env(sim, replace(self.config, lower=None), 0)
+        return scripted_commander(env.sim_map, tables=env.tables)
+
+
+def benchmark_commander(config: Level2Config) -> Callable[[SimMap], CommanderPolicy]:
+    """What builds the exam's benchmark commander for a map."""
+    return _Benchmark(config) if config.stage.features.objectives == "cache" else scripted_commander
 
 
 def play_cell(
@@ -576,7 +593,7 @@ def run(
     )
     default_benchmark = benchmark is None
     if benchmark is None:
-        benchmark = scripted_commander
+        benchmark = benchmark_commander(config)
     deaths = DeathLog()
 
     context = _exam_context(maps, config, seed, {"policy": build, "benchmark": benchmark}, cells(config), deaths=True)

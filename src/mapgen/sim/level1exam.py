@@ -58,7 +58,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import sprinklers, startup
-from mapgen.sim.curriculum import LEVEL1_1V1
+from mapgen.sim.curriculum import LEVEL1_1V1, LEVEL1_MIN_WIN_RATE
 from mapgen.sim.elo import BENCHMARK_NAME, EloPool, MatchResult
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hullfield import HullField
@@ -105,7 +105,7 @@ SUPPLY_STREAM: Final = 0x5099
 DEFAULT_EPISODES: Final = 2000
 DEFAULT_ELO_GAMES: Final = 200
 DEFAULT_SECONDS: Final = 20.0
-MIN_WIN_RATE: Final = 0.55
+MIN_WIN_RATE: Final = LEVEL1_MIN_WIN_RATE
 WARM_START_MARGIN: Final = 0.05
 ELO_OVER_WARM_START: Final = 100.0
 ELO_UNDER_BEST_EARLIER: Final = 25.0
@@ -684,6 +684,35 @@ def play_cell(
         "deaths": deaths,
         "exchange_ratio": kills / max(deaths, 1.0),
     }
+
+
+def stage_exam(
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    learner: PolicyFactory,
+    *,
+    games: int,
+    seed: int = EXAM_SEED,
+    skill: str = "mid",
+    tables_for: TablesFor = _no_tables,
+) -> dict[str, Any]:
+    """The numbers that the pass rules of a stage's declaration read: `learner` against the scripted benchmark, and the
+    benchmark against itself on the same setups. `skill` is the learner's skill setting; its opponent stays at mid."""
+    cells = {
+        who: play_cell(
+            regions,
+            config,
+            policy,
+            scripted_benchmark,
+            skill=level,
+            settings=config.settings,
+            games=games,
+            seed=seed,
+            tables_for=tables_for,
+        )
+        for who, policy, level in (("policy", learner, skill), ("scripted", scripted_benchmark, "mid"))
+    }
+    return {"holdout": cells}
 
 
 def kit_cells(
