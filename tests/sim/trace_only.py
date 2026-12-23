@@ -15,6 +15,8 @@ import numpy as np
 import pytest
 from jax._src import pjit
 
+from mapgen.sim.jaxbatch import JaxBatch
+
 # Programs with more equations than this are traced only. Smaller ones build inputs (keys, tables), so they run.
 LARGE = 150
 
@@ -49,7 +51,9 @@ def _zeros(aval: Any) -> Any:
 
 @contextlib.contextmanager
 def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
-    """Inside, a call of a large jitted function returns zeros of the right shapes after JAX has traced it."""
+    """Inside, a call of a large jitted function returns zeros of the right shapes after JAX has traced it, and a
+    batch whose tick is one program ends its rounds after one call of it: the zeros would hold its tick and its
+    rounds where they are, so that a play until the rounds end never stops."""
     run = pjit._pjit_call_impl_python
     sizes: dict[int, tuple[Any, int]] = {}
 
@@ -62,6 +66,14 @@ def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
             return run(*args, jaxpr=jaxpr, name=name, **rest)
         return [_zeros(v) for v in jaxpr.out_avals], None, None, []
 
+    frames = JaxBatch.frames
+
+    def ending(batch: JaxBatch, count: int) -> Generator[int]:
+        yield from frames(batch, count)
+        if batch.one_program:
+            batch.state["round_over"] = np.ones(batch.state["round_over"].shape, np.bool_)
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pjit, "_pjit_call_impl_python", call)
+        patch.setattr(JaxBatch, "frames", ending)
         yield
