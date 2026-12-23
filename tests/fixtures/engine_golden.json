@@ -6727,6 +6727,16 @@
       "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base). PlayerBody::AimHeadTowards(CBaseEntity*) (0x7a3d40) sets a new target and leaves the point that the head is on, and the times of the corrections, as they are. The next correction (0x7a5059) sends that point to the target in a straight line, in one tracking time, plus the speed of the target. CINSBotAttack::Update and CINSBotCombat::Update aim at an enemy this way. AimHeadTowards(Vector const&) (0x7a3710) sets the point itself: sounds, the place of a lost enemy, cover and suppressing fire."
     },
     {
+      "name": "stock_bot.view_kick",
+      "expected": {
+        "multiplier": 0.8,
+        "seconds": 0.1
+      },
+      "source": "server_library",
+      "key": "CINSPlayer::UpdateRecoilKick",
+      "note": "IncrementRecoil (0x2879c0, 0x2880c0) leaves the part of the kick that is no aim punch to the view, times bot_recoil_multiplier on the pitch of a bot. UpdateRecoilKick (0x285d10) turns the view by it over 0.1 s, each tick by kick * (2 - x) * x with x = 10 * min(tick, time left). NextBotPlayer::PhysicsSimulate (0x73ef70) runs PlayerBody::Upkeep, which sets the view on the goal, before CINSPlayer::PreThink, which plays the kick, and the round leaves after both."
+    },
+    {
       "name": "stock_bot.looks",
       "expected": {
         "lasts": 0.3,

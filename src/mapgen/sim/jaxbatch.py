@@ -1121,6 +1121,8 @@ class JaxBatch:
             # rounds. Only a stock bot's bullets follow it in the engine, so the engagement model writes it for the
             # simulated stock bots only. A learner stands for a puppet: its entry must stay 0.
             "aim_punch": np.zeros((rounds, count), dtype=np.float32),
+            # How many degrees up the kicks of this tick turned the view of a stock bot that did not turn it back.
+            "view_climb": np.zeros((rounds, count), dtype=np.float32),
             # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
             # this tick.
             "reached": np.zeros((rounds, count, count), dtype=bool),
@@ -4279,7 +4281,7 @@ class JaxEngagement:
         crouched, prone = core.get("crouched", nobody), core.get("prone", nobody)
         # Without the sights in play these bots stand for the game's, which fire with theirs up at every range.
         up = core.get("sights", jnp.ones(len(self.weapons), jnp.float32))
-        new, _ = jax.vmap(
+        new, turned = jax.vmap(
             lambda table, state, shots, k, down, flat, aimed: level0recoil.after_shots(
                 table, state, shots, k, TICK, crouched=down & ~flat, prone=flat, aimed=aimed
             )
@@ -4296,7 +4298,19 @@ class JaxEngagement:
         for name, value, start in zip(level0recoil.RecoilState._fields, new, fresh, strict=True):
             lives = core["alive"].reshape(-1, *(1,) * (value.ndim - 1))
             after[f"punch.{name}"] = jnp.where(lives, value, start)
-        return {**core, "aim_punch": jnp.where(self._punched, after["punch.pitch"], 0.0)}
+        core = {**core, "aim_punch": jnp.where(self._punched, after["punch.pitch"], 0.0)}
+        if "kick_ahead" not in core:
+            return core
+        # A bot turns its view back between two rounds. While it holds its trigger the kick of the last tick is left.
+        share = jnp.stack([jnp.float32(1.0), jnp.float32(level0recoil.BOT_VIEW_KICK)])
+        fires = self._punched & core["alive"] & (core["shots_fired"] > 0)
+        left = level0recoil.last_turn(self._recoils.cycle[core["gun_row"]])[:, None] * after["punch.kick"] * share
+        climb = jnp.where(self._punched & core["alive"], turned[:, 1] * level0recoil.BOT_VIEW_KICK, 0.0)
+        return {
+            **core,
+            "kick_ahead": jnp.where(self._punched[:, None], jnp.where(fires[:, None], left, 0.0), core["kick_ahead"]),
+            "view_climb": climb.astype(jnp.float32),
+        }
 
     @staticmethod
     def _mark_gunfire_hits(core: State, hit: Any, tick: Any) -> State:
@@ -5084,6 +5098,7 @@ class JaxPolicies:
             gun_attacks=self._gun_attacks[core["gun_row"]] if "gun_row" in core else self._gun_attacks,
             view=core["view"][players] if "view" in core else None,
             aim_punch=core["aim_punch"][players] if "aim_punch" in core else None,
+            view_climb=core["view_climb"][players] if "view_climb" in core else None,
             **self._dangers(core, players),
         )
 

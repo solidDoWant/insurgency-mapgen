@@ -170,7 +170,8 @@ def _start_as_in_the_game(
         rounds = np.array(guns[name])
         rounds[:, 1] = magazine
         guns[name] = rounds
-    env.batch.state["aim_punch"] = np.zeros_like(np.asarray(env.batch.state["aim_punch"]))
+    for name in ("aim_punch", "kick_ahead", "view_climb"):
+        env.batch.state[name] = np.zeros_like(np.asarray(env.batch.state[name]))
 
 
 def _agrees_outside_the_known_gap(
@@ -300,6 +301,36 @@ def test_the_aim_of_a_stock_bot_climbs_with_the_gun_in_its_hand() -> None:
     smg, machine_gun = (climb(("weapon_mp5", "weapon_rpk"), row) for row in (0, 1))
     assert smg != pytest.approx(machine_gun, rel=0.05)
     assert climb(("weapon_rpk", "weapon_mp5"), 0) == pytest.approx(machine_gun)
+
+
+def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick() -> None:
+    engagement = JaxEngagement(
+        ["rifle"] * 3,
+        guns=kit_guns(["weapon_aks74u"] * 3),
+        bullet_weapons=["weapon_aks74u"] * 3,
+        aim_punch=[True, True, False],
+    )
+    own = {name: value[0] for name, value in engagement._punch_state(1, 3).items()}
+    core = {
+        "alive": jnp.ones(3, bool),
+        "shots_fired": jnp.asarray([1, 0, 1]),
+        "gun_row": jnp.zeros(3, jnp.int32),
+        "kick_ahead": jnp.full((3, 2), 7.0),
+        "view_climb": jnp.zeros(3),
+    }
+    after: dict[str, Any] = {}
+    out = engagement._punch(core, own, after, jax.random.key(0))
+    ahead, kick = np.asarray(out["kick_ahead"]), np.asarray(after["punch.kick"])
+    # The first bot holds its trigger and the second one does not. The third agent is no stock bot: its own motor
+    # writes the entry.
+    assert ahead[0] == pytest.approx([0.288 * kick[0, 0], 0.8 * 0.288 * kick[0, 1]], rel=0.02)
+    assert ahead[0, 1] > 0.05
+    assert list(ahead[1]) == [0.0, 0.0]
+    assert list(ahead[2]) == [7.0, 7.0]
+    # A head that stands still keeps what the kick turned in this tick of the simulator.
+    climb = np.asarray(out["view_climb"])
+    assert climb[0] > ahead[0, 1]
+    assert list(climb[1:]) == [0.0, 0.0]
 
 
 @pytest.mark.parametrize(("weapon", "fires"), [("weapon_rpk", True), ("weapon_mosin", False)])

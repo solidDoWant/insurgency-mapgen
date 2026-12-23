@@ -329,6 +329,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
+        "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK, "seconds": level0recoil.KICK_TIME},
         "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
             "combat": j.HEAD_SPEED[0],

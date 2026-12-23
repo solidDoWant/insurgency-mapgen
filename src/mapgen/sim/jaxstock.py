@@ -1269,7 +1269,9 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
     error = aim_error(distance, stance, head.off, turn) + _apart(bearings(line + ahead), straight)
     stopped = driven & sighted & (follows <= _SLACK) & (passed > 0.0)
-    error = jnp.where(stopped[:, None], _apart(look, straight), error)
+    # Nor does a bot whose look has ended turn back what the kicks of its gun turned.
+    climb = 0.0 if facts.view_climb is None else facts.view_climb
+    error = jnp.where(stopped[:, None], _apart(look, straight).at[:, 1].add(climb), error)
     return head, error, ahead, (tracks_until, sighted)
 
 
