@@ -4098,6 +4098,11 @@ class JaxEngagement:
         # The bullet-damage switch: rounds hit by hitbox and take read health (`mapgen.sim.jaxbullets`).
         self._bullets = self._bullet_model(bullet_weapons, secondary_weapons, theater, suppression=suppression)
         self.suppression = suppression
+        # Whether the kill-rate model has a gun with pellets (`_stray`). Without one nobody is hit next to a target, so
+        # the loop leaves that rule out. Its guns never change: only an engagement with bullets takes other ones.
+        self._sprays = (
+            self._guns is not None and self._bullets is None and bool(np.any(np.asarray(self._guns.pellets) > 1))
+        )
 
     def _sights_table(self) -> Any:
         """The seconds to raise and to lower the sights of each gun of the catalogue."""
@@ -4713,7 +4718,7 @@ class JaxEngagement:
         if self.count_rounds:
             fired_now = core["shots_fired"] if self._guns is not None else landed
             after.update(self._round_totals(own, fired_now, landed))
-        if self._guns is not None and self._bullets is None:
+        if self._sprays:
             # The kill-rate model has no bullets, so it needs a rule for the enemies next to the target. With bullets,
             # each pellet lands where it goes.
             strays = self._stray(
@@ -5197,6 +5202,7 @@ class JaxEngagement:
         return (
             len(self.weapons),
             self._guns is not None,
+            self._sprays,
             self.ammo_noise,
             self.aimed_zoom,
             self.suppression,
