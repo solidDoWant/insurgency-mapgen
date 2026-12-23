@@ -11,6 +11,7 @@ INPUTS=(
   images/image.mk
   .tekton/images/builder-*.yaml
   .tekton/images/generate.py
+  .dockerignore
   src
   packages
   pyproject.toml
