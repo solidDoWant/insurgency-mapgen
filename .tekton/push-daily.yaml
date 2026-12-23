@@ -1,0 +1,98 @@
+# The daily stages (ci.yaml `push-run: daily`): the simulator tests that are too slow for every push. A run plays the
+# stages that are due (tests/ci/sim_due.py). It has its own place in the cluster beside the quick run (push.yaml), so
+# neither waits for the other. Merges that come while it runs wait as one run: the newest. When one waits, the running
+# run starts no more stages after 40 minutes (scripts/ci/memory-gate.sh) and leaves the rest to it.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: insurgency-mapgen-daily-
+  annotations:
+    # The same expression as in push.yaml (tests/ci checks it).
+    pipelinesascode.tekton.dev/on-cel-expression: >-
+      event == "push" && target_branch == "master" &&
+      (files.all.size() == 0 ||
+       files.all.exists(f, f in [
+         "docs/README.md", "docs/design/game-mechanics.md", "docs/dev/README.md", "docs/dev/engine-check.md", "docs/dev/human-trace.md", "docs/dev/mechanics-ledger.md", "docs/dev/puppet-protocol.md", "docs/dev/sim-dashboard.md", "images/builder/README.md", "images/builder/sourcemod/README.md", "tests/fixtures/puppet/README.md"] ||
+         !(f.endsWith(".md") || f.startsWith("docs/") || f.startsWith(".claude/") ||
+         f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/"))))
+    pipelinesascode.tekton.dev/max-keep-runs: "10"
+    # No cancel-in-progress: a newer push must not stop a run that has started. A cluster CronJob (infra-mk3) cancels the
+    # superseded runs that still wait.
+spec:
+  pipelineRef:
+    resolver: cluster
+    params:
+      - name: kind
+        value: pipeline
+      - name: name
+        value: ci-push
+      - name: namespace
+        value: ci-tekton
+  params:
+    - name: push-run
+      value: daily
+    - name: cpus
+      value: "16"
+    - name: repo_url
+      value: "{{ repo_url }}"
+    - name: revision
+      value: "{{ revision }}"
+    - name: repo
+      value: "{{ repo_owner }}/{{ repo_name }}"
+  # The clock includes the wait for the run before (about an hour, since that one starts no stage after 40 minutes when
+  # this one waits). The stages of a run start within 2.5 hours (PART_LIMIT_SECONDS in scripts/ci/memory-gate.sh).
+  timeouts:
+    pipeline: 4h
+  # Below the quick runs (ci-master-push): these can wait.
+  taskRunTemplate:
+    podTemplate:
+      priorityClassName: ci-best-effort
+  workspaces:
+    - name: source
+      emptyDir: {}
+  taskRunSpecs:
+    - pipelineTaskName: report
+      serviceAccountName: ci-report
+    - pipelineTaskName: report-live
+      serviceAccountName: ci-report
+    # The same pod as the quick run's; push.yaml has the reasons for its size.
+    - pipelineTaskName: ci
+      timeout: 4h
+      podTemplate:
+        affinity:
+          podAntiAffinity:
+            # At most one daily run in the cluster.
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: kubernetes.io/os
+                labelSelector:
+                  matchLabels:
+                    tekton.dev/pipelineTask: ci
+                    pipelinesascode.tekton.dev/repository: insurgency-mapgen
+                    pipelinesascode.tekton.dev/event-type: push
+                    pipelinesascode.tekton.dev/original-prname: insurgency-mapgen-daily
+            # On another node than the quick run where that is possible, so it takes no processor time from it.
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      tekton.dev/pipelineTask: ci
+                      pipelinesascode.tekton.dev/repository: insurgency-mapgen
+                      pipelinesascode.tekton.dev/original-prname: insurgency-mapgen-push
+      sidecarSpecs:
+        - name: dind
+          computeResources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              memory: 8Gi
+      stepSpecs:
+        - name: run
+          computeResources:
+            requests:
+              cpu: 100m
+              memory: 1Gi
+            limits:
+              memory: 1Gi

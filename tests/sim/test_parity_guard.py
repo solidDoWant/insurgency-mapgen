@@ -1187,6 +1187,7 @@ OTHER_FILES: dict[str, tuple[str, ...]] = {
     "test_breakage.py": ("window_walk", "sight_board", "shot_damage_through_pane"),
     "test_window_throw.py": ("window_throw",),
     "test_parity_squads.py": SQUAD_RULES,
+    "test_parity_gaits.py": (*GAIT_RULES, *ROUND_RULES),
     "test_parity_moves.py": (*MOVE_RULES, *MAP_RULES),
     "test_parity_pickup.py": PICKUP_RULES,
     "test_parity_puppets.py": PUPPET_RULES,

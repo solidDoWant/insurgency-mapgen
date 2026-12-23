@@ -423,10 +423,39 @@ class MemoryGate(unittest.TestCase):
         starts = [e for e in self.without_hold() if e.startswith("start")]
         self.assertEqual(starts, ["start quick", "start late", "start later"])
 
-    def test_no_daily_stage_starts_once_the_time_of_the_part_is_over(self) -> None:
+    def daily_after(self, seconds: int, newest: str) -> None:
+        """The first daily stage started this long ago, and git says that master's newest commit is `newest`."""
         self.part("late")
         (self.dir / "gate").mkdir()
-        (self.dir / "gate" / "part-started").write_text(f"{int(time.time()) - 2400}\n")
+        (self.dir / "gate" / "part-started").write_text(f"{int(time.time()) - seconds}\n")
+        (self.dir / "bin").mkdir()
+        git = self.dir / "bin" / "git"
+        git.write_text(f'#!/bin/sh\n[ "$1" = rev-parse ] && echo mine || printf "{newest}\\trefs/heads/master\\n"\n')
+        git.chmod(0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{self.dir / 'bin'}:{path}"
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+
+    def test_daily_stages_go_on_after_their_time_while_no_newer_commit_waits(self) -> None:
+        self.daily_after(2400, newest="mine")
+        late = self.launch("late", 100, settle="0")
+        late.communicate(timeout=60)
+        self.assertEqual(late.returncode, 0)
+
+    def test_no_daily_stage_starts_after_the_limit_of_the_run(self) -> None:
+        self.daily_after(9000, newest="mine")
+        late = self.launch("late", 100, settle="0")
+        late.communicate(timeout=60)
+        self.assertEqual(late.returncode, 75)
+
+    def test_a_newer_commit_does_not_stop_the_daily_stages_before_their_time(self) -> None:
+        self.daily_after(2300, newest="other")
+        late = self.launch("late", 100, settle="0")
+        late.communicate(timeout=60)
+        self.assertEqual(late.returncode, 0)
+
+    def test_no_daily_stage_starts_once_its_time_is_over_and_a_newer_commit_waits(self) -> None:
+        self.daily_after(2400, newest="other")
         os.environ["STAGE_TABLE_FILE"] = str(self.dir / "late.table")
         self.addCleanup(os.environ.pop, "STAGE_TABLE_FILE", None)
         late = self.launch("late", 100, settle="0")

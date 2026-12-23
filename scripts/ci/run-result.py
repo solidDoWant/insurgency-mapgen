@@ -5,7 +5,8 @@
 
 Two stages of ci.yaml run this, so the commit gets the check runs `stage: quick` and `stage: daily`, and a red
 daily stage does not hide what the quick ones say. Each waits until its stages have ended, prints a table with the
-seconds that JAX compiled in each, then the failed tests, and fails when one of its stages failed.
+seconds that JAX compiled in each, then the failed tests and the files that a stopped stage did not run
+(scripts/ci/stage-not-run.sh), and fails when one of its stages failed.
 
 The stages of a run write into one folder: ci-stages puts `STAGE.start`, `STAGE.log` and `STAGE.exit` (0, a status, or
 `skipped`) beside the file that STAGE_TABLE_FILE names. The daily stages are those in `$CI_SHARED_DIR/part-stages`.
@@ -21,6 +22,8 @@ RESULTS = ("quick", "daily")
 FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) [^\s(]\S*")
 TABLE = re.compile(r"^::: stage-table: \S+ wall (\S+) s, cpu (\S+) s, peak (\S+) MiB(?:, queued (\S+) s)?", re.M)
 COMPILES = re.compile(r"^jax compiles: (\d+) cache hits, (\d+) cache misses, \d+ .* taking ([0-9.]+) s", re.M)
+NOT_RUN = re.compile(r"^NOT RUN \S+: \d+ of \d+ tests$")
+STOPPED = re.compile(r"^(?:\S+ stage stopped |ci-stages: stopped |=== no test ran: ).*")
 SETTLE_SECONDS = float(os.environ.get("RUN_RESULT_SETTLE", "60"))
 POLL_SECONDS = float(os.environ.get("RUN_RESULT_POLL", "5"))
 SHOWN = 100
@@ -65,14 +68,19 @@ def main(kind: str) -> int:
         return 1
     print(f"{'stage':16} {'result':12} {'ran s':>6} {'cpu s':>6} {'compile s':>10} {'compiled':>8}")
     failed: dict[str, list[str]] = {}
+    missing: dict[str, list[str]] = {}
     for name, status in results.items():
         path = out / f"{name}.log"
         log = path.read_text(errors="replace") if path.is_file() else ""
         print(row(name, status, log))
         if status not in ("0", "skipped"):
+            missing[name] = [line for line in log.splitlines() if NOT_RUN.match(line) or STOPPED.match(line)]
             failed[name] = list(dict.fromkeys(m[0] for line in log.splitlines() if (m := FAILED_TEST.match(line))))
     for name, tests in failed.items():
-        print(f"stage {name} failed" + ("" if tests else ", and its log names no test"))
+        print(f"stage {name} failed" + ("" if tests or missing[name] else ", and its log names no test"))
+        if missing[name]:
+            print(f"INCOMPLETE: stage {name} was stopped, so these say nothing about this commit:")
+            print("\n".join(missing[name]))
         print("\n".join(tests[:SHOWN]))
     return int(bool(failed))
 

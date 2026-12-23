@@ -76,6 +76,7 @@ def run_in(root: pathlib.Path, event: str, **fakes: str) -> tuple[subprocess.Com
         "FAKE_EMPTY": "",
         "FAKE_DUE_FAIL": "",
         "SIM_STAGES_PERIODIC": "",
+        "CI_PUSH_RUN": "",
         **fakes,
     }
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
@@ -119,8 +120,14 @@ class Prepare(unittest.TestCase):
             self.assertEqual([stage for stage, _ in skipped], ["sim-slow-2", "sim-slow-3"])
             self.assertIn("every test file of it is paused", dict(skipped)["sim-slow-2"])
 
-    def test_a_push_skips_the_simulator_stages_that_are_not_due(self) -> None:
-        result, shared, tmp = run("push", FAKE_EMPTY="sim-slow-2", SIM_STAGES_PERIODIC="1")
+    def test_a_quick_run_does_not_ask_which_daily_stages_are_due(self) -> None:
+        result, shared, tmp = run("push", SIM_STAGES_PERIODIC="1")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((shared / "skip").exists())
+
+    def test_a_daily_run_skips_the_simulator_stages_that_are_not_due(self) -> None:
+        result, shared, tmp = run("push", FAKE_EMPTY="sim-slow-2", SIM_STAGES_PERIODIC="1", CI_PUSH_RUN="daily")
         with tmp:
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = (shared / "skip").read_text().splitlines()
@@ -128,7 +135,7 @@ class Prepare(unittest.TestCase):
             self.assertEqual(lines[1], "sim not due")
 
     def test_a_push_runs_the_simulator_stages_when_the_check_fails(self) -> None:
-        result, shared, tmp = run("push", SIM_STAGES_PERIODIC="1", FAKE_DUE_FAIL="1")
+        result, shared, tmp = run("push", SIM_STAGES_PERIODIC="1", FAKE_DUE_FAIL="1", CI_PUSH_RUN="daily")
         with tmp:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((shared / "skip").exists())
