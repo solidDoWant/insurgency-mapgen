@@ -21,7 +21,7 @@ MOVEMENT_VERSION: Final = 112
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 76
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
-RECOIL_VERSION: Final = 26
+RECOIL_VERSION: Final = 27
 # Where a bullet lands and what it hits.
 HIT_MODEL_VERSION: Final = 82
 # Climbing and leaving ladders.
