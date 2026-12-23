@@ -1939,10 +1939,9 @@ class Level1Env:
             hooks.append(self._resupply)
         plays_guns, drawn = config.combat, self.kits is not None
         guns = kit_guns(weapons, vests=vests) if plays_guns and not drawn else None
-        # The stage tables turn drops on for the respawn stage; only the contract plays them.
-        drops = features.drops and config.contract
-        if drops and not plays_guns:
-            raise Level1EnvError("a stage with drops on needs combat: a dropped item is a gun of the catalogue")
+        # The stage tables turn drops on; only the contract plays them, and only with combat: a dropped item is a gun of
+        # the catalogue.
+        drops = features.drops and config.contract and plays_guns
         # The weapon and the played stats of each row of the gun catalogue.
         self._gun_weapons = [*weapons, *(w for w in seconds or () if w is not None)]
         self._gun_stats: np.ndarray[Any, Any] | None = None

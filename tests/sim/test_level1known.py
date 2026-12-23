@@ -6,15 +6,17 @@ from typing import Any
 
 import numpy as np
 
-from mapgen.sim import level1known
+from mapgen.sim import level1heads, level1known
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, FRAG, GONE_OFF
-from mapgen.sim.jaxdrops import GRENADE
+from mapgen.sim.jaxbatch import as_held
+from mapgen.sim.jaxdrops import FIREARM, GRENADE, ITEM
 from mapgen.sim.jaxexplosives import LYING, SET_OFF
-from mapgen.sim.level1env import Level1Env, Observation
+from mapgen.sim.level1env import Level1Env, Observation, StepInfo
+from mapgen.sim.level1learned import flat_input
 from tests.sim.test_live_grenades import _charge, _charge_env, _env, _facing, _look, _offset, _own, _throw
 
-_ROW = ("known", "position", "first_ago", "seen_ago", "in_view", "kind")
+_ROW = ("known", "position", "first_ago", "seen_ago", "in_view", "kind", "values")
 
 
 def _at(env: Level1Env, tick: int) -> Observation:
@@ -173,3 +175,59 @@ def test_the_values_of_a_recognised_thing_tell_two_apart_and_an_unrecognised_one
     heavy = level1known.explosive_values(names, (4.0, 2.0), (500.0, 0.0), (150.0, 0.0))
     assert not np.array_equal(light[FRAG], heavy[FRAG])
     np.testing.assert_array_equal(light[C4], 0.0)
+
+
+def _put(env: Level1Env, items: list[tuple[int, Any, int]]) -> None:
+    """The engagement's own dropped items, in every round: a kind of item, a place and a grenade kind each."""
+    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    leaves = {k: np.array(as_held(own, ITEM + k)) for k in ("kind", "pos", "grenade_kind", "area", "count")}
+    for i, (kind, place, grenade) in enumerate(items):
+        leaves["kind"][:, i], leaves["pos"][:, i], leaves["grenade_kind"][:, i] = kind, place, grenade
+        leaves["area"][:, i], leaves["count"][:, i] = 0, 1
+    for name, value in leaves.items():
+        own[ITEM + name] = value
+
+
+def _first_sight(env: Level1Env, spot: Any) -> Observation:
+    before = env._world_items()
+    _facing(env, 0, spot, area=0)
+    env._feed_items(before)
+    return _look(env)
+
+
+def test_at_first_sight_the_inputs_of_a_live_grenade_and_a_dropped_one_are_equal() -> None:
+    live, dropped = _env(contract=True), _env(contract=True)
+    spot = _throw(live, thrower=2, target=0, fuse_left=4000)
+    _put(dropped, [(GRENADE, spot, FRAG)])
+    a, b = (_first_sight(env, spot) for env in (live, dropped))
+    assert len(_rows(a)) == 1
+    # The dropped one is on no item row, which would tell it apart.
+    assert not np.asarray(b.item_known).any()
+    np.testing.assert_array_equal(np.asarray(flat_input(a)), np.asarray(flat_input(b)))
+
+
+def test_a_dropped_grenade_beside_a_dropped_gun_differs_from_a_live_one_only_by_its_place() -> None:
+    live, dropped = _env(contract=True), _env(contract=True)
+    spot = _throw(live, thrower=2, target=0, fuse_left=4000)
+    gun = (FIREARM, _offset(spot, 0.0, 30.0), 0)
+    _put(live, [gun])
+    _put(dropped, [gun, (GRENADE, spot, FRAG)])
+    a, b = (_first_sight(env, spot) for env in (live, dropped))
+    assert np.asarray(b.item_known)[0, 0].sum() == 1
+    np.testing.assert_array_equal(np.asarray(flat_input(a)), np.asarray(flat_input(b)))
+
+
+def test_a_remembered_grenade_masks_no_choice_and_pays_nothing() -> None:
+    bare, near = _env(contract=True, heads=True, area_rows=6), _env(contract=True, heads=True, area_rows=6)
+    spot = np.asarray(_throw(bare, thrower=2, target=0, fuse_left=0))
+    _put(near, [(GRENADE, spot, FRAG)])
+    a, b = (_first_sight(env, spot) for env in (bare, near))
+    assert _rows(b)
+    assert not _rows(a)
+    masks = [level1heads.head_masks(obs) for obs in (a, b)]
+    assert masks[0].keys() == masks[1].keys()
+    for name in masks[0]:
+        np.testing.assert_array_equal(np.asarray(masks[0][name]), np.asarray(masks[1][name]), err_msg=name)
+    # What the reward side reads of the step is the same too.
+    for name, one, other in zip(StepInfo._fields, bare.step(None), near.step(None), strict=True):
+        np.testing.assert_array_equal(np.asarray(one), np.asarray(other), err_msg=name)
