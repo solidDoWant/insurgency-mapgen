@@ -43,12 +43,14 @@ from typing import Any, Final
 import networkx as nx
 import numpy as np
 import numpy.typing as npt
+from srctools import Keyvalues
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.hashing import file_sha256
+from mapgen.model.mapscript import read_map_script
 from mapgen.sim import foliage, setuptiming
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
@@ -971,8 +973,31 @@ def _map_file(folder: Path, name: str, suffix: str) -> Path:
     return folder / f"{name}{suffix}"
 
 
+def refuse_own_counterattack_chance(bsp: Path) -> None:
+    """A map's script can give an objective its own chance of a counterattack, which replaces the game's draw and the
+    check for a cache: `settings` / `counterattack_chance` of its checkpoint block, under the control point's name
+    (`CINSRules_Checkpoint::ShouldStartCounterWave`, static read). The simulator has no rule for it, so a map that
+    does is refused. A key that names no control point is not found by the game either."""
+    script = bsp.with_suffix(".txt")
+    if not script.is_file():
+        return
+    points = {p.casefold() for p in read_map_script(script).control_points}
+    blocks = [Keyvalues.parse(script.read_text(encoding="utf-8", errors="replace"), filename=script.name)]
+    named: list[str] = []
+    while blocks:
+        block = blocks.pop()
+        for child in block:
+            if child.has_children():
+                blocks.append(child)
+        if block.name == "counterattack_chance":
+            named += [c.real_name for c in block if c.name in points]
+    if named:
+        raise RegionError(f"{script.name}: counterattack_chance is set for {sorted(named)}, which is not played")
+
+
 def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tuple[SimMap, CollisionMesh]:
     bsp = _map_file(corpus / name, name, ".bsp")
+    refuse_own_counterattack_chance(bsp)
     sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
     # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
     return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
@@ -980,6 +1005,7 @@ def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tup
 
 def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tuple[SimMap, CollisionMesh]:
     """`_corpus_source` of a map whose BSP, nav and map script sit anywhere, with the corpus's static-prop models."""
+    refuse_own_counterattack_chance(bsp)
     sim, _ = cached_sim_map(
         bsp, sim_cache_dir(), lambda path: build_sim_map(path, models_root=corpus), models_root=corpus
     )

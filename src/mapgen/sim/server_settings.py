@@ -56,6 +56,7 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "mp_checkpoint_counterattack_delay_finale": "counterattack_delay_finale",
     "mp_checkpoint_counterattack_wave_finale": "counterattack_wave_finale",
     "mp_timer_preround": "preround_time",
+    "mp_coop_lobbysize": "lobby_size",
     "mp_spawnprotectontime": "spawn_protect_time",
     "mp_friendlyfire_damage": "friendly_fire_damage",
     "mp_friendlyfire_damage_spawnarea": "friendly_fire_damage_spawn_area",
@@ -201,7 +202,6 @@ NOT_PLAYED: Final = frozenset(
         "mp_timer_postgame",
         "mp_timer_pregame",
         "mp_minteamplayers",
-        "mp_coop_lobbysize",
         "mp_coop_min_bots",
         "mp_coop_max_bots",
         "mp_player_resupply_delay_base",
@@ -429,7 +429,7 @@ class ServerSettings:
         out: dict[str, Any] = {
             field: float(self.settings[name]) for name, field in GAME_FIELDS.items() if name in self.settings
         }
-        for field in ("speedup_max", "reinforce_multiplier", "reinforce_multiplier_base"):
+        for field in ("speedup_max", "lobby_size", "reinforce_multiplier", "reinforce_multiplier_base"):
             if field in out:
                 out[field] = int(out[field])
         if f"{_LIVES}01" in self.settings:  # only with the respawn plugin's layer

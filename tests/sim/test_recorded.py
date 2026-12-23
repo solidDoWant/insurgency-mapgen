@@ -74,6 +74,7 @@ def test_a_setting_that_recordings_dont_hold_is_named_as_left_open() -> None:
     got = recorded(cvars)
     assert dict(got.not_applied) == dict.fromkeys(NOT_RECORDED, "not recorded")
     assert got.game.spawn_protect_time == GameSettings().spawn_protect_time
+    assert got.game.lobby_size == GameSettings().lobby_size
 
 
 def test_a_part_of_a_set_of_stock_settings_is_refused() -> None:

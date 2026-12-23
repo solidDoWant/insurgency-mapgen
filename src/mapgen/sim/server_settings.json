@@ -282,7 +282,6 @@
     "ins_bot_retreat_to_cover_range",
     "ins_bot_rpg_player_cluster_bloat",
     "mp_conquer_last_man_standing_capture_speedup",
-    "mp_coop_lobbysize",
     "mp_coop_max_bots",
     "mp_coop_min_bots",
     "mp_cp_deteriorate_time",
