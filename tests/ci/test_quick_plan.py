@@ -1,6 +1,9 @@
 """The quick push run stays short: its plan, by the recorded times, is under its limit."""
 
+import json
+
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from tests.ci import quick_plan as qp
 from tests.ci import sim_groups as sg
@@ -43,3 +46,11 @@ def test_a_stage_plays_its_parity_tests_first() -> None:
     for files in sg.shard()[: sg.QUICK_GROUPS]:
         first = [f in parity for f in files]
         assert first == sorted(first, reverse=True)
+
+
+def test_the_stages_beside_the_simulator_ask_for_memory_after_the_simulator_groups() -> None:
+    stages = yaml.safe_load((sg.ROOT / "ci.yaml").read_text())["stages"]
+    for name in json.loads((sg.ROOT / qp.STAGE_FILE).read_text()):
+        assert stages[name]["run"].startswith("MEMORY_GATE_SETTLE=30 "), name
+    for number in range(1, sg.QUICK_GROUPS + 1):
+        assert "MEMORY_GATE_SETTLE" not in stages["sim" if number == 1 else f"sim-{number}"]["run"]

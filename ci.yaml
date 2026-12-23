@@ -63,12 +63,15 @@ stages:
   # (no JAX), 2 for `sim-pipeline` (each of its workers and the smoke test is a JAX process of about 0.9 GiB; with 2 workers the stage peaked at 4.9 GiB, with 4 workers at 10.1 GiB). `sim` and `sim-5` split the old `sim` files and run 1 worker each, so each part has about half its old peak. The aim is a peak under 6.5 GiB. A pull request
   # runs few tests per stage (the fast lane); its `run-pull-request` lines use 1 worker per split stage and a stage budget of 3584 MiB (MEMORY_STAGE_BUDGET_MIB), so one file that does not fit the 4 GiB pod fails with its name.
   # There each split stage plans the measured peaks of the files it runs (tests/ci/file_peaks.py), and `unit`, `lint` and `docs` start at once with their plans counted (MEMORY_GATE_NOWAIT).
+  # In a push run `lint`, `unit` and `solve` ask the memory gate 30 s late (MEMORY_GATE_SETTLE), so the simulator groups
+  # have asked before them: the gate admits what waits by size, and only among the stages that have asked. Before that,
+  # `lint` and `unit` took their memory first and two simulator groups waited 15 minutes (2026-12-23).
   lint:
     # ruff, ty, shellcheck, image references, tracking IDs.
     # A push run plans its memory in the memory gate (ty peaks at about 0.65 GiB), so the stages beside it stay
     # within the push pod. A pull request starts it at once beside `unit` (MEMORY_GATE_NOWAIT), and the gate counts
     # its plan, so the split stages wait for the memory it holds.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint ./scripts/ci/memory-gate.sh lint make lint
+    run: MEMORY_GATE_SETTLE=30 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint ./scripts/ci/memory-gate.sh lint make lint
     run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint ./scripts/ci/memory-gate.sh lint make lint
   unit:
     # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage) and the solver property tests (the `solve` stage). One test may run 900 s (make test-py,
@@ -90,7 +93,7 @@ stages:
     # XLA thread and holding freed memory: the pod's dind sidecar was OOM-killed
     # when `unit`, `sim` and `solve` peaked together (sim alone: 4.9 GB before,
     # 4.3 GB after, 4 workers).
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SAVE_TEST_RESULTS=1 MAPGEN_MAX_PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh unit timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh unit ./scripts/ci/cached-tests.sh || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MEMORY_GATE_SETTLE=30 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SAVE_TEST_RESULTS=1 MAPGEN_MAX_PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh unit timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh unit ./scripts/ci/cached-tests.sh || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh): only the tests that reach a changed file. Master runs every unit test file, minus the ones whose saved result still matches (scripts/ci/cached-tests.sh).
     # On a pull request it starts at once (MEMORY_GATE_NOWAIT), like `lint` and `docs`, and the split stages wait for what is left.
     run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 ./scripts/ci/stage-memory.sh unit timeout -s INT -k 10 1800 ./scripts/ci/fast-lane.sh unit make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
@@ -1881,7 +1884,7 @@ stages:
     # test_held_territory.py), the slowest in the suite, apart from `unit` so a
     # slow runner cannot push `unit` past its limit. They use no JAX (about 0.15 GiB a
     # worker); a push run uses 2 workers, a pull request 4.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-solve PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh solve timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh solve make test-solve-py || { rc=$?; [ "$rc" -ne 124 ] || echo "solve stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MEMORY_GATE_SETTLE=30 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-solve PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh solve timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh solve make test-solve-py || { rc=$?; [ "$rc" -ne 124 ] || echo "solve stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
     run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-solve PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh solve ./scripts/ci/stage-memory.sh solve timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "solve stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
