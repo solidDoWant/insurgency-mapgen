@@ -180,13 +180,13 @@ def test_the_hands_go_through_the_measured_times_of_the_launcher() -> None:
 def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
     times = level0launcher.kit_times()
     hands = level0launcher.step(
-        level0launcher.fresh((2,)),
+        level0launcher.fresh((3,)),
         times,
-        wants=jnp.array([True, True]),
-        held=jnp.array([1, 1]),
-        free=jnp.array([True, True]),
+        wants=jnp.array([True] * 3),
+        held=jnp.array([1] * 3),
+        free=jnp.array([True] * 3),
         now=jnp.float32(0.0),
-        holster=jnp.array([0.5, 0.5]),
+        holster=jnp.array([0.5] * 3),
     )
     alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
     assert alone[0] != alone[1]

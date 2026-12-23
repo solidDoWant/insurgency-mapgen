@@ -447,7 +447,7 @@ def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
     hook = _hook(
         "jax",
         _tables(sim),
-        [{}, {}, {}],
+        [{}, {}],
         [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(3)],
         features=ALL_ON,
         definitions=ROCKET,

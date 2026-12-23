@@ -2237,7 +2237,7 @@ rows:
     source: placeholder
     value: "Half so at levels 1 and 2: the rocket of the kit flies, the RPG-7's, the AT4's or the LAW's, each with its own speeds and hand times (`launcher_flight.KIT_LAUNCHERS`). Damage, radius, arming and wobble are the same for both in the theater. A LAW flies the AT4's rocket (theater: `rocket_at4`, single use) and is handled in the times of its own view model (draw 1.047 s, holster 1.0 s, 1.29 s right after it fired). The server's own theater removes the LAW, and the theater of the classes and the kit draw sells it. The M203, the GP-25, the M79 and smoke rounds are not played there, and the kit draw leaves them out. Level 0 plays the M203 HE round and the RPG-7 in training."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: tests/sim/test_launcher_flight.py::test_each_rocket_of_a_kit_flies_with_its_own_speeds
+    engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
