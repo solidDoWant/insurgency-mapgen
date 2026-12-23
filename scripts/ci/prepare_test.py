@@ -77,6 +77,7 @@ def run_in(root: pathlib.Path, event: str, **fakes: str) -> tuple[subprocess.Com
         "FAKE_DUE_FAIL": "",
         "SIM_STAGES_PERIODIC": "",
         "CI_PUSH_RUN": "",
+        "RUN_SUPERSEDED": "false",
         **fakes,
     }
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
@@ -125,6 +126,24 @@ class Prepare(unittest.TestCase):
         with tmp:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((shared / "skip").exists())
+
+    def test_a_replaced_quick_run_skips_every_stage_and_builds_nothing(self) -> None:
+        result, shared, tmp = run("push", RUN_SUPERSEDED="echo superseded by abc for")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            skipped = dict(line.split(" ", 1) for line in (shared / "skip").read_text().splitlines())
+            self.assertLessEqual({"quick", "lint", "unit", "sim", "sim-5", "trace-package"}, skipped.keys())
+            self.assertTrue(all(note.startswith("superseded: superseded by abc") for note in skipped.values()))
+            self.assertFalse((shared / "venv.ready").exists())
+
+    def test_a_daily_run_and_a_pull_request_play_whatever_is_newer(self) -> None:
+        for event, kind in (("push", "daily"), ("pull_request", "")):
+            result, shared, tmp = run(event, CI_PUSH_RUN=kind, RUN_SUPERSEDED="echo superseded by abc for")
+            with tmp:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((shared / "venv.ready").is_file())
+                skip = shared / "skip"
+                self.assertNotIn("superseded:", skip.read_text() if skip.exists() else "")
 
     def test_a_daily_run_skips_the_simulator_stages_that_are_not_due(self) -> None:
         result, shared, tmp = run("push", FAKE_EMPTY="sim-slow-2", SIM_STAGES_PERIODIC="1", CI_PUSH_RUN="daily")

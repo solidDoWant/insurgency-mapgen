@@ -104,7 +104,7 @@ expected_mib() {
 	sim-45) echo 1856 ;;
 	sim-46) echo 2368 ;;
 	sim-47) echo 2304 ;;
-	sim-48) echo 1728 ;;
+	sim-48) echo 3136 ;;
 	sim-49) echo 1920 ;;
 	sim-50) echo 1664 ;;
 	sim-51) echo 2112 ;;
@@ -371,19 +371,17 @@ fi
 # The files of live stages whose name starts with $1, as "MiB label" lines (a waiting stage's line also
 # has its expected seconds before the label).
 live() {
-	local f mtime mib
-	for f in "$dir"/"$1".*; do
-		[ -f "$f" ] || continue
-		# A stage that ends now removes its file between the test above and here; without a time
-		# the arithmetic below would fail and drop every stage listed after it.
-		mtime=$(stat -c %Y "$f" 2>/dev/null) || continue
-		if [ "$(($(date +%s) - mtime))" -gt "$stale" ]; then
-			continue
-		fi
-		# The file can also go between the age check and the read.
-		mib=$(cat "$f" 2>/dev/null) || continue
+	local f mtime mib now
+	# One process each for the times and the clock, however many files there are: each of up to 60 waiting stages does
+	# this every few seconds, and with three processes a file they took two processors from the running tests.
+	now=$(date +%s)
+	# A stage that ends now removes its file: stat then names the others only.
+	while read -r mtime f; do
+		[ "$((now - mtime))" -le "$stale" ] || continue
+		# The file can also go before the read.
+		{ mib=$(<"$f"); } 2>/dev/null || continue
 		printf '%s %s\n' "$mib" "${f#"$dir/$1."}"
-	done
+	done < <(stat -c '%Y %n' "$dir"/"$1".* 2>/dev/null)
 }
 
 lock="$dir/lock"

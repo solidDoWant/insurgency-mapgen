@@ -3847,6 +3847,7 @@ class MasterGuardTest(unittest.TestCase):
             push_run(20, "success", "run-c"),
             stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
             stage_run(22, "lint", "skipped", "superseded: superseded by abc", "run-c"),
+            stage_run(23, "cleanup", "success", "", "run-c"),
         ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
 

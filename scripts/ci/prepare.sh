@@ -13,6 +13,8 @@
 #   - On a push, a `skip` line for each split stage whose test files are all paused
 #     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
 #     already leaves such a stage empty.
+#   - In a quick push run whose commit is no longer master's head (scripts/ci/run-superseded.sh), a `skip` line for every
+#     stage and nothing else: the newer commit has a run of its own. A daily run is never skipped for that.
 #   - In a daily run (CI_PUSH_RUN=daily), a `skip` line for each daily stage but the part that this run plays
 #     (tests/ci/sim_due.py, off without SIM_STAGES_PERIODIC=1).
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
@@ -122,6 +124,21 @@ periodic_sim() {
   [ -z "$lines" ] || printf '%s\n' "$lines" >>"$shared/skip"
 }
 
+superseded() {
+  local note stage
+  # RUN_SUPERSEDED: another check, for the tests.
+  # shellcheck disable=SC2086 # a command and its arguments
+  note=$(${RUN_SUPERSEDED:-sh ./scripts/ci/run-superseded.sh} "$(git rev-parse HEAD)") || return 1
+  # ci-tools ignores the names of stages that this run does not have.
+  sed -n '/^stages:/,/^[a-z]/s/^  \([a-z0-9-]*\):$/\1/p' ci.yaml | while read -r stage; do
+    echo "$stage superseded: $note"
+  done >"$shared/skip"
+  echo "prepare: $note; every stage is skipped"
+}
+
+if [ "${CI_EVENT:-}" = push ] && [ -z "${CI_PUSH_RUN:-}" ] && superseded; then
+  exit 0
+fi
 share_programs
 environment &
 env_pid=$!

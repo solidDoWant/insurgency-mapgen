@@ -24,6 +24,7 @@ Only the standard library: this runs before any environment exists.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -52,7 +53,10 @@ MAX_PAGES = 5
 # When the files were last shared out over the groups again. A stage's result from before that is about other files, so
 # it does not count. Set it when `make refresh-stage-tables` has moved files, or when QUICK_FILE or the number of
 # groups changes.
-GROUPS_SINCE = "2026-12-23T10:10:00Z"
+GROUPS_SINCE = "2026-12-23T11:03:00Z"
+# The title of a stage's check run. The report at the end of a run gives a check run the time of the report as its start
+# and its end, so for those the length of the stage stands only here.
+TOOK = re.compile(r" (?:passed|failed) in (\d+)s$")
 # A test file that must_tests.txt names for a changed file counts as much as this many that only import it.
 MUST_WEIGHT = 10
 
@@ -118,8 +122,8 @@ def _time(text: str) -> float:
 
 
 def ended_stages(runs: Runs) -> dict[str, tuple[float, bool]]:
-    """When each stage of a commit ended, and whether it passed. A stage that was skipped, or that never ended (it is
-    reported without its times, so GitHub gives it no duration), is left out."""
+    """When each stage of a commit ended (or was reported, at the end of its run), and whether it passed. A stage that
+    was skipped, or that never ended (its check run has no length, and names none), is left out."""
     found: dict[str, tuple[float, bool]] = {}
     for r in sorted(runs, key=lambda r: r.get("id") or 0):
         name = r["name"].removeprefix("stage: ")
@@ -127,8 +131,11 @@ def ended_stages(runs: Runs) -> dict[str, tuple[float, bool]]:
             continue
         if not r.get("started_at") or not r.get("completed_at"):
             continue
-        if max(_time(r["started_at"]), _time(GROUPS_SINCE)) < _time(r["completed_at"]):
-            found[name] = (_time(r["completed_at"]), r["conclusion"] == "success")
+        end = _time(r["completed_at"])
+        took = TOOK.search((r.get("output") or {}).get("title") or "")
+        start = min(_time(r["started_at"]), end - int(took[1])) if took else _time(r["started_at"])
+        if max(start, _time(GROUPS_SINCE)) < end:
+            found[name] = (end, r["conclusion"] == "success")
     return found
 
 
