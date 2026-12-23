@@ -274,16 +274,13 @@ def own_vector(index: Any, factors: Any, played: tuple[str, ...], armours: tuple
     """The stat vector (`weapon_stats.LAYOUT`) the learner reads of its drawn weapon: the class and flags of pool
     weapon `index`, its continuous values perturbed by `factors` and scaled, and the damage the hit model lands for
     it against each armour class of `armours` (none, light, heavy). Columns not in `played` read 0."""
-    doc = weapon_stats.load()
     layout = list(weapon_stats.LAYOUT)
     vec = jnp.asarray(catalogue().base)[index]
     values = perturbed_raw(index, factors)
     for i, (name, kind) in enumerate(weapon_stats.CONTINUOUS):
-        scale = doc["scales"][name]
-        lo, hi, x = float(scale["lo"]), float(scale["hi"]), values[i]
-        if kind == "log1p":
-            lo, hi, x = float(np.log1p(max(lo, 0.0))), float(np.log1p(max(hi, 0.0))), jnp.log1p(jnp.maximum(x, 0.0))
-        vec = vec.at[layout.index(name)].set(2.0 * (x - lo) / (hi - lo) - 1.0 if hi > lo else 0.0)
+        _, lo, hi = weapon_stats.scaled_bounds(name)
+        x = jnp.log1p(jnp.maximum(values[i], 0.0)) if kind == "log1p" else values[i]
+        vec = vec.at[layout.index(name)].set(2.0 * (x - lo) / (hi - lo) - 1.0)
     table = armour_factors(armours)
     damage = _factor(factors, "damage")
     vec = _with_damage(vec, lambda group, distance, a: hit_lost(index, damage, group, distance, jnp.asarray(table[a])))

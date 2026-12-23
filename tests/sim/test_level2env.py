@@ -673,7 +673,7 @@ def test_every_level_2_bot_fires_bullets_that_hit_by_hit_group() -> None:
 
 
 def _expected_host(table: dict[str, Any], gun: Any) -> dict[str, float]:
-    scales = table["scales"]
+    scales = {n: dict(zip(("kind", "lo", "hi"), s, strict=True)) for n, s in weapon_stats.SCALES.items()}
     if gun.round_by_round:
         loads = gun.first_round + gun.per_round * (gun.magazine - 1)
         empty, tactical, spares = loads + (gun.chamber_time or 0.0), loads, 0.0
@@ -715,7 +715,7 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
                 else 0
             )
             want[name] = lost / 50 - 1
-        spread, scale = math.log1p(math.degrees(gun.spread)), table["scales"]["spread"]
+        spread, scale = math.log1p(math.degrees(gun.spread)), scales["spread"]
         low, high = math.log1p(scale["lo"]), math.log1p(scale["hi"])
         want["spread"] = 2.0 * (spread - low) / (high - low) - 1.0
         want["projectile_pellets"] = weapon_stats.pellet_descriptor(gun.pellets)

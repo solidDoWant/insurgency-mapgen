@@ -330,8 +330,8 @@ def test_a_kit_vector_reloads_the_launcher_in_its_hosts_time(host: str, upgrade:
     doc = weapon_stats.load()
     block = weapon_stats.kit_vector(doc, host, [upgrade])
     for name in ("reload_tactical", "reload_empty"):
-        scale = doc["scales"][name]
-        lo, hi = math.log1p(scale["lo"]), math.log1p(scale["hi"])
+        _, low, high = weapon_stats.SCALES[name]
+        lo, hi = math.log1p(low), math.log1p(high)
         expected = 2 * (math.log1p(seconds) - lo) / (hi - lo) - 1
         assert block[weapon_stats.KIT_LAYOUT.index(f"underbarrel_{name}")] == pytest.approx(expected, abs=1e-5)
 

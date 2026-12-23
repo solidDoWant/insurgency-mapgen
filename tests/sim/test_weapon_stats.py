@@ -573,6 +573,9 @@ def _raw(doc: dict[str, Any], weapon: str, upgrades: list[str] | None = None) ->
     return ws.raw_values(doc, ws.configure(doc, weapon, upgrades or []))
 
 
+_SCALES = {name: dict(zip(("kind", "lo", "hi"), scale, strict=True)) for name, scale in ws.SCALES.items()}
+
+
 def _log_scaled(x: float, lo: float, hi: float) -> float:
     return 2 * (math.log1p(x) - math.log1p(lo)) / (math.log1p(hi) - math.log1p(lo)) - 1
 
@@ -590,13 +593,12 @@ def test_an_upgrade_changes_the_magazine_and_the_aimed_zoom(doc: dict[str, Any])
     # Iron sights: 90 - 20 = 70 degrees aimed; the optic: its scope FOV of 20 degrees for this weapon.
     assert bare["aimed_zoom"] == pytest.approx(1 / math.tan(math.radians(35)))
     assert upgraded["aimed_zoom"] == pytest.approx(1 / math.tan(math.radians(10)))
-    # The magazine range over the table is the pump's 6 to the upgraded rifle's 45.
-    assert doc["scales"]["magazine"] == {"kind": "log1p", "lo": 6.0, "hi": 45.0}
+    assert ws.SCALES["magazine"] == ("log1p", 0.0, 250.0)
     plain = ws.vector(doc, "weapon_testrifle")
     both = ws.vector(doc, "weapon_testrifle", ["magazine_test", "optic_test"])
-    assert _at(plain, "magazine") == pytest.approx(_log_scaled(30, 6, 45), abs=1e-6)
-    assert _at(both, "magazine") == pytest.approx(1.0)
-    assert _at(both, "aimed_zoom") == pytest.approx(1.0)
+    assert _at(plain, "magazine") == pytest.approx(_log_scaled(30, 0, 250), abs=1e-6)
+    assert _at(both, "magazine") == pytest.approx(_log_scaled(45, 0, 250), abs=1e-6)
+    assert _at(both, "aimed_zoom") == pytest.approx(_log_scaled(upgraded["aimed_zoom"], 1, 32), abs=1e-6)
     assert _at(plain, "aimed_zoom") < _at(both, "aimed_zoom")
 
 
@@ -890,31 +892,61 @@ def test_a_reordered_theater_gives_the_same_bytes() -> None:
     assert stats(_theater(reordered)) == stats(_theater())
 
 
-def test_a_nearly_constant_range_counts_as_constant(doc: dict[str, Any]) -> None:
-    def flagged(lo: float, hi: float) -> bool:
-        scales = {**doc["scales"], "spread": {"kind": "log1p", "lo": lo, "hi": hi}}
-        return "spread" in ws.constant_scales({**doc, "scales": scales})
-
-    # A spread of a thousandth of the size or less would stretch a rounding difference over -1 to 1.
-    assert flagged(1.0, 1.0003)
-    assert flagged(1000.0, 1001.0)
-    assert not flagged(1000.0, 1001.5)
-    assert flagged(0.0, 0.0)
-
-
-def test_regeneration_refuses_a_slot_that_always_reads_zero(tmp_path: Path) -> None:
-    # The small theater sets no rest delay, so that value is the same for every weapon.
-    (tmp_path / "default.theater").write_text(THEATER, encoding="latin-1")
-    (tmp_path / "base.theater").write_text(BASE, encoding="latin-1")
-    assert "recoil_rest_delay" in ws.constant_scales(ws.table(_theater()))
-    assert ws.main([str(tmp_path / "default.theater"), str(tmp_path / "out.json")]) == 1
-    assert not (tmp_path / "out.json").exists()
+def _with_made_up_gun(doc: dict[str, Any], **values: float) -> dict[str, Any]:
+    """`doc` with one more gun, a copy of the test rifle under a new name with `values` in place of its own."""
+    rifle = doc["weapons"]["weapon_testrifle"]
+    made_up = {**rifle, "values": {**rifle["values"], **values}}
+    slots = doc[ws.SLOTS_KEY]
+    weapons = {**slots["weapons"], "weapon_madeup": slots["weapons"]["weapon_testrifle"]}
+    return {
+        **doc,
+        "weapons": {**doc["weapons"], "weapon_madeup": made_up},
+        ws.SLOTS_KEY: {**slots, "weapons": weapons},
+    }
 
 
-def test_the_fingerprint_follows_the_layout_and_the_scales(doc: dict[str, Any]) -> None:
-    other = {**doc, "scales": {**doc["scales"], "magazine": {"kind": "log1p", "lo": 6.0, "hi": 46.0}}}
-    assert ws.fingerprint(doc) == ws.fingerprint(dict(doc))
-    assert ws.fingerprint(doc) != ws.fingerprint(other)
+def test_a_new_gun_leaves_every_other_gun_bit_identical(doc: dict[str, Any]) -> None:
+    # Faster, with a larger magazine and more spread than any gun of the table: a fitted scale would move.
+    more = _with_made_up_gun(
+        doc, **{"rounds_per_minute": 1500.0, "ammo_clip/clip_max_rounds": 200.0, "ballistics/spread": 9.0}
+    )
+    assert not np.array_equal(ws.vector(more, "weapon_madeup"), ws.vector(more, "weapon_testrifle"))
+    for weapon in doc["weapons"]:
+        assert ws.vector(more, weapon).tobytes() == ws.vector(doc, weapon).tobytes(), weapon
+    ws.check_ranges(more)
+    assert ws.fingerprint() == ws.fingerprint()
+
+
+def test_a_value_outside_its_range_names_the_item_and_the_value(doc: dict[str, Any]) -> None:
+    over = _with_made_up_gun(doc, **{"ammo_clip/clip_max_rounds": 251.0})
+    with pytest.raises(ws.WeaponStatsError, match=r"weapon_madeup.*magazine is 251, outside the range 0 to 250"):
+        ws.check_ranges(over)
+    with pytest.raises(ws.WeaponStatsError, match="weapon_madeup: magazine"):
+        ws.vector(over, "weapon_madeup")
+    ws.check_ranges(_with_made_up_gun(doc, **{"ammo_clip/clip_max_rounds": 250.0}))
+
+
+def test_loading_refuses_a_table_with_a_value_outside_its_range(tmp_path: Path) -> None:
+    doc = json.loads(ws.TABLE_FILE.read_text(encoding="utf-8"))
+    doc["weapons"]["weapon_m4a1"]["values"]["ammo_clip/clip_max_rounds"] = 1000.0
+    path = tmp_path / "over.json"
+    path.write_bytes(dumps(doc))
+    (tmp_path / "over_slots.json").write_bytes(ws.weapon_slots.SLOTS_FILE.read_bytes())
+    with pytest.raises(ws.WeaponStatsError, match=r"weapon_m4a1.*magazine is 1000"):
+        ws.load(path)
+
+
+def test_the_fingerprint_follows_the_layout_and_the_scales(
+    doc: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before, kit_before = ws.fingerprint(), ws.kit_fingerprint()
+    with monkeypatch.context() as patched:
+        patched.setattr(ws, "SCALES", {**ws.SCALES, "magazine": ("log1p", 0.0, 500.0)})
+        assert ws.fingerprint() != before
+        assert ws.kit_fingerprint() != kit_before
+    with monkeypatch.context() as patched:
+        patched.setattr(ws, "LAYOUT", (*ws.LAYOUT, "one_more"))
+        assert ws.fingerprint() != before
     assert doc["layout"] == {"version": ws.LAYOUT_VERSION, "weapon": list(LAYOUT), "armour": list(ws.ARMOUR_LAYOUT)}
 
 
@@ -933,9 +965,7 @@ def test_the_table_holds_no_theater_text(doc: dict[str, Any]) -> None:
 
 def test_every_vector_of_the_committed_table_is_within_bounds() -> None:
     doc = ws.load()
-    # The committed scales are what regeneration writes for the committed table.
-    assert json.loads(dumps({"scales": ws.scales(doc)}))["scales"] == doc["scales"]
-    assert ws.constant_scales(doc) == []
+    ws.check_ranges(doc)
     count = 0
     for configured in ws.configurations(doc):
         vector = ws.vector(doc, configured.weapon, configured.upgrades)
@@ -1003,10 +1033,9 @@ def test_a_played_kit_carries_the_secondary_of_each_weapon() -> None:
 
 
 def test_the_kit_fingerprint_depends_on_the_kit_layout_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    table = ws.load()
-    before = ws.kit_fingerprint(table)
+    before = ws.kit_fingerprint()
     monkeypatch.setattr(ws, "KIT_LAYOUT_VERSION", ws.KIT_LAYOUT_VERSION + 1)
-    assert ws.kit_fingerprint(table) != before
+    assert ws.kit_fingerprint() != before
 
 
 def test_an_unseen_kit_is_all_zero_with_the_not_known_flag() -> None:
@@ -1047,7 +1076,7 @@ def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: b
         assert block[2 + 2 * width] == 1.0  # no secondary
         assert not block[3 + 2 * width :].any()
         assert all(value == 0.0 for name, value in host.items() if name not in played)
-        scales = table["scales"]
+        scales = _SCALES
         assert host["fire_cycle"] == pytest.approx(_played_scaled(scales["fire_cycle"], gun.cycle), abs=1e-6)
         assert host["magazine"] == pytest.approx(_played_scaled(scales["magazine"], gun.magazine), abs=1e-6)
         assert host["chamber"] == (1.0 if gun.chamber else -1.0)
@@ -1079,7 +1108,7 @@ def test_the_played_spares_are_the_played_gun_not_the_table() -> None:
     (gun,) = kits.kit_guns(["weapon_m16a4"])
     block = ws.played_vector(table, "weapon_m16a4", gun, bullet_damage=False)
     spares = block[ws.LAYOUT.index("spare_magazines")]
-    assert spares == pytest.approx(_played_scaled(table["scales"]["spare_magazines"], gun.spares), abs=1e-6)
+    assert spares == pytest.approx(_played_scaled(_SCALES["spare_magazines"], gun.spares), abs=1e-6)
 
 
 @pytest.mark.parametrize("chamber_time", [None, 0.75])
@@ -1098,7 +1127,7 @@ def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(cha
     # With a round in the chamber the start loads the first round, as the engine timed it: 5.859 s for 8 rounds.
     chambered = gun.first_round + gun.per_round * (gun.magazine - 2) + gun.finish
     assert chambered == pytest.approx(5.859, abs=0.01)
-    scales = table["scales"]
+    scales = _SCALES
     assert host["reload_tactical"] == pytest.approx(_played_scaled(scales["reload_tactical"], chambered), abs=1e-6)
     assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], dry), abs=1e-6)
     assert host["spare_magazines"] == 0.0
@@ -1200,14 +1229,10 @@ def test_the_kit_document_names_the_table_its_firearm_rows_came_from() -> None:
     assert kit_values.load()["weapon_table_sha256"] == hashlib.sha256(ws.TABLE_FILE.read_bytes()).hexdigest()
 
 
-def test_the_fingerprint_changes_when_a_measured_time_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    doc = ws.load()
-    before = ws.fingerprint(doc)
-    kit_before = ws.kit_fingerprint(doc)
-    changed = {**guns.TUG_TIMES, "weapon_ak74": (2.282, 2.281, 2.1875)}
-    monkeypatch.setattr(ws, "TUG_TIMES", changed)
-    assert ws.fingerprint(doc) != before
-    assert ws.kit_fingerprint(doc) != kit_before
+def test_a_measured_time_leaves_the_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    before, kit_before = ws.fingerprint(), ws.kit_fingerprint()
+    monkeypatch.setattr(guns, "TUG_TIMES", {**guns.TUG_TIMES, "weapon_ak74": (2.282, 2.281, 2.1875)})
+    assert (ws.fingerprint(), ws.kit_fingerprint()) == (before, kit_before)
 
 
 def _geared_doc(rig: str, *, pistols_first: bool = False) -> dict[str, Any]:
@@ -1267,13 +1292,9 @@ def test_a_table_and_slots_of_two_theaters_are_refused(monkeypatch: pytest.Monke
         ws.load()
 
 
-def test_a_table_written_to_another_path_loads_with_its_own_slots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_table_written_to_another_path_loads_with_its_own_slots(tmp_path: Path) -> None:
     (tmp_path / "default.theater").write_text(THEATER, encoding="latin-1")
     (tmp_path / "base.theater").write_text(BASE, encoding="latin-1")
-    # The small theater has values that are the same for every weapon, which the command would refuse.
-    monkeypatch.setattr(ws, "constant_scales", lambda _doc: [])
     out = tmp_path / "out.json"
     assert ws.main([str(tmp_path / "default.theater"), str(out)]) == 0
     slots = ws.load(out)[ws.SLOTS_KEY]

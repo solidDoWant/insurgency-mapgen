@@ -306,8 +306,7 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
 
     config = TrainConfig(episode_loadout=True)
     stored = fingerprint.level0_fingerprint(config)
-    doc = weapon_stats.load()
-    assert stored["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint(doc)
+    assert stored["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint()
     # A checkpoint trained before the stat vectors (no weapon-stat layout) cannot read the new input.
     older = copy.deepcopy(stored)
     del older["layout"]["observation"]["weapon_stats"]
@@ -336,11 +335,10 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
         assert "projectile_pellets" not in columns
         assert "projectile_pellets" in level0loadout.played_columns(mode, drawn=True)
         assert "projectile_pellets" not in level0loadout.played_columns(mode)
-    # A new vector layout or new scales mean retrain too.
-    rescaled = copy.deepcopy(doc)
-    rescaled["scales"]["fire_cycle"]["hi"] = float(rescaled["scales"]["fire_cycle"]["hi"]) * 2
-    monkeypatch.setattr(weapon_stats, "load", lambda *_: rescaled)
-    assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
+    # A new scale means retrain too.
+    with monkeypatch.context() as patched:
+        patched.setattr(weapon_stats, "SCALES", {**weapon_stats.SCALES, "fire_cycle": ("log1p", 0.0, 8.0)})
+        assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
     # Without the loadout the layout does not depend on the stat table.
     assert "weapon_stats" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]
 
@@ -414,14 +412,15 @@ def test_the_contract_layout_is_recorded_and_a_changed_width_reads_retrain() -> 
     assert compare(patched, on) == Verdict("retrain", ("observation",))
 
 
-def test_a_checkpoint_from_a_pool_without_the_pump_shotguns_reads_retrain() -> None:
+def test_a_checkpoint_from_another_pool_of_weapons_still_loads() -> None:
     config = TrainConfig(episode_loadout=True, guns="full", weapon_draw=True)
     current = fingerprint.level0_fingerprint(config)
-    pool = current["layout"]["observation"]["weapon_pool"]
+    pool = current["training"]["weapon_pool"]
     assert {"weapon_nova", "weapon_toz", "weapon_saiga12auto"} <= set(pool)
     older = copy.deepcopy(current)
-    older["layout"]["observation"]["weapon_pool"] = [w for w in pool if w not in ("weapon_nova", "weapon_toz")]
-    assert compare(older, current) == Verdict("retrain", ("observation",))
+    older["training"]["weapon_pool"] = [w for w in pool if w not in ("weapon_nova", "weapon_toz")]
+    assert compare(older, current) == Verdict("ok")
+    assert "weapon_pool" not in current["layout"]["observation"]
 
 
 def _ORIGINAL_POOL() -> Any:
@@ -440,12 +439,12 @@ def _drawn_fingerprint(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> dict[
     return fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="full", weapon_draw=True))
 
 
-def test_another_upgrade_set_or_share_in_the_draw_reads_retrain(monkeypatch: pytest.MonkeyPatch) -> None:
-
+def test_another_upgrade_set_or_share_in_the_draw_is_a_record_only(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = _ORIGINAL_POOL()
     current = _drawn_fingerprint(monkeypatch)
     assert pool.variants
     fewer = _drawn_fingerprint(monkeypatch, variants=pool.variants[1:])
-    assert compare(fewer, current) == Verdict("retrain", ("observation",))
+    assert fewer["training"] != current["training"]
+    assert compare(fewer, current) == Verdict("ok")
     other_share = _drawn_fingerprint(monkeypatch, upgrade_share=pool.upgrade_share / 2)
-    assert compare(other_share, current) == Verdict("retrain", ("observation",))
+    assert compare(other_share, current) == Verdict("ok")
