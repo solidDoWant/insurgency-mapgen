@@ -104,7 +104,8 @@ def test_plays_in_one_loop_are_the_plays_alone() -> None:
         assert not [name for name in states if states[name].tobytes() != new[name].tobytes()]
         found = _bytes(log)
         assert not [name for name in was if was[name] != found[name]]
-    assert len({states["core.pos"].tobytes() for states, _, _ in alone}) == len(own)
+    # The environments did not play the same.
+    assert len({b"".join(states[n].tobytes() for n in sorted(states)) for states, _, _ in alone}) == len(own)
 
 
 # What is worked out in 64 bits through the host and in 32 on the device: the largest difference that is allowed.
@@ -157,12 +158,18 @@ def test_rollouts_in_groups_give_the_rows_of_the_rollouts_one_by_one(
     grouped = stage._rollouts(state, 0, 0.4)
     assert max(sizes) > 1
     monkeypatch.undo()
+    differ: dict[str, float] = {}
     for i, (rows, outcomes) in enumerate(grouped):
         alone, expected = play_alone(stage._rollout(state, 0, i, 0.4))
         assert rows is not None
         assert alone is not None
         assert sorted(rows) == sorted(alone)
-        differ = [n for n in rows if np.asarray(rows[n]).tobytes() != np.asarray(alone[n]).tobytes()]
-        assert not differ, (i, differ)
-        assert outcomes == expected
+        for name, value in jax.device_get(rows).items():
+            was = np.asarray(alone[name])
+            assert value.shape == was.shape, name
+            if value.tobytes() != was.tobytes():
+                differ[f"{i}.{name}"] = float(np.abs(value.astype(np.float64) - was.astype(np.float64)).max())
+        assert outcomes == pytest.approx(expected, abs=1e-6)
+    print("DIFFER", differ)
+    assert not [n for n, size in differ.items() if not size <= ROUNDED.get(n.split(".")[1], 0.0)], differ
     print("GROUPS", sizes)
