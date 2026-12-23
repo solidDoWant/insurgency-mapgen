@@ -79,7 +79,7 @@ from mapgen.sim.hullfield import (
     players_fall,
     players_move,
 )
-from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State, peek
+from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State, as_held, peek
 from mapgen.sim.jaxbullets import once
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
@@ -1230,27 +1230,36 @@ class Level0Hook:
         idle = idle._replace(hip=jnp.zeros(1, jnp.bool_))
         return order_queue(jax.tree.map(lambda leaf: leaf[0], idle), math.ceil(self.latency))
 
-    def learners_now(self, own: State, team: int) -> dict[str, Any]:
-        """What the hook's state `own` holds of the bodies and level 0 of `team`'s learners (R x L leaves): their
-        `motor`, the `carry` under the order rules and the `velocity` of the last step."""
+    def learners_held(self, own: State, team: int) -> tuple[dict[str, Any], np.ndarray[Any, Any]]:
+        """What the hook's state `own` holds of the bodies and level 0 of the learners, for a compiled function: their
+        `motor`, the `carry` under the order rules and the `velocity` of the last step, as they are held (every agent),
+        and the rows of `team`'s learners in them."""
         # The learners come first among the players, so their rows are the same in all three.
-        rows = self.team_rows[team]
-        return jax.tree.map(lambda name: peek(own, name)[:, rows], self._learner_tree())
+        held = jax.tree.map(lambda name: as_held(own, name), self._learner_tree())
+        return held, np.arange(held["velocity"].shape[1])[self.team_rows[team]]
+
+    def bipod_stance(self, own: State, team: int) -> np.ndarray[Any, Any] | None:
+        """R x L: the motor's `bipod_stance` of `team`'s learners, on the host; None without bipods."""
+        name = self._learner_tree()["motor"].bipod_stance
+        return None if name is None else peek(own, name)[:, self.team_rows[team]]
 
     def _learner_tree(self) -> dict[str, Any]:
-        """The names in the hook's state of what `learners_now` gives, in its structure."""
+        """The names in the hook's state of what `learners_held` gives, in its structure."""
         names = jax.tree_util.tree_unflatten(self._tree, self._names)
         return {k: names[k] for k in ("motor", "velocity", "carry")}
 
-    def learner_names(self, team: int) -> list[str]:
+    def read_names(self, team: int) -> list[str]:
         """The entries of the hook's state that the host reads of `team`'s learners after each tick."""
-        return jax.tree.leaves(self._learner_tree()) if self.team_rows.get(team) is not None else []
+        if self.team_rows.get(team) is None:
+            return []
+        name = self._learner_tree()["motor"].bipod_stance
+        return [] if name is None else [name]
 
-    def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
+    def pickup_status(self, own: State) -> Any:
         """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
         state `own`; only for a hook with a carry under the order rules. With no learner, of every scripted bot."""
         names = jax.tree_util.tree_unflatten(self._tree, self._names)
-        return peek(own, names["search" if "search" in names else "carry"].pickup_status)
+        return as_held(own, names["search" if "search" in names else "carry"].pickup_status)
 
     @property
     def field(self) -> HullField | None:

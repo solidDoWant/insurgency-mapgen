@@ -54,11 +54,13 @@ from mapgen.sim import (
     habits,
     kit_table,
     level1areas,
+    level1device,
     level1guns,
     level1hearing,
     level1held,
     level1items,
     level1memory,
+    level1own,
     level1recall,
     level1senses,
     level1sight,
@@ -104,6 +106,7 @@ from mapgen.sim.jaxbatch import (
     next_power_of_two,
     peek,
     round_keys,
+    to_host,
 )
 from mapgen.sim.jaxdrops import ITEM
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, JaxExplosives
@@ -163,7 +166,7 @@ from mapgen.sim.level1order import (
     OrderError,
     hold_order,
 )
-from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack, read_level0
+from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0
 from mapgen.sim.limits import AIM_ERROR_DEG, SHARE_DELAY
 from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -1393,14 +1396,12 @@ class StepInfo(NamedTuple):
 
 class StepStart(NamedTuple):
     """What one decision step of a `Level1Env` reads before its ticks and adds up over them (`Level1Env.start_step`):
-    who lived and their health (R x A), the kills credited to each player (enemies, teammates; 2 x R x A), who died
-    (R x A) and the start positions (R x A x 2)."""
+    who lived and their health (R x A), who died (R x A) and the start positions (R x A x 3, on the device)."""
 
     alive: np.ndarray[Any, Any]
     health: np.ndarray[Any, Any]
-    credit: np.ndarray[Any, Any]
     died: np.ndarray[Any, Any]
-    start: np.ndarray[Any, Any]
+    start: Any
 
 
 class TickStart(NamedTuple):
@@ -1711,11 +1712,11 @@ CORE_READS: Final = (
 )
 GUN_READS: Final = (
     *("gun_estimate", "gun_hand", "gun_kind", "gun_kit", "gun_list_estimate", "gun_list_kit", "gun_mags"),
-    *("gun_reload", "gun_shots", "health_age", "killer", "kills", "team_kills"),
+    *("gun_reload", "gun_shots", "health_age"),
 )
 GRENADE_READS: Final = (
     *("blast_tick", "charge_area", "charge_at", "charge_state", "command_agent", "command_kind", "command_state"),
-    *("command_target", "command_tick", "command_victims", "drop_area", "drop_at", "drop_tick", "land_air"),
+    *("command_target", "command_tick", "drop_area", "drop_at", "drop_tick", "land_air"),
     *("land_point", "land_release", "launch_armed", "launch_origin", "launch_point", "local"),
 )
 TEAM_READS: Final = (
@@ -2087,7 +2088,8 @@ class Level1Env:
         # set, none before the first).
         teams = (LEARNER_TEAM, OPPONENT_TEAM) if config.opponents == "goals" else (LEARNER_TEAM,)
         sizes = {team: len(self._team_players(team)) for team in teams}
-        self._tracks = {team: OwnTrack(config.rounds, size) for team, size in sizes.items()}
+        # The teams whose own level-0 state is tracked (`level1own`, in `remembers`).
+        self._tracks = tuple(sizes)
         self._orders = {
             team: HeadOrders(
                 *(np.broadcast_to(np.asarray(x)[None], (config.rounds, *np.shape(x))) for x in no_orders(size))
@@ -2112,6 +2114,10 @@ class Level1Env:
         self.remembers: dict[str, Any] = level1memory.setup(
             config.rounds, size, skills=config.team_skills, seed=self.seed, step=self._ticks, habits=self._habits
         )
+        self._step_zero = level1device.step_setup(config.rounds, size)
+        self.remembers.update(self._step_zero)
+        for team in self._tracks:
+            self.remembers.update(level1own.setup(config.rounds, team, len(self._team_players(team))))
         for team in (LEARNER_TEAM, OPPONENT_TEAM):
             mine = int((teams == team).sum())
             self.remembers.update(level1memory.events_setup(config.rounds, team, mine, size - mine))
@@ -2143,7 +2149,7 @@ class Level1Env:
         if burns:
             _ = self._sense_tables  # before the play, which copies nothing of it
         # R x P: the respawns at the last record.
-        self._before: np.ndarray[Any, Any] | None = None
+        self._before: Any = None
         self._record()
         # A tick is one program and one transfer: it plays every hook and gives all that the host reads after it.
         self.batch.one_program = True
@@ -2276,31 +2282,32 @@ class Level1Env:
         slot = jnp.where(hit.any(axis=-1) & (aim >= 0), hit.argmax(axis=-1), -1).astype(jnp.int32)
         return {"skill_intent": last, "skill_aim_slot": slot}
 
-    def _own_level0(self, team: int, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> OwnLevel0:
-        """The own level-0 state of `team`'s bots now: from the plugged level 0 and its motor, else the timers of
-        `OwnTrack`; and the reload under way."""
-        left = np.zeros(position.shape[:2], np.float32)
-        by_round = np.zeros(position.shape[:2], bool)
+    def _own_level0(self, team: int) -> OwnLevel0:
+        """The own level-0 state of `team`'s bots now: from the plugged level 0 and its motor, else the timers of the
+        track (`level1own`); and the reload under way."""
+        guns = None
         if self.config.combat:
             gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-            busy = peek(gun, "gun_kind")[:, players] != 0
-            left = np.where(busy, np.maximum(peek(gun, "gun_reload")[:, players], 0.0), 0.0).astype(np.float32)
             tables = self._engagement._guns
             assert tables is not None
-            by_round = np.asarray(tables.by_round)[peek(gun, "gun_kit")[:, players]]
-        in_play = ~peek(self.batch.state, "round_over")[:, None] & np.ones(position.shape[:2], bool)
+            held = (as_held(gun, name) for name in ("gun_kind", "gun_reload", "gun_kit"))
+            guns = (*held, jnp.asarray(tables.by_round))
+        state, players = self.batch.state, jnp.asarray(self._team_players(team))
         if self._level0_hook is not None:
-            return read_level0(
-                self._level0_hook.learners_now(self.batch.hook_state[0], team),
-                crouched=peek(self.batch.state, "crouched")[:, players],
-                prone=peek(self.batch.state, "prone")[:, players],
-                # The next tick marks these lives as new (`JaxBatch._mark_new_lives`).
-                fresh=(peek(self.batch.state, "respawns") != peek(self.batch.state, "lives"))[:, players],
-                now=self.time,
-                reload_left=left,
-                in_play=in_play,
+            learners, rows = self._level0_hook.learners_held(self.batch.hook_state[0], team)
+            core = {n: as_held(state, n) for n in ("round_over", "crouched", "prone", "respawns", "lives")}
+            return level1own.read_level0(
+                learners, rows=jnp.asarray(rows), players=players, core=core, guns=guns, now=self.time
             )
-        return self._tracks[team].read(self.time, position, left, in_play, by_round)
+        return level1own.read(
+            self.remembers,
+            team=team,
+            now=self.time,
+            position=as_held(state, "positions"),
+            players=players,
+            core={"round_over": as_held(state, "round_over")},
+            guns=guns,
+        )
 
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
         """What the players of `team` know now: the one place that reads the world for their observation."""
@@ -2333,7 +2340,7 @@ class Level1Env:
             in_play = ~peek(batch.state, "round_over")[:, None] & np.ones(position.shape[:2], bool)
             mapped = {"round_in_play": to_device(in_play)}
         if self.config.level0_state and team in self._tracks:
-            level0 = self._own_level0(team, players, position)
+            level0 = self._own_level0(team)
             heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
             mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
         reserved = {n: to_device(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
@@ -2588,7 +2595,7 @@ class Level1Env:
         if self._kit_reports:
             self._send_kit_reports()
         self._remember(tick, sees_mate, grenade)
-        self._before = peek(state, "respawns").copy()
+        self._before = jnp.array(as_held(state, "respawns"))
         if self._hints is not None:
             self._take_hints(tick)
 
@@ -3317,9 +3324,9 @@ class Level1Env:
 
     def report_pickup_status(self, status: Any, team: int = LEARNER_TEAM) -> None:
         """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots
-        (`level1items.report`). The bots' own level-0 rows (`level1own.OwnTrack`) show the status reported last."""
+        (`level1items.report`). The bots' own level-0 rows (`level1own`) show the status reported last."""
         if team in self._tracks:
-            self._tracks[team].report_pickup(status)
+            self.remembers = level1own.report(self.remembers, team=team, status=status)
         if team not in self._pickups:
             return
         self.remembers = level1items.report(
@@ -3641,7 +3648,7 @@ class Level1Env:
             modes[..., 1] = (np.asarray(tables.has_semi) & (start != SEMI))[kit]
             modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & (start != BURST))[kit]
             seen = peek(self.batch.state, "mode_seen")[:, players]
-            stance = hook.learners_now(self.batch.hook_state[0], team)["motor"].bipod_stance
+            stance = hook.bipod_stance(self.batch.hook_state[0], team)
             if stance is not None and hook.recoil_tables is not None:
                 held = np.asarray(hook.recoil_tables.has_bipod)[kit]
                 down = np.asarray(stance) >= 0
@@ -3734,7 +3741,7 @@ class Level1Env:
         mine += [name for name in bots if name.startswith("steps.") and name.endswith(tuple(teams))]
         mine += [name for name in bots if name.startswith(tuple(f"state{team}." for team in teams))]
         if self._level0_hook is not None:
-            mine += [name for team in self._tracks for name in self._level0_hook.learner_names(team)]
+            mine += [name for team in self._tracks for name in self._level0_hook.read_names(team)]
         reads = {
             0: ("perceived.view_yaw", *dict.fromkeys(mine)),
             hooks.index(self._memory): ("last_tick", "last_position"),
@@ -3761,14 +3768,14 @@ class Level1Env:
         alive = peek(state, "alive").copy()
         health = peek(state, "health").copy()
         self.killers = np.full(alive.shape, -1, np.int32)
+        self.remembers = {**self.remembers, **self._step_zero}
         if self.blast_watch is not None:
             self.blast_watch.decide()
         return StepStart(
             alive=alive,
             health=health,
-            credit=np.zeros((2, *alive.shape), np.int64),
             died=np.zeros(alive.shape, bool),
-            start=peek(state, "positions")[:, :, :2].copy(),
+            start=jnp.array(as_held(state, "positions")),
         )
 
     def tick_start(self) -> TickStart:
@@ -3782,15 +3789,15 @@ class Level1Env:
             self.blast_watch.after_tick()
         tick_died = self._notice(tick.before)
         start.died[...] |= tick_died
-        self._credit_tick(start.credit, tick.kills, tick.mates)
-        self._log_killers(tick_died)
+        self._credit_tick(tick.kills, tick.mates, tick_died)
         if tick.items is not None:
             self._feed_items(tick.items)
 
     def end_step(self, start: StepStart, report: int, mate_sight: np.ndarray[Any, Any]) -> StepInfo:
         """The host part of `step` after its ticks: the `StepInfo` for the team `report`. `mate_sight` (R x A x A)
         is the batch's teammate sight at its tick (`JaxBatch.teammate_sight` for every round)."""
-        alive, health, credit, died = start.alive, start.health, start.credit, start.died
+        alive, health, died = start.alive, start.health, start.died
+        credit, self.killers = self.step_record()
         state = self.batch.state
         if self._utility:
             self._watch_utility()
@@ -3800,14 +3807,21 @@ class Level1Env:
             for team, rows in pickups.items():
                 self.report_pickup_status(status[:, rows], team)
         if self.config.level0_state:
-            moved = np.linalg.norm(peek(state, "positions")[:, :, :2] - start.start, axis=-1)
-            # A bot that came back to life in this step did not run from where it died to its spawn.
             assert self._before is not None
-            back = peek(state, "respawns") != self._before
-            moved = np.where(back, 0.0, moved)
-            for team, track in self._tracks.items():
-                mates = self._team_players(team)
-                track.advance(self._orders[team], moved[:, mates], self.time, self._ticks * TICK, died[:, mates])
+            moved = level1own.moved_since(
+                as_held(state, "positions"), start.start, as_held(state, "respawns"), before=self._before
+            )
+            for team in self._tracks:
+                self.remembers = level1own.advance(
+                    self.remembers,
+                    team=team,
+                    orders=level1own.last_orders(self._orders[team]),
+                    moved=moved,
+                    players=jnp.asarray(self._team_players(team)),
+                    died=died,
+                    now=self.time,
+                    dt=self._ticks * TICK,
+                )
         self.death_counts += died
         self._record(mate_sight)
         mine = self.batch.team == report
@@ -3836,56 +3850,54 @@ class Level1Env:
         )
 
     def _credit_counts(self) -> tuple[Any, Any]:
-        """R x P: the enemies and the teammates each player's gunfire has killed so far (zeros without combat)."""
-        zeros = np.zeros(peek(self.batch.state, "alive").shape, np.int64)
+        """R x P: the enemies and the teammates each player's gunfire has killed so far (zeros without combat), as they
+        stand: a copy that later ticks leave alone."""
         if not self.config.combat:
+            zeros = jnp.zeros(self.death_counts.shape, jnp.int32)
             return zeros, zeros
         gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return np.asarray(peek(gun, "kills"), np.int64), np.asarray(peek(gun, "team_kills"), np.int64)
+        return jnp.array(as_held(gun, "kills")), jnp.array(as_held(gun, "team_kills"))
 
-    def _log_killers(self, died: Any) -> None:
-        """Set `killers` (R x P) for the players that died in this tick (`died`, which counts a death that a respawn
-        in the same tick followed): the enemy whose gunfire killed them, or the
-        thrower of the command whose blast killed them; -1 for any other death."""
-        if not self.config.combat:
-            return
-        new = np.asarray(died)
-        gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        self.killers = np.where(new, peek(gun, "killer"), self.killers)
-        blasts = self._command_state()
-        if blasts is None:
-            return
-        victims, thrower = blasts
-        team = np.asarray(self.batch.team)
-        for r, c, p in zip(*np.nonzero(victims), strict=True):
-            if new[r, p] and team[p] != team[thrower[r, c]]:
-                self.killers[r, p] = thrower[r, c]
-
-    def _command_state(self) -> tuple[Any, Any] | None:
-        """R x C x P and R x C: who each explosive command's blast killed in the last tick, and its thrower (None
-        without throws)."""
+    def _command_state(self) -> tuple[Any, Any]:
+        """R x C x P and R x C: who each explosive command's blast killed in the last tick, and its thrower (no
+        command without throws)."""
         for hook, own in zip(self.batch.hooks, self.batch.hook_state, strict=True):
             if isinstance(hook, JaxExplosives):
-                return peek(own, "command_victims").copy(), peek(own, "command_agent")
-        return None
+                return as_held(own, "command_victims"), as_held(own, "command_agent")
+        rounds, players = self.death_counts.shape
+        return jnp.zeros((rounds, 0, players), jnp.bool_), jnp.zeros((rounds, 0), jnp.int32)
 
-    def _credit_tick(self, credit: Any, kills: Any, mates: Any) -> None:
-        """Add this tick's kills to `credit` (enemy kills, teammate kills; each R x P) by the player that made them:
-        the shooter for gunfire, and for a blast the thrower of the command whose blast killed (the explosives
-        hook records the victims of each command). Killing oneself is no teammate kill."""
+    def _credit_tick(self, kills: Any, mates: Any, died: Any) -> None:
+        """Add this tick's kills to the step's (`level1device.step_setup`, in `remembers`) by the player that made
+        them: the shooter for gunfire, and for a blast the thrower of the command whose blast killed (the explosives
+        hook records the victims of each command); killing oneself is no teammate kill. And note the killer of each
+        player in `died` (R x P, which counts a death that a respawn in the same tick followed): the enemy whose
+        gunfire killed them, or the thrower of the command whose blast killed them."""
         now_kills, now_mates = self._credit_counts()
-        credit[0] += now_kills - kills
-        credit[1] += now_mates - mates
-        blasts = self._command_state()
-        if blasts is None:
-            return
-        victims, thrower = blasts
-        team = self.batch.team
-        same = team[None, None, :] == team[thrower][:, :, None]
-        not_self = np.arange(team.size)[None, None, :] != thrower[:, :, None]
-        rows = np.broadcast_to(np.arange(thrower.shape[0])[:, None], thrower.shape)
-        np.add.at(credit[0], (rows, thrower), (victims & ~same).sum(axis=2))
-        np.add.at(credit[1], (rows, thrower), (victims & same & not_self).sum(axis=2))
+        victims, thrower = self._command_state()
+        gun_killer = 0
+        if self.config.combat:
+            gun_killer = as_held(self.batch.hook_state[self.batch.hooks.index(self._engagement)], "killer")
+        self.remembers = level1device.step_credit(
+            self.remembers,
+            kills=kills,
+            mates=mates,
+            now_kills=now_kills,
+            now_mates=now_mates,
+            victims=victims,
+            thrower=thrower,
+            # Without combat no killer is noted.
+            died=jnp.asarray(died) if self.config.combat else jnp.zeros_like(kills, jnp.bool_),
+            gun_killer=gun_killer,
+            team=jnp.asarray(self.batch.team),
+        )
+
+    def step_record(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """Of the step's ticks so far: the kills credited to each player (enemies, teammates; 2 x R x P) and who
+        killed each player that died (R x P, -1: nobody), on the host."""
+        rows = jnp.stack([self.remembers[f"step.{n}"] for n in ("kills", "team_kills", "killers")])
+        kills, mates, killers = to_host(rows)
+        return np.stack([kills, mates]), np.array(killers)
 
     def play(self, policy: Callable[[Observation], Action] | None, seconds: float | None = None) -> None:
         """Step until the rounds end or `seconds` of game time have passed."""

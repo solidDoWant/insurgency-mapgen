@@ -4,13 +4,16 @@ Everything here is something the bot itself knows: its speed, its stance and whe
 its weapon is raised, its reload, its primitive and the hold left, its throw, its pickup and what level 0 did to its
 last order (the conflict flag and the row one-hot of `mapgen.sim.level0order`). Nothing reads an enemy or the true
 ammunition. With a level 0 plugged in, `read_level0` takes it from that level 0 and its motor. Without one the
-learners move through the batch, not the motor, so the tracker (`OwnTrack`) plays the motor's timers from the orders
+learners move through the batch, not the motor, so the track (`setup`, `advance`, `read`: compiled functions of a
+flat dict `track.TEAM.*`) plays the motor's timers from the orders
 (stance change over `CROUCH_SECONDS` / `STAND_UP_SECONDS`, a lowered weapon for `RAISE_SECONDS` after a sprint, a
 primitive from its start for its hold) and reads the reload off the gun hook.
 """
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -29,9 +32,6 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import RUN_SPEED
-
-# The conflict rules of every learner in one compiled call.
-_resolve_all = jax.jit(jax.vmap(level0order.resolve))
 
 # `own_primitive_state`
 PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY, PRIMITIVE_DONE = 0, 1, 2
@@ -63,208 +63,293 @@ class OwnLevel0(NamedTuple):
 LEVEL0_OWN_FIELDS: Final = OwnLevel0._fields[:-2]
 
 
+def _reload_of(guns: Any, players: Any, shape: tuple[int, ...]) -> tuple[Any, Any]:
+    """R x L: the seconds left of each bot's reload, and whether its gun reloads a round at a time. `guns` is the gun
+    hook's (`gun_kind`, `gun_reload`, `gun_kit`, the table `by_round` of the kits), None without combat."""
+    if guns is None:
+        return jnp.zeros(shape, jnp.float32), jnp.zeros(shape, jnp.bool_)
+    kind, reload, kit, by_round = guns
+    left = jnp.where(kind[:, players] != 0, jnp.maximum(reload[:, players], 0.0), 0.0)
+    return left.astype(jnp.float32), by_round[kit[:, players]]
+
+
+@jax.jit
 def read_level0(
-    learners: dict[str, Any], *, crouched: Any, prone: Any, fresh: Any, now: float, reload_left: Any, in_play: Any
+    learners: dict[str, Any], *, rows: Any, players: Any, core: dict[str, Any], guns: Any, now: Any
 ) -> OwnLevel0:
     """What the bots know of their own level-0 state at `now` from the level 0 that plays them: `learners` is
-    `mapgen.sim.level0hook.Level0Hook.learners_now`, `crouched` and `prone` (R x L) are the batch's. A bot that has
-    come back to life since the last tick (`fresh`, R x L) has a fresh body: nothing under way."""
-    motor, carry = learners["motor"], learners["carry"]
-    zero = np.zeros(fresh.shape, np.float32)
+    `mapgen.sim.level0hook.Level0Hook.learners_held` (`rows` the learners' rows in it), `core` the batch's
+    `round_over`, `crouched`, `prone`, `respawns` and `lives`, `guns` as `_reload_of` takes it. A bot that has come
+    back to life since the last tick has a fresh body: nothing under way."""
+    motor, carry, velocity = jax.tree.map(
+        lambda x: x[:, rows], (learners["motor"], learners["carry"], learners["velocity"])
+    )
+    # The next tick marks these lives as new (`JaxBatch._mark_new_lives`).
+    fresh = (core["respawns"] != core["lives"])[:, players]
+    zero = jnp.zeros(fresh.shape, jnp.float32)
+    reload_left, _ = _reload_of(guns, players, fresh.shape)
 
-    def left_until(when: Any) -> np.ndarray[Any, Any]:
-        return (
-            zero if when is None else np.where(fresh, 0.0, np.maximum(np.asarray(when) - now, 0.0)).astype(np.float32)
-        )
+    def left_until(when: Any) -> Any:
+        return zero if when is None else jnp.where(fresh, 0.0, jnp.maximum(when - now, 0.0)).astype(jnp.float32)
 
     raise_in, changing = left_until(motor.weapon_ready_at), left_until(motor.stance_until)
-    kind = np.where(fresh, NO_PRIMITIVE, np.asarray(motor.primitive)).astype(np.int32)
-    on, hold = kind != NO_PRIMITIVE, np.asarray(motor.primitive_hold)
+    kind = jnp.where(fresh, NO_PRIMITIVE, motor.primitive).astype(jnp.int32)
+    on, hold = kind != NO_PRIMITIVE, motor.primitive_hold
     speed = jnp.minimum(level0order.ordered_speed(carry.last_order), RUN_SPEED)
-    left = np.asarray(primitive_seconds(kind, speed, hold)) - (now - np.asarray(motor.primitive_since))
+    left = primitive_seconds(kind, speed, hold) - (now - motor.primitive_since)
     done = left <= 1e-6
     # The hold starts when a peeking bot is out: until then all of it is left.
-    left = np.where(kind == PEEK, np.minimum(left, hold), left)
-    flag = np.where(fresh, level0order.KEPT, np.asarray(carry.flag)).astype(np.int32)
-    kept = np.arange(level0order.ROW_WIDTH) == 0
-    reload_left = np.asarray(reload_left, np.float32)
+    left = jnp.where(kind == PEEK, jnp.minimum(left, hold), left)
+    flag = jnp.where(fresh, level0order.KEPT, carry.flag).astype(jnp.int32)
+    kept = jnp.arange(level0order.ROW_WIDTH) == 0
+    prone = core["prone"][:, players].astype(jnp.bool_)
     return OwnLevel0(
-        own_speed=jnp.asarray(
-            np.where(fresh, 0.0, np.linalg.norm(learners["velocity"][..., :2], axis=-1) / RUN_SPEED).astype(np.float32)
-        ),
+        own_speed=jnp.where(fresh, 0.0, jnp.linalg.norm(velocity[..., :2], axis=-1) / RUN_SPEED).astype(jnp.float32),
         # The batch's mark is about the height of the eye, so it is set for a prone bot too.
-        own_crouch=jnp.asarray(np.asarray(crouched, bool) & ~np.asarray(prone, bool)),
-        own_prone=jnp.asarray(np.asarray(prone, bool)),
-        stance_changing=jnp.asarray(changing > 1e-6),
-        weapon_lowered=jnp.asarray(raise_in > 1e-6),
-        raise_in=jnp.asarray(raise_in),
-        reloading=jnp.asarray(reload_left > 0),
-        reload_left=jnp.asarray(reload_left),
-        primitive_kind=jnp.asarray(kind),
-        primitive_state=jnp.asarray(
-            np.where(on, np.where(done, PRIMITIVE_DONE, PRIMITIVE_UNDER_WAY), PRIMITIVE_NONE).astype(np.int32)
+        own_crouch=core["crouched"][:, players].astype(jnp.bool_) & ~prone,
+        own_prone=prone,
+        stance_changing=changing > 1e-6,
+        weapon_lowered=raise_in > 1e-6,
+        raise_in=raise_in,
+        reloading=reload_left > 0,
+        reload_left=reload_left,
+        primitive_kind=kind,
+        primitive_state=jnp.where(on, jnp.where(done, PRIMITIVE_DONE, PRIMITIVE_UNDER_WAY), PRIMITIVE_NONE).astype(
+            jnp.int32
         ),
-        hold_left=jnp.asarray(np.where(on & ~done, left, 0.0).astype(np.float32)),
-        throwing=jnp.asarray(~fresh & np.asarray(carry.throwing, bool)),
-        pickup_status=jnp.asarray(np.where(fresh, level0order.PICKUP_NONE, np.asarray(carry.pickup_status))),
-        conflict_flag=jnp.asarray(flag),
-        conflict_rows=jnp.asarray(np.where(fresh[..., None], kept, np.asarray(carry.row, bool))),
-        round_in_play=jnp.asarray(np.asarray(in_play, bool)),
-        in_weapon_lower_zone=jnp.asarray(zero > 0),
+        hold_left=jnp.where(on & ~done, left, 0.0).astype(jnp.float32),
+        throwing=~fresh & carry.throwing.astype(jnp.bool_),
+        pickup_status=jnp.where(fresh, level0order.PICKUP_NONE, carry.pickup_status),
+        conflict_flag=flag,
+        conflict_rows=jnp.where(fresh[..., None], kept, carry.row.astype(jnp.bool_)),
+        round_in_play=_in_play(core, fresh.shape),
+        in_weapon_lower_zone=jnp.zeros(fresh.shape, jnp.bool_),
     )
 
 
-class OwnTrack:
-    """The learners' timers, advanced once per decision step with the orders that step played."""
+def _in_play(core: dict[str, Any], shape: tuple[int, ...]) -> Any:
+    return ~core["round_over"][:, None] & jnp.ones(shape, jnp.bool_)
 
-    def __init__(self, rounds: int, learners: int) -> None:
-        shape = (rounds, learners)
-        self.crouch = np.zeros(shape, bool)
-        self.stance_until = np.zeros(shape, np.float32)
-        self.lowered_until = np.zeros(shape, np.float32)
-        self.speed = np.zeros(shape, np.float32)
-        self.primitive = np.full(shape, NO_PRIMITIVE, np.int32)
-        self.primitive_side = np.ones(shape, np.int32)
-        self.primitive_since = np.zeros(shape, np.float32)
-        self.primitive_hold = np.zeros(shape, np.float32)
-        # From the order to sprint on, also while the bot still speeds up, as the motor counts it.
-        self.sprint_time = np.zeros(shape, np.float32)
-        # The last time the bot had sprinted up to, as in `level0hook.Level0Carry`: -1 before any sprint of its life.
-        self.sprinted_at = np.full(shape, -1.0, np.float32)
-        # The pickup state level 0 reported last (`report_pickup`).
-        self.pickup_status = np.full(shape, level0order.PICKUP_NONE, np.int32)
-        self.last: Any = None
 
-    def report_pickup(self, status: Any) -> None:
-        """Keep level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*): the rows read it until the next
-        report."""
-        self.pickup_status = np.asarray(status, np.int32).reshape(self.pickup_status.shape).copy()
+# The timers of the track and their value in a fresh body, in 32 bits.
+_TIMERS: Final = {
+    "crouch": (np.bool_, False),
+    "stance_until": (np.float32, 0.0),
+    "lowered_until": (np.float32, 0.0),
+    "speed": (np.float32, 0.0),
+    "primitive": (np.int32, NO_PRIMITIVE),
+    "primitive_side": (np.int32, 1),
+    "primitive_since": (np.float32, 0.0),
+    "primitive_hold": (np.float32, 0.0),
+    # From the order to sprint on, also while the bot still speeds up, as the motor counts it.
+    "sprint_time": (np.float32, 0.0),
+    # The last time the bot had sprinted up to, as in `level0hook.Level0Carry`: -1 before any sprint of its life.
+    "sprinted_at": (np.float32, -1.0),
+    # The pickup state level 0 reported last (`report`).
+    "pickup_status": (np.int32, level0order.PICKUP_NONE),
+}
+# What the rows of level 0 read of the last order, with its dtype and the size behind R x L.
+_LAST: Final = {
+    "crouch": (np.bool_, ()),
+    "fire": (np.bool_, ()),
+    "has_aim_point": (np.bool_, ()),
+    "aim_point": (np.float32, (3,)),
+    "speed": (np.float32, ()),
+    "primitive": (np.int32, ()),
+    "primitive_side": (np.int32, ()),
+    "primitive_hold": (np.float32, ()),
+    "reload": (np.bool_, ()),
+    "throw_kind": (np.int32, ()),
+    "throw_area": (np.int32, ()),
+}
 
-    def advance(self, orders: Any, moved: Any, now: float, dt: float, died: Any = None) -> None:
-        """Play one step of `dt` seconds that ended at `now`: `orders` (a `HeadOrders` of R x L arrays) and `moved`
-        (R x L: how far each learner went, in units). A learner in `died` (R x L) respawned in the step: its jump
-        is not movement, so its speed is zero and its timers start over."""
-        if died is not None:
-            died = np.asarray(died, bool)
-            moved = np.where(died, 0.0, np.asarray(moved))
-            self.crouch = np.where(died, False, self.crouch)
-            self.stance_until = np.where(died, 0.0, self.stance_until).astype(np.float32)
-            self.lowered_until = np.where(died, 0.0, self.lowered_until).astype(np.float32)
-            self.primitive = np.where(died, NO_PRIMITIVE, self.primitive).astype(np.int32)
-        crouch = np.asarray(orders.crouch, bool)
-        change = crouch != self.crouch
-        seconds = np.where(crouch, CROUCH_SECONDS, STAND_UP_SECONDS)
-        self.stance_until = np.where(change, now - dt + seconds, self.stance_until).astype(np.float32)
-        self.crouch = crouch
-        self.speed = (np.asarray(moved) / dt).astype(np.float32)
-        sprinting = self.speed > SPRINT_ABOVE
-        ordered = (np.asarray(orders.speed) > SPRINT_ABOVE) & ~crouch & (self.speed > 0)
-        self.sprint_time = np.where(ordered | sprinting, self.sprint_time + dt, 0.0).astype(np.float32)
-        if died is not None:
-            self.sprint_time = np.where(died, 0.0, self.sprint_time).astype(np.float32)
-            self.sprinted_at = np.where(died, -1.0, self.sprinted_at).astype(np.float32)
-        self.sprinted_at = np.where(self.sprint_time > 0, now, self.sprinted_at).astype(np.float32)
-        self.lowered_until = np.where(sprinting, now + RAISE_SECONDS, self.lowered_until).astype(np.float32)
-        prim = np.asarray(orders.primitive, np.int32)
-        side = np.asarray(orders.primitive_side, np.int32)
-        hold = np.asarray(orders.primitive_hold, np.float32)
-        same = (prim == self.primitive) & (side == self.primitive_side) & (hold == self.primitive_hold)
-        restart = (prim != NO_PRIMITIVE) & ~same
-        self.primitive_since = np.where(restart, now - dt, self.primitive_since).astype(np.float32)
-        self.primitive, self.primitive_side, self.primitive_hold = prim, side, hold
-        self.last = orders
 
-    def read(self, now: float, position: Any, reload_left: Any, in_play: Any, by_round: Any = None) -> OwnLevel0:
-        """What the bots know of their own level-0 state at `now`. `by_round` (R x L) is whether each bot's gun reloads
-        a round at a time."""
-        shape = self.crouch.shape
-        zero = np.zeros(shape, np.float32)
-        changing = self.stance_until > now + 1e-6
-        raise_in = np.maximum(self.lowered_until - now, 0.0).astype(np.float32)
-        on = self.primitive != NO_PRIMITIVE
-        elapsed = now - self.primitive_since
-        done = on & (elapsed >= self.primitive_hold)
-        state = np.where(on, np.where(done, PRIMITIVE_DONE, PRIMITIVE_UNDER_WAY), PRIMITIVE_NONE).astype(np.int32)
-        left = np.where(on & ~done, self.primitive_hold - elapsed, 0.0).astype(np.float32)
-        reload_left = np.asarray(reload_left, np.float32)
-        flag, rows = self._conflict(now, position, reload_left > 0, by_round)
-        return OwnLevel0(
-            own_speed=jnp.asarray(self.speed / RUN_SPEED),
-            own_crouch=jnp.asarray(self.crouch),
-            own_prone=jnp.asarray(zero > 0),  # only a level 0 carries out a prone order
-            stance_changing=jnp.asarray(changing),
-            weapon_lowered=jnp.asarray(raise_in > 0),
-            raise_in=jnp.asarray(raise_in),
-            reloading=jnp.asarray(reload_left > 0),
-            reload_left=jnp.asarray(reload_left),
-            primitive_kind=jnp.asarray(self.primitive),
-            primitive_state=jnp.asarray(state),
-            hold_left=jnp.asarray(left),
-            throwing=jnp.asarray(zero > 0),
-            pickup_status=jnp.asarray(self.pickup_status),
-            conflict_flag=flag,
-            conflict_rows=rows,
-            round_in_play=jnp.asarray(np.asarray(in_play, bool)),
-            in_weapon_lower_zone=jnp.asarray(zero > 0),
-        )
+def setup(rounds: int, team: int, learners: int) -> dict[str, Any]:
+    """The track of `team`'s learners before any step: `track.TEAM.*`, R x L each."""
+    shape = (rounds, learners)
+    state: dict[str, Any] = {f"track.{team}.{n}": np.full(shape, value, dtype) for n, (dtype, value) in _TIMERS.items()}
+    state |= {f"track.{team}.last.{n}": np.zeros((*shape, *tail), dtype) for n, (dtype, tail) in _LAST.items()}
+    state[f"track.{team}.has_last"] = np.zeros(shape, np.bool_)
+    return jax.tree.map(jnp.asarray, state)
 
-    def _conflict(self, now: float, position: Any, reloading: Any, by_round: Any = None) -> tuple[Any, Any]:
-        """The flag and the row one-hot level 0 gives the last order, for each learner. The rows read the bot's
-        sprint time and the end of its last sprint, its raised weapon and the reload under way; a bot has no throw or
-        pickup under way here."""
-        if self.last is None:
-            shape = self.crouch.shape
-            return jnp.zeros(shape, jnp.int32), jnp.zeros((*shape, level0order.ROW_WIDTH), jnp.bool_).at[..., 0].set(
-                True
-            )
-        o = self.last
-        n = self.crouch.size
 
-        def flat(x: Any, *tail: int) -> Any:
-            return jnp.asarray(x).reshape(n, *tail)
+def last_orders(orders: Any) -> dict[str, Any]:
+    """What `advance` keeps and reads of `orders` (a `HeadOrders` of R x L arrays)."""
+    return {n: getattr(orders, n) for n in _LAST}
 
-        idle = idle_intents(n)
-        has_point = flat(o.has_aim_point)
-        intents = idle._replace(
-            crouch=flat(o.crouch),
-            fire=flat(o.fire),
-            has_aim_point=has_point,
-            aim_point=flat(o.aim_point, 3),
-            speed=flat(o.speed),
-            primitive=flat(o.primitive),
-            primitive_point=flat(o.aim_point, 3),
-            primitive_side=flat(o.primitive_side),
-            reload=flat(o.reload),
-            throw_kind=flat(o.throw_kind),
-            throw_area=flat(o.throw_area),
-        )
-        order = level0order.order_from_intents(
-            intents,
-            primitive_hold=flat(o.primitive_hold),
-            has_pickup=jnp.zeros(n, jnp.bool_),
-            pickup_point=jnp.zeros((n, 3), jnp.float32),
-            pickup_status=jnp.zeros(n, jnp.int32),
-        )
-        ctx = level0order.OrderContext(
-            now=jnp.full(n, now, jnp.float32),
-            position=flat(position, 3),
-            round_by_round=(
-                jnp.zeros(n, jnp.bool_) if by_round is None else jnp.asarray(np.asarray(by_round, bool).reshape(n))
-            ),
-            weapon_lowered=jnp.asarray((self.lowered_until > now).reshape(n)),
-            draw_ready_at=jnp.zeros(n, jnp.float32),
-            throw_point=jnp.zeros((n, 3), jnp.float32),
-            sprint_time=jnp.asarray(self.sprint_time.reshape(n)),
-            throwing=jnp.zeros(n, jnp.bool_),
-            throw_kind=jnp.full(n, -1, jnp.int32),
-            throw_area=jnp.full(n, -1, jnp.int32),
-            reloading=jnp.asarray(np.asarray(reloading).reshape(n)),
-            allow_reload_sprint=jnp.full(n, level0order.RELOAD_IN_SPRINT),
-            sprint_released=jnp.asarray(level0order.sprint_just_released(now, self.sprinted_at).reshape(n)),
-        )
-        _, flag, rows = _resolve_all(order, ctx)
-        shape = self.crouch.shape
-        return flag.reshape(shape), rows.reshape(*shape, level0order.ROW_WIDTH)
+
+@jax.jit
+def moved_since(position: Any, start: Any, respawns: Any, *, before: Any) -> Any:
+    """R x A: how far each agent went since it stood at `start` (R x A x 3, of which the
+    first two count). One whose count of `respawns` is not that
+    of `before` came back to life: it did not run from where it died to its spawn."""
+    moved = jnp.linalg.norm(position[:, :, :2] - start[:, :, :2], axis=-1)
+    return jnp.where(respawns != before, 0.0, moved)
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def advance(
+    memory: Mapping[str, Any],
+    *,
+    team: int,
+    orders: dict[str, Any],
+    moved: Any,
+    players: Any,
+    died: Any,
+    now: Any,
+    dt: Any,
+) -> dict[str, Any]:
+    """Play one step of `dt` seconds that ended at `now`: `orders` (`last_orders`) and `moved` (R x A, of which
+    `players` are the learners: how far each went, in units). A learner in `died` (R x A) respawned in the step: its
+    jump is not movement, so its speed is zero and its timers start over. Returns `memory` with the new track."""
+    old = {n: memory[f"track.{team}.{n}"] for n in _TIMERS}
+    last = {
+        n: jnp.broadcast_to(orders[n], memory[f"track.{team}.last.{n}"].shape).astype(t) for n, (t, _) in _LAST.items()
+    }
+    died, moved = died[:, players].astype(jnp.bool_), moved[:, players]
+    moved = jnp.where(died, 0.0, moved)
+    fresh = {
+        n: jnp.where(died, _TIMERS[n][1], old[n]) for n in ("crouch", "stance_until", "lowered_until", "primitive")
+    }
+    crouch = last["crouch"]
+    change = crouch != fresh["crouch"]
+    seconds = jnp.where(crouch, CROUCH_SECONDS, STAND_UP_SECONDS)
+    speed = (moved / dt).astype(jnp.float32)
+    sprinting = speed > SPRINT_ABOVE
+    ordered = (last["speed"] > SPRINT_ABOVE) & ~crouch & (speed > 0)
+    sprint_time = jnp.where(ordered | sprinting, old["sprint_time"] + dt, 0.0)
+    sprint_time = jnp.where(died, 0.0, sprint_time).astype(jnp.float32)
+    sprinted_at = jnp.where(died, -1.0, old["sprinted_at"])
+    prim, side, hold = last["primitive"], last["primitive_side"], last["primitive_hold"]
+    same = (prim == fresh["primitive"]) & (side == old["primitive_side"]) & (hold == old["primitive_hold"])
+    restart = (prim != NO_PRIMITIVE) & ~same
+    new = {
+        "crouch": crouch,
+        "stance_until": jnp.where(change, now - dt + seconds, fresh["stance_until"]),
+        "lowered_until": jnp.where(sprinting, now + RAISE_SECONDS, fresh["lowered_until"]),
+        "speed": speed,
+        "primitive": prim,
+        "primitive_side": side,
+        "primitive_since": jnp.where(restart, now - dt, old["primitive_since"]),
+        "primitive_hold": hold,
+        "sprint_time": sprint_time,
+        "sprinted_at": jnp.where(sprint_time > 0, now, sprinted_at),
+        "pickup_status": old["pickup_status"],
+    }
+    out = dict(memory)
+    out |= {f"track.{team}.{n}": v.astype(_TIMERS[n][0]) for n, v in new.items()}
+    out |= {f"track.{team}.last.{n}": v for n, v in last.items()}
+    out[f"track.{team}.has_last"] = jnp.ones_like(memory[f"track.{team}.has_last"])
+    return out
+
+
+def report(memory: Mapping[str, Any], *, team: int, status: Any) -> dict[str, Any]:
+    """Keep level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*): the rows read it until the next
+    report."""
+    name = f"track.{team}.pickup_status"
+    return {**memory, name: jnp.asarray(status, jnp.int32).reshape(memory[name].shape)}
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def read(
+    memory: Mapping[str, Any], *, team: int, now: Any, position: Any, players: Any, core: dict[str, Any], guns: Any
+) -> OwnLevel0:
+    """What the bots know of their own level-0 state at `now` from their track: `position` (R x A x 3, of which
+    `players` are the learners), `core` the batch's `round_over`, `guns` as `_reload_of` takes it."""
+    t = {n: memory[f"track.{team}.{n}"] for n in _TIMERS}
+    shape = t["crouch"].shape
+    zero = jnp.zeros(shape, jnp.float32)
+    reload_left, by_round = _reload_of(guns, players, shape)
+    changing = t["stance_until"] > now + 1e-6
+    raise_in = jnp.maximum(t["lowered_until"] - now, 0.0).astype(jnp.float32)
+    on = t["primitive"] != NO_PRIMITIVE
+    elapsed = now - t["primitive_since"]
+    done = on & (elapsed >= t["primitive_hold"])
+    state = jnp.where(on, jnp.where(done, PRIMITIVE_DONE, PRIMITIVE_UNDER_WAY), PRIMITIVE_NONE).astype(jnp.int32)
+    left = jnp.where(on & ~done, t["primitive_hold"] - elapsed, 0.0).astype(jnp.float32)
+    flag, rows = _conflict(
+        memory, team, now=now, position=position[:, players], reloading=reload_left > 0, by_round=by_round
+    )
+    return OwnLevel0(
+        own_speed=t["speed"] / RUN_SPEED,
+        own_crouch=t["crouch"],
+        own_prone=zero > 0,  # only a level 0 carries out a prone order
+        stance_changing=changing,
+        weapon_lowered=raise_in > 0,
+        raise_in=raise_in,
+        reloading=reload_left > 0,
+        reload_left=reload_left,
+        primitive_kind=t["primitive"],
+        primitive_state=state,
+        hold_left=left,
+        throwing=zero > 0,
+        pickup_status=t["pickup_status"],
+        conflict_flag=flag,
+        conflict_rows=rows,
+        round_in_play=_in_play(core, shape),
+        in_weapon_lower_zone=zero > 0,
+    )
+
+
+def _conflict(
+    memory: Mapping[str, Any], team: int, *, now: Any, position: Any, reloading: Any, by_round: Any
+) -> tuple[Any, Any]:
+    """The flag and the row one-hot level 0 gives the last order, for each learner; kept before the first order. The
+    rows read the bot's sprint time and the end of its last sprint, its raised weapon and the reload under way; a bot
+    has no throw or pickup under way here."""
+    shape = reloading.shape
+    n = shape[0] * shape[1]
+
+    def flat(x: Any, *tail: int) -> Any:
+        return x.reshape(n, *tail)
+
+    def held(name: str, *tail: int) -> Any:
+        return flat(memory[f"track.{team}.last.{name}"], *tail)
+
+    point = held("aim_point", 3)
+    intents = idle_intents(n)._replace(
+        crouch=held("crouch"),
+        fire=held("fire"),
+        has_aim_point=held("has_aim_point"),
+        aim_point=point,
+        speed=held("speed"),
+        primitive=held("primitive"),
+        primitive_point=point,
+        primitive_side=held("primitive_side"),
+        reload=held("reload"),
+        throw_kind=held("throw_kind"),
+        throw_area=held("throw_area"),
+    )
+    order = level0order.order_from_intents(
+        intents,
+        primitive_hold=held("primitive_hold"),
+        has_pickup=jnp.zeros(n, jnp.bool_),
+        pickup_point=jnp.zeros((n, 3), jnp.float32),
+        pickup_status=jnp.zeros(n, jnp.int32),
+    )
+    lowered_until = flat(memory[f"track.{team}.lowered_until"])
+    ctx = level0order.OrderContext(
+        now=jnp.full(n, now, jnp.float32),
+        position=flat(position, 3),
+        round_by_round=flat(by_round),
+        weapon_lowered=lowered_until > now,
+        draw_ready_at=jnp.zeros(n, jnp.float32),
+        throw_point=jnp.zeros((n, 3), jnp.float32),
+        sprint_time=flat(memory[f"track.{team}.sprint_time"]),
+        throwing=jnp.zeros(n, jnp.bool_),
+        throw_kind=jnp.full(n, -1, jnp.int32),
+        throw_area=jnp.full(n, -1, jnp.int32),
+        reloading=flat(reloading),
+        allow_reload_sprint=jnp.full(n, level0order.RELOAD_IN_SPRINT),
+        sprint_released=level0order.sprint_just_released(now, flat(memory[f"track.{team}.sprinted_at"])),
+    )
+    _, flag, rows = jax.vmap(level0order.resolve)(order, ctx)
+    first = memory[f"track.{team}.has_last"]
+    kept = jnp.arange(level0order.ROW_WIDTH) == 0
+    return (
+        jnp.where(first, flag.reshape(shape), level0order.KEPT).astype(jnp.int32),
+        jnp.where(first[..., None], rows.reshape(*shape, level0order.ROW_WIDTH), kept),
+    )
 
 
 __all__ = [
@@ -273,6 +358,11 @@ __all__ = [
     "PRIMITIVE_NONE",
     "PRIMITIVE_UNDER_WAY",
     "OwnLevel0",
-    "OwnTrack",
+    "advance",
+    "last_orders",
+    "moved_since",
+    "read",
     "read_level0",
+    "report",
+    "setup",
 ]
