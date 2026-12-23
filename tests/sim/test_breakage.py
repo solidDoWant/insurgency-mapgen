@@ -26,13 +26,14 @@ from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.features import Features
 from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.hullfield import HullField
+from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0env import _pierce_rows, _wall_ahead
 from mapgen.sim.level0hook import Level0Hook, _walls_of
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level1env import Level1Env
-from mapgen.sim.map import SimDoor, SimObjective, SimStage, SimZone
+from mapgen.sim.map import SimDoor, SimMap, SimObjective, SimStage, SimZone, Vec3
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
@@ -515,6 +516,55 @@ def test_a_door_that_no_objective_opens_stays_a_wall() -> None:
     assert breakage.breakables_in(field) is None
 
 
+def _door_link(sim: SimMap) -> tuple[int, int]:
+    """The link of the yard through its doorway, by the areas on both sides of the wall."""
+    beside = [
+        (e.source, e.target)
+        for e in sim.edges
+        if all(abs(_centre(sim, a)[1] - ROW) < 64.0 for a in (e.source, e.target))
+        and _centre(sim, e.source)[0] < WALL < _centre(sim, e.target)[0]
+    ]
+    assert beside
+    return beside[0]
+
+
+def _centre(sim: SimMap, area: int) -> Vec3:
+    return next(a.center for a in sim.areas if a.id == area)
+
+
+def test_the_routes_lead_through_a_door_from_the_stage_after_its_objective_on() -> None:
+    source = _source(DOOR)
+    assert source.mesh is not None
+    link = _door_link(source.sim)
+    zone = SimZone("attack", 2, (_centre(source.sim, link[0]),), (link[0],))
+    goal = SimObjective("capture_zone", _centre(source.sim, link[1]), (link[1],))
+    sim = with_hull_links(
+        replace(source.sim, stages=tuple(SimStage(i, goal, zone, None) for i in range(3))), source.mesh
+    )
+    assert link in sim.blocked_links, "the hull walks through the shut door"
+    facts = breakage.with_door_links(sim, source.mesh, {DOOR.entity: Fact(None, False, 1)})
+    assert link in facts[DOOR.entity].links
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
+    marked = breakage.with_objective_walls(sim, breakage.with_facts(sim, mesh, facts))
+    played = Features(doors=DoorFeatures(doors=True, glass_blocks=True)).play_map(marked)
+    assert [link in s.opened_links for s in played.stages] == [False, False, True]
+    at = {a.id: i for i, a in enumerate(played.areas)}
+    direct = next(i for i, e in enumerate(played.edges) if (e.source, e.target) == link)
+    first = [played.stage_next_hops([link[1]], stage)[0][0, at[link[0]]] for stage in range(3)]
+    assert [int(f) == direct for f in first] == [False, False, True]
+    toward = [walks[0][at[link[0]]] for walks in map(played.objective_walks, range(3)) if walks is not None]
+    assert [int(f) == direct for f in toward] == [False, False, True]
+    assert [link in played.graph(stage=stage).edges for stage in range(3)] == [False, False, True]
+
+
+def test_the_links_of_a_door_come_back_from_its_file(tmp_path: Path) -> None:
+    mesh = tmp_path / "yard.simmesh.npz"
+    mesh.write_bytes(b"mesh")
+    facts = {3: Fact(None, False, 5, ((7, 9), (9, 7))), 4: Fact(5.0, True)}
+    breakage.write_facts(facts, mesh, tmp_path / "yard.simbreaks.json")
+    assert breakage.read_facts(tmp_path / "yard.simbreaks.json", mesh) == facts
+
+
 def test_no_damage_breaks_a_wall_that_waits_for_its_objective() -> None:
     table = _table(BOARD)
     waits = table._replace(falls=table.falls.at[0, 0].set(2))
@@ -593,7 +643,8 @@ def test_a_link_across_a_wall_stays_only_where_an_objective_has_no_other_way() -
         assert (edge in features.play_map(sim).edges) is unmarked
         walled = breakage.with_objective_walls(sim, source.mesh)
         played = features.play_map(walled)
-        assert (edge in played.edges) is marked
+        assert edge in played.edges
+        assert ((edge.source, edge.target) not in played.blocked_links) is marked
         assert played.doors == walled.doors
         # From every area, not only from the spawns: whoever would stop at the standing wall has no other way.
         assert breakage.ways_into_walls(played, {BOARD.entity: 0})[0][1] == 0

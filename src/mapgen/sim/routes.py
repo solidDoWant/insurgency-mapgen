@@ -79,7 +79,7 @@ def stage_routes(
     stage = sim_map.stages[stage_index]
     if stage.objective is None or stage.attacker_spawn is None:
         return ()
-    graph = sim_map.graph()
+    graph = sim_map.graph(stage=stage_index)
     starts = sorted(a for a in stage.attacker_spawn.nav_areas if a in graph)
     goals = sorted(a for a in stage.objective_areas if a in graph)
     if not starts or not goals:

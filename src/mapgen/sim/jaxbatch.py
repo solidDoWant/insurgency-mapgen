@@ -4756,8 +4756,8 @@ class JaxPolicies:
         the walks to the area nearest the objective (`SimMap.objective_walks`), and those walks' edge counts and
         end areas. The first-edge table holds both kinds of rows, the edge-count table only the target rows.
 
-        The target rows come in blocks, one for each set of areas that stages have lost (`broken_areas`), the
-        map's own walks first; within a block each movement class's rows are padded to the bucket of the
+        The target rows come in blocks, one for each set of areas that stages have lost (`broken_areas`) and links
+        that they have won (`opened_links`), the map's own walks first; within a block each movement class's rows are padded to the bucket of the
         targets. Every table's areas are padded to their bucket; padded entries hold -1, no walk. Also
         returned: the block's first row for each stage, the rows of a block and the first objective row."""
         g = batch.geometry
@@ -4788,14 +4788,14 @@ class JaxPolicies:
             ]
 
         blocks = [block(None)]
-        lost: list[tuple[int, ...]] = [()]
+        changes: list[tuple[frozenset[int], frozenset[tuple[int, int]]]] = [(frozenset(), frozenset())]
         stage_block = np.zeros(max(1, stages), dtype=np.int32)
         for stage in range(stages):
-            broken = tuple(sorted(sim.stages[stage].broken_areas))
-            if broken not in lost:
-                lost.append(broken)
+            change = frozenset(sim.stages[stage].broken_areas), sim.stages[stage].opened_links
+            if change not in changes:
+                changes.append(change)
                 blocks.append(block(stage))
-            stage_block[stage] = lost.index(broken)
+            stage_block[stage] = changes.index(change)
         none = np.full((1, len(g.ids)), -1, dtype=np.int32)
         objective: list[tuple[np.ndarray[Any, Any], ...]] = []
         for stage in range(max(1, stages)):

@@ -200,6 +200,9 @@ class SimStage:
     # `unreachable` when none qualifies (`mapgen.sim.reach`).
     stand_in_area: int | None = None
     unreachable: bool = False
+    # Links of `SimMap.blocked_links` that this stage's routes take all the same: an earlier stage's objective took away
+    # the wall or the door across them (`mapgen.sim.breakage.with_objective_walls`). Not in a map file.
+    opened_links: frozenset[tuple[int, int]] = frozenset()
 
     @property
     def objective_areas(self) -> tuple[int, ...]:
@@ -400,10 +403,13 @@ class SimMap:
             if (movement == "human" or e.stock_bots) and (e.kind == "ladder" or (e.source, e.target) not in blocked)
         ]
 
-    def graph(self, movement: Movement = "human") -> nx.DiGraph[int]:
+    def graph(self, movement: Movement = "human", stage: int | None = None) -> nx.DiGraph[int]:
         """The walkable graph of a movement class: node = area id, edge attributes `distance`, `time` and `kind`.
 
-        A stock bot's graph leaves out the edges stock bots do not use; it has every area."""
+        A stock bot's graph leaves out the edges stock bots do not use; it has every area. With `stage` it holds the
+        `opened_links` of that stage too."""
+        if stage is not None and self._stage(stage).opened_links:
+            return self._opened(self._stage(stage)).graph(movement)
         graph: nx.DiGraph[int] = nx.DiGraph()
         for area in self.areas:
             graph.add_node(area.id, position=area.center, attributes=area.attributes)
@@ -449,17 +455,18 @@ class SimMap:
         self, targets: Sequence[int], stage: int, movement: Movement = "human"
     ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
         """`next_hops` for the walks of one stage: they never enter the stage's `broken_areas`, but an agent
-        that stands on one walks off it. A stage without lost areas has the map's walks."""
+        that stands on one walks off it, and they take its `opened_links`. A stage without either has the map's
+        walks."""
         current = self._stage(stage)
-        if not current.broken_areas:
+        if not current.broken_areas and not current.opened_links:
             return self.next_hops(targets, movement)
         index = self._index
         unknown = [t for t in targets if t not in index]
         if unknown:
             raise SimMapError(f"targets {unknown} are not areas of the map")
-        removed = np.array(sorted(index[a] for a in current.broken_areas if a in index), dtype=np.int64)
-        graph = walks.without_entries(walks.walk_graph(self, movement), removed)
-        return walks.shortest_walks(graph, np.array([index[t] for t in targets], dtype=np.int64))
+        return walks.shortest_walks(
+            self._stage_graph(current, movement), np.array([index[t] for t in targets], dtype=np.int64)
+        )
 
     def objective_walks(
         self, stage: int, movement: Movement = "human"
@@ -469,7 +476,8 @@ class SimMap:
         area index. None for a stage without an objective.
 
         An agent with no walk to its goal takes this walk instead, as the puppet brain does: it heads for the
-        objective rather than standing still. The walk never enters the stage's `broken_areas`."""
+        objective rather than standing still. The walk never enters the stage's `broken_areas`, and it takes its
+        `opened_links`."""
         current = self._stage(stage)
         if current.objective is None:
             return None
@@ -479,9 +487,20 @@ class SimMap:
         ids = np.array([a.id for a in self.areas], dtype=np.int64)
         rank = np.empty(len(ids), dtype=np.int64)
         rank[np.lexsort((ids, distance))] = np.arange(len(ids), dtype=np.int64)
-        removed = np.array(sorted(index[a] for a in current.broken_areas if a in index), dtype=np.int64)
-        graph = walks.without_entries(walks.walk_graph(self, movement), removed)
-        return walks.toward_nearest(graph, rank)
+        return walks.toward_nearest(self._stage_graph(current, movement), rank)
+
+    def _stage_graph(self, stage: SimStage, movement: Movement) -> walks.WalkGraph:
+        """The graph of the walks of one stage: with its `opened_links` and without entries into its `broken_areas`.
+        The indexes into `edges` are the map's own."""
+        index = self._index
+        removed = np.array(sorted(index[a] for a in stage.broken_areas if a in index), dtype=np.int64)
+        return walks.without_entries(walks.walk_graph(self._opened(stage), movement), removed)
+
+    def _opened(self, stage: SimStage) -> SimMap:
+        """The map with the `opened_links` of the stage."""
+        if not stage.opened_links:
+            return self
+        return replace(self, blocked_links=self.blocked_links - stage.opened_links)
 
     def _stage(self, stage: int) -> SimStage:
         if not 0 <= stage < len(self.stages):

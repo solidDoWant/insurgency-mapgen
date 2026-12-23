@@ -80,7 +80,7 @@ ONE_ROUND: Final = 20.0
 FAR: Final = 8192.0
 # The file with the health of each breakable, beside the mesh of an export.
 SUFFIX: Final = ".simbreaks.json"
-_VERSION: Final = 2
+_VERSION: Final = 3
 # The `SimDoor.opening_mode` of a wall that goes when an objective is taken.
 BY_OBJECTIVE: Final = "objective"
 # The input of an objective's output that opens a door for good, and the class of door that it opens here.
@@ -88,6 +88,8 @@ _OPEN_INPUT: Final = "open"
 _DOOR_CLASS: Final = "func_door"
 # How far outside the box of an entity its faces may lie (units): the export rounds them.
 _SLACK: Final = 1.5
+# How near (units) to a door the two areas of a link that it shuts reach: half a player's width and a step.
+_BESIDE: Final = 32.0
 # A bot moves at most this far in a step (units, sideways), so its patch reaches that far past its hull.
 _MOVE: Final = 48.0
 _REACH: Final = int(np.ceil((_MOVE + HULL_HALF_WIDTH) / CELL)) + 1
@@ -121,6 +123,8 @@ class Fact:
     window: bool
     # The stage of the map (from 0) whose objective breaks it when the attackers take it; None: no objective does.
     falls: int | None = None
+    # The links (area ids) that the hull walks once a door that an objective opens is gone, and not before.
+    links: tuple[tuple[int, int], ...] = ()
 
 
 class Breakables(NamedTuple):
@@ -219,7 +223,7 @@ def mesh_digest(mesh_path: Path) -> str:
 
 def write_facts(facts: Mapping[int, Fact], mesh_path: Path, out: Path) -> None:
     """The file of a map's breakables (`SUFFIX`), bound to the mesh of its export."""
-    rows = {str(k): [f.health, f.window, f.falls] for k, f in sorted(facts.items())}
+    rows = {str(k): [f.health, f.window, f.falls, [list(p) for p in f.links]] for k, f in sorted(facts.items())}
     out.write_text(json.dumps({"version": _VERSION, "mesh_sha256": mesh_digest(mesh_path), "breakables": rows}) + "\n")
 
 
@@ -228,11 +232,15 @@ def read_facts(path: Path, mesh_path: Path) -> dict[int, Fact]:
     if not path.is_file():
         raise BreakageError(f"{path}: missing; build it with scripts/sim/export-breakables.py")
     doc = json.loads(path.read_text())
-    if doc.get("version") not in (1, _VERSION) or doc.get("mesh_sha256") != mesh_digest(mesh_path):
+    if doc.get("version") not in (1, 2, _VERSION) or doc.get("mesh_sha256") != mesh_digest(mesh_path):
         raise BreakageError(f"{path}: made for another mesh than {mesh_path}")
-    if doc["version"] == 1:
-        logger.warning("%s: of an older version, so a wall that an objective breaks stays; build it again", path)
-    return {int(k): Fact(health, bool(window), *falls) for k, (health, window, *falls) in doc["breakables"].items()}
+    if doc["version"] != _VERSION:
+        logger.warning("%s: of an older version, so a wall or door that an objective takes stays; build it again", path)
+
+    def fact(health: float | None, window: bool, falls: int | None = None, links: Sequence[Sequence[int]] = ()) -> Fact:
+        return Fact(health, bool(window), falls, tuple((int(a), int(b)) for a, b in links))
+
+    return {int(k): fact(*row) for k, row in doc["breakables"].items()}
 
 
 def keep_facts(mesh: CollisionMesh, facts: Mapping[int, Fact]) -> None:
@@ -243,11 +251,46 @@ def keep_facts(mesh: CollisionMesh, facts: Mapping[int, Fact]) -> None:
 def facts_key(mesh: CollisionMesh) -> tuple[Any, ...] | None:
     """What sets the facts of `mesh` apart from those of an equal mesh, for the key of a cache."""
     known = _FACTS.get(mesh)
-    return None if known is None else tuple((k, f.health, f.window, f.falls) for k, f in sorted(known.items()))
+    return None if known is None else tuple((k, f.health, f.window, f.falls, f.links) for k, f in sorted(known.items()))
 
 
 def _breaks(sim: SimMap) -> bool:
-    return any(d.kind != "door" for d in sim.doors)
+    return any(d.kind != "door" or _may_open(d) for d in sim.doors)
+
+
+def _may_open(door: SimDoor) -> bool:
+    """Whether only an output can open `door`, so an objective may."""
+    return door.kind == "door" and door.closed and door.opening_mode in {"none", BY_OBJECTIVE}
+
+
+def with_door_links(sim: SimMap, mesh: CollisionMesh, facts: Mapping[int, Fact]) -> dict[int, Fact]:
+    """`facts` with the links that the doors which an objective opens keep shut (`Fact.links`): those of
+    `sim.blocked_links` beside such a door that a hull walks on `mesh` without the doors of its stage."""
+    from mapgen.sim.hullroutes import blocked_links, with_faces  # noqa: PLC0415 - only an export walks links
+
+    found = dict(facts)
+    doors = [d for d in sim.doors if d.kind == "door" and d.entity in facts and facts[d.entity].falls is not None]
+    corners = {a.id: np.array(a.corners, np.float64) for a in sim.areas}
+    for falls in sorted({facts[d.entity].falls or 0 for d in doors}):
+        gone = [d for d in doors if facts[d.entity].falls == falls]
+        beside: dict[tuple[int, int], int] = {}
+        for edge in sim.edges:
+            pair = edge.source, edge.target
+            if edge.kind != "ladder" and pair in sim.blocked_links:
+                both = np.concatenate([corners[a] for a in pair])
+                low, high = both.min(axis=0) - _BESIDE, both.max(axis=0) + _BESIDE
+                near = [d.entity for d in gone if (low <= d.maxs).all() and (high >= d.mins).all()]
+                if near:
+                    beside[pair] = near[0]
+        if not beside:
+            continue
+        open_mesh = with_faces(mesh, ~np.logical_or.reduce([_faces_of(mesh, d) for d in gone]))
+        edges = tuple(e for e in sim.edges if (e.source, e.target) in beside)
+        still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh)
+        for door in gone:
+            links = tuple(sorted(p for p, entity in beside.items() if entity == door.entity and p not in still))
+            found[door.entity] = replace(found[door.entity], links=links)
+    return found
 
 
 def facts_of_corpus(corpus: Path, name: str) -> dict[int, Fact]:
@@ -563,7 +606,7 @@ def table_size(sims: Sequence[SimMap]) -> tuple[int, int, int]:
     `sims` exceeds. Two stages on the same maps so have tables of one shape. Zeros where nothing breaks."""
     most, columns, boards = 0, 0, 0
     for sim in sims:
-        some = [d for d in sim.doors if d.kind != "door" or (d.closed and d.opening_mode in {"none", BY_OBJECTIVE})]
+        some = [d for d in sim.doors if d.kind != "door" or _may_open(d)]
         size = np.array([np.subtract(d.maxs, d.mins)[:2] for d in some]).reshape(-1, 2)
         most = max(most, len(size))
         columns = max(columns, int(np.prod(np.ceil((size + 2 * _SLACK) / CELL) + 3, axis=1).sum()))
@@ -620,13 +663,15 @@ def ways_into_walls(sim: SimMap, falls: Mapping[int, int]) -> dict[int, tuple[in
     wall that still stands, and how many of those have another way. A bot on such a way stops at the wall, so the second
     number has to be 0. `falls` gives the stage whose objective breaks each wall, by entity index."""
     out: dict[int, tuple[int, int]] = {}
-    into: dict[int, list[tuple[int, float]]] = {}
-    for edge in sim.edges:
-        into.setdefault(edge.target, []).append((edge.source, edge.seconds))
     for stage in (s for s in sim.stages if s.objective is not None):
         walls = [d for d in sim.doors if falls.get(d.entity, -1) >= stage.index]
         shut = {pair for d in walls for a, b in d.crossings for pair in ((a, b), (b, a))}
         goals = stage.objective_areas
+        into: dict[int, list[tuple[int, float]]] = {}
+        blocked = sim.blocked_links - stage.opened_links
+        for edge in sim.edges:
+            if edge.kind == "ladder" or (edge.source, edge.target) not in blocked:
+                into.setdefault(edge.target, []).append((edge.source, edge.seconds))
         crosses = _ways(into, goals, shut, frozenset())
         around = _ways(into, goals, shut, shut)
         meets = [area for area, over in crosses.items() if over]
@@ -686,14 +731,20 @@ def places_of(sim: SimMap) -> tuple[tuple[str, Vec3] | None, ...]:
 
 
 def with_objective_walls(sim: SimMap, mesh: CollisionMesh) -> SimMap:
-    """`sim`, the map of `mesh`, with the walls marked that an objective breaks (`BY_OBJECTIVE`): `Features.play_map`
-    keeps a link across one where an objective has no other route."""
+    """`sim`, the map of `mesh`, with the walls marked that an objective takes away (`BY_OBJECTIVE`), and with the links
+    across them open in the stages after it (`SimStage.opened_links`). `Features.play_map` shuts them before."""
     known = _FACTS.get(mesh, {})
     walls = {k for k, f in known.items() if f.falls is not None}
     if not walls:
         return sim
     doors = (replace(d, opening_mode=BY_OBJECTIVE) if d.entity in walls else d for d in sim.doors)
-    return replace(sim, doors=tuple(doors))
+    crossed = {d.entity: {p for a, b in d.crossings for p in ((a, b), (b, a))} for d in sim.doors if d.kind != "door"}
+    opens = [(f.falls, {*f.links, *crossed.get(k, ())}) for k, f in known.items() if f.falls is not None]
+    stages = (
+        replace(s, opened_links=frozenset().union(*(links for falls, links in opens if falls < s.index)))
+        for s in sim.stages
+    )
+    return replace(sim, doors=tuple(doors), stages=tuple(stages))
 
 
 def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:

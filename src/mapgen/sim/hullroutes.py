@@ -883,7 +883,11 @@ def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False)
         on_high = (np.abs(corners - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
         flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
         inside |= within & ~((on_low | on_high) & flat).any(axis=1)
-    keep = ~inside
+    return with_faces(mesh, ~inside)
+
+
+def with_faces(mesh: CollisionMesh, keep: npt.NDArray[np.bool_]) -> CollisionMesh:
+    """`mesh` with the faces of `keep` only."""
     return CollisionMesh(
         mesh.vertices,
         mesh.faces[keep],
