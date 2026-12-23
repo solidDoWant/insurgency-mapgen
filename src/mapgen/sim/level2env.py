@@ -2098,7 +2098,7 @@ class Level2Env:
 
     def _sound_state(self, team: int) -> Mapping[str, Any]:
         """The hook state that keeps what the bots of `team` hear."""
-        return next(h for h in self.batch.hook_state if f"area_fire.{team}" in h)
+        return next(h for h in self.batch.hook_state if f"{LOUDEST[0]}.{team}" in h)
 
     def _heard(self, side: Side) -> Sounds | None:
         """What the bots of `side` called out of the fire they heard; None with `recent_fire` off."""
