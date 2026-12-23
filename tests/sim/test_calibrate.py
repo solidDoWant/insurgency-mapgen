@@ -378,7 +378,8 @@ def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_t
         live = jax.live_arrays()  # type: ignore[no-untyped-call]
         sight = [a for a in live if a.shape == (areas, areas) and a.dtype == bool]
         rows = len(prepared[0].policies.targets)
-        walks = [a for a in live if a.shape in {(rows, areas), (2 * rows, areas)} and a.dtype == np.int32]
+        # The number of edges of each walk: two bytes a value.
+        walks = [a for a in live if a.shape in {(rows, areas), (2 * rows, areas)} and a.dtype == np.int16]
         copies.append((len(sight), len(walks)))
         return play_together(prepared)
 
@@ -389,9 +390,7 @@ def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_t
     simulate_many(item, [MIDDLE], rounds=2, seed=3)
     monkeypatch.undo()
     # One sight matrix and one set of walk tables, whether one candidate plays or three.
-    assert copies[0][0] == 1
-    assert copies[0][1] >= 1
-    assert copies[0] == copies[1]
+    assert copies == [(1, 1), (1, 1)]
     alone = []
     for vector in [*_candidates(), MIDDLE]:
         jaxbatch._map_tables.clear()  # each plays on tables uploaded for it alone, in the loop compiled above
