@@ -110,9 +110,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env._clear_of_smoke_and_flash",
                 "weaponlights.own_fields",
             ),
-            uploads=(
-                "level1env.Level1Env._clear_of_smoke_and_flash",
-            ),
+            uploads=("level1env.Level1Env._clear_of_smoke_and_flash",),
         ),
         HostPart(
             "the rest of what a bot reads",
@@ -322,9 +320,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env._clear_of_smoke_and_flash",
                 "weaponlights.own_fields",
             ),
-            uploads=(
-                "level1env.Level1Env._clear_of_smoke_and_flash",
-            ),
+            uploads=("level1env.Level1Env._clear_of_smoke_and_flash",),
         ),
         HostPart(
             "the rest of what a bot reads",
