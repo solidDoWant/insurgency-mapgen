@@ -16,8 +16,12 @@ From there on an area costs its length alone. So a bot goes a cheap way out of w
 A guard asks for a new path every `GUARD_EVERY` seconds, each time from where it then stands. That makes its walks much
 longer than the shortest ones. The other walks keep a path for `PATH_FOR` seconds.
 
-The walk tables of the policies hold the shortest walks. `first_edges` searches the part of the way that costs more and
-gives its edges; after the last one the bot follows the table.
+The game's search never enters an area again that it left on a cheaper way. So where the shortest walk from the end of
+the dear part leads back through the areas the bot came by, the path goes round them. At the next path, from its new
+place, the bot may turn back: guards walk to and fro and need twice the shortest walk and more.
+
+The walk tables of the policies hold the shortest walks. `first_edges` searches until the shortest walk is what is left
+and gives the edges up to there; after the last one the bot follows the table.
 """
 
 from __future__ import annotations
@@ -48,9 +52,9 @@ MOST_SHARED: Final = 3
 GUARD_EVERY: Final = 1.5
 PATH_FOR: Final = 30.0
 # The search opens the `POPS` most promising areas at once, `ROUNDS` times, and keeps `ADDS` new ones each time.
-ROUNDS: Final = 8
-POPS: Final = 4
-ADDS: Final = 16
+ROUNDS: Final = 16
+POPS: Final = 6
+ADDS: Final = 24
 # So many of the best ends are tried, and so many areas of the shortest walk after each are looked at.
 ENDS: Final = 4
 AFTER: Final = 16
@@ -129,7 +133,22 @@ def step_cost(length: Any, *, kind: Any, factor: Any, wish: Any, mates: Any, pat
     return jnp.where(shared > 0, crowd, 0.0) + jnp.where(kind == DEFAULT, wish, 1.0) * dear
 
 
-def first_edges(  # noqa: PLR0915, PLR0917 - the pieces of one search
+class _Search(NamedTuple):
+    """The areas a search has reached, `1 + ROUNDS * ADDS`: each with its number (-1 for none), what the way to it costs,
+    the edge and the slot it came from and the shortest walk left from it, whether the search has opened it, whether a
+    cheaper way to it came later, and whether a path may end there."""
+
+    area: Any
+    cost: Any
+    came: Any
+    parent: Any
+    to_go: Any
+    opened: Any
+    dead: Any
+    ends: Any
+
+
+def first_edges(  # noqa: PLR0917 - the pieces of one search
     tables: PathTables,
     left: Callable[[Any], Any],
     onward: Callable[[Any], Any],
@@ -147,57 +166,79 @@ def first_edges(  # noqa: PLR0915, PLR0917 - the pieces of one search
     edge, -1 at the end. `mates` and `paths` give how many living teammates are in an area and how many of their paths
     go through it."""
     size = 1 + ROUNDS * ADDS
-    area = jnp.full(size, -1, jnp.int32).at[0].set(start)
-    cost = jnp.full(size, jnp.inf, jnp.float32).at[0].set(1.0)
-    came = jnp.full(size, -1, jnp.int32)  # the edge
-    parent = jnp.zeros(size, jnp.int32)
-    to_go = jnp.full(size, jnp.inf, jnp.float32).at[0].set(left(start))
-    opened, dead = jnp.zeros(size, jnp.bool_), jnp.zeros(size, jnp.bool_)
-    for step in range(ROUNDS):
-        waits = jnp.where(opened | dead | (to_go <= 0.0), jnp.inf, cost + to_go)
-        best, popped = jax.lax.top_k(-waits, POPS)
-        good = jnp.isfinite(best)
+    first = _Search(
+        area=jnp.full(size, -1, jnp.int32).at[0].set(start),
+        cost=jnp.full(size, jnp.inf, jnp.float32).at[0].set(1.0),
+        came=jnp.full(size, -1, jnp.int32),
+        parent=jnp.zeros(size, jnp.int32),
+        to_go=jnp.full(size, jnp.inf, jnp.float32).at[0].set(left(start)),
+        opened=jnp.zeros(size, jnp.bool_),
+        dead=jnp.zeros(size, jnp.bool_),
+        ends=jnp.zeros(size, jnp.bool_),
+    )
+
+    def comes_back(of: _Search, slots: Any) -> tuple[Any, Any]:
+        """Whether the shortest walk from the areas in `slots` comes back to one that a cheaper way reached, which the
+        game's search doesn't enter again, and the first areas of those walks."""
+        at, back, after = of.area[slots], jnp.zeros(slots.shape, jnp.bool_), []
+        for _ in range(AFTER):
+            edge = onward(jnp.maximum(at, 0))
+            at = jnp.where((at >= 0) & (edge >= 0), tables.target[jnp.maximum(edge, 0)], -1)
+            after.append(at)
+            inside = (at[:, None] == of.area[None, :]) & (of.cost[None, :] < of.cost[slots][:, None]) & of.opened
+            back |= (inside & (at >= 0)[:, None]).any(axis=1)
+        return back, jnp.stack(after)
+
+    def search(step: Any, of: _Search) -> _Search:
+        area, cost, came, parent, to_go, opened, dead, ends = of
+        total = jnp.where(dead, jnp.inf, cost + to_go)
+        best, popped = jax.lax.top_k(-jnp.where(opened, jnp.inf, total), POPS)
+        # Nothing that costs more than the end it has is worth a look.
+        good = jnp.isfinite(best) & (-best < jnp.where(ends, total, jnp.inf).min())
         opened = opened.at[popped].max(good)
+        # The path ends in the search where the rest is the shortest walk: at the goal, or where the way costs its
+        # length alone and that walk doesn't come back. Where it does, the search goes on and finds the way round.
+        back, _ = comes_back(of._replace(opened=opened), popped)
+        done = good & ((to_go[popped] <= 0.0) | ((cost[popped] > SIMPLE_FROM) & ~back))
+        ends, good = ends.at[popped].max(done), good & ~done
         edges = tables.edges[jnp.maximum(area[popped], 0)]
         links = jnp.maximum(edges, 0)
-        ends = tables.target[links]
+        heads = tables.target[links]
         length = tables.length[links]
-        wish = preference(tables.ids[ends], bot, now)
+        wish = preference(tables.ids[heads], bot, now)
         dear = step_cost(
-            length, kind=kind, factor=tables.factor[links], wish=wish, mates=mates(ends), paths=paths(ends)
+            length, kind=kind, factor=tables.factor[links], wish=wish, mates=mates(heads), paths=paths(heads)
         )
         so_far = cost[popped][:, None]
         new = so_far + jnp.where(so_far <= SIMPLE_FROM, dear, length)
-        ends, links, rest = ends.ravel(), links.ravel(), left(ends).ravel()
+        heads, links, rest = heads.ravel(), links.ravel(), left(heads).ravel()
         new = jnp.where((good[:, None] & (edges >= 0)).ravel() & jnp.isfinite(rest), new.ravel(), jnp.inf)
         # Each area keeps its cheapest way alone.
-        known = ((ends[:, None] == area[None, :]) & (cost[None, :] <= new[:, None])).any(axis=1)
+        known = ((heads[:, None] == area[None, :]) & (cost[None, :] <= new[:, None])).any(axis=1)
         rank = jnp.arange(new.shape[0])
         beaten = (new[None, :] < new[:, None]) | ((new[None, :] == new[:, None]) & (rank[None, :] < rank[:, None]))
-        known |= ((ends[:, None] == ends[None, :]) & beaten).any(axis=1)
+        known |= ((heads[:, None] == heads[None, :]) & beaten).any(axis=1)
         new = jnp.where(known, jnp.inf, new)
-        total, taken = jax.lax.top_k(-(new + rest), min(ADDS, new.shape[0]))
-        fine = jnp.isfinite(total)
+        least, taken = jax.lax.top_k(-(new + rest), min(ADDS, new.shape[0]))
+        fine = jnp.isfinite(least)
         slots = 1 + step * ADDS + jnp.arange(taken.shape[0])
-        dead |= ((area[:, None] == ends[taken][None, :]) & fine[None, :]).any(axis=1)
-        area = area.at[slots].set(jnp.where(fine, ends[taken], -1))
-        cost = cost.at[slots].set(jnp.where(fine, new[taken], jnp.inf))
-        came = came.at[slots].set(jnp.where(fine, links[taken], -1))
-        parent = parent.at[slots].set(popped[taken // edges.shape[1]])
-        to_go = to_go.at[slots].set(jnp.where(fine, rest[taken], jnp.inf))
-    # The path ends in the search where the way costs its length alone, or at the goal. The shortest walk from there
-    # must not come back to an area that a cheaper way reached: the game's search does not enter one again.
-    done = (cost > SIMPLE_FROM) | (to_go <= 0.0)
+        return _Search(
+            area=area.at[slots].set(jnp.where(fine, heads[taken], -1)),
+            cost=cost.at[slots].set(jnp.where(fine, new[taken], jnp.inf)),
+            came=came.at[slots].set(jnp.where(fine, links[taken], -1)),
+            parent=parent.at[slots].set(popped[taken // edges.shape[1]]),
+            to_go=to_go.at[slots].set(jnp.where(fine, rest[taken], jnp.inf)),
+            opened=opened,
+            dead=dead | ((area[:, None] == heads[taken][None, :]) & fine[None, :]).any(axis=1),
+            ends=ends,
+        )
+
+    found_all = jax.lax.fori_loop(0, ROUNDS, search, first)
+    area, cost, came, parent, to_go, opened, dead, ends = found_all
     # Where an area costs little more than its length the search ends before that. What is left counts as its length.
-    done = ~dead & (done | ((kind != DEFAULT) & ~opened))
+    done = ~dead & (ends | ((kind != DEFAULT) & ~opened))
     total, last = jax.lax.top_k(-jnp.where(done, cost + to_go, jnp.inf), ENDS)
-    at, back, after = area[last], jnp.zeros(ENDS, jnp.bool_), []
-    for _ in range(AFTER):
-        edge = onward(jnp.maximum(at, 0))
-        at = jnp.where((at >= 0) & (edge >= 0), tables.target[jnp.maximum(edge, 0)], -1)
-        after.append(at)
-        inside = (at[:, None] == area[None, :]) & (cost[None, :] < cost[last][:, None]) & opened[None, :]
-        back |= (inside & (at >= 0)[:, None]).any(axis=1)
+    back, after = comes_back(found_all, last)
     total = jnp.where(back, -jnp.inf, total)
     pick = jnp.argmax(total)
     found = jnp.isfinite(total[pick])
@@ -212,6 +253,6 @@ def first_edges(  # noqa: PLR0915, PLR0917 - the pieces of one search
         edge = onward(at)
         at = jnp.where(edge >= 0, tables.target[jnp.maximum(edge, 0)], at)
         plain.append(jnp.where(edge >= 0, at, -1))
-    walked = jnp.concatenate([jnp.stack(through), jnp.stack(after)[:, pick]])
+    walked = jnp.concatenate([jnp.stack(through), after[:, pick]])
     short = jnp.concatenate([jnp.full(ROUNDS, -1, jnp.int32), jnp.stack(plain)])
     return jnp.where(found, jnp.stack(way), -1).astype(jnp.int32), jnp.where(found, walked, short).astype(jnp.int32)
