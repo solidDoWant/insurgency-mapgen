@@ -33,6 +33,7 @@ from mapgen.sim.level2stage import Level2Environment
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimStage, SimZone, visibility_matrix
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.settings import GameSettings
+from mapgen.sim.sidebyside import play_alone
 from mapgen.sim.sight import SightError
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.parity_world import move_to_area
@@ -296,7 +297,7 @@ def _level2_rollout(sim: SimMap, tmp_path: Path) -> object:
         level2_rounds=1,
     )
     stage = Level2Environment(config, tmp_path, 0)
-    return stage._episode(sim, "attack", 1, stage.start(None), 0, 0)
+    return play_alone(stage._episode(sim, "attack", 1, stage.start(None), 0, 0))
 
 
 def _no_policy(_env: Level1Env, _task: Task) -> Any:

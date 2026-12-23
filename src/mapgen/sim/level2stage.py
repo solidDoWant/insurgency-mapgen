@@ -91,6 +91,7 @@ from mapgen.sim.level2policy import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
+from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
 from mapgen.sim.sight import require_walls
 from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
 from mapgen.sim.soundreport import SOUND_SLOTS
@@ -410,6 +411,9 @@ def lower_levels(config: TrainConfig) -> LowerLevels | None:
     return None if lower == LowerLevels() else lower
 
 
+# The guns and kits of an environment's kit tables, at least. With 16 rounds, 6 attackers and 24 defenders, 12 seeds
+# drew up to 2677 guns and 1312 kits.
+KIT_ROWS: Final = (4096, 2048)
 PROGRESS_SECONDS = 30.0
 _WORKER: Level2Environment | None = None
 
@@ -426,7 +430,7 @@ def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
 def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | None, dict[str, float]]:
     assert _WORKER is not None
     state, step, i, spirit = job
-    return _WORKER._rollout(state, step, i, spirit)
+    return play_alone(_WORKER._rollout(state, step, i, spirit))
 
 
 # The arrays of a rollout with an axis of bots, the second one.
@@ -460,7 +464,7 @@ def _play(  # noqa: PLR0917
     spirit: float,
     limit: float,
     lam: float = 0.95,
-) -> _Rollout:
+) -> Playing[_Rollout]:
     """One rollout of the learner's side of `env` against `opponent` (a commander policy of the other side)."""
     side = env.config.learner
     team: list[np.ndarray[Any, Any]] = []
@@ -470,7 +474,7 @@ def _play(  # noqa: PLR0917
     began = env.time
     while not env.done and env.time < limit - 1e-6:
         calls = len(recorder.calls)
-        env.step(recorder, opponent)
+        yield from env.playing(recorder, opponent)
         credit = env.spirit_credit(spirit, side)
         kits_at += [len(each_second)] * (len(recorder.kit_calls) - len(kits_at))
         each_second.append(credit)
@@ -577,6 +581,8 @@ class Level2Environment:
             defender_range=config.level2_defender_range,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
+            # Environments with tables of one size can play in one loop.
+            kit_rows=KIT_ROWS,
             **switches,
             lower=lower,
         )
@@ -710,7 +716,7 @@ class Level2Environment:
 
     def _episode(  # noqa: PLR0917
         self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
-    ) -> tuple[Level2Env, Any]:
+    ) -> Playing[tuple[Level2Env, Any]]:
         """The environment of one rollout (a fresh round, or `MID_SHARE` of the time a scripted round of the
         training map, saved some seconds in) and the opponent's commander (none for the benchmark defenders)."""
         other: Side = "defend" if side == "attack" else "attack"
@@ -726,16 +732,13 @@ class Level2Environment:
             stock_settings="drawn",
         )
         require_walls(sim)
-        probe = Level2Env(sim, config, seed)
+        env = Level2Env(sim, config, seed)
         limit = float(self.env.time_limit or 0.0)
-        env = probe
         if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
-            scripted = scripted_of(side, probe.sim_map, probe.tables)
-            foe = None if alone else scripted_of(other, probe.sim_map, probe.tables)
-            while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
-                probe.step(scripted, foe)
-            # A round over a learned level 1 has no saved state, so it plays on where it is.
-            env = probe if probe.level1 is not None else Level2Env.from_state(sim, config, probe.save())
+            scripted = scripted_of(side, env.sim_map, env.tables)
+            foe = None if alone else scripted_of(other, env.sim_map, env.tables)
+            while env.time < min(start_time(seed, limit), limit) - 1e-6 and not env.done:
+                yield from env.playing(scripted, foe)
         if alone:
             return env, None
         if kind == "model":
@@ -749,7 +752,7 @@ class Level2Environment:
 
     def _rollout(
         self, state: _State, step: int, i: int, spirit: float
-    ) -> tuple[dict[str, Any] | None, dict[str, float]]:
+    ) -> Playing[tuple[dict[str, Any] | None, dict[str, float]]]:
         """Episode `i` of an iteration: its training rows (none for an episode with no decision) and its outcomes.
         Everything it draws comes from the seed, the step and `i`, so where it is played does not change it."""
         c = self.config
@@ -760,9 +763,9 @@ class Level2Environment:
         sim = train[names[(step * c.rollout_episodes + i) % len(names)]]
         side: Side = SIDES[i % 2]
         seed = c.seed * 100_003 + step * 997 + i
-        env, opponent = self._episode(sim, side, seed, state, step, i)
+        env, opponent = yield from self._episode(sim, side, seed, state, step, i)
         recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True, env.shop)
-        roll = _play(env, recorder, opponent, spirit, limit, c.gae_lambda)
+        roll = yield from _play(env, recorder, opponent, spirit, limit, c.gae_lambda)
         roll.outcomes["side"] = float(side == "defend")
         if not len(roll.seconds):
             return None, roll.outcomes
@@ -799,26 +802,27 @@ class Level2Environment:
     def _rollouts(
         self, state: _State, step: int, spirit: float
     ) -> list[tuple[dict[str, Any] | None, dict[str, float]]]:
-        """Every episode of the iteration, in episode order: in this process, or across `rollout_workers` worker
-        processes, each holding its own copy of this stage and sent the parameters with each episode. A progress
-        line prints every `PROGRESS_SECONDS`."""
+        """Every episode of the iteration, in episode order: in this process, where those on one map play side by side
+        in groups of `level2_group_size`, or across `rollout_workers` worker processes, each holding its own copy of
+        this stage and sent the parameters with each episode. A progress line prints every `PROGRESS_SECONDS`."""
         count = self.config.rollout_episodes
         began = last = time.monotonic()
         out: list[tuple[dict[str, Any] | None, dict[str, float]]] = []
 
-        def progress() -> None:
+        def progress(ended: int) -> None:
             nonlocal last
             now = time.monotonic()
             if now - last >= PROGRESS_SECONDS:
                 last = now
-                print(
-                    f"[{self.stage.name}] step {step + 1}: {len(out)}/{count} episodes, {now - began:.0f}s", flush=True
-                )
+                print(f"[{self.stage.name}] step {step + 1}: {ended}/{count} episodes, {now - began:.0f}s", flush=True)
 
         if min(self.config.rollout_workers, count) <= 1:
-            for i in range(count):
-                out.append(self._rollout(state, step, i, spirit))
-                progress()
+            plays = [self._rollout(state, step, i, spirit) for i in range(count)]
+            if self.config.level2_group_size > 1:
+                return play_side_by_side(plays, self.config.level2_group_size, progress)
+            for playing in plays:
+                out.append(play_alone(playing))
+                progress(len(out))
             return out
         if self._pool is None:
             # Not forked: a process forked after JAX has run can hang in its thread pool.
@@ -832,7 +836,7 @@ class Level2Environment:
         while len(out) < count:
             with contextlib.suppress(multiprocessing.TimeoutError):
                 out.append(pending.next(timeout=PROGRESS_SECONDS))
-            progress()
+            progress(len(out))
         return out
 
     def step(self, state: _State, step: int) -> _State:

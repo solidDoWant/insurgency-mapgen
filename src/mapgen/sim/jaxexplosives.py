@@ -125,6 +125,7 @@ from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times, kit_rounds
+from mapgen.sim.mapshare import shared_arrays
 from mapgen.sim.sightfield import RISE
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
@@ -280,7 +281,14 @@ class JaxExplosives(ExplosiveSettings):
             column_of = np.full(areas, len(targets))
             column_of[targets] = np.arange(len(targets))
 
-        def both(read: Any, dtype: Any) -> Any:
+        def both(name: str, read: Any, dtype: Any) -> Any:
+            # Batches side by side on one map hold one copy of its table.
+            stances = [t for t in (standing, prone) if t is not None]
+            sources = [a for t in stances for a in (t.valid, t.landing, t.air, t.cook, t.flight)]
+            key = (name, batch.size(areas), targets is None, prone is None)
+            return shared_arrays(sources, key, lambda: built(read, dtype))
+
+        def built(read: Any, dtype: Any) -> Any:
             tables = [np.asarray(read(t)) for t in (standing, lying)]
             if targets is not None:
                 tables = [np.pad(t, [(0, 0), (0, 1), *[(0, 0)] * (t.ndim - 2)]) for t in tables]
@@ -293,13 +301,13 @@ class JaxExplosives(ExplosiveSettings):
         def press(t: Any) -> Any:
             return press_seconds(np.arange(len(ENTITIES)), np.zeros(len(ENTITIES), np.int64), t.cook)
 
-        self._land_valid = both(lambda t: t.valid, bool)
+        self._land_valid = both("valid", lambda t: t.valid, bool)
         self._throw_reach: dict[int, np.ndarray[Any, Any]] = {}
-        self._land_point = both(lambda t: t.landing, jnp.float32)
+        self._land_point = both("landing", lambda t: t.landing, jnp.float32)
         self._land_gravity = jnp.asarray(GRAVITIES, jnp.float32)
-        self._land_air = both(lambda t: t.air, jnp.float32)
-        self._land_release = both(lambda t: np.round(press(t) / TICK), jnp.int32)
-        self._land_blast = both(lambda t: np.round((press(t) + t.flight) / TICK), jnp.int32)
+        self._land_air = both("air", lambda t: t.air, jnp.float32)
+        self._land_release = both("release", lambda t: np.round(press(t) / TICK), jnp.int32)
+        self._land_blast = both("blast", lambda t: np.round((press(t) + t.flight) / TICK), jnp.int32)
         # The column of each kind; a launcher round does not read the table.
         names = list(ENTITIES)
         column = {**{k: names.index(k) for k in names}, "fire": names.index("molotov"), "launcher": 0}

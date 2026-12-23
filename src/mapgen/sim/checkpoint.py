@@ -185,6 +185,16 @@ class CheckpointRules:
             theirs = at_points(self.sim_map, self._bm2_points(index, stage.objective)) or theirs
         return ours, theirs
 
+    def most_places(self, attackers: int, defenders: int) -> int:
+        """The most places that a side has on any stage, with `bm2_respawn` on or off. Tables of this width have one
+        shape for rounds with either setting."""
+        most = 1
+        for i, stage in enumerate(self.stages):
+            points = [] if stage.objective is None else self._bm2_points(i, stage.objective)
+            most = max(most, len(points), *map(len, self.respawn_places(i, attackers, defenders)))
+            most = max(most, len(zone_places(self.sim_map, stage.defender_spawn, defenders)))
+        return most
+
     @property
     def time_limit(self) -> float:
         """The batch time limit that matches the settings: the longest round the round clock allows."""
