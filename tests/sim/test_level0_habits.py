@@ -40,14 +40,16 @@ def test_each_episode_draws_every_knob_and_leaves_the_older_draws_as_they_were()
     assert np.array_equal(np.asarray(obs.knobs), np.asarray(before.knobs))
     assert np.array_equal(np.asarray(obs.position), np.asarray(before.position))
     unchanged = np.asarray(before.skill)[:, [level0io.SKILLS.index(name) for name in SKILL_RANGES]]
-    assert (unchanged == np.float32([DEFAULT_KNOBS.turn_rate, 1.0, 1.0, 1.0])).all()
+    assert (unchanged == np.asarray([DEFAULT_KNOBS.turn_rate, 1.0, 1.0, 1.0], np.float32)).all()
     assert (np.asarray(state.motors.turn_rate)[:, TARGET] == np.asarray(plain.motors.turn_rate)[:, TARGET]).all()
 
 
 def test_the_network_reads_its_knobs_in_its_own_trainer_as_under_level_1() -> None:
     state, obs = _reset(DRAWN)
     trained = np.asarray(trainer.features(obs, False))
-    own = _hook_input(state, obs)._replace(skill=level0io.skill_input(_learner(state), state.habits))
+    own = _hook_input(state, obs)._replace(
+        skill=level0io.skill_input(_learner(state), state.habits), fire_mode=obs.fire_mode
+    )
     hooked = np.asarray(level0io.level0_features(_bot(own, 3), _bot(obs.order, 3)))
     assert trained[3].tobytes() == hooked.tobytes()
     other = obs._replace(skill=obs.skill * 1.5)

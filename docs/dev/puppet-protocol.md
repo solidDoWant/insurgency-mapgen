@@ -346,10 +346,11 @@ After each line, the plugin starts a new 10-second window. All values are 0 when
 
 ## Request
 
-The plugin sends this document. `schema_version` is the version of the wire format (now 1). It is not the version of `mapgen.sim.policy`.
+The plugin sends this document. `schema_version` is the version of the wire format (now 2). It is not the version of `mapgen.sim.policy`. The brain refuses a request of another version with status 400, and its answer says that the plugin and the brain are from different versions. The plugin refuses an answer of another version and logs `schema_version`. Version 2 added `skill`.
 
 ```text
-{"schema_version": 1, "team": 2, "time": 12.3,
+{"schema_version": 2, "team": 2, "time": 12.3,
+ "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
   "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
@@ -370,6 +371,8 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
 
+`skill` holds the skill knobs that the plugin itself plays, one value for all puppets: the values of its settings `mapgen_puppet_reaction_time`, `mapgen_puppet_tracking_lag` and `mapgen_puppet_turn_rate`. A level-0 network reads the knobs of its bot (`mapgen.sim.level0io.Level0Input.skill`), so it must get the values that really hold. The brain plays the aim spread and the habits, so they are not in the request. A request without `skill`, or with another set of names, is refused with status 400.
+
 The request has a `charge` field when a charge is planted at the active cache and did not go off yet. Otherwise the field is `null` or not there. It holds the `position` of the cache and the `radius` of the blast in units, for example `"charge": {"position": [x, y, z], "radius": 600.0}`. In charge-only mode, the director plugin plants the charge with a fuse (see `images/builder/sourcemod/README.md`). It tells `mapgen_puppet` through the global forward `MapgenDirector_OnChargePlanted`. The plugin sends `charge` until the cache is destroyed, the round restarts, or 2 game seconds after the fuse ends. A `charge` that is not an object, or that has no 3 numbers for `position` or no positive `radius`, is refused with status 400.
 
 The request has a `doors` list with the state of each door and window the plugin reports. Each item has `state` and a name for the entity: `hammerid` (the entity's `hammerid` key) or, for an entity that has none, `lump` (its index in the BSP entity lump; the plugin knows it from the `door_map` below). `state` is `closed`, `opening`, `open`, `closing` or `broken`. A window is `closed` until it is `broken`. The list is not there when nothing is reported. The brain keeps the last state of each entity for the round, and a window that was `broken` stays broken. An entity that the brain does not know is ignored. At each round start the plugin collects every `prop_door_rotating`, `func_door`, `func_door_rotating`, `func_breakable` and `func_breakable_surf`, the door and window classes that the brain keeps. Each request then carries the state of each of them that has a name. The plugin reads a door's state from `m_toggle_state` (`func_door`, `func_door_rotating`) or `m_eDoorState` (`prop_door_rotating`). A `prop_door_rotating` that stopped part open is `open`. A `func_breakable` is `broken` when the game removed it, and a `func_breakable_surf` is `broken` when `m_bIsBroken` is set. An item with no name, or with another state, is refused with status 400. The brain decides from these states when to press use and when to wait. The plugin only reports them and carries out the press.
@@ -381,7 +384,7 @@ Times are game seconds since the start of the round.
 The brain sends this document:
 
 ```text
-{"schema_version": 1,
+{"schema_version": 2,
  "commands": [{"player": 12, "move": {"point": [x, y, z]}, "stance": "stand",
    "aim": {"agent": 4}, "fire": true}]}
 ```

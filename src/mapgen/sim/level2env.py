@@ -487,6 +487,17 @@ class Episode:
     knobs: CommanderKnobs
     # The strength of low light in every round (`Darkness`). None, which training gives: each round draws its own.
     low_light: float | None = EXAM_LOW_LIGHT
+    # The knobs of each agent, in the order of `skill`, set by hand. None: those of its `skill` (`knobs_at`). The
+    # commander sees `skill` in both cases.
+    bot_knobs: tuple[Level0Knobs, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.bot_knobs is not None and len(self.bot_knobs) != len(self.skill):
+            raise Level2EnvError(f"bot_knobs needs {len(self.skill)} bots, not {len(self.bot_knobs)}")
+
+    def knobs_of_bots(self) -> tuple[Level0Knobs, ...]:
+        """The skill knobs that each agent plays with."""
+        return tuple(knobs_at(s) for s in self.skill) if self.bot_knobs is None else self.bot_knobs
 
     def settings_vector(self) -> list[float]:
         return [float(getattr(self.settings, name)) for name in SETTING_NAMES]
@@ -1453,7 +1464,7 @@ class Level2Env:
             rounds=config.rounds,
             seed=self.seed,
             first_round=first_round,
-            knobs=[knobs_at(s) for s in self.episode.skill],
+            knobs=self.episode.knobs_of_bots(),
             explosive_tables=explosive_tables,
             hull_field=hull_field,
         )
@@ -1878,7 +1889,7 @@ class Level2Env:
         """How each bot aims and turns, by its skill. The game's own bots, which come last, have settings of their own
         (`mapgen.sim.jaxstock`)."""
         stock = self.config.defenders if self.config.stock_defenders else 0
-        return tuple(knobs_at(skill) for skill in self.episode.skill[: len(self.episode.skill) - stock])
+        return self.episode.knobs_of_bots()[: len(self.episode.skill) - stock]
 
     def _motor(self, hull_field: HullField | None) -> Level0Hook:
         """The policies of both teams, with every bot moved by the motor: the commanded bots under the learned level 0

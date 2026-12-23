@@ -48,9 +48,8 @@ def at(name: str, skill: float, low: float, high: float) -> float:
         return 1.0
     if name not in HABITS or not low <= 1.0 <= high:
         return worst * (1.0 - skill) + best * skill
-    if skill < 0.5:
-        return 1.0 + (worst - 1.0) * (1.0 - 2.0 * skill)
-    return 1.0 + (best - 1.0) * (2.0 * skill - 1.0)
+    end, share = (worst, 1.0 - 2.0 * skill) if skill < 0.5 else (best, 2.0 * skill - 1.0)
+    return (1.0 - share) + end * share
 
 
 def matrix(knobs: Sequence[Level0Knobs], agents: int, stock: Any = None) -> np.ndarray[Any, Any]:

@@ -499,12 +499,12 @@ rows:
   - id: aim.bot_skill
     rule: A bot has a skill, which sets its reaction time, aim error, tracking lag and turn speed together.
     source: model_choice
-    value: "From the worst end (skill 0) to the best end (1) of `KNOB_RANGES`: reaction time 0.6 to 0.15 s, aim spread 2 to 1 degrees, tracking lag 0.3 to 0 s, turn speed 180 to 600 degrees/s. With the measured limits of people off, the aim spread is 4 to 0.5 degrees and the best turn speed 540. Training of level 1 draws each knob of each bot on its own. Level 2 draws a skill of 0, 0.5 or 1 for each bot of both teams, or one for a team, and its commander sees it. The exams of both levels play fixed skills. The game's own bots have settings of their own."
+    value: "From the worst end (skill 0) to the best end (1) of `KNOB_RANGES`: reaction time 0.6 to 0.15 s, aim spread 2 to 1 degrees, tracking lag 0.3 to 0 s, turn speed 180 to 600 degrees/s. With the measured limits of people off, the aim spread is 4 to 0.5 degrees and the best turn speed 540. Training of level 1 draws each knob of each bot on its own. Level 2 draws a skill of 0, 0.5 or 1 for each bot of both teams, or one for a team, and its commander sees it. The exams of both levels play fixed skills. The game's own bots have settings of their own. The skill also sets nine habits (`mapgen.sim.habits.RANGES`), which are factors on the rules they name. From the worst end over 1 at skill 0.5 to the best end: `place_error` 2 to 0.5, `poor_light` 1.6 to 0.4, `misread` 1.6 to 0.4, `fire_memory` 0.4 to 1.6, `callouts` 0.4 to 1.6, `callout_delay` 1.6 to 0.4, `notice` 0.4 to 1.6, `map_look` 2 to 0.5, `ammo_error` 3 to 0.3. A tenth, `map_period`, is a trade-off: training draws it from 0.4 to 3 and a skill leaves it at 1. Nobody has measured these ten ranges. Level 0 trains with the turn speed, `poor_light`, `misread` and `ammo_error` drawn too, and its network reads them."
     implemented_at: [mapgen.sim.level1env.knobs_at]
     engine_check: none
     parity_case: bot_skill
     used_by: [level1, level2]
-    owner: "#4911: decision 73 (`docs/design/phase-4.md`, Part 10 item 10)"
+    owner: "#4911: decision 73 (`docs/design/phase-4.md`, Part 10 item 10); signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: aim.tracking_lag
     rule: A bot aims at where a moving target was a short time ago.
     source: human_trace
@@ -523,7 +523,7 @@ rows:
     engine_check: none
     parity_case: areas_seen
     used_by: [level1, level2]
-    owner: "#4422"
+    owner: "#4422; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: sight.walls
     rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
     source: model_choice
@@ -578,7 +578,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4270"
+    owner: "#4270; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: sight.plants
     rule: A plant hides a player from the game's own bots at 250 units or more, and from our bots by the depth of the line in it. Players and bullets pass it.
     source: engine
@@ -600,7 +600,7 @@ rows:
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: model_choice
-    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. At level 1 the error of one viewer and enemy turns into a new one over 2 s, so more looks do not average it away. A recorded round has the aim of a player, not the place in mind. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. At level 1 the error of one viewer and enemy turns into a new one over 2 s, so more looks do not average it away. A recorded round has the aim of a player, not the place in mind. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping. The knob `place_error` of a bot is a factor (0.5 to 2) on this error, and on that of what it hears and of the places it tells. The range is not measured."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
     parity_case: none
@@ -610,7 +610,7 @@ rows:
   - id: sight.enemy_memory
     rule: A bot remembers where it last saw an enemy with the age of that sighting. The commander of level 2 forgets it after a time.
     source: model_choice
-    value: "Level 2 forgets a sighting after 30 s. Level 1 keeps the last one of each enemy for the whole round, with its age as an input, also after that enemy died and came back."
+    value: "Level 2 forgets a sighting after 30 s. Level 1 keeps the last one of each enemy for the whole round, with its age as an input, also after that enemy died and came back. The time at level 2 is the commander's knob `history`: 5 to 60 s, 30 by default. That range is not measured."
     implemented_at: [mapgen.sim.sightings.KNOWN_ENEMY_MAX_AGE]
     engine_check: none
     parity_case: none
@@ -656,7 +656,7 @@ rows:
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. The game's own bots do not see worse in the dark, but aim worse (row `stock_bot.aim`).
     source: placeholder
-    value: "Not measured. Full light at level 300. In total darkness a 0.5 miss chance and, with `position_noise` on, 20 units of position error, both times the round's strength: training draws it from 0 to 1 for each round, an exam plays 0.5. Level 0 has no position error, and no lights yet. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). At level 1 the same chance holds for a lying grenade, a charge and a dropped item in the area's light. There only the viewer's own flashlight adds light. Not for a fire, a round in flight or its impact: they make their own light. On by default (`low_light`); a map where no area has light plays without. All 13 stock maps have light data (`mapgen.sim.lighting`: lights, sun and sky, without bounced light and texture lights, so rooms can be too dark). The recorded rounds give no value for the strength and do not show that darkness has no effect. A fit over 13,140 sightings gives a factor of 1.07 (95% range 0.95 to 1.18) on the rate of first shots in total darkness against full light, and the middle sideways miss is 24.4 units against 24.3. But that light is the level of the nav area nearest to the enemy, which hardly says how dark a place looks: a flashlight is on in 19% of the sightings in the darkest areas and in 13% in full light. How many sightings were in the dark is not counted."
+    value: "Not measured. Full light at level 300. In total darkness a 0.5 miss chance and, with `position_noise` on, 20 units of position error, both times the round's strength: training draws it from 0 to 1 for each round, an exam plays 0.5. Level 0 has no position error, and no lights yet. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). At level 1 the same chance holds for a lying grenade, a charge and a dropped item in the area's light. There only the viewer's own flashlight adds light. Not for a fire, a round in flight or its impact: they make their own light. On by default (`low_light`); a map where no area has light plays without. All 13 stock maps have light data (`mapgen.sim.lighting`: lights, sun and sky, without bounced light and texture lights, so rooms can be too dark). The recorded rounds give no value for the strength and do not show that darkness has no effect. A fit over 13,140 sightings gives a factor of 1.07 (95% range 0.95 to 1.18) on the rate of first shots in total darkness against full light, and the middle sideways miss is 24.4 units against 24.3. But that light is the level of the nav area nearest to the enemy, which hardly says how dark a place looks: a flashlight is on in 19% of the sightings in the darkest areas and in 13% in full light. How many sightings were in the dark is not counted. The knob `poor_light` of a bot is a factor (0.4 to 1.6) on what darkness and glare take from it. The chance to miss stays at most 1. The range is not measured."
     implemented_at: [mapgen.sim.settings.Darkness]
     engine_check: none
     parity_case: sight_in_darkness
@@ -680,7 +680,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4506"
+    owner: "#4506; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: gun.laser
     rule: "A laser sight changes no bullet. It only shows its user."
     source: engine
@@ -828,7 +828,7 @@ rows:
     engine_check: none
     parity_case: tall_wall
     used_by: [level0, level1, level2]
-    owner: "#4420"
+    owner: "#4420; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: collision.clip
     rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
     source: measured
@@ -846,7 +846,7 @@ rows:
     engine_check: none
     parity_case: floor_with_gaps
     used_by: [level0, level1, level2]
-    owner: "#4419"
+    owner: "#4419; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: collision.inferred_links
     rule: A player walks between two nav areas that touch, even if the nav mesh has no connection there. The game's own bots walk only the connections of the nav mesh.
     source: model_choice
@@ -855,7 +855,7 @@ rows:
     engine_check: none
     parity_case: inferred_link
     used_by: [level0, level1, level2]
-    owner: "#4417"
+    owner: "#4417; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: collision.route_links
     rule: A bot's route takes only the links between nav areas that a standing player walks.
     source: model_choice
@@ -1043,7 +1043,7 @@ rows:
   - id: latency.order
     rule: An order of level 1 reaches level 0 after a delay.
     source: placeholder
-    value: "0.0625 s on average, which is four ticks of the 64 Hz server: the delay of a benchmark with levels 1 and 2 on a second thread. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds. A bot acts in steps of 0.1 s, so each bot waits none or one step for all its orders of a round, drawn so that the mean is the delay. The scripted bots of levels 1 and 2 wait the same way, and so does a changed order in level 0's training. The live level 0 has no decision noise, so levels 1 and 2 play none: 0 is inside the range that level 0 trains with."
+    value: "0.0625 s on average, which is four ticks of the 64 Hz server: the delay of a benchmark with levels 1 and 2 on a second thread. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds. A bot acts in steps of 0.1 s, so each bot waits none or one step for all its orders of a round, drawn so that the mean is the delay. The scripted bots of levels 1 and 2 wait the same way, and so does a changed order in level 0's training. The live level 0 has no decision noise, so levels 1 and 2 play none: 0 is inside the range that level 0 trains with. It is a delay of our own runtime, not a limit of a person, so it is no skill knob."
     implemented_at: [mapgen.sim.level0hook.waits_less]
     engine_check: none
     parity_case: order_wait
@@ -1098,7 +1098,7 @@ rows:
   - id: perception.callout_habits
     rule: "A teammate's sighting is not always called out, a call takes a varying time, and a marked place is not exact."
     source: model_choice
-    value: "Not measured: a recorded round has no voice or radio events. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. The same callout fills the enemy slots of the teammates: a missed one fills none, and a late one fills them when it arrives, with the time and place of the look. `team.mark_noise` 128 units on each coordinate, for a marked place and for the places of a callout. All places that one sighting tells are off by the same error, and `enemy_uncertainty` holds its size. A chance of 1 with a jitter of 0 gives the exact channel."
+    value: "Not measured: a recorded round has no voice or radio events. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. The same callout fills the enemy slots of the teammates: a missed one fills none, and a late one fills them when it arrives, with the time and place of the look. `team.mark_noise` 128 units on each coordinate, for a marked place and for the places of a callout. All places that one sighting tells are off by the same error, and `enemy_uncertainty` holds its size. A chance of 1 with a jitter of 0 gives the exact channel. The knob `callouts` of a bot is a factor (0.4 to 1.6) on the chance that it calls or marks, at most 1, and `callout_delay` (0.4 to 1.6) on the time. The ranges are not measured."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
@@ -1107,7 +1107,7 @@ rows:
   - id: perception.team_channels
     rule: "A player learns of teammates only through channels: it sees them, hears them, or looks at the tactical map. Each channel has its own refresh, delay and noise. The newest place counts, and it stays with its age until the next."
     source: placeholder
-    value: "A teammate in sight (the test for enemies in sight) gives its place and velocity now, with the error of a seen enemy. Out of sight, its last callout counts, or the row `perception.tactical_map`. The area rows mark the same places. The other values are in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. A recorded round has no HUD or marker events. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
+    value: "A teammate in sight (the test for enemies in sight) gives its place and velocity now, with the error of a seen enemy. Out of sight, its last callout counts, or the row `perception.tactical_map`. The area rows mark the same places. The other values are in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. A recorded round has no HUD or marker events. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping. The knob `notice` of a bot is a factor (0.4 to 1.6) on the chance to notice an event of an enemy, at most 1. The range is not measured. That every living player calls out its own place every 2 s, on one clock for all, is a rule of our model of voice chat. It is a default that nobody measured, and no knob changes it."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none
@@ -1116,12 +1116,12 @@ rows:
   - id: perception.seen_impacts
     rule: "A player sees a bullet hit something in front of it, also right beside it."
     source: model_choice
-    value: "The last 4 impacts of the last 5 s, each with its age, kind and place, never the shooter. An impact is seen inside a view of 90 degrees, when walls, the eye line and smoke leave the line to it open. `position_noise` gives the error of the place and the time. At levels 1 and 2 a round still lands on its target, also when it misses."
+    value: "The last 4 impacts of the last 5 s, each with its age, kind and place, never the shooter. An impact is seen inside a view of 90 degrees, when walls, the eye line and smoke leave the line to it open. `position_noise` gives the error of the place and the time. At levels 1 and 2 a round still lands on its target, also when it misses. The knob `fire_memory` of a bot is a factor (0.4 to 1.6) on the 5 s, also for heard shots and landings, and below 1 on the number of rows. The range is not measured."
     implemented_at: [mapgen.sim.fireperception.observe_fire]
     engine_check: none
     parity_case: seen_impacts
     used_by: [level1, level2]
-    owner: "#4272: where a missed round ends"
+    owner: "#4272: where a missed round ends; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: perception.tracers
     rule: "Some rounds of some ammunition draw a line that others see. All other rounds draw none."
     source: engine
@@ -1152,12 +1152,12 @@ rows:
   - id: perception.map_look
     rule: "A player looks at the tactical map now and then, and a look takes time."
     source: placeholder
-    value: "A look every 10 s (`team.map_period`) that takes 1 s (`team.map_look`). Both are guesses, not measured: a recorded round does not show when a player opens the map."
+    value: "A look every 10 s (`team.map_period`) that takes 1 s (`team.map_look`). Both are guesses, not measured: a recorded round does not show when a player opens the map. The knobs `map_period` (0.4 to 3) and `map_look` (0.5 to 2) of a bot are factors on them. The ranges are not measured."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4551"
+    owner: "#4551; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick. Each of them lands on its own, with its own spread and pellets."
     source: engine
@@ -1288,7 +1288,7 @@ rows:
   - id: w12.ammo_count_noise
     rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count. The estimate is never below 0."
     source: placeholder
-    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0."
+    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0. The knob `ammo_error` of a bot is a factor (0.3 to 3) on the error. The range is not measured."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
     parity_case: ammo_count_after_reload
@@ -1375,7 +1375,7 @@ rows:
     engine_check: tests/sim/test_weapon_range_and_throw_wait.py::test_a_throw_ordered_right_after_a_sprint_leaves_only_after_the_wait
     parity_case: none
     used_by: [level0]
-    owner: "#4024"
+    owner: "#4024; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: w22.reload_to_fire_gap
     rule: "After a magazine is in, the gun fires only once the reload animation ends: a gap after the reload, whether or not the trigger is held."
     source: derived
@@ -1557,7 +1557,7 @@ rows:
     engine_check: none
     parity_case: round_after_the_move
     used_by: [level0, level1, level2]
-    owner: "#4310"
+    owner: "#4310; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: kill.credit
     rule: "The player whose round takes the last health of a player gets the kill."
     source: engine
@@ -1832,7 +1832,7 @@ rows:
   - id: w42.armour_misread
     rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
     source: placeholder
-    value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears."
+    value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears. The knob `misread` of a bot is a factor (0.4 to 1.6) on the chance. The range is not measured."
     implemented_at: [mapgen.sim.level0loadout.misread_shift]
     engine_check: none
     parity_case: armour_misread
@@ -1842,13 +1842,13 @@ rows:
   - id: w42.weapon_misread
     rule: "A player reads an enemy's weapon wrongly with a chance that grows with range."
     source: model_choice
-    value: "skill knob `w42.weapon_misread`: the curve of `w42.armour_misread`, because no measurement exists. A wrong read is a primary of the stock class kits of another weapon class, each with the same chance. The read is drawn once for each sighting and stays while the enemy stays in sight. Level 0 reads no enemy weapon."
+    value: "skill knob `w42.weapon_misread`: the curve of `w42.armour_misread`, because no measurement exists. A wrong read is a primary of the stock class kits of another weapon class, each with the same chance. The read is drawn once for each sighting and stays while the enemy stays in sight. Level 0 reads no enemy weapon. The knob `misread` is a factor on it too."
     implemented_at: [mapgen.sim.level1glances.EnemyGlances]
     engine_check: none
     parity_case: none
     used_by: [level1]
     switch: {level1: kit_stats}
-    owner: "#4029"
+    owner: "#4029; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: w43.explosive_counts
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: theater
@@ -2002,7 +2002,7 @@ rows:
     parity_case: unguarded
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
-    owner: "#3916"
+    owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: c4.hold
     rule: "A bot in training does not set its charge off while the blast would reach it."
     source: model_choice
@@ -2012,7 +2012,7 @@ rows:
     parity_case: charge_hold
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
-    owner: "#3916"
+    owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: c4.plant
     rule: "An attacker can plant a C4 on a surface close in front of the eye."
     source: engine
@@ -2059,7 +2059,7 @@ rows:
     engine_check: none
     parity_case: not_modelled
     used_by: [level0]
-    owner: "#4505: left out for the reason in the value. This is an agent's decision of 2026-12-22, not the owner's"
+    owner: "#4505; signed as left out by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: explosives.deafness
     rule: "A blast or a flash deafens a player for a time."
     source: engine

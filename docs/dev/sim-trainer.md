@@ -112,7 +112,7 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 | `guns`, `weapon`, `gun` | `off`, `weapon_m4a1`, none | The learner's gun (see below). `weapon` names a row of `mapgen.sim.guns.GUNS`; `gun` replaces that row (tests). |
 | `stage` | `LEVEL0_STAGE` | The feature switches: no respawns, counterattacks, objectives or teammates. |
 
-The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. An intent with no view change (the scripted aim) is held back too: the motor aims at the target as it was at the decision that the noise picked. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
+The policy sees its own knobs in `Observation.knobs` and `Observation.skill` ([Skill knobs](#skill-knobs)). Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. An intent with no view change (the scripted aim) is held back too: the motor aims at the target as it was at the decision that the noise picked. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
 
 ### The view change
 
@@ -282,6 +282,49 @@ With drawn kits, the level-1 exam plays every game with 120 supply points, what 
 - **The scripted commander** is `scripted_commander(sim_map)`. It has the same interface as a learned policy.
 
 The exam and training are not part of it yet.
+
+## Skill knobs
+
+Every bot has skill knobs. They are numbers that training draws for each bot, and the networks read them, so one model plays easy and hard. Four belong to the motor (`mapgen.sim.settings.Level0Knobs`): `reaction_time`, `aim_spread`, `tracking_lag` and `turn_rate`. The other ten are habits (`mapgen.sim.habits`). A habit is a factor on a rule, and 1 plays the rule as it is. Nobody has measured the ranges of the habits.
+
+| Habit | Range | Best end | What it scales |
+|---|---|---|---|
+| `place_error` | 0.5 to 2 | low | The error of the places that a bot sees, hears, remembers and tells. |
+| `poor_light` | 0.4 to 1.6 | low | What darkness and glare take from its sight. |
+| `misread` | 0.4 to 1.6 | low | The chance to read the armour or the weapon of an enemy wrongly. |
+| `fire_memory` | 0.4 to 1.6 | high | How long it remembers heard shots, seen impacts and landings. Below 1 it also keeps fewer of them. |
+| `callouts` | 0.4 to 1.6 | high | The chance that it calls out or marks an enemy. |
+| `callout_delay` | 0.4 to 1.6 | low | The time until its call reaches the others. |
+| `notice` | 0.4 to 1.6 | high | The chance to notice a hit, a shot or a reload of an enemy. |
+| `map_period` | 0.4 to 3 | none | The time between two looks at the tactical map. |
+| `map_look` | 0.5 to 2 | low | The time that a look takes. |
+| `ammo_error` | 0.3 to 3 | low | The error of its own count of the rounds in its gun. |
+
+No chance goes above 1. The game's own bots have 1 everywhere.
+
+- **Level 0** draws `turn_rate`, `poor_light`, `misread` and `ammo_error` beside `knob_ranges` (`Level0Config.skill_ranges`). A `Level0Config` that names none of them keeps them fixed. The trainer names all four. The network reads the motor's four knobs and these three habits, also in a run with `orders` (`level0io.Level0Input.skill`).
+- **Level 1** draws all 14 for each bot (`level1env.draw_knobs`) and reads them in `Observation.knobs`.
+- **Level 2** has one number for each bot, `skill` from 0 to 1. `level1env.knobs_at` turns it into the 14 knobs: 0 is the worst end of each range and 1 the best end. A habit is 1 at skill 0.5, and `map_period` is always 1. The commander's own memory is its knob `history` (5 to 60 s): it forgets where an enemy was seen after that time.
+- **Exams** at the settings low, mid and high play the skills 0, 0.5 and 1.
+
+The knobs are arrays among the inputs of the compiled programs. Another value compiles nothing.
+
+### Set the knobs by hand
+
+Set one skill for each bot, or give each bot its own knobs. The values of one bot do not change those of another.
+
+```python
+from dataclasses import replace
+from mapgen.sim.level1env import knobs_at
+
+bot = replace(knobs_at(0.5), misread=0.4, map_look=2.0)  # a middling bot that reads enemies well and maps slowly
+one = Level1Episode((bot,) * bots, settings)  # level 1: one entry for each bot
+two = replace(level2env.sample_episode(config, seed), skill=(0.5,) * bots, bot_knobs=(bot,) * bots)  # level 2
+```
+
+Pass the episode to the environment (`Level1Env(..., episode=one)`, `Level2Env(..., episode=two)`). At level 2 the commander still reads `skill`. Stay inside the ranges: a network has not seen other values.
+
+On a game server, the plugin plays `reaction_time`, `tracking_lag` and `turn_rate`. They are the settings `mapgen_puppet_reaction_time`, `mapgen_puppet_tracking_lag` and `mapgen_puppet_turn_rate`, one value for all puppets, and the plugin tells the brain what they are ([puppet protocol](puppet-protocol.md#request)). The brain plays `aim_spread` (`mapgen.build.puppet_level0.AimKnobs`). No server runs a learned model yet, so nothing sets the habits there. The program that will run the models has to give them.
 
 ## Regions of the stock maps
 

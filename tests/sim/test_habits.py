@@ -100,7 +100,7 @@ def test_place_error_scales_what_fire_a_bot_hears_and_sees() -> None:
     where = [np.asarray(b.seen_fire_position[0, 0]) - [1000.0, 0.0, 0.0] for b in (one, two)]
     assert where[1] == pytest.approx(2.0 * where[0], abs=1e-2)
     # The others keep their own error.
-    assert np.array_equal(np.asarray(one.seen_fire_position[2]), np.asarray(two.seen_fire_position[2]))
+    assert np.array_equal(np.asarray(one.seen_fire_position[2]), np.asarray(two.seen_fire_position[2]), equal_nan=True)
 
 
 def test_fire_memory_sets_how_long_and_how_many_shots_stay() -> None:
