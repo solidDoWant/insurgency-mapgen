@@ -111,8 +111,9 @@ def test_only_a_view_on_the_new_place_hits_a_target_that_walks(way: tuple[float,
     start = jnp.array([-APART / 2, 0.0, 0.0])
     goal = start + jnp.array([*way, 0.0]) * 80.0
     state, held = _walking(_scene()[0], start, goal), _hold()
+    # A round that hits slows the target, so the learner draws its gun and holds its fire until the step that counts.
     for _ in range(2):
-        state, _ = _step_at_new_place(state, held)
+        state, _ = _step_at_new_place(state, held._replace(fire=jnp.zeros(BATCH, jnp.bool_)))
     old = state.motors.position
     ahead, lost = _step_at_new_place(state, held)
     moved = np.asarray(jnp.linalg.norm(ahead.motors.position[:, 1] - old[:, 1], axis=1))

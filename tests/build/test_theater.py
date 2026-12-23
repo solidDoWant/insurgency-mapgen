@@ -438,6 +438,7 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
         "extra_ammo/explosive/*",
         "gear_weight",
         "gear_cost",
+        "explosive_damage_frac",
         "penetration_power_loss",
         "penetration_power_required",
         "damagehitgroups/*",
