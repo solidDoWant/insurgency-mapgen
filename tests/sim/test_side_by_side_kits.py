@@ -34,11 +34,13 @@ def _kit_round(seed: int, seconds: int) -> Playing[dict[str, Any]]:
     chosen = []
     for k in range(seconds):
         yield from env.playing(KitCommander(lead, kit_choice._policy(env, *(first if k < 2 else second))))
-        chosen.append(len(env._chosen))
+        chosen.append(np.array(env.batch.state["chosen_kit_explosives"]))
         if k == 1 + seed % 2:
             kit_choice._kill(env, 0)
-    # The tables of its guns and kits changed while it played.
-    assert chosen[-1] > chosen[0] > 0
+    # The bots chose, and chose other kits while it played: the launcher is an explosive, the gun alone is none.
+    assert np.array(env.batch.state["kit_chosen"]).any()
+    # A round that ended before the death asks nobody again, and some seeds' rounds end in their first seconds.
+    assert (chosen[-1] != chosen[0]).any() or np.all(env.batch.state["round_over"])
     saved = env.save()
     return {**saved.arrays, "meta": np.array(repr(saved.meta))}
 
