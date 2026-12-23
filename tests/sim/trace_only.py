@@ -56,9 +56,10 @@ def _zeros(aval: Any) -> Any:
 @contextlib.contextmanager
 def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
     """Inside, a call of a large jitted function returns zeros of the right shapes after JAX has traced it, and a
-    batch whose tick is one program ends its rounds after one call of it: the zeros would hold its tick and its
-    rounds where they are, so that a play until the rounds end never stops. A play that goes on all the same (a
-    batch that steps on the host, or games stepped together) fails after `CALLS` calls of one program."""
+    batch ends its rounds after a call of `frames` that was traced only (or whose tick is one program): the zeros
+    would hold its tick and its rounds where they are, so that a play until the rounds end never stops. A play that
+    goes on all the same (a batch that steps on the host, or games stepped together) fails after `CALLS` calls of one
+    program."""
     run = pjit._pjit_call_impl_python
     sizes: dict[int, tuple[Any, int]] = {}
     calls: collections.Counter[int] = collections.Counter()
@@ -81,8 +82,12 @@ def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
     frames = JaxBatch.frames
 
     def ending(batch: JaxBatch, count: int) -> Generator[int]:
-        yield from frames(batch, count)
-        if batch.one_program:
+        played = 0
+        for tick in frames(batch, count):
+            played += 1
+            yield tick
+        # A call that gave no tick was traced only: a play that counts its ticks would ask again for ever.
+        if batch.one_program or not played:
             batch.state["round_over"] = np.ones(batch.state["round_over"].shape, np.bool_)
 
     with pytest.MonkeyPatch.context() as patch:
