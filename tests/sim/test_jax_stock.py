@@ -295,7 +295,7 @@ class _Bots:
             self.state = self.state._replace(**{name: row})
 
     def forget_places(self) -> None:
-        """Empties the lists. An attacker in area 6 stands in the zone of area 5 too, so the bots begin with that one."""
+        """Empties the lists. An attacker in area 6 stands in the zone of area 5, so the bots begin with that one."""
         self.state = self.state._replace(places=jnp.full_like(self.state.places, -1))
 
     @property
