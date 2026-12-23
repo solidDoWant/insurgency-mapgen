@@ -558,7 +558,7 @@ def test_the_routes_lead_through_a_door_from_the_stage_after_its_objective_on() 
 
 
 def test_doors_that_are_not_in_the_mesh_are_no_silent_result() -> None:
-    """The five shop doors of siege once stood at the origin of the map: their boxes were empty and their doorway open."""
+    """The five shop doors of siege once stood at the origin of the map: their boxes were empty and the way open."""
     source = _source(DOOR)
     assert source.mesh is not None
     link = _door_link(source.sim)

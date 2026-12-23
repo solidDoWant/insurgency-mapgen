@@ -2,9 +2,10 @@
 
     uv run python scripts/sim/export-breakables.py --corpus CORPUS --exports FOLDER [--out FOLDER]
 
-CORPUS holds `MAP/MAP.bsp`; FOLDER holds the files of `mapgen sim export-regions`. Each `MAP.simbreaks.json` names the mesh that it belongs to by
-its digest. It is read from beside the mesh, so `--out` is only for a folder that must not be written to. A map whose doors, boards and windows do
-not fit its mesh (`breakage.faults`) gets no file, and the script ends with 1."""
+CORPUS holds `MAP/MAP.bsp`; FOLDER holds the files of `mapgen sim export-regions`. Each `MAP.simbreaks.json` names the
+mesh that it belongs to by its digest. It is read from beside the mesh, so `--out` is only for a folder that must not be
+written to. A map whose doors, boards and windows do not fit its mesh (`breakage.faults`) gets no file, and the script
+ends with 1."""
 
 from __future__ import annotations
 
