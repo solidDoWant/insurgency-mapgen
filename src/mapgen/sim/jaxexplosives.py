@@ -158,6 +158,11 @@ SMOKE_PLACES = 8
 
 # Seconds from the death of its holder until a dropped molotov reaches the ground and breaks (measured).
 DROP_SECONDS = 0.4687
+# A frag that goes off at its first contact flies as the molotov does (the same speed and gravity, and it too goes
+# off there and at a whole pane), so it reads the molotov's column of the landing table, but leaves the hand when a
+# frag does.
+_CONTACT_COLUMN: Final = list(ENTITIES).index("molotov")
+_CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[0] / TICK))
 
 # What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, or a blast did.
 NO_CHARGE, LYING, SET_OFF, HIT = range(4)
@@ -313,10 +318,6 @@ class JaxExplosives(ExplosiveSettings):
         names = list(ENTITIES)
         column = {**{k: names.index(k) for k in names}, "fire": names.index("molotov"), "launcher": 0}
         self._land_kind = jnp.asarray([column[k] for k in self.kinds], jnp.int32)
-        # A frag that goes off at its first contact flies as the molotov does (the same speed and gravity, and it too
-        # goes off there and at a whole pane), but leaves the hand when a frag does.
-        self._contact_column = column["fire"]
-        self._contact_shift = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[0] / TICK))
         rows = np.asarray([column[k] for k in self.kinds])
         self._fall = jnp.asarray(np.asarray(GRAVITIES)[rows.astype(np.int64)], jnp.float32)
         self._throw_speeds = jnp.asarray(np.stack([throw_speeds(rows, prone) for prone in (False, True)]), jnp.float32)
@@ -379,7 +380,7 @@ class JaxExplosives(ExplosiveSettings):
     def _contact_entry(self, entry: Any, impact: Any) -> Any:
         """`entry` of the landing table, for a grenade that goes off at its first contact (`impact`) in the column that
         holds its flight."""
-        return (*entry[:3], jnp.where(impact, self._contact_column, entry[3]))
+        return (*entry[:3], jnp.where(impact, _CONTACT_COLUMN, entry[3]))
 
     def _entry(
         self, batch: JaxBatch, core: State, entry: Any, impact: Any = False
@@ -388,7 +389,7 @@ class JaxExplosives(ExplosiveSettings):
         the seconds to the first touch, the ticks to the release and to the blast, and its row of `_through` while it
         meets a whole pane (-1: none). `impact` marks the frags that go off at their first contact, whose `entry` is of
         `_contact_entry`."""
-        shift = jnp.where(impact, self._contact_shift, 0)
+        shift = jnp.where(impact, _CONTACT_SHIFT, 0)
         own = (
             self._land_valid[entry],
             self._land_point[entry],
