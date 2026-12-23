@@ -521,6 +521,8 @@
   "tests/sim/test_settings_ranges.py": 14,
   "tests/sim/test_shootexam.py": 50,
   "tests/sim/test_side_by_side.py": 37,
+  "tests/sim/test_side_by_side_kits.py": 59,
+  "tests/sim/test_side_by_side_step.py": 57,
   "tests/sim/test_sight_episodes.py": 30,
   "tests/sim/test_sight_field.py": 11,
   "tests/sim/test_sight_memory_walls.py": 18,
