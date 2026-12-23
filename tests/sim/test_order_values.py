@@ -5,6 +5,9 @@ nobody gives is lost. So one table holds, for each field of the order, the value
 gives and the values that the level-0 stages draw. A value on one side only fails, unless `ONE_SIDED` names it with the
 issue that settles it; an entry that is settled fails too, so the list stays true.
 
+What the body carries out before level 0 reads the order is applied first, as in play: the launcher comes out
+(`level0launcher.carried_out`), and an order for the charge becomes an aim and a move (`level0order.with_charge`).
+
 A point can lie in the same range at both levels and still stand for something else, so what a primitive's point and a
 throw's target are is compared too. That a move point is the next area of the route in each stage is in
 `test_movement_route_orders`."""
@@ -12,7 +15,9 @@ throw's target are is compared too. That a move point is the next area of the ro
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from functools import cache
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
 
@@ -21,7 +26,17 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0hook, level0launcher, level0orderinput, level1env, level1guns, level1heads, level1utility
+from mapgen.sim import (
+    level0env,
+    level0hook,
+    level0launcher,
+    level0orderinput,
+    level1env,
+    level1guns,
+    level1heads,
+    level1utility,
+    shootstage,
+)
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.grenadeenv import GRENADES, Episode
@@ -33,21 +48,18 @@ from mapgen.sim.jaxmotor import (
     PIE_CORNER,
     idle_intents,
 )
-from mapgen.sim.level0order import Order
+from mapgen.sim.level0env import Level0Config
+from mapgen.sim.level0order import ChargePlaces, Order, with_charge
 from mapgen.sim.level0orderinput import Placed, sample_orders, speed_class, with_area_move_point
+from mapgen.sim.trainer import read_config
 from mapgen.sim.weaponlights import OWN_FIELDS
 
 Values = dict[str, set[Any]]
 HEADS, TRAINING = "level 1 only", "level 0 only"
+GATE_CONFIG: Final = Path(__file__).parents[2] / "trainer" / "config.yaml"
 SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 # (field, value, the side that has it): the issue that settles it.
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
-    # The network's features do not hold it: level 0 passes the switch on to the gun.
-    ("switch_to", True, HEADS): "#3932",
-    # Level 0 reads both as an aim and a move point (`level0order.with_charge`) and has no input for them. No stage of
-    # its own practises one to the end yet.
-    ("plant", True, HEADS): "#3916",
-    ("take_back", True, HEADS): "#3916",
 }
 # What both sides miss: no head orders it and no stage practises it. (field, value): the issue.
 NEITHER: Final = {("has_pickup", True): "#3957"}
@@ -95,8 +107,6 @@ def _values(orders: Order) -> Values:
                 "prone",
                 "bipod",
                 "detonate",
-                "plant",
-                "take_back",
                 "sights",
             )
         },
@@ -158,6 +168,35 @@ def _open_observation() -> Any:
     )
 
 
+def _charge_places(near: bool = False) -> ChargePlaces:
+    """A bot that can plant and whose charge lies, with both places out of the hand's reach or in it."""
+    there = jnp.asarray([[0.0, 0.0, 0.0] if near else [500.0, 0.0, 0.0]], jnp.float32)
+    yes = jnp.ones(1, jnp.bool_)
+    return ChargePlaces(jnp.zeros((1, 3)), jnp.zeros((1, 3)), yes, there, yes, there)
+
+
+def _switch_is_ordered() -> bool:
+    """Whether the stages that train a switch order, at the gate run's `weapon_draw`, give some episode one."""
+    gate = read_config(GATE_CONFIG)
+    config = Level0Config(
+        batch=64,
+        orders=True,
+        guns="full",
+        weapon_draw=gate.weapon_draw,
+        episode_loadout=gate.episode_loadout,
+        target_health=gate.episode_loadout,
+    )
+    config = replace(config, switch_share=shootstage.switch_share(config))
+    state = level0env.reset(jax.random.key(0), config)[0]
+    if state.switch_times is None:
+        return False
+    for at in state.switch_times.T:  # the switch, and the switch back
+        its_time = state._replace(time=jnp.where(jnp.isfinite(at), at, -1.0))
+        if bool(jnp.any(jax.vmap(level0env.ordered_switch, in_axes=(level0env.EPISODE_AXES,))(its_time))):
+            return True
+    return False
+
+
 @cache
 def _given() -> Values:
     """The values that a choice of the heads gives in the order that level 0 reads. Each head goes through all its
@@ -184,6 +223,7 @@ def _given() -> Values:
                 # Level 0 takes the launcher out for its order, and never reads it as a throw.
                 away = jax.tree.map(jnp.asarray, level0launcher.fresh((1,)))
                 there = level0launcher.carried_out(there, away, jnp.float32(0.0))
+                there = jax.vmap(with_charge)(there, _charge_places())
                 for stays in (True, False):
                     read = with_area_move_point(there, jnp.ones((1, 3)), jnp.ones(1, jnp.bool_), jnp.array([stays]))
                     # Level 0 reads the order after the conflict rows, in play as in training.
@@ -197,7 +237,8 @@ def _given() -> Values:
 def _practised() -> Values:
     """The values that the level-0 stages draw: the orders of each stage's sampler, what the environment adds (a reload
     step by step, `level0env.practice_reload`, a bipod, `level0env.BIPOD_SHARE`, and the sights,
-    `level0env.SIGHTS_SHARE`), and the throws of the grenade stage."""
+    `level0env.SIGHTS_SHARE`), the switches that the move-and-shoot and positional stages order
+    (`shootstage.switch_share`), and the throws of the grenade stage."""
     n = 512
     point = jnp.ones((n, 3), jnp.float32)
     corner = jnp.arange(n) % 2 == 0
@@ -206,6 +247,8 @@ def _practised() -> Values:
     placed = Placed(point, 2 * point, point, 3 * point, jnp.ones(n, jnp.int32), corner, side, ~no, no)
     keys = jax.random.split(jax.random.key(0), n)
     found: Values = {"reload": {True}, "bipod": {True}, "sights": {True}}
+    if _switch_is_ordered():
+        found["switch_to"] = {True}
     batches = [sample_orders(stage, keys, placed) for stage in level0orderinput.STAGES]
     count = 4 * len(GRENADES)
     spot = np.ones((count, 3), np.float32)
@@ -228,6 +271,25 @@ def _one_sided(given: Values, practised: Values) -> set[tuple[str, Any, str]]:
 
 def test_level_1_gives_the_order_values_that_level_0_practises() -> None:
     assert _one_sided(_given(), _practised()) == set(ONE_SIDED)
+
+
+@pytest.mark.parametrize("flag", ["plant", "take_back"])
+@pytest.mark.parametrize("near", [False, True])
+def test_a_charge_order_reaches_level_0_as_an_aim_and_a_move_alone(flag: str, near: bool) -> None:
+    """Level 0 has no input for the two flags, so an order for the charge gives it no value of its own."""
+    zero = jnp.zeros(3, jnp.float32)
+    base: Any = level0orderinput._blank(zero, None)._replace(plant=jnp.bool_(False), take_back=jnp.bool_(False))
+    asked = base._replace(**{flag: jnp.bool_(True)})
+    batch = jax.tree.map(lambda leaf: jnp.asarray(leaf)[None], asked)
+    read: Any = jax.tree.map(lambda leaf: leaf[0], jax.vmap(with_charge)(batch, _charge_places(near)))
+    assert bool(getattr(read, flag))
+    # A bot plants where it stands, and goes to a charge that the hand does not reach.
+    stands = flag == "plant" or near
+    assert bool(read.has_move_point) != stands
+    assert bool(read.has_aim_point) == stands
+    with_flag = level0orderinput.order_features(read, zero)
+    without = level0orderinput.order_features(read._replace(**{flag: jnp.bool_(False)}), zero)
+    np.testing.assert_array_equal(with_flag, without)
 
 
 def test_what_neither_side_has_is_named() -> None:
