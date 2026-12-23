@@ -22,7 +22,7 @@ import functools
 import math
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -31,6 +31,7 @@ import numpy as np
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxCheckpointRules, JaxEngagement, device_tree, next_power_of_two
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.level2orders import (
     Orderers,
     Orders,
@@ -119,6 +120,17 @@ class Commanded:
     )  # the orders at the start; None: a policy of the first hook has them
 
 
+class KitHooks(NamedTuple):
+    """Where the states are that a choice of kits reads and writes, as indices of the hooks: the memory, the hook that
+    holds the standing orders, the kits, the rules and the explosives."""
+
+    memory: int
+    holder: int
+    kits: int
+    rules: int
+    explosives: int
+
+
 class Level2Memory:
     """The hook that keeps level 2's state."""
 
@@ -186,6 +198,29 @@ class Level2Memory:
         """Take the commanders that decide inside the ticks from now on, or none."""
         self.leading, self.leading_inputs = leading, inputs
         batch.forget_loops()
+
+    @property
+    def choosing(self) -> bool:
+        """Whether sides choose kits inside the ticks."""
+        return self.leading is not None and bool(self.leading.kits)
+
+    def kit_hooks(self, batch: JaxBatch) -> Any:
+        """Where the states of a choice of kits are (`mapgen.sim.level2commanders.KitHooks`)."""
+        hooks = list(batch.hooks)
+
+        def find(kind: type) -> int:
+            return next((i for i, h in enumerate(hooks) if isinstance(h, kind)), -1)
+
+        return KitHooks(hooks.index(self), self.holder(batch), find(JaxKits), self._rules, find(JaxExplosives))
+
+    def kit_due(self, batch: JaxBatch, core: State, owns: list[State], tick: Any) -> tuple[Any, Any, list[State]]:
+        """`Leading.kit_due` with the states of all rounds, ahead of tick `tick`."""
+        return self.leading.kit_due(self.leading_inputs, self.kit_hooks(batch), core, owns, tick)
+
+    def kit_choose(
+        self, batch: JaxBatch, core: State, owns: list[State], asks: Any, tick: Any
+    ) -> tuple[State, list[State]]:
+        return self.leading.kit_choose(self.leading_inputs, self.kit_hooks(batch), core, owns, asks, tick)
 
     def holder(self, batch: JaxBatch) -> int:
         """The index of the hook whose state holds the bots' orders."""
@@ -332,7 +367,16 @@ def _queued_jit(own: State, team: int, orders: Orders, now: Any, decision: Any) 
 
 # What `recorded` reads of the core state.
 _RECORDED: Final = frozenset(
-    ("alive", "area_index", "kit_row", "night_vision_gear", "positions", "respawns", "resupplied")
+    (
+        "alive",
+        "area_index",
+        "kit_armour_class",
+        "kit_row",
+        "night_vision_gear",
+        "positions",
+        "respawns",
+        "resupplied",
+    )
 )
 
 

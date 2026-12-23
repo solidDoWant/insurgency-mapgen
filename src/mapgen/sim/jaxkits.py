@@ -10,10 +10,17 @@ weight), ``night_vision_gear`` (A), ``kit_class`` (A, an index into `mapgen.sim.
 ``kit_capacity`` (A x the weapon slots, what its gear lets it hold). A bot keeps its kit until its next life: between
 two lives the values do not change.
 
-With `changes` a model can choose kits. Its choice goes into the rows of all the bot's lives, as a player keeps its kit
-until it takes another one, and into ``kit_next`` (A) of the core state: the row of the kit that waits for the bot, -1
-for none. The bot wears it at its next spawn, or at a resupply before that (`JaxKitChange`, right after
-`mapgen.sim.jaxresupply.JaxResupply`). `refill` takes a table with new rows.
+With `changes` a model can choose kits, and then ``kit_row`` says the drawn kit of the life whatever the bot wears.
+Each bot's kit is state of its own: what it wears (the entries above, ``kit_block``, the block that its commander
+reads, and ``kit_armour_class``, what its kit report tells), what was chosen for it (the same entries with the prefix
+``chosen_``, and ``kit_chosen``) and ``kit_next``, 0 while a chosen kit waits for the bot and -1 otherwise. A choice
+goes into the ``chosen_`` entries (`mapgen.sim.level2commanders.kit_apply`), as a player keeps its kit until it takes
+another one. The bot wears it at its next spawn, or at a resupply before that (`JaxKitChange`, right after
+`mapgen.sim.jaxresupply.JaxResupply`).
+
+The hook's own state then also holds what its side's commander keeps of the choices: ``choice_class`` (A, a class of
+the shop, -1 before the first choice), ``choice_dead`` (the dead bot has its next kit) and ``choice_sent`` (the bot is
+on its way to a resupply that it has a kit for).
 """
 
 from __future__ import annotations
@@ -24,11 +31,33 @@ from typing import TYPE_CHECKING, Any, Final
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import weightmotion
+from mapgen.sim import weapon_stats, weightmotion
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
     from mapgen.sim.kit_table import KitTable
+
+
+# The entries of the core state that are the kit of a bot, by the field of `mapgen.sim.kit_device.Worn`.
+ENTRIES: Final = {
+    "guns": "kit_guns",
+    "explosives": "kit_explosives",
+    "launcher": "kit_launcher",
+    "armour": "kit_armour",
+    "armour_class": "kit_armour_class",
+    "weight": "kit_weight",
+    "motion": "kit_motion",
+    "night_vision": "night_vision_gear",
+    "klass": "kit_class",
+    "capacity": "kit_capacity",
+    "block": "kit_block",
+}
+CHOSEN: Final = "chosen_"
+
+
+def where(mask: Any, a: Any, b: Any) -> Any:
+    """`jnp.where` with a mask over the first axes of `a` and `b`."""
+    return jnp.where(mask.reshape(mask.shape + (1,) * (jnp.ndim(a) - mask.ndim)), a, b)
 
 
 class JaxKits:
@@ -37,8 +66,24 @@ class JaxKits:
     # The kits are a few rows of a table: a call of their own costs more than the work in it (`JaxBatch.step`).
     joins_next: Final = True
 
-    def __init__(self, table: KitTable, *, changes: bool = False) -> None:
+    def __init__(
+        self,
+        table: KitTable,
+        *,
+        changes: bool = False,
+        blocks: np.ndarray[Any, Any] | None = None,
+        armour_classes: np.ndarray[Any, Any] | None = None,
+    ) -> None:
+        """With `changes`, `armour_classes` (K) and `blocks` (K x `weapon_stats.KIT_WIDTH`, zeros when the commander
+        reads no kit) tell of the drawn kits of `table`."""
         self.table, self.changes = table, changes
+        if changes:
+            if armour_classes is None:
+                raise ValueError("kits that change need the armour class of each drawn kit")
+            if blocks is None:
+                blocks = np.zeros((len(table.kit_guns), weapon_stats.KIT_WIDTH), np.float32)
+            self._blocks = jnp.asarray(blocks, jnp.float32)
+            self._armour_classes = jnp.asarray(armour_classes, jnp.int32)
 
     def refill(self, table: KitTable) -> None:
         """Plays `table`, which holds the rows of the old one and more kits."""
@@ -62,9 +107,13 @@ class JaxKits:
         return motion
 
     def worn(self, core: State, row: Any) -> State:
-        """The core with the kit `row` of each bot."""
+        """The core with the drawn kit `row` of each bot."""
+        more = {}
+        if self.changes:
+            more = {"kit_block": self._blocks[row], "kit_armour_class": self._armour_classes[row]}
         return {
             **core,
+            **more,
             "kit_row": row,
             "kit_guns": self._guns[row],
             "kit_explosives": self._explosives[row],
@@ -96,19 +145,35 @@ class JaxKits:
         batch.state["night_vision_gear"] = np.array(t.night_vision[first], bool)
         batch.state["kit_class"] = np.array(t.kit_class[first], np.int32)
         batch.state["kit_capacity"] = np.array(t.capacity[first], np.int32)
-        if self.changes:
-            batch.state["kit_next"] = np.full(shape, -1, np.int32)
-        return {"rows": np.array(t.lives, np.int32)}
+        own = {"rows": np.array(t.lives, np.int32)}
+        if not self.changes:
+            return own
+        batch.state["kit_block"] = np.array(self._blocks, np.float32)[first]
+        batch.state["kit_armour_class"] = np.array(self._armour_classes, np.int32)[first]
+        for name in ENTRIES.values():
+            batch.state[CHOSEN + name] = np.zeros_like(batch.state[name])
+        batch.state["kit_chosen"] = np.zeros(shape, bool)
+        batch.state["kit_next"] = np.full(shape, -1, np.int32)
+        return own | {
+            "choice_class": np.full(shape, -1, np.int32),
+            "choice_dead": np.zeros(shape, bool),
+            "choice_sent": np.zeros(shape, bool),
+        }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         del batch, sight, key, tick
         life = core["respawns"] % own["rows"].shape[1]
         row = jnp.take_along_axis(own["rows"], life[:, None], axis=1)[:, 0]
-        if self.changes:
-            # Only a new life changes the kit here, so a kit taken at a resupply stays until the next one.
-            row = jnp.where(core["respawned"], row, core["kit_row"])
-            core = {**core, "kit_next": jnp.where(core["respawned"], -1, core["kit_next"])}
-        return self.worn(core, row), own
+        if not self.changes:
+            return self.worn(core, row), own
+        # Only a new life changes the kit here, so a kit taken at a resupply stays until the next one.
+        born, chosen = core["respawned"], core["kit_chosen"]
+        drawn = self.worn({}, row)
+        new = {**core, "kit_row": row}
+        for name in ENTRIES.values():
+            new[name] = where(born, where(chosen, core[CHOSEN + name], drawn[name]), core[name])
+        new["kit_next"] = jnp.where(born, -1, core["kit_next"])
+        return new, own
 
     def trace_key(self) -> Hashable:
         return ("kits", self.changes)
@@ -131,7 +196,7 @@ class JaxKitChange:
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         del batch, sight, key, tick
         now = core["resupplied"] & (core["kit_next"] >= 0)
-        core = self.kits.worn(core, jnp.where(now, core["kit_next"], core["kit_row"]))
+        core = {**core, **{name: where(now, core[CHOSEN + name], core[name]) for name in ENTRIES.values()}}
         held = core["explosive_count"]
         full = core["kit_explosives"][:, : held.shape[-1]].astype(held.dtype)
         return {
@@ -144,4 +209,4 @@ class JaxKitChange:
         return ("kit change",)
 
 
-__all__ = ["JaxKitChange", "JaxKits"]
+__all__ = ["CHOSEN", "ENTRIES", "JaxKitChange", "JaxKits", "where"]

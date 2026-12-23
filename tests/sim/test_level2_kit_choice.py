@@ -12,9 +12,7 @@ import pytest
 
 from mapgen.sim import kit_draw, kit_table, level2exam
 from mapgen.sim.explosive_use import ALL_KINDS
-from mapgen.sim.jaxbatch import JaxEngagement, _device_inputs
-from mapgen.sim.jaxkits import JaxKits
-from mapgen.sim.kit_draw import Pool
+from mapgen.sim.jaxbatch import _device_inputs
 from mapgen.sim.level2env import (
     KIT_STAGE,
     KNOB_RANGES,
@@ -166,71 +164,6 @@ def _same(one: Any, two: Any) -> None:
             assert a.shape == b.shape, name
             assert a.dtype == b.dtype, name
             np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=name)
-
-
-@pytest.mark.parametrize(("room", "count"), [(None, 40), (1, 120)])
-def test_kits_written_into_a_running_batch_give_the_tables_of_a_new_one(
-    room: int | None, count: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if room is not None:
-        # Too small for the kits, so that the tables grow.
-        monkeypatch.setattr(Level2Env, "_kit_room", lambda self, agents: room)
-    config = replace(CONFIG, stock_defenders=True)
-    env = _env(config)
-    pool = Pool.live()
-    drawn = tuple(dict.fromkeys(kit_table.plan(pool, 77, 4, [0] * 6 + [1] * 6).kits))
-    assert len(drawn) >= count
-    assert env.shop is not None
-    assert env._wardrobe is not None
-    size = len(env._wardrobe.table.kits)
-    rows: list[int] = []
-    # Drawn kits stand for chosen ones, a few at a time as in a round.
-    monkeypatch.setattr(type(env.shop), "kit", lambda self, klass, choices: drawn[choices[0]])
-    for picks in np.arange(count).reshape(8, -1, 1):
-        rows += env._add_kits(np.zeros(len(picks), np.int32), picks)
-    assert env.kits is not None
-    assert (len(env.kits.kits) > size) == (room is not None)
-    alone = kit_table.table(pool, drawn[:count], np.zeros((1, 1, 1), np.int32), np.zeros((1, 1), np.int32))
-    for k, row in enumerate(rows):
-        assert env.kits.kits[row] == drawn[k]
-        for name in ("explosives", "launchers", "armour", "weights", "night_vision", "kit_class", "capacity"):
-            np.testing.assert_array_equal(getattr(env.kits, name)[row], getattr(alone, name)[k])
-        for mine, theirs in zip(env.kits.kit_guns[row], alone.kit_guns[k], strict=True):
-            assert (mine < 0) == (theirs < 0)
-            if theirs >= 0:
-                a, b = kit_table.of_guns(env.kits, [mine]), kit_table.of_guns(alone, [theirs])
-                assert (a.guns, a.names, a.ammo) == (b.guns, b.names, b.ammo)
-                np.testing.assert_array_equal(a.slots, b.slots)
-                np.testing.assert_array_equal(a.bullets.damage.damages, b.bullets.damage.damages)
-                np.testing.assert_array_equal(a.bullets.pierce.power_y, b.bullets.pierce.power_y)
-                assert a.bullets.suppression == b.bullets.suppression
-    engage = env.batch.hooks[env._engage]
-    assert isinstance(engage, JaxEngagement)
-    whole = JaxEngagement(
-        ["rifle"] * (PLAYERS + FOES),
-        kit_table=env.kits,
-        team_kill_credit=True,
-        drops=True,
-        aim_punch=[False] * PLAYERS + [True] * FOES,
-        suppression=True,
-    )
-    # Every table of the engagement, so that a new one that `refill` forgets shows here.
-    mine = _device_inputs(engage)
-    for name, table in _device_inputs(whole).items():
-        for a, b in zip(jax.tree.leaves(mine[name]), jax.tree.leaves(table), strict=True):
-            np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=name)
-    assert engage.gun_names == whole.gun_names
-    assert engage._bullets is not None
-    assert whole._bullets is not None
-    for a, b in zip(engage._bullets.inner_owners(), whole._bullets.inner_owners(), strict=True):
-        _same(a, b)
-    assert env._kit_hook is not None
-    fresh = JaxKits(env.kits, changes=True)
-    fresh._curves = {}
-    fresh._load(env.kits)
-    _same(env._kit_hook, fresh)
-    assert env._kits is not None
-    np.testing.assert_array_equal(env._kits[rows], kit_table.kit_blocks(env.kits)[rows])
 
 
 def test_a_saved_round_goes_on_with_the_chosen_kits() -> None:

@@ -208,7 +208,12 @@ class _CacheKits:
         stage = np.clip(np.asarray(state["stage"]), 0, len(env._is_cache) - 1)
         plays = env._is_cache[stage] & ~np.asarray(state["round_over"])
         p = slice(None, env.config.attackers)
-        worn = env.kits.explosives[np.asarray(state["kit_row"])[:, p]][..., self.kinds].sum(-1) > 0
+        carried = (
+            np.asarray(state["kit_explosives"])[:, p]
+            if env.config.choose_kits  # a chosen kit is no row of the table
+            else env.kits.explosives[np.asarray(state["kit_row"])[:, p]]
+        )
+        worn = carried[..., self.kinds].sum(-1) > 0
         has = (worn & np.asarray(state["alive"])[:, p]).any(1)
         self.seconds += int(plays.sum())
         self.without += int((plays & ~has).sum())

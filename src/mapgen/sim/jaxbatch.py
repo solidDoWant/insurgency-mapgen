@@ -2354,17 +2354,28 @@ class JaxBatch:
 
         return run
 
+    def _chooser(self) -> Any:
+        """The memory that has sides choose kits ahead of ticks (`mapgen.sim.level2memory`), or None."""
+        return next((h for h in self.hooks[self._playing :] if getattr(h, "choosing", False)), None)
+
     def _play_fn(self) -> Callable[..., Any]:
         """The loop of `play` over (round keys, (tick, core state, hook states), who saw whom, number of ticks): the
         last tick, the states after it and who saw whom in it."""
-        one = self._frame_fn()
+        one, chooser = self._frame_fn(), self._chooser()
 
         def loop(keys: Any, carry: tuple[Any, State, list[State]], sight: Any, count: Any) -> Any:
             first, start, start_own = carry
 
             def tick_once(c: tuple[Any, ...]) -> tuple[Any, ...]:
                 tick = c[0] + 1
-                s, own, seen = jax.vmap(one, in_axes=(0, 0, 0, None, None))(c[1], c[2], keys, tick, tick)
+                states = c[1], c[2]
+                if chooser is not None:
+                    # One call of a policy sees every round, so the choice of kits is ahead of the rounds of the tick.
+                    asks, some, own = chooser.kit_due(self, c[1], c[2], tick)
+                    states = jax.lax.cond(
+                        some, lambda x: chooser.kit_choose(self, *x, asks, tick), lambda x: x, (c[1], own)
+                    )
+                s, own, seen = jax.vmap(one, in_axes=(0, 0, 0, None, None))(*states, keys, tick, tick)
                 return tick, s, own, seen["sight"]
 
             def going(c: tuple[Any, ...]) -> Any:
@@ -3185,6 +3196,8 @@ class FramesTogether:
         """The loop of `JaxBatch._frames_fn` with a game axis first. Its clock is the same number for all games, so a
         step that runs once inside it (`_apart`) stays one, and every game has its own tick beside it."""
         first, owners, axes = group.first, group.owners, group.axes
+        # A play with rows has its choices made by the host, between two calls.
+        chooser = None if rows else first._chooser()
 
         def loop(inputs: Any, keys: Any, start: tuple[Any, State, list[State]], live: Any, count: Any) -> Any:
             with _cache_lock:
@@ -3206,7 +3219,25 @@ class FramesTogether:
                     return s, own, _row_of(layout or [], s, own, seen) if rows else ()
 
                 going = on(clock, state)
-                new, new_owns, row = jax.vmap(game, in_axes=(axes, 0, 0, 0, 0))(inputs, state, owns, keys, ticks + 1)
+                states = state, owns
+                if chooser is not None:
+
+                    def due(inputs: Any, s: State, own: list[State], tick: Any) -> Any:
+                        with _bound(owners, inputs):
+                            return chooser.kit_due(first, s, own, tick)
+
+                    def choose(inputs: Any, s: State, own: list[State], asks: Any, tick: Any) -> Any:
+                        with _bound(owners, inputs):
+                            return chooser.kit_choose(first, s, own, asks, tick)
+
+                    asks, some, held = jax.vmap(due, in_axes=(axes, 0, 0, 0))(inputs, state, owns, ticks + 1)
+                    states = jax.lax.cond(
+                        jnp.any(some & going),
+                        lambda x: jax.vmap(choose, in_axes=(axes, 0, 0, 0, 0))(inputs, *x, asks, ticks + 1),
+                        lambda x: x,
+                        (state, held),
+                    )
+                new, new_owns, row = jax.vmap(game, in_axes=(axes, 0, 0, 0, 0))(inputs, *states, keys, ticks + 1)
                 state, owns = _keep_finished(going, (new, new_owns), (state, owns))
                 kept = [kept[0].at[clock].set(row)] if rows else []
                 return (clock + 1, ticks + going, state, owns, *kept)
