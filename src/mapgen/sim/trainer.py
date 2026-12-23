@@ -1535,11 +1535,12 @@ class Trainer:
                 run_dir.mkdir(parents=True, exist_ok=True)
                 setup.enter_context(setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", step=0))
             stock = c.corpus or c.region_files
+            # Level 0 plays without plants (ledger rows `sight.plants` and `sight.view_brushes`).
             self.sources = (
                 None
                 if stock is None
                 else attached(
-                    shared_sources(Path(stock), c.region_maps or STOCK_MAPS, exported=c.corpus is None),
+                    shared_sources(Path(stock), c.region_maps or STOCK_MAPS, exported=c.corpus is None, plants=False),
                     Path(stock),
                     exported=c.corpus is None,
                 )
@@ -1552,11 +1553,11 @@ class Trainer:
                 taken = set(self.community_names) & (set(self.sources) | set(c.extra_region_maps))
                 if taken:
                     raise ValueError(f"community_region_files holds maps already in use: {sorted(taken)}")
-                more = shared_sources(folder, self.community_names, exported=True)
+                more = shared_sources(folder, self.community_names, exported=True, plants=False)
                 self.sources = {**self.sources, **attached(more, folder, exported=True)}
             if c.extra_region_files is not None and c.stage == "movement" and self.sources is not None:
                 folder = Path(c.extra_region_files)
-                more = shared_sources(folder, c.extra_region_maps, exported=True)
+                more = shared_sources(folder, c.extra_region_maps, exported=True, plants=False)
                 self.sources = {**self.sources, **attached(more, folder, exported=True)}
         # Training draws how strong low light is in each episode; the exams keep the default, one strength.
         self.env = replace(self._env(c.rollout_episodes), low_light_strength=TRAINING_LOW_LIGHT)

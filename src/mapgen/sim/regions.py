@@ -49,7 +49,7 @@ from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.hashing import file_sha256
-from mapgen.sim import setuptiming
+from mapgen.sim import foliage, setuptiming
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import (
@@ -804,7 +804,7 @@ def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> 
 _MEMO: dict[str, tuple[Region, ...]] = {}
 # The sources loaded in this process, by where they came from: the stage environments of one run each ask for the
 # same maps, and a source (the map, its hull links and its collision mesh) is the largest thing a run holds.
-_SOURCES: dict[tuple[str, str, tuple[str, ...]], dict[str, RegionSource]] = {}
+_SOURCES: dict[tuple[str, str, tuple[str, ...], bool], dict[str, RegionSource]] = {}
 # How many times `_sample` ran in this process; tests read it to see that a second start did not build again.
 builds = 0
 
@@ -1001,30 +1001,40 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
 
 
 def shared_sources(
-    folder: Path, names: Collection[str] = STOCK_MAPS, *, exported: bool = False, jumps: bool = False
+    folder: Path,
+    names: Collection[str] = STOCK_MAPS,
+    *,
+    exported: bool = False,
+    jumps: bool = False,
+    plants: bool = True,
 ) -> dict[str, RegionSource]:
     """`load_sources` (or, with `exported`, `load_exported_sources`) of the same folder and maps, read once per
     process: every caller gets the same sources, which nothing changes but their cache of cast sight lines.
-    With `jumps` their jump links are open (`mapgen.sim.jumplinks`), for an environment whose bots jump."""
+    With `jumps` their jump links are open (`mapgen.sim.jumplinks`), for an environment whose bots jump. An export's
+    plants and view brushes come with it unless `plants=False`; maps of a corpus get theirs from their caller
+    (`foliage.attach_compiled`)."""
     if jumps:
-        return _with_jumps(folder, names, exported=exported)
-    key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)))
+        return _with_jumps(folder, names, exported=exported, plants=plants)
+    key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)), plants)
     if key not in _SOURCES:
         # Reading the maps and their collision meshes takes minutes on a big map and prints nothing else.
         print(f"loading {len(names)} map(s) from {folder} (this takes a while)", file=sys.stderr, flush=True)
         started = time.monotonic()
-        _SOURCES[key] = (load_exported_sources if exported else load_sources)(folder, names)
+        if exported:
+            _SOURCES[key] = load_exported_sources(folder, names, plants=plants)
+        else:
+            _SOURCES[key] = load_sources(folder, names)
         print(f"loaded the maps in {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
     return dict(_SOURCES[key])
 
 
-def _with_jumps(folder: Path, names: Collection[str], *, exported: bool) -> dict[str, RegionSource]:
+def _with_jumps(folder: Path, names: Collection[str], *, exported: bool, plants: bool) -> dict[str, RegionSource]:
     from mapgen.sim.jumplinks import with_jump_links  # noqa: PLC0415 - the jump links read the regions' hull fields
 
-    key = ("jumps, exported" if exported else "jumps, corpus", str(folder.resolve()), tuple(sorted(names)))
+    key = ("jumps, exported" if exported else "jumps, corpus", str(folder.resolve()), tuple(sorted(names)), plants)
     if key not in _SOURCES:
         cache = folder if exported else sim_cache_dir()
-        plain = shared_sources(folder, names, exported=exported)
+        plain = shared_sources(folder, names, exported=exported, plants=plants)
         with setuptiming.timed("jump_links"):
             _SOURCES[key] = {
                 name: RegionSource(with_jump_links(source.sim, source.mesh, cache), source.mesh)
@@ -1411,13 +1421,16 @@ def _load_exported(
 
 
 def load_exported_sources(
-    folder: Path, names: Collection[str] = STOCK_MAPS, *, allow_stale: bool = False
+    folder: Path, names: Collection[str] = STOCK_MAPS, *, allow_stale: bool = False, plants: bool = True
 ) -> dict[str, RegionSource]:
     """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
     models: the same sources `load_sources` gives from the corpus. An export that other code wrote is refused
-    (`refuse_stale_export`), unless `allow_stale` (for a measurement or a picture; training and exams never set it)."""
+    (`refuse_stale_export`), unless `allow_stale` (for a measurement or a picture; training and exams never set it).
+    The maps have the plants and view brushes of the export (`mapgen.sim.foliage`), unless `plants=False`."""
     files = _exported_files(folder, names, allow_stale=allow_stale)
     loaded = _load_exported(files, _read_exported)
+    if plants:
+        foliage.attach_exported({name: mesh for name, (_, mesh) in loaded.items()}, folder)
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, folder, files=files, load=_read_exported)
     return {
@@ -1438,11 +1451,15 @@ def with_checked_links(
     return {name: replace(maps[name][0], blocked_links=swept[name].blocked_links) for name in sorted(maps)}
 
 
-def load_exported_maps(folder: Path, names: Collection[str]) -> dict[str, tuple[SimMap, CollisionMesh]]:
+def load_exported_maps(
+    folder: Path, names: Collection[str], *, plants: bool = True
+) -> dict[str, tuple[SimMap, CollisionMesh]]:
     """The whole maps in `names` with their meshes, from a folder `export_sources` wrote: what level 2 plays. A stale
-    export is refused, as in `load_exported_sources`."""
+    export is refused, as in `load_exported_sources`, and so is leaving out the plants unless `plants=False`."""
     files = _exported_files(folder, names, allow_stale=False)
     loaded = _load_exported(files, _read_exported_files)
+    if plants:
+        foliage.attach_exported({name: mesh for name, (_, mesh) in loaded.items()}, folder)
     linked = with_checked_links(loaded, folder, files)
     return {name: (with_exported_points(linked[name], folder, name), loaded[name][1]) for name in linked}
 

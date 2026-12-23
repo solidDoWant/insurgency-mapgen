@@ -15,13 +15,21 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.hashing import file_sha256
-from mapgen.sim import hullroutes
+from mapgen.sim import breakage, foliage, hullroutes
 from mapgen.sim import map as sim_map_module
 from mapgen.sim import regions as regions_module
 from mapgen.sim.builderhash import BUILDER_MODULES, builder_hash, module_text
 from mapgen.sim.level1run import training_sources
 from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir, source_stamp_path
-from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_sources, load_sources, sample_regions
+from mapgen.sim.regions import (
+    Region,
+    RegionError,
+    export_sources,
+    load_exported_maps,
+    load_exported_sources,
+    load_sources,
+    sample_regions,
+)
 from mapgen.sim.trainer import TrainConfig
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -44,6 +52,24 @@ def corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "corpus"
     shutil.copytree(FIXTURES / NAME, folder / NAME)
     return folder
+
+
+def test_an_export_with_plants_loads_with_them_unless_the_caller_says_not(tmp_path: Path, corpus: Path) -> None:
+    out = tmp_path / "export"
+    assert main(["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME]) == 0
+    digest = json.loads((out / f"{NAME}.simmap.simsrc.json").read_text())["bsp_sha256"]
+    plant = foliage.foliage_of([(0.0, 0.0, 40.0, 30.0, 1.0)])
+    foliage.write_foliage(plant, digest, out / f"{NAME}{foliage.SUFFIX}")
+    for mesh in (load_exported_sources(out, [NAME])[NAME].mesh, load_exported_maps(out, [NAME])[NAME][1]):
+        assert mesh is not None
+        assert foliage.key_of(mesh) is not None
+        # The mesh that the breakables give in its place keeps them.
+        other = breakage._marked(mesh, np.zeros(len(mesh.faces), dtype=bool))
+        assert foliage.key_of(other) == foliage.key_of(mesh)
+    without = load_exported_sources(out, [NAME], plants=False)[NAME].mesh
+    assert without is not None
+    assert foliage.key_of(without) is None
+    assert foliage.key_of(load_exported_maps(out, [NAME], plants=False)[NAME][1]) is None
 
 
 def test_regions_from_the_export_alone_equal_regions_from_the_map(tmp_path: Path, corpus: Path) -> None:
