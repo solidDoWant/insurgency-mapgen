@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -9,12 +10,14 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1memory as memory
-from mapgen.sim.level1env import Level1Env
-from mapgen.sim.settings import PositionNoise
+from mapgen.sim.enemyevents import EnemyEvents
+from mapgen.sim.level1device import tracker_draws
+from mapgen.sim.level1env import Level1Env, sample_episode
+from mapgen.sim.settings import HABITS, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
-from tests.sim.test_level1_mates import _env
+from tests.sim.test_level1env import _config, _region_map, _tables
 
-ROUNDS = 2  # as `_env` plays
+ROUNDS = 2  # as `_config` plays
 SKILLS = TeamSkills(
     callout_chance=0.7,
     callout_delay=0.5,
@@ -48,7 +51,17 @@ def _shake(env: Level1Env, rng: np.random.Generator) -> dict[str, Any]:
         "sees_mate": rng.random(before.shape) < 0.3,
         "held": np.asarray(env._guns_in_hand()),
         "sees_grenade": np.zeros(flat, bool),
+        "habits": np.asarray(state["habits"]).copy(),
     }
+
+
+def _unequal(**kw: Any) -> Level1Env:
+    """`_env` with habits that differ from bot to bot."""
+    config = _config(1, **kw)
+    episode = sample_episode(config, 3, 32)
+    rng = np.random.default_rng(3)
+    knobs = tuple(replace(k, **{h: float(rng.uniform(0.5, 1.5)) for h in HABITS}) for k in episode.knobs)
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), episode=replace(episode, knobs=knobs))
 
 
 def _kept(env: Level1Env) -> dict[str, Any]:
@@ -83,7 +96,7 @@ def _kept(env: Level1Env) -> dict[str, Any]:
 
 @pytest.mark.parametrize("noise", [None, PositionNoise()])
 def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | None) -> None:
-    env = _env(1, team_skills=SKILLS, position_noise=noise)
+    env = _unequal(team_skills=SKILLS, position_noise=noise)
     env.batch.one_program = False
     rng = np.random.default_rng(5)
     team, agents = np.asarray(env.batch.team), len(env.batch.team)
@@ -95,7 +108,7 @@ def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | 
         )
     )
     # The host has seen the first world when it was built: the device begins with the same.
-    mine = memory.setup(ROUNDS, agents, skills=SKILLS, seed=env.seed, step=1)
+    mine = memory.setup(ROUNDS, agents, skills=SKILLS, seed=env.seed, step=1, habits=env._habits)
     first = env._history[0]
     for name in ("tick", "alive", "positions", "sees", "deaths", "respawns"):
         mine[f"past.{name}"][:, 0] = getattr(first, name)
@@ -124,3 +137,31 @@ def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | 
         changed |= {k for k in mine if not np.array_equal(np.asarray(mine[k]), np.asarray(before[k]))}
     # Every part was played.
     assert set(mine) - changed <= {"past.sees_grenade", "glance.held"}
+
+
+@pytest.mark.parametrize("team", [0, 1])
+def test_the_events_on_the_device_are_those_of_the_host(team: int) -> None:
+    rng = np.random.default_rng(7 + team)
+    agents, observers, targets = 6, np.array([0, 1, 2]), np.array([3, 4, 5])
+    habit = rng.uniform(0.4, 2.5, len(observers)).astype(np.float32)
+    host = EnemyEvents(ROUNDS, observers, targets, 9, stream=team, notice=habit)
+    mine = memory.events_setup(ROUNDS, team, len(observers), len(targets))
+    step = jax.jit(lambda m, tick, seen: memory.noticed(m, team, tick, observers=observers, targets=targets, **seen))
+    pair = (ROUNDS, len(observers), len(targets))
+    for tick in range(1, 120):
+        seen = {
+            "shots": rng.integers(0, 3, (ROUNDS, agents)).astype(np.int32) * (rng.random((ROUNDS, agents)) < 0.3),
+            "reloading": rng.random((ROUNDS, agents)) < 0.2,
+            "hurt": rng.random((ROUNDS, agents)) < 0.3,
+            "died": rng.random((ROUNDS, agents)) < 0.1,
+            "sight": rng.random(pair) < 0.6,
+            "positions": rng.uniform(-3000.0, 3000.0, (ROUNDS, agents, 3)).astype(np.float32),
+            "covered": rng.random(pair) < 0.3,
+            "reached": rng.random((ROUNDS, agents, agents)) < 0.8,
+        }
+        host.update(tick, **seen)
+        draws = tracker_draws(host.seed, team, tick, pair).astype(np.float32)
+        mine = step(mine, tick, {**seen, "draws": draws, "factor": habit})
+        assert np.array_equal(mine[f"event.{team}.at"], host.at), tick
+        assert np.array_equal(mine[f"event.{team}.rounds_in_burst"], host.rounds_in_burst), tick
+    assert (host.at >= 0).any(axis=(0, 1, 2)).all()
