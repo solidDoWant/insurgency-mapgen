@@ -40,7 +40,7 @@ from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.explosives import LAND_HEIGHT, PRONE_EYE_HEIGHT
 from mapgen.sim.grenadeenv import (
     ALL_FUSES,
-    CHARGE,
+    BUNDLE,
     ENTITIES,
     GRAVITIES,
     SUCCESS_RADIUS,
@@ -52,7 +52,7 @@ from mapgen.sim.grenadeenv import (
     throw_speeds,
 )
 
-TABLE_VERSION: Final = 10
+TABLE_VERSION: Final = 11
 # A throw at a whole window is one to its target when it ends this near to it (units): the error that the throw exam
 # takes for a hit.
 WHOLE_ERROR: Final = SUCCESS_RADIUS
@@ -112,8 +112,10 @@ class LandingTable(NamedTuple):
         return cls(**{k: held[k] for k in cls._fields if k != "through"}, through=through)
 
     def grenades(self) -> npt.NDArray[np.bool_]:
-        """`valid` of the grenades alone: a charge (`c4`, the last kind) is thrown much less far."""
-        return self.valid[..., :CHARGE]
+        """`valid` of the grenades that all leave the hand at one speed: the throw matrix holds what each of them
+        reaches. The two last kinds are slower, a bundle and a charge (`c4`), and only their own columns say how far
+        they get."""
+        return self.valid[..., :BUNDLE]
 
     def to_bytes(self) -> bytes:
         """A canonical encoding: a JSON header, then each array's bytes in field order."""

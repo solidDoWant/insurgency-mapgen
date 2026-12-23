@@ -354,8 +354,8 @@ def _before_the_launcher_choice(document: dict[str, Any]) -> None:
 
 def test_a_level1_checkpoint_with_the_throw_head_before_the_launcher_choice_is_refused(tmp_path: Path) -> None:
     current = fingerprint.level1_fingerprint(Level1Config(heads=True), None, _level1_params())
-    assert current["layout"]["action_heads"]["throw_kinds"] == [0, 1, 3, 2, 4]
-    assert current["layout"]["action_heads"]["heads"]["throw"] == 1 + 5 * 13
+    assert current["layout"]["action_heads"]["throw_kinds"] == [0, 1, 3, 2, 4, 5]
+    assert current["layout"]["action_heads"]["heads"]["throw"] == 1 + 6 * 13
     old = copy.deepcopy(current)
     _before_the_launcher_choice(old)
     assert old["layout"]["action_heads"] != current["layout"]["action_heads"]

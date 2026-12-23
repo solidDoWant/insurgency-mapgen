@@ -1196,7 +1196,7 @@ POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # seconds the grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the
 # distance already counts. A bank shot off a wall is left out: a wall drops a grenade at its foot.
 # Every kind that a kit can hold and a hand throws, in the order of `grenadeenv.ENTITIES`. C4 and IED are one kind.
-THROW_GRENADES: Final = ("frag", "smoke", "flash", "molotov", "incendiary", "c4")
+THROW_GRENADES: Final = ("frag", "smoke", "flash", "molotov", "incendiary", "bundle", "c4")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
 THROW_SUCCESS_MARGIN: Final = 0.0

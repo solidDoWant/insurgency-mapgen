@@ -2292,7 +2292,7 @@ rows:
   - id: w64.resupply
     rule: "A player in the spawn zone of its team gets its whole kit again, with what it threw, 15 s after its last resupply. The first four resupplies of a life need only 0.5 s between them while the life or the round is younger than 15 s, or 30 s when the player has not left the zone. The health comes back only in a life older than 60 s."
     source: engine
-    value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0. The grace times of 15 s and 30 s are defaults that it does not set. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds, or while a chosen kit waits (row `kit.commander_choice`). The rule was not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
+    value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The 15 s, the 15 s and 30 s of the start and the penalty are server settings (`GameSettings.resupply_delay`, `resupply_delay_max`, `resupply_grace`, `resupply_grace_initial`, `resupply_penalty`), because servers set them differently. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0, and leaves the other two at their defaults. The 0.5 s, the count of four and the 60 s are fixed in the library: no setting changes them. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. The number of resupplies has no limit in a life or a round, because the penalty that would make each one slower is 0. So a player that stays in the zone can throw its whole kit each 15 s, as in the game. The simulator asks one tick (0.1 s) after the use, faster than a player presses the key. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds, or while a chosen kit waits (row `kit.commander_choice`). The rule is read from the library, not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
     implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
     engine_check: tests/sim/test_jax_resupply.py::test_the_times_of_a_resupply_are_the_games
     parity_case: resupply
@@ -2335,13 +2335,22 @@ rows:
     used_by: [level2]
     owner: "#3963: an operator decision (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928)"
   - id: kit.placed_charges
-    rule: "A player can carry a Geballte Ladung or an M79 grenade launcher in an explosive place."
+    rule: "A player can carry an M79 grenade launcher in an explosive place."
     source: not_modelled
-    value: "The bot has nothing to use there, so no kit draw offers or pays for them (`mapgen.sim.kit_draw.NOT_PLAYED`), until their rules are built. The same holds for the launchers under a gun (M203, GP-25 and others). So the drawn kits lack items that players do carry. A C4 or an IED of a kit counts as the kind `c4` (rows `c4.*`)."
+    value: "The bot has nothing to use there, so no kit draw offers or pays for them (`mapgen.sim.kit_draw.NOT_PLAYED`), until their rules are built. The same holds for the launchers under a gun (M203, GP-25 and others). So the drawn kits lack items that players do carry. A C4 or an IED of a kit counts as the kind `c4` (rows `c4.*`), and a Geballte Ladung as the kind `bundle` (`kit.bundle`)."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled
     used_by: []
+    owner: "#4346"
+  - id: kit.bundle
+    rule: "A player can carry one Geballte Ladung, in the first explosive place. It is thrown like a frag grenade and goes off 5 s after the pin with 240 damage that falls to 0 over 1200 units."
+    source: theater
+    value: "Damage, radius, penetration radius (60), fuse, carry (1), cost (4) and place come from the server's theater. It is a frag grenade of the game (`grenade_frag`), so the rules of the frags play it: cook, bounce, walls and bodies. It kills a player in the open up to 700 units away. Its throw speed is not in the theater, because it imports a base that no theater file defines. So it keeps the 750 units per second that the engine sets first (static read of `weaponDefinition_t::InitFromKV`), standing and prone, against 1000 for the frags. The times from the press to the release and to the fuse are those of the frags. The speed and the times are not measured. The theater lets explosions and bullets set it off where it lies, and the simulator does not. The scripted attack on a cache does not use it, because a thrower near enough would die of it."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_explosive_use.py::test_a_bundle_goes_off_a_second_later_than_a_frag_and_hurts_farther_than_a_frag_reaches
+    parity_case: bundle
+    used_by: [level1, level2]
     owner: "#4346"
   - id: respawn.new_kit
     rule: "A respawn gives the whole kit again: a full gun with its magazines, the second gun, every grenade and a gun to rack. A reload, a burst and the reaction to an enemy start over. A death ends a flash. This holds also when the wave comes in the tick of the death."

@@ -1389,7 +1389,7 @@ class Level2Env:
                 # The explosives and the engagement read the kit of the life that begins in this tick.
                 *(() if self._kit_hook is None else (self._kit_hook,)),
                 *self._explosive_hooks(explosive_tables, [a.team for a in agents]),
-                JaxResupply(who=self._resupplied([a.team for a in agents])),
+                JaxResupply(self.settings, who=self._resupplied([a.team for a in agents])),
                 *(() if self._kit_hook is None or not config.choose_kits else (JaxKitChange(self._kit_hook),)),
                 engage,
                 self.rules,

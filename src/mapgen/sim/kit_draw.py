@@ -63,12 +63,12 @@ _TYPES: Final = {
     "pistol": "pistol",
 }
 LAUNCHERS: Final = ("weapon_rpg7", "weapon_at4", "weapon_law", "weapon_m79", "weapon_m79_smoke", "weapon_m79_napalm")
-# What no bot can use yet, because levels 1 and 2 have no rule for it: the bundled charge, the M79 and the launchers
-# under a gun. The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when
+# What no bot can use yet, because levels 1 and 2 have no rule for it: the M79 and the launchers under a gun.
+# The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when
 # its rule is built. The measured kits of the server's bots keep them: they pay nothing.
 NOT_PLAYED: Final = frozenset(
     (
-        *(f"weapon_{n}" for n in ("geballteladung", "m79", "m79_smoke", "m79_napalm")),
+        *(f"weapon_{n}" for n in ("m79", "m79_smoke", "m79_napalm")),
         *(f"underbarrel_{gun}_{shell}" for gun in ("gp25", "m203", "ugl") for shell in ("he", "smoke")),
         "underbarrel_m203_incid",
         "underbarrel_rifle_grenade",

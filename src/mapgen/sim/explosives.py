@@ -54,6 +54,7 @@ EXPLOSIVE_DEFINITIONS: Final = (
     "grenade_anm14",
     "grenade_c4",
     "grenade_f1",
+    "grenade_geballteladung",
     "grenade_gp25_he",
     "grenade_m18",
     "grenade_m203_he",
@@ -62,6 +63,8 @@ EXPLOSIVE_DEFINITIONS: Final = (
     "grenade_molotov",
     "rocket_rpg7",
 )
+# The stock theater has none of these.
+TUG_ONLY: Final = frozenset({"grenade_geballteladung"})
 FACT_KEYS: Final = {
     "radius": "detonatedamageradius",
     "damage": "detonatedamage",
@@ -95,6 +98,10 @@ _HALVINGS: Final = 44
 # The throw speeds of a charge, standing and prone: `GrenadeThrowSpeed` and `GrenadeThrowSpeedProne` of
 # `weapon_c4_clicker` and `weapon_c4_ied` in the server's theater.
 CHARGE_THROW_SPEED: Final = 400.0
+# The bundle (`weapon_geballteladung`) imports a base that no theater file defines, so its throw speeds stay at what the
+# engine sets before it reads a weapon: 750 standing and prone (static read of `weaponDefinition_t::InitFromKV`,
+# 0x2d519a). Its own files do not set the key. Not measured.
+BUNDLE_THROW_SPEED: Final = 750.0
 PRONE_CHARGE_THROW_SPEED: Final = 350.0
 # The grenades thrown by hand. The throw matrix is one for all of them; a charge has its own reach.
 THROWN: Final = ("grenade_anm14", "grenade_f1", "grenade_m18", "grenade_m67", "grenade_m84", "grenade_molotov")
@@ -127,14 +134,15 @@ def read_fact(
 
 
 def explosive_facts(values: Mapping[str, object] | None = None) -> dict[str, dict[str, Fact]]:
-    """For each stock-kit explosive, its facts by name (`FACT_KEYS`); a value the theater leaves unset is absent."""
+    """For each explosive of the kits, its facts by name (`FACT_KEYS`); a value the theater leaves unset is absent."""
     document = theater_values.load() if values is None else values
     result: dict[str, dict[str, Fact]] = {}
     for definition in EXPLOSIVE_DEFINITIONS:
+        theater = "tug" if definition in TUG_ONLY else "stock"
         found = {
             name: fact
             for name, key in FACT_KEYS.items()
-            if (fact := read_fact(document, "explosives", definition, key)) is not None
+            if (fact := read_fact(document, "explosives", definition, key, theater)) is not None
         }
         result[definition] = found
     return result
@@ -432,6 +440,7 @@ def read_tables(path: Path, sim: SimMap) -> ExplosiveTables:
 
 __all__ = [
     "ARC_SEGMENTS",
+    "BUNDLE_THROW_SPEED",
     "CHARGE_THROW_SPEED",
     "DEFAULT_GRAVITY_FACTOR",
     "PRONE_CHARGE_THROW_SPEED",

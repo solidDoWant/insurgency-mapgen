@@ -73,6 +73,7 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import (
     ALL_KINDS,
+    BUNDLE,
     C4,
     DEFAULT_DEFINITIONS,
     EYE_HEIGHT,
@@ -835,6 +836,9 @@ class Observation(NamedTuple):
     molotov_reach: Any = None
     incendiary_reach: Any = None
     can_prone: Any = None
+    # With `Level1Config.heads` and frags on (else None): `charge_reach` for a bundle (the Geballte Ladung), which flies
+    # less far than the other grenades.
+    bundle_reach: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
@@ -1066,6 +1070,9 @@ class OwnState(NamedTuple):
     molotov_reach: Any = None
     incendiary_reach: Any = None
     can_prone: Any = None
+    # With `Level1Config.heads` and frags on (else None): `charge_reach` for a bundle (the Geballte Ladung), which flies
+    # less far than the other grenades.
+    bundle_reach: Any = None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
     own_suppression: Any = None
@@ -1324,6 +1331,7 @@ def observe(knowledge: Knowledge) -> Observation:
         own_plant_position=own.own_plant_position,
         charge_reach=own.charge_reach,
         can_prone=own.can_prone,
+        bundle_reach=own.bundle_reach,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -1909,7 +1917,7 @@ class Level1Env:
             )
             hooks.append(self._explosives)
         if zones_kept:
-            self._resupply = JaxResupply(who=None if outer is None else outer.resupplied)
+            self._resupply = JaxResupply(self.episode.settings, who=None if outer is None else outer.resupplied)
             hooks.append(self._resupply)
         plays_guns, drawn = config.combat, self.kits is not None
         guns = kit_guns(weapons, vests=vests) if plays_guns and not drawn else None
@@ -1971,7 +1979,7 @@ class Level1Env:
             kit_table=self.kits,
             game_settings=self.episode.settings,
             # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
-            spawn_areas=cache_round or outer is not None or not features.respawns,
+            spawn_areas=zones_kept or not features.respawns,
             suppression=config.combat,
         )
         hooks.append(self._engagement)
@@ -2338,6 +2346,8 @@ class Level1Env:
             if self.explosives.fire:
                 heads["molotov_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), FIRE)
                 heads["incendiary_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), INCENDIARY)
+            if self.explosives.frag:
+                heads["bundle_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), BUNDLE)
         mapped: dict[str, Any] = {}
         if self.config.heads:
             # The fire mask reads the round in play, so it is there with the heads on.
@@ -4325,12 +4335,11 @@ class Level1Env:
         `team`, whose area rows are `area_ids` (R x L x rows, -1 for none)."""
         players = self._team_players(team)
         own = self._grenade_hook()[1]
-        state = self.batch.state
         lies = np.asarray(own["charge_state"])[:, players] == LYING
-        at = np.asarray(state["positions"])[:, players]
+        at = np.asarray(self.batch.state["positions"])[:, players]
         gap = np.asarray(own["charge_at"])[:, players] - at
-        plants = np.asarray(state["can_plant"])[:, players]
-        surface = np.asarray(state["plant_point"])[:, players] - at
+        plants = np.asarray(self.batch.state["can_plant"])[:, players]
+        surface = np.asarray(self.batch.state["plant_point"])[:, players] - at
         return {
             "own_charge": to_device(lies),
             "own_charge_position": to_device(np.where(lies[..., None], gap, 0.0).astype(np.float32)),

@@ -50,6 +50,7 @@ from mapgen.sim import breakage, deafness, directhit, sprinklers, turning, viewp
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
+    BUNDLE,
     C4,
     DUST_ROWS,
     EYE_HEIGHT,
@@ -1647,7 +1648,7 @@ class JaxExplosives(ExplosiveSettings):
                 usable = due & (target >= 0) & (unset <= enemy.any())
             usable = usable & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
-            # A charge has its own, shorter reach: the landing table alone knows it.
+            # A charge and a bundle have their own, shorter reach: the landing table alone knows it.
             in_throw = self._throw[lying[agent], area[agent], self._throw_target[target]]
             window = jnp.bool_(False)
             # A throw is level 0's: its flight, cook and fuse come from the landing table, for a player and for a
@@ -1663,7 +1664,7 @@ class JaxExplosives(ExplosiveSettings):
                     plain = jnp.asarray(self.uncooked)[agent] & self._from_pin[kind]
                     release_after = jnp.where(plain, self._release[kind, 0], release_after)
                     blast_after = jnp.where(plain, self._fuse_start[0] + self._fuse[kind], blast_after)
-            used = usable & jnp.where(thrown & (kind != C4), in_throw | window, True)
+            used = usable & jnp.where(thrown & (kind != C4) & (kind != BUNDLE), in_throw | window, True)
             if players:
                 used = used & jnp.where(thrown, reaches, True)
             if timing and local is not None and release is not None and drop_tick is not None:

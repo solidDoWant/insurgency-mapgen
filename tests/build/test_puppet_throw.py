@@ -72,7 +72,8 @@ def test_a_target_out_of_reach_and_a_kind_the_plugin_does_not_know_give_no_throw
     assert wire_throw("frag", HERE, (9000.0, 0.0, 0.0)) is None
     assert wire_throw(LAUNCHER, HERE, (9000.0, 0.0, 0.0)) is None
     assert wire_throw("c4", HERE, THERE) is None
-    assert {*KINDS, *FIRE_KINDS} == {*THROWN, LAUNCHER}
+    # The plugin has no order for a bundle charge yet.
+    assert {*KINDS, *FIRE_KINDS} == {*THROWN, LAUNCHER, "bundle"}
 
 
 def test_a_charge_leaves_the_hand_at_its_own_speed_and_at_once() -> None:

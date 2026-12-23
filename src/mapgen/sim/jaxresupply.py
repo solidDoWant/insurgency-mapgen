@@ -13,11 +13,11 @@ a resupply gives the whole kit again, with what was thrown.
 
 When it works (static read of `CINSPlayer::GetResupplyDelay` and `CINSPlayer::Resupply`, 0x68de40 and 0x69beb0): the
 seconds since the player's last resupply must be at least the delay. The last resupply outlives a death, so the first
-one of the round works at once. The delay is `RESUPPLY_DELAY`: the checkpoint cfg of the server sets
-`mp_player_resupply_coop_delay_base` 15, `mp_player_resupply_coop_delay_max` 15 and
-`mp_player_resupply_coop_delay_penalty` 0. But it is only `QUICK_DELAY` for the first `QUICK_COUNT` resupplies of a
-life while that life (or the round) is younger than `GRACE`, or `GRACE_INITIAL` when the player has not left the spawn
-zone yet. Those two are defaults that the server does not set.
+one of the round works at once. The delay is `GameSettings.resupply_delay` plus `resupply_penalty` for each resupply of
+this life, at most `resupply_delay_max`. But it is only `QUICK_DELAY` for the first `QUICK_COUNT` resupplies of a life
+while that life (or the round) is younger than `resupply_grace`, or `resupply_grace_initial` when the player has not
+left the spawn zone yet. The settings are the server's console variables; `QUICK_DELAY`, `QUICK_COUNT` and
+`HEALTH_AFTER` are fixed in the library.
 
 What it gives: the guns with all their magazines and the explosives of the kit, and a kit change that waits. When the
 core state keeps each agent's ``health``, a resupply sets it to the full health of a spawn (`FULL_HEALTH`), but only in
@@ -35,18 +35,14 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import FULL_HEALTH, TICK
+from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
 
-# Seconds between two resupplies of one player: the checkpoint cfg's co-op delay base and maximum (both 15)
-# with a penalty of 0.
-RESUPPLY_DELAY: Final = 15.0
-# The short delay (s) at the start of a life, for how many resupplies, and up to which age (s) of the life.
+# The short delay (s) at the start of a life, and for how many resupplies.
 QUICK_DELAY: Final = 0.5
 QUICK_COUNT: Final = 4
-GRACE: Final = 15.0
-GRACE_INITIAL: Final = 30.0
 # A resupply heals only in a life that is older than this (s).
 HEALTH_AFTER: Final = 60.0
 # The tick of the last resupply of a player that had none: long before the round.
@@ -86,26 +82,29 @@ def friendly_factor(team: Any, in_spawn: Any, factors: Any, attacker: Any) -> An
 
 
 class JaxResupply:
-    """The resupply hook: `delay` seconds between two refreshes of one agent, after the quick ones of a new life. An
-    agent asks for one while it misses health (when a resupply heals it), an explosive of its kit or as many rounds as a
-    magazine holds, or while a kit change waits (``kit_next``), and only while it sees no enemy: a refresh makes its gun
-    rack again, so an agent that waits in its zone with a full kit is left alone. It goes after the explosives hook.
-    `who` says for each agent whether it can resupply (default: all): the game's own bots never do, because only a
-    client command calls it."""
+    """The resupply hook, with the times of `settings`: the delay between two refreshes of one agent, after the quick
+    ones of a new life. An agent asks for one while it misses health (when a resupply heals it), an explosive of its
+    kit or as many rounds as a magazine holds, or while a kit change waits (``kit_next``), and only while it sees no
+    enemy: a refresh makes its gun rack again, so an agent that waits in its zone with a full kit is left alone. It goes
+    after the explosives hook. `who` says for each agent whether it can resupply (default: all): the game's own bots
+    never do, because only a client command calls it."""
 
-    def __init__(self, delay: float = RESUPPLY_DELAY, *, who: Sequence[bool] | None = None) -> None:
-        if not delay > 0:
-            raise ValueError(f"the resupply delay must be positive, not {delay}")
-        self.delay = delay
+    def __init__(self, settings: GameSettings = ROUND_SERVER, *, who: Sequence[bool] | None = None) -> None:
+        self.settings = settings
         self.who = who
 
     def trace_key(self) -> Hashable:
-        # The zones, the delay and who resupplies are loop inputs.
+        # The zones, the times and who resupplies are loop inputs.
         return ()
 
     def setup(self, batch: JaxBatch) -> State:
         self._zone, self._side = spawn_zone_table(batch)
-        self._delay_ticks = jnp.asarray(max(1, round(self.delay / TICK)), jnp.int32)
+        s = self.settings
+        # Base, maximum and penalty of the delay, and the two graces, in seconds.
+        self._times = jnp.asarray(
+            [s.resupply_delay, s.resupply_delay_max, s.resupply_penalty, s.resupply_grace, s.resupply_grace_initial],
+            jnp.float32,
+        )
         rounds, agents = batch.alive.shape
         self._who = jnp.ones(agents, bool) if self.who is None else jnp.asarray(self.who, bool)
         batch.state["resupplied"] = np.zeros((rounds, agents), dtype=bool)
@@ -146,8 +145,10 @@ class JaxResupply:
         born_tick, count = jnp.where(born, tick, own["born_tick"]), jnp.where(born, 0, own["count"])
         left = jnp.where(born, False, own["left_spawn"]) | (core["alive"] & ~inside)
         age = (tick - born_tick) * TICK
-        quick = (count < QUICK_COUNT) & ((age < GRACE) | (~left & (age <= GRACE_INITIAL)))
-        delay = jnp.where(quick, round(QUICK_DELAY / TICK), self._delay_ticks)
+        base, most, penalty, grace, grace_initial = self._times
+        quick = (count < QUICK_COUNT) & ((age < grace) | (~left & (age <= grace_initial)))
+        slow = jnp.minimum(base + penalty * count, most)
+        delay = jnp.round(jnp.where(quick, QUICK_DELAY, slow) / TICK).astype(jnp.int32)
         next_tick = own["last_tick"] + delay
         live = core["alive"] & ~core["round_over"]
         old = age > HEALTH_AFTER
@@ -170,12 +171,9 @@ class JaxResupply:
 
 
 __all__ = [
-    "GRACE",
-    "GRACE_INITIAL",
     "HEALTH_AFTER",
     "QUICK_COUNT",
     "QUICK_DELAY",
-    "RESUPPLY_DELAY",
     "JaxResupply",
     "friendly_factor",
     "in_own_spawn_zone",

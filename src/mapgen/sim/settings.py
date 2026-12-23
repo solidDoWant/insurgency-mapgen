@@ -96,12 +96,30 @@ class GameSettings:
     friendly_fire_damage: float = 0.25
     # mp_friendlyfire_damage_spawnarea: the factor used instead when either player is in a spawn zone of its team.
     friendly_fire_damage_spawn_area: float = 0.0
+    # mp_player_resupply_coop_delay_base, _max, _penalty: seconds from one resupply of a player to the next: the base
+    # plus the penalty for each resupply it had in this life, at most the maximum (`mapgen.sim.jaxresupply`).
+    resupply_delay: float = 15.0
+    resupply_delay_max: float = 15.0
+    resupply_penalty: float = 0.0
+    # mp_player_resupply_coop_grace, _grace_initial: seconds from a spawn in which the first resupplies follow each
+    # other quickly, and the same for a player that has not left the spawn zone. Our server cfgs set neither.
+    resupply_grace: float = 15.0
+    resupply_grace_initial: float = 30.0
 
     def __post_init__(self) -> None:
         if self.respawn_mode not in RESPAWN_MODES:
             raise SettingsError(f"respawn_mode must be one of {list(RESPAWN_MODES)}, not {self.respawn_mode!r}")
         if not self.spawn_protect_time >= 0.0:
             raise SettingsError(f"spawn_protect_time must be at least 0, not {self.spawn_protect_time!r}")
+        for name in (
+            "resupply_delay",
+            "resupply_delay_max",
+            "resupply_penalty",
+            "resupply_grace",
+            "resupply_grace_initial",
+        ):
+            if not getattr(self, name) >= 0.0:
+                raise SettingsError(f"{name} must be at least 0, not {getattr(self, name)!r}")
         if self.reinforce_multiplier < 1:
             raise SettingsError(f"reinforce_multiplier must be at least 1, not {self.reinforce_multiplier!r}")
 

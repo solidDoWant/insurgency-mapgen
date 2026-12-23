@@ -125,7 +125,7 @@ def test_no_drawn_kit_pays_for_a_thing_that_no_bot_can_use(measured: bool) -> No
     kits = [draw_kit(POOL, "security", RIFLEMAN, 120, rng, measured=measured) for _ in range(800)]
     held = {name for k in kits for name in (*k.weapons(), *(u for g in k.guns for u in g.upgrades))}
     assert not held & NOT_PLAYED
-    assert "weapon_rpg7" in held
+    assert {"weapon_rpg7", "weapon_geballteladung"} <= held
 
 
 def test_the_measured_half_has_the_measured_types_and_keeps_out_what_nobody_carried() -> None:

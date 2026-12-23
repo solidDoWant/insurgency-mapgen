@@ -54,7 +54,7 @@ def stage_kinds(config: Level1Config) -> tuple[str, ...]:
     """The utility kinds an order can name that the stage turns on, in `UTILITY_KINDS` order."""
     features = config.stage.features
     switches = replace(features.explosives, flash=features.flash)
-    # Some kinds share a switch, such as the two fire kinds.
+    # Some kinds share a switch: the bundle that of the frag, and both fire kinds one.
     on = dict(zip(switches.kinds(), switches.enabled(), strict=True))
     return tuple(k for k in UTILITY_KINDS if on.get(k, False))
 
