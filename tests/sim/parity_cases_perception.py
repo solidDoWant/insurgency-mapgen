@@ -9,9 +9,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import fireperception, level0env, level0loadout, level1env, level1glances, level2env
+from mapgen.sim import fireperception, level0env, level0loadout, level1env, level1memory, level2env
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.settings import SETTING_RANGES, GameSettings
+from mapgen.sim.settings import HABITS, SETTING_RANGES, GameSettings
 from tests.sim import parity_puppets as puppets
 from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
@@ -216,14 +216,18 @@ def armour_misread(level: str) -> Samples:
         read = jax.vmap(lambda key: level0loadout.glance(key, worn, READ_RANGE, True, most))(keys)
     else:
         config = level1env.Level1Config()
-        glances = level1glances.EnemyGlances(
-            count, 2, ["weapon_mp5"], 5, armour=config.armour_misread, weapon=config.weapon_misread
+        skills = config.skills
+        rules = level1memory.Rules(None, None, skills, None, config.armour_misread, config.weapon_misread)
+        memory = level1memory.setup(count, 2, skills=skills, seed=5, step=1, habits=np.ones((2, len(HABITS))))
+        places = np.zeros((2, 3), np.float32)
+        places[1, 0] = READ_RANGE
+        stood = level1memory.World(*[None] * len(level1memory.World._fields))._replace(
+            positions=places, held=np.zeros(2, np.int32), habits=np.ones((2, len(HABITS)), np.float32)
         )
-        places = np.zeros((count, 2, 3))
-        places[:, 1, 0] = READ_RANGE
-        sees = np.broadcast_to(~np.eye(2, dtype=bool), (count, 2, 2))
-        glances.watch(3, sees, places, np.zeros((count, 2), np.int32))
-        read = glances.armour(np.full((count, 2), worn), [0], np.ones((count, 1, 1), np.int64))[:, 0, 0]
+        draws = level1memory.host_draws(5, 3, count, 2).glance
+        glance = {k: v for k, v in memory.items() if k.startswith("glance.")}
+        watch = jax.vmap(lambda m, d: level1memory._glance(rules, m, stood, ~jnp.eye(2, dtype=bool), d))
+        read = (worn + np.asarray(watch(glance, draws)["glance.armour"])[:, 0, 1]) % len(level0loadout.ARMOUR_CLASSES)
     read = np.asarray(read)
     return np.stack([read == worn + 1, read == worn + 2], axis=1).astype(np.float64)
 

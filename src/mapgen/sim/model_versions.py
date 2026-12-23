@@ -170,6 +170,8 @@ RULE_SOURCES: Final = {
         "level1glances",
         "level1guns",
         "level1mates",
+        "level1memory",
+        "level1recall",
         "lighting",
         "lowcover",
         "sight",

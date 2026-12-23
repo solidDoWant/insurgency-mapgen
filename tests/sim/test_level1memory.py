@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1memory as memory
-from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env, sample_episode
 from mapgen.sim.settings import HABITS, Concealment, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.host_trackers import EnemyEvents
 from tests.sim.memory_by_hand import MemoryByHand
 from tests.sim.test_level1env import _config, _region_map, _tables
 

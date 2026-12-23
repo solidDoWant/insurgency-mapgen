@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, EnemyEvents, notice_chance, roughly
+from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, notice_chance, roughly
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from tests.sim.host_trackers import EnemyEvents
 from tests.sim.level1_mind import held, put
 from tests.sim.test_level1_combat import _env
 

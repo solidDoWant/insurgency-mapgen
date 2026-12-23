@@ -11,9 +11,10 @@ import pytest
 
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
-from mapgen.sim.level1mates import SQUAD_SIZE, Callout, MatePlaces
+from mapgen.sim.level1mates import SQUAD_SIZE
 from mapgen.sim.settings import PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.host_trackers import Callout, MatePlaces
 from tests.sim.level1_mind import record
 from tests.sim.test_level1env import _env
 from tests.sim.test_live_grenades import _stand

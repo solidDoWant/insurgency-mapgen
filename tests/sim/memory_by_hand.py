@@ -14,7 +14,6 @@ from mapgen.sim import glare as glare_module
 from mapgen.sim import weaponlights
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
-from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.jaxbatch import peek
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level1env import (
@@ -26,11 +25,10 @@ from mapgen.sim.level1env import (
     _peek_or,
     _slow_errors,
 )
-from mapgen.sim.level1glances import EnemyGlances
-from mapgen.sim.level1mates import Callout, MatePlaces
 from mapgen.sim.settings import Concealment, Darkness, Glare
 from mapgen.sim.skillknobs import MARK_AGAIN, MARK_RANGE, MARK_WAIT
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.host_trackers import Callout, EnemyEvents, EnemyGlances, MatePlaces
 
 
 class _Snapshot(NamedTuple):

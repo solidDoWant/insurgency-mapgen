@@ -1081,7 +1081,7 @@ rows:
     rule: "A teammate's callout by voice reaches the whole team at any distance, and the enemies are bots, which hear none."
     source: engine
     value: "Static read of `CVoiceGameMgrHelper::CanPlayerHearPlayer` and `CINSPlayer::CanHearChatFrom`: with `sv_alltalk` 0, the default, only the own team hears a voice during a round. The TUG servers set it to 1 in their configs (read by the engine lane, not on the running server), so there everybody hears it. In checkpoint the other team are bots, and the events of the bots in the server library hold no voice, so the simulator lets no enemy hear a callout, also in rounds of our bots against each other. With `mp_voice_use_3d_voip` 0, as the TUG server sets it, at full volume at every distance and behind walls. The game's default is 1: then a friend is heard to 1,300 units (6,000 by squad radio). The 550 units for an enemy count only with `sv_alltalk` on. The spoken commands of the characters are sounds, not voice (row `sound.voice_lines`), and an enemy hears those. The row `perception.callout_habits` holds how often and how late a sighting is called out."
-    implemented_at: [mapgen.sim.level1mates.MatePlaces]
+    implemented_at: [mapgen.sim.level1memory._watch_mates]
     engine_check: tests/sim/test_level1_mates.py::test_a_callout_reaches_the_whole_team_at_any_distance_as_a_voice_does_on_our_server
     parity_case: none
     used_by: [level1]
@@ -1144,7 +1144,7 @@ rows:
     rule: "The tactical map shows where the living teammates are now, also out of sight. A player must look at it, which takes time."
     source: engine
     value: "The whole team, not only the squad (`map_shows` is `team`). Static read of both libraries. The server sends each player the places of all its living teammates that are out of its reach, every 0.25 s and to 4 units (`CINSPlayer::PositionUpdate`), and asks for the team only. The map of the client draws each living player of the own team, and the squad changes only the colour. The client library has no function names, but the test is short and clear. Not tried in a running client. The simulator gives exact places at the end of a look, no velocity. A bot looks only while it sees no enemy, and an enemy in sight ends the look. A look does not blind or slow the bot. How often and how long a player looks is the row `perception.map_look`."
-    implemented_at: [mapgen.sim.level1mates.MatePlaces]
+    implemented_at: [mapgen.sim.level1memory._watch_mates]
     engine_check: tests/sim/test_level1_mates.py::test_the_map_shows_the_whole_team_by_default
     parity_case: none
     used_by: [level1]
@@ -1843,7 +1843,7 @@ rows:
     rule: "A player reads an enemy's weapon wrongly with a chance that grows with range."
     source: model_choice
     value: "skill knob `w42.weapon_misread`: the curve of `w42.armour_misread`, because no measurement exists. A wrong read is a primary of the stock class kits of another weapon class, each with the same chance. The read is drawn once for each sighting and stays while the enemy stays in sight. Level 0 reads no enemy weapon. The knob `misread` is a factor on it too."
-    implemented_at: [mapgen.sim.level1glances.EnemyGlances]
+    implemented_at: [mapgen.sim.level1memory._glance]
     engine_check: none
     parity_case: none
     used_by: [level1]

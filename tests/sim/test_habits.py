@@ -13,7 +13,7 @@ import pytest
 from mapgen.sim import fireperception as fp
 from mapgen.sim import grenadeperception, habits, jaxguns, level1sight, stepperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.enemyevents import RELOAD, EnemyEvents
+from mapgen.sim.enemyevents import RELOAD
 from mapgen.sim.level1env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -23,10 +23,9 @@ from mapgen.sim.level1env import (
     knobs_at,
     sample_episode,
 )
-from mapgen.sim.level1glances import EnemyGlances
-from mapgen.sim.level1mates import MatePlaces
 from mapgen.sim.settings import DEFAULT_KNOBS, HABITS, AmmoNoise, Darkness, Level0Knobs, PositionNoise, SettingsError
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.host_trackers import EnemyEvents, EnemyGlances, MatePlaces
 from tests.sim.level1_mind import held, put, record
 from tests.sim.test_darkness import _lit, _play
 from tests.sim.test_fire_perception import POSITIONS, _shots

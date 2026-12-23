@@ -15,7 +15,8 @@ from mapgen.sim.enemyevents import TRACKER_STREAM
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0loadout import glance
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1EnvError
-from mapgen.sim.level1glances import GLANCE_STREAM, EnemyGlances, other_guns
+from mapgen.sim.level1glances import GLANCE_STREAM, other_guns
+from tests.sim.host_trackers import EnemyGlances
 from tests.sim.level1_mind import put
 from tests.sim.test_level1_combat import _forget, _look
 from tests.sim.test_level1env import _no_habits, _region_map, _tables
