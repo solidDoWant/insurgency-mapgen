@@ -881,13 +881,13 @@ _START_STATE: Final = (
 )
 
 
-# One compiled program for every batch of one shape, as for the steps: an exam builds a batch for each cell.
-@jax.jit
 def _grid(field: HullField) -> tuple[Any, Any, Any]:
     """The arrays of a hull field that a body moves against, on the device."""
     return jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin)
 
 
+# One compiled program for every batch of one shape, as for the steps: an exam builds a batch for each cell.
+@jax.jit
 def _starts(tables: State, state: State, points: Any) -> Any:
     """`JaxBatch.start_positions` from the batch's `tables` and `state` and the start `points` of its agents."""
     batch = object.__new__(JaxBatch)
