@@ -481,7 +481,6 @@ class SimMap:
         current = self._stage(stage)
         if current.objective is None:
             return None
-        index = self._index
         centers = np.array([a.center for a in self.areas], dtype=np.float64).reshape(-1, 3)
         distance = np.linalg.norm(centers - np.asarray(current.objective.position, dtype=np.float64), axis=1)
         ids = np.array([a.id for a in self.areas], dtype=np.int64)

@@ -130,8 +130,8 @@ class Features:
 
     def _with_doors(self, sim: SimMap) -> SimMap:
         """`apply_doors`. The links across a wall that an objective takes away (`BY_OBJECTIVE`) are blocked, and only the
-        stages after it have them (`SimStage.opened_links`). Only where an objective has no route without such a link it
-        is open for the whole round."""
+        stages after it have them (`SimStage.opened_links`). Where an objective has no route without such a link, the
+        link is open for the whole round."""
         waiting = [d for d in sim.doors if d.opening_mode == BY_OBJECTIVE]
         shut = apply_doors(sim, self.doors)
         if not waiting:
