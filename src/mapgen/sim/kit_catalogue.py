@@ -184,7 +184,9 @@ class Proof:
 
     def order_matters(self, name: str, upgrades: Sequence[str]) -> bool:
         """A player buys upgrades in any order, and `weapon_stats.configure` applies them in that order. True when two
-        of them set one thing to two values, or a product of their rates rounds differently in another order."""
+        of them set one thing to two values, or another order gives other bytes of the gun or of its stats. In the live
+        theater no two set one thing to two values, and the sums and products of floats that round differently in
+        another order leave the bytes as they are."""
         seen: dict[str, str] = {}
         rates: dict[str, list[float]] = {}
         for u in upgrades:
@@ -209,8 +211,14 @@ class Proof:
             if len(values) > 2:
                 fold = sum if k.startswith("sum.") else math.prod
                 if len({fold(p) for p in itertools.permutations(values)}) > 1:
-                    return True
+                    return self._other_bytes(name, tuple(upgrades))
         return False
+
+    def _other_bytes(self, name: str, upgrades: tuple[str, ...]) -> bool:
+        """Whether the reverse or a rotation of `upgrades` plays another gun than `upgrades` do."""
+        orders = {upgrades[::-1], *(upgrades[i:] + upgrades[:i] for i in range(1, len(upgrades)))}
+        first = self.played(name, upgrades), self.vector(name, upgrades).tobytes()
+        return any((self.played(name, o), self.vector(name, o).tobytes()) != first for o in orders)
 
     def differences(self, g: int, s: Sequence[int]) -> list[str]:
         """What of set `s` of gun `g` its parts don't give; empty when it splits."""
