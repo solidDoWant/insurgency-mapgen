@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Brings the simulator stages back in balance: file times, shards and memory plans from the newest master runs.
 
-    make refresh-stage-tables [RUNS=3]                     # read the logs of the last runs from VictoriaLogs (kubectl)
+    make refresh-stage-tables [RUNS=12]                    # read the logs of the last runs from VictoriaLogs (kubectl)
     python3 tests/ci/refresh_tables.py --logs LOG...       # or from files, one per run, oldest first
 
-Only runs that ran at least FULL_RUN_STAGES simulator stages in full count; of the other runs, only the times of the
-stages that a limit stopped. It writes two files; review and commit them:
+A quick run plays the first groups and a daily run a part of the others, so it reads every run and counts each stage
+that ran in full; of a stage that a limit stopped, only the times that raise an entry. It writes three files;
+review and commit them, and set GROUPS_SINCE in tests/ci/sim_due.py when many files moved:
 
 - tests/ci/file_seconds.json: the longest time of each simulator test file over the runs, when the table has no
   entry for it or a clearly wrong one (over 20 s off, and by a factor of 1.5 or more). The longest, not the median: a
   loaded node takes twice as long as a free one, and a hang guard stops the stage of the slow run. A stage that was
   stopped cuts the time of its last file, so its times only raise an entry. Files that are gone are dropped. The
   shards (tests/ci/sim_groups.py) follow from this table.
+- tests/ci/stage_seconds.json: the longest time of `lint`, `unit` and `solve`, without their wait for memory.
 - the master plans of the `sim` stages in scripts/ci/memory-gate.sh. A stage with one worker peaks at about the peak
   of its heaviest file, and a file's peak is at most the lowest peak of the stages it ran in. So a stage plans
   the highest such bound of the files it has now, rounded up to 64 MiB. For a stage with more workers that says too
@@ -38,11 +40,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tests.ci import sim_groups
+from tests.ci import quick_plan, sim_groups
 
 NAMESPACE = "ci-insurgency-mapgen"
 LOGS_API = "/api/v1/namespaces/monitoring/services/vlsingle-victoria-logs-1:9428/proxy/select/logsql/query"
-FULL_RUN_STAGES = 10
+PODS = "^insurgency-mapgen-(push|daily)-.*-ci-pod$"
 LOOKBACK_DAYS = 3
 WRONG_SECONDS = 20
 WRONG_FACTOR = 1.5
@@ -58,6 +60,7 @@ _CUT_SHORT = re.compile(
     r"|^\[?gw\d+\]? node down|worker '\w+' crashed"
     r"|^make: \*\*\* .* Error (?!1$)\d+$"
 )
+_TIME = re.compile(r"::: stage-table: (\S+) wall (\d+) s, .*?(?:queued (\d+) s)?$", re.M)
 _HITS = re.compile(r"result cache: (\d+) of (\d+) test files already passed")
 _SIM = re.compile(r"sim(-\d+)?")
 
@@ -98,7 +101,8 @@ def _read(log: str) -> dict[str, Stage]:
 
 
 def is_full(run: dict[str, Stage]) -> bool:
-    return sum(_SIM.fullmatch(name) is not None for name in run) >= FULL_RUN_STAGES
+    """Whether a numbered simulator stage of this run played all its files."""
+    return any(_SIM.fullmatch(name) for name in run)
 
 
 def new_seconds(
@@ -124,6 +128,15 @@ def new_seconds(
         if old is None or (off and max(measured, old) >= WRONG_FACTOR * max(min(measured, old), 0.1)):
             fresh[path] = round(measured, 2)
     return dict(sorted(fresh.items()))
+
+
+def stage_seconds(old: dict[str, int], logs: list[str]) -> dict[str, int]:
+    """The longest time of each stage of `old` in the logs, without its wait at the memory gate."""
+    ran: dict[str, list[int]] = {}
+    for log in logs:
+        for name, wall, queued in _TIME.findall(log):
+            ran.setdefault(name, []).append(int(wall) - int(queued or 0))
+    return {name: max(ran.get(name, [seconds])) for name, seconds in old.items()}
 
 
 def workers(ci: str, stage: str) -> int:
@@ -176,15 +189,15 @@ def query(text: str, start: datetime, end: datetime) -> list[dict[str, str]]:
 
 
 def fetch(count: int) -> list[str]:
-    """The logs of the last `count` full master runs, oldest first."""
+    """The logs of the last `count` quick and daily runs that played a simulator stage, oldest first."""
     now = datetime.now(UTC)
     start = now - timedelta(days=LOOKBACK_DAYS)
-    pods = f'{{kubernetes.namespace.name="{NAMESPACE}"}} kubernetes.pod.name:~"^insurgency-mapgen-push-.*-ci-pod$"'
+    pods = f'{{kubernetes.namespace.name="{NAMESPACE}"}} kubernetes.pod.name:~"{PODS}"'
     ended = query(f'{pods} "stage-table: sim" | fields _time, kubernetes.pod.name', start, now)
     last: dict[str, list[str]] = {}
     for row in ended:
         last.setdefault(row["kubernetes.pod.name"], []).append(row["_time"])
-    names = sorted((pod for pod, at in last.items() if len(at) >= FULL_RUN_STAGES), key=lambda pod: max(last[pod]))
+    names = sorted(last, key=lambda pod: max(last[pod]))
     logs: list[str] = []
     wanted = (
         r'_msg:~"^=+ stage |^ *[0-9.]+s tests/|stage-table: |^::: fast-lane: selective|stopped (after|by) its '
@@ -213,7 +226,7 @@ def hit_rate(lines: list[str]) -> str:
 
 def fetch_hit_lines(count: int = 10) -> list[str]:
     now = datetime.now(UTC)
-    pods = f'{{kubernetes.namespace.name="{NAMESPACE}"}} kubernetes.pod.name:~"^insurgency-mapgen-push-.*-ci-pod$"'
+    pods = f'{{kubernetes.namespace.name="{NAMESPACE}"}} kubernetes.pod.name:~"{PODS}"'
     text = f'{pods} "result cache:" "already passed" | sort by (_time desc) | limit {count} | fields _msg'
     return [row["_msg"] for row in query(text, now - timedelta(days=LOOKBACK_DAYS), now)]
 
@@ -226,10 +239,13 @@ def show(label: str, groups: list[list[str]], table: dict[str, float], root: Pat
 def refresh(logs: list[str], root: Path = sim_groups.ROOT) -> None:
     runs = [run for run in map(stages_of, logs) if is_full(run)]
     if not runs:
-        raise SystemExit("no full master run in the logs: nothing changed")
+        raise SystemExit("no simulator stage ran in full in the logs: nothing changed")
     seconds_file, gate_file = root / "tests/ci/file_seconds.json", root / "scripts/ci/memory-gate.sh"
     old = {k: float(v) for k, v in json.loads(seconds_file.read_text()).items()}
     table = new_seconds(old, runs, root, [stopped_stages(log) for log in logs])
+    others_file = root / quick_plan.STAGE_FILE
+    others = stage_seconds(json.loads(others_file.read_text()), logs)
+    others_file.write_text(json.dumps(others, indent=2) + "\n")
     before = sim_groups.shard(root)
     seconds_file.write_text(json.dumps(table, indent=2) + "\n")
     after = sim_groups.shard(root)
@@ -243,7 +259,7 @@ def refresh(logs: list[str], root: Path = sim_groups.ROOT) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--runs", type=int, default=3, help="how many full master runs to read (default 3)")
+    parser.add_argument("--runs", type=int, default=12, help="how many runs to read (default 12)")
     parser.add_argument("--logs", nargs="+", type=Path, help="read these files instead of VictoriaLogs")
     options = parser.parse_args()
     refresh([p.read_text(errors="replace") for p in options.logs] if options.logs else fetch(options.runs))

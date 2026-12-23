@@ -1,4 +1,4 @@
-# The simulator tests that every push to master runs, in the stages `sim` to `sim-4`. All other simulator tests run once a
+# The simulator tests that every push to master runs, in the stages `sim` to `sim-5`. All other simulator tests run once a
 # day (tests/ci/sim_due.py) or are paused (tests/paused_model_tests.txt).
 #
 # Format: one test file per line, from the repository root. `#` starts a comment. The run must stay under 25 minutes by
@@ -7,25 +7,24 @@
 
 # The three levels play the same rules.
 tests/sim/test_parity_guard.py
+tests/sim/test_parity_gaits.py
 tests/sim/test_parity_learned.py
+tests/sim/test_parity_learned_others.py
 
-# The files that failed most often on master and in landings on 2026-12-22. Three of them run once a day, because the
-# quick run has no room for their recorded times: test_config_traces.py (1,214 s), test_breakage.py (256 s) and
-# test_level2_cache.py (226 s).
+# The files that failed most often on master and in landings on 2026-12-22. Eight of them are daily, because they take
+# the most time for each failure they found: test_config_traces.py, test_breakage.py, test_level2_cache.py,
+# test_jax_stock.py (464 s in the first quick run), test_stock_fire.py (263 s), test_level2_kit_choice.py (256 s),
+# test_level2_defenders.py (254 s) and test_level0_stage_rewards.py (180 s).
 tests/sim/test_drops_engine.py
 tests/sim/test_engine_static_reads.py
 tests/sim/test_explosive_use.py
 tests/sim/test_fingerprint.py
 tests/sim/test_grenadeexam.py
-tests/sim/test_jax_stock.py
 tests/sim/test_kit_draw.py
 tests/sim/test_ledger.py
 tests/sim/test_level0_order_time.py
-tests/sim/test_level0_stage_rewards.py
 tests/sim/test_level1network_input.py
 tests/sim/test_level1_stages.py
-tests/sim/test_level2_defenders.py
-tests/sim/test_level2_kit_choice.py
 tests/sim/test_level2pin.py
 tests/sim/test_level2_skill.py
 tests/sim/test_loop_keys.py
@@ -37,7 +36,6 @@ tests/sim/test_random_keys.py
 tests/sim/test_ray_words.py
 tests/sim/test_rounds_after_the_move.py
 tests/sim/test_scripted_view.py
-tests/sim/test_stock_fire.py
 
 # Rule tests that call the function of the rule, without an environment.
 tests/sim/test_batch_view_turn.py

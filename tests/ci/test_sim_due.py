@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from tests.ci import quick_plan as qp
 from tests.ci import sim_due as sd
@@ -68,19 +69,22 @@ def test_a_stage_is_due_when_it_was_changed_is_red_or_has_no_result_of_the_last_
     assert sd.choose(old, {}, PLANS) == ["perf", "sim-7", "sim-6"]  # never played, then the longest ago
 
 
-def test_a_part_stays_in_its_time_and_red_stages_leave_half_of_it_to_the_oldest_ones() -> None:
-    names = [f"sim-{n}" for n in range(5, 45)]
-    plans = dict.fromkeys(names, (2000, 600.0))  # three fit side by side, so a part holds nine
+def test_red_stages_leave_half_of_the_first_part_to_the_oldest_ones_and_a_long_run_goes_on() -> None:
+    names = [f"sim-{n}" for n in range(5, 75)]
+    plans = dict.fromkeys(names, (2000, 600.0))  # three fit side by side, so the first part holds nine
     red = names[:20]
     history = sd.History(last={n: sd.Result(HOUR, False, 0) for n in red})
-    part = sd.choose(history, {}, plans)
-    assert qp.play({n: plans[n] for n in part}) <= sd.PART_SECONDS
-    assert (len(set(part) & set(red)), len(set(part) - set(red))) == (3, 6)
-    assert len(sd.choose(history, {}, {n: plans[n] for n in red})) == 9  # nothing else is due
+    chosen = sd.choose(history, {}, plans)
+    first = chosen[:9]
+    assert qp.play({n: plans[n] for n in first}) <= sd.PART_SECONDS
+    assert (len(set(first) & set(red)), len(set(first) - set(red))) == (3, 6)
+    assert len(chosen) == 42  # fourteen times three in LONG_SECONDS
+    assert qp.play({n: plans[n] for n in chosen}) <= sd.LONG_SECONDS
+    assert sd.choose(history, {}, {n: plans[n] for n in red}) == red  # nothing else is due
 
 
 def test_a_stage_that_is_longer_than_a_part_is_played_alone() -> None:
-    assert sd.choose(sd.History(), {}, {"sim-slow": (2000, 5000.0), "perf": (3000, 300.0)}) == ["sim-slow"]
+    assert sd.choose(sd.History(), {}, {"sim-slow": (2000, 9000.0), "perf": (3000, 300.0)}) == ["sim-slow"]
 
 
 def test_a_changed_stage_stays_first_until_it_has_run_but_for_two_runs_at_most(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,6 +113,16 @@ def test_the_files_of_the_must_list_exist() -> None:
     for source, tests in sd.must_tests().items():
         for file in (source, *tests):
             assert (sg.ROOT / file).is_file(), f"{sd.MUST_FILE} names {file}"
+
+
+def test_ci_gives_each_stage_to_the_run_that_its_tests_belong_to() -> None:
+    stages = yaml.safe_load((sg.ROOT / "ci.yaml").read_text())["stages"]
+    daily = {name for name, stage in stages.items() if stage.get("push-run") == "daily"}
+    assert {name for name, stage in stages.items() if "push-run" in stage} == daily
+    assert daily >= {*sd.stages(), "daily"}
+    assert not daily & {"quick", "lint", "unit", "solve", "docs", "scripts"}
+    simulator = {name for name in stages if name == "sim" or name.startswith("sim-")}
+    assert {name for name in simulator if not sg.is_quick_group(name)} == simulator & daily
 
 
 def test_every_push_run_keeps_the_quick_stages() -> None:
@@ -140,7 +154,7 @@ def test_a_run_writes_its_part_and_skips_the_other_daily_stages(
     assert "superseded:" not in sd.REASON
 
 
-def test_a_run_plays_only_the_quick_stages_when_github_does_not_answer(
+def test_a_daily_run_plays_nothing_when_github_does_not_answer(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     def no_answer(*_: object) -> list[str]:

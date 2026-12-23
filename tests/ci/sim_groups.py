@@ -30,8 +30,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUPS = 57
-# `sim` to `sim-4`: the groups that every push to master runs.
-QUICK_GROUPS = 4
+# `sim` to `sim-5`: the groups that every push to master runs. Three stages fit the pod at once, so with `unit` these
+# play in two rounds of about the same length.
+QUICK_GROUPS = 5
 # Files outside tests/sim that play the simulator, so they run in the sim stages and not in `unit`.
 EXTRA_FILES = (
     "tests/build/test_puppet_brain.py",
