@@ -369,9 +369,10 @@ def _keep_known(
     """The remembered explosives after this tick, and which agent sees one now (R x A)."""
     look = {"where": lying["where"], "target": lying["area"], "live": lying["there"]}
     seen = seen_in(rules, tables, look, core=core, who=who, stream=GRENADE_LOOK_STREAM, tick=tick)
-    gone = level1known.blasted(
-        memory, _blasts(rules, own, world, memory["known.tick"], tick), core["positions"]
-    ) & core["alive"][:, :, None]
+    gone = (
+        level1known.blasted(memory, _blasts(rules, own, world, memory["known.tick"], tick), core["positions"])
+        & core["alive"][:, :, None]
+    )
     # An agent looks at the places of its own rows where nothing lies any more.
     empty = memory["known.used"] & ~level1known.present(memory, lying)
     rounds, agents, kept = empty.shape

@@ -432,6 +432,7 @@ def test_a_lying_charge_of_either_team_is_seen_like_a_grenade_with_no_age(owner:
     np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[100.0, 0.0, 0.0]] * 2, atol=1e-3)
     assert np.asarray(obs.grenade_kind)[0, 0].tolist() == [C4] + [-1] * 7
     assert np.asarray(obs.grenade_first_ago)[:, 0, 0].tolist() == [0.0, 0.0]
+    env.batch.tick += 1
     _stand(env, 0, _offset(spot, -100.0), 180.0, 0)
     assert not np.asarray(_look(env).grenade_in_view)[:, 0].any(), "it lies behind the bot"
 

@@ -877,7 +877,8 @@ class Observation(NamedTuple):
     # alike), and a launcher round in sight, nearest first (`grenade_known` marks a used row): the last seen position
     # relative to the learner, the seconds since it first and last saw it, whether it sees it now and its kind (an
     # `explosive_use.ALL_KINDS` index, -1 in an empty row). Nothing says whether it is live. And, R x L x
-    # `grenadeperception.SLOTS`, the landings it heard in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
+    # `grenadeperception.SLOTS`, the landings it heard in the last `fireperception.RECENT_SECONDS`, newest first:
+    # seconds since, a noisy bearing
     # (degrees, +x is 0, +y is 90) and a noisy distance, never the kind or the thrower. The bearing and the distance
     # are from where the learner stood when the grenade landed. Empty rows hold 0.
     grenade_known: Any = None

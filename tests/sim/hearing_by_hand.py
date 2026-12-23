@@ -13,18 +13,14 @@ import numpy as np
 from mapgen.sim import deafness
 from mapgen.sim.breakage import BREAK_DB, Breakables, break_range
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import C4, GONE_OFF, PENDING
+from mapgen.sim.explosive_use import GONE_OFF, PENDING
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_range
-from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LANDING_DB, LAUNCHER_DB, SLOTS, in_view, recent
+from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LANDING_DB, LAUNCHER_DB, SLOTS, recent
 from mapgen.sim.jaxbatch import peek
-from mapgen.sim.jaxexplosives import NO_CHARGE
-from mapgen.sim.launcher_flight import area_under
 from mapgen.sim.level1env import Level1Env
-from mapgen.sim.level1hearing import CHARGE_LOOK_STREAM, GRENADE_LOOK_STREAM, LAUNCHER_LOOK_STREAM
 from mapgen.sim.simdevice import to_device
 from mapgen.sim.voiceperception import DEATH_DB, GATE_SECONDS, GRENADE, RELOAD, TRIGGERS, VOICE_DB, death_range
-from tests.sim.items_by_hand import clear_of_smoke_and_flash, grenade_tables
 
 # The tick of an empty row of heard sounds: older than any tick a row can be read at. Not the least integer, so that
 # its negative still fits.

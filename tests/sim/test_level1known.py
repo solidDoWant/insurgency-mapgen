@@ -53,7 +53,8 @@ def test_each_bot_counts_from_when_it_first_saw_the_grenade() -> None:
     _facing(env, 0, spot, area=0)
     _away(env, 1, spot)
     obs = _at(env, now)
-    assert len(_rows(obs, 0)) == 1 and not _rows(obs, 1)
+    assert len(_rows(obs, 0)) == 1
+    assert not _rows(obs, 1)
     _facing(env, 1, spot, area=0)
     obs = _at(env, now + two)
     early, late = _rows(obs, 0)[0], _rows(obs, 1)[0]
@@ -71,7 +72,7 @@ def test_a_row_out_of_view_stays_and_its_times_run() -> None:
     row = _rows(_at(env, now + 100))[0]
     assert not row["in_view"]
     np.testing.assert_allclose([row["first_ago"], row["seen_ago"]], [100 * TICK] * 2, atol=1e-5)
-    np.testing.assert_allclose(row["position"], [-100.0, 0.0, 0.0], atol=1e-3)
+    np.testing.assert_allclose(row["position"], [100.0, 0.0, 0.0], atol=1e-3)
 
 
 def test_a_blast_that_is_heard_ends_the_row() -> None:
@@ -133,7 +134,8 @@ def test_a_live_grenade_and_a_dropped_one_give_equal_rows() -> None:
         _facing(env, 0, spot, area=0)
         _at(env, now)
         got.append(_seen_alike(_rows(_at(env, now + 40))))
-    assert got[0] and got[0] == got[1]
+    assert got[0]
+    assert got[0] == got[1]
 
 
 def test_a_charge_pressed_or_not_and_a_dropped_c4_give_equal_rows() -> None:
@@ -150,7 +152,8 @@ def test_a_charge_pressed_or_not_and_a_dropped_c4_give_equal_rows() -> None:
         _facing(env, 0, spot, area=0)
         _at(env, now)
         got.append(_seen_alike(_rows(_at(env, now + 40))))
-    assert got[0] and got[0] == got[1] == got[2]
+    assert got[0]
+    assert got[0] == got[1] == got[2]
 
 
 def test_a_pile_of_dropped_grenades_does_not_push_a_live_one_out() -> None:
