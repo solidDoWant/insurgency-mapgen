@@ -2114,7 +2114,7 @@ class Level1Env:
         if config.contract:
             seats = {t: int((teams == t).sum()) for t in (LEARNER_TEAM, OPPONENT_TEAM) if (teams == t).any()}
             self.remembers.update(level1items.setup(config.rounds, seats, size))
-            self._setup_reports()
+            self._setup_reports(config.episode_seconds if outer is None else outer.time_limit)
         for team in (LEARNER_TEAM, OPPONENT_TEAM):
             mine = int((teams == team).sum())
             self.remembers.update(level1watch.setup(config.rounds, team, mine))
@@ -2501,10 +2501,10 @@ class Level1Env:
             to_device(peek(state, "positions")[:, order].astype(np.float32)),
         )
 
-    def _setup_reports(self) -> None:
-        """The state of each team's `kit` reports (`level1reports`), and the rules its sends follow."""
+    def _setup_reports(self, limit: float) -> None:
+        """The state of each team's `kit` reports (`level1reports`), and the rules its sends follow, for a play of at
+        most `limit` seconds."""
         config, teams = self.config, np.asarray(self.batch.team)
-        limit = config.episode_seconds
         calls = math.ceil(limit / (self._ticks * TICK)) + 8
         counted = "explosive_count" in self.batch.state
         kinds = as_held(self.batch.state, "explosive_count").shape[-1] if counted else len(EXPLOSIVE_KINDS)
@@ -3475,7 +3475,7 @@ class Level1Env:
 
     def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
-        ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.deadline`);
+        ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.watch`);
         NaN where the bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
         if not self._utility_given:  # read after every step: without an order nothing comes from the device
             return np.full((self.config.rounds, len(self._team_players(team))), np.nan)

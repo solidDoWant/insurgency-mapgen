@@ -48,9 +48,15 @@ def setup(rounds: int, team: int, players: int) -> dict[str, np.ndarray[Any, Any
     }
 
 
-def deadline(kind: Any) -> Any:
-    """The seconds that an order of each `kind` has from its arrival."""
-    return jnp.where(kind == C4, CHARGE_DEADLINE, UTILITY_DEADLINE)
+def deadline_ticks(seconds: float) -> int:
+    """The most ticks from an order's arrival that are at most `seconds`: the deadline is compared in whole ticks."""
+    bound = seconds + 1e-6
+    ticks = int(bound / TICK)
+    while ticks * TICK > bound:
+        ticks -= 1
+    while (ticks + 1) * TICK <= bound:
+        ticks += 1
+    return ticks
 
 
 @jax.jit
@@ -87,17 +93,26 @@ def hold(
 
 @functools.partial(jax.jit, static_argnames=("agents",))
 def _watch(  # noqa: PLR0917 - what one tick shows
-    state: Mapping[str, Any], own: Mapping[str, Any], ids: Any, players: Any, areas: Any, tick: Any, agents: int
+    state: Mapping[str, Any],
+    own: Mapping[str, Any],
+    ids: Any,
+    players: Any,
+    areas: Any,
+    tick: Any,
+    limits: tuple[Any, Any],
+    agents: int,
 ) -> tuple[Any, Any]:
     kind, since, done, failed = state["kind"], state["since"], state["done"], state["failed"]
+    # The ticks each order has from its arrival: a charge's and any other's.
+    limit = jnp.where(kind == C4, limits[0], limits[1])
     open_ = (done < 0) & (failed == UTILITY_NOT_FAILED) & (kind >= 0)
     if own:
         each = jax.vmap(item_went_off, in_axes=(0, None, None, None, 0, 0, 0, 0))
         went, blast = each(own, ids, agents, players, areas, since, kind, state["area"])
-        hit = went & open_ & ((blast - since) * TICK <= deadline(kind) + 1e-6)
+        hit = went & open_ & (blast - since <= limit)
         done = jnp.where(hit, blast, done).astype(done.dtype)
         open_ &= ~hit
-    late = open_ & ((tick - since) * TICK > deadline(kind) + 1e-6)
+    late = open_ & (tick - since > limit)
     return done, jnp.where(late, UTILITY_LATE, failed).astype(failed.dtype)
 
 
@@ -117,7 +132,8 @@ def watch(
     without explosives), `ids` the nav area id of each area row, `players` (L) the agent indices of the team, `areas`
     (R x L) the area id each of them stands in and `agents` the number of agents."""
     state = {name: memory[f"utility.{team}.{name}"] for name in _STATE}
-    done, failed = _watch(state, own, ids, players, areas, tick, agents)
+    limits = (deadline_ticks(CHARGE_DEADLINE), deadline_ticks(UTILITY_DEADLINE))
+    done, failed = _watch(state, own, ids, players, areas, tick, limits, agents)
     return {**memory, f"utility.{team}.done": done, f"utility.{team}.failed": failed}
 
 
@@ -127,7 +143,7 @@ __all__ = [
     "UTILITY_NOT_FAILED",
     "UTILITY_NO_KIT",
     "charge_order",
-    "deadline",
+    "deadline_ticks",
     "hold",
     "setup",
     "watch",
