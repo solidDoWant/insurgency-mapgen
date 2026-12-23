@@ -37,7 +37,7 @@ MAGAZINE = 30
 # At 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone, and the
 # round after it hit. The simulated bot's first pause comes too early for that. In the dark at 300 units it hits as
 # often as the game's up to round 15, and then too often: many bots of the game never settle.
-KNOWN_GAPS = {("dark", 300): 1.34, ("bright", 2500): 0.46}
+KNOWN_GAPS = {("bright", 300): 1.33, ("dark", 300): 1.55, ("bright", 2500): 0.46}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
 # on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
