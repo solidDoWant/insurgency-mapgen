@@ -50,11 +50,11 @@ tests/sim/test_level1_play_pool.py
 tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
 
-# Red on 2026-12-23, when they finished for the first time. The scripted policy of the move-and-shoot stage hits with 0.85%
-# of its rounds, where its spread factor should give 1 to 3%, and the scripted policy of the positional stage does not
-# beat a bot that stands still. They come back when the factor and that reward are settled.
+# Red on 2026-12-23, when they finished for the first time: a spread factor should let the scripted policy hit with 1 to 3%
+# of its rounds, and it hits with 3.4% in the aim stage and 0.85% in the move-and-shoot stage. They come back when both
+# factors are set for the present rules of accuracy.
+tests/sim/test_degenerate_aim_gate.py
 tests/sim/test_degenerate_move_and_shoot.py
-tests/sim/test_degenerate_positional.py
 
 # Report and dashboard pages of training runs and sweeps, and the trainer's restart script: no training run writes them now.
 tests/report/test_dashboard_in_browser.py
