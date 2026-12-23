@@ -2984,8 +2984,13 @@ class FramesTogether:
 
 def play_together(batch: JaxBatch) -> Hashable | None:
     """What `FramesTogether` needs equal in the batches of a group; None for a batch that plays alone."""
-    shape = loop_shape(batch)
-    return None if shape is None else (shape, repr(batch._asked()))
+    if not all(isinstance(h, JaxHook) for h in batch.hooks):
+        return None
+    inputs = [_device_inputs(owner) for owner in batch._owners()]
+    # The states as they are held: a batch that played in a group would cut each entry out of the stacked arrays.
+    states = _shapes([_spec(batch.state), [_spec(own) for own in batch.hook_state]])
+    statics = batch._loop_key(None, False, ())
+    return None if statics is None else (statics, states, _shapes(inputs), repr(batch._asked()))
 
 
 def _patched_tree(states: Sequence[State], size: int) -> State:
