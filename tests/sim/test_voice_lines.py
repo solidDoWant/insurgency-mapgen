@@ -11,7 +11,8 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import FRAG
 from mapgen.sim.fireperception import hearing_range
 from mapgen.sim.level1env import Level1Env
-from mapgen.sim.voiceperception import GRENADE, RELOAD, VoiceLog
+from mapgen.sim.voiceperception import GRENADE, RELOAD
+from tests.sim.hearing_by_hand import VoiceLog
 from tests.sim.test_level1env import _config, _region_map, _tables
 from tests.sim.test_live_grenades import _offset, _own, _set_state, _stand, _throw
 

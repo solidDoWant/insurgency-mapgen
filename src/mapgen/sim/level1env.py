@@ -55,6 +55,7 @@ from mapgen.sim import (
     kit_table,
     level1areas,
     level1guns,
+    level1hearing,
     level1held,
     level1memory,
     level1recall,
@@ -68,7 +69,7 @@ from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, AreaFeatures
 from mapgen.sim.armour import HIT_GROUPS, group_factor
-from mapgen.sim.breakage import BREAK_DB, Breakables, break_range
+from mapgen.sim.breakage import break_range
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.cacheattack import cache_needs
 from mapgen.sim.constants import TICK
@@ -80,17 +81,15 @@ from mapgen.sim.explosive_use import (
     DEFAULT_DEFINITIONS,
     FIRE,
     FIRE_KINDS,
-    GONE_OFF,
     INCENDIARY,
     NEAREST_ENEMY,
-    PENDING,
     ExplosiveCommand,
     ticks,
 )
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.fireperception import SEEN_KINDS, hearing_range
+from mapgen.sim.fireperception import RECENT_SECONDS, SEEN_KINDS, hearing_range
 from mapgen.sim.guns import BURST, SEMI
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
@@ -106,7 +105,7 @@ from mapgen.sim.jaxbatch import (
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
-from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, NO_CHARGE, JaxExplosives
+from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, JaxExplosives
 from mapgen.sim.jaxguns import MODE_FEATURES, agent_tables, capacity, spare_loads
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
@@ -128,7 +127,7 @@ from mapgen.sim.kit_draw import DrawnGun, Pool
 from mapgen.sim.kit_table import KitTable
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, grips_of, kit_guns, secondary_guns, secondary_of
-from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under, row_of
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, row_of
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
     PICKUP_HAS,
@@ -150,6 +149,7 @@ from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1glances import wrong_guns
+from mapgen.sim.level1hearing import CHARGE_LOOK_STREAM, GRENADE_LOOK_STREAM
 from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS, KnownItems, RepeatedPickups
 from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
@@ -200,7 +200,7 @@ from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
 from mapgen.sim.stepperception import StepBuffers
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
-from mapgen.sim.voiceperception import GRENADE, VoiceLog, death_sounds
+from mapgen.sim.voiceperception import VOICE_DB, death_range
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
 # Why a bot's utility order failed (`Level1Env.utility_failed`): not failed; at arrival the bot carried no item of the
@@ -524,10 +524,7 @@ def _draws(*parts: int) -> np.random.Generator:
 DROP_REACH: Final = 64.0
 # The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
 # of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
-GRENADE_LOOK_STREAM: Final = 0x10_000F
-LAUNCHER_LOOK_STREAM: Final = 0x10_0010
 ITEM_LOOK_STREAM: Final = 0x10_0011
-CHARGE_LOOK_STREAM: Final = 0x10_0013
 CLOCK_STREAM: Final = 0x10_0014
 
 
@@ -996,14 +993,6 @@ EVENT_FIELDS: Final = ("enemy_event_ago", "enemy_event_known", "enemy_shot_count
 TEAMMATE_FIELDS: Final = (
     *("ally_position", "ally_place_known", "ally_place_ago", "ally_place_error", "ally_sees_enemy"),
 )
-
-
-class _Before(NamedTuple):
-    """What the host compares with the last record: each R x P, the places R x P x 3."""
-
-    positions: np.ndarray[Any, Any]
-    deaths: np.ndarray[Any, Any]
-    respawns: np.ndarray[Any, Any]
 
 
 class OwnState(NamedTuple):
@@ -1815,7 +1804,6 @@ class Level1Env:
         if config.voice_lines and not config.live_grenades:
             raise Level1EnvError("voice lines need live grenades, whose heard rows carry them")
         self._grenade_static: dict[str, Any] | None = None
-        self._voice: VoiceLog | None = None
         self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
@@ -2115,25 +2103,6 @@ class Level1Env:
             )
             for team, size in sizes.items()
         }
-        # With live grenades: the sounds every agent heard, and which agent heard the landing of each grenade command
-        # (R x A x C; a command's next landing replaces its entry).
-        self._sounds: grenades.SoundLog | None = None
-        self._landing_heard: np.ndarray[Any, Any] | None = None
-        # R x D: what was broken when the sounds were last read (`_breaking_sounds`).
-        self._broken: np.ndarray[Any, Any] | None = None
-        if config.live_grenades:
-            count, agents = peek(self.batch.state, "alive").shape
-            self._sounds = grenades.SoundLog(
-                count,
-                agents,
-                jax.random.fold_in(jax.random.PRNGKey(self.seed), 5),
-                place_error=self._habit("place_error"),
-                memory=self._habit("fire_memory"),
-            )
-            commands = self._grenade_hook()[1]["command_kind"].shape[1]
-            self._landing_heard = np.zeros((count, agents, commands), bool)
-        if config.voice_lines:
-            self._voice = VoiceLog(*peek(self.batch.state, "alive").shape)
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(peek(self.batch.state, "alive").shape, np.int32)
         # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
@@ -2165,9 +2134,22 @@ class Level1Env:
                 seed=self.seed,
             )
         )
+        if config.live_grenades:
+            windows = self.batch.breaking
+            self.remembers.update(
+                level1hearing.setup(
+                    config.rounds,
+                    size,
+                    commands=self._grenade_hook()[1]["command_kind"].shape[1],
+                    windows=0 if windows is None else windows.centre[0].shape[0],
+                    voice=config.voice_lines,
+                    seed=self.seed,
+                )
+            )
         if burns:
             _ = self._sense_tables  # before the play, which copies nothing of it
-        self._before: _Before | None = None
+        # R x P: the respawns at the last record.
+        self._before: np.ndarray[Any, Any] | None = None
         self._record()
         # A tick is one program and one transfer: it plays every hook and gives all that the host reads after it.
         self.batch.one_program = True
@@ -2608,22 +2590,11 @@ class Level1Env:
         first step) sees nobody."""
         state, tick = self.batch.state, int(self.batch.tick)
         self._note_marks()
-        grenade = None
-        if self.config.live_grenades:
-            world, in_sight = self._grenade_sight()
-            grenade = in_sight.any(axis=-1)
-            charges = self.charges_seen()
-            if charges is not None:
-                grenade = grenade | charges.any(axis=-1)
-            if self._voice is not None:
-                self._speak(tick, world)
-            self._hear(tick, world)
+        grenade = self._hear() if self.config.live_grenades else None
         if self._kit_reports:
             self._send_kit_reports()
         self._remember(tick, sees_mate, grenade)
-        self._before = _Before(
-            peek(state, "positions").copy(), self.death_counts.copy(), peek(state, "respawns").copy()
-        )
+        self._before = peek(state, "respawns").copy()
         if self._hints is not None:
             self._take_hints(tick)
 
@@ -2695,41 +2666,105 @@ class Level1Env:
                 return hook, own
         raise Level1EnvError("live grenades need a stage with explosives on")
 
-    def _grenade_world(self) -> dict[str, Any]:
-        """The thrown grenades of every round (C commands), as numpy arrays: where each lies, whether it is live
-        (landed, not yet gone off), whether it has landed at all, when, whether it leaves the hand in this tick, its
-        kind and its thrower. A grenade in the hand (a cooked one) is neither: nobody sees or hears it."""
+    def _own_explosives(self) -> dict[str, Any]:
+        """The entries of the explosives' state that the hearing reads, left on the device."""
         _, own = self._grenade_hook()
-        tick = int(self.batch.tick)
-        kind, state = peek(own, "command_kind"), peek(own, "command_state")
-        agent = peek(own, "command_agent")
-        # A grenade lands where and when its flight ends (the landing table).
-        landed_tick = peek(own, "land_release") + np.round(peek(own, "land_air") / TICK).astype(np.int64)
-        local = peek(own, "local") if "local" in own else np.zeros(kind.shape, bool)
-        # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the
-        # holder fell, from the tick the hook dropped it; a holder killed by the blast itself never dropped it.
-        drop_tick = peek(own, "drop_tick") if "drop_tick" in own else np.full(kind.shape, -1)
-        dropped = local & (drop_tick >= 0)
-        landed_tick = np.where(dropped, drop_tick, landed_tick)
-        thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & (~local | dropped)
-        landed = thrown & ((state == PENDING) | (state == GONE_OFF)) & (landed_tick <= tick)
-        target, where = peek(own, "command_target"), peek(own, "land_point")
-        if "drop_at" in own:
-            target = np.where(dropped, peek(own, "drop_area"), target)
-            where = np.where(dropped[..., None], peek(own, "drop_at"), where)
-        return {
-            "where": where,
-            "target": target,
-            "landed": landed,
-            "live": landed & (state == PENDING),
-            "landed_tick": landed_tick,
-            "released": thrown
-            & ~local
-            & ((state == PENDING) | (state == GONE_OFF))
-            & (peek(own, "land_release") == tick),
-            "kind": kind,
-            "thrower": agent,
-        }
+        return {k: as_held(own, k) for k in level1hearing.OWN_KEYS if k in own}
+
+    def _core_heard(self) -> dict[str, Any]:
+        state = self.batch.state
+        return {k: as_held(state, k) for k in level1hearing.CORE_KEYS if k in state}
+
+    @functools.cached_property
+    def _hearing_rules(self) -> level1hearing.Rules:
+        hook = self._grenade_hook()[0]
+        launcher = hook.features.launcher
+
+        def reach(level_db: float) -> float:
+            return float(hearing_range(np.float32(level_db)))
+
+        impact_seen = dud_seen = 0
+        if launcher:
+            assert hook.round is not None
+            impact_seen = round(hook.round.impact_seen_seconds / TICK)
+            dud_seen = round(hook.round.dud_seen_seconds / TICK)
+        return level1hearing.Rules(
+            looks=self._look_rules,
+            landing=reach(grenades.LANDING_DB),
+            launcher=reach(grenades.LAUNCHER_DB[hook.launcher_entity]) if launcher else None,
+            impact=reach(grenades.IMPACT_DB),
+            dud=reach(grenades.DUD_DB),
+            impact_seen=impact_seen,
+            dud_seen=dud_seen,
+            charges=hook.features.c4,
+            voice=reach(VOICE_DB) if self.config.voice_lines else None,
+            death=death_range(),
+            broken=None if self.batch.breaking is None else break_range(),
+        )
+
+    def _hearing_tables(self) -> level1hearing.Tables:
+        # The sight grid is the batch's as it stands now.
+        return self._hearing_map._replace(grid=self.batch._sight_grid, boards=self.batch._breaking)
+
+    @functools.cached_property
+    def _hearing_map(self) -> level1hearing.Tables:
+        hook, table = self._grenade_hook()[0], self.batch.breaking
+        agents = self.death_counts.shape[1]
+        flight = None
+        if hook.features.launcher:
+            rects, heights, _, _, grid = hook._flight
+            flight = (rects, heights, grid)
+        windows = None
+        if table is not None:
+            windows = (table.centre[0], table.window[0] & table.glass[0], table.health[0])
+        stays = np.rint(RECENT_SECONDS * np.broadcast_to(self._habit("fire_memory"), (agents,)) / TICK)
+        return level1hearing.Tables(
+            hook._sight,
+            None,
+            None,
+            flight,
+            jnp.asarray(self._area_light),
+            windows,
+            jnp.asarray(np.broadcast_to(self._habit("place_error"), (agents,)), jnp.float32),
+            jnp.asarray(stays, jnp.int32),
+        )
+
+    def _hear(self) -> Any:
+        """One tick of live grenades (`level1hearing.listen`): the shouts and the sounds of this tick. Returns which
+        agent sees a grenade or a charge now (R x A, on the device)."""
+        self.remembers, sees = level1hearing.listen(
+            self._hearing_rules,
+            self._hearing_tables(),
+            self.remembers,
+            core=self._core_heard(),
+            own=self._own_explosives(),
+            who=self._onlookers(),
+            deaths=self.death_counts,
+            tick=int(self.batch.tick),
+        )
+        return sees
+
+    def _sight_now(self, stream: int) -> tuple[dict[str, Any], np.ndarray[Any, Any]]:
+        world, seen = level1hearing.sight_now(
+            self._hearing_rules,
+            self._hearing_tables(),
+            stream,
+            core=self._core_heard(),
+            own=self._own_explosives(),
+            who=self._onlookers(),
+            tick=int(self.batch.tick),
+        )
+        return {k: np.asarray(v) for k, v in world.items()}, np.asarray(seen)
+
+    def charges_seen(self) -> np.ndarray[Any, Any] | None:
+        """R x A x A: which agent sees the charge of which player now (None when charges are off)."""
+        if not self._grenade_hook()[0].features.c4:
+            return None
+        return self._sight_now(CHARGE_LOOK_STREAM)[1]
+
+    def _grenade_sight(self) -> tuple[dict[str, Any], np.ndarray[Any, Any]]:
+        """The thrown grenades (`level1hearing.grenade_world`) and R x A x C: which agent sees which live one now."""
+        return self._sight_now(GRENADE_LOOK_STREAM)
 
     def _grenade_tables(self, hook: JaxExplosives) -> dict[str, Any]:
         """The fixed tables of the explosives hook, copied from the device once."""
@@ -2739,105 +2774,6 @@ class Level1Env:
                 "fuse": np.asarray(hook._fuse),
             }
         return self._grenade_static
-
-    def _round_events(self) -> grenades.RoundEvents | None:
-        """The launcher round of every command: in flight, fired and stopped (None when launchers are off)."""
-        hook, own = self._grenade_hook()
-        if not hook.features.launcher:
-            return None
-        assert hook.round is not None
-        return grenades.round_events(
-            is_round=peek(own, "command_kind") == EXPLOSIVE_KINDS.index("launcher"),
-            state=peek(own, "command_state"),
-            fired_tick=peek(own, "command_tick"),
-            impact_tick=peek(own, "blast_tick"),
-            origin=np.asarray(peek(own, "launch_origin"), np.float64),
-            stop=np.asarray(peek(own, "launch_point"), np.float64),
-            armed=peek(own, "launch_armed"),
-            tick=int(self.batch.tick),
-            pending=PENDING,
-            gone_off=GONE_OFF,
-            impact_seen_seconds=hook.round.impact_seen_seconds,
-            dud_seen_seconds=hook.round.dud_seen_seconds,
-        )
-
-    def _round_world(self) -> dict[str, Any] | None:
-        """What can be seen of the launcher rounds of every round, in the keys `_grenade_reading` takes from
-        `_grenade_world` (None when launchers are off): two blocks of C columns, the round in flight and its impact
-        (`grenadeperception.round_events`)."""
-        ev = self._round_events()
-        if ev is None:
-            return None
-        hook, own = self._grenade_hook()
-        kind = peek(own, "command_kind")
-        stop_area = peek(own, "command_target")
-        # A round in flight is in the area under its place now; past the nav mesh (or at a wall) it is in its stop area.
-        flight = hook._flight
-        rects, heights = np.asarray(flight[0]), np.asarray(flight[1])
-        grid = (np.asarray(flight[4][0]), np.asarray(flight[4][1]), np.asarray(flight[4][2]))
-        flight_area = np.empty(kind.shape, stop_area.dtype)
-        for r in range(kind.shape[0]):
-            under, covered, _ = area_under(np, ev.flight_where[r], rects, heights, grid)
-            flight_area[r] = np.where(covered, under, stop_area[r])
-        return {
-            "where": np.concatenate([ev.flight_where, ev.impact_where], axis=1),
-            "target": np.concatenate([flight_area, stop_area], axis=1),
-            "live": np.concatenate([ev.flight_live, ev.impact_live], axis=1),
-            "landed_tick": np.concatenate([ev.fired_tick, ev.impact_tick], axis=1),
-            "kind": np.concatenate([kind, kind], axis=1),
-        }
-
-    def _charge_world(self) -> dict[str, Any] | None:
-        """The lying charges (C4, IED) of every round, one column per player, in the keys `_grenade_reading` takes
-        from `_grenade_world` (None when they are off). A player who sees one cannot tell since when it lies, so its
-        landing tick is always now."""
-        hook, own = self._grenade_hook()
-        if not hook.features.c4:
-            return None
-        lies = peek(own, "charge_state") != NO_CHARGE
-        return {
-            "where": peek(own, "charge_at"),
-            "target": peek(own, "charge_area"),
-            "live": lies,
-            "landed_tick": np.full(lies.shape, int(self.batch.tick)),
-            "kind": np.full(lies.shape, C4, np.int32),
-        }
-
-    def charges_seen(self) -> np.ndarray[Any, Any] | None:
-        """R x A x A: which agent sees the charge of which player now (None when charges are off)."""
-        world = self._charge_world()
-        return None if world is None else np.asarray(self._seen_in(world, CHARGE_LOOK_STREAM))
-
-    def _grenade_sight(self) -> tuple[Any, Any]:
-        """The world of `_grenade_world` and R x A x C: which agent sees which live grenade now."""
-        world = self._grenade_world()
-        return world, self._seen_in(world, GRENADE_LOOK_STREAM)
-
-    def _seen_in(self, world: dict[str, Any], stream: int) -> Any:
-        """R x A x C: which agent sees which live object of `world` now: by the exact line from its eye when the batch
-        has the sight grid, else by the areas. `stream` gives its look draws."""
-        hook, _ = self._grenade_hook()
-        state = self.batch.state
-        area = peek(state, "area_index")
-        sight = self._grenade_tables(hook)["sight"]
-        area_sees = sight[area[:, :, None], world["target"][:, None, :]] | (
-            area[:, :, None] == world["target"][:, None, :]
-        )
-        live = np.asarray(world["live"])[:, None, :] & peek(state, "alive")[:, :, None]
-        clear = self.batch.eyes_to_floor(world["where"], live)
-        area_sees = area_sees if clear is None else clear
-        yaw = np.degrees(np.asarray(peek(self.batch.hook_state[0], "perceived.view_yaw"), np.float64))
-        seen = grenades.visible(
-            world["where"],
-            world["live"],
-            peek(state, "positions"),
-            peek(state, "alive"),
-            yaw=yaw,
-            area_sees=area_sees,
-        )
-        # A round in flight and its impact make their own light.
-        area = None if stream == LAUNCHER_LOOK_STREAM else world["target"]
-        return seen & self._clear_of_smoke_and_flash(world["where"], stream, area)
 
     def _onlookers(self) -> level1sight.Onlookers:
         """Every agent as it looks now, from what the states hold."""
@@ -2885,30 +2821,17 @@ class Level1Env:
         return np.asarray(found)
 
     def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds the log has."""
-        assert self._sounds is not None
-        world, seen = self._grenade_sight()
-        # A launcher round adds its columns, in flight and where it stopped, and so does a lying charge.
-        for more, stream in ((self._round_world(), LAUNCHER_LOOK_STREAM), (self._charge_world(), CHARGE_LOOK_STREAM)):
-            if more is not None:
-                world = {k: np.concatenate([world[k], more[k]], axis=1) for k in more}
-                seen = np.concatenate([seen, self._seen_in(more, stream)], axis=-1)
-        tick = int(self.batch.tick)
-        state = self.batch.state
-        positions = peek(state, "positions")[:, players]
-        ago = np.maximum(tick - world["landed_tick"], 0) * TICK
-        rows = grenades.seen_rows(seen[:, players], world["where"], positions, ago, world["kind"])
-        heard = self._sounds.rows(players, tick=tick, alive=peek(state, "alive"))
-        return {
-            "grenade_known": to_device(rows.known),
-            "grenade_position": to_device(rows.position),
-            "grenade_landed_ago": to_device(rows.landed_ago),
-            "grenade_kind": to_device(rows.kind),
-            "grenade_heard_ago": to_device(heard.ago),
-            "grenade_heard_bearing": to_device(heard.bearing),
-            "grenade_heard_distance": to_device(heard.distance),
-            "grenade_heard_known": to_device(heard.known),
-        }
+        """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds heard."""
+        return level1hearing.reading(
+            self._hearing_rules,
+            self._hearing_tables(),
+            players,
+            memory=self.remembers,
+            core=self._core_heard(),
+            own=self._own_explosives(),
+            who=self._onlookers(),
+            tick=int(self.batch.tick),
+        )
 
     def _grenades_called(self) -> np.ndarray[Any, Any]:
         """R x A: the "grenade!" of each agent that reaches its team now, each as late as its caller is."""
@@ -3792,79 +3715,14 @@ class Level1Env:
         size = np.asarray(capacity(tables))
         return np.asarray(size[peek(gun, "gun_kit")[:, players]], np.float32)
 
-    def _hear(self, tick: int, world: dict[str, Any]) -> None:
-        """Log who hears the sounds made in this tick: the landings of `world` (`_grenade_world`), the firings and
-        impacts of launcher rounds, the shouts, the deaths and the windows that broke."""
-        assert self._sounds is not None
-        assert self._landing_heard is not None
-        landing = world["landed"] & (world["landed_tick"] == tick)
-        level = np.full(landing.shape, grenades.LANDING_DB, np.float32)
-        blocks = [grenades.Sounds(landing, world["where"], world["thrower"], level)]
-        rounds = self._round_events()
-        if rounds is not None:
-            launcher = grenades.LAUNCHER_DB[self._grenade_hook()[0].launcher_entity]
-            fired = rounds.fired & (rounds.fired_tick == tick)
-            impact = rounds.impact & (rounds.impact_tick == tick)
-            nobody = np.full(landing.shape, -1)
-            blocks += [
-                grenades.Sounds(fired, rounds.fired_where, world["thrower"], np.full_like(level, launcher)),
-                grenades.Sounds(impact, rounds.impact_where, nobody, rounds.impact_db),
-            ]
-        if self._voice is not None:
-            blocks.append(self._voice.sounds(tick))
-            if self._before is not None:
-                last = self._before
-                # A bot that is already back at its spawn died where it was before.
-                back = peek(self.batch.state, "alive")[..., None]
-                fell = np.where(back, last.positions, peek(self.batch.state, "positions"))
-                blocks.append(death_sounds(self.death_counts > last.deaths, fell))
-        if self.batch.breaking is not None:
-            blocks.append(self._breaking_sounds(self.batch.breaking))
-        state = self.batch.state
-        heard = self._sounds.hear(
-            grenades.joined(blocks),
-            tick=tick,
-            positions=peek(state, "positions"),
-            alive=peek(state, "alive"),
-            hearing=deafness.hearing(np, {k: peek(state, k) for k in deafness.KEYS if k in state}, tick),
-        )
-        self._landing_heard = np.where(landing[:, None, :], heard[..., : landing.shape[1]], self._landing_heard)
-
-    def _breaking_sounds(self, table: Breakables) -> grenades.Sounds:
-        """The windows that broke since the last call (`breakage.BREAK_DB`). Nobody is their maker: who breaks one hears
-        it too. They are heard as far as footsteps are (`breakage.break_range`)."""
-        now = peek(self.batch.state, "breaking_taken") >= np.asarray(table.health[0])
-        before = self._broken if self._broken is not None else np.zeros_like(now)
-        self._broken = now
-        shape = now.shape
-        return grenades.Sounds(
-            made=now & ~before & np.asarray(table.window[0] & table.glass[0]),
-            where=np.broadcast_to(np.asarray(table.centre[0]), (*shape, 3)),
-            maker=np.full(shape, -1),
-            level_db=np.full(shape, BREAK_DB, np.float32),
-            reach=np.full(shape, break_range()),
-        )
-
     def landings_heard(self, world: dict[str, Any]) -> np.ndarray[Any, Any]:
         """R x A x C: which living agent has a heard row of the landing of each grenade of `world`
-        (`_grenade_world`), also when newer sounds took its slot in the observation."""
-        assert self._landing_heard is not None
+        (`_grenade_sight`), also when newer sounds took its slot in the observation."""
         memory = self._habit("fire_memory")[None, :, None]
         kept = grenades.recent(world["landed_tick"][:, None, :], int(self.batch.tick), memory)
         now = world["landed"][:, None, :] & kept
-        return np.asarray(self._landing_heard & now & peek(self.batch.state, "alive")[:, :, None])
-
-    def _speak(self, tick: int, world: dict[str, Any]) -> None:
-        """Let the agents whose reload began, or whose grenade left the hand (`world` is `_grenade_world`), in this
-        tick shout it."""
-        assert self._voice is not None
-        state = self.batch.state
-        positions, alive = peek(state, "positions"), peek(state, "alive")
-        self._voice.reload_state(peek(state, "reloading"), tick=tick, positions=positions, alive=alive)
-        thrown = np.zeros(alive.shape, bool)
-        rows, columns = np.nonzero(world["released"])
-        thrown[rows, world["thrower"][rows, columns]] = True
-        self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
+        heard = np.asarray(self.remembers["heard.landing"])
+        return np.asarray(heard & now & peek(self.batch.state, "alive")[:, :, None])
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
         """The `gun_modes`, `has_bipod`, `own_bipod_down`, `has_sights`, `own_sights`, `own_fire_mode`, `own_lights` and
@@ -4049,7 +3907,7 @@ class Level1Env:
             moved = np.linalg.norm(peek(state, "positions")[:, :, :2] - start.start, axis=-1)
             # A bot that came back to life in this step did not run from where it died to its spawn.
             assert self._before is not None
-            back = peek(state, "respawns") != self._before.respawns
+            back = peek(state, "respawns") != self._before
             moved = np.where(back, 0.0, moved)
             for team, track in self._tracks.items():
                 mates = self._team_players(team)
