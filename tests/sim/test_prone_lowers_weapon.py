@@ -31,13 +31,15 @@ HELD = {
 NEXT_ROUND = HELD["prone_first_round_ticks"]
 STANCE_BEGINS = NEXT_ROUND - HELD["prone_pause_ticks"]
 STAND, CROUCH = 0, 1
+# Far enough not to be reached, near enough for a round that leaves to hit what stands there (`fired` says both).
+AHEAD = [2000.0, 0.0, 0.0]
 
 
 @jax.jit
 def _tick(state: MotorState, now: Any, dt: Any, fire: Any) -> MotorState:
     intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
         has_move_point=jnp.bool_(True), move_point=jnp.asarray(FAR, jnp.float32),
-        has_aim_point=jnp.bool_(True), aim_point=jnp.asarray(FAR, jnp.float32),
+        has_aim_point=jnp.bool_(True), aim_point=jnp.asarray(AHEAD, jnp.float32),
         prone=jnp.bool_(True), fire=fire,
     )  # fmt: skip
     nowhere = jnp.zeros((1, 3), jnp.float32)

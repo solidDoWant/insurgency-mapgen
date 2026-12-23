@@ -53,6 +53,7 @@ TABLES: Final[dict[str, str]] = {
     "sim/level0tables.py _PASSABLE": REBUILT,
     "sim/level0tables.py _TABLES": REBUILT,
     "sim/level0tables.py _TRIANGLES": REBUILT,
+    "sim/level1areas.py _MAPS": REBUILT,
     "sim/level1exam.py _WORKER": WORKER,
     "sim/level1team.py _worker": WORKER,
     "sim/level2env.py _MAP_TABLES": REBUILT,
