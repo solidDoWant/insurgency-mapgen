@@ -24,10 +24,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.build.theater import WEAPON_SLOTS
-from mapgen.sim import kit_draw, live_classes, weapon_slots, weapon_stats
+from mapgen.sim import kit_draw, live_classes, thrown, weapon_slots, weapon_stats
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, Pool
-from mapgen.sim.kit_table import KIND_OF
 from mapgen.sim.weapon_slots import MAX_GUNS
 
 DONE: Final = 0
@@ -213,7 +212,7 @@ def build(pool: Pool, kinds: Sequence[str] = ALL_KINDS) -> Shop:
     legal = [pool.legal(*c) for c in classes]
     gear = sorted({n for row in legal for names in row.gear.values() for n in names})
     guns = sorted({n for row in legal for names in row.guns.values() for n in names})
-    sold = sorted({n for row in legal for n in (*row.launchers, *row.grenades) if KIND_OF.get(n) in kinds})
+    sold = sorted({n for row in legal for n in (*row.launchers, *row.grenades) if thrown.kind_of(n) in kinds})
     names = ("done", *gear, *guns, *sold)
     of_kind = ("done", *("gear" for _ in gear), *("gun" for _ in guns), *("explosive" for _ in sold))
     upgrades = sorted({n for r in legal for by in r.upgrades.values() for names_ in by.values() for n in names_})
@@ -250,7 +249,7 @@ def build(pool: Pool, kinds: Sequence[str] = ALL_KINDS) -> Shop:
             x[i, stats] = weapon_stats.vector(pool.stats, name)
         else:
             most[i] = kit_draw.most_of(pool, name)
-            x[i, at[f"explosive_{KIND_OF[name]}"]] = 1
+            x[i, at[f"explosive_{thrown.kind_of(name)}"]] = 1
     x[:, at["cost"]] = cost / POINTS
     up_cost, fits, pair, clash = _upgrade_tables(pool, guns, upgrades)
     may, may_upgrade = _legal_tables(legal, names, upgrades)

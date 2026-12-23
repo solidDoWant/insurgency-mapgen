@@ -49,24 +49,6 @@ from mapgen.sim.kits import with_extra
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level0loadout import ARMOUR_ITEMS
 
-# The simulator's kind of each explosive. The grenades of one kind play alike.
-KIND_OF: Final[Mapping[str, str]] = {
-    "weapon_m67": "frag",
-    "weapon_f1": "frag",
-    "weapon_m26a2": "frag",
-    "weapon_geballteladung": "bundle",
-    "weapon_m18": "smoke",
-    "weapon_m18_us": "smoke",
-    "weapon_m18_ins": "smoke",
-    "weapon_m84": "flash",
-    "weapon_molotov": "fire",
-    "weapon_anm14": "incendiary",
-    "weapon_rpg7": "launcher",
-    "weapon_at4": "launcher",
-    "weapon_law": "launcher",
-    "weapon_c4_clicker": "c4",
-    "weapon_c4_ied": "c4",
-}
 # The most frags of a kit that play the values of their own items (`KitTable.frags`).
 FRAG_PLACES: Final = 8
 
@@ -76,8 +58,9 @@ def most_carried() -> tuple[int, ...]:
     of the kind. A launcher's rounds are in the launcher, so it has no limit here."""
     carry = live_classes.load()["carry"]
     most = dict.fromkeys(ALL_KINDS, 0)
-    for name, kind in KIND_OF.items():
-        most[kind] = max(most[kind], int(carry[name]["value"]))
+    for name, kind in thrown.kinds().items():
+        # A player carries one of an explosive without a ``carry`` (`kit_draw.most_of`).
+        most[kind] = max(most[kind], int(carry[name]["value"]) if name in carry else 1)
     return tuple(NO_LIMIT if kind == "launcher" else count for kind, count in most.items())
 
 
@@ -522,15 +505,16 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
             kit_guns[k, 0] = 0
         held: list[tuple[bool, int]] = []  # each frag: whether it goes off on contact, and its item
         for name, count in kit.explosives:
-            if name in KIND_OF:
-                explosives[k, ALL_KINDS.index(KIND_OF[name])] += count
-                if KIND_OF[name] == "frag":
+            kind = thrown.kind_of(name)
+            if kind is not None:
+                explosives[k, ALL_KINDS.index(kind)] += count
+                if kind == "frag":
                     try:
                         contact = thrown.frag(name).contact
                         held += [(contact, items.index(name))] * count
                     except (thrown.ThrownError, ValueError) as error:
                         raise kit_draw.KitDrawError(str(error)) from error
-                if KIND_OF[name] == "launcher":
+                if kind == "launcher":
                     # A launcher that is not listed is an error: index 0 would fly it as an RPG-7.
                     launchers[k] = KIT_LAUNCHERS.index(name)
             elif name not in kit_draw.NOT_PLAYED:
@@ -570,7 +554,7 @@ class _Needs:
     holds one. `floor` is the fewest points for which every such side can have one."""
 
     def __init__(self, pool: Pool, needs: Mapping[int, Collection[str]]) -> None:
-        self.names = {side: [n for n, kind in KIND_OF.items() if kind in kinds] for side, kinds in needs.items()}
+        self.names = {side: [n for n, kind in thrown.kinds().items() if kind in kinds] for side, kinds in needs.items()}
         self.prices = {
             side: {
                 (team, template): price
@@ -654,7 +638,7 @@ def plan(
     """The kits of every life in `rounds` rounds. `sides` is the side (0 or 1) of each bot. `budget` fixes the supply
     points of both sides, as an exam does. The bots of `stock_sides` are the server's: each has the measured kit of a
     class, drawn with the share of our server's bots that have it, and the same one in each life. `needs` gives a side
-    the kinds of explosives (`KIND_OF`) of which it always has one: in each round one of its bots holds one in all its
+    the kinds of explosives (`thrown.kind_of`) of which it always has one: in each round one of its bots holds one in all its
     lives. A round with fewer points than such a kit costs gives both sides that many. The other kits stay as they are
     drawn. `least` is that of `padded`."""
     settings = settings or DrawSettings()
@@ -708,7 +692,6 @@ def plan(
 
 __all__ = [
     "CELL_KITS",
-    "KIND_OF",
     "LIVES",
     "KitTable",
     "Wardrobe",

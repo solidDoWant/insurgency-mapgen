@@ -38,7 +38,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim import live_classes, weapon_slots, weapon_stats
+from mapgen.sim import live_classes, thrown, weapon_slots, weapon_stats
 
 SHARES_FILE: Final = Path(__file__).with_name("kit_shares.json")
 TEAMS: Final = live_classes.TEAMS
@@ -62,7 +62,7 @@ _TYPES: Final = {
     "shotgun": "shotgun",
     "pistol": "pistol",
 }
-LAUNCHERS: Final = ("weapon_rpg7", "weapon_at4", "weapon_law", "weapon_m79", "weapon_m79_smoke", "weapon_m79_napalm")
+LAUNCHERS: Final = thrown.launchers()
 # What no bot can use yet, because levels 1 and 2 have no rule for it: the M79, and the launchers under a gun (every
 # upgrade with ``attach_weapon``, `_legal_items`).
 # The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when

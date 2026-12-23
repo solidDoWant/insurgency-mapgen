@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_draw, kit_head, kit_items, level2kits
+from mapgen.sim import kit_draw, kit_head, kit_items, level2kits, thrown
 from mapgen.sim.kit_items import DONE, Shop
 from mapgen.sim.weapon_slots import MAX_GUNS
 
@@ -61,7 +61,7 @@ def test_a_shop_sells_no_explosive_that_the_stage_does_not_play() -> None:
     small = kit_items.build(kit_draw.Pool.live(), ("smoke",))
     sold = {n for n, kind in zip(small.names, small.kinds, strict=True) if kind == "explosive"}
     assert sold
-    assert {kit_items.KIND_OF[n] for n in sold} == {"smoke"}
+    assert {thrown.kinds()[n] for n in sold} == {"smoke"}
 
 
 @pytest.fixture(scope="module")

@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import explosives, grenadeenv, kit_draw, kit_table, kit_values, theater_reads, thrown
+from mapgen.sim import explosives, grenadeenv, kit_draw, kit_values, theater_reads, thrown
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import FRAG, GONE_OFF, PENDING
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -33,7 +33,6 @@ def _made_up(monkeypatch: pytest.MonkeyPatch, **changes: float | None) -> None:
             cells[key] = {"value": value, "source": "a test"}
     items["explosives"][ENTITY] = cells
     monkeypatch.setattr(theater_reads, "load_items", lambda: items)
-    monkeypatch.setitem(kit_table.KIND_OF, NEW, "frag")  # type: ignore[index]
     weight = kit_values.weapon_weight
     monkeypatch.setattr(kit_values, "weapon_weight", lambda name: weight("weapon_m67" if name == NEW else name))
 
@@ -49,6 +48,42 @@ def _made_up(monkeypatch: pytest.MonkeyPatch, **changes: float | None) -> None:
 def test_the_frags_of_the_server_play_as_its_theater_has_them(name: str, expected: tuple[Any, ...]) -> None:
     assert tuple(thrown.frag(name)) == expected
     assert thrown.frag_names() == ("weapon_f1", "weapon_m26a2", "weapon_m67")
+
+
+def test_the_kinds_that_the_theater_entries_give_are_those_of_the_server_items() -> None:
+    assert thrown.kinds() == {
+        "weapon_anm14": "incendiary",
+        "weapon_at4": "launcher",
+        "weapon_c4_clicker": "c4",
+        "weapon_c4_ied": "c4",
+        "weapon_f1": "frag",
+        "weapon_geballteladung": "bundle",
+        "weapon_law": "launcher",
+        "weapon_m18": "smoke",
+        "weapon_m18_ins": "smoke",
+        "weapon_m18_us": "smoke",
+        "weapon_m26a2": "frag",
+        "weapon_m67": "frag",
+        "weapon_m84": "flash",
+        "weapon_molotov": "fire",
+        "weapon_rpg7": "launcher",
+    }
+    assert set(thrown.launchers()) == {
+        "weapon_at4",
+        "weapon_law",
+        "weapon_m79",
+        "weapon_m79_napalm",
+        "weapon_m79_smoke",
+        "weapon_rpg7",
+    }
+
+
+def test_an_item_of_no_known_kind_is_an_error_that_names_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    _made_up(monkeypatch)
+    theater_reads.load_items()["weapons"][NEW]["weapon_class"] = "grenade_glue"
+    assert thrown.kind_of(NEW) is None
+    with pytest.raises(kit_draw.KitDrawError, match=NEW):
+        _table([[_kit(NEW)]])
 
 
 def test_the_throw_tables_fly_the_speed_of_the_server_grenades() -> None:
