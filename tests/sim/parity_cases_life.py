@@ -123,7 +123,8 @@ def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
 
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "new_life_kit": (new_life, 0.001),
-    "contact_frag": (contact_frag, 0.0),
+    # One tick: each level rounds the flight of its own map to whole ticks.
+    "contact_frag": (contact_frag, 1.0),
 }
 NO_LEVEL_0: tuple[str, ...] = ("new_life_kit", "contact_frag")
 NO_LEVEL_2: dict[str, str] = {}
