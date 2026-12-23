@@ -529,7 +529,9 @@ def test_a_learner_hears_the_gunfire_of_a_fight() -> None:
     known = np.stack([np.asarray(o.heard_known) for o in heard])
     assert known.any()
     ago = np.stack([np.asarray(o.heard_ago) for o in heard])
-    assert (ago[known] <= 5.0 + 1e-3).all()
+    # 5 s, longer or shorter by the bot's own habit.
+    memory = np.asarray(heard[0].knobs)[:, KNOB_NAMES.index("fire_memory")]
+    assert (known <= (ago <= 5.0 * memory[:, None] + 1e-3)).all()
 
 
 def test_the_time_left_is_the_clock_of_the_stage_and_does_not_tell_the_end_of_the_round() -> None:
