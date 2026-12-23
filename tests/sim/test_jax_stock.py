@@ -943,7 +943,8 @@ def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET, attacks="smg")
     _excited(bots, 5.0)
-    assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks="smg").hip[0]) for i in range(60))
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks="smg") for i in range(60)]
+    assert not any(bool(c.hip[0]) for c in calls)
 
 
 def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> None:
