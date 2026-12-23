@@ -373,6 +373,9 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         "sharing": {
             "unseen_share": STOCK_SETTINGS["share_unseen"][0] / STOCK_SETTINGS["share_seen"][0],
             "forget": FORGET,
+            "call_every": j.CALL_EVERY,
+            "call_seen": j.CALL_SEEN,
+            "call_waits": j.CALL_WAITS,
         },
         "retake": {"hunt_from": list(HUNT_FROM), "spot_wait": list(j.SPOT_WAIT)},
         "arousal": {
@@ -1133,6 +1136,74 @@ def test_our_servers_callout_range_is_shorter() -> None:
     bots.call(QUIET, attacker=5, seen_by=(0,))
     bots.call(QUIET + VOICE_SECONDS, attacker=5, seen_by=(0,))
     assert np.isneginf(np.asarray(bots.state.known_at[1:, ATTACKER])).all()
+
+
+def _knows(bots: _Bots, p: int = 0) -> bool:
+    return bool(np.isfinite(np.asarray(bots.state.known_at[p, ATTACKER])))
+
+
+def test_a_bot_calls_an_enemy_out_again_once_it_saw_nobody_for_five_seconds() -> None:
+    bots = _Bots(_hold_map(hidden=(2, 5)))
+    ends = []
+    for i in range(200):
+        # It sees the enemy for 1 s at 0, 4 and 12 s, and it knows them all the time.
+        t = i / 10
+        sees = any(at <= t < at + 1.0 for at in (0.0, 4.0, 12.0))
+        bots.call(QUIET + t, attacker=5, seen_by=(0,) if sees else ())
+        if np.isfinite(float(bots.state.say_at[0])):
+            ends.append(round(float(bots.state.say_at[0]) - QUIET, 1))
+    assert _knows(bots)
+    first, *others = sorted(set(ends))
+    assert first == pytest.approx(VOICE_SECONDS)
+    # It counts every 1.5 s, so the second line begins up to that much later.
+    assert len(others) == 1
+    assert 12.0 + VOICE_SECONDS <= others[0] <= 12.0 + VOICE_SECONDS + jaxstock.CALL_EVERY
+
+
+def test_one_bot_of_a_team_speaks_at_a_time_and_nobody_repeats_its_line() -> None:
+    bots = _Bots(_hold_map())
+    bots.call(QUIET, attacker=5, seen_by=(0, 1, 2))
+    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [True, False, False]
+    assert np.isinf(np.asarray(bots.state.say_since)).all()
+    # One that has another enemy to name waits for the end of the line.
+    bots.state = bots.state._replace(
+        say_since=jnp.asarray([jnp.inf, QUIET, jnp.inf]), say_who=jnp.asarray([ATTACKER, 2, 0], jnp.int32)
+    )
+    bots.call(QUIET + 1.0, attacker=5)
+    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [True, False, False]
+    bots.call(QUIET + VOICE_SECONDS, attacker=5)
+    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [False, True, False]
+
+
+@pytest.mark.parametrize(("knew", "fires", "news"), [(True, False, True), (False, False, False), (True, True, False)])
+def test_the_steps_of_an_enemy_are_news_for_a_bot_that_knows_one_and_does_not_fire(
+    knew: bool, fires: bool, news: bool
+) -> None:
+    bots = _Bots(_hold_map(hidden=(2, 5)))
+    bots.call(QUIET, attacker=2, moved=100.0)
+    if knew:
+        bots.state = bots.state._replace(known_at=bots.state.known_at.at[0, ATTACKER].set(QUIET - 9.0))
+    if fires:
+        bots.own_shot = QUIET + 1.0
+    bots.call(QUIET + 1.0, attacker=2, moved=420.0)
+    assert (float(bots.state.known_at[0, ATTACKER]) == pytest.approx(QUIET + 1.0)) == news
+
+
+@pytest.mark.parametrize(("hidden", "news"), [((2, 4), False), ((2, 6), True)])
+def test_a_shot_is_news_where_the_areas_could_see_each_other(hidden: tuple[int, int], news: bool) -> None:
+    bots = _Bots(_hold_map(hidden=hidden))
+    bots.call(QUIET, attacker=4)
+    bots.call(QUIET + 0.1, attacker=4, fires_at=3)
+    assert _knows(bots) == news
+
+
+def test_a_hit_is_news_from_any_distance() -> None:
+    bots = _Bots(_hold_map(hidden=(2, 4)))
+    bots.call(QUIET, attacker=4)
+    # No sound of the shot reaches the bot.
+    bots.call(QUIET + 0.1, attacker=4, fires_at=1, gun=0.0, health=(60.0, 100.0, 100.0))
+    assert CENTRES[4] - CENTRES[2] > jaxstock.HIT_RANGE
+    assert _knows(bots)
 
 
 def test_a_callout_dies_with_its_speaker() -> None:

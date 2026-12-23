@@ -31,8 +31,9 @@ The rules are those of the game's checkpoint action for its own bots (static rea
 A bot that sees no attacker sprints while its goal is far (`HURRY_OVER`, `HURRY_RETAKE`, `HURRY_CHASE`), and runs the
 rest.
 
-A bot that sees the first enemy of a fight calls it out. When the line ends (`VOICE_SECONDS`), the teammates in range
-know the enemy: `share_seen` units for those the speaker sees, `share_unseen` for the others.
+A bot that sees an enemy after it saw none for `CALL_SEEN` seconds calls it out, once no teammate speaks. When the line
+ends (`VOICE_SECONDS`), the teammates in range know the enemy: `share_seen` units for those the speaker sees,
+`share_unseen` for the others. A hit, a shot and footsteps are news of an enemy too (`_learn`).
 
 A bot that a flash stops does nothing until its time is over (`_stand_flashed`).
 
@@ -242,7 +243,13 @@ FLEE_WITHIN: Final = 1.0
 LOST_KINDS: Final = (FRAG, FIRE, INCENDIARY, FLASH)
 # How long the voice line of a first sighting takes. The length of the lines is not read; this is a choice.
 VOICE_SECONDS: Final = 1.5
-# Units within which a bot that is hit knows who shot it.
+# Callouts (`CINSBotChatter::ReportEnemies`): each bot counts every `CALL_EVERY` seconds the enemies that it saw in the
+# last `CALL_SEEN` seconds. When there are some after there were none, it wants to call one out. One bot of a team
+# speaks at a time; the others wait, for `CALL_WAITS` seconds at most.
+CALL_EVERY: Final = 1.5
+CALL_SEEN: Final = 5.0
+CALL_WAITS: Final = 8.0
+# A bot that knew an enemy or fought turns to who hit it within these units.
 HIT_RANGE: Final = 1500.0
 # Where the head of a bot turns when it sees no enemy (`CINSNextBot::UpdateLookingAroundForEnemies` and the handlers of
 # `CINSBotTacticalMonitor`). To an enemy lost less than `TURN_FOR` seconds ago, within `TURN_RANGE` units and with a
@@ -688,6 +695,9 @@ class StockState(NamedTuple):
     last_seen: Any  # when it last saw any enemy
     say_at: Any  # when its callout ends, inf for none
     say_who: Any  # the enemy it calls out
+    say_since: Any  # since when it waits with a callout for the others to end theirs, inf for none
+    counts_at: Any  # when it counts next whom it saw lately
+    called_out: Any  # bool: it made its callout since it last saw nobody for `CALL_SEEN` seconds
     look_after: Any  # when it follows a sound again
     health: Any  # its health at the last call
     was_alive: Any
@@ -779,6 +789,9 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         last_seen=jnp.full(players, -jnp.inf, jnp.float32),
         say_at=jnp.full(players, jnp.inf, jnp.float32),
         say_who=jnp.zeros(players, jnp.int32),
+        say_since=jnp.full(players, jnp.inf, jnp.float32),
+        counts_at=jnp.full(players, -jnp.inf, jnp.float32),
+        called_out=jnp.zeros(players, jnp.bool_),
         look_after=jnp.full(players, -jnp.inf, jnp.float32),
         health=jnp.zeros(players, jnp.float32),
         was_alive=jnp.zeros(players, jnp.bool_),
@@ -1683,6 +1696,9 @@ class _Knowledge(NamedTuple):
     last_seen: Any
     say_at: Any
     say_who: Any
+    say_since: Any
+    counts_at: Any
+    called_out: Any
 
 
 def _struck(obs: TeamObservations, facts: StockFacts, state: StockState, foes: Any, live: Any) -> jax.Array:
@@ -1806,7 +1822,31 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     )
 
 
+def _call_out(state: StockState, now: Any, live: Any, seen: Any, some: Any) -> tuple[Any, Any, Any, Any, Any]:
+    """The callouts after this call: when each bot's line ends, whom it names, since when it waits with it, when the bot
+    counts next, and whether it made one (the `StockState` fields `say_at` to `called_out`). `some`: it saw an enemy
+    lately that it still knows."""
+    speaks = live & jnp.isfinite(state.say_at) & (now < state.say_at - _SLACK)
+    waits = live & jnp.isfinite(state.say_since) & (now - state.say_since <= CALL_WAITS + _SLACK)
+    due = live & (now >= state.counts_at - _SLACK)
+    wants = due & some & ~state.called_out & ~speaks & ~waits
+    called_out = live & jnp.where(due, some, state.called_out)
+    # The game names the first one by number.
+    who = jnp.where(seen.any(axis=1), seen.argmax(axis=1), state.lost_who)
+    who = jnp.where(wants & (who >= 0), who, state.say_who).astype(jnp.int32)
+    since = jnp.where(wants, now, jnp.where(waits, state.say_since, jnp.inf))
+    # Nobody waits with what another one says at the moment. The longest wait comes next.
+    speaker, busy = who[jnp.argmax(speaks)], speaks.any()
+    first = jnp.argmin(since)
+    starts = (jnp.arange(since.shape[0]) == first) & jnp.isfinite(since) & ~busy
+    named = jnp.where(busy, speaker, who[first])
+    since = jnp.where(starts | (who == named), jnp.inf, since)
+    say_at = jnp.where(starts, now + VOICE_SECONDS, jnp.where(speaks, state.say_at, jnp.inf))
+    return say_at, who, since, jnp.where(due, now + CALL_EVERY, state.counts_at), called_out
+
+
 def _learn(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables,
     obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, foes: Any, live: Any
 ) -> _Knowledge:
     now, agents = obs.time, obs.positions.shape[0]
@@ -1814,7 +1854,6 @@ def _learn(  # noqa: PLR0917 - the pieces of one call
     seen = obs.enemies & live[:, None] & foes[None, :]
     keep = foes[None, :] & live[:, None] & (now - state.known_at <= FORGET + _SLACK)
     known_at = jnp.where(keep, state.known_at, -jnp.inf)
-    knew_none = jnp.isneginf(known_at).all(axis=1)
     # A bot that stands where it last knew an enemy and does not see them has nothing left to follow.
     gone = (state.mode == COMBAT)[:, None] & (obs.nav_area[:, None] == state.where) & ~seen
     gone &= (now - state.last_seen >= CHASE_AFTER - _SLACK)[:, None]
@@ -1824,23 +1863,27 @@ def _learn(  # noqa: PLR0917 - the pieces of one call
     speaks = live & (now >= state.say_at - _SLACK)
     learns, named = _told(facts, state, settings, away[:, obs.players], speaks)
     learns = learns & live[:, None] & foes[None, :]
-    struck = _struck(obs, facts, state, foes, live) & (away <= HIT_RANGE)
+    # The steps of an enemy are news for a bot that knows one and does not fire, and a shot it hears for one that sees an
+    # enemy or whose area could see the shooter's. A hit is news from any distance.
+    shots, steps = _sounds(obs, facts, state, settings, foes)
+    steps &= (~jnp.isneginf(known_at).all(axis=1) & ~(facts.shot_time[obs.players] > state.time))[:, None]
+    open_to = _bit(tables.sees, _row(tables, obs.nav_area)[:, None], _row(tables, facts.agent_area)[None, :])
+    shots &= seen.any(axis=1)[:, None] | open_to
+    news = (_struck(obs, facts, state, foes, live) | steps | shots) & live[:, None] & foes[None, :]
     where = jnp.where(learns & (named >= 0)[None, :], named[None, :], state.where)
-    where = jnp.where(seen | struck, facts.agent_area[None, :], where)
-    known_at = jnp.where(seen | struck | learns, now, known_at)
+    where = jnp.where(seen | news, facts.agent_area[None, :], where)
+    known_at = jnp.where(seen | news | learns, now, known_at)
 
-    first = live & seen.any(axis=1) & knew_none & jnp.isinf(state.say_at)
-    nearest = jnp.where(seen, away, jnp.inf).argmin(axis=1).astype(jnp.int32)
-    say_at = jnp.where(first, now + VOICE_SECONDS, jnp.where(speaks | ~live, jnp.inf, state.say_at))
+    last_seen = jnp.where(seen.any(axis=1), now, state.last_seen)
+    some = (now - last_seen <= CALL_SEEN + _SLACK) & ~jnp.isneginf(known_at).all(axis=1)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
     seen_for = jnp.where(jnp.isneginf(known_at), 0.0, state.seen_for + jnp.where(seen, passed, 0.0))
     return _Knowledge(
         known_at,
         seen_for,
         where.astype(jnp.int32).reshape(-1, agents),
-        jnp.where(seen.any(axis=1), now, state.last_seen),
-        say_at,
-        jnp.where(first, nearest, state.say_who),
+        last_seen,
+        *_call_out(state, now, live, seen, some),
     )
 
 
@@ -2376,6 +2419,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         known_at=jnp.where(again[:, None], -jnp.inf, state.known_at),
         target=jnp.where(again, -1, state.target),
         say_at=jnp.where(again, jnp.inf, state.say_at),
+        say_since=jnp.where(again, jnp.inf, state.say_since),
+        counts_at=jnp.where(again, -jnp.inf, state.counts_at),
+        called_out=state.called_out & ~again,
         look_after=jnp.where(again, -jnp.inf, state.look_after),
         burst_end=jnp.where(again, -jnp.inf, state.burst_end),
         aims_until=jnp.where(again, -jnp.inf, state.aims_until),
@@ -2409,7 +2455,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     called = state.called & ~fresh
     look_after = jnp.where(live, state.look_after, -jnp.inf)
 
-    know = _learn(obs, facts, state, settings, foes, live)
+    know = _learn(tables, obs, facts, state, settings, foes, live)
     seen = obs.enemies & live[:, None] & foes[None, :]
     sees = seen.any(axis=1)
     nearest = jnp.where(seen, obs.squared_distance, jnp.inf).argmin(axis=1)
