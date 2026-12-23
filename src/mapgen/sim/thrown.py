@@ -91,6 +91,25 @@ def launchers() -> tuple[str, ...]:
     )
 
 
+def _plain(cells: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: cell["value"] if isinstance(cell, Mapping) else cell for key, cell in cells.items()}
+
+
+def like(name: str, definition: str) -> None:
+    """A thrown item of a kind other than frag and launcher plays the explosive definition of its kind
+    (`explosive_use.DEFAULT_DEFINITIONS`), not its own. So an item whose explosive values or throw speeds differ from
+    those is an error that names it and what differs."""
+    row, cells = _explosive(name)
+    items = theater_reads.load_items()
+    mine, theirs = _plain(cells), _plain(items["explosives"][definition])
+    differ = sorted(key for key in {*mine, *theirs} if mine.get(key) != theirs.get(key))
+    speeds = [_plain(w["throw"]) for w in items["weapons"].values() if w["entity"] == definition]
+    if speeds and _plain(row["throw"]) not in speeds:
+        differ.append("throw speeds")
+    if differ:
+        raise ThrownError(f"{name}: not modelled: it would play {definition}, but differs in {', '.join(differ)}")
+
+
 def frag_names() -> tuple[str, ...]:
     """The theater's hand frags, in name order."""
     weapons = theater_reads.load_items()["weapons"]

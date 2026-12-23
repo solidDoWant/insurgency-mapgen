@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.sim import explosives, grenadeenv, kit_draw, kit_values, theater_reads, thrown
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import FRAG, GONE_OFF, PENDING
+from mapgen.sim.explosive_use import DEFAULT_DEFINITIONS, FRAG, GONE_OFF, PENDING
 from mapgen.sim.jaxexplosives import JaxExplosives
 from tests.sim.test_contact_frag import _kit, _own, _slot, _throw, _until
 from tests.sim.test_kit_table import _table
@@ -83,6 +83,20 @@ def test_an_item_of_no_known_kind_is_an_error_that_names_it(monkeypatch: pytest.
     theater_reads.load_items()["weapons"][NEW]["weapon_class"] = "grenade_glue"
     assert thrown.kind_of(NEW) is None
     with pytest.raises(kit_draw.KitDrawError, match=NEW):
+        _table([[_kit(NEW)]])
+
+
+def test_a_smoke_that_differs_from_the_one_its_kind_plays_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, kind in thrown.kinds().items():
+        if kind not in ("frag", "launcher"):
+            thrown.like(name, DEFAULT_DEFINITIONS[kind])
+    _made_up(monkeypatch)
+    items = theater_reads.load_items()
+    smoke = copy.deepcopy(items["explosives"]["grenade_m18"])
+    smoke["DetonateDamageRadius"] = {"value": 999.0, "source": "a test"}
+    items["explosives"][ENTITY] = smoke
+    items["weapons"][NEW] = copy.deepcopy(items["weapons"]["weapon_m18"]) | {"entity": ENTITY}
+    with pytest.raises(kit_draw.KitDrawError, match=f"{NEW}.*DetonateDamageRadius"):
         _table([[_kit(NEW)]])
 
 

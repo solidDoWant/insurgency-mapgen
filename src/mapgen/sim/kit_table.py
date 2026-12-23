@@ -40,7 +40,7 @@ from mapgen.sim import (
 )
 from mapgen.sim.bullet_hits import DamageTable
 from mapgen.sim.bullet_pierce import PierceTable
-from mapgen.sim.explosive_use import ALL_KINDS
+from mapgen.sim.explosive_use import ALL_KINDS, DEFAULT_DEFINITIONS
 from mapgen.sim.guns import MELEE_CLASS, Gun
 from mapgen.sim.jaxbullets import BulletRows
 from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
@@ -470,6 +470,19 @@ def kit_weight(kit: DrawnKit) -> float:
     return kit_values.WEAPON_WEIGHT_COUNT * weapons + upgrades + sum(of(reads["gear_weights"], g) for g in kit.gear)
 
 
+def _frags(name: str, kind: str, count: int, items: tuple[str, ...]) -> list[tuple[bool, int]]:
+    """For each of `count` frags of the item `name`, whether it goes off on contact and its row of `items`; none for
+    another kind. A thrown item that cannot be played is an error that names it."""
+    try:
+        if kind == "frag":
+            return [(thrown.frag(name).contact, items.index(name))] * count
+        if kind != "launcher":
+            thrown.like(name, DEFAULT_DEFINITIONS[kind])
+    except (thrown.ThrownError, ValueError) as error:
+        raise kit_draw.KitDrawError(str(error)) from error
+    return []
+
+
 def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], budgets: np.ndarray[Any, Any]) -> KitTable:
     """The arrays of `kits`; `lives` (R x A x L) names each life's kit by its index."""
     rows: dict[tuple[DrawnGun, int], int] = {}
@@ -508,12 +521,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
             kind = thrown.kind_of(name)
             if kind is not None:
                 explosives[k, ALL_KINDS.index(kind)] += count
-                if kind == "frag":
-                    try:
-                        contact = thrown.frag(name).contact
-                        held += [(contact, items.index(name))] * count
-                    except (thrown.ThrownError, ValueError) as error:
-                        raise kit_draw.KitDrawError(str(error)) from error
+                held += _frags(name, kind, count, items)
                 if kind == "launcher":
                     # A launcher that is not listed is an error: index 0 would fly it as an RPG-7.
                     launchers[k] = KIT_LAUNCHERS.index(name)
