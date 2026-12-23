@@ -47,7 +47,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim import breakage, kit_draw, kit_table, kit_values, level1guns, level2lower, weapon_stats
+from mapgen.sim import breakage, habits, kit_draw, kit_table, kit_values, level1guns, level2lower, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
 from mapgen.sim.climbs import ClimbFeatures
@@ -1361,6 +1361,8 @@ class Level2Env:
                 footsteps=config.recent_fire,
             )
             self.batch = self._scripted_batch(agents, first_round, explosive_tables, hull_field, guns)
+            own = habits.matrix(self.episode.knobs_of_bots(), len(agents), self._server_bots())
+            self.batch.state[habits.STATE] = np.broadcast_to(own, (config.rounds, *own.shape)).copy()
         else:
             self.level1 = self._level1(agents, teams, first_round, explosive_tables, hull_field)
             self.policies, self.batch = self.level1.policies, self.level1.batch
