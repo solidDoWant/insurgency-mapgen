@@ -19,6 +19,7 @@ from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
 from mapgen.sim.level1trainer import LEVEL0_CHECKPOINT_KEY, checkpoint_level0
 from mapgen.sim.trainer import TrainConfig
+from tests.conftest import release_compiled_loops
 from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -303,8 +304,11 @@ def test_a_pool_returns_each_games_scores_in_the_serial_game_order() -> None:
     serial: list[Any] = []
     pooled: list[Any] = []
     kwargs: dict[str, Any] = {"share_mode": "none", "games": 16, "tables_for": level1fights._tables}
-    level1team.run([sim], config, scripted_benchmark, games_out=serial, **kwargs)
+    # The pool first, over an empty cache: its two processes and this one, holding what the serial games compile, need
+    # more memory than the stage has.
+    release_compiled_loops()
     level1team.run([sim], config, scripted_benchmark, workers=2, shipped=shipped, games_out=pooled, **kwargs)
+    level1team.run([sim], config, scripted_benchmark, games_out=serial, **kwargs)
     assert len(serial) == 8
     assert len({repr(game) for game in serial}) > 1  # the games differ, so a changed order shows
     assert pooled == serial

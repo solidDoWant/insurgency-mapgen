@@ -45,6 +45,7 @@ from mapgen.sim.level1trainer import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
+from tests.conftest import release_compiled_loops
 from tests.sim.support import load_world
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
@@ -500,7 +501,10 @@ def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_a
     monkeypatch.setattr(_Trainer, "absorb", spy)
     shipped = Shipped([_sim()], [None], LEVEL1, None, default_net(LEVEL1), True, label="level-1 training")
     outcomes = {}
-    for workers in (1, 2):
+    # The pool first, over an empty cache: its processes and this one, holding what the serial run compiles, need more
+    # memory than the stage has.
+    release_compiled_loops()
+    for workers in (2, 1):
         kept.clear()
         run = tmp_path / f"w{workers}"
         result = train(
