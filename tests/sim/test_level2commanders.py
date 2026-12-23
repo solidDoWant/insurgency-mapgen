@@ -173,3 +173,31 @@ def test_rollouts_in_groups_give_the_rows_of_the_rollouts_one_by_one(
     print("DIFFER", differ)
     assert not [n for n, size in differ.items() if not size <= ROUNDED.get(n.split(".")[1], 0.0)], differ
     print("GROUPS", sizes)
+
+
+def test_a_round_that_is_over_first_cuts_no_row_of_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every second that asks a commander gives a row of every round, over or not, as through the host."""
+    monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
+    config = _config(tmp_path, level2={"choose_kits": False}).model_copy(update={"level2_seconds": 12.0})
+    stage = level2stage.Level2Environment(config, tmp_path / "run", len(level2stage.LEVEL2) - 1)
+    state = stage.start(None)
+
+    def ended(env: Any) -> Any:
+        batch = env.batch
+        batch.state["round_over"] = np.array([True, False])
+        return env
+
+    play, prepare = level2stage._play, level2stage.prepare_whole
+    monkeypatch.setattr(level2stage, "_play", lambda env, *a, **k: play(ended(env), *a, **k))
+    monkeypatch.setattr(level2stage, "prepare_whole", lambda env, *a, **k: prepare(ended(env), *a, **k))
+    new, _ = play_alone(stage._rollout(state, 0, 0, 0.4))
+    with monkeypatch.context() as patch:
+        patch.setattr(level2stage.Level2Environment, "_whole", False)
+        old, _ = play_alone(stage._rollout(state, 0, 0, 0.4))
+    assert new is not None
+    assert old is not None
+    print("ROWS new", len(new["logp"]), "old", len(old["logp"]))
+    assert len(new["logp"]) == len(old["logp"])
+    assert len(old["logp"]) % 2 == 0
+    for name in ("alive", "actions"):
+        np.testing.assert_array_equal(np.asarray(new[name]), old[name].astype(np.asarray(new[name]).dtype), err_msg=name)
