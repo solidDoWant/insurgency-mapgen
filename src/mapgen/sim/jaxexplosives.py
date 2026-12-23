@@ -1755,9 +1755,7 @@ class JaxExplosives(ExplosiveSettings):
                     detonation = jnp.where(thrown, tick + blast_after, detonation)
                 # The game refuses the switch away from a cookable grenade, so it stays in the hand and goes off.
                 kept = used & thrown & cancel & ~self._cookable[kind]
-                in_hand = thrown & (
-                    (cancel & self._cookable[kind]) | (from_pin & (tick + hold >= detonation))
-                )
+                in_hand = thrown & ((cancel & self._cookable[kind]) | (from_pin & (tick + hold >= detonation)))
                 count_used = used & ~kept
             free_at = (tick + hold).astype(jnp.float32) * TICK
             hands_free_at = hands_free_at.at[agent].set(jnp.where(used & thrown, free_at, hands_free_at[agent]))

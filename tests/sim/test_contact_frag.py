@@ -134,15 +134,14 @@ def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contac
     hook = batch.hooks[2]
     assert isinstance(hook, JaxExplosives)
     # Every area is behind a wall from every other, so only the penetration radius lets a blast through.
+    assert hook._blast is not None
     hook._blast = jnp.zeros_like(hook._blast)
     core = {k: v[0] for k, v in batch.state.items()}
     eye = np.asarray(batch._eyes(core))[1]
     # 45 units from the eye: past the M67's 40, within the M26A2's 50.
     point = jnp.asarray(eye - [45.0, 0.0, 0.0])[None] - hook._rise[jnp.zeros(1, jnp.int32)]
     kinds, sources = jnp.zeros(1, jnp.int32), jnp.zeros(1, jnp.int32)
-    shares = hook._shares(
-        batch, jnp.ones(1, bool), point, kinds, sources, core, {}, jnp.full(1, contact)
-    )
+    shares = hook._shares(batch, jnp.ones(1, bool), point, kinds, sources, core, {}, jnp.full(1, contact))
     assert float(shares[0, 1]) == pytest.approx(share)
 
 
