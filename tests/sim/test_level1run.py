@@ -96,7 +96,10 @@ def _files(run: Path) -> dict[str, bytes]:
 def _direct(run: Path, config_path: Path) -> None:
     regions = level1run.training_regions(read_config(config_path), 5)
     tables = {id(sim): explosives.build_tables(sim, MESH) for sim, _ in regions}
-    level1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6, kit_stats=True)
+    # The command draws the kits unless its config says otherwise.
+    level1 = Level1Config(
+        stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6, kit_stats=True, drawn_kits=True
+    )
     config = Level1TrainConfig(
         seed=5,
         iterations=2,
