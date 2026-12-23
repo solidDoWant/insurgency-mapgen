@@ -14,7 +14,9 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim import jaxbatch
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import FRAG, WAITING
+from mapgen.sim.grenadeenv import ENTITIES
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
@@ -80,8 +82,8 @@ def new_life(level: str) -> np.ndarray[Any, Any]:
 
 
 def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
-    """The ticks from the press of a frag until it leaves the hand, and until it goes off, when the thrower's kit has
-    it go off at its first contact (`contact`) and when it has a timed one."""
+    """The ticks from the press of a frag until it leaves the hand, and from then until it goes off less those of its
+    flight to the first touch, when the thrower's kit has it go off at its first contact (`contact`) or a timed one."""
 
     def kits(batch: JaxBatch) -> None:
         hook = next(h for h in batch.hooks if isinstance(h, JaxKits))
@@ -93,10 +95,17 @@ def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
     own = batch.hook_state[index]
     # The first player's own command slot, filled as a request of this tick would fill it.
     slot = hook._static_slots  # noqa: SLF001
+    # Level 2 throws only at the areas of its landing table: the first that a frag of either kind reaches.
+    here = int(np.asarray(batch.state["area_index"])[0, 0])
+    columns = np.asarray(hook._land_target)  # noqa: SLF001
+    ways = [FRAG, list(ENTITIES).index("molotov")]
+    valid = np.asarray(hook._land_valid)[0, here][columns][:, ways].all(axis=1)  # noqa: SLF001
+    reach = np.asarray(hook._throw)[0, here][np.asarray(hook._throw_target)]  # noqa: SLF001
+    target = int(np.flatnonzero(valid & reach[: len(valid)])[0])
     for name, value in (
         ("command_tick", batch.tick + 1),
         ("command_kind", FRAG),
-        ("command_target", int(np.asarray(batch.state["area_index"])[0, 0])),
+        ("command_target", target),
         ("command_state", WAITING),
         ("count", 1),
     ):
@@ -106,7 +115,10 @@ def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
     batch.step()
     own = batch.hook_state[index]
     press = int(np.asarray(own["command_tick"])[0, slot])
-    return np.asarray([int(np.asarray(own[n])[0, slot]) - press for n in ("land_release", "blast_tick")], np.float64)
+    release, blast = (int(np.asarray(own[n])[0, slot]) for n in ("land_release", "blast_tick"))
+    # The seconds that the level's own table gives the flight to the first touch: the levels stand on two maps.
+    air = float(np.asarray(hook._land_air)[0, here, columns[target], ways[1]])  # noqa: SLF001
+    return np.asarray([release - press, blast - release - round(air / TICK)], np.float64)
 
 
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {

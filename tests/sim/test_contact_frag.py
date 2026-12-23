@@ -148,7 +148,8 @@ def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contac
 
 @pytest.mark.parametrize("level", ["level1", "level2"])
 def test_both_levels_play_it_for_the_frag_of_a_drawn_kit(level: str) -> None:
-    released, gone = contact_frag(level)
-    timed_release, timed = contact_frag(level, contact=False)
-    assert released == timed_release == round(grenadeenv.RELEASE[0] / TICK)
-    assert released <= gone < timed
+    released, after_touch = contact_frag(level)
+    cooked, _ = contact_frag(level, contact=False)
+    # Thrown at once and off where it touches; a timed one is held to go off as it lands.
+    assert released == round(grenadeenv.RELEASE[0] / TICK) < cooked
+    assert after_touch == pytest.approx(0.0, abs=1.0)
