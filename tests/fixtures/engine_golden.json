@@ -6839,6 +6839,17 @@
       "note": "IncrementRecoil (0x2879c0, 0x2880c0) leaves the part of the kick that is no aim punch to the view, times bot_recoil_multiplier on the pitch of a bot. UpdateRecoilKick (0x285d10) turns the view by it over 0.1 s, each tick by kick * (2 - x) * x with x = 10 * min(tick, time left). NextBotPlayer::PhysicsSimulate (0x73ef70) runs PlayerBody::Upkeep, which sets the view on the goal, before CINSPlayer::PreThink, which plays the kick, and the round leaves after both."
     },
     {
+      "name": "stock_bot.sights",
+      "expected": {
+        "holds": 1.0,
+        "look": 0.9,
+        "part": 0.5
+      },
+      "source": "server_library",
+      "key": "CINSNextBot::FireWeaponAtEnemy",
+      "note": "FireWeaponAtEnemy (0x74ae70) first compares the attack delay with GetTimeSinceBecameVisible of the enemy (+0x2c of CKnownEntity). UpdateVisibilityStatus (0x75c130) sets that time anew whenever the enemy comes into view, and only adds to GetTotalTimeVisible (+0x44), which ApplyAimPenalty (0x74b9d0) and GetAimToleranceBloat read. Beyond GetMaxHipFireAttackRange it presses the sights (PressIronsightButton) for 1 s when the enemy is within a cosine of 0.9 of the view (0x74b717), and at more than 0.5 of GetMaxAttackRange it returns if the sights were not up when it began (0x74b76f). CINSBotAttackRifle::Update (0x701130) presses them for 0.55 s every 0.5 s from the start of an attack, CINSBotRetreatToCover does not."
+    },
+    {
       "name": "stock_bot.looks",
       "expected": {
         "lasts": 0.3,

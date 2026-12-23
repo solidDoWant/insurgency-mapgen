@@ -1286,7 +1286,8 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     scared: Any,
 ) -> tuple[_Head, tuple[Any, Any], Any, tuple[Any, Any], Any]:
     """How the head of each bot follows its target `who`, how many degrees its order leads off that target (P x 2) and
-    how far that is from it in each server tick of the step (`TeamOrders.aim_path`), where the point it is on lies from the target (P x 3, without the aim error), and what `_look_again` says.
+    how far that is from it in each server tick of the step (`TeamOrders.aim_path`), where the point it is on lies from
+    the target (P x 3, without the aim error), and what `_look_again` says.
     `begins`: a first look at the target; `goal`: the aim error of the point the bot wants to aim at."""
     now, line = obs.time, obs.positions[who] - obs.positions[obs.players]
     distance, stance = jnp.linalg.norm(line, axis=1), facts.agent_stance[who]
@@ -1337,7 +1338,8 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     scared: Any,
 ) -> tuple[Any, Any, tuple[Any, Any], _Aim, Any]:
     """Whether each bot fires at its `target` (-1 for none), whether it has recognised it, how many degrees its aim is
-    off (P x 2, yaw and pitch) and how that changes within the step (`TeamOrders.aim_path`), and the point its head is on (P x 3, without the aim error)."""
+    off (P x 2, yaw and pitch) and how that changes within the step (`TeamOrders.aim_path`), and the point its head is
+    on (P x 3, without the aim error)."""
     now, has, who = obs.time, target >= 0, jnp.maximum(target, 0)
     line = obs.positions[who] - obs.positions[obs.players]
     stance, body = facts.agent_stance[who], facts.agent_body[who]

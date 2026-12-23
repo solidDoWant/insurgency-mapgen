@@ -332,6 +332,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
         "retreat": {"arousal": j.SCARED, "lasts": j.SCARED_LOOK_LASTS},
         "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK, "seconds": level0recoil.KICK_TIME},
+        "sights": {"holds": j.SIGHTS_HOLD, "look": j.SIGHTS_LOOK, "part": j.SIGHTS_PART},
         "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
             "combat": j.HEAD_SPEED[0],
@@ -909,16 +910,16 @@ def _first_shot(level: float, gun: str) -> int:
     bots = _Bots(_hold_map(zone=(5,)))
     bots.call(QUIET, attacks=gun)
     _excited(bots, level)
-    fires = [
-        bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks=gun).fire[0]) for i in range(60)
-    ]
+    fires = [bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks=gun).fire[0]) for i in range(60)]
     return fires.index(True)
 
 
 def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun() -> None:
     # The enemy is farther away than half the longest range of a submachine gun, and nearer than half that of a rifle.
     longest = BOT_ATTACK_RANGES
-    assert jaxstock.SIGHTS_PART * longest["smg"][2] < 2000.0 < jaxstock.SIGHTS_PART * longest["rifle_controlled_fire"][2]
+    assert (
+        jaxstock.SIGHTS_PART * longest["smg"][2] < 2000.0 < jaxstock.SIGHTS_PART * longest["rifle_controlled_fire"][2]
+    )
     late = _first_shot(10.0, "smg") - _first_shot(10.0, "rifle_controlled_fire")
     assert 2 <= late <= 3
     # A bot that attacks has them up already.
