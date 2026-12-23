@@ -206,33 +206,26 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level2env.Level2Env._wear_first_kits",
                 "level2kits.policy_of",
                 "level2kits.seen",
+                "level2memory.Level2Memory.put_kits",
             ),
         ),
         HostPart(
             "a commander's orders: given, held and started",
             reads=(
-                "level2env.Level2Env._walks_there",
-                "level2env.Level2Env.set_orders",
+                "level2env.Level2Env._name_goals",
                 "level2env.Level2Env.standing_orders",
             ),
             uploads=(
-                "level2env.Level2Env._walks_there",
-                "level2env._center",
-                "level2env._outside",
-                "level2env.area_centers",
-                "level2env.no_orders",
+                "level2memory.Level2Memory.send",
+                "level2orders.no_orders",
             ),
         ),
         HostPart(
             "what a commander reads: reports, statuses, enemies and sounds",
-            reads=(
-                "level2env.Level2Env._thrown",
-                "level2env.Level2Env.observation",
-            ),
+            reads=("level2env.Level2Env.observation",),
             uploads=(
                 "level2env.Level2Env.observation",
-                "level2env._token_fields",
-                "soundreport.SoundReports.delivered",
+                "level2memory.Level2Memory.delivered",
             ),
         ),
         HostPart(
@@ -249,12 +242,13 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
         HostPart(
             "the loop: inputs of a call, its ticks, its end",
             reads=(
+                "jaxbatch.FramesTogether.frames",
                 "jaxbatch.JaxBatch._loop_key",
                 "jaxbatch.JaxBatch.finished",
-                "jaxbatch.FramesTogether.frames",
             ),
             uploads=(
                 "jaxbatch.FramesTogether.frames",
+                "jaxbatch._Row.device",
                 "jaxbatch._patched_tree",
             ),
         ),
@@ -271,12 +265,15 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
         HostPart(
             "a commander's orders: given, held and started",
             reads=(
+                "level2env.Level2Env._name_goals",
                 "level2env.Level2Env._start_due_orders",
-                "level2env.Level2Env.set_orders",
+                "level2env.Level2Env.standing_orders",
             ),
             uploads=(
                 "level2env.Level2Env._start_due_orders",
-                "level2env.no_orders",
+                "level2memory.Level2Memory.give",
+                "level2memory.Level2Memory.send",
+                "level2orders.no_orders",
             ),
         ),
         HostPart(
@@ -284,8 +281,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             reads=("level2env.Level2Env.observation",),
             uploads=(
                 "level2env.Level2Env.observation",
-                "level2env._token_fields",
-                "soundreport.SoundReports.delivered",
+                "level2memory.Level2Memory.delivered",
             ),
         ),
         HostPart(
