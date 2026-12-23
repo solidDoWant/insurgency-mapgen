@@ -3,6 +3,7 @@ the rows that the rollout through the host gives."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,8 +12,9 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level2env, level2stage
-from mapgen.sim.level2commanders import play_whole
+from mapgen.sim.level2commanders import PlayLog, Whole, play_whole, prepare_whole
 from mapgen.sim.level2memory import MEMBER_SCORES, ROUND_SCORES
+from mapgen.sim.map import SimObjective
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.sidebyside import play_alone
 from tests.sim.test_level2stage import _config
@@ -21,7 +23,7 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 ROUNDS = 2
 
 
-def _env(sim: Any) -> Any:
+def _env(sim: Any, seed: int = 3, latency: float = 1.25, replan: float = 2.5) -> Any:
     config = level2env.Level2Config(
         stage=level2env.LEVEL2_STAGES[-1],
         attackers=6,
@@ -29,11 +31,18 @@ def _env(sim: Any) -> Any:
         rounds=ROUNDS,
         opponent_commanded=True,
         time_limit=12.0,
-        knob_ranges={**level2env.KNOB_RANGES, "latency": (1.25, 1.25), "replan_interval": (2.5, 2.5)},
+        knob_ranges={**level2env.KNOB_RANGES, "latency": (latency, latency), "replan_interval": (replan, replan)},
     )
-    env = level2env.Level2Env(sim, config, 3)
+    env = level2env.Level2Env(sim, config, seed)
     attack = level2env.scripted_commander(env.sim_map, tables=env.tables)
     return env, attack, level2stage.scripted_defend_commander(env.sim_map)
+
+
+def _with_cache(sim: Any) -> Any:
+    """The map with a cache where its first point is."""
+    first = sim.stages[0]
+    cache = SimObjective("cache", first.objective.position, first.objective.nav_areas)
+    return replace(sim, stages=(replace(first, objective=cache), *sim.stages[1:]))
 
 
 def _states(env: Any) -> dict[str, np.ndarray[Any, Any]]:
@@ -42,16 +51,20 @@ def _states(env: Any) -> dict[str, np.ndarray[Any, Any]]:
     return {f"{at}.{name}": np.asarray(own[name]) for at, own in states.items() for name in own}
 
 
-def test_a_play_in_one_call_is_the_play_by_seconds() -> None:
+@pytest.mark.parametrize(("cache", "latency"), [(False, 1.25), (True, 0.0)], ids=["capture", "cache, no delay"])
+def test_a_play_in_one_call_is_the_play_by_seconds(cache: bool, latency: float) -> None:
     sim = load_sim_map(BSP)
-    env, attack, defend = _env(sim)
+    if cache:
+        sim = _with_cache(sim)
+    env, attack, defend = _env(sim, latency=latency)
     scores: list[dict[str, np.ndarray[Any, Any]]] = [env._score()]
     while not env.done:
         env.step(attack, defend)
         scores.append(env._score())
     old = _states(env)
 
-    env, attack, defend = _env(sim)
+    env, attack, defend = _env(sim, latency=latency)
+    assert env._is_cache[0] == cache
     log = play_whole(env, attack, defend)
     new = _states(env)
 
@@ -64,6 +77,34 @@ def test_a_play_in_one_call_is_the_play_by_seconds() -> None:
     assert sorted(old) == sorted(new)
     differ = [name for name in old if old[name].tobytes() != new[name].tobytes()]
     assert not differ, {name: int((old[name] != new[name]).sum()) for name in differ}
+
+
+def _bytes(log: PlayLog) -> dict[str, tuple[Any, bytes]]:
+    leaves = jax.tree_util.tree_flatten_with_path(log)[0]
+    return {jax.tree_util.keystr(path): (np.shape(leaf), np.asarray(leaf).tobytes()) for path, leaf in leaves}
+
+
+def test_plays_in_one_loop_are_the_plays_alone() -> None:
+    sim = load_sim_map(BSP)
+    # Each environment with a seed, a delay of its orders and a time between decisions of its own.
+    own = [(3, 1.25, 2.5), (4, 0.0, 2.5), (5, 2.5, 3.5)]
+    alone = []
+    for settings in own:
+        env, attack, defend = _env(sim, *settings)
+        log = play_whole(env, attack, defend)
+        alone.append((_states(env), _bytes(log), env.batch.tick))
+
+    envs = [_env(sim, *settings) for settings in own]
+    wholes = [prepare_whole(env, attack, defend) for env, attack, defend in envs]
+    logs = Whole.together(wholes)
+    for whole, log, (env, _, _), (states, was, tick) in zip(wholes, logs, envs, alone, strict=True):
+        whole.read_back()
+        assert env.batch.tick == tick
+        new = _states(env)
+        assert not [name for name in states if states[name].tobytes() != new[name].tobytes()]
+        found = _bytes(log)
+        assert not [name for name in was if was[name] != found[name]]
+    assert len({states["core.pos"].tobytes() for states, _, _ in alone}) == len(own)
 
 
 # What is worked out in 64 bits through the host and in 32 on the device: the largest difference that is allowed.
@@ -95,3 +136,33 @@ def test_a_rollout_in_one_call_gives_the_rows_of_the_rollout_through_the_host(
         assert outcomes == pytest.approx(expected, abs=1e-6)
     print("DIFFER", differ)
     assert not [n for n, size in differ.items() if not size <= ROUNDED.get(n.split(".")[1], 0.0)], differ
+
+
+def test_rollouts_in_groups_give_the_rows_of_the_rollouts_one_by_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path, level2={"choose_kits": False}, level2_group_size=4).model_copy(
+        update={"level2_seconds": 12.0, "rollout_episodes": 4}
+    )
+    stage = level2stage.Level2Environment(config, tmp_path / "run", len(level2stage.LEVEL2) - 1)
+    state = stage.start(None)
+    sizes: list[int] = []
+    together = Whole.together
+
+    def counted(wholes: Any) -> Any:
+        sizes.append(len(wholes))
+        return together(wholes)
+
+    monkeypatch.setattr(Whole, "together", staticmethod(counted))
+    grouped = stage._rollouts(state, 0, 0.4)
+    assert max(sizes) > 1
+    monkeypatch.undo()
+    for i, (rows, outcomes) in enumerate(grouped):
+        alone, expected = play_alone(stage._rollout(state, 0, i, 0.4))
+        assert rows is not None
+        assert alone is not None
+        assert sorted(rows) == sorted(alone)
+        differ = [n for n in rows if np.asarray(rows[n]).tobytes() != np.asarray(alone[n]).tobytes()]
+        assert not differ, (i, differ)
+        assert outcomes == expected
+    print("GROUPS", sizes)
