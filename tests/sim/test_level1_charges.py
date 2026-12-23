@@ -29,6 +29,7 @@ from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.ordercontract import CHARGE_DEADLINE
+from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.utilityorder import item_went_off, ordered_item_went_off
 from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.support import with_rays_like_nav
@@ -72,8 +73,9 @@ def _start(env: Level1Env) -> None:
 
 
 def _seen_env(**fields: Any) -> tuple[Level1Env, np.ndarray[Any, Any]]:
-    # Without low light: in the dark a bot can miss the charge.
+    # Without low light: in the dark a bot can miss the charge. Nobody stays beside it by choice.
     config = _config(1, low_light=None, opponents="goals", **SWITCHES, **fields)
+    config = replace(config, team_skills=TeamSkills(charge_stays=0.0))
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     _start(env)
     at = np.asarray(peek(env.batch.state, "positions"))[0, int(env._players[0])]
@@ -126,6 +128,24 @@ def test_the_scripted_bot_with_a_charge_order_does_not_run_from_the_charge_of_an
     assert (np.asarray(ScriptedLevel1Policy(env, goal)(unarmed).area)[:, 0] != goal).all()
 
 
+def test_the_share_of_scripted_bots_that_stay_beside_a_charge_is_a_knob() -> None:
+    env, spot = _seen_env()
+    # A chance of each bot's own from 0 to 0.6, so 0.3 of the bots stay.
+    env.config = replace(env.config, team_skills=TeamSkills(charge_stays=0.3))
+    learner = int(env._players[0])
+    area = int(peek(env.batch.state, "area_index")[0, learner])
+    _charge(env, int(env._players[1]), spot, area)
+    _facing(env, learner, spot, area=area)
+    obs = _look(env)
+    went = []
+    for seed in range(40):
+        env.seed = seed
+        policy = ScriptedLevel1Policy(env, env.sim_map.areas[0].id)
+        policy(obs)
+        went.append(np.asarray(policy._parts[2]["to"])[:, 0] >= 0)
+    assert 0.55 < np.mean(went) < 0.85
+
+
 def test_the_scripted_bot_stays_by_its_own_charge() -> None:
     env, spot = _seen_env()
     learner = int(env._players[0])
@@ -171,7 +191,9 @@ def _line_map(sees: bool = False) -> SimMap:
 def test_the_scripted_bot_is_out_of_the_blast_when_the_charge_goes_off() -> None:
     sim = _line_map()
     tables = explosives.build_tables(sim, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    # The learner is one that runs, not one that stays by choice.
     config = replace(_config(1, **SWITCHES), episode_seconds=20.0, opponents="goals")
+    config = replace(config, team_skills=TeamSkills(charge_stays=0.0))
     env = Level1Env(sim, config, 3, explosive_tables=tables)
     _start(env)
     learner, enemy = int(env._players[0]), 2

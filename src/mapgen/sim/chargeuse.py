@@ -115,16 +115,26 @@ def no_flight(rounds: int, players: int, rows: int) -> Flight:
 
 
 def charge_flight(  # noqa: PLR0917
-    ids: Any, centers: Any, within: Any, last: Flight, seen: Any, relative: Any, positions: Any, alive: Any, time: Any
+    ids: Any,
+    centers: Any,
+    within: Any,
+    last: Flight,
+    seen: Any,
+    relative: Any,
+    positions: Any,
+    alive: Any,
+    time: Any,
+    stays: Any,
 ) -> Flight:
     """Which way the P bots of one team run from the lying charges that they see (`seen`, P x K, at `relative`, P x K
     x 3, from `positions`, nearest first). A bot decides once each time a charge comes into its view: within `within`
     of it the bot goes to the nearest area that far from it (the farthest from the charge when there is none) and keeps
     that goal for `COVER_FOR` seconds, so that it does not walk back into the blast when it gets there (an area begins
-    nearer the charge than its middle). `ids` and `centers` are those of `ChargeTables`."""
+    nearer the charge than its middle). A bot that `stays` (P) does not run from what comes into its view now. `ids`
+    and `centers` are those of `ChargeTables`."""
     world = jnp.where(seen[..., None], positions[:, None] + relative, jnp.nan)
     new = seen & ~(jnp.linalg.norm(world[:, :, None] - last.seen[:, None], axis=-1) < 1.0).any(axis=-1)
-    near = new & alive[:, None] & (jnp.linalg.norm(relative, axis=-1) < within)
+    near = new & (alive & ~stays)[:, None] & (jnp.linalg.norm(relative, axis=-1) < within)
     flees = near.any(axis=-1)
     charge = jnp.take_along_axis(world, jnp.argmax(near, axis=-1)[:, None, None], axis=1)
     clear = jnp.linalg.norm(centers - charge, axis=-1)
@@ -137,7 +147,7 @@ def charge_flight(  # noqa: PLR0917
 
 
 # The rounds of a batch at once.
-charge_flight_rounds: Final = jax.jit(jax.vmap(charge_flight, in_axes=(None, None, None, 0, 0, 0, 0, 0, 0)))
+charge_flight_rounds: Final = jax.jit(jax.vmap(charge_flight, in_axes=(None, None, None, 0, 0, 0, 0, 0, 0, 0)))
 leave_and_trigger_rounds: Final = jax.jit(jax.vmap(leave_and_trigger, in_axes=(None, 0, 0, 0, 0, 0, 0)))
 
 
