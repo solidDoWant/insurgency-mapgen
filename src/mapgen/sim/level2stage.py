@@ -71,6 +71,7 @@ from mapgen.sim.level2env import (
     Orders,
     RewardWeights,
     Side,
+    join_level2_maps,
     scripted_commander,
     start_time,
 )
@@ -95,6 +96,7 @@ from mapgen.sim.level2policy import (
     token_width,
 )
 from mapgen.sim.map import SimMap
+from mapgen.sim.mapshare import MapGroup
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
 from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side, play_wholes_side_by_side
@@ -789,6 +791,7 @@ class Level2Environment:
             raise TrainerError(f"a hold-out map is also a training map: {sorted(names)}")
         self._paths = (train, hold)
         self._maps: tuple[dict[str, SimMap], dict[str, SimMap]] | None = None
+        self._joined: MapGroup | None = None
         self.stage = LEVEL2_STAGES[index]
         switches: dict[str, Any] = {"drawn_kits": True, **environment_of(config.level2)}
         lower = lower_levels(config)
@@ -831,6 +834,9 @@ class Level2Environment:
             played = {name: whole.play_map(sim) for name, sim in {**train, **hold}.items()}
             refuse_routeless_stages(played, self.config.level2_routeless_stages)
             self._maps = (train, hold)
+            if self.config.level2_group_size > 1 and self.config.rollout_workers <= 1 and self.env.lower is None:
+                # Environments on different training maps then play in one loop too.
+                self._joined = join_level2_maps([train[name] for name in sorted(train)], self.env)
         return self._maps
 
     @functools.cached_property

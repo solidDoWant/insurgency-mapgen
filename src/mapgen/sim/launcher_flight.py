@@ -38,6 +38,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.sim.constants import TICK
+from mapgen.sim.joined import rows_of
 from mapgen.sim.launchers import LauncherTableError, load_table
 
 # Samples of the flight in one tick: a 40 mm round moves 300 units a tick, more than a corridor area is long.
@@ -238,7 +239,7 @@ def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, 
     ix, iy = xp.floor((x[:, 0] - gx0) / GRID_CELL), xp.floor((y[:, 0] - gy0) / GRID_CELL)
     on_grid = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
     cell = xp.clip(ix, 0, nx - 1).astype(xp.int32) * ny + xp.clip(iy, 0, ny - 1).astype(xp.int32)
-    candidates = cells[cell]
+    candidates = rows_of(cells, cell, -1)
     known = (candidates >= 0) & on_grid[:, None]
     picked = xp.maximum(candidates, 0)
     r, h = rects[picked], heights[picked]
@@ -313,7 +314,7 @@ def fly(  # noqa: PLR0917
         steps = along - xp.concatenate([0.0 * along[:1], along[:-1]])
         points = points + xp.cumsum(steps[:, None] * (lines - direction[None, :]), axis=0)
     area, covered, under = area_under(xp, points, rects, heights, grid)
-    seen = sight[launch_area][area] | (area == launch_area)
+    seen = sight[launch_area, area] | (area == launch_area)
     wall = ~covered | ~seen
     share = None
     if solid is not None:

@@ -151,7 +151,7 @@ def _play(record: Recorder, seed: int) -> None:
     )
     record.clear()
     env = Level1Env(_region_map(), config, seed, explosive_tables=_tables())
-    env.batch._fog = (0.0, 4000.0, 0.5)
+    env.batch.set_fog((0.0, 4000.0, 0.5))
     _cloud(env, 150.0)
     _light(env, (300.0, 0.0, 0.0))
     _throw(env, thrower=2, target=0, kind=FRAG, landed_ago=1, fuse_left=2)

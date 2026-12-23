@@ -109,6 +109,7 @@ from mapgen.sim.jaxmotor import (
     with_stamina,
 )
 from mapgen.sim.jaxstock import SUPPRESS_WIDE
+from mapgen.sim.joined import whole
 from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
 from mapgen.sim.level0env import (
@@ -170,8 +171,8 @@ from mapgen.sim.level0order import (
     with_use,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
-from mapgen.sim.map import LADDER_REACH
-from mapgen.sim.mapshare import shared_arrays
+from mapgen.sim.map import LADDER_REACH, SimMap
+from mapgen.sim.mapshare import fields_with, gates_of_one_size, hull_grid_of, map_arrays, room
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
@@ -510,14 +511,24 @@ class _Walls(NamedTuple):
 
 
 def _walls_of(field: HullField) -> _Walls:
-    own = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-    way = field.passage
+    """The arrays that `mapgen.sim.jaxbatch` holds too, so a map has one copy of each."""
+    own = map_arrays(field, "hull", hull_grid_of)
     return _Walls(
         *own,
-        passage=own if way is None else (jnp.asarray(way.floors), jnp.asarray(way.free), jnp.asarray(way.origin)),
-        gates=jax.tree.map(jnp.asarray, field.gates),
-        sight=None if field.sight is None else grid_of(field),
+        passage=map_arrays(field, "passage", _passage_of)
+        if any(f.passage is not None for f in fields_with(field))
+        else own,
+        gates=map_arrays(field, "gates", lambda field: jax.tree.map(jnp.asarray, field.gates), _gates_of_all),
+        sight=None if field.sight is None else map_arrays(field, "sight", grid_of),
     )
+
+
+def _passage_of(field: HullField) -> tuple[Any, Any, Any]:
+    return hull_grid_of(field if field.passage is None else field.passage)
+
+
+def _gates_of_all(fields: Sequence[HullField]) -> list[Any]:
+    return [jax.tree.map(jnp.asarray, gates) for gates in gates_of_one_size([f.gates for f in fields])]
 
 
 def own_rays(
@@ -540,7 +551,7 @@ def own_rays(
     count = kept.shape[-2]
     if field is None or count == 0:
         return jnp.zeros_like(kept).at[..., 0].set(1.0)
-    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    grid = field[:3] if isinstance(field, _Walls) else hull_grid_of(field)
     reach, heights = ray_ring.reach_samples(step), ray_ring.stance_heights(crouch)
     offsets = ray_ring.stride(count, refresh)
 
@@ -1153,9 +1164,9 @@ class Level0Hook:
             "rays": np.zeros((rounds, learned, self.rays, 3), np.float32),
             "ray_age": np.zeros((rounds, learned), np.int32),
         }
-        if self.field is not None and self.field.gates is not None:
+        if self._walls is not None and self._walls.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
-            tree["doors"] = np.full((rounds, len(self.field.gates.opens)), -np.inf, np.float32)
+            tree["doors"] = np.full((rounds, len(self._walls.gates.opens)), -np.inf, np.float32)
         if self.recoil_tables is not None:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
             # The key data of the kicks of the rounds that leave in a tick: the view takes them in the next one.
@@ -1239,7 +1250,7 @@ class Level0Hook:
     @field.setter
     def field(self, field: HullField | None) -> None:
         self._field = field
-        self._walls = None if field is None else shared_arrays([field], "hook", lambda: _walls_of(field))
+        self._walls = None if field is None else _walls_of(field)
 
     def inner_owners(self) -> tuple[object, ...]:
         """The policies this hook plays through, whose device arrays are inputs of its tick too."""
@@ -1293,7 +1304,7 @@ class Level0Hook:
         gone = batch.broken(core)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         centers = batch._centers
-        ids = self.policies._ids
+        ids = whole(self.policies._ids, -1)
         intents, carry, queue, move_to = (
             self._route_intents(batch, core, rest, sight, tick),
             mine["carry"],
@@ -1674,7 +1685,7 @@ class Level0Hook:
             return positions, link, time
         heading = jnp.where(intents.has_move_point[:, None], intents.move_point, walk_to)
         going = intents.has_move_point | has_walk
-        ids = self.policies._ids
+        ids = whole(self.policies._ids, -1)
         hit = (ids[None, :] == move_to[:, None]) & (move_to[:, None] >= 0)
         ahead = jnp.where(hit.any(axis=-1)[:, None], batch._centers[jnp.argmax(hit, axis=-1)], positions)
         new, new_link, new_time = climb_on_ladders(
@@ -1692,7 +1703,7 @@ class Level0Hook:
         count = 0 if self.jump_orders else self._learners
         if self._jumps is None or count == intents.move_to.shape[0]:
             return intents
-        table, ids = self._jumps, self.policies._ids
+        table, ids = self._jumps, whole(self.policies._ids, -1)
         at, to = positions[count:], intents.move_to[count:]
         here = batch.area_at(at)
         there = jnp.argmax((ids[None, :] == to[:, None]) & (to[:, None] >= 0), axis=-1)
@@ -2024,13 +2035,14 @@ class Level0Hook:
         its order walks to next (`move_to`, an area id; -1: none), by `level0io.next_link_input`. The link is a
         ladder when a ladder edge joins the two areas; its foot and top are the edge's climb points. Those of a jump
         link are the last place on the ground before the jump and the first after it."""
-        ids = self.policies._ids
+        ids = whole(self.policies._ids, -1)
         there_hit = (ids[None, :] == move_to[:, None]) & (move_to[:, None] >= 0)
         there = jnp.argmax(there_hit, axis=-1)
         here = batch.area_at(positions)
         centers = batch._centers
-        joins = (batch._source[None, :] == here[:, None]) & (batch._target[None, :] == there[:, None])
-        joins = joins & batch._ladder[None, :]
+        source, target = whole(batch._source, -1), whole(batch._target, -1)
+        joins = (source[None, :] == here[:, None]) & (target[None, :] == there[:, None])
+        joins = joins & whole(batch._ladder, False)[None, :]
         edge = jnp.argmax(joins, axis=-1)
         ends = jnp.where(joins.any(axis=-1)[:, None, None], batch._points[edge][:, 1:3], jnp.nan)
         has_next = there_hit.any(axis=-1) & (here != there)
@@ -2051,7 +2063,7 @@ class Level0Hook:
         last, stayed = kept
         here = self.policies._ids[batch.area_at(positions)]
         stays = jnp.where(orders.move_to == last, stayed, orders.move_to == here)
-        at = (self.policies._ids[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
+        at = (whole(self.policies._ids, -1)[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
         read = with_area_move_point(orders, batch._centers[jnp.argmax(at, axis=-1)], at.any(axis=-1), stays)
         return read, (orders.move_to.astype(jnp.int32), stays)
 
@@ -2163,7 +2175,7 @@ class Level0Hook:
         """P x `LOOKAHEAD_FEATURES`: the area each learner's route goes to after its move area (`move_next`, an area
         id; -1: none) as the offset to its centre, by `level0io.lookahead_input`. Level 0's own environment gives the
         route point there, which is the same area centre."""
-        ids = self.policies._ids
+        ids = whole(self.policies._ids, -1)
         hit = (ids[None, :] == move_next[:, None]) & (move_next[:, None] >= 0)
         return jax.vmap(lookahead_input)(positions, batch._centers[jnp.argmax(hit, axis=-1)], hit.any(axis=-1))
 
@@ -2563,10 +2575,12 @@ def _ladder_tables(batch: JaxBatch) -> tuple[EpisodeLadders | None, Any]:
     top, the area it starts in and the area at its other end; and the `_ladder_aims` of the rows. `None` for both on a
     map with no ladder."""
     ladder = np.asarray(batch._ladder)
-    if not ladder.any():
-        return None, None
     count = int(ladder.sum())
-    ends = np.full((batch.size(count), 1, 2, 3), np.nan, np.float32)
+    most = room(batch.hull_field, "ladders", count)
+    if not most:
+        return None, None
+    size = batch.size(most)
+    ends = np.full((size, 1, 2, 3), np.nan, np.float32)
     links, areas = np.full(ends.shape[:2], -1, np.int32), np.zeros(len(ends), np.int32)
     ends[:count, 0] = np.asarray(batch._points)[ladder][:, 1:3]
     links[:count, 0], areas[:count] = np.asarray(batch._target)[ladder], np.asarray(batch._source)[ladder]
@@ -2595,14 +2609,27 @@ class JumpLinks(NamedTuple):
     run_up: Any
 
 
+def rooms_of(sims: Sequence[SimMap]) -> dict[str, int]:
+    """The most areas, ladder edges, open jump links and edges `closed` to stock bots of one of `sims`, for
+    `mapgen.sim.mapshare.join_maps`."""
+    links = [[e for _, e in sim.usable_edges("human")] for sim in sims]
+    return {
+        "areas": max(len(sim.areas) for sim in sims),
+        "ladders": max(sum(e.kind == "ladder" for e in sim.edges) for sim in sims),
+        "closed": max(sum(not e.stock_bots for e in sim.edges) for sim in sims),
+        "jumps": max(sum(isinstance(e, JumpEdge) for e in edges) for edges in links),
+    }
+
+
 def _jump_tables(batch: JaxBatch) -> JumpLinks | None:
     """The batch's open jump links (`mapgen.sim.jumplinks`), or None on a map with none."""
     sim = batch.sim_map
     rows = [e for _, e in sim.usable_edges("human") if isinstance(e, JumpEdge)]
-    if not rows:
+    most = room(batch.hull_field, "jumps", len(rows))
+    if not most:
         return None
     index = {area.id: i for i, area in enumerate(sim.areas)}
-    size = batch.size(len(rows))
+    size = batch.size(most)
     source, target = np.full(size, -1, np.int32), np.full(size, -1, np.int32)
     foot, top, way = (np.zeros((size, n), np.float32) for n in (3, 3, 2))
     run_up = np.zeros(size, np.bool_)

@@ -29,7 +29,7 @@ LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
 TURN_AIM_LIMITS_VERSION: Final = 17
 # The weapon lowered near a wall, and the time until it is ready.
-WEAPON_LOWERING_VERSION: Final = 75
+WEAPON_LOWERING_VERSION: Final = 76
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
 # from the eye that the engagement hook plays; and how long a picked-up gun waits before it fires.
 PICKUP_VERSION: Final = 14
@@ -261,6 +261,7 @@ NO_RULE: Final = {
     "simdevice": "picks the device",
     "somerows": "runs a function for part of a batch, with the same result",
     "mapshare": "one copy of the arrays of a map on the device, with the same values",
+    "joined": "tables of several maps in one array, read with the values of each map's own",
     "sidebyside": "plays environments in one loop, each with the result it has alone",
     "startup": "prints progress",
     "workload": "the speed bench",

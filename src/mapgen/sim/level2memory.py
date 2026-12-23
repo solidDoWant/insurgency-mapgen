@@ -54,6 +54,7 @@ from mapgen.sim.level2reports import (
     recorded,
     ticks_back,
 )
+from mapgen.sim.mapshare import filled_up, room
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
@@ -154,7 +155,9 @@ class Level2Memory:
             utility_in_time=in_time,
             utility_late=late,
         )
-        self._ids = jnp.asarray(np.asarray(batch.geometry.ids), jnp.int32)
+        ids = np.asarray(batch.geometry.ids)
+        # Beside a larger map this one has room for areas that it lacks, where no bot ever is.
+        self._ids = jnp.asarray(filled_up(room(batch.hull_field, "areas", len(ids)), ids, -1, (0,)), jnp.int32)
         draws = loss_draws(
             self._who,
             rounds,

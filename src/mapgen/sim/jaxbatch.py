@@ -188,9 +188,10 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
+from mapgen.sim.joined import Joined, join_tables, most_rows, rows_of, whole
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.map import Movement, SimMap, crouch_only
-from mapgen.sim.mapshare import shared_arrays, shared_ids
+from mapgen.sim.mapshare import fields_with, hull_grid_of, map_arrays, map_group, room, shared_ids
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -402,6 +403,8 @@ def clear_loop_cache() -> None:
         _steps.clear()
         _map_tables.clear()
         _map_tables_owner.clear()
+        _stacked_inputs.clear()
+        _joined_tables.clear()
 
 
 # The height over its feet (units) at which a round goes through a player that it is fired at.
@@ -901,11 +904,6 @@ _START_STATE: Final = (
 )
 
 
-def _grid(field: HullField) -> tuple[Any, Any, Any]:
-    """The arrays of a hull field that a body moves against, on the device."""
-    return jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin)
-
-
 # One compiled program for every batch of one shape, as for the steps: an exam builds a batch for each cell.
 @jax.jit
 def _starts(tables: State, state: State, points: Any) -> Any:
@@ -1334,9 +1332,9 @@ class JaxBatch:
         self, sim_map: SimMap, sight_table: tuple[Any, Any] | Literal[False] | None, hull_field: HullField | None
     ) -> None:
         """The map's per-edge and per-area arrays on the device, padded to their buckets when the batch pads."""
-        g = self.geometry
+        g, self.hull_field = self.geometry, hull_field
         n = len(sim_map.areas)
-        self._fog = master_fog(sim_map)
+        self.set_fog(master_fog(sim_map))
         self._water = jnp.asarray(water.batch_table(sim_map.water))
         # Edge tables, with one blank edge so a map without edges still indexes. Padded edges are blank too:
         # no route or walk names them.
@@ -1405,14 +1403,14 @@ class JaxBatch:
                 jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
             )
         # Batches side by side on one map hold one copy of its walls.
-        of_field = functools.partial(shared_arrays, [] if hull_field is None else [hull_field])
-        self._sight_grid = None if hull_field is None else of_field("view", lambda: view_grid_of(hull_field))
+        of_field = functools.partial(map_arrays, hull_field)
+        self._sight_grid = of_field("view", view_grid_of)
         # What stops the light of a flash: `blast_lines` reads it with the hull field, in cells of the same width.
-        self._flash_grid = None if hull_field is None else of_field("sight", lambda: grid_of(hull_field))
+        self._flash_grid = of_field("sight", grid_of)
         # The plants and view brushes of the map (`mapgen.sim.foliage`).
-        self._veils = of_field("veils", lambda: foliage.veils_of(hull_field))
+        self._veils = of_field("veils", foliage.veils_of)
         self._floor_lines: Callable[[Any, Any], Any] | None = None
-        self._solid_grid = None if hull_field is None else of_field("solid", lambda: solid_grid_of(hull_field))
+        self._solid_grid = of_field("solid", solid_grid_of)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
         # What takes the power of a round, closed doors too.
@@ -1420,21 +1418,33 @@ class JaxBatch:
         self._wall_materials = None
         self._clear_solids = False
         # What breaks on the map (`mapgen.sim.breakage`), None when nothing does.
-        self._breaking = of_field("breaking", lambda: jax.tree.map(jnp.asarray, breakage.of_field(hull_field)))
+        self._breaking = of_field(
+            "breaking", lambda field: jax.tree.map(jnp.asarray, breakage.of_field(field)), breakage.of_fields
+        )
         self._places_of_map: tuple[Any, ...] = getattr(hull_field, "places", ())
         whole = self._breaking is None
-        self._blast_grid = None
+        self._blast_grid = of_field(("blast", whole), functools.partial(blast_grid_of, panes=whole))
         if hull_field is not None:
-            self._blast_grid = of_field(("blast", whole), lambda: blast_grid_of(hull_field, panes=whole))
-            self._hull_grid = of_field("hull", lambda: _grid(hull_field))
-            walls = roundfield.solids_of(hull_field)
-            self._wall_grid = of_field("walls", lambda: _grid(walls))
-            if walls.materials is not None:
-                self._wall_materials = of_field("materials", lambda: jnp.asarray(walls.materials))
+            self._hull_grid = of_field("hull", hull_grid_of)
+            fields = fields_with(hull_field)
+            layers = max(roundfield.solids_of(f).floors.shape[-1] for f in fields)
+
+            def solids(field: HullField) -> HullField:
+                return roundfield.with_layers(roundfield.solids_of(field), layers)
+
+            self._wall_grid = of_field("walls", lambda field: hull_grid_of(solids(field)))
+            if roundfield.solids_of(hull_field).materials is not None:
+                self._wall_materials = of_field("materials", lambda field: jnp.asarray(solids(field).materials))
                 self._wall_costs = tuple(jnp.asarray(c) for c in roundfield.costs(bullet_pierce.wall_costs()))
-                self._clear_solids = roundfield.has_clear(walls)
+                # On a map without such a solid the second reading of the lines costs a round nothing.
+                self._clear_solids = any(roundfield.has_clear(roundfield.solids_of(f)) for f in fields)
 
     # -- host helpers ----------------------------------------------------
+
+    def set_fog(self, fog: tuple[float, float, float] | None) -> None:
+        """Play with the fog `fog` (`fogsight.master_fog`). Its numbers are inputs of the program, so maps with other
+        fog share one."""
+        self._fog = None if fog is None else tuple(jnp.asarray(x, jnp.float32) for x in (*fog, 1.0 / (fog[1] - fog[0])))
 
     def _set_viewers(self, low_light: Darkness | None, strength: float | None) -> None:
         """Who sees how (`mapgen.sim.sight.Viewers`), from the batch's hooks, and who is whose enemy."""
@@ -2530,18 +2540,17 @@ class JaxBatch:
     def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
         """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace.
 
-        The map is not part of the key, except its fog (the trace holds the fog numbers as constants): every other
-        value the trace reads from the map is a loop input, so batches on other maps with the same input shapes and
-        hook trace keys share the loop."""
+        The map is not part of the key: every value the trace reads from the map is a loop input, so batches on other
+        maps with the same input shapes and hook trace keys share the loop."""
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         if any(k is None for k in statics):
             return None
         return (
             type(self),
             self.ends_on_arrival,
-            self._fog,
             self._noise,
             self.low_light,
+            self._fog is None,
             self._clear_solids,
             tuple(np.asarray(self._stock_viewers).tolist()),
             tuple(statics),
@@ -2921,6 +2930,58 @@ _STACKED_INPUTS_SIZE: Final = 8
 _stacked_inputs: collections.OrderedDict[tuple[int, ...], tuple[list[Any], list[Any]]] = collections.OrderedDict()
 
 
+# The joined tables of maps, by the ids of the tables: a map keeps its large tables, so environments that are built
+# later find them joined. The entry holds the tables, so an id stays valid.
+_JOINED_SIZE: Final = 32
+_LARGE: Final = 1 << 20
+_joined_tables: collections.OrderedDict[tuple[int, ...], tuple[list[Any], list[Joined]]] = collections.OrderedDict()
+
+
+def _joined_once(tables: list[Any], lead: int) -> list[Joined]:
+    """`join_tables`, which for large tables gives what it gave the last time."""
+    if sum(t.nbytes for t in tables) < _LARGE:
+        return join_tables(tables, lead)
+    key = (lead, *map(id, tables))
+    with _cache_lock:
+        kept = _joined_tables.get(key)
+        if kept is not None:
+            _joined_tables.move_to_end(key)
+            return kept[1]
+    joined = join_tables(tables, lead)
+    with _cache_lock:
+        _joined_tables[key] = (tables, joined)
+        while len(_joined_tables) > _JOINED_SIZE:
+            _joined_tables.popitem(last=False)
+    return joined
+
+
+def _side_by_side(column: Sequence[Any]) -> Any:
+    """One input of several batches with a game axis first. Tables of maps of other sizes are joined, each once."""
+    if len({leaf.shape for leaf in column}) == 1:
+        return jnp.stack(column)
+    tables = list({id(leaf): leaf for leaf in column}.values())
+    lead = max(k for k, sizes in enumerate(zip(*(t.shape for t in tables), strict=True)) if len(set(sizes)) > 1) + 1
+    joined = dict(zip(map(id, tables), _joined_once(tables, lead), strict=True))
+    first, *others = [joined[id(leaf)] for leaf in column]
+    parts = [jnp.stack(part) for part in zip(*(t.tree_flatten()[0][1:] for t in (first, *others)), strict=True)]
+    return Joined(first.values, *parts, (first.most, first.sides))
+
+
+def _axes_of(value: Any, varying: bool) -> Any:
+    if isinstance(value, Joined):
+        return Joined(None, 0, 0, 0, (value.most, value.sides))
+    return 0 if varying else None
+
+
+def _input_kinds(batch: JaxBatch, inputs: Any) -> Hashable:
+    """What the inputs of batches that play together have in common: their `_shapes`. On maps whose grids are joined
+    (`mapgen.sim.mapshare.join_maps`) the sizes may differ, but not the number of axes."""
+    if map_group(batch.hull_field) is None:
+        return _shapes(inputs)
+    leaves, tree = jax.tree_util.tree_flatten(inputs)
+    return tree, tuple((np.ndim(x), _dtype_name(x), bool(getattr(x, "weak_type", False))) for x in leaves)
+
+
 class _StepTogether:
     """The programs of `step` `vmap`ped over a game axis, for `step_together`: the batches' device inputs stacked
     once, and each program traced on the first batch's objects with its inputs bound to the traced ones."""
@@ -2936,12 +2997,14 @@ class _StepTogether:
         inputs = [[_device_inputs(o) for o in b._owners()] for b in batches]
         trees = [jax.tree_util.tree_flatten(i) for i in inputs]
         tree = trees[0][1]
-        shapes = _shapes((inputs[0], _spec(batches[0].state), [_spec(o) for o in batches[0].hook_state]))
+        shapes = _shapes((_spec(batches[0].state), [_spec(o) for o in batches[0].hook_state]))
+        kinds = _input_kinds(batches[0], inputs[0])
         for b, i, (_, other) in zip(batches[1:], inputs[1:], trees[1:], strict=True):
             if (
                 cast(Any, other) != tree
                 or b._loop_key(None, False, ()) != self.statics
-                or _shapes((i, _spec(b.state), [_spec(o) for o in b.hook_state])) != shapes
+                or _input_kinds(b, i) != kinds
+                or _shapes((_spec(b.state), [_spec(o) for o in b.hook_state])) != shapes
             ):
                 raise ValueError("batches stepped together must have the same hooks, trace keys and input shapes")
         columns = list(zip(*(leaves for leaves, _ in trees), strict=True))
@@ -2952,9 +3015,12 @@ class _StepTogether:
             any(leaf is not column[0] for leaf in column[1:]) or (shared is not None and id(column[0]) not in shared)
             for column in columns
         ]
-        self.axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
         self.varying = tuple(varying)
-        self.inputs = jax.tree_util.tree_unflatten(tree, self._stacked(columns, varying))
+        stacked = self._stacked(columns, self.varying)
+        self.axes = jax.tree_util.tree_unflatten(
+            tree, [_axes_of(x, v) for x, v in zip(stacked, self.varying, strict=True)]
+        )
+        self.inputs = jax.tree_util.tree_unflatten(tree, stacked)
 
     @staticmethod
     def _stacked(columns: Sequence[tuple[Any, ...]], varying: Sequence[bool]) -> list[Any]:
@@ -2965,7 +3031,7 @@ class _StepTogether:
             if kept is not None:
                 _stacked_inputs.move_to_end(key)
                 return kept[1]
-        stacked = [jnp.stack(column) if v else column[0] for column, v in zip(columns, varying, strict=True)]
+        stacked = [_side_by_side(column) if v else column[0] for column, v in zip(columns, varying, strict=True)]
         with _cache_lock:
             _stacked_inputs[key] = (held, stacked)
             while len(_stacked_inputs) > _STACKED_INPUTS_SIZE:
@@ -3161,7 +3227,7 @@ def play_together(batch: JaxBatch) -> Hashable | None:
     # The states as they are held: a batch that played in a group would cut each entry out of the stacked arrays.
     states = _shapes([_spec(batch.state), [_spec(own) for own in batch.hook_state]])
     statics = batch._loop_key(None, False, ())
-    return None if statics is None else (statics, states, _shapes(inputs), repr(batch._asked()))
+    return None if statics is None else (statics, states, _input_kinds(batch, inputs), repr(batch._asked()))
 
 
 def _patched_tree(states: Sequence[State], size: int) -> State:
@@ -3513,7 +3579,7 @@ class JaxCheckpointRules:
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
-        in_zone = self._zone[stage][core["area_index"]] & core["alive"]
+        in_zone = self._zone[stage, core["area_index"]] & core["alive"]
         attackers = (in_zone & self._attacks).sum()
         defenders = (in_zone & ~self._attacks).sum()
         zone_step = capture_speed(attackers, defenders, True, self._speedups) * self._capture_rate
@@ -3618,7 +3684,7 @@ class JaxCheckpointRules:
     def _side_places(self, core: State, stage: Any, side: int, dead: Any, key: Any) -> tuple[Any, Any]:
         """The spawn area and the point (x, y and its yaw) of each agent of `dead` (all of one side): a random one of
         the stage's places for each, first of those where no living agent stands (`mapgen.sim.spawnplaces`)."""
-        size, points = self._sizes[stage, side], self._spawn_points[stage, side]
+        size, points = self._sizes[stage, side], rows_of(self._spawn_points, (stage, side), 0.0)
         gap = jnp.abs(points[:, None, :3] - core["positions"][None])
         taken = ((gap[..., :2] < PLAYER_WIDTH).all(axis=-1) & (gap[..., 2] < PLAYER_HEIGHT) & core["alive"]).any(axis=1)
         draw = jax.random.uniform(jax.random.fold_in(key, _SPAWN_STREAM + side), taken.shape)
@@ -5307,7 +5373,8 @@ class JaxPolicies:
             batch.state["path_due"] = np.zeros(shape, np.float32)
             # A flash stops a stock bot, but does not dim its sight or its aim.
             batch.state["sees_in_flash"] = np.broadcast_to(np.isin(batch.team, stock_teams), batch.alive.shape).copy()
-        self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
+        closed = room(batch.hull_field, "closed", sum(not e.stock_bots for e in batch.sim_map.edges))
+        self._by_class = bool(stock_teams and self.targets and closed)
         targets = batch.size(len(self.targets) or 1)
         if self._by_class:
             # Each target's row in the walks of each movement class, -1 for none. The stock bots' rows start after
@@ -5518,7 +5585,7 @@ class JaxPolicies:
             gun_range=self._gun_range[core["gun_row"]] if "gun_row" in core else self._gun_range,
             gun_silenced=core.get("shot_silenced", jnp.zeros(core["alive"].shape[0], jnp.bool_)),
             agent_ahead=batch.ahead(core)[players],
-            agent_open=batch._vis[core["area_index"][players]][:, core["area_index"]],
+            agent_open=batch._vis[core["area_index"][players][:, None], core["area_index"]],
             sees_teammate=mates[players][:, players],
             agent_light=self._nav_light[core["area_index"]],
             agent_stance=jnp.where(
@@ -5572,8 +5639,12 @@ class JaxPolicies:
         if not self.recent_fire:
             return {}
         # An attribute, so it is an input of the program: maps with as many areas share one program.
-        self._area_centers = jnp.asarray(batch.geometry.centers, jnp.float32)
-        empty = np.asarray(fireperception.empty_area_fire(len(batch.geometry.ids)))
+        # Beside a larger map the areas that this one lacks are nowhere, so nothing is ever heard in them.
+        areas = len(batch.geometry.ids)
+        rows = room(batch.hull_field, "areas", areas)
+        centers = np.pad(np.asarray(batch.geometry.centers), [(0, rows - areas), (0, 0)], constant_values=np.inf)
+        self._area_centers = jnp.asarray(centers, jnp.float32)
+        empty = np.asarray(fireperception.empty_area_fire(rows))
         kinds = [_AREA_FIRE, _AREA_PASS] + ([_AREA_STEP] if self.footsteps else [])
         names = [f"{kind}{team}" for kind in kinds for team in self._players]
         heard = {name: np.broadcast_to(empty, (rounds, *empty.shape)).copy() for name in names}
@@ -5798,11 +5869,10 @@ class JaxPolicies:
 
         The walk is a row of the batch's next-hop table, read one edge at a time as the agent moves. The
         search over the targets is unrolled: a loop inside the tick costs the GPU a host round trip a pass."""
-        searched = jnp.clip(
-            jnp.searchsorted(self._target_ids, move, method="scan_unrolled"), 0, len(self._target_ids) - 1
-        )
+        ids = whole(self._target_ids, np.iinfo(np.int32).max)
+        searched = jnp.clip(jnp.searchsorted(ids, move, method="scan_unrolled"), 0, len(ids) - 1)
         start = core["area_index"]
-        found = self._target_ids[searched] == move
+        found = ids[searched] == move
         row = self._class_rows[self._class_index, searched] if self._by_class else searched
         found &= row >= 0
         row = jnp.maximum(row, 0)
@@ -5869,7 +5939,7 @@ class JaxPolicies:
             areas = jnp.where(keeps, core["path_areas"][p], -1)
             most = min(count, math.ceil(count * every / botpath.GUARD_EVERY) + 1)
             late, chosen = jax.lax.top_k(-jnp.where(going & (due <= now), due, jnp.inf), most)
-            size = self._paths.edges.shape[0]
+            size = most_rows(self._paths.edges)
             here = core["area_index"][p]
             mates = jnp.zeros(size, jnp.int32).at[here].add(core["alive"][p].astype(jnp.int32))
             paths = jnp.zeros(size + 1, jnp.int32).at[jnp.where(areas >= 0, areas, size).ravel()].add(1)
@@ -6228,7 +6298,7 @@ class JaxPolicies:
             "light_shows": core["open_line"] & weaponlights.shows_to(eyes, yaw, pitch, kind, on),
         }
         centers, area = batch._centers, core["area_index"]
-        spot = weaponlights.spot_area(positions, yaw, centers, batch._vis[area], area)
+        spot = weaponlights.spot_area(positions, yaw, whole(centers, jnp.inf), rows_of(batch._vis, area, False), area)
         due = tick % max(1, round(weaponlights.NOTICE_SECONDS / TICK)) == 0
         user = weaponlights.noticed(
             kind=kind,
@@ -6236,7 +6306,7 @@ class JaxPolicies:
             positions=positions,
             enemy=self._enemies,
             user_in_view=sight & fireperception.in_view(yaw, positions, positions),
-            spot_in_view=(batch._vis[area][:, spot] | (area[:, None] == spot[None, :]))
+            spot_in_view=(batch._vis[area[:, None], spot] | (area[:, None] == spot[None, :]))
             & fireperception.in_view(yaw, positions, centers[spot]),
             bots=self._stock_bot & core["alive"],
         )

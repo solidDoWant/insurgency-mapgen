@@ -66,6 +66,22 @@ def solids_of(field: HullField) -> HullField:
     return field if rounds is None else rounds
 
 
+def with_layers(field: HullField, layers: int) -> HullField:
+    """`field` with room for `layers` floors in each cell. The added ones are empty, as those that a cell lacks."""
+    more = [(0, 0), (0, 0), (0, layers - field.floors.shape[-1])]
+    if not more[-1][1]:
+        return field
+    codes, unknown = field.materials, UNKNOWN_MATERIAL
+    if codes is not None and codes.dtype == np.uint16:
+        unknown = pack(UNKNOWN_MATERIAL, 1.0)
+    return replace(
+        field,
+        floors=np.pad(field.floors, more, constant_values=-np.inf),
+        free=np.pad(field.free, more),
+        materials=None if codes is None else np.pad(codes, more, constant_values=unknown),
+    )
+
+
 def has_clear(field: HullField) -> bool:
     """Whether a round can meet a solid of `field` on a line that is open to sight."""
     return field.materials is not None and bool((field.materials & CLEAR).any())
@@ -289,5 +305,6 @@ __all__ = [
     "round_field",
     "round_triangles",
     "solids_of",
+    "with_layers",
     "with_rounds",
 ]

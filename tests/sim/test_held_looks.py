@@ -109,7 +109,7 @@ def test_an_enemy_missed_in_the_dark_is_not_remembered_and_not_shot_at(dark: boo
 
 def test_light_fog_does_not_make_a_target_blink() -> None:
     batch = _batch()
-    batch._fog = (0.0, 2 * DISTANCE, 0.32)  # hides 16% at this range
+    batch.set_fog((0.0, 2 * DISTANCE, 0.32))  # hides 16% at this range
     looks = _looks(batch, 400)
     assert looks.mean() == pytest.approx(0.84, abs=0.03)
     # With a draw of its own for every tick this was 0.84 cubed, 0.59.
@@ -120,10 +120,11 @@ def test_light_fog_does_not_make_a_target_blink() -> None:
 
 def test_a_stock_bot_sees_through_fog_that_hides_a_target_from_our_bots_and_not_through_full_fog() -> None:
     ours, stock = _batch(), _stock(_batch())
-    ours._fog = stock._fog = (0.0, 2 * DISTANCE, 1.2)  # hides 60% at this range
+    for batch in (ours, stock):
+        batch.set_fog((0.0, 2 * DISTANCE, 1.2))  # hides 60% at this range
     assert _looks(ours, 1000).mean() == pytest.approx(0.4, abs=0.05)
     assert _looks(stock, 40).all()
-    stock._fog = (0.0, DISTANCE, 0.96)
+    stock.set_fog((0.0, DISTANCE, 0.96))
     assert not _looks(stock, 40).any()
 
 

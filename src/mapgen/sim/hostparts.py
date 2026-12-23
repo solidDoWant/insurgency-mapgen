@@ -86,6 +86,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             "a bot's action: orders, routes, guns, lights and pickups",
             reads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
+                "joined.host_table",
                 "level1env.Level1Env._hold_pickups",
                 "level1env.Level1Env._switch_lights",
                 "level1env.Level1Env.set_action",
@@ -285,6 +286,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             "a bot's action: orders, routes, guns, lights and pickups",
             reads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
+                "joined.host_table",
                 "level1env.Level1Env._hold_pickups",
                 "level1env.Level1Env._switch_lights",
                 "level1env.Level1Env._write_pickups",

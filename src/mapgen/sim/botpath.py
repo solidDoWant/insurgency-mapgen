@@ -34,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.navgraph import STEP_HEIGHT
+from mapgen.sim.joined import rows_of
 from mapgen.sim.map import SimMap
 
 # No path at all, the game's route types, and `FASTEST` for a bot that asks for a new path as often as a guard.
@@ -201,7 +202,7 @@ def first_edges(  # noqa: PLR0915, PLR0917 - the pieces of one search
         back, _ = comes_back(of._replace(opened=opened), popped)
         done = good & ((to_go[popped] <= 0.0) | ((cost[popped] > SIMPLE_FROM) & ~back))
         ends, good = ends.at[popped].max(done), good & ~done
-        edges = tables.edges[jnp.maximum(area[popped], 0)]
+        edges = rows_of(tables.edges, jnp.maximum(area[popped], 0), -1)
         links = jnp.maximum(edges, 0)
         heads = tables.target[links]
         length = tables.length[links]

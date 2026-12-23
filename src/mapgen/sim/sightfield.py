@@ -44,6 +44,7 @@ from scipy.spatial import ConvexHull
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield
 from mapgen.sim.hullfield import HullField, MeshTriangles
+from mapgen.sim.joined import line_numbers
 
 # The side of a cell on the ground and the height of a box, units.
 CELL: Final = 8.0
@@ -437,8 +438,8 @@ def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[An
     if len(grid) == 3:
         origin = origin[grid[2]] if origin.ndim == 2 else origin
     nx, ny, words = solid.shape[-3:]
-    samples = samples_of(grid) or _samples((nx, ny, words), CELL)
-    t = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
+    numbers, over = line_numbers(solid, lambda: samples_of(grid) or _samples((nx, ny, words), CELL))
+    t = over(numbers, 1.0)
     ground = eye[:2] + (ends[0, :2] - eye[:2]) * t[:, None]
     at = jnp.round((ground - origin[:2]) / origin[3]).astype(jnp.int32)
     inside = (at[:, 0] >= 0) & (at[:, 0] < nx) & (at[:, 1] >= 0) & (at[:, 1] < ny)

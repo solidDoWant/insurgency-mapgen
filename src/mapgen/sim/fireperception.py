@@ -29,7 +29,6 @@ than `RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds Na
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from typing import Any, Final, NamedTuple
 
@@ -38,6 +37,7 @@ import jax.numpy as jnp
 
 from mapgen.sim import hullfield
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
+from mapgen.sim.joined import line_numbers, line_samples, whole
 from mapgen.sim.settings import PositionNoise
 
 # The engine's clip distance of a sound with attenuation 1; a networked sound reaches twice this over the
@@ -443,6 +443,7 @@ def nearest_area(points: Any, centers: Any) -> Any:
     """The index of the area whose center is nearest each point (`points` N x 3, `centers` A x 3); -1 for a
     point with a NaN. Of equally near areas it is the first, as `argmin` gives it; two plain minima take a CPU a small
     part of the time of an `argmin` over the thousands of areas of a map."""
+    centers = whole(centers, jnp.inf)
     dx, dy, dz = (points[:, None, i] - centers[None, :, i] for i in range(3))
     away = dx * dx + dy * dy + dz * dz
     count = centers.shape[0]
@@ -467,14 +468,14 @@ def open_point(grid: tuple[Any, ...], start: Any, end: Any) -> jax.Array:
     sample points of `hull_sights`: the last sample point in open space before it. NaN when nothing is in the way."""
     floors, free, origin = grid[:3]
     nx, ny = hullfield._extent(floors)
-    samples = math.ceil(math.hypot(nx, ny)) + 1
+    numbers, over = line_numbers(floors, lambda: line_samples(nx, ny))
     # Only the part over the field can meet a wall, so the samples go there.
     delta = end - start
     step = jnp.where(jnp.abs(delta[:2]) < 1e-6, 1e-6, delta[:2])
     low = (origin[:2] - hullfield.CELL / 2 - start[:2]) / step
     high = (origin[:2] + (jnp.asarray([nx, ny], jnp.float32) - 0.5) * hullfield.CELL - start[:2]) / step
     last = jnp.clip(jnp.min(jnp.maximum(low, high)), 0.0, 1.0)
-    t = last * (jnp.arange(samples, dtype=jnp.float32) + 1.0) / samples
+    t = over(last * numbers, 0.0)
     points = start + delta * t[:, None]
     cell = jnp.round((points[:, :2] - origin[:2]) / hullfield.CELL).astype(jnp.int32)
     inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)

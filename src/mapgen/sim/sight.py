@@ -43,7 +43,7 @@ from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import blind_strength, smoke_blocks
 from mapgen.sim.firesight import backlit, flames_block
-from mapgen.sim.fogsight import see_chance
+from mapgen.sim.fogsight import ramp, see_chance
 from mapgen.sim.map import SimMap
 from mapgen.sim.regions import SIGHT_GRID, Region
 from mapgen.sim.settings import Concealment
@@ -108,9 +108,11 @@ class Fire(NamedTuple):
 class Fog(NamedTuple):
     """The map's master fog (`mapgen.sim.fogsight.master_fog`)."""
 
-    start: float
-    end: float
-    max_density: float
+    start: Any
+    end: Any
+    max_density: Any
+    # One over the distance from `start` to `end`.
+    per_unit: Any = None
 
 
 class Flash(NamedTuple):
@@ -229,10 +231,10 @@ def clear_of(feet: Any, floors: Any, tick: Any, obscurants: Obscurants, eyes: An
     if obscurants.fog is not None:
         fog = obscurants.fog
         distance = jnp.sqrt(((feet[None, :, :] - feet[:, None, :]) ** 2).sum(-1))
-        seen = see_chance(jnp, distance, fog.start, fog.end, fog.max_density)
+        seen = see_chance(jnp, distance, fog.start, fog.end, fog.max_density, fog.per_unit)
         # A silhouette is seen at any range inside the view distance, with no fog chance.
         chance = chance * jnp.where(lit & (distance < fog.end), 1.0, seen)
-        density = fog.max_density * jnp.clip((distance - fog.start) / (fog.end - fog.start), 0.0, 1.0)
+        density = fog.max_density * ramp(jnp, distance, fog.start, fog.end, fog.per_unit)
         clear = clear & ~(stock & (density >= STOCK_FOG))
     if obscurants.smoke is not None or obscurants.fog is not None or viewers.partly:
         clear = clear & (stock | (held_draws(viewers.key, LOOK_SEED, (count, count), tick) < chance))

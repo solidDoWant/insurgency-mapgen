@@ -125,8 +125,9 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
+from mapgen.sim.joined import host_table, shape_of
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times, kit_rounds
-from mapgen.sim.mapshare import shared_arrays
+from mapgen.sim.mapshare import map_group, shared_arrays
 from mapgen.sim.sightfield import RISE
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
@@ -191,6 +192,20 @@ if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
 
 
+def _both_stances(batch: JaxBatch, tables: Any, read: Any, dtype: Any) -> np.ndarray[Any, Any]:
+    """`read` of the throws of a map from a standing and from a prone thrower, one after the other (no throw for a prone
+    one without such a table)."""
+    standing = tables.landing
+    assert standing is not None
+    prone = tables.landing_prone
+    if prone is None:
+        prone = standing._replace(valid=np.zeros_like(standing.valid), through=no_panes())
+    parts = [np.asarray(read(t)) for t in (standing, prone)]
+    if tables.targets is not None:
+        parts = [np.pad(t, [(0, 0), (0, 1), *[(0, 0)] * (t.ndim - 2)]) for t in parts]
+    return np.stack([batch.padded(t, 0, (0, 1)) for t in parts]).astype(dtype)
+
+
 class JaxExplosives(ExplosiveSettings):
     """The explosives hook of the JAX core; it takes the arguments of `ExplosiveSettings`.
 
@@ -245,7 +260,7 @@ class JaxExplosives(ExplosiveSettings):
         target of the landing table (every area, or its `targets`). It is copied from the device once a kind: level 1
         reads a few rows of it at every decision."""
         if kind not in self._throw_reach:
-            self._throw_reach[kind] = np.asarray(self._land_valid[..., self._land_kind[kind]])
+            self._throw_reach[kind] = host_table(self._land_valid)[..., int(self._land_kind[kind])]
         return self._throw_reach[kind]
 
     def reaches(self, kind: int, lying: Any, here: Any, there: Any) -> np.ndarray[Any, Any]:
@@ -287,18 +302,18 @@ class JaxExplosives(ExplosiveSettings):
             column_of = np.full(areas, len(targets))
             column_of[targets] = np.arange(len(targets))
 
+        group = map_group(batch.hull_field)
+
         def both(name: str, read: Any, dtype: Any) -> Any:
+            field = batch.hull_field
+            if group is not None and field is not None and group.joins_throws(field, self.tables):
+                key = (name, batch.bucket, "throws")
+                return group.throw_tables(field, key, lambda t: _both_stances(batch, t, read, dtype))
             # Batches side by side on one map hold one copy of its table.
             stances = [t for t in (standing, prone) if t is not None]
             sources = [a for t in stances for a in (t.valid, t.landing, t.air, t.cook, t.flight)]
             key = (name, batch.size(areas), targets is None, prone is None)
-            return shared_arrays(sources, key, lambda: built(read, dtype))
-
-        def built(read: Any, dtype: Any) -> Any:
-            tables = [np.asarray(read(t)) for t in (standing, lying)]
-            if targets is not None:
-                tables = [np.pad(t, [(0, 0), (0, 1), *[(0, 0)] * (t.ndim - 2)]) for t in tables]
-            return jnp.asarray(np.stack([batch.padded(t, 0, (0, 1)) for t in tables]), dtype)
+            return shared_arrays(sources, key, lambda: jnp.asarray(_both_stances(batch, self.tables, read, dtype)))
 
         self._land_target = jnp.asarray(
             batch.padded(column_of, 0 if targets is None else len(targets), (0,)), jnp.int32
@@ -329,24 +344,29 @@ class JaxExplosives(ExplosiveSettings):
         self._through_row, self._through, self.window_throws = None, None, None
         stances = [t.through for t in (standing, lying)]
         count = sum(len(t.here) for t in stances)
-        if batch._breaking is None or count == 0:
+        if batch._breaking is None or not (count or self._others_throw_through(batch)):
             return
         joined = {k: np.concatenate([getattr(t, k) for t in stances]) for k in stances[0]._fields}
         stance = np.repeat([0, 1], [len(t.here) for t in stances])
         panes = breakage.rows_at(batch._breaking, joined["panes"])
         # A pane that nothing breaks is always whole: its throws have the landings of the table alone.
         breaks = ((panes >= 0) | np.isnan(joined["panes"][..., 0])).all(axis=-1)
-        size = batch.size(count) if batch.bucket is not None else count
-        row = np.full(self._land_valid.shape, -1, np.int32)
-        at = tuple(a[breaks] for a in (stance, joined["here"], joined["there"], joined["kind"]))
-        row[at] = np.flatnonzero(breaks)
+        size = batch.size(count) if batch.bucket is not None else max(count, 1)
+
+        def rows_of_entries() -> Any:
+            row = np.full(shape_of(self._land_valid), -1, np.int32)
+            at = tuple(a[breaks] for a in (stance, joined["here"], joined["there"], joined["kind"]))
+            row[at] = np.flatnonzero(breaks)
+            return jnp.asarray(row)
 
         def column(values: Any, dtype: Any) -> Any:
             values = np.asarray(values)
             return jnp.asarray(np.pad(values, [(0, size - count), *[(0, 0)] * (values.ndim - 1)]), dtype)
 
         press = press_seconds(joined["kind"], np.zeros(count, np.int64), joined["cook"])
-        self._through_row = jnp.asarray(row)
+        # As large as the landing table, so batches on one map hold one copy.
+        sources = [batch._breaking.health, *(t.here for t in stances)]
+        self._through_row = shared_arrays(sources, ("through", shape_of(self._land_valid)), rows_of_entries)
         self._through = {
             "point": column(joined["landing"], jnp.float32),
             "air": column(joined["air"], jnp.float32),
@@ -359,6 +379,14 @@ class JaxExplosives(ExplosiveSettings):
         upright = breaks & (stance == 0)
         if upright.any():
             self.window_throws = self._windows(standing, {k: v[upright] for k, v in joined.items()}, panes[upright])
+
+    def _others_throw_through(self, batch: JaxBatch) -> bool:
+        """Whether a map that shares programs with this one has throws into panes: then this one has an empty table."""
+        group = map_group(batch.hull_field)
+        if group is None or batch.hull_field is None or not group.joins_throws(batch.hull_field, self.tables):
+            return False
+        held = [t for tables in group.throws for t in (tables.landing, tables.landing_prone) if t is not None]
+        return any(len(t.through.here) for t in held)
 
     def _windows(self, standing: Any, rows: dict[str, Any], panes: Any) -> tuple[Any, Any, Any] | None:
         """The pairs of areas that a standing thrower reaches only when some panes are gone: the thrower's area, the
@@ -421,7 +449,7 @@ class JaxExplosives(ExplosiveSettings):
         where, covered, under = area_under(jnp, points, rects, heights, grid)
         if batch._hull_grid is None:
             source = jnp.where(covered[0], where[0], area)
-            clear = covered & (self._sight[source][where] | (where == source))
+            clear = covered & (self._sight[source, where] | (where == source))
         else:
             # What stops a grenade on the way: walls, glass and fences, at the height of the eyes as in the table.
             up = jnp.asarray([0.0, 0.0, EYE_HEIGHT])
@@ -717,7 +745,7 @@ class JaxExplosives(ExplosiveSettings):
         return {
             "danger_at": places.astype(jnp.float32),
             "danger_radius": jnp.concatenate([self._radius[kind], charge_radius]).astype(jnp.float32),
-            "danger_open": self._sight[here][:, areas] | (here[:, None] == areas[None, :]),
+            "danger_open": self._sight[here[:, None], areas] | (here[:, None] == areas[None, :]),
         }
 
     def _shares(  # noqa: PLR0915, PLR0917
