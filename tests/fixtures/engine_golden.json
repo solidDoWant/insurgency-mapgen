@@ -6727,6 +6727,38 @@
       "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base). PlayerBody::AimHeadTowards(CBaseEntity*) (0x7a3d40) sets a new target and leaves the point that the head is on, and the times of the corrections, as they are. The next correction (0x7a5059) sends that point to the target in a straight line, in one tracking time, plus the speed of the target. CINSBotAttack::Update and CINSBotCombat::Update aim at an enemy this way. AimHeadTowards(Vector const&) (0x7a3710) sets the point itself: sounds, the place of a lost enemy, cover and suppressing fire."
     },
     {
+      "name": "stock_bot.retreat",
+      "expected": {
+        "arousal": 8,
+        "lasts": 1.0
+      },
+      "source": "server_library",
+      "key": "CINSBotCombat::Update",
+      "note": "Each 0.2 s in which no attack runs above it, CINSBotCombat::Update (0x706550) asks IsMinArousal(8) (0x744960: the level without its fraction) before it starts an attack. A bot that does not escort then retreats for up to 15 s: CINSBotRetreatToCover where GetHidingCover has a spot, else CINSBotRetreat. CINSBotRetreatToCover::Update (0x71f050) ends within 48 units of the spot. On the way, where its timer of 0.25 s has run out (0x71f303, set again at 0x71f4cf) and the bot sees its enemy and has rounds, it asks for a look at them of 1.0 s, priority 3, and calls FireWeaponAtEnemy right after it. CINSBotAttackInPlace::Update (0x6fb140) calls that in each update. The runs behind stock_fire.* do not log the action. In two runs of the same schedule that do (300 units, light, another rifle) the first tries were attacks and, from the third or fourth on, nearly all shots left in this retreat: 435 of 559, 93 in an attack. In two runs that set the arousal back before each try (it stayed below 8 while the bots fired) 1,663 of 1,837 shots left in an attack and 86 in a retreat."
+    },
+    {
+      "name": "stock_bot.view_kick",
+      "expected": {
+        "multiplier": 0.8,
+        "seconds": 0.1
+      },
+      "source": "server_library",
+      "key": "CINSPlayer::UpdateRecoilKick",
+      "note": "IncrementRecoil (0x2879c0, 0x2880c0) leaves the part of the kick that is no aim punch to the view, times bot_recoil_multiplier on the pitch of a bot. UpdateRecoilKick (0x285d10) turns the view by it over 0.1 s, each tick by kick * (2 - x) * x with x = 10 * min(tick, time left). NextBotPlayer::PhysicsSimulate (0x73ef70) runs PlayerBody::Upkeep, which sets the view on the goal, before CINSPlayer::PreThink, which plays the kick, and the round leaves after both."
+    },
+    {
+      "name": "stock_bot.looks",
+      "expected": {
+        "lasts": 0.3,
+        "settles": 0.3,
+        "asked": 0.28125,
+        "on": 0.98
+      },
+      "source": "server_library",
+      "key": "PlayerBody::AimHeadTowards",
+      "note": "CINSBotAttack::Update (0x6f5050) asks every 0.25 s for a look at the active enemy, priority 4, 0.3 s; a bot updates every 6 ticks, so that is every 18 ticks. AimHeadTowards (0x7a4150, 0x7a4268) refuses a look of the priority of the running one, and does not renew its time, unless the head has been steady for nb_head_aim_settle_duration. PlayerBody::Upkeep sets a flag when the view, with its punch, is within a dot product of 0.98 of the goal; with that flag, and after the end of the look (0x7a4ad0), it returns without turning the head or renewing its goal. Without the flag it goes on turning after the end."
+    },
+    {
       "name": "stock_bot.head_speed",
       "expected": {
         "combat": 920,

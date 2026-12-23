@@ -34,10 +34,10 @@ WATCH = 10.0
 # to run to, and fires on with a gun at rest and an aim that has settled.
 MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
-# At 1,000 and 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone,
-# and the round after it hit. The simulated bot's first pause comes too early for that. In the dark at 300 units it hits
-# as often as the game's up to round 15, and then too often: many bots of the game never settle.
-KNOWN_GAPS = {("dark", 300): 1.42, ("bright", 1000): 0.69, ("bright", 2500): 0.22, ("dark", 1000): 0.06}
+# At 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone, and the
+# round after it hit. The simulated bot's first pause comes too early for that. In the dark at 300 units it hits as
+# often as the game's up to round 15, and then too often: many bots of the game never settle.
+KNOWN_GAPS = {("dark", 300): 1.39, ("bright", 2500): 0.22}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
 # on its way to the enemy. The motor gets only the place of the point at the end of a tick of the simulator (6.4 server
@@ -74,6 +74,7 @@ LOOKED_AT = {
 # What a bot does not have when a try begins.
 FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
+    *("tracks_until", "sighted", "attacks", "scared", "cover", "cover_until"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
@@ -169,7 +170,8 @@ def _start_as_in_the_game(
         rounds = np.array(guns[name])
         rounds[:, 1] = magazine
         guns[name] = rounds
-    env.batch.state["aim_punch"] = np.zeros_like(np.asarray(env.batch.state["aim_punch"]))
+    for name in ("aim_punch", "kick_ahead", "view_climb"):
+        env.batch.state[name] = np.zeros_like(np.asarray(env.batch.state[name]))
 
 
 def _agrees_outside_the_known_gap(
@@ -299,6 +301,36 @@ def test_the_aim_of_a_stock_bot_climbs_with_the_gun_in_its_hand() -> None:
     smg, machine_gun = (climb(("weapon_mp5", "weapon_rpk"), row) for row in (0, 1))
     assert smg != pytest.approx(machine_gun, rel=0.05)
     assert climb(("weapon_rpk", "weapon_mp5"), 0) == pytest.approx(machine_gun)
+
+
+def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick() -> None:
+    engagement = JaxEngagement(
+        ["rifle"] * 3,
+        guns=kit_guns(["weapon_aks74u"] * 3),
+        bullet_weapons=["weapon_aks74u"] * 3,
+        aim_punch=[True, True, False],
+    )
+    own = {name: value[0] for name, value in engagement._punch_state(1, 3).items()}
+    core = {
+        "alive": jnp.ones(3, bool),
+        "shots_fired": jnp.asarray([1, 0, 1]),
+        "gun_row": jnp.zeros(3, jnp.int32),
+        "kick_ahead": jnp.full((3, 2), 7.0),
+        "view_climb": jnp.zeros(3),
+    }
+    after: dict[str, Any] = {}
+    out = engagement._punch(core, own, after, jax.random.key(0))
+    ahead, kick = np.asarray(out["kick_ahead"]), np.asarray(after["punch.kick"])
+    # The first bot holds its trigger and the second one does not. The third agent is no stock bot: its own motor
+    # writes the entry.
+    assert ahead[0] == pytest.approx([0.288 * kick[0, 0], 0.8 * 0.288 * kick[0, 1]], rel=0.02)
+    assert ahead[0, 1] > 0.05
+    assert list(ahead[1]) == [0.0, 0.0]
+    assert list(ahead[2]) == [7.0, 7.0]
+    # A head that stands still keeps what the kick turned in this tick of the simulator.
+    climb = np.asarray(out["view_climb"])
+    assert climb[0] > ahead[0, 1]
+    assert list(climb[1:]) == [0.0, 0.0]
 
 
 @pytest.mark.parametrize(("weapon", "fires"), [("weapon_rpk", True), ("weapon_mosin", False)])

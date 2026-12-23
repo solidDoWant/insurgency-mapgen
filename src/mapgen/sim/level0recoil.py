@@ -67,6 +67,8 @@ from mapgen.sim.jaxmotor import RoundTurns
 # next round (6 ticks later) replaces.
 KICK_FULL: Final = 1.8496
 KICK_TIME: Final = 0.1
+# The part of the pitch of its view kick that one of the game's own bots gets (`bot_recoil_multiplier`).
+BOT_VIEW_KICK: Final = 0.8
 
 
 def _tick_turns() -> np.ndarray:
@@ -85,6 +87,15 @@ def turn_after(seconds: Any) -> Any:
     engine's sum at each server tick and linear between two ticks, because a step of the simulator can end there."""
     ticks = jnp.asarray(seconds, jnp.float32)[..., None] * TICK_RATE - jnp.arange(len(_TICK_TURNS))
     return jnp.sum(jnp.clip(ticks, 0.0, 1.0) * _TICK_TURNS, axis=-1)
+
+
+def last_turn(cycle: Any) -> Any:
+    """The part of `turn_after` that falls in the server tick in which the next round leaves, for a trigger that is
+    held. One of the game's own bots turns its view back in every tick, before the kick of that tick plays
+    (`NextBotPlayer::PhysicsSimulate`: `PlayerBody::Upkeep`, then `CINSPlayer::PreThink`, then the round), so its rounds
+    meet this part of the view kick alone."""
+    ticks = whole_ticks(cycle)
+    return turn_after(ticks) - turn_after(jnp.maximum(ticks - 1.0 / TICK_RATE, 0.0))
 
 
 def replaced_turn(cycle: Any) -> Any:
@@ -545,6 +556,7 @@ __all__ = [
     "initial",
     "kick_before_shot",
     "kick_between",
+    "last_turn",
     "pellets_off",
     "recoil_scale",
     "replaced_turn",

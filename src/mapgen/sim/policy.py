@@ -751,6 +751,8 @@ class StockFacts(NamedTuple):
     # motor turns; and P: the kick of its gun that its bullets follow, degrees up.
     view: Any = None
     aim_punch: Any = None
+    # P: how many degrees up the view kicks of the last step turn a bot that does not turn its view back.
+    view_climb: Any = None
     # A x 3: the hip-fire, the desired and the longest range of a bot with the agent's gun
     # (`mapgen.sim.fireperception.BOT_ATTACK_RANGES`); None: those of a rifle for controlled fire.
     gun_attacks: Any = None

@@ -92,6 +92,12 @@ def test_the_kick_that_plays_before_the_next_round_turns_that_round_off_the_view
     assert np.asarray(lr.kick_before_shot(_table(), later)).tolist() == pytest.approx([0.0, 0.0])
 
 
+@pytest.mark.parametrize(("ticks", "part"), [(1, 0.288), (6, 0.288), (7, 0.121), (8, 0.0)])
+def test_a_round_of_a_stock_bot_meets_the_kick_of_the_last_tick_alone(ticks: int, part: float) -> None:
+    # A kick lasts 6.4 ticks. The bot has turned back what the ticks before the last one turned.
+    assert float(lr.last_turn(ticks / 64.0)) == pytest.approx(part, abs=2e-3)
+
+
 # The client check: how far the view rose in held fire, as a multiple of the sum of the drawn view kicks.
 @pytest.mark.parametrize(("weapon", "measured"), [("weapon_m249", 1.43), ("weapon_m4a1", 1.74)])
 def test_held_fire_climbs_as_far_as_the_client_measured(weapon: str, measured: float) -> None:
