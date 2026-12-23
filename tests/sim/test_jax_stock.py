@@ -100,8 +100,9 @@ from mapgen.sim.jaxstock import (
 )
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
-from mapgen.sim.policy import STANCES, StockFacts, TeamObservations
+from mapgen.sim.policy import STANCES, VIEW_AHEAD, StockFacts, TeamObservations
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams
+from mapgen.sim.sightfield import walled_ahead
 from mapgen.sim.weapon_stats import bot_recoil
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map, wide_corridor_map
 from tests.sim.support import with_rays_like_nav
@@ -207,6 +208,7 @@ class _Bots:
         respawned: tuple[int, ...] = (),
         path_left: float | None = None,
         leaps: bool = False,
+        walled: bool | None = None,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -245,6 +247,7 @@ class _Bots:
             aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
             path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
             leaps=jnp.full(3, leaps),
+            view_walled=None if walled is None else jnp.full(3, walled),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
             gun_moves=None
             if attacks not in BOT_ATTACK_MOVES
@@ -429,6 +432,17 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "last_rounds": j.LAST_ROUNDS,
         },
         "chase": {"seconds": j.CHASE_AFTER},
+        "view": {
+            "still_speed": j.VIEW_STILL,
+            "stood": j.VIEW_STOOD,
+            "again": j.VIEW_AGAIN,
+            "ahead": VIEW_AHEAD,
+            "pitch_reach": j.VIEW_PITCH,
+            "yaw": j.VIEW_YAW,
+            "far": j.VIEW_FAR,
+            "up": j.VIEW_UP,
+            "seconds": j.VIEW_LOOK,
+        },
         "grenades": {
             "name_after": j.NAME_AFTER,
             "named_for": j.NAMED_FOR,
@@ -1174,6 +1188,98 @@ def test_only_the_first_bot_in_range_hears_a_walker() -> None:
 def _looks(orders: Any) -> float | None:
     """Where on the line of areas bot 1 turns its head, or None."""
     return float(orders.look[0, 1]) if orders.look[0, 0] > 0.0 else None
+
+
+def _turned_away(bots: _Bots, orders: Any, area: int | None = None) -> bool:
+    """Whether bot 1 is told to look at the point that the game takes for a bot before a wall, from `area` or from the
+    one it is in."""
+    if not orders.look[0, 0] > 0.0:
+        return False
+    yaw = np.radians(337.5)
+    here = np.array([CENTRES[bots.nav[0] if area is None else area], 0.0, 0.0])
+    point = np.add(here, [1000 * np.cos(yaw), 1000 * np.sin(yaw), 38.0])
+    return bool(np.allclose(orders.look[0, 1:], point, atol=0.01))
+
+
+def _checks(seconds: float = 25.0, **call: Any) -> list[float]:
+    """When bot 1, which does not move, is told to turn away from a wall."""
+    bots = _Bots(_hold_map(zone=(5,)))
+    steps = range(round(10 * seconds))
+    return [round(0.1 * n, 1) for n in steps if _turned_away(bots, bots.call(QUIET + 0.1 * n, **call))]
+
+
+def test_a_bot_that_stands_before_a_wall_turns_away_from_it_every_10_seconds() -> None:
+    looked = _checks(walled=True, view=(0.0, 0.0))
+    # It has stood for more than 2 s, and the look lasts 1 s. The next check comes 10 s after the first.
+    starts = [t for t, before in zip(looked, [-1.0, *looked[:-1]], strict=True) if t - before > 0.5]
+    assert len(starts) == 3
+    assert starts[0] == pytest.approx(2.1, abs=0.11)
+    assert np.diff(starts) == pytest.approx([10.1, 10.1], abs=0.11)
+    assert len(looked) == pytest.approx(30, abs=2)
+
+
+@pytest.mark.parametrize(
+    ("walled", "pitch", "turns"), [(False, 0.0, False), (False, 14.0, False), (False, 15.0, True), (False, -15.0, True)]
+)
+def test_a_view_that_rises_or_falls_steeply_counts_as_one_at_a_wall(walled: bool, pitch: float, turns: bool) -> None:
+    assert bool(_checks(4.0, walled=walled, view=(0.0, pitch))) == turns
+
+
+def test_a_bot_that_walks_or_sees_an_enemy_does_not_turn_away_from_a_wall() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    for n in range(60):
+        bots.nav[0] = 2 + n % 2
+        assert not _turned_away(bots, bots.call(QUIET + 0.1 * n, walled=True, view=(0.0, 0.0)))
+    assert not _checks(6.0, walled=True, view=(0.0, 0.0), seen_by=(0,))
+
+
+def test_a_bot_that_is_hit_as_it_asks_turns_to_who_hit_it_and_not_away_from_the_wall() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    for n in range(21):
+        bots.call(QUIET + 0.1 * n, attacker=7, walled=True, view=(0.0, 0.0))
+    # It asks 2.1 s after it began to stand, and the attacker at 500 units hits it in that step.
+    hit = bots.call(QUIET + 2.1, attacker=7, walled=True, view=(0.0, 0.0), fires_at=1, health=(60.0, 100.0, 100.0))
+    assert _looks(hit) == 500.0
+
+
+def test_a_bot_with_its_rocket_launcher_up_does_not_turn_away_from_a_wall() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, walled=True, view=(0.0, 0.0))
+    looked = []
+    for n in range(1, 40):
+        bots.state = bots.state._replace(rocket_busy=jnp.full(3, jnp.inf, jnp.float32))
+        looked.append(_turned_away(bots, bots.call(QUIET + 0.1 * n, walled=True, view=(0.0, 0.0))))
+    assert not any(looked)
+
+
+def test_a_reload_that_begins_looks_for_a_wall_at_once() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    looked = []
+    for n in range(30):
+        bots.nav[0] = 2 + n % 2
+        orders = bots.call(QUIET + 0.1 * n, walled=True, view=(0.0, 0.0), rounds=10.0, reloading=n >= 5)
+        # The point stays where the bot stood when it asked: in area 3.
+        looked.append(_turned_away(bots, orders, area=3))
+    # One look of a second, although the bot walks, and none for the reload that goes on.
+    assert looked.index(True) == 5
+    assert sum(looked) == pytest.approx(10, abs=1)
+
+
+def test_a_wall_close_ahead_of_the_eye_is_found_and_one_farther_away_or_behind_is_not() -> None:
+    # Boxes of 4 units: a wall across x = 40, and floors and nothing else.
+    solid = np.zeros((40, 20, 2), np.uint32)
+    solid[20] = 0xFFFFFFFF
+    grid = (jnp.asarray(solid), jnp.asarray([-40.0, -40.0, 0.0, 4.0], jnp.float32))
+    eyes = jnp.asarray([[0.0, 0.0, 64.0], [0.0, 0.0, 64.0], [-44.0, 0.0, 64.0], [0.0, 0.0, 64.0]], jnp.float32)
+    views = jnp.asarray([[0.0, 0.0], [180.0, 0.0], [0.0, 0.0], [90.0, 0.0]], jnp.float32)
+    assert walled_ahead(grid, eyes, views, VIEW_AHEAD).tolist() == [True, False, False, False]
+    # The ray reaches as far as the game's: a wall 72 units ahead is found, one 80 units ahead is not.
+    far = jnp.asarray([[-32.0, 0.0, 64.0], [-40.0, 0.0, 64.0]], jnp.float32)
+    assert walled_ahead(grid, far, views[jnp.asarray([0, 0])], VIEW_AHEAD).tolist() == [True, False]
+    # A batch asks for its players, at their eyes and along their views.
+    batch: Any = SimpleNamespace(_sight_grid=grid, _eyes=lambda core: eyes)
+    players = jnp.asarray([2, 0])
+    assert JaxPolicies._view_walled(batch, {"view": views}, players).tolist() == [False, True]
 
 
 def test_a_bot_turns_to_a_near_enemy_it_lost_for_three_seconds() -> None:

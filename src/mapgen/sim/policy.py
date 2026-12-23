@@ -717,6 +717,11 @@ EVENT_KINDS: Final = ("counterattack",)
 EVENT_HISTORY: Final = 4
 
 
+# Units ahead of its eye along its view within which a wall makes a stock bot look elsewhere
+# (`CINSBotBody::CheckBadViewTarget`, `jaxstock.VIEW_STILL`).
+VIEW_AHEAD: Final = 76.0
+
+
 class StockFacts(NamedTuple):
     """What the engine tells its own bots and never a policy of ours: P players of the team, A agents. Only a team of
     stock bots (`mapgen.sim.climbs.movement_of`) gets it."""
@@ -753,6 +758,8 @@ class StockFacts(NamedTuple):
     aim_punch: Any = None
     # P: how many degrees up the view kicks of the last step turn a bot that does not turn its view back.
     view_climb: Any = None
+    # P: something lies close ahead of the player's eye along its view (`jaxstock.VIEW_AHEAD`); None: nothing does.
+    view_walled: Any = None
     # A x 3: the hip-fire, the desired and the longest range of a bot with the agent's gun
     # (`mapgen.sim.fireperception.BOT_ATTACK_RANGES`); None: those of a rifle for controlled fire.
     gun_attacks: Any = None

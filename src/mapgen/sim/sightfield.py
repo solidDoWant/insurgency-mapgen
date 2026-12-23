@@ -516,6 +516,16 @@ def solid_at(grid: tuple[Any, ...], points: Any) -> jax.Array:
     return result
 
 
+def walled_ahead(grid: tuple[Any, ...], eyes: Any, views: Any, reach: float) -> jax.Array:
+    """Whether a solid box of `grid` (as `solid_at` takes it) lies within `reach` units of each of `eyes` (P x 3) along
+    its view, a yaw and a pitch in degrees (P x 2). A sample every `VIEW_CELL` units."""
+    yaw, pitch = jnp.radians(views[:, 0]), jnp.radians(views[:, 1])
+    along = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)], axis=1)
+    away = VIEW_CELL * jnp.arange(1, int(reach // VIEW_CELL) + 1, dtype=jnp.float32)
+    points = eyes[:, None, :] + along[:, None, :] * away[None, :, None]
+    return jnp.any(solid_at(grid, points), axis=1)
+
+
 def line_clear(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     """`lines_clear` for one line, between two points (3)."""
     result: jax.Array = lines_clear(grid, eye, other[None])[0]
@@ -539,5 +549,6 @@ __all__ = [
     "solid_at",
     "solid_grid_of",
     "view_grid_of",
+    "walled_ahead",
     "with_view",
 ]

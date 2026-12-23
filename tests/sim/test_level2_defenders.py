@@ -13,14 +13,15 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level2env, level2exam, level2stage
+from mapgen.sim import explosives, jaxbatch, level2env, level2exam, level2stage
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import FRAG, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, clear_loop_cache
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxscripted import defend_tables
-from mapgen.sim.jaxstock import GUARD, StockState, named_areas, stock_params, stock_tables
+from mapgen.sim.jaxstock import GUARD, VIEW_YAW, StockState, named_areas, stock_params, stock_tables
+from mapgen.sim.level0tables import map_world
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, draw_defenders
 from mapgen.sim.level2stage import Level2Environment, scripted_defend_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
@@ -30,6 +31,7 @@ from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.sidebyside import play_alone
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import load_world, with_rays_like_nav
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
 from tests.sim.test_level2env import BSP
 from tests.sim.test_level2stage import _config
@@ -216,6 +218,27 @@ def _square() -> SimMap:
     )
     sees = visibility_matrix(list(at), {i: [] for i in at})
     return with_rays_like_nav(SimMap("square", ATTACK, areas, edges, sees, (stage,)))
+
+
+def test_a_stock_defender_of_level_2_that_stands_before_a_wall_turns_away_from_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A floor, so that the world has a sight grid, and a wall that hides the attacker. Every ray from an eye along a
+    # view is made to meet a wall.
+    floor = (-4300.0, -200.0, -40.0, 1400.0, 1400.0, -20.0)
+    ground = _box_mesh([floor, (-2100.0, -1000.0, -20.0, -1900.0, 1000.0, 600.0)])
+    monkeypatch.setattr(jaxbatch, "walled_ahead", lambda grid, eyes, views, reach: jnp.ones(eyes.shape[0], bool))
+    clear_loop_cache()
+    config = replace(CONFIG, attackers=1, defenders=6, rounds=2, stock_defenders=True)
+    env = Level2Env(map_world(_square(), ground), config, SEED)
+    turned = np.zeros((2, 6), bool)
+    for _ in range(400):
+        env.tick()
+        off = (np.asarray(env.batch.state["view"])[:, 1:, 0] - VIEW_YAW + 180.0) % 360.0 - 180.0
+        turned |= np.abs(off) < 0.5
+    # A step compiled with the patch would play on in later tests.
+    clear_loop_cache()
+    assert turned.sum() >= 6
 
 
 def test_each_guard_of_level_2_goes_its_own_way_to_the_same_place() -> None:

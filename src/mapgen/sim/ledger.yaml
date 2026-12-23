@@ -1768,13 +1768,13 @@ rows:
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
   - id: stock_bot.bad_view_target
     rule: "A stock bot that looks at a wall right in front of it chooses another point to look at."
-    source: not_modelled
-    value: "Static read of `CINSBotBody::CheckBadViewTarget`. Left out: it needs rays from each bot to the walls around it, and it only touches bots that look around, not one that looks at an enemy, so it changes no shot. The simulated bot may look at a wall on its way or in its hiding place until its look ends."
-    implemented_at: []
-    engine_check: none
+    source: engine
+    value: "Static read of `CINSBotBody::CheckBadViewTarget` (not measured). It changes which enemies a bot can notice, because a bot notices only what its view takes in. A bot that has stood for more than 2 s, at most every 10 s, and a bot that begins a reload, standing or not, looks 76 units ahead. A view that rises or falls steeply (more than 76 units over 300) counts as blocked without a ray. A blocked bot turns for 1 s to the yaw 337.5 degrees: the game traces 16 directions for the longest one and never keeps the best length, so it always takes the last. No random draw is made, and no class or task is left out. Its priority is that of a fight's look, so the attack's aim at an enemy and a rocket hold it off. Differences: the simulator asks at each decision instead of every 0.25 s; its ray goes against the sight grid, without smoke, and a pane or board that a shot broke still counts as a wall to it. Not played, because it cannot happen: the same function would end a look after 1.5 s of walking backwards, but it stops its own timer at the next call."
+    implemented_at: [mapgen.sim.jaxstock.VIEW_YAW]
+    engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
     parity_case: none
     used_by: [level2]
-    owner: "#4377: left out, open"
+    owner: "#4377"
   - id: stock_bot.arousal
     rule: "Suppression, own fire and fights excite a stock bot. An excited bot follows its target with its head, and recognises a target, in another time than a calm one, and turns its head faster."
     source: engine
