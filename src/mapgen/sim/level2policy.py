@@ -33,6 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.jaxscripted import CHOICE_FEATURES, CHOICE_SCALE, PLACES, AttackTables, choice_features
+from mapgen.sim.joined import rows_of
 from mapgen.sim.kitreport import KIT_REPORT_WIDTH, REPORTED_KINDS
 from mapgen.sim.level2env import (
     KNOB_NAMES,
@@ -363,7 +364,7 @@ def masks_of(tables: AttackTables, obs: CommanderObs) -> Masks:
     count = tables.zone_counts[stage]
     slots = jnp.arange(SLOTS + 1)[None, :]
     area = (slots == 0) | (slots - 1 < count[:, None])
-    lengths = tables.lengths[stage]
+    lengths = rows_of(tables.lengths, stage, 0)
     padded = (
         jnp.zeros((lengths.shape[0], ROUTES), bool)
         .at[:, : min(ROUTES, lengths.shape[1])]
@@ -376,7 +377,7 @@ def masks_of(tables: AttackTables, obs: CommanderObs) -> Masks:
     features_ = jnp.concatenate(
         [choices.features[stage], choices.back[stage, side][:, None], choices.shelter[stage][:, None]], axis=1
     )
-    zone = tables.zone[stage][:, None, :]
+    zone = rows_of(tables.zone, stage, -1)[:, None, :]
     inside = (zone == obs.area[..., None]).any(axis=-1)
     here = choice_features(obs.position, choices.objective[stage][:, None, :], ~inside)
     return Masks(area, route, place, features_, obs.area >= 0, here)
@@ -391,7 +392,7 @@ def watch_mask(masks: Masks) -> Any:
 
 def _slot_of(tables: AttackTables, stage: Any, area: Any) -> Any:
     """The slot of `area` (a nav area id) among the objective's areas; 0 for none or an area not in the list."""
-    zone = tables.zone[stage][:, None, :SLOTS]
+    zone = rows_of(tables.zone, stage, -1)[:, None, :SLOTS]
     hit = (zone == area[..., None]) & (area[..., None] >= 0)
     return jnp.where(hit.any(-1), jnp.argmax(hit, axis=-1) + 1, 0)
 
@@ -445,7 +446,7 @@ def decode_orders(actions: Any, tables: AttackTables, obs: CommanderObs) -> Orde
     back = _resupply_area(tables, stage, _side_of(obs))[:, None]
     shelter = _shelter_area(tables, stage)[:, None]
     places = tables.choices.places[stage][:, None, :]
-    zone = tables.zone[stage][:, None, :]
+    zone = rows_of(tables.zone, stage, -1)[:, None, :]
 
     def pick(table: Any, slot: Any) -> Any:
         picked = jnp.take_along_axis(

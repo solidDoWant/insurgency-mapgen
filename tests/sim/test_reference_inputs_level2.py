@@ -70,19 +70,16 @@ def test_a_scripted_commander_reads_only_what_the_network_reads(side: str) -> No
     assert set(read) <= {".area"}
 
 
-def test_the_network_can_give_every_order_of_the_scripted_attackers() -> None:
-    """One gap is known. The scripted commander holds a bot where it stands while its item flies, and the network has no
-    head for a place that is not the objective's or the resupply's. The network's order then names no area, so the bot
-    has no goal and stays where it is as well. The scripted defenders also hold places around the objective, which the
-    network cannot name at all; no rule of a stage judges the defence."""
+@pytest.mark.parametrize("side", ["attack", "defend"])
+def test_the_network_can_give_every_order_of_the_scripted_commander(side: str) -> None:
     env = _env()
     obs, keys = _known()
-    orders = _scripted("attack")(obs._replace(key=keys))
-    said = decode_orders(encode_orders(orders, env.tables, obs.stage), env.tables, obs.stage)
-    stands = (orders.goal_kind == GOAL_HOLD) & (orders.area == obs.area) & (obs.area == ELSEWHERE)
-    assert stands.any()
-    np.testing.assert_array_equal(np.asarray(said.area)[np.asarray(stands)], -1)
-    orders = orders._replace(area=jnp.where(stands, said.area, orders.area))
+    orders = _scripted(side)(obs._replace(key=keys))
+    said = decode_orders(encode_orders(orders, env.tables, obs), env.tables, obs)
+    if side == "attack":
+        # The hold where a bot stands, on an area that is neither the objective's nor the place for a new kit.
+        stands = (orders.goal_kind == GOAL_HOLD) & (orders.area == obs.area) & (obs.area == ELSEWHERE)
+        assert stands.any()
     wrong = [
         name
         for name, mine, theirs in zip(orders._fields, orders, said, strict=True)

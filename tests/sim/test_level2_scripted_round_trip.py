@@ -9,19 +9,32 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.jaxbatch import _axes_of, _side_by_side
 from mapgen.sim.jaxscripted import AttackTables, choice_tables
+from mapgen.sim.joined import Joined
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     KNOB_RANGES,
     CommanderObs,
     Level2Env,
     Orders,
+    _commander_tables,
     scripted_commander,
 )
-from mapgen.sim.level2policy import HERE_SLOT, SHELTER_SLOT, decode_orders, encode_orders, head_columns
+from mapgen.sim.level2policy import (
+    AREA_CHOICES,
+    HEADS,
+    HERE_SLOT,
+    SHELTER_SLOT,
+    decode_orders,
+    encode_orders,
+    head_columns,
+    masks_of,
+)
 from mapgen.sim.level2stage import scripted_defend_commander
+from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE, UTILITY_NONE
-from tests.sim.test_level2_cache import _env
+from tests.sim.test_level2_cache import CACHE, SPAWN, _env, _sim
 
 ROUNDS = 3000
 BOTS = 16
@@ -110,3 +123,41 @@ def test_every_order_of_the_scripted_defenders_can_be_said() -> None:
     places[:, : zone.shape[1]] = zone
     without = env.tables._replace(choices=env.tables.choices._replace(places=jnp.asarray(places, jnp.int32)))
     assert _lost(env, obs, orders, without).get("area", 0) > 0
+
+
+def _two_stages() -> SimMap:
+    """The fixture's map with a second stage, whose objective has two areas."""
+    sim = _sim()
+    first = sim.stages[0]
+    assert first.objective is not None
+    second = replace(first, index=1, objective=SimObjective("cache", first.objective.position, (CACHE, SPAWN)))
+    return replace(sim, stages=(first, second))
+
+
+def test_joined_tables_of_maps_of_other_sizes_give_each_map_its_own_choices() -> None:
+    """Environments on different maps that play in one loop read their tables joined (`jaxbatch._side_by_side`): the
+    maps here differ in their stages and in the areas of an objective."""
+    env = _env()
+    sims = [env.sim_map, _two_stages()]
+    maps = [_commander_tables(sim, env.config.scripted) for sim in sims]
+    assert maps[0].zone.shape != maps[1].zone.shape
+    base = _many(env, 0)
+    rng = np.random.default_rng(3)
+    seen = [
+        base._replace(stage=jnp.asarray(rng.integers(0, len(sim.stages), ROUNDS), jnp.int32), key=None) for sim in sims
+    ]
+    drawn = [rng.integers(0, AREA_CHOICES if name == "area" else size, (2, ROUNDS, BOTS)) for name, size in HEADS]
+    actions = jnp.asarray(np.stack(drawn, axis=-1), jnp.int32)
+
+    def said(tables: AttackTables, obs: CommanderObs, classes: jax.Array) -> tuple[object, ...]:
+        orders = decode_orders(classes, tables, obs)
+        return masks_of(tables, obs), orders, encode_orders(orders, tables, obs)
+
+    joined = jax.tree.map(lambda a, b: _side_by_side([a, b]), *maps)
+    both = jax.tree.map(lambda *x: jnp.stack(x), *seen)
+    axes = jax.tree.map(lambda x: _axes_of(x, True), joined, is_leaf=lambda x: isinstance(x, Joined))
+    together = jax.vmap(said, in_axes=(axes, 0, 0))(joined, both, actions)
+    for k, (tables, obs) in enumerate(zip(maps, seen, strict=True)):
+        alone = jax.tree.leaves(said(tables, obs, actions[k]))
+        for mine, theirs in zip(jax.tree.leaves(together), alone, strict=True):
+            np.testing.assert_array_equal(mine[k], theirs)
