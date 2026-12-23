@@ -823,8 +823,8 @@ rows:
   - id: collision.walls
     rule: A wall stops players, bullets and sight, however tall it is, and whether it is a brush, a prop or terrain.
     source: model_choice
-    value: "The hull field marks a cell as solid when the line down through it starts inside a solid (a wall taller than the field), and over the height of each terrain face too steep to stand on that crosses the cell (terrain is an open sheet, so nothing else marks it). In a walk straight at each upright terrain wall of five stock maps, the mover went through 1 of 198."
-    implemented_at: [mapgen.sim.hullfield.build_field]
+    value: "The hull field marks a cell as solid when the line down through it starts inside a solid (a wall taller than the field), and over the height of each terrain face too steep to stand on that crosses the cell (terrain is an open sheet, so nothing else marks it). In a walk straight at each upright terrain wall of five stock maps, the mover went through 1 of 198. Props that are entities (`prop_dynamic`) count too, in the shape of their physics model: 377 on the 13 stock maps, read from the maps and the models of the server install. The contents of every such model are solid, so they stop a body, a round, a blast, a grenade and a view alike, with one exception. The windows of cars are props of their own, 192 of them, and people see through them (their materials are translucent), so a view passes them. The sight ray of a stock bot stops at their solid contents by a static read of its mask; here it passes too. Not played: the fifth hit, or one explosion, takes a car window away in the game, and here it stays. 10 props (6 lamps and 4 rugs) have no physics model and stop nothing here; whether the game gives them a box was not measured. A prop that starts with its collision off (4 on sinjar) stops nothing for the whole round."
+    implemented_at: [mapgen.sim.hullfield.build_field, mapgen.geometry.collision.dynamic_props]
     engine_check: none
     parity_case: tall_wall
     used_by: [level0, level1, level2]
