@@ -14,14 +14,17 @@ import pytest
 
 from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy
+from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy, walking_policy
 from mapgen.sim.regions import Region
 from mapgen.sim.trainer import TrainConfig
 
 # Each test compiles its own loops; kept until the module ends they pile up.
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
-TRAINING = Level0Config(episode_seconds=5.0)
+# An episode of the movement stage. The scripted mover looks at its target, and a player goes slower to the side and
+# back.
+SECONDS = TrainConfig(stage="movement").seconds
+TRAINING = Level0Config(episode_seconds=SECONDS)
 SEED = 3
 
 
@@ -94,7 +97,7 @@ def test_the_exam_is_the_same_bytes_for_a_seed() -> None:
 
 def _rewards(policy: object, name: str, **weights: float) -> np.ndarray:
     config = Level0Config(
-        episode_seconds=5.0,
+        episode_seconds=SECONDS,
         batch=32,
         knob_ranges={
             "reaction_time": (0.3, 0.3),
@@ -115,13 +118,14 @@ def test_reaching_the_goal_pays_the_goal_term_once() -> None:
 
 
 def test_every_second_before_the_goal_costs_the_time_term() -> None:
-    assert np.allclose(_rewards(_stands_still, "flat", time=1.0), -5.0, atol=1e-4)
-    assert np.all(_rewards(scripted_policy, "flat", time=1.0) > -4.0)
+    assert np.allclose(_rewards(_stands_still, "flat", time=1.0), -SECONDS, atol=1e-4)
+    assert np.all(_rewards(scripted_policy, "flat", time=1.0) > 1.0 - SECONDS)
 
 
-def test_a_bot_far_below_the_route_pays_the_fall_term() -> None:
+def test_a_bot_far_below_the_route_pays_no_fall_term() -> None:
+    """The term charges the health that a fall costs (test_fall_health_term), not the place of the bot."""
     assert np.allclose(_rewards(_stands_still, "flat", fall=1.0), 0.0)
-    assert np.any(_rewards(_stands_still, "ladder", fall=1.0) < -1.0)
+    assert np.allclose(_rewards(_stands_still, "ladder", fall=1.0), 0.0)
 
 
 def _long_flat_region() -> Region:
@@ -177,7 +181,7 @@ def test_a_map_without_a_kind_leaves_that_share_to_the_walk() -> None:
 
 def test_a_bot_that_reaches_the_goal_ends_the_episode_there() -> None:
     config = Level0Config(
-        episode_seconds=5.0,
+        episode_seconds=SECONDS,
         batch=16,
         reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0},
         fixed_maps=tuple(m for m in _maps() if m.map_name == "flat"),
@@ -202,7 +206,7 @@ def test_a_bot_that_reaches_the_goal_ends_the_episode_there() -> None:
 
 def test_the_exam_final_distance_is_the_distance_at_arrival() -> None:
     config = Level0Config(
-        episode_seconds=5.0,
+        episode_seconds=SECONDS,
         batch=16,
         reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0},
         fixed_maps=tuple(m for m in _maps() if m.map_name == "flat"),
@@ -229,7 +233,8 @@ def test_the_scripted_mover_reaches_the_goal_when_the_floor_is_below_the_area_ce
         np.ones((n, n, 5, 5), np.bool_),
         np.zeros((n, 5, 5), np.float32),  # the mesh floor is 10 units under every centre
     )
-    scores = movementexam.sit(scripted_policy, TRAINING, SEED, (region,))
+    # The mover of the movement stage: one that looks at a target goes slower, and misses goals on a level line too.
+    scores = movementexam.sit(walking_policy, TRAINING, SEED, (region,))
     assert scores["reach_rate_flat"] == 1.0
 
 
@@ -293,6 +298,7 @@ def _episode(kind: str, reached: bool, time: float) -> dict[str, Any]:
         "reached": reached,
         "time": time,
         "fell": False,
+        "fall_lost": 0.0,
         "start_distance": 10.0,
         "final_distance": 0.0 if reached else 5.0,
         "closest_distance": 0.0 if reached else 4.0,
