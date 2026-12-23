@@ -857,6 +857,24 @@ class JaxHook(Protocol):
         ...
 
 
+class MemoryHook(JaxHook, Protocol):
+    """A hook that remembers what the levels above the bodies know, and decides for them. It goes after all other hooks,
+    gets no random key, and its `tick` is not called. `owns` holds the states of all hooks: an order that one memory
+    gives is in the state of another."""
+
+    def before(self, batch: JaxBatch, core: State, owns: list[State], *, tick: Any) -> tuple[State, list[State]]:
+        """Ahead of a tick of one round: the new core and hook states. `core` is as the last tick left it."""
+        ...
+
+    def after(self, batch: JaxBatch, core: State, owns: list[State], *, seen: State, tick: Any) -> list[State]:
+        """After everything else in a tick of one round: the new hook states. `seen` holds who sees whom (`sight`)."""
+        ...
+
+
+def _is_memory(hook: Any) -> bool:
+    return hasattr(hook, "before") and hasattr(hook, "after")
+
+
 def _trace_key(hook: JaxHook) -> Hashable | None:
     """What the hook's tick reads as Python values, or None when the hook does not say."""
     method = getattr(hook, "trace_key", None)
@@ -1169,22 +1187,35 @@ class JaxBatch:
         self._jit_sense = self._tick_fn("sense", lambda: self._sense, (0, None))
         self._jit_hooks = {
             i: self._tick_fn(("hook", i), functools.partial(self._hook_fn, i), (0, 0, 0, 0, None))
-            for i, h in enumerate(self.hooks)
+            for i, h in enumerate(self.hooks[: self._playing])
             if isinstance(h, JaxHook)
         }
         # A hook that `joins_next` plays in the call of the hook after it: every call costs time for each entry of the
         # state.
         self._jit_joined = {
             i: self._tick_fn(("joined", i), functools.partial(self._joined_fn, i), (0, 0, 0, 0, None))
-            for i, (h, after) in enumerate(itertools.pairwise(self.hooks))
+            for i, (h, after) in enumerate(itertools.pairwise(self.hooks[: self._playing]))
             if getattr(h, "joins_next", False) and isinstance(after, JaxHook)
         }
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = DeviceState(self._jit_place(self.state))
 
+    @functools.cached_property
+    def _jit_memories(self) -> tuple[Callable[..., Any], Callable[..., Any]]:
+        """`_before` and `_after` for every round, jitted."""
+        before = self._tick_fn("before", lambda: self._before, (0, 0, None))
+        return before, self._tick_fn("after", lambda: self._after, (0, 0, 0, None))
+
+    @property
+    def _playing(self) -> int:
+        """How many hooks play in the tick; the memories (`MemoryHook`) come after them."""
+        return sum(not _is_memory(h) for h in self.hooks)
+
     def _hook_states(self) -> list[State]:
         """What each hook keeps from tick to tick. The checkpoint rules first take out the defenders that a round plays
         without, so that no other hook takes one of them for alive."""
+        if any(_is_memory(h) for h in self.hooks[: self._playing]):
+            raise ValueError("a memory goes after every other hook")
         for hook in self.hooks:
             if isinstance(hook, JaxCheckpointRules):
                 hook.before_setups(self)
@@ -2126,7 +2157,7 @@ class JaxBatch:
 
         def run(core: State, own: State, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
             # One split a tick gives every hook its key; XLA computes it once for all of them.
-            tick_key = jax.random.split(jax.random.fold_in(key, tick), len(self.hooks))[i]
+            tick_key = jax.random.split(jax.random.fold_in(key, tick), self._playing)[i]
             return hook.tick(self, core, own, sight=sight, key=tick_key, tick=tick)
 
         return run
@@ -2141,6 +2172,19 @@ class JaxBatch:
             return core, [one, two]
 
         return run
+
+    def _before(self, core: State, owns: list[State], tick: Any) -> tuple[State, list[State]]:
+        """The core and hook states with what the memories do ahead of a tick of one round. The last hook comes first:
+        a higher level goes after the lower one in the list, and its orders are for this tick."""
+        for hook in reversed(self.hooks[self._playing :]):
+            core, owns = cast(MemoryHook, hook).before(self, core, owns, tick=tick)
+        return core, owns
+
+    def _after(self, core: State, owns: list[State], seen: State, tick: Any) -> list[State]:
+        """The hook states with what the memories keep of a tick of one round."""
+        for hook in self.hooks[self._playing :]:
+            owns = cast(MemoryHook, hook).after(self, core, owns, seen=seen, tick=tick)
+        return owns
 
     def _finish(self, s: State, tick: Any) -> State:
         arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
@@ -2197,9 +2241,13 @@ class JaxBatch:
         self.mates_seen = None
         keys = jnp.asarray(self.keys)
         # The state and the hook states stay on the device: a host reader copies only the entries it reads.
-        state, sight, _ = self._jit_sense(device_tree(self.state), self.tick)
+        state = device_tree(self.state)
+        if self._playing < len(self.hooks):
+            state, owns = self._jit_memories[0](state, [device_tree(o) for o in self.hook_state], self.tick)
+            self.hook_state = [DeviceState(own) for own in owns]
+        state, sight, _ = self._jit_sense(state, self.tick)
         self.sight = sight
-        for i, hook in enumerate(self.hooks):
+        for i, hook in enumerate(self.hooks[: self._playing]):
             if i in self._jit_joined:
                 owns = [device_tree(own) for own in self.hook_state[i : i + 2]]
                 state, owns = self._jit_joined[i](state, owns, sight, keys, self.tick)
@@ -2214,6 +2262,10 @@ class JaxBatch:
                 hook(self, np.asarray(sight))
                 state = device_tree(self.state)
         self.state = DeviceState(self._jit_finish(state, self.tick))
+        if self._playing < len(self.hooks):
+            held = [device_tree(o) for o in self.hook_state]
+            owns = self._jit_memories[1](device_tree(self.state), held, {"sight": sight}, self.tick)
+            self.hook_state = [DeviceState(own) for own in owns]
         self._show()
 
     def read_each_tick(
@@ -2317,10 +2369,12 @@ class JaxBatch:
     def _frame_fn(self) -> Callable[..., Any]:
         """One tick of one round inside a loop on the device, each of its steps `_apart`. The last argument is a number
         from 0 on that every round and batch of the loop shares."""
-        hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
+        hooks = [self._hook_fn(i) for i in range(self._playing)]
 
         def one(s: State, own: list[State], key: Any, tick: Any, clock: Any) -> tuple[State, list[State], Any]:
             agents = s["alive"].shape[0]
+            if self._playing < len(self.hooks):
+                s, own = _apart(lambda c: self._before(*c, tick), (s, list(own)), clock)
             start = s, jnp.zeros((agents, agents), jnp.bool_)
             s, sight = _apart(lambda c: self._sense(c[0], tick)[:2], start, clock)
             own = list(own)
@@ -2330,6 +2384,8 @@ class JaxBatch:
             seen = {"sight": sight}
             if self._mates:
                 seen["mates"] = _apart(lambda c: (c[0], self.teammate_sight(c[0], tick)), (s, start[1]), clock)[1]
+            if self._playing < len(self.hooks):
+                own = _apart(lambda o: self._after(s, o, seen, tick), own, clock)
             return s, own, seen
 
         return one
@@ -2479,15 +2535,17 @@ class JaxBatch:
         """
         owners = self._owners()
         size = self.limit_ticks + 1 - self.tick
-        hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
+        hooks = [self._hook_fn(i) for i in range(self._playing)]
         vread = jax.vmap(probe)
 
         def one(s: State, own: list[State], key: Any, tick: Any, passes: int | None) -> tuple[State, list[State], Any]:
+            s, own = self._before(s, list(own), tick)
             s, sight, left = self._sense(s, tick, passes)
             own = list(own)
             for i, fn in enumerate(hooks):
                 s, own[i] = fn(s, own[i], sight, key, tick)
-            return self._finish(s, tick), own, left
+            s = self._finish(s, tick)
+            return s, self._after(s, own, {"sight": sight}, tick), left
 
         def over(s: State) -> Any:
             return jnp.all(s["round_over"])
@@ -2722,16 +2780,21 @@ def step_together(batches: Sequence[JaxBatch]) -> None:
     ticks = np.array([b.tick + 1 for b in batches], dtype=np.int32)
     keys = np.stack([b.keys for b in batches])
     old = _stacked_tree([b.state for b in batches])
-    state, sight, _ = together.call("sense", lambda: together.first._sense, (0, None), (old, ticks))
     hooks = batches[0].hooks
-    olds: list[State] = []
-    owns: list[State] = []
-    for i in range(len(hooks)):
-        olds.append(_stacked_tree([b.hook_state[i] for b in batches]))
-        build = functools.partial(together.first._hook_fn, i)
-        state, own = together.call(("hook", i), build, (0, 0, 0, 0, None), (state, olds[i], sight, keys, ticks))
-        owns.append(own)
+    olds = [_stacked_tree([b.hook_state[i] for b in batches]) for i in range(len(hooks))]
+    owns: list[State] = list(olds)
+    state: Any = old
+    first = together.first
+    remembers = first._playing < len(hooks)
+    if remembers:
+        state, owns = together.call("before", lambda: first._before, (0, 0, None), (old, owns, ticks))
+    state, sight, _ = together.call("sense", lambda: together.first._sense, (0, None), (state, ticks))
+    for i in range(first._playing):
+        build = functools.partial(first._hook_fn, i)
+        state, owns[i] = together.call(("hook", i), build, (0, 0, 0, 0, None), (state, owns[i], sight, keys, ticks))
     final = together.call("finish", lambda: together.first._finish, (0, None), (state, ticks))
+    if remembers:
+        owns = together.call("after", lambda: first._after, (0, 0, 0, None), (final, owns, {"sight": sight}, ticks))
     if not live.all():
         old_sight = _stacked_sight(batches, sight)
         final, owns, sight = _keep_finished(jnp.asarray(live), (final, owns, sight), (old, olds, old_sight))

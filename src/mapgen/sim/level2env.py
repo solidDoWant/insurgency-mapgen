@@ -127,6 +127,7 @@ from mapgen.sim.level1env import (
     left_to_level0,
 )
 from mapgen.sim.level1order import NO_ORDER, GoalOrder
+from mapgen.sim.level2memory import MEMBER_SCORES, SCORE_READ, Level2Memory, score_reward
 from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, sim_cache_dir
 from mapgen.sim.ordercontract import (
@@ -246,8 +247,6 @@ SETTING_NAMES: Final = (
 )
 # Seconds of play between two commander calls at the shortest re-plan interval.
 COMMANDER_STEP: Final = 1.0
-# The checkpoint rules' round outcome when the defenders retake the objective.
-_RETAKEN: Final = 2
 # What `Level2Env.tick` reads of the core state and of the explosives' state after every step.
 CORE_READ: Final = (
     "alive",
@@ -263,7 +262,6 @@ CORE_READ: Final = (
     "seen_enemy",
     "sight",
     "stage",
-    "stages_done",
 )
 EXPLOSIVES_READ: Final = (
     "blast_tick",
@@ -1294,6 +1292,7 @@ class Level2Env:
         self.armour_class: np.ndarray[Any, Any] | None = (
             draw_armour_classes(self.weapons, seed, config.rounds) if config.armour_classes else None
         )
+        self.memory = Level2Memory()
         self._build_batch(agents, first_round, explosive_tables, hull_field, guns)
         self._keys = jax.random.split(jax.random.key(seed), config.rounds)
         self._decisions = 0
@@ -1302,18 +1301,13 @@ class Level2Env:
         self._walk_graph, self._walk_seconds = shared.walk, shared.walk_seconds
         self._objectives = sum(st.objective is not None for st in self.sim_map.stages)
         self._reward = np.zeros((2, config.rounds), np.float64)
-        self._last_stage = np.full(config.rounds, -1, np.int32)
-        self._stage_began = np.zeros(config.rounds, np.float32)
         self._start_sides(len(agents))
         self._start_kit_reports()
-        # What each agent's own actions did, over the last step; the kill counts the engagement hook has seen.
+        # What each agent's own actions did, over the last step (`MEMBER_SCORES`).
         self._credit = np.zeros((3, config.rounds, len(agents)), np.float64)
         self._engage = self.batch.hooks.index(next(h for h in self.batch.hooks if isinstance(h, JaxEngagement)))
-        self._kills_seen = np.zeros((config.rounds, len(agents)), np.int64)
-        self._zones = self.rules.zones()
+        self._memory = self.batch.hooks.index(self.memory)
         self._read_each_tick()
-        self._before = self._where_now()
-        self._note_stage()
         self._snapshot()
 
     def _start_sides(self, agents: int) -> None:
@@ -1414,6 +1408,7 @@ class Level2Env:
                 engage,
                 self.rules,
                 JaxSpawnProtection(self.settings),
+                self.memory,
             ),
             ends_on_arrival=False,
             pair_sight=True,
@@ -1450,7 +1445,7 @@ class Level2Env:
             vests=tuple(_vests(self.weapons, config.attackers)),
             settings=self.settings,
             rules=self.rules,
-            hooks=(JaxSpawnProtection(self.settings),),
+            hooks=(JaxSpawnProtection(self.settings), self.memory),
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
             armour_class=self.armour_class,
             kits=self.kits,
@@ -1485,8 +1480,8 @@ class Level2Env:
         goals = [self._order_names.index(name) for name in ("goal_kind", "area")]
         hooks: dict[int, tuple[str, ...]] = {
             0: tuple(f"state.{side.team}.{k}" for side in self._sides.values() if side.commanded for k in goals),
-            self._engage: ("kills", *(("gun_list_kit",) if self.kits is not None else ())),
-            self.batch.hooks.index(self.rules): ("outcome",),
+            self._engage: ("gun_list_kit",) if self.kits is not None else (),
+            self._memory: SCORE_READ,
         }
         if self.config.recent_fire:
             heard = [side.team for side in self._sides.values() if side.commanded]
@@ -1499,11 +1494,6 @@ class Level2Env:
         core, own = self.level1.tick_reads()
         joined = {i: tuple(dict.fromkeys((*hooks.get(i, ()), *own.get(i, ())))) for i in sorted({*hooks, *own})}
         self.batch.read_each_tick(tuple(dict.fromkeys((*CORE_READ, *core))), joined, mates=True, most=1)
-
-    def _where_now(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """The area index of every agent and the active stage, per round."""
-        state = self.batch.state
-        return peek(state, "area_index").copy(), peek(state, "stage").copy()
 
     def _snapshot(self) -> None:
         """Remember what the commanded sides' reports say now, for `report_delay`."""
@@ -2077,7 +2067,7 @@ class Level2Env:
                 ),
                 team=CommanderChannels(
                     stage=jnp.asarray(stage),
-                    stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
+                    stage_time=jnp.asarray(np.float32(self.time) - self._stage_began()),
                     alive=jnp.asarray(alive),
                     sees_enemy=jnp.asarray(sees),
                     objective_progress=jnp.asarray(np.asarray(peek(state, "objective_progress"), np.float32)),
@@ -2297,20 +2287,22 @@ class Level2Env:
     def _ticks(self, frames: Iterator[int]) -> int:
         """Go through ticks that were played with no order given in between, and work out what the commanders and the
         reward need of each; how many there were."""
-        played, before = 0, self._scored()
+        played, before = 0, self._score()
         for _ in frames:
-            self._note_stage()
             self._snapshot()
-            self.score_outcomes(*before)
-            before = self._scored()
             played += 1
+        if played:
+            now = self._score()
+            brought = {name: now[name] - before[name] for name in now}
+            attack = score_reward(brought, self.config.reward)
+            self._reward += np.stack([attack, -attack])
+            self._credit += np.stack([brought[f"score.{name}"] for name in MEMBER_SCORES])
         return played
 
-    def _scored(self) -> tuple[np.ndarray[Any, Any], ...]:
-        """What `score_outcomes` compares the next tick with."""
-        return tuple(
-            peek(self.batch.state, name).copy() for name in ("alive", "stages_done", "counterattack", "respawns")
-        )
+    def _score(self) -> dict[str, np.ndarray[Any, Any]]:
+        """What the rounds have brought since their start (`mapgen.sim.level2memory`)."""
+        own = self.batch.hook_state[self._memory]
+        return {name: peek(own, name).astype(np.int64) for name in SCORE_READ}
 
     def _level1_step(self, level1: Level1Env) -> Iterator[int]:
         """One decision step of the learned level 1: the orders that start now reach it, it decides for each commanded
@@ -2363,11 +2355,9 @@ class Level2Env:
         self._held[keys[k]] = np.where(thrown, UTILITY_NONE, orders.utility).astype(np.int32)
         self._held[keys[where]] = np.where(thrown, -1, orders.utility_area).astype(np.int32)
 
-    def _note_stage(self) -> None:
-        """Keep the game second at which each round's stage began."""
-        stage = np.asarray(peek(self.batch.state, "stage"), np.int32)
-        self._stage_began = np.where(stage != self._last_stage, np.float32(self.time), self._stage_began)
-        self._last_stage = stage.copy()
+    def _stage_began(self) -> np.ndarray[Any, Any]:
+        """The game second at which each round's stage began."""
+        return (self._score()["score.stage_tick"] * TICK).astype(np.float32)
 
     def _give_due_orders(self) -> None:
         """Give the orders whose latency has passed."""
@@ -2380,50 +2370,6 @@ class Level2Env:
         """How many of the next `most` ticks are played before an order that waits out its latency is due."""
         due = min((side.pending[0][0] for side in self._sides.values() if side.pending), default=math.inf)
         return next((n for n in range(1, most) if due <= (self.batch.tick + n) * TICK + 1e-6), most)
-
-    def score_outcomes(
-        self,
-        alive: np.ndarray[Any, Any],
-        done: np.ndarray[Any, Any],
-        counter: np.ndarray[Any, Any] | None = None,
-        respawns: np.ndarray[Any, Any] | None = None,
-    ) -> None:
-        """Add the reward of what changed since `alive` (R x A), `done` (stages taken, R), `counter` (a
-        counterattack was on, R) and `respawns` (each agent's respawn count, R x A) were read. With `respawns`, an
-        agent a respawn put back on its feet in the same tick still counts as dead."""
-        state = self.batch.state
-        died = alive & ~peek(state, "alive")
-        if respawns is not None:
-            died = alive & (~peek(state, "alive") | (peek(state, "respawns") > respawns))
-        attackers = self.batch.team == self.attack_team
-        taken = died[:, ~attackers].sum(axis=1)
-        lost = died[:, attackers].sum(axis=1)
-        now = peek(state, "stages_done")
-        objectives = np.maximum(now - done, 0)
-        self._score_members(alive, died, objectives, attackers)
-        won = (now >= self._objectives) & (done < self._objectives) & (self._objectives > 0)
-        w = self.config.reward
-        kept = np.zeros(len(done), bool)
-        if counter is not None:
-            # A counterattack that ended without the defenders retaking the objective.
-            retaken = peek(self.batch.hook_state[self.batch.hooks.index(self.rules)], "outcome") == _RETAKEN
-            kept = counter & ~peek(state, "counterattack") & ~retaken
-        attack = w.objective * objectives + w.kept * kept + w.win * won + w.life * (taken - lost)
-        self._reward += np.stack([attack, -attack])
-
-    def _score_members(
-        self, alive: np.ndarray[Any, Any], died: np.ndarray[Any, Any], objectives: np.ndarray[Any, Any], attackers: Any
-    ) -> None:
-        """Add what each agent's own actions did since `alive` was read to the member credit."""
-        kills = np.asarray(peek(self.batch.hook_state[self._engage], "kills"), np.int64)
-        area, stage = self._before
-        # The agents of the zone that fell: those that were alive in it when the stage was still the active one.
-        in_zone = self._zones[stage[:, None], area] & alive & attackers[None, :]
-        self._credit[0] += kills - self._kills_seen
-        self._credit[1] += died
-        self._credit[2] += np.where((objectives > 0)[:, None], in_zone, False) * objectives[:, None]
-        self._kills_seen = kills
-        self._before = self._where_now()
 
     def group_credit(self, side: Side | None = None) -> np.ndarray[Any, Any]:
         """The reward of each group of `side` (the learner's by default) in the last step, R x `MAX_GROUPS`.
@@ -2524,9 +2470,6 @@ class Level2Env:
         arrays: dict[str, np.ndarray[Any, Any]] = {f"core.{k}": np.array(v) for k, v in batch.state.items()}
         for i, hook in enumerate(batch.hook_state):
             arrays.update({f"hook.{i}.{k}": np.array(v) for k, v in hook.items()})
-        arrays["env.kills_seen"] = self._kills_seen.copy()
-        arrays["env.before_area"], arrays["env.before_stage"] = (a.copy() for a in self._before)
-        arrays["env.last_stage"], arrays["env.stage_began"] = self._last_stage.copy(), self._stage_began.copy()
         arrays["env.kit_respawns"] = self._kit_respawns.copy()
         arrays |= self._saved_kits()
         sides: dict[str, Any] = {}
@@ -2626,9 +2569,6 @@ class Level2Env:
             batch.hook_state[i] = {k: saved_hook[k].astype(np.asarray(hook[k]).dtype).copy() for k in hook}
         batch.tick = int(meta["tick"])
         self._decisions = int(meta["decisions"])
-        self._kills_seen = arrays["env.kills_seen"].copy()
-        self._before = (arrays["env.before_area"].copy(), arrays["env.before_stage"].copy())
-        self._last_stage, self._stage_began = arrays["env.last_stage"].copy(), arrays["env.stage_began"].copy()
         self._kit_respawns = arrays["env.kit_respawns"].copy()
         self._load_kits(arrays)
         for name, side in self._sides.items():
