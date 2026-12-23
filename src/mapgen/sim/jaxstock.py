@@ -200,6 +200,17 @@ HEAD_ERROR: Final = 50.0
 HIP_RANGE: Final = 300.0
 STEADY: Final = ((500.0, 0.3), (3000.0, 0.75))
 POINT_BLANK: Final = 150.0
+# The bot fires while its view, the kick of its gun counted in, is near enough to the point it wants to aim at. That
+# point has the aim error in it (`GetTargetPosition` applies it). Near enough is the width of the target times
+# `TOLERANCE`, in units. A new enemy widens that (`CINSNextBot::GetAimToleranceBloat`, normal difficulty): up to
+# `BLOAT_SEEN` seconds of sight in all, from `BLOAT` times down to one over `BLOAT_FADE` seconds of sight or of a still
+# head, whichever is later, and only in part nearer than `BLOAT_RANGE`.
+TARGET_WIDTH: Final = 32.0
+TOLERANCE: Final = 2.0 / 3.0
+BLOAT: Final = 1.5
+BLOAT_SEEN: Final = 0.8
+BLOAT_FADE: Final = (0.4, 1.2)
+BLOAT_RANGE: Final = 700.0
 # The ranges of the attack delay. The game has a set for each class of gun; these are the assault rifle's.
 DESIRED_RANGE: Final = 1200.0
 MAX_RANGE: Final = 3600.0
@@ -264,6 +275,12 @@ AROUSAL_FIRE: Final = 0.5
 AROUSAL_COMBAT: Final = 0.25
 AROUSAL_FALLS: Final = 0.25
 AROUSAL_MIDDLE: Final = 5.0
+# A crouched bot that fights stands up for one tick every `RISE_EVERY` seconds, and its eye rises by `RISE` units
+# (measured on the game's held bots at 300 units). Near enough to the target its head then no longer counts as still.
+# The engine judges by one of its own ticks of `ENGINE_TICK` seconds.
+RISE_EVERY: Final = 2.11
+RISE: Final = 16.0
+ENGINE_TICK: Final = 1.0 / 64.0
 # What a bot does: nothing, guard a spawn point, look at a place, go round the hiding spots of the point in a
 # counterattack, fight, hold a hiding spot around the point.
 IDLE, GUARD, LOOK, RETAKE, COMBAT, HOLD = range(6)
@@ -469,15 +486,14 @@ class StockState(NamedTuple):
     drawn: Any  # len(STOCK_SETTINGS): where this round's settings lie between the ends of `StockParams`
     target: Any  # the enemy it aims at, -1 for none
     since: Any  # when it began to see that enemy without a break
-    steady: Any  # when its wait for the next burst began
-    burst: Any  # when its burst began, NaN outside one
-    burst_end: Any
+    burst_end: Any  # until when it holds its trigger, -inf before it first pressed it
     still: Any  # when its head last turned fast
     off: Any  # units: how far off its aim is now ...
     drift: Any  # ... and how fast that changes, in units a second ...
     renew_at: Any  # ... until this time
-    bearing: Any  # P x 2: the yaw and pitch in degrees to its target at the last call
+    bearing: Any  # P x 2: the yaw and pitch in degrees it last looked along (without a motor: to its target)
     posture: Any  # an index into `STANCES`: how it fights this target in place
+    rise_at: Any  # when it stands up for a tick again if it fights crouched
     look_at: Any  # P x 3: the place on the ground its head turns to while it sees no enemy
     look_until: Any  # when that look ends, -inf for none
     look_first: Any  # bool: only a look of the same rank ends it early, which a sound of footsteps is not
@@ -537,14 +553,13 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         drawn=jnp.zeros(len(STOCK_SETTINGS), jnp.float32),
         target=jnp.full(players, -1, jnp.int32),
         since=jnp.zeros(players, jnp.float32),
-        steady=jnp.zeros(players, jnp.float32),
-        burst=jnp.full(players, jnp.nan, jnp.float32),
-        burst_end=jnp.zeros(players, jnp.float32),
+        burst_end=jnp.full(players, -jnp.inf, jnp.float32),
         still=jnp.full(players, -jnp.inf, jnp.float32),
         off=jnp.zeros(players, jnp.float32),
         drift=jnp.zeros(players, jnp.float32),
         renew_at=jnp.full(players, -jnp.inf, jnp.float32),
         bearing=jnp.zeros((players, 2), jnp.float32),
+        rise_at=jnp.zeros(players, jnp.float32),
         posture=jnp.zeros(players, jnp.int32),
         look_at=jnp.zeros((players, 3), jnp.float32),
         look_until=jnp.full(players, -jnp.inf, jnp.float32),
@@ -908,17 +923,17 @@ def _aroused(
 
 
 def first_shot_delay(settings: StockSettings, distance: Any) -> Any:
-    """The seconds from the first sight of a target to when the bot may fire."""
+    """The attack delay: the seconds a target must be in sight before the bot may fire at it."""
     factor = jnp.select(
         [distance <= HIP_RANGE, distance <= DESIRED_RANGE, distance <= MAX_RANGE],
         [settings.delay_hip, settings.delay_desired, settings.delay_max],
         settings.delay_out,
     )
-    return settings.recognise + settings.attack_delay * factor
+    return settings.attack_delay * factor
 
 
 def steady_seconds(distance: Any) -> Any:
-    """The seconds the bot's head must be still before a burst at a target `distance` away."""
+    """The seconds the bot's head must be still to fire at a target `distance` away."""
     (near, short), (far, long) = STEADY
     share = jnp.clip((distance - near) / (far - near), 0.0, 1.0)
     return jnp.where(distance < POINT_BLANK, 0.0, short + (long - short) * share)
@@ -950,6 +965,16 @@ def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
     return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / away[..., None]))
 
 
+def aim_tolerance(distance: Any, seen_for: Any, steady_for: Any) -> Any:
+    """How many degrees the view of a bot that fires may be off the point it wants to aim at, `distance` away, after it
+    saw that target for `seen_for` seconds in all and held its head still for `steady_for`."""
+    by_sight, by_head = BLOAT_FADE
+    fresh = jnp.maximum(1.0 - seen_for / by_sight, 1.0 - steady_for / by_head)
+    fresh = jnp.where(seen_for <= BLOAT_SEEN, jnp.clip(fresh, 0.0, 1.0), 0.0)
+    bloat = 1.0 + (BLOAT - 1.0) * fresh * jnp.minimum(distance / BLOAT_RANGE, 1.0)
+    return jnp.degrees(jnp.arctan(TOLERANCE * TARGET_WIDTH * bloat / jnp.maximum(distance, 1.0)))
+
+
 def drawn_posture(distance: Any, draw: Any) -> Any:
     """The posture (an index into `STANCES`) in which a bot attacks a target `distance` away, by an even `draw`."""
     (near, first), (far, last) = POSTURES
@@ -970,8 +995,6 @@ class _Aim(NamedTuple):
 
     target: Any
     since: Any
-    steady: Any
-    burst: Any
     burst_end: Any
     still: Any
     off: Any
@@ -979,6 +1002,7 @@ class _Aim(NamedTuple):
     renew_at: Any
     bearing: Any
     posture: Any
+    rise_at: Any
 
 
 def bearings(line: Any) -> Any:
@@ -987,55 +1011,79 @@ def bearings(line: Any) -> Any:
     return jnp.degrees(jnp.stack([jnp.arctan2(line[:, 1], line[:, 0]), jnp.arctan2(line[:, 2], flat)], axis=1))
 
 
+def _apart(one: Any, other: Any) -> Any:
+    """The yaw and pitch in degrees from bearing `other` to `one`, the short way round."""
+    return (one - other + 180.0) % 360.0 - 180.0
+
+
 def _shoot(  # noqa: PLR0917 - the pieces of one call
-    now: Any,
+    obs: TeamObservations,
+    facts: StockFacts,
     state: StockState,
     settings: StockSettings,
     target: Any,
-    line: Any,
-    light: Any,
-    stance: Any,
-    body: Any,
     seen_for: Any,
     draws: Any,
-) -> tuple[Any, Any, _Aim]:
-    """Whether each bot fires at its `target` (-1 for none), and how many degrees its aim is off (P x 2, yaw and
-    pitch)."""
-    has = target >= 0
+) -> tuple[Any, Any, Any, _Aim]:
+    """Whether each bot fires at its `target` (-1 for none), whether it has recognised it, and how many degrees its aim
+    is off (P x 2, yaw and pitch)."""
+    now, has, who = obs.time, target >= 0, jnp.maximum(target, 0)
+    line = obs.positions[who] - obs.positions[obs.players]
+    stance, body = facts.agent_stance[who], facts.agent_body[who]
     new = has & (target != state.target)
     distance = jnp.linalg.norm(line, axis=1)
     since = jnp.where(new, now, state.since)
-    steady = jnp.where(new, now, state.steady)
-    burst = jnp.where(new | ~has, jnp.nan, state.burst)
-    # After a burst the bot waits as long again before the next.
-    ends = ~jnp.isnan(burst) & (now >= state.burst_end - _SLACK)
-    burst, steady = jnp.where(ends, jnp.nan, burst), jnp.where(ends, now, steady)
-    # A burst waits for a still head after the attack delay.
-    aimed = since + first_shot_delay(settings, distance)
-    ready = now - jnp.maximum(steady, aimed) >= steady_seconds(distance) - _SLACK
-    starts = has & ready & jnp.isnan(burst)
-    burst = jnp.where(starts, now, burst)
-    length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
-    burst_end = jnp.where(starts, now + length, state.burst_end)
-    fires = has & ~jnp.isnan(burst)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
     again = new | (has & (draws[:, 3] < -jnp.expm1(-POSTURE_AGAIN * passed)))
     posture = jnp.where(again, drawn_posture(distance, draws[:, 1]), state.posture)
-    bearing = bearings(line)
-    turned = jnp.abs((bearing - state.bearing + 180.0) % 360.0 - 180.0).max(axis=1)
-    fast = has & ~new & (turned > HEAD_STILL * passed + _SLACK)
-    still = jnp.where(new, -jnp.inf, jnp.where(fast, now, state.still))
-    # The bot turns to its target once it has recognised it, and its head is still after that turn. In the game's runs
-    # the first round left 0.93 s after the last fast turn (the median of 70 tries, quartiles 0.73 and 1.11).
-    wanted = aim_offset(settings, distance, light, seen_for, now - jnp.maximum(since + settings.recognise, still))
+    # The bot turns to its target once it has recognised it. That time runs from when it came to know of the target.
+    known = state.known_since[jnp.arange(has.shape[0]), who]
+    known_for = now - jnp.where(jnp.isnan(known), now, known)
+    aware = has & (known_for >= settings.recognise - _SLACK)
+    # What turns fast is the bot's view. A bot without a motor turns at once: its head counts as still from when it
+    # recognised its target, and after that unless the direction to the target changes fast.
+    straight = bearings(line)
+    look = jnp.full_like(straight, jnp.nan) if facts.view is None else facts.view
+    driven = ~jnp.isnan(look[:, 0])
+    bearing = jnp.where(driven[:, None], look, straight)
+    turned = jnp.abs(_apart(bearing, state.bearing)).max(axis=1)
+    fast = (driven | (has & ~new)) & (turned > HEAD_STILL * passed + _SLACK)
+    still = jnp.where(fast & ~jnp.isnan(state.time), now, state.still)
+    still = jnp.where(new & ~driven, now + jnp.maximum(settings.recognise - known_for, 0.0), still)
+    # Nobody knows when in a fight it first stands up: in the game's runs that came at any time of the period.
+    rise_at = jnp.where(new, now + RISE_EVERY * draws[:, 4], state.rise_at)
+    rises = has & (now >= rise_at - _SLACK)
+    rise_at = jnp.where(rises, now + RISE_EVERY, rise_at)
+    jolts = jnp.degrees(jnp.arctan(RISE / jnp.maximum(distance, 1.0))) > HEAD_STILL * ENGINE_TICK
+    still = jnp.where(rises & jolts & (facts.agent_stance[obs.players] == _CROUCH), now, still)
+    steady_for = jnp.maximum(now - still, 0.0)
+    wanted = aim_offset(settings, distance, facts.agent_light[who], seen_for, steady_for)
     off = jnp.where(new, wanted, state.off + state.drift * passed)
     renews = new | (now >= state.renew_at - _SLACK)
     drift = jnp.where(renews, (wanted - off) / settings.tracking, state.drift)
     renew_at = jnp.where(renews, now + settings.tracking * _between(HEAD_RENEWS, draws[:, 2]), state.renew_at)
-    aim = _Aim(target.astype(jnp.int32), since, steady, burst, burst_end, still, off, drift, renew_at, bearing, posture)
     # `line` leads to the target, and a body that faces the shooter points back along it.
     turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
-    return fires, aim_error(distance, stance, off, turn), aim
+    error = aim_error(distance, stance, off, turn)
+    # The game asks for all of this in one update: the attack delay is over, the head has been still for long enough and
+    # the view is near enough to where it wants to aim. Each such update presses the trigger again for a burst's time.
+    # A motor's view and the line it follows both lead from feet to feet, and the error counts from there.
+    # The point the bot wants to aim at has the aim error in it, so the lag of the head and the kick are what counts.
+    goal = aim_error(distance, stance, wanted, turn)
+    wide = jnp.where(driven[:, None], _apart(look, straight), error) - goal
+    kick = 0.0 if facts.aim_punch is None else facts.aim_punch
+    wide = jnp.hypot(wide[:, 0], wide[:, 1] + kick)
+    good = (
+        aware
+        & (now - since >= first_shot_delay(settings, distance) - _SLACK)
+        & (steady_for >= steady_seconds(distance) - _SLACK)
+        & (wide <= aim_tolerance(distance, seen_for, steady_for))
+    )
+    length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
+    burst_end = jnp.where(good, now + length, state.burst_end)
+    fires = aware & (now < burst_end - _SLACK)
+    aim = _Aim(target.astype(jnp.int32), since, burst_end, still, off, drift, renew_at, bearing, posture, rise_at)
+    return fires, aware, error, aim
 
 
 class _Rocket(NamedTuple):
@@ -1473,7 +1521,7 @@ def _stand_flashed(
         # A callout that has begun ends in its time.
         say_at=held(new.say_at, jnp.where(jnp.isinf(state.say_at), jnp.inf, new.say_at)),
         target=held(new.target, -1),
-        burst=held(new.burst, jnp.nan),
+        burst_end=held(new.burst_end, -jnp.inf),
         fired_at=held(new.fired_at, state.fired_at),
     )
     return orders, new
@@ -1495,6 +1543,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         target=jnp.where(again, -1, state.target),
         say_at=jnp.where(again, jnp.inf, state.say_at),
         look_after=jnp.where(again, -jnp.inf, state.look_after),
+        burst_end=jnp.where(again, -jnp.inf, state.burst_end),
         arousal=jnp.where(again, 0.0, state.arousal),
         fired_at=jnp.where(again, -jnp.inf, state.fired_at),
         was_alive=state.was_alive & ~again,
@@ -1605,19 +1654,17 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
 
     settled = (guards | holding) & there & (mode == state.mode)
     target = jnp.where(sees, nearest, -1)
-    who = jnp.arange(count), nearest
-    fires, error, aim = _shoot(
-        now,
+    fires, aware, error, aim = _shoot(
+        obs,
+        facts,
         state,
         settings,
         target,
-        obs.positions[nearest] - obs.positions[obs.players],
-        facts.agent_light[nearest],
-        facts.agent_stance[nearest],
-        facts.agent_body[nearest],
-        know.seen_for[who],
-        jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 2))], axis=1),
+        know.seen_for[jnp.arange(count), nearest],
+        jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 3))], axis=1),
     )
+    # Until it recognises an enemy it does not turn to them.
+    target = jnp.where(aware, target, -1)
     rockets, busy, rocket = _fire_rocket(obs, facts, state, foes, sees, threat)
     calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
     enemy_at = jnp.where(fights, know.where[jnp.arange(count), threat], -1)

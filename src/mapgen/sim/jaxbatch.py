@@ -4874,6 +4874,8 @@ class JaxPolicies:
             halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
             kit_class=core.get("kit_class", never)[players],
             gun_suppresses=self._gun_suppresses[core["gun_row"]] if "gun_row" in core else self._gun_suppresses,
+            view=core["view"][players] if "view" in core else None,
+            aim_punch=core["aim_punch"][players] if "aim_punch" in core else None,
             **self._dangers(core, players),
         )
 

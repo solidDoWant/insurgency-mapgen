@@ -1519,6 +1519,7 @@ def _rocket_run(
             sees_teammate=jnp.zeros((2, 2), bool),
             agent_light=jnp.ones(4),
             agent_stance=jnp.zeros(4, jnp.int32),
+            agent_body=jnp.full(4, jnp.nan),
             lit_time=jnp.full(2, -1.0),
             lit_user=jnp.full(2, -1, jnp.int32),
             kit_class=jnp.full(2, -1, jnp.int32),

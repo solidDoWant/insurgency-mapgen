@@ -747,6 +747,10 @@ class StockFacts(NamedTuple):
     # P: the move order that ends the player's walk where it stands: none (-1) for a player that a motor moves, which
     # else goes on to the centre of its area, and that area for any other player, which walks on with -1.
     halt: Any = None
+    # P x 2: the yaw and pitch in degrees each player looks along without the kick of its gun, NaN for a player that no
+    # motor turns; and P: the kick of its gun that its bullets follow, degrees up.
+    view: Any = None
+    aim_punch: Any = None
 
 
 class TeamObservations(NamedTuple):

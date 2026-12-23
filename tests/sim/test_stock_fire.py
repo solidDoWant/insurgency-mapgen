@@ -18,7 +18,7 @@ import pytest
 from mapgen.sim import jaxstock, level2env
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.jaxstock import StockState
+from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
@@ -48,6 +48,11 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
+# What a bot does not have when a try begins.
+FORGOTTEN = {
+    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at"),
+    *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
+}
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
 
@@ -92,10 +97,14 @@ def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _start_as_in_the_game(env: Level2Env, engagement: int) -> None:
-    """Excite the bots like the game's one, and give them their gun in hand as it had when it saw the attacker."""
+    """Let the try begin now: the bots know of nobody, are excited like the game's one, and have their gun in hand."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
-    level = f"state.{env.defend_team}.{StockState._fields.index('arousal')}"
-    team[level] = np.full_like(np.asarray(team[level]), AROUSAL)
+    # The first step of the commander lasted a second, in which the bots saw the attacker.
+    fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
+    for index, name in enumerate(StockState._fields):
+        if name in FORGOTTEN:
+            key = f"state.{env.defend_team}.{index}"
+            team[key] = np.broadcast_to(np.asarray(getattr(fresh, name)), np.shape(team[key])).copy()
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
     # The target turned to the bot and stood: its body stayed 45 degrees to the left of its view.
