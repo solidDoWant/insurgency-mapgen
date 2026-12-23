@@ -4758,8 +4758,8 @@ class JaxPolicies:
 
         The target rows come in blocks, one for each set of areas that stages have lost (`broken_areas`) and links
         that they have won (`opened_links`), the map's own walks first; within a block each movement class's rows are
-        padded to the bucket of the targets. Every table's areas are padded to their bucket; padded entries hold -1, no walk. Also
-        returned: the block's first row for each stage, the rows of a block and the first objective row."""
+        padded to the bucket of the targets. Every table's areas are padded to their bucket; padded entries hold -1, no
+        walk. Also returned: the block's first row for each stage, the rows of a block and the first objective row."""
         g = batch.geometry
         unknown = [t for t in self.targets if t not in g.index]
         if unknown:
