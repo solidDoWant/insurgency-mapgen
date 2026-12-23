@@ -2999,6 +2999,13 @@ def _shared_leaves() -> set[int]:
         return shared_ids() | {id(leaf) for tables in _map_tables.values() for leaf in jax.tree.leaves(tables)}
 
 
+@functools.partial(jax.jit, static_argnames=("count",))
+def _games(tree: Any, count: int) -> list[Any]:
+    """The first `count` games of what a group played, cut apart in one program: an index from the host would be a
+    copy to the device."""
+    return [jax.tree.map(functools.partial(lambda k, value: value[k], k), tree) for k in range(count)]
+
+
 class FramesTogether:
     """`JaxBatch.frames` of several batches in one compiled loop, for batches of one map that play side by side.
 
@@ -3098,13 +3105,12 @@ class FramesTogether:
             fn = _keep_step(key, jax.jit(self._loop(group, rows=False)))
 
         def run() -> list[Any]:
-            after, state, owns = fn(group.inputs, *args)
-            stacked, stacked_owns = _Stacked(state), [_Stacked(own) for own in owns]
-            for k, b in enumerate(self.batches):
-                b.state = _rows(stacked, k)
-                b.hook_state = list[State](_rows(own, k) for own in stacked_owns)
+            games = _games(fn(group.inputs, *args), len(self.batches))
+            for b, (_, state, owns) in zip(self.batches, games, strict=True):
+                b.state = DeviceState(state)
+                b.hook_state = list[State](DeviceState(own) for own in owns)
                 b.sight, b.mates_seen = None, None
-            return [after[k] for k in range(len(self.batches))]
+            return [after for after, _, _ in games]
 
         return run
 
