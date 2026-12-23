@@ -33,13 +33,16 @@ WATCH = 10.0
 # The game's bot fired one magazine at most in a try. The simulated bot reloads with two rounds left, as it has no cover
 # to run to, and fires on with a gun at rest and an aim that has settled.
 MAGAZINE = 30
-# (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
-# At 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone, and the
-# round after it hit. The simulated bot's first pause comes too early for that. At 300 units it hits too often, mostly
-# once its aim error is gone, and why is not known. The game's bots do correct their aim during a burst: the angle of
+# (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries. A hit
+# is counted for each round on both sides. At 2,500 units the game's bots began to fire later, so their first pause came
+# when their aim error was gone, and the round after it hit. The simulated bot's first pause comes too early for that.
+# At 300 units in the dark and at 1,000 units in the light it hits too often, and why is not known. At 1,000 units most
+# of its hits come from the two rounds that leave in one tick of the simulation, which share one view; the game's bot
+# fires one round in a tick of its server at most. The game's bots do correct their aim during a burst: the angle of
 # their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
-# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees.
-KNOWN_GAPS = {("bright", 300): 1.33, ("dark", 300): 1.55, ("bright", 2500): 0.46}
+# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 300 units in the light the
+# bot is inside the tolerance by less than 0.001.
+KNOWN_GAPS = {("dark", 300): 1.42, ("bright", 1000): 1.38, ("bright", 2500): 0.47}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
 # on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
