@@ -24,7 +24,7 @@ from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import agent_tables
 from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import STANCES
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -202,7 +202,8 @@ def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
     places = np.asarray(batch.state["positions"]).copy()
     magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
-    env.play(scripted_commander(env.sim_map), seconds=1 / 64)
+    # No commander: an attacker with an order walks, and is hit more often than the game's puppet, which stood still.
+    env.play(None, seconds=1 / 64)
     _start_as_in_the_game(env, engagement, magazine, looked_at)
     # A round of the second before is none of the try's.
     landed = np.asarray(batch.hook_state[engagement]["rounds_hit"])[:, 1].copy()
