@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pytest
 
-from mapgen.sim import level1heads, level1known
+from mapgen.sim import level1heads, level1known, thrown
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, FRAG, GONE_OFF
 from mapgen.sim.jaxbatch import as_held
@@ -175,6 +176,30 @@ def test_the_values_of_a_recognised_thing_tell_two_apart_and_an_unrecognised_one
     heavy = level1known.explosive_values(names, (4.0, 2.0), (500.0, 0.0), (150.0, 0.0))
     assert not np.array_equal(light[FRAG], heavy[FRAG])
     np.testing.assert_array_equal(light[C4], 0.0)
+
+
+def test_two_frags_of_one_kind_with_other_theater_entries_are_remembered_differently() -> None:
+    env = _env()
+    names = thrown.frag_names()
+    _own(env)["land_item"] = np.full(_own(env)["command_agent"].shape, -1, np.int32)
+    slots = _own(env)["command_agent"].shape[1] - env.batch.team.shape[0]
+    spots = []
+    for thrower, target, name in ((2, 0, "weapon_m67"), (3, 1, "weapon_m26a2")):
+        spots.append(np.asarray(_throw(env, thrower=thrower, target=target, fuse_left=4000)))
+        _own(env)["land_item"][:, slots + thrower] = names.index(name)
+    now = int(env.batch.tick)
+    read = []
+    for bot, spot in enumerate(spots):
+        _facing(env, bot, spot, area=bot)
+    obs = _at(env, now)
+    for bot in range(len(spots)):
+        rows = [r for r in _rows(obs, bot) if np.linalg.norm(r["position"]) < 150.0]
+        read.append(dict(zip(level1known.VALUES, rows[0]["values"], strict=True)))
+    m67, m26a2 = read
+    assert (m67["contact"], m26a2["contact"]) == (0.0, 1.0)
+    assert m67["fuse"] == pytest.approx(thrown.frag("weapon_m67").fuse / 5.0, abs=1e-3)
+    assert m26a2["fuse"] == 0.0
+    assert m67["radius"] == m26a2["radius"] == pytest.approx(0.75)
 
 
 def _put(env: Level1Env, items: list[tuple[int, Any, int]]) -> None:

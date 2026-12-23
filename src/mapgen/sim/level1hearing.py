@@ -42,7 +42,7 @@ CHARGE_LOOK_STREAM: Final = 0x10_0013
 OWN_KEYS: Final = (
     *("command_kind", "command_state", "command_agent", "command_target", "command_tick", "blast_tick"),
     *("land_release", "land_air", "land_point", "local", "drop_tick", "drop_at", "drop_area"),
-    *("launch_origin", "launch_point", "launch_armed", "charge_state", "charge_at", "charge_area"),
+    *("launch_origin", "launch_point", "launch_armed", "charge_state", "charge_at", "charge_area", "land_item"),
 )
 CORE_KEYS: Final = ("alive", "positions", "area_index", "reloading", "breaking_taken", *deafness.KEYS)
 
@@ -318,22 +318,29 @@ def _lying_world(
 ) -> dict[str, Any]:
     """Everything that lies somewhere, as columns of one kind (`mapgen.sim.level1known`): the thrown grenades that
     have landed (`world`), the launcher duds, the charges and the dropped grenades."""
-    blocks = [(world["where"], world["target"], world["kind"], world["live"])]
+
+    def plain(where: Any, area: Any, kind: Any, there: Any) -> tuple[Any, ...]:
+        return where, area, kind, there, jnp.full(kind.shape, -1, jnp.int32)
+
+    thrown = plain(world["where"], world["target"], world["kind"], world["live"])
+    # A thrown frag keeps the item it was thrown as; the other things have only their kind.
+    blocks = [(*thrown[:4], own["land_item"]) if "land_item" in own else thrown]
     if rules.launcher is not None:
         events = round_events(rules, own, tick)
         dud = events["impact_live"] & ~own["launch_armed"]
-        blocks.append((events["impact_where"], own["command_target"], own["command_kind"], dud))
+        blocks.append(plain(events["impact_where"], own["command_target"], own["command_kind"], dud))
     if rules.charges:
         charges = charge_world(own, tick)
-        blocks.append((charges["where"], charges["target"], charges["kind"], charges["live"]))
+        blocks.append(plain(charges["where"], charges["target"], charges["kind"], charges["live"]))
     if items is not None:
-        blocks.append((items["pos"], items["area"], items["grenade_kind"], items["kind"] == GRENADE_ITEM))
-    where, area, kind, there = (jnp.concatenate(field, axis=1) for field in zip(*blocks, strict=True))
+        blocks.append(plain(items["pos"], items["area"], items["grenade_kind"], items["kind"] == GRENADE_ITEM))
+    where, area, kind, there, item = (jnp.concatenate(field, axis=1) for field in zip(*blocks, strict=True))
     return {
         "where": where.astype(jnp.float32),
         "area": area.astype(jnp.int32),
         "kind": kind.astype(jnp.int32),
         "there": there,
+        "item": item.astype(jnp.int32),
     }
 
 

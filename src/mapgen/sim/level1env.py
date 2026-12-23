@@ -71,6 +71,7 @@ from mapgen.sim import (
     level1watch,
     stepperception,
     theater_values,
+    thrown,
     weaponlights,
 )
 from mapgen.sim import grenadeperception as grenades
@@ -2760,6 +2761,9 @@ class Level1Env:
         windows = None
         if table is not None:
             windows = (table.centre[0], table.window[0] & table.glass[0], table.health[0])
+        count = len(thrown.frag_names())
+        # The values of an item do not depend on the kind asked with it (`JaxExplosives.item_values`).
+        frags = hook.item_values(np.zeros(count, np.int32), np.arange(count))
         stays = np.rint(RECENT_SECONDS * np.broadcast_to(self._habit("fire_memory"), (agents,)) / TICK)
         return level1hearing.Tables(
             hook._sight,
@@ -2770,7 +2774,7 @@ class Level1Env:
             windows,
             jnp.asarray(np.broadcast_to(self._habit("place_error"), (agents,)), jnp.float32),
             jnp.asarray(stays, jnp.int32),
-            jnp.asarray(level1known.explosive_values(hook.kinds, hook.fuse, hook.radius, hook.damage)),
+            jnp.asarray(level1known.explosive_values(hook.kinds, hook.fuse, hook.radius, hook.damage, frags)),
         )
 
     def _hear(self) -> Any:
