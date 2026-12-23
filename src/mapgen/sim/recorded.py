@@ -51,6 +51,10 @@ NOT_APPLIED: Final = (
 )
 
 
+# Cvars of `server_settings.GAME_FIELDS` that the recordings don't hold: a comparison plays the game's default and says so.
+NOT_RECORDED: Final = ("mp_spawnprotectontime",)
+
+
 class RecordedSettingsError(ValueError):
     """A recording's settings can't be played as they are."""
 
@@ -61,7 +65,7 @@ class Recorded:
 
     stock: tuple[tuple[str, float], ...]  # every setting of `jaxstock.STOCK_SETTINGS`, for `stock_settings`
     game: GameSettings
-    not_applied: tuple[tuple[str, str], ...]  # cvar and recorded value
+    not_applied: tuple[tuple[str, str], ...]  # cvar and recorded value, or "not recorded"
 
 
 def _number(cvars: Mapping[str, str], name: str) -> float:
@@ -80,7 +84,9 @@ def _stock(cvars: Mapping[str, str]) -> tuple[tuple[str, float], ...]:
 
 
 def _game(cvars: Mapping[str, str]) -> GameSettings:
-    missing = sorted(n for n in server_settings.GAME_FIELDS if n.startswith("mp_") and n not in cvars)
+    missing = sorted(
+        n for n in server_settings.GAME_FIELDS if n.startswith("mp_") and n not in NOT_RECORDED and n not in cvars
+    )
     if missing:
         raise RecordedSettingsError(f"the recording has no {', '.join(missing)}")
     fields = server_settings.ServerSettings(cvars, {}, "", "", {}).game_fields()
@@ -109,4 +115,6 @@ def recorded(cvars: Mapping[str, str]) -> Recorded:
     )
     if unapplied:
         raise RecordedSettingsError(f"the comparison does not apply the recording's {', '.join(unapplied)}")
-    return Recorded(_stock(cvars), _game(cvars), tuple((n, cvars[n]) for n in NOT_APPLIED if n in cvars))
+    open_ = [(n, cvars[n]) for n in NOT_APPLIED if n in cvars]
+    open_ += [(n, "not recorded") for n in NOT_RECORDED if n not in cvars]
+    return Recorded(_stock(cvars), _game(cvars), tuple(open_))

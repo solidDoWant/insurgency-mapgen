@@ -6,7 +6,7 @@ import pytest
 
 from mapgen.sim import jaxstock, server_settings
 from mapgen.sim.jaxstock import STOCK_CVARS, fit_inputs, stock_params
-from mapgen.sim.recorded import HELD, NOT_APPLIED, RecordedSettingsError, recorded
+from mapgen.sim.recorded import HELD, NOT_APPLIED, NOT_RECORDED, RecordedSettingsError, recorded
 from mapgen.sim.settings import GameSettings
 
 BLOCKED = "ins_bot_radio_range_blocked_fraction"
@@ -67,6 +67,13 @@ def test_every_bot_setting_of_the_server_is_applied_held_or_named_as_left_open()
     cvars = _cvars() | {n: server.get(n, "1") for n in names - set(_cvars())}
     assert dict(recorded(cvars).not_applied) == {n: cvars[n] for n in NOT_APPLIED}
     assert len(recorded(cvars).stock) == len(STOCK_CVARS)
+
+
+def test_a_setting_that_recordings_dont_hold_is_named_as_left_open() -> None:
+    cvars = {n: v for n, v in _cvars().items() if n not in NOT_RECORDED}
+    got = recorded(cvars)
+    assert dict(got.not_applied) == dict.fromkeys(NOT_RECORDED, "not recorded")
+    assert got.game.spawn_protect_time == GameSettings().spawn_protect_time
 
 
 def test_a_part_of_a_set_of_stock_settings_is_refused() -> None:
