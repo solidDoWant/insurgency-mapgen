@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import State
 
 # The stream of the jitter of synced arrivals, apart from the other draws of the level-2 environment.
-JITTER_STREAM: Final = 3
+JITTER_STREAM: Final = 15
 # A slot of the queue without orders.
 FREE: Final = -1
 

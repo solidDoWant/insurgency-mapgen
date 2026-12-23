@@ -526,6 +526,7 @@ DROP_REACH: Final = 64.0
 # of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
 ITEM_LOOK_STREAM: Final = 0x10_0011
 CLOCK_STREAM: Final = 0x10_0014
+LOW_START_STREAM: Final = 13  # who starts a round low
 
 
 def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
@@ -2078,7 +2079,7 @@ class Level1Env:
             self.batch.state["blast_from"] = np.full((*shape, 3), np.nan, np.float32)
             self.batch.state["blast_hit_tick"] = np.full(shape, -1, np.int32)
         if config.supply:
-            self._start_low(np.random.default_rng(np.random.SeedSequence([seed, 11])))
+            self._start_low(np.random.default_rng(np.random.SeedSequence([seed, LOW_START_STREAM])))
         if play_seed is not None:
             self.batch.rekey(round_keys(play_seed, first_round, config.rounds))
             self.seed = play_seed
