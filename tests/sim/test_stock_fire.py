@@ -54,9 +54,9 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
-# Where the head of the game's bot was when a try began: units along its line to the attacker, negative behind it, and in
-# how many of the tries that count. The bot was moved between two tries, and its head was still on the target of the try
-# before. So this follows from the order of the tries and the places in their logs, not from the hits.
+# Where the head of the game's bot was when a try began: units along its line to the attacker, negative behind it, and
+# in how many of the tries that count. The bot was moved between two tries, and its head was still on the target of the
+# try before. So this follows from the order of the tries and the places in their logs, not from the hits.
 LOOKED_AT = {
     ("bright", 300): {-4916.0: 20, 350.0: 2, 5516.0: 15},
     ("bright", 1000): {-4216.0: 13, 1000.0: 40},
@@ -137,7 +137,9 @@ def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_loop_cache()
 
 
-def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[float, int]) -> None:
+def _start_as_in_the_game(
+    env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[float, int]
+) -> None:
     """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on a point as
     many units ahead as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
     full one."""

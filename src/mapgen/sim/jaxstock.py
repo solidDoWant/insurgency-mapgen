@@ -1740,16 +1740,22 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     area = jnp.where(lost, -1, area)
 
     settled = (guards | holding) & there & (mode == state.mode)
-    target = jnp.where(sees, nearest, -1)
+    # Its head follows a target that it recognised until something else turns it, also while it looks the other way: on
+    # the way from an old point to a new target the enemy leaves its view.
+    mine, old = jnp.arange(count), jnp.maximum(state.target, 0)
+    follows = live & ~sees & state.aware & (state.target >= 0) & foes[old] & facts.agent_open[mine, old]
+    follows &= now - know.last_seen < KEEPS_AIM - _SLACK
+    target = jnp.where(sees, nearest, jnp.where(follows, state.target, -1))
     fires, aware, error, aim, head_at = _shoot(
         obs,
         facts,
         state,
         settings,
         target,
-        know.seen_for[jnp.arange(count), nearest],
+        know.seen_for[mine, jnp.maximum(target, 0)],
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 3))], axis=1),
     )
+    fires &= sees
     look = look._replace(look_at=jnp.where(aware[:, None], head_at, look.look_at))
     # Until it recognises an enemy it does not turn to them.
     target = jnp.where(aware, target, -1)
@@ -1812,7 +1818,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     fights_in = attack_stance(jnp.where(calm, aim.posture, 0), area, obs.nav_area)
     orders = TeamOrders(
         move_area=jnp.where(live, goal, -1).astype(jnp.int32),
-        stance=jnp.where(live, jnp.where(sees, fights_in, (settled & ~flees) * _CROUCH), 0).astype(jnp.int32),
+        stance=jnp.where(live, jnp.where(sees | follows, fights_in, (settled & ~flees) * _CROUCH), 0).astype(jnp.int32),
         aim_agent=target.astype(jnp.int32),
         fire=fires,
         reload=reload,
@@ -1820,7 +1826,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         aim_error=error,
         aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),
         look=jnp.concatenate(
-            [(live & ~sees & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1
+            [(live & ~sees & ~follows & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1
         ),
         throw_kind=throw_kind,
         throw_area=throw_area,
