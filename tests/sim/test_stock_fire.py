@@ -33,8 +33,8 @@ WATCH = 10.0
 # to run to, and fires on with a gun at rest and an aim that has settled.
 MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
-# The game's bots of these cells began to fire later, as they first turned their head away, and by then their aim error
-# was gone. The simulated bot looks at its target from the start.
+# The game's bots began to fire later in these cells, so their first pause came when their aim error was gone, and the
+# round after it hit. The simulated bot's first pause comes too early for that.
 KNOWN_GAPS = {("bright", 1000): 0.41, ("bright", 2500): 0.05, ("dark", 1000): 0.0}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
