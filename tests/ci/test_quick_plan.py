@@ -37,11 +37,9 @@ def test_every_gated_stage_of_a_quick_run_is_in_the_plan() -> None:
     }
 
 
-def test_the_parity_tests_have_quick_stages_of_their_own_that_start_first() -> None:
-    groups = sg.shard()
+def test_a_stage_plays_its_parity_tests_first() -> None:
     parity = {f for f in sg.quick() if f.startswith(sg.PARITY)}
-    assert {f for files in groups[: sg.PARITY_GROUPS] for f in files} == parity != set()
-    weights = {n: qp.planned_mib(n) * qp.gate_seconds(n) for n in ("unit", *(f"sim-{i}" for i in range(2, 6)))}
-    weights["sim"] = qp.planned_mib("sim") * qp.gate_seconds("sim")
-    first = {"sim", *(f"sim-{i}" for i in range(2, sg.PARITY_GROUPS + 1))}
-    assert min(weights[n] for n in first) > max(weights[n] for n in set(weights) - first)
+    assert parity
+    for files in sg.shard()[: sg.QUICK_GROUPS]:
+        first = [f in parity for f in files]
+        assert first == sorted(first, reverse=True)

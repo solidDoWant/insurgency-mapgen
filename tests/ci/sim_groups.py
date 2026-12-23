@@ -12,9 +12,9 @@ are placed longest first on the group with the least time so far, by the seconds
 with no time there come after those, by the number of test functions times a per-test estimate. No group may plan
 more than MAX_GROUP_SECONDS, under half of the 1,800 s hang guard of its stage in ci.yaml.
 
-The first QUICK_GROUPS groups hold the files of tests/ci/quick_tests.txt and nothing else, the first PARITY_GROUPS of
-them the parity tests: every push to master runs them. The other groups, the slow and pipeline groups and `perf` run in
-parts, about once a day each (tests/ci/sim_due.py).
+The first QUICK_GROUPS groups hold the files of tests/ci/quick_tests.txt and nothing else: every push to master runs
+them. The other groups, the slow and pipeline groups and `perf` run in parts, about once a day each
+(tests/ci/sim_due.py).
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
@@ -29,13 +29,11 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 57
+GROUPS = 62
 # `sim` to `sim-5`: the groups that every push to master runs. Three stages fit the pod at once, so with `unit` these
 # play in two rounds of about the same length.
 QUICK_GROUPS = 5
-# The first of them hold the parity tests and nothing else, and start before the others (scripts/ci/memory-gate.sh):
-# whether the three levels play the same rules is the most important answer of a run.
-PARITY_GROUPS = 4
+# Each stage plays its parity tests first: whether the three levels play the same rules is the most important answer.
 PARITY = "tests/sim/test_parity_"
 # Files outside tests/sim that play the simulator, so they run in the sim stages and not in `unit`.
 EXTRA_FILES = (
@@ -116,7 +114,7 @@ def cost(root: Path, path: str, table: dict[str, float]) -> float:
 
 
 def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
-    """The files of each group, group 1 first; each group's files are sorted by path."""
+    """The files of each group, group 1 first; each group's files are sorted by path, parity first."""
     pinned = pinned_files((root / "Makefile").read_text())
     table_file = root / "tests" / "ci" / "file_seconds.json"
     table = {k: float(v) for k, v in json.loads(table_file.read_text()).items()} if table_file.is_file() else {}
@@ -129,16 +127,11 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
     bins: list[list[str]] = [[] for _ in range(groups)]
     # Files with a measured time go first, so a new file joins the groups without moving any of them.
     for f in sorted(files, key=lambda f: (f not in table, -costs[f], f)):
-        if f not in every_push:
-            choice = range(split, groups)
-        elif split == QUICK_GROUPS:
-            choice = range(PARITY_GROUPS) if f.startswith(PARITY) else range(PARITY_GROUPS, split)
-        else:
-            choice = range(split)
+        choice = range(split) if f in every_push else range(split, groups)
         i = min(choice, key=lambda g: (loads[g], g))
         loads[i] += costs[f]
         bins[i].append(f)
-    return [sorted(b) for b in bins]
+    return [sorted(b, key=lambda f: (not f.startswith(PARITY), f)) for b in bins]
 
 
 def shard_at(commit: str, root: Path = ROOT) -> list[list[str]]:
