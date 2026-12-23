@@ -24,6 +24,8 @@ from mapgen.sim.jaxbatch import peek
 SOUND_KINDS: Final = ("fire", "pass", "step")
 # The areas a commander hears of at once.
 SOUND_SLOTS: Final = 16
+# The entries of the hook state with the loudest areas of a team (`Sounds`), each as `NAME.TEAM`.
+LOUDEST: Final = ("loud_place", "loud_amount")
 # The stream of the loss draws, apart from the other draws of the level-2 environment.
 _DROP_STREAM: Final = 9
 
@@ -48,32 +50,26 @@ def loudest(amounts: Any, centers: Any) -> Sounds:
     return Sounds(pad(place), pad(amount))
 
 
-class AllAreas(NamedTuple):
-    """What a team hears in every area, before `loudest` picks from it."""
-
-    kinds: tuple[np.ndarray[Any, Any] | None, ...]  # for each of `SOUND_KINDS` R x areas, or None for a kind not kept
-    centers: Any  # areas x 3
-
-    def loudest(self) -> Sounds:
-        some = next(k for k in self.kinds if k is not None)
-        amounts = np.stack([np.zeros_like(some) if k is None else k for k in self.kinds], axis=-1)
-        return loudest(jnp.asarray(amounts, jnp.float32), jnp.asarray(self.centers, jnp.float32))
+def all_kinds(heard: Mapping[str, Any], team: int) -> Any:
+    """What `team` hears in every area (... x areas x kinds), from the entries `area_KIND.TEAM`; 0 for a kind that is
+    not kept."""
+    kinds = [heard.get(f"area_{kind}.{team}") for kind in SOUND_KINDS]
+    some = next(k for k in kinds if k is not None)
+    return jnp.stack([jnp.zeros_like(some) if k is None else k for k in kinds], axis=-1)
 
 
-def team_sounds(hook: Mapping[str, Any], team: int, centers: Any) -> AllAreas:
-    """What the bots of `team` hear now, copied from the hook state of `JaxPolicies`. It picks no areas yet: that takes
-    much longer than the copy, and a commander asks for one tick of each decision only."""
-    names = [f"area_{kind}.{team}" for kind in SOUND_KINDS]
-    return AllAreas(tuple(np.array(peek(hook, n), np.float32) if n in hook else None for n in names), centers)
+def team_sounds(hook: Mapping[str, Any], team: int) -> Sounds:
+    """The loudest areas of `team` now, copied from the hook state of `JaxPolicies`, which picks them in every tick."""
+    return Sounds(*(np.array(peek(hook, f"{name}.{team}"), np.float32) for name in LOUDEST))
 
 
 @dataclass
 class SoundReports:
     """What one side's bots heard at each recent tick, oldest first."""
 
-    heard: list[tuple[float, Sounds | AllAreas]] = field(default_factory=list)
+    heard: list[tuple[float, Sounds]] = field(default_factory=list)
 
-    def record(self, now: float, sounds: Sounds | AllAreas, horizon: float) -> None:
+    def record(self, now: float, sounds: Sounds, horizon: float) -> None:
         """Add what is heard `now`, and drop what is older than `horizon` but for the newest of it."""
         self.heard.append((now, sounds))
         while len(self.heard) > 1 and self.heard[1][0] <= horizon:
@@ -84,26 +80,18 @@ class SoundReports:
         drawn from `entropy`; nothing before the first of it."""
         at = next((i for i, (t, _) in reversed([*enumerate(self.heard)]) if t <= now - delay + 1e-6), None)
         if at is None:
-            return Sounds(*(jnp.zeros_like(a) for a in self._picked(0)))
-        old = self._picked(at)
+            return Sounds(*(jnp.zeros_like(a) for a in self.heard[0][1]))
+        old = Sounds(*map(jnp.asarray, self.heard[at][1]))
         if drop <= 0.0:
             return old
         rng = np.random.default_rng(np.random.SeedSequence([*entropy, _DROP_STREAM]))
         kept = jnp.asarray(rng.random(old.place.shape[:2]) >= drop)[..., None]
         return Sounds(*(jnp.where(kept, a, 0.0) for a in old))
 
-    def _picked(self, i: int) -> Sounds:
-        """The loudest areas of entry `i`, picked at most once."""
-        now, sounds = self.heard[i]
-        if isinstance(sounds, AllAreas):
-            sounds = sounds.loudest()
-            self.heard[i] = (now, sounds)
-        return sounds
-
     def save(self, arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> list[float]:
         """Write the arrays under `prefix`, and return their times for `load`."""
-        for i in range(len(self.heard)):
-            arrays.update({f"{prefix}.{i}.{name}": np.asarray(a) for name, a in self._picked(i)._asdict().items()})
+        for i, (_, sounds) in enumerate(self.heard):
+            arrays.update({f"{prefix}.{i}.{name}": np.asarray(a) for name, a in sounds._asdict().items()})
         return [t for t, _ in self.heard]
 
     def load(self, arrays: Mapping[str, np.ndarray[Any, Any]], prefix: str, times: list[float]) -> None:
@@ -113,4 +101,4 @@ class SoundReports:
         ]
 
 
-__all__ = ["SOUND_KINDS", "SOUND_SLOTS", "AllAreas", "SoundReports", "Sounds", "loudest", "team_sounds"]
+__all__ = ["LOUDEST", "SOUND_KINDS", "SOUND_SLOTS", "SoundReports", "Sounds", "all_kinds", "loudest", "team_sounds"]

@@ -12,7 +12,7 @@ import pytest
 from mapgen.sim import fingerprint
 from mapgen.sim.fireperception import nearest_area
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
-from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS, SoundReports, loudest, team_sounds
+from mapgen.sim.soundreport import LOUDEST, SOUND_KINDS, SOUND_SLOTS, SoundReports, all_kinds, loudest, team_sounds
 from tests.sim.test_level2_sightings import CONFIG, _env, _sim
 
 FIRE = SOUND_KINDS.index("fire")
@@ -71,9 +71,26 @@ def test_the_loudest_areas_come_first_and_a_small_map_leaves_slots_empty() -> No
 
 def test_a_kind_of_sound_counts_as_soon_as_the_hook_keeps_it() -> None:
     fire, steps = np.asarray([[1.0, 0.0]], np.float32), np.asarray([[0.0, 0.2]], np.float32)
-    heard = team_sounds({"area_fire.2": fire, "area_step.2": steps}, 2, np.zeros((2, 3))).loudest()
+    heard = loudest(all_kinds({"area_fire.2": fire, "area_step.2": steps}, 2), jnp.zeros((2, 3)))
     amount = np.asarray(heard.amount)[0]
     np.testing.assert_allclose(amount[:2], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.2]])
+
+
+def test_the_state_holds_the_loudest_areas_of_every_tick_and_the_host_reads_nothing_larger() -> None:
+    env = _env(report_delay=1.0, report_drop=0.0)
+    _put(env, env.attack_team, 3, 5.0)
+    _put(env, env.defend_team, 1, 9.0)
+    for _ in range(3):
+        env.tick()
+        for team in (env.attack_team, env.defend_team):
+            hook = _hook(env)
+            wanted = loudest(all_kinds(hook, team), jnp.asarray(env.batch.geometry.centers, jnp.float32))
+            assert np.asarray(wanted.amount).any()
+            for one, other in zip(team_sounds(hook, team), wanted, strict=True):
+                assert one.tobytes() == np.asarray(other).tobytes()
+    read = env.batch._read[1][0]
+    assert {f"{name}.{env.attack_team}" for name in LOUDEST} <= set(read)
+    assert not [name for name in read if name.startswith("area_")]
 
 
 def test_the_nearest_area_is_the_first_of_equally_near_ones_and_none_for_no_point() -> None:
@@ -86,7 +103,7 @@ def test_the_reports_are_the_same_after_a_save_and_a_load() -> None:
     first, second = SoundReports(), SoundReports()
     for now in (0.0, 1.0):
         fire = {"area_fire.2": np.asarray([[1.0, 4.0 * (now + 1.0)]], np.float32)}
-        first.record(now, team_sounds(fire, 2, np.arange(6.0).reshape(2, 3)), 0.0)
+        first.record(now, loudest(all_kinds(fire, 2), jnp.arange(6.0).reshape(2, 3)), 0.0)
     arrays: dict[str, np.ndarray[Any, Any]] = {}
     times = first.save(arrays, "sounds")
     second.load(arrays, "sounds", times)

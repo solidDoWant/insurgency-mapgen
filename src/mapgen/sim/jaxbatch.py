@@ -5460,7 +5460,20 @@ class JaxPolicies:
         empty = np.asarray(fireperception.empty_area_fire(len(batch.geometry.ids)))
         kinds = [_AREA_FIRE, _AREA_PASS] + ([_AREA_STEP] if self.footsteps else [])
         names = [f"{kind}{team}" for kind in kinds for team in self._players]
-        return {name: np.broadcast_to(empty, (rounds, *empty.shape)).copy() for name in names}
+        heard = {name: np.broadcast_to(empty, (rounds, *empty.shape)).copy() for name in names}
+        return heard | {
+            f"{name}.{team}": np.zeros((rounds, *np.shape(value)), np.float32)
+            for team in self._players
+            for name, value in self._loudest_areas({n: v[0] for n, v in heard.items()}, team).items()
+        }
+
+    def _loudest_areas(self, heard: Mapping[str, Any], team: int) -> State:
+        """The loudest of the areas in which `team` heard something (one round of `mapgen.sim.soundreport.loudest`). The
+        host reads these few numbers every tick, and not every area of the map."""
+        from mapgen.sim import soundreport  # noqa: PLC0415 - it imports this module
+
+        sounds = soundreport.loudest(soundreport.all_kinds(heard, team)[None], self._area_centers)
+        return {name: value[0] for name, value in zip(soundreport.LOUDEST, sounds, strict=True)}
 
     def _mates_state(self, batch: JaxBatch, rounds: int) -> State:
         """Each team's empty buffers of seen teammate hits; none where teammates under fire are not observed."""
@@ -6192,6 +6205,8 @@ class JaxPolicies:
                 out[name] = fireperception.observe_area_fire(
                     own[name], dt=jnp.float32(TICK), areas=areas, adds=_STEP_AMOUNT
                 )
+        for team in self._players:
+            out |= {f"{name}.{team}": value for name, value in self._loudest_areas(out, team).items()}
         return out
 
     def _watch_mates(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:

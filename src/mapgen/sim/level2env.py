@@ -165,7 +165,7 @@ from mapgen.sim.sidebyside import Playing, play_alone
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
-from mapgen.sim.soundreport import SOUND_KINDS, SoundReports, Sounds, team_sounds
+from mapgen.sim.soundreport import LOUDEST, SoundReports, Sounds, team_sounds
 from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.throwcache import saved_tables
 from mapgen.sim.utilityorder import ordered_item_went_off
@@ -1485,7 +1485,7 @@ class Level2Env:
         }
         if self.config.recent_fire:
             heard = [side.team for side in self._sides.values() if side.commanded]
-            hooks[0] += tuple(f"area_{kind}.{team}" for team in heard for kind in SOUND_KINDS)
+            hooks[0] += tuple(f"{name}.{team}" for team in heard for name in LOUDEST)
         hooks |= {i: EXPLOSIVES_READ for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives)}
         if self.level1 is None:
             self.batch.read_each_tick(CORE_READ, hooks)
@@ -1524,7 +1524,7 @@ class Level2Env:
                 side.snapshots.pop(0)
             if self.config.recent_fire:
                 side.sounds = side.sounds or SoundReports()
-                heard = team_sounds(self._sound_state(side.team), side.team, self.batch.geometry.centers)
+                heard = team_sounds(self._sound_state(side.team), side.team)
                 side.sounds.record(self.time, heard, horizon)
         self._send_kit_reports()
 
