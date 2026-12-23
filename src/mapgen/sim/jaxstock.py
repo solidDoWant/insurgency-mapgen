@@ -1847,7 +1847,12 @@ def _call_out(state: StockState, now: Any, live: Any, seen: Any, some: Any) -> t
 
 def _learn(  # noqa: PLR0917 - the pieces of one call
     tables: StockTables,
-    obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, foes: Any, live: Any
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    settings: StockSettings,
+    foes: Any,
+    live: Any,
 ) -> _Knowledge:
     now, agents = obs.time, obs.positions.shape[0]
     away = jnp.sqrt(obs.squared_distance)
@@ -1863,12 +1868,12 @@ def _learn(  # noqa: PLR0917 - the pieces of one call
     speaks = live & (now >= state.say_at - _SLACK)
     learns, named = _told(facts, state, settings, away[:, obs.players], speaks)
     learns = learns & live[:, None] & foes[None, :]
-    # The steps of an enemy are news for a bot that knows one and does not fire, and a shot it hears for one that sees an
-    # enemy or whose area could see the shooter's. A hit is news from any distance.
+    # The steps of an enemy are news for a bot that knows one and does not fire, and a shot it hears for one that sees
+    # an enemy or whose area could see the shooter's. A hit is news from any distance.
     shots, steps = _sounds(obs, facts, state, settings, foes)
     steps &= (~jnp.isneginf(known_at).all(axis=1) & ~(facts.shot_time[obs.players] > state.time))[:, None]
     open_to = _bit(tables.sees, _row(tables, obs.nav_area)[:, None], _row(tables, facts.agent_area)[None, :])
-    shots &= seen.any(axis=1)[:, None] | open_to
+    shots &= seen.any(axis=1)[:, None] | open_to | (obs.nav_area[:, None] == facts.agent_area[None, :])
     news = (_struck(obs, facts, state, foes, live) | steps | shots) & live[:, None] & foes[None, :]
     where = jnp.where(learns & (named >= 0)[None, :], named[None, :], state.where)
     where = jnp.where(seen | news, facts.agent_area[None, :], where)
