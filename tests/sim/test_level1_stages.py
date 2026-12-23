@@ -18,6 +18,7 @@ _BASE = Features(
     loadout_variety=False,
     doors=DoorFeatures(doors=True, glass_blocks=True),
     climbs=ClimbFeatures(ladders=True, surfaces=True),
+    slide=True,
 )
 
 

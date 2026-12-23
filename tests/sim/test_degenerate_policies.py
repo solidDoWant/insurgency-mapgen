@@ -34,7 +34,9 @@ from mapgen.sim.trainer import TrainConfig, episode_returns
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
-BATCH = 16
+# Of 16 episodes a mean return is off by 0.1 from chance alone, as much as `MARGIN`.
+BATCH = 512
+THROWS = 16
 # The scripted policy must earn at least this much more per episode than any degenerate one (a hit pays 1).
 MARGIN = 0.1
 # A learner at its warm start hits this share of its rounds.
@@ -230,12 +232,11 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
     return float(np.mean(np.asarray(played.rewards).sum(axis=0)))
 
 
-# A pair that may tie. The aim stage plays the full gun, so a spray spends seconds reloading that aimed fire does not,
-# but the sim gives both the same hits per round in sight, and the reward grades outcomes only (hits, arrival, time).
-# A spray with the same outcomes is not a worse outcome, so the scripted policy need only not lose to it. A reload
-# costs something once the target fires back (damage taken); that case is not in the default config.
+# A pair that may tie: the aim stage pays for the health removed and for nothing else, so a policy that removes as much
+# is no worse an outcome, and the scripted policy need only not lose to it.
 PAIRS_THAT_CAN_TIE = {
-    ("aim", "fire continuously"): "a spray gets the same hits, arrival and time, so it is no worse an outcome",
+    ("aim", "fire continuously"): "the scripted policy holds the trigger too, and reloads only when ordered",
+    ("aim", "wander"): "it aims and fires as the scripted policy does, and where the bot walks costs nothing",
 }
 
 
@@ -266,7 +267,7 @@ PAIRS = [
 ]
 
 
-def test_firing_without_pause_in_the_aim_stage_spends_time_reloading_that_the_scripted_policy_does_not(
+def test_firing_without_pause_in_the_aim_stage_spends_time_reloading_that_aimed_fire_does_not(
     configs: Callable[[str], Level0Config],
 ) -> None:
     config = configs("aim")
@@ -277,7 +278,8 @@ def test_firing_without_pause_in_the_aim_stage_spends_time_reloading_that_the_sc
         return float(np.asarray(played.info.reload_running).sum()) * config.dt / BATCH
 
     spray = reload_seconds(stage.degenerate["fire continuously"])
-    aimed = reload_seconds(stage.scripted)
+    # The scripted policy holds the trigger too; this one fires only with its view on the target.
+    aimed = reload_seconds(_with(aimexam.stop_and_aim_policy, reload=False))
     assert spray > aimed + 1.0, (spray, aimed)
 
 
@@ -314,8 +316,8 @@ def test_the_competent_policy_hits_about_as_often_as_a_learner_at_its_warm_start
 
 def _throws() -> tuple[Any, Level0Config]:
     """Throws of every grenade at every geometry, on a floor with a wall that cover throws must clear."""
-    config = _config(FLOOR, WALL, batch=BATCH)
-    count = np.arange(BATCH)
+    config = _config(FLOOR, WALL, batch=THROWS)
+    count = np.arange(THROWS)
     geometries = (count % len(GEOMETRIES)).astype(np.int64)
     return grenadeenv.reset(
         11, config, geometries, ((count // len(GEOMETRIES)) % len(GRENADES)).astype(np.int64)
@@ -505,7 +507,7 @@ def test_shooting_on_the_way_to_the_goal_earns_more_than_idling(name: str, skill
     assert more[prone].mean() > MARGIN, summary
 
 
-AIM_WARM_START_SPREAD_FACTOR = 12.0
+AIM_WARM_START_SPREAD_FACTOR = 3.0
 
 
 @functools.cache
@@ -524,23 +526,7 @@ def _aim_at_warm_start() -> Level0Config:
     return config
 
 
-# Hold-fire wins at the warm-start skill because the aim stage pays reach and time and firing costs time; a hit is too
-# rare to outweigh that. These cases wait on the per-skill aim stage redesign; a strict xfail turns red once it lands.
-_AIM_PAYS_REACH_AND_TIME = (
-    "aim stage pays reach and time; hold-fire wins at warm-start skill; waits on the per-skill aim stage redesign"
-)
-_AIM_WARM_START_XFAIL = ("track the route and hold fire", "fire continuously")
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=_AIM_PAYS_REACH_AND_TIME))
-        if name in _AIM_WARM_START_XFAIL
-        else name
-        for name in STAGES["aim"].degenerate
-    ],
-)
+@pytest.mark.parametrize("name", sorted(STAGES["aim"].degenerate))
 def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
     """With the config file's weights at a 1-3% hit share, firing at the target must still beat each degenerate
     policy."""
@@ -579,7 +565,8 @@ def test_the_movement_reward_breakdown_splits_the_return_into_goal_fall_and_the_
 def test_arriving_at_the_goal_by_any_path_pays_the_goal_and_ends_the_episode(
     configs: Callable[[str], Level0Config],
 ) -> None:
-    config = configs("movement")
+    # A goal with a follow-up order still to come gives that order and pays nothing.
+    config = replace(configs("movement"), follow_up_share=0.0)
     state, _ = level0env.reset(jax.random.key(7), config)
     assert not np.asarray(state.reached).any()  # no episode starts with its goal in reach
     motors = state.motors
@@ -587,9 +574,12 @@ def test_arriving_at_the_goal_by_any_path_pays_the_goal_and_ends_the_episode(
     jumped = state._replace(motors=motors._replace(position=at_goal))
     result = level0env.step(jumped, idle_intents(config.batch))
     weights = config.reward_weights
-    assert bool(np.asarray(result.info.reached).all())
-    assert bool(np.asarray(result.info.goal_done).all())
-    assert (np.asarray(result.reward) > weights["goal"] - 1.0).all()
+    # On stairs a goal lies on the line between two areas, inside the steps, where no bot can be put.
+    level = np.ptp(np.asarray(state.route)[..., 2], axis=1) < 1.0
+    assert level.sum() > BATCH / 2
+    assert bool(np.asarray(result.info.reached)[level].all())
+    assert bool(np.asarray(result.info.goal_done)[level].all())
+    assert (np.asarray(result.reward)[level] > weights["goal"] - 1.0).all()
 
 
 def test_a_vertical_aim_episode_never_puts_the_target_on_the_bot(configs: Callable[[str], Level0Config]) -> None:

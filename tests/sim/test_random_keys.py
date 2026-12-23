@@ -37,11 +37,14 @@ Key = tuple[int, ...]
 def _purpose(name: str, shape: Any) -> str:
     """What the running draw is for: the lines that led to it. A held look is one look with several readers in a tick,
     so its purpose is the rule that asks for it and the shape of what is looked at. A flash blinds a player once,
-    whatever the player looks at."""
+    whatever the player looks at. The rounds of a step go in one order, which who fires, who dies and who is hit last
+    all read (`round_order`)."""
     stack = [f for f in traceback.extract_stack() if f.filename.startswith(SOURCES)]
     names = [f.name for f in stack]
     if "flash_passes" in names:
         return f"flash {name} {names[names.index('flash_passes') :]}:{stack[-1].lineno}"
+    if "round_order.py" in {Path(f.filename).name for f in stack[-1:]}:
+        return f"order of the rounds {shape} {name}:{stack[-1].lineno}"
     if "held_draws" in names:
         at = names.index("held_draws")
         return f"look of {names[at - 1]} {shape} {name}:{stack[-1].lineno}"
@@ -178,7 +181,7 @@ def _play(record: Recorder, seed: int) -> None:
 # Where the draws of the things in play come from: without these the play would prove nothing about them.
 MUST_DRAW = (
     "flash ",
-    "look of point_sight",
+    "look of through_smoke",  # at the point that a round hits, and at the gun it came from
     "fireperception.py",
     "jaxbullets.py",
     "jaxexplosives.py",

@@ -17,7 +17,8 @@ from mapgen.sim.jaxexplosives import HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosiv
 from mapgen.sim.level1env import Level1Env
 from tests.sim.test_level1env import _config, _region_map, _tables
 
-ROUNDS, NOW = 512, 200
+# Of 512 rounds about four have a charge in a dead hand after the round is over; another order of the draws gave none.
+ROUNDS, NOW = 2048, 200
 KINDS = 7
 
 

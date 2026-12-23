@@ -4768,8 +4768,8 @@ def reset_counted(
         # Every episode carries the placement fields with `orders`, set up or not, so stages stack in one batch.
         drawn = _with_placed_defaults(drawn, config, k)
         drawn = drawn if setup is None else setup(drawn, jax.random.fold_in(k, 1))
-        drawn = with_orders(drawn, config, k)
-        return drawn, drawn_fell, valid(drawn) & walks, apart
+        drawn, busy = _ordered_setup(drawn, config, k)
+        return drawn, drawn_fell, valid(drawn) & walks & busy, apart
 
     def more(carry: tuple[Any, ...]) -> jax.Array:
         attempt, _, _, ok, *_ = carry
@@ -4813,6 +4813,14 @@ def reset_counted(
         map_episodes(_observe, state),
         Setups(kept, rejected, unmet, fallbacks, near, drawn_for, fell_for, fell, by_map),
     )
+
+
+def _ordered_setup(drawn: Level0State, config: Level0Config, key: jax.Array) -> tuple[Level0State, jax.Array]:
+    """The drawn setups with their orders, and which of them leave the bot something to do. The order moves the goal to
+    where its gait reaches: on a route that turns back, or at a crawl, that can be within reach of the start."""
+    there = _arrived_at_start(drawn).reached
+    drawn = with_orders(drawn, config, key)
+    return drawn, there | ~_arrived_at_start(drawn).reached
 
 
 def unmet_range_shares(config: Level0Config) -> list[str]:
