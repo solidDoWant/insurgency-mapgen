@@ -499,6 +499,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_view_kick.inc"
 #include "mapgen_movement.inc"
 #include "mapgen_round_rules.inc"
+#include "mapgen_counterattack.inc"
 #include "mapgen_bot_fire.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_throw.inc"
@@ -532,6 +533,7 @@ public void OnPluginStart()
     HookEventEx("controlpoint_captured", RoundRulesCapture, EventHookMode_Post);
     CreateTimer(RR_STEP, Timer_RoundRules, _, TIMER_REPEAT);
     RoundRulesCreateConVars();
+    CounterattackCreateConVars();
     HookEvent("player_hurt", Event_PlayerHurt, EventHookMode_Post);
     HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
     HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);

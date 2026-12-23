@@ -54,6 +54,8 @@ SERVER = """
         run = "movement"
     elif 'mapgen_puppet_measure_steps "bot_fire"' in cfg:
         run = "bot-fire"
+    elif "mapgen_puppet_measure_counterattack" in cfg:
+        run = "counterattack"
     elif "mapgen_puppet_measure_round_rules" in cfg:
         run = "round-rules"
     elif 'mapgen_puppet_measure_steps "underbarrel_reload"' in cfg:

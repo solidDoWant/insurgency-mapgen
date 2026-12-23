@@ -4643,6 +4643,90 @@
       "tolerance": 0.2
     },
     {
+      "expected": 100,
+      "name": "round_rules.counterattack.team1_alive1.captures",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 55,
+      "name": "round_rules.counterattack.team1_alive1.counterattacks",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 40,
+      "name": "round_rules.counterattack.team6_alive1.captures",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
+      "name": "round_rules.counterattack.team6_alive1.counterattacks",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 100,
+      "name": "round_rules.counterattack.team6_alive2.captures",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 23,
+      "name": "round_rules.counterattack.team6_alive2.counterattacks",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 100,
+      "name": "round_rules.counterattack.team6_alive6.captures",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 80,
+      "name": "round_rules.counterattack.team6_alive6.counterattacks",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 30,
+      "name": "round_rules.counterattack.team6_alive6_cache.captures",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
+      "name": "round_rules.counterattack.team6_alive6_cache.counterattacks",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 83,
+      "name": "round_rules.counterattack.team6_alive6_last.captures",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 74,
+      "name": "round_rules.counterattack.team6_alive6_last.counterattacks",
+      "reason": "operator runs build-01MAJC8EV3NF48C2ZH01YVYW97, build-01MAJC8F5YAZNJGDSEDYW26HDB, build-01MAJCJYVBDS2CSB9ZNKJ0YF9K, build-01MAJCK01FKTSME194JK97HRQT, build-01MAJCJZMPVNXB85SBCZ24MN20, build-01MAJCJZ7YT387QKRPN4ZG5YNH, build-01MAJDPX6B2Y0FSM464KJPTEE4, build-01MAJE29JW4FAB9ZSGZFK1Z65F, build-01MAJECXFYPW4NJBY78N3WV58F, build-01MAJERHX0RRKY1MK6EBKG40Q5 of the counterattack tries on fixture_checkpoint (the cache case with a weapon cache as its first point): the game's own draw, no counterattack cvar set, mp_cp_capture_time 1, mp_coop_lobbysize 6, a random seed in each puppet command; the engine check does not compare it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
       "expected": 65.1,
       "name": "round_rules.counter_held.ends",
       "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
