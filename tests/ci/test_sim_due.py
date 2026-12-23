@@ -52,7 +52,11 @@ def _history(*runs: list[dict[str, Any]]) -> sd.History:
 
 def test_a_stage_stopped_by_the_limit_of_its_run_has_no_result() -> None:
     stopped = f"ci-stages: {sd.RUN_LIMIT}"
-    reports = {"sim-5": stopped, "sim-6": f"FAILED tests/sim/test_x.py::test_x\n{stopped}", "sim-7": "hang guard of 1800 s"}
+    reports = {
+        "sim-5": stopped,
+        "sim-6": f"FAILED tests/sim/test_x.py::test_x\n{stopped}",
+        "sim-7": "hang guard of 1800 s",
+    }
     runs = _run(1, sim_5="failure", sim_6="failure", sim_7="failure")
     for run in runs:
         run["output"] = {"text": reports[run["name"].removeprefix("stage: ")]}
