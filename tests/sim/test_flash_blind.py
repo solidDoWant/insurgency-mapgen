@@ -10,7 +10,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
+from mapgen.sim import explosives, keepapart
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, blind_strength, flash_stop_end
 from mapgen.sim.flash import flash_stops
@@ -193,16 +193,21 @@ def test_a_flash_ends_the_walk_of_a_bot_in_the_last_area_of_its_way(backend: str
     stock = JaxTeam(stock_defenders(_tables_holding(goal)), stock_state, stock_params())
     hooks = [_FlashAt(goal), on_motor(JaxPolicies(sim, {DEFEND: stock}, [goal]), (DEFEND,))]
     batch = new_batch(backend, sim, agents, seed=5, rounds=1, time_limit=30.0, ends_on_arrival=False, hooks=hooks)
-    places, until = [], 0
+    places, gaps, until = [], [], 0
     for _ in range(150):
         batch.step()
         until = int(batch.state["flashed_until"][0, 1])
         if until:
-            places.append(float(np.asarray(batch.state["positions"])[0, 1, 0]))
+            other, bot = np.asarray(batch.state["positions"])[0, :, 0]
+            places.append(float(bot))
+            gaps.append(float(other - bot))
         if len(places) == HELD:
             break
     assert until, "the bot came into the area"
-    # It slides to a stand first.
-    held = np.asarray(places[10:-1])
+    # It slides to a stand first. The other bot, which is not flashed yet, comes along behind it, and a teammate that
+    # near pushes a stopped bot too (`mapgen.sim.keepapart`).
+    alone = next((i for i, gap in enumerate(gaps) if gap < keepapart.REACH), HELD)
+    assert alone > 30
+    held = np.asarray(places[10 : min(alone, HELD - 1)])
     assert np.ptp(held) < 0.5
     assert held.min() > 900.0 + 100.0
