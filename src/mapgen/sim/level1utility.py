@@ -20,7 +20,6 @@ import numpy as np
 
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
-    OPPONENT_TEAM,
     UTILITY_LATE,
     UTILITY_NO_KIT,
     Level1Config,
@@ -36,6 +35,7 @@ from mapgen.sim.level1exam import (
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1film import film
 from mapgen.sim.level1order import UTILITY_KINDS
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import URGENCIES, UTILITY_DEADLINE
@@ -78,8 +78,7 @@ def play_setup(  # noqa: PLR0917
     tasks = (task, Task("hold", task.area, URGENCIES[0]))
     give_orders(env, tasks, seed)
     own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
-    while not env.done:
-        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+    film(env, (own, enemy))
     return env.utility_done_seconds(LEARNER_TEAM), env.utility_failed(LEARNER_TEAM)
 
 

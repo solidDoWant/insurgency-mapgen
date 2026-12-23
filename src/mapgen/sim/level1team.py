@@ -44,12 +44,12 @@ from mapgen.sim.level1cache import cache_round
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
-    Action,
     Level1Config,
     Level1Env,
     Level1Episode,
 )
-from mapgen.sim.level1exam import ExamError, Outcome, PolicyFactory, TablesFor, Task
+from mapgen.sim.level1exam import ExamError, Outcome, PolicyFactory, TablesFor, Task, outcome_entries
+from mapgen.sim.level1film import Film, film
 from mapgen.sim.level1trainer import Rewards
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
@@ -186,37 +186,30 @@ def team_measures(counts: TeamCounts) -> dict[str, Any]:
 
 
 class TeamRecorder:
-    """Records the rounds of a `Level1Env` for the team `team`, reading only: call `step` after each environment
-    step (the constructor records the start), then `rounds`."""
+    """The rounds of a play of `env`, from its log (`mapgen.sim.level1film`): `entries` names what the log has to hold
+    and `rounds` reads it."""
 
-    def __init__(self, env: Level1Env, team: int) -> None:
-        self.env, self.team = env, team
-        self.frames: list[tuple[Any, Any, Any, Any]] = []
-        self.step()
-
-    def step(self) -> None:
-        batch, state = self.env.batch, self.env.batch.state
+    def __init__(self, env: Level1Env) -> None:
+        self.env = env
         # The sight the environment gives the policies: smoke, blinding and hidden players are in it.
-        memory = batch.hook_state[batch.hooks.index(self.env._memory)]
-        visible = np.asarray(memory["last_tick"]) == int(batch.tick)
-        enemies = np.asarray(batch.team)[:, None] != np.asarray(batch.team)[None, :]
-        alive = np.asarray(state["alive"])
-        self.frames.append(
-            (
-                alive.copy(),
-                np.asarray(state["positions"], np.float64).copy(),
-                visible & enemies[None] & alive[:, :, None] & alive[:, None, :],
-                self.env.killers.copy() if self.frames else np.full(alive.shape, -1, np.int32),
-            )
+        self.entries: tuple[tuple[str | int, str], ...] = (
+            ("core", "alive"),
+            ("core", "positions"),
+            (env.batch.hooks.index(env._memory), "last_tick"),
+            ("memory", "step.killers"),
         )
 
-    def rounds(self, team: int | None = None) -> list[TeamRound]:
-        """The rounds seen from the team `team` (default: the recorder's own)."""
-        mine = np.asarray(self.env.batch.team) == (self.team if team is None else team)
-        stack = [np.stack([f[i] for f in self.frames]) for i in range(4)]  # T x R x ...
+    def rounds(self, film: Film, team: int) -> list[TeamRound]:
+        """The rounds seen from the team `team`."""
+        frames, teams = film.frames, np.asarray(self.env.batch.team)
+        alive, positions = frames["alive"], frames["positions"].astype(np.float64)
+        visible = frames["last_tick"] == film.ticks[:, None, None, None]
+        sight = visible & (teams[:, None] != teams) & alive[..., :, None] & alive[..., None, :]
+        killers = frames["step.killers"].copy()
+        killers[0] = -1  # the frame before the first decision
         return [
-            TeamRound(DECISION_STEP, mine, stack[0][:, r], stack[1][:, r], stack[2][:, r], stack[3][:, r])
-            for r in range(stack[0].shape[1])
+            TeamRound(DECISION_STEP, teams == team, alive[:, r], positions[:, r], sight[:, r], killers[:, r])
+            for r in range(alive.shape[1])
         ]
 
 
@@ -240,25 +233,20 @@ def play_team_game(  # noqa: PLR0917
     env = Level1Env(*cache_round(sim_map, config, tasks), seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
-    outcome = Outcome(env, *tasks)
     team = OPPONENT_TEAM if swapped else LEARNER_TEAM
-    recorder = TeamRecorder(env, team)
-    while not env.done:
-        a: Action = own(env.observation())
-        b: Action = enemy(env.observation(OPPONENT_TEAM))
-        env.step(a, b)
-        outcome.watch()
-        recorder.step()
-    score = outcome.scores()[0]
+    recorder = TeamRecorder(env)
+    played = film(env, (own, enemy), (*recorder.entries, *outcome_entries(env)))
+    score = Outcome(env, tasks, played).scores()[0]
     if swapped:
         score = 1.0 - score
     mine = [
-        score_round(rnd, float(points), window_seconds) for rnd, points in zip(recorder.rounds(), score, strict=True)
+        score_round(rnd, float(points), window_seconds)
+        for rnd, points in zip(recorder.rounds(played, team), score, strict=True)
     ]
     other_team = LEARNER_TEAM if swapped else OPPONENT_TEAM
     theirs = [
         score_round(rnd, 1.0 - float(points), window_seconds)
-        for rnd, points in zip(recorder.rounds(other_team), score, strict=True)
+        for rnd, points in zip(recorder.rounds(played, other_team), score, strict=True)
     ]
     return mine, theirs
 

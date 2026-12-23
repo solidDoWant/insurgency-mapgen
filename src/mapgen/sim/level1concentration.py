@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Final
 import numpy as np
 
 if TYPE_CHECKING:
-    from mapgen.sim.level1env import Level1Env
+    from mapgen.sim.level1film import Film
 
 SCHEMA_VERSION: Final = 1
 RATIOS: Final = ("outnumbered", "even", "outnumbering")
@@ -32,9 +32,14 @@ class Concentration:
     def __init__(self) -> None:
         self.totals = np.zeros((2, len(RATIOS), 2), np.float64)
 
-    def watch(self, env: Level1Env, learner_team: int) -> _Watch:
-        """A watch over the rounds of `env`; call `before` ahead of each step and `after` behind it."""
-        return _Watch(self, env, learner_team)
+    def add(self, film: Film, team: Any, learner_team: int) -> None:
+        """Add the damage of a play, whose log holds alive, health and respawns."""
+        from mapgen.sim.level1learn import damage_by_ratio  # noqa: PLC0415 - it reads `RATIOS`
+
+        frames = {n: film.frames[n] for n in ("alive", "health", "respawns")}
+        before, after = ({n: x[part] for n, x in frames.items()} for part in (slice(None, -1), slice(1, None)))
+        played = np.ones(len(after["alive"]), bool)
+        self.totals += np.asarray(damage_by_ratio(before, after, played, np.where(team == learner_team, 0, 1)))
 
     def report(self) -> dict[str, Any]:
         """Per side and ratio: the damage into enemies who died and into enemies who survived, and the share of
@@ -61,50 +66,6 @@ class Concentration:
                 if cell["dead_share"] is not None:
                     out[f"concentration_{side}_{ratio}"] = float(cell["dead_share"])
         return out
-
-
-class _Watch:
-    def __init__(self, owner: Concentration, env: Level1Env, learner_team: int) -> None:
-        self.owner, self.env = owner, env
-        team = np.asarray(env.batch.team)
-        self.side = np.where(team == learner_team, 0, 1)  # P: 0 the learner's side, 1 the other
-        rounds, players = np.asarray(env.batch.state["alive"]).shape
-        self.damage = np.zeros((2, rounds, players, len(RATIOS)), np.float64)  # dealing side x R x victim x ratio
-        self._start: tuple[Any, Any, Any] | None = None
-
-    def before(self) -> None:
-        state = self.env.batch.state
-        self._start = (
-            np.asarray(state["alive"]).copy(),
-            np.asarray(state["health"], np.float64).copy(),
-            np.asarray(state["respawns"]).copy(),
-        )
-
-    def after(self) -> None:
-        assert self._start is not None
-        alive, health, respawns = self._start
-        state = self.env.batch.state
-        now = np.maximum(np.asarray(state["health"], np.float64), 0.0)
-        # A death and its respawn can happen in one step, so a player counts as dead when it is not alive now or
-        # its respawn count went up. Such a player lost all the health it had at the start of the step.
-        died = alive & (~np.asarray(state["alive"]) | (np.asarray(state["respawns"]) > respawns))  # R x P
-        lost = np.where(alive, np.where(died, health, np.maximum(health - now, 0.0)), 0.0)  # R x P
-        counts = np.stack([(alive & (self.side == s)).sum(axis=1) for s in (0, 1)])  # side x R
-        for dealer in (0, 1):
-            ratio = np.sign(counts[dealer] - counts[1 - dealer]).astype(np.int64) + 1  # R
-            victims = self.side != dealer
-            for r in range(len(RATIOS)):
-                self.damage[dealer, :, :, r] += np.where(victims[None, :] & (ratio == r)[:, None], lost, 0.0)
-                # A player that died keeps no damage on record, so a respawn starts clean.
-                into = self.damage[dealer, :, :, r]
-                self.owner.totals[dealer, r, 1] += float(into[died].sum())
-                into[died] = 0.0
-
-    def finish(self) -> None:
-        """Add the damage left on record, all of it into players that never died, to the owner's totals."""
-        for dealer in (0, 1):
-            for r in range(len(RATIOS)):
-                self.owner.totals[dealer, r, 0] += float(self.damage[dealer, :, :, r].sum())
 
 
 __all__ = ["NOT_APPLICABLE", "RATIOS", "SCHEMA_VERSION", "SIDES", "Concentration"]

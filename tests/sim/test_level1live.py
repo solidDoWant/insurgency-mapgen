@@ -20,8 +20,10 @@ from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level0order import to_intents
 from mapgen.sim.level1env import LEARNER_TEAM, Level0Plug, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1exam import LiveLevel0
-from mapgen.sim.level1observations import Counts, Recorder, observations
+from mapgen.sim.level1film import Film
+from mapgen.sim.level1observations import _SLOTS, Counts, Recorder, observations
 from mapgen.sim.settings import GameSettings
+from tests.sim.film_by_steps import FilmSteps
 from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1env import _config, _region_map, _region_world, _tables, no_action_batch
 
@@ -97,10 +99,11 @@ def _recorded() -> Any:
         hull_field=_fixture_field(),
     )
     recorder = Recorder(env, LEARNER_TEAM, "take", env.sim_map.areas[0].id)
+    steps = FilmSteps(env, recorder.entries, sight=True)
     for _ in range(12):
         env.step(no_action_batch(env))
-        recorder.step()
-    return recorder.recordings()
+        steps.step()
+    return recorder.recordings(steps.film())
 
 
 def test_the_recording_holds_the_rounds_the_throws_and_the_intent_trace() -> None:
@@ -137,7 +140,7 @@ def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[An
     return to_intents(order)._replace(fire=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=jnp.int32(9)), carry
 
 
-def _fight(plug: Level0Plug) -> Recorder:
+def _fight(plug: Level0Plug) -> tuple[Recorder, Film]:
     env = Level1Env(
         _region_map(),
         _config(1, opponents="shooting"),
@@ -147,14 +150,16 @@ def _fight(plug: Level0Plug) -> Recorder:
         hull_field=_fixture_field(),
     )
     recorder = Recorder(env, LEARNER_TEAM, "take", env.sim_map.areas[0].id)
+    steps = FilmSteps(env, recorder.entries, sight=True)
     for _ in range(80):
         env.step(no_action_batch(env))
-        recorder.step()
-    return recorder
+        steps.step()
+    return recorder, steps.film()
 
 
 def _fought(plug: Level0Plug) -> list[Any]:
-    return _fight(plug).recordings()
+    recorder, film = _fight(plug)
+    return recorder.recordings(film)
 
 
 def _only_fires(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
@@ -177,6 +182,7 @@ def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None
         hull_field=_fixture_field(),
     )
     recorder = Recorder(env, LEARNER_TEAM, "take", env.sim_map.areas[0].id)
+    steps = FilmSteps(env, recorder.entries, sight=True)
 
     def seen() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
@@ -185,10 +191,10 @@ def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None
     states = [seen()]
     for _ in range(80):
         env.step(no_action_batch(env))
-        recorder.step()
+        steps.step()
         states.append(seen())
     clips, health = (np.stack(values) for values in zip(*states, strict=True))
-    for r, rec in enumerate(recorder.recordings()):
+    for r, rec in enumerate(recorder.recordings(steps.film())):
         assert rec.rounds is not None
         assert rec.hits is not None
         left = np.maximum(-np.diff(clips[:, r], axis=0), 0)
@@ -207,8 +213,8 @@ def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell(
     assert landing is not None
     ids = [int(a.id) for a in _region_map().areas]
     frag = list(ENTITIES).index("frag")
-    recorder = _fight(Level0Plug(_fires_and_throws))
-    for rec in recorder.recordings():
+    recorder, film = _fight(Level0Plug(_fires_and_throws))
+    for rec in recorder.recordings(film):
         assert rec.throw_share is not None
         assert rec.throw_dwell is not None
         thrown = np.argwhere(rec.throw_share > 0)
@@ -221,7 +227,7 @@ def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell(
             # The press and the blast are each rounded to a tick.
             assert float(rec.throw_dwell[step, agent]) == pytest.approx(flight, abs=TICK)
     # However long a thrower holds the grenade, it goes off one fuse (4 s) after the pin is pulled.
-    last = recorder.frames[-1]
+    last = {field: film.frames[name][-1] for field, name in _SLOTS.items() if name in film.frames}
     used = last["slot_release"] >= 0
     assert used.any()
     assert ALL_FUSES[frag] == pytest.approx(4.0)

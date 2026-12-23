@@ -158,7 +158,6 @@ from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1glances import wrong_guns
-from mapgen.sim.level1hearing import CHARGE_LOOK_STREAM, GRENADE_LOOK_STREAM
 from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS
 from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1mates import map_shows
@@ -2083,8 +2082,6 @@ class Level1Env:
         self._ticks = max(1, round(DECISION_STEP / TICK))
         # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
         self.mate_sight = jax.jit(jax.vmap(self.batch.teammate_sight, in_axes=(0, None)))
-        # A watcher that follows the grenades tick by tick (`mapgen.sim.level1blast`); None leaves the steps alone.
-        self.blast_watch: Any = None
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         # Each team that a level-1 policy commands: its own level-0 state, and the orders it plays (the last the host
         # set, none before the first).
@@ -2787,28 +2784,6 @@ class Level1Env:
         )
         return sees
 
-    def _sight_now(self, stream: int) -> tuple[dict[str, Any], np.ndarray[Any, Any]]:
-        world, seen = level1hearing.sight_now(
-            self._hearing_rules,
-            self._hearing_tables(),
-            stream,
-            core=self._core_heard(),
-            own=self._own_explosives(),
-            who=self._onlookers(),
-            tick=int(self.batch.tick),
-        )
-        return {k: np.asarray(v) for k, v in world.items()}, np.asarray(seen)
-
-    def charges_seen(self) -> np.ndarray[Any, Any] | None:
-        """R x A x A: which agent sees the charge of which player now (None when charges are off)."""
-        if not self._grenade_hook()[0].features.c4:
-            return None
-        return self._sight_now(CHARGE_LOOK_STREAM)[1]
-
-    def _grenade_sight(self) -> tuple[dict[str, Any], np.ndarray[Any, Any]]:
-        """The thrown grenades (`level1hearing.grenade_world`) and R x A x C: which agent sees which live one now."""
-        return self._sight_now(GRENADE_LOOK_STREAM)
-
     def _onlookers(self) -> level1sight.Onlookers:
         """Every agent as it looks now, from what the states hold."""
         state, own = self.batch.state, self.batch.hook_state[0]
@@ -2851,19 +2826,6 @@ class Level1Env:
             who=self._onlookers(),
             tick=int(self.batch.tick),
         )
-
-    def _grenades_called(self) -> np.ndarray[Any, Any]:
-        """R x A: the "grenade!" of each agent that reaches its team now, each as late as its caller is."""
-        return np.asarray(level1recall.grenades_called(self.remembers, self._habits, int(self.batch.tick)))
-
-    def grenade_callout_heard(self) -> np.ndarray[Any, Any]:
-        """R x A: a living teammate called "grenade!" as the snapshot `CHANNELS.sighting_delay` ago shows it, and the
-        agent is alive. The call says nothing of which grenade."""
-        called = self._grenades_called()
-        team = np.asarray(self.batch.team)
-        mates = (team[:, None] == team[None, :]) & ~np.eye(team.size, dtype=bool)
-        heard = (called[:, None, :] & mates[None]).any(axis=-1)
-        return np.asarray(heard & peek(self.batch.state, "alive"))
 
     def _count_reading(self, team: int, alive: np.ndarray[Any, Any], fed_alive: Any) -> dict[str, Any]:
         """The alive counts of the two teams: the own team live (the scoreboard), the enemy team as the kill feed
@@ -3661,15 +3623,6 @@ class Level1Env:
         size = np.asarray(capacity(tables))
         return np.asarray(size[peek(gun, "gun_kit")[:, players]], np.float32)
 
-    def landings_heard(self, world: dict[str, Any]) -> np.ndarray[Any, Any]:
-        """R x A x C: which living agent has a heard row of the landing of each grenade of `world`
-        (`_grenade_sight`), also when newer sounds took its slot in the observation."""
-        memory = self._habit("fire_memory")[None, :, None]
-        kept = grenades.recent(world["landed_tick"][:, None, :], int(self.batch.tick), memory)
-        now = world["landed"][:, None, :] & kept
-        heard = np.asarray(self.remembers["heard.landing"])
-        return np.asarray(heard & now & peek(self.batch.state, "alive")[:, :, None])
-
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
         """The `gun_modes`, `has_bipod`, `own_bipod_down`, `has_sights`, `own_sights`, `own_fire_mode`, `own_lights` and
         `can_prone` of `OwnState` for the players of `team`. Only a level 0 carries out a fire mode, a bipod, a prone or
@@ -3812,8 +3765,6 @@ class Level1Env:
         health = peek(state, "health").copy()
         self.killers = np.full(alive.shape, -1, np.int32)
         self.remembers = {**self.remembers, **self._step_zero}
-        if self.blast_watch is not None:
-            self.blast_watch.decide()
         return StepStart(
             alive=alive,
             health=health,
@@ -3828,8 +3779,6 @@ class Level1Env:
 
     def tick_end(self, start: StepStart, tick: TickStart) -> None:
         """The host part of one tick after the device tick: feed its events, credit and kills to the step."""
-        if self.blast_watch is not None:
-            self.blast_watch.after_tick()
         tick_died = self._notice(tick.before)
         start.died[...] |= tick_died
         self._credit_tick(tick.kills, tick.mates, tick_died)

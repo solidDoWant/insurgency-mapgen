@@ -14,6 +14,7 @@ from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config
 from mapgen.sim.level1fights import contact_to_end_seconds, fight_seconds, percentile
 from mapgen.sim.level1observations import Recorder, Recording
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, discount_for, gae_lambda_for
+from tests.sim.film_by_steps import FilmSteps
 from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -120,20 +121,23 @@ def test_the_recorder_marks_each_rounds_own_end() -> None:
         team=np.array([LEARNER_TEAM, OPPONENT_TEAM]),
         area_ids=np.zeros((rounds, agents), np.int64),
         state={"alive": np.ones((rounds, agents), bool), "area_index": np.zeros((rounds, agents), np.int64)},
+        hook_state=[],
+        geometry=SimpleNamespace(ids=np.zeros(1, np.int64)),
         tick=0,
         pair_sight=lambda state, tick: np.zeros((agents, agents), bool),
-        round_over=np.zeros(rounds, bool),
     )
-    env = SimpleNamespace(batch=batch, config=SimpleNamespace(combat=False))
+    batch.state["round_over"] = np.zeros(rounds, bool)
+    env = SimpleNamespace(batch=batch, remembers={}, config=SimpleNamespace(combat=False))
     recorder = Recorder(env, LEARNER_TEAM, "take", 0)
-    truth = [batch.round_over.copy()]
+    played = FilmSteps(env, recorder.entries, sight=True)
+    truth = [batch.state["round_over"].copy()]
     for t in range(1, steps + 1):
-        batch.round_over = np.array([t >= end for end in ends])
-        recorder.step()
-        truth.append(batch.round_over.copy())
+        batch.state["round_over"] = np.array([t >= end for end in ends])
+        played.step()
+        truth.append(batch.state["round_over"].copy())
     expected = np.stack(truth)  # T x R
     assert len({int(np.argmax(expected[:, r])) for r in range(rounds)}) > 1
-    for r, rec in enumerate(recorder.recordings()):
+    for r, rec in enumerate(recorder.recordings(played.film())):
         assert rec.round_over is not None
         np.testing.assert_array_equal(rec.round_over, expected[:, r])
         assert not rec.round_over[0]

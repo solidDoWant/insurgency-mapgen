@@ -34,6 +34,7 @@ from typing import Any, Final
 import networkx as nx
 import numpy as np
 
+from mapgen.sim.constants import TICK
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import (
     PolicyFactory,
@@ -41,10 +42,11 @@ from mapgen.sim.level1exam import (
     Task,
     _no_tables,
     give_orders,
-    goal_done,
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1film import film
+from mapgen.sim.level1learn import GOAL_KINDS, goal_done
 from mapgen.sim.level1places import at_trained_size
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_MOVE, GOAL_NAMES, GOAL_TAKE, URGENCIES
@@ -117,23 +119,17 @@ def play_round_set(
     members = np.asarray(env.batch.team) == side
     first, second = (scripted_benchmark, policy) if swapped else (policy, scripted_benchmark)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
-    start = np.asarray(env.batch.area_ids)[:, members].copy()
-    last = start.copy()
-    at_mark = None
-    damage = np.zeros(config.rounds)
-    while not env.done:
-        info = env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)), side)
-        damage += np.asarray(info.taken, np.float64).sum(axis=1)
-        living = np.asarray(env.batch.state["alive"])[:, members]
-        last = np.where(living, np.asarray(env.batch.area_ids)[:, members], last)
-        if at_mark is None and env.time >= PROGRESS_SECONDS - 1e-6:
-            at_mark = last.copy()
-    if at_mark is None:
-        at_mark = last
+    played = film(env, (own, enemy), [("core", "area_index"), ("core", "alive")], report=side)
+    ids, alive = env.batch.geometry.ids[played.frames["area_index"]], played.frames["alive"]
+    damage = played.info.taken.astype(np.float64).sum(axis=(0, 2))
+    start = ids[0][:, members]
+    at_mark = start
+    for frame, tick in enumerate(played.ticks[1:], 1):
+        at_mark = np.where(alive[frame][:, members], ids[frame][:, members], at_mark)
+        if tick * TICK >= PROGRESS_SECONDS - 1e-6:
+            break
     distance = _distances(sim_map, task.area)
-    done = goal_done(
-        task.kind, task.area, np.asarray(env.batch.area_ids), np.asarray(env.batch.state["alive"]), members
-    )
+    done = np.asarray(goal_done(GOAL_KINDS.index(task.kind), task.area, ids[-1], alive[-1], members))
     return [
         {"progress": _progress(start[r], at_mark[r], distance), "done": float(done[r]), "damage": float(damage[r])}
         for r in range(config.rounds)

@@ -20,6 +20,7 @@ import numpy as np
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.level0order import ordered_speed
+from mapgen.sim.level1film import Film
 from mapgen.sim.level1intent import IntentTrace, RoutePoint, aim_errors, alert, path_errors
 from mapgen.sim.policy import DECISION_STEP
 
@@ -102,6 +103,18 @@ class Counts:
     path_error_n: int = 0
     aim_error_sum: float = 0.0
     aim_error_n: int = 0
+
+
+# The fields of a thrown grenade and the entries of the explosives' state that hold them.
+_SLOTS: Final = {
+    "slot_state": "command_state",
+    "slot_tick": "command_tick",
+    "slot_agent": "command_agent",
+    "slot_target": "command_target",
+    "slot_blast": "blast_tick",
+    "slot_drop": "drop_tick",
+    "slot_release": "release",
+}
 
 
 def _window(seconds: float, step: float) -> int:
@@ -316,9 +329,9 @@ def _intent_error(
 
 
 class Recorder:
-    """Records the rounds of a `Level1Env` step by step, reading only: call `step` after each environment step
-    (the constructor records the start), then `recordings` once the rounds are over. The environment has no
-    damage or suppression field, so those stay None.
+    """The recordings of the rounds of a play of `env`, from its log (`mapgen.sim.level1film`): `entries` names what
+    the log has to hold, with who sees whom, and `recordings` reads it. The environment has no damage or suppression
+    field, so those stay None.
 
     When the learners are played by a level 0 through `mapgen.sim.level0hook.Level0Hook`, the recording also holds
     the rounds fired and the rounds that hit (the engagement hook's running totals), what each thrown grenade did
@@ -329,90 +342,81 @@ class Recorder:
         self.env, self.goal_kind, self.goal_area = env, goal_kind, goal_area
         self.team = learner_team
         self.learner = np.asarray(env.batch.team) == learner_team
-        self.frames: list[dict[str, np.ndarray[Any, Any]]] = []
-        self._gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)] if env.config.combat else None
         self._hook: Any = getattr(env, "_level0_hook", None)
-        self._route = RoutePoint()
         self._counts_rounds = self._hook is not None and bool(env._engagement.count_rounds)
         self._throws = self._hook is not None and env._explosives is not None
-        # Who sees whom in each round, by the batch's own sight test.
-        self._pair_sight = jax.jit(jax.vmap(env.batch.pair_sight, in_axes=(0, None)))
-        self.step()
+        batch = env.batch
+        entries: list[tuple[str | int, str]] = [("core", n) for n in ("alive", "round_over", "area_index")]
+        if "explosive_count" in batch.state:
+            entries.append(("core", "explosive_count"))
+        if env.config.combat:
+            gun = batch.hooks.index(env._engagement)
+            totals = ("rounds_fired", "rounds_hit") if self._counts_rounds else ()
+            entries += [(gun, n) for n in ("gun_shots", "gun_kind", *totals)]
+        if self._hook is not None:
+            at = batch.hooks.index(self._hook)
+            tree = jax.tree_util.tree_unflatten(self._hook._tree, list(self._hook._names))
+            self._order_names = tree["carry"].last_order
+            entries += [("core", n) for n in ("positions", "view")]
+            entries += [(at, n) for n in jax.tree.leaves(self._order_names)]
+        if self._throws:
+            at = batch.hooks.index(env._explosives)
+            entries += [(at, n) for n in _SLOTS.values() if n in batch.hook_state[at]]
+        self.entries = tuple(entries)
 
-    def _ordered(self) -> dict[str, np.ndarray[Any, Any]]:
-        """What level 0 carries out for the learners now: the point it goes to, the aim point and its pace (A
-        wide, NaN for the agents of other teams and for an order that has none)."""
+    def _ordered(self, frames: Mapping[str, np.ndarray[Any, Any]]) -> dict[str, np.ndarray[Any, Any]]:
+        """What level 0 carries out for the learners at each frame: the point it goes to, the aim point and its pace
+        (T x R x A, NaN for the agents of other teams and for an order that has none)."""
         hook, batch = self._hook, self.env.batch
-        assert hook is not None
-        state = batch.hook_state[batch.hooks.index(hook)]
-        tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
-        order = tree["carry"].last_order
         # A level 0 may play the opponents too: only the recorded team's rows.
         rows = hook.team_rows[self.team]
         players = np.asarray(hook._players)[: hook._learners][rows]
-        order = jax.tree.map(lambda leaf: np.asarray(leaf)[:, rows], order)
-        rounds, agents = np.asarray(batch.state["alive"]).shape
+        order = jax.tree.map(lambda name: frames[name][:, :, rows], self._order_names)
+        shape = frames["alive"].shape
         centers = np.asarray(batch._centers)
         ids = np.asarray(hook.policies._ids)
-        route = np.full((rounds, agents, 3), np.nan)
-        aim = np.full((rounds, agents, 3), np.nan)
-        move_to = np.asarray(order.move_to)
-        has_area = (move_to >= 0) & (ids[None, None, :] == move_to[:, :, None]).any(axis=-1)
-        at_area = centers[np.argmax(ids[None, None, :] == move_to[:, :, None], axis=-1)]
-        point = np.where(np.asarray(order.has_move_point)[..., None], np.asarray(order.move_point), np.nan)
-        route[:, players] = np.where(has_area[..., None] & np.isnan(point), at_area, point)
-        aim[:, players] = np.where(np.asarray(order.has_aim_point)[..., None], np.asarray(order.aim_point), np.nan)
-        pace = np.zeros((rounds, agents))
-        pace[:, players] = np.asarray(ordered_speed(order))
+        route = np.full((*shape, 3), np.nan)
+        aim = np.full((*shape, 3), np.nan)
+        named = ids == order.move_to[..., None]
+        has_area = (order.move_to >= 0) & named.any(axis=-1)
+        at_area = centers[np.argmax(named, axis=-1)]
+        point = np.where(order.has_move_point[..., None], order.move_point, np.nan)
+        route[:, :, players] = np.where(has_area[..., None] & np.isnan(point), at_area, point)
+        aim[:, :, players] = np.where(order.has_aim_point[..., None], order.aim_point, np.nan)
+        pace = np.zeros(shape)
+        pace[:, :, players] = np.asarray(ordered_speed(order))
         return {"route": route, "aim": aim, "pace": pace}
 
-    def step(self) -> None:
-        batch, state = self.env.batch, self.env.batch.state
-        area = np.asarray(batch.area_ids)
-        visible = np.asarray(self._pair_sight(batch.state, batch.tick))
-        enemies = np.asarray(batch.team)[:, None] != np.asarray(batch.team)[None, :]
-        alive = np.asarray(state["alive"])
-        extra: dict[str, np.ndarray[Any, Any]] = {}
+    def _stack(self, film: Film) -> dict[str, np.ndarray[Any, Any]]:
+        """The fields of the recordings, T x R x A."""
+        frames, team = film.frames, np.asarray(self.env.batch.team)
+        alive = frames["alive"]
+        none = np.zeros(alive.shape, np.int64)
+        stack = {
+            "alive": alive,
+            "round_over": frames["round_over"],
+            "area_index": frames["area_index"],
+            "area": self.env.batch.geometry.ids[frames["area_index"]],
+            "sight": frames["pair_sight"] & (team[:, None] != team) & alive[..., :, None] & alive[..., None, :],
+            "shots": frames.get("gun_shots", none),
+            "reloading": frames.get("gun_kind", none),
+            "explosives": frames["explosive_count"].sum(axis=-1) if "explosive_count" in frames else none,
+        }
         if self._hook is not None:
-            ordered = self._ordered()
-            extra_position = np.asarray(state["positions"], np.float64).copy()
-            extra = {
-                "position": extra_position,
-                "yaw": np.asarray(state["view"], np.float64)[..., 0].copy(),
-                "route": self._route.at(ordered["route"], ordered["pace"], extra_position, int(batch.tick) * TICK),
-                "aim": ordered["aim"],
-            }
-        # The hooks' state is replaced at every step, so it is read afresh.
+            ordered, line = self._ordered(frames), RoutePoint()
+            position = frames["positions"].astype(np.float64)
+            route = [
+                line.at(end, pace, np.asarray(where), int(tick) * TICK)
+                for end, pace, where, tick in zip(ordered["route"], ordered["pace"], position, film.ticks, strict=True)
+            ]
+            yaw = frames["view"].astype(np.float64)[..., 0]
+            stack.update(position=position, yaw=yaw, route=np.stack(route), aim=ordered["aim"])
         if self._counts_rounds:
-            totals = batch.hook_state[batch.hooks.index(self.env._engagement)]
-            extra["rounds_fired"] = np.asarray(totals["rounds_fired"]).copy()
-            extra["rounds_hit"] = np.asarray(totals["rounds_hit"]).copy()
+            stack.update({n: frames[n] for n in ("rounds_fired", "rounds_hit")})
         if self._throws:
-            g = batch.hook_state[batch.hooks.index(self.env._explosives)]
-            extra["slot_state"] = np.asarray(g["command_state"]).copy()
-            extra["slot_tick"] = np.asarray(g["command_tick"]).copy()
-            extra["slot_agent"] = np.asarray(g["command_agent"]).copy()
-            extra["slot_target"] = np.asarray(g["command_target"]).copy()
-            extra["slot_blast"] = np.asarray(g["blast_tick"]).copy()
-            extra["slot_drop"] = np.asarray(
-                g["drop_tick"] if "drop_tick" in g else np.full_like(g["blast_tick"], -1)
-            ).copy()
-            extra["area_index"] = np.asarray(state["area_index"]).copy()
-            extra["slot_release"] = np.asarray(g["release"] if "release" in g else np.full_like(g["blast_tick"], -1))
-        self.frames.append(
-            {
-                **extra,
-                "alive": alive.copy(),
-                "round_over": np.asarray(batch.round_over).copy(),
-                "area": area.copy(),
-                "sight": visible & enemies[None] & alive[:, :, None] & alive[:, None, :],
-                "shots": np.asarray(self._gun["gun_shots"]).copy() if self._gun else np.zeros_like(area),
-                "reloading": np.asarray(self._gun["gun_kind"]).copy() if self._gun else np.zeros_like(area),
-                "explosives": np.asarray(state["explosive_count"]).sum(axis=-1)
-                if "explosive_count" in state
-                else np.zeros_like(area),
-            }
-        )
+            never = np.full_like(frames["blast_tick"], -1)
+            stack.update({field: frames.get(name, never) for field, name in _SLOTS.items()})
+        return stack
 
     def _later(self, stack: dict[str, np.ndarray[Any, Any]]) -> Callable[[int], dict[str, Any]]:
         """The optional fields of round `r` that a level-0 hook makes measurable."""
@@ -470,8 +474,8 @@ class Recorder:
             share[step, r, agent] = 1.0 if landed == ordered else 0.0
             dwell[step, r, agent] = max(int(stack["slot_blast"][step, r, slot]) - start, 0) * TICK
 
-    def recordings(self) -> list[Recording]:
-        stack = {k: np.stack([f[k] for f in self.frames]) for k in self.frames[0]}  # T x R x A
+    def recordings(self, film: Film) -> list[Recording]:
+        stack = self._stack(film)
 
         def first_false(x: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
             return np.zeros_like(x[:1], dtype=bool)

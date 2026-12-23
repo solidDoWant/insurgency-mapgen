@@ -54,6 +54,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
 
+import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
@@ -70,7 +71,6 @@ from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
-    Action,
     Level0Plug,
     Level1Config,
     Level1Env,
@@ -79,6 +79,8 @@ from mapgen.sim.level1env import (
     draw_knobs,
     knobs_at,
 )
+from mapgen.sim.level1film import Film, film
+from mapgen.sim.level1learn import goals_of, score_of, sides_of
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
 from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
 from mapgen.sim.level1policy import IdleLevel1Policy, Level1Policy, ScriptedLevel1Policy
@@ -258,67 +260,32 @@ def sweep_points(base: GameSettings, names: Sequence[str]) -> dict[str, GameSett
     return out
 
 
-def goal_done(
-    kind: str, area: int, ids: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], mine: np.ndarray[Any, Any]
-) -> np.ndarray[Any, Any]:
-    """Whether each round's goal of `kind` on `area` is done now for the side `mine` (a mask of the agents).
-
-    `ids` and `alive` are R x A. Move to: a bot of the side is alive in the area. Take: one is alive in it and no
-    enemy is. Leave: one is alive and not in it. (Hold needs the whole episode: see `Outcome`.)"""
-    inside = (ids == area) & alive
-    own_in = (inside & mine).any(axis=1)
-    enemy_in = (inside & ~mine).any(axis=1)
-    if kind == "move":
-        return np.asarray(own_in)
-    if kind == "take":
-        return np.asarray(own_in & ~enemy_in)
-    if kind == "leave":
-        return np.asarray((alive & ~inside & mine).any(axis=1))
-    raise ExamError(f"unknown goal {kind!r}")
-
-
-def task_done(env: Level1Env, task: Task, mine: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """Whether each round's goal `task` is done now for the side `mine`: `goal_done`, or for a cache whether it is
-    destroyed (`take`) or stands (`hold`)."""
-    if task.cache:
-        stands = env.cache_stands()
-        return ~stands if attacks_cache(task) else stands
-    batch = env.batch
-    return goal_done(task.kind, task.area, np.asarray(batch.area_ids), np.asarray(batch.state["alive"]), mine)
+def outcome_entries(env: Level1Env) -> list[tuple[str | int, str]]:
+    """What the log of a play has to hold for its `Outcome`."""
+    entries: list[tuple[str | int, str]] = [("core", "alive"), ("core", "area_index")]
+    if env._cache_health is not None:
+        entries.append((env.batch.hooks.index(env._cache_health), "left"))
+    return entries
 
 
 class Outcome:
-    """What the rounds of one group did: tracks whether either side ever took the area, then scores the goals."""
+    """What the rounds of one group did, from the log of the play."""
 
-    def __init__(self, env: Level1Env, learner: Task, other: Task) -> None:
-        self.env, self.tasks = env, (learner, other)
-        self.took = np.zeros((2, env.config.rounds), np.bool_)
-
-    def watch(self) -> None:
-        batch = self.env.batch
-        mine = batch.team == LEARNER_TEAM
-        ids, alive = np.asarray(batch.area_ids), np.asarray(batch.state["alive"])
-        area = self.tasks[0].area
-        for side, mask in enumerate((mine, ~mine)):
-            self.took[side] |= goal_done("take", area, ids, alive, mask)
+    def __init__(self, env: Level1Env, tasks: tuple[Task, Task], played: Film) -> None:
+        self.env, self.tasks, self.film = env, tasks, played
 
     def scores(
         self, tasks: tuple[Task, Task] | None = None
     ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """The learner's score of each round (1, 0.5, 0), and its kills and deaths. `tasks` scores the same rounds
         with other goals on the two teams (the first team's goal first); the default is the goals of the game."""
-        batch = self.env.batch
+        batch, frames = self.env.batch, self.film.frames
         mine = batch.team == LEARNER_TEAM
-        alive = np.asarray(batch.state["alive"])
-        done = []
-        for side, (task, mask) in enumerate(zip(tasks or self.tasks, (mine, ~mine), strict=True)):
-            if task.kind == "hold" and not task.cache:
-                done.append(~self.took[1 - side] & (alive & mask).any(axis=1))
-            else:
-                done.append(task_done(self.env, task, mask))
-        mine_done, other_done = done
-        score = np.where(mine_done & ~other_done, 1.0, np.where(other_done & ~mine_done, 0.0, 0.5))
-        deaths = self.env.death_counts
+        each = sides_of({n: x[1:] for n, x in frames.items()}, batch.geometry.ids, self.env._stage_cache()[1] >= 0)
+        end = jax.tree.map(lambda x: x[-1], each)
+        played = np.ones(len(each.alive), bool)
+        score = np.asarray(score_of(goals_of(tasks or self.tasks), each, end, played, batch.team), np.float64)
+        deaths = np.asarray(self.env.death_counts)
         return score, deaths[:, ~mine].sum(axis=1).astype(np.float64), deaths[:, mine].sum(axis=1).astype(np.float64)
 
 
@@ -458,31 +425,25 @@ def _simulate(  # noqa: PLR0917
         own, enemy = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
     else:
         own, enemy = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
-    outcome = Outcome(env, *tasks)
-    if blasts is not None:
-        env.blast_watch = blasts.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
+    seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     mine = tasks[1] if swapped else tasks[0]
     recorder = None
     if observed is not None:
-        recorder = Recorder(env, OPPONENT_TEAM if swapped else LEARNER_TEAM, mine.kind, mine.area)
-    watch = None if concentrated is None else concentrated.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
-    while not env.done:
-        a: Action = own(env.observation())
-        b: Action = enemy(env.observation(OPPONENT_TEAM))
-        if watch is not None:
-            watch.before()
-        env.step(a, b)
-        if watch is not None:
-            watch.after()
-        outcome.watch()
-        if recorder is not None:
-            recorder.step()
-    if watch is not None:
-        watch.finish()
+        recorder = Recorder(env, seat, mine.kind, mine.area)
+    entries = outcome_entries(env)
+    if recorder is not None:
+        entries += recorder.entries
+    if concentrated is not None:
+        entries += [("core", n) for n in ("health", "respawns")]
+    played = film(env, (own, enemy), entries, sight=recorder is not None, blasts=None if blasts is None else seat)
+    if concentrated is not None:
+        concentrated.add(played, env.batch.team, seat)
+    if blasts is not None:
+        blasts.add(played.blasts)
     if observed is not None and recorder is not None:
-        for recording in recorder.recordings():
+        for recording in recorder.recordings(played):
             count_round(observed, recording)
-    return outcome
+    return Outcome(env, tasks, played)
 
 
 def group_inputs(  # noqa: PLR0917
@@ -1334,7 +1295,6 @@ __all__ = [
     "PolicyFactory",
     "Task",
     "card_lines",
-    "goal_done",
     "live_arguments",
     "pass_rules",
     "report_bytes",

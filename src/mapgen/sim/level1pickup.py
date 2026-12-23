@@ -17,7 +17,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import (
     PolicyFactory,
     TablesFor,
@@ -27,6 +27,7 @@ from mapgen.sim.level1exam import (
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1film import film
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import URGENCIES
 from mapgen.sim.settings import GameSettings
@@ -57,8 +58,7 @@ def play_setup(  # noqa: PLR0917
     tasks = (task, Task("hold", task.area, URGENCIES[0]))
     give_orders(env, tasks, seed)
     own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
-    while not env.done:
-        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+    film(env, (own, enemy))
     return env.repeated_pickups
 
 

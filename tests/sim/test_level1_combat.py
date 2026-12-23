@@ -31,11 +31,12 @@ from mapgen.sim.level1env import (
     Level1Episode,
     sample_episode,
 )
-from mapgen.sim.level1exam import Outcome, Task
+from mapgen.sim.level1exam import Outcome, Task, outcome_entries
 from mapgen.sim.level1learned import network_input
 from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise, TrainingWaves
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.film_by_steps import FilmSteps
 from tests.sim.level1_mind import put
 from tests.sim.test_level1env import _no_habits, _region_map, _tables
 
@@ -242,10 +243,11 @@ def test_the_group_score_counts_a_death_that_a_wave_brought_back() -> None:
     )
     victim = int(np.flatnonzero(env.batch.team == LEARNER_TEAM)[0])
     _kill_learner_in_engagement(env, victim)
-    outcome = Outcome(env, Task("hold", 0), Task("hold", 0))
+    steps = FilmSteps(env, outcome_entries(env))
     env.step(None)
+    steps.step()
     assert np.asarray(env.batch.state["alive"])[:, victim].all()
-    _, kills, deaths = outcome.scores()
+    _, kills, deaths = Outcome(env, (Task("hold", 0), Task("hold", 0)), steps.film()).scores()
     assert deaths.tolist() == [1.0, 1.0, 1.0]
     assert kills.tolist() == [0.0, 0.0, 0.0]
 

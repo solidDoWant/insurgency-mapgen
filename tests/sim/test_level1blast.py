@@ -19,6 +19,7 @@ from mapgen.sim.jaxexplosives import SET_OFF
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.blasts_by_steps import follow
 from tests.sim.test_level1env import _config, _no_habits, _region_map, _region_world, _tables
 from tests.sim.test_live_grenades import _facing, _listen, _stand, _throw
 
@@ -65,11 +66,10 @@ def _scene(
 
 
 def _play(env: Level1Env, team: int, steps: int) -> dict[str, float | int | None]:
-    tally = BlastTally()
-    env.blast_watch = tally.watch(env, team)
+    blasts = follow(env, team)
     for _ in range(steps):
         env.step()
-    return tally.report()
+    return blasts.report()
 
 
 def _lost(env: Level1Env, agent: int) -> float:
@@ -132,17 +132,18 @@ def _throw_spot(env: Level1Env) -> Any:
     return np.asarray(next(h for h in env.batch.hooks if hasattr(h, "_centers"))._centers)[0]
 
 
-def _pinned(env: Level1Env, team: int, steps: int, *, learner0_sees: bool) -> dict[str, float | int | None]:
+def _pinned(
+    env: Level1Env, team: int, steps: int, *, learner0_sees: bool, calls: bool = True
+) -> dict[str, float | int | None]:
     """Play with the learners put back before each step where the scene had them, so that the bots keep their
     backs turned (a bot turns toward a grenade it knows of)."""
-    tally = BlastTally()
-    env.blast_watch = tally.watch(env, team)
+    blasts = follow(env, team, calls=calls)
     spot = np.asarray(_throw_spot(env))
     for _ in range(steps):
         _facing(env, 0, spot, area=0, back=40.0 if learner0_sees else -30.0)
         _facing(env, 1, spot, area=0, back=-30.0)
         env.step()
-    return tally.report()
+    return blasts.report()
 
 
 def test_a_teammates_callout_counts_for_a_bot_that_neither_saw_nor_heard_the_grenade() -> None:
@@ -154,8 +155,7 @@ def test_a_teammates_callout_counts_for_a_bot_that_neither_saw_nor_heard_the_gre
     assert (report["damage_from_perceived_grenades"] or 0.0) > 0.0
     # Without the callout, the same bots (put back facing away at each decision) had no word of it.
     silent = _scene(landed_ago=OLD, fuse_left=fuse, crowd=False)
-    silent.grenade_callout_heard = lambda: np.zeros(np.asarray(silent.batch.state["alive"]).shape, bool)  # type: ignore[method-assign]
-    control = _pinned(silent, LEARNER_TEAM, fuse + 2, learner0_sees=True)
+    control = _pinned(silent, LEARNER_TEAM, fuse + 2, learner0_sees=True, calls=False)
     assert (control["damage_from_unperceived_grenades"] or 0.0) > 0.0
 
 
@@ -207,8 +207,7 @@ def _burn_scene(
     )
     monkeypatch.setattr(explosive_use, "fire_values_of", lambda *_facts, **_kw: values)
     env = _scene(landed_ago=0, fuse_left=1, kind=kind)
-    tally = BlastTally()
-    env.blast_watch = tally.watch(env, OPPONENT_TEAM)
+    blasts = follow(env, OPPONENT_TEAM)
     # Stand the victim still in the fire's area (a bot with a route would walk off), and tick the batch itself.
     mask = np.zeros(np.asarray(env.batch.state["alive"]).shape, bool)
     mask[:, victim] = True
@@ -218,11 +217,11 @@ def _burn_scene(
     alive[:, np.arange(alive.shape[1]) != victim] = False
     env.batch.state["alive"] = alive
     for _ in range(14):
-        env.blast_watch.decide()
+        blasts.decide()
         for _ in range(env._ticks):
             env.batch.step()
-            env.blast_watch.after_tick()
-    return env, tally.report()
+            blasts.after_tick()
+    return env, blasts.report()
 
 
 @pytest.mark.parametrize("victim", [0, 3])
@@ -248,15 +247,14 @@ def test_the_damage_a_thrower_does_to_itself_is_unperceived_even_when_it_sees_th
     alive = np.array(env.batch.state["alive"])
     alive[:, 3] = False
     env.batch.state["alive"] = alive
-    tally = BlastTally()
-    env.blast_watch = tally.watch(env, OPPONENT_TEAM)
+    blasts = follow(env, OPPONENT_TEAM)
     blast_tick = int(env.batch.tick) + fuse
     for _ in range(fuse + 2):
         _facing(env, 2, spot, area=0, back=40.0)  # the thrower keeps looking at its grenade
         env.step()
     # The premise: the thrower saw the grenade at a decision step before the blast's.
-    assert env.blast_watch._first[:, 2, :].min() < blast_tick
-    report = tally.report()
+    assert np.asarray(blasts.watch.first)[:, 2, :].min() < blast_tick
+    report = blasts.report()
     assert _lost(env, 2) > 0.0
     assert report["damage_from_perceived_grenades"] == 0.0
     assert (report["damage_from_unperceived_grenades"] or 0.0) > 0.0
@@ -284,11 +282,10 @@ def test_the_shares_are_none_without_damage_or_throws() -> None:
 
 def test_a_new_grenade_in_a_used_slot_is_not_credited_with_the_sight_of_the_old_one() -> None:
     env = _scene(landed_ago=OLD)
-    tally = BlastTally()
-    env.blast_watch = tally.watch(env, LEARNER_TEAM)
+    blasts = follow(env, LEARNER_TEAM)
     for _ in range(3):
         env.step()
-    seen_first = tally.report()["damage_from_perceived_grenades"]
+    seen_first = blasts.report()["damage_from_perceived_grenades"]
     assert seen_first is not None
     assert seen_first > 0.0
     # The same slot throws again, too long ago to be heard; the learners now look away from it.
@@ -297,7 +294,7 @@ def test_a_new_grenade_in_a_used_slot_is_not_credited_with_the_sight_of_the_old_
         _facing(env, learner, spot, area=0, back=-30.0)
     for _ in range(3):
         env.step()
-    report = tally.report()
+    report = blasts.report()
     assert report["damage_from_perceived_grenades"] == seen_first
     assert (report["damage_from_unperceived_grenades"] or 0.0) > 0.0
 
