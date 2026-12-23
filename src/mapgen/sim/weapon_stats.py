@@ -43,6 +43,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Final
 
+import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
@@ -469,6 +470,7 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
         "player": player,
         SLOTS_KEY: weapon_slots.of_theater(theater),
     }
+    check_ranges(doc)
     return doc
 
 
@@ -509,7 +511,9 @@ def load(path: Path = TABLE_FILE) -> dict[str, Any]:
     # `load` is called often; each pair of files is checked once.
     key = hashlib.sha256(path.read_bytes() + slots_file.read_bytes()).hexdigest()
     if key not in _CHECKED:
-        check_ranges(loaded, pairs=False)
+        # The first call may come while a step is traced; the table is constant, so compute it as plain numbers.
+        with jax.ensure_compile_time_eval():
+            check_ranges(loaded, pairs=False)
         _CHECKED.add(key)
     return loaded
 
@@ -1238,9 +1242,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     out = Path(args[1]) if len(args) == 2 else TABLE_FILE
-    doc = table(theater_files.load_path(Path(args[0])))
     try:
-        check_ranges(doc)
+        doc = table(theater_files.load_path(Path(args[0])))
     except WeaponStatsError as error:
         print(error, file=sys.stderr)
         return 1

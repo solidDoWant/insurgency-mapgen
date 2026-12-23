@@ -892,12 +892,14 @@ def test_a_reordered_theater_gives_the_same_bytes() -> None:
     assert stats(_theater(reordered)) == stats(_theater())
 
 
-def _with_made_up_gun(doc: dict[str, Any], **values: float) -> dict[str, Any]:
+def _with_made_up_gun(doc: dict[str, Any], **values: Any) -> dict[str, Any]:
     """`doc` with one more gun, a copy of the test rifle under a new name with `values` in place of its own."""
     rifle = doc["weapons"]["weapon_testrifle"]
     made_up = {**rifle, "values": {**rifle["values"], **values}}
     slots = doc[ws.SLOTS_KEY]
-    weapons = {**slots["weapons"], "weapon_madeup": slots["weapons"]["weapon_testrifle"]}
+    weapons = dict(slots["weapons"])
+    if "weapon_testrifle" in weapons:
+        weapons["weapon_madeup"] = weapons["weapon_testrifle"]
     return {
         **doc,
         "weapons": {**doc["weapons"], "weapon_madeup": made_up},
@@ -908,7 +910,7 @@ def _with_made_up_gun(doc: dict[str, Any], **values: float) -> dict[str, Any]:
 def test_a_new_gun_leaves_every_other_gun_bit_identical(doc: dict[str, Any]) -> None:
     # Faster, with a larger magazine and more spread than any gun of the table: a fitted scale would move.
     more = _with_made_up_gun(
-        doc, **{"rounds_per_minute": 1500.0, "ammo_clip/clip_max_rounds": 200.0, "ballistics/spread": 9.0}
+        doc, **{"rounds_per_minute": 1500.0, "ammo_clip/clip_max_rounds": 200.0, "ballistics/spread": [9.0, 9.0, 9.0]}
     )
     assert not np.array_equal(ws.vector(more, "weapon_madeup"), ws.vector(more, "weapon_testrifle"))
     for weapon in doc["weapons"]:
