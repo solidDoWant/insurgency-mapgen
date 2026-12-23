@@ -14,7 +14,7 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "push" &&
       target_branch == "master" &&
-      ("images/builder/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/builder-*.yaml".pathChanged() || ".tekton/images/generate.py".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "packages/***".pathChanged() || "images/compile/bin/***".pathChanged())
+      ("images/builder/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/builder-*.yaml".pathChanged() || ".tekton/images/generate.py".pathChanged() || ".dockerignore".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "packages/***".pathChanged() || "images/compile/bin/***".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   # Clones the repository and runs the image's Makefile. registrygate supplies the Harbor
@@ -96,7 +96,7 @@ spec:
           - name: script
             value: |
               apk add --no-cache git >/dev/null
-              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images/builder-*.yaml .tekton/images/generate.py src pyproject.toml uv.lock packages images/compile/bin; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images/builder-*.yaml .tekton/images/generate.py .dockerignore src pyproject.toml uv.lock packages images/compile/bin; then
                 exit 0
               fi
               # Room on the Docker disk for a build with no cached layer (DISK_ROOM in generate.py).
