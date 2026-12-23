@@ -7,6 +7,8 @@ the same for every batch of a process. `kit_of` then gives what `mapgen.sim.kit_
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple
@@ -174,11 +176,21 @@ class _Shared:
 _shared: dict[tuple[object, ...], _Shared] = {}
 
 
-def _build_shared(shop: Shop, catalogue: kit_catalogue.Catalogue) -> _Shared:
+def _kept_gun_tables(guns: kit_catalogue.Guns, catalogue: kit_catalogue.Catalogue) -> dict[str, np.ndarray[Any, Any]]:
+    """`_gun_tables` of the theater's own catalogue, kept beside it: minutes of work for each process without it."""
+    shop = guns.shop
+    stored = kit_catalogue.stored_at(shop)
+    made_by = stored.name + inspect.getsource(_Sets) + inspect.getsource(_gun_tables)
+    key = hashlib.sha256((made_by + repr((shop.names, shop.upgrades))).encode()).hexdigest()[:24]
+    return kit_catalogue.kept(stored.with_name(f"kit-gun-tables-{key}.pickle"), lambda: _gun_tables(guns, catalogue, 1))
+
+
+def _build_shared(shop: Shop, catalogue: kit_catalogue.Catalogue, *, live: bool) -> _Shared:
     pool = shop.pool
     guns = kit_catalogue.Guns(shop)
     table, knives = _catalogue_table(shop, catalogue)
-    fields = _gun_tables(guns, catalogue, 1) | _item_tables(shop, guns.names)
+    by_gun = _kept_gun_tables(guns, catalogue) if live else _gun_tables(guns, catalogue, 1)
+    fields = by_gun | _item_tables(shop, guns.names)
     order = live_classes.names(pool.classes)
     knife = np.full(len(shop.classes), -1, np.int32)
     for c, (team, template) in enumerate(shop.classes):
@@ -201,13 +213,14 @@ def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None
     device tables and its rows are the same objects for every `drawn`; only the kits of the returned table are those of
     `drawn`, with their guns as rows of the catalogue."""
     pool = shop.pool
+    live = catalogue is None
     catalogue = kit_catalogue.live() if catalogue is None else catalogue
     key = (catalogue.theater, id(catalogue), shop.names, shop.upgrades, shop.classes)
     shared = _shared.get(key)
     if shared is None:
         if catalogue.theater != kit_catalogue.theater_hash(pool):
             raise ValueError("the gun catalogue is of another theater")
-        shared = _shared[key] = _build_shared(shop, catalogue)
+        shared = _shared[key] = _build_shared(shop, catalogue, live=live)
     rows = np.empty(len(drawn.guns), np.int32)
     held = np.unique(drawn.kit_guns[drawn.kit_guns >= 0])
     rows.fill(-1)

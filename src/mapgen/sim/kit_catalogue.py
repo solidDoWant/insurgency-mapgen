@@ -22,7 +22,7 @@ import math
 import os
 import pickle
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -133,16 +133,12 @@ def stored_at(shop: Shop) -> Path:
     return sim_cache_dir() / f"kit-catalogue-{key}.pickle"
 
 
-def load_or_build(shop: Shop) -> Catalogue:
-    """The catalogue of `shop` from the cache directory, built and put there when it is not."""
-    path = stored_at(shop)
-    theater = theater_hash(shop.pool)
+def kept[Kept](path: Path, make: Callable[[], Kept]) -> Kept:
+    """What `make` gives, read from `path` when a process put it there before."""
     if path.is_file():
-        found = pickle.loads(path.read_bytes())  # a file that this function wrote
-        if found.theater != theater:
-            raise ValueError(f"{path} holds the gun catalogue of another theater")
+        found: Kept = pickle.loads(path.read_bytes())  # a file that this function wrote
         return found
-    made = build(shop)
+    made = make()
     # A directory that nobody can write keeps nothing: the next process builds again.
     with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,6 +147,15 @@ def load_or_build(shop: Shop) -> Catalogue:
             pickle.dump(made, out, protocol=pickle.HIGHEST_PROTOCOL)
         Path(part).replace(path)
     return made
+
+
+def load_or_build(shop: Shop) -> Catalogue:
+    """The catalogue of `shop` from the cache directory, built and put there when it is not."""
+    path = stored_at(shop)
+    found = kept(path, lambda: build(shop))
+    if found.theater != theater_hash(shop.pool):
+        raise ValueError(f"{path} holds the gun catalogue of another theater")
+    return found
 
 
 @cache
@@ -242,6 +247,7 @@ __all__ = [
     "Guns",
     "Proof",
     "build",
+    "kept",
     "live",
     "load_or_build",
     "stored_at",
