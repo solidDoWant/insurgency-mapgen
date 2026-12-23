@@ -812,6 +812,7 @@ def eyes_of(s: State) -> Any:
 
 # The eyes of every round, compiled once for all batches of one shape: it is asked on every tick of a stage with drops.
 _every_eye = jax.jit(jax.vmap(eyes_of))
+_areas_under = jax.jit(areagrid.area_at)
 
 
 def round_keys(seed: int, first_round: int, rounds: int) -> np.ndarray[Any, np.dtype[np.uint32]]:
@@ -1535,6 +1536,10 @@ class JaxBatch:
     def area_at(self, position: Any) -> Any:
         """The index of the area each point (... x 3) stands in (`mapgen.sim.areagrid.area_at`)."""
         return areagrid.area_at(self._area_grid, self._rects, self._heights, self._real_areas, position)
+
+    def areas_under(self, position: Any) -> Any:
+        """`area_at` for the host, as one compiled function."""
+        return _areas_under(self._area_grid, self._rects, self._heights, self._real_areas, position)
 
     def hurries(self, s: State) -> Any:
         """Whether each agent sprints: its goal is farther than the distance beyond which its policy lets it hurry
