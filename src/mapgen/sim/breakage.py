@@ -293,6 +293,28 @@ def with_door_links(sim: SimMap, mesh: CollisionMesh, facts: Mapping[int, Fact])
     return found
 
 
+def faults(sim: SimMap, mesh: CollisionMesh, facts: Mapping[int, Fact]) -> list[str]:
+    """Why the `facts` (with `with_door_links`) do not fit the map, one line per reason; empty when they do. Each door,
+    board and window must have faces of `mesh` in its box. Where a nav link crosses a door that an objective opens, the
+    doors of the map must open at least one link: else the doorway was never shut, and the capture changes nothing."""
+    corners = np.asarray(mesh.vertices, np.float64)[mesh.faces]
+    own = ~np.asarray(mesh.prop_faces | mesh.clip_faces, np.bool_)
+    reasons = []
+    for door in sim.doors:
+        if door.entity in facts:
+            low, high = np.array(door.mins) - _SLACK, np.array(door.maxs) + _SLACK
+            if not (own & ((corners >= low) & (corners <= high)).all(axis=(1, 2))).any():
+                reasons.append(f"{sim.map_name}: the mesh has no face of the {door.kind} {door.entity} where it stands")
+    crossed = [
+        d.entity
+        for d in sim.doors
+        if d.kind == "door" and d.crossings and d.entity in facts and facts[d.entity].falls is not None
+    ]
+    if crossed and not any(f.links for f in facts.values()):
+        reasons.append(f"{sim.map_name}: objectives open the doors {crossed}, and that opens no link")
+    return reasons
+
+
 def facts_of_corpus(corpus: Path, name: str) -> dict[int, Fact]:
     """The facts of the map `name` of a corpus folder."""
     return facts_of_bsp(corpus / name / f"{name}.bsp")

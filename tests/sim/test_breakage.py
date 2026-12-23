@@ -26,7 +26,7 @@ from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.features import Features
 from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.hullfield import HullField
-from mapgen.sim.hullroutes import with_hull_links
+from mapgen.sim.hullroutes import with_faces, with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0env import _pierce_rows, _wall_ahead
@@ -555,6 +555,21 @@ def test_the_routes_lead_through_a_door_from_the_stage_after_its_objective_on() 
     toward = [walks[0][at[link[0]]] for walks in map(played.objective_walks, range(3)) if walks is not None]
     assert [int(f) == direct for f in toward] == [False, False, True]
     assert [link in played.graph(stage=stage).edges for stage in range(3)] == [False, False, True]
+
+
+def test_doors_that_are_not_in_the_mesh_are_no_silent_result() -> None:
+    """The five shop doors of siege once stood at the origin of the map: their boxes were empty and their doorway open."""
+    source = _source(DOOR)
+    assert source.mesh is not None
+    link = _door_link(source.sim)
+    crossed = replace(DOOR, crossings=(link,))
+    shut = with_hull_links(replace(source.sim, doors=(crossed,)), source.mesh)
+    waits = {DOOR.entity: Fact(None, False, 0)}
+    assert breakage.faults(shut, source.mesh, breakage.with_door_links(shut, source.mesh, waits)) == []
+    assert len(breakage.faults(shut, source.mesh, waits)) == 1, "the doors open no link"
+    empty = with_faces(source.mesh, ~breakage._faces_of(source.mesh, DOOR))
+    bare = with_hull_links(replace(source.sim, doors=(crossed,)), empty)
+    assert len(breakage.faults(bare, empty, breakage.with_door_links(bare, empty, waits))) == 2
 
 
 def test_the_links_of_a_door_come_back_from_its_file(tmp_path: Path) -> None:
