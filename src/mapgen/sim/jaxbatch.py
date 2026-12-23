@@ -816,7 +816,7 @@ def _starts(tables: State, state: State, points: Any) -> Any:
     batch = object.__new__(JaxBatch)
     batch.__dict__.update(tables)
     placed = jax.vmap(batch._place)(state)
-    xy = jnp.where(jnp.isnan(points), placed["positions"][..., :2], points)
+    xy = jnp.where(jnp.isnan(points[..., :2]), placed["positions"][..., :2], points[..., :2])
     return jnp.concatenate([xy, batch._height_at(placed["area_index"], xy)[..., None]], axis=-1)
 
 
@@ -978,6 +978,8 @@ class JaxBatch:
             # the death and the respawn fell in one tick. Every hook reads this mark and none compares ``alive``
             # with an earlier tick. `lives` is the count of `respawns` the mark was last read against.
             "respawned": np.zeros((rounds, count), dtype=bool),
+            # The yaw (degrees) that the point of each agent's last spawn faces; NaN: not known.
+            "spawn_yaw": self._start_points[..., 2],
             # The seconds since each agent's eyes went under water, 0 out of it (`mapgen.sim.drowning`).
             "under_water": np.zeros((rounds, count), dtype=np.float32),
             "lives": np.zeros((rounds, count), dtype=np.int32),
@@ -1105,11 +1107,12 @@ class JaxBatch:
         return self._apart(options, chosen, separation) if separation > 0.0 else chosen
 
     def _drawn_starts(self, options: Any, separation: float) -> tuple[list[list[Any]], np.ndarray[Any, Any]]:
-        """The route of each agent of each round, and the point (x, y) at which it starts (R x A x 2; NaN: the middle
-        of its area)."""
+        """The route of each agent of each round, and the point at which it starts with the yaw (degrees) it faces
+        there: R x A x 3 (x, y, yaw), NaN for the middle of its area and for a yaw that is not known."""
         chosen = self._chosen(options, separation)
         spots = [spec.spots or ((np.nan, np.nan),) * len(spec.routes) for spec in self.agents]
-        points = [[spots[a][int(c)][:2] for a, c in enumerate(row)] for row in chosen]
+        yaws = [spec.yaws or (np.nan,) * len(spec.routes) for spec in self.agents]
+        points = [[(*spots[a][int(c)][:2], yaws[a][int(c)]) for a, c in enumerate(row)] for row in chosen]
         return [[options[a][int(c)] for a, c in enumerate(row)] for row in chosen], np.asarray(points, np.float32)
 
     def _apart(self, options: Sequence[Sequence[Sequence[int]]], chosen: Any, separation: float) -> Any:
@@ -2024,8 +2027,8 @@ class JaxBatch:
         }
 
     def place_round(self, s: State, mask: Any, area_index: Any, points: Any = None) -> State:
-        """`place` for one round inside a JAX hook: area indices, not ids. `points` (A x 2) is where in its area each
-        agent stands; without it, in the middle."""
+        """`place` for one round inside a JAX hook: area indices, not ids. `points` (A x 3: x, y and the yaw it
+        faces) is where in its area each agent stands; without it, in the middle, facing no known way."""
         s = {
             **s,
             "goal": jnp.where(mask, area_index, s["goal"]).astype(jnp.int32),
@@ -2036,10 +2039,11 @@ class JaxBatch:
             "respawns": s["respawns"] + (mask & ~s["alive"]).astype(jnp.int32),
             "alive": s["alive"] | mask,
             "health": jnp.where(mask, FULL_HEALTH, s["health"]),
+            "spawn_yaw": jnp.where(mask, jnp.nan if points is None else points[:, 2], s["spawn_yaw"]),
         }
         if "motor_driven" in s:
             # A motor-driven agent is placed on the floor of its area.
-            at = self._centers[area_index][..., :2] if points is None else points
+            at = self._centers[area_index][..., :2] if points is None else points[:, :2]
             spot = jnp.concatenate([at, self._height_at(area_index, at)[..., None]], axis=-1)
             s = {**s, "positions": jnp.where(mask[..., None], spot, s["positions"])}
         if "flame_until" in s:
@@ -2785,13 +2789,13 @@ class JaxCheckpointRules:
         places = [self._host_rules.respawn_places(i, int(attacks.sum()), int((~attacks).sum())) for i in range(count)]
         width = max(1, *(len(side) for stage in places for side in stage))
         table = np.zeros((count, 2, width), dtype=np.int32)
-        points = np.zeros((count, 2, width, 3), dtype=np.float32)
+        points = np.zeros((count, 2, width, 4), dtype=np.float32)
         sizes = np.zeros((count, 2), dtype=np.int32)
         for i, stage_places in enumerate(places):
             for j, side in enumerate(stage_places):
                 if side:
                     table[i, j, : len(side)] = [g.index[p.area] for p in side]
-                    points[i, j, : len(side)] = [p.point for p in side]
+                    points[i, j, : len(side)] = [(*p.point, p.yaw) for p in side]
                 sizes[i, j] = len(side)
         self._attacks, self._fallen = jnp.asarray(attacks), batch.falling(self.stages)
         # Padded areas are in no zone; padded places lie past each stage's count and are never read.
@@ -3039,15 +3043,15 @@ class JaxCheckpointRules:
         return {**core, "health": jnp.where(captured & self._attacks & core["alive"], health + gain, health)}
 
     def _side_places(self, core: State, stage: Any, side: int, dead: Any, key: Any) -> tuple[Any, Any]:
-        """The spawn area and the point (x, y) of each agent of `dead` (all of one side): a random one of the stage's
-        places for each, first of those where no living agent stands (`mapgen.sim.spawnplaces`)."""
+        """The spawn area and the point (x, y and its yaw) of each agent of `dead` (all of one side): a random one of
+        the stage's places for each, first of those where no living agent stands (`mapgen.sim.spawnplaces`)."""
         size, points = self._sizes[stage, side], self._spawn_points[stage, side]
-        gap = jnp.abs(points[:, None] - core["positions"][None])
+        gap = jnp.abs(points[:, None, :3] - core["positions"][None])
         taken = ((gap[..., :2] < PLAYER_WIDTH).all(axis=-1) & (gap[..., 2] < PLAYER_HEIGHT) & core["alive"]).any(axis=1)
         draw = jax.random.uniform(jax.random.fold_in(key, _SPAWN_STREAM + side), taken.shape)
         order = jnp.argsort(draw + taken + 2.0 * (jnp.arange(taken.size) >= size))
         slot = order[(jnp.cumsum(dead) - 1) % jnp.maximum(size, 1)]
-        return self._places[stage, side, slot], points[slot, :2]
+        return self._places[stage, side, slot], points[slot][:, jnp.array([0, 1, 3])]
 
     def _respawn_dead(  # noqa: PLR0917 - who comes back at which stage
         self, batch: JaxBatch, core: State, stage: Any, attackers: Any, defenders: Any, defending: Any, key: Any
@@ -3060,7 +3064,7 @@ class JaxCheckpointRules:
         going_on = (core["alive"] & self._attacks).any()
         dead = ~core["alive"]
         mask = jnp.zeros_like(dead)
-        area, points = jnp.zeros(dead.shape, jnp.int32), jnp.zeros((*dead.shape, 2), jnp.float32)
+        area, points = jnp.zeros(dead.shape, jnp.int32), jnp.zeros((*dead.shape, 3), jnp.float32)
         for side in (0,) if self._lives else (0, 1):
             who = dead & (self._attacks if side == 0 else defending)
             back = attackers if side == 0 else jnp.cumsum(who) <= defenders
@@ -3134,7 +3138,7 @@ class JaxCheckpointRules:
         stage = own["stage"]
         finale = stage == self._last
         mask = jnp.zeros_like(dead)
-        area, points = jnp.zeros(dead.shape, jnp.int32), jnp.zeros((*dead.shape, 2), jnp.float32)
+        area, points = jnp.zeros(dead.shape, jnp.int32), jnp.zeros((*dead.shape, 3), jnp.float32)
         waves = own["waves"]
         log_tick, log_side, log_count = own["log_tick"], own["log_side"], own["log_count"]
         for side in (0, 1):

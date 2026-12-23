@@ -1,20 +1,31 @@
-"""Every player spawns at a spawn point of its own."""
+"""Every player spawns at a spawn point of its own, and looks the way that point faces."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import jax
 import numpy as np
 import pytest
 
+from mapgen.model.bsp_entities import CheckpointEntity, Volume
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules
 from mapgen.sim.jaxplay import ATTACK, DEFEND, spawn_agents
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap, SimZone
 from mapgen.sim.spawnplaces import PLAYER_WIDTH, zone_places
+from mapgen.sim.spawnpoints import (
+    FacingZone,
+    SpawnPointError,
+    points_of_bsp,
+    read_points,
+    with_points,
+    write_points,
+    zone_points,
+)
 from tests.sim.jax_support import corridor_map
 from tests.sim.support import on_motor
 
@@ -78,3 +89,57 @@ def test_the_dead_come_back_at_free_points(batch: JaxBatch) -> None:
         assert set(at) <= set(POINTS)
         seen.add(at[1])
     assert len(seen) == 3
+
+
+def _entity(classname: str, team: int, *, name: str | None = None, at: Any = (0.0, 0.0, 0.0), x: Any = None) -> Any:
+    """A spawn point at `at`, or a zone over the range `x`, 100 units deep and high."""
+    volume = None
+    if x is not None:
+        sides = [(-1, 0, 0, -x[0]), (1, 0, 0, x[1]), (0, -1, 0, 0), (0, 1, 0, 100), (0, 0, -1, 0), (0, 0, 1, 100)]
+        volume = Volume((np.array(sides, np.float64),))
+    return CheckpointEntity(classname, name, team, True, at, None, volume=volume)
+
+
+def test_a_point_in_the_zones_of_two_stages_serves_in_both() -> None:
+    first, both, second = (10.0, 50.0, 10.0), (90.0, 50.0, 10.0), (150.0, 50.0, 10.0)
+    entities = (
+        _entity("ins_spawnzone", ATTACK, name="Zone_1", x=(0, 100)),
+        _entity("ins_spawnzone", ATTACK, name="Zone_2", x=(80, 200)),
+        _entity("ins_spawnzone", DEFEND, name="Zone_2", x=(0, 100)),
+        *(_entity("ins_spawnpoint", ATTACK, at=at) for at in (second, first, both)),
+    )
+    found = zone_points(entities, {first: 0.0, both: 90.0, second: 180.0})
+    assert found == {
+        ("zone_1", ATTACK): ((*first, 0.0), (*both, 90.0)),
+        ("zone_2", ATTACK): ((*both, 90.0), (*second, 180.0)),
+        ("zone_2", DEFEND): (),
+    }
+
+
+def test_the_points_of_a_compiled_map_come_back_from_their_file(tmp_path: Path) -> None:
+    points = points_of_bsp(Path(__file__).parents[1] / "fixtures/fixture_checkpoint/fixture_checkpoint.bsp")
+    assert any(points.values())
+    write_points(points, "a" * 64, tmp_path / "m.json")
+    assert read_points(tmp_path / "m.json", "a" * 64) == points
+    with pytest.raises(SpawnPointError):
+        read_points(tmp_path / "m.json", "b" * 64)
+
+
+def test_a_player_looks_along_its_point_at_the_start_and_after_a_respawn() -> None:
+    # The defenders are at the far end of the corridor, along x. The attackers' points face the other ways.
+    faced = dict(zip(POINTS, (90.0, 135.0, 180.0, 225.0), strict=True))
+    sim = with_points(corridor_map(), {("a", ATTACK): tuple((*at, yaw) for at, yaw in faced.items())})
+    assert {type(s.attacker_spawn) for s in sim.stages} == {FacingZone}
+    batch = _batch(sim, 8)
+    start = np.asarray(batch.state["positions"])[:, :3]
+    batch.step()
+    wanted = np.array([[faced[tuple(p)] for p in one] for one in start.tolist()])
+    off = (np.asarray(batch.state["view"])[:, :3, 0] - wanted + 180.0) % 360.0 - 180.0
+    assert np.abs(off).max() < 45.0
+
+    rules = next(h for h in batch.hooks if isinstance(h, JaxCheckpointRules))
+    core = {k: jax.numpy.asarray(np.asarray(v)[0]) for k, v in batch.state.items()}
+    core = {**core, "alive": jax.numpy.asarray([True, False, False, True, True, True])}
+    back = rules._respawn_dead(batch, core, 1, True, 0, ~rules._attacks, jax.random.key(0))
+    at = [tuple(p) for p in np.asarray(back["positions"])[1:3].tolist()]
+    assert np.asarray(back["spawn_yaw"])[1:3].tolist() == [faced[p] for p in at]

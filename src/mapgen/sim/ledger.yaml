@@ -986,9 +986,9 @@ rows:
     used_by: [level2]
     owner: "#4313"
   - id: round.spawn_points
-    rule: "Each player spawns at a spawn point of its own: a random one of its team's active zone where nobody stands."
+    rule: "Each player spawns at a spawn point of its own: a random one of its team's active zone where nobody stands. It looks the way the point faces."
     source: engine
-    value: "Static read of `CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid`: a random one of the points of the team that are switched on and in which the player's box fits. The simulator takes the points from the map export, at the start and at each respawn. A player starts at its point (x and y) on the floor of the nav area under it. Not played: the direction a point faces (it is not in the export). With fewer points than players, which happens only on maps cut for tests and in the training regions of level 1, the others stand spread inside the zone's areas."
+    value: "Static read of `CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid`: a random one of the points of the team that are switched on and in which the player's box fits. A zone that goes on switches on each point of its team inside it, also one that the zone of an earlier stage has too (`CINSSpawnZone::Enable`; `CINSRules::AdvanceSpawns` turns the old zone off first). The player, bot or human, looks along the yaw of its point (`CINSPlayer::SetEntityPosition` ends with `SnapEyeAngles`). The simulator reads points and yaws from the map's entities (`mapgen.sim.spawnpoints`), at the start and at each respawn. A player starts at its point (x and y) on the floor of the nav area under it. With fewer points than players, which happens only on maps cut for tests and in the training regions of level 1, the others stand spread inside the zone's areas."
     implemented_at: [mapgen.sim.spawnplaces.zone_places]
     engine_check: tests/sim/test_spawn_points.py::test_players_start_at_random_spawn_points_and_never_two_at_one
     parity_case: respawn_gap

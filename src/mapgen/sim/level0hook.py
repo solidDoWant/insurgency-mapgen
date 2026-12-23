@@ -1126,14 +1126,16 @@ class Level0Hook:
         own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)} | orders)
         return own
 
-    def _first_view(self, batch: JaxBatch, positions: Any, alive: Any) -> Any:
-        """P: the yaw (degrees) each bot starts a life with. A scripted bot looks to the side of its living enemies,
-        as a spawn point faces the map. A learner gets no such hint: it looks along x."""
+    def _first_view(self, batch: JaxBatch, positions: Any, alive: Any, spawn_yaw: Any) -> Any:
+        """P: the yaw (degrees) each bot starts a life with: the one that its spawn point faces. Where that is not known
+        (a training region, a map cut for a test), a scripted bot looks to the side of its living enemies. A learner
+        gets no such hint: it looks along x."""
         enemies = batch._enemies[self._players] & alive
         count = enemies.sum(axis=-1)
         middle = (enemies[..., None] * positions[None]).sum(axis=1) / jnp.maximum(count, 1)[:, None]
         yaw = jnp.degrees(positions_to(jnp, positions[self._players], middle))
-        return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0).astype(jnp.float32)
+        yaw = jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0)
+        return jnp.where(jnp.isfinite(spawn_yaw), spawn_yaw, yaw).astype(jnp.float32)
 
     def _pickup_state(self, rounds: int, learned: int, bots: int) -> tuple[State, dict[str, Any]]:
         """The leaves of level 1's pickup orders (set by the host, only read here), and the state of the scripted bots'
@@ -1219,7 +1221,7 @@ class Level0Hook:
         p, count = self._players, self._learners
         learners = p[:count]
         positions = core["positions"]
-        facing = self._first_view(batch, positions, core["alive"])
+        facing = self._first_view(batch, positions, core["alive"], core["spawn_yaw"][p])
         mine = self._renew(mine, core["respawned"][p], positions[p], facing)
         # The first tick of the round: no motor has set a view yet.
         starts = ~jnp.isfinite(core["view"][p, 0])

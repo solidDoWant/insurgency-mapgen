@@ -5,6 +5,8 @@ are switched on and in which the player's box fits now, so never one where anoth
 (`CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid` in the server library, static read). Only
 when every point is taken does it take any of them.
 
+A player looks the way its point faces (`mapgen.sim.spawnpoints`), where the map's points are known with their yaw.
+
 A zone of a training region or of a map cut for a test has no points, or fewer than there are players. Without points
 the players stand at the middle of an area each. Whoever finds no place gets one inside an area (`zone_places`).
 """
@@ -19,6 +21,7 @@ import numpy as np
 
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.map import SimArea, SimMap, SimZone, Vec3
+from mapgen.sim.spawnpoints import yaws_of
 
 # A player's box is this wide. Two players whose places are this far apart don't overlap.
 PLAYER_WIDTH: Final = 32.0
@@ -30,6 +33,8 @@ SPREAD: Final = PLAYER_WIDTH + 1.0
 class Place(NamedTuple):
     area: int
     point: Vec3
+    # The way it faces (degrees); NaN: not known.
+    yaw: float = math.nan
 
 
 def areas_of(areas: Sequence[SimArea], points: Sequence[Vec3]) -> list[int]:
@@ -57,8 +62,9 @@ def _spread(area: SimArea) -> list[Place]:
     return [Place(area.id, (x + i * SPREAD, y + j * SPREAD, z)) for i, j in steps]
 
 
-def at_points(sim: SimMap, points: Sequence[Vec3]) -> list[Place]:
-    return [Place(a, p) for a, p in zip(areas_of(sim.areas, points), points, strict=True)]
+def at_points(sim: SimMap, points: Sequence[Vec3], yaws: Sequence[float] | None = None) -> list[Place]:
+    faced = [math.nan] * len(points) if yaws is None else yaws
+    return [Place(*place) for place in zip(areas_of(sim.areas, points), points, faced, strict=True)]
 
 
 def zone_places(sim: SimMap, zone: SimZone | None, players: int) -> tuple[Place, ...]:
@@ -68,7 +74,8 @@ def zone_places(sim: SimMap, zone: SimZone | None, players: int) -> tuple[Place,
         return ()
     by_id = {a.id: a for a in sim.areas}
     areas = [by_id[i] for i in zone.nav_areas]
-    places = at_points(sim, zone.spawn_points) if zone.spawn_points else [Place(a.id, a.center) for a in areas]
+    points = zone.spawn_points
+    places = at_points(sim, points, yaws_of(zone)) if points else [Place(a.id, a.center) for a in areas]
     if len(places) >= players:
         return tuple(places)
     more = [_spread(a) for a in areas]
@@ -83,7 +90,8 @@ def zone_places(sim: SimMap, zone: SimZone | None, players: int) -> tuple[Place,
 def spawning(sim: SimMap, zone: SimZone, team: int, players: int) -> list[AgentSpec]:
     """The `players` of a team that start at the places of `zone`. The batch gives no two of them the same one."""
     places = zone_places(sim, zone, players)
-    return [AgentSpec(team, tuple((p.area,) for p in places), spots=tuple(p.point for p in places))] * players
+    spots, yaws = tuple(p.point for p in places), tuple(p.yaw for p in places)
+    return [AgentSpec(team, tuple((p.area,) for p in places), spots=spots, yaws=yaws)] * players
 
 
 __all__ = ["PLAYER_HEIGHT", "PLAYER_WIDTH", "Place", "areas_of", "at_points", "spawning", "zone_places"]

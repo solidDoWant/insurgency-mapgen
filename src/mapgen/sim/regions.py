@@ -48,6 +48,7 @@ from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.hashing import file_sha256
 from mapgen.sim import setuptiming
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
@@ -75,6 +76,8 @@ from mapgen.sim.map import (
     write_sim_map,
 )
 from mapgen.sim.record import write_npz
+from mapgen.sim.spawnpoints import SUFFIX as SPAWNS_SUFFIX
+from mapgen.sim.spawnpoints import points_of_bsp, with_exported_points, with_points, write_points
 from mapgen.workerpool import worker_pool
 
 # Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
@@ -993,7 +996,8 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
         loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, sim_cache_dir())
-    return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
+    facing = {name: with_points(swept[name], points_of_bsp(_map_file(corpus / name, name, ".bsp"))) for name in loaded}
+    return {name: RegionSource(facing[name], loaded[name][1]) for name in sorted(loaded)}
 
 
 def shared_sources(
@@ -1086,7 +1090,9 @@ def _export_one(
     check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     stamp_path = source_stamp_path(map_path)
     write_bytes_atomic(stamp_path, dumps(source_stamp(bsp)))
-    written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path]
+    spawns_path = _map_file(out, name, SPAWNS_SUFFIX)
+    write_points(points_of_bsp(bsp), file_sha256(bsp), spawns_path)
+    written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path, spawns_path]
     lap("write map files")
     if hull_links:
         with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
@@ -1171,7 +1177,8 @@ def export_sources(
     (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
     props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), the links the hull
     cannot pass (`<map>.simhull.json`), the export check's report (`<map>.simcheck.json`,
-    `mapgen.sim.export_check`), and the hashes of the BSP, the nav and the builder's code
+    `mapgen.sim.export_check`), the spawn points of each zone (`<map>.simspawns.json`, `mapgen.sim.spawnpoints`), and
+    the hashes of the BSP, the nav and the builder's code
     (`<map>.simmap.simsrc.json`). Copies no file of the corpus or of the maps. Returns the files written, sorted.
 
     Each path in `maps` is a BSP with its nav (`<name>.nav`) and map script (`<name>.txt`) next to it, in any
@@ -1383,7 +1390,9 @@ def load_exported_sources(
     loaded = _load_exported(files, _read_exported)
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, folder, files=files, load=_read_exported)
-    return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
+    return {
+        name: RegionSource(with_exported_points(swept[name], folder, name), loaded[name][1]) for name in sorted(loaded)
+    }
 
 
 def with_checked_links(
@@ -1405,7 +1414,7 @@ def load_exported_maps(folder: Path, names: Collection[str]) -> dict[str, tuple[
     files = _exported_files(folder, names, allow_stale=False)
     loaded = _load_exported(files, _read_exported_files)
     linked = with_checked_links(loaded, folder, files)
-    return {name: (linked[name], loaded[name][1]) for name in linked}
+    return {name: (with_exported_points(linked[name], folder, name), loaded[name][1]) for name in linked}
 
 
 __all__ = [
