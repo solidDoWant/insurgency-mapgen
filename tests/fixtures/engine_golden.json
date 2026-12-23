@@ -5873,6 +5873,23 @@
   },
   "static_reads": [
     {
+      "name": "grenade_m26a2.contact",
+      "expected": {
+        "penetration_radius": 50,
+        "fuse": "none",
+        "player_hit": "impact damage and a dud"
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x21be90",
+        "0x21c420",
+        "0x21daf0",
+        "0x21efc0",
+        "0x21da50"
+      ],
+      "note": "grenade_m26a2 of the checkpoint theater has ImpactDetonation 1 and no FuseTime. CBaseGrenade::UsesGrenadeTimer is false without a fuse, so no think is set at the spawn. ImpactGrenadeTouch ignores triggers and volume contents; any other touch runs HandleGrenadeImpact, which sets the detonation at once unless the grenade is not yet armed (no ArmDelay here). CGrenadeThrownBase::ResolveFlyCollisionCustom on a player with an impact damage above 0 calls MakeDud, which replaces the think by SUB_Remove in 2 s."
+    },
+    {
       "name": "armour.applies_to_blasts",
       "expected": "no",
       "source": "server_library",

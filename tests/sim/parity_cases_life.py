@@ -1,7 +1,9 @@
 """What a bot carries when a new life begins. The parity guard compares the levels (see `test_parity_guard.py`).
 
 Every bot of a world has used up its kit. Then its next life begins, with the next kit that the world deals. Levels 1
-and 2 deal the same kits for the same seed, so all bots together carry the same again."""
+and 2 deal the same kits for the same seed, so all bots together carry the same again.
+
+A bot whose kit has a frag that goes off at its first contact (the M26A2) throws it at its own feet."""
 
 from __future__ import annotations
 
@@ -11,7 +13,11 @@ from typing import Any
 
 import numpy as np
 
+from mapgen.sim import jaxbatch
+from mapgen.sim.explosive_use import FRAG, WAITING
 from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Env
 from tests.sim import test_level1_drawn_kits as level1
 from tests.sim import test_level2_drawn_kits as level2
@@ -20,8 +26,8 @@ SEED = 5
 POINTS = 60
 
 
-def _batch(level: str) -> JaxBatch:
-    """The world of `level` with two teams of three in two rounds, one tick old."""
+def _batch(level: str, before: Callable[[JaxBatch], None] | None = None) -> JaxBatch:
+    """The world of `level` with two teams of three in two rounds, one tick old. `before` changes it before that."""
     # The last stage of level 2 plays the explosives. A kind that a level does not play has no count, so level 1 plays
     # the same kinds here.
     last = LEVEL2_STAGES[-1]
@@ -32,6 +38,8 @@ def _batch(level: str) -> JaxBatch:
     else:
         env = Level2Env(level2._sim(), replace(level2.CONFIG, stage=last, kit_budget=POINTS), SEED)
     batch: JaxBatch = env.batch
+    if before is not None:
+        before(batch)
     batch.step()
     return batch
 
@@ -71,8 +79,39 @@ def new_life(level: str) -> np.ndarray[Any, Any]:
     return next_life(_batch(level))
 
 
+def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
+    """The ticks from the press of a frag until it leaves the hand, and until it goes off, when the thrower's kit has
+    it go off at its first contact (`contact`) and when it has a timed one."""
+
+    def kits(batch: JaxBatch) -> None:
+        hook = next(h for h in batch.hooks if isinstance(h, JaxKits))
+        hook.refill(replace(hook.table, impact_frags=np.full_like(hook.table.impact_frags, 9 if contact else 0)))
+
+    jaxbatch.clear_loop_cache()
+    batch = _batch(level, kits)
+    index, hook = next((i, h) for i, h in enumerate(batch.hooks) if isinstance(h, JaxExplosives))
+    own = batch.hook_state[index]
+    # The first player's own command slot, filled as a request of this tick would fill it.
+    slot = hook._static_slots  # noqa: SLF001
+    for name, value in (
+        ("command_tick", batch.tick + 1),
+        ("command_kind", FRAG),
+        ("command_target", int(np.asarray(batch.state["area_index"])[0, 0])),
+        ("command_state", WAITING),
+        ("count", 1),
+    ):
+        column = np.asarray(own[name]).copy()
+        column[(0, 0, FRAG) if name == "count" else (0, slot)] = value
+        own[name] = column
+    batch.step()
+    own = batch.hook_state[index]
+    press = int(np.asarray(own["command_tick"])[0, slot])
+    return np.asarray([int(np.asarray(own[n])[0, slot]) - press for n in ("land_release", "blast_tick")], np.float64)
+
+
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "new_life_kit": (new_life, 0.001),
+    "contact_frag": (contact_frag, 0.0),
 }
-NO_LEVEL_0: tuple[str, ...] = ("new_life_kit",)
+NO_LEVEL_0: tuple[str, ...] = ("new_life_kit", "contact_frag")
 NO_LEVEL_2: dict[str, str] = {}

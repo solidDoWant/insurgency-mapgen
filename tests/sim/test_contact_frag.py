@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
@@ -13,18 +15,23 @@ from mapgen.sim import directhit, explosives, grenadeenv
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import GONE_OFF, NOTHING, PENDING, ExplosiveFeatures
+from mapgen.sim.explosives import IMPACT_FRAG_PENETRATION
 from mapgen.sim.grenadeenv import BODY_SHARE
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import DROP_SECONDS, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.parity_cases_life import contact_frag
 from tests.sim.test_batch_reload_throw import _team
 from tests.sim.test_kit_table import RIFLEMAN, _table
 from tests.sim.test_player_throw_landing import _level0_throw
 
 OPEN_FIELD = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 MOLOTOV = list(grenadeenv.ENTITIES).index("molotov")
+_GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+# What the server library and the theater say of the M26A2.
+READ = next(r for r in _GOLDEN["static_reads"] if r["name"] == "grenade_m26a2.contact")["expected"]
 
 
 def _kit(*weapons: str) -> DrawnKit:
@@ -44,7 +51,7 @@ def _throw(kit: DrawnKit, defender: int = 10) -> JaxBatch:
         JaxExplosives(
             explosives.build_tables(sim, OPEN_FIELD),
             [{}, {}],
-            features=ExplosiveFeatures(frag=True, smoke=True),
+            features=ExplosiveFeatures(frag=True, smoke=True, fuse_timing=True),
             policy_throws=True,
         ),
     )
@@ -110,36 +117,38 @@ def test_one_that_touches_a_player_hurts_by_the_touch_and_never_goes_off() -> No
 def test_one_dropped_by_a_thrower_who_dies_with_it_armed(kit: DrawnKit, seconds: float) -> None:
     batch = _throw(kit)
     _until(batch, PENDING)
-    for _ in range(100):
+    # The thrower dies now, before the grenade has left the hand.
+    for _ in range(5):
         batch.step()
-    slot = _slot(batch)
-    died = _until_dead(batch)
-    fuse = (_own(batch, "blast_tick")[slot] - died) * TICK
-    assert fuse == pytest.approx(seconds, abs=2 * TICK)
-
-
-def _until_dead(batch: JaxBatch) -> int:
     alive = np.asarray(batch.state["alive"]).copy()
     alive[0, 0] = False
     batch.state["alive"] = alive
-    died = int(np.asarray(batch.state["tick"]).reshape(-1)[0])
-    batch.step()
-    return died
+    assert (_until(batch, GONE_OFF) + 1) * TICK == pytest.approx(seconds, abs=2 * TICK)
 
 
 @pytest.mark.parametrize(("contact", "share"), [(True, 1.0 - BODY_SHARE), (False, 0.0)])
 def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contact: bool, share: float) -> None:
+    assert IMPACT_FRAG_PENETRATION == READ["penetration_radius"]
     batch = _throw(M26)
     batch.step()
     hook = batch.hooks[2]
     assert isinstance(hook, JaxExplosives)
     # Every area is behind a wall from every other, so only the penetration radius lets a blast through.
     hook._blast = jnp.zeros_like(hook._blast)
-    eye = np.asarray(batch._eyes(batch.state))[1]
+    core = {k: v[0] for k, v in batch.state.items()}
+    eye = np.asarray(batch._eyes(core))[1]
     # 45 units from the eye: past the M67's 40, within the M26A2's 50.
     point = jnp.asarray(eye - [45.0, 0.0, 0.0])[None] - hook._rise[jnp.zeros(1, jnp.int32)]
     kinds, sources = jnp.zeros(1, jnp.int32), jnp.zeros(1, jnp.int32)
     shares = hook._shares(
-        batch, jnp.ones(1, bool), point, kinds, sources, batch.state, {}, jnp.full(1, contact)
+        batch, jnp.ones(1, bool), point, kinds, sources, core, {}, jnp.full(1, contact)
     )
     assert float(shares[0, 1]) == pytest.approx(share)
+
+
+@pytest.mark.parametrize("level", ["level1", "level2"])
+def test_both_levels_play_it_for_the_frag_of_a_drawn_kit(level: str) -> None:
+    released, gone = contact_frag(level)
+    timed_release, timed = contact_frag(level, contact=False)
+    assert released == timed_release == round(grenadeenv.RELEASE[0] / TICK)
+    assert released <= gone < timed
