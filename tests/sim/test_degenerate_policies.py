@@ -507,7 +507,7 @@ def test_shooting_on_the_way_to_the_goal_earns_more_than_idling(name: str, skill
     assert more[prone].mean() > MARGIN, summary
 
 
-AIM_WARM_START_SPREAD_FACTOR = 12.0
+AIM_WARM_START_SPREAD_FACTOR = 3.0
 
 
 @functools.cache
