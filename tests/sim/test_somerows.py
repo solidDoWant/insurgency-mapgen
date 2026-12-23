@@ -11,7 +11,8 @@ import pytest
 
 from mapgen.sim.somerows import PART, for_some
 
-SIZE = 4 * PART
+# Not a multiple of the rows that run at a time.
+SIZE = 4 * PART + 3
 
 
 def _far(point: Any, scale: Any, table: Any) -> jax.Array:
@@ -34,14 +35,15 @@ def test_the_chosen_rows_get_the_function_and_the_others_the_other_value(count: 
 
 
 def test_only_the_needed_rows_run() -> None:
-    """The small run holds an eighth of the batch: the compiled program has that branch beside the whole one."""
+    """The compiled program holds the function for an eighth of the batch alone, in a loop."""
 
     def one(want: Any, point: Any) -> Any:
         return for_some(_far, 0.0)(want, (point, jnp.float32(1.0)), jnp.ones(3))
 
     text = str(jax.make_jaxpr(jax.vmap(one))(jnp.zeros(SIZE, bool), jnp.zeros((SIZE, 3))))
-    assert "cond" in text
+    assert "while" in text
     assert f"f32[{SIZE // PART},3]" in text
+    assert text.count("mul") == 2
 
 
 def test_a_shared_argument_that_the_batch_maps_is_refused() -> None:

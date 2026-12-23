@@ -170,7 +170,7 @@ from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
-from mapgen.sim.sightfield import grid_of, line_clear
+from mapgen.sim.sightfield import SightFieldError, grid_of, line_clear
 from mapgen.sim.stuckguard import guard_state, guard_step, recovery_direction
 
 if TYPE_CHECKING:
@@ -485,8 +485,38 @@ def delayed_order[Queued](queue: Any, order: Queued, early: Any = False) -> tupl
     return out, jax.tree.map(lambda leaf: leaf[1:], line)
 
 
+class _Walls(NamedTuple):
+    """The arrays of a hull field that a tick reads, on the device: inputs of the compiled step, so that it holds no
+    copy of the map and maps of one shape share it."""
+
+    floors: Any
+    free: Any
+    origin: Any
+    # The grid that a hull moves against (`HullField.passage`): floors, free, origin.
+    passage: tuple[Any, Any, Any]
+    gates: Any
+    # `sightfield.grid_of`, None for a field that comes without one.
+    sight: tuple[Any, Any] | None
+
+    def sight_grid(self) -> tuple[Any, Any]:
+        if self.sight is None:
+            raise SightFieldError("this hull field has no sight field: build it with hullfield.build_field")
+        return self.sight
+
+
+def _walls_of(field: HullField) -> _Walls:
+    own = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    way = field.passage
+    return _Walls(
+        *own,
+        passage=own if way is None else (jnp.asarray(way.floors), jnp.asarray(way.free), jnp.asarray(way.origin)),
+        gates=jax.tree.map(jnp.asarray, field.gates),
+        sight=None if field.sight is None else grid_of(field),
+    )
+
+
 def own_rays(
-    field: HullField | None,
+    field: HullField | _Walls | None,
     kept: Any,
     age: Any,
     position: Any,
@@ -937,7 +967,10 @@ class Level0Hook:
         teams = (team,) if isinstance(team, int) else tuple(team)
         self.learned_teams: tuple[int, ...] = teams if level0 is not None else ()
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
-        self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
+        self._field: HullField | None = None
+        self._walls: _Walls | None = None
+        self.field = field
+        self.switches, self.slides = switches or Level0Switches(), slides
         # Whether every bot can jump, and whether the learners' jumps are ordered as the scripted bots' are: the
         # scripted level 0 presses no key by its own choice, a learned one does.
         self.jumping, self.jump_orders = jumps, jump_orders
@@ -1183,19 +1216,29 @@ class Level0Hook:
         tree = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names])
         return np.asarray(tree["search" if "search" in tree else "carry"].pickup_status)
 
+    @property
+    def field(self) -> HullField | None:
+        """The hull field of the map; the tick reads its arrays in `_walls`."""
+        return self._field
+
+    @field.setter
+    def field(self, field: HullField | None) -> None:
+        self._field = field
+        self._walls = None if field is None else _walls_of(field)
+
     def inner_owners(self) -> tuple[object, ...]:
         """The policies this hook plays through, whose device arrays are inputs of its tick too."""
         return (self.policies,)
 
     def trace_key(self) -> Hashable:
-        """What the tick reads as Python values. The level 0's params and the hull field's grids are constants of the
-        trace: only a level 0 with the same params (`frozen_level0`) and the same field object share a program."""
+        """What the tick reads as Python values. The level 0's params are constants of the trace: only a level 0 with
+        the same params (`frozen_level0`) shares a program. The hull field's grids are inputs (`_walls`)."""
         return (
             self.policies.trace_key(),
             self.learned_teams,
             self.scripted_teams,
             self.level0,
-            _Same(self.field),
+            self.field is None,
             self.latency,
             self.rays,
             self.switches,
@@ -1264,7 +1307,7 @@ class Level0Hook:
             punch = mine["view_punch"]
             seen_yaw, seen_pitch = clamp_view(mine_motors.yaw + punch[:, 0], mine_motors.pitch + punch[:, 1])
             rings = own_rays(
-                self.field,
+                self._walls,
                 rings,
                 mine["ray_age"],
                 positions[learners],
@@ -1389,9 +1432,8 @@ class Level0Hook:
         falls = live & (mine["climb_link"] < 0)
         doors = mine.get("doors")
         if doors is not None:
-            assert self.field is not None
-            gates = jax.tree.map(jnp.asarray, self.field.gates)
-            target, doors = walk_through(gates, doors, positions[p], target, live, now)
+            assert self._walls is not None
+            target, doors = walk_through(self._walls.gates, doors, positions[p], target, live, now)
         # The bots that jump in this tick, and those in the air (after a jump or over a ledge).
         up, flies = jnp.zeros_like(falls), jnp.zeros_like(falls)
         if self.jumping:
@@ -1417,7 +1459,7 @@ class Level0Hook:
         # A bot that walked off a ledge falls over time and pays for the landing, as in level 0's own environment.
         air = None
         if self.jumping:
-            head = floors if self.field is not None else jnp.full(floors.shape, -jnp.inf, jnp.float32)
+            head = floors if self._walls is not None else jnp.full(floors.shape, -jnp.inf, jnp.float32)
             air = (flies, self._flight(batch, positions[p], climbed, body, mine["fall_speed"], up, head, gone))
         climbed, fall_speed, landed = self._fall(
             positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live, air=air
@@ -1858,7 +1900,7 @@ class Level0Hook:
         and a bot on a ladder is not in the air, and with no hull field only a bot that jumped is."""
         height, speed, landed = fall_step(before, mine["fall_speed"], floor, jnp.float32(TICK))
         grounded = (mine["climb_link"] >= 0) | (climb_link >= 0) | ~live
-        if self.field is None:
+        if self._walls is None:
             grounded = jnp.ones_like(grounded) if air is None else grounded | ~air[0]
         if air is not None:
             flies, flight = air
@@ -1879,9 +1921,8 @@ class Level0Hook:
         the map's. `gone`: the breakables that are broken, which stop nobody. On a map without a hull field the nav
         areas are the floors: there a bot rises, and goes on to its end only when its feet are over the area there."""
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
-        if self.field is not None:
-            field = self.field if self.field.passage is None else self.field.passage
-            grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+        if self._walls is not None:
+            grid = self._walls.passage
             result: jumping.Flight = jax.vmap(
                 lambda a, b, v, u, h, on: jumping.fly(grid, a, b, v, u, h, TICK, head=on)
             )(start, end, speed, up, height, head)
@@ -2126,15 +2167,15 @@ class Level0Hook:
             if self.jumping:
                 no_head = jnp.full(flies.shape, -jnp.inf, jnp.float32)
                 end = b[0]
-                if self.field is None:
+                if self._walls is None:
                     end = jnp.concatenate([self._nav_way(batch, a[0], end, toward)[0], end[:, 2:]], axis=-1)
                 air = self._flight(batch, a[0], end, stance, fall_speed, up, no_head, gone)
-                height = air.position[:, 2] if self.field is None else air.floor
+                height = air.position[:, 2] if self._walls is None else air.floor
                 flown = jnp.concatenate([air.position[:, :2], height[:, None]], axis=-1)
                 places = jnp.where(flies[:, None], flown, places)
             return places[None]
 
-        if self.field is None:
+        if self._walls is None:
             moved: Any = players_move(*players, world=world)
             return moved[0], moved[0][:, 2]
 
@@ -2161,7 +2202,7 @@ class Level0Hook:
     ) -> Any:
         """Where each bot ends up moving from `start` toward `target` against the map; `toward` is the index of
         the area its route goes to (-1: none)."""
-        if self.field is None:
+        if self._walls is None:
             # No collision mesh: the bot stays on the nav areas (`on_nav`).
             xy, under, ahead = self._nav_way(batch, start, target, toward)
             area = batch.area_at(jnp.concatenate([xy, target[:, 2:]], axis=-1))
@@ -2179,8 +2220,7 @@ class Level0Hook:
             return jnp.concatenate([xy, batch._height_at(area, xy)[:, None]], axis=-1)
         # The hull moves against the collision mesh, as in level 0's own environment: it stops at a wall, climbs at
         # most a stair step and falls down a drop.
-        field = self.field if self.field.passage is None else self.field.passage
-        grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+        grid = self._walls.passage
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         moved = jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
         if gone is None:
@@ -2277,10 +2317,9 @@ class Level0Hook:
     def _body_fits(self, batch: JaxBatch, motors: MotorState, gone: Any) -> Any:
         """The stances each bot's body fits in where it is (`hullfield.body_fits`), with the breakables `gone` out of
         the way; None with no hull field or no stance state, where nothing is checked."""
-        if motors.stance is None or self.field is None:
+        if motors.stance is None or self._walls is None:
             return None
-        field = self.field if self.field.passage is None else self.field.passage
-        grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+        grid = self._walls.passage
         fits = jax.vmap(lambda at: body_fits(grid, at))(motors.position)
         if gone is None:
             return fits
@@ -2338,9 +2377,9 @@ class Level0Hook:
         """Whether each bot can deploy a bipod where it stands, and its eye height then (`mapgen.sim.bipod.deploy`):
         only a learner with a bipod weapon, on a hull field."""
         players = motors.yaw.shape[0]
-        if motors.bipod_stance is None or self.field is None:
+        if motors.bipod_stance is None or self._walls is None:
             return jnp.zeros(players, jnp.bool_), jnp.full(players, STAND_EYE_HEIGHT, jnp.float32)
-        grid = grid_of(self.field)
+        grid = self._walls.sight_grid()
         prone = jnp.zeros(players, jnp.bool_) if intents.prone is None else intents.prone
         can, eye = jax.vmap(lambda at, yaw, down: bipod.deploy(grid, at, yaw, down))(motors.position, motors.yaw, prone)
         has = jnp.zeros(players, jnp.bool_).at[: self._learners].set(self._recoil_in_hand(core).has_bipod)
@@ -2348,9 +2387,9 @@ class Level0Hook:
 
     def _lean_blocked(self, motors: MotorState, intents: IntentArrays) -> Any:
         """Whether a wall beside each bot stops the lean it asks for (False without a lean switch or a hull field)."""
-        if motors.lean is None or intents.lean is None or self.field is None:
+        if motors.lean is None or intents.lean is None or self._walls is None:
             return jnp.zeros(motors.yaw.shape[0], jnp.bool_)
-        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        grid = (self._walls.floors, self._walls.free, self._walls.origin)
         return jax.vmap(lambda m, lean, low: leaning.blocked(grid, m, eye_height(m), lean, low))(
             motors, intents.lean, intents.crouch
         )
@@ -2360,9 +2399,9 @@ class Level0Hook:
         (False without the weapon-lowering switch or a hull field). `length` is what the upgrades of each held gun
         add to that reach. Where something of `table` (what breaks on the map) broke in `core`, there is no wall."""
         count = motors.yaw.shape[0]
-        if motors.weapon_ready_at is None or self.field is None:
+        if motors.weapon_ready_at is None or self._walls is None:
             return jnp.zeros(count, jnp.bool_)
-        grid = grid_of(self.field)
+        grid = self._walls.sight_grid()
         reaches = jnp.float32(self.switches.weapon_reach + WEAPON_HALF_WIDTH) + length
 
         def ahead(motor: MotorState, reach: Any) -> Any:

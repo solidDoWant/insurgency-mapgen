@@ -12,7 +12,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-# The rows of the small run are this part of the batch. When more need it, every row runs.
+# The rows that run at a time are this part of the batch.
 PART: Final = 8
 
 
@@ -24,24 +24,26 @@ def for_some(function: Callable[..., Any], other: float) -> Callable[..., Any]:
 
     @jax.custom_batching.custom_vmap
     def batch(needed: Any, row: Any, shared: Any) -> Any:
-        """`chosen` for a batch: `needed` and each of `row` have a leading axis."""
+        """`chosen` for a batch: `needed` and each of `row` have a leading axis. The rows that need it run a part of the
+        batch at a time, so a batch that all needs it takes no more memory than its part, and one that none needs runs
+        nothing."""
         size = needed.shape[0]
         most = max(size // PART, 1)
+        at = jnp.nonzero(needed, size=-(-size // most) * most, fill_value=size)[0]
+        count = jnp.sum(needed)
 
-        def run(part: Any) -> Any:
-            return jax.vmap(lambda r: function(*r, shared))(part)
+        def one(r: Any) -> Any:
+            return function(*r, shared)
 
-        def few() -> Any:
-            at = jnp.nonzero(needed, size=most, fill_value=size)[0]
-            found = run(jax.tree.map(lambda a: a[jnp.minimum(at, size - 1)], row))
-            return jnp.full((size, *found.shape[1:]), other, found.dtype).at[at].set(found, mode="drop")
+        def play(state: tuple[Any, Any]) -> tuple[Any, Any]:
+            first, result = state
+            rows = jax.lax.dynamic_slice(at, (first,), (most,))
+            found = jax.vmap(one)(jax.tree.map(lambda a: a[jnp.minimum(rows, size - 1)], row))
+            return first + most, result.at[rows].set(found, mode="drop")
 
-        def every() -> Any:
-            found = run(row)
-            mask = needed.reshape(size, *(1,) * (found.ndim - 1))
-            return jnp.where(mask, found, jnp.asarray(other, found.dtype))
-
-        return jax.lax.cond(jnp.sum(needed) <= most, few, every)
+        like = jax.eval_shape(one, jax.tree.map(lambda a: a[0], row))
+        start = jnp.zeros((), at.dtype), jnp.full((size, *like.shape), other, like.dtype)
+        return jax.lax.while_loop(lambda state: state[0] < count, play, start)[1]
 
     def spread(size: int, mapped: Any, needed: Any, row: Any, shared: Any) -> tuple[Any, Any]:
         """`needed` and `row` with the mapped axis on all of them."""
