@@ -241,7 +241,8 @@ def _stream_numbers(path: Path) -> set[tuple[str, int]]:
             if isinstance(number, ast.Starred):
                 continue  # the helper itself: its callers are read
             value = number.value if isinstance(number, ast.Constant) else getattr(module, ast.unparse(number))
-            found.add((function.name, int(value)))
+            assert isinstance(value, int), f"{path.name} {function.name}: no stream number"
+            found.add((function.name, value))
     return found
 
 
