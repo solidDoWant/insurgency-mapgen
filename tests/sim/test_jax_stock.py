@@ -166,6 +166,7 @@ class _Bots:
         self.key = jax.random.key(seed)
         self.nav = list(nav)
         self.shot = (-np.inf, -1)
+        self.own_shot = -np.inf
 
     def call(
         self,
@@ -220,7 +221,7 @@ class _Bots:
             agent_eyes=jnp.asarray(positions + np.array([0.0, 0.0, 64.0], np.float32)),
             agent_area=jnp.asarray([attacker, *self.nav], jnp.int32),
             health=jnp.asarray(health, jnp.float32),
-            shot_time=jnp.asarray([self.shot[0], -np.inf, -np.inf, -np.inf], jnp.float32),
+            shot_time=jnp.asarray([self.shot[0], *[self.own_shot] * 3], jnp.float32),
             shot_target=jnp.asarray([self.shot[1], -1, -1, -1], jnp.int32),
             gun_range=jnp.full(4, gun, jnp.float32),
             gun_silenced=jnp.full(4, silenced),
@@ -285,6 +286,18 @@ class _Bots:
     @property
     def mode(self) -> list[int]:
         return [int(m) for m in self.state.mode]
+
+    def list_places(self, *places: tuple[int, int, float]) -> None:
+        """Gives every bot these places to look at: the area, the rank and when it is out of date."""
+        for name, column in zip(("places", "place_ranks", "place_until"), zip(*places, strict=True), strict=True):
+            before = getattr(self.state, name)
+            row = before.at[:, : len(places)].set(jnp.asarray(column, before.dtype))
+            self.state = self.state._replace(**{name: row})
+
+    @property
+    def listed(self) -> list[int]:
+        """The places the first bot is to look at, the first one first."""
+        return [int(a) for a in self.state.places[0] if a >= 0]
 
 
 # A time in a slot of `idle_draw` in which bots 1, 2 and 3 all stand still, and one in which bot 1 guards.
@@ -359,6 +372,21 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "middle": j.AROUSAL_MIDDLE,
         },
         "guard": {"seconds": list(GUARD_SECONDS), "leave": list(LEAVE_GUARD)},
+        "places": {
+            "most": j.PLACES,
+            "apart": j.PLACE_APART,
+            "seconds": j.PLACE_FOR,
+            "done_within": j.PLACE_DONE,
+            "ranks": {
+                "hunt": j.HUNT_RANK,
+                "footsteps": j.STEP_RANK,
+                "light": j.LIGHT_RANK,
+                "lost_enemy": j.LOST_RANK,
+                "death": j.DEATH_RANK,
+                "shot": j.SHOT_RANK,
+                "point": j.POINT_RANK,
+            },
+        },
         "hold": {
             "class": j.HOLDER,
             "reach": j.SPOT_REACH,
@@ -1001,6 +1029,85 @@ def test_a_running_enemy_is_heard_and_a_still_one_is_not() -> None:
         orders = bots.call(QUIET + 1.0, attacker=2, moved=moved)
         assert (bots.mode[0] == LOOK) is heard
         assert int(orders.move_area[0]) == 2
+
+
+def test_a_bot_turns_to_footsteps_with_a_clear_line_and_goes_there_only_in_combat() -> None:
+    for own_shot, goes in ((-np.inf, False), (QUIET, True)):
+        bots = _Bots(_hold_map(zone=(5,)), nav=(2, 3, 4))
+        bots.call(QUIET, attacker=2)
+        bots.own_shot = own_shot
+        bots.call(QUIET + 1.0, attacker=2, moved=200.0, open_line=True)
+        assert (bots.mode[0] == LOOK) is goes
+
+
+def test_a_bot_goes_to_the_highest_rank_first_and_to_the_nearest_of_equal_ones() -> None:
+    fresh = QUIET + 9.0
+    # The bot stands in area 3. A light in area 4 comes up: footsteps go first, then the light, then the nearer shot.
+    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots.call(QUIET)
+    bots.list_places((1, jaxstock.SHOT_RANK, fresh), (2, jaxstock.SHOT_RANK, fresh), (5, jaxstock.STEP_RANK, fresh))
+    bots.call(QUIET + 0.1, attacker=4, lit_by=(0,))
+    assert bots.listed == [5, 4, 2, 1]
+    # It takes one after the other, each at once when it is through with the one before.
+    for k, at in enumerate((5, 4, 2), start=2):
+        assert (bots.mode[0], int(bots.state.area[0])) == (LOOK, at)
+        bots.nav[0] = at
+        bots.call(QUIET + k / 10)
+    assert bots.listed == [1]
+    bots.nav[0] = 1
+    bots.call(QUIET + 0.6)
+    assert (bots.mode[0], bots.listed) == (IDLE, [])
+
+
+def test_a_shot_does_not_call_a_bot_off_the_footsteps_it_follows() -> None:
+    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots.call(QUIET, attacker=2)
+    bots.list_places((1, jaxstock.STEP_RANK, QUIET + 9.0))
+    bots.call(QUIET + 0.1, attacker=2)
+    for k in range(2, 30):
+        bots.call(QUIET + k / 10, attacker=2, fires_at=1, ahead=True, open_line=True)
+        assert bots.state.area[0] == 1
+    assert bots.listed == [1, 2]
+
+
+def test_a_listed_place_goes_when_it_is_old_or_near_but_only_once_another_event_tidies_the_list() -> None:
+    def left(*, lit: int | None, until: float = 9.0, listed: int = 1) -> list[int]:
+        bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+        bots.call(QUIET)
+        bots.list_places((5, jaxstock.STEP_RANK, QUIET + 9.0), (listed, jaxstock.SHOT_RANK, QUIET + until))
+        bots.call(QUIET + 0.1, attacker=lit or 6, lit_by=() if lit is None else (0,))
+        return bots.listed
+
+    assert left(lit=None, until=0.0) == [5, 1]
+    assert left(lit=4, until=0.0) == [5, 4]
+    assert left(lit=4) == [5, 4, 1]
+    assert left(lit=4, listed=3) == [5, 4]
+    # A place that is listed already, or lies within 120 units of one, does not count: area 6 is a unit from area 5.
+    assert left(lit=5) == left(lit=6) == [5, 1]
+
+
+def test_the_list_holds_ten_places_and_drops_the_last_one() -> None:
+    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots.call(QUIET)
+    bots.list_places(*((1, jaxstock.SHOT_RANK, QUIET + 9.0) for _ in range(jaxstock.PLACES)))
+    bots.call(QUIET + 0.1, attacker=4, lit_by=(0,))
+    assert bots.listed == [4, *[1] * (jaxstock.PLACES - 1)]
+
+
+def test_a_bot_that_loses_an_enemy_goes_on_with_its_places_after_the_fight() -> None:
+    bots = _Bots(_hold_map(zone=(1,)), nav=(3, 3, 3), recognise=0.0)
+    bots.call(QUIET)
+    bots.list_places((1, jaxstock.STEP_RANK, QUIET + 9.0), (2, jaxstock.SHOT_RANK, QUIET + 9.0))
+    bots.call(QUIET + 0.1)
+    # The sight of the enemy ends the walk to the first place, and the place where it lost them goes on the list.
+    bots.call(QUIET + 0.2, attacker=4, seen_by=(0,))
+    assert (bots.mode[0], bots.listed) == (COMBAT, [2])
+    bots.call(QUIET + 0.3, attacker=4)
+    assert (bots.mode[0], bots.listed) == (COMBAT, [4, 2])
+    # Once it knows of nobody any more it looks at those.
+    bots.state = bots.state._replace(known_at=jnp.full((3, 4), -jnp.inf))
+    bots.call(QUIET + 0.4)
+    assert (bots.mode[0], int(bots.state.area[0])) == (LOOK, 4)
 
 
 def test_half_of_the_deaths_a_bot_sees_draw_it_to_the_place() -> None:
@@ -1747,6 +1854,8 @@ def _on_the_way(mode: int, area: int, *, sprints: bool, nav: int = 2, **facts: A
     bots.state = bots.state._replace(
         mode=jnp.full(3, mode, jnp.int32), area=jnp.full(3, area, jnp.int32), sprints=jnp.full(3, sprints)
     )
+    if mode == LOOK:
+        bots.list_places((area, jaxstock.SHOT_RANK, now + 9.0))
     orders = bots.call(now, **facts)
     return float(orders.hurry_over[0]) == 0.0, bool(bots.state.sprints[0])
 
@@ -1809,6 +1918,8 @@ def _low(mode: int, *, later: bool = True, low: int = 0, arousal: float = 0.0, *
         low=jnp.full(3, low, jnp.int8),
         arousal=jnp.full(3, arousal, jnp.float32),
     )
+    if mode == LOOK:
+        bots.list_places((1, jaxstock.SHOT_RANK, now + 9.0))
     orders = bots.call(before + RUN_AGAIN if later else now, **facts)
     return int(orders.stance[0]), int(bots.state.low[0])
 

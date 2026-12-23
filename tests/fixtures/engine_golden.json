@@ -6933,6 +6933,34 @@
       "note": "The part of ins_bot_enemy_seen_notify_distance within which a teammate out of the speaker's sight learns of an enemy, and the seconds without news after which a bot forgets one."
     },
     {
+      "name": "stock_bot.places",
+      "expected": {
+        "most": 10,
+        "apart": 120.0,
+        "seconds": 10.0,
+        "done_within": 36.0,
+        "ranks": {
+          "hunt": 7,
+          "footsteps": 6,
+          "light": 5,
+          "lost_enemy": 4,
+          "death": 3,
+          "shot": 2,
+          "point": 0
+        }
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x73ba60",
+        "0x73a130",
+        "0x733030",
+        "0x713330",
+        "0x713960",
+        "0x72ff10"
+      ],
+      "note": "CINSNextBot::AddInvestigation, SortAndRemoveInvestigations and InvestigationDistanceSort: the list of the places a bot investigates. A new one in the area of a listed one or within 120 units of one is left out. The list is sorted by priority, then by the straight distance to the bot, and tidied (over 10 s old, within 36 units, more than 10) when a place comes up and when an investigation ends (CINSBotInvestigate::OnEnd, which drops the first one). CINSBotInvestigate::Update walks to the first one."
+    },
+    {
       "name": "suppression.blast.amount_blast_flag",
       "expected": 100.0,
       "source": "server_library",
