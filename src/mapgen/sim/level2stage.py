@@ -33,6 +33,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import math
 import multiprocessing
 import time
 import weakref
@@ -48,27 +49,32 @@ import optax
 from flax import serialization
 
 from mapgen.sim import breakage, fingerprint, foliage, hostparts, level2exam, level2kits, level2pin, sprinklers, startup
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables, DefendTables, defend_tables
 from mapgen.sim.kit_items import Shop
+from mapgen.sim.level2commanders import SECOND_TICKS, Either, PlayLog, Whole, prepare_whole
 from mapgen.sim.level2env import (
     GOAL_HOLD,
     GOAL_NONE,
     GOAL_TAKE,
     KIT_STAGE,
     LEVEL2_STAGES,
+    MAX_GROUPS,
     SIDES,
     UTILITY_NONE,
     CommanderObs,
     Level2Config,
     Level2Env,
     Orders,
+    RewardWeights,
     Side,
     scripted_commander,
     start_time,
 )
+from mapgen.sim.level2memory import MEMBER_SCORES, score_reward
 from mapgen.sim.level2pin import LowerLevels, environment_of
 from mapgen.sim.level2policy import (
     CONTEXT,
@@ -81,7 +87,7 @@ from mapgen.sim.level2policy import (
     decode_orders,
     features,
     greedy,
-    head_shares,
+    head_share_counts,
     log_prob,
     masks_of,
     ppo_loss,
@@ -91,7 +97,7 @@ from mapgen.sim.level2policy import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
-from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
+from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side, play_wholes_side_by_side
 from mapgen.sim.sight import require_walls
 from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
 from mapgen.sim.soundreport import SOUND_SLOTS
@@ -159,8 +165,9 @@ class _Rollout:
 
 
 @jax.jit
-def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any) -> Orders:
-    """The orders of `scripted_defend_commander`: one compiled program for every map."""
+def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any, round_ids: Any = None) -> Orders:
+    """The orders of `scripted_defend_commander`: one compiled program for every map. `round_ids` (R) number the rounds
+    of `obs`; None: they are all the rounds, in order."""
     rounds, players = obs.alive.shape
 
     def full(value: float, dtype: Any) -> Any:
@@ -181,7 +188,8 @@ def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any)
         index = jnp.floor(jax.vmap(jax.random.uniform)(keys) * count).astype(jnp.int32)
         return jnp.where(count > 0, tables.holds[stage, jnp.clip(index, 0, jnp.maximum(count, 1) - 1)], -1)
 
-    held = jax.vmap(places)(jnp.arange(rounds), episode, obs.time, obs.stage)
+    numbers = jnp.arange(rounds) if round_ids is None else round_ids
+    held = jax.vmap(places)(numbers, episode, obs.time, obs.stage)
     objective = jnp.broadcast_to(tables.objective[obs.stage][:, None], (rounds, players))
     # Hold a place with urgency 0.5; in a counterattack, take the objective with urgency 1. No watch.
     counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players)) & (objective >= 0)
@@ -205,8 +213,35 @@ def scripted_defend_commander(sim: SimMap, params: ScriptedParams = DEFAULT_PARA
     """The scripted defenders' commander, by the rule of the scripted defenders the exam plays
     (`jaxscripted.defend_commander`): each bot holds a place within `hold_radius` of the objective and takes another
     every `rotate_seconds`, each bot at its own time; in a counterattack all take the objective."""
-    tables = defend_tables(sim, params)
-    return lambda obs: _defend_orders(tables, obs, params.rotate_seconds)
+    return ScriptedDefend(jax.tree.map(jnp.asarray, defend_tables(sim, params)), params.rotate_seconds)
+
+
+@dataclass(frozen=True)
+class _DecideDefend:
+    """`_defend_orders` as the part of a program (`mapgen.sim.level2commanders`)."""
+
+    rotate_seconds: float
+
+    def __call__(
+        self, tables: DefendTables, obs: CommanderObs, rounds: Any, call: Any
+    ) -> tuple[Orders, dict[str, Any]]:
+        orders: Orders = _defend_orders(tables, obs, self.rotate_seconds, rounds)
+        return orders, {}
+
+
+@dataclass(frozen=True, eq=False)
+class ScriptedDefend:
+    """`scripted_defend_commander`'s policy: a compiled commander."""
+
+    tables: DefendTables
+    rotate_seconds: float
+
+    def __call__(self, obs: CommanderObs) -> Orders:
+        orders: Orders = _defend_orders(self.tables, obs, self.rotate_seconds)
+        return orders
+
+    def compiled(self) -> tuple[_DecideDefend, DefendTables]:
+        return _DecideDefend(self.rotate_seconds), self.tables
 
 
 def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
@@ -310,14 +345,71 @@ def kit_net_of(net: Net) -> level2kits.KitNet:
     return level2kits.KitNet(width=net.width)
 
 
+@dataclass(frozen=True)
+class _DecideNet:
+    """A network commander as the part of a program (`mapgen.sim.level2commanders`), over (parameters, map tables, the
+    key of its draws, whether it draws: else it is greedy). `rounds_drawn` is the number of rounds of the environment:
+    the draws of one round are its row of what `sample` draws for all of them."""
+
+    net: Net
+    limit: float
+    rounds_drawn: int
+
+    def __call__(
+        self, inputs: tuple[Any, ...], obs: CommanderObs, rounds: Any, call: Any
+    ) -> tuple[Orders, dict[str, Any]]:
+        params, tables, base, draws = inputs
+        x = features(obs, self.limit)
+        masks = masks_of(tables, obs.stage, obs.side)
+        logits, value = self.net.apply(params, x, obs.alive, masks)
+        key = jax.random.fold_in(jax.random.wrap_key_data(base), call)
+        keys = jax.random.split(key, len(logits))
+        drawn = []
+        for k, head in zip(keys, logits, strict=True):
+            noise = jax.random.gumbel(k, (self.rounds_drawn, *head.shape[1:]), head.dtype)
+            drawn.append(jnp.argmax(noise[rounds] + head, axis=-1))
+        # Greedy and drawn are one program.
+        actions = jnp.where(draws, jnp.stack(drawn, axis=-1), greedy(logits))
+        orders = decode_orders(actions, tables, obs.stage, obs.side)
+        row = {
+            **x._asdict(),
+            "alive": obs.alive,
+            "mask_area": masks.area,
+            "mask_route": masks.route,
+            "mask_resupply": masks.resupply,
+            "actions": actions,
+            "logp": log_prob(logits, actions),
+            "value": value,
+        }
+        return orders, row
+
+
+@dataclass(frozen=True, eq=False)
+class NetCommander:
+    """The commander of a network on a map, a compiled commander: greedy, or with the draws of `key`."""
+
+    net: Net
+    params: Any
+    tables: AttackTables
+    limit: float
+    rounds: int = 0
+    key: Any = None
+
+    def __call__(self, obs: CommanderObs) -> Orders:
+        orders: Orders = _decide_jit(self.net, self.params, self.tables, self.limit, obs, jax.random.key(0), False)[0]
+        return orders
+
+    def compiled(self) -> tuple[_DecideNet, tuple[Any, ...]]:
+        # A typed key is no input of a step: its bits are.
+        key = jax.random.key_data(jax.random.key(0) if self.key is None else self.key)
+        return _DecideNet(self.net, self.limit, self.rounds), (self.params, self.tables, key, self.key is not None)
+
+
 def commander_of(net: Net, params: Any, tables: AttackTables, limit: float, shop: Shop | None = None) -> Any:
     """The greedy commander of a network on a map, as a `CommanderPolicy`. With the `shop` of the environment it also
     chooses kits."""
 
-    def policy(obs: CommanderObs) -> Orders:
-        orders: Orders = _decide_jit(net, params, tables, limit, obs, jax.random.key(0), False)[0]
-        return orders
-
+    policy = NetCommander(net, params, tables, limit)
     if shop is None:
         return policy
     return level2kits.KitCommander(policy, level2kits.policy_of(kit_net_of(net), params, shop, limit))
@@ -430,24 +522,153 @@ def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
 def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | None, dict[str, float]]:
     assert _WORKER is not None
     state, step, i, spirit = job
-    return play_alone(_WORKER._rollout(state, step, i, spirit))
+    rows, outcomes = play_alone(_WORKER._rollout(state, step, i, spirit))
+    return jax.device_get(rows), outcomes
 
 
 # The arrays of a rollout with an axis of bots, the second one.
 _PER_BOT: Final = ("tokens", "alive", "actions", "logp", "value", "advantage", "target")
 
 
-def _one_batch(rows: list[dict[str, Any]]) -> dict[str, np.ndarray[Any, Any]]:
-    """The rows of several rollouts as one batch. The two sides have teams of other sizes, so the smaller team is
-    filled up with bots that are not alive, which the network and the loss leave out."""
+@jax.jit
+def _joined(rows: list[dict[str, Any]]) -> dict[str, Any]:
     most = max(f["alive"].shape[1] for f in rows)
 
-    def filled(name: str, values: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    def filled(name: str, values: Any) -> Any:
         if name not in _PER_BOT:
             return values
-        return np.pad(values, [(0, 0), (0, most - values.shape[1]), *[(0, 0)] * (values.ndim - 2)])
+        return jnp.pad(values, [(0, 0), (0, most - values.shape[1]), *[(0, 0)] * (values.ndim - 2)])
 
-    return {k: np.concatenate([filled(k, f[k]) for f in rows]) for k in rows[0]}
+    return {k: jnp.concatenate([filled(k, f[k]) for f in rows]) for k in rows[0]}
+
+
+def _one_batch(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The rows of several rollouts as one batch, on the device. The two sides have teams of other sizes, so the smaller
+    team is filled up with bots that are not alive, which the network and the loss leave out."""
+    joined: dict[str, Any] = _joined(rows)
+    return joined
+
+
+@jax.jit
+def _normalized(advantage: Any, alive: Any) -> Any:
+    """The advantages with the mean and the spread of the bots that played: the slots of absent and dead bots would
+    shrink both."""
+    played = alive.astype(bool)
+    count = jnp.maximum(played.sum(), 1)
+    mean = jnp.where(played, advantage, 0.0).sum() / count
+    std = jnp.sqrt(jnp.where(played, (advantage - mean) ** 2, 0.0).sum() / count)
+    return (advantage - mean) / (std + 1e-6)
+
+
+@functools.partial(jax.jit, static_argnames=("players", "defends", "weights", "every", "objectives"))
+def _learned_rows(  # noqa: PLR0917 - what a play left on the device
+    brought: dict[str, Any],
+    groups: Any,
+    kept: Any,
+    value: Any,
+    clock: tuple[Any, Any],
+    stages_done: Any,
+    numbers: tuple[Any, Any],
+    *,
+    players: tuple[int, ...],
+    defends: bool,
+    weights: RewardWeights,
+    every: int,
+    objectives: int,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """The advantages and value targets of a play from what it left on the device, by second (R x S x P; only the
+    seconds that `kept` marks are decisions), and its outcomes. A decision is credited with the seconds up to the next
+    one (`Level2Env.spirit_credit`), and discounted by the time between the two."""
+    first, end = clock
+    spirit, lam = numbers
+    attack = score_reward({f"score.{name}": value for name, value in brought.items()}, weights)
+    team = -attack if defends else attack
+    mine = np.asarray(players)
+    kills, lost, took = (brought[name][:, :, mine] for name in MEMBER_SCORES)
+    group = jnp.clip(groups, 0, MAX_GROUPS - 1)
+    member = jax.nn.one_hot(group, MAX_GROUPS) > 0
+    own = weights.life * jnp.where(member, (kills - lost)[..., None], 0).sum(axis=2) + weights.objective * jnp.where(
+        member, took[..., None], 0
+    ).max(axis=2)
+    credit = spirit * team[..., None] + (1.0 - spirit) * jnp.take_along_axis(own, group, axis=2)
+    ends = jnp.minimum(first + (jnp.arange(kept.shape[1]) + 1) * every, end)
+
+    def back(carry: tuple[Any, ...], at: tuple[Any, ...]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        summed, adv, after, later, decided = carry
+        brought_now, values, decision, tick = at
+        summed = summed + brought_now
+        since = jnp.where(decided, (later - tick) * TICK + 1.0, jnp.maximum((end - tick) * TICK + 1.0, 1.0))
+        g = DISCOUNT_PER_SECOND ** since[:, None]
+        new = summed + g * after - values + g * lam * adv
+        now = decision[:, None]
+        carry = (
+            jnp.where(now, 0.0, summed),
+            jnp.where(now, new, adv),
+            jnp.where(now, values, after),
+            jnp.where(decision, tick, later),
+            decided | decision,
+        )
+        return carry, (jnp.where(now, new, 0.0), jnp.where(now, new + values, 0.0), jnp.where(now, summed, 0.0))
+
+    zero = jnp.zeros(credit[:, 0].shape)
+    rounds = zero.shape[0]
+    start = (zero, zero, zero, jnp.zeros(rounds, jnp.int32), jnp.zeros(rounds, bool))
+    each = (
+        credit.swapaxes(0, 1),
+        value.swapaxes(0, 1),
+        kept.swapaxes(0, 1),
+        jnp.broadcast_to(ends[:, None], (kept.shape[1], rounds)),
+    )
+    _, (adv, target, reward) = jax.lax.scan(back, start, each, reverse=True)
+    done = stages_done.astype(jnp.float32)
+    outcomes = {
+        "return": reward.sum(axis=0).mean(),
+        "objectives": done.mean(),
+        "win_rate": (done >= max(objectives, 1)).mean() if objectives else jnp.float32(0.0),
+    }
+    return adv.swapaxes(0, 1), target.swapaxes(0, 1), outcomes
+
+
+def _once_per_play(whole: Whole, log: PlayLog, outcomes: dict[str, Any]) -> tuple[np.ndarray[Any, Any], Any]:
+    """What a rollout tells the host, after its play: which seconds were decisions, and the outcomes."""
+    whole.read_back()
+    kept, found = jax.device_get((log.kept[0], outcomes))
+    return np.flatnonzero(kept), {name: float(value) for name, value in found.items()}
+
+
+def _play_whole_rollout(
+    env: Level2Env, learner: Either, opponent: Either | None, spirit: float, lam: float
+) -> Playing[tuple[dict[str, Any] | None, dict[str, float]]]:
+    """A rollout in one call: the training rows of the learner's decisions, on the device, and the outcomes."""
+    numbers = (jnp.float32(spirit), jnp.float32(lam))
+    whole = prepare_whole(env, learner, opponent, record=True)
+    log: PlayLog = yield whole
+    side = env.config.learner
+    team = env._sides[side].team
+    adv, target, outcomes = _learned_rows(
+        log.brought,
+        log.groups[team],
+        log.kept,
+        log.rows["value"],
+        (log.first, log.end),
+        log.stages_done,
+        numbers,
+        players=tuple(int(p) for p in env._players(side)),
+        defends=side == "defend",
+        weights=env.config.reward,
+        every=log.every,
+        objectives=env._objectives,
+    )
+    decisions, found = _once_per_play(whole, log, outcomes)
+    if not len(decisions):
+        return None, found
+
+    def flat(values: Any) -> Any:
+        picked = values[:, decisions].swapaxes(0, 1)
+        return picked.reshape(picked.shape[0] * picked.shape[1], *picked.shape[2:])
+
+    rows = {name: flat(value) for name, value in log.rows.items()}
+    return {**rows, "advantage": flat(adv), "target": flat(target)}, found
 
 
 def _spirit(stage: int, fraction: float) -> float:
@@ -592,7 +813,7 @@ class Level2Environment:
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
         )
-        self._update = jax.jit(self._update_fn)
+        self._epochs = jax.jit(self._epochs_fn)
         self._exam_p99 = 0.0
         self._pool: Any = None
 
@@ -632,10 +853,16 @@ class Level2Environment:
         head = level2kits.initial(self.kit_net, self._shop.items, key, kit_stats=self.env.kit_stats)
         return {**params, "params": {**params["params"], level2kits.KIT_HEAD: head}}
 
+    @property
+    def _whole(self) -> bool:
+        """Whether a rollout is one call to the device: without kit choice and over the scripted skills."""
+        return not self.env.choose_kits and self.env.lower is None
+
     # -- the StageEnvironment protocol
 
     def start(self, checkpoint: bytes | None) -> _State:
         play = hostparts.LEVEL2_LEARNED if self.env.learned_below else hostparts.LEVEL2
+        play = hostparts.LEVEL2_SCRIPTED if self._whole else play
         print(*hostparts.host_lines(play), sep="\n", flush=True)
         params = self._init()
         if checkpoint is not None:
@@ -648,10 +875,12 @@ class Level2Environment:
                         "resume": {"stage": self.stage.name, "opt_state": fresh, "iteration": 0},
                     }
                     loaded = serialization.from_bytes(target, checkpoint)
-                    return _State(loaded["params"], loaded["resume"]["opt_state"], int(loaded["resume"]["iteration"]))
+                    kept, opt_state = jax.device_put((loaded["params"], loaded["resume"]["opt_state"]))
+                    return _State(kept, opt_state, int(loaded["resume"]["iteration"]))
                 params = serialization.from_bytes({"params": params, "resume": saved["resume"]}, checkpoint)["params"]
             else:
                 params = serialization.from_bytes(params, checkpoint)
+        params = jax.device_put(params)
         return _State(params, self.optimizer.init(params), 0)
 
     def _log(self, row: dict[str, Any]) -> None:
@@ -698,8 +927,34 @@ class Level2Environment:
         stats = {**stats, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
         return new_params, new_state, stats
 
+    def _epochs_fn(self, params: Any, opt_state: Any, batch: Any) -> tuple[Any, ...]:
+        """The update's epochs, until one is skipped (`_update_fn`): the parameters, the optimizer's state, the last
+        epoch's numbers and how many updated."""
+        shapes = jax.eval_shape(self._update_fn, params, opt_state, batch)[2]
+        none = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), shapes)
+
+        def more(c: tuple[Any, ...]) -> Any:
+            return (c[0] < self.config.ppo_epochs) & c[1]
+
+        def epoch(c: tuple[Any, ...]) -> tuple[Any, ...]:
+            i, _, epochs, params, opt_state, _ = c
+            params, opt_state, stats = self._update_fn(params, opt_state, batch)
+            went = stats["updated"] > 0
+            return i + 1, went, epochs + went, params, opt_state, stats
+
+        start = (jnp.int32(0), jnp.bool_(True), jnp.int32(0), params, opt_state, none)
+        _, _, epochs, params, opt_state, stats = jax.lax.while_loop(more, epoch, start)
+        return params, opt_state, stats, epochs
+
     def _draw(self, step: int, i: int, salt: int) -> float:
         return float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, salt])).random())
+
+    def _either(self, env: Level2Env, side: Side, params: Any, which: int, key: Any = None) -> Either:
+        """The commander of `side` in a play in one call: the scripted one (`which` 0) or the network's of `params` (1).
+        Both are in the program."""
+        limit = float(self.env.time_limit or 0.0)
+        net = NetCommander(self.net, params, env.tables, limit, env.config.rounds, key)
+        return Either((scripted_of(side, env.sim_map, env.tables), net), which)
 
     def _kind(self, state: _State, step: int, i: int, side: Side) -> str:
         """Who leads the other side, drawn from the mix by the seed: the current model (self-play), a checkpoint
@@ -713,6 +968,11 @@ class Level2Environment:
         if side == "attack" and self._draw(step, i, 10) < STOCK_SHARE:
             return "stock"
         return "scripted"
+
+    def _pick(self, state: _State, step: int, i: int) -> int:
+        """Which checkpoint of the hall of fame an episode plays against."""
+        seed = np.random.SeedSequence([self.config.seed, step, i, 8])
+        return int(np.random.default_rng(seed).integers(len(state.hall)))
 
     def _episode(  # noqa: PLR0917
         self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
@@ -737,16 +997,31 @@ class Level2Environment:
         if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
             scripted = scripted_of(side, env.sim_map, env.tables)
             foe = None if alone else scripted_of(other, env.sim_map, env.tables)
-            while env.time < min(start_time(seed, limit), limit) - 1e-6 and not env.done:
+            began = min(start_time(seed, limit), limit) - 1e-6
+            if self._whole:
+                seconds = math.ceil((began - env.time) / (SECOND_TICKS * TICK))
+                if seconds > 0:
+                    whole = prepare_whole(
+                        env,
+                        self._either(env, side, state.params, 0),
+                        None if foe is None else self._either(env, other, state.params, 0),
+                        count=seconds * SECOND_TICKS,
+                    )
+                    yield whole
+                    whole.read_back()
+            while not self._whole and env.time < began and not env.done:
                 yield from env.playing(scripted, foe)
         if alone:
             return env, None
+        if self._whole:
+            if kind == "hall":
+                params = state.hall[self._pick(state, step, i)]
+                return env, self._either(env, other, params, 1)
+            return env, self._either(env, other, state.params, int(kind == "model"))
         if kind == "model":
             return env, commander_of(self.net, state.params, env.tables, limit, env.shop)
         if kind == "hall":
-            pick = int(
-                np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
-            )
+            pick = self._pick(state, step, i)
             return env, commander_of(self.net, state.hall[pick], env.tables, limit, env.shop)
         return env, scripted_of(other, env.sim_map, env.tables)
 
@@ -764,6 +1039,11 @@ class Level2Environment:
         side: Side = SIDES[i % 2]
         seed = c.seed * 100_003 + step * 997 + i
         env, opponent = yield from self._episode(sim, side, seed, state, step, i)
+        if self._whole:
+            learner = self._either(env, side, state.params, 1, jax.random.fold_in(key, i))
+            found = yield from _play_whole_rollout(env, learner, opponent, spirit, c.gae_lambda)
+            found[1]["side"] = float(side == "defend")
+            return found
         recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True, env.shop)
         roll = yield from _play(env, recorder, opponent, spirit, limit, c.gae_lambda)
         roll.outcomes["side"] = float(side == "defend")
@@ -818,6 +1098,8 @@ class Level2Environment:
 
         if min(self.config.rollout_workers, count) <= 1:
             plays = [self._rollout(state, step, i, spirit) for i in range(count)]
+            if self._whole:
+                return play_wholes_side_by_side(plays, self.config.level2_group_size, progress)
             if self.config.level2_group_size > 1:
                 return play_side_by_side(plays, self.config.level2_group_size, progress)
             for playing in plays:
@@ -840,7 +1122,6 @@ class Level2Environment:
         return out
 
     def step(self, state: _State, step: int) -> _State:
-        c = self.config
         fraction = state.step / max(LEVEL2[self.index].step_cap, 1)
         spirit = _spirit(self.index, fraction)
         results = self._rollouts(state, step, spirit)
@@ -849,21 +1130,30 @@ class Level2Environment:
         if not flat:
             return _State(state.params, state.opt_state, state.step + 1, state.hall)
         kits = [f.pop("kits") for f in flat if "kits" in f]
-        batch: dict[str, Any] = {k: jnp.asarray(v) for k, v in _one_batch(flat).items()}
-        # The mean and the spread over the bots that played: the slots of absent and dead bots would shrink both.
-        lives = np.asarray(batch["alive"], bool)
-        played = np.asarray(batch["advantage"])[lives]
-        mean, std = (played.mean(), played.std()) if len(played) else (0.0, 0.0)
-        batch["advantage"] = (batch["advantage"] - mean) / (std + 1e-6)
+        batch: dict[str, Any] = _one_batch(flat)
+        batch["advantage"] = _normalized(batch["advantage"], batch["alive"])
         if kits:
             batch["kits"] = level2kits.training_batch({k: np.concatenate([f[k] for f in kits]) for k in kits[0]})
-        params, opt_state, stats = state.params, state.opt_state, {}
-        epochs = 0
-        for _ in range(c.ppo_epochs):
-            params, opt_state, stats = self._update(params, opt_state, batch)
-            if not float(stats["updated"]):
-                break
-            epochs += 1
+        params, opt_state, stats, epochs = self._epochs(state.params, state.opt_state, batch)
+        self._training_log(step, spirit, returns, batch, stats, epochs, sum(len(f["logp"]) for f in kits))
+        hall = state.hall
+        if (state.step + 1) % HALL_EVERY == 0:
+            hall = (*hall, params)
+        return _State(params, opt_state, state.step + 1, hall)
+
+    def _training_log(  # noqa: PLR0917 - the parts of one line of the log
+        self,
+        step: int,
+        spirit: float,
+        returns: list[dict[str, float]],
+        batch: dict[str, Any],
+        stats: dict[str, Any],
+        epochs: Any,
+        kit_choices: int,
+    ) -> None:
+        """The line of one training step: its one read of the update."""
+        shares = head_share_counts(batch["actions"], batch["alive"])
+        stats, shares, epochs = jax.device_get((stats, shares, epochs))
         self._log(
             {
                 "step": step + 1,
@@ -878,17 +1168,13 @@ class Level2Environment:
                 "value_loss": round(float(stats["value_loss"]), 6),
                 "clip_fraction": round(float(stats["clip_fraction"]), 6),
                 "grad_norm": round(float(stats["grad_norm"]), 6),
-                "epochs": epochs,
+                "epochs": int(epochs),
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
-                **head_shares(batch["actions"], lives),
+                **{name: round(float(v), 6) for name, v in shares.items()},
                 **({k: round(float(v), 6) for k, v in stats.items() if k.startswith("kit_")}),
-                **({"kit_choices": sum(len(f["logp"]) for f in kits)} if kits else {}),
+                **({"kit_choices": kit_choices} if kit_choices else {}),
             }
         )
-        hall = state.hall
-        if (state.step + 1) % HALL_EVERY == 0:
-            hall = (*hall, params)
-        return _State(params, opt_state, state.step + 1, hall)
 
     def fingerprint(self, state: _State) -> dict[str, Any]:
         """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""

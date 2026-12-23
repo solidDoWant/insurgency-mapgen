@@ -22,9 +22,11 @@ class HostPart:
 
 LEVEL1: Final = "level 1"
 LEVEL2: Final = "level 2"
+LEVEL2_SCRIPTED: Final = "level 2 without kit choice"
 LEVEL2_LEARNED: Final = "level 2 over a learned level 1"
 
 HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
+    LEVEL2_SCRIPTED: (),
     LEVEL1: (
         HostPart(
             "the training step",
@@ -173,13 +175,9 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
     LEVEL2: (
         HostPart(
             "the training step",
-            reads=(
-                "level2policy.head_shares",
-                "level2stage.Level2Environment.step",
-            ),
             uploads=(
                 "level2kits.training_batch",
-                "level2stage.Level2Environment.step",
+                "level2stage._one_batch",
             ),
         ),
         HostPart(
@@ -232,31 +230,26 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level2policy._sound_tokens",
                 "level2policy.features",
                 "level2stage._Recorder.__call__",
-                "level2stage.commander_of",
+                "level2stage.NetCommander.__call__",
             ),
         ),
         HostPart(
             "the loop: inputs of a call, its ticks, its end",
             reads=(
-                "jaxbatch.FramesTogether.frames",
                 "jaxbatch.JaxBatch._loop_key",
                 "jaxbatch.JaxBatch.finished",
+                "jaxbatch.JaxBatch.frames",
             ),
             uploads=(
-                "jaxbatch.FramesTogether.frames",
-                "jaxbatch._Row.device",
-                "jaxbatch._patched_tree",
+                "jaxbatch.JaxBatch._kept_fn",
+                "jaxbatch.JaxBatch.frames",
             ),
         ),
     ),
     LEVEL2_LEARNED: (
         HostPart(
             "the training step",
-            reads=(
-                "level2policy.head_shares",
-                "level2stage.Level2Environment.step",
-            ),
-            uploads=("level2stage.Level2Environment.step",),
+            uploads=("level2stage._one_batch",),
         ),
         HostPart(
             "a commander's orders: given, held and started",
@@ -285,7 +278,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             reads=("level2stage._play",),
             uploads=(
                 "level2stage._Recorder.__call__",
-                "level2stage.commander_of",
+                "level2stage.NetCommander.__call__",
             ),
         ),
         HostPart(

@@ -948,7 +948,34 @@ def scripted_commander(
     `spacing_seconds` apart. Each order is "take X" with urgency 1 and no watch. A cache it destroys with explosives
     (`_with_cache_throws`) when `tables` are those of an environment that plays them."""
     tables = tables or attack_tables(sim_map, RouteBook(params))
-    return lambda obs: _scripted_orders(tables, obs, params)
+    return ScriptedAttack(tables, params)
+
+
+@dataclass(frozen=True)
+class _DecideAttack:
+    """`_scripted_orders` as the part of a program (`mapgen.sim.level2commanders`)."""
+
+    params: ScriptedParams
+
+    def __call__(
+        self, tables: AttackTables, obs: CommanderObs, rounds: Any, call: Any
+    ) -> tuple[Orders, dict[str, Any]]:
+        return _scripted_orders(tables, obs, self.params), {}
+
+
+@dataclass(frozen=True, eq=False)
+class ScriptedAttack:
+    """`scripted_commander`'s policy: a compiled commander."""
+
+    tables: AttackTables
+    params: ScriptedParams
+
+    def __call__(self, obs: CommanderObs) -> Orders:
+        orders: Orders = _scripted_orders(self.tables, obs, self.params)
+        return orders
+
+    def compiled(self) -> tuple[_DecideAttack, AttackTables]:
+        return _DecideAttack(self.params), self.tables
 
 
 @dataclass(frozen=True)

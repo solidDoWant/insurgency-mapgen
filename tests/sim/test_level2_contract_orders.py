@@ -351,13 +351,13 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
     stage = environments(config, run)[LEVEL2[0].name]
     assert isinstance(stage, Level2Environment)
     seen: list[Any] = []
-    update = stage._update
+    update = stage._epochs
 
     def recording(params: Any, opt_state: Any, batch: Any) -> Any:
         seen.append(np.asarray(batch["actions"]))
         return update(params, opt_state, batch)
 
-    stage._update = recording  # ty: ignore[invalid-assignment]
+    stage._epochs = recording  # ty: ignore[invalid-assignment]
     stage.step(stage.start(None), 0)
     actions = seen[-1]
     rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]

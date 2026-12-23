@@ -360,23 +360,27 @@ def decode_orders(actions: Any, tables: AttackTables, stage: Any, side: Any = 0)
     )
 
 
+def head_share_counts(actions: Any, alive: Any = None) -> dict[str, Any]:
+    """`head_shares` as scalars on the device."""
+    column = head_columns()
+    counted = jnp.ones(actions.shape[:-1], bool) if alive is None else jnp.asarray(alive, bool)
+    present = (jax.nn.one_hot(actions[..., column["group"]], GROUPS) > 0) & counted[..., None]
+    mine = counted.any(axis=-1)
+    groups = jnp.where(mine, present.any(axis=-2).sum(axis=-1), 0)
+    living = jnp.maximum(counted.sum(), 1)
+    return {
+        "groups_mean": groups.sum() / jnp.maximum(mine.sum(), 1),
+        "sync_share": (counted & (actions[..., column["sync"]] > 0)).sum() / living,
+        "utility_share": (counted & (actions[..., column["utility"]] > 0)).sum() / living,
+    }
+
+
 def head_shares(actions: Any, alive: Any = None) -> dict[str, float]:
     """The training log's order metrics of a batch of actions (N x P x heads): the mean number of distinct groups per
     row, and the share of orders with a sync and with a utility. The columns are taken by head name. With `alive`
     (N x P), only the orders of living bots count."""
-    a = np.asarray(actions)
-    column = head_columns()
-    counted = np.ones(a.shape[:-1], bool) if alive is None else np.asarray(alive, bool)
-    if not counted.any():
-        return {"groups_mean": 0.0, "sync_share": 0.0, "utility_share": 0.0}
-    rows = zip(a[..., column["group"]].reshape(-1, a.shape[-2]), counted.reshape(-1, a.shape[-2]), strict=True)
-    groups = [len(set(row[mine].tolist())) for row, mine in rows if mine.any()]
-    a = a[counted]
-    return {
-        "groups_mean": round(float(np.mean(groups)), 6),
-        "sync_share": round(float(np.mean(a[..., column["sync"]] > 0)), 6),
-        "utility_share": round(float(np.mean(a[..., column["utility"]] > 0)), 6),
-    }
+    found = jax.device_get(head_share_counts(jnp.asarray(actions), alive))
+    return {name: round(float(value), 6) for name, value in found.items()}
 
 
 def log_prob(logits: tuple[Any, ...], actions: Any) -> Any:

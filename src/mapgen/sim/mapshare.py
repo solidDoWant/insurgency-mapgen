@@ -48,4 +48,10 @@ def shared_arrays[Built](sources: Sequence[object], name: Hashable, build: Calla
         return built
 
 
-__all__ = ["shared_arrays"]
+def shared_ids() -> set[int]:
+    """The ids of the arrays that `shared_arrays` holds and that are in use."""
+    with _lock:
+        return {id(leaf) for kept in _kept.values() for ref in kept.leaves if (leaf := ref()) is not None}
+
+
+__all__ = ["shared_arrays", "shared_ids"]
