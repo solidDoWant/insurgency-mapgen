@@ -152,14 +152,10 @@ def _level2(root: Path, *, kit_choice: bool = True) -> Seen:
     small = _config(root).model_dump(include=SMALL)
     config = read_config(TRAINER / "level2.yaml").model_copy(update={**small, "level2_seconds": 4.0})
     update: dict[str, Any] = {"rollout_episodes": 2}
-    if kit_choice:
-        # A play through the host is watched from its first call on. In a group the other environment is only built
-        # after that, so its setting up would count as part of the play.
-        update["level2_group_size"] = 1
-    else:
+    if not kit_choice:
         update["level2"] = {**config.level2, "choose_kits": False}
     last = len(level2stage.LEVEL2) - 1
-    return _level2_run(config.model_copy(update=update), root, last, whole=not kit_choice)
+    return _level2_run(config.model_copy(update=update), root, last, whole=True)
 
 
 def _level2_scripted(root: Path) -> Seen:
