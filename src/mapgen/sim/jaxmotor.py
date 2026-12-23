@@ -293,6 +293,9 @@ class IntentArrays(NamedTuple):
     # 3: 1 where the bot's policy decides how far its aim is off (a stock bot's), then the yaw and pitch of that error
     # in degrees; 0 where the motor draws it. `None` (no leaves): the motor draws it for every bot.
     aim_error: Any = None
+    # How fast a stock bot turns its head at most, degrees a second (`bot_head_limit`); 0 for a person. `None` (no
+    # leaves): everybody is one.
+    turn_rate: Any = None
     # The bot asks to put its launcher away or take it out again (`Level0Config.launcher`); `None` (no leaves): no
     # switch asked, the same compiled code as before.
     switch: Any = None
@@ -1225,6 +1228,42 @@ def view_limit(
     return result
 
 
+# The head of the game's own bots (`PlayerBody::Upkeep`). It starts to turn to a new enemy slowly and has its full speed
+# after `HEAD_STARTS` seconds. Within the angle whose cosine is `HEAD_SLOWS`, about 46 degrees, it slows down, to
+# `HEAD_SLOWEST` of its speed on the target; with its sights up it does not (`CINSBotBody::ShouldEaseAngularVelocity`).
+# Up and down it is half as fast. The turn limits of the theater are for people: the function sets the view itself.
+HEAD_STARTS: Final = 0.25
+HEAD_SLOWS: Final = 0.7
+HEAD_SLOWEST: Final = 0.02
+HEAD_PITCH: Final = 0.5
+SERVER_TICKS: Final = 64.0  # a second
+
+
+def bot_head_limit(rate: Any, turns_for: Any, view: Any, wanted: Any, sighted: Any) -> jax.Array:
+    """How fast the head of a stock bot turns now, yaw and pitch in degrees a second. `rate` is its full speed,
+    `turns_for` how long it has turned to this enemy, `view` and `wanted` (yaw and pitch in degrees) where it looks and
+    where it wants to, `sighted` whether its sights are up."""
+    (yaw, pitch), (to_yaw, to_pitch) = jnp.radians(jnp.asarray(view)), jnp.radians(jnp.asarray(wanted))
+    near = jnp.cos(pitch) * jnp.cos(to_pitch) * jnp.cos(to_yaw - yaw) + jnp.sin(pitch) * jnp.sin(to_pitch)
+    left = 1.0 - (1.0 - HEAD_SLOWEST) * jnp.clip((near - HEAD_SLOWS) / (1.0 - HEAD_SLOWS), 0.0, 1.0)
+    slowed = jnp.where(sighted, 1.0, jnp.sin(jnp.pi / 2 * left))
+    speed = rate * slowed * jnp.clip(turns_for / HEAD_STARTS, 0.0, 1.0)
+    return jnp.stack([speed, HEAD_PITCH * speed])
+
+
+def bot_head_turn(rate: Any, turns_for: Any, view: Any, wanted: Any, *, sighted: Any, dt: float) -> jax.Array:
+    """How far the head of a stock bot turns in a step of `dt` seconds, yaw and pitch in degrees: server tick by server
+    tick, because its speed changes on the way (`bot_head_limit`)."""
+    ticks = max(1, round(dt * SERVER_TICKS))
+    part, change = dt / ticks, jnp.zeros(2, jnp.float32)
+    for i in range(ticks):
+        now = view + change
+        most = bot_head_limit(rate, turns_for + i * part, now, wanted, sighted) * part
+        left = wanted - now
+        change = change + jnp.clip(left.at[0].set(_wrap(left[0])), -most, most)
+    return change
+
+
 def prone_yaw_change(change: Any, offset: Any) -> jax.Array:
     """The part of the yaw `change` (degrees) that the view of a prone, still bot makes, when the view is `offset`
     degrees from the way its body points. The view stays within the theater's prone range of the body. Over the last
@@ -1598,6 +1637,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     speed = jnp.where(pinned, 0.0, speed)
     # Any other bot turns its view toward its way, and keeps its full speed while it does.
     owns_view = view_owned(intent, present)
+    bot_turn = jnp.float32(0.0) if intent.turn_rate is None else intent.turn_rate
     view_yaw, asked_speed = state.yaw, speed
     speed = jnp.where(
         owns_view & ~holds_forward(goal - pos, view_yaw), jnp.minimum(asked_speed, RUN_SPEED), asked_speed
@@ -1616,6 +1656,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             dt,
             lean=state.lean,
         )
+        turn_limit = jnp.where(bot_turn > 0.0, bot_turn * dt, turn_limit)
         view_yaw = _wrap(
             state.yaw + jnp.clip(jnp.asarray(intent.view_change, jnp.float32)[0], -turn_limit[0], turn_limit[0])
         )
@@ -1763,17 +1804,32 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if intent.aim_error is not None:
         # A policy that decides its own aim looks at a point at once: the point may move with an enemy at every step.
         turning = turning | ((intent.aim_error[0] > 0) & (kind == AIM_POINT))
-    # Every aimer, scripted or learned, turns within the same human limit for its state.
+    # A stock bot waited until it recognised its target before it chose it. Its head has no reaction time of its own.
+    turning = turning | ((bot_turn > 0.0) & (kind != AIM_NONE))
+    # Every other aimer, scripted or learned, turns within the same human limit for its state.
     limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt, lean=state.lean)
+    limit = jnp.where(bot_turn > 0.0, bot_turn * dt, limit)
+
+    def turn_to(to_yaw: Any, to_pitch: Any, turns_for: Any) -> jax.Array:
+        """The change of the view (yaw and pitch) in this step on its way to that direction."""
+        change = jnp.clip(jnp.stack([_wrap(to_yaw - state.yaw), to_pitch - state.pitch]), -limit, limit)
+        if intent.turn_rate is None:
+            return change
+        view, wanted = jnp.stack([state.yaw, state.pitch]), jnp.stack([to_yaw, to_pitch])
+        return jnp.where(bot_turn > 0.0, bot_head_turn(bot_turn, turns_for, view, wanted, sighted=aims, dt=dt), change)
+
     if turns is None:
         turns = RoundTurns((jnp.zeros(2, jnp.float32) if state.punch is None else state.punch)[None], (0,), (0,))
     if kick_ahead is not None:
         turns = replace(turns, turn=turns.turn + kick_ahead)
     pellets_fired = _pellets_fired(turns, hits)
     if intent.view_change is None:
-        yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
-        dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -limit[0], limit[0])
-        dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
+        # The point that a stock bot's head is on lags behind its target already (`mapgen.sim.jaxstock`).
+        lag = jnp.where(bot_turn > 0.0, 0.0, state.tracking_lag)
+        yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - lag))
+        # Its slow start counts for enemies only: the simulated looks at a place move with every step.
+        turns_for = jnp.where(kind == AIM_AGENT, now - aim_since, HEAD_STARTS)
+        dyaw, dpitch = turn_to(yaw_l + error[0], pitch_l + error[1], turns_for)
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
         # A bot with nothing to aim at looks along its way, up and down slopes too, as the game's path follower makes
@@ -1784,8 +1840,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         along = (kind == AIM_NONE) & walks & (~near | jnp.any(new != pos))
         way_yaw, way_pitch = look_at(new, goal)
         way_yaw, way_pitch = jnp.where(near, state.yaw, way_yaw), jnp.where(near, 0.0, way_pitch)
-        yaw = jnp.where(along, state.yaw + turned(jnp.clip(_wrap(way_yaw - state.yaw), -limit[0], limit[0])), yaw)
-        pitch = jnp.where(along, state.pitch + jnp.clip(way_pitch - state.pitch, -limit[1], limit[1]), pitch)
+        way_turn = turn_to(way_yaw, way_pitch, HEAD_STARTS)
+        yaw = jnp.where(along, state.yaw + turned(way_turn[0]), yaw)
+        pitch = jnp.where(along, state.pitch + way_turn[1], pitch)
         yaw, pitch = held(yaw, pitch)
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)

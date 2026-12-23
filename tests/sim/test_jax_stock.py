@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -15,7 +16,17 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.build.bot_settings import BOT_SETTINGS
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import bullet_hits, jaxstock, kit_draw, ledger, level0recoil, live_classes, stepperception, weapon_stats
+from mapgen.sim import (
+    bullet_hits,
+    jaxmotor,
+    jaxstock,
+    kit_draw,
+    ledger,
+    level0recoil,
+    live_classes,
+    stepperception,
+    weapon_stats,
+)
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_ATTACK_RANGES, BOT_SUPPRESSES
@@ -176,6 +187,7 @@ class _Bots:
         aim_punch: float | None = None,
         crouched: tuple[int, ...] = (),
         attacks: str | None = None,
+        respawned: tuple[int, ...] = (),
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -228,6 +240,7 @@ class _Bots:
             stock=facts,
             suppression=None if suppression is None else jnp.full(3, suppression),
             explosives=None if grenades is None else jnp.tile(jnp.asarray(grenades, jnp.int32), (3, 1)),
+            respawned=jnp.asarray([p in respawned for p in range(3)]),
         )
         if empty:
             obs = obs._replace(
@@ -280,6 +293,14 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
+        "head_speed": {
+            "combat": j.HEAD_SPEED[0],
+            "calm": j.HEAD_SPEED[1],
+            "starts": jaxmotor.HEAD_STARTS,
+            "slows": jaxmotor.HEAD_SLOWS,
+            "slowest": jaxmotor.HEAD_SLOWEST,
+            "pitch": jaxmotor.HEAD_PITCH,
+        },
         "hearing": {
             "shot_chance": j.SHOT_CHANCE,
             "shot_range": j.SHOT_RANGE,
@@ -1283,6 +1304,129 @@ def test_a_bots_arousal_sets_the_speed_of_its_head_and_of_its_recognition() -> N
     (calm_shot, calm_off), (excited_shot, excited_off) = play(0.0), play(10.0)
     assert excited_shot < calm_shot
     assert excited_off < calm_off
+
+
+def _glides(
+    level: float, looked_at: tuple[float, float] = (0.0, 1000.0), decisions: int = 40, walks: float = 0.0, seed: int = 0
+) -> list[float]:
+    """How many degrees to the side bot 1 points off its enemy, 1,000 units ahead, in each decision from when it
+    recognised them. It looked at the point `looked_at` from it before (ahead and to the left), its arousal is `level`,
+    and its view follows its orders. The enemy goes `walks` units along the line of sight in each decision."""
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    bots, view, off = _Bots(_hold_map(), seed, **server), (0.0, 0.0), []
+    bots.call(QUIET, view=view)
+    ahead, left = looked_at
+    point = jnp.asarray([CENTRES[2] + ahead, left, 0.0])
+    bots.state = bots.state._replace(arousal=jnp.full(3, level), look_at=jnp.tile(point, (3, 1)))
+    for i in range(1, decisions):
+        calls = bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=view, moved=walks * i)
+        if int(calls.aim_agent[0]) >= 0:
+            view = (float(calls.aim_error[0, 0]), float(calls.aim_error[0, 1]))
+            off.append(abs((view[0] + 180.0) % 360.0 - 180.0))
+        else:
+            # Until it recognises the enemy, the point stays where it was.
+            np.testing.assert_allclose(bots.state.look_at[0], point)
+    return off
+
+
+def test_the_head_glides_to_a_new_enemy_in_its_tracking_time() -> None:
+    arrives = {}
+    for level, tracking in ((0.0, 0.76), (10.0, 0.34)):
+        off = _glides(level)
+        # The first order leads at most a tenth of a second along the way, and no order jumps to the enemy.
+        assert off[0] > 45.0
+        arrives[level] = (next(i for i, o in enumerate(off) if o < 10.0) + 1) / 10
+        # It gets there in one tracking time. Where the speed is set anew before that, the rest takes one more.
+        assert 0.8 * tracking <= arrives[level] <= 2.0 * tracking + 0.1
+        assert max(off[20:]) < 1.0
+    assert arrives[10.0] < arrives[0.0]
+
+
+def test_the_head_swings_to_where_the_bot_looked_before_it_comes_to_the_enemy() -> None:
+    # Straight behind it, four times as far away as the enemy: the point is behind it for four fifths of the way.
+    off = _glides(10.0, (-4000.0, 0.0))
+    assert off[:2] == pytest.approx([180.0, 180.0], abs=2.0)
+    assert max(off[4:]) < 10.0
+    # Straight ahead there is nothing to turn, where the head stops at the enemy.
+    assert min(max(_glides(10.0, (5000.0, 0.0), 12, seed=seed)) for seed in range(6)) < 5.0
+
+
+def test_a_head_whose_speed_is_set_late_goes_past_a_near_enemy() -> None:
+    # The point comes from far ahead and moves on for up to 1.2 tracking times: a fifth of its way past the enemy, and
+    # so behind the bot. The game's bots turned round like that at 300 units in the dark room.
+    state = stock_state(1, 2)._replace(renew_at=jnp.zeros(1), glide_rate=jnp.zeros((1, 3)))
+    settings: Any = SimpleNamespace(tracking=jnp.full(1, 0.4))
+    aware, off, gap = jnp.ones(1, bool), jnp.zeros(1), jnp.asarray([[5000.0, 0.0, 0.0]])
+    seen = []
+    for i in range(12):
+        head, gap = jaxstock._follow(state, settings, i / 10, 0.1, aware, off, gap, off, jnp.ones(1))
+        state = state._replace(drift=head.drift, renew_at=head.renew_at, glide_rate=head.glide_rate)
+        seen.append(float(gap[0, 0]))
+    # The speed changes at 0.48 s, within a step: a fifth of the way past the enemy, then back.
+    assert seen[3] == pytest.approx(0.0, abs=1.0)
+    assert seen[4] == pytest.approx(-1000.0 * (1.0 - 0.02 / 0.4), abs=1.0)
+    assert abs(seen[-1]) < 210.0
+
+
+def test_a_bot_looks_ahead_on_its_way_and_a_new_life_starts_at_the_origin() -> None:
+    bots = _Bots(_hold_map())
+    bots.call(QUIET, view=(90.0, 0.0))
+    bots.nav[0] = 3
+    bots.call(QUIET + 0.1, view=(90.0, 0.0))
+    np.testing.assert_allclose(bots.state.look_at[0], [CENTRES[3], jaxstock.LOOK_AHEAD, 0.0], atol=0.1)
+    # It stands: the point stays, wherever the bot turns.
+    bots.call(QUIET + 0.2, view=(0.0, 0.0))
+    np.testing.assert_allclose(bots.state.look_at[0], [CENTRES[3], jaxstock.LOOK_AHEAD, 0.0], atol=0.1)
+    bots.call(QUIET + 0.3, view=(0.0, 0.0), alive=(False, True, True))
+    # It comes back somewhere else. That was no walk.
+    bots.nav[0] = 2
+    bots.call(QUIET + 0.4, view=(0.0, 0.0), respawned=(0,))
+    np.testing.assert_allclose(bots.state.look_at[0], 0.0)
+
+
+def test_the_head_turns_as_fast_as_the_games_bot() -> None:
+    # A bot of our servers in a fight. The recorded heads turned 10.0, 11.5, 13.0, 14.3, 15.8, 17.2, 18.7, 20.0 and
+    # 21.6 degrees in the ticks before they had their full speed, and then 23.0 in up to six ticks in a row.
+    rate = jaxstock.HEAD_SPEED[0] * STOCK_SETTINGS["turn_high"][1]
+
+    def step(tick: float, off: float, *, sighted: bool = False) -> Any:
+        wanted = jnp.asarray([off - 170.0, 0.0])
+        return jaxmotor.bot_head_limit(rate, tick / 64, jnp.asarray([-170.0, 0.0]), wanted, sighted) / 64
+
+    recorded = [10.0, 11.5, 13.0, 14.3, 15.8, 17.2, 18.7, 20.0, 21.6]
+    np.testing.assert_allclose([step(k, 150.0)[0] for k in range(7, 16)], recorded, atol=0.15)
+    np.testing.assert_allclose(step(16, 150.0), [23.0, 11.5], atol=0.01)
+    np.testing.assert_allclose(step(60, 46.0), [23.0, 11.5], atol=0.01)
+    # Near its goal it slows down, with its sights up it does not.
+    np.testing.assert_allclose(step(60, 0.0)[0], 23.0 * np.sin(np.pi / 2 * 0.02), atol=0.01)
+    assert 2.0 < step(60, 10.0)[0] < 3.0
+    np.testing.assert_allclose(step(60, 10.0, sighted=True), [23.0, 11.5], atol=0.01)
+
+    # A step of the simulator holds six server ticks: it starts slowly, and it does not run past the slow end.
+    def turn(turns_for: float, off: float) -> float:
+        view, wanted = jnp.zeros(2), jnp.asarray([off, 0.0])
+        return float(jaxmotor.bot_head_turn(rate, turns_for, view, wanted, sighted=False, dt=0.1)[0])
+
+    assert turn(0.0, 170.0) == pytest.approx(147.2 * (0 + 1 + 2 + 3 + 4 + 5) / 6 * (0.1 / 6) / 0.25, rel=0.01)
+    assert turn(0.25, -179.0) == pytest.approx(-147.2, abs=0.1)
+    assert 20.0 < turn(0.25, 30.0) < 29.0
+
+
+def test_the_head_goes_on_to_an_enemy_out_of_sight_until_its_look_ends() -> None:
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    bots, view = _Bots(_hold_map(), 0, **server), (0.0, 0.0)
+    bots.call(QUIET, view=view)
+    seen = [bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=view) for i in range(1, 15)]
+    assert int(seen[-1].aim_agent[0]) >= 0
+    for i in range(15, 25):
+        calls = bots.call(QUIET + i / 10, attacker=3, seen_by=(), view=view, open_line=True)
+        # The last sight was at 1.4 s.
+        assert (int(calls.aim_agent[0]) >= 0) == (i / 10 - 1.4 < jaxstock.KEEPS_AIM - 0.01)
+        assert not bool(calls.fire[0])
+
+
+def test_the_head_does_not_lag_behind_an_enemy_that_moves_on() -> None:
+    assert max(_glides(10.0, walks=20.0)[20:]) < 1.0
 
 
 def test_a_burst_climbs_as_the_games_bots_measured_it() -> None:

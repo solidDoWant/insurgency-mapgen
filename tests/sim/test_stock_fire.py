@@ -34,9 +34,15 @@ WATCH = 10.0
 # to run to, and fires on with a gun at rest and an aim that has settled.
 MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
-# The game's bots began to fire later in these cells, so their first pause came when their aim error was gone, and the
-# round after it hit. The simulated bot's first pause comes too early for that.
-KNOWN_GAPS = {("bright", 1000): 0.62, ("bright", 2500): 0.05, ("dark", 1000): 0.0}
+# At 1,000 and 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone,
+# and the round after it hit. The simulated bot's first pause comes too early for that. In the dark at 300 units it hits
+# as often as the game's up to round 15, and then too often: many bots of the game never settle.
+KNOWN_GAPS = {("dark", 300): 1.42, ("bright", 1000): 0.69, ("bright", 2500): 0.22, ("dark", 1000): 0.06}
+# (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
+# the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
+# on its way to the enemy. The motor gets only the place of the point at the end of a tick of the simulator (6.4 server
+# ticks), so where the point passes early, the head turns back before it is up to speed.
+KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.167}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -54,9 +60,20 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
+# Where the head of the game's bot was when a try began: units along its line to the attacker, negative behind it, and
+# in how many of the tries that count. The bot was moved between two tries, and its head was still on the target of the
+# try before. So this follows from the order of the tries and the places in their logs, not from the hits.
+LOOKED_AT = {
+    ("bright", 300): {-4916.0: 20, 350.0: 2, 5516.0: 15},
+    ("bright", 1000): {-4216.0: 13, 1000.0: 40},
+    ("bright", 2500): {-2716.0: 25, -2766.0: 5},
+    ("dark", 300): {5516.0: 39, 5566.0: 17, -4916.0: 5},
+    ("dark", 1000): {6216.0: 23},
+    ("dark", 2500): {7666.0: 24, 7716.0: 5},
+}
 # What a bot does not have when a try begins.
 FORGOTTEN = {
-    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at"),
+    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
@@ -126,9 +143,12 @@ def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_loop_cache()
 
 
-def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any]) -> None:
-    """Let the try begin now: the bots know of nobody, are excited like the game's one, and have their gun in hand with
-    `magazine` rounds in it, a full one."""
+def _start_as_in_the_game(
+    env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[float, int]
+) -> None:
+    """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on a point as
+    many units ahead as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
+    full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
     fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
@@ -136,6 +156,12 @@ def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[
         if name in FORGOTTEN:
             key = f"state.{env.defend_team}.{index}"
             team[key] = np.broadcast_to(np.asarray(getattr(fresh, name)), np.shape(team[key])).copy()
+        elif name == "look_at":
+            # Both postures get the same shares: which one a round holds is drawn.
+            ahead = np.repeat(list(looked_at), list(looked_at.values()))
+            points = np.zeros_like(np.asarray(team[f"state.{env.defend_team}.{index}"]))
+            points[:, 0, 0] = ahead[np.arange(len(points)) * len(ahead) // len(points)]
+            team[f"state.{env.defend_team}.{index}"] = points
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
     # A bot fired in that second, and the reload would come before the last rounds that count.
@@ -186,12 +212,12 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     places, health = np.asarray(batch.state["positions"]).copy(), np.asarray(batch.state["health"])[:, 0]
     magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
     env.play(scripted_commander(env.sim_map), seconds=1 / 64)
-    _start_as_in_the_game(env, engagement, magazine)
+    _start_as_in_the_game(env, engagement, magazine, LOOKED_AT[light, distance])
     fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
     punch, first = np.zeros(2), np.ones(ROUNDS, bool)
-    clip = magazine
+    clip, yaw, fastest = magazine, np.asarray(batch.state["view"])[:, 1, 0], 0.0
     for _ in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
         for name in ("gun_clip", "gun_estimate"):
@@ -202,6 +228,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         # Nor does the attacker's spawn protect it.
         batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
         batch.step()
+        before, yaw = yaw, np.asarray(batch.state["view"])[:, 1, 0]
+        fastest = max(fastest, np.nanmax(np.abs((yaw - before + 180.0) % 360.0 - 180.0)))
         now = np.asarray(batch.state["health"])[:, 0]
         left = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1]
         first &= left <= clip
@@ -222,6 +250,9 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
+    # A head that comes from behind has the full speed of the game's: 23.0 degrees a server tick in the same runs.
+    if min(LOOKED_AT[light, distance]) < 0:
+        assert fastest / (23.0 * 64 * TICK) == pytest.approx(KNOWN_SLOW_HEADS.get((light, distance), 1.0), rel=0.01)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0

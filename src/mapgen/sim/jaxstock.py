@@ -256,8 +256,19 @@ _SLACK = 1e-3
 # (`nb_head_aim_steady_max_rate`, `PlayerBody::Upkeep`): the aim is `HEAD_ERROR` off again.
 HEAD_STILL: Final = 100.0
 # The head follows the point the bot wants to aim at. After each `StockSettings.tracking` seconds, times a draw between
-# these two, it gets the speed that takes it there in `tracking` seconds.
+# these two, it gets the speed that takes it there in `tracking` seconds. A new target leaves the point, a place in the
+# world, and the time of the next correction as they are (`PlayerBody::AimHeadTowards` with an entity): the head first
+# swings to where the bot looked before, wherever that lies, and glides from there. After a draw above 1 it goes past
+# the target. A sound, who hit it and the place of a lost enemy it looks at without that lag: with a place, the function
+# sets the point itself.
 HEAD_RENEWS: Final = (0.8, 1.2)
+# The head turns at most this many degrees a second in a fight and out of one, times the factor of its arousal
+# (`CINSBotBody::GetMaxHeadAngularVelocity` at normal difficulty; `mapgen.sim.jaxmotor.bot_head_limit`). In the game's
+# runs it turned 23.0 degrees in each of up to six server ticks in a row: 920 times our servers' 1.6.
+HEAD_SPEED: Final = (920.0, 800.0)
+# A bot that walks looks at the point of its path this many units ahead. A new life starts with the point at the origin
+# of the map (`PlayerBody::Reset`).
+LOOK_AHEAD: Final = 240.0
 # Arousal (`CINSBotBody::UpdateArousal`, `GetArousalFalloff`): a level of each bot, from 0, that changes once in
 # `AROUSAL_EVERY` seconds. The first cause that holds counts: it is suppressed above `SUPPRESSED`, it fired in the last
 # `FIRED_LATELY` seconds, it fights or fired in the last `IN_COMBAT` seconds. The level rises by the cause's step while
@@ -313,6 +324,9 @@ class StockSettings(NamedTuple):
     recognise_calm: Any  # the same for `recognise`
     recognise_middle: Any
     recognise_high: Any
+    turn_calm: Any  # the same for how fast it turns its head (`HEAD_SPEED`)
+    turn_middle: Any
+    turn_high: Any
     arousal_combat: Any  # the highest arousal that a fight alone gives ...
     arousal_fire: Any  # ... that its own fire gives
     arousal_suppressed: Any  # ... and that suppression gives
@@ -345,6 +359,9 @@ STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
     "recognise_calm": (1.0, 0.8),
     "recognise_middle": (0.9, 0.85),
     "recognise_high": (1.3, 0.5),
+    "turn_calm": (0.85, 1.05),
+    "turn_middle": (1.0, 1.6),
+    "turn_high": (1.1, 1.6),
     "arousal_combat": (5.0, 10.0),
     "arousal_fire": (5.0, 10.0),
     "arousal_suppressed": (7.0, 12.0),
@@ -376,6 +393,9 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "recognise_calm": "ins_bot_arousal_frac_recognizetime_min",
     "recognise_middle": "ins_bot_arousal_frac_recognizetime_med",
     "recognise_high": "ins_bot_arousal_frac_recognizetime_max",
+    "turn_calm": "ins_bot_arousal_frac_angularvelocity_min",
+    "turn_middle": "ins_bot_arousal_frac_angularvelocity_med",
+    "turn_high": "ins_bot_arousal_frac_angularvelocity_max",
     "arousal_combat": "ins_bot_arousal_combat_max",
     "arousal_fire": "ins_bot_arousal_firing_max",
     "arousal_suppressed": "ins_bot_arousal_suppression_max",
@@ -489,10 +509,12 @@ class StockState(NamedTuple):
     off: Any  # units: how far off its aim is now ...
     drift: Any  # ... and how fast that changes, in units a second ...
     renew_at: Any  # ... until this time
+    glide_rate: Any  # P x 3: how fast `look_at` nears its target, in units a second, until `renew_at`
     bearing: Any  # P x 2: the yaw and pitch in degrees it last looked along (without a motor: to its target)
     posture: Any  # an index into `STANCES`: how it fights this target in place
     rise_at: Any  # when it stands up for a tick again if it fights crouched
-    look_at: Any  # P x 3: the place on the ground its head turns to while it sees no enemy
+    aware: Any  # whether its head follows `target`: it has recognised it
+    look_at: Any  # P x 3: the point in the world its head is on or turns to, the aim error left out
     look_until: Any  # when that look ends, -inf for none
     look_first: Any  # bool: only a look of the same rank ends it early, which a sound of footsteps is not
     # A: since when each agent lives (inf while it is dead), for all of the team's bots alike.
@@ -556,8 +578,10 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         off=jnp.zeros(players, jnp.float32),
         drift=jnp.zeros(players, jnp.float32),
         renew_at=jnp.full(players, -jnp.inf, jnp.float32),
+        glide_rate=jnp.zeros((players, 3), jnp.float32),
         bearing=jnp.zeros((players, 2), jnp.float32),
         rise_at=jnp.zeros(players, jnp.float32),
+        aware=jnp.zeros(players, jnp.bool_),
         posture=jnp.zeros(players, jnp.int32),
         look_at=jnp.zeros((players, 3), jnp.float32),
         look_until=jnp.full(players, -jnp.inf, jnp.float32),
@@ -1001,9 +1025,11 @@ class _Aim(NamedTuple):
     off: Any
     drift: Any
     renew_at: Any
+    glide_rate: Any
     bearing: Any
     posture: Any
     rise_at: Any
+    aware: Any
 
 
 def bearings(line: Any) -> Any:
@@ -1012,9 +1038,51 @@ def bearings(line: Any) -> Any:
     return jnp.degrees(jnp.stack([jnp.arctan2(line[:, 1], line[:, 0]), jnp.arctan2(line[:, 2], flat)], axis=1))
 
 
+def _directions(bearing: Any) -> Any:
+    """The unit vector along each yaw and pitch in degrees (P x 2)."""
+    yaw, pitch = jnp.radians(bearing[:, 0]), jnp.radians(bearing[:, 1])
+    return jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)], axis=1)
+
+
 def _apart(one: Any, other: Any) -> Any:
     """The yaw and pitch in degrees from bearing `other` to `one`, the short way round."""
     return (one - other + 180.0) % 360.0 - 180.0
+
+
+class _Head(NamedTuple):
+    """The fields of `StockState` that say how the head follows its target."""
+
+    off: Any
+    drift: Any
+    renew_at: Any
+    glide_rate: Any
+
+
+def _follow(  # noqa: PLR0917 - the pieces of one call
+    state: StockState,
+    settings: StockSettings,
+    now: Any,
+    passed: Any,
+    aware: Any,
+    off: Any,
+    gap: Any,
+    wanted: Any,
+    draw: Any,
+) -> tuple[_Head, Any]:
+    """How the head follows the target of each bot that is `aware` of one, and where the point it is on lies from that
+    target (P x 3, without the aim error) at the end of this step, up to which the motor turns the view.
+
+    `gap` is where that point lies now, and `off` how far off the aim is. Both keep their speed up to `renew_at`, within
+    a step too, and then get the one that ends them in one tracking time."""
+    ends = now + passed
+    renews = aware & (state.renew_at < ends - _SLACK) & (passed > 0.0)
+    before = jnp.where(renews, jnp.clip(state.renew_at - now, 0.0, passed), passed)
+    off, gap = off + state.drift * before, gap + state.glide_rate * before[:, None]
+    drift = jnp.where(renews, (wanted - off) / settings.tracking, state.drift)
+    rate = jnp.where(renews[:, None], -gap / settings.tracking[..., None], state.glide_rate)
+    renew_at = jnp.where(renews, now + before + settings.tracking * _between(HEAD_RENEWS, draw), state.renew_at)
+    after = passed - before
+    return _Head(off + drift * after, drift, renew_at, rate), gap + rate * after[:, None]
 
 
 def _shoot(  # noqa: PLR0917 - the pieces of one call
@@ -1025,9 +1093,9 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     target: Any,
     seen_for: Any,
     draws: Any,
-) -> tuple[Any, Any, Any, _Aim]:
-    """Whether each bot fires at its `target` (-1 for none), whether it has recognised it, and how many degrees its aim
-    is off (P x 2, yaw and pitch)."""
+) -> tuple[Any, Any, Any, _Aim, Any]:
+    """Whether each bot fires at its `target` (-1 for none), whether it has recognised it, how many degrees its aim is
+    off (P x 2, yaw and pitch), and the point its head is on (P x 3, without the aim error)."""
     now, has, who = obs.time, target >= 0, jnp.maximum(target, 0)
     line = obs.positions[who] - obs.positions[obs.players]
     stance, body = facts.agent_stance[who], facts.agent_body[who]
@@ -1059,19 +1127,27 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     still = jnp.where(rises & jolts & (facts.agent_stance[obs.players] == _CROUCH), now, still)
     steady_for = jnp.maximum(now - still, 0.0)
     wanted = aim_offset(settings, distance, facts.agent_light[who], seen_for, steady_for)
-    off = jnp.where(new, wanted, state.off + state.drift * passed)
-    renews = new | (now >= state.renew_at - _SLACK)
-    drift = jnp.where(renews, (wanted - off) / settings.tracking, state.drift)
-    renew_at = jnp.where(renews, now + settings.tracking * _between(HEAD_RENEWS, draws[:, 2]), state.renew_at)
     # `line` leads to the target, and a body that faces the shooter points back along it.
     turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
-    error = aim_error(distance, stance, off, turn)
+    goal = aim_error(distance, stance, wanted, turn)
+    # The point the head is on moves on with its target. A new target finds it where it was, and there it has the aim
+    # error in it already. A bot without a motor has no view that lags.
+    begins = aware & (new | ~state.aware)
+    old = state.look_at - obs.positions[obs.players]
+    first = _directions(bearings(old) - goal) * jnp.linalg.norm(old, axis=1)[:, None] - line
+    gap = jnp.where(begins[:, None], first, state.look_at - state.positions[who])
+    gap = jnp.where((aware & driven)[:, None], gap, 0.0)
+    state = state._replace(drift=jnp.where(begins, 0.0, state.drift))
+    head, ahead = _follow(
+        state, settings, now, passed, aware, jnp.where(begins, wanted, state.off), gap, wanted, draws[:, 2]
+    )
+    ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
+    error = aim_error(distance, stance, head.off, turn) + _apart(bearings(line + ahead), straight)
     # The game asks for all of this in one update: the attack delay is over, the head has been still for long enough and
     # the view is near enough to where it wants to aim. Each such update presses the trigger again for a burst's time.
     # A motor's view and the line it follows both lead from feet to feet, and the error counts from there.
     # The point the bot wants to aim at has the aim error in it, so the lag of the head and the kick are what counts.
     ranges = jnp.asarray(RIFLE_RANGES) if facts.gun_attacks is None else facts.gun_attacks[obs.players]
-    goal = aim_error(distance, stance, wanted, turn)
     wide = jnp.where(driven[:, None], _apart(look, straight), error) - goal
     kick = 0.0 if facts.aim_punch is None else facts.aim_punch
     wide = jnp.hypot(wide[:, 0], wide[:, 1] + kick)
@@ -1085,8 +1161,18 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
     burst_end = jnp.where(good, now + length, state.burst_end)
     fires = aware & (now < burst_end - _SLACK)
-    aim = _Aim(target.astype(jnp.int32), since, burst_end, still, off, drift, renew_at, bearing, posture, rise_at)
-    return fires, aware, error, aim
+    aim = _Aim(
+        target.astype(jnp.int32),
+        since,
+        burst_end,
+        still,
+        *head,
+        bearing,
+        posture,
+        rise_at,
+        aware,
+    )
+    return fires, aware, error, aim, obs.positions[who] + ahead
 
 
 class _Rocket(NamedTuple):
@@ -1198,10 +1284,9 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     know: _Knowledge,
     draws: Any,
 ) -> _Look:
-    """Where each bot turns its head while it sees no enemy. While it sees one, the look is at that enemy, so that a bot
-    that loses them starts from there."""
+    """Where each bot turns its head while it sees no enemy. While it sees one, `_shoot` moves the point."""
     now, rows = obs.time, jnp.arange(obs.alive.shape[0])
-    away = jnp.sqrt(obs.squared_distance)
+    away, here = jnp.sqrt(obs.squared_distance), obs.positions[obs.players]
     seen = obs.enemies & live[:, None] & foes[None, :]
     sees = seen.any(axis=1)
 
@@ -1243,9 +1328,15 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     at = jnp.where(struck[:, None], obs.positions[attacker], at)
     until = jnp.where(struck, now + LOOK_HIT, until)
 
-    target = obs.positions[nearest(seen)[1]]
+    # Its path turns the head of a bot that walks and looks at nothing else.
+    if facts.view is not None:
+        went = jnp.linalg.norm((here - state.positions[obs.players])[:, :2], axis=1) > 1.0
+        ahead = here + LOOK_AHEAD * _directions(facts.view)
+        # A bot that came to a new place by a respawn did not walk there.
+        went &= live & state.was_alive & ~jnp.isnan(state.time)
+        at = jnp.where((went & (now >= until - _SLACK))[:, None], ahead, at)
     return _Look(
-        jnp.where(sees[:, None], target, at),
+        jnp.where(sees[:, None], state.look_at, at),
         jnp.where(sees, now + KEEPS_AIM, until),
         first | keeps | turns | fired | struck | sees,
     )
@@ -1526,6 +1617,7 @@ def _stand_flashed(
         # A callout that has begun ends in its time.
         say_at=held(new.say_at, jnp.where(jnp.isinf(state.say_at), jnp.inf, new.say_at)),
         target=held(new.target, -1),
+        aware=held(new.aware, False),
         burst_end=held(new.burst_end, -jnp.inf),
         fired_at=held(new.fired_at, state.fired_at),
     )
@@ -1550,6 +1642,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         look_after=jnp.where(again, -jnp.inf, state.look_after),
         burst_end=jnp.where(again, -jnp.inf, state.burst_end),
         arousal=jnp.where(again, 0.0, state.arousal),
+        aware=state.aware & ~again,
+        look_at=jnp.where(again[:, None], 0.0, state.look_at),
+        glide_rate=jnp.where(again[:, None], 0.0, state.glide_rate),
         fired_at=jnp.where(again, -jnp.inf, state.fired_at),
         was_alive=state.was_alive & ~again,
     )
@@ -1658,16 +1753,23 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     area = jnp.where(lost, -1, area)
 
     settled = (guards | holding) & there & (mode == state.mode)
-    target = jnp.where(sees, nearest, -1)
-    fires, aware, error, aim = _shoot(
+    # Its head follows a target that it recognised for the time of its look, whether it sees it or not
+    # (`PlayerBody::Upkeep`): on the way from an old point to a new target the enemy leaves its view.
+    mine, old = jnp.arange(count), jnp.maximum(state.target, 0)
+    follows = live & ~sees & state.aware & (state.target >= 0) & foes[old] & facts.agent_open[mine, old]
+    follows &= now - know.last_seen < KEEPS_AIM - _SLACK
+    target = jnp.where(sees, nearest, jnp.where(follows, state.target, -1))
+    fires, aware, error, aim, head_at = _shoot(
         obs,
         facts,
         state,
         settings,
         target,
-        know.seen_for[jnp.arange(count), nearest],
+        know.seen_for[mine, jnp.maximum(target, 0)],
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 3))], axis=1),
     )
+    fires &= sees
+    look = look._replace(look_at=jnp.where(aware[:, None], head_at, look.look_at))
     # Until it recognises an enemy it does not turn to them.
     target = jnp.where(aware, target, -1)
     rockets, busy, rocket = _fire_rocket(obs, facts, state, foes, sees, threat)
@@ -1715,6 +1817,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         obs, facts, state, settings, know, fights, threat, busy | throws | away | flees, key
     )
     suppresses = ~jnp.isnan(suppress_at[:, 0])
+    # That place is where its head is on, too.
+    look_at = jnp.where(suppresses[:, None], jnp.nan_to_num(suppress_at), look.look_at)
     stands, fires = stands | suppresses, fires & ~suppresses
     target, error = jnp.where(suppresses, -1, target), jnp.where(suppresses[:, None], swing, error)
     # It runs all the way and does nothing else. After that it goes on with its task, at the place of that task.
@@ -1727,15 +1831,17 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     fights_in = attack_stance(jnp.where(calm, aim.posture, 0), area, obs.nav_area)
     orders = TeamOrders(
         move_area=jnp.where(live, goal, -1).astype(jnp.int32),
-        stance=jnp.where(live, jnp.where(sees, fights_in, (settled & ~flees) * _CROUCH), 0).astype(jnp.int32),
+        stance=jnp.where(live, jnp.where(sees | follows, fights_in, (settled & ~flees) * _CROUCH), 0).astype(jnp.int32),
         aim_agent=target.astype(jnp.int32),
         fire=fires,
         reload=reload,
         hurry_over=hurry,
         aim_error=error,
+        turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), *HEAD_SPEED)
+        * arousal_factor(arousal, settings.turn_calm, settings.turn_middle, settings.turn_high),
         aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),
         look=jnp.concatenate(
-            [(live & ~sees & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1
+            [(live & ~sees & ~follows & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1
         ),
         throw_kind=throw_kind,
         throw_area=throw_area,
@@ -1750,7 +1856,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         counter_since=since,
         **know._asdict(),
         **aim._asdict(),
-        **look._asdict(),
+        **look._replace(look_at=look_at)._asdict(),
         **rocket._asdict(),
         **lost_enemy._asdict(),
         **nades._asdict(),
