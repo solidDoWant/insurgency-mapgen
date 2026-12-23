@@ -29,7 +29,7 @@ from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0env import _pierce_rows, _wall_ahead
-from mapgen.sim.level0hook import Level0Hook
+from mapgen.sim.level0hook import Level0Hook, _walls_of
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.map import SimDoor, SimObjective, SimStage, SimZone
@@ -575,7 +575,7 @@ def test_a_bot_that_looks_through_the_opening_keeps_its_gun_up(level: str) -> No
                 has_hull=jnp.bool_(True), breaking=table, breaking_taken=taken,
             )  # fmt: skip
             return [bool(_wall_ahead(state, bot)) for bot in bots]
-        hook: Any = SimpleNamespace(field=field, switches=SimpleNamespace(weapon_reach=40.0))
+        hook: Any = SimpleNamespace(_walls=_walls_of(field), switches=SimpleNamespace(weapon_reach=40.0))
         motors = jax.tree.map(lambda *leaves: jnp.stack(leaves), *bots)
         found = Level0Hook._wall_ahead(hook, motors, jnp.zeros(2), table, {"breaking_taken": taken})
         return np.asarray(found).tolist()

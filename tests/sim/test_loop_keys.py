@@ -199,6 +199,7 @@ INPUT_OR_NONE = frozenset(
         "Level0Hook._jumps",
         "Level0Hook._ladders",
         "Level0Hook._stock_mates",
+        "Level0Hook._walls",
     }
 )
 # What a loop may close over without a word in the key, each with the reason.

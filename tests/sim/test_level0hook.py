@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import functools
 import math
+import operator
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, NamedTuple
@@ -56,6 +57,7 @@ from mapgen.sim.level0order import (
     DRAW_SECONDS,
     KEPT,
     PICKUP_NONE,
+    RELOAD_IN_SPRINT,
     ROW_WIDTH,
     Order,
     may_walk,
@@ -173,7 +175,10 @@ def test_a_level0_wrapped_twice_with_the_same_params_is_equal() -> None:
         pytest.param(lambda: _wrapped(_toy_level0, jax.tree.map(jnp.asarray, _push())), id="device array"),
         pytest.param(lambda: _wrapped(_toy_level0, None), id="no params"),
         pytest.param(lambda: _wrapped(_pushes_twice, _push()), id="level 0"),
-        pytest.param(lambda: _wrapped(_toy_level0, _push(), allow_reload_sprint=True), id="order rules"),
+        pytest.param(
+            lambda: _wrapped(_toy_level0, _push(), allow_reload_sprint=operator.not_(RELOAD_IN_SPRINT)),
+            id="order rules",
+        ),
         pytest.param(lambda: frozen_level0(_toy_level0, _push()), id="no order rules"),
     ],
 )

@@ -707,6 +707,31 @@ def _as_bytes(values: tuple[Any, ...]) -> Any:
     )
 
 
+def _apart(fn: Callable[[Any], Any], start: Any, tick: Any) -> Any:
+    """`fn(start)`, which has the structure of `start`, as a computation of its own inside a larger program: the body
+    of a loop of one pass. XLA fuses nothing across it, so it rounds as the program of `fn` alone does. Fused with the
+    steps beside it, a multiplication and an addition can become one operation with another last digit. `tick` is a
+    traced number from 0 on, so the compiler does not see that the loop has one pass."""
+    return jax.lax.while_loop(lambda c: c[0], lambda c: (tick < 0, fn(c[1])), (tick >= 0, start))[1]
+
+
+# An entry in a row of `JaxBatch.frames`: where it is from, its name, type and shape (`JaxBatch._layout`).
+_Place = tuple[int, str, Any, tuple[int, ...]]
+
+
+def _split_row(
+    row: np.ndarray[Any, Any], layout: Sequence[_Place], hooks: int
+) -> tuple[State, list[State], np.ndarray[Any, Any]]:
+    """The entries of the core state and of each hook's state, and the sight, in one row of `JaxBatch.frames`."""
+    places: dict[int, State] = {i: {} for i in range(-2, hooks)}
+    at = 0
+    for place, name, dtype, shape in layout:
+        size = math.prod(shape) * dtype.itemsize
+        places[place][name] = row[at : at + size].view(dtype).reshape(shape)
+        at += size
+    return places[-1], [places[i] for i in range(hooks)], places[-2]["sight"]
+
+
 def show_together(entries: Sequence[tuple[DeviceState, str]]) -> None:
     """Copy the entries that are on the device to the host in one transfer, as the `views` of their states. Each
     transfer waits for the device, so many small ones cost far more than one."""
@@ -834,8 +859,12 @@ class JaxBatch:
     # before the chunk falls back to the exact movement loop (`_compile_loop`).
     CHUNK_TICKS: Final = 32
     MOVE_PASSES: Final = 2
+    # The most ticks of one call of `frames`: a second.
+    FRAMES: Final = 10
     # What the host reads after every `step` (`read_each_tick`).
     _read: tuple[tuple[str, ...], Mapping[int, tuple[str, ...]]] = ((), {})
+    # The program of `frames`, made at its first call: it depends on what `read_each_tick` names.
+    _jit_frames: Callable[..., Any] | None = None
     # Whether the loop plays chunks: None plays them on every backend but the CPU, which never waits for the
     # host at a loop pass and so only pays for the chunk's extra work and its second trace of the tick.
     CHUNKED: bool | None = None
@@ -1149,16 +1178,20 @@ class JaxBatch:
         inputs: a batch built for each exam cell traces and compiles each step once, not once per batch. The
         trace reads this batch's objects with their device arrays bound to the call's inputs, as the whole-batch
         loop does. Without a key the function is this batch's own."""
+        return self._kept_fn(name, lambda: jax.vmap(build(), in_axes=in_axes))
+
+    def _kept_fn(self, name: Hashable, build: Callable[[], Callable[..., Any]]) -> Callable[..., Any]:
+        """`build()`, a function of the whole batch, jitted and kept as `_tick_fn` says."""
         statics = self._loop_key(None, False, ())
         if statics is None:
-            return jax.jit(jax.vmap(build(), in_axes=in_axes))
+            return jax.jit(build())
         owners = self._owners()
 
         def bound(inputs: list[dict[str, Any]], *args: Any) -> Any:
             with _cache_lock:
                 _traces["step"] += 1
             with _bound(owners, inputs):
-                return jax.vmap(build(), in_axes=in_axes)(*args)
+                return build()(*args)
 
         jitted = jax.jit(bound)
         memo, keys = _InputsMemo(owners), _StepKey("step", name, statics)
@@ -2094,6 +2127,90 @@ class JaxBatch:
             tuple(n for n in core if n in self.state),
             {i: tuple(n for n in names if n in self.hook_state[i]) for i, names in hooks.items()},
         )
+        self._jit_frames = None
+
+    def frames(self, count: int) -> Iterator[int]:
+        """Play up to `count` ticks (at most `FRAMES`) in one call of one compiled loop, which ends early once every
+        round is over, and then go through them on the host: the batch stands at each tick in turn while its number is
+        given.
+
+        The host gets what `read_each_tick` named, and `sight`, of all these ticks in one transfer. At a tick before the
+        last one the states hold these entries alone, for reading only: any other name raises a `KeyError`. At the last
+        one the batch is as `step` leaves it. A host reader may change the states only there, so orders that start in
+        between need a call of their own."""
+        if not 1 <= count <= self.FRAMES:
+            raise ValueError(f"count must be from 1 to {self.FRAMES}, not {count}")
+        if not all(isinstance(hook, JaxHook) for hook in self.hooks):
+            last = self.tick + count
+            while self.tick < last and not self.finished:
+                self.step()
+                yield self.tick
+            return
+        if self.finished:
+            return
+        if self._jit_frames is None:
+            self._jit_frames = self._kept_fn(("frames", repr(self._read)), self._frames_fn)
+        first = self.tick
+        carry = (jnp.asarray(first, jnp.int32), device_tree(self.state), [device_tree(o) for o in self.hook_state])
+        tick, state, own, rows = self._jit_frames(jnp.asarray(self.keys), carry, jnp.asarray(count, jnp.int32))
+        seen, last = to_host(rows), int(tick)
+        seen.flags.writeable = False
+        layout = self._layout(state, own)
+        for at in range(first + 1, last + 1):
+            core, hooks, sight = _split_row(seen[at - first - 1], layout, len(self.hooks))
+            held = [DeviceState(entries) for entries in ((state, *own) if at == last else (core, *hooks))]
+            if at == last:
+                for full, view in zip(held, (core, *hooks), strict=True):
+                    full.views.update(view)
+            self.state, self.hook_state = held[0], list[State](held[1:])
+            self.tick, self.sight = at, sight
+            yield at
+
+    def _layout(self, state: State, own: Sequence[State]) -> list[_Place]:
+        """What a row of `frames` holds, in its order: the place it is from (-1: the core state, -2: `sight`, else the
+        index of the hook), its name, type and shape. The wide types come first, so that every entry is aligned."""
+        core, hooks = self._read
+        entries = [(-1, n, state[n]) for n in core] + [(i, n, own[i][n]) for i, names in hooks.items() for n in names]
+        rounds, agents = state["alive"].shape
+        found: list[_Place] = [(i, n, np.dtype(v.dtype), tuple(v.shape)) for i, n, v in entries]
+        found.append((-2, "sight", np.dtype(bool), (rounds, agents, agents)))
+        return sorted(found, key=lambda entry: -entry[2].itemsize)
+
+    def _frames_fn(self) -> Callable[..., Any]:
+        """The loop of `frames` over (round keys, (tick, core state, hook states), number of ticks): the last tick and
+        the states after it, and one row of bytes for each tick (`_layout`)."""
+        hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
+
+        def one(s: State, own: list[State], key: Any, tick: Any) -> tuple[State, list[State], Any]:
+            agents = s["alive"].shape[0]
+            start = s, jnp.zeros((agents, agents), jnp.bool_)
+            s, sight = _apart(lambda c: self._sense(c[0], tick)[:2], start, tick)
+            own = list(own)
+            for i, fn in enumerate(hooks):
+                s, own[i] = _apart(lambda c, fn=fn: fn(*c, sight, key, tick), (s, own[i]), tick)
+            return _apart(lambda c: self._finish(c, tick), s, tick), own, sight
+
+        def loop(keys: Any, carry: tuple[Any, State, list[State]], count: Any) -> tuple[Any, State, list[State], Any]:
+            first, start, start_own = carry
+            layout = self._layout(start, start_own)
+            size = sum(math.prod(shape) * dtype.itemsize for _, _, dtype, shape in layout)
+
+            def play(c: tuple[Any, ...]) -> tuple[Any, ...]:
+                tick, s, own, rows = c
+                tick = tick + 1
+                s, own, sight = jax.vmap(one, in_axes=(0, 0, 0, None))(s, own, keys, tick)
+                row = _as_bytes(tuple(sight if i == -2 else (s if i == -1 else own[i])[name] for i, name, *_ in layout))
+                return tick, s, own, rows.at[tick - first - 1, :size].set(row)
+
+            def going(c: tuple[Any, ...]) -> Any:
+                return (c[0] < first + count) & ~jnp.all(c[1]["round_over"])
+
+            # Each row begins at a multiple of 8 bytes, so its entries are aligned too.
+            rows = jnp.zeros((self.FRAMES, -(-size // 8) * 8), jnp.uint8)
+            tick, s, own, rows = jax.lax.while_loop(going, play, (first, start, start_own, rows))
+            return tick, s, own, rows
+
+        return loop
 
     def _show(self) -> None:
         core, hooks = self._read

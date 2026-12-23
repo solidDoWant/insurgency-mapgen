@@ -268,7 +268,10 @@ def test_a_round_that_starts_midway_asks_for_a_kit_at_the_next_death() -> None:
         return choose(request)
 
     env._choose_kits("attack", KitCommander(lambda _: env.standing_orders(), kits))
-    np.testing.assert_array_equal(asked[0].ask, ~alive)
+    # A round that was over at the saved second asks for nothing.
+    over = np.asarray(env.batch.state["round_over"])[:, None]
+    assert not over.all()
+    np.testing.assert_array_equal(asked[0].ask, ~alive & ~over)
     # The drawn classes of the living hold their squad slots. A drawn kit can be of a class of the other team, which
     # this side's commander never gets.
     rows = np.asarray(env.batch.state["kit_row"])[:, :PLAYERS]

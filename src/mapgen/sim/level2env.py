@@ -37,7 +37,7 @@ from __future__ import annotations
 import functools
 import json
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, NamedTuple
 
@@ -2264,19 +2264,28 @@ class Level2Env:
 
     def tick(self) -> None:
         """One level-1 step (a decision step of the policies). Its outcomes go to the step's reward."""
-        state = self.batch.state
-        alive, done = peek(state, "alive").copy(), peek(state, "stages_done").copy()
-        counter = peek(state, "counterattack").copy()
-        respawns = peek(state, "respawns").copy()
-        if self.level1 is None:
-            self.batch.step()
-        else:
-            self._level1_step(self.level1)
-        self._note_stage()
-        self._snapshot()
-        self.score_outcomes(alive, done, counter, respawns)
+        self._ticks(1)
 
-    def _level1_step(self, level1: Level1Env) -> None:
+    def _ticks(self, count: int) -> int:
+        """Up to `count` level-1 steps with no order given in between; how many were played before the rounds ended.
+        The scripted skills play them in one call to the device, and what the commanders and the reward need of each
+        tick is worked out after it. A learned level 1 decides in every tick, so it plays one."""
+        played, before = 0, self._scored()
+        for _ in self.batch.frames(count) if self.level1 is None else self._level1_step(self.level1):
+            self._note_stage()
+            self._snapshot()
+            self.score_outcomes(*before)
+            before = self._scored()
+            played += 1
+        return played
+
+    def _scored(self) -> tuple[np.ndarray[Any, Any], ...]:
+        """What `score_outcomes` compares the next tick with."""
+        return tuple(
+            peek(self.batch.state, name).copy() for name in ("alive", "stages_done", "counterattack", "respawns")
+        )
+
+    def _level1_step(self, level1: Level1Env) -> Iterator[int]:
         """One decision step of the learned level 1: the orders that start now reach it, it decides for each commanded
         side from its own reading, and level 0 plays the tick."""
         actions = {}
@@ -2285,6 +2294,7 @@ class Level2Env:
                 self._start_due_orders(level1, side)
                 actions[side.team] = self.lower.act(level1.observation(side.team))
         level1.step(actions.get(LEARNER_TEAM), actions.get(OPPONENT_TEAM), report=self.attack_team)
+        yield self.batch.tick
 
     def _start_due_orders(self, level1: Level1Env, side: _SideState) -> None:
         """Hand level 1 the orders of `side` whose start time has come, by the rule of the scripted skills
@@ -2338,6 +2348,11 @@ class Level2Env:
             while side.pending and side.pending[0][0] <= self.time + 1e-6:
                 _, orders, decision = side.pending.pop(0)
                 self.set_orders(orders, decision=decision, side=name)
+
+    def _ticks_to_orders(self, most: int) -> int:
+        """How many of the next `most` ticks are played before an order that waits out its latency is due."""
+        due = min((side.pending[0][0] for side in self._sides.values() if side.pending), default=math.inf)
+        return next((n for n in range(1, most) if due <= (self.batch.tick + n) * TICK + 1e-6), most)
 
     def score_outcomes(
         self,
@@ -2443,11 +2458,10 @@ class Level2Env:
             self._decisions += 1
         self._reward[:] = 0.0
         self._credit[:] = 0.0
-        for _ in range(max(1, round(COMMANDER_STEP / max(TICK, DECISION_STEP)))):
-            if self.done:
-                break
+        left = max(1, round(COMMANDER_STEP / max(TICK, DECISION_STEP)))
+        while left > 0 and not self.done:
             self._give_due_orders()
-            self.tick()
+            left -= self._ticks(self._ticks_to_orders(left))
         return StepReward(self._reward[0].copy(), self._reward[1].copy())
 
     def play(self, commander: CommanderPolicy | None, seconds: float | None = None) -> None:
