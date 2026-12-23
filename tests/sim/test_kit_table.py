@@ -80,8 +80,8 @@ def test_a_bot_keeps_its_kit_until_its_next_life_and_then_has_the_next_one() -> 
         "magazines": kits.guns[kits.kit_guns[2, 0]].spares,
         "second": "weapon_m9",
         # Two kinds of fragmentation grenade are one kind here.
-        "grenades": [2, 0, 0, 0, 1],
-        "shown": [2, 0, 0, 0, 1],
+        "grenades": [2, 0, 0, 0, 1, 0],
+        "shown": [2, 0, 0, 0, 1, 0],
         "chest": 0.1,
     }
     batch.step()
@@ -95,8 +95,8 @@ def test_a_bot_keeps_its_kit_until_its_next_life_and_then_has_the_next_one() -> 
         "clip": kits.guns[kits.kit_guns[3, 0]].start_rounds,
         "magazines": 1,
         "second": None,
-        "grenades": [0, 2, 0, 0, 0],
-        "shown": [0, 2, 0, 0, 0],
+        "grenades": [0, 2, 0, 0, 0, 0],
+        "shown": [0, 2, 0, 0, 0, 0],
         "chest": 1.0,
     }
 

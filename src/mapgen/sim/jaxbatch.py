@@ -4789,13 +4789,19 @@ class JaxPolicies:
         }
 
     def _gun_facts(self, weapons: Sequence[str | None]) -> None:
-        """How far a stock bot hears a shot of each weapon, and from where it fires each one from the hip at the place
-        of a lost enemy (NaN for a weapon it does not use that way)."""
+        """How far a stock bot hears a shot of each weapon, from where it fires each one from the hip at the place of a
+        lost enemy (NaN for a weapon it does not use that way), and the ranges by which it attacks with each one."""
         table = weapon_stats.load()["weapons"]
         classes = [table.get(w or "", {}).get("class") or "" for w in weapons]
         other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
         self._gun_range = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
         self._gun_suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
+        ranges = fireperception.BOT_ATTACK_RANGES
+        # "none" is the row of an empty hand, which fires nothing.
+        unknown = sorted({w for w, c in zip(weapons, classes, strict=True) if w and w != "none" and c not in ranges})
+        if unknown:
+            raise ValueError(f"the game's bots have no attack ranges for {unknown}: their class is not known")
+        self._gun_attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
 
     def refill(self, weapons: Sequence[str]) -> None:
         """The guns of the catalogue changed (`JaxEngagement.refill`)."""
@@ -4877,6 +4883,7 @@ class JaxPolicies:
             halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
             kit_class=core.get("kit_class", never)[players],
             gun_suppresses=self._gun_suppresses[core["gun_row"]] if "gun_row" in core else self._gun_suppresses,
+            gun_attacks=self._gun_attacks[core["gun_row"]] if "gun_row" in core else self._gun_attacks,
             view=core["view"][players] if "view" in core else None,
             aim_punch=core["aim_punch"][players] if "aim_punch" in core else None,
             **self._dangers(core, players),

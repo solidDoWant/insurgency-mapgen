@@ -71,7 +71,21 @@ BOT_SHOT_RADIUS: Final[dict[str, float]] = {
 }
 # The classes with which the game's bots fire at the place where they lost an enemy (`CINSBotCombat::Update`), and the
 # longest range at which such a gun is fired from the hip (`CINSNextBot::GetMaxHipFireAttackRange`).
-BOT_SUPPRESSES: Final[dict[str, float]] = {"smg": 300.0, "rifle_automatic_fire": 480.0, "lmg": 200.0}
+BOT_SUPPRESSES: Final[dict[str, float]] = {"smg": 300.0, "rifle_automatic_fire": 480.0, "lmg": 1.0}
+# The ranges by which the game's bots choose their attack delay, by the class of the gun in their hands: the longest
+# from the hip, the desired one and the longest at which they fire at all (`CINSNextBot::GetMaxHipFireAttackRange`,
+# `GetDesiredAttackRange`, `GetMaxAttackRange`), without a scope.
+BOT_ATTACK_RANGES: Final[dict[str, tuple[float, float, float]]] = {
+    "pistol": (48.0, 240.0, 1200.0),
+    "smg": (300.0, 480.0, 2800.0),
+    "rifle_automatic_fire": (480.0, 600.0, 4200.0),
+    "rifle_controlled_fire": (300.0, 1200.0, 4800.0),
+    "lmg": (1.0, 600.0, 4200.0),
+    "shotgun": (480.0, 360.0, 2000.0),
+    "sniper_rifle": (1.0, 1800.0, 7200.0),
+    "launcher": (200.0, 2000.0, 4000.0),
+    "melee": (200.0, 50.0, 150.0),
+}
 # The latest events a player keeps, per kind of input.
 SLOTS: Final = 4
 # An event older than this many game seconds is forgotten.

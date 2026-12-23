@@ -27,7 +27,8 @@ from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, Sim
 from mapgen.sim.policy import STANCES
 from tests.sim.support import with_rays_like_nav
 
-ROUNDS = 128
+# As many tries as the measured sizes of the gaps come from: at 1,000 units the rate of 128 tries scatters by a quarter.
+ROUNDS = 512
 WATCH = 10.0
 # The game's bot fired one magazine at most in a try. The simulated bot reloads with two rounds left, as it has no cover
 # to run to, and fires on with a gun at rest and an aim that has settled.
@@ -35,7 +36,7 @@ MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
 # The game's bots began to fire later in these cells, so their first pause came when their aim error was gone, and the
 # round after it hit. The simulated bot's first pause comes too early for that.
-KNOWN_GAPS = {("bright", 1000): 0.41, ("bright", 2500): 0.05, ("dark", 1000): 0.0}
+KNOWN_GAPS = {("bright", 1000): 0.62, ("bright", 2500): 0.05, ("dark", 1000): 0.0}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
