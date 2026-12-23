@@ -46,9 +46,9 @@ DISTANCE = 250.0
 
 
 def _blast(row: str) -> tuple[float, float] | None:
-    """The damage and the radius of a row; None for one that does no damage (smoke)."""
+    """The damage and the radius of a row that blows up; None for smoke and for the incendiary rounds, which burn."""
     blast = load_table()[row]["blast"]
-    if "detonatedamage" not in blast:
+    if "detonatedamage" not in blast or "areadamageamount" in blast:
         return None
     return float(blast["detonatedamage"]["value"]), float(blast["detonatedamageradius"]["value"])
 
@@ -101,6 +101,13 @@ def test_a_cache_loses_the_damage_of_a_launcher_round_by_its_distance(backend: s
     if LAUNCHERS[row] is not NOT_PLAYABLE:
         rocket = explosives.explosive_facts()["rocket_rpg7"]
         assert (rocket["damage"].value, rocket["radius"].value) == blast
+
+
+def test_the_incendiary_rounds_of_the_table_are_not_playable_yet(backend: str) -> None:
+    # They burn (`areadamageamount`), so the formula of a blast is not theirs. What they take from a cache is not tested.
+    burning = [r for r, row in load_table().items() if "areadamageamount" in row["blast"]]
+    assert burning
+    assert all(LAUNCHERS[r] is NOT_PLAYABLE for r in burning)
 
 
 @pytest.mark.parametrize("definition", THROWN)
