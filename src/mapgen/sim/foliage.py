@@ -310,6 +310,12 @@ def attach(mesh: CollisionMesh | None, foliage: Foliage) -> None:
         _KNOWN[mesh] = foliage
 
 
+def carry(mesh: CollisionMesh, to: CollisionMesh) -> None:
+    """Give `to` the plants of `mesh`, of which it is another version."""
+    if mesh in _KNOWN:
+        _KNOWN[to] = _KNOWN[mesh]
+
+
 def attach_exported(meshes: Mapping[str, CollisionMesh | None], folder: Path) -> None:
     """Give the meshes of an export (by map name) what the files beside them hold. A map without that file
     plays without, and a line in the log says so."""
@@ -427,6 +433,7 @@ __all__ = [
     "attach_compiled",
     "attach_exported",
     "bsp_digest",
+    "carry",
     "cut",
     "depth_in",
     "fitted_balls",

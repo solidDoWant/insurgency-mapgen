@@ -47,7 +47,7 @@ from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import read_nav
 from mapgen.model.objectives import build_objective_graph
-from mapgen.sim import hullfield, jumping
+from mapgen.sim import foliage, hullfield, jumping
 from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
 from mapgen.sim.map import SimDoor, SimMap, SimStage, Vec3
@@ -408,7 +408,7 @@ def _box_of(corners: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float64], 
 
 def _marked(mesh: CollisionMesh, pane: npt.NDArray[np.bool_]) -> CollisionMesh:
     """`mesh` with these `pane_faces`."""
-    return CollisionMesh(
+    marked = CollisionMesh(
         mesh.vertices,
         mesh.faces,
         mesh.prop_faces,
@@ -420,6 +420,8 @@ def _marked(mesh: CollisionMesh, pane: npt.NDArray[np.bool_]) -> CollisionMesh:
         pane_faces=pane,
         face_materials=mesh.face_materials,
     )
+    foliage.carry(mesh, marked)
+    return marked
 
 
 def fixed_panes(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
