@@ -15,7 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, foliage, hullfield, hullroutes, lowcover, roundfield, water
+from mapgen.sim import breakage, foliage, hullfield, hullroutes, lowcover, roundfield, sightfield, water
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import DoorGates, all_gates, gates_of
 from mapgen.sim.micromaps import MicroMap
@@ -166,16 +166,20 @@ def _field_with_doors(
     box: np.ndarray,
     span: tuple[float, float],
     cover: np.ndarray | None = None,
+    view: bool = False,
 ) -> hullfield.HullField:
     """The field of `triangles` (those of `mesh` and of `cover`) over `box`. Where a door of `sim` that a player opens
     reaches into it, it also holds the door's times and the field without the doors, which a hull moves against. Where
-    something on it breaks, it holds the breakables (`breakage.breakables_in`)."""
+    something on it breaks, it holds the breakables (`breakage.breakables_in`). With `view` it also holds the grid that
+    the bots of a batch look through (`sightfield.with_view`)."""
     solids = roundfield.round_triangles(mesh)
     if cover is not None:
         solids = lowcover.with_cover(solids, cover)
     built = roundfield.with_rounds(
         hullfield.build_field(triangles, box, span), roundfield.round_field(solids, box, span)
     )
+    if view:
+        built = sightfield.with_view(built, triangles, box, span)
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
         return breakage.with_breakables(
@@ -192,11 +196,12 @@ def _field_with_doors(
 
 
 def region_hull_field(
-    region: Region, source: RegionSource | None, low_cover: bool = False
+    region: Region, source: RegionSource | None, low_cover: bool = False, *, view: bool = False
 ) -> hullfield.HullField | None:
     """The hull field of `region`, cut from its source's collision mesh over the region's bounds and kept for the
     next call; None when the source has no mesh or the region no bounds. Level 0's tables and level 1's ray ring
-    read the same field."""
+    read the same field. With `view` the kept field gets the grid that the bots of a batch look through too
+    (`sightfield.with_view`), which level 0 does not read."""
     mesh = None if source is None else source.mesh
     m, bounds = region, region.bounds
     if mesh is None or bounds is None:
@@ -206,7 +211,8 @@ def region_hull_field(
     key: tuple[Any, ...] = (m.name, m.area_ids, source.digest, source.sim.doors, breakage.facts_key(mesh), plants)
     if low_cover:
         key += ("cover",)
-    if key not in _FIELDS:
+    kept = _FIELDS.get(key)
+    if kept is None or (view and (kept.sight is None or kept.sight.view is None)):
         box = np.concatenate([bounds[:, :2].min(axis=0), bounds[:, 2:].max(axis=0)]).astype(np.float64)
         box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
         span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
@@ -217,15 +223,20 @@ def region_hull_field(
             if low_cover:
                 triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
             cover = lowcover.cover_boxes(m) if low_cover else None
-            field = _field_with_doors(source.sim, mesh, triangles, box=box, span=span, cover=cover)
-        _FIELDS[key] = foliage.in_field(field, mesh, box)
+            if kept is None:
+                built = _field_with_doors(source.sim, mesh, triangles, box=box, span=span, cover=cover, view=view)
+                field = foliage.in_field(built, mesh, box)
+            else:
+                field = sightfield.with_view(kept, triangles, box, span)
+        _FIELDS[key] = field
     return _FIELDS[key]
 
 
 def region_world(region: Region, source: RegionSource) -> SimMap:
     """The map of `source` cut to `region` as level 1 plays it: with the region, whose cast table is the coarse step
     of sight, and its hull field, which decides each eye line and stops the motor."""
-    return replace(region_sim_map(source.sim, region), region=region, hull_field=region_hull_field(region, source))
+    field = region_hull_field(region, source, view=True)
+    return replace(region_sim_map(source.sim, region), region=region, hull_field=field)
 
 
 def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
@@ -237,7 +248,7 @@ def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
     span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
     triangles = hullfield.mesh_triangles(mesh, materials=mesh.face_materials)
-    field = _field_with_doors(sim, mesh, triangles, box=box, span=span)
+    field = _field_with_doors(sim, mesh, triangles, box=box, span=span, view=True)
     planted = foliage.in_field(field, mesh, box)
     return replace(breakage.with_objective_walls(sim, mesh), hull_field=planted)
 

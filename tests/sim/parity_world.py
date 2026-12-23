@@ -219,7 +219,7 @@ def field_of(source: RegionSource) -> HullField:
         assert source.mesh is not None
         # As `level0tables` builds the field of a region and of a map.
         triangles = mesh_triangles(source.mesh, materials=source.mesh.face_materials)
-        built = _field_with_doors(source.sim, source.mesh, triangles, box=box, span=span)
+        built = _field_with_doors(source.sim, source.mesh, triangles, box=box, span=span, view=True)
         _fields[id(source)] = (source, built)
     return _fields[id(source)][1]
 

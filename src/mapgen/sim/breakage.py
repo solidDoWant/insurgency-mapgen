@@ -50,7 +50,7 @@ from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
 from mapgen.sim.map import SimDoor, SimMap, SimStage, Vec3
 from mapgen.sim.roundfield import FieldWithRounds
-from mapgen.sim.sightfield import RISE, line_clear, lines_clear
+from mapgen.sim.sightfield import RISE, ViewGrid, line_clear, lines_clear, samples_of
 from mapgen.sim.somerows import for_some
 from mapgen.sim.stepperception import played_range
 
@@ -679,15 +679,11 @@ def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
     return way, enter * size
 
 
-# A board fills the cells of the sight field that it touches, so it can stand this far (units) out of its own box:
-# through it, along it, and up.
-_FILLS: Final = (CELL, CELL / 2, RISE / 2)
-
-
 def opened(table: Breakables, m: Any, taken: Any) -> Callable[[Any], Any]:
-    """Which points (..., 3) lie where something that is broken on map `m` stood in the sight field."""
+    """Which points (..., 3) lie where something that is broken on map `m` stood in a sight field with cells of
+    `CELL`."""
     all_of = table.axes[m], table.half[m], table.centre[m], broken(table, m, taken)
-    return lambda points: _in_boards(all_of, points)
+    return lambda points: _in_boards(all_of, points, CELL)
 
 
 def _boards_of(table: Breakables, m: Any, taken: Any) -> tuple[Any, Any, Any, Any]:
@@ -697,26 +693,40 @@ def _boards_of(table: Breakables, m: Any, taken: Any) -> tuple[Any, Any, Any, An
     return table.axes[m][row], table.half[m][row], table.centre[m][row], gone
 
 
-def _in_boards(boards: tuple[Any, Any, Any, Any], points: Any) -> Any:
-    """Which of `points` (..., 3) lie where the broken ones of `boards` stood in the sight field."""
+def _in_boards(boards: tuple[Any, Any, Any, Any], points: Any, cell: Any) -> Any:
+    """Which of `points` (..., 3) lie where the broken ones of `boards` stood in a sight field with cells `cell` wide.
+    A board fills the cells that it touches, so it can stand out of its own box there: a cell through it, half a cell
+    along it, and half a box up."""
     axes, half, centre, gone = boards
     away = jnp.abs(jnp.einsum("bij,...bj->...bi", axes, points[..., None, :] - jnp.where(gone[:, None], centre, 0.0)))
-    return ((away <= half + jnp.asarray(_FILLS)) & gone[:, None]).all(axis=-1).any(axis=-1)
+    within = away <= half + jnp.asarray([cell, cell / 2, RISE / 2], jnp.float32)
+    return (within & gone[:, None]).all(axis=-1).any(axis=-1)
 
 
-def _past_boards(m: Any, taken: Any, start: Any, end: Any, origin: Any, shared: Any) -> Any:  # noqa: PLR0917
+def _grid_of_map(solid: Any, origin: Any, m: Any, samples: int | None) -> tuple[Any, ...]:
+    """The grid of `sightfield.lines_clear` for map `m`, from the sight field of all maps or of the one map, the origin
+    of this one and the samples that it asks for (`sightfield.samples_of`)."""
+    if samples is not None:
+        return ViewGrid(solid, origin, samples)
+    return (solid, origin) if solid.ndim == 3 else (solid, origin, m)
+
+
+def _past_boards(  # noqa: PLR0917
+    m: Any, taken: Any, start: Any, end: Any, origin: Any, shared: Any, samples: int | None
+) -> Any:
     table, solid = shared
-    boards = _boards_of(table, m, taken)
-    grid = (solid, origin) if solid.ndim == 3 else (solid, origin, m)
-    return lines_clear(grid, start, end[None], passed=lambda points: _in_boards(boards, points))[0]
+    boards, grid = _boards_of(table, m, taken), _grid_of_map(solid, origin, m, samples)
+    return lines_clear(grid, start, end[None], passed=lambda points: _in_boards(boards, points, origin[3]))[0]
 
 
-# Few lines go through a broken board, and only these are read a second time.
-_PAST: Final = for_some(_past_boards, False)
+@functools.cache
+def _past_of(samples: int | None) -> Callable[..., Any]:
+    # Few lines go through a broken board, and only these are read a second time.
+    return for_some(functools.partial(_past_boards, samples=samples), False)
 
 
 def past_boards(  # noqa: PLR0917
-    table: Breakables | None, m: Any, taken: Any, start: Any, end: Any, field: tuple[Any, Any], needed: Any = True
+    table: Breakables | None, m: Any, taken: Any, start: Any, end: Any, field: tuple[Any, ...], needed: Any = True
 ) -> Any:
     """Whether the line from `start` to `end` goes through a broken board of map `m` and meets nothing else that is
     solid in `field`: the sight field of all maps (or of the one map) and the origin of this one. The field holds the
@@ -727,7 +737,8 @@ def past_boards(  # noqa: PLR0917
     health = jnp.where(gone, 0.0, jnp.inf)
     few = table._replace(axes=axes[None], half=half[None], centre=centre[None], health=health[None])
     through = (on_line(few, 0, start, end)[0] > 0.0).any()
-    return _PAST(needed & through, (m, taken, start, end, field[1]), (table, field[0]))
+    past = _past_of(samples_of(field))
+    return past(needed & through, (m, taken, start, end, field[1]), (table, field[0]))
 
 
 def pane_use(table: Breakables, m: Any, taken: Any, start: Any, end: Any, costs: Any) -> Any:  # noqa: PLR0917
@@ -744,39 +755,48 @@ STRUCK: Final = 4
 
 
 def struck(  # noqa: PLR0917
-    table: Breakables, m: Any, taken: Any, start: Any, direction: Any, reach: Any, clear: Callable[[Any, Any], Any]
+    table: Breakables,
+    m: Any,
+    taken: Any,
+    start: Any,
+    direction: Any,
+    reach: Any,
+    clear: Callable[[Any, Any], Any],
+    cell: Any = CELL,
 ) -> Any:
     """Which of the whole breakables (D) of map `m` something that flies from `start` along the unit vector `direction`
-    for `reach` units meets. `clear(start, end)` says whether no wall is on a line: what lies behind a wall is not
-    met."""
+    for `reach` units meets. `clear(start, end)` says whether no wall is on a line, in a field with cells `cell` wide:
+    what lies behind a wall is not met."""
     way, enter = on_line(table, m, start, start + direction * reach)
     met = (way > 0.0) & _breakable(table, m, taken)
     most = min(STRUCK, met.shape[-1])
     far, at = jax.lax.top_k(jnp.where(met, -enter, -jnp.inf), most)
     # The line ends a cell before the breakable: a board stops the view itself.
-    ends = start + direction * jnp.maximum(jnp.where(met[at], -far, 0.0) - CELL, 0.0)[:, None]
+    ends = start + direction * jnp.maximum(jnp.where(met[at], -far, 0.0) - cell, 0.0)[:, None]
     open_ = jax.vmap(lambda end: clear(start, end))(ends)
     return jnp.zeros(met.shape, jnp.bool_).at[at].set(met[at] & open_)
 
 
 def _struck_by(  # noqa: PLR0917
-    m: Any, taken: Any, start: Any, direction: Any, reach: Any, origin: Any, shared: Any
+    m: Any, taken: Any, start: Any, direction: Any, reach: Any, origin: Any, shared: Any, samples: int | None
 ) -> Any:
     table, solid = shared
-    grid = (solid, origin) if solid.ndim == 3 else (solid, origin, m)
-    return struck(table, m, taken, start, direction, reach, lambda a, b: line_clear(grid, a, b))
+    grid = _grid_of_map(solid, origin, m, samples)
+    return struck(table, m, taken, start, direction, reach, lambda a, b: line_clear(grid, a, b), origin[3])
 
 
-# Few shooters fire in a step, and only these look for a breakable on their way.
-_STRUCK: Final = for_some(_struck_by, False)
+@functools.cache
+def _struck_of(samples: int | None) -> Callable[..., Any]:
+    # Few shooters fire in a step, and only these look for a breakable on their way.
+    return for_some(functools.partial(_struck_by, samples=samples), False)
 
 
 def shot(  # noqa: PLR0917
-    table: Breakables, m: Any, taken: Any, fires: Any, start: Any, direction: Any, reach: Any, sight: tuple[Any, Any]
+    table: Breakables, m: Any, taken: Any, fires: Any, start: Any, direction: Any, reach: Any, sight: tuple[Any, ...]
 ) -> Any:
     """`struck` for the rounds or the melee hit of a shooter that `fires`. `sight` is the sight field of all maps (or
     of the one map) and the origin of this one."""
-    return _STRUCK(fires, (m, taken, start, direction, reach, sight[1]), (table, sight[0]))
+    return _struck_of(samples_of(sight))(fires, (m, taken, start, direction, reach, sight[1]), (table, sight[0]))
 
 
 def crossed(table: Breakables, m: Any, taken: Any, start: Any, ends: Any) -> tuple[Any, Any]:
