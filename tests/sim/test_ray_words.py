@@ -42,7 +42,7 @@ from mapgen.sim import (
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
-from mapgen.sim.level0hook import Level0Hook
+from mapgen.sim.level0hook import Level0Hook, _walls_of
 from mapgen.sim.map import SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
 from tests.sim.test_hull_clip import _box_mesh
@@ -182,9 +182,8 @@ READERS: Final[dict[str, str]] = {
     "sim/level0env.py _through.passed sight_solid": HANDS_ON,
     "sim/level0env.py _wall_ahead sight_clear": "thing",
     "sim/level0env.py _wall_ahead sight_solid": HANDS_ON,
-    "sim/level0hook.py Level0Hook._bipod_surface grid_of": HANDS_ON,
-    "sim/level0hook.py Level0Hook._wall_ahead grid_of": HANDS_ON,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "thing",
+    "sim/level0hook.py _walls_of grid_of": HANDS_ON,
     "sim/level0hook.py own_rays.cast.one rays.recast": "walk",
     # The game sweeps the body of the leaning player, so what a player cannot walk through stops the lean.
     "sim/leaning.py blocked hull_sight": "walk",
@@ -501,7 +500,7 @@ def _barrel_level0(barrier: str) -> bool:
 def _barrel_level1(barrier: str) -> bool:
     motor = level0env._with_weapon_lowering(motor_state([LEFT, 50.0, 0.0]), True)
     many = type(motor)(*(None if leaf is None else jnp.asarray(leaf)[None] for leaf in motor))
-    hook: Any = SimpleNamespace(field=_field(barrier), switches=SimpleNamespace(weapon_reach=50.0))
+    hook: Any = SimpleNamespace(_walls=_walls_of(_field(barrier)), switches=SimpleNamespace(weapon_reach=50.0))
     return not bool(Level0Hook._wall_ahead(hook, many, jnp.zeros(1))[0])
 
 
