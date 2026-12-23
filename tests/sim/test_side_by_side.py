@@ -97,8 +97,8 @@ def _kit_round(seed: int, seconds: int) -> Playing[dict[str, Any]]:
         chosen.append(np.array(env.batch.state["chosen_kit_explosives"]))
         if k == 1 + seed % 2:
             kit_choice._kill(env, 0)
-    # The bots chose, and chose other kits while it played.
-    assert chosen[0].any()
+    # The bots chose, and chose other kits while it played: the launcher is an explosive, the gun alone is none.
+    assert np.array(env.batch.state["kit_chosen"]).any()
     assert (chosen[-1] != chosen[0]).any()
     saved = env.save()
     return {**saved.arrays, "meta": np.array(repr(saved.meta))}
