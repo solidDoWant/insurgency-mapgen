@@ -112,17 +112,17 @@ def test_the_owner_profile_and_the_ranges_come_from_the_committed_file() -> None
     assert not ss.PLAYED & ss.NOT_PLAYED
 
 
-def test_an_edited_theater_reaches_the_speeds_and_the_stamina_without_a_change_of_code(tmp_path: Path) -> None:
+def test_an_edited_theater_reaches_the_stamina_and_the_suppression_without_a_change_of_code(tmp_path: Path) -> None:
     document = json.loads(ss.FILE.read_text())
     player = document["theater"]["player"]
-    player["speed/speed_run"], player["stamina/stamina_sprint_take"] = 200, 5.0
+    player["stamina/stamina_sprint_take"] = 5.0
     player["suppression/suppression_resistance"] = 0.5
     document["hash"] = ss._digest(document)
     other = tmp_path / "settings.json"
     other.write_text(json.dumps(document))
     script = (
-        "from mapgen.sim import jaxsuppression, movement, stamina;"
-        "print(movement.RUN_SPEED, stamina.SPRINT_TAKE, jaxsuppression.Suppression(()).resistance)"
+        "from mapgen.sim import jaxsuppression, stamina;"
+        "print(stamina.SPRINT_TAKE, jaxsuppression.Suppression(()).resistance)"
     )
     run = subprocess.run(
         [sys.executable, "-c", script],
@@ -131,4 +131,4 @@ def test_an_edited_theater_reaches_the_speeds_and_the_stamina_without_a_change_o
         text=True,
         check=True,
     )
-    assert run.stdout.split() == ["200.0", "5.0", "0.5"]
+    assert run.stdout.split() == ["5.0", "0.5"]

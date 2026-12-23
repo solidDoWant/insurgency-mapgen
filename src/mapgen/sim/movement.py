@@ -1,4 +1,4 @@
-"""The simulator's movement speeds, read from the player block of the server's theater (`mapgen.sim.server_settings`).
+"""The simulator's movement speeds, read from the stock theater values (`mapgen.sim.theater_values`).
 
 Simulated players move as the engine baselines' puppets do: at ``speed_run`` standing and at
 ``speed_crouch_run`` crouched, sprinting only when ordered and never walking, so a nav area's WALK attribute does not
@@ -12,13 +12,13 @@ from typing import Final
 
 from mapgen.model.nav import AreaAttribute, NavArea
 from mapgen.model.navgraph import STAIRS_FACTOR
-from mapgen.sim import server_settings
+from mapgen.sim import theater_values
 
 
 def _player_speed(key: str) -> float:
-    value = server_settings.load().player.get(f"speed/{key}")
+    value = theater_values.stock_value(theater_values.load(), "player", "player_settings", f"speed/{key}")
     if not isinstance(value, int | float) or isinstance(value, bool) or value <= 0:
-        raise ValueError(f"the server theater's value of speed/{key} is {value!r}, not a positive number")
+        raise ValueError(f"the stock theater value of speed/{key} is {value!r}, not a positive number")
     return float(value)
 
 
