@@ -36,6 +36,8 @@ class AreaTables(NamedTuple):
     near: Any
     length: Any  # A x A: the path length from one area to another in `UNITS`, 0 with no path
     visible: Any  # A x A / 8: whether one area sees another, as bits
+    links: Any  # A x most links of an area: the areas a bot walks to from each area, `NONE` past the last
+    link_length: Any  # as `links`: how far each is, in `UNITS`
 
 
 class Known(NamedTuple):
@@ -66,6 +68,18 @@ def path_lengths(cache: AreaFeatures) -> np.ndarray[Any, np.dtype[np.float64]]:
     return np.asarray(dijkstra(graph))
 
 
+def _links(cache: AreaFeatures) -> tuple[Any, Any]:
+    """`AreaTables.links` and `AreaTables.link_length`."""
+    row = {a: k for k, a in enumerate(cache.ids)}
+    most = max((cache.graph.out_degree(a) for a in cache.ids), default=0)
+    links = np.full((len(cache.ids), max(most, 1)), NONE, np.int32)
+    length = np.zeros(links.shape, np.float32)
+    for k, a in enumerate(cache.ids):
+        for n, (b, link) in enumerate(cache.graph[a].items()):
+            links[k, n], length[k, n] = row[b], link["distance"] / UNITS
+    return jnp.asarray(links), jnp.asarray(length)
+
+
 def area_tables(cache: AreaFeatures, rows: int, waypoints: int) -> AreaTables:
     """The tables for views of `rows` areas with orders of `waypoints` next waypoints."""
     length = path_lengths(cache)
@@ -79,6 +93,7 @@ def area_tables(cache: AreaFeatures, rows: int, waypoints: int) -> AreaTables:
         jnp.asarray(near, jnp.int32),
         jnp.asarray(np.where(np.isfinite(length), length / UNITS, 0.0), jnp.float32),
         jnp.asarray(np.packbits(cache.visible, axis=1, bitorder="little")),
+        *_links(cache),
     )
 
 

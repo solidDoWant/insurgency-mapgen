@@ -57,6 +57,7 @@ from mapgen.sim import (
     kit_table,
     level1areas,
     level1guns,
+    level1held,
     level1sight,
     stepperception,
     theater_values,
@@ -163,9 +164,6 @@ from mapgen.sim.level1order import (
     HeldOrder,
     OrderError,
     hold_order,
-    next_waypoints,
-    order_rows,
-    shortest_path,
 )
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack, read_level0
 from mapgen.sim.limits import AIM_ERROR_DEG, SHARE_DELAY
@@ -2015,7 +2013,7 @@ class Level1Env:
         )
         hooks.append(self._engagement)
         self._areas: AreaFeatures | None = None
-        if config.area_rows > 0:
+        if config.area_rows > 0 or config.contract:
             _, self._areas, self._area_tables_of_map = level1areas.map_areas(self.sim_map, config.area_rows, WAYPOINTS)
         self.explosive_tables = explosive_tables
         self._throw_tables = explosive_tables if throws and config.heads else None
@@ -2028,7 +2026,7 @@ class Level1Env:
         self._utility: dict[int, tuple[np.ndarray[Any, Any], ...]] = {}
         # Each team's orders as they were given: (game second, held orders), oldest first. A teammate's plan shows
         # in the ally rows `SHARE_DELAY` after the order was given.
-        self._order_log: dict[int, list[tuple[float, list[list[HeldOrder | None]]]]] = {}
+        self._order_log: dict[int, list[tuple[float, level1held.HeldRows]]] = {}
         # With the contract on: each team's memory of the dropped items its bots saw, fed each tick when the drops
         # switch plays drops (`_feed_items`).
         self._known_items: dict[int, KnownItems] = {}
@@ -2388,23 +2386,13 @@ class Level1Env:
         count = len(players)
         ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         remembered = self._remembered(players, opponents)
-        rows = self._area_rows(players, alive, remembered)
-        heads = {}
-        if self.config.heads:
-            heads = {
-                "explosives_held": to_device(self._held_input(team)),
-                "magazine_capacity": to_device(self.magazine_capacity(team)),
-                "area_offset": self._area_offset(players, rows, position),
-            }
-            if self.config.contract:
-                heads.update(self.gun_choices(team))
-            if self.explosives.c4:
-                heads.update(self.charge_choices(team, np.asarray(rows["area_ids"])))
-            if self.explosives.fire:
-                heads["molotov_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), FIRE)
-                heads["incendiary_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), INCENDIARY)
-            if self.explosives.frag:
-                heads["bundle_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), BUNDLE)
+        orders, ahead = None, None
+        if self.config.contract:
+            inside = self._cache_row[peek(state, "area_index")[:, players]]
+            orders = self._held_now(team)
+            ahead = level1held.waypoints_ahead(self._area_tables_of_map, orders, position, inside)
+        rows = self._area_rows(players, alive, remembered, orders, ahead)
+        heads = self._heads_reading(team, players, rows, position) if self.config.heads else {}
         mapped: dict[str, Any] = {}
         if self.config.heads:
             # The fire mask reads the round in play, so it is there with the heads on.
@@ -2448,7 +2436,11 @@ class Level1Env:
                 **own_flames,
                 **(self._own_deaf(players) if self.config.live_grenades else {}),
                 **{n: reserved[n] for n in OWN_RESERVED if n in reserved} | self._resupply_reading(players),
-                **(self._order_reading(team, players, position) if self.config.contract else {}),
+                **(
+                    level1held.order_rows(self._area_tables_of_map, orders, position, ahead, int(batch.tick))
+                    if orders is not None
+                    else {}
+                ),
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"],
@@ -2496,6 +2488,26 @@ class Level1Env:
             round_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
             **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
         )
+
+    def _heads_reading(
+        self, team: int, players: np.ndarray[Any, Any], rows: dict[str, Any], position: np.ndarray[Any, Any]
+    ) -> dict[str, Any]:
+        """What the masks of the heads need of `players`, whose area rows are `rows` (see `OwnState`)."""
+        heads: dict[str, Any] = {
+            "explosives_held": to_device(self._held_input(team)),
+            "magazine_capacity": to_device(self.magazine_capacity(team)),
+            "area_offset": self._area_offset(players, rows, position),
+        }
+        if self.config.contract:
+            heads.update(self.gun_choices(team))
+        if self.explosives.c4:
+            heads.update(self.charge_choices(team, np.asarray(rows["area_ids"])))
+        if self.explosives.fire:
+            heads["molotov_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), FIRE)
+            heads["incendiary_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), INCENDIARY)
+        if self.explosives.frag:
+            heads["bundle_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), BUNDLE)
+        return heads
 
     def _stage_cache(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """The weapon cache of the stage each round plays: its middle (R x 3) and its nav area (R, -1 without a
@@ -2573,22 +2585,30 @@ class Level1Env:
             stats = kit_stats(counts[:, p], guns[..., p], armour[..., p], goggles)
             reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.config.report_drop)
 
-    def _told_orders(self, team: int) -> list[list[HeldOrder | None]] | None:
+    def _held_now(self, team: int) -> level1held.HeldRows:
+        """The orders `team`'s bots hold."""
+        log = self._order_log.get(team)
+        if log:
+            return log[-1][1]
+        nobody = [[None] * len(self._team_players(team))] * self.config.rounds
+        return level1held.held_rows(nobody, self._cache_rows_of)
+
+    def _told_orders(self, team: int) -> level1held.HeldRows | None:
         """The orders `team`'s bots hold as their teammates know them: the newest order given at least `SHARE_DELAY`
         ago; None before the first such order."""
-        told = [held for given, held in self._order_log.get(team, ()) if given + SHARE_DELAY <= self.time + 1e-6]
-        return told[-1] if told else None
+        log = self._order_log.get(team, [])
+        told = [k for k, (given, _) in enumerate(log) if given + SHARE_DELAY <= self.time + 1e-6]
+        if not told:
+            return None
+        del log[: told[-1]]  # nobody asks for an older one again
+        return log[0][1]
 
-    def _ally_goals(self, team: int, players: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-        """R x L: the goal area of each bot's order as its teammates know it, -1 for none."""
-        goals = np.full((self.config.rounds, len(players)), -1, np.int64)
+    def _ally_goals(self, team: int, players: np.ndarray[Any, Any]) -> Any:
+        """R x L: the goal area of each bot's order as its teammates know it (a row of the area cache), -1 for none."""
         told = self._told_orders(team)
-        if told is not None:
-            for r, row in enumerate(told):
-                for i, held in enumerate(row):
-                    if held is not None and held.order.kind is not None:
-                        goals[r, i] = held.order.area
-        return goals
+        if told is None:
+            return np.full((self.config.rounds, len(players)), NEVER, np.int32)
+        return jnp.where(told.kind != NEVER, told.area, NEVER)
 
     def _ally_plan_reading(
         self, team: int, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]
@@ -2600,30 +2620,16 @@ class Level1Env:
         out."""
         rounds, count = alive.shape
         velocity = self._mates.velocity[np.ix_(np.arange(rounds), players, players)]
-        waypoint = np.zeros((rounds, count, count, 3), np.float32)
         now = int(self.batch.tick)
         call = int(np.floor((now * TICK - CHANNELS.position_delay) / CHANNELS.position_period + 1e-9))
         sample = self._snapshot_at(round(call * CHANNELS.position_period / TICK)) if call >= 0 else None
-        if sample is None:
-            return {"ally_velocity": to_device(velocity), "ally_next_waypoint": to_device(waypoint)}
         told = self._told_orders(team)
-        if told is not None:
-            graph, centers = self._nav_graph, self._area_centers
-            ids = list(centers)
-            grid = np.asarray([centers[a] for a in ids])
-            for r in range(rounds):
-                for j in range(count):
-                    held = told[r][j]
-                    if held is None or held.order.kind is None:
-                        continue
-                    where = np.asarray(sample.positions[r, players[j]], np.float64)
-                    nearest = ids[int(np.argmin(((grid - where) ** 2).sum(axis=1)))]
-                    ahead = next_waypoints(held, where, nearest, centers, lambda a, b: shortest_path(graph, a, b))
-                    point = centers[ahead[0]]
-                    for i in range(count):
-                        if i != j:
-                            waypoint[r, i, j] = point - position[r, i]
-        return {"ally_velocity": to_device(velocity), "ally_next_waypoint": to_device(waypoint)}
+        if sample is None or told is None:
+            waypoint = to_device(np.zeros((rounds, count, count, 3), np.float32))
+        else:
+            called = sample.positions[:, players].astype(np.float32)
+            waypoint = level1held.ally_waypoints(self._area_tables_of_map, told, called, position)
+        return {"ally_velocity": to_device(velocity), "ally_next_waypoint": waypoint}
 
     def _ally_report_reading(self, team: int, alive: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The ally known flag and report age of `team`'s players (R x L x L rows): whether a teammate's `kit`
@@ -3391,10 +3397,16 @@ class Level1Env:
         }
 
     def _area_rows(
-        self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], remembered: dict[str, Any]
+        self,
+        players: np.ndarray[Any, Any],
+        alive: np.ndarray[Any, Any],
+        remembered: dict[str, Any],
+        orders: level1held.HeldRows | None,
+        ahead: Any,
     ) -> dict[str, Any]:
         """The area set of each of `players` (`level1areas`). Enemies count where each learner last saw them, teammates
-        where it last knew them to be, its own area included;
+        where it last knew them to be, its own area included. `orders` are what the bots hold (None: no contract) and
+        `ahead` the waypoints of their routes;
         the throw and under-fire columns stay empty until their inputs exist."""
         rows, rounds = self.config.area_rows, self.config.rounds
         count = len(players)
@@ -3410,14 +3422,12 @@ class Level1Env:
         area = self._cache_row[inside]
         team = self._team_of(players)
         goal = self._cache_rows_of(peek(self.batch.hook_state[0], f"state.{team}.1"))
-        ordered = np.full((rounds, count, WAYPOINTS + 1), NEVER, np.int32)
-        held = self._held.get(team) if self.config.contract else None
-        for r, i in np.argwhere(alive & (area >= 0)) if held is not None else ():
-            assert held is not None
-            order = self._order_waypoints(held[r][i], standing[r, i], int(self.batch.geometry.ids[inside[r, i]]))
-            if order:
-                ordered[r, i] = self._cache_rows_of(np.asarray(order))
-        plans = self._ally_goals(team, players) if self.config.contract else np.full((rounds, count), NEVER)
+        if orders is None:
+            ordered = jnp.full((rounds, count, WAYPOINTS + 1), NEVER, jnp.int32)
+        else:
+            goals = jnp.where(orders.kind != NEVER, orders.area, NEVER)
+            ordered = jnp.concatenate([goals[..., None], ahead], axis=-1)
+        plans = self._ally_goals(team, players) if self.config.contract else np.full((rounds, count), NEVER, np.int32)
         zone = np.zeros((rounds, len(self._areas.ids)), bool)
         if self.config.contract:
             for r, ids in enumerate(self._resupply_zones(team)):
@@ -3438,7 +3448,7 @@ class Level1Env:
                 # The areas of the places each bot knows of its living teammates (the scoreboard shows who lives).
                 mate_area=jnp.asarray(self._cache_row)[self.batch.areas_under(jnp.asarray(self._mates.place[rows_of]))],
                 mate_known=(self._mates.tick[rows_of] >= 0) & alive[:, None, :],
-                mate_goal=self._cache_rows_of(plans),
+                mate_goal=plans,
                 zone=zone,
             ),
             self._cache_number,
@@ -3488,18 +3498,6 @@ class Level1Env:
             return {}
         due = np.asarray(self.batch.hook_state[self.batch.hooks.index(self._resupply)]["next_tick"])[:, players]
         return {"resupply_in": to_device((np.maximum(due - self.batch.tick, 0) * TICK).astype(np.float32))}
-
-    def _order_waypoints(self, held: HeldOrder | None, position: Any, bot_area: int) -> tuple[int, ...]:
-        """The goal area X followed by the next waypoints of a held order with a goal; empty with none."""
-        if held is None or held.order.kind is None:
-            return ()
-        graph = self._nav_graph
-
-        def path(source: int, target: int) -> tuple[int, ...]:
-            return shortest_path(graph, source, target)
-
-        ahead = next_waypoints(held, np.asarray(position, np.float64), bot_area, self._area_centers, path)
-        return (held.order.area, *ahead)
 
     def _team_of(self, players: np.ndarray[Any, Any]) -> int:
         return int(self.batch.team[players[0]])
@@ -3975,7 +3973,8 @@ class Level1Env:
             for r, row in enumerate(grid)
         ]
         self._hold_utility(grid, team, area.shape)
-        self._order_log.setdefault(team, []).append((self.time, self._held[team]))
+        rows = level1held.held_rows(self._held[team], self._cache_rows_of)
+        self._order_log.setdefault(team, []).append((self.time, rows))
 
     def _hold_utility(self, grid: list[list[GoalOrder | None]], team: int, shape: tuple[int, ...]) -> None:
         """Hold the utility orders of `grid` from this tick; a bot with no new order (None) keeps the one it has."""
@@ -4088,25 +4087,8 @@ class Level1Env:
         ).reshape(self.config.rounds, len(players))
 
     @functools.cached_property
-    def _area_centers(self) -> dict[int, np.ndarray[Any, Any]]:
-        return {int(a.id): np.asarray(a.center, np.float64) for a in self.sim_map.areas}
-
-    @functools.cached_property
     def _nav_graph(self) -> Any:
         return self.sim_map.graph()
-
-    def _order_reading(self, team: int, players: np.ndarray[Any, Any], position: Any) -> dict[str, Any]:
-        rounds = self.config.rounds
-        held = self._held.get(team) or [[None] * len(players) for _ in range(rounds)]
-        rows = order_rows(
-            held,
-            np.asarray(position),
-            self.batch.area_ids[:, players],
-            self.time,
-            centers=self._area_centers,
-            graph=self._nav_graph,
-        )
-        return {n: to_device(v) for n, v in rows.items()}
 
     def known_items(self, team: int = LEARNER_TEAM) -> KnownItems:
         """The memory of the dropped items that `team`'s bots saw (`mapgen.sim.level1items`). Needs the contract
