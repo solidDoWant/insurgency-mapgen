@@ -792,7 +792,7 @@ def run_level2(
 def run_level2_across(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
     """`run_level2` for a bot that keeps an enemy in view at a right angle to its walk along y: a level-2 bot looks at
     the enemy it sees. Each step puts the enemy back beside the bot, and no fire kills either: a burst takes more than
-    a full health in one step."""
+    a full health in one step. The enemy fires back and a hit slows a bot, so each step also takes that slowing off."""
     env = level2_env(source, start, goal)
     positions, lost = [], []
     for _ in range(steps):
@@ -801,6 +801,7 @@ def run_level2_across(source: RegionSource, start: Point, goal: Point, steps: in
             places[0, 1] = places[0, 0] + np.asarray((SPACING * 2, 0.0, 0.0), np.float32)
             env.batch.state[name] = places
         env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), UNKILLABLE)
+        env.batch.state["slowed"] = np.ones_like(np.asarray(env.batch.state["slowed"]))
         env.tick()
         assert np.asarray(env.batch.state["alive"]).all()
         assert np.asarray(env.batch.sight)[0, 0, 1], "the bot does not see the enemy beside it"
