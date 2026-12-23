@@ -45,9 +45,16 @@ class Times(NamedTuple):
     reload: Any
 
 
+# The LAW's times, the lengths of the sequences of its own view model (``v_law``): ``ACT_VM_DRAW``, ``ACT_VM_HOLSTER``
+# and, right after it fired, ``ACT_VM_HOLSTER_EMPTY`` (41 frames at 31 a second, as the AT4's measured 1.29 s).
+LAW_TIMES: Final = Times(take_out=1.0468, put_away=1.0, put_away_after_fire=1.2903, reload=0.0)
+
+
 def times_of(row: str) -> Times:
     """The times of the launcher table's `row`. A row whose put-away time already holds the gun's draw is refused,
     because the draw would count twice."""
+    if row == "weapon_law":
+        return LAW_TIMES
     values = launcher_values(row)
     if not values["adds_draw"]:
         raise ValueError(f"the put-away time of {row} includes the draw of the gun, which the engagement adds itself")

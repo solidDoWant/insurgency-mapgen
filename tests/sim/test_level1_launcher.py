@@ -193,6 +193,14 @@ def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
     np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
 
 
+def test_a_law_is_taken_out_and_put_away_in_the_times_of_its_own_view_model() -> None:
+    times = level0launcher.times_of("weapon_law")
+    assert times == level0launcher.Times(1.0468, 1.0, 1.2903, 0.0)
+    assert tuple(float(column[KIT_LAUNCHERS.index("weapon_law")]) for column in level0launcher.kit_times()) == (
+        pytest.approx(tuple(times))
+    )
+
+
 class _Pressed(NamedTuple):
     fire: Any
     bipod: Any
