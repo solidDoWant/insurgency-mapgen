@@ -37,6 +37,7 @@ def _remembered(rounds: int, team: int, noise: PositionNoise, now: int = NOW) ->
             state={"positions": np.zeros((rounds, BOTS, 3))},
         ),
         _memory=hook,
+        _habit=lambda name: np.ones(BOTS),
         # No teammate has called an enemy out.
         _told_tick=np.full(shape, NEVER),
         _told_position=np.zeros((*shape, 3)),

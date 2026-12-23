@@ -442,6 +442,23 @@ HUMAN_AIM: Final = HUMAN_LIMITS_MODE in ("aim", "all")
 HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 * int(HUMAN_TURN) + 2200 * int(HUMAN_AIM)
 
 
+# The range the turn rate is drawn from, degrees per second.
+TURN_RATE_RANGE: Final = (180.0, 600.0 if HUMAN_TURN else 540.0)
+# The fields of `Level0Knobs` that are habits, in the order of the batch state (`mapgen.sim.habits`).
+HABITS: Final = (
+    "place_error",
+    "poor_light",
+    "misread",
+    "fire_memory",
+    "callouts",
+    "callout_delay",
+    "notice",
+    "map_period",
+    "map_look",
+    "ammo_error",
+)
+
+
 @dataclass(frozen=True)
 class Level0Knobs:
     """One agent's level-0 skill knobs: the limits on how it reacts and aims, set at run time.
@@ -458,17 +475,40 @@ class Level0Knobs:
     tracking_lag: float = MEASURED_TRACKING_LAG
     # Degrees per second the view turns at most.
     turn_rate: float = MEASURED_TURN_RATE if HUMAN_TURN else 360.0
+    # The habits (`HABITS`): factors on the settings that hold for everybody. 1 plays the setting as it is.
+    # The errors of the places a bot sees, remembers, hears and calls out, and of a seen shot's time.
+    place_error: float = 1.0
+    # What darkness and glare take from its sight.
+    poor_light: float = 1.0
+    # The chance to read an enemy's armour or weapon wrongly.
+    misread: float = 1.0
+    # The seconds it remembers a seen impact or a heard shot, and below 1 also how many of them.
+    fire_memory: float = 1.0
+    # The chance that it calls out or marks what it sees.
+    callouts: float = 1.0
+    # The seconds until its callouts reach the others.
+    callout_delay: float = 1.0
+    # The chance that it notices an enemy's hit, shot or reload.
+    notice: float = 1.0
+    # The seconds between two looks at the tactical map.
+    map_period: float = 1.0
+    # The seconds a look at the tactical map takes.
+    map_look: float = 1.0
+    # The error of its own count of the rounds in its gun.
+    ammo_error: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ("reaction_time", "aim_spread", "tracking_lag"):
             value = getattr(self, name)
             if not (math.isfinite(value) and value >= 0.0):
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
-        if not (math.isfinite(self.turn_rate) and self.turn_rate > 0.0):
-            raise SettingsError(f"turn_rate must be a finite number above 0, not {self.turn_rate!r}")
+        for name in ("turn_rate", *HABITS):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0.0):
+                raise SettingsError(f"{name} must be a finite number above 0, not {value!r}")
 
     def as_dict(self) -> dict[str, float]:
-        """The knobs by name, for the JSON outputs."""
+        """The motor's knobs by name, for the JSON outputs. The habits are not in it."""
         return {
             "reaction_time": self.reaction_time,
             "aim_spread": self.aim_spread,

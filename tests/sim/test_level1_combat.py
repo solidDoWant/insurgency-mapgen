@@ -36,7 +36,7 @@ from mapgen.sim.level1learned import network_input
 from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise, TrainingWaves
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
-from tests.sim.test_level1env import _region_map, _tables
+from tests.sim.test_level1env import _no_habits, _region_map, _tables
 
 # The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -45,7 +45,8 @@ MANY, RESPAWNS = 1, 2
 
 
 def _env(stage: int, seed: int = 5, **kw: Any) -> Level1Env:
-    episode = kw.pop("episode", None)
+    """With `habits=False` every habit of every bot is 1: each rule plays as the settings say."""
+    episode, own_habits = kw.pop("episode", None), kw.pop("habits", True)
     kw.setdefault("contract", False)  # combat on its own, played without orders
     config = Level1Config(
         stage=kw.pop("curriculum_stage", LEVEL1[stage].stage),
@@ -55,6 +56,8 @@ def _env(stage: int, seed: int = 5, **kw: Any) -> Level1Env:
         episode_seconds=20.0,
         **kw,
     )
+    if not own_habits:
+        episode = _no_habits(config, seed)
     return Level1Env(_region_map(), config, seed, explosive_tables=_tables(), episode=episode)
 
 
@@ -529,7 +532,9 @@ def test_a_learner_hears_the_gunfire_of_a_fight() -> None:
     known = np.stack([np.asarray(o.heard_known) for o in heard])
     assert known.any()
     ago = np.stack([np.asarray(o.heard_ago) for o in heard])
-    assert (ago[known] <= 5.0 + 1e-3).all()
+    # 5 s, longer or shorter by the bot's own habit.
+    memory = np.asarray(heard[0].knobs)[:, KNOB_NAMES.index("fire_memory")]
+    assert (known <= (ago <= 5.0 * memory[:, None] + 1e-3)).all()
 
 
 def test_the_time_left_is_the_clock_of_the_stage_and_does_not_tell_the_end_of_the_round() -> None:

@@ -43,10 +43,10 @@ class EnemyGlances:
     """R x A x A (round, looker, seen): how far off each player's last read of each enemy is."""
 
     def __init__(
-        self, rounds: int, agents: int, weapons: Sequence[str], seed: int, *, armour: float, weapon: float
+        self, rounds: int, agents: int, weapons: Sequence[str], seed: int, *, armour: Any, weapon: Any
     ) -> None:
         """`armour` and `weapon` are the chances of a wrong read at the far range (`Level1Config.armour_misread` and
-        `weapon_misread`); `weapons` is the weapon of each row of the gun catalogue."""
+        `weapon_misread`, one number or 1 x A x 1); `weapons` is the weapon of each row of the gun catalogue."""
         size = (rounds, agents, agents)
         self.seed, self.weapons = seed, list(weapons)
         self.armour_most, self.weapon_most = armour, weapon

@@ -55,6 +55,7 @@ from mapgen.sim import (
     bullet_damage,
     bullet_pierce,
     drowning,
+    habits,
     hullfield,
     jaxcache,
     jaxdrops,
@@ -132,7 +133,15 @@ from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.round_order import rounds_that_count
-from mapgen.sim.settings import DEFAULT_KNOBS, EXAM_LIGHT, HUMAN_AIM, LOW_LIGHT, MEASURED_AIM_RANGE, Darkness
+from mapgen.sim.settings import (
+    DEFAULT_KNOBS,
+    EXAM_LIGHT,
+    HUMAN_AIM,
+    LOW_LIGHT,
+    MEASURED_AIM_RANGE,
+    TURN_RATE_RANGE,
+    Darkness,
+)
 from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
 from mapgen.sim.somerows import for_some
 
@@ -167,6 +176,8 @@ SIGHTS_SHARE: Final = 0.5
 SWITCH_STREAM = 0x61
 # Folded into a reset key to draw which guns start in another fire mode than the order's.
 MODE_STREAM = 0x63
+# Folded into a reset key to draw the learner's skill knobs of `SKILL_RANGES`.
+SKILL_STREAM = 0x64
 # The share of the episodes whose gun starts in the mode a player finds it in, whatever the order asks for: the bot then
 # begins with the change. The other guns are in the ordered mode already, as after an order that has stood for a while.
 MODE_CHANGE_SHARE: Final = 0.5
@@ -177,6 +188,12 @@ LEARNER, TARGET = 0, 1
 # The knobs the stage samples, in the order of `Observation.knobs`.
 KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
 # The knob ranges of the training configuration: name -> (lowest, highest), sampled uniformly per agent and episode.
+# The other skill knobs of the learner that a run may draw (`Level0Config.skill_ranges`), and the range of each: the
+# turn rate (degrees per second) and the habits that act at level 0 (`mapgen.sim.habits`), which level 1 draws too.
+SKILL_RANGES: Final[Mapping[str, tuple[float, float]]] = {
+    "turn_rate": TURN_RATE_RANGE,
+    **{name: habits.RANGES[name] for name in level0io.SKILLS if name in habits.RANGES},
+}
 DEFAULT_KNOB_RANGES: Final[Mapping[str, tuple[float, float]]] = {
     "reaction_time": (0.15, 0.6),
     "aim_spread": MEASURED_AIM_RANGE if HUMAN_AIM else (0.5, 4.0),
@@ -320,6 +337,10 @@ class Level0Config:
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(default_factory=lambda: dict(DEFAULT_KNOB_RANGES))
     turn_rate: float = DEFAULT_KNOBS.turn_rate
+    # The same for the knobs of `SKILL_RANGES`. One that is not named stays fixed: the turn rate at `turn_rate`, a
+    # habit at 1. Level 0 trains with all of them drawn (`mapgen.sim.trainer`), because its bots under level 1 have
+    # them drawn.
+    skill_ranges: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has; with `orders` the share of `ideal_seconds` taken), - fall x (the
@@ -611,6 +632,18 @@ class Level0Config:
         if self.armour_seen and not self.episode_loadout:
             raise Level0EnvError("armour_seen needs episode_loadout")
 
+    def _check_skill_ranges(self) -> None:
+        if not set(self.skill_ranges) <= set(SKILL_RANGES):
+            raise Level0EnvError(f"skill_ranges must name knobs of {list(SKILL_RANGES)}")
+        for name, (low, high) in self.skill_ranges.items():
+            if not (math.isfinite(high) and 0.0 < low <= high):
+                raise Level0EnvError(f"skill range {name} must be finite with 0 < low <= high, not {(low, high)}")
+
+    def skill_range(self, name: str) -> tuple[float, float]:
+        """The range of the knob `name` of `SKILL_RANGES`: one value when the configuration leaves it fixed."""
+        fixed = self.turn_rate if name == "turn_rate" else 1.0
+        return self.skill_ranges.get(name, (fixed, fixed))
+
     def __post_init__(self) -> None:
         self._check_loadout()
         self._check_exam_weapon()
@@ -620,6 +653,7 @@ class Level0Config:
         for name, (low, high) in self.knob_ranges.items():
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
+        self._check_skill_ranges()
         self._check_reward_weights()
         self._check_switch_share()
         if not 0.0 <= self.follow_up_share <= 1.0:
@@ -792,6 +826,7 @@ class Observation(NamedTuple):
     yaw: Any
     pitch: Any
     knobs: Any  # len(KNOBS), in that order
+    skill: Any  # len(level0io.SKILLS), in that order: the learner's skill knobs, the motor's and its habits
     waypoint: Any  # 3: the next point of the route
     route_point: Any  # 3: where the route says the agent should be now
     target_position: Any  # 3: where the target is now (the replays and scores read it; the policy does not)
@@ -903,6 +938,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         bipod_down=obs.bipod_down,
         sights=obs.sights,
         fire_mode=obs.fire_mode,
+        skill=obs.skill,
     )
 
 
@@ -928,6 +964,7 @@ class Level0State(NamedTuple):
     target_route: Any  # R x 3
     target_next: Any
     decision_noise: Any
+    habits: Any  # the learner's habits: a factor for each of `SKILL_RANGES` but the turn rate, by name
     history: IntentArrays  # H: the policy's last intents, newest first
     lag: Any  # how many steps back the applied intent is
     centers: Any  # M x A x 3: the area centres of each map (shared)
@@ -1312,6 +1349,8 @@ def knob_range_array(config: Level0Config) -> jax.Array:
         (_goal_distance(config), float(group)),
         # The range of the strength of low light: training and its exams share a program.
         config.low_light_strength,
+        # The ranges of the other skill knobs, in the order of `SKILL_RANGES`.
+        *(config.skill_range(name) for name in SKILL_RANGES),
     ]
     return jnp.asarray(rows, jnp.float32)
 
@@ -1328,6 +1367,7 @@ def program_key(config: Level0Config) -> str:
     named = replace(
         config,
         knob_ranges=sizes,
+        skill_ranges={},
         urgency_value=fixed,
         exam_weapon=held,
         exam_class=None if config.exam_class is None else level0draw.GROUPS[0],
@@ -1843,6 +1883,7 @@ def _in_sight(state: Level0State, obscurants: sightrule.Obscurants | None = None
     target = state.motors.position[TARGET]
     by_area = seen_from(state, area_of(state, learner), target)
     if state.dark is not None:
+        # The chance of the lit strength (`miss_dark`) is not above 1 for any habit (`_low_light_fields`).
         miss = state.miss_dark * state.dark[state.map_id][area_of(state, target)]
         viewers = sightrule.Viewers(key=state.look_key, miss=jnp.broadcast_to(miss, (2, 2)))
         obscurants, tick = (obscurants or sightrule.Obscurants())._replace(viewers=viewers), state.step
@@ -1881,7 +1922,8 @@ def _armour_read(state: Level0State, seen: jax.Array) -> jax.Array:
     learner reads nothing (`level0loadout.NOT_SEEN`) while it is out of sight."""
     distance = jnp.linalg.norm(state.motors.position[TARGET] - state.motors.position[LEARNER])
     key = jax.random.fold_in(jax.random.fold_in(state.key, 11), state.step)
-    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen, state.misread_most)
+    most = jnp.minimum(state.misread_most * state.habits["misread"], 1.0)
+    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen, most)
     kept = jnp.where(state.armour_read != level0loadout.NOT_SEEN, state.armour_read, fresh)
     return jnp.where(seen, kept, level0loadout.NOT_SEEN).astype(jnp.int32)
 
@@ -1952,6 +1994,7 @@ class OwnState(NamedTuple):
     yaw: Any
     pitch: Any
     knobs: Any
+    skill: Any
     view_rate: Any
     velocity: Any
     tracking_lag: Any
@@ -2115,6 +2158,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             yaw=yaw if state.view_punch is not None else learner.yaw,
             pitch=pitch if state.view_punch is not None else learner.pitch,
             knobs=jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise]),
+            skill=level0io.skill_input(learner, state.habits),
             view_rate=state.view_rate,
             velocity=state.velocity,
             tracking_lag=learner.tracking_lag,
@@ -2236,6 +2280,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         yaw=own.yaw,
         pitch=own.pitch,
         knobs=own.knobs,
+        skill=own.skill,
         waypoint=ground.waypoint,
         route_point=ground.route_point,
         target_position=host.target_position,
@@ -3940,6 +3985,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             burst=burst,
             semi=semi,
             next_gun=switching,
+            count_error=state.habits["ammo_error"],
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state._replace(gun=gun)),
@@ -4899,6 +4945,11 @@ def _draw(
         else (None, None, None)
     )
     strengths = ranges[len(KNOBS) + 3] if ranges.shape[0] > len(KNOBS) + 3 else jnp.asarray(config.low_light_strength)
+    skill_rows = (
+        ranges[len(KNOBS) + 4 :]
+        if ranges.shape[0] > len(KNOBS) + 4
+        else jnp.asarray([config.skill_range(name) for name in SKILL_RANGES], jnp.float32)
+    )
     ranges = ranges[: len(KNOBS)]
     route_points, history = _route_points(config), _history_length(config)
     seen = _seen_length(config)
@@ -4941,6 +4992,11 @@ def _draw(
         _kind_draws(key, config.batch) if kind_draws is None else kind_draws,
     )
     batch = config.batch
+    # The learner's other knobs have a stream of their own, so they leave the draws above as they were.
+    share = jax.random.uniform(jax.random.fold_in(key, SKILL_STREAM), (batch, len(SKILL_RANGES)))
+    drawn_skill = skill_rows[:, 0] + share * (skill_rows[:, 1] - skill_rows[:, 0])
+    skill = {name: drawn_skill[:, column] for column, name in enumerate(SKILL_RANGES)}
+    motors = motors._replace(turn_rate=motors.turn_rate.at[:, LEARNER].set(skill.pop("turn_rate")))
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
     if not config.with_target:
         # The draws above stay as they are, so the learner's episode is the same with or without a target.
@@ -5000,6 +5056,7 @@ def _draw(
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
+        habits=skill,
         history=_with_switch_history(
             past._replace(
                 lean=jnp.zeros(past.fire.shape, jnp.int32) if config.lean else None,
@@ -5055,7 +5112,7 @@ def _draw(
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
-        **_low_light_fields(config, t, k_next, strengths),
+        **_low_light_fields(config, t, k_next, strengths, skill["poor_light"]),
         passage=t.passage,
         doors_open=None
         if t.passage is None
@@ -5078,13 +5135,20 @@ def _draw(
     return result, fell_back
 
 
-def _low_light_fields(config: Level0Config, tables: MapTables, keys: jax.Array, strengths: jax.Array) -> dict[str, Any]:
-    """The fields of low light for the episodes of `keys`, with a strength for each from the range `strengths`."""
+def _low_light_fields(
+    config: Level0Config, tables: MapTables, keys: jax.Array, strengths: jax.Array, poor_light: jax.Array
+) -> dict[str, Any]:
+    """The fields of low light for the episodes of `keys`, with a strength for each from the range `strengths`.
+    `poor_light` is the learner's habit, a factor on its chance to miss a target in the dark."""
     if config.low_light is None or tables.dark is None:
         return {}
     look = jax.vmap(lambda k: jax.random.fold_in(k, sightrule.LOW_LIGHT_SEED))(keys)
     strength = strengths[0] + jax.vmap(jax.random.uniform)(look) * (strengths[1] - strengths[0])
-    return {"dark": tables.dark, "miss_dark": strength * config.low_light.miss_dark, "look_key": look}
+    return {
+        "dark": tables.dark,
+        "miss_dark": strength * jnp.minimum(config.low_light.miss_dark * poor_light, 1.0),
+        "look_key": look,
+    }
 
 
 def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: Any = None) -> Any:

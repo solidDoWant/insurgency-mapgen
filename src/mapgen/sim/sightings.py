@@ -76,14 +76,12 @@ class SightingQueue:
             x, y, z = (float(v) for v in enemy_positions[r, e])
             self.events[r].append((time, int(p), x, y, z))
 
-    def prune(self, now: float, delay: float, after: float) -> None:
-        """Forget the events that no reader needs again: older than `KNOWN_ENEMY_MAX_AGE` plus `delay`, so out of
+    def prune(self, now: float, delay: float, after: float, memory: float = KNOWN_ENEMY_MAX_AGE) -> None:
+        """Forget the events that no reader needs again: older than `memory` plus `delay`, so out of
         the tokens, and delivered by `after` (the side's last decision), so out of `sees_enemy` too."""
         for r, events in enumerate(self.events):
             self.events[r] = [
-                event
-                for event in events
-                if now - event[0] <= KNOWN_ENEMY_MAX_AGE + delay + 1e-6 or event[0] + delay > after + 1e-6
+                event for event in events if now - event[0] <= memory + delay + 1e-6 or event[0] + delay > after + 1e-6
             ]
 
     def sees_enemy(self, after: float, now: float, delay: float) -> np.ndarray[Any, Any]:
@@ -95,8 +93,8 @@ class SightingQueue:
                     out[r, reporter] = True
         return out
 
-    def known_enemies(self, now: float, delay: float) -> KnownEnemies:
-        """The tokens at `now`: the newest delivered events no older than `KNOWN_ENEMY_MAX_AGE`."""
+    def known_enemies(self, now: float, delay: float, memory: float = KNOWN_ENEMY_MAX_AGE) -> KnownEnemies:
+        """The tokens at `now`: the newest delivered events no older than `memory` seconds."""
         shape = (self.rounds, KNOWN_ENEMY_SLOTS)
         known, reporter = np.zeros(shape, bool), np.zeros(shape, np.int32)
         position, age = np.zeros((*shape, 3), np.float32), np.zeros(shape, np.float32)
@@ -106,7 +104,7 @@ class SightingQueue:
             for time, who, x, y, z in reversed(events):
                 if slot == KNOWN_ENEMY_SLOTS:
                     break
-                if now - time > KNOWN_ENEMY_MAX_AGE + 1e-6:
+                if now - time > memory + 1e-6:
                     break
                 if time + delay > now + 1e-6:
                     continue

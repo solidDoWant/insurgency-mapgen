@@ -53,6 +53,7 @@ from mapgen.sim import (
     deafness,
     drowning,
     firesight,
+    habits,
     kit_table,
     level1guns,
     stepperception,
@@ -174,12 +175,13 @@ from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
     DEFAULT_TRAINING_WAVES,
     EXAM_LOW_LIGHT,
+    HABITS,
     HUMAN_AIM,
-    HUMAN_TURN,
     LOW_LIGHT,
     MEASURED_AIM_RANGE,
     ROUND_SERVER,
     SETTING_RANGES,
+    TURN_RATE_RANGE,
     Concealment,
     Darkness,
     GameSettings,
@@ -250,11 +252,12 @@ KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
     "reaction_time": (0.15, 0.6),
     "aim_spread": MEASURED_AIM_RANGE if HUMAN_AIM else (0.5, 4.0),
     "tracking_lag": (0.0, 0.3),
-    "turn_rate": (180.0, 600.0 if HUMAN_TURN else 540.0),
+    "turn_rate": TURN_RATE_RANGE,
+    **habits.RANGES,
 }
 KNOB_NAMES: Final = tuple(KNOB_RANGES)
-# The knobs of which the lowest value is the best.
-_LOWER_IS_BETTER: Final = frozenset({"reaction_time", "aim_spread", "tracking_lag"})
+# The random stream of the habits, apart from that of the other draws of an episode.
+_HABIT_STREAM: Final = 0x4AB17
 # The settings the policies see, by `TrainingWaves` field: the respawn waves of the region.
 SETTING_NAMES: Final = (
     "wave_count_attackers",
@@ -573,18 +576,25 @@ def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any,
 
 def knobs_at(skill: float) -> Level0Knobs:
     """The level-0 knobs of a bot of `skill`: every knob that far from its worst end (0) to its best end (1) of
-    `KNOB_RANGES`. The exams of level 1 and every bot of level 2 have their skill from here."""
-    values = {}
-    for name, (low, high) in KNOB_RANGES.items():
-        worst, best = (high, low) if name in _LOWER_IS_BETTER else (low, high)
-        values[name] = worst * (1.0 - skill) + best * skill
-    return Level0Knobs(**values)
+    `KNOB_RANGES`. A habit goes from its worst end over 1 (at skill 0.5) to its best end; `map_period` stays 1.
+    The exams of level 1 and every bot of level 2 have their skill from here."""
+    return Level0Knobs(**{name: habits.at(name, skill, *KNOB_RANGES[name]) for name in KNOB_NAMES})
+
+
+def draw_knobs(rng: np.random.Generator, seed: int, bots: int) -> tuple[Level0Knobs, ...]:
+    """The knobs of `bots` bots, each uniform in its range. The habits have a stream of their own, from `seed`, so they
+    leave the draws of `rng` as they were."""
+    own = np.random.default_rng(np.random.SeedSequence([seed, _HABIT_STREAM]))
+    return tuple(
+        Level0Knobs(**{n: float((own if n in HABITS else rng).uniform(*KNOB_RANGES[n])) for n in KNOB_NAMES})
+        for _ in range(bots)
+    )
 
 
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
     """The knobs of `bots` bots and the server settings of an episode: the same for the same seed."""
     rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
-    knobs = tuple(Level0Knobs(**{n: float(rng.uniform(*KNOB_RANGES[n])) for n in KNOB_NAMES}) for _ in range(bots))
+    knobs = draw_knobs(rng, seed, bots)
     settings = sample_settings(int(rng.integers(2**31 - 1)), config.settings)
     return Level1Episode(knobs, settings, sample_training_waves(int(rng.integers(2**31 - 1))), low_light=None)
 
@@ -909,9 +919,9 @@ class Observation(NamedTuple):
     # (it hears as always) to 1 (it hears nothing). Its ears ring, so it knows (`mapgen.sim.deafness`).
     own_deaf: Any = None
     # With `Level1Config.footsteps` (else None), R x L x `SLOTS`: the last step the learner heard of each of up to
-    # `SLOTS` other players in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
-    # (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood then. A row never says whose
-    # step it is, a teammate's or an enemy's. Empty rows hold 0.
+    # `SLOTS` other players in the last `fireperception.RECENT_SECONDS` times its habit `fire_memory`, newest first:
+    # seconds since, a noisy bearing (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood
+    # then. A row never says whose step it is, a teammate's or an enemy's. Empty rows hold 0.
     step_heard_known: Any = None
     step_heard_ago: Any = None
     step_heard_bearing: Any = None
@@ -1967,13 +1977,18 @@ class Level1Env:
             others = [g for g in secondary_guns(weapons) if g is not None] if config.secondary_gun else []
             self._gun_stats = level1guns.vectors(self._gun_weapons, [*guns, *others])
         self._gun_order = level1guns.row_order(seed, config.rounds, len(agents))
+        # A x `habits.HABITS`: how each agent perceives, remembers and tells. The server's own bots play with 1.
+        stock = [a.team == config.stock_team for a in agents]
+        if outer is not None and outer.server_bots is not None:
+            stock = [s or b for s, b in zip(stock, outer.server_bots, strict=True)]
+        self._habits = habits.matrix(self.episode.knobs, len(agents), stock)
         self._glances = EnemyGlances(
             config.rounds,
             len(agents),
             self._gun_weapons,
             seed,
-            armour=config.armour_misread,
-            weapon=config.weapon_misread,
+            armour=np.minimum(config.armour_misread * self._habit("misread"), 1.0).astype(np.float32)[None, :, None],
+            weapon=np.minimum(config.weapon_misread * self._habit("misread"), 1.0).astype(np.float32)[None, :, None],
         )
         # R x A: the armour class (an index into `ARMOUR_CLASSES`) each agent wears in each episode.
         self.armour_class: np.ndarray[Any, Any] | None = (
@@ -2091,6 +2106,7 @@ class Level1Env:
             low_light=config.low_light,
             low_light_strength=self.episode.low_light,
         )
+        self.batch.state[habits.STATE] = np.broadcast_to(self._habits, (config.rounds, *self._habits.shape)).copy()
         if "blast_hit_tick" not in self.batch.state:
             # A stage without explosives has the hit marks of gunfire all the same.
             shape = peek(self.batch.state, "alive").shape
@@ -2130,7 +2146,13 @@ class Level1Env:
         self._broken: np.ndarray[Any, Any] | None = None
         if config.live_grenades:
             count, agents = peek(self.batch.state, "alive").shape
-            self._sounds = grenades.SoundLog(count, agents, jax.random.fold_in(jax.random.PRNGKey(self.seed), 5))
+            self._sounds = grenades.SoundLog(
+                count,
+                agents,
+                jax.random.fold_in(jax.random.PRNGKey(self.seed), 5),
+                place_error=self._habit("place_error"),
+                memory=self._habit("fire_memory"),
+            )
             commands = self._grenade_hook()[1]["command_kind"].shape[1]
             self._landing_heard = np.zeros((count, agents, commands), bool)
         if config.voice_lines:
@@ -2139,7 +2161,8 @@ class Level1Env:
         # D x R x P, a ring over the ticks a callout can still take: slot `t % D` holds `t` for a player whose sighting
         # reaches its team at tick `t`. Any other value in a slot is an old one.
         skills = config.team_skills
-        longest = round((skills.callout_delay + skills.callout_jitter) / TICK)
+        slowest = float(np.max(self._habit("callout_delay")))
+        longest = round(slowest * (skills.callout_delay + skills.callout_jitter) / TICK)
         shape = peek(self.batch.state, "alive").shape
         self._callouts = np.full((longest + 1, *shape), -1, np.int64)
         # The same ring, for what a callout tells: the tick of the look it tells of (D x R x P). For each of the last D
@@ -2174,7 +2197,16 @@ class Level1Env:
         self._mark_tick = np.full(self.death_counts.shape, -1, np.int32)
         self._mark_direction = np.zeros((*self.death_counts.shape, 2), np.float32)
         # Where each player believes its teammates are, and the last round of callouts that arrived.
-        self._mates = MatePlaces(config.rounds, self.batch.team, self.seed, skills, config.position_noise)
+        self._mates = MatePlaces(
+            config.rounds,
+            self.batch.team,
+            self.seed,
+            skills,
+            config.position_noise,
+            place_error=self._habit("place_error"),
+            map_period=self._habit("map_period"),
+            map_look=self._habit("map_look"),
+        )
         self._last_call = -1
         self._record()
         # The events each team's players notice of the other team's.
@@ -2185,6 +2217,7 @@ class Level1Env:
                 np.flatnonzero(self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)),
                 self.seed,
                 stream=team,
+                notice=self._habit("notice")[self.batch.team == team],
             )
             for team in (LEARNER_TEAM, OPPONENT_TEAM)
         }
@@ -2677,7 +2710,7 @@ class Level1Env:
             self._take_hints(tick)
         reach = max(
             CHANNELS.position_period + CHANNELS.position_delay,
-            CHANNELS.sighting_delay,
+            CHANNELS.sighting_delay * float(np.max(self._habit("callout_delay"))),
             CHANNELS.kill_feed_delay,
         )
         keep = tick - round((reach + 1.0) / TICK)
@@ -2773,6 +2806,7 @@ class Level1Env:
         count = sample.alive.shape[1]
         rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, call]))
         noise = self.config.team_skills.mark_noise * rng.standard_normal((sample.alive.shape[0], count, count, 3))
+        noise = noise * self._habit("place_error")[:, None]
         return Callout(sample.tick, sample.alive, sample.positions[:, None, :, :] + noise, self._velocity(sample))
 
     def _call_out(self, tick: int, sees: np.ndarray[Any, Any], call: np.ndarray[Any, Any]) -> None:
@@ -2781,14 +2815,17 @@ class Level1Env:
         `callout_delay` plus or minus `callout_jitter` later. `call` (6 x R x P) holds the sighting's
         draws (`_call_draws`). All places that one sighting tells are off by the same error."""
         skills = self.config.team_skills
-        rounds, players = np.nonzero(sees & (call[0] < skills.callout_chance))
+        rounds, players = np.nonzero(
+            sees & (call[0] < np.minimum(skills.callout_chance * self._habit("callouts"), 1.0))
+        )
         delays = skills.callout_delay + skills.callout_jitter * (2.0 * call[1, rounds, players] - 1.0)
+        delays = delays * self._habit("callout_delay")[players]
         due = tick + np.rint(delays / TICK).astype(np.int64)
         self._callouts[due % len(self._callouts), rounds, players] = due
         self._called_look[due % len(self._callouts), rounds, players] = tick
         self._called_error[due % len(self._callouts), rounds, players] = (
-            skills.mark_noise * call[2:5, rounds, players].T
-        )
+            skills.mark_noise * self._habit("place_error")[players]
+        )[:, None] * call[2:5, rounds, players].T
 
     def _mark_enemies(self, tick: int, sees: np.ndarray[Any, Any], call: Any, goes_on: np.ndarray[Any, Any]) -> None:
         """The marks of the order menu at this tick. Once in a sighting, with the chance `mark_chance`, a player marks
@@ -2797,8 +2834,9 @@ class Level1Env:
         skills, state = self.config.team_skills, self.batch.state
         alive, places = peek(state, "alive"), peek(state, "positions")
         looks = sees.any(axis=-1) & alive
-        delay = np.rint((skills.callout_delay + skills.callout_jitter * (2.0 * call[1] - 1.0)) / TICK)
-        begins = looks & ~goes_on & (call[5] < skills.mark_chance)
+        delay = (skills.callout_delay + skills.callout_jitter * (2.0 * call[1] - 1.0)) * self._habit("callout_delay")
+        delay = np.rint(delay / TICK)
+        begins = looks & ~goes_on & (call[5] < np.minimum(skills.mark_chance * self._habit("callouts"), 1.0))
         self._mark_due = np.where(begins, tick + delay.astype(np.int64), np.where(looks, self._mark_due, -1))
         rounds, players = np.nonzero(self._mark_due == tick)
         self._mark_due[rounds, players] = -1
@@ -3043,7 +3081,8 @@ class Level1Env:
         goggles = peek(state, "night_vision_order") & peek(state, "night_vision_gear")
         share = weaponlights.dark_share(level, dark.full_light, False, goggles, np)
         strength = peek(state, "low_light_strength")[:, None, None]
-        return np.asarray(1.0 - strength * dark.miss_dark * share)
+        chance = np.minimum(dark.miss_dark * self._habit("poor_light"), 1.0).astype(np.float32)[None, :, None]
+        return np.asarray(1.0 - strength * chance * share)
 
     def _fire_chance_past_smoke(self, eyes: Any, where: Any, centers: Any, radii: Any) -> np.ndarray[Any, Any]:
         """R x A x C: the chance that each eye sees each fire (`where`, R x C x 3) past the clouds (`centers`
@@ -3092,12 +3131,20 @@ class Level1Env:
         hears = deafness.hearing(np, self.batch.state, int(self.batch.tick))
         return {"own_deaf": jnp.asarray(1.0 - hears[:, players])}
 
+    def _grenades_called(self) -> np.ndarray[Any, Any]:
+        """R x A: the "grenade!" of each agent that reaches its team now, each as late as its caller is."""
+        called = np.zeros(peek(self.batch.state, "alive").shape, bool)
+        delays = np.rint(CHANNELS.sighting_delay * self._habit("callout_delay") / TICK).astype(np.int64)
+        for delay in np.unique(delays):
+            told = self._snapshot_at(int(self.batch.tick) - int(delay)) or self._history[0]
+            assert told.sees_grenade is not None
+            called |= told.sees_grenade & told.alive & (delays == delay)
+        return called
+
     def grenade_callout_heard(self) -> np.ndarray[Any, Any]:
         """R x A: a living teammate called "grenade!" as the snapshot `CHANNELS.sighting_delay` ago shows it, and the
         agent is alive. The call says nothing of which grenade."""
-        told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
-        assert told.sees_grenade is not None
-        called = told.sees_grenade & told.alive
+        called = self._grenades_called()
         team = np.asarray(self.batch.team)
         mates = (team[:, None] == team[None, :]) & ~np.eye(team.size, dtype=bool)
         heard = (called[:, None, :] & mates[None]).any(axis=-1)
@@ -3105,9 +3152,7 @@ class Level1Env:
 
     def _grenade_callouts(self, players: np.ndarray[Any, Any], ally: np.ndarray[Any, Any]) -> dict[str, Any]:
         """R x L x L: which teammates called "grenade!", as the snapshot `CHANNELS.sighting_delay` ago shows it."""
-        told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
-        assert told.sees_grenade is not None
-        called = told.sees_grenade[:, players] & told.alive[:, players]
+        called = self._grenades_called()[:, players]
         return {"ally_saw_grenade": to_device(np.broadcast_to(called[:, None, :], ally.shape) & ally)}
 
     def _count_reading(self, team: int, alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
@@ -3188,6 +3233,8 @@ class Level1Env:
         share = np.minimum(distance / np.maximum(reach, 1.0), 1.0)
         bearing_sigma = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * share
         distance_sigma = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * share
+        off = self._habit("place_error")[players][None, :, None]
+        bearing_sigma, distance_sigma = bearing_sigma * off, distance_sigma * off
         draws = self._fire_noise(team, start, (rounds, count, start.shape[1]))
         bearing = np.degrees(np.arctan2(gap[..., 1], gap[..., 0])) + bearing_sigma * draws[..., 0]
         heard_distance = np.maximum(distance * (1.0 + distance_sigma * draws[..., 1]), 0.0)
@@ -3300,7 +3347,10 @@ class Level1Env:
         tag = np.where(valid | looking, mine, -1)
         self._flame_memory[team] = (first, tag)
         own = tag == start[:, None, :]
-        delay = ticks(SHARE_DELAY)
+        callers = np.flatnonzero(np.asarray(self.batch.team) == team)
+        delay = np.rint(SHARE_DELAY * self._habit("callout_delay")[callers] / TICK).astype(np.int64)[
+            None, None, :, None
+        ]
         count = own.shape[1]
         others = ~np.eye(count, dtype=bool)[None, :, :, None]
         told_at = np.where(others & own[:, None, :, :], first[:, None, :, :] + delay, np.iinfo(np.int64).max)
@@ -3370,7 +3420,9 @@ class Level1Env:
         own = self.batch.hook_state[0]
         buffers = StepBuffers(*(peek(own, f"steps.{name}.{team}") for name in StepBuffers._fields))
         side = np.asarray(self.batch.team)
-        rows = stepperception.rows(buffers, now=float(self.batch.time), mates=side[players][:, None] == side[None, :])
+        mates = side[players][:, None] == side[None, :]
+        memory = self._habit("fire_memory")[players]
+        rows = stepperception.rows(buffers, now=float(self.batch.time), mates=mates, memory=memory)
         return {f"step_heard_{name}": to_device(value) for name, value in rows._asdict().items()}
 
     def _seen_fire(self, team: int, position: np.ndarray[Any, Any]) -> dict[str, Any]:
@@ -3550,6 +3602,7 @@ class Level1Env:
         where = np.where(by_mark[..., None], self._marked_position[:, players][:, :, enemies], where)
         by_callout &= ~by_mark
         order = np.argsort(-last, axis=-1, kind="stable")
+        told_error = np.take_along_axis(self._habit("place_error")[np.asarray(players)][teller], order, axis=-1)
         where = np.take_along_axis(where, order[..., None], axis=2)
         last, in_sight, by_callout = (np.take_along_axis(x, order, axis=-1) for x in (last, in_sight, by_callout))
         known = last != NEVER
@@ -3562,6 +3615,7 @@ class Level1Env:
             # slowly, so more looks do not average it away.
             team = int(np.asarray(self.batch.team)[players[0]])
             sd = noise.near + noise.per_range * np.linalg.norm(relative, axis=-1) + noise.per_second_unseen * ago
+            sd = sd * self._habit("place_error")[players][None, :, None]
             cover = noise.concealment
             if cover is not None:
                 # Cover between the eye and the remembered place adds error. What it hides altogether is not in the
@@ -3574,7 +3628,7 @@ class Level1Env:
                     players, where, np.asarray(enemies)[order], in_sight, glare=noise.glare, dark=dark
                 )
                 strength = peek(self.batch.state, "low_light_strength")[:, None, None]
-                sd = sd + strength * dark.per_dark * share
+                sd = sd + strength * dark.per_dark * share * self._habit("poor_light")[players][None, :, None]
             error = sd[..., None] * np.take_along_axis(
                 _slow_errors(self.seed, now, team, relative.shape), order[..., None], axis=2
             )
@@ -3582,7 +3636,7 @@ class Level1Env:
         uncertainty = {}
         if noise is not None:
             # The error of a called place is already in it (`_hear_callouts`); the bot knows how large it can be.
-            size = np.hypot(sd, np.where(by_callout, self.config.team_skills.mark_noise, 0.0))
+            size = np.hypot(sd, np.where(by_callout, self.config.team_skills.mark_noise * told_error, 0.0))
             uncertainty = {"enemy_uncertainty": to_device(np.where(known, size, 0.0).astype(np.float32))}
         return {
             **uncertainty,
@@ -3617,6 +3671,10 @@ class Level1Env:
             shows = in_sight & peek(state, "light_shows")[rounds, viewers, agent]
         goggles = peek(state, "night_vision_order") & peek(state, "night_vision_gear")
         return weaponlights.dark_share(level, dark.full_light, shows, goggles[:, players], np)
+
+    def _habit(self, name: str) -> np.ndarray[Any, Any]:
+        """A: the habit `name` (`mapgen.sim.habits`) of each agent, the same in every round."""
+        return np.asarray(self._habits[:, habits.HABITS.index(name)])
 
     def _gun_state(self) -> Mapping[str, Any]:
         """The guns of every agent in the engagement's state."""
@@ -4302,8 +4360,10 @@ class Level1Env:
         """R x A x C: which living agent has a heard row of the landing of each grenade of `world`
         (`_grenade_world`), also when newer sounds took its slot in the observation."""
         assert self._landing_heard is not None
-        now = world["landed"] & grenades.recent(world["landed_tick"], int(self.batch.tick))
-        return np.asarray(self._landing_heard & now[:, None, :] & peek(self.batch.state, "alive")[:, :, None])
+        memory = self._habit("fire_memory")[None, :, None]
+        kept = grenades.recent(world["landed_tick"][:, None, :], int(self.batch.tick), memory)
+        now = world["landed"][:, None, :] & kept
+        return np.asarray(self._landing_heard & now & peek(self.batch.state, "alive")[:, :, None])
 
     def _speak(self, tick: int, world: dict[str, Any]) -> None:
         """Let the agents whose reload began, or whose grenade left the hand (`world` is `_grenade_world`), in this
@@ -4659,6 +4719,7 @@ __all__ = [
     "TeamChannels",
     "TickStart",
     "carry_out_throw",
+    "draw_knobs",
     "frozen_level0",
     "knobs_at",
     "learned_level0",

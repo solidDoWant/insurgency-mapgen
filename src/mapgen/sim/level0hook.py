@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
@@ -49,9 +49,11 @@ from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
 from mapgen.sim import (
     bipod,
     breakage,
+    habits,
     jumping,
     kit_values,
     leaning,
+    level0io,
     level0launcher,
     level0recoil,
     speedfactors,
@@ -135,6 +137,7 @@ from mapgen.sim.level0io import (
     lookahead_input,
     next_link_input,
     see,
+    skill_input,
 )
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
@@ -630,11 +633,13 @@ def learner_input(
     own_armour: Any = None,
     own_weight: Any = None,
     fire_mode: Any = None,
+    habit: Mapping[str, Any] | None = None,
 ) -> Level0Input:
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
     rule level 0's own environment reads. A draw time of 0 (not measured) reads `DRAW_SECONDS`. `picked_kind` is the
-    kind of the item each bot's use took at the last tick (None with no drops). The lookahead says the order has no
+    kind of the item each bot's use took at the last tick (None with no drops). `habit` holds each bot's habits by name
+    (None: all 1), which its input gives with its motor's knobs. The lookahead says the order has no
     further point; the hook sets it from the order (`Level0Hook._lookaheads`)."""
     batch = motors.position.shape[:-1]
     now = jnp.broadcast_to(jnp.asarray(now, jnp.float32), batch)
@@ -662,6 +667,7 @@ def learner_input(
         bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
         sights=motors.sights,
         fire_mode=fire_mode,
+        skill=skill_input(motors, habit or {}),
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
     )
 
@@ -1336,6 +1342,7 @@ class Level0Hook:
                 own_armour=self._own_armour(core),
                 own_weight=self._own_weight(core),
                 fire_mode=core["mode_seen"][learners] if "mode_seen" in core else None,
+                habit=self._habits_of(core, learners),
             )
             inputs = inputs._replace(view=jnp.stack([seen_yaw, seen_pitch], axis=-1))
             inputs = self._launcher_inputs(inputs, hands, now)
@@ -2102,6 +2109,12 @@ class Level0Hook:
             .set(level0launcher.hands_free_at(hands, core["hands_free_at"][p], now)),
             "fire_hold": core["fire_hold"].at[p].set(core["fire_hold"][p] | busy),
         }
+
+    @staticmethod
+    def _habits_of(core: State, learners: Any) -> dict[str, Any]:
+        """The habits of the learners that their level 0 reads (`mapgen.sim.level0io.SKILLS`), 1 in a batch without."""
+        names = [name for name in level0io.SKILLS if name in habits.HABITS]
+        return {name: jnp.broadcast_to(habits.of(core, name), core["alive"].shape)[learners] for name in names}
 
     def _launcher_inputs(self, inputs: Level0Input, hands: Any, now: Any) -> Level0Input:
         """`inputs` with what the bot knows of its launcher, for a network that reads it: whether it is out and whether

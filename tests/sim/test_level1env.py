@@ -28,13 +28,16 @@ from mapgen.sim.level1env import (
     Level1Config,
     Level1Env,
     Level1EnvError,
+    Level1Episode,
     Observation,
     no_action,
+    sample_episode,
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.settings import HABITS
 from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -67,6 +70,12 @@ def _config(index: int, **kw: Any) -> Level1Config:
     # The tests of the stages' own behaviour play without orders; the contract tests ask for it.
     kw.setdefault("contract", False)
     return Level1Config(stage=LEVEL1[index].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0, **kw)
+
+
+def _no_habits(config: Level1Config, seed: int) -> Level1Episode:
+    """The episode of `seed` with every habit (`mapgen.sim.habits`) at 1: each rule plays as the settings say."""
+    episode = sample_episode(config, seed, config.learners + config.opponents_count)
+    return replace(episode, knobs=tuple(replace(k, **dict.fromkeys(HABITS, 1.0)) for k in episode.knobs))
 
 
 def _env(index: int = 0, seed: int = 3, **kw: Any) -> Level1Env:

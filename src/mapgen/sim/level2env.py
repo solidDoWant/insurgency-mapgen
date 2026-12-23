@@ -47,7 +47,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim import breakage, kit_draw, kit_table, kit_values, level1guns, level2lower, weapon_stats
+from mapgen.sim import breakage, habits, kit_draw, kit_table, kit_values, level1guns, level2lower, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
 from mapgen.sim.climbs import ClimbFeatures
@@ -298,7 +298,7 @@ class CommanderKnobs:
     latency: float = 0.0  # seconds an order arrives late
     report_delay: float = 0.0  # age of the picture, seconds
     report_drop: float = 0.0  # chance a report is lost
-    history: float = 30.0  # seconds of history attended over
+    history: float = 30.0  # seconds after which it forgets where an enemy was seen
     adapts: float = 0.0  # 1 when it adapts to the opponent's patterns within a round
     temperature: float = 0.0  # decision noise
     sync_jitter: float = 0.0  # timing jitter on coordinated orders, seconds
@@ -487,6 +487,17 @@ class Episode:
     knobs: CommanderKnobs
     # The strength of low light in every round (`Darkness`). None, which training gives: each round draws its own.
     low_light: float | None = EXAM_LOW_LIGHT
+    # The knobs of each agent, in the order of `skill`, set by hand. None: those of its `skill` (`knobs_at`). The
+    # commander sees `skill` in both cases.
+    bot_knobs: tuple[Level0Knobs, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.bot_knobs is not None and len(self.bot_knobs) != len(self.skill):
+            raise Level2EnvError(f"bot_knobs needs {len(self.skill)} bots, not {len(self.bot_knobs)}")
+
+    def knobs_of_bots(self) -> tuple[Level0Knobs, ...]:
+        """The skill knobs that each agent plays with."""
+        return tuple(knobs_at(s) for s in self.skill) if self.bot_knobs is None else self.bot_knobs
 
     def settings_vector(self) -> list[float]:
         return [float(getattr(self.settings, name)) for name in SETTING_NAMES]
@@ -1350,6 +1361,8 @@ class Level2Env:
                 footsteps=config.recent_fire,
             )
             self.batch = self._scripted_batch(agents, first_round, explosive_tables, hull_field, guns)
+            own = habits.matrix(self.episode.knobs_of_bots(), len(agents), self._server_bots())
+            self.batch.state[habits.STATE] = np.broadcast_to(own, (config.rounds, *own.shape)).copy()
         else:
             self.level1 = self._level1(agents, teams, first_round, explosive_tables, hull_field)
             self.policies, self.batch = self.level1.policies, self.level1.batch
@@ -1453,7 +1466,7 @@ class Level2Env:
             rounds=config.rounds,
             seed=self.seed,
             first_round=first_round,
-            knobs=[knobs_at(s) for s in self.episode.skill],
+            knobs=self.episode.knobs_of_bots(),
             explosive_tables=explosive_tables,
             hull_field=hull_field,
         )
@@ -1507,7 +1520,9 @@ class Level2Env:
                 sight = peek(state, "sight")[:, side.players][:, :, foes]
                 where = peek(state, "positions")[:, foes]
                 side.sightings.record(self.time, sight, where, self.episode.knobs.report_drop)
-                side.sightings.prune(self.time, self.episode.knobs.report_delay, side.decided_at)
+                side.sightings.prune(
+                    self.time, self.episode.knobs.report_delay, side.decided_at, self.episode.knobs.history
+                )
             # Nothing older than the longest delay a report can have is read again.
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
@@ -1876,7 +1891,7 @@ class Level2Env:
         """How each bot aims and turns, by its skill. The game's own bots, which come last, have settings of their own
         (`mapgen.sim.jaxstock`)."""
         stock = self.config.defenders if self.config.stock_defenders else 0
-        return tuple(knobs_at(skill) for skill in self.episode.skill[: len(self.episode.skill) - stock])
+        return self.episode.knobs_of_bots()[: len(self.episode.skill) - stock]
 
     def _motor(self, hull_field: HullField | None) -> Level0Hook:
         """The policies of both teams, with every bot moved by the motor: the commanded bots under the learned level 0
@@ -2036,7 +2051,7 @@ class Level2Env:
             # events was delivered since the side's last decision.
             delay = self.episode.knobs.report_delay
             sees = queue.sees_enemy(self._sides[side].decided_at, self.time, delay)
-            tokens = queue.known_enemies(self.time, delay)
+            tokens = queue.known_enemies(self.time, delay, self.episode.knobs.history)
         heard = self._heard(side)
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":

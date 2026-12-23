@@ -16,7 +16,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxprotection import JaxSpawnProtection
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.kits import kit_guns
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, Orders, no_orders
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, Orders, no_orders, sample_episode
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.ordercontract import GOAL_HOLD
 from tests.sim.support import on_motor, with_rays_like_nav
@@ -61,7 +61,7 @@ def _hold(area: int) -> Orders:
 
 
 def _fight(monkeypatch: pytest.MonkeyPatch, defenders_health: float = 100.0) -> Level2Env:
-    """Two teams of level 2 with the same guns, each ordered to hold its spawn."""
+    """Two teams of level 2 with the same guns and the same skill, each ordered to hold its spawn."""
     for name in ("attacker_weapons", "defender_weapons"):
         monkeypatch.setattr(level2env, name, lambda count: ["weapon_akm"] * count)
     # The game protects one side only, in its spawn.
@@ -76,7 +76,9 @@ def _fight(monkeypatch: pytest.MonkeyPatch, defenders_health: float = 100.0) -> 
         opponent_commanded=True,
         time_limit=60.0,
     )
-    env = Level2Env(_duel(), config, 3)
+    # The seed draws a strong and a weak team. Here all bots have the middle skill, at which every habit is 1.
+    episode = replace(sample_episode(config, 3), composition="mixed", skill=(0.5,) * (2 * SIDE))
+    env = Level2Env(_duel(), config, 3, episode=episode)
     health: Any = np.array(env.batch.state["health"])
     health[:, SIDE:] = defenders_health
     env.batch.state["health"] = health

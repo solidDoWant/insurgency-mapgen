@@ -27,6 +27,7 @@ from typing import Any, Final
 import jax
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import habits, level0env
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.level0env import MIN_SIGHT_SHARE, Level0Config, Policy, rollout, scores
 from mapgen.sim.settings import EXAM_LIGHT
@@ -48,29 +49,38 @@ class ExamError(ValueError):
     """An exam that cannot run as asked."""
 
 
-def _pinned(setting: str, low: float, high: float) -> float:
-    if setting == "low":
-        return high
-    if setting == "high":
-        return low
-    return (low + high) / 2.0
+# How far each fixed setting is from the worst end of every knob to its best end.
+SKILL_OF: Final = {"low": 0.0, "mid": 0.5, "high": 1.0}
+
+
+def pinned(name: str, setting: str, low: float, high: float) -> tuple[float, float]:
+    """The range of the knob `name` at a fixed skill `setting`: its one value (`mapgen.sim.habits.at`). Lower is
+    better for every knob of `level0env.KNOBS`."""
+    if name in level0env.KNOBS:
+        value = {"low": high, "mid": (low + high) / 2.0, "high": low}[setting]
+    else:
+        value = habits.at(name, SKILL_OF[setting], low, high)
+    return value, value
 
 
 def exam_config(training: Level0Config, setting: str, batch: int = DEFAULT_BATCH) -> Level0Config:
     """The configuration of one skill setting: the training configuration on the hold-out maps.
 
-    Lower is better for every knob, so low skill takes each range's highest value, high skill its lowest.
+    A low skill takes the worst value of each knob's range, a high skill the best (`pinned`).
     """
     if setting not in SETTINGS:
         raise ExamError(f"setting must be one of {list(SETTINGS)}, not {setting!r}")
-    ranges = dict(training.knob_ranges)
+    ranges, skills = dict(training.knob_ranges), dict(training.skill_ranges)
     if setting != "mixed":
-        ranges = {name: (_pinned(setting, lo, hi),) * 2 for name, (lo, hi) in ranges.items()}
+        ranges, skills = (
+            {name: pinned(name, setting, lo, hi) for name, (lo, hi) in given.items()} for given in (ranges, skills)
+        )
     config = replace(
         training,
         holdout=True,
         batch=batch,
         knob_ranges=ranges,
+        skill_ranges=skills,
         min_sight_share=MIN_SIGHT_SHARE,
         low_light_strength=EXAM_LIGHT,
         # A graded exam plays one gun in each episode.
@@ -185,6 +195,7 @@ __all__ = [
     "ExamError",
     "card_lines",
     "exam_config",
+    "pinned",
     "report_bytes",
     "run",
     "write",

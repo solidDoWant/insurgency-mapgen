@@ -85,7 +85,7 @@
 #pragma semicolon 1
 #pragma newdecls required
 
-#define WIRE_SCHEMA_VERSION 1
+#define WIRE_SCHEMA_VERSION 2
 #define INTENT_SCHEMA_VERSION 1
 #define SECURITY_TEAM 2
 #define INSURGENT_TEAM 3
@@ -1323,6 +1323,7 @@ public Action Timer_Step(Handle timer)
     request.SetInt("team", SECURITY_TEAM);
     request.SetFloat("time", t);
     request.Set("observations", observations);
+    AddSkill(request);
     AddCharge(request);
     AddDoors(request);
     delete observations;
@@ -1334,6 +1335,17 @@ public Action Timer_Step(Handle timer)
     delete request;
     g_inFlight = true;
     return Plugin_Continue;
+}
+
+// The level-0 skill knobs that this plugin plays for every puppet. A level-0 network reads them.
+void AddSkill(JSONObject request)
+{
+    JSONObject skill = new JSONObject();
+    skill.SetFloat("reaction_time", g_reactionTime.FloatValue);
+    skill.SetFloat("tracking_lag", g_trackingLag.FloatValue);
+    skill.SetFloat("turn_rate", g_turnRate.FloatValue);
+    request.Set("skill", skill);
+    delete skill;
 }
 
 // Keeps what each puppet saw in the request the brain has just answered: only one request is in

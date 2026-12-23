@@ -31,7 +31,7 @@ the plugin to press the use key. The first answer of a round may list the entiti
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 
@@ -54,8 +54,10 @@ from mapgen.sim.policy import (
 from mapgen.sim.policy import (
     SCHEMA_VERSION as POLICY_SCHEMA_VERSION,
 )
+from mapgen.sim.settings import DEFAULT_KNOBS
 
-WIRE_SCHEMA_VERSION = 1
+# 2: a request says which level-0 skill knobs the plugin plays (`skill`).
+WIRE_SCHEMA_VERSION = 2
 # The states a door or a window reports. A window is `closed` until it is `broken`.
 DOOR_STATES = ("closed", "opening", "open", "closing", "broken")
 # The path the plugin POSTs to.
@@ -92,6 +94,17 @@ class DoorMapEntry:
 
 
 @dataclass(frozen=True)
+class PluginSkill:
+    """The level-0 skill knobs that the plugin itself plays for every puppet, in the simulator's names and units
+    (`mapgen.sim.level0io.SKILLS`). A level-0 network reads them as part of its input, so they come from the plugin that
+    enforces them. The brain plays the others and knows them: the aim spread and the habits."""
+
+    reaction_time: float = DEFAULT_KNOBS.reaction_time
+    tracking_lag: float = DEFAULT_KNOBS.tracking_lag
+    turn_rate: float = DEFAULT_KNOBS.turn_rate
+
+
+@dataclass(frozen=True)
 class PuppetStep:
     """One decision step as the plugin reports it."""
 
@@ -104,6 +117,7 @@ class PuppetStep:
     doors: tuple[DoorReport, ...] = ()
     # What each observation's puppet does with its throw (`THROW_STATES`), None for no throw. Empty: nobody throws.
     throw_states: tuple[str | None, ...] = ()
+    skill: PluginSkill = PluginSkill()
 
     def team_of(self, index: int) -> int:
         """The team (2 or 3) of the puppet that observation `index` belongs to."""
@@ -135,7 +149,10 @@ def _load(data: bytes, where: str) -> Mapping[str, object]:
     if not isinstance(document, Mapping):
         raise PolicyFormatError(f"{where}: expected an object")
     if document.get("schema_version") != WIRE_SCHEMA_VERSION:
-        raise PolicyFormatError(f"{where}: schema_version must be {WIRE_SCHEMA_VERSION}")
+        raise PolicyFormatError(
+            f"{where}: schema_version must be {WIRE_SCHEMA_VERSION}, not {document.get('schema_version')!r}: the "
+            "plugin mapgen_puppet and the brain are from different versions, build both from the same commit"
+        )
     return document
 
 
@@ -197,7 +214,18 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         charge=_read_charge(document.get("charge"), "request.charge"),
         doors=_read_doors(document.get("doors", []), "request.doors"),
         throw_states=tuple(throws) if any(throws) else (),
+        skill=_read_skill(document.get("skill"), "request.skill"),
     )
+
+
+def _read_skill(raw: object, where: str) -> PluginSkill:
+    names = [f.name for f in fields(PluginSkill)]
+    if not isinstance(raw, Mapping) or set(raw) != set(names):
+        raise PolicyFormatError(f"{where}: expected an object with {names}")
+    values = {name: _number(raw[name], f"{where}.{name}") for name in names}
+    if min(values.values()) < 0.0 or values["turn_rate"] <= 0.0:
+        raise PolicyFormatError(f"{where}: expected times of at least 0 and a positive turn_rate")
+    return PluginSkill(**values)
 
 
 def _read_doors(raw: object, where: str) -> tuple[DoorReport, ...]:
@@ -243,6 +271,7 @@ def write_request(step: PuppetStep) -> bytes:
     document: dict[str, object] = {
         "observations": observations,
         "schema_version": WIRE_SCHEMA_VERSION,
+        "skill": asdict(step.skill),
         "team": step.team,
         "time": step.time,
     }

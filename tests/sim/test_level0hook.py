@@ -51,7 +51,7 @@ from mapgen.sim.level0hook import (
     under_order_rules,
     waits_less,
 )
-from mapgen.sim.level0io import GAUSSIAN, lookahead_input
+from mapgen.sim.level0io import GAUSSIAN, SKILLS, lookahead_input
 from mapgen.sim.level0order import (
     CHANGED,
     DRAW_SECONDS,
@@ -115,6 +115,7 @@ def _own() -> Level0Input:
         round_by_round=jnp.asarray(False),
         throw_point=jnp.zeros(3, jnp.float32),
         lookahead=lookahead_input(jnp.zeros(3, jnp.float32), jnp.zeros(3, jnp.float32), jnp.asarray(False)),
+        skill=jnp.ones(len(SKILLS), jnp.float32),
     )
 
 

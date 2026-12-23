@@ -73,6 +73,17 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
     SkillKnob("team.mark_chance", MARK_CHANCE, "chance", "perception.radial_markers"),
     SkillKnob("team.map_period", MAP_PERIOD, "seconds", "perception.map_look"),
     SkillKnob("team.map_look", MAP_LOOK, "seconds", "perception.map_look"),
+    # The habits of each bot (`mapgen.sim.habits`).
+    SkillKnob("habit.place_error", DEFAULT_KNOBS.place_error, "factor", "sight.position_noise"),
+    SkillKnob("habit.poor_light", DEFAULT_KNOBS.poor_light, "factor", "sight.darkness"),
+    SkillKnob("habit.misread", DEFAULT_KNOBS.misread, "factor", "w42.armour_misread"),
+    SkillKnob("habit.fire_memory", DEFAULT_KNOBS.fire_memory, "factor", "perception.seen_impacts"),
+    SkillKnob("habit.callouts", DEFAULT_KNOBS.callouts, "factor", "perception.callout_habits"),
+    SkillKnob("habit.callout_delay", DEFAULT_KNOBS.callout_delay, "factor", "perception.callout_habits"),
+    SkillKnob("habit.notice", DEFAULT_KNOBS.notice, "factor", "perception.team_channels"),
+    SkillKnob("habit.map_period", DEFAULT_KNOBS.map_period, "factor", "perception.map_look"),
+    SkillKnob("habit.map_look", DEFAULT_KNOBS.map_look, "factor", "perception.map_look"),
+    SkillKnob("habit.ammo_error", DEFAULT_KNOBS.ammo_error, "factor", "w12.ammo_count_noise"),
 )
 KNOB_BY_NAME: Final = {k.name: k for k in SKILL_KNOBS}
 

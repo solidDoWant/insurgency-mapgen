@@ -15,7 +15,6 @@ from mapgen.sim import fingerprint
 from mapgen.sim import level0orderinput as oi
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.jaxmotor import (
-    FIRE_AUTO,
     FIRE_BURST,
     FIRE_MODES,
     FIRE_SEMI,
@@ -122,9 +121,9 @@ def test_a_crawl_is_timed_at_the_prone_speed() -> None:
         assert float(ordered_speed(asked)) == PRONE_SPEED
 
 
-def test_the_shooting_stages_draw_every_fire_mode_and_the_movement_stage_none() -> None:
+def test_the_shooting_stages_draw_every_fire_mode_that_level_1_orders_and_the_movement_stage_none() -> None:
     drawn = {int(m) for m in np.asarray(_sample("aim").fire_mode)}
-    assert drawn == {FIRE_WEAPON, FIRE_AUTO, FIRE_SEMI, FIRE_BURST}
+    assert drawn == {FIRE_WEAPON, FIRE_SEMI, FIRE_BURST}
     assert {int(m) for m in np.asarray(_sample("positional").fire_mode)} == drawn
     assert {int(m) for m in np.asarray(_sample("movement").fire_mode)} == {FIRE_WEAPON}
 

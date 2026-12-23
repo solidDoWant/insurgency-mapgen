@@ -45,6 +45,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "yaw": OWN,
     "pitch": OWN,
     "knobs": OWN,
+    "skill": OWN,
     "waypoint": K,
     "route_point": K,
     "next_link": K,

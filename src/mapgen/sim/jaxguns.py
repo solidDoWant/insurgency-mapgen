@@ -587,18 +587,21 @@ def _burst_after(
     return after + jnp.where(finished, t.burst_delay - t.cycle, 0.0), state
 
 
-def _estimate_after(g: dict[str, Any], shots: Any, target: Any, key: Any, noise: AmmoNoise, *, present: Any) -> Any:
+def _estimate_after(
+    g: dict[str, Any], shots: Any, target: Any, key: Any, noise: AmmoNoise, *, present: Any, scale: Any = 1.0
+) -> Any:
     """The agent's count of its rounds after this tick's `shots`: one off for each round plus an error that grows
     when an enemy fires at it and with the length of the burst, and a drift with time when `noise` has one. No agent
-    believes that it has fewer than no rounds."""
+    believes that it has fewer than no rounds. `scale` (one number or one per agent) is a factor on the error. 1
+    leaves the count as it was to the last bit."""
     f = jnp.float32
     sigma = noise.shot + noise.under_fire * targeted_by(shots, target) + noise.per_burst_round * g["burst"].astype(f)
-    error = jax.random.normal(key, shots.shape, f) * sigma * jnp.sqrt(shots.astype(f))
+    error = jax.random.normal(key, shots.shape, f) * scale * sigma * jnp.sqrt(shots.astype(f))
     estimate = g["estimate"] - shots.astype(f) + error
     if noise.per_second > 0.0:
         # The error also grows with time, whether or not the agent fires.
         drift = jax.random.normal(jax.random.fold_in(key, 1), shots.shape, f) * (noise.per_second * TICK**0.5)
-        estimate = estimate + jnp.where(present, drift, 0.0)
+        estimate = estimate + jnp.where(present, drift + (scale - 1.0) * drift, 0.0)
     return jnp.maximum(estimate, 0.0)
 
 
@@ -668,6 +671,7 @@ def gun_tick(
     target: Any,
     key: Any,
     noise: AmmoNoise = LEVEL0_AMMO_NOISE,
+    noise_scale: Any = 1.0,
     reload_request: Any = False,
     burst: Any = False,
     cancel_reload: Any = False,
@@ -771,7 +775,7 @@ def gun_tick(
     # The agent's count: one off for each round fired plus an error, 0 when the gun clicks empty, and the
     # true count after a reload.
     click = aiming & alive & live & (g["kind"] == NONE) & (g["clip"] == 0)
-    estimate = _estimate_after(g, shots, target, key, noise, present=alive & live)
+    estimate = _estimate_after(g, shots, target, key, noise, present=alive & live, scale=noise_scale)
     estimate = jnp.where(loaded, clip.astype(f), jnp.where(click, 0.0, estimate))
     burst = jnp.where(shots > 0, g["burst"] + shots, 0)
     after = wait + shots.astype(f) * cycle - TICK

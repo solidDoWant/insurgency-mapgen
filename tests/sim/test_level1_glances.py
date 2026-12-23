@@ -17,7 +17,7 @@ from mapgen.sim.level0loadout import glance
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1glances import GLANCE_STREAM, EnemyGlances, other_guns
 from tests.sim.test_level1_combat import _forget, _look
-from tests.sim.test_level1env import _region_map, _tables
+from tests.sim.test_level1env import _no_habits, _region_map, _tables
 
 ROUNDS = 4000
 WEAPONS = attacker_weapons(2)
@@ -118,7 +118,7 @@ def _env(**kw: Any) -> Level1Env:
         kit_stats=True,
         **kw,
     )
-    return Level1Env(_region_map(), config, 5, explosive_tables=_tables())
+    return Level1Env(_region_map(), config, 5, explosive_tables=_tables(), episode=_no_habits(config, 5))
 
 
 @pytest.mark.parametrize("most", [0.0, 1.0])

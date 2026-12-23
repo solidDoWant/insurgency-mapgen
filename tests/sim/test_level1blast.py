@@ -19,7 +19,7 @@ from mapgen.sim.jaxexplosives import SET_OFF
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.teamchannels import CHANNELS
-from tests.sim.test_level1env import _config, _region_map, _region_world, _tables
+from tests.sim.test_level1env import _config, _no_habits, _region_map, _region_world, _tables
 from tests.sim.test_live_grenades import _facing, _listen, _stand, _throw
 
 OLD = int(RECENT_SECONDS / TICK) + 20
@@ -32,7 +32,14 @@ def _env(*, fuse_timing: bool = False, c4: bool = False) -> Level1Env:
     features = replace(stage.features, explosives=explosives)
     config = _config(1, live_grenades=True)
     config = replace(config, stage=replace(stage, features=features))
-    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), record_blast_damage=True)
+    return Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        record_blast_damage=True,
+        episode=_no_habits(config, 3),
+    )
 
 
 def _scene(

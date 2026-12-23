@@ -9,16 +9,19 @@ import jax
 import numpy as np
 import pytest
 
+from mapgen.sim import habits
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, knobs_at
 from mapgen.sim.level1exam import skill_knobs
-from mapgen.sim.level2env import Level2Env, sample_episode
-from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
+from mapgen.sim.level2env import Level2Env, Level2EnvError, sample_episode
+from mapgen.sim.settings import DEFAULT_KNOBS, HABITS, Level0Knobs
 from tests.sim.test_level2env import CONFIG, _sim
 
 
 def _motor(env: Level2Env, name: str) -> Any:
-    """R x A: the knob of every bot's motor."""
+    """R x A: the knob that every bot plays with, in its motor or in the state of the round."""
+    if name in HABITS:
+        return np.asarray(habits.of(env.batch.state, name))
     hook, own = env.batch.hooks[0], env.batch.hook_state[0]
     assert isinstance(hook, Level0Hook)
     return np.asarray(getattr(jax.tree.unflatten(hook._tree, [own[n] for n in hook._names])["motor"], name))
@@ -64,3 +67,15 @@ def test_the_games_own_bots_keep_their_settings() -> None:
         values = _motor(env, name)
         assert values[:, CONFIG.attackers :] == _row(DEFAULT_KNOBS, name), name
         assert values[:, 0] == _row(knobs_at(0.0), name), name
+
+
+def test_knobs_set_by_hand_play_in_place_of_those_of_the_skill() -> None:
+    count = CONFIG.attackers + CONFIG.defenders
+    hand = tuple(replace(knobs_at(0.5), aim_spread=1.0 + 0.1 * i, misread=0.5 + 0.1 * i) for i in range(count))
+    episode = replace(sample_episode(CONFIG, 3), skill=(0.5,) * count, bot_knobs=hand)
+    env = Level2Env(_sim(), CONFIG, 3, episode=episode)
+    for name in ("aim_spread", "misread", "turn_rate"):
+        assert _motor(env, name)[0] == pytest.approx([getattr(k, name) for k in hand]), name
+    assert (np.asarray(env.observation().skill) == 0.5).all()
+    with pytest.raises(Level2EnvError, match=f"needs {count} bots, not 1"):
+        replace(episode, bot_knobs=hand[:1])

@@ -68,8 +68,6 @@ from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1cache import area_rounds, attacks_cache, cache_round, cache_sites, is_cache_stage, with_sites
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
 from mapgen.sim.level1env import (
-    KNOB_NAMES,
-    KNOB_RANGES,
     LEARNER_TEAM,
     OPPONENT_TEAM,
     Action,
@@ -78,6 +76,7 @@ from mapgen.sim.level1env import (
     Level1Env,
     Level1EnvError,
     Level1Episode,
+    draw_knobs,
     knobs_at,
 )
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
@@ -210,9 +209,7 @@ def skill_knobs(skill: str, count: int, seed: int) -> tuple[Level0Knobs, ...]:
     if skill != "mixed":
         return (knobs_at(_SHARE[skill]),) * count
     rng = np.random.default_rng(np.random.SeedSequence([seed, 7]))
-    return tuple(
-        Level0Knobs(**{name: float(rng.uniform(*KNOB_RANGES[name])) for name in KNOB_NAMES}) for _ in range(count)
-    )
+    return draw_knobs(rng, seed, count)
 
 
 # The server settings level 1 sees (the design's list): the exam field, the `GameSettings` field that holds it and

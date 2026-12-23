@@ -16,9 +16,17 @@ import pytest
 from mapgen.sim import jaxbatch
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, clear_loop_cache, device_tree, peek
 from mapgen.sim.level0tables import map_world
-from mapgen.sim.level2env import KNOB_RANGES, LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
+from mapgen.sim.level2env import (
+    KNOB_RANGES,
+    LEVEL2_STAGES,
+    Level2Config,
+    Level2Env,
+    sample_episode,
+    scripted_commander,
+)
 from mapgen.sim.level2stage import scripted_defend_commander
 from mapgen.sim.map import SimMap
+from mapgen.sim.settings import HABITS
 from tests.sim.support import load_world
 from tests.sim.test_level2_cache import CACHE_STAGE, _sim, _tables
 from tests.sim.test_level2stage import FIXTURE
@@ -61,7 +69,12 @@ def _walled() -> SimMap:
 
 def _played(config: Level2Config, sim: SimMap) -> tuple[list[Any], dict[str, Any], list[int]]:
     """What each second paid, the whole state after the rounds, and the ticks of each call to the device."""
-    env = Level2Env(sim, config, SEED, explosive_tables=_tables())
+    episode = sample_episode(config, SEED)
+    if sim.hull_field is None:
+        # Every habit at 1: with those that the bots draw, a side is dead in each round long before the time limit.
+        ones = dict.fromkeys(HABITS, 1.0)
+        episode = replace(episode, bot_knobs=tuple(replace(k, **ones) for k in episode.knobs_of_bots()))
+    env = Level2Env(sim, config, SEED, episode=episode, explosive_tables=_tables())
     assert (env.batch._sight_grid is not None) == (sim.hull_field is not None)
     attack = scripted_commander(env.sim_map, tables=env.tables)
     defend = scripted_defend_commander(env.sim_map) if config.opponent_commanded else None

@@ -151,10 +151,12 @@ def hear_steps(
     walled: Any,
     key: Any,
     hearing: Any = None,
+    place_error: Any = 1.0,
 ) -> StepBuffers:
     """The buffers after the steps `made` (A) in one tick. `players` is the P agent ids, `alive` (P) who of them lives,
     `walled` (P x A) where a wall is between the two. `hearing` (P, or None for 1) is the share of a sound's gain that
-    each player hears (`mapgen.sim.deafness`)."""
+    each player hears (`mapgen.sim.deafness`). `place_error` (one number or P x 1) is the players' habit
+    (`mapgen.sim.habits`), a factor on the errors."""
     gap = positions[None, :, :] - positions[players][:, None, :]
     distance = jnp.linalg.norm(gap, axis=-1)
     share = volume * jnp.where(climbing, 10.0 ** ((LADDER_DB - STEP_DB) / 20.0), 1.0)
@@ -165,7 +167,7 @@ def hear_steps(
     own = players[:, None] == jnp.arange(positions.shape[0])[None, :]
     heard = made[None, :] & alive[:, None] & ~own & (distance <= reach)
     far = jnp.clip(distance / jnp.maximum(reach, 1.0), 0.0, 1.0)
-    noise = jax.random.normal(key, (*distance.shape, 2))
+    noise = jax.random.normal(key, (*distance.shape, 2)) * jnp.asarray(place_error, jnp.float32)[..., None]
     yaw = jnp.degrees(jnp.arctan2(gap[..., 1], gap[..., 0]))
     yaw = yaw + (BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far) * noise[..., 0]
     error = (DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far) * noise[..., 1]
@@ -208,12 +210,13 @@ class StepRows(NamedTuple):
     distance: Any
 
 
-def rows(buffers: StepBuffers, *, now: float, mates: Any) -> StepRows:
+def rows(buffers: StepBuffers, *, now: float, mates: Any, memory: Any = 1.0) -> StepRows:
     """The heard steps the network gets, from buffers with a leading axis of rounds, on the host. One row for each
-    walker heard in the last `RECENT_SECONDS`. With more than `SLOTS`, the nearest enemies go first: a player knows
-    where the teammates are (`mates`, P x A) and listens for the others."""
+    walker heard in the last `RECENT_SECONDS` times `memory` (one number or P: the players' habit `fire_memory`,
+    `mapgen.sim.habits`). With more than `SLOTS`, the nearest enemies go first: a player knows where the teammates are
+    (`mates`, P x A) and listens for the others."""
     time = np.asarray(buffers.time, np.float32)
-    known = np.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS
+    known = np.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS * np.asarray(memory, np.float32)[..., None]
     away = np.asarray(buffers.distance, np.float32)
     order = np.where(known, away + np.where(mates, 1e6, 0.0), np.inf)
     # Agents beyond the slots of a small team count as walkers nobody hears.

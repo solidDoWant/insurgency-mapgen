@@ -169,7 +169,7 @@ SCALE: Final = SPACING
 # Velocities reach the network in units of the run speed, view rates in units of `VIEW_RATE_SCALE`.
 VELOCITY_SCALE: Final = RUN_SPEED
 VIEW_RATE_SCALE: Final = 360.0
-FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
+FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + len(level0env.SKILL_RANGES) + 3 + 2 + 3 + 2
 # The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
 # gun (rounds, reloading, magazines, time to the next shot, whether the aim punch has settled).
 SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 5
@@ -878,6 +878,8 @@ def features(obs: Observation, senses: bool = False) -> Any:
         relative(obs.target_seen),
         angles,
         obs.knobs,
+        # The knobs that `obs.knobs` does not hold: the turn rate and the habits.
+        level0io.skill_features(obs.skill)[..., -len(level0env.SKILL_RANGES) :],
         _view_error(obs),
         obs.target_velocity / VELOCITY_SCALE,
         obs.view_rate / VIEW_RATE_SCALE,
@@ -1580,6 +1582,7 @@ class Trainer:
             # The movement stage's exam is the one that plays the ladder micro-maps.
             stage=LEVEL0_MOVEMENT.stage if c.stage == "movement" else LEVEL0_STAGE,
             batch=batch,
+            skill_ranges=level0env.SKILL_RANGES,
             episode_seconds=c.seconds,
             region_sources=self.sources,
             held_out=(

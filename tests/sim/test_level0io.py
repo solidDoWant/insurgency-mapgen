@@ -80,6 +80,8 @@ def _hook_input(state: level0env.Level0State, obs: Observation) -> Level0Input:
         # The hook takes the point after the next one from level 1's order (`Level0Hook._lookaheads`), which these
         # episodes do not have.
         lookahead=obs.lookahead,
+        fire_mode=obs.fire_mode,
+        skill=level0io.skill_input(learner, state.habits),
     )
 
 

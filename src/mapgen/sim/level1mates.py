@@ -43,7 +43,20 @@ class Callout(NamedTuple):
 class MatePlaces:
     """What every player of a batch believes of where its teammates are (R x reader x teammate)."""
 
-    def __init__(self, rounds: int, team: Any, seed: int, skills: TeamSkills, noise: PositionNoise | None) -> None:
+    def __init__(
+        self,
+        rounds: int,
+        team: Any,
+        seed: int,
+        skills: TeamSkills,
+        noise: PositionNoise | None,
+        *,
+        place_error: Any = 1.0,
+        map_period: Any = 1.0,
+        map_look: Any = 1.0,
+    ) -> None:
+        """The last three are the habits of each player (P, `mapgen.sim.habits`): factors on a place's error, on the
+        seconds between two looks at the map and on the seconds of a look."""
         team = np.asarray(team)
         count = team.size
         self.seed, self.skills, self.noise = seed, skills, noise
@@ -59,7 +72,12 @@ class MatePlaces:
         self.in_sight = np.zeros(shape, bool)
         # The tick each player's next look at the map begins, and the tick of the look under way (`NEVER` for none).
         phase = np.random.default_rng(np.random.SeedSequence([seed, LOOK_STREAM])).random((rounds, count))
-        self._next_look = np.rint(phase * skills.map_period / TICK).astype(np.int64)
+        self.place_error = np.broadcast_to(np.asarray(place_error, np.float64), (count,))
+        self._period = np.broadcast_to(skills.map_period * np.asarray(map_period, np.float64), (count,))
+        self._look_ticks = np.broadcast_to(np.rint(skills.map_look * np.asarray(map_look) / TICK), (count,)).astype(
+            np.int64
+        )
+        self._next_look = np.rint(phase * self._period / TICK).astype(np.int64)
         self._looking = np.full((rounds, count), NEVER, np.int64)
 
     def _write(self, who: Any, tick: int, *, place: Any, velocity: Any, error: Any) -> None:
@@ -88,7 +106,13 @@ class MatePlaces:
         if callout is not None:
             told = self.mates & callout.told[:, None, :]
             spoken = callout.velocity[:, None, :, :]
-            self._write(told, callout.tick, place=callout.place, velocity=spoken, error=self.skills.mark_noise)
+            self._write(
+                told,
+                callout.tick,
+                place=callout.place,
+                velocity=spoken,
+                error=self.skills.mark_noise * self.place_error,
+            )
         ready = self._look(tick, alive, np.asarray(sees_enemy, bool))
         if ready.any():
             read = pair & self.on_map & ready[:, :, None]
@@ -99,6 +123,7 @@ class MatePlaces:
             sd: Any = np.zeros(pair.shape)
             if self.noise is not None:
                 sd = self.noise.near + self.noise.per_range * np.linalg.norm(gap, axis=-1)
+                sd = sd * self.place_error[None, :, None]
             rng = np.random.default_rng(np.random.SeedSequence([self.seed, SEEN_STREAM, tick]))
             place = positions[:, None, :, :] + sd[..., None] * rng.standard_normal((*pair.shape, 3))
             moving = np.asarray(velocity, np.float32)[:, None, :, :]
@@ -112,9 +137,10 @@ class MatePlaces:
         self._looking = np.where(free, self._looking, NEVER)
         begins = free & (self._looking == NEVER) & (tick >= self._next_look)
         self._looking = np.where(begins, tick, self._looking)
-        ready = (self._looking != NEVER) & (tick - self._looking >= round(self.skills.map_look / TICK))
+        ready = (self._looking != NEVER) & (tick - self._looking >= self._look_ticks)
         self._looking = np.where(ready, NEVER, self._looking)
-        self._next_look = np.where(ready, tick + max(round(self.skills.map_period / TICK), 1), self._next_look)
+        period = np.maximum(np.rint(self._period / TICK).astype(np.int64), 1)
+        self._next_look = np.where(ready, tick + period, self._next_look)
         return ready
 
 
