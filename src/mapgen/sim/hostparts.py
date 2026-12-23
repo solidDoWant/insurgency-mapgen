@@ -232,7 +232,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             uploads=(
                 "level2env.Level2Env.observation",
                 "level2env._token_fields",
-                "soundreport.AllAreas.loudest",
                 "soundreport.SoundReports.delivered",
             ),
         ),
@@ -246,10 +245,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level2stage._Recorder.__call__",
                 "level2stage.commander_of",
             ),
-        ),
-        HostPart(
-            "outcomes and rewards of level 2",
-            reads=("level2env.Level2Env._scored",),
         ),
         HostPart(
             "the loop: inputs of a call, its ticks, its end",
@@ -290,7 +285,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             uploads=(
                 "level2env.Level2Env.observation",
                 "level2env._token_fields",
-                "soundreport.AllAreas.loudest",
                 "soundreport.SoundReports.delivered",
             ),
         ),
@@ -301,10 +295,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level2stage._Recorder.__call__",
                 "level2stage.commander_of",
             ),
-        ),
-        HostPart(
-            "outcomes and rewards of level 2",
-            reads=("level2env.Level2Env._scored",),
         ),
         HostPart(
             "a bot's action: orders, routes, guns, lights and pickups",

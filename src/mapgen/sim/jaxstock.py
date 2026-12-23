@@ -880,7 +880,7 @@ def _pick(places: Places, stage: Any, draw: Any) -> Any:
 
 def _goes_to(tables: StockTables, stage: Any, area: Any) -> Any:
     """Whether the defenders of the stage can go to each `area` (any shape)."""
-    at = jnp.clip(jnp.searchsorted(tables.reach, area), 0, tables.reach.shape[0] - 1)
+    at = jnp.clip(jnp.searchsorted(tables.reach, area, method="scan_unrolled"), 0, tables.reach.shape[0] - 1)
     return (tables.reach[at] == area) | (tables.zone_areas.areas[stage] == area[..., None]).any(axis=-1)
 
 
@@ -1699,7 +1699,7 @@ def _suppress(  # noqa: PLR0917 - the pieces of one call
 
 def _row(tables: StockTables, area: Any) -> Any:
     """The row of each area id in the tables."""
-    return jnp.clip(jnp.searchsorted(tables.ids, area), 0, tables.ids.shape[0] - 1)
+    return jnp.clip(jnp.searchsorted(tables.ids, area, method="scan_unrolled"), 0, tables.ids.shape[0] - 1)
 
 
 def _bit(packed: Any, row: Any, column: Any) -> Any:

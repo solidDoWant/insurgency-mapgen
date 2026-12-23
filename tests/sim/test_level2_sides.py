@@ -28,9 +28,11 @@ from mapgen.sim.level2env import (
     scripted_commander,
     start_time,
 )
+from mapgen.sim.level2memory import MEMBER_SCORES
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
+from tests.sim.level2_score import scores_of
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 BASE = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2)
@@ -141,20 +143,24 @@ def test_a_groups_credit_counts_only_its_own_members() -> None:
 def test_an_objective_credits_each_group_that_had_a_member_in_its_zone_once() -> None:
     env = Level2Env(_sim(), ATTACK, 3)
     env.set_orders(_orders_in_groups([0, 1, 1]))
-    state = env.batch.state
-    inside = int(np.flatnonzero(env._zones[0])[0])
-    outside = int(np.flatnonzero(~env._zones[0])[0])
-    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
+    zones = env.rules.zones()
+    inside = int(np.flatnonzero(zones[0])[0])
+    outside = int(np.flatnonzero(~zones[0])[0])
     # Attackers 1 and 2 (group 1) stand in the zone when the objective falls; attacker 0 does not.
-    env._before = (np.tile([outside, inside, inside, outside, outside, outside], (2, 1)), np.zeros(2, np.int32))
-    state["stages_done"][0] += 1
-    env._credit[:] = 0.0
-    env.score_outcomes(alive, done)
+    env.batch.state["area_index"][:] = [outside, inside, inside, outside, outside, outside]
+
+    def the_objective_falls(core: dict[str, Any], _: Any) -> None:
+        core["stages_done"][0] += 1
+        core["stage"][0] += 1
+
+    score = scores_of(env, the_objective_falls)
+    env._credit[:] = np.stack([score[f"score.{name}"] for name in MEMBER_SCORES])
     credit = env.group_credit()
     assert credit[0, 1] == pytest.approx(ATTACK.reward.objective)
     assert credit[0, 0] == 0.0
     assert (credit[1] == 0).all()
     assert (env.member_credit().objectives[0, 3:] == 0).all()
+    assert (score["score.stage_tick"] == [env.batch.tick + 1, 0]).all()
 
 
 def test_team_spirit_blends_the_team_reward_with_the_groups_own_credit() -> None:

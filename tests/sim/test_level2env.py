@@ -36,11 +36,13 @@ from mapgen.sim.level2env import (
     sample_episode,
     scripted_commander,
 )
+from mapgen.sim.level2memory import score_reward
 from mapgen.sim.level2policy import features, token_width
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_NONE, GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
+from tests.sim.level2_score import scores_of
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ONE = LEVEL2_STAGES[1]
@@ -280,23 +282,50 @@ def test_rewards_are_outcomes_and_zero_sum() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     env.tick()
     w = CONFIG.reward
-    state = env.batch.state
-    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
-    # Two defenders and one attacker die in round 0, and nothing happens in round 1.
-    env._reward[:] = 0.0
-    state["alive"][0, 3:5] = False
-    state["alive"][0, 0] = False
-    env.score_outcomes(alive, done)
-    assert env._reward[0, 0] == pytest.approx(w.life * (2 - 1))
-    assert env._reward[0, 1] == 0.0
-    assert (env._reward[1] == -env._reward[0]).all()
+
+    def two_defenders_and_an_attacker_die(core: dict[str, Any], _: Any) -> None:
+        core["alive"][0, 3:5] = False
+        core["alive"][0, 0] = False
+
+    reward = score_reward(scores_of(env, two_defenders_and_an_attacker_die), w)
+    assert reward[0] == pytest.approx(w.life * (2 - 1))
+    assert reward[1] == 0.0
+
+    def the_last_objective_falls(core: dict[str, Any], _: Any) -> None:
+        core["stages_done"][0] += 1
+
     # The last objective taken adds its term and the round won.
-    env._reward[:] = 0.0
-    env._objectives = int(done[0]) + 1
-    state["stages_done"][0] = env._objectives
-    env.score_outcomes(np.asarray(state["alive"]).copy(), done)
-    assert env._reward[0, 0] == pytest.approx(w.objective + w.win)
-    assert env._reward[0, 1] == 0.0
+    env.batch.state["stages_done"][:] = env._objectives - 1
+    reward = score_reward(scores_of(env, the_last_objective_falls), w)
+    assert reward[0] == pytest.approx(w.objective + w.win)
+    assert reward[1] == 0.0
+
+
+def test_the_sides_of_a_step_are_paid_the_opposite_and_the_score_counts_on() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    real = env.memory.after
+
+    def after(*args: Any, **kw: Any) -> Any:
+        owns = real(*args, **kw)
+        # An objective falls in every tick.
+        owns[env._memory]["score.objectives"] += 1
+        return owns
+
+    clear_loop_cache()
+    env.memory.after = after  # type: ignore[method-assign]
+    try:
+        for _ in range(2):
+            before = env._score()
+            reward = env.step()
+            now = env._score()
+            # The bots shoot each other in these seconds.
+            lives = [now[name] - before[name] for name in ("score.taken", "score.lost")]
+            paid = 10 * CONFIG.reward.objective + CONFIG.reward.life * (lives[0] - lives[1])
+            assert reward.attack == pytest.approx(paid)
+            assert (reward.defend == -reward.attack).all()
+    finally:
+        clear_loop_cache()
+    assert (np.asarray(env.batch.hook_state[env._memory]["score.objectives"]) == 20).all()
 
 
 def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
@@ -311,19 +340,21 @@ def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
 def test_an_objective_kept_through_its_counterattack_is_rewarded_unless_retaken() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     env.tick()
-    state = env.batch.state
-    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
-    counter = np.array([True, False])
-    env._reward[:] = 0.0
-    env.score_outcomes(alive, done, counter)
-    assert env._reward[0, 0] == pytest.approx(CONFIG.reward.kept)
-    assert env._reward[0, 1] == 0.0
-    assert (env._reward[1] == -env._reward[0]).all()
-    # The defenders retaking the objective ends the counterattack too, but it is not kept.
-    env._reward[:] = 0.0
-    env.batch.hook_state[env.batch.hooks.index(env.rules)]["outcome"][0] = 2
-    env.score_outcomes(alive, done, counter)
-    assert env._reward[0, 0] == 0.0
+    env.batch.state["counterattack"][0] = True
+
+    def the_counterattack_ends(core: dict[str, Any], _: Any) -> None:
+        core["counterattack"][0] = False
+
+    reward = score_reward(scores_of(env, the_counterattack_ends), CONFIG.reward)
+    assert reward[0] == pytest.approx(CONFIG.reward.kept)
+    assert reward[1] == 0.0
+
+    def the_defenders_retake_the_objective(core: dict[str, Any], rules: dict[str, Any]) -> None:
+        core["counterattack"][0] = False
+        rules["outcome"][0] = 2
+
+    # That ends the counterattack too, but the objective is not kept.
+    assert score_reward(scores_of(env, the_defenders_retake_the_objective), CONFIG.reward)[0] == 0.0
 
 
 def _pinned(**knobs: float) -> Level2Config:
