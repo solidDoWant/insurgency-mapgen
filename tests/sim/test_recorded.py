@@ -39,8 +39,8 @@ def test_a_comparison_plays_the_recording_and_not_the_default(monkeypatch: pytes
 
     before = played()
     assert before == pytest.approx(expected)
-    monkeypatch.setattr(jaxstock, "STOCK_SETTINGS", {n: (7.0, 8.0) for n in jaxstock.STOCK_SETTINGS})
-    monkeypatch.setattr(jaxstock, "PLUGIN_SETTINGS", {n: 9.0 for n in jaxstock.PLUGIN_SETTINGS})
+    monkeypatch.setattr(jaxstock, "STOCK_SETTINGS", dict.fromkeys(jaxstock.STOCK_SETTINGS, (7.0, 8.0)))
+    monkeypatch.setattr(jaxstock, "PLUGIN_SETTINGS", dict.fromkeys(jaxstock.PLUGIN_SETTINGS, 9.0))
     assert played() == before
 
 

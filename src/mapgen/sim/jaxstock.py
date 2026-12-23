@@ -640,13 +640,11 @@ class StockParams(NamedTuple):
     high: StockSettings
 
 
-def stock_params(
-    settings: SettingsChoice | tuple[tuple[str, float], ...] = "server", **values: float
-) -> StockParams:
-    """The settings of our servers, the game's defaults, (`plugin`) our servers with the respawn plugin's bot settings,
-    or (`drawn`) a draw for each round between the game's and the plugin's: training covers both, so that switching the
-    plugin's layer on needs no new training. `values` fixes single ones. A tuple of (name, value) for every
-    setting plays those: a recorded server's (`mapgen.sim.recorded`)."""
+def stock_params(settings: SettingsChoice | tuple[tuple[str, float], ...] = "server", **values: float) -> StockParams:
+    """The settings of our servers, the game's defaults, (`plugin`) our servers with the respawn plugin's bot
+    settings, or (`drawn`) a draw for each round between the game's and the plugin's: training covers both, so that
+    switching the plugin's layer on needs no new training. `values` fixes single ones. A tuple of (name, value) for
+    every setting plays those: a recorded server's (`mapgen.sim.recorded`)."""
     if not isinstance(settings, str):
         given = dict(settings)
         if set(given) != set(STOCK_SETTINGS):
