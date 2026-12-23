@@ -102,7 +102,7 @@ def build(shop: Shop) -> Catalogue:
         extras = guns.extras(g)
         for s in guns.sets(g, ROW_SLOTS):
             part = guns.part(s, ROW_SLOTS)
-            played, ammo = kit_table._played(pool, DrawnGun(name, part), 0)  # noqa: SLF001 -- the one definition
+            played, ammo = kit_table._played(pool, DrawnGun(name, part), 0)
             for extra in extras:
                 gun = with_extra(played, name, extra)
                 key = (name, repr(gun), ammo)
@@ -131,7 +131,7 @@ class Proof:
         self._vector: dict[tuple[str, tuple[str, ...]], np.ndarray[Any, Any]] = {}
 
     def played(self, name: str, upgrades: tuple[str, ...]) -> str:
-        gun, ammo = kit_table._played(self.guns.pool, DrawnGun(name, upgrades), 0)  # noqa: SLF001
+        gun, ammo = kit_table._played(self.guns.pool, DrawnGun(name, upgrades), 0)
         return repr((gun, ammo))
 
     def vector(self, name: str, upgrades: tuple[str, ...]) -> np.ndarray[Any, Any]:
@@ -153,7 +153,7 @@ class Proof:
             for k, v in sets.items():
                 if seen.setdefault(k, repr(v)) != repr(v):
                     return True
-            for k in weapon_stats._RATE_KEYS:  # noqa: SLF001
+            for k in weapon_stats._RATE_KEYS:
                 if float(own.get(k, 1.0)) != 1.0:
                     rates.setdefault(k, []).append(float(own[k]))
             # Sums of floats round by their order too.
@@ -161,7 +161,7 @@ class Proof:
                 if own.get(k):
                     rates.setdefault(f"sum.{k}", []).append(float(own[k]))
         for k, values in rates.items():
-            if len(values) > 2:  # noqa: PLR2004 -- two terms commute
+            if len(values) > 2:
                 fold = sum if k.startswith("sum.") else math.prod
                 if len({fold(p) for p in itertools.permutations(values)}) > 1:
                     return True

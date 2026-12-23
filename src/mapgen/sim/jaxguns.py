@@ -87,6 +87,7 @@ line meets, a teammate too.
 
 from __future__ import annotations
 
+import zlib
 from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
@@ -96,7 +97,7 @@ import numpy as np
 
 from mapgen.sim import fireperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import AUTO, BURST, DRAW_SECONDS, MODES, SEMI, TICK_RATE, Gun, takes_magazines_of
+from mapgen.sim.guns import AUTO, BURST, DRAW_SECONDS, MODES, SEMI, TICK_RATE, Gun
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
@@ -163,7 +164,9 @@ class GunTables(NamedTuple):
     # G x 2: each gun's melee reach and damage (0 for a firearm); None without a melee gun, so a batch of
     # firearms compiles the bullet path only.
     melee: Any = None
-    fits: Any = None  # G x G: whether the spares carried for the second gun load into the first
+    # G x 3: what `takes_spares` compares of two guns: the ammunition type (0: none), whether it loads round by round,
+    # and the magazine. A table of every pair would not fit the catalogue of chosen kits.
+    fits: Any = None
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -220,7 +223,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         has_semi=jnp.asarray([g.has_semi for g in guns]),
         next_draw_rate=floats("next_draw_rate"),
         previous_holster_rate=floats("previous_holster_rate"),
-        fits=jnp.asarray(_fits(guns, guns)),
+        fits=jnp.asarray([(_ammo_id(g.ammo), g.round_by_round, g.magazine or 0) for g in guns], jnp.int32),
         silenced=jnp.asarray([g.silenced for g in guns]),
         shot_db=jnp.asarray([fireperception.shot_level(g.silenced, g.shot_db) for g in guns], jnp.float32),
         tracer=jnp.asarray([g.tracer for g in guns], jnp.int32),
@@ -235,12 +238,17 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
     )
 
 
-def _fits(guns: Sequence[Gun], others: Sequence[Gun]) -> np.ndarray[Any, np.dtype[np.bool_]]:
-    """Whether each gun takes the magazines of each of `others`. A catalogue repeats guns: each pair is asked once."""
-    row = {g: i for i, g in enumerate(dict.fromkeys(guns))}
-    column = {g: i for i, g in enumerate(dict.fromkeys(others))}
-    table = np.asarray([[takes_magazines_of(g, other) for other in column] for g in row], bool)
-    return table[np.asarray([row[g] for g in guns], np.int64)][:, np.asarray([column[g] for g in others], np.int64)]
+def _ammo_id(name: str) -> int:
+    """An ammunition type as a number that no other type of a theater has; 0 for none."""
+    return 0 if not name else zlib.crc32(name.encode()) & 0x7FFFFFFF
+
+
+def takes_spares(fits: Any, gun: Any, other: Any) -> Any:
+    """`mapgen.sim.guns.takes_magazines_of` for the catalogue rows `gun` and `other`; `fits` is `GunTables.fits`."""
+    one, two = fits[gun], fits[other]
+    ammo, by_round, magazine = one[..., 0], one[..., 1], one[..., 2]
+    same = (ammo != 0) & (ammo == two[..., 0]) & (by_round == two[..., 1])
+    return same & ((by_round == 1) | (two[..., 2] <= magazine))
 
 
 def put_guns(catalogue: GunTables, guns: Sequence[Gun], rows: Sequence[int]) -> GunTables:
@@ -260,9 +268,7 @@ def put_guns(catalogue: GunTables, guns: Sequence[Gun], rows: Sequence[int]) -> 
             continue
         # Only a catalogue with a knife has a table for it.
         kept = np.zeros((len(guns), *value.shape[1:]), value.dtype) if old is None else np.array(old)
-        if name == "fits":
-            kept[at], kept[:, at] = _fits(changed, guns), _fits(guns, changed)
-        elif name == "start_mags":
+        if name == "start_mags":
             kept[at] = 0
             kept[at, : value.shape[1]] = np.asarray(value)
         else:
@@ -874,4 +880,5 @@ __all__ = [
     "swing_lands",
     "switch_guns",
     "switch_seconds",
+    "takes_spares",
 ]

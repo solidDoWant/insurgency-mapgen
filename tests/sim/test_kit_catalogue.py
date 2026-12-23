@@ -5,6 +5,8 @@ This file checks a few thousand sets drawn from all of them; `test_kit_catalogue
 
 import random
 
+import pytest
+
 from mapgen.sim import kit_catalogue, kit_items
 
 SAMPLE = 3000
@@ -27,12 +29,12 @@ def test_the_catalogue_has_a_row_for_each_set() -> None:
     for g, name in enumerate(guns.names):
         for s in guns.sets(g, kit_catalogue.ROW_SLOTS):
             for extra in guns.extras(g):
-                gun, ammo, drawn = catalogue.rows[catalogue.at[name, guns.part(s, kit_catalogue.ROW_SLOTS), extra]]
+                _, _, drawn = catalogue.rows[catalogue.at[name, guns.part(s, kit_catalogue.ROW_SLOTS), extra]]
                 assert drawn.weapon == name
     assert catalogue.theater == kit_catalogue.theater_hash(shop.pool)
 
 
-def test_a_slot_left_out_of_the_row_is_found(monkeypatch) -> None:
+def test_a_slot_left_out_of_the_row_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
     """Planted fault: without the barrel in the row, a set with a barrel no longer splits."""
     monkeypatch.setattr(kit_catalogue, "ROW_SLOTS", ("aesthetic", "stock", "magazine", "ammo", "siderail"))
     proof = kit_catalogue.Proof(kit_items.live())

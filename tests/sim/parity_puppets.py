@@ -13,7 +13,6 @@ from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
-import jax.scipy.linalg
 import numpy as np
 import pytest
 
@@ -358,11 +357,9 @@ def level1(water: float = 0.0) -> Puppets:
         t._replace(start_mags=jnp.pad(t.start_mags, ((0, 0), (0, slots - t.start_mags.shape[1]))))
         for t in (first, custom)
     ]
-    # Whether one gun's spares load into another is a square of all guns: none of one table loads a gun of the other.
-    fits = jax.scipy.linalg.block_diag(*(t.fits for t in padded)).astype(jnp.bool_)
-    padded = [t._replace(fits=None) for t in padded]
+    # No gun of one table takes the spares of a gun of the other: the second one's ammunition types are negated.
+    padded[1] = padded[1]._replace(fits=padded[1].fits.at[:, 0].multiply(-1))
     tables = GunTables(*(None if a is None else jnp.concatenate([a, b]) for a, b in zip(*padded, strict=True)))
-    tables = tables._replace(fits=fits)
     engagement._guns = tables
     held = world._held_guns(env)
     kit = np.asarray(held["gun_kit"]).copy()
