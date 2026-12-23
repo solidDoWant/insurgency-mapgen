@@ -59,8 +59,7 @@ HEADS, TRAINING = "level 1 only", "level 0 only"
 GATE_CONFIG: Final = Path(__file__).parents[2] / "trainer" / "config.yaml"
 SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 # (field, value, the side that has it): the issue that settles it.
-ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
-}
+ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {}
 # What both sides miss: no head orders it and no stage practises it. (field, value): the issue.
 NEITHER: Final = {("has_pickup", True): "#3957"}
 SLOTS, ROWS = level1heads.SLOTS, 16
