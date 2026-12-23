@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import ledger, level1env
+from mapgen.sim import ledger, level1memory, level1recall
 from mapgen.sim.constants import TICK
 from mapgen.sim.healthbit import HURT, UNHURT
 from mapgen.sim.jaxsightmemory import NEVER
@@ -357,8 +357,13 @@ def test_a_mark_reaches_only_teammates_within_950_units() -> None:
 
 def test_a_mark_fills_the_enemy_slot_of_a_teammate(monkeypatch: pytest.MonkeyPatch) -> None:
     # The learners of this map stand up to its whole length apart, and the range has a test of its own.
-    monkeypatch.setattr(level1env, "MARK_RANGE", 1e6)
+    monkeypatch.setattr(level1memory, "MARK_RANGE", 1e6)
     skills = TeamSkills(callout_chance=0.0, callout_delay=0.0, callout_jitter=0.0, mark_chance=1.0)
-    filled, _, ages = _slot_filled_after(skills)
+    # The range is compiled in: neither an older program may play here, nor this one later.
+    level1recall.record.clear_cache()
+    try:
+        filled, _, ages = _slot_filled_after(skills)
+    finally:
+        level1recall.record.clear_cache()
     assert (filled == 0).all()
     assert ages == pytest.approx([0.0] * len(ages))

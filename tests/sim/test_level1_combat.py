@@ -95,6 +95,9 @@ def _after_play(
     full strength."""
     env, state, hooks = _played(seed, noise is not None)
     env = copy.copy(env)
+    # What the env worked out from its own noise and light does not hold for this one.
+    for name in ("_recall_rules", "_recall_tables", "_look_rules", "_area_light", "_miss_dark"):
+        env.__dict__.pop(name, None)
     env.batch = copy.copy(env.batch)
     env.batch.state = DeviceState(copy.deepcopy(state))
     env.batch.hook_state = [DeviceState(copy.deepcopy(own)) for own in hooks]

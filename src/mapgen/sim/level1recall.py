@@ -225,8 +225,8 @@ def recall(
     worn: Any,
 ) -> dict[str, Any]:
     """Everything the players of `team` (`seats`) recall now, rounds first. `core` holds `CORE_KEYS` of the core
-    state, `sight` the sight memory's `last_tick` and `last_position`, `errors` (R x P x E x 3) the slow errors of the places and
-    `worn` (R x A) the armour class of each agent, or None when it is not read."""
+    state, `sight` the sight memory's `last_tick` and `last_position`, `errors` (R x P x E x 3) the slow errors
+    of the places and `worn` (R x A) the armour class of each agent, or None when it is not read."""
 
     def one(m: Any, c: Any, s: Any, e: Any, armour: Any) -> dict[str, Any]:
         found = _enemies(rules, tables, seats, m, core=c, sight=s, errors=e, now=at.now)
