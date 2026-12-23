@@ -863,6 +863,7 @@ class Level2Environment:
 
     def start(self, checkpoint: bytes | None) -> _State:
         play = hostparts.LEVEL2_LEARNED if self.env.learned_below else hostparts.LEVEL2
+        play = hostparts.LEVEL2_SCRIPTED if self._whole else play
         print(*hostparts.host_lines(play), sep="\n", flush=True)
         params = self._init()
         if checkpoint is not None:

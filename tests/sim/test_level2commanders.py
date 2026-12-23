@@ -1,16 +1,21 @@
-"""A whole play of level 2 in one call gives what the play second by second gives."""
+"""A whole play of level 2 in one call gives what the play second by second gives, and a training rollout in one call
+the rows that the rollout through the host gives."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
+import pytest
 
 from mapgen.sim import level2env, level2stage
 from mapgen.sim.level2commanders import play_whole
 from mapgen.sim.level2memory import MEMBER_SCORES, ROUND_SCORES
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.sidebyside import play_alone
+from tests.sim.test_level2stage import _config
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ROUNDS = 2
@@ -59,3 +64,34 @@ def test_a_play_in_one_call_is_the_play_by_seconds() -> None:
     assert sorted(old) == sorted(new)
     differ = [name for name in old if old[name].tobytes() != new[name].tobytes()]
     assert not differ, {name: int((old[name] != new[name]).sum()) for name in differ}
+
+
+# What is worked out in 64 bits through the host and in 32 on the device: the largest difference that is allowed.
+ROUNDED = {"advantage": 1e-5, "target": 1e-5, "logp": 1e-4, "value": 1e-5}
+
+
+@pytest.mark.parametrize("mid_round", [False, True], ids=["from the start", "from the middle"])
+def test_a_rollout_in_one_call_gives_the_rows_of_the_rollout_through_the_host(
+    mid_round: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(level2stage, "MID_SHARE", 1.0 if mid_round else 0.0)
+    config = _config(tmp_path, level2={"choose_kits": False}).model_copy(update={"level2_seconds": 12.0})
+    stage = level2stage.Level2Environment(config, tmp_path / "run", len(level2stage.LEVEL2) - 1)
+    state = stage.start(None)
+    differ: dict[str, float] = {}
+    for episode in range(2):  # the learner attacks in the first and defends in the second
+        new, outcomes = play_alone(stage._rollout(state, 0, episode, 0.4))
+        with monkeypatch.context() as patch:
+            patch.setattr(level2stage.Level2Environment, "_whole", False)
+            old, expected = play_alone(stage._rollout(state, 0, episode, 0.4))
+        assert new is not None
+        assert old is not None
+        assert sorted(new) == sorted(old)
+        for name, value in jax.device_get(new).items():
+            was = old[name]
+            assert value.shape == was.shape, name
+            if value.tobytes() != was.astype(value.dtype).tobytes():
+                differ[f"{episode}.{name}"] = float(np.abs(value.astype(np.float64) - was.astype(np.float64)).max())
+        assert outcomes == pytest.approx(expected, abs=1e-6)
+    print("DIFFER", differ)
+    assert not [n for n, size in differ.items() if not size <= ROUNDED.get(n.split(".")[1], 0.0)], differ

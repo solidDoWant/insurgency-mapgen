@@ -14,8 +14,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import explosives, jaxbatch, level1trainer, level2stage
-from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL2, LEVEL2_LEARNED
+from mapgen.sim import explosives, jaxbatch, level1trainer, level2commanders, level2stage
+from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL2, LEVEL2_LEARNED, LEVEL2_SCRIPTED
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig
 from mapgen.sim.trainer import TrainConfig, read_config
@@ -125,29 +125,42 @@ def _level1(_root: Path) -> Seen:
     )
 
 
-def _level2_run(config: TrainConfig, root: Path, index: int) -> Seen:
+def _level2_run(config: TrainConfig, root: Path, index: int, *, whole: bool = False) -> Seen:
     stage = level2stage.Level2Environment(config, root / "run", index)
     start = stage.start(None)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level2stage, "MID_SHARE", 0.0)  # every play is a fresh round
+        # A rollout that is one call is watched from the call on, and its advantages are worked out inside.
+        play = (level2commanders, "_play_compiled") if whole else (level2stage, "_play")
+        ends = (level2stage, "_once_per_play") if whole else (level2stage, "advantages")
         return _watched(
             lambda: stage.step(start, 0),
-            [(level2stage, "_play"), (level2stage, "_one_batch")],
+            [play, (level2stage, "_one_batch")],
             # Plays that go side by side take turns: the next one is built while the one before it is watched. A play
             # starts by looking up its maps, and is watched again from its first decision.
             [
-                (level2stage, "advantages"),
+                ends,
+                (level2stage.Level2Environment, "_training_log"),
                 (level2stage.Level2Environment, "_log"),
                 (level2stage.Level2Environment, "maps"),
             ],
         )
 
 
-def _level2(root: Path) -> Seen:
+def _level2(root: Path, *, kit_choice: bool = True) -> Seen:
     """Two episodes, one for each side, and one PPO step of the last stage of the shipped configuration."""
     small = _config(root).model_dump(include=SMALL)
     config = read_config(TRAINER / "level2.yaml").model_copy(update={**small, "level2_seconds": 4.0})
-    return _level2_run(config.model_copy(update={"rollout_episodes": 2}), root, len(level2stage.LEVEL2) - 1)
+    update: dict[str, Any] = {"rollout_episodes": 2}
+    if not kit_choice:
+        update["level2"] = {**config.level2, "choose_kits": False}
+    last = len(level2stage.LEVEL2) - 1
+    return _level2_run(config.model_copy(update=update), root, last, whole=not kit_choice)
+
+
+def _level2_scripted(root: Path) -> Seen:
+    """`_level2` without the kit choice, over the scripted skills."""
+    return _level2(root, kit_choice=False)
 
 
 def _level2_learned(root: Path) -> Seen:
@@ -157,7 +170,12 @@ def _level2_learned(root: Path) -> Seen:
     return _level2_run(config, root, 0)
 
 
-PLAYS = {LEVEL1: _level1, LEVEL2: _level2, LEVEL2_LEARNED: _level2_learned}
+PLAYS = {
+    LEVEL1: _level1,
+    LEVEL2: _level2,
+    LEVEL2_SCRIPTED: _level2_scripted,
+    LEVEL2_LEARNED: _level2_learned,
+}
 _done: dict[str, Seen] = {}
 
 
@@ -174,17 +192,25 @@ def _listed(play: str) -> Seen:
     return frozenset({(f, READ) for p in parts for f in p.reads} | {(f, UPLOAD) for p in parts for f in p.uploads})
 
 
-EACH_PLAY = pytest.mark.parametrize("play", [pytest.param(p, marks=pytest.mark.xdist_group(p)) for p in PLAYS])
+def _each_play(*, copies_nothing: bool = False) -> pytest.MarkDecorator:
+    """One case for each play; with `copies_nothing`, expected to fail while the play's list is not empty."""
+    listed = pytest.mark.xfail(strict=True, raises=AssertionError, reason="hostparts.HOST_PARTS lists what is copied")
+    return pytest.mark.parametrize(
+        "play",
+        [
+            pytest.param(p, marks=[pytest.mark.xdist_group(p), *([listed] if copies_nothing and HOST_PARTS[p] else [])])
+            for p in PLAYS
+        ],
+    )
 
 
-@EACH_PLAY
+@_each_play()
 def test_the_list_names_what_a_play_and_its_training_copy(play: str, tmp_path_factory: pytest.TempPathFactory) -> None:
     seen, listed = _seen(play, tmp_path_factory), _listed(play)
     wrong = {"copied, and not in the list": sorted(seen - listed), "no longer copied": sorted(listed - seen)}
     assert not any(wrong.values()), wrong
 
 
-@EACH_PLAY
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="hostparts.HOST_PARTS lists what is still copied")
+@_each_play(copies_nothing=True)
 def test_a_play_and_its_training_copy_nothing(play: str, tmp_path_factory: pytest.TempPathFactory) -> None:
     assert not _seen(play, tmp_path_factory)

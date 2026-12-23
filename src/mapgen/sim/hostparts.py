@@ -22,9 +22,11 @@ class HostPart:
 
 LEVEL1: Final = "level 1"
 LEVEL2: Final = "level 2"
+LEVEL2_SCRIPTED: Final = "level 2 without kit choice"
 LEVEL2_LEARNED: Final = "level 2 over a learned level 1"
 
 HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
+    LEVEL2_SCRIPTED: (),
     LEVEL1: (
         HostPart(
             "the training step",
