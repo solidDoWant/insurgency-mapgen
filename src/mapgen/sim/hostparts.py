@@ -256,11 +256,12 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             reads=(
                 "jaxbatch.JaxBatch._loop_key",
                 "jaxbatch.JaxBatch.finished",
-                "jaxbatch.JaxBatch.frames",
+                "jaxbatch.FramesTogether.frames",
             ),
             uploads=(
                 "jaxbatch.JaxBatch._kept_fn",
-                "jaxbatch.JaxBatch.frames",
+                "jaxbatch.FramesTogether.frames",
+                "jaxbatch._patched_tree",
             ),
         ),
     ),

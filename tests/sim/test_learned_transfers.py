@@ -132,7 +132,13 @@ def _level2_run(config: TrainConfig, root: Path, index: int) -> Seen:
         return _watched(
             lambda: stage.step(start, 0),
             [(level2stage, "_play"), (level2stage, "_one_batch")],
-            [(level2stage, "advantages"), (level2stage.Level2Environment, "_log")],
+            # Plays that go side by side take turns: the next one is built while the one before it is watched. A play
+            # starts by looking up its maps, and is watched again from its first decision.
+            [
+                (level2stage, "advantages"),
+                (level2stage.Level2Environment, "_log"),
+                (level2stage.Level2Environment, "maps"),
+            ],
         )
 
 
