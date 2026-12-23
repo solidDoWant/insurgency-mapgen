@@ -904,6 +904,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_from_the_side": (_shot_from_the_side, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
+    # Played in the daily test_parity_puppets.py: it needs the world of all puppets, which nothing else here builds.
     "blind_fire": (_blind_fire, 0.0),
     "burst_fire": (_burst, 0.0),
     "semi_only_fire": (_semi_only, 0.0),
@@ -1033,6 +1034,8 @@ GAIT_RULES = (
     "prone_fire_distance",
     "low_ceiling_distance",
 )
+# They are walks too, over the same compiled programs as `GAIT_RULES`.
+WALK_RULES = ("reload_distance", "reload_in_sprint_distance", "hit_slowdown_distance")
 RECOIL_RULES = (
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
@@ -1126,6 +1129,7 @@ MAP_RULES = (
 )
 PUPPET_RULES = (
     *GUN_RULES,
+    "blind_fire",
     "spawn_rack_wait",
     "recoil_view_climb",
     "recoil_crouched",
@@ -1187,7 +1191,7 @@ OTHER_FILES: dict[str, tuple[str, ...]] = {
     "test_breakage.py": ("window_walk", "sight_board", "shot_damage_through_pane"),
     "test_window_throw.py": ("window_throw",),
     "test_parity_squads.py": SQUAD_RULES,
-    "test_parity_gaits.py": (*GAIT_RULES, *ROUND_RULES),
+    "test_parity_gaits.py": (*GAIT_RULES, *WALK_RULES, *ROUND_RULES),
     "test_parity_moves.py": (*MOVE_RULES, *MAP_RULES),
     "test_parity_pickup.py": PICKUP_RULES,
     "test_parity_puppets.py": PUPPET_RULES,

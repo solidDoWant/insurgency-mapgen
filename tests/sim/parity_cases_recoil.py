@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -18,13 +17,6 @@ BURST: Final = 8  # steps with the trigger held
 WATCHED: Final = 30  # steps after it
 # The kick of the last round has turned the view by then.
 SETTLED: Final = BURST + 3
-
-
-def _fires_first(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-    """A level 0 that holds the trigger for as many steps as its carry says, and never turns."""
-    held, _ = world._hold_trigger(params, carry, own, order)
-    # An aim of the order would turn the view.
-    return held._replace(fire=carry > 0, aim_at=jnp.int32(-1), has_aim_point=jnp.bool_(False)), carry - 1
 
 
 def _pitches_level0() -> list[float]:
@@ -47,8 +39,9 @@ def _pitches_level0() -> list[float]:
 
 def _pitches_level1() -> list[float]:
     source = world.yard(sees=True)
-    level0 = functools.partial(_fires_first)
-    env = world.level1_env(source, world.FLOOR_START, level0, carry=np.int32(BURST), ahead=True)
+    # An aim of the order would turn the view.
+    does = world.habits(trigger=BURST, blind=True)
+    env = world.level1_env(source, world.FLOOR_START, world.owns_view, carry=does, ahead=True)
     world._even_recoil(env)
     world._ready_guns(env)
     stay = world.move_to_area(env, world.nearest_area(source, world.FLOOR_START))

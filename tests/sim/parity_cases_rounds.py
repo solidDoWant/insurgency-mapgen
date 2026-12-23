@@ -119,7 +119,10 @@ def sprinkler(level: str) -> float:
         column[:, 0, 0] = value
         state[name] = column
     state["sprinkler_from"] = np.full_like(np.asarray(state["sprinkler_from"]), -1)
-    state["sprinkler_hits"] = np.zeros_like(np.asarray(state["sprinkler_hits"])) + np.asarray(HITS[level])[:, None]
+    # In the type that the world has: another one makes the step a second program.
+    hits = np.empty_like(np.asarray(state["sprinkler_hits"]))
+    hits[:] = np.asarray(HITS[level])[:, None]
+    state["sprinkler_hits"] = hits
     if level == "level2":
         from mapgen.sim.level2env import no_orders  # noqa: PLC0415
 

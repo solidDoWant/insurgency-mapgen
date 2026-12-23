@@ -103,6 +103,87 @@ class Gait(NamedTuple):
         }
 
 
+class Habits(NamedTuple):
+    """What a bot that `follows` its order, or `owns_view` too, does beside it. This is the carry of its level 0, so it
+    is data of the compiled tick and no constant: worlds of one shape whose bots have other habits share one program.
+    Build it with `habits`."""
+
+    gait: Gait  # how it walks, when `gaited`
+    gaited: Any
+    trigger: Any  # for how many more steps it holds the trigger, and never reloads; -1: as the order says
+    stance: Any  # 0 stands, 1 crouches, 2 lies; -1: as the order says
+    sights: Any  # it asks for its sights, in a world that has them
+    levels: Any  # it turns its pitch back to 0, when it `owns_view`; else it asks for no turn
+    blind: Any  # it aims at nothing: a bot holds its view still while it reacts to a new target
+    highest: Any  # the most degrees that the view it was given pointed up, and down
+    lowest: Any
+
+
+# A trigger held for longer than any case plays.
+HELD = 1_000_000
+
+
+def habits(
+    *,
+    gait: Gait | None = None,
+    trigger: int = -1,
+    stance: int = -1,
+    sights: bool = False,
+    levels: bool = False,
+    blind: bool = False,
+) -> Habits:
+    walk = Gait(RUN_SPEED) if gait is None else gait
+    leaves: list[Any] = [np.asarray(v, np.bool_ if isinstance(v, bool) else np.float32) for v in walk]
+    return Habits(
+        Gait(*leaves),
+        np.bool_(gait is not None),
+        np.int32(trigger),
+        np.int32(stance),
+        np.bool_(sights or walk.sights),
+        np.bool_(levels),
+        np.bool_(blind),
+        np.float32(-90.0),
+        np.float32(-90.0),
+    )
+
+
+def follows(params: Any, carry: Habits, own: Any, order: Any) -> tuple[Any, Any]:
+    """A level 0 that does what its order says, but for its `Habits`, and leaves its view to the motor."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params
+    intents = to_intents(order)
+    changes: dict[str, Any] = {}
+
+    def put(on: Any, **fields: Any) -> None:
+        for name, value in fields.items():
+            # A field that the order does not have asks for nothing.
+            old = changes.get(name, getattr(intents, name))
+            changes[name] = jnp.where(on, value, False if old is None else old)
+
+    # The clock reads one step at the first intent, and the bot gets its order to walk one step after that.
+    put(carry.gaited, **carry.gait._replace(sights=False).fields(own.now - 2 * TICK))
+    # Level 1's order asks for a reload where level 0's does not, and a gun that reloads fires nothing.
+    put(carry.trigger >= 0, fire=carry.trigger > 0, reload=False)
+    put(carry.stance >= 0, crouch=carry.stance == 1, prone=carry.stance == 2)
+    put(carry.blind, aim_at=jnp.int32(-1), has_aim_point=False)
+    if intents.sights is not None:
+        put(carry.sights, sights=True)
+    return intents._replace(**changes), carry._replace(
+        trigger=jnp.where(carry.trigger > 0, carry.trigger - 1, carry.trigger),
+        highest=jnp.maximum(carry.highest, own.view[1]),
+        lowest=jnp.maximum(carry.lowest, -own.view[1]),
+    )
+
+
+def owns_view(params: Any, carry: Habits, own: Any, order: Any) -> tuple[Any, Any]:
+    """`follows` for a bot that turns its view itself. Whether it does is part of the program: a motor without a turn
+    to make turns the view by its own rule."""
+    intents, after = follows(params, carry, own, order)
+    turn = jnp.stack([jnp.float32(0.0), jnp.where(carry.levels, -own.view[1], 0.0)])
+    return intents._replace(view_change=turn), after
+
+
 # Long enough for a slide. The yard has no room to run it.
 SPRINTED = 1.5
 
@@ -487,14 +568,7 @@ GUN_NO_ERROR = {
 def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int, gait: Gait) -> Trace:
     """`run_level1` for a learner whose level 0 walks by `gait`. The step before the walk, in
     which the bot has no order yet, is left out."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def walk(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params
-        # The clock reads one step at the first intent, and the bot gets its order to walk one step after that.
-        return to_intents(order)._replace(**gait.fields(own.now - 2 * TICK)), carry
-
-    env = level1_env(source, start, walk, sights=gait.sights)
+    env = level1_env(source, start, follows, carry=habits(gait=gait), sights=gait.sights)
     if gait.sights:
         # The rack of a fresh gun keeps its sights down, and level 0's walk starts after it.
         _ready_guns(env)
@@ -982,11 +1056,19 @@ def _held_guns(env: Level1Env) -> dict[str, Any]:
     return next(s for s in env.batch.hook_state if "gun_clip" in s)
 
 
+def _hold(env: Level1Env, gun: Gun) -> Any:
+    """Make `gun` the gun of both bots of a level-1 world, and give its tables. They have a place for as many spare
+    magazines as those of the world's own guns, so worlds with other guns share one program."""
+    engagement, tables = level1_engagement(env), gun_tables([gun, gun])
+    spare = engagement._guns.start_mags.shape[1] - tables.start_mags.shape[1]
+    assert spare >= 0, "the gun has more spare magazines than the world has places"
+    engagement._guns = tables._replace(start_mags=jnp.pad(tables.start_mags, ((0, 0), (0, spare))))
+    return engagement._guns
+
+
 def _give_gun(env: Level1Env, gun: Gun) -> dict[str, Any]:
     """Puts `gun` in the hands of both bots of a level-1 world, and gives the engagement's state of their guns."""
-    engagement = level1_engagement(env)
-    tables = gun_tables([gun, gun])
-    engagement._guns = tables
+    tables = _hold(env, gun)
     held = _held_guns(env)
     for name, value in gun_state([gun, gun], tables, 1).items():
         if "gun_" + name in held or name in ("queue", "held"):
@@ -1070,8 +1152,8 @@ def _hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, A
 
 
 def _even_recoil(env: Level1Env) -> Any:
-    """The level 0 hook of `env`, its learner's recoil made even. The recoil table is a constant of the compiled tick,
-    which envs over one level 0 can share, so `env` needs a level 0 of its own."""
+    """The level 0 hook of `env`, its learner's recoil made even. The recoil table is an input of the compiled tick, as
+    every device array of a hook is, so envs with other tables can share that tick."""
     hook = env._level0_hook
     assert hook is not None
     hook.recoil_tables = _even(hook.recoil_tables)
@@ -1120,28 +1202,19 @@ def corrected_level0(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     return np.asarray(off)
 
 
-def _hold_and_correct(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    del params
-    turn = jnp.stack([jnp.float32(0.0), -own.view[1]])
-    # No reload: an order asks for one when no enemy is in sight, and level 0's own case never does.
-    # No aim either: a bot holds its view still while it reacts to a new target, and its rounds leave meanwhile.
-    own_view = {"aim_at": jnp.int32(-1), "has_aim_point": jnp.bool_(False), "view_change": turn}
-    return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), **own_view), carry
-
-
 def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     """`corrected_level0` in level 1's world."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, functools.partial(_hold_and_correct), ahead=True)
+    # No reload: an order asks for one when no enemy is in sight, and level 0's own case never does. No aim either: the
+    # rounds of a bot that reacts to a new target leave while it holds its view still.
+    does = habits(trigger=HELD, levels=True, blind=True)
+    env = level1_env(source, FLOOR_START, owns_view, carry=does, ahead=True)
     hook = _even_recoil(env)
     hook.recoil_tables = hook.recoil_tables._replace(
         cycle=jnp.full_like(hook.recoil_tables.cycle, CORRECTED_CYCLES[ticks])
     )
     gun = _slow_gun(ticks)
-    tables = gun_tables([gun, gun])
-    level1_engagement(env)._guns = tables
+    tables = _hold(env, gun)
     held = _held_guns(env)
     # The guns start ready, as the learner's of level 0 does here.
     ready = {"wait": np.zeros((1, 2), np.float32), "racked": np.ones((1, 2), bool)}
@@ -1173,18 +1246,16 @@ def watch_view(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]
     return to_intents(order)._replace(view_change=jnp.zeros(2, jnp.float32)), jnp.maximum(carry, own.view[1])
 
 
-def watch_view_down(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-    """`watch_view` with the most degrees that the view it saw pointed down."""
-    intents, _ = watch_view(params, carry, own, order)
-    return intents, jnp.maximum(carry, -own.view[1])
-
-
 def highest_view(env: Level1Env) -> float:
-    """The highest pitch that the learner of `env`, a `watch_view`, has seen. For
-    `watch_view_down` it is the lowest, negated."""
+    """The highest pitch that the learner of `env`, a `watch_view`, has seen."""
+    return float(_carry_of(env)[0, 0])
+
+
+def _carry_of(env: Level1Env) -> Any:
+    """What the level 0 of each learner of `env` carries now (rounds x learners)."""
     hook, own = env._level0_hook, env.batch.hook_state[0]
     assert hook is not None
-    return float(jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])["carry"].net[0, 0])
+    return jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])["carry"].net
 
 
 def landing_view_level0(start: Point, goal: Point, ticks: int) -> float:
@@ -1210,19 +1281,19 @@ def landing_view_level0(start: Point, goal: Point, ticks: int) -> float:
 
 def landing_view_level1(start: Point, goal: Point, ticks: int) -> float:
     """The same for a learner of level 1's world: the lowest pitch its level 0 is given, its aim being level."""
-    env = level1_env(yard(), start, watch_view_down, carry=NO_VIEW_SEEN)
+    env = level1_env(yard(), start, owns_view, carry=habits())
     goto = move_to_area(env, nearest_area(yard(), goal))
     for _ in range(ticks):
         env.step(goto)
     assert float(np.asarray(env.batch.state["view"])[0, 0, 1]) == 0.0
-    return highest_view(env)
+    return float(_carry_of(env).lowest[0, 0])
 
 
 def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     """The degrees that the view of a learner in level 1's world climbs for each round it fires, over `ticks` steps of
     holding the trigger at an enemy it sees (made unkillable, so the trigger stays held) and asking for no turn."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, _hold_trigger, ahead=True)
+    env = level1_env(source, FLOOR_START, owns_view, carry=habits(trigger=HELD), ahead=True)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     start, fired = 0.0, 0
     for k in range(ticks + 1):
@@ -1253,16 +1324,10 @@ def _empty_bars(env: Any) -> None:
     state.update(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True))
 
 
-def _in_stance(stance: str) -> Any:
-    """The level 0 policy that holds the trigger and a stance (`sights`: standing with its sights up) and asks for no
+def _in_stance(stance: str) -> Habits:
+    """The habits of a bot that holds the trigger and a stance (`sights`: standing with its sights up) and asks for no
     turn."""
-
-    def policy(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        intents, carry = _hold_trigger(params, carry, own, order)
-        intents = intents._replace(crouch=jnp.bool_(stance == "crouch"), prone=jnp.bool_(stance == "prone"))
-        return intents._replace(sights=jnp.bool_(True)) if stance == "sights" else intents, carry
-
-    return policy
+    return habits(trigger=HELD, stance={"crouch": 1, "prone": 2}.get(stance, 0), sights=stance == "sights")
 
 
 # A weapon and its upgrades.
@@ -1349,7 +1414,8 @@ def views_level1(stance: str, fitted: Fitted | None = None) -> np.ndarray:
         env = level1_env(
             source,
             FLOOR_START,
-            _in_stance(stance),
+            owns_view,
+            carry=_in_stance(stance),
             sights=stance == "sights",
             drawn_kits=fitted is not None,
             ahead=True,
@@ -1964,13 +2030,6 @@ def face_the_enemy(env: Level1Env, hook: Any, slot: int) -> None:
     env.batch.hook_state[slot].update(dict(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True)))
 
 
-def _hold_trigger_without_aim(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-    """`_hold_trigger` that names no target: the rounds of a bot that aims at one carry its aim error, and then a miss
-    says nothing about recoil."""
-    intents, carry = _hold_trigger(params, carry, own, order)
-    return intents._replace(aim_at=jnp.int32(-1), has_aim_point=jnp.bool_(False)), carry
-
-
 def hold_level1(
     ticks: int = CLIMB_TICKS, respawn: bool = False, punch_share: float | None = None, kick: float = 1.0
 ) -> Held:
@@ -1979,11 +2038,9 @@ def hold_level1(
     `respawn`, the learner then comes back to life and plays one more step. `punch_share` sets the share of each kick
     that becomes aim punch, and `kick` scales the kick."""
     source = yard(sees=True)
-    # The recoil table is a constant of the compiled tick, and envs over one level 0 can share that tick. So a run with
-    # a changed table gets a level 0 of its own.
-    changed = punch_share is not None or kick != 1.0
-    level0 = functools.partial(_hold_trigger_without_aim) if changed else _hold_trigger_without_aim
-    env = level1_env(source, FLOOR_START, level0)
+    # It names no target: the rounds of a bot that aims at one carry its aim error, and then a miss says nothing about
+    # recoil.
+    env = level1_env(source, FLOOR_START, owns_view, carry=habits(trigger=HELD, blind=True))
     hook: Any = env._level0_hook
     table = hook.recoil_tables
     hook.recoil_tables = table._replace(

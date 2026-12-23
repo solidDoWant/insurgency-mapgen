@@ -31,7 +31,8 @@ def level_2_plays_other_rules() -> Iterator[None]:
             if isinstance(hook, JaxExplosives):
                 hook._damage = hook._damage * 1.02
             if isinstance(hook, jaxresupply.JaxResupply):
-                hook._delay_ticks = hook._delay_ticks - 10
+                # The delay's base and maximum.
+                hook._times = hook._times.at[:2].add(-1.0)
         return env
 
     real = cases.play("level2")
