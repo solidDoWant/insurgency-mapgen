@@ -1959,7 +1959,7 @@ def _cover_map() -> SimMap:
             i,
             (x, 0.0, 0.0),
             0,
-            tuple((x + a * half[i], b * 40.0, 0.0) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))),
+            ((x - half[i], -40, 0), (x + half[i], -40, 0), (x + half[i], 40, 0), (x - half[i], 40, 0)),
             None,
             hiding_spots=((x, 0.0, 0.0),) if i == 2 else (),
         )
@@ -1987,7 +1987,9 @@ def test_a_scared_bot_arrives_at_a_free_spot_stays_there_and_leaves_once_it_is_c
     def walk(level: float) -> tuple[Any, Callable[[float, int], tuple[Any, Any]]]:
         """A round whose bot keeps this arousal, and a function that sets another one and plays on."""
         policies = stock_policies(_cover_map(), attackers=ATTACK, defenders=DEFEND)
-        batch = JaxBatch(_cover_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(policies,), ends_on_arrival=False)
+        batch = JaxBatch(
+            _cover_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(policies,), ends_on_arrival=False
+        )
         batch.step()
         names = {n: f"state.{DEFEND}.{StockState._fields.index(n)}" for n in ("arousal", "aroused_at", "attacks")}
 
