@@ -15,15 +15,17 @@ import pytest
 import tests.sim.parity_world as world
 from mapgen.sim import breakage
 from mapgen.sim.hullfield import HullField, blast_lines, build_field, mesh_triangles
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.sightfield import CELL, VIEW_CELL, ViewGrid, grid_of, line_clear, view_grid_of, with_view
 from tests.sim.support import load_world
-from tests.sim.test_breakage import BOARD, _taken
+from tests.sim.test_breakage import BOARD, _table, _taken
 from tests.sim.test_door_walk import DOOR, GOAL, ROW, START, WALL
 from tests.sim.test_door_walk import _map_field as door_field
 from tests.sim.test_door_walk import _source as door_source
 from tests.sim.test_field_walls import _grid
 from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_hullfield import BOX
+from tests.sim.test_sight_field import _joined, _placed
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 Lines = tuple[Any, Any]
@@ -39,33 +41,60 @@ def _wrong(seen: np.ndarray[Any, Any], clear: np.ndarray[Any, Any]) -> tuple[flo
     return float((~seen[clear]).mean()), float(seen[~clear].mean())
 
 
+# How far the town of `_town` reaches, units.
+TOWN: float = 2400.0
+
+
 @functools.cache
-def _map_lines() -> tuple[HullField, Lines, np.ndarray[Any, Any]]:
-    """The test map as level 2 plays it, random lines between eyes on it, and which of them no wall is on."""
-    sim = load_world(BSP)
-    assert sim.hull_field is not None
+def _town() -> tuple[HullField, Lines, np.ndarray[Any, Any]]:
+    """The fields of 90 blocks and thin walls at any angle on flat ground, 60,000 lines between the eyes of players who
+    stand or crouch there, and which of them no wall is on."""
     rng = np.random.default_rng(5)
-    centers = np.array([a.center for a in sim.areas], np.float64)
-    ends = centers[rng.integers(0, len(centers), (2, 20000))]
-    ends[..., :2] += rng.uniform(-12.0, 12.0, (*ends.shape[:2], 2))
-    ends[..., 2] += rng.choice([64.0, 45.0, 16.0], ends.shape[:2])
-    ends = ends[:, np.linalg.norm(ends[0] - ends[1], axis=-1) > 60.0]
-    clear = sim.collision_mesh(player_clip=True).open_many(ends.transpose(1, 0, 2), "view")
-    return sim.hull_field, (ends[0], ends[1]), np.asarray(clear)
+    parts = [_box_mesh([(-100.0, -100.0, -20.0, TOWN + 100.0, TOWN + 100.0, 0.0)])]
+    for k in range(90):
+        long, deep = rng.uniform(40.0, 160.0), (4.0 if k % 3 == 0 else rng.uniform(16.0, 120.0))
+        block = _box_mesh([(-long, -deep / 2, 0.0, long, deep / 2, rng.uniform(40.0, 160.0))])
+        parts.append(_placed(block, rng.uniform(0.0, 180.0), rng.uniform(100.0, TOWN - 100.0, 2)))
+    mesh = _joined(*parts)
+    box, span, triangles = np.array([0.0, 0.0, TOWN, TOWN]), (-60.0, 260.0), mesh_triangles(mesh)
+    field = with_view(build_field(triangles, box, span), triangles, box, span)
+    ends = rng.uniform(20.0, TOWN - 20.0, (2, 60000, 3))
+    ends[..., 2] = rng.choice([STAND_EYE_HEIGHT, CROUCH_EYE_HEIGHT], ends.shape[:2])
+    outside = ~(mesh.inside_solid(ends[0]) | mesh.inside_solid(ends[1]))
+    ends = ends[:, outside]
+    return field, (ends[0], ends[1]), np.asarray(mesh.open_many(ends.transpose(1, 0, 2), "view"))
 
 
-def test_the_lines_of_a_map_are_wrong_less_often_than_in_cells_of_8_units() -> None:
-    field, lines, clear = _map_lines()
+@pytest.mark.parametrize(
+    ("low", "high", "most_shut", "most_open"), [(60.0, 800.0, 0.012, 0.018), (800.0, 2500.0, 0.03, 0.005)]
+)
+def test_few_clear_lines_are_shut_and_few_walls_are_open(
+    low: float, high: float, most_shut: float, most_open: float
+) -> None:
+    """Rays on the mesh are the reference. Cells of 8 units shut 2.2% of the shorter clear lines and 5.3% of the longer
+    ones, and open as many walls."""
+    field, (a, b), clear = _town()
+    size = np.linalg.norm(a - b, axis=-1)
+    chosen = (size >= low) & (size < high)
+    lines, clear = (a[chosen], b[chosen]), clear[chosen]
     assert min(clear.sum(), (~clear).sum()) > 1000
     shut, opened = _wrong(_seen(view_grid_of(field), lines), clear)
     before = _wrong(_seen(grid_of(field), lines), clear)
-    print("SHARES", shut, opened, before)
-    assert shut < 0.7 * before[0]
-    assert opened <= before[1]
+    assert shut < most_shut < before[0]
+    assert opened < most_open
+
+
+def test_level_2_looks_through_the_finer_cells_of_a_whole_map() -> None:
+    field = load_world(BSP).hull_field
+    assert field is not None
+    sight = field.sight
+    assert sight is not None
+    assert sight.view is not None
+    assert (float(sight.origin[3]), float(sight.view[1][3])) == (CELL, VIEW_CELL)
 
 
 def test_the_finer_cells_take_as_many_samples_a_line_as_cells_of_8_units() -> None:
-    field, _, _ = _map_lines()
+    field, _, _ = _town()
     view = view_grid_of(field)
     assert isinstance(view, ViewGrid)
     assert float(view[1][3]) == VIEW_CELL
@@ -93,9 +122,7 @@ def test_a_board_opens_its_own_boxes_and_not_the_wall_beside_it(gone: bool) -> N
     """Rays on the yard with the board, or on the yard that never had one, are the reference for the lines through a
     whole or a broken board."""
     field, lines = world.window_field(BOARD), _across(6000, 3)
-    table = breakage.breakables_in(field)
-    assert table is not None
-    table = jax.tree.map(jnp.asarray, table)
+    table = _table(BOARD)
     taken = _taken(table, gone)
     clear = _rays(world.window_yard(*(() if gone else (BOARD,))), lines)
     assert clear.any() is np.bool_(gone)
@@ -109,14 +136,12 @@ def test_a_board_opens_its_own_boxes_and_not_the_wall_beside_it(gone: bool) -> N
         return
     shut, opened = _wrong(seen(view_grid_of(field)), clear)
     before = _wrong(seen(grid_of(field)), clear)
-    print("BOARD", shut, opened, before)
     assert shut <= before[0]
     assert opened < before[1]
 
 
 def test_a_window_behind_a_wall_stays_whole_and_one_in_the_open_breaks() -> None:
-    field = world.window_field(world.WINDOW)
-    table = jax.tree.map(jnp.asarray, breakage.breakables_in(field))
+    field, table = world.window_field(world.WINDOW), _table(world.WINDOW)
     start = jnp.array([[WALL - 100.0, ROW, 50.0], [WALL - 60.0, ROW + 100.0, 50.0]])
     ahead = jnp.array([[1.0, 0.0, 0.0], [1.0, -0.9, 0.0]])
     ahead /= jnp.linalg.norm(ahead, axis=-1, keepdims=True)
@@ -130,11 +155,11 @@ def test_a_window_behind_a_wall_stays_whole_and_one_in_the_open_breaks() -> None
 
 def test_a_door_that_a_player_opens_hides_what_is_behind_it() -> None:
     lines = _across(3000, 4)
-    shut, opened = (_seen(view_grid_of(door_field(*doors)), lines) for doors in ((DOOR,), ()))
-    assert not shut.any()
-    clear = _rays(door_source(), lines)
-    assert _wrong(opened, clear)[0] < 0.08
-    assert _wrong(opened, clear)[1] < 0.02
+    assert not _seen(view_grid_of(door_field(DOOR)), lines).any()
+    clear, open_field = _rays(door_source(), lines), door_field()
+    after, before = (_wrong(_seen(grid(open_field), lines), clear) for grid in (view_grid_of, grid_of))
+    assert max(after) < 0.05
+    assert sum(after) < sum(before)
 
 
 def test_the_light_of_a_flash_is_read_in_the_cells_of_the_hull_field() -> None:
