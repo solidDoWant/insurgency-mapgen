@@ -6,7 +6,8 @@ observation `obs`, whose first axis counts the rounds named by `rounds`. `decide
 observation, and its orders go into the queue (`mapgen.sim.level2orders`).
 
 `decide(inputs, obs, rounds, call)` gives the orders and what it keeps of the decision (a dict of arrays with the rounds
-of `obs` first, empty for most commanders); `call` counts the decisions that this commander has kept before.
+of `obs` first, empty for most commanders); `call` counts the decisions that this commander has kept before. `Either`
+holds several commanders and picks one by a number, so that who leads a side is no part of the program.
 
 ``commander.*`` of the memory's state holds what this needs, ``commander.log.*`` (rounds, then seconds of play) the
 score and the groups of the standing orders at the end of each second and which decisions were kept, and
@@ -58,13 +59,61 @@ class Led:
     players: tuple[int, ...]
     defends: bool
     decide: Callable[..., Any] | None
-    records: bool = False  # whether what `decide` keeps of each decision is stored
+    # Whether there is room for what `decide` keeps of each decision. The input ``records`` says whether it is stored.
+    room: bool = False
 
 
 def _when(wanted: Any, fn: Callable[[Any], Any], value: Any) -> Any:
     """`fn(value)` where `wanted`, else `value`. A loop of at most one pass: inside `vmap` its body runs only when some
     round wants it, where a branch would run for every round at every tick."""
     return jax.lax.while_loop(lambda c: c[0], lambda c: (jnp.zeros_like(c[0]), fn(c[1])), (wanted, value))[1]
+
+
+def _cast(orders: Any) -> Any:
+    """The orders in the types of no orders, so that every commander gives the same."""
+    types = no_orders(1)
+    return type(orders)(**{n: getattr(orders, n).astype(getattr(types, n).dtype) for n in order_fields(types)})
+
+
+@dataclass(frozen=True)
+class _DecideEither:
+    """`Either` as the part of a program, over (which of them leads, the inputs of each)."""
+
+    decides: tuple[Callable[..., Any], ...]
+
+    def __call__(
+        self, inputs: tuple[Any, ...], obs: Any, rounds: Any, call: Any
+    ) -> tuple[Any, dict[str, Any]]:
+        which, arrays = inputs
+        shapes: dict[str, Any] = {}
+        for decide, own in zip(self.decides, arrays, strict=True):
+            shapes |= jax.eval_shape(decide, own, obs, rounds, call)[1]
+
+        def branch(at: int) -> Callable[[], tuple[Any, dict[str, Any]]]:
+            def led() -> tuple[Any, dict[str, Any]]:
+                orders, row = self.decides[at](arrays[at], obs, rounds, call)
+                # What the others keep and this one does not is zero.
+                return _cast(orders), {n: row[n] if n in row else jnp.zeros(s.shape, s.dtype) for n, s in shapes.items()}
+
+            return led
+
+        return jax.lax.switch(which, [branch(at) for at in range(len(self.decides))])
+
+
+@dataclass(frozen=True, eq=False)
+class Either:
+    """Several compiled commanders of a side, of which `which` leads: one program, whoever it is."""
+
+    commanders: tuple[Any, ...]
+    which: int
+
+    def __call__(self, obs: Any) -> Any:
+        return self.commanders[self.which](obs)
+
+    def compiled(self) -> tuple[_DecideEither, tuple[Any, ...]]:
+        parts = [commander.compiled() for commander in self.commanders]
+        arrays = tuple(own for _, own in parts)
+        return _DecideEither(tuple(decide for decide, _ in parts)), (jnp.asarray(self.which, jnp.int32), arrays)
 
 
 @dataclass(frozen=True)
@@ -160,18 +209,19 @@ class Leading:
         decision = own["commander.decisions"]
         obs, kept = self.observed(inputs, at, own, core, now)
         orders, row = side.decide(inputs["sides"][at], obs, own["commander.round"][None], own["commander.calls"])
-        types = no_orders(1)
-        cast = {n: getattr(orders, n)[0].astype(getattr(types, n).dtype) for n in order_fields(types)}
-        orders = type(orders)(**cast)
+        orders = _cast(orders)
+        orders = type(orders)(**{n: getattr(orders, n)[0] for n in order_fields(orders)})
         new = {**own, **kept, **queued(own, team, orders, now, decision)}
         new[f"commander.{team}.replan"] = now + own[f"commander.{team}.every"]
-        if side.records:
+        if side.room:
             second = own["commander.seconds"]
+            records = inputs["records"][at]
             for name, value in row.items():
-                log = new[f"commander.row.{name}"]
-                new[f"commander.row.{name}"] = log.at[second].set(value[0].astype(log.dtype))
-            new["commander.log.kept"] = new["commander.log.kept"].at[second].set(True)
-            new["commander.calls"] = own["commander.calls"] + 1
+                entry = f"commander.row.{team}.{name}"
+                log = new[entry]
+                new[entry] = log.at[second].set(jnp.where(records, value[0].astype(log.dtype), log[second]))
+            new["commander.log.kept"] = new["commander.log.kept"].at[second].max(records)
+            new["commander.calls"] = own["commander.calls"] + records.astype(jnp.int32)
         return new
 
 
@@ -183,7 +233,7 @@ class PlayLog(NamedTuple):
     brought: dict[str, Any]  # what each second brought of each score entry of the memory
     groups: dict[int, Any]  # by team: R x S x P, the group of each standing order at the end of the second
     asked: Any  # R x S: whether a commander was asked at the start of the second
-    kept: Any  # R x S: whether the decision of the second was kept (`Led.records`)
+    kept: Any  # R x S: whether the decision of the second was kept (of the side that records)
     rows: dict[str, Any]  # what was kept of those decisions, R x S x ...
     first: Any  # the tick at which the play began
     end: Any  # the tick after which it ended
@@ -232,7 +282,7 @@ def _entries(env: Level2Env, sides: tuple[Led, ...], every: int) -> State:
 
 
 def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entries: State, core: State) -> State:
-    """Room for what the commanders keep of their decisions: the entries ``commander.row.*``."""
+    """Room for what the commanders keep of their decisions: the entries ``commander.row.TEAM.*``."""
     batch = env.batch
     own = device_tree(batch.hook_state[batch.hooks.index(env.memory)])
 
@@ -247,7 +297,7 @@ def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entrie
     seconds = entries["commander.log.asked"].shape[1]
     room: State = {}
     for at, side in enumerate(leading.sides):
-        if not side.records:
+        if not side.room:
             continue
         assert side.decide is not None
 
@@ -257,7 +307,7 @@ def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entrie
 
         found = jax.eval_shape(kept, shapes, one(core))
         for name, value in found.items():
-            room[f"commander.row.{name}"] = jnp.zeros((env.config.rounds, seconds, *value.shape[1:]), value.dtype)
+            room[f"commander.row.{side.team}.{name}"] = jnp.zeros((env.config.rounds, seconds, *value.shape[1:]), value.dtype)
     return room
 
 
@@ -294,6 +344,7 @@ class Whole:
     count: int  # the most ticks of it
     start: State  # the score at the start
     first_tick: Any
+    learner: int  # the team whose kept decisions the log gives
 
     @property
     def batch(self) -> Any:
@@ -320,7 +371,11 @@ class Whole:
             groups,
             own["commander.log.asked"],
             own["commander.log.kept"],
-            {n.removeprefix("commander.row."): v for n, v in own.items() if n.startswith("commander.row.")},
+            {
+                n.removeprefix(f"commander.row.{self.learner}."): v
+                for n, v in own.items()
+                if n.startswith(f"commander.row.{self.learner}.")
+            },
             self.first_tick,
             end,
             self.leading.every,
@@ -338,9 +393,11 @@ class Whole:
         return log
 
     @staticmethod
-    def together(wholes: Sequence[Whole]) -> list[PlayLog]:
-        """Play several of one program in one loop (`mapgen.sim.jaxbatch.FramesTogether`)."""
-        group = FramesTogether([w.batch for w in wholes], 1 << (len(wholes) - 1).bit_length())
+    def together(wholes: Sequence[Whole], most: int = 0) -> list[PlayLog]:
+        """Play several of one program in one loop (`mapgen.sim.jaxbatch.FramesTogether`) of `most` places, or of as
+        many as there are plays, filled up to a power of two."""
+        places = max(most, len(wholes))
+        group = FramesTogether([w.batch for w in wholes], 1 << (places - 1).bit_length())
         ends = _play_compiled(group.prepare_play([w.count for w in wholes]))
         return [w.finished(end) for w, end in zip(wholes, ends, strict=True)]
 
@@ -374,13 +431,14 @@ def prepare_whole(
     learner = config.learner
     given = {learner: commander, ("defend" if learner == "attack" else "attack"): opponent}
     by_team = {side.team: (name, side.commanded) for name, side in env._sides.items()}
-    sides, inputs = [], []
+    sides, inputs, records = [], [], []
     for team in env._commanded_teams():
         name, commanded = by_team[team]
         led = given[name] if commanded else None
         decide, arrays = (None, None) if led is None else led.compiled()
         players = tuple(int(p) for p in env._players(name))
-        sides.append(Led(team, players, name == "defend", decide, record and name == learner and led is not None))
+        sides.append(Led(team, players, name == "defend", decide, decide is not None))
+        records.append(record and name == learner and led is not None)
         inputs.append(None if arrays is None else jax.tree.map(jnp.asarray, arrays))
     every = SECOND_TICKS
     leading = Leading(tuple(sides), every)
@@ -391,6 +449,7 @@ def prepare_whole(
     entries = {name: jnp.asarray(value) for name, value in _entries(env, leading.sides, every).items()}
     given_inputs = {
         "sides": inputs,
+        "records": [jnp.asarray(value) for value in records],
         "kits": None if env._kits is None or env.kits is None else jnp.asarray(env._kits),
         "seconds": jnp.asarray((ticks * TICK).astype(np.float32)),
         "is_cache": jnp.asarray(env._is_cache),
@@ -399,7 +458,8 @@ def prepare_whole(
     batch.hook_state[at] = DeviceState({**before, **entries})
     env.memory.lead(batch, leading, given_inputs)
     most = batch.limit_ticks if count is None else count
-    return Whole(env, leading, at, batch.tick, most, start, jnp.asarray(batch.tick, jnp.int32))
+    mine = env._sides[learner].team
+    return Whole(env, leading, at, batch.tick, most, start, jnp.asarray(batch.tick, jnp.int32), mine)
 
 
 def play_whole(env: Level2Env, commander: Any, opponent: Any = None, *, count: int | None = None) -> PlayLog:
@@ -411,4 +471,4 @@ def play_whole(env: Level2Env, commander: Any, opponent: Any = None, *, count: i
     return log
 
 
-__all__ = ["SECOND_TICKS", "Leading", "Led", "PlayLog", "Whole", "play_whole", "prepare_whole"]
+__all__ = ["SECOND_TICKS", "Either", "Leading", "Led", "PlayLog", "Whole", "play_whole", "prepare_whole"]

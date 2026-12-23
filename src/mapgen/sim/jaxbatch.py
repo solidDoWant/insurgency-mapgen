@@ -2925,7 +2925,7 @@ class _StepTogether:
     """The programs of `step` `vmap`ped over a game axis, for `step_together`: the batches' device inputs stacked
     once, and each program traced on the first batch's objects with its inputs bound to the traced ones."""
 
-    def __init__(self, batches: Sequence[JaxBatch]) -> None:
+    def __init__(self, batches: Sequence[JaxBatch], *, apart: bool = False) -> None:
         self.first = batches[0]
         if not all(isinstance(h, JaxHook) for b in batches for h in b.hooks):
             raise ValueError("stepping batches together needs JAX hooks only")
@@ -2945,7 +2945,13 @@ class _StepTogether:
             ):
                 raise ValueError("batches stepped together must have the same hooks, trace keys and input shapes")
         columns = list(zip(*(leaves for leaves, _ in trees), strict=True))
-        varying = [any(leaf is not column[0] for leaf in column[1:]) for column in columns]
+        # With `apart`, every input but the map's shared tables gets the game axis, whether it differs or not: which of
+        # them differ depends on who is in the group, and each such pattern would be a program of its own.
+        shared = _shared_leaves() if apart else None
+        varying = [
+            any(leaf is not column[0] for leaf in column[1:]) or (shared is not None and id(column[0]) not in shared)
+            for column in columns
+        ]
         self.axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
         self.varying = tuple(varying)
         self.inputs = jax.tree_util.tree_unflatten(tree, self._stacked(columns, varying))
@@ -2987,6 +2993,12 @@ class _StepTogether:
         return fn(self.inputs, *args)
 
 
+def _shared_leaves() -> set[int]:
+    """The ids of the arrays of the held shared map tables (`shared_table`)."""
+    with _cache_lock:
+        return {id(leaf) for tables in _map_tables.values() for leaf in jax.tree.leaves(tables)}
+
+
 class FramesTogether:
     """`JaxBatch.frames` of several batches in one compiled loop, for batches of one map that play side by side.
 
@@ -3001,6 +3013,7 @@ class FramesTogether:
             raise ValueError(f"a group of {size} cannot hold {len(batches)} batches")
         self.batches, self.size = list(batches), size
         self._memos = [_InputsMemo(b._owners()) for b in batches]
+        self._apart = False
         self._seen: list[Any] = []
         self._together: _StepTogether | None = None
         self._key: _StepKey | None = None
@@ -3013,7 +3026,7 @@ class FramesTogether:
         inputs = [memo.inputs for memo in self._memos]
         if self._together is None or any(a is not b for a, b in zip(inputs, self._seen, strict=True)):
             games = [*self.batches, *[self.batches[0]] * (self.size - len(self.batches))]
-            self._together, self._seen = _StepTogether(games), inputs
+            self._together, self._seen = _StepTogether(games, apart=self._apart), inputs
             if any(b._asked() != games[0]._asked() for b in games):
                 raise ValueError("batches played together must read the same entries each tick")
             own = self._together
@@ -3067,6 +3080,7 @@ class FramesTogether:
         """`JaxBatch.prepare_play` of every batch in one loop, each up to its own number of `counts`. The call plays and
         gives the last tick of each batch on the device; the caller sets their `tick` from it."""
         first = self.batches[0]
+        self._apart = True
         group = self._group()
         batches = [*self.batches, *[first] * (self.size - len(self.batches))]
         most = np.zeros(self.size, np.int32)

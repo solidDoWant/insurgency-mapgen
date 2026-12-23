@@ -150,9 +150,9 @@ def test_rollouts_in_groups_give_the_rows_of_the_rollouts_one_by_one(
     sizes: list[int] = []
     together = Whole.together
 
-    def counted(wholes: Any) -> Any:
+    def counted(wholes: Any, most: int) -> Any:
         sizes.append(len(wholes))
-        return together(wholes)
+        return together(wholes, most)
 
     monkeypatch.setattr(Whole, "together", staticmethod(counted))
     grouped = stage._rollouts(state, 0, 0.4)

@@ -55,7 +55,7 @@ from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables, DefendTables, defend_tables
 from mapgen.sim.kit_items import Shop
-from mapgen.sim.level2commanders import SECOND_TICKS, PlayLog, Whole, prepare_whole
+from mapgen.sim.level2commanders import SECOND_TICKS, Either, PlayLog, Whole, prepare_whole
 from mapgen.sim.level2env import (
     GOAL_HOLD,
     GOAL_NONE,
@@ -348,7 +348,7 @@ def kit_net_of(net: Net) -> level2kits.KitNet:
 @dataclass(frozen=True)
 class _DecideNet:
     """A network commander as the part of a program (`mapgen.sim.level2commanders`), over (parameters, map tables, the
-    key of its draws or None). `rounds_drawn` is the number of rounds of the environment: the draws of one round are its
+    key of its draws, whether it draws: else it is greedy). `rounds_drawn` is the number of rounds of the environment: the draws of one round are its
     row of what `sample` draws for all of them."""
 
     net: Net
@@ -358,20 +358,18 @@ class _DecideNet:
     def __call__(
         self, inputs: tuple[Any, ...], obs: CommanderObs, rounds: Any, call: Any
     ) -> tuple[Orders, dict[str, Any]]:
-        params, tables, base = inputs
+        params, tables, base, draws = inputs
         x = features(obs, self.limit)
         masks = masks_of(tables, obs.stage, obs.side)
         logits, value = self.net.apply(params, x, obs.alive, masks)
-        if base is None:
-            actions = greedy(logits)
-        else:
-            key = jax.random.fold_in(jax.random.wrap_key_data(base), call)
-            keys = jax.random.split(key, len(logits))
-            drawn = []
-            for k, head in zip(keys, logits, strict=True):
-                noise = jax.random.gumbel(k, (self.rounds_drawn, *head.shape[1:]), head.dtype)
-                drawn.append(jnp.argmax(noise[rounds] + head, axis=-1))
-            actions = jnp.stack(drawn, axis=-1)
+        key = jax.random.fold_in(jax.random.wrap_key_data(base), call)
+        keys = jax.random.split(key, len(logits))
+        drawn = []
+        for k, head in zip(keys, logits, strict=True):
+            noise = jax.random.gumbel(k, (self.rounds_drawn, *head.shape[1:]), head.dtype)
+            drawn.append(jnp.argmax(noise[rounds] + head, axis=-1))
+        # Greedy and drawn are one program.
+        actions = jnp.where(draws, jnp.stack(drawn, axis=-1), greedy(logits))
         orders = decode_orders(actions, tables, obs.stage, obs.side)
         row = {
             **x._asdict(),
@@ -403,8 +401,8 @@ class NetCommander:
 
     def compiled(self) -> tuple[_DecideNet, tuple[Any, ...]]:
         # A typed key is no input of a step: its bits are.
-        key = None if self.key is None else jax.random.key_data(self.key)
-        return _DecideNet(self.net, self.limit, self.rounds), (self.params, self.tables, key)
+        key = jax.random.key_data(jax.random.key(0) if self.key is None else self.key)
+        return _DecideNet(self.net, self.limit, self.rounds), (self.params, self.tables, key, self.key is not None)
 
 
 def commander_of(net: Net, params: Any, tables: AttackTables, limit: float, shop: Shop | None = None) -> Any:
@@ -639,7 +637,7 @@ def _once_per_play(whole: Whole, log: PlayLog, outcomes: dict[str, Any]) -> tupl
 
 
 def _play_whole_rollout(
-    env: Level2Env, learner: NetCommander, opponent: Any, spirit: float, lam: float
+    env: Level2Env, learner: Either, opponent: Either | None, spirit: float, lam: float
 ) -> Playing[tuple[dict[str, Any] | None, dict[str, float]]]:
     """A rollout in one call: the training rows of the learner's decisions, on the device, and the outcomes."""
     numbers = (jnp.float32(spirit), jnp.float32(lam))
@@ -815,7 +813,6 @@ class Level2Environment:
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
         )
-        self._update = jax.jit(self._update_fn)
         self._epochs = jax.jit(self._epochs_fn)
         self._exam_p99 = 0.0
         self._pool: Any = None
@@ -952,6 +949,13 @@ class Level2Environment:
     def _draw(self, step: int, i: int, salt: int) -> float:
         return float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, salt])).random())
 
+    def _either(self, env: Level2Env, side: Side, params: Any, which: int, key: Any = None) -> Either:
+        """The commander of `side` in a play in one call: the scripted one (`which` 0) or the network's of `params` (1).
+        Both are in the program."""
+        limit = float(self.env.time_limit or 0.0)
+        net = NetCommander(self.net, params, env.tables, limit, env.config.rounds, key)
+        return Either((scripted_of(side, env.sim_map, env.tables), net), which)
+
     def _kind(self, state: _State, step: int, i: int, side: Side) -> str:
         """Who leads the other side, drawn from the mix by the seed: the current model (self-play), a checkpoint
         of the hall of fame, or a fixed benchmark. The attackers' benchmark is the scripted defenders or the
@@ -964,6 +968,11 @@ class Level2Environment:
         if side == "attack" and self._draw(step, i, 10) < STOCK_SHARE:
             return "stock"
         return "scripted"
+
+    def _pick(self, state: _State, step: int, i: int) -> int:
+        """Which checkpoint of the hall of fame an episode plays against."""
+        seed = np.random.SeedSequence([self.config.seed, step, i, 8])
+        return int(np.random.default_rng(seed).integers(len(state.hall)))
 
     def _episode(  # noqa: PLR0917
         self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
@@ -992,19 +1001,27 @@ class Level2Environment:
             if self._whole:
                 seconds = math.ceil((began - env.time) / (SECOND_TICKS * TICK))
                 if seconds > 0:
-                    whole = prepare_whole(env, scripted, foe, count=seconds * SECOND_TICKS)
+                    whole = prepare_whole(
+                        env,
+                        self._either(env, side, state.params, 0),
+                        None if foe is None else self._either(env, other, state.params, 0),
+                        count=seconds * SECOND_TICKS,
+                    )
                     yield whole
                     whole.read_back()
             while not self._whole and env.time < began and not env.done:
                 yield from env.playing(scripted, foe)
         if alone:
             return env, None
+        if self._whole:
+            if kind == "hall":
+                params = state.hall[self._pick(state, step, i)]
+                return env, self._either(env, other, params, 1)
+            return env, self._either(env, other, state.params, int(kind == "model"))
         if kind == "model":
             return env, commander_of(self.net, state.params, env.tables, limit, env.shop)
         if kind == "hall":
-            pick = int(
-                np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
-            )
+            pick = self._pick(state, step, i)
             return env, commander_of(self.net, state.hall[pick], env.tables, limit, env.shop)
         return env, scripted_of(other, env.sim_map, env.tables)
 
@@ -1023,9 +1040,7 @@ class Level2Environment:
         seed = c.seed * 100_003 + step * 997 + i
         env, opponent = yield from self._episode(sim, side, seed, state, step, i)
         if self._whole:
-            learner = NetCommander(
-                self.net, state.params, env.tables, limit, env.config.rounds, jax.random.fold_in(key, i)
-            )
+            learner = self._either(env, side, state.params, 1, jax.random.fold_in(key, i))
             found = yield from _play_whole_rollout(env, learner, opponent, spirit, c.gae_lambda)
             found[1]["side"] = float(side == "defend")
             return found

@@ -27,8 +27,8 @@ class Whole(Protocol):
         """Play it by itself and give what it brought."""
 
     @staticmethod
-    def together(wholes: Sequence[Any]) -> list[Any]:
-        """Play those of one program in one loop and give what each brought."""
+    def together(wholes: Sequence[Any], most: int) -> list[Any]:
+        """Play those of one program in one loop of `most` places and give what each brought."""
 
 
 # Yields the batch that is to play and the most ticks of it, gets what `JaxBatch.frames` gives, and may get fewer ticks
@@ -85,7 +85,8 @@ def play_wholes_side_by_side[Result](
     plays: Sequence[Playing[Result]], most: int, ended: Callable[[int], object] = lambda count: None
 ) -> list[Result]:
     """`play_side_by_side` of plays that ask for `Whole` plays. A group is made anew for each of them, since a play can
-    ask for plays of different programs, one after the other."""
+    ask for plays of different programs, one after the other. With `most` over 1 every group has `most` places, also a
+    group of one, so that the number of plays is no part of a program."""
     results: list[Any] = [None] * len(plays)
     wants: dict[int, Any] = {}
     over = 0
@@ -111,7 +112,8 @@ def play_wholes_side_by_side[Result](
             for i in range(0, len(same), max(most, 1)):
                 members = same[i : i + max(most, 1)]
                 wholes = [asked[k] for k in members]
-                logs = [wholes[0].alone()] if len(wholes) == 1 else type(wholes[0]).together(wholes)
+                shared = most > 1 and play_together(wholes[0].batch) is not None
+                logs = type(wholes[0]).together(wholes, most) if shared else [wholes[0].alone()]
                 for k, log in zip(members, logs, strict=True):
                     go_on(k, lambda k=k, log=log: plays[k].send(log))
     return results
