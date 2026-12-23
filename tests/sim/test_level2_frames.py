@@ -8,6 +8,8 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -96,6 +98,39 @@ def test_a_second_in_one_call_gives_the_bytes_of_its_ticks_one_by_one(
     assert not differ
     for one, other in zip(paid, want_paid, strict=True):
         assert all(np.array_equal(a, b) for a, b in zip(one, other, strict=True))
+
+
+def _loop_of_one_pass(fn: Any, start: Any, tick: Any) -> Any:
+    return jax.lax.while_loop(lambda c: c[0], lambda c: (tick < 0, fn(c[1])), (tick >= 0, start))[1]
+
+
+@pytest.mark.parametrize(("apart", "same"), [(jaxbatch._apart, True), (_loop_of_one_pass, False)])
+def test_a_timer_set_inside_the_loop_rounds_as_it_does_alone(apart: Any, same: bool) -> None:
+    """The time is a product of the tick, and a timer adds a wait to it: that is rounded once or twice."""
+
+    def step(state: Any, tick: Any) -> Any:
+        now = jnp.broadcast_to(jnp.asarray(tick, jnp.float32) * jnp.float32(0.1), (64,))
+        until, _, drawn = state
+        return jnp.where(until > now, until, now + jnp.float32(0.5)), now, jnp.sort(drawn + now)
+
+    each = functools.partial(jax.vmap, in_axes=(0, None))
+
+    @jax.jit
+    def loop(state: Any, before: Any) -> Any:
+        def play(c: Any) -> Any:
+            tick = c[0] + 1
+            return tick, each(lambda s, tick: apart(lambda value: step(value, tick), s, tick))(c[1], tick)
+
+        return jax.lax.while_loop(lambda c: c[0] <= before, play, (before, state))[1]
+
+    alone = jax.jit(each(step))
+    waits = jnp.asarray(np.random.default_rng(3).uniform(0.0, 9.0, (2, 64)), jnp.float32)
+    state: Any = (jnp.zeros_like(waits), waits, waits)
+    differ = 0
+    for tick in range(1, 60):
+        found, state = loop(state, jnp.int32(tick - 1)), alone(state, tick)
+        differ += sum(np.asarray(a).tobytes() != np.asarray(b).tobytes() for a, b in zip(found, state, strict=True))
+    assert (differ == 0) == same
 
 
 def test_a_tick_before_the_last_one_holds_what_the_host_named_and_nothing_else() -> None:
