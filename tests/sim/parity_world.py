@@ -649,10 +649,16 @@ class CarriesOutOrders:
         self._charged = self._charged | utility[..., UTILITY_KINDS.index("c4")].astype(bool)
         asks = jnp.asarray(self._charged)
         orders = orders._replace(active=orders.active | asks, detonate=asks)
+        if obs.own_plant is not None:
+            # In the area of the order it plants the charge, where a surface is near, as the scripted skills do.
+            aim = np.asarray(obs.position, np.float64) + np.asarray(obs.utility_center, np.float64)
+            area = np.asarray([[self._policy._area_at(point) for point in row] for row in aim])
+            here = utility[..., UTILITY_KINDS.index("c4")].astype(bool) & (area == np.asarray(obs.area))
+            orders = orders._replace(plant=jnp.asarray(here))
         # Without a goal it stays where it is, as under the scripted skills.
         goal = np.asarray(obs.order_kind).any(axis=-1)
-        # It has no say about pickups: the order that a situation gives stands.
-        orders = orders._replace(pickup_slot=None, has_pickup=None, pickup_point=None)
+        # It has no say about pickups, lights and lasers: the order that a situation gives stands.
+        orders = orders._replace(pickup_slot=None, has_pickup=None, pickup_point=None, siderail=None, night_vision=None)
         return action._replace(kind=jnp.where(goal, action.kind, NO_GOAL), orders=orders)
 
 

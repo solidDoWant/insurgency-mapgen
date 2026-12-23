@@ -106,9 +106,12 @@ def hit_kick(level: str) -> float:
     return float(np.median(10.0 * seen[fresh] / lost[fresh]) + left / 100.0)
 
 
-def _perceived(level: str, field: str, state: dict[str, Any], of: Any) -> np.ndarray[Any, Any]:
+def _perceived(
+    level: str, field: str, state: dict[str, Any], of: Any, *, kind: int | None = None
+) -> np.ndarray[Any, Any]:
     """Whether the enemy of the shooter `FOE` that `state` puts in the first place has perceived a shot of it, for each
-    of `of`: `state` gives the changes of the world for one of them. The level's own perception decides."""
+    of `of`: `state` gives the changes of the world for one of them. The level's own perception decides.
+    `kind`: only this kind of seen fire counts."""
     env = squads._env_level1() if level == "level1" else squads._env_level2()
     # The policies perceive. The hook that moves the bots wraps them, and keeps their state with its own.
     pairs: list[tuple[Any, Any]] = list(zip(env.batch.hooks, env.batch.hook_state, strict=True))
@@ -126,7 +129,10 @@ def _perceived(level: str, field: str, state: dict[str, Any], of: Any) -> np.nda
         now = {**core, **{name: jnp.asarray(leaf(value)) for name, leaf in state.items()}}
         nobody = jnp.zeros((4, 4), jnp.bool_)
         after = hook._perceive_fire(env.batch, now, mine, sight=nobody, key=jax.random.key(0), tick=jnp.int32(9))
-        return ~jnp.isnan(after[f"perceived.{field}.{team}"][0]).all()
+        known = ~jnp.isnan(after[f"perceived.{field}.{team}"][0])
+        if kind is not None:
+            known &= after[f"perceived.seen_fire_kind.{team}"][0] == kind
+        return known.any()
 
     return np.asarray(jax.vmap(once)(jnp.asarray(of, jnp.float32)))
 
@@ -168,7 +174,8 @@ def impact_view(level: str) -> float:
         "shot_end": lambda angle: jnp.zeros((4, 3), jnp.float32).at[FOE].set(places(angle)[MATE]),
         "view": lambda _: jnp.zeros((4, 2), jnp.float32),
     }
-    seen = _perceived(level, "seen_fire_time", changes, angles)
+    # The round also passes close to the bot, which hears that behind its back too.
+    seen = _perceived(level, "seen_fire_time", changes, angles, kind=fireperception.IMPACT)
     assert seen[0]
     assert not seen[-1]
     return float(angles[seen].max())
