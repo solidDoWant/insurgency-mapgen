@@ -6967,7 +6967,8 @@
         "ins_bot_arousal_frac_angularvelocity_max": 1.1,
         "ins_bot_arousal_combat_max": 5.0,
         "ins_bot_arousal_firing_max": 5.0,
-        "ins_bot_arousal_suppression_max": 7.0
+        "ins_bot_arousal_suppression_max": 7.0,
+        "bot_recoil_multiplier": 0.8
       },
       "source": "server_library",
       "key": "ConVar constructors",

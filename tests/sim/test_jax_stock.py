@@ -331,7 +331,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
         "retreat": {"arousal": j.SCARED, "lasts": j.SCARED_LOOK_LASTS},
-        "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK, "seconds": level0recoil.KICK_TIME},
+        "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK[0], "seconds": level0recoil.KICK_TIME},
         "sights": {"holds": j.SIGHTS_HOLD, "look": j.SIGHTS_LOOK, "part": j.SIGHTS_PART},
         "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
@@ -954,22 +954,6 @@ def test_a_bot_that_attacks_is_not_kept_from_its_sights() -> None:
     bots.call(QUIET)
     _excited(bots, 5.0)
     assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)).hip[0]) for i in range(30))
-
-
-def test_the_attack_delay_starts_again_when_the_enemy_comes_back_into_view() -> None:
-    bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
-    for i in range(5):
-        bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), open_line=True)
-    seen = float(bots.state.seen_for[0, ATTACKER])
-    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.1)
-    # The head stays on an enemy it loses for a moment.
-    bots.call(QUIET + 0.6, attacker=4, open_line=True)
-    assert int(bots.state.target[0]) == ATTACKER
-    bots.call(QUIET + 0.7, attacker=4, seen_by=(0,), open_line=True)
-    assert float(bots.state.since[0]) == pytest.approx(QUIET + 0.7)
-    # The time of the aim error goes on from where it was.
-    assert float(bots.state.seen_for[0, ATTACKER]) >= seen
 
 
 def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
@@ -1919,6 +1903,11 @@ def test_training_draws_each_setting_between_the_games_and_our_servers_value_onc
         found.append(first)
     assert np.ptp(np.stack(found), axis=0).min() > 0.4
     assert stock_params("server").low == stock_params("server").high
+    # The kick of the gun goes to the engagement with the orders.
+    kick = float(bots.call(QUIET + 0.2).view_kick[0])
+    low, high = sorted(STOCK_SETTINGS["view_kick"])
+    assert kick == pytest.approx(0.8 - 0.5 * found[-1][StockSettings._fields.index("view_kick")], abs=1e-5)
+    assert low <= kick <= high
     assert StockSettings._fields == tuple(STOCK_SETTINGS)
 
 

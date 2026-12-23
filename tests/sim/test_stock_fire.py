@@ -317,6 +317,7 @@ def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick
         "gun_row": jnp.zeros(3, jnp.int32),
         "kick_ahead": jnp.full((3, 2), 7.0),
         "view_climb": jnp.zeros(3),
+        "bot_view_kick": jnp.asarray([0.8, 0.8, 0.3]),
     }
     after: dict[str, Any] = {}
     out = engagement._punch(core, own, after, jax.random.key(0))

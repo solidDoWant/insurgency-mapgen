@@ -874,6 +874,9 @@ class TeamOrders(NamedTuple):
     # P: the kind of path a bot asks for on its way (`mapgen.sim.botpath`); None: the shortest walk. Only a stock-bot
     # policy sets it.
     route_kind: Any = None
+    # P: the part of the pitch of its view kick that each bot gets (`mapgen.sim.level0recoil.BOT_VIEW_KICK`). Only a
+    # stock-bot policy sets it.
+    view_kick: Any = None
     detonate: Any = None
     # P x 4: 1 and the place on the ground the head turns to while the bot aims at nobody, or 0. Only a stock-bot policy
     # sets it.

@@ -59,7 +59,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import botpath, bullet_damage, bullet_hits, fireperception, live_classes
+from mapgen.sim import botpath, bullet_damage, bullet_hits, fireperception, level0recoil, live_classes
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
@@ -406,6 +406,7 @@ class StockSettings(NamedTuple):
     arousal_combat: Any  # the highest arousal that a fight alone gives ...
     arousal_fire: Any  # ... that its own fire gives
     arousal_suppressed: Any  # ... and that suppression gives
+    view_kick: Any  # the part of the pitch of its view kick that it gets
 
 
 # The game's default of each setting (server library) and the value of our servers (`mapgen.build.bot_settings`).
@@ -441,6 +442,7 @@ STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
     "arousal_combat": (5.0, 10.0),
     "arousal_fire": (5.0, 10.0),
     "arousal_suppressed": (7.0, 12.0),
+    "view_kick": level0recoil.BOT_VIEW_KICK,
 }
 # The game's name of each setting. `share_unseen` is 0.65 times the same setting as `share_seen`.
 STOCK_CVARS: Final[dict[str, str]] = {
@@ -475,6 +477,7 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "arousal_combat": "ins_bot_arousal_combat_max",
     "arousal_fire": "ins_bot_arousal_firing_max",
     "arousal_suppressed": "ins_bot_arousal_suppression_max",
+    "view_kick": "bot_recoil_multiplier",
 }
 SettingsChoice = Literal["default", "server", "drawn"]
 
@@ -1346,9 +1349,9 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     stance, body = facts.agent_stance[who], facts.agent_body[who]
     new = has & (target != state.target)
     distance = jnp.linalg.norm(line, axis=1)
-    # The attack delay starts again when the enemy comes back into view, and the head may have left them for a moment
-    # (`CKnownEntity::UpdateVisibilityStatus`). The time of the aim error, `seen_for`, only goes on.
-    since = jnp.where(new | (sees & jnp.isnan(state.sees_since)), now, state.since)
+    # The game counts from the last time that the enemy came into view (`CKnownEntity::UpdateVisibilityStatus`), so its
+    # delay starts again after a loss. Not played: how often its bots lose an enemy while the head turns is not read.
+    since = jnp.where(new, now, state.since)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
     again = new | (has & (draws[:, 3] < -jnp.expm1(-POSTURE_AGAIN * passed)))
     posture = jnp.where(again, drawn_posture(distance, draws[:, 1]), state.posture)
@@ -2251,6 +2254,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         aim_error=error,
         aim_path=path,
         hip=scared & (now >= aim.aims_until - _SLACK),
+        view_kick=jnp.full(count, settings.view_kick, jnp.float32),
         turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), *HEAD_SPEED)
         * arousal_factor(arousal, settings.turn_calm, settings.turn_middle, settings.turn_high),
         aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),
