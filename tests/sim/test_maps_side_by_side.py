@@ -15,17 +15,19 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, jaxbatch, level2env
+from mapgen.sim import hullfield, jaxbatch, level2env, level2stage
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.jaxbatch import FramesTogether, play_together
 from mapgen.sim.joined import Joined, host_table, hull_sight, join_tables, rows_of, whole
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level2env import Level2Config, Level2Env, level2_rooms, scripted_commander
-from mapgen.sim.level2stage import LEVEL2, Level2Environment, LoadedMaps, scripted_defend_commander
+from mapgen.sim.level2kits import KitCommander
+from mapgen.sim.level2stage import KIT_ROWS, LEVEL2, Level2Environment, LoadedMaps, scripted_defend_commander
 from mapgen.sim.map import SimMap, SimObjective, SimStage, SimZone
 from mapgen.sim.mapshare import MapGroup, join_maps
 from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
+from tests.sim import test_level2_kit_choice as kit_choice
 from tests.sim.parity_world import WINDOW, nearest_area, window_yard
 from tests.sim.test_door_walk import DOOR, GOAL, START, _source
 from tests.sim.test_level2_cache import _sim
@@ -93,8 +95,12 @@ def _config(stock: bool) -> Level2Config:
 
 
 def _group(stock: bool = False) -> MapGroup:
-    shared = [level2env._map_tables(sim, _config(stock)) for sim, _ in _maps()]
-    rooms = level2_rooms([s.played for s in shared], [s.tables for s in shared], CONFIG.scripted)
+    return _joined(_config(stock))
+
+
+def _joined(config: Level2Config) -> MapGroup:
+    shared = [level2env._map_tables(sim, config) for sim, _ in _maps()]
+    rooms = level2_rooms([s.played for s in shared], [s.tables for s in shared], config.scripted)
     fields = [sim.hull_field for sim, _ in _maps() if sim.hull_field is not None]
     return join_maps(fields, [tables for _, tables in _maps()], rooms)
 
@@ -127,6 +133,11 @@ def _round(k: int, stock: bool) -> Playing[dict[str, Any]]:
     for _ in range(SECONDS):
         reward = yield from env.playing(attack, defend)
         paid.append(np.stack([*reward]))
+    return {**_saved(env), "paid": np.stack(paid)}
+
+
+def _saved(env: Level2Env) -> dict[str, Any]:
+    """The whole state of an environment, by names that are the same beside other maps."""
     saved = env.save()
     arrays = {}
     for name, array in saved.arrays.items():
@@ -140,7 +151,31 @@ def _round(k: int, stock: bool) -> Playing[dict[str, Any]]:
     policies = next(h.policies for h in env.batch.hooks if isinstance(h, Level0Hook))
     arrays["core.walk"] = np.where(walk[..., None] >= 0, routes[np.maximum(walk, 0)].astype(np.int64), -1)
     arrays["core.walks_to_objective"] = walk >= policies._objective_row
-    return {**arrays, "paid": np.stack(paid), "meta": np.array(repr(saved.meta))}
+    return {**arrays, "meta": np.array(repr(saved.meta))}
+
+
+KITS = replace(
+    kit_choice.CONFIG, knob_ranges={**kit_choice.KNOBS, "latency": (0.1, 0.9)}, kit_rows=KIT_ROWS, sights=True
+)
+
+
+def _kit_round(k: int) -> Playing[dict[str, Any]]:
+    """The whole state of the environment on map `k` whose commander chooses other kits while it plays."""
+    sim, tables = _maps()[k]
+    env = Level2Env(sim, KITS, SEEDS[k], explosive_tables=tables)
+    _, gun, launcher = kit_choice._names()
+    lead = scripted_commander(env.sim_map, tables=env.tables)
+    first, second = [(gun,), (gun, launcher)][:: 1 if k % 2 else -1]
+    chosen = []
+    for second_played in range(5):
+        kits = first if second_played < 2 else second
+        yield from env.playing(KitCommander(lead, kit_choice._policy(env, *kits)))
+        chosen.append(len(env._chosen))
+        if second_played == 1 + k % 2:
+            kit_choice._kill(env, 0)
+    # The tables of its guns and kits changed while it played.
+    assert chosen[-1] > chosen[0] > 0
+    return _saved(env)
 
 
 def _apart(name: str, one: Any, other: Any) -> str:
@@ -178,6 +213,33 @@ def test_a_group_on_maps_of_other_sizes_gives_the_bytes_of_each_environment_alon
     group = _group(stock)
     together = play_side_by_side([_round(k, stock) for k in range(4)], 4)
     assert set(sizes) == {4}
+    _assert_same(alone, together)
+    # The door was opened in play, so its walls were read open and shut.
+    assert stock or any("doors" in name and np.isfinite(array).any() for name, array in alone[1].items())
+    del group
+
+
+def test_commanders_on_different_maps_choose_kits_while_their_group_plays(monkeypatch: pytest.MonkeyPatch) -> None:
+    maps, alone = (0, 3), []
+    for k in maps:
+        alone.append(play_alone(_kit_round(k)))
+        jaxbatch.clear_loop_cache()
+        jax.clear_caches()
+    sizes, frames = set(), FramesTogether.frames
+
+    def counted(self: FramesTogether, count: int, playing: Any = None) -> list[Iterator[int]]:
+        sizes.add(len(self.batches))
+        return frames(self, count, playing)
+
+    monkeypatch.setattr(FramesTogether, "frames", counted)
+    group = _joined(KITS)
+    together = play_side_by_side([_kit_round(k) for k in maps], 2)
+    assert sizes == {2}
+    _assert_same(alone, together)
+    del group
+
+
+def _assert_same(alone: list[dict[str, Any]], together: list[dict[str, Any]]) -> None:
     differ = {}
     for k, (one, other) in enumerate(zip(alone, together, strict=True)):
         extra = other.keys() - one.keys()
@@ -185,10 +247,7 @@ def test_a_group_on_maps_of_other_sizes_gives_the_bytes_of_each_environment_alon
         assert all("doors" in name or "breaking" in name for name in extra), extra
         assert all(len(np.unique(other[name])) <= 1 for name in extra), extra
         differ[k] = {name: apart for name in one if (apart := _apart(name, one[name], other[name]))}
-    assert differ == {k: {} for k in range(4)}
-    # The door was opened in play, so its walls were read open and shut.
-    assert stock or any("doors" in name and np.isfinite(array).any() for name, array in alone[1].items())
-    del group
+    assert differ == {k: {} for k in range(len(alone))}
 
 
 class _FourMaps(LoadedMaps):
@@ -220,7 +279,15 @@ def _train_a_step(
         played.extend((None if rows is None else dict(rows), outcomes) for rows, outcomes in out)
         return out
 
+    def by_itself(playing: Playing[Any]) -> Any:
+        out = play_alone(playing)
+        # Each map and each kind of opponent has programs of its own here. All of them at once take gigabytes.
+        jaxbatch.clear_loop_cache()
+        jax.clear_caches()
+        return out
+
     with monkeypatch.context() as patch:
+        patch.setattr(level2stage, "play_alone", by_itself)
         patch.setattr(FramesTogether, "__init__", counted)
         patch.setattr(Level2Environment, "_rollouts", kept)
         state = stage.step(stage.start(None), 0)
