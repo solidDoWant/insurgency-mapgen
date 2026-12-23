@@ -534,7 +534,8 @@ def test_the_brain_holds_fire_while_a_teammate_stands_in_the_line_of_fire_and_st
         assert free.fire
         assert wire.move == free.move
         if intents:
-            assert wire.intent is not None and free.intent is not None
+            assert wire.intent is not None
+            assert free.intent is not None
             assert wire.intent == replace(free.intent, fire=False)
         return
     if intents:

@@ -7,8 +7,8 @@ function the simulator calls, as a batch of one round on the CPU backend, and
 answers with the policy's commands in wire form. Enemies farther than the simulator's sight range
 are dropped from the observations first (`within_sight_range`). A puppet's fire is dropped unless
 it aims at an enemy it sees with no teammate in the line of fire (`mapgen.build.puppet_level0.fire_decision`).
-With `step_aside`, for scripted puppets only, a puppet with a teammate in the line also steps sideways. A walk to a point keeps its
-sideways spacing from the teammates just ahead (`spaced_move_point`). While a request carries a
+With `step_aside`, for scripted puppets only, a puppet with a teammate in the line also steps sideways. A walk
+to a point keeps its sideways spacing from the teammates just ahead (`spaced_move_point`). While a request carries a
 planted charge, a Security puppet inside its blast radius, or one whose walk leads into it, walks
 instead to the nearest nav area outside the radius (`escape_area`), as a player leaves a charge
 they planted. A puppet with no walk to its goal on its stage's graph (a floor an objective broke) walks
@@ -592,9 +592,7 @@ class PuppetBrain:
         if intents is not None:
             intents = [replace(i, aim_at=None if i.aim_at is None else slots.user[i.aim_at]) for i in intents]
             intents = [
-                _fire_intent(
-                    i, self._decide(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position
-                )
+                _fire_intent(i, self._decide(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position)
                 for o, i in zip(observations, intents, strict=True)
             ]
         if self._hold:
