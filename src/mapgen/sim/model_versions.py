@@ -194,6 +194,7 @@ RULE_SOURCES: Final = {
         "level1areas",
         "level1contract",
         "level1env",
+        "level1held",
         "level1hints",
         "level1items",
         "level1order",
