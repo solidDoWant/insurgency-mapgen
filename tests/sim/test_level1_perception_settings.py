@@ -31,6 +31,7 @@ from mapgen.sim.regions import RegionSource
 from mapgen.sim.settings import Concealment, Darkness, Glare, HealthNoise, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.trainer import TrainerError, read_config
+from tests.sim.level1_mind import sees_an_enemy
 from tests.sim.test_level1_combat import _forget, _look
 from tests.sim.test_level1env import _region_map, _source, _tables
 from tests.sim.test_level2pin import _level1_params
@@ -183,12 +184,12 @@ def _hears_of_a_sighting(config: Level1Config) -> bool:
     short sightings may be called out or not, so many of them are played."""
     env = _env(config)
 
-    def sighted(last_seen: np.ndarray[Any, Any], team: np.ndarray[Any, Any], tick: int) -> np.ndarray[Any, Any]:
-        sees = np.zeros(last_seen.shape[:2], bool)
+    def sighted(shape: tuple[int, int], tick: int) -> np.ndarray[Any, Any]:
+        sees = np.zeros(shape, bool)
         sees[:, 1] = tick % 2 == 0
         return sees
 
-    env._sighted = sighted  # type: ignore[method-assign]
+    sees_an_enemy(env, sighted)
     for _ in range(60):
         env.step(None)
         if np.asarray(env.observation().ally_sees_enemy)[:, 0, 1].any():

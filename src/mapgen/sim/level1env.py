@@ -2623,7 +2623,6 @@ class Level1Env:
     def _remember(self, tick: int, sees_mate: Any, sees_grenade: Any) -> None:
         """Put this tick into the memory of the team (`level1memory.record`)."""
         state = self.batch.state
-        sight = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         rounds, agents = self.death_counts.shape
         call = level1memory.arriving_call(tick)
         guns = as_held(self._gun_state(), "gun_kit") if self.config.combat else self._guns_in_hand()
@@ -2644,10 +2643,14 @@ class Level1Env:
                 sees_grenade=np.zeros((rounds, agents), bool) if sees_grenade is None else sees_grenade,
                 habits=None,
             ),
-            last_tick=as_held(sight, "last_tick"),
+            last_tick=self._last_seen(),
             draws=level1memory.host_draws(self.seed, tick, rounds, agents),
             at=(tick, call, level1memory.call_tick(call)),
         )
+
+    def _last_seen(self) -> Any:
+        """R x A x A: the tick at which each agent last saw each other one."""
+        return as_held(self.batch.hook_state[self.batch.hooks.index(self._memory)], "last_tick")
 
     @functools.cached_property
     def _record_seats(self) -> tuple[Any, Any, Any]:

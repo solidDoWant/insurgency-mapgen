@@ -56,9 +56,9 @@ def _shake(env: Level1Env, rng: np.random.Generator) -> dict[str, Any]:
     }
 
 
-def _unequal(**kw: Any) -> Level1Env:
+def _unequal(seconds: float = 3.0, **kw: Any) -> Level1Env:
     """`_env` with habits that differ from bot to bot."""
-    config = _config(1, **kw)
+    config = replace(_config(1, **kw), episode_seconds=seconds)
     episode = sample_episode(config, 3, 32)
     rng = np.random.default_rng(3)
     knobs = tuple(replace(k, **{h: float(rng.uniform(0.5, 1.5)) for h in HABITS}) for k in episode.knobs)
@@ -146,9 +146,18 @@ def test_a_play_recalls_what_the_memory_by_hand_recalls() -> None:
     """Whole decisions with fights, deaths and callouts: what the players of both teams recall is what the NumPy memory
     beside the env gives. Ids, flags and ticks are equal; numbers differ by the rounding of 32 bits alone."""
     noise = PositionNoise(concealment=Concealment(foliage=((150.0, 0.0, 40.0, 60.0, 1.0),)))
-    env = _unequal(team_skills=SKILLS, position_noise=noise, live_grenades=True, armour_classes=True)
+    env = _unequal(
+        20.0,
+        team_skills=SKILLS,
+        position_noise=noise,
+        live_grenades=True,
+        armour_classes=True,
+        combat=True,
+        kit_stats=True,
+        opponents="shooting",
+    )
     hand = MemoryByHand(env)
-    hand.record()
+    hand.record(None, np.zeros(env.death_counts.shape, bool))
     worst: dict[str, float] = {}
     seen: set[str] = set()
     before: Any = None

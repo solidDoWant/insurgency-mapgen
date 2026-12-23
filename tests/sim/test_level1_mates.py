@@ -14,6 +14,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.level1mates import SQUAD_SIZE, Callout, MatePlaces
 from mapgen.sim.settings import PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.level1_mind import record
 from tests.sim.test_level1env import _env
 from tests.sim.test_live_grenades import _stand
 
@@ -181,14 +182,7 @@ def test_the_area_rows_mark_where_the_bot_knows_its_teammates_to_be() -> None:
         sees = np.zeros((*alive.shape, alive.shape[1]), bool)
         sees[:, 0, 1] = True
         env.batch.tick += 1
-        env._mates.update(
-            env.batch.tick,
-            alive=alive,
-            positions=positions,
-            velocity=np.zeros_like(positions),
-            sees_enemy=np.zeros(alive.shape, bool),
-            sees_mate=sees,
-        )
+        record(env, env.batch.tick, alive=alive, positions=positions, sees_mate=sees)
 
     _stand(env, 0, centers[here], 0.0, here)
     assert marked() == set()

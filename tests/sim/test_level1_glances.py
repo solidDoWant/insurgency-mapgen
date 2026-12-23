@@ -16,6 +16,7 @@ from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0loadout import glance
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1glances import GLANCE_STREAM, EnemyGlances, other_guns
+from tests.sim.level1_mind import put
 from tests.sim.test_level1_combat import _forget, _look
 from tests.sim.test_level1env import _no_habits, _region_map, _tables
 
@@ -127,7 +128,7 @@ def test_the_observation_holds_what_the_bot_read(most: float) -> None:
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
     env.play(None, seconds=0.5)
     _forget(env)
-    env._glances.in_sight[:] = False
+    put(env, "glance.in_sight", False)
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, enemy] = far[:, 0] + np.array([3000.0, 0.0, 0.0])
     env.batch.state["positions"] = far

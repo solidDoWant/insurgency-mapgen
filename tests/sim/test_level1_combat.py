@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1guns, turning, weapon_stats
+from mapgen.sim import level1guns, level1recall, turning, weapon_stats
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
@@ -36,6 +36,7 @@ from mapgen.sim.level1learned import network_input
 from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise, TrainingWaves
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.level1_mind import put
 from tests.sim.test_level1env import _no_habits, _region_map, _tables
 
 # The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
@@ -329,8 +330,8 @@ def _forget(env: Level1Env) -> None:
     state["last_position"][:] = 0.0
     state["last_tick"][:] = -1
     env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
-    env._told_tick[:] = -1
-    env._marked_tick[:] = -1
+    put(env, "told.tick", -1)
+    put(env, "mark.tick", -1)
 
 
 def _look(
@@ -341,7 +342,8 @@ def _look(
     state = _memory_state(env)
     state["last_position"][:, looker, seen], state["last_tick"][:, looker, seen] = position, tick
     if arrived:
-        env._told_position[:, looker, seen], env._told_tick[:, looker, seen] = position, tick
+        put(env, "told.position", position, (slice(None), looker, seen))
+        put(env, "told.tick", tick, (slice(None), looker, seen))
     env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
 
 
@@ -695,7 +697,7 @@ def test_an_enemy_gun_is_known_only_to_the_learner_that_saw_it_and_stays_the_las
     assert not np.asarray(env.observation().enemy_gun).any()  # nobody has seen an enemy yet
     env.play(None, seconds=2.0)
     _forget(env)
-    env._glances.in_sight[:] = False
+    put(env, "glance.in_sight", False)
     _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick, arrived=True)
     env._record()
     obs = env.observation()
@@ -905,7 +907,13 @@ def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision(
         for name, value in fields.items():
             env.batch.state[name] = value
         agent, seen = np.full((rounds, 1, 1), enemy), np.full((rounds, 1, 1), in_sight)
-        share = env._dark_share(np.array([0]), where, agent, seen, glare=None, dark=dark)
+        rules = env._recall_rules._replace(noise=PositionNoise(glare=None), dark=dark)
+        tables = env._recall_tables._replace(light=jnp.zeros(len(env.batch.sim_map.areas)))
+        share = jax.vmap(
+            lambda core, w, a, s: level1recall._dark_share(
+                rules, tables, core, players=jnp.array([0]), where=w, agent=a, in_sight=s
+            )
+        )(fields, where, agent, seen)
         assert np.ptp(share) == 0.0
         return float(share[0, 0, 0])
 
