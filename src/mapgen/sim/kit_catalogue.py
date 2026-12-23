@@ -5,26 +5,38 @@ they are split by upgrade slot: the played gun (`kit_table._played`) depends on 
 stat vector (`weapon_stats.vector`) is that of the row with the columns of the recoil (`RECOIL_SLOTS`) and of the optics
 (`OPTICS_SLOTS`) laid over it. `differences` proves both for a set, by bytes. No number of supply points limits the
 sets: the points are a setting.
+
+Building takes minutes, so `live` keeps the catalogue in the simulator's cache directory
+(`mapgen.sim.map.sim_cache_dir`) under the hash of the theater and of the code that builds it. A file of another hash is
+not read.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import inspect
 import itertools
 import json
 import math
+import os
+import pickle
+import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim import kit_items, kit_table, weapon_slots, weapon_stats
+from mapgen.sim import guns as gun_module
+from mapgen.sim import kit_items, kit_table, kits, weapon_slots, weapon_stats
 from mapgen.sim.guns import Gun
 from mapgen.sim.kit_draw import DrawnGun, Pool
 from mapgen.sim.kit_items import Shop
 from mapgen.sim.kits import with_extra
+from mapgen.sim.map import sim_cache_dir
 
 ROW_SLOTS: Final = ("aesthetic", "stock", "barrel", "magazine", "ammo", "siderail")
 RECOIL_SLOTS: Final = ("aesthetic", "stock", "barrel", "underbarrel")
@@ -113,9 +125,37 @@ def build(shop: Shop) -> Catalogue:
     return Catalogue(theater_hash(pool), tuple(rows), at)
 
 
+def stored_at(shop: Shop) -> Path:
+    """Where the catalogue of `shop` is kept."""
+    code = "".join(inspect.getsource(m) for m in (kit_table, weapon_slots, weapon_stats, gun_module, kits))
+    built_by = code + inspect.getsource(build) + inspect.getsource(Guns)
+    key = hashlib.sha256((theater_hash(shop.pool) + built_by).encode()).hexdigest()[:24]
+    return sim_cache_dir() / f"kit-catalogue-{key}.pickle"
+
+
+def load_or_build(shop: Shop) -> Catalogue:
+    """The catalogue of `shop` from the cache directory, built and put there when it is not."""
+    path = stored_at(shop)
+    theater = theater_hash(shop.pool)
+    if path.is_file():
+        found = pickle.loads(path.read_bytes())  # a file that this function wrote
+        if found.theater != theater:
+            raise ValueError(f"{path} holds the gun catalogue of another theater")
+        return found
+    made = build(shop)
+    # A directory that nobody can write keeps nothing: the next process builds again.
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, part = tempfile.mkstemp(dir=path.parent, suffix=".part")
+        with os.fdopen(handle, "wb") as out:
+            pickle.dump(made, out, protocol=pickle.HIGHEST_PROTOCOL)
+        Path(part).replace(path)
+    return made
+
+
 @cache
 def live() -> Catalogue:
-    return build(kit_items.live())
+    return load_or_build(kit_items.live())
 
 
 class Proof:
@@ -194,4 +234,16 @@ class Proof:
                 yield g, s
 
 
-__all__ = ["OPTICS_SLOTS", "RECOIL_SLOTS", "ROW_SLOTS", "Catalogue", "Guns", "Proof", "build", "live", "theater_hash"]
+__all__ = [
+    "OPTICS_SLOTS",
+    "RECOIL_SLOTS",
+    "ROW_SLOTS",
+    "Catalogue",
+    "Guns",
+    "Proof",
+    "build",
+    "live",
+    "load_or_build",
+    "stored_at",
+    "theater_hash",
+]

@@ -3,11 +3,14 @@
 This file checks a few thousand sets drawn from all of them; `test_kit_catalogue_all.py` checks every one.
 """
 
+import pickle
 import random
+from pathlib import Path
 
 import pytest
 
 from mapgen.sim import kit_catalogue, kit_items
+from mapgen.sim.map import SIM_CACHE_ENV
 
 SAMPLE = 3000
 
@@ -40,3 +43,21 @@ def test_a_slot_left_out_of_the_row_is_found(monkeypatch: pytest.MonkeyPatch) ->
     proof = kit_catalogue.Proof(kit_items.live())
     barrels = [(g, s) for g, s in proof.every() if any(proof.guns.slot[u] == "barrel" for u in s)]
     assert any("played" in proof.differences(g, s) for g, s in random.Random(0).sample(barrels, 300))
+
+
+def test_a_kept_catalogue_is_read_again_and_another_theater_s_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIM_CACHE_ENV, str(tmp_path))
+    shop = kit_items.live()
+    made = kit_catalogue.Catalogue(kit_catalogue.theater_hash(shop.pool), (), {})
+    monkeypatch.setattr(kit_catalogue, "build", lambda _: made)
+    # `stored_at` reads the source of `build`.
+    path = tmp_path / "kit-catalogue-test.pickle"
+    monkeypatch.setattr(kit_catalogue, "stored_at", lambda _: path)
+    assert kit_catalogue.load_or_build(shop) == made
+    monkeypatch.setattr(kit_catalogue, "build", None)
+    assert kit_catalogue.load_or_build(shop) == made
+    path.write_bytes(pickle.dumps(kit_catalogue.Catalogue("another", (), {})))
+    with pytest.raises(ValueError, match="another theater"):
+        kit_catalogue.load_or_build(shop)
