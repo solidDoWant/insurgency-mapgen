@@ -12,10 +12,13 @@ hidden: 64
 level2_seconds: 300
 level2_exam_seconds: 300
 level2_iterations: 1000
-# A training step plays 8 environments, each with its own map, weather, kits and difficulty, of 16 rounds each. For more
-# training on the same maps raise either number. Up to `level2_group_size` environments on one map play in one loop on the GPU.
+# How much a training step plays. To play more in each step, change one number, for example 8 to 16 or 64.
+# The environments of a step. Each draws its own map, weather, kits, team size and difficulty.
 rollout_episodes: 8
+# The rounds of each environment. They share all that it drew.
 level2_rounds: 16
+# The most environments that play at the same time on the GPU. It changes only the speed and the memory of a run, not
+# what is played or learned. Environments on different maps play one after the other whatever it says.
 level2_group_size: 8
 checkpoint_every: 50
 level2:

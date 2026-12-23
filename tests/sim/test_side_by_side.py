@@ -5,22 +5,28 @@ from __future__ import annotations
 import functools
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import mapshare
-from mapgen.sim.jaxbatch import FramesTogether, play_together
+from mapgen.sim import jaxbatch, level2stage, mapshare
+from mapgen.sim.jaxbatch import FramesTogether, JaxBatch, play_together
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level2env import KNOB_RANGES, Level2Config, Level2Env, scripted_commander
-from mapgen.sim.level2stage import KIT_ROWS, scripted_defend_commander
+from mapgen.sim.level2stage import KIT_ROWS, LEVEL2, Level2Environment, scripted_defend_commander
 from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
+from tests.sim.support import load_world
 from tests.sim.test_level2_cache import _tables
 from tests.sim.test_level2_frames import CONFIG as ONE
 from tests.sim.test_level2_frames import _walled
+from tests.sim.test_level2stage import FIXTURE
+from tests.sim.test_level2stage import _config as training_config
 
+BSP = FIXTURE / "fixture_checkpoint.bsp"
 # Each environment draws its own latency, so their orders come into force in different ticks.
 CONFIG = replace(
     ONE,
@@ -90,6 +96,41 @@ def test_environments_on_one_map_hold_one_copy_of_its_walls_and_throws() -> None
             assert one is other
     throws = [next(h for h in env.batch.hooks if isinstance(h, JaxExplosives)) for env in (first, second)]
     assert throws[0]._land_point is throws[1]._land_point
+
+
+def _shapes_of(batch: JaxBatch) -> dict[str, Any]:
+    """The shape of every input and every entry of the state, by name."""
+    named = {
+        f"{type(owner).__name__}{jax.tree_util.keystr(path)}": (leaf.shape, str(leaf.dtype))
+        for owner in batch._owners()
+        for path, leaf in jax.tree_util.tree_flatten_with_path(jaxbatch._device_inputs(owner))[0]
+    }
+    own = {type(h).__name__: state for h, state in zip(batch.hooks, batch.hook_state, strict=True)}
+    states = {"core": batch.state} | own
+    for owner, state in states.items():
+        named |= {f"{owner}.{name}": (np.shape(v), str(v.dtype)) for name, v in jaxbatch._spec(state).items()}
+    return named
+
+
+@pytest.mark.parametrize(("kind", "side"), [("scripted", "attack"), ("stock", "attack"), ("model", "defend")])
+def test_the_environments_of_a_training_step_on_one_map_can_all_play_together(
+    kind: str, side: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the seed draws (kits, team size, difficulty) it changes no shape, else each seed plays by itself."""
+    monkeypatch.setattr(Level2Environment, "_kind", lambda *_: kind)
+    monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
+    level2: Any = {"level2_attackers": 6, "level2_defenders": 15, "level2_defender_range": (5, 24), "level2_rounds": 16}
+    stage = Level2Environment(training_config(tmp_path).model_copy(update=level2), tmp_path / "run", len(LEVEL2) - 1)
+    state = stage.start(None)
+    sim = load_world(BSP)
+    first: Any = None
+    for seed in range(100_003, 100_013):
+        batch = play_alone(stage._episode(sim, side, seed, state, 0, 0))[0].batch
+        shapes, together = _shapes_of(batch), play_together(batch)
+        first = first or (shapes, together)
+        differ = {n: (first[0].get(n), shapes.get(n)) for n in first[0] | shapes if first[0].get(n) != shapes.get(n)}
+        assert differ == {}
+        assert together == first[1]
 
 
 def test_shared_arrays_belong_to_their_source_and_name() -> None:
