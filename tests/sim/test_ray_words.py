@@ -243,8 +243,8 @@ WAITS: Final[dict[str, str]] = {
 # The files that play a round, and what each of their readers does where a board broke or an objective took a wall down
 # (`mapgen.sim.breakage`). The fields still hold it, so a reader that doesn't ask takes the opening for a wall.
 IN_PLAY: Final = frozenset({
-    "bipod", "breakage", "flashlines", "floorsight", "jaxbatch", "jaxdrops", "jaxexplosives", "launcher_flight", "leaning",
-    "level0env", "level0hook", "level1env", "sight",
+    "bipod", "breakage", "flashlines", "floorsight", "jaxbatch", "jaxdrops", "jaxexplosives", "launcher_flight",
+    "leaning", "level0env", "level0hook", "level1env", "sight",
 })  # fmt: skip
 OPEN: Final = "open"
 AREAS: Final = "closed: the table of the areas knows no board"
