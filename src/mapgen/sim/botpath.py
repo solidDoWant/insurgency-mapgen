@@ -134,9 +134,9 @@ def step_cost(length: Any, *, kind: Any, factor: Any, wish: Any, mates: Any, pat
 
 
 class _Search(NamedTuple):
-    """The areas a search has reached, `1 + ROUNDS * ADDS`: each with its number (-1 for none), what the way to it costs,
-    the edge and the slot it came from and the shortest walk left from it, whether the search has opened it, whether a
-    cheaper way to it came later, and whether a path may end there."""
+    """The areas a search has reached, `1 + ROUNDS * ADDS`: each with its number (-1 for none), what the way to it
+    costs, the edge and the slot it came from and the shortest walk left from it, whether the search has opened it,
+    whether a cheaper way to it came later, and whether a path may end there."""
 
     area: Any
     cost: Any
@@ -148,7 +148,7 @@ class _Search(NamedTuple):
     ends: Any
 
 
-def first_edges(  # noqa: PLR0917 - the pieces of one search
+def first_edges(  # noqa: PLR0915, PLR0917 - the pieces of one search
     tables: PathTables,
     left: Callable[[Any], Any],
     onward: Callable[[Any], Any],
