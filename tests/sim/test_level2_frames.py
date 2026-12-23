@@ -55,10 +55,10 @@ SEED = 4
 
 
 def _one_by_one(batch: JaxBatch, count: int) -> Iterator[int]:
-    assert count == 1
-    if not batch.finished:
-        batch.step()
-        yield batch.tick
+    for _ in range(count):
+        if not batch.finished:
+            batch.step()
+            yield batch.tick
 
 
 @functools.cache
@@ -100,12 +100,11 @@ def test_a_second_in_one_call_gives_the_bytes_of_its_ticks_one_by_one(
     config = replace(CONFIG, opponent_commanded=foe == "commanded", stock_defenders=foe == "stock")
     sim = _walled() if walls else _sim()
     paid, state, calls = _played(config, sim)
-    # The orders of each decision come into force after four ticks.
-    assert calls[:3] == [4, 6, 4]
+    # A call is a whole second: the orders of each decision come into force inside it, after four ticks.
+    assert calls[:3] == [10, 10, 10]
     # Without walls the rounds end at their time limit, inside a call; with walls every bot of a side dies before it.
     assert walls or sum(calls) > 65
     monkeypatch.setattr(JaxBatch, "frames", _one_by_one)
-    monkeypatch.setattr(Level2Env, "_ticks_to_orders", lambda *_: 1)
     want_paid, want, _ = _played(config, sim)
     assert state.keys() == want.keys()
     assert state.pop("meta") == want.pop("meta")
@@ -145,14 +144,14 @@ def test_single_ticks_of_a_round_against_stock_bots_give_the_same_bytes_both_way
     frames, ticks = batch.frames, []
 
     def recorded(count: int) -> Iterator[int]:
-        tick, before = batch.tick, _device_state(batch)
-        for number in _one_by_one(batch, count):
-            ticks.append((tick, before, _device_state(batch)))
-            yield number
+        for _ in range(count):
+            tick, before = batch.tick, _device_state(batch)
+            for number in _one_by_one(batch, 1):
+                ticks.append((tick, before, _device_state(batch)))
+                yield number
 
     with monkeypatch.context() as patch:
         patch.setattr(batch, "frames", recorded)
-        patch.setattr(Level2Env, "_ticks_to_orders", lambda *_: 1)
         for _ in range(5):
             env.step(attack, None)
     assert len(ticks) == 50
@@ -214,11 +213,12 @@ def test_a_tick_before_the_last_one_holds_what_the_host_named_and_nothing_else()
     batch, seen = env.batch, []
     for tick in batch.frames(3):
         seen.append(tick)
-        assert peek(batch.state, "alive").shape == (CONFIG.rounds, 6)
-        assert not peek(batch.state, "alive").flags.writeable
+        assert peek(batch.state, "area_index").shape == (CONFIG.rounds, 6)
+        assert not peek(batch.state, "area_index").flags.writeable
         if tick < 3:
-            with pytest.raises(KeyError):
-                _ = batch.state["health"]
+            for name in ("health", "alive"):
+                with pytest.raises(KeyError):
+                    _ = batch.state[name]
     assert seen == [1, 2, 3]
     assert batch.state["health"].flags.writeable
     with pytest.raises(ValueError, match="from 1 to 10"):

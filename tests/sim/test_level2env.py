@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import math
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -30,13 +31,13 @@ from mapgen.sim.level2env import (
     Level2Env,
     Level2EnvError,
     Orders,
-    depart_times,
     draw_defenders,
     order_fields,
     sample_episode,
     scripted_commander,
 )
 from mapgen.sim.level2memory import score_reward
+from mapgen.sim.level2orders import departures
 from mapgen.sim.level2policy import features, token_width
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_NONE, GOAL_TAKE
@@ -232,12 +233,13 @@ def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> N
     )
     # Group 0 leaves at 100 + 10 and walks 2 s: it arrives at 112. Group 1 walks 1 s, so it leaves at 111.
     travel = np.array([2.0, 1.0])
-    assert depart_times(orders, travel, 100.0).tolist() == [110.0, 111.0]
+    none = np.zeros(2)
+    assert departures(orders, travel, 100.0, none).tolist() == [110.0, 111.0]
     # A start delay later than the sync time is kept.
     late = orders._replace(start_delay=np.array([10.0, 30.0]))
-    assert depart_times(late, travel, 100.0).tolist() == [110.0, 130.0]
+    assert departures(late, travel, 100.0, none).tolist() == [110.0, 130.0]
     # The jitter shifts only the synced bot.
-    assert depart_times(orders, travel, 100.0, np.array([0.5, -0.5])).tolist() == [110.0, 110.5]
+    assert departures(orders, travel, 100.0, np.array([0.5, -0.5])).tolist() == [110.0, 110.5]
 
 
 def test_the_walk_time_of_a_bot_to_its_goal_area_is_the_walk_tables() -> None:
@@ -248,7 +250,10 @@ def test_the_walk_time_of_a_bot_to_its_goal_area_is_the_walk_tables() -> None:
     ids = sorted(a.id for a in env.sim_map.areas)
     far = ids[-1]
     here = np.array(ids[:3])
-    got = env._travel(np.full(3, far), here)
+    env._goals |= {far}
+    tables = env._order_tables()
+    rows = np.asarray(tables.row_of)[here]
+    got = np.asarray(tables.walks)[np.asarray(tables.goal_of)[env._area_index[far]], rows]
     for b, area in enumerate(here):
         expected = nx.shortest_path_length(graph, int(area), far, weight="seconds") if area != far else 0.0
         assert got[b] == pytest.approx(expected)
@@ -373,13 +378,17 @@ def _first_order(env: Level2Env, seconds: int) -> float:
     """The game time at which the bots first get the commander's orders. The bots' moves are not the measure: they
     fire real rounds, and a bot that fights holds its ground whatever its order says."""
     given: list[float] = []
-    original = env.set_orders
+    frames = env.batch.frames
 
-    def logged(*args: Any, **kwargs: Any) -> None:
-        given.append(env.time)
-        original(*args, **kwargs)
+    def watched(count: int) -> Iterator[int]:
+        # Orders come into force inside a call, so each tick is played on its own and looked at.
+        for _ in range(count):
+            for tick in list(frames(1)):
+                if not given and (np.asarray(env.standing_orders().goal_kind) != GOAL_NONE).any():
+                    given.append(env.time)
+                yield tick
 
-    env.set_orders = logged  # type: ignore[method-assign]
+    env.batch.frames = watched  # type: ignore[method-assign]
     for _ in range(seconds):
         env.step(_walker)
         if given:
@@ -634,7 +643,9 @@ def test_the_armour_draw_follows_the_seed_and_the_switch() -> None:
     assert first.tobytes() == again.tobytes()
     off = Level2Env(_sim(), replace(CONFIG, rounds=12, attackers=6, defenders=6), 5)
     assert off.armour_class is None
-    assert off._kit_classes()[1].tolist() == [0] * len(off.weapons)
+    assert not np.asarray(off.batch.hook_state[off._memory]["kit.armour"]).any()
+    worn = np.asarray(_armour_env(5).batch.hook_state[off._memory]["kit.armour"])
+    assert (worn == first).all()
 
 
 def test_the_armour_the_engagement_plays_follows_the_drawn_class() -> None:

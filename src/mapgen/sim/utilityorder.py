@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.explosive_use import GONE_OFF
@@ -48,4 +49,18 @@ def ordered_item_went_off(  # noqa: PLR0917
     return done, tick
 
 
-__all__ = ["ordered_item_went_off"]
+def item_went_off(  # noqa: PLR0917
+    own: Any, ids: Any, players: int, bots: Any, bot_areas: Any, since: Any, kind: Any, area: Any
+) -> tuple[Any, Any]:
+    """`ordered_item_went_off` for one round on the device: every array without its axis of rounds."""
+    slots = own["command_state"].shape[0] - players + bots
+    landed = ids[own["command_target"][slots]]
+    if "local" in own:
+        here = jnp.where(own["drop_tick"][slots] >= 0, ids[own["drop_area"][slots]], bot_areas)
+        landed = jnp.where(own["local"][slots], here, landed)
+    done = (own["command_state"][slots] == GONE_OFF) & (own["command_tick"][slots] >= since)
+    done &= (own["command_kind"][slots] == kind) & (landed == area)
+    return done, jnp.where(done, own["blast_tick"][slots], -1)
+
+
+__all__ = ["item_went_off", "ordered_item_went_off"]

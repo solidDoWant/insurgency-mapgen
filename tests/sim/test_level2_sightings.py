@@ -9,9 +9,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
+from mapgen.sim import level2reports
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     LEVEL2_STAGES,
@@ -24,7 +26,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
-from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS, SightingQueue
+from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=6, defenders=1, rounds=1)
@@ -194,47 +196,59 @@ def test_the_queue_survives_a_save_and_load() -> None:
             )
 
 
-def _queue_of_twenty() -> SightingQueue:
-    """A queue of one bot that sees enemy k come into sight at second k, for 20 enemies at distinct places."""
-    queue = SightingQueue(rounds=1, players=1, seed=0, side=0)
-    enemies = 20
-    positions = np.arange(enemies * 3, dtype=np.float32).reshape(1, enemies, 3)
-    sight = np.zeros((1, 1, enemies), bool)
-    for k in range(enemies):
-        sight[0, 0, k] = True
-        queue.record(float(k), sight, positions, 0.0)
-    return queue
+def _reference(
+    seen: np.ndarray[Any, Any], places: np.ndarray[Any, Any], lost: np.ndarray[Any, Any]
+) -> list[tuple[int, int, list[float]]]:
+    """The events that got through, oldest first: (tick, bot, place), with `seen` ticks x bots x enemies."""
+    events, number = [], 0
+    for tick, now in enumerate(seen):
+        for bot, enemy in np.argwhere(now & ~(seen[tick - 1] if tick else np.zeros_like(now))):
+            if not lost[number]:
+                events.append((tick, int(bot), places[tick, enemy].tolist()))
+            number += 1
+    return events
 
 
-def test_the_tokens_are_the_sixteen_newest_delivered_events_newest_first() -> None:
-    tokens = _queue_of_twenty().known_enemies(now=19.0, delay=0.0)
-    assert int(tokens.known.sum()) == KNOWN_ENEMY_SLOTS == 16
-    newest = list(range(19, 19 - KNOWN_ENEMY_SLOTS, -1))
-    assert tokens.position[0, :, 0].tolist() == [3.0 * k for k in newest]
-    assert tokens.age[0].tolist() == [19.0 - k for k in newest]
+@pytest.mark.parametrize("chance", [0.05, 0.5])
+def test_the_newest_events_that_got_through_are_kept_newest_first(chance: float) -> None:
+    rng = np.random.default_rng(3)
+    ticks, bots, enemies = 40, 4, 9
+    seen, lost = rng.random((ticks, bots, enemies)) < chance, rng.random(4096) < 0.3
+    places = rng.uniform(-900.0, 900.0, (ticks, enemies, 3)).astype(np.float32)
+    state = {
+        "seen": np.zeros((bots, enemies), bool),
+        "events": np.int32(0),
+        "event_tick": np.full(bots, -1, np.int32),
+        "token_tick": np.full(KNOWN_ENEMY_SLOTS, -1, np.int32),
+        "token_who": np.zeros(KNOWN_ENEMY_SLOTS, np.int32),
+        "token_place": np.zeros((KNOWN_ENEMY_SLOTS, 3), np.float32),
+    }
+    step = jax.jit(level2reports._sightings)
+    most = 0
+    for tick in range(ticks):
+        state = step(lost, state, seen[tick], places[tick], tick)
+        events = _reference(seen[: tick + 1], places, lost)
+        newest = events[::-1][:KNOWN_ENEMY_SLOTS]
+        most = max(most, sum(event[0] == tick for event in events))
+        assert np.asarray(state["token_tick"]).tolist() == [e[0] for e in newest] + [-1] * (16 - len(newest))
+        assert np.asarray(state["token_who"])[: len(newest)].tolist() == [e[1] for e in newest]
+        assert np.asarray(state["token_place"])[: len(newest)].tolist() == [e[2] for e in newest]
+        last = [max((e[0] for e in events if e[1] == bot), default=-1) for bot in range(bots)]
+        assert np.asarray(state["event_tick"]).tolist() == last
+    # With many sightings one tick alone brings more than there is room for a commander to see.
+    assert KNOWN_ENEMY_SLOTS == 16
+    assert (most > 8) == (chance == 0.5)
 
 
-def test_an_event_leaves_the_tokens_once_it_is_older_than_the_maximum_age() -> None:
-    queue = _queue_of_twenty()
+@pytest.mark.parametrize(("history", "last"), [(30.0, 300), (5.0, 50)])
+def test_an_event_leaves_the_tokens_once_it_is_older_than_the_maximum_age(history: float, last: int) -> None:
+    env = _env(report_delay=0.0, history=history)
+    own = env.batch.hook_state[env._memory]
+    own[f"report.{env.attack_team}.token_tick"] = np.zeros_like(own[f"report.{env.attack_team}.token_tick"])
     assert KNOWN_ENEMY_MAX_AGE == 30.0
-    # At 49 s the event of second 19 is 30 s old and stays; at 49.5 s it is gone, and so is every other.
-    at_limit = queue.known_enemies(now=19.0 + KNOWN_ENEMY_MAX_AGE, delay=0.0)
-    assert int(at_limit.known.sum()) == 1
-    assert at_limit.position[0, 0, 0] == 3.0 * 19
-    assert not queue.known_enemies(now=19.5 + KNOWN_ENEMY_MAX_AGE, delay=0.0).known.any()
-
-
-def test_pruning_forgets_only_events_that_no_reader_needs() -> None:
-    queue = _queue_of_twenty()
-    delay = 2.0
-    now = 3.0 + KNOWN_ENEMY_MAX_AGE + delay + 0.5
-    # The events of seconds 0 to 3 are older than the maximum age plus the delay; those after 1 s were delivered
-    # after the last decision, so `sees_enemy` still needs them.
-    tokens = queue.known_enemies(now, delay)
-    sees = queue.sees_enemy(after=1.0 + delay, now=now, delay=delay)
-    queue.prune(now, delay, after=1.0 + delay)
-    assert [event[0] for event in queue.events[0]] == [float(k) for k in range(2, 20)]
-    assert queue.sees_enemy(after=1.0 + delay, now=now, delay=delay).tolist() == sees.tolist()
-    kept = queue.known_enemies(now, delay)
-    for name in ("known", "position", "age"):
-        assert getattr(kept, name).tobytes() == getattr(tokens, name).tobytes()
+    for tick, known in ((last, True), (last + 1, False)):
+        env.batch.tick = tick
+        found = env.memory.delivered(env.batch, env.attack_team, 0)
+        assert np.asarray(found.known_enemy).all() == known
+        assert np.asarray(found.known_enemy).any() == known
+        assert np.asarray(found.known_enemy_age).max() == (history if known else 0.0)

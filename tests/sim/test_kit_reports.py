@@ -88,6 +88,13 @@ def _smoke_order_stands(env: Level2Env) -> np.ndarray[Any, Any]:
     return stands
 
 
+def _stands(env: Level2Env, utility: np.ndarray[Any, Any], area: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """R x P: which bots keep the ordered `utility` at `area`."""
+    orders = _smoke_orders(int(area.flat[0]))
+    env.set_orders(orders._replace(utility=utility.astype(np.int32)))
+    return np.asarray(env.standing_orders().utility) == utility
+
+
 def _true_smokes(env: Level2Env) -> np.ndarray[Any, Any]:
     return np.asarray(env.batch.hook_state[1]["count"])[:, :3, SMOKE]
 
@@ -146,15 +153,14 @@ def _stats(smokes: int, engagement: int = RIFLE) -> np.ndarray[Any, Any]:
 def test_the_commander_learns_of_a_molotov_and_can_order_its_throw() -> None:
     env = _env(thrown="fire")
     _tick_until(env, 1.0)
-    players = env._sides["attack"].players
     carried = reported_counts(env._kit_view("attack"))
     assert (carried[..., FIRE] == 1).all()
     assert carried.sum() == carried[..., FIRE].sum()
     area = np.full(carried.shape[:2], env.sim_map.areas[0].id)
-    assert env._allowed_utility(np.full(area.shape, FIRE + 1), area, players).all()
+    assert _stands(env, np.full(area.shape, FIRE + 1), area).all()
     # Nobody carries an incendiary, and there is no kind after it.
-    assert not env._allowed_utility(np.full(area.shape, INCENDIARY + 1), area, players).any()
-    assert not env._allowed_utility(np.full(area.shape, INCENDIARY + 2), area, players).any()
+    assert not _stands(env, np.full(area.shape, INCENDIARY + 1), area).any()
+    assert not _stands(env, np.full(area.shape, INCENDIARY + 2), area).any()
 
 
 def test_the_commander_learns_which_bot_has_night_vision_goggles() -> None:
@@ -260,7 +266,9 @@ def test_a_respawn_sends_a_new_kit_report_after_the_first_was_lost() -> None:
     env = _env(drop=1.0)
     env.tick()
     assert (_commander_smokes(env) == 0).all()
-    env.episode = replace(env.episode, knobs=replace(env.episode.knobs, report_drop=0.0))
+    # From here on no report is lost.
+    own, lost = env.batch.hook_state[env._memory], f"draw2.{env.attack_team}.kit"
+    own[lost] = np.zeros_like(own[lost])
     # Nothing changed in the kit, so without a respawn no event goes out.
     env.tick()
     assert (_commander_smokes(env) == 0).all()

@@ -154,6 +154,7 @@ def test_an_order_to_an_area_that_no_walk_goes_to_reports_blocked(monkeypatch: p
     env, lost = _fresh(), ENEMY - 1
     # The routes and hold places of the small yard name every area, so one is taken out.
     monkeypatch.setattr(env, "_walkable", env._walkable - {lost})
+    env.memory.put_tables(env._order_tables())
     env.set_orders(_order(goal_kind=(GOAL_MOVE,) * 2, area=(GOAL, lost)))
     env.tick()
     status = np.asarray(env.observation().goal_status)[0]
