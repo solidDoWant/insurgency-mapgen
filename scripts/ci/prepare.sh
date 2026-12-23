@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # The CI run's prepare command (ci.yaml `prepare`). ci-tools runs it once, before any stage starts, with
-# CI_SHARED_DIR writable; every stage then sees that folder read-only. It does, once, two things every
+# CI_SHARED_DIR writable; every stage then sees that folder read-only. It does, once, what every
 # stage used to do for itself:
 #   - The Python environment, synced from uv.lock with its bytecode compiled, kept on the cache volume from
 #     run to run. `$CI_SHARED_DIR/venv` links to it, then `$CI_SHARED_DIR/venv.ready` says it is usable. The
 #     Makefile uses it when that file is there, and never syncs (UV_NO_SYNC). No stage may change it.
+#   - The compiled programs of the time when each stage had a cache folder of its own (jax/<stage>), moved into
+#     the folder that all stages share (jax/shared).
 #   - On a pull request, the fast lane's plan: every stage's test files (tests/ci/select_tests.py --plan)
 #     in `$CI_SHARED_DIR/plan/<stage>`, which scripts/ci/fast-lane.sh reads, and a `skip` line for each
 #     stage that has nothing to run, so ci-tools starts no container for it.
@@ -59,6 +61,21 @@ environment() {
   touch "$shared/venv.ready"
 }
 
+share_programs() {
+  local all shared_programs folder
+  all="$(uv cache dir)/jax"
+  shared_programs="$all/shared"
+  mkdir -p "$shared_programs/compile-misses"
+  for folder in "$all"/*/; do
+    [ -d "$folder" ] && [ "$folder" != "$shared_programs/" ] || continue
+    # A program has the same name in every folder that holds it. mv keeps the time of its last write, which decides what is dropped first.
+    find "$folder" -maxdepth 1 -name '*-cache' -exec mv -n -t "$shared_programs" {} +
+    [ ! -d "$folder/compile-misses" ] || find "$folder/compile-misses" -type f -exec mv -n -t "$shared_programs/compile-misses" {} +
+    rm -rf "$folder"
+    echo "prepare: moved the compiled programs of ${folder%/} to $shared_programs"
+  done
+}
+
 plan() {
   local dir="$shared/plan" file stage
   if ! ./scripts/ci/timed.sh "test plan" python3 -m tests.ci.select_tests --plan "$dir" origin/master; then
@@ -103,6 +120,7 @@ periodic_sim() {
   [ -z "$lines" ] || printf '%s\n' "$lines" >>"$shared/skip"
 }
 
+share_programs
 environment &
 env_pid=$!
 if [ "${CI_EVENT:-}" = pull_request ]; then

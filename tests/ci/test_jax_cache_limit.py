@@ -1,4 +1,4 @@
-"""The compile caches of the CI stages share one volume, so each has a limit that still holds a full run."""
+"""The CI stages share one compile cache on a volume of limited size, so its limit still holds a full run."""
 
 import re
 from pathlib import Path
@@ -13,7 +13,8 @@ MIB = 1024 * 1024
 MB = 1_000_000
 # What one full master run of a stage uses, in MB. The programs come from the runs of 2026-12-21 that started with
 # empty caches; their size comes from what the full runs of 2026-12-22 added, because newer code compiles to larger
-# programs. Where the caches held more than that product, the largest cache counts.
+# programs. Where the caches held more than that product, the largest cache counts. The stages had a cache each then, so
+# a program that several stages use counts several times here.
 # The `sim` shards are estimates since the splits into 30 and 40: each file takes the share of its old stage's
 # cache that it has of the stage's time.
 FULL_RUN_MB = {
@@ -70,34 +71,46 @@ FREE_BYTES = 10 * 1024 * MIB
 OTHER_BYTES = 14_500 * MB
 
 
-def _stage_limits() -> dict[str, set[int]]:
-    """The limits that the commands of ci.yaml give each cache folder."""
-    limits: dict[str, set[int]] = {}
+# How many stages can add programs between two prunes: more than the memory gate ever starts at the same time.
+STAGES_AT_ONCE = 6
+
+
+def _cache_commands() -> dict[str, str]:
+    """The commands of ci.yaml that use a compile cache, by stage and key."""
+    commands = {}
     for name, stage in yaml.safe_load(CI_YAML.read_text())["stages"].items():
         for key in ("run", "run-pull-request"):
-            command = stage.get(key, "")
-            folder = re.search(r'JAX_COMPILATION_CACHE_DIR="\$\(uv cache dir\)/([^"]+)"', command)
-            if folder is None:
-                continue
-            limit = re.search(r"JAX_COMPILATION_CACHE_MAX_SIZE=(\d+) ", command)
-            assert limit, f"{name}: {key} sets no limit on its compile cache"
-            limits.setdefault(folder.group(1), set()).add(int(limit.group(1)))
-    return limits
+            if "JAX_COMPILATION_CACHE_DIR" in stage.get(key, ""):
+                commands[f"{name} {key}"] = stage[key]
+    return commands
 
 
-def test_every_stage_cache_holds_a_full_run_with_room_for_changed_code() -> None:
-    limits = _stage_limits()
-    assert {f"jax/{stage}" for stage in FULL_RUN_MB} <= set(limits)
-    for folder, found in limits.items():
-        # A pull request run and a push run of a stage start from the same saved folder.
-        assert len(found) == 1, f"{folder}: its commands set different limits {sorted(found)}"
-    for stage, used in FULL_RUN_MB.items():
-        assert min(limits[f"jax/{stage}"]) >= 1.5 * used * MB, stage
+def _limit() -> int:
+    """The one limit that every command sets."""
+    limits = {re.search(rf"{conftest.JAX_CACHE_LIMIT_ENV}=(\d+) ", c) for c in _cache_commands().values()}
+    assert None not in limits
+    values = {int(found.group(1)) for found in limits if found is not None}
+    assert len(values) == 1, sorted(values)
+    return values.pop()
 
 
-def test_all_stage_caches_at_their_limit_leave_room_on_the_volume() -> None:
-    caches = sum(max(found) for found in _stage_limits().values())
-    assert VOLUME_BYTES - OTHER_BYTES - caches >= FREE_BYTES
+def test_every_stage_uses_the_shared_cache_without_the_limit_of_jax() -> None:
+    commands = _cache_commands()
+    assert {f"{stage} run" for stage in FULL_RUN_MB} <= set(commands)
+    for name, command in commands.items():
+        folder = re.search(r'JAX_COMPILATION_CACHE_DIR="\$\(uv cache dir\)/([^"]+)"', command)
+        assert folder is not None, name
+        assert folder.group(1) == "jax/shared", name
+        assert "JAX_COMPILATION_CACHE_MAX_SIZE" not in command, name
+
+
+def test_the_shared_cache_holds_a_full_run_with_room_for_changed_code() -> None:
+    assert _limit() >= 1.5 * sum(FULL_RUN_MB.values()) * MB
+
+
+def test_the_cache_at_its_limit_leaves_room_on_the_volume() -> None:
+    added = STAGES_AT_ONCE * max(FULL_RUN_MB.values()) * MB
+    assert VOLUME_BYTES - OTHER_BYTES - _limit() - added >= FREE_BYTES
 
 
 def test_the_cache_line_counts_the_programs_that_the_limit_counts(tmp_path: Path) -> None:
@@ -110,7 +123,7 @@ def test_the_cache_line_counts_the_programs_that_the_limit_counts(tmp_path: Path
     assert line == f"jax compilation cache {tmp_path}: 2 programs, 100 bytes (limit 100 bytes)"
 
 
-@pytest.mark.parametrize("limit", [None, "", "-1"])
+@pytest.mark.parametrize("limit", [None, ""])
 def test_the_cache_line_names_no_limit_when_none_is_set(tmp_path: Path, limit: str | None) -> None:
     assert conftest.jax_cache_summary(tmp_path, limit).endswith(": 0 programs, 0 bytes (no limit)")
 

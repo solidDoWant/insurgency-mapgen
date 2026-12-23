@@ -255,6 +255,11 @@ def pytest_configure(config: pytest.Config) -> None:
     config.pluginmanager.register(compile_budget, "mapgen-compile-budget")
 
 
+# The size (bytes) that a run leaves JAX's compile cache at, at most: all stages of a CI run share one folder, and each
+# prunes it when it ends.
+JAX_CACHE_LIMIT_ENV = "MAPGEN_JAX_CACHE_LIMIT_BYTES"
+
+
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     """Report each test file's total time, then the size of JAX's persistent compile cache, so a CI log shows
     that it was used."""
@@ -265,7 +270,12 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     directory = os.environ.get("JAX_COMPILATION_CACHE_DIR")
     if not directory or not Path(directory).is_dir():
         return
-    limit = os.environ.get("JAX_COMPILATION_CACHE_MAX_SIZE")
+    limit = os.environ.get(JAX_CACHE_LIMIT_ENV)
+    if limit and "PYTEST_XDIST_WORKER" not in os.environ:
+        from mapgen.sim import jaxcache  # noqa: PLC0415 - imports JAX, which a run without a limit may not need
+
+        dropped = jaxcache.prune(Path(directory), int(limit))
+        terminalreporter.write_line(f"jax compilation cache: dropped {dropped} programs over its limit")
     terminalreporter.write_line(jax_cache_summary(Path(directory), limit))
     if any(_jax_compiles.values()):
         terminalreporter.write_line(jax_compile_summary(_jax_compiles))
@@ -299,13 +309,13 @@ def _on_jax_duration(event: str, duration_secs: float, **_: str | int) -> None:
 
 
 def jax_cache_summary(directory: Path, limit: str | None) -> str:
-    """One line: the programs in the cache folder, their size and JAX's limit on it. Only the program files count,
-    as in JAX's own check: with the small files beside them, a full cache would look larger than its limit."""
+    """One line: the programs in the cache folder, their size and the limit on it. Only the program files count,
+    as in `jaxcache.prune`."""
     sizes = []
     for program in directory.glob("*-cache"):
         with contextlib.suppress(FileNotFoundError):  # another process that shares the folder can drop it meanwhile
             sizes.append(program.stat().st_size)
-    shown = f"limit {limit} bytes" if limit and limit != "-1" else "no limit"
+    shown = f"limit {limit} bytes" if limit else "no limit"
     return f"jax compilation cache {directory}: {len(sizes)} programs, {sum(sizes)} bytes ({shown})"
 
 
