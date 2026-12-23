@@ -16,6 +16,8 @@ _BASE = Features(
     explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, fuse_timing=True),
     flash=True,
     loadout_variety=False,
+    # The dead drop what they carry from the first stage on, so that no bot learns that every lying grenade is live.
+    drops=True,
     doors=DoorFeatures(doors=True, glass_blocks=True),
     climbs=ClimbFeatures(ladders=True, surfaces=True),
     slide=True,
@@ -42,7 +44,6 @@ def test_respawn_stage_adds_respawns_and_class_mix_but_no_counterattacks() -> No
             "respawns": True,
             "training_waves": True,
             "loadout_variety": True,
-            "drops": True,
         }
     )
     assert _features("level1-3-many-v-many-respawns") == expected
@@ -56,7 +57,6 @@ def test_fire_stage_is_the_respawn_stage_with_fire_and_launchers_switched_on() -
             "respawns": True,
             "training_waves": True,
             "loadout_variety": True,
-            "drops": True,
             "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True),
         }
     )
