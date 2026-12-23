@@ -592,15 +592,15 @@ def _estimate_after(
 ) -> Any:
     """The agent's count of its rounds after this tick's `shots`: one off for each round plus an error that grows
     when an enemy fires at it and with the length of the burst, and a drift with time when `noise` has one. No agent
-    believes that it has fewer than no rounds. `scale` (one number or one per agent) is a factor on the error."""
+    believes that it has fewer than no rounds. `scale` (one number or one per agent) is a factor on the error. It is on
+    the draws, so that 1 leaves the count as it was to the last bit."""
     f = jnp.float32
     sigma = noise.shot + noise.under_fire * targeted_by(shots, target) + noise.per_burst_round * g["burst"].astype(f)
-    sigma = sigma * scale
-    error = jax.random.normal(key, shots.shape, f) * sigma * jnp.sqrt(shots.astype(f))
+    error = jax.random.normal(key, shots.shape, f) * scale * sigma * jnp.sqrt(shots.astype(f))
     estimate = g["estimate"] - shots.astype(f) + error
     if noise.per_second > 0.0:
         # The error also grows with time, whether or not the agent fires.
-        drift = jax.random.normal(jax.random.fold_in(key, 1), shots.shape, f) * (noise.per_second * TICK**0.5)
+        drift = jax.random.normal(jax.random.fold_in(key, 1), shots.shape, f) * scale * (noise.per_second * TICK**0.5)
         estimate = estimate + jnp.where(present, drift, 0.0)
     return jnp.maximum(estimate, 0.0)
 

@@ -30,6 +30,7 @@ than `RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds Na
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -236,6 +237,7 @@ def observe_fire(
     (P x S). `walled` (P x S) tells where a wall is between the player and the shooter; None is no walls. `hearing`
     (P, or None for 1) is the share of a sound's gain that each player hears (`mapgen.sim.deafness`)."""
     now = jnp.asarray(now, jnp.float32)
+    draw = _errors(place_error)
     eyes = positions[players]
     live = shots.live[None, :] & alive[:, None] & (shots.shooter[None, :] != players[:, None])
 
@@ -264,11 +266,9 @@ def observe_fire(
     distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * jnp.where(to_gun, 0.0, far)
     delta = to_shooter[rows, nearest]
     true_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0]))
-    noisy_yaw = true_yaw + bearing_sd * place_error * jax.random.normal(k_bearing, true_yaw.shape)
+    noisy_yaw = true_yaw + bearing_sd * draw(k_bearing, rows.shape)
     noisy_yaw = (noisy_yaw + 180.0) % 360.0 - 180.0
-    noisy_distance = jnp.maximum(
-        distance[rows, nearest] * (1.0 + distance_sd * place_error * jax.random.normal(k_distance, true_yaw.shape)), 0.0
-    )
+    noisy_distance = jnp.maximum(distance[rows, nearest] * (1.0 + distance_sd * draw(k_distance, rows.shape)), 0.0)
 
     # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin.
     # A round that hit nothing has no impact.
@@ -281,9 +281,8 @@ def observe_fire(
     if noise is not None:
         # The errors come from streams of their own, so the heard fire keeps its bytes.
         k_spot, k_time = jax.random.split(jax.random.fold_in(key, 7))
-        sd = (noise.near + noise.per_range * gap[rows, near]) * place_error
-        spot = spot + sd[:, None] * jax.random.normal(k_spot, spot.shape)
-        seen_stamp = jnp.minimum(stamp + noise.fire_time * place_error * jax.random.normal(k_time, rows.shape), now)
+        spot = spot + (noise.near + noise.per_range * gap[rows, near])[:, None] * draw(k_spot, spot.shape)
+        seen_stamp = jnp.minimum(stamp + noise.fire_time * draw(k_time, rows.shape), now)
     else:
         seen_stamp = stamp
 
@@ -312,6 +311,18 @@ def observe_fire(
     return _first_rows(passed, memory)
 
 
+def _errors(place_error: Any) -> Callable[[Any, tuple[int, ...]], Any]:
+    """Standard normal draws (P x ...) times the habit `place_error` (one number or P). The factor is on the draw, not
+    on the finished error, so a habit of 1 leaves each result as it was to the last bit: the compiler may round a
+    product and a sum in one step."""
+    scale = jnp.asarray(place_error, jnp.float32)
+
+    def draw(key: Any, shape: tuple[int, ...]) -> Any:
+        return jax.random.normal(key, shape) * scale.reshape(scale.shape + (1,) * (len(shape) - 1) * (scale.ndim > 0))
+
+    return draw
+
+
 def _first_rows(buffers: FireBuffers, memory: Any) -> FireBuffers:
     """The buffers with the newest `SLOTS` times `memory` rows (rounded up, all from 1 on); the others are empty."""
     kept = jnp.ceil(SLOTS * jnp.asarray(memory, jnp.float32) - 1e-4)[..., None]
@@ -333,7 +344,7 @@ def _hear_passes(
     take = passes.any(axis=1) & (now - last > PASS_SECONDS - 1e-4)
     rows = jnp.arange(passes.shape[0])
     toward = to_shooter[rows, jnp.argmin(jnp.where(passes, jnp.linalg.norm(to_shooter, axis=-1), jnp.inf), axis=1)]
-    error = PASS_BEARING_NOISE * place_error * jax.random.normal(key, rows.shape)
+    error = PASS_BEARING_NOISE * _errors(place_error)(key, rows.shape)
     angle = jnp.arctan2(toward[:, 1], toward[:, 0]) + jnp.radians(error)
     beside = eyes + PASS_DISTANCE * jnp.stack([jnp.cos(angle), jnp.sin(angle), jnp.zeros_like(angle)], axis=-1)
     old = jnp.where(is_pass.any(axis=1), jnp.argmax(is_pass, axis=1), SLOTS - 1)
