@@ -87,6 +87,19 @@ BOT_ATTACK_RANGES: Final[dict[str, tuple[float, float, float]]] = {
     "launcher": (200.0, 2000.0, 4000.0),
     "melee": (200.0, 50.0, 150.0),
 }
+# How the game's bots move in an attack, by the class of the gun: the share of the distance to the enemy that each leg
+# of an advance within the desired range covers (`CINSBotAttackAdvance`), whether the bot sprints at an enemy beyond
+# that range (`CINSBotAttackPistol::Update`, `CINSBotAttackCQC::Update`), whether an attack can begin with an advance
+# (`InitialContainedAction` of each class), and whether it stops one near the enemy.
+BOT_ATTACK_MOVES: Final[dict[str, tuple[float, float, float, float]]] = {
+    "pistol": (0.25, 1.0, 1.0, 0.0),
+    "smg": (0.25, 1.0, 1.0, 1.0),
+    "rifle_automatic_fire": (0.0, 0.0, 1.0, 1.0),
+    "rifle_controlled_fire": (0.15, 0.0, 1.0, 1.0),
+    "lmg": (0.15, 0.0, 1.0, 1.0),
+    "shotgun": (0.25, 1.0, 1.0, 1.0),
+    "sniper_rifle": (0.15, 0.0, 0.0, 1.0),
+}
 # The latest events a player keeps, per kind of input.
 SLOTS: Final = 4
 # An event older than this many game seconds is forgotten.

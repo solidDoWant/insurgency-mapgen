@@ -32,7 +32,7 @@ from mapgen.sim import (
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areageometry import jump_edges
 from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
-from mapgen.sim.fireperception import BOT_ATTACK_RANGES, BOT_SUPPRESSES
+from mapgen.sim.fireperception import BOT_ATTACK_MOVES, BOT_ATTACK_RANGES, BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
     TICK,
     JaxBatch,
@@ -246,6 +246,9 @@ class _Bots:
             path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
             leaps=jnp.full(3, leaps),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
+            gun_moves=None
+            if attacks not in BOT_ATTACK_MOVES
+            else jnp.tile(jnp.asarray(BOT_ATTACK_MOVES[attacks]), (4, 1)),
         )
         obs = TeamObservations(
             time=jnp.float32(time),
@@ -583,7 +586,8 @@ def test_a_bot_fights_who_it_sees_and_goes_after_them_5_seconds_after_it_lost_th
     bots = _Bots(_hold_map(), recognise=0.0)
     orders = bots.call(QUIET, attacker=5, seen_by=(0,))
     assert bots.mode[0] == COMBAT
-    assert (int(orders.aim_agent[0]), int(orders.move_area[0])) == (ATTACKER, 2)
+    # It advances: the attacker is beyond the desired range of its gun.
+    assert (int(orders.aim_agent[0]), int(orders.move_area[0])) == (ATTACKER, 5)
     # The attacker walks on unseen: the bot knows the area it saw last, not the new one.
     assert int(bots.call(QUIET + CHASE_AFTER - 0.1, attacker=3).move_area[0]) == 2
     assert int(bots.call(QUIET + CHASE_AFTER, attacker=3).move_area[0]) == 5
@@ -752,7 +756,8 @@ def test_a_bot_with_an_almost_empty_gun_runs_to_a_hiding_spot_out_of_sight_and_r
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,), 3: (1,)}, hidden=(1, 4)))
     fight: dict[str, Any] = {"attacker": 4, "seen_by": (0,)}
     orders = bots.call(QUIET, **fight, rounds=3.0)
-    assert (int(orders.move_area[0]), bool(orders.reload[0])) == (2, False)
+    # A teammate stands in area 3, so it advances.
+    assert (int(orders.move_area[0]), bool(orders.reload[0])) == (4, False)
     # Area 3 is as near as area 1, and the enemy sees it.
     orders = bots.call(QUIET + 0.1, **fight, rounds=2.0)
     assert (int(orders.move_area[0]), float(orders.hurry_over[0]), bool(orders.reload[0])) == (1, 0.0, False)
@@ -763,7 +768,7 @@ def test_a_bot_with_an_almost_empty_gun_runs_to_a_hiding_spot_out_of_sight_and_r
     orders = bots.call(QUIET + 5.1, **fight, rounds=2.0, reloading=True)
     assert (int(orders.move_area[0]), bool(orders.reload[0])) == (1, False)
     bots.nav[0] = 2
-    assert int(bots.call(QUIET + 8.0, **fight, rounds=30.0).move_area[0]) == 2
+    assert int(bots.call(QUIET + 8.0, **fight, rounds=30.0).move_area[0]) == 4
     # Of the two spots, which are as near, it takes the one that the enemy does not see.
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,), 3: (1,)}, hidden=(3, 4)))
     bots.call(QUIET, **fight, rounds=3.0)
@@ -831,7 +836,7 @@ def _excited(bots: _Bots, level: float) -> None:
     bots.state = bots.state._replace(arousal=jnp.full(3, level, jnp.float32))
 
 
-@pytest.mark.parametrize(("level", "goes"), [(7.9, 2), (8.0, 1)])
+@pytest.mark.parametrize(("level", "goes"), [(7.9, 4), (8.0, 1)])
 def test_a_bot_that_is_too_aroused_to_attack_goes_to_cover_and_fires_on_the_way(level: float, goes: int) -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
     bots.call(QUIET)
@@ -839,7 +844,7 @@ def test_a_bot_that_is_too_aroused_to_attack_goes_to_cover_and_fires_on_the_way(
     calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(50)]
     assert [int(c.move_area[0]) for c in calls] == [goes] * 50
     assert bool(bots.state.scared[0]) == (goes == 1)
-    assert bool(bots.state.attacks[0]) == (goes == 2)
+    assert bool(bots.state.attacks[0]) == (goes == 4)
     assert any(bool(c.fire[0]) for c in calls)
     assert all(int(c.aim_agent[0]) == ATTACKER for c in calls[20:])
 
@@ -848,10 +853,10 @@ def test_an_attack_under_way_goes_on_when_the_bot_gets_more_aroused() -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
     bots.call(QUIET, attacker=4, seen_by=(0,))
     _excited(bots, 10.0)
-    assert int(bots.call(QUIET + 0.1, attacker=4, seen_by=(0,)).move_area[0]) == 2
+    assert int(bots.call(QUIET + 0.1, attacker=4, seen_by=(0,)).move_area[0]) == 4
     # With the enemy out of sight the attack ends, and then the bot retreats.
     ends = [int(bots.call(QUIET + 0.2 + i / 10, attacker=4).move_area[0]) for i in range(8)]
-    assert ends[0] == 2
+    assert ends[0] == 4
     assert ends[-1] == 1
 
 
@@ -934,8 +939,12 @@ def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun
     )
     late = _first_shot(10.0, "smg") - _first_shot(10.0, "rifle_controlled_fire")
     assert 2 <= late <= 3
-    # A bot that attacks has them up already.
-    assert _first_shot(5.0, "smg") == _first_shot(5.0, "rifle_controlled_fire")
+    # A bot that attacks has them up already. (With this gun it sprints at an enemy this far and fires no round.)
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, attacks="smg")
+    _excited(bots, 5.0)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks="smg") for i in range(60)]
+    assert not any(bool(c.hip[0]) for c in calls)
 
 
 def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> None:
@@ -1461,7 +1470,7 @@ def test_every_gun_of_the_drawn_kits_has_attack_ranges() -> None:
         views._gun_facts(["weapon_nobody_knows"])
 
 
-@pytest.mark.parametrize(("gun", "fires"), [("pistol", False), ("shotgun", False), ("smg", True)])
+@pytest.mark.parametrize(("gun", "fires"), [("pistol", False), ("shotgun", False), ("rifle_automatic_fire", True)])
 def test_a_bot_does_not_fire_beyond_the_longest_range_of_its_gun(gun: str, fires: bool) -> None:
     # 2,100 units.
     bots = _Bots(_hold_map())
