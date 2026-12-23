@@ -245,6 +245,7 @@ IN_PLAY: Final = frozenset({
 OPEN: Final = "open"
 AREAS: Final = "closed: the table of the areas knows no board"
 SMALL: Final = "closed: named in the ledger row collision.breakable"
+TURNED: Final = "closed: the bot turns its view from the opening, row stock_bot.bad_view_target"
 BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/bipod.py deploy.clear_ahead solid_at": SMALL,
     "sim/bipod.py deploy.under solid_at": SMALL,
@@ -254,7 +255,7 @@ BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/flashlines.py flash_shares.open_lines blast_lines": OPEN,
     "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": OPEN,
     "sim/jaxbatch.py JaxBatch._solids_read line_use": OPEN,
-    "sim/jaxbatch.py JaxPolicies._view_walled _sight_grid": "closed: the bot turns its view from the opening, see the row stock_bot.bad_view_target",
+    "sim/jaxbatch.py JaxPolicies._view_walled _sight_grid": TURNED,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines.clear eye_line_clear": OPEN,
     "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": OPEN,
     "sim/jaxbatch.py JaxEngagement._item_state ray_visibility": AREAS,
