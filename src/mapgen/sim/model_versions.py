@@ -23,7 +23,7 @@ GUN_VERSION: Final = 69
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 22
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 76
+HIT_MODEL_VERSION: Final = 77
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
