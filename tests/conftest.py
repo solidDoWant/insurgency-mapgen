@@ -23,7 +23,7 @@ from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
 from mapgen.corpus.roles import STOCK_MAPS
 from tests import compile_budget
 
-pytest_plugins = ["tests.worker_exit"]
+pytest_plugins = ["tests.crash_recovery", "tests.worker_exit"]
 
 # The warm check of a trainer test plays in the test process unless the test names workers: the default would take
 # every free core of the host.
