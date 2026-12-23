@@ -35,8 +35,10 @@ WATCH = 10.0
 MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries.
 # At 2,500 units the game's bots began to fire later, so their first pause came when their aim error was gone, and the
-# round after it hit. The simulated bot's first pause comes too early for that. In the dark at 300 units it hits as
-# often as the game's up to round 15, and then too often: many bots of the game never settle.
+# round after it hit. The simulated bot's first pause comes too early for that. At 300 units it hits too often, mostly
+# once its aim error is gone, and why is not known. The game's bots do correct their aim during a burst: the angle of
+# their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
+# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees.
 KNOWN_GAPS = {("bright", 300): 1.33, ("dark", 300): 1.55, ("bright", 2500): 0.46}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
