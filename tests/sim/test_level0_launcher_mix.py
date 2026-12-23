@@ -46,14 +46,32 @@ def _config(share: float = 0.25, **extra: Any) -> Level0Config:
     )
 
 
+DRAWS = 4096
+
+
+def _off_the_share(pick: np.ndarray, share: float) -> list[int]:
+    """The catalogue indices (0: the rifle) whose part of the draws is over 4 standard errors from what `share` of
+    launcher episodes, drawn evenly over the rows, gives."""
+    wanted = [1 - share] + [share / len(ROWS)] * len(ROWS)
+    return [
+        i for i, p in enumerate(wanted) if abs((pick == i).mean() - p) > 4 * (p * (1 - p) / len(pick)) ** 0.5
+    ]
+
+
 def test_the_share_of_launcher_episodes_follows_the_config() -> None:
-    # Each episode draws its own weapon, so the count goes by the seed: this one gives the expected 16 of 64.
-    state, _ = reset(jax.random.key(5), _config(0.25))
+    config = _config(0.25)
+    rifle = level0guns.learner_gun(config.weapon, config.gun)
+    drawn = lambda share: np.asarray(level0guns.mixed(rifle, ROWS, share, jax.random.key(1), DRAWS)[2])
+    assert _off_the_share(drawn(config.launcher_share), 0.25) == []
+    assert _off_the_share(drawn(0.15), 0.25)  # a wrong share shows
+    # The config's share reaches the episodes: both rows are played, and none without a share.
+    state, _ = reset(jax.random.key(1), config)
     kind = np.asarray(state.launcher_kind)
-    assert (kind > 0).sum() == 16
     assert set(kind[kind > 0]) == {1, 2}
-    none, _ = reset(jax.random.key(5), _config(0.0))
+    none, _ = reset(jax.random.key(1), _config(0.0))
     assert not (np.asarray(none.launcher_kind) > 0).any()
+    every, _ = reset(jax.random.key(1), _config(1.0))
+    assert (np.asarray(every.launcher_kind) > 0).all()
 
 
 def test_a_launcher_episode_plays_the_launcher_and_a_rifle_episode_the_rifle() -> None:
