@@ -54,9 +54,20 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
+# Where the game's bot looked when a try began: units along its line to the attacker, negative behind it. It comes from
+# the places in the logs of these runs, not from the hits: the bot was moved between two tries, and its head was still
+# on the target of the try before. That one stood exactly behind it in the light room and straight ahead in the dark.
+LOOKED_AT = {
+    ("bright", 300): -4916.0,
+    ("bright", 1000): -4216.0,
+    ("bright", 2500): -2716.0,
+    ("dark", 300): 5516.0,
+    ("dark", 1000): 6216.0,
+    ("dark", 2500): 7666.0,
+}
 # What a bot does not have when a try begins.
 FORGOTTEN = {
-    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide", "glide_rate"),
+    *("look_at", "arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
@@ -126,12 +137,13 @@ def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_loop_cache()
 
 
-def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any]) -> None:
-    """Let the try begin now: the bots know of nobody, are excited like the game's one, and have their gun in hand with
-    `magazine` rounds in it, a full one."""
+def _start_as_in_the_game(env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: float) -> None:
+    """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on the point
+    `looked_at` units ahead, and have their gun in hand with `magazine` rounds in it, a full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
-    fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
+    point = np.array([[looked_at, 0.0, 0.0]], np.float32)
+    fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32), look_at=point)
     for index, name in enumerate(StockState._fields):
         if name in FORGOTTEN:
             key = f"state.{env.defend_team}.{index}"
@@ -186,7 +198,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     places, health = np.asarray(batch.state["positions"]).copy(), np.asarray(batch.state["health"])[:, 0]
     magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
     env.play(scripted_commander(env.sim_map), seconds=1 / 64)
-    _start_as_in_the_game(env, engagement, magazine)
+    _start_as_in_the_game(env, engagement, magazine, LOOKED_AT[light, distance])
     fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
