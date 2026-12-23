@@ -214,9 +214,10 @@ def test_an_episode_plays_on_after_its_goal_unless_it_ends_there() -> None:
 
 
 def test_the_stop_and_aim_benchmark_reaches_its_goal_about_as_often_as_the_walker() -> None:
+    # Of 32 episodes the two arrive in shares that differ by 0.07 from chance alone.
     config = replace(
         SMALL,
-        batch=32,
+        batch=512,
         episode_seconds=5.0,
         min_sight_share=MIN_SIGHT_SHARE,
         reward_weights={"path_error": 0.01, "hit": 1.0},

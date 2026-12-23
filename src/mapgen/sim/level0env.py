@@ -4768,7 +4768,11 @@ def reset_counted(
         # Every episode carries the placement fields with `orders`, set up or not, so stages stack in one batch.
         drawn = _with_placed_defaults(drawn, config, k)
         drawn = drawn if setup is None else setup(drawn, jax.random.fold_in(k, 1))
+        there = _arrived_at_start(drawn).reached
         drawn = with_orders(drawn, config, k)
+        # The order moves the goal to where its gait reaches. On a route that turns back, or at a crawl, that can be
+        # within reach of the start, and the bot would have nothing to do.
+        walks = walks & (there | ~_arrived_at_start(drawn).reached)
         return drawn, drawn_fell, valid(drawn) & walks, apart
 
     def more(carry: tuple[Any, ...]) -> jax.Array:

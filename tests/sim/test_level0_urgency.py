@@ -127,7 +127,8 @@ def test_every_level0_stage_observes_the_urgency_with_one_input_width(tmp_path: 
     state, obs = reset(jax.random.key(9), env)
     assert obs.urgency is not None
     assert np.asarray(trainer.features(obs)[:, -1]).tobytes() == np.asarray(state.urgency, np.float32).tobytes()
-    assert env.reward_weights.get("time", 0.0) > 0.0
+    # The aim stage pays for the health removed and for nothing else: time costs nothing there, however urgent.
+    assert (env.reward_weights.get("time", 0.0) > 0.0) == (stage != LEVEL0_AIM.name)
 
 
 def test_the_positional_stage_pays_for_time_only_with_the_urgency_switch() -> None:
