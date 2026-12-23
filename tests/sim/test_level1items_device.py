@@ -86,7 +86,9 @@ def _same(env: Level1Env, hand: ByHand, moment: int) -> Counter[str]:
                 seen["full"] += len(mine) == level1items.SLOTS
                 for a, b in zip(mine, theirs, strict=True):
                     exact = ("item", "kind", "gun", "grenade_kind", "count", "not_found")
-                    assert [getattr(a, n) for n in exact] == [getattr(b, n) for n in exact], (at, a, b)
+                    assert [getattr(a, n) for n in exact] == [getattr(b, n) for n in exact], (
+                        f"{at} {env.batch.state['positions'][r, players[i]]}\n{mine}\n{theirs}"
+                    )
                     np.testing.assert_allclose(a.position, b.position, atol=1e-4, err_msg=str(at))
                     # 32 bits where the host had 64.
                     np.testing.assert_allclose([a.fill, a.seen_at], [b.fill, b.seen_at], atol=1e-5, err_msg=str(at))
