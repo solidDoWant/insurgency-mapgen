@@ -29,7 +29,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 57
+GROUPS = 62
 # `sim` to `sim-5`: the groups that every push to master runs. Three stages fit the pod at once, so with `unit` these
 # play in two rounds of about the same length.
 QUICK_GROUPS = 5

@@ -1,4 +1,5 @@
-"""The rules of the second half of the `parity_cases_*` modules, played over a learned level 1 (see `test_parity_learned.py`)."""
+"""The rules of the second half of the `parity_cases_*` modules, played over a learned level 1
+(see `test_parity_learned.py`)."""
 
 from __future__ import annotations
 

@@ -5,12 +5,11 @@
 # the recorded times: `python3 -m tests.ci.quick_plan` shows its plan, and tests/ci/test_quick_plan.py fails above that. To
 # add a file, take a slower one out.
 
-# The three levels play the same rules.
+# The three levels play the same rules. test_parity_learned_cases.py and test_parity_learned_cases2.py (931 s together)
+# are daily until their rules share compiled worlds.
 tests/sim/test_parity_guard.py
 tests/sim/test_parity_gaits.py
 tests/sim/test_parity_learned.py
-tests/sim/test_parity_learned_cases.py
-tests/sim/test_parity_learned_cases2.py
 tests/sim/test_parity_learned_others.py
 
 # The files that failed most often on master and in landings on 2026-12-22. Fifteen of them are daily, because they take

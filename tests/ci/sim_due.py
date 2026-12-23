@@ -52,7 +52,7 @@ MAX_PAGES = 5
 # When the files were last shared out over the groups again. A stage's result from before that is about other files, so
 # it does not count. Set it when `make refresh-stage-tables` has moved files, or when QUICK_FILE or the number of
 # groups changes.
-GROUPS_SINCE = "2026-12-23T09:00:00Z"
+GROUPS_SINCE = "2026-12-23T10:10:00Z"
 # A test file that must_tests.txt names for a changed file counts as much as this many that only import it.
 MUST_WEIGHT = 10
 
