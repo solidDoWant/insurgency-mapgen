@@ -50,7 +50,8 @@ def _act(env: Level1Env, rng: np.random.Generator) -> None:
         shape = np.asarray(obs.alive).shape
         choices = _choices(
             shape,
-            stance=int(rng.integers(2)),
+            # Also prone: a crouch is over before the next decision, so the reading of a level 0 sees no change of it.
+            stance=int(rng.integers(3)),
             aim=AIM_MOVE,
             primitive=int(rng.integers(3)),
             primitive_hold=int(rng.integers(2)),

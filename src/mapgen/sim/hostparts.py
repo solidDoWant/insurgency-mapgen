@@ -92,20 +92,23 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             ),
             uploads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
-                "jaxmotor.idle_intents",
                 "level1env.Level1Env._feed_items",
                 "level1env.Level1Env._hold_pickups",
             ),
         ),
         HostPart(
             "what a bot remembers: glances at enemies and its own level-0 state",
-            reads=(
-                "level1env.Level1Env._own_level0",
-                "level1own.OwnTrack.advance",
-            ),
             uploads=(
-                "level1own.OwnTrack._conflict",
-                "level1own.OwnTrack.read",
+                "level1env.Level1Env._own_level0",
+                "level1env.Level1Env.end_step",
+            ),
+        ),
+        HostPart(
+            "the kills a step credits and who killed whom",
+            reads=("level1env.Level1Env.step_record",),
+            uploads=(
+                "level1env.Level1Env._credit_counts",
+                "level1env.Level1Env._credit_tick",
             ),
         ),
         HostPart(
@@ -224,8 +227,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             ),
             uploads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
-                "jaxmotor.primitive_seconds",
-                "level0order.ordered_speed",
                 "level1env.Level1Env._feed_items",
                 "level1env.Level1Env._hold_pickups",
                 "level1env.Level1Env._write_pickups",
@@ -235,12 +236,18 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
         ),
         HostPart(
             "what a bot remembers: glances at enemies and its own level-0 state",
-            reads=(
+            uploads=(
                 "level1env.Level1Env._own_level0",
-                "level1own.OwnTrack.advance",
-                "level1own.read_level0",
+                "level1env.Level1Env.end_step",
             ),
-            uploads=("level1own.read_level0",),
+        ),
+        HostPart(
+            "the kills a step credits and who killed whom",
+            reads=("level1env.Level1Env.step_record",),
+            uploads=(
+                "level1env.Level1Env._credit_counts",
+                "level1env.Level1Env._credit_tick",
+            ),
         ),
         HostPart(
             "what a bot makes out in smoke, dark and flash",
