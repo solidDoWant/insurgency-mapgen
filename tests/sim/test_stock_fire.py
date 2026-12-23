@@ -16,15 +16,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_hits, jaxstock, level2env
+from mapgen.sim import bullet_hits, jaxstock, level0recoil, level2env
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxbatch import JaxEngagement, JaxPolicies, clear_loop_cache
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, clear_loop_cache
 from mapgen.sim.jaxbullets import BulletHits
+from mapgen.sim.jaxguns import agent_tables
 from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import STANCES
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import with_rays_like_nav
 
 # As many tries as the measured sizes of the gaps come from: at 1,000 units the rate of 128 tries scatters by a quarter.
@@ -329,6 +332,64 @@ def test_the_aim_of_a_stock_bot_climbs_with_the_gun_in_its_hand() -> None:
     smg, machine_gun = (climb(("weapon_mp5", "weapon_rpk"), row) for row in (0, 1))
     assert smg != pytest.approx(machine_gun, rel=0.05)
     assert climb(("weapon_rpk", "weapon_mp5"), 0) == pytest.approx(machine_gun)
+
+
+def test_the_second_round_of_a_tick_takes_the_punch_and_the_kick_of_the_first() -> None:
+    engagement = JaxEngagement(
+        ["rifle"] * 2,
+        guns=kit_guns(["weapon_m4a1"] * 2),
+        bullet_weapons=["weapon_m4a1"] * 2,
+        aim_punch=[True, False],
+    )
+    # The batch gives the hook the teams and the spawn zones.
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    JaxBatch(corridor_map(), agents, seed=0, rounds=1, time_limit=20.0, hooks=(engagement,), ends_on_arrival=False)
+    own = {name: value[0] for name, value in engagement._punch_state(1, 2).items()}
+    key = jax.random.key(0)
+    core = {
+        "alive": jnp.ones(2, bool),
+        "round_over": jnp.zeros(2, bool),
+        "positions": jnp.asarray([[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]),
+        "area_index": jnp.zeros(2, jnp.int32),
+        "health": jnp.full(2, 100.0),
+        "stage": jnp.asarray(0),
+        "view": jnp.asarray([[0.0, 0.0], [180.0, 0.0]]),
+        "kick_ahead": jnp.zeros((2, 2)),
+        # What `mapgen.sim.level0hook` wrote for a learner.
+        "kick_between": jnp.full((2, 3, 2), 0.5),
+        "gun_row": jnp.zeros(2, jnp.int32),
+        "bot_view_kick": jnp.full(2, 0.8),
+    }
+    seen: list[Any] = []
+
+    def spy(**kwargs: Any) -> Any:
+        seen.append(np.degrees(np.asarray(kwargs["kicks"])))
+        raise StopIteration
+
+    assert engagement._bullets is not None
+    engagement._bullets.tick = spy  # type: ignore[method-assign]
+    with pytest.raises(StopIteration):
+        engagement._bullet_hits(
+            core,
+            own,
+            key=key,
+            guns={"shots": jnp.full(2, 2), "shot_at": jnp.zeros(2), "kit": jnp.zeros(2, jnp.int32)},
+            tables=agent_tables(engagement._guns, jnp.zeros(2, jnp.int32)),
+            has=jnp.ones(2, bool),
+            target=jnp.asarray([1, 0]),
+            distance=jnp.full(2, 1000.0),
+            walls=jnp.zeros((2, 2)),
+        )
+    # What one round leaves of the same draws.
+    after: dict[str, Any] = {}
+    engagement._punch({**core, "shots_fired": jnp.ones(2, jnp.int32), "view_climb": jnp.zeros(2)}, own, after, key)
+    kick, punch = np.asarray(after["punch.kick"])[0], float(after["punch.pitch"][0])
+    assert punch > 0.3
+    between = seen[0]
+    assert list(between[0, 0]) == [0.0, 0.0]
+    left = float(level0recoil.last_turn(engagement._recoils.cycle[0]))
+    assert between[0, 1] == pytest.approx([left * kick[0], 0.8 * left * kick[1] + punch], rel=1e-4)
+    assert between[1] == pytest.approx(np.full((3, 2), 0.5))
 
 
 def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick() -> None:

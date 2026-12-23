@@ -464,6 +464,40 @@ def _round_kick(table: RecoilTable, key: Any, number: int, scale: Any) -> tuple[
     return jnp.stack([-(1.0 - punch) * lateral, (1.0 - punch) * vertical]), vertical, punch
 
 
+def _next_punch(table: RecoilTable, pitch: Any, vertical: Any, punch: Any) -> Any:
+    """The aim punch pitch after one more round, whose vertical kick `vertical` gave it the share `punch`."""
+    carried = table.additive_factor * pitch
+    carried = jnp.where(table.additive_max > 0.0, jnp.minimum(carried, table.additive_max), carried)
+    return jnp.clip(carried + vertical * punch, -PUNCH_LIMIT, PUNCH_LIMIT)
+
+
+def bot_kick_between(
+    table: RecoilTable,
+    st: RecoilState,
+    key: Any,
+    rounds: int,
+    share: Any,
+    *,
+    crouched: Any = False,
+    prone: Any = False,
+    aimed: Any = None,
+) -> Any:
+    """`rounds` x 2: what the rounds before it in the same step add to the yaw and pitch of each round of one of the
+    game's own bots (nothing for the first): the aim punch that they built up, and of the view kick of the round just
+    before it the part of one server tick (`last_turn`), times `share` in pitch, because the bot turns its view back
+    in every tick. `key` is that of `after_shots`, so these are the kicks and the punch that it applies."""
+    scale = _kick_scale(
+        table, crouched=crouched, prone=prone, speed=0.0, lean=0.0, deployed=None, aimed=aimed, spent=0.0
+    )
+    left = last_turn(table.cycle) * jnp.stack([jnp.ones((), jnp.float32), jnp.asarray(share, jnp.float32)])
+    pitch, out = st.pitch, [jnp.zeros(2, jnp.float32)]
+    for j in range(rounds - 1):
+        kick, vertical, punch = _round_kick(table, key, j, scale)
+        pitch = _next_punch(table, pitch, vertical, punch)
+        out.append(left * kick + jnp.stack([jnp.float32(0.0), pitch - st.pitch]))
+    return jnp.stack(out).astype(jnp.float32)
+
+
 def kick_between(
     table: RecoilTable,
     key: Any,
@@ -520,10 +554,8 @@ def after_shots(
     last = st.kick
     for j in range(MAX_SHOTS):
         kick, vertical, punch = _round_kick(table, key, j, scale)
-        carried = table.additive_factor * pitch
-        carried = jnp.where(table.additive_max > 0.0, jnp.minimum(carried, table.additive_max), carried)
         fired = j < shots
-        pitch = jnp.where(fired, jnp.clip(carried + vertical * punch, -PUNCH_LIMIT, PUNCH_LIMIT), pitch)
+        pitch = jnp.where(fired, _next_punch(table, pitch, vertical, punch), pitch)
         turn = jnp.where(j < shots - 1, replaced_turn(table.cycle), turn_after(played))
         turned = turned + jnp.where(fired, turn, 0.0) * kick
         last = jnp.where(fired, kick, last)
@@ -550,6 +582,7 @@ __all__ = [
     "WeightFactors",
     "after_shots",
     "bipod_seconds",
+    "bot_kick_between",
     "bullets_off",
     "curve_at",
     "has_bipod",
