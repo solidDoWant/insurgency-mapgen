@@ -497,7 +497,10 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
 def test_our_servers_values_are_those_of_the_engine_checks_and_the_ledger_names_every_setting() -> None:
     ours = {name: float(value) for name, value in BOT_SETTINGS}
     # The engine-check runs leave out the settings of hearing and of callouts.
-    checked = {n: c for n, c in STOCK_CVARS.items() if not c.startswith(("ins_bot_", "bot_hearing_"))}
+    # No cfg sets the size of the dark factor, so it stays the game's.
+    assert PLUGIN_SETTINGS["dark_amount"] == STOCK_SETTINGS["dark_amount"][0]
+    checked = {n: c for n, c in STOCK_CVARS.items() if not c.startswith(("ins_bot_", "bot_hearing_")) and c in ours}
+    assert len(checked) == sum(not c.startswith(("ins_bot_", "bot_hearing_")) for c in STOCK_CVARS.values()) - 1
     assert {n: PLUGIN_SETTINGS[n] for n in checked} == {n: ours[c] for n, c in checked.items()}
     rows = " ".join(str(r["value"]) for r in ledger.load() if r["id"].startswith("stock_bot.") and r["implemented_at"])
     assert set(STOCK_CVARS) == set(STOCK_SETTINGS)

@@ -106,7 +106,8 @@ def test_the_owner_profile_and_the_ranges_come_from_the_committed_file() -> None
     for layer in (document["settings"], *document["plugins"].values()):
         assert set(layer) <= ss.PLAYED | ss.NOT_PLAYED
     # A stock bot of the default profile has the game's own aim, sight and fire.
-    assert not {n for n in document["settings"] if n.startswith("bot_")}
+    # (The playlist's `bot_damage` reaches the settings, and the game uses it in single player only.)
+    assert {n for n in document["settings"] if n.startswith("bot_")} <= {"bot_damage"}
     assert server.with_plugin().number("bot_recoil_multiplier", 0.8) != server.number("bot_recoil_multiplier", 0.8)
     assert not ss.PLAYED & ss.NOT_PLAYED
 
