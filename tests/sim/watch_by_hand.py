@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.level1watch import UTILITY_LATE, UTILITY_NO_KIT, UTILITY_NOT_FAILED
 from mapgen.sim.explosive_use import C4
+from mapgen.sim.level1watch import UTILITY_LATE, UTILITY_NO_KIT, UTILITY_NOT_FAILED
 from mapgen.sim.ordercontract import CHARGE_DEADLINE, UTILITY_DEADLINE
 from mapgen.sim.utilityorder import ordered_item_went_off
 

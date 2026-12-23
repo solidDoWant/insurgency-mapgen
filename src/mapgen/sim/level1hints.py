@@ -115,7 +115,7 @@ def _take(  # noqa: PLR0917 - the live values of one tick
     }
 
 
-def take(  # noqa: PLR0917 - the live values of one tick
+def take(
     memory: Mapping[str, Any],
     *,
     tick: Any,

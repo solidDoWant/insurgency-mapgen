@@ -2662,9 +2662,13 @@ class Level1Env:
         assert rules is not None
         own = self.batch.hook_state[self.batch.hooks.index(rules)]
         core_alive = as_held(self.batch.state, "alive")
-        low_line = rules._lives_limits[1]  # noqa: SLF001 - the rules' own limits
+        low_line = rules._lives_limits[1]
         alive, pool, countdown, running = level1hints.lives(
-            core_alive, rules._attacks, as_held(own, "pool"), as_held(own, "countdown"), low_line  # noqa: SLF001
+            core_alive,
+            rules._attacks,
+            as_held(own, "pool"),
+            as_held(own, "countdown"),
+            low_line,
         )
         self.remembers = level1hints.take(
             self.remembers,
@@ -3471,8 +3475,8 @@ class Level1Env:
 
     def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
-        ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.deadline`); NaN where the
-        bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
+        ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.deadline`);
+        NaN where the bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
         since = np.asarray(self.remembers[f"utility.{team}.since"])
         done = np.asarray(self.remembers[f"utility.{team}.done"])
         return np.where(done >= 0, (done - since).astype(np.float64) * TICK, np.nan)
@@ -3499,10 +3503,9 @@ class Level1Env:
             None,
         )
         own = {} if hook is None else {k: as_held(hook, k) for k in level1watch.OWN_KEYS if k in hook}
-        ids = jnp.asarray(np.asarray(self.batch.geometry.ids), jnp.int32)
+        ids, seats = self._watch_seats
         area_index = as_held(self.batch.state, "area_index")
-        for team in (LEARNER_TEAM, OPPONENT_TEAM):
-            players = jnp.asarray(self._team_players(team), jnp.int32)
+        for team, players in seats:
             self.remembers = level1watch.watch(
                 self.remembers,
                 team=team,
@@ -3513,6 +3516,12 @@ class Level1Env:
                 areas=ids[area_index[:, players]],
                 agents=len(self.batch.team),
             )
+
+    @functools.cached_property
+    def _watch_seats(self) -> tuple[Any, tuple[tuple[int, Any], ...]]:
+        """The area ids of the batch's rows and the agent indices of each team, for the watch of the utility orders."""
+        seats = tuple((t, jnp.asarray(self._team_players(t), jnp.int32)) for t in (LEARNER_TEAM, OPPONENT_TEAM))
+        return jnp.asarray(np.asarray(self.batch.geometry.ids), jnp.int32), seats
 
     def order_urgency(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: the urgency of the order each bot of `team` holds now, 0 where it holds no goal."""

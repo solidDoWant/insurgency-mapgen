@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import replace
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -150,7 +149,8 @@ class _Beside:
         deaths = np.asarray(env._feed_deaths(tick))
         want = self.hints.reading(tick, deaths)
         got = level1hints.reading(env.remembers, tick=tick, feed_deaths=jnp.asarray(deaths))
-        assert want.keys() == got.keys() and want
+        assert want.keys() == got.keys()
+        assert want
         for name, value in want.items():
             np.testing.assert_allclose(np.asarray(got[name]), value, atol=1e-4, err_msg=name)
         self.seen["hinted"] += int((want["enemy_hint_age"] < 600.0).sum())
@@ -183,7 +183,8 @@ class _Beside:
         for team, host in self.watch.items():
             for name in ("kind", "area", "since", "done", "failed"):
                 want, got = getattr(host, name), np.asarray(env.remembers[f"utility.{team}.{name}"])
-                assert got.shape == want.shape and want.size
+                assert got.shape == want.shape
+                assert want.size
                 np.testing.assert_array_equal(got, want, err_msg=f"{team} {name}")
             self.seen["done"] += int((host.done >= 0).sum())
             self.seen["late"] += int((host.failed == level1watch.UTILITY_LATE).sum())
@@ -204,7 +205,7 @@ def _order(env: Level1Env, rng: np.random.Generator) -> None:
                 continue
             kind = str(rng.choice(["frag", "smoke"]))
             area = int(rng.choice(areas))
-            row.append(GoalOrder(utility_kind=kind, utility_area=area))
+            row.append(GoalOrder(kind=None, utility_kind=kind, utility_area=area))
         grid.append(row)
     env._hold_utility(grid, team, shape)
 
@@ -231,9 +232,7 @@ def _set_off(env: Level1Env, rng: np.random.Generator) -> None:
                 leaves["command_tick"][r, slot] = max(tick - int(rng.integers(0, 120)), 0)
                 leaves["command_kind"][r, slot] = max(kind, 0) if rng.random() < 0.7 else rng.integers(len(KINDS))
                 right = area >= 0 and rng.random() < 0.7
-                leaves["command_target"][r, slot] = (
-                    np.flatnonzero(ids == area)[0] if right else rng.integers(ids.size)
-                )
+                leaves["command_target"][r, slot] = np.flatnonzero(ids == area)[0] if right else rng.integers(ids.size)
                 leaves["blast_tick"][r, slot] = max(tick - int(rng.integers(0, 3)), 0)
     for name, value in leaves.items():
         own[name] = jnp.asarray(value)

@@ -41,7 +41,7 @@ class Rules(NamedTuple):
     kit_armour: Any  # the armour class of each row of the kit table; None without kits
 
 
-def setup(  # noqa: PLR0917 - the sizes and the seeds of one team
+def setup(
     rounds: int, team: int, players: int, *, seed: int, side: int, drop: float, calls: int, kinds: int
 ) -> dict[str, Any]:
     """The state of one team before the first `send`. `seed`, `side` (0 attack, 1 defend) and `drop` seed and size

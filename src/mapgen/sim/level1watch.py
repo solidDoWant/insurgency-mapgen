@@ -61,7 +61,9 @@ def charge_order(wanted: Any, players: Any, kind: Any, area: Any) -> Any:
 
 
 @jax.jit
-def _hold(old: Mapping[str, Any], new: Any, kind: Any, area: Any, tick: Any, counts: Any, on: Any) -> dict[str, Any]:
+def _hold(  # noqa: PLR0917 - the parts of one order
+    old: Mapping[str, Any], new: Any, kind: Any, area: Any, tick: Any, counts: Any, on: Any
+) -> dict[str, Any]:
     # A stage without fire holds no counts of the fire kinds: such an order fails like one for any kind that is off.
     counts = jnp.pad(counts, ((0, 0), (0, 0), (0, on.shape[0] - counts.shape[-1])))
     first = jnp.maximum(kind, 0)
@@ -72,7 +74,7 @@ def _hold(old: Mapping[str, Any], new: Any, kind: Any, area: Any, tick: Any, cou
     return {name: jnp.where(new, value[name], old[name]).astype(old[name].dtype) for name in _STATE}
 
 
-def hold(  # noqa: PLR0917 - the parts of one order
+def hold(
     memory: Mapping[str, Any], *, team: int, new: Any, kind: Any, area: Any, tick: Any, counts: Any, on: Any
 ) -> dict[str, Any]:
     """`memory` with the orders given at `tick` to the bots of `new` (R x L): `kind` and `area` (R x L, -1 for an
@@ -84,7 +86,7 @@ def hold(  # noqa: PLR0917 - the parts of one order
 
 
 @functools.partial(jax.jit, static_argnames=("agents",))
-def _watch(
+def _watch(  # noqa: PLR0917 - what one tick shows
     state: Mapping[str, Any], own: Mapping[str, Any], ids: Any, players: Any, areas: Any, tick: Any, agents: int
 ) -> tuple[Any, Any]:
     kind, since, done, failed = state["kind"], state["since"], state["done"], state["failed"]
@@ -99,8 +101,15 @@ def _watch(
     return done, jnp.where(late, UTILITY_LATE, failed).astype(failed.dtype)
 
 
-def watch(  # noqa: PLR0917 - what one tick shows
-    memory: Mapping[str, Any], *, team: int, tick: Any, own: Mapping[str, Any], ids: Any, players: Any, areas: Any,
+def watch(
+    memory: Mapping[str, Any],
+    *,
+    team: int,
+    tick: Any,
+    own: Mapping[str, Any],
+    ids: Any,
+    players: Any,
+    areas: Any,
     agents: int,
 ) -> dict[str, Any]:
     """`memory` after the items that went off: each order whose item went off in Y in time is done, and each one still
@@ -112,4 +121,14 @@ def watch(  # noqa: PLR0917 - what one tick shows
     return {**memory, f"utility.{team}.done": done, f"utility.{team}.failed": failed}
 
 
-__all__ = ["OWN_KEYS", "UTILITY_LATE", "UTILITY_NOT_FAILED", "UTILITY_NO_KIT", "charge_order", "deadline", "hold", "setup", "watch"]
+__all__ = [
+    "OWN_KEYS",
+    "UTILITY_LATE",
+    "UTILITY_NOT_FAILED",
+    "UTILITY_NO_KIT",
+    "charge_order",
+    "deadline",
+    "hold",
+    "setup",
+    "watch",
+]
