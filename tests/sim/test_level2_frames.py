@@ -14,12 +14,14 @@ import numpy as np
 import pytest
 
 from mapgen.sim import jaxbatch
-from mapgen.sim.jaxbatch import JaxBatch, clear_loop_cache, peek
+from mapgen.sim.jaxbatch import DeviceState, JaxBatch, clear_loop_cache, device_tree, peek
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level2env import KNOB_RANGES, LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.level2stage import scripted_defend_commander
 from mapgen.sim.map import SimMap
+from tests.sim.support import load_world
 from tests.sim.test_level2_cache import CACHE_STAGE, _sim, _tables
+from tests.sim.test_level2stage import FIXTURE
 from tests.sim.test_world_sight import SIDE, _level2_map, _source
 
 CONFIG = Level2Config(
@@ -98,6 +100,66 @@ def test_a_second_in_one_call_gives_the_bytes_of_its_ticks_one_by_one(
     assert not differ
     for one, other in zip(paid, want_paid, strict=True):
         assert all(np.array_equal(a, b) for a, b in zip(one, other, strict=True))
+
+
+def _device_state(batch: JaxBatch) -> list[dict[str, Any]]:
+    """The core state and each hook's state, on the host."""
+    states = [device_tree(batch.state), *(device_tree(own) for own in batch.hook_state)]
+    return [{name: np.array(value) for name, value in state.items()} for state in states]
+
+
+def test_single_ticks_of_a_round_against_stock_bots_give_the_same_bytes_both_ways(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every tick starts from the state that `step` had, so a difference can't grow and can't be hidden either. With
+    the steps of the loop held apart by a loop of one pass, 22 of these 50 ticks differed."""
+    played = Level2Config(
+        stage=LEVEL2_STAGES[-1],
+        attackers=6,
+        defenders=15,
+        rounds=2,
+        kit_stats=True,
+        drawn_kits=True,
+        sights=True,
+        opponent_commanded=False,
+        stock_defenders=True,
+        stock_settings="drawn",
+        time_limit=300.0,
+    )
+    env = Level2Env(load_world(FIXTURE / "fixture_checkpoint.bsp"), played, 3)
+    batch, attack = env.batch, scripted_commander(env.sim_map, tables=env.tables)
+    frames, ticks = batch.frames, []
+
+    def recorded(count: int) -> Iterator[int]:
+        tick, before = batch.tick, _device_state(batch)
+        for number in _one_by_one(batch, count):
+            ticks.append((tick, before, _device_state(batch)))
+            yield number
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch, "frames", recorded)
+        patch.setattr(Level2Env, "_ticks_to_orders", lambda *_: 1)
+        for _ in range(5):
+            env.step(attack, None)
+    assert len(ticks) == 50
+    assert sum(int(after[0]["shots_fired"].sum()) for _, _, after in ticks) > 100
+    differ = {}
+    for tick, before, after in ticks:
+        states: list[dict[str, Any]] = [
+            DeviceState({name: jnp.asarray(value) for name, value in state.items()}) for state in before
+        ]
+        batch.tick, batch.state, batch.hook_state = tick, states[0], states[1:]
+        assert list(frames(1)) == [tick + 1]
+        found = _device_state(batch)
+        names = [
+            (i, name)
+            for i, (one, other) in enumerate(zip(found, after, strict=True))
+            for name in one.keys() | other.keys()
+            if one[name].tobytes() != other[name].tobytes()
+        ]
+        if names:
+            differ[tick + 1] = names
+    assert differ == {}
 
 
 def _loop_of_one_pass(fn: Any, start: Any, tick: Any) -> Any:
