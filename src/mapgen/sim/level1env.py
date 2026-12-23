@@ -1677,7 +1677,6 @@ def _round_spares(guns: Any, held: dict[str, Any]) -> Any:
     return jax.vmap(lambda g: spare_loads(agent_tables(guns, g["kit"]), g))(held)
 
 
-@on_sim_device
 @dataclass(frozen=True)
 class OuterRounds:
     """The rounds of a level above (`mapgen.sim.level2env`) that a `Level1Env` plays in place of its own region
@@ -1744,6 +1743,7 @@ def _peek_or(state: Mapping[str, Any], name: str, default: Any = None) -> Any:
     return peek(state, name) if name in state else default
 
 
+@on_sim_device
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
 
