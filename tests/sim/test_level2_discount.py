@@ -74,9 +74,8 @@ class _Env:
         return np.arange(2)
 
 
-def test_the_rows_of_a_play_through_the_host_hold_the_time_between_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(level2stage, "_kit_rows", lambda *args: None)
-    recorder = SimpleNamespace(calls=[], kit_calls=[], alive=[], stages=[])
+def test_the_rows_of_a_play_through_the_host_hold_the_time_between_decisions() -> None:
+    recorder = SimpleNamespace(calls=[], alive=[], stages=[])
     playing = level2stage._play(_Env(), recorder, None, 0.0, 60.0)  # ty: ignore[invalid-argument-type]
     with pytest.raises(StopIteration) as end:
         next(playing)
