@@ -259,6 +259,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     from mapgen.sim import (  # noqa: PLC0415
         areafeatures,
         grenadeperception,
+        level1known,
         level0order,
         level1contract,
         level1exam,
@@ -314,6 +315,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             if config.live_grenades and config.stage.features.explosives.launcher
             else None,
             "respawn_lives": config.respawn_lives,
+            # What the grenade rows hold: every lying explosive, remembered (`level1known`).
+            **({"explosive_memory": level1known.ROWS} if config.live_grenades else {}),
             # The armour one-hots join the input with the switch on.
             **({"armour_classes": True} if config.armour_classes else {}),
             # Whose kits the bots play. A checkpoint trained on the fixed kits of the slots is retrained.

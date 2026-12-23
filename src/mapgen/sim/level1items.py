@@ -119,6 +119,8 @@ class Rules(NamedTuple):
     obscured: bool
     stream: int  # of the draws of those looks
     fill_prior: float
+    # Dropped grenades are remembered among the explosives (`level1known`), so the slots hold firearms alone.
+    firearms_only: bool = False
 
 
 class Tables(NamedTuple):
@@ -421,6 +423,10 @@ def feed(
     repeated pickups that a bot now sees an item at are no longer empty."""
     rounds, agents = core["alive"].shape
     alive, positions = core["alive"], core["positions"].astype(jnp.float32)
+    if rules.firearms_only:
+        items, before = (
+            {**held, "kind": jnp.where(held["kind"] == GRENADE, FREE, held["kind"])} for held in (items, before)
+        )
     sees = sees_items(rules, tables, items=items, core=core, who=who, tick=tick)
     drop = jax.vmap(_dropped)(dict(items), dict(before), positions)
     pos = items["pos"].astype(jnp.float32)

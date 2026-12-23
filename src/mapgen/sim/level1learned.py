@@ -18,7 +18,7 @@ import jax.numpy as jnp
 
 from mapgen.sim import level1contract, level1guns, level1items, level1order
 from mapgen.sim.enemyevents import SHOT_COUNT_CAP
-from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet, critic_width_of, reads_guns
@@ -46,7 +46,7 @@ PRIMITIVE_KINDS: Final = 1 + len(ORDERED_PRIMITIVES)  # none, pie corner, peek
 PRIMITIVE_STATES: Final = 3  # none, under way, done
 PICKUP_STATUSES: Final = 4  # none, under way, done, not found
 CONFLICT_FLAGS: Final = 3  # kept, changed, dropped
-GRENADE_KINDS: Final = len(EXPLOSIVE_KINDS)  # width of the one-hot of a seen grenade's kind
+GRENADE_KINDS: Final = len(ALL_KINDS)  # width of the one-hot of a seen grenade's kind
 ORDER_AGE_CAP: Final = 120.0  # seconds after which an order ages no more in the input
 REPORT_AGE_CAP: Final = 120.0  # seconds after which a teammate's kit report ages no more in the input
 ITEM_AGE_CAP: Final = 120.0  # seconds after which the last sight of an item ages no more in the input
@@ -204,7 +204,11 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
         known = jnp.asarray(obs.grenade_known, f)
         parts += [
             own(jnp.asarray(obs.grenade_position, f) / UNITS),
-            own(jnp.minimum(jnp.asarray(obs.grenade_landed_ago, f), 10.0) / 10.0),
+            own(jnp.minimum(jnp.asarray(obs.grenade_first_ago, f), 60.0) / 60.0),
+            # The first seconds apart: they are the ones a fuse runs in.
+            own(jnp.minimum(jnp.asarray(obs.grenade_first_ago, f), 5.0) / 5.0),
+            own(jnp.minimum(jnp.asarray(obs.grenade_seen_ago, f), 10.0) / 10.0),
+            own(obs.grenade_in_view),
             own(known),
             own(jax.nn.one_hot(jnp.asarray(obs.grenade_kind), GRENADE_KINDS, dtype=f)),
             own(jnp.minimum(jnp.asarray(obs.grenade_heard_ago, f), 5.0) / 5.0),

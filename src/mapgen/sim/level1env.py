@@ -872,15 +872,19 @@ class Observation(NamedTuple):
     reinforce_hint: Any = None
     reinforce_hint_age: Any = None
     reinforce_arrived_ago: Any = None
-    # With `Level1Config.live_grenades` (else None), R x L x `grenadeperception.SLOTS`: the grenades the learner sees
-    # now, nearest first (`grenade_known` marks a used row): the position relative to the learner, the seconds since
-    # it landed and its kind (an `explosive_use.KINDS` index, -1 in an empty row). Never the fuse time left. And the
-    # landings it heard in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
+    # With `Level1Config.live_grenades` (else None), R x L x `level1known.ROWS`: the explosives that lie somewhere
+    # that the learner remembers (`mapgen.sim.level1known`: thrown grenades, duds, charges and dropped grenades, all
+    # alike), and a launcher round in sight, nearest first (`grenade_known` marks a used row): the last seen position
+    # relative to the learner, the seconds since it first and last saw it, whether it sees it now and its kind (an
+    # `explosive_use.ALL_KINDS` index, -1 in an empty row). Nothing says whether it is live. And, R x L x
+    # `grenadeperception.SLOTS`, the landings it heard in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
     # (degrees, +x is 0, +y is 90) and a noisy distance, never the kind or the thrower. The bearing and the distance
     # are from where the learner stood when the grenade landed. Empty rows hold 0.
     grenade_known: Any = None
     grenade_position: Any = None
-    grenade_landed_ago: Any = None
+    grenade_first_ago: Any = None
+    grenade_seen_ago: Any = None
+    grenade_in_view: Any = None
     grenade_kind: Any = None
     grenade_heard_ago: Any = None
     grenade_heard_bearing: Any = None
@@ -1115,7 +1119,9 @@ class Perception(NamedTuple):
     # With `Level1Config.live_grenades` (else None): the `Observation.grenade_*` fields of the same names.
     grenade_known: Any = None
     grenade_position: Any = None
-    grenade_landed_ago: Any = None
+    grenade_first_ago: Any = None
+    grenade_seen_ago: Any = None
+    grenade_in_view: Any = None
     grenade_kind: Any = None
     grenade_heard_ago: Any = None
     grenade_heard_bearing: Any = None
@@ -1341,7 +1347,9 @@ def observe(knowledge: Knowledge) -> Observation:
         ally_saw_grenade=team.ally_saw_grenade,
         grenade_known=seen.grenade_known,
         grenade_position=seen.grenade_position,
-        grenade_landed_ago=seen.grenade_landed_ago,
+        grenade_first_ago=seen.grenade_first_ago,
+        grenade_seen_ago=seen.grenade_seen_ago,
+        grenade_in_view=seen.grenade_in_view,
         grenade_kind=seen.grenade_kind,
         grenade_heard_ago=seen.grenade_heard_ago,
         grenade_heard_bearing=seen.grenade_heard_bearing,
@@ -2729,6 +2737,7 @@ class Level1Env:
             voice=reach(VOICE_DB) if self.config.voice_lines else None,
             death=death_range(),
             broken=None if self.batch.breaking is None else break_range(),
+            charge_slot=hook.charge_slot if hook.features.c4 else -1,
         )
 
     def _hearing_tables(self) -> level1hearing.Tables:
@@ -2759,8 +2768,8 @@ class Level1Env:
         )
 
     def _hear(self) -> Any:
-        """One tick of live grenades (`level1hearing.listen`): the shouts and the sounds of this tick. Returns which
-        agent sees a grenade or a charge now (R x A, on the device)."""
+        """One tick of live grenades (`level1hearing.listen`): the shouts, the sounds of this tick and the remembered
+        explosives. Returns which agent sees one now (R x A, on the device)."""
         self.remembers, sees = level1hearing.listen(
             self._hearing_rules,
             self._hearing_tables(),
@@ -2770,6 +2779,7 @@ class Level1Env:
             who=self._onlookers(),
             deaths=self.death_counts,
             tick=int(self.batch.tick),
+            items=self._world_items() if self._feeds_items else None,
         )
         return sees
 
@@ -3561,7 +3571,9 @@ class Level1Env:
             if self._team_players(team).size
         )
         obscured = self._throws_hook() or self.batch.low_light is not None
-        return level1items.Rules(teams, self._look_rules, obscured, ITEM_LOOK_STREAM, FILL_PRIOR)
+        return level1items.Rules(
+            teams, self._look_rules, obscured, ITEM_LOOK_STREAM, FILL_PRIOR, firearms_only=self.config.live_grenades
+        )
 
     def _world_items(self) -> dict[str, Any]:
         """The engagement's item state (`mapgen.sim.jaxdrops.initial_items`), R rows, on the device."""

@@ -162,7 +162,7 @@ Level 1 sees up to 4 item slots, newest first and then nearest. Empty slots are 
 
 `item_known` marks a used slot. It is the mask of the padded slots. `observation_sources` gives one source for each field: `item_in_sight` is `PERCEPTION`, and every other item field is `MEMORY`, because a slot is a memory of the bot's own sightings. A grenade kind shows only for a grenade item, so a seen firearm has no grenade kind. Until the mean fill at death is measured from played rounds, the prior is 0.5 (`level1items.FILL_PRIOR`, a starting value).
 
-A slot is made only when the bot sees an item, or sees an agent die or swap a weapon. Teammates do not share item sightings, because no game channel carries them. This needs `grenade_kind` in `ItemTables` (one item for each kind held).
+With `live_grenades` the slots hold firearms alone: a dropped grenade is a row of the remembered explosives (`level1known`), alike to a live one. A slot is made only when the bot sees an item, or sees an agent die or swap a weapon. Teammates do not share item sightings, because no game channel carries them. This needs `grenade_kind` in `ItemTables` (one item for each kind held).
 
 Two leak tests apply. If the test changes an item that the bot cannot see (kind, fill, count or settled position), the observation stays the same. If it moves an item that the bot sees, the observation changes. `UNMODELLED` does not grow.
 

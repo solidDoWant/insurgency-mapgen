@@ -1994,13 +1994,22 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
+    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
     implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"
+  - id: explosive.memory
+    rule: "A bot remembers every grenade and charge it has seen lying, thrown, dropped at a death, dud or laid, as one kind of row: nothing in it says which of these it is."
+    source: model_choice
+    value: "level 1, also under level 2, with `live_grenades`: up to 16 kept rows of a bot, the nearest 8 observed: last seen place, kind, seconds since this bot first saw it and since it last saw it, in sight now. A row ends when the bot hears a blast of its kind at that place, sees the place with nothing of that kind there, or has not seen it for 60 s (longer than every fuse). The owner's words: a player cannot tell a safe grenade from a live one at a look, safe ones are dropped at a death and are most of those seen, and a charge does not show whether it is set off. Keeping away is left to training: no rule, mask or reward. Dropped grenades are on no item row."
+    implemented_at: [mapgen.sim.level1known, mapgen.sim.level1hearing.listen]
+    engine_check: none
+    parity_case: none
+    used_by: [level1, level2]
+    switch: {level1: live_grenades, level2: live_grenades}
   - id: c4.set_off_by_blast
     rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."
     source: measured
