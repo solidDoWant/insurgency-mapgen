@@ -98,11 +98,12 @@ def _group(stock: bool = False) -> MapGroup:
     return _joined(_config(stock))
 
 
-def _joined(config: Level2Config) -> MapGroup:
-    shared = [level2env._map_tables(sim, config) for sim, _ in _maps()]
+def _joined(config: Level2Config, maps: tuple[int, ...] = (0, 1, 2, 3)) -> MapGroup:
+    joined = [_maps()[k] for k in maps]
+    shared = [level2env._map_tables(sim, config) for sim, _ in joined]
     rooms = level2_rooms([s.played for s in shared], [s.tables for s in shared], config.scripted)
-    fields = [sim.hull_field for sim, _ in _maps() if sim.hull_field is not None]
-    return join_maps(fields, [tables for _, tables in _maps()], rooms)
+    fields = [sim.hull_field for sim, _ in joined if sim.hull_field is not None]
+    return join_maps(fields, [tables for _, tables in joined], rooms)
 
 
 def _env(k: int, stock: bool = False) -> Level2Env:
@@ -236,6 +237,59 @@ def test_commanders_on_different_maps_choose_kits_while_their_group_plays(monkey
     together = play_side_by_side([_kit_round(k) for k in maps], 2)
     assert sizes == {2}
     _assert_same(alone, together)
+    del group
+
+
+def _taking_round(k: int) -> Playing[tuple[dict[str, Any], tuple[bool, bool, bool]]]:
+    """The rewards and the whole state of the environment on map `k` through a death and the taking of the objective,
+    and whether a bot walked to an order's goal, one died and the objective fell."""
+    env = _env(k)
+    attack = scripted_commander(env.sim_map, tables=env.tables)
+    defend = scripted_defend_commander(env.sim_map)
+    paid, walked = [], False
+    for second in range(SECONDS):
+        if second == 2:
+            kit_choice._kill(env, env.config.attackers)
+            rules = env.batch.hooks.index(env.rules)
+            env.batch.hook_state[rules]["progress"] = np.ones(env.config.rounds, np.float32)
+        reward = yield from env.playing(attack, defend)
+        walked |= bool((np.asarray(env.batch.state["walk"]) >= 0).any())
+        paid.append(np.stack([*reward]))
+    died = not np.asarray(env.batch.state["alive"]).all()
+    taken = bool((np.asarray(env.batch.state["stages_done"]) == 1).all())
+    return {**_saved(env), "paid": np.stack(paid)}, (walked, died, taken)
+
+
+def test_two_maps_keep_their_bytes_through_orders_a_death_and_a_taken_objective(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    maps, alone = (0, 1), []
+    for k in maps:
+        saved, happened = play_alone(_taking_round(k))
+        assert happened == (True, True, True), k
+        alone.append(saved)
+        jaxbatch.clear_loop_cache()
+        jax.clear_caches()
+    # The yard has fewer areas than the fixture, so the group pads its tables of orders.
+    areas = [len(_maps()[k][0].areas) for k in maps]
+    assert areas[1] < areas[0]
+    group = _joined(_config(False), maps)
+    together = play_side_by_side([_taking_round(k) for k in maps], 2)
+    _assert_same(alone, [saved for saved, _ in together])
+
+    # A planted fault: the tables are padded at their start, so the smaller map reads padding where its rows were.
+    def front(size: int, table: Any, fill: float, axes: tuple[int, ...]) -> np.ndarray[Any, Any]:
+        more = [(size - n if k in axes else 0, 0) for k, n in enumerate(np.shape(table))]
+        return np.pad(np.asarray(table), more, constant_values=fill)
+
+    jaxbatch.clear_loop_cache()
+    jax.clear_caches()
+    monkeypatch.setattr(level2env, "filled_up", front)
+    monkeypatch.setattr(level2env, "_MAP_TABLES", {})
+    faulty = play_side_by_side([_taking_round(k) for k in maps], 2)
+    jaxbatch.clear_loop_cache()
+    with pytest.raises(AssertionError):
+        _assert_same(alone[1:], [faulty[1][0]])
     del group
 
 

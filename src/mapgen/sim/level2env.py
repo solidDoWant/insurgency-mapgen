@@ -1457,7 +1457,9 @@ class Level2Env:
     def _order_tables(self) -> OrderTables:
         """What the map tells of the areas, with the walks to the goals that an order has named or can name."""
         throwable = None if self._throw_areas is None else tuple(self._throw_areas.tolist())
-        key = tuple(sorted(self._goals)), self._walkable, throwable
+        # A map that was first played alone is played beside others with larger tables.
+        rooms = tuple(room(self._hull_field, name, 0) for name in ("areas", "ids"))
+        key = tuple(sorted(self._goals)), self._walkable, throwable, rooms
         found = self._shared.orders.get(key)
         if found is None:
             ids = np.asarray([area.id for area in self.sim_map.areas], np.int64)
