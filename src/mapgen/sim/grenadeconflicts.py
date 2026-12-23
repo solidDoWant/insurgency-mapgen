@@ -31,9 +31,10 @@ import numpy as np
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import PEEK, SLACK, IntentArrays, idle_intents
 from mapgen.sim.level0hook import Level0, Level0Carry, level0_carry, under_order_rules
-from mapgen.sim.level0io import Level0Input, lookahead_input
+from mapgen.sim.level0io import SKILLS, Level0Input, lookahead_input
 from mapgen.sim.level0order import DRAW_SECONDS, PICKUP_NONE, Order, order_from_intents
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
+from mapgen.sim.settings import DEFAULT_KNOBS
 
 CHECKS: Final = (
     "throw_pressed_and_released",
@@ -81,6 +82,7 @@ def _own(step: int, **changes: Any) -> Level0Input:
         throw_point=jnp.asarray(THROW_POINT, jnp.float32),
         # The checks give a single move point: no route point after it.
         lookahead=lookahead_input(jnp.zeros(3, jnp.float32), jnp.zeros(3, jnp.float32), jnp.asarray(False)),
+        skill=jnp.asarray([getattr(DEFAULT_KNOBS, name) for name in SKILLS], jnp.float32),
     )
     return own._replace(**{k: jnp.asarray(v) for k, v in changes.items()})
 
