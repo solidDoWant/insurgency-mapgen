@@ -85,6 +85,7 @@ from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxscripted import (
     AttackTables,
     attack_tables,
+    choice_tables,
     defend_state,
     defend_tables,
     pick_weighted,
@@ -1442,6 +1443,8 @@ class Level2Env:
                 cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
                 area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
             )
+        # What a learned commander can name, with the places for a new kit and from a charge as they are now.
+        self.tables = self.tables._replace(choices=choice_tables(self.sim_map, self.config.scripted, self.tables))
         # From which area a throw lands in which other one; None: without explosives.
         self._throw_matrix = None if explosive_tables is None else explosive_tables.throw
         return explosive_tables
@@ -1743,7 +1746,8 @@ class Level2Env:
     def _policies(self, agents: int, hull_field: HullField | None) -> tuple[dict[int, JaxTeam], list[int], list[int]]:
         """The scripted policy of each team, the areas their walks go to, and those that only stock bots go to."""
         sim, config = self.sim_map, self.config
-        attack = self.tables
+        # The scripted bots read no `choices`.
+        attack = self.tables._replace(choices=None)
         defend = defend_tables(sim, config.scripted)
         # A bot walks only to an area that is named here: every area an order can name, and where a leave of it goes.
         places = [np.asarray(t).ravel() for t in (attack.zone, attack.resupply, attack.shelter) if t is not None]

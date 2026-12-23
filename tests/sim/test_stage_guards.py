@@ -17,12 +17,11 @@ from mapgen.sim.curriculum_run import environments
 from mapgen.sim.level2policy import (
     CONTEXT,
     ENEMY_TOKEN,
-    HEAD_SIZES,
-    SLOTS,
     SOUND_TOKEN,
     TOKEN,
     Inputs,
     Masks,
+    open_masks,
     Net,
     log_prob,
     ppo_loss,
@@ -45,7 +44,7 @@ def _batch(rows: int = 6, players: int = 2) -> tuple[Net, Any, dict[str, Any]]:
     enemies = jax.random.normal(key, (rows, 4, ENEMY_TOKEN))
     sounds = jax.random.normal(key, (rows, 4, SOUND_TOKEN))
     alive = jnp.ones((rows, players), bool)
-    masks = Masks(jnp.ones((rows, SLOTS + 1), bool), jnp.ones((rows, HEAD_SIZES[2]), bool))
+    masks = open_masks(rows, players)
     params = net.init(key, Inputs(tokens, context, enemies, sounds), alive, masks)
     logits, value = net.apply(params, Inputs(tokens, context, enemies, sounds), alive, masks)
     actions = jnp.stack([jnp.argmax(h, axis=-1) for h in logits], axis=-1)
@@ -55,9 +54,7 @@ def _batch(rows: int = 6, players: int = 2) -> tuple[Net, Any, dict[str, Any]]:
         "enemies": enemies,
         "sounds": sounds,
         "alive": alive,
-        "mask_area": masks.area,
-        "mask_route": masks.route,
-        "mask_resupply": jnp.ones(rows, bool),
+        **{f"mask_{name}": value_ for name, value_ in masks._asdict().items()},
         "actions": actions,
         "logp": log_prob(logits, actions),
         "value": value,
@@ -128,7 +125,7 @@ def test_a_level2_update_starts_from_the_chances_the_rollout_recorded(tmp_path: 
     assert rows is not None
     inputs = Inputs(rows["tokens"], rows["context"], rows["enemies"], rows["sounds"])
     logits, _ = env.net.apply(
-        state.params, inputs, rows["alive"], Masks(rows["mask_area"], rows["mask_route"], rows["mask_resupply"])
+        state.params, inputs, rows["alive"], Masks(*(rows[f"mask_{name}"] for name in Masks._fields))
     )
     lives = rows["alive"].astype(bool)
     assert lives.any()

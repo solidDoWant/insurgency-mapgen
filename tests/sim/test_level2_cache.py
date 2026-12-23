@@ -281,11 +281,12 @@ def test_the_network_can_order_the_way_back_for_a_new_kit_and_a_fire_grenade() -
     orders = no_orders(PLAYERS)._replace(area=jnp.asarray([SPAWN, CACHE, -1], jnp.int32))
     batch = Orders(*(None if v is None else v[None] for v in orders))
     batch = batch._replace(utility=jnp.full((1, PLAYERS), FIRE + 1), utility_area=jnp.full((1, PLAYERS), CACHE))
-    actions = encode_orders(batch, env.tables, stage, side)
+    obs = env.observation()._replace(stage=stage, side=side)
+    actions = encode_orders(batch, env.tables, obs)
     assert np.asarray(actions)[0, :, head_columns()["area"]].tolist() == [RESUPPLY_SLOT, 1, 0]
-    back = decode_orders(actions, env.tables, stage, side)
+    back = decode_orders(actions, env.tables, obs)
     assert np.asarray(back.area)[0].tolist() == [SPAWN, CACHE, -1]
-    assert bool(masks_of(env.tables, stage, side).area_head()[0, RESUPPLY_SLOT])
+    assert bool(masks_of(env.tables, obs).area_head()[0, 0, RESUPPLY_SLOT])
     env.set_orders(back)
     assert (np.asarray(env.standing_orders().utility) == FIRE + 1).all()
 

@@ -33,17 +33,16 @@ from mapgen.sim.level2policy import (
     GROUPS,
     HEAD_NAMES,
     HEAD_SIZES,
-    SLOTS,
     SOUND_TOKEN,
     WATCHES,
     Inputs,
-    Masks,
     Net,
     decode_orders,
     encode_orders,
     head_columns,
     head_shares,
     masks_of,
+    open_masks,
     watch_mask,
 )
 from mapgen.sim.level2stage import scripted_defend_commander
@@ -103,6 +102,17 @@ def _contract_orders(
 @functools.cache
 def _env() -> Level2Env:
     return Level2Env(_sim(), CONFIG, 4)
+
+
+def _at(rounds: int) -> Any:
+    """An observation of `rounds` rounds in the first stage whose bots have reported no area."""
+    obs = _env().observation("attack")
+    return obs._replace(
+        stage=jnp.zeros(rounds, jnp.int32),
+        side=jnp.zeros(rounds),
+        area=jnp.full((rounds, 3), -1),
+        position=jnp.zeros((rounds, 3, 3)),
+    )
 
 
 def _goals(orders: Orders) -> Goals:
@@ -208,8 +218,7 @@ def test_contract_orders_survive_the_policy_heads_and_back() -> None:
     )
     one = one._replace(urgency=jnp.asarray([0.0, 0.5, 1.0], jnp.float32))
     batch = jax.tree.map(lambda v: v[None], one)
-    stage = jnp.zeros(1, jnp.int32)
-    actions = encode_orders(batch, env.tables, stage)
+    actions = encode_orders(batch, env.tables, _at(1))
     assert actions.shape[-1] == len(HEAD_NAMES)
     # Every class fits the head it sits in, so a field written into another field's column shows.
     assert (np.asarray(actions) < np.asarray(HEAD_SIZES)).all()
@@ -222,7 +231,7 @@ def test_contract_orders_survive_the_policy_heads_and_back() -> None:
     assert written["area"] == [1 + ids.index(first), slot, 1 + ids.index(first)]
     assert written["route"] == [1, 1, 1]
     assert written["group"] == [0, 1, 2]
-    back = decode_orders(actions, env.tables, stage)
+    back = decode_orders(actions, env.tables, _at(1))
     for name in ("goal_kind", "urgency", "watch_group", "watch_area", "area", "route", "group"):
         np.testing.assert_array_equal(np.asarray(getattr(back, name)), np.asarray(getattr(batch, name)), err_msg=name)
 
@@ -238,8 +247,7 @@ def test_the_order_metrics_read_the_sync_and_utility_heads_by_name() -> None:
         utility_area=jnp.asarray([ids[0]] * 3, jnp.int32),
     )
     batch = jax.tree.map(lambda v: v[None], one)
-    stage = jnp.zeros(1, jnp.int32)
-    actions = encode_orders(batch, env.tables, stage)
+    actions = encode_orders(batch, env.tables, _at(1))
     assert head_shares(actions) == {
         "groups_mean": 2.0,
         "sync_share": 0.333333,
@@ -249,7 +257,7 @@ def test_the_order_metrics_read_the_sync_and_utility_heads_by_name() -> None:
 
 def test_the_contract_network_has_goal_urgency_and_watch_heads_and_no_posture_head() -> None:
     net = Net(width=8, heads=2)
-    masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
+    masks = open_masks(1, 2)
     params = net.init(
         jax.random.key(0),
         Inputs(jnp.zeros((1, 2, 7)), jnp.zeros((1, 6 + 11 + 7)), jnp.zeros((1, 16, ENEMY_TOKEN)), SOUNDS),
@@ -263,7 +271,7 @@ def test_the_contract_network_has_goal_urgency_and_watch_heads_and_no_posture_he
 
 def test_the_watch_head_allows_none_every_group_and_only_the_area_slots_that_exist() -> None:
     env = _env()
-    masks = masks_of(env.tables, jnp.zeros(1, jnp.int32))
+    masks = masks_of(env.tables, env.observation("attack"))
     allowed = np.asarray(watch_mask(masks))[0]
     assert allowed.shape == (WATCHES,)
     assert allowed[: 1 + GROUPS].all()
@@ -278,7 +286,7 @@ def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
 
     env = Level2Env(_sim(), CONFIG, 4)
     net = Net(width=8, heads=2)
-    masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
+    masks = open_masks(1, 2)
     params = net.init(
         jax.random.key(0),
         Inputs(
@@ -363,7 +371,7 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
     rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
     logged = next(r for r in reversed(rows) if r["phase"] == "ppo")
     tables = _env().tables
-    orders = decode_orders(jnp.asarray(actions), tables, jnp.zeros(actions.shape[0], jnp.int32))
+    orders = decode_orders(jnp.asarray(actions), tables, _at(actions.shape[0]))
     assert orders.goal_kind is not None
     sync = float(np.mean(np.asarray(orders.sync_with) >= 0))
     utility = float(np.mean(np.asarray(orders.utility) != UTILITY_NONE))

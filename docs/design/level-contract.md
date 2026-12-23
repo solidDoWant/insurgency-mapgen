@@ -23,7 +23,7 @@ Level 2 gives one order to each bot.
 | Field | Type | Source in level 2 | Meaning to level 1 |
 |---|---|---|---|
 | `goal_kind` | none, move, take, hold, leave | The goal-kind head. It replaces the posture head. | The four goals of `level-1-curriculum.md`. |
-| `goal_area` | nav area | The candidate-area pointer. | The area X. Level 1 sees a row of the area set, never an id. |
+| `goal_area` | nav area | The candidate-area pointer (`level-2-curriculum.md`, Candidate areas). | The area X. Level 1 sees a row of the area set, never an id. |
 | `urgency` | 0, 0.5 or 1 | The urgency head. | The price of time against the bot's own safety (section 5). It is an input and a time price of level 1 only. Level 1 does not pass it to level 0. |
 | `route` | `ROUTE_WIDTH` areas, padded with -1 | The route head: the waypoints of R. With no R, the shortest nav path to X. | Level 1 sees the next 3 waypoints (section 1.2). It is an input, not a rule. |
 | `watch` and `has_watch` | a point (3 values) and a flag | The watch head: none, a group (the centre of the goal area of that group), or an area of the candidate set (its centre). The mask allows only groups with an order and areas of the map. | An input that level 1 may use. There is no default. With "none", `has_watch` is 0 and nothing fills the point. No reward or exam rule reads it. |
