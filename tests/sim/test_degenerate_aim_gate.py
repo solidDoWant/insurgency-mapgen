@@ -7,7 +7,6 @@ import functools
 from dataclasses import replace
 
 import jax
-import numpy as np
 import pytest
 
 from mapgen.sim.aimstage import AimEnvironment
