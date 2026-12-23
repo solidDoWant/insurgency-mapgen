@@ -179,6 +179,16 @@ def test_two_sides_that_meet_are_no_solid() -> None:
     assert _open_share(corner, np.arange(-60.0, 60.0, 1.5), 0.0, (0.0, 0.0)) == 1.0
 
 
+def test_slivers_alone_are_no_solid() -> None:
+    """The narrow sides of a plate that runs across the grid, without its two wide ones, fill nothing between them."""
+    ring = [(-60.0, -60.0), (60.0, 60.0), (60.0, 60.02), (-60.0, -59.98)]
+    vertices = np.array([(x, y, z) for z in (40.0, 120.0) for x, y in ring])
+    faces = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [1, 2, 6], [1, 6, 5], [3, 0, 4], [3, 4, 7]])
+    field = _field(_joined(_mesh(), CollisionMesh(vertices, faces)))
+    beside = jnp.array([[-40.0, 40.0, STANDING], [20.0, 40.0, STANDING]])
+    assert bool(line_clear(grid_of(field), beside[0], beside[1]))
+
+
 def test_the_answer_for_a_random_pair_is_that_of_rays_on_the_mesh_and_the_same_both_ways() -> None:
     """Rays on the mesh are the reference. Only lines that pass a box's edge within a cell may differ."""
     boxes = [
