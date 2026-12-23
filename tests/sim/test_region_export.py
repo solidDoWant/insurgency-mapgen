@@ -21,7 +21,15 @@ from mapgen.sim import regions as regions_module
 from mapgen.sim.builderhash import BUILDER_MODULES, builder_hash, module_text
 from mapgen.sim.level1run import training_sources
 from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir, source_stamp_path
-from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_maps, load_exported_sources, load_sources, sample_regions
+from mapgen.sim.regions import (
+    Region,
+    RegionError,
+    export_sources,
+    load_exported_maps,
+    load_exported_sources,
+    load_sources,
+    sample_regions,
+)
 from mapgen.sim.trainer import TrainConfig
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -56,7 +64,7 @@ def test_an_export_with_plants_loads_with_them_unless_the_caller_says_not(tmp_pa
         assert mesh is not None
         assert foliage.key_of(mesh) is not None
         # The mesh that the breakables give in its place keeps them.
-        other = breakage._marked(mesh, np.zeros(len(mesh.faces), dtype=bool))  # noqa: SLF001
+        other = breakage._marked(mesh, np.zeros(len(mesh.faces), dtype=bool))
         assert foliage.key_of(other) == foliage.key_of(mesh)
     without = load_exported_sources(out, [NAME], plants=False)[NAME].mesh
     assert without is not None

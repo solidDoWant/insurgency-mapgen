@@ -804,7 +804,7 @@ def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> 
 _MEMO: dict[str, tuple[Region, ...]] = {}
 # The sources loaded in this process, by where they came from: the stage environments of one run each ask for the
 # same maps, and a source (the map, its hull links and its collision mesh) is the largest thing a run holds.
-_SOURCES: dict[tuple[str, str, tuple[str, ...]], dict[str, RegionSource]] = {}
+_SOURCES: dict[tuple[str, str, tuple[str, ...], bool], dict[str, RegionSource]] = {}
 # How many times `_sample` ran in this process; tests read it to see that a second start did not build again.
 builds = 0
 
@@ -1001,12 +1001,18 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
 
 
 def shared_sources(
-    folder: Path, names: Collection[str] = STOCK_MAPS, *, exported: bool = False, jumps: bool = False, plants: bool = True
+    folder: Path,
+    names: Collection[str] = STOCK_MAPS,
+    *,
+    exported: bool = False,
+    jumps: bool = False,
+    plants: bool = True,
 ) -> dict[str, RegionSource]:
     """`load_sources` (or, with `exported`, `load_exported_sources`) of the same folder and maps, read once per
     process: every caller gets the same sources, which nothing changes but their cache of cast sight lines.
-    With `jumps` their jump links are open (`mapgen.sim.jumplinks`), for an environment whose bots jump. An export's plants and view brushes come with it
-    unless `plants=False`; maps of a corpus get theirs from their caller (`foliage.attach_compiled`)."""
+    With `jumps` their jump links are open (`mapgen.sim.jumplinks`), for an environment whose bots jump. An export's
+    plants and view brushes come with it unless `plants=False`; maps of a corpus get theirs from their caller
+    (`foliage.attach_compiled`)."""
     if jumps:
         return _with_jumps(folder, names, exported=exported, plants=plants)
     key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)), plants)
