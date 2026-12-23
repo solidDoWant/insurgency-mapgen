@@ -139,9 +139,9 @@ def _stage(index: int, zone: tuple[int, ...], attack_spawn: int, defend_spawn: i
 
 
 def _hold_map(
-    zone: tuple[int, ...] = (1,), spots: dict[int, tuple[int, ...]] | None = None, hidden: tuple[int, int] | None = None
+    zone: tuple[int, ...] = (1,), spots: dict[int, tuple[int, ...]] | None = None, hidden: tuple[int, int] | None = None, apart: int = 0
 ) -> SimMap:
-    """The corridor, where every area sees every other one but the two of `hidden`."""
+    """The corridor, where every area sees every other one but the two of `hidden`, and none the area `apart`."""
     areas = tuple(_area(i, (spots or {}).get(i, ())) for i in sorted(CENTRES))
     edges = tuple(
         SimEdge(s, t, abs(CENTRES[s] - CENTRES[t]), abs(CENTRES[s] - CENTRES[t]) / 220, "walk")
@@ -150,7 +150,7 @@ def _hold_map(
         if 1 <= t <= 6
     )
     ids = [a.id for a in areas]
-    sees = {i: [j for j in ids if j != i and {i, j} != set(hidden or ())] for i in ids}
+    sees = {i: [j for j in ids if j != i and {i, j} != set(hidden or ()) and apart not in (i, j)] for i in ids}
     stages = (_stage(0, zone, 6, 2), _stage(1, (6,), 1, 5))
     return with_rays_like_nav(SimMap("hold_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
 
@@ -1218,7 +1218,7 @@ def _lured(**shot: Any) -> float:
     """The share of 40 seeds in which bot 1 goes to look at a shot from area 1, 1,000 units away."""
     found = 0
     for seed in range(40):
-        bots = _Bots(_hold_map(zone=(5,)), seed)
+        bots = _Bots(_hold_map(zone=(5,), apart=1), seed)
         bots.call(QUIET, attacker=1)
         orders = bots.call(QUIET + 0.1, attacker=1, fires_at=3, **shot)
         found += int(orders.move_area[0]) == 1
@@ -1235,7 +1235,7 @@ def _going(shots: int, attacker: int, **shot: Any) -> float:
     `attacker`."""
     found = 0
     for seed in range(60):
-        bots = _Bots(_hold_map(zone=(5,)), seed)
+        bots = _Bots(_hold_map(zone=(5,), apart=attacker), seed)
         bots.call(QUIET, attacker=attacker)
         areas = [
             int(bots.call(QUIET + 0.1 * n, attacker=attacker, fires_at=3, **shot).move_area[0])
@@ -1455,7 +1455,7 @@ def test_a_bot_goes_to_the_highest_rank_first_and_to_the_nearest_of_equal_ones()
 
 
 def test_a_shot_does_not_call_a_bot_off_the_footsteps_it_follows() -> None:
-    bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
+    bots = _Bots(_hold_map(zone=(5,), apart=2), nav=(3, 3, 3))
     bots.call(QUIET, attacker=2)
     bots.list_places((1, jaxstock.STEP_RANK, QUIET + 9.0))
     bots.call(QUIET + 0.1, attacker=2)
