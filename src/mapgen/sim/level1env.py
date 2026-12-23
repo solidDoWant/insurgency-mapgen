@@ -3415,7 +3415,7 @@ class Level1Env:
             # The areas of the places each bot knows of its living teammates (the scoreboard shows who lives).
             mate_known = (self._mates.tick[rows_of] >= 0) & alive[:, None, :]
             mate_area = np.asarray(self.batch.geometry.ids)[
-                np.asarray(self.batch.area_at(jnp.asarray(self._mates.place[rows_of])))
+                np.asarray(self.batch.areas_under(jnp.asarray(self._mates.place[rows_of])))
             ]
             for r in range(rounds):
                 for i in range(count):
@@ -3603,7 +3603,7 @@ class Level1Env:
         flashlight on that agent adds its light. For an agent in sight, the beams that fall on it add theirs, and none
         is missing when its lamp faces the player (`mapgen.sim.weaponlights`). Night vision takes it all away."""
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
-        level = light[np.asarray(self.batch.area_at(jnp.asarray(where, jnp.float32)))]
+        level = light[np.asarray(self.batch.areas_under(jnp.asarray(where, jnp.float32)))]
         if glare is not None and glare.lit:
             bearer = np.isin(agent, glare.lit)
             level = glare_module.lit_light(glare, level, bearer, dark.full_light)
