@@ -35,7 +35,8 @@ CONFIG = replace(
     opponents_count=3,
 )
 # Every field of the observation that has a row per player is on here. Only its first observation is read: a played
-# round of it costs 4 GB of compiled programs. `test_config_traces.py` runs the whole exam with it, without compiling.
+# round of it costs 4 GB of compiled programs. `test_config_traces_level1.py` runs the whole exam with it,
+# without compiling.
 FINAL = replace(
     settings_of(stage_mappings(read_config(TRAINER / "level1.yaml").level1)[-1])[0], rounds=2, episode_seconds=2.0
 )

@@ -32,7 +32,7 @@ src/mapgen/sim/keepapart.py tests/sim/test_flash_blind.py
 src/mapgen/sim/kit_draw.py tests/sim/test_kit_draw.py
 src/mapgen/sim/kit_shares.json tests/sim/test_kit_draw.py
 src/mapgen/sim/ledger.yaml tests/sim/test_ledger.py
-src/mapgen/sim/level0env.py tests/sim/test_degenerate_policies.py
+src/mapgen/sim/level0env.py tests/sim/test_degenerate_movement.py
 src/mapgen/sim/level0env.py tests/sim/test_hullfall.py
 src/mapgen/sim/level0env.py tests/sim/test_level0_order_time.py
 src/mapgen/sim/level0env.py tests/sim/test_movement_follow_up.py
