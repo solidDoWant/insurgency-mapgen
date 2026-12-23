@@ -14,9 +14,9 @@ import numpy as np
 import pytest
 
 from mapgen.sim.level2env import CommanderObs, _scripted_orders
-from mapgen.sim.ordercontract import GOAL_HOLD
 from mapgen.sim.level2policy import decode_orders, encode_orders, features
 from mapgen.sim.level2stage import _defend_orders, defend_tables
+from mapgen.sim.ordercontract import GOAL_HOLD
 from tests.sim.test_level2_cache import CACHE, SPAWN, _env, _sim
 from tests.sim.test_reference_inputs import _read_beyond_the_inputs
 

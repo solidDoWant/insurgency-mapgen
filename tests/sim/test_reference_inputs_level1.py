@@ -29,7 +29,16 @@ def _played(env: Level1Env, obs: Observation, cache: bool) -> list[np.ndarray[An
     assert orders is not None
     only = np.asarray(orders.throw_only)
     throws = [np.where(only, np.asarray(x), -1) for x in (orders.throw_kind, orders.throw_area)]
-    given = (action.kind, action.area, action.point, action.waypoints, action.urgency, orders.active, orders.detonate, orders.plant)
+    given = (
+        action.kind,
+        action.area,
+        action.point,
+        action.waypoints,
+        action.urgency,
+        orders.active,
+        orders.detonate,
+        orders.plant,
+    )
     return [np.asarray(x) for x in (*given, only, *throws) if x is not None]
 
 

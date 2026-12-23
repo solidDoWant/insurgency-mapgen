@@ -16,6 +16,7 @@ import pytest
 
 from mapgen.sim import curriculum_run, trainer
 from mapgen.sim.grenadestage import GrenadeEnvironment
+from mapgen.sim.positionalstage import PositionalEnvironment
 from tests.sim.handover_sequence import gate_config
 from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
@@ -31,6 +32,7 @@ def _check_hand_over(folder: Path) -> None:
     envs = curriculum_run.environments(config, folder)
     before_it, env = envs["level0-4-positional-primitives"], envs["level0-5-grenades"]
     assert isinstance(env, GrenadeEnvironment)
+    assert isinstance(before_it, PositionalEnvironment)
     env.train_config = replace(_config(FLOOR, WALL), batch=config.rollout_episodes)
     given = before_it.save(before_it.start(None))
     # The network that the stage before computes with, read by that stage itself.
