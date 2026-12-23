@@ -193,6 +193,8 @@ def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend
         orders, state = stock(obs._replace(stock=None, enemies=jnp.zeros_like(obs.enemies)), *rest)
         return orders._replace(
             aim_error=None,
+            aim_path=None,
+            hip=None,
             turn_rate=None,
             hurry_over=None,
             route_kind=None,
