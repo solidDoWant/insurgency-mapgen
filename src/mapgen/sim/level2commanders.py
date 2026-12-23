@@ -81,9 +81,7 @@ class _DecideEither:
 
     decides: tuple[Callable[..., Any], ...]
 
-    def __call__(
-        self, inputs: tuple[Any, ...], obs: Any, rounds: Any, call: Any
-    ) -> tuple[Any, dict[str, Any]]:
+    def __call__(self, inputs: tuple[Any, ...], obs: Any, rounds: Any, call: Any) -> tuple[Any, dict[str, Any]]:
         which, arrays = inputs
         shapes: dict[str, Any] = {}
         for decide, own in zip(self.decides, arrays, strict=True):
@@ -93,7 +91,9 @@ class _DecideEither:
             def led() -> tuple[Any, dict[str, Any]]:
                 orders, row = self.decides[at](arrays[at], obs, rounds, call)
                 # What the others keep and this one does not is zero.
-                return _cast(orders), {n: row[n] if n in row else jnp.zeros(s.shape, s.dtype) for n, s in shapes.items()}
+                return _cast(orders), {
+                    n: row[n] if n in row else jnp.zeros(s.shape, s.dtype) for n, s in shapes.items()
+                }
 
             return led
 
@@ -307,7 +307,9 @@ def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entrie
 
         found = jax.eval_shape(kept, shapes, one(core))
         for name, value in found.items():
-            room[f"commander.row.{side.team}.{name}"] = jnp.zeros((env.config.rounds, seconds, *value.shape[1:]), value.dtype)
+            room[f"commander.row.{side.team}.{name}"] = jnp.zeros(
+                (env.config.rounds, seconds, *value.shape[1:]), value.dtype
+            )
     return room
 
 

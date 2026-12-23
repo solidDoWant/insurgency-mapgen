@@ -348,8 +348,8 @@ def kit_net_of(net: Net) -> level2kits.KitNet:
 @dataclass(frozen=True)
 class _DecideNet:
     """A network commander as the part of a program (`mapgen.sim.level2commanders`), over (parameters, map tables, the
-    key of its draws, whether it draws: else it is greedy). `rounds_drawn` is the number of rounds of the environment: the draws of one round are its
-    row of what `sample` draws for all of them."""
+    key of its draws, whether it draws: else it is greedy). `rounds_drawn` is the number of rounds of the environment:
+    the draws of one round are its row of what `sample` draws for all of them."""
 
     net: Net
     limit: float
