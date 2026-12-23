@@ -477,7 +477,7 @@ def write_puppet_config(
         f"mapgen_puppet_count {int(count)}\n"
         f"mapgen_puppet_insurgent_count {int(insurgent_count)}\n"
         f"mapgen_puppet_rack {int(rack)}\n"
-        f"mapgen_puppet_movement_helpers {int(step_aside)}\n"
+        f"mapgen_puppet_movement_helpers {int(movement_helpers)}\n"
         f'mapgen_puppet_url "{url}"\n' + "".join(line + "\n" for line in extra),
         encoding="utf-8",
     )

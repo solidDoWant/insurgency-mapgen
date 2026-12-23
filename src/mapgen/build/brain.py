@@ -426,7 +426,7 @@ class PuppetBrain:
         # The movement helpers: a blocked puppet steps out of the line of fire, a walk keeps beside a teammate ahead,
         # and the plugin's stuck recovery (the plugin takes the same setting). Off unless the policy is a scripted one:
         # a bot that a model plays moves only as the model decides.
-        self.movement_helpers = step_aside
+        self.movement_helpers = movement_helpers
         self.sim_map = sim_map
         self.knobs = knobs or AimKnobs()
         self.seed = seed
@@ -742,7 +742,7 @@ class PuppetBrain:
 
 
 def replay_recording(
-    data: bytes, sim_map: SimMap, factory: JaxPolicyFactory, *, step_aside: bool = True
+    data: bytes, sim_map: SimMap, factory: JaxPolicyFactory, *, movement_helpers: bool = True
 ) -> list[list[bytes]]:
     """Feed the requests of a recording to a new brain; the answers per round, as the brain wrote them.
 
@@ -751,7 +751,7 @@ def replay_recording(
     document = json.loads(data)
     if not isinstance(document, Mapping) or document.get("schema_version") != RECORDING_SCHEMA_VERSION:
         raise PolicyFormatError(f"recording: schema_version must be {RECORDING_SCHEMA_VERSION}")
-    brain = PuppetBrain(sim_map, factory, int(document["seed"]), movement_helpers=step_aside)
+    brain = PuppetBrain(sim_map, factory, int(document["seed"]), movement_helpers=movement_helpers)
     answers: list[list[bytes]] = []
     for round_ in document["rounds"]:
         steps: Sequence[Mapping[str, object]] = round_["steps"]
