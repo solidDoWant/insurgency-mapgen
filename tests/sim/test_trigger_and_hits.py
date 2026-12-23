@@ -21,7 +21,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxbullets import BulletHits, Hits
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.settings import ROUND_SERVER
-from mapgen.sim.sightfield import grid_of, line_clear
+from mapgen.sim.sightfield import line_clear, view_grid_of
 from mapgen.sim.wall_penetration import Surface, health_lost_behind
 from tests.sim import parity_world as world
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -353,7 +353,7 @@ def peek(level: str, out: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[np.nda
     env, step = _held_fire(level, source, field, path, monkeypatch, wait=wait, steady=True)
     guns = next(i for i, own in enumerate(env.batch.hook_state) if "gun_shots" in own)
     hit, shot, free = [], [], []
-    grid = grid_of(field)
+    grid = view_grid_of(field)  # what the bots look through
     for _ in path:
         step()
         hit.append(float(np.asarray(env.batch.state["health"])[0, 1]) < 1e6)
@@ -409,12 +409,13 @@ def test_a_round_goes_through_a_thin_wall_and_loses_damage(
     solid = field.sight.solid.copy()
     low, high = ((260.0 + CELL * k - field.sight.origin[0]) / field.sight.origin[3] for k in (0, cells))
     solid[round(low) : round(high)] = 0xFFFFFFFF
+    # The world has one grid only, the one with the wall.
     walled = replace(
         field,
         floors=floors,
         free=free,
         materials=codes,
-        sight=replace(field.sight, solid=solid),
+        sight=replace(field.sight, solid=solid, view=None),
         rounds=None,
     )
     env, step = _held_fire(level, source, walled, [place], monkeypatch)

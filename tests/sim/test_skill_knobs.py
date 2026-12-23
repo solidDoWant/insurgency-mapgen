@@ -70,10 +70,8 @@ def test_the_bot_damage_scale_scales_what_the_learner_takes() -> None:
     base = _idle_play(CONFIG)["taken"].sum()
     off = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.0)))["taken"].sum()
     small = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.01)))["taken"].sum()
-    # The target walks its route while it looks at the learner, so it moves at the side and back speed fractions of
-    # the motor. The total is 500 with the aim and turn limits of before, and 400 with the measured ones: a heavy tail
-    # throws more rounds wide.
-    assert base == 400.0
+    # The target kills every learner that stands still, since bots correct their aim as soon as people do.
+    assert base == 100.0 * CONFIG.batch
     assert off == 0.0
     assert 0.0 < small < base
 

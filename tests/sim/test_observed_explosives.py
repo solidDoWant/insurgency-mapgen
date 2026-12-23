@@ -80,27 +80,32 @@ def _seen(batch: JaxBatch) -> list[int]:
     return counts
 
 
+def _of(**counts: int) -> list[int]:
+    """These counts in the order of the kinds, and none of every other kind."""
+    return [counts.get(kind, 0) for kind in KINDS]
+
+
 def test_the_observation_holds_the_starting_counts_by_kind() -> None:
     batch = _batch()
     batch.step()
-    assert _seen(batch) == [2, 1, 0, 0, 0]
+    assert _seen(batch) == _of(frag=2, smoke=1)
 
 
 def test_the_counts_fall_after_a_throw() -> None:
     batch = _batch()
     for _ in range(3):
         batch.step()
-    assert _seen(batch) == [1, 1, 0, 0, 0]
+    assert _seen(batch) == _of(frag=1, smoke=1)
 
 
 def test_the_counts_refill_on_a_resupply() -> None:
     batch = _batch(resupply_at=100)
     for _ in range(99):
         batch.step()
-    assert _seen(batch) == [1, 1, 0, 0, 0]
+    assert _seen(batch) == _of(frag=1, smoke=1)
     for _ in range(3):
         batch.step()
-    assert _seen(batch) == [2, 1, 0, 0, 0]
+    assert _seen(batch) == _of(frag=2, smoke=1)
 
 
 def test_the_same_seed_gives_the_same_bytes() -> None:

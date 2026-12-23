@@ -42,7 +42,7 @@ from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
-from mapgen.sim.settings import DEFAULT_KNOBS, Concealment, Darkness, GameSettings, PositionNoise
+from mapgen.sim.settings import DEFAULT_KNOBS, OWNER_SERVER, Concealment, Darkness, GameSettings, PositionNoise
 from mapgen.sim.speedfactors import after_hit
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
@@ -2066,8 +2066,10 @@ def _batch_rack_wait(env: Any, advance: Any) -> float:
 
 
 def rack_wait_level2() -> float:
-    """A bot of level 2's world from its spawn, with no enemy in sight."""
-    env = level2_env(yard(), FLOOR_START, FLOOR_START)
+    """A bot of level 2's world from its spawn, with no enemy in sight. A round of level 2 starts after the game's
+    freeze, in which the first draw goes on, so this server has no freeze (`test_spawn_protection.py` plays one)."""
+    server = replace(OWNER_SERVER, preround_time=0.0)
+    env = level2_env(yard(), FLOOR_START, FLOOR_START, server=server)
     return _batch_rack_wait(env, env.tick)
 
 
