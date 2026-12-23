@@ -997,8 +997,8 @@ bool PointReached(int client, const float from[3], const float target[3])
 }
 
 // Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
-// stands in the line of fire: `fire` turns false and the wished move (`dx`, `dy`, `scale`) steps
-// sideways out of the line.
+// stands in the line of fire: `fire` turns false. With `mapgen_puppet_movement_helpers` the wished move
+// (`dx`, `dy`, `scale`) also steps sideways out of the line.
 void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &fire, float &dx, float &dy, float &scale)
 {
     int userid = 0;
@@ -1142,8 +1142,11 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
         LogToGame("mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f",
             GetClientUserId(client), g_blockedBy[client], GetClientTeam(blocker), userid, miss, traced, RoundTime());
     }
-    Sidestep(eye, target, at, dx, dy);
-    scale = 1.0;
+    if (g_movementHelpers.BoolValue)
+    {
+        Sidestep(eye, target, at, dx, dy);
+        scale = 1.0;
+    }
 }
 
 // Whether `client` may fire at the player of user id `userid`: a living player of the other team
@@ -1435,7 +1438,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         dx = 0.0;
         dy = 0.0;
     }
-    bool jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
+    bool jump = false;
+    if (g_movementHelpers.BoolValue)
+    {
+        jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
+    }
     // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
     // network client confirms it, and PlayerRunCommand then copies the player's old view over the
     // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing

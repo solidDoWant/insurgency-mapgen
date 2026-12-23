@@ -31,16 +31,19 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 - The check that a bullet can reach the target traces the barrel with the aim error taken back out
   (`aimed_barrel`): a wall or a prop in front of the target holds the shot, but the drawn error makes the
   bullets miss instead of stopping every shot at a far target.
-- It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`) and steps sideways
-  out of the line instead (`sidestep`); a shotgun's spread needs the wider `SHOTGUN_LINE_OF_FIRE_RADIUS`.
-- A puppet that walks close behind a teammate keeps `LATERAL_SPACING` to its side (`spaced_move_point`),
+- It holds fire while a teammate stands in its line of fire (`line_of_fire_blocker`); a shotgun's spread needs
+  the wider `SHOTGUN_LINE_OF_FIRE_RADIUS`. With the movement helpers (below) it also steps sideways out of the line
+  (`sidestep`).
+- The movement helpers are this step, the spacing and the stuck recovery. They are for scripted puppets, under one
+  setting (`mapgen_puppet_movement_helpers`, the brain's `movement_helpers`). A bot that a model plays has none.
+- A scripted puppet that walks close behind a teammate keeps `LATERAL_SPACING` to its side (`spaced_move_point`),
   so a file of puppets in a corridor does not stand in each other's line of fire.
 - Every player id on the wire is the engine's userid: the observation lists a seen player under its
   userid, Insurgents as enemies and Security as allies (`contacts`), and the plugin finds the player an
   aim names by that userid (`aim_player`) and turns to its eyes (`view_angles`).
 - The wished move goes into the user command in the frame of the view the same command carries
   (`view_frame_move`).
-- A puppet whose wished move does not move it is stuck and steps aside with a jump (`StuckGuard`).
+- A scripted puppet whose wished move does not move it is stuck and steps aside with a jump (`StuckGuard`).
 """
 
 from __future__ import annotations

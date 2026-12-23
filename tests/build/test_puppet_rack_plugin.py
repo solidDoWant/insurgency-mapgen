@@ -90,6 +90,22 @@ def test_the_puppet_config_racks_by_default(tmp_path: Path) -> None:
     assert "mapgen_puppet_rack 1\n" in (tmp_path / pt.GAME / pt.PUPPET_CONFIG).read_text()
 
 
+def test_the_plugin_moves_a_puppet_by_itself_only_with_the_setting_that_is_off_by_default(tmp_path: Path) -> None:
+    source = puppet_source()
+    assert 'CreateConVar("mapgen_puppet_movement_helpers", "0",' in source
+    check = _function_body(source, "void CheckLineOfFire(")
+    assert check.count("Sidestep(") == 1
+    assert check.index("if (g_movementHelpers.BoolValue)") < check.index("Sidestep(")
+    run = _function_body(source, "public Action OnPlayerRunCmd(")
+    assert run.count("GuardStuck(") == 1
+    assert run.index("if (g_movementHelpers.BoolValue)") < run.index("GuardStuck(")
+    config = tmp_path / pt.GAME / pt.PUPPET_CONFIG
+    pt.write_puppet_config(tmp_path, 3, "http://x")
+    assert "mapgen_puppet_movement_helpers 0\n" in config.read_text()
+    pt.write_puppet_config(tmp_path, 3, "http://x", movement_helpers=True)
+    assert "mapgen_puppet_movement_helpers 1\n" in config.read_text()
+
+
 def test_the_puppet_rack_option_defaults_to_on_and_accepts_off() -> None:
     assert read_upload(make_tar(good_files()))[0].puppet_rack is True
     assert read_baseline_request(baseline_body(map="ministry")).puppet_rack is True
@@ -150,3 +166,5 @@ def test_a_puppet_round_writes_the_rack_option_into_the_puppet_config(
     assert result.status == "ok", result.errors
     config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
     assert f"mapgen_puppet_rack {value}\n" in config
+    # The build worker's brain is scripted.
+    assert "mapgen_puppet_movement_helpers 1\n" in config

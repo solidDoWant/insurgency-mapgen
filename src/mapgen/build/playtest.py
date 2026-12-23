@@ -458,11 +458,13 @@ def write_puppet_config(
     *,
     insurgent_count: int = 0,
     rack: bool = True,
+    movement_helpers: bool = False,
 ) -> None:
     """Write the puppet plugin's settings for the round server in ``server_root``, ``extra`` lines last.
 
     ``count`` is the Security puppet count, ``insurgent_count`` the Insurgent one. ``rack`` makes each puppet
-    rack its firearms after a spawn or a resupply.
+    rack its firearms after a spawn or a resupply. ``movement_helpers`` is for scripted puppets only:
+    a blocked puppet walks out of the line of fire, and a stuck one jumps and steps aside.
 
     A round server folder shares its files with the main clone by hard links, so the old file is removed
     first: writing in place would change every round's settings.
@@ -475,6 +477,7 @@ def write_puppet_config(
         f"mapgen_puppet_count {int(count)}\n"
         f"mapgen_puppet_insurgent_count {int(insurgent_count)}\n"
         f"mapgen_puppet_rack {int(rack)}\n"
+        f"mapgen_puppet_movement_helpers {int(movement_helpers)}\n"
         f'mapgen_puppet_url "{url}"\n' + "".join(line + "\n" for line in extra),
         encoding="utf-8",
     )

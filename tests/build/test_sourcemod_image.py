@@ -1410,7 +1410,7 @@ def test_a_puppet_fires_only_at_a_living_enemy_in_sight() -> None:
 def test_a_stuck_puppet_jumps_and_steps_aside_and_logs_it() -> None:
     source = puppet_source()
     run = _function_body(source, "public Action OnPlayerRunCmd(")
-    guard = run.index("bool jump = GuardStuck(client, ")
+    guard = run.index("jump = GuardStuck(client, ")
     assert guard < run.index("float yaw = DegToRad(view[1]);")
     assert run.index("buttons |= INS_JUMP;") > guard
     stuck = _function_body(source, "bool GuardStuck(int client, float wished, float &dx, float &dy)")
