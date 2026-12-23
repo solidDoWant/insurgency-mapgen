@@ -6727,6 +6727,17 @@
       "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base). PlayerBody::AimHeadTowards(CBaseEntity*) (0x7a3d40) sets a new target and leaves the point that the head is on, and the times of the corrections, as they are. The next correction (0x7a5059) sends that point to the target in a straight line, in one tracking time, plus the speed of the target. CINSBotAttack::Update and CINSBotCombat::Update aim at an enemy this way. AimHeadTowards(Vector const&) (0x7a3710) sets the point itself: sounds, the place of a lost enemy, cover and suppressing fire."
     },
     {
+      "name": "stock_bot.retreat",
+      "expected": {
+        "arousal": 8,
+        "lasts": 1.0,
+        "asked": 0.09375
+      },
+      "source": "server_library",
+      "key": "CINSBotCombat::Update",
+      "note": "Each 0.2 s in which no attack runs above it, CINSBotCombat::Update (0x706550) asks IsMinArousal(8) (0x744960: the level without its fraction) before it starts an attack. A bot that does not escort then retreats for up to 15 s: CINSBotRetreatToCover where GetHidingCover has a spot, else CINSBotRetreat. CINSBotRetreatToCover::Update (0x71f050) ends within 48 units of the spot. On the way, in each update in which the bot sees its enemy and has rounds, it asks for a look at them of 1.0 s, priority 3, and calls FireWeaponAtEnemy as an attack does. Recorded with the action of the bot: 442 of 560 shots of the fire test left in this retreat, 93 in an attack."
+    },
+    {
       "name": "stock_bot.view_kick",
       "expected": {
         "multiplier": 0.8,

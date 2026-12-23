@@ -329,6 +329,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
+        "retreat": {"arousal": j.SCARED, "lasts": j.SCARED_LOOK_LASTS, "asked": j.SCARED_LOOK_ASKED},
         "view_kick": {"multiplier": level0recoil.BOT_VIEW_KICK, "seconds": level0recoil.KICK_TIME},
         "looks": {"lasts": j.LOOK_LASTS, "settles": j.LOOK_SETTLES, "asked": j.LOOK_ASKED, "on": j.LOOK_ON},
         "head_speed": {
@@ -794,6 +795,55 @@ def test_a_bot_walks_up_to_a_charge_that_it_saw_from_afar() -> None:
     assert 1 not in _runs((True, 1.5), (True, 0.5))
     # When it comes into view again it counts as new.
     assert _runs((True, 1.5), (False, 0.5), (True, 0.5))[-1] == 1
+
+
+def _excited(bots: _Bots, level: float) -> None:
+    bots.state = bots.state._replace(arousal=jnp.full(3, level, jnp.float32))
+
+
+@pytest.mark.parametrize(("level", "goes"), [(7.9, 2), (8.0, 1)])
+def test_a_bot_that_is_too_aroused_to_attack_goes_to_cover_and_fires_on_the_way(level: float, goes: int) -> None:
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET)
+    _excited(bots, level)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(50)]
+    assert [int(c.move_area[0]) for c in calls] == [goes] * 50
+    assert bool(bots.state.scared[0]) == (goes == 1)
+    assert bool(bots.state.attacks[0]) == (goes == 2)
+    assert any(bool(c.fire[0]) for c in calls)
+    assert all(int(c.aim_agent[0]) == ATTACKER for c in calls[20:])
+
+
+def test_an_attack_under_way_goes_on_when_the_bot_gets_more_aroused() -> None:
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET, attacker=4, seen_by=(0,))
+    _excited(bots, 10.0)
+    assert int(bots.call(QUIET + 0.1, attacker=4, seen_by=(0,)).move_area[0]) == 2
+    # With the enemy out of sight the attack ends, and then the bot retreats.
+    ends = [int(bots.call(QUIET + 0.2 + i / 10, attacker=4).move_area[0]) for i in range(8)]
+    assert ends[0] == 2
+    assert ends[-1] == 1
+
+
+def test_a_scared_bot_stays_in_cover_and_attacks_again_once_it_calmed_down() -> None:
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET)
+    _excited(bots, 9.0)
+    bots.call(QUIET + 0.1, attacker=4, seen_by=(0,))
+    bots.nav[0] = 1
+    assert int(bots.call(QUIET + 0.2, attacker=4).move_area[0]) == 1
+    _excited(bots, 5.0)
+    bots.call(QUIET + 0.3, attacker=4, seen_by=(0,))
+    assert (bool(bots.state.scared[0]), bool(bots.state.attacks[0])) == (False, True)
+
+
+def test_a_scared_bot_without_a_spot_fights_where_it_stands() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET)
+    _excited(bots, 10.0)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(50)]
+    assert {int(c.move_area[0]) for c in calls} == {2}
+    assert any(bool(c.fire[0]) for c in calls)
 
 
 def test_a_bot_reloads_where_it_is_without_cover_or_after_15_seconds_on_the_way() -> None:
@@ -1538,6 +1588,11 @@ def test_a_look_at_the_same_enemy_is_refused_until_the_head_was_still_for_a_whil
     # Asked at 0.28 and 0.56 s it is refused. At 0.84 s the head was still for 0.34 s, so the look goes on from there.
     assert late[:9] == pytest.approx([jaxstock.LOOK_LASTS] * 9)
     assert late[9] == pytest.approx(3 * jaxstock.LOOK_ASKED + jaxstock.LOOK_LASTS)
+    # On a retreat the look is longer and asked for more often, so the head comes to rest before it ends.
+    state = stock_state(1, 2)._replace(tracks_until=jnp.full(1, 1.0), sighted=jnp.ones(1, bool), time=jnp.float32(0.7))
+    no, yes, turned = jnp.zeros(1, bool), jnp.ones(1, bool), jnp.full(1, 0.45)
+    retreats, _ = jaxstock._look_again(state, jnp.float32(0.8), turned, no, yes, yes)
+    assert float(retreats[0]) == pytest.approx(0.75 + jaxstock.SCARED_LOOK_LASTS)
     # The looks at an enemy follow each other without a gap where the head is still from the start.
     still, _ = ends(-1.0)
     assert all(until > i / 10 for i, until in enumerate(still))
