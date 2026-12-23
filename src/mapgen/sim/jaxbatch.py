@@ -5331,6 +5331,9 @@ class JaxPolicies:
         if unknown:
             raise ValueError(f"the game's bots have no attack ranges for {unknown}: their class is not known")
         self._gun_attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
+        # A bot does not attack with a launcher or a knife this way.
+        moves = fireperception.BOT_ATTACK_MOVES
+        self._gun_moves = jnp.asarray([moves.get(c, moves["rifle_controlled_fire"]) for c in classes], jnp.float32)
 
     def refill(self, weapons: Sequence[str]) -> None:
         """The guns of the catalogue changed (`JaxEngagement.refill`)."""
@@ -5429,6 +5432,7 @@ class JaxPolicies:
             leaps=self._leaps(batch, core)[players],
             gun_suppresses=self._gun_suppresses[core["gun_row"]] if "gun_row" in core else self._gun_suppresses,
             gun_attacks=self._gun_attacks[core["gun_row"]] if "gun_row" in core else self._gun_attacks,
+            gun_moves=self._gun_moves[core["gun_row"]] if "gun_row" in core else self._gun_moves,
             view=core["view"][players] if "view" in core else None,
             aim_punch=core["aim_punch"][players] if "aim_punch" in core else None,
             view_climb=core["view_climb"][players] if "view_climb" in core else None,

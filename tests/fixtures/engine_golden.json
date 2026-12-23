@@ -7061,6 +7061,143 @@
       "note": "The hip-fire, the desired and the longest range of a bot in units by the weapon class, without a scope: CINSNextBot::GetMaxHipFireAttackRange (0x75e920), GetDesiredAttackRange (0x75e310) and GetMaxAttackRange (0x75e150), each times its console variable bot_range_frac_*, 1 by default. The class numbers are those of WeaponClassToString (0x30df50)."
     },
     {
+      "name": "stock_bot.attack",
+      "expected": {
+        "moves": {
+          "pistol": [
+            0.25,
+            1.0,
+            1.0,
+            0.0
+          ],
+          "smg": [
+            0.25,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "rifle_automatic_fire": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "rifle_controlled_fire": [
+            0.15,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "lmg": [
+            0.15,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "shotgun": [
+            0.25,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "sniper_rifle": [
+            0.15,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "spot": {
+          "tries": 20,
+          "cone": 45.0,
+          "free": 50.0,
+          "kept": 5.0
+        },
+        "cover": {
+          "eye": 37.0,
+          "ways": {
+            "1": [
+              0.0,
+              -48.0
+            ],
+            "2": [
+              24.0,
+              -24.0
+            ],
+            "4": [
+              48.0,
+              0.0
+            ],
+            "8": [
+              24.0,
+              24.0
+            ],
+            "16": [
+              0.0,
+              48.0
+            ],
+            "32": [
+              -24.0,
+              24.0
+            ],
+            "64": [
+              -48.0,
+              0.0
+            ],
+            "128": [
+              -24.0,
+              -24.0
+            ]
+          }
+        },
+        "into_cover": {
+          "stands": 2.0
+        },
+        "from_cover": {
+          "first": 1.5,
+          "posture": [
+            5.0,
+            10.0
+          ],
+          "low": 6.0
+        },
+        "advance": {
+          "every": 1.0,
+          "ends": 180.0
+        },
+        "in_place": {
+          "seconds": [
+            8.0,
+            12.0
+          ],
+          "asks": 0.5
+        },
+        "idle": {
+          "seconds": 5.0,
+          "fired": 1.0
+        }
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x6f49c0",
+        "0x6f5050",
+        "0x735b70",
+        "0x6fc400",
+        "0x6f9720",
+        "0x6f8b40",
+        "0x6f6730",
+        "0x6fb140",
+        "0x701130",
+        "0x6f7930",
+        "0x706550",
+        "0x738130",
+        "0x4f48f0",
+        "0x4f4d50",
+        "0x4f5210"
+      ],
+      "note": "moves: by the weapon class, the share of the distance that a leg of CINSBotAttackAdvance covers within the desired range, whether the bot sprints at an enemy beyond it (posture 0xd in CINSBotAttackPistol::Update and CINSBotAttackCQC::Update, 0xc for the others), whether InitialContainedAction can choose an advance, and whether an advance ends near the enemy (primary weapons). cover: HidingSpot::SetCoverFlags tests eight lines of 48 units or (24, 24) from 37 units above the spot; GetDirectionToPoint says which bit counts for a point, always 0x20 for one with a smaller x and a greater y. from_cover: CINSBotAttackFromCover asks UpdateLOS for lines from 69, 37 and 12 units above the spot and stands up with a clear one from 69. idle: CINSBotAttack::Update ends an attack after 5 s of GetIdleDuration, which a step, a reload or a shot in the last second (IsFiringWeapon) sets back. FireWeaponAtEnemy is called by the contained actions only, and Action::OnResume does nothing: after one of them is done nothing fires until the attack ends."
+    },
+    {
       "name": "stock_bot.sharing",
       "expected": {
         "unseen_share": 0.65,

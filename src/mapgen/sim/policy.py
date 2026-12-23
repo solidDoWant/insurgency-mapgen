@@ -756,6 +756,9 @@ class StockFacts(NamedTuple):
     # A x 3: the hip-fire, the desired and the longest range of a bot with the agent's gun
     # (`mapgen.sim.fireperception.BOT_ATTACK_RANGES`); None: those of a rifle for controlled fire.
     gun_attacks: Any = None
+    # A x 4: how a bot with the agent's gun moves in an attack (`mapgen.sim.fireperception.BOT_ATTACK_MOVES`); None: as
+    # with a rifle for controlled fire.
+    gun_moves: Any = None
     # P: the units of walk left to the goal the player had at the last decision, NaN without one; None: not known.
     path_left: Any = None
     # P: the player's walk goes from its area to the next with a jump; None: not known.

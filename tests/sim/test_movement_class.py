@@ -63,6 +63,8 @@ def _tables_holding(area: int) -> StockTables:
         cover=jnp.full((1, 1), -1, jnp.int32),
         sees=jnp.full((1, 1), 0x80, jnp.uint8),
         throws=jnp.full((1, 1), 0x80, jnp.uint8),
+        spot_counts=jnp.zeros(1, jnp.int32),
+        covers=jnp.zeros(1, jnp.uint8),
     )
 
 
