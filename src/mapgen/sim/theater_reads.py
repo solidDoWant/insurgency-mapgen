@@ -21,6 +21,9 @@ from mapgen.build.theater import Node
 
 SCHEMA_VERSION: Final = 5
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
+# The thrown and launched items. A file of their own: `READS_FILE` is a source of the gun and recoil models.
+ITEMS_FILE: Final = Path(__file__).with_name("theater_items.json")
+ITEMS_SCHEMA_VERSION: Final = 1
 
 _BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
 _WEAPON_SCALARS: Final = ("weapon_weight", "fire_cycle", "rounds_per_minute")
@@ -38,6 +41,37 @@ _OPTIC_KEYS: Final = ("optic_paralax_distance", "optic_reticle_size")
 _TRACER_KEYS: Final = ("tracer_frequency", "tracer_lowammo")
 # The one kind of ammunition whose rounds the client draws as a line.
 _TRACER_TYPE: Final = "whiz_with_line"
+_THROW_KEYS: Final = (
+    "GrenadeThrowSpeed",
+    "GrenadeThrowSpeedProne",
+    "GrenadeRollSpeed",
+    "GrenadeRollSpeedProne",
+    "GrenadeRollUpSpeed",
+    "GrenadeRollUpSpeedProne",
+)
+_WEAPON_NAMES: Final = ("weapon_class", "weapon_type", "import", "weapon_slot")
+_EXPLOSIVE_KEYS: Final = (
+    "DetonateDamage",
+    "DetonateDamageRadius",
+    "DetonatePenetrationRadius",
+    "DetonateFlashDuration",
+    "FuseTime",
+    "ArmDelay",
+    "ImpactDetonation",
+    "Cookable",
+    "Gravity",
+    "RocketStartSpeed",
+    "RocketAcceleration",
+    "RocketTopSpeed",
+    "RocketWobble",
+    "RocketWobbleFrequency",
+    "AreaDamageTime",
+    "AreaDamageFrequency",
+    "AreaDamageMinRadius",
+    "AreaDamageMaxRadius",
+    "AreaDamageGrowSpeed",
+    "AreaDamageAmount",
+)
 _CURVES: Final = (
     ("player_settings", "weight"),
     ("player_settings", "speed", "AccelerationByWeight"),
@@ -186,6 +220,42 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
     }
 
 
+def items(theater: theater_files.Theater) -> dict[str, Any]:
+    """What a player throws or fires from the explosive slot or an under-barrel tube: each such weapon with the class
+    and the base it names and its throw speeds, and each explosive definition with its values."""
+    root = theater.root
+    empty = Node("", None, [], "", ())
+    weapons: dict[str, Any] = {}
+    for definition in theater_files.resolve_imports(root.child("weapons") or empty):
+        block = definition.child("explosives")
+        entity = block.leaf("entity") if block is not None else None
+        if entity is None:
+            continue
+        row: dict[str, Any] = {name: definition.leaf(name) for name in _WEAPON_NAMES if definition.leaf(name)}
+        row["entity"] = entity
+        row["throw"] = _pick(block, _THROW_KEYS)
+        weapons[definition.name] = row
+    explosives: dict[str, Any] = {}
+    for definition in theater_files.resolve_imports(root.child("explosives") or empty):
+        row = _pick(definition, _EXPLOSIVE_KEYS)
+        if definition.leaf("entity_class"):
+            row["entity_class"] = definition.leaf("entity_class")
+        explosives[definition.name] = row
+    return {
+        "schema_version": ITEMS_SCHEMA_VERSION,
+        "theater": Path(theater.entry).name,
+        "theater_sha256": theater.merged_sha256(),
+        "weapons": dict(sorted(weapons.items())),
+        "explosives": dict(sorted(explosives.items())),
+    }
+
+
+@cache
+def load_items() -> dict[str, Any]:
+    """The committed `ITEMS_FILE`, read once. Every caller gets the same one, so none may change it."""
+    return json.loads(ITEMS_FILE.read_text())
+
+
 @cache
 def load() -> dict[str, Any]:
     """The committed document, read from its file once: the stats and the weight of each gun and kit ask for it. Every
@@ -194,11 +264,15 @@ def load() -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
-    if not 1 <= len(argv) <= 2:
-        print("usage: python -m mapgen.sim.theater_reads <theater path> [<out>]", file=sys.stderr)
+    if not 1 <= len(argv) <= 3:
+        print("usage: python -m mapgen.sim.theater_reads <theater path> [<out> [<items out>]]", file=sys.stderr)
         return 2
-    out = Path(argv[1]) if len(argv) == 2 else READS_FILE
-    out.write_bytes(dumps(document(theater_files.load_path(Path(argv[0])))))
+    theater = theater_files.load_path(Path(argv[0]))
+    out = Path(argv[1]) if len(argv) > 1 else READS_FILE
+    out.write_bytes(dumps(document(theater)))
+    # With a path of its own for the reads and none for the items, the committed items stay.
+    if len(argv) != 2:
+        (Path(argv[2]) if len(argv) == 3 else ITEMS_FILE).write_bytes(dumps(items(theater)))
     return 0
 
 

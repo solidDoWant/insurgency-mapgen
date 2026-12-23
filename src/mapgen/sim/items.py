@@ -29,6 +29,8 @@ PARTS: Final = (
     "weapon_stats.json",
     "weapon_slots.json",
     "theater_reads.json",
+    # What the thrown and launched items do; `theater_reads` writes it in the same step.
+    "theater_items.json",
     "live_classes.json",
     "weapon_timings.json",
     "kit_values.json",

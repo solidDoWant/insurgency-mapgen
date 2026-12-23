@@ -3,6 +3,7 @@
   "parts": {
     "kit_values.json": "d2092d3fa2eee827dac9376027275aeaeea7e9ee75819baa12361b0ce94c32f6",
     "live_classes.json": "9de9d4e574e5b46771474c8607321a0856479fd465f40f348dc25eb1c89f649d",
+    "theater_items.json": "2069d54ca7a149ca3f7e8d27bf8d4e372589f64a6d8b1d68c514a0ee6b00cbc0",
     "theater_reads.json": "0a53cec9fd866f73f6b87bae9ad435b7a7e92bf08a04b2d4ace35b10abc7a7d6",
     "weapon_slots.json": "7b31e560be9718137f7655ff84d3044793132fbd3e6852566f21bda65b6a6cf4",
     "weapon_stats.json": "0d23bef7af3f43a4e60beef157cb2b8628c8354fb2120c521d2029e170412ed5",

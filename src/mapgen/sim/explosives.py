@@ -43,6 +43,8 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
 from mapgen.sim import theater_values
 from mapgen.sim.map import SimMap, SimMapError, eye_height, eye_points
+from mapgen.sim.thrown import DEFAULT_GRAVITY_FACTOR, frag_names, grenade_source, throw_speeds
+from mapgen.sim.thrown import values as frag_values
 
 if TYPE_CHECKING:
     from mapgen.sim.grenadetable import LandingTable
@@ -74,23 +76,19 @@ FACT_KEYS: Final = {
     "launch_speed": "rocketstartspeed",
     "gravity": "gravity",
 }
-# The overhand throw speed of the grenades (units per second), read from the theater like the facts.
-THROW_SPEED_KEY: Final = ("weapons", "weapon_m67", "explosives/grenadethrowspeed")
 ARC_SEGMENTS: Final = 24
 THROW_SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
-# The gravity factor of an explosive whose theater sets none.
-DEFAULT_GRAVITY_FACTOR: Final = 0.85
 # Where a thrown grenade starts: this far from the eye along the aim, and an underhand throw this far to the right.
 START_FORWARD: Final = 18.0
 UNDERHAND_RIGHT: Final = 8.0
-# The throw speeds of a prone player and the underhand (roll) speeds, along the aim and upward, standing and prone:
-# `GrenadeThrowSpeedProne`, `GrenadeRollSpeed`, `GrenadeRollUpSpeed` and their prone keys in the server's theater
-# (the `grenade_physics.weapon_grenade_base` rows of `tests/fixtures/engine_golden.json`).
-PRONE_THROW_SPEED: Final = 620.0
-ROLL_SPEED: Final = 425.0
-ROLL_UP_SPEED: Final = 250.0
-PRONE_ROLL_SPEED: Final = 350.0
-PRONE_ROLL_UP_SPEED: Final = 200.0
+# The throw speeds of a prone player and the underhand (roll) speeds, along the aim and upward, standing and prone, of
+# the server's grenades (`thrown.throw_speeds`).
+_THROWS: Final = throw_speeds()
+PRONE_THROW_SPEED: Final = _THROWS["GrenadeThrowSpeedProne"]
+ROLL_SPEED: Final = _THROWS["GrenadeRollSpeed"]
+ROLL_UP_SPEED: Final = _THROWS["GrenadeRollUpSpeed"]
+PRONE_ROLL_SPEED: Final = _THROWS["GrenadeRollSpeedProne"]
+PRONE_ROLL_UP_SPEED: Final = _THROWS["GrenadeRollUpSpeedProne"]
 # The eye of a prone player above its feet: the engine's prone view height (`mapgen.sim.jaxmotor.PRONE_EYE_HEIGHT`).
 PRONE_EYE_HEIGHT: Final = 16.0
 # The halvings of a flight time in `launch_pitch`: a few seconds halved this often is far below a millionth of one.
@@ -103,13 +101,6 @@ CHARGE_THROW_SPEED: Final = 400.0
 # 0x2d519a). Its own files do not set the key. Not measured.
 BUNDLE_THROW_SPEED: Final = 750.0
 PRONE_CHARGE_THROW_SPEED: Final = 350.0
-# `weapon_m26a2` throws `grenade_m26a2`: the damage and the radius of the M67, this `DetonatePenetrationRadius`, no
-# `FuseTime` and `ImpactDetonation` (the checkpoint theater of the server, `theater_tug_39_default_weapon.theater`).
-# Static read of the server library: with no fuse no timer starts (`CBaseGrenade::UsesGrenadeTimer`), and the first
-# touch of anything but a trigger sets it off (`ImpactGrenadeTouch`, `HandleGrenadeImpact`; it has no `ArmDelay`, so it
-# is never too early). A player who is touched takes the impact damage and the grenade is a dud
-# (`CGrenadeThrownBase::ResolveFlyCollisionCustom`: `MakeDud` replaces the think that would set it off).
-IMPACT_FRAG_PENETRATION: Final = 50.0
 # The grenades thrown by hand. The throw matrix is one for all of them; a charge has its own reach.
 THROWN: Final = ("grenade_anm14", "grenade_f1", "grenade_m18", "grenade_m67", "grenade_m84", "grenade_molotov")
 # A grenade lands on the floor; the aim point is this high above the centre of the target area.
@@ -155,13 +146,13 @@ def explosive_facts(values: Mapping[str, object] | None = None) -> dict[str, dic
     return result
 
 
-def throw_speed(values: Mapping[str, object] | None = None) -> Fact:
-    """The overhand throw speed of a grenade."""
-    document = theater_values.load() if values is None else values
-    fact = read_fact(document, *THROW_SPEED_KEY)
-    if fact is None:
-        raise SimMapError("the theater values hold no grenade throw speed")
-    return fact
+def throw_speed() -> Fact:
+    """The overhand throw speed of a grenade, from the server's grenades (`thrown.throw_speeds`)."""
+    speed = throw_speeds().get("GrenadeThrowSpeed")
+    if speed is None:
+        raise SimMapError("the theater's grenades give no throw speed")
+    file, key = grenade_source("GrenadeThrowSpeed", speed)
+    return Fact(speed, file, key)
 
 
 def blast_radii(facts: Mapping[str, Mapping[str, Fact]]) -> tuple[float, ...]:
@@ -332,6 +323,12 @@ def _throw_matrix(landing: LandingTable, targets: npt.NDArray[np.int64] | None) 
     return np.packbits(reaches, axis=1)
 
 
+def _radii(document: Mapping[str, object]) -> tuple[float, ...]:
+    """The radii that the blast matrices hold: of the explosives' facts, of the fires and of the server's frags."""
+    frags = (frag_values(name).radius for name in frag_names())
+    return tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document), *(r for r in frags if r > 0)}))
+
+
 def build_tables(
     sim: SimMap,
     mesh: CollisionMesh,
@@ -344,7 +341,7 @@ def build_tables(
     from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
 
     document = theater_values.load() if values is None else values
-    radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
+    radii = _radii(document)
     # The landing table flies every kind at the stock gravity: one matrix serves all of them.
     thrown_gravity(explosive_facts(document))
     shut = _shut_by_glass(sim, mesh, max(radii))
@@ -354,7 +351,7 @@ def build_tables(
     return ExplosiveTables(
         sim.nav_sha256,
         radii,
-        throw_speed(document).value,
+        throw_speed().value,
         tuple(blast_exposure(sim, r, shut) for r in radii),
         _throw_matrix(landing, targets),
         landing,
@@ -370,12 +367,12 @@ def no_throws(sim: SimMap) -> ExplosiveTables:
     from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
 
     document = theater_values.load()
-    radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
+    radii = _radii(document)
     nothing = np.zeros((len(sim.areas), (len(sim.areas) + 7) // 8), np.uint8)
     return ExplosiveTables(
         sim.nav_sha256,
         radii,
-        throw_speed(document).value,
+        throw_speed().value,
         tuple(nothing for _ in radii),
         nothing,
         grenadetable.no_landings(),
