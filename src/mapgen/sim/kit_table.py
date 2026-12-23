@@ -458,19 +458,26 @@ def armour_factors(pool: Pool, gear: Sequence[str]) -> list[float]:
     return out
 
 
+@cache
+def _item_weights() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """The weights of the upgrades and of the gear items, read from their file once."""
+    reads = theater_reads.load()
+    return reads["upgrade_weights"], reads["gear_weights"]
+
+
 def kit_weight(kit: DrawnKit) -> float:
     """What a kit weighs in the checkpoint theater, counted as `mapgen.sim.kit_values.kit_weight` counts it: each weapon
     and explosive `WEAPON_WEIGHT_COUNT` times, each upgrade and each gear item once. An upgrade or a gear
     item with no weight has 0; a weapon with none is an error."""
-    reads = theater_reads.load()
+    upgrade_weights, gear_weights = _item_weights()
 
     def of(cells: Mapping[str, Any], name: str) -> float:
         return float(cells[name]["value"]) if name in cells else 0.0
 
     held = [*(g.weapon for g in kit.guns), *(name for name, _ in kit.explosives)]
     weapons = sum(kit_values.weapon_weight(name) for name in held)
-    upgrades = sum(of(reads["upgrade_weights"], u) for g in kit.guns for u in g.upgrades)
-    return kit_values.WEAPON_WEIGHT_COUNT * weapons + upgrades + sum(of(reads["gear_weights"], g) for g in kit.gear)
+    upgrades = sum(of(upgrade_weights, u) for g in kit.guns for u in g.upgrades)
+    return kit_values.WEAPON_WEIGHT_COUNT * weapons + upgrades + sum(of(gear_weights, g) for g in kit.gear)
 
 
 def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], budgets: np.ndarray[Any, Any]) -> KitTable:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Final
 
 import numpy as np
@@ -62,8 +63,10 @@ _THEATER_CLASS: Final[Mapping[str, str]] = {
 }
 
 
+@cache
 def engagement_class(weapon: str) -> str | None:
-    """The engagement class of any gun of the theater; None for a weapon with none."""
+    """The engagement class of any gun of the theater; None for a weapon with none. Kept, since an environment with
+    drawn kits asks for each of thousands of rows, and each answer reads the theater's tables from their files."""
     from mapgen.sim import kit_draw, weapon_stats  # noqa: PLC0415
 
     if weapon in ENGAGEMENT_CLASS:
