@@ -123,11 +123,14 @@ class Level2Memory:
 
     def __init__(self, commanded: Commanded) -> None:
         self.commanded = commanded
+        # The commanders that decide inside the tick (`mapgen.sim.level2commanders`); None: the host gives orders.
+        self.leading: Any = None
+        self.leading_inputs: dict[str, Any] = {}
         self.put_kits(commanded.kits)
         self.put_tables(commanded.tables)
 
     def trace_key(self) -> Hashable:
-        return self._engage, self._rules, self._who, self._orderers
+        return self._engage, self._rules, self._who, self._orderers, self.leading
 
     def setup(self, batch: JaxBatch) -> State:
         hooks = list(batch.hooks)
@@ -176,6 +179,16 @@ class Level2Memory:
         orders |= jitters(self._orderers, rounds, decisions, seed=told.seed, spread=told.sync_jitter)
         return state | reports | orders
 
+    def lead(self, batch: JaxBatch, leading: Any, inputs: dict[str, Any]) -> None:
+        """Take the commanders that decide inside the ticks from now on, or none."""
+        self.leading, self.leading_inputs = leading, inputs
+        batch.forget_loops()
+
+    def holder(self, batch: JaxBatch) -> int:
+        """The index of the hook whose state holds the bots' orders."""
+        held_by = self._orderers.held_by
+        return batch.hooks.index(self) if held_by is None else held_by
+
     def put_tables(self, tables: OrderTables) -> None:
         """Take what the map tells of the areas that an order can name."""
         self.tables = OrderTables(*(jnp.asarray(value) for value in tables))
@@ -191,6 +204,9 @@ class Level2Memory:
         at = batch.hooks.index(self)
         mine = {**owns[at], **{f"last.{name}": core[name] for name in LAST}}
         owns = [*owns[:at], mine, *owns[at + 1 :]]
+        if self.leading is not None:
+            holder = at if self._orderers.held_by is None else self._orderers.held_by
+            owns = self.leading.before(self.leading_inputs, holder, at, owns, core, tick)
         for side in range(len(self._orderers.teams)):
             changes = due_given(self._orderers, self.tables, side, at, owns, core, tick - 1)
             owns = [{**own, **changes.get(i, {})} for i, own in enumerate(owns)]

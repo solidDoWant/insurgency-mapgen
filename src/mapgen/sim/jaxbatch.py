@@ -944,6 +944,7 @@ class JaxBatch:
     mates_seen: np.ndarray[Any, Any] | None = None
     # The program of `frames`, made at its first call: it depends on what `read_each_tick` names.
     _jit_frames: Callable[..., Any] | None = None
+    _jit_play: Callable[..., Any] | None = None
     # Whether the loop plays chunks: None plays them on every backend but the CPU, which never waits for the
     # host at a loop pass and so only pays for the chunk's extra work and its second trace of the tick.
     CHUNKED: bool | None = None
@@ -2274,7 +2275,7 @@ class JaxBatch:
             tuple(n for n in core if n in self.state),
             {i: tuple(n for n in names if n in self.hook_state[i]) for i, names in hooks.items()},
         )
-        self._jit_frames = None
+        self.forget_loops()
 
     def _asked(self) -> tuple[Any, ...]:
         """What the host asked for with `read_each_tick`: it is a part of the program of `frames`."""
@@ -2307,6 +2308,50 @@ class JaxBatch:
         seen = to_host(rows)
         seen.flags.writeable = False
         yield from self._show_frames(seen, self._layout(state, own), state, own, range(first + 1, int(tick) + 1))
+
+    def forget_loops(self) -> None:
+        """Drop the loops at hand: a hook now reads something else as a part of the program."""
+        self._jit_frames = self._jit_play = None
+
+    def play(self, count: int) -> None:
+        """Play up to `count` ticks, ending once every round is over, in one call of one compiled loop that keeps no
+        row for the host: the ticks of `frames`, of which the states after the last one are left."""
+        if not all(isinstance(hook, JaxHook) for hook in self.hooks):
+            raise ValueError("play needs JAX hooks only")
+        if self.finished:
+            return
+        if self._jit_play is None:
+            self._jit_play = self._kept_fn(("play", repr(self._asked())), self._play_fn)
+        carry = (
+            jnp.asarray(self.tick, jnp.int32),
+            device_tree(self.state),
+            [device_tree(o) for o in self.hook_state],
+        )
+        tick, state, own, sight = self._jit_play(jnp.asarray(self.keys), carry, jnp.asarray(count, jnp.int32))
+        self.state, self.hook_state = DeviceState(state), list[State](DeviceState(e) for e in own)
+        self.tick, self.sight, self.mates_seen = int(tick), sight, None
+
+    def _play_fn(self) -> Callable[..., Any]:
+        """The loop of `play` over (round keys, (tick, core state, hook states), number of ticks): the last tick, the
+        states after it and who saw whom in it."""
+        one = self._frame_fn()
+
+        def loop(keys: Any, carry: tuple[Any, State, list[State]], count: Any) -> tuple[Any, State, list[State], Any]:
+            first, start, start_own = carry
+            rounds, agents = start["alive"].shape
+
+            def tick_once(c: tuple[Any, ...]) -> tuple[Any, ...]:
+                tick = c[0] + 1
+                s, own, seen = jax.vmap(one, in_axes=(0, 0, 0, None, None))(c[1], c[2], keys, tick, tick)
+                return tick, s, own, seen["sight"]
+
+            def going(c: tuple[Any, ...]) -> Any:
+                return (c[0] < first + count) & ~jnp.all(c[1]["round_over"])
+
+            sight = jnp.zeros((rounds, agents, agents), bool)
+            return jax.lax.while_loop(going, tick_once, (first, start, start_own, sight))
+
+        return loop
 
     def _show_frames(
         self, seen: np.ndarray[Any, Any], layout: Sequence[_Place], state: State, own: Sequence[State], ticks: range

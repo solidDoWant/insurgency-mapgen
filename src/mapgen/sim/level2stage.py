@@ -159,8 +159,9 @@ class _Rollout:
 
 
 @jax.jit
-def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any) -> Orders:
-    """The orders of `scripted_defend_commander`: one compiled program for every map."""
+def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any, round_ids: Any = None) -> Orders:
+    """The orders of `scripted_defend_commander`: one compiled program for every map. `round_ids` (R) number the rounds
+    of `obs`; None: they are all the rounds, in order."""
     rounds, players = obs.alive.shape
 
     def full(value: float, dtype: Any) -> Any:
@@ -181,7 +182,8 @@ def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any)
         index = jnp.floor(jax.vmap(jax.random.uniform)(keys) * count).astype(jnp.int32)
         return jnp.where(count > 0, tables.holds[stage, jnp.clip(index, 0, jnp.maximum(count, 1) - 1)], -1)
 
-    held = jax.vmap(places)(jnp.arange(rounds), episode, obs.time, obs.stage)
+    numbers = jnp.arange(rounds) if round_ids is None else round_ids
+    held = jax.vmap(places)(numbers, episode, obs.time, obs.stage)
     objective = jnp.broadcast_to(tables.objective[obs.stage][:, None], (rounds, players))
     # Hold a place with urgency 0.5; in a counterattack, take the objective with urgency 1. No watch.
     counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players)) & (objective >= 0)
@@ -205,8 +207,33 @@ def scripted_defend_commander(sim: SimMap, params: ScriptedParams = DEFAULT_PARA
     """The scripted defenders' commander, by the rule of the scripted defenders the exam plays
     (`jaxscripted.defend_commander`): each bot holds a place within `hold_radius` of the objective and takes another
     every `rotate_seconds`, each bot at its own time; in a counterattack all take the objective."""
-    tables = defend_tables(sim, params)
-    return lambda obs: _defend_orders(tables, obs, params.rotate_seconds)
+    return ScriptedDefend(jax.tree.map(jnp.asarray, defend_tables(sim, params)), params.rotate_seconds)
+
+
+@dataclass(frozen=True)
+class _DecideDefend:
+    """`_defend_orders` as the part of a program (`mapgen.sim.level2commanders`)."""
+
+    rotate_seconds: float
+
+    def __call__(self, tables: DefendTables, obs: CommanderObs, rounds: Any) -> Orders:
+        orders: Orders = _defend_orders(tables, obs, self.rotate_seconds, rounds)
+        return orders
+
+
+@dataclass(frozen=True, eq=False)
+class ScriptedDefend:
+    """`scripted_defend_commander`'s policy: a compiled commander."""
+
+    tables: DefendTables
+    rotate_seconds: float
+
+    def __call__(self, obs: CommanderObs) -> Orders:
+        orders: Orders = _defend_orders(self.tables, obs, self.rotate_seconds)
+        return orders
+
+    def compiled(self) -> tuple[_DecideDefend, DefendTables]:
+        return _DecideDefend(self.rotate_seconds), self.tables
 
 
 def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
