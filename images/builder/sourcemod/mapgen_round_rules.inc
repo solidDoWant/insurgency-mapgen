@@ -233,6 +233,7 @@ void RoundRulesEvent(const char[] name, int client, int number)
 
 public void RoundRulesCapture(Event event, const char[] name, bool dontBroadcast)
 {
+    CounterattackCapture();
     if (g_rrState == RR_RUNNING && g_rrCaptured < 0.0)
     {
         g_rrCaptured = GetGameTime();
@@ -258,6 +259,11 @@ void RoundRulesNext(const char[] status)
 // A round started: the try's players settle for RR_SETTLE seconds first.
 void RoundRulesRoundStart()
 {
+    if (RoundRulesOn() && CounterattackOn())
+    {
+        CounterattackRoundStart();
+        return;
+    }
     if (RoundRulesOn() && g_rrState == RR_RESTARTING)
     {
         g_rrState = RR_SETTLING;
@@ -288,6 +294,11 @@ public Action Timer_RoundRules(Handle timer)
         {
             KickClient(client);
         }
+    }
+    if (CounterattackOn())
+    {
+        CounterattackStep();
+        return Plugin_Continue;
     }
     if (g_rrState == RR_IDLE)
     {

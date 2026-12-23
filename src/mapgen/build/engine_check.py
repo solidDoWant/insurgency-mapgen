@@ -70,6 +70,9 @@ play at the same time (a lane plays its runs one after the other):
   ``fixture_checkpoint`` under the name ``MAP_NAME``, which has no station of the other runs. Puppets of both teams
   play the capture, respawn and counterattack cases of ``mapgen.build.round_rules``. Its results go to
   ``ROUND_RULES_FILE``.
+- ``counterattack``: beside ``round-rules``, on a round server of its own (``counterattack_run``). The same plugin
+  and map take an objective many times with a set number of attackers alive, and the game's own draw says whether a
+  counterattack starts. Its counts go to ``COUNTERATTACK_FILE`` (``mapgen.build.counterattack``).
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
@@ -116,7 +119,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from mapgen.build.aim import read_aim
 from mapgen.build.aim_burst import read_aim_burst
@@ -137,6 +140,7 @@ AIM_RANGE_FILE = "aim_range.json"
 AIM_BURST_FILE = "aim_burst.json"
 VIEW_KICK_FILE = "view_kick.json"
 ROUND_RULES_FILE = "round_rules.json"
+COUNTERATTACK_FILE = "counterattack.json"
 THEATER_COMPARE_FILE = "theater_compare.json"
 # The offsets file of the aim-range run, under the game folder of its round server.
 AIM_RANGE_OFFSETS = "addons/sourcemod/data/mapgen_aim_range.txt"
@@ -302,6 +306,7 @@ BOT_FIRE_DIFFICULTY = 1
 BOT_FIRE_LEFT_OUT = ("ins_bot_difficulty", "bot_damage")
 BOT_FIRE_BOTS = 1
 ROUND_RULES_RUN = "round-rules"
+COUNTERATTACK_RUN = "counterattack"
 # RR_ATTACKERS and RR_DEFENDERS of mapgen_round_rules.inc.
 ROUND_RULES_PUPPETS = 6
 ROUND_RULES_INSURGENTS = 2
@@ -517,6 +522,9 @@ MOVEMENT_SECONDS = 60
 BOT_FIRE_SECONDS = 423
 # Not yet measured: two rounds of ten cases of at most 695 game seconds in all, at TIMESCALE, and the waits between.
 ROUND_RULES_SECONDS = 380
+# Measured: a capture of the counterattack tries takes about 5 wall seconds, and the last point's two captures
+# about 10. The 82 tries of the two-point map are about 470 seconds with the server's start.
+COUNTERATTACK_SECONDS = 470
 
 
 # A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
@@ -1199,6 +1207,12 @@ def round_rules_run() -> EngineRun:
     )
 
 
+def counterattack_run() -> EngineRun:
+    """The counterattack run: the round-rules run's puppets and map, with the counterattack-start tries."""
+    run = round_rules_run()
+    return replace(run, name=COUNTERATTACK_RUN, convars=(*run.convars, ("mapgen_puppet_measure_counterattack", "1")))
+
+
 def bot_fire_run() -> EngineRun:
     """The bot-fire run: one puppet and the one stock bot that fires at it, with the settings of our servers."""
     return EngineRun(
@@ -1306,6 +1320,7 @@ FIXED_RUN_SECONDS = {
     MOVEMENT_RUN: MOVEMENT_SECONDS,
     BOT_FIRE_RUN: BOT_FIRE_SECONDS,
     ROUND_RULES_RUN: ROUND_RULES_SECONDS,
+    COUNTERATTACK_RUN: COUNTERATTACK_SECONDS,
 }
 
 

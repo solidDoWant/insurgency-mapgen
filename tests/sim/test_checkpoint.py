@@ -470,6 +470,40 @@ def test_the_chance_of_a_counterattack_falls_with_the_dead_attackers(alive: int,
     assert counterattack_odds(alive, attackers) == pytest.approx(chance)
 
 
+def _interval(successes: int, tries: int, z: float = 1.96) -> tuple[float, float]:
+    """The Wilson interval of a share, 95% by default."""
+    share, scale = successes / tries, 1 + z * z / tries
+    middle = (share + z * z / (2 * tries)) / scale
+    half = z / scale * (share * (1 - share) / tries + z * z / (4 * tries * tries)) ** 0.5
+    return middle - half, middle + half
+
+
+# The captures that the running game drew, by the attackers alive and in the team.
+@pytest.mark.parametrize(
+    ("case", "alive", "attackers"),
+    [
+        ("team6_alive1", 1, 6),
+        ("team6_alive2", 2, 6),
+        ("team6_alive6", 6, 6),
+        ("team6_alive6_last", 6, 6),
+        ("team1_alive1", 1, 1),
+    ],
+)
+def test_the_chance_of_a_counterattack_is_the_share_that_the_game_drew(case: str, alive: int, attackers: int) -> None:
+    captures, counters = (GOLDEN[f"counterattack.{case}.{key}"] for key in ("captures", "counterattacks"))
+    chance = counterattack_odds(alive, attackers)
+    if chance == 0.0:
+        assert counters == 0 < captures
+    else:
+        low, high = _interval(counters, captures)
+        assert low <= chance <= high
+
+
+def test_a_cache_never_started_a_counterattack_in_the_game() -> None:
+    assert GOLDEN["counterattack.team6_alive6_cache.counterattacks"] == 0
+    assert GOLDEN["counterattack.team6_alive6_cache.captures"] >= 15
+
+
 def test_a_capture_draws_the_counterattack_from_the_attackers_alive() -> None:
     def share(dead: int, **changes: Any) -> float:
         settings = replace(_counter(**changes), counterattack_always=False)

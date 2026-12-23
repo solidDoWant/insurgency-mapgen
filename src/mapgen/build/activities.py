@@ -52,6 +52,9 @@ from mapgen.build.aim_burst import to_json as aim_burst_json
 from mapgen.build.aim_range import to_json as aim_range_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
+from mapgen.build.counterattack import missing_cases as missing_counterattacks
+from mapgen.build.counterattack import read_counterattacks
+from mapgen.build.counterattack import to_json as counterattack_json
 from mapgen.build.measure import to_json as measure_json
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
@@ -530,6 +533,19 @@ def _write_round_rules_result(folder: Path, complete: dict[str, list[str]], resu
     return [ec.ROUND_RULES_FILE]
 
 
+def _write_counterattack_result(folder: Path, complete: dict[str, list[str]], result: EngineCheckResult) -> list[str]:
+    """Write ``counterattack.json`` when that run finished; the names written. A case without a capture makes the
+    check ``runs_failed``."""
+    if ec.COUNTERATTACK_RUN not in complete:
+        return []
+    document = read_counterattacks(complete[ec.COUNTERATTACK_RUN])
+    (folder / ec.COUNTERATTACK_FILE).write_text(counterattack_json(document), encoding="utf-8")
+    if missing := missing_counterattacks(document):
+        result.status = "runs_failed"
+        result.errors.append(f"{ec.COUNTERATTACK_RUN}: cases without a capture: {', '.join(missing)}")
+    return [ec.COUNTERATTACK_FILE]
+
+
 def _write_run_results(
     folder: Path, complete: dict[str, list[str]], theater: th.Theater | None, result: EngineCheckResult
 ) -> None:
@@ -539,6 +555,7 @@ def _write_run_results(
         result.files += _write_burst_result(folder, complete)
         result.files += _write_view_kick_result(folder, complete, theater)
         result.files += _write_round_rules_result(folder, complete, result)
+        result.files += _write_counterattack_result(folder, complete, result)
     except ValueError as exc:
         result.status = "unreadable"
         result.errors.append(f"the run logs do not read: {exc}")
@@ -1775,7 +1792,7 @@ class BuildActivities:
         found = tc.read_theater(self.paths.server_root / pt.GAME / th.VPK_NAME, request.theater)
         slots = None if found is None else tc.weapon_slots(found, sorted(request.weapons))
         if request.round_rules:
-            return [[ec.round_rules_run()]], found, None
+            return [[ec.round_rules_run()], [ec.counterattack_run()]], found, None
         work = None
         if request.damage:
             if found is None:

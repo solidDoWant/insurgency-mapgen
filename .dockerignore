@@ -29,6 +29,7 @@
 !images/builder/sourcemod/mapgen_orders.inc
 !images/builder/sourcemod/mapgen_throw.inc
 !images/builder/sourcemod/mapgen_round_rules.inc
+!images/builder/sourcemod/mapgen_counterattack.inc
 !images/builder/sourcemod/mapgen_measure_cache.inc
 !images/builder/sourcemod/mapgen_measure_suppression.inc
 !images/builder/sourcemod/mapgen_light.inc

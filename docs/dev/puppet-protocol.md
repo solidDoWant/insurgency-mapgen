@@ -587,6 +587,13 @@ The `round-rules` run of the engine check (`mapgen_round_rules.inc`) logs these 
 - `mapgen_puppet round_state case=C round=R t=T since=S active=A captime=D percent=P lazy=L deteriorate=E capping=K owner=O zone_security=Z zone_insurgent=I alive_security=G alive_insurgent=J counter=F waves_security=U waves_insurgent=W health=H game_state=Q`: the state at each 0.1 s of a try. `C` is the case, and `R` counts the rounds of tries from 1. `T` is the game seconds from the start of the try. `S` is the game seconds from the capture, or -1 before it. `L` is the progress of the capture, from 0 to 1. `F` is 1 during a counterattack. `H` is the health of the first attacker. The other fields are the netprops of the objective resource and the living players of each team.
 - `mapgen_puppet round_event case=C round=R t=T since=S name=N slot=I team=M number=V`: something that happened in a try. `N` is `begin`, `spawn`, `death`, `captured` or `round_end`. `I` is the slot of the puppet, or -1.
 
+### Counterattack lines
+
+The `counterattack` run of the engine check (`mapgen_counterattack.inc`) logs these lines. `mapgen.build.counterattack` reads them.
+
+- `mapgen_puppet counter case=C try=N status=S team=M alive=A defenders=D point=P type=O before=B counter=F`: one capture. `M` is the number of attackers in the team and `A` the number alive, both just before the capture. `D` is the number of defenders alive. `P` is the active point, from 0, and `O` its `m_iObjectType` (-1 for a capture zone, 0 for a weapon cache). `B` is the counterattack flag before the capture, and `F` the flag 2 game seconds after it. `S` is `ok`, or why the try has no capture. Only a line with `status=ok` and `before=0` counts.
+- `mapgen_puppet round_setting name=N value=V`: as in the round-rules lines. This run also logs `mp_coop_lobbysize` and the file of each loaded SourceMod plugin (`plugin_0`, `plugin_1`, ...).
+
 ### Aim test
 
 The aim test tells if each bullet flies where the puppet looks. Run a wall test (`mapgen_puppet_measure_wall 1`) with these ConVars:
