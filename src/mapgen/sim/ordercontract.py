@@ -30,8 +30,11 @@ GOAL_STATUS_NONE, GOAL_STATUS_IN_PROGRESS, GOAL_STATUS_DONE, GOAL_STATUS_BLOCKED
 UTILITY_STATUS_NONE, UTILITY_STATUS_PENDING, UTILITY_STATUS_DONE, UTILITY_STATUS_FAILED = range(4)
 # Seconds after a utility order arrives by which its item must land in Y, else the order failed. A starting value.
 UTILITY_DEADLINE: Final = 10.0
+# The same for a charge, which must explode near Y: laying it takes seconds, and so does leaving its blast at a run.
+CHARGE_DEADLINE: Final = 30.0
 
 __all__ = [
+    "CHARGE_DEADLINE",
     "GOAL_HOLD",
     "GOAL_KINDS",
     "GOAL_LEAVE",

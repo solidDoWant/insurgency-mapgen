@@ -250,7 +250,7 @@ def test_a_learned_level_1_has_the_kinds_and_the_reaches_of_the_stages_throws(le
         known=set(ids),
     )
     level.set_order(orders, env.attack_team)
-    np.testing.assert_array_equal(level._utility[env.attack_team][0], kinds)
+    np.testing.assert_array_equal(np.asarray(level.remembers[f"utility.{env.attack_team}.kind"]), kinds)
 
 
 def test_a_checkpoint_that_cannot_be_played_says_why(tmp_path: Path, level1: Level0Spec) -> None:

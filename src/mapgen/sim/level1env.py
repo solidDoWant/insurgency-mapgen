@@ -38,6 +38,7 @@ so the game's rules bring nobody back; the stage's `training_waves` switch adds 
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, NamedTuple
@@ -58,12 +59,15 @@ from mapgen.sim import (
     level1guns,
     level1hearing,
     level1held,
+    level1hints,
     level1items,
     level1memory,
     level1own,
     level1recall,
+    level1reports,
     level1senses,
     level1sight,
+    level1watch,
     stepperception,
     theater_values,
     weaponlights,
@@ -129,7 +133,6 @@ from mapgen.sim.jaxskills import (
 from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import DrawnGun, Pool
 from mapgen.sim.kit_table import KitTable
-from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, grips_of, kit_guns, secondary_guns, secondary_of
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, row_of
 from mapgen.sim.level0env import MIN_START_SEPARATION
@@ -154,7 +157,6 @@ from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED,
 from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1glances import wrong_guns
 from mapgen.sim.level1hearing import CHARGE_LOOK_STREAM, GRENADE_LOOK_STREAM
-from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS
 from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1mates import map_shows
@@ -167,11 +169,12 @@ from mapgen.sim.level1order import (
     hold_order,
 )
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0
+from mapgen.sim.level1watch import UTILITY_LATE, UTILITY_NO_KIT, UTILITY_NOT_FAILED
 from mapgen.sim.limits import AIM_ERROR_DEG, SHARE_DELAY
 from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
-from mapgen.sim.ordercontract import URGENCIES, UTILITY_DEADLINE
+from mapgen.sim.ordercontract import URGENCIES
 from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations, TeamOrders
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
@@ -203,13 +206,9 @@ from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
 from mapgen.sim.stepperception import StepBuffers
 from mapgen.sim.teamchannels import CHANNELS
-from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.voiceperception import VOICE_DB, death_range
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
-# Why a bot's utility order failed (`Level1Env.utility_failed`): not failed; at arrival the bot carried no item of the
-# ordered kind or the stage has that kind off; `UTILITY_DEADLINE` passed before its item went off in Y.
-UTILITY_NOT_FAILED, UTILITY_NO_KIT, UTILITY_LATE = 0, 1, 2
 # The most areas of a route or a room in one goal.
 ROUTE_WIDTH: Final = 4
 # The seconds into a round and the kind of each fire the scripted thrower of the fire stage throws.
@@ -1995,10 +1994,6 @@ class Level1Env:
         self._area_row = {int(a.id): k for k, a in enumerate(self.sim_map.areas)}
         # With the contract on: each team's held orders, R x L (None: no order yet).
         self._held: dict[int, list[list[HeldOrder | None]]] = {}
-        # With the contract on: each team's utility orders (none: no entry), R x L each: kinds (an `explosive_use.KINDS`
-        # index, -1 for no order), areas Y, the ticks they arrived, the ticks the bots' items went off in Y in time (-1:
-        # not yet) and why they failed (`UTILITY_NOT_FAILED`, `UTILITY_NO_KIT`, `UTILITY_LATE`).
-        self._utility: dict[int, tuple[np.ndarray[Any, Any], ...]] = {}
         # Each team's orders as they were given: (game second, held orders), oldest first. A teammate's plan shows
         # in the ally rows `SHARE_DELAY` after the order was given.
         self._order_log: dict[int, list[tuple[float, level1held.HeldRows]]] = {}
@@ -2024,7 +2019,9 @@ class Level1Env:
         else:
             self.rules = None
         self._shows_hints = config.respawn_lives and config.team_counts
-        self._hints = EnemyHints(config.rounds, self.learners) if self._shows_hints and plays_lives else None
+        self._utility_given = False
+        # Whether the learners get the plugin's hints (`level1hints`).
+        self._hints = self._shows_hints and plays_lives
         objective = self.sim_map.stages[0].objective if self.sim_map.stages else None
         self._cache = objective if objective is not None and objective.kind == "cache" else None
         # Only explosives damage it. The hook reads the loss of the tick, so it comes after the explosives. The rules of
@@ -2100,13 +2097,6 @@ class Level1Env:
         self.death_counts = np.zeros(peek(self.batch.state, "alive").shape, np.int32)
         # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
         self.killers = np.full(self.death_counts.shape, -1, np.int32)
-        # With the contract on: each team's `kit` report events and the respawns they were last sent against.
-        self._kit_reports: dict[int, KitReports] = {}
-        self._kit_respawns = peek(self.batch.state, "respawns").copy()
-        if config.contract:
-            for side, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)):
-                size = len(self._team_players(team))
-                self._kit_reports[team] = KitReports(seed, side, config.rounds, size, readers=(ALLIES,))
         # What the players remember of each other and of the enemies (`level1memory`), on the device from the first
         # record on.
         size = self.death_counts.shape[1]
@@ -2124,6 +2114,12 @@ class Level1Env:
         if config.contract:
             seats = {t: int((teams == t).sum()) for t in (LEARNER_TEAM, OPPONENT_TEAM) if (teams == t).any()}
             self.remembers.update(level1items.setup(config.rounds, seats, size))
+            self._setup_reports()
+        for team in (LEARNER_TEAM, OPPONENT_TEAM):
+            mine = int((teams == team).sum())
+            self.remembers.update(level1watch.setup(config.rounds, team, mine))
+        if self._hints:
+            self.remembers.update(level1hints.setup(config.rounds, self.learners))
         burns = self._explosives is not None and bool(self._explosives.fire_values)
         self.remembers.update(
             level1senses.setup(
@@ -2345,7 +2341,7 @@ class Level1Env:
             mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
         reserved = {n: to_device(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
         if self.config.contract:
-            reserved.update(self._ally_report_reading(team, alive))
+            reserved.update(self._ally_report_reading(team))
             reserved.update(self._ally_plan_reading(team, position, remembered))
         body = self._body_reading(team)
         fire = self._fire_reading(team) if self.config.fire_rows else {}
@@ -2505,29 +2501,53 @@ class Level1Env:
             to_device(peek(state, "positions")[:, order].astype(np.float32)),
         )
 
+    def _setup_reports(self) -> None:
+        """The state of each team's `kit` reports (`level1reports`), and the rules its sends follow."""
+        config, teams = self.config, np.asarray(self.batch.team)
+        limit = config.episode_seconds
+        calls = math.ceil(limit / (self._ticks * TICK)) + 8
+        counted = "explosive_count" in self.batch.state
+        kinds = as_held(self.batch.state, "explosive_count").shape[-1] if counted else len(EXPLOSIVE_KINDS)
+        worn = None if self.kits is not None else self.worn_armour()
+        armour = np.full(len(self._weapons), ARMOUR_CLASSES.index("none")) if worn is None else np.asarray(worn)
+        guns = np.asarray([_class_index(w) for w in self._weapons], np.int32)
+        self._report_rules: dict[int, level1reports.Rules] = {}
+        for side, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)):
+            players = np.flatnonzero(teams == team)
+            self.remembers.update(
+                level1reports.setup(
+                    config.rounds,
+                    team,
+                    players.size,
+                    seed=self.seed,
+                    side=side,
+                    drop=config.report_drop,
+                    calls=calls,
+                    kinds=kinds,
+                )
+            )
+            self._report_rules[team] = level1reports.Rules(
+                players=jnp.asarray(players, jnp.int32),
+                guns=jnp.asarray(guns[players]),
+                gun_classes=None if self.kits is None else jnp.asarray(self._gun_classes, jnp.int32),
+                armour=jnp.asarray(armour[..., players], jnp.int32),
+                kit_armour=None if self.kits is None else jnp.asarray(self._kit_armour),
+            )
+
     def _send_kit_reports(self) -> None:
         """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit.
         Only a round with a weapon cache has a resupply; elsewhere a kit changes by a spawn or a throw."""
         state = self.batch.state
-        respawns = peek(state, "respawns")
-        spawned = respawns > self._kit_respawns
-        self._kit_respawns = respawns.copy()
-        resupplied = np.asarray(_peek_or(state, "resupplied", np.zeros_like(spawned)), bool)
-        counts = np.zeros((self.config.rounds, len(self._weapons), len(EXPLOSIVE_KINDS)), np.int32)
-        if "explosive_count" in state:
-            counts = peek(state, "explosive_count").astype(np.int32)
-        worn = self.worn_armour()
-        armour = np.full(len(self._weapons), ARMOUR_CLASSES.index("none")) if worn is None else worn
-        guns = np.asarray([_class_index(w) for w in self._weapons], np.int64)
+        names = ("respawns", "resupplied", "explosive_count", "kit_row", "night_vision_gear")
+        core = {name: as_held(state, name) for name in names if name in state}
+        gun: dict[str, Any] = {}
         if self.kits is not None:
-            # The first gun of the list: a switch of guns changes no kit.
-            first = level1guns.first_gun(self._gun_state())
-            guns = np.where(first < 0, -1, self._gun_classes[np.maximum(first, 0)])
-        for team, reports in self._kit_reports.items():
-            p = self._team_players(team)
-            goggles = peek(state, "night_vision_gear")[:, p]
-            stats = kit_stats(counts[:, p], guns[..., p], armour[..., p], goggles)
-            reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.config.report_drop)
+            own = self._gun_state()
+            gun = {name: as_held(own, name) for name in ("gun_list_kit", "gun_kit") if name in own}
+        for team, rules in self._report_rules.items():
+            self.remembers = level1reports.send(
+                self.remembers, team=team, rules=rules, tick=int(self.batch.tick), core=core, gun=gun
+            )
 
     def _held_now(self, team: int) -> level1held.HeldRows:
         """The orders `team`'s bots hold."""
@@ -2570,20 +2590,11 @@ class Level1Env:
             waypoint = level1held.ally_waypoints(self._area_tables_of_map, told, remembered["called_places"], position)
         return {"ally_velocity": remembered["ally_velocity"], "ally_next_waypoint": waypoint}
 
-    def _ally_report_reading(self, team: int, alive: np.ndarray[Any, Any]) -> dict[str, Any]:
+    def _ally_report_reading(self, team: int) -> dict[str, Any]:
         """The ally known flag and report age of `team`'s players (R x L x L rows): whether a teammate's `kit`
         report reached the team `SHARE_DELAY` after it was sent, and its age. The kit itself is not an input of
         level 1. A bot's own row stays unknown."""
-        reports = self._kit_reports[team]
-        rounds, count = alive.shape
-        reports.deliver(ALLIES, self.time, SHARE_DELAY)
-        mates = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
-        known = np.broadcast_to(reports.known(ALLIES)[:, None, :], mates.shape) & mates
-        age = np.broadcast_to(reports.report_age(ALLIES, self.time)[:, None, :], mates.shape)
-        return {
-            "ally_known": to_device(known.astype(np.float32)),
-            "ally_report_age": to_device((age * known).astype(np.float32)),
-        }
+        return level1reports.reading(self.remembers, team=team, tick=int(self.batch.tick))
 
     def _record(self, sees_mate: np.ndarray[Any, Any] | None = None) -> None:
         """Keep what the world looked like now, so a team channel can report it later. Old snapshots are dropped
@@ -2592,11 +2603,11 @@ class Level1Env:
         state, tick = self.batch.state, int(self.batch.tick)
         self._note_marks()
         grenade = self._hear() if self.config.live_grenades else None
-        if self._kit_reports:
+        if self.config.contract:
             self._send_kit_reports()
         self._remember(tick, sees_mate, grenade)
         self._before = jnp.array(as_held(state, "respawns"))
-        if self._hints is not None:
+        if self._hints:
             self._take_hints(tick)
 
     def _remember(self, tick: int, sees_mate: Any, sees_grenade: Any) -> None:
@@ -2637,25 +2648,38 @@ class Level1Env:
         on_map = map_shows(team, self.config.team_skills)
         return jnp.asarray(team), jnp.asarray(on_map), jnp.asarray(self._habits, jnp.float32)
 
-    def _feed_deaths(self, tick: int) -> np.ndarray[Any, Any]:
+    def _feed_deaths(self, tick: int) -> Any:
         """R: the enemy deaths the kill feed shows at `tick`: those up to `kill_feed_delay` before."""
-        others = jnp.asarray(np.asarray(self.batch.team) != LEARNER_TEAM)
-        return np.asarray(level1recall.fed_deaths(self.remembers, tick - FEED_TICKS, others))
+        return level1recall.fed_deaths(self.remembers, tick - FEED_TICKS, self._enemy_mask)
+
+    @functools.cached_property
+    def _enemy_mask(self) -> Any:
+        return jnp.asarray(np.asarray(self.batch.team) != LEARNER_TEAM)
 
     def _take_hints(self, tick: int) -> None:
-        """Give the hint holder the live values the plugin reads at this tick."""
-        assert self._hints is not None
-        assert self.rules is not None
-        live = self.rules.respawn_state(self.batch)
-        self._hints.update(
-            tick,
-            receives=peek(self.batch.state, "alive")[:, self._players],
-            alive=live["defenders_alive"],
-            pool=live["defenders_pool"],
-            countdown=live["defenders_countdown"] * 1.0,
-            running=live["defenders_countdown_running"],
+        """Keep what the plugin shows of the live values at this tick (`level1hints`)."""
+        rules = self.rules
+        assert rules is not None
+        own = self.batch.hook_state[self.batch.hooks.index(rules)]
+        core_alive = as_held(self.batch.state, "alive")
+        low_line = rules._lives_limits[1]  # noqa: SLF001 - the rules' own limits
+        alive, pool, countdown, running = level1hints.lives(
+            core_alive, rules._attacks, as_held(own, "pool"), as_held(own, "countdown"), low_line  # noqa: SLF001
+        )
+        self.remembers = level1hints.take(
+            self.remembers,
+            tick=tick,
+            receives=core_alive[:, self._player_rows],
+            alive=alive,
+            pool=pool,
+            countdown=countdown,
+            running=running,
             feed_deaths=self._feed_deaths(tick),
         )
+
+    @functools.cached_property
+    def _player_rows(self) -> Any:
+        return jnp.asarray(self._players)
 
     def _throws_hook(self) -> bool:
         """Whether the stage has the explosives hook, whose sight table, smoke and flash the item sight test uses."""
@@ -2834,10 +2858,11 @@ class Level1Env:
         reading = {"own_alive_count": own, "enemy_alive_count": enemy}
         if self._shows_hints:
             tick = int(self.batch.tick)
-            if team == LEARNER_TEAM and self._hints is not None:
-                reading = {"own_alive_count": own, **self._hints.reading(tick, self._feed_deaths(tick))}
+            if team == LEARNER_TEAM and self._hints:
+                hints = level1hints.reading(self.remembers, tick=tick, feed_deaths=self._feed_deaths(tick))
+                reading = {"own_alive_count": own, **hints}
             else:
-                reading.update(EnemyHints.silent(shape))
+                reading.update(level1hints.silent(shape))
         return {k: jnp.asarray(v, jnp.float32) for k, v in reading.items()}
 
     def _fire_reading(self, team: int) -> dict[str, Any]:
@@ -3398,25 +3423,36 @@ class Level1Env:
 
     def _hold_utility(self, grid: list[list[GoalOrder | None]], team: int, shape: tuple[int, ...]) -> None:
         """Hold the utility orders of `grid` from this tick; a bot with no new order (None) keeps the one it has."""
-        kept = np.asarray([[one is None for one in row] for row in grid], bool).reshape(shape)
-        kind, target = np.full(shape, -1, np.int64), np.full(shape, -1, np.int64)
+        kind, target = np.full(shape, -1, np.int32), np.full(shape, -1, np.int32)
         for r, row in enumerate(grid):
             for i, one in enumerate(row):
                 if one is not None and one.utility_kind is not None:
                     kind[r, i], target[r, i] = ALL_KINDS.index(one.utility_kind), one.utility_area
-        # A stage without fire holds no counts of the fire kinds: such an order fails like one for any kind that is off.
-        held = self.held_explosives(team)
-        off = len(ALL_KINDS) - held.shape[-1]
-        held = np.pad(held, [(0, 0), (0, 0), (0, off)])
-        carried = np.take_along_axis(held, np.maximum(kind, 0)[..., None], axis=2)[..., 0] > 0
-        on = np.pad(np.asarray(self.explosives.enabled()), (0, off))[np.maximum(kind, 0)]
-        failed = np.where((kind < 0) | (on & carried), UTILITY_NOT_FAILED, UTILITY_NO_KIT).astype(np.int8)
-        new = (kind, target, np.full(shape, int(self.batch.tick), np.int64), np.full(shape, -1, np.int64), failed)
-        old = self._utility.pop(team, None)
-        if old is not None:
-            new = tuple(np.where(kept, a, b).astype(b.dtype) for a, b in zip(old, new, strict=True))
-        if (new[0] >= 0).any():
-            self._utility[team] = new
+        state, players = self.batch.state, self._team_players(team)
+        counts = (
+            as_held(state, "explosive_count")[:, players]
+            if "explosive_count" in state
+            else np.zeros((*shape, len(self.explosives.kinds())), np.int32)
+        )
+        off = len(ALL_KINDS) - len(self.explosives.kinds())
+        self.remembers = level1watch.hold(
+            self.remembers,
+            team=team,
+            new=np.asarray([[one is not None for one in row] for row in grid], bool).reshape(shape),
+            kind=kind,
+            area=target,
+            tick=int(self.batch.tick),
+            counts=counts,
+            on=np.pad(np.asarray(self.explosives.enabled()), (0, off)),
+        )
+        if self.explosives.c4 and self._throws_hook():
+            own = self._grenade_hook()[1]
+            if "charge_order" in own:
+                held = (self.remembers[f"utility.{team}.{name}"] for name in ("kind", "area"))
+                players = jnp.asarray(self._team_players(team), jnp.int32)
+                own["charge_order"] = level1watch.charge_order(as_held(own, "charge_order"), players, *held)
+        # Whether any utility order was ever given: without one there is nothing to watch.
+        self._utility_given |= bool((kind >= 0).any())
 
     @staticmethod
     def _order_grid(order: Any, rounds: int, count: int) -> list[list[GoalOrder | None]]:
@@ -3435,37 +3471,25 @@ class Level1Env:
 
     def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
-        ordered kind that it threw went off in nav area Y, when that came within `UTILITY_DEADLINE`; NaN where the
+        ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.deadline`); NaN where the
         bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
-        rounds, count = self.config.rounds, len(self._team_players(team))
-        if team not in self._utility:
-            return np.full((rounds, count), np.nan)
-        _, _, since, done, _ = self._utility[team]
-        return np.where(done >= 0, (done - since) * TICK, np.nan)
+        since = np.asarray(self.remembers[f"utility.{team}.since"])
+        done = np.asarray(self.remembers[f"utility.{team}.done"])
+        return np.where(done >= 0, (done - since).astype(np.float64) * TICK, np.nan)
 
     def utility_failed(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: why each bot of `team` failed its utility order: `UTILITY_NO_KIT` when, at the order's arrival, it
-        carried no item of the ordered kind or the stage has that kind off; `UTILITY_LATE` once `UTILITY_DEADLINE`
+        carried no item of the ordered kind or the stage has that kind off; `UTILITY_LATE` once its deadline
         passed without the order done; `UTILITY_NOT_FAILED` otherwise (done, still pending, or no utility order)."""
-        if team not in self._utility:
-            return np.full((self.config.rounds, len(self._team_players(team))), UTILITY_NOT_FAILED, np.int8)
-        return self._utility[team][4].copy()
+        return np.array(self.remembers[f"utility.{team}.failed"], np.int8)
 
     def has_utility_order(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: whether each bot of `team` holds a utility order."""
-        if team not in self._utility:
-            return np.zeros((self.config.rounds, len(self._team_players(team))), bool)
-        return self._utility[team][0] >= 0
+        return np.asarray(self.remembers[f"utility.{team}.kind"]) >= 0
 
     def _watch_utility(self) -> None:
-        """Mark each utility order whose item went off in Y within `UTILITY_DEADLINE` of its arrival, and each one
+        """Mark each utility order whose item went off in Y within the deadline of its arrival, and each one
         still pending once that deadline has passed as late."""
-        self._watch_utility_blasts()
-        for kind, _, since, done, failed in self._utility.values():
-            late = (done < 0) & (failed == UTILITY_NOT_FAILED) & (kind >= 0)
-            failed[late & ((int(self.batch.tick) - since) * TICK > UTILITY_DEADLINE + 1e-6)] = UTILITY_LATE
-
-    def _watch_utility_blasts(self) -> None:
         hook = next(
             (
                 own
@@ -3474,28 +3498,21 @@ class Level1Env:
             ),
             None,
         )
-        if hook is None:
-            return
-        for team, (kind, area, since, done, failed) in self._utility.items():
-            players = self._team_players(team)
-            went, tick = ordered_item_went_off(
-                hook,
-                np.asarray(self.batch.geometry.ids),
-                len(self.batch.team),
-                players,
-                self.batch.area_ids[:, players],
-                since,
-                kind,
-                area,
+        own = {} if hook is None else {k: as_held(hook, k) for k in level1watch.OWN_KEYS if k in hook}
+        ids = jnp.asarray(np.asarray(self.batch.geometry.ids), jnp.int32)
+        area_index = as_held(self.batch.state, "area_index")
+        for team in (LEARNER_TEAM, OPPONENT_TEAM):
+            players = jnp.asarray(self._team_players(team), jnp.int32)
+            self.remembers = level1watch.watch(
+                self.remembers,
+                team=team,
+                tick=int(self.batch.tick),
+                own=own,
+                ids=ids,
+                players=players,
+                areas=ids[area_index[:, players]],
+                agents=len(self.batch.team),
             )
-            new = (
-                went
-                & (kind >= 0)
-                & (done < 0)
-                & (failed == UTILITY_NOT_FAILED)
-                & ((tick - since) * TICK <= UTILITY_DEADLINE + 1e-6)
-            )
-            done[new] = tick[new]
 
     def order_urgency(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: the urgency of the order each bot of `team` holds now, 0 where it holds no goal."""
@@ -3799,7 +3816,7 @@ class Level1Env:
         alive, health, died = start.alive, start.health, start.died
         credit, self.killers = self.step_record()
         state = self.batch.state
-        if self._utility:
+        if self._utility_given:
             self._watch_utility()
         pickups = self._pickup_rows() if self.config.contract else {}
         if pickups:

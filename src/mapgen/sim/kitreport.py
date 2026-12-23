@@ -38,6 +38,13 @@ COMMANDER: Final = "commander"
 ALLIES: Final = "allies"
 
 
+def loss_draw(seed: int, side: int, batch: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
+    """The uniform draws of the events that the call `batch` of `KitReports.send` queues."""
+    # The last element is never zero: `SeedSequence` drops trailing zeros, which would merge streams.
+    entropy = [seed, _LOSS_STREAM, side + 1, batch + 1]
+    return np.random.default_rng(np.random.SeedSequence(entropy)).random(shape)
+
+
 def kit_stats(counts: Any, engagement: Any, armour: Any, night_vision: Any = False) -> np.ndarray[Any, Any]:
     """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x K explosives held, by
     the first K of `REPORTED_KINDS` (a batch without fire counts no fire kinds, which then read 0);
@@ -126,9 +133,7 @@ class KitReports:
         sent = np.ones(now.shape[:2], bool) if self.kit is None else kit_events(self.kit, now, spawned, resupplied)
         self.kit = now.copy()
         if sent.any():
-            # The last element is never zero: `SeedSequence` drops trailing zeros, which would merge streams.
-            entropy = [self.seed, _LOSS_STREAM, self.side + 1, self.batches + 1]
-            lost = np.random.default_rng(np.random.SeedSequence(entropy)).random(sent.shape) < drop
+            lost = loss_draw(self.seed, self.side, self.batches, sent.shape) < drop
             self.queue.append((time, sent & ~lost, now.copy()))
         self.batches += 1
         return sent
@@ -204,5 +209,6 @@ __all__ = [
     "kit_events",
     "kit_stats",
     "kit_stats_of",
+    "loss_draw",
     "reported_counts",
 ]
