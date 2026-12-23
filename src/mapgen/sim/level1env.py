@@ -3293,7 +3293,7 @@ class Level1Env:
         entries = ((PICKUP_HAS, "has"), (PICKUP_POINT, "point"), (PICKUP_KIND, "kind"))
         for name, held in entries:
             whole = jnp.asarray(as_held(own, name))
-            own[name] = whole.at[:, jnp.asarray(rows[team])].set(self.remembers[f"pickup.{team}.{held}"])
+            own[name] = whole.at[:, rows[team]].set(self.remembers[f"pickup.{team}.{held}"])
 
     def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head

@@ -36,6 +36,7 @@ def _env() -> Level1Env:
         opponents_count=3,
         rounds=2,
         episode_seconds=20.0,
+        opponents="goals",
         contract=True,
         heads=True,
         area_rows=6,

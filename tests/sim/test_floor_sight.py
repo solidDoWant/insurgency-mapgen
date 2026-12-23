@@ -15,7 +15,7 @@ import pytest
 from mapgen.sim.firesight import FLAME_HEIGHT
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxbatch import JaxBatch, eyes_of
-from mapgen.sim.jaxdrops import FREE, ITEM
+from mapgen.sim.jaxdrops import FREE
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.sightfield import grid_of
 from tests.sim.items_by_hand import Compiled, compiled_sees, sees_points
@@ -167,7 +167,7 @@ def test_a_bot_learns_of_a_dropped_gun_only_when_no_wall_is_between() -> None:
         assert start.items is not None
         env.batch.step()
         env._feed_items(start.items)
-        assert (np.asarray(env._world_items()[ITEM + "kind"]) != FREE).any(), "the enemy dropped nothing"
+        assert (np.asarray(env._world_items()["kind"]) != FREE).any(), "the enemy dropped nothing"
         places = np.asarray(env.batch.state["positions"])[:, env._players]
         seen = Compiled(env=env).rows(places, env.time)["item_known"]
         assert seen[:, 0].any(axis=-1).all() == seen[:, 0].any()
