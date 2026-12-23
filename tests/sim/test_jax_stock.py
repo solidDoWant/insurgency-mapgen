@@ -139,7 +139,10 @@ def _stage(index: int, zone: tuple[int, ...], attack_spawn: int, defend_spawn: i
 
 
 def _hold_map(
-    zone: tuple[int, ...] = (1,), spots: dict[int, tuple[int, ...]] | None = None, hidden: tuple[int, int] | None = None, apart: int = 0
+    zone: tuple[int, ...] = (1,),
+    spots: dict[int, tuple[int, ...]] | None = None,
+    hidden: tuple[int, int] | None = None,
+    apart: int = 0,
 ) -> SimMap:
     """The corridor, where every area sees every other one but the two of `hidden`, and none the area `apart`."""
     areas = tuple(_area(i, (spots or {}).get(i, ())) for i in sorted(CENTRES))
