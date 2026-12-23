@@ -15,7 +15,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.enemyevents import DEATH
 from mapgen.sim.jaxdrops import GRENADE, ITEM
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Observation
-from mapgen.sim.level1heads import head_masks
+from mapgen.sim.level1heads import BUNDLE_KIND_INDEX, CHARGE_KIND_INDEX, THROW_KINDS, head_masks
 from mapgen.sim.level1learned import UNITS, network_input
 from mapgen.sim.settings import HealthNoise, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
@@ -52,7 +52,7 @@ def _env(**kw: Any) -> Level1Env:
 @functools.cache
 def _full() -> Level1Env:
     """Every input switch that one stage can have on."""
-    fire = replace(RESPAWN.features.explosives, fire=True)
+    fire = replace(RESPAWN.features.explosives, fire=True, c4=True)
     return _env(
         stage=replace(RESPAWN, features=replace(RESPAWN.features, explosives=fire)),
         level0_state=True,
@@ -86,6 +86,9 @@ def test_every_field_that_the_bot_knows_reaches_the_network_or_a_mask() -> None:
     obs = _full().observation()
     # A bot reads the place of a weapon cache only while one stands.
     obs = obs._replace(cache_stands=jnp.ones_like(obs.cache_stands))
+    # And how far a charge or a bundle goes only while it has one, which no kit of this set-up holds.
+    thrown = jnp.asarray([THROW_KINDS[CHARGE_KIND_INDEX], THROW_KINDS[BUNDLE_KIND_INDEX]])
+    obs = obs._replace(explosives_held=jnp.asarray(obs.explosives_held).at[..., thrown].set(1))
     before = _read(obs)
     unread = set()
     for name in Observation._fields:
@@ -97,11 +100,7 @@ def test_every_field_that_the_bot_knows_reaches_the_network_or_a_mask() -> None:
             unread.add(name)
     assert unread == set()
     # Only what no stage of this set-up has is left out, so a new field cannot slip past this test.
-    assert {n for n in Observation._fields if getattr(obs, n) is None} == {
-        "own_suppression",
-        "player_slots",
-        "stamina",
-    }
+    assert {n for n in Observation._fields if getattr(obs, n) is None} == {"player_slots", "stamina"}
 
 
 def test_no_input_is_far_from_its_scale_over_random_rounds() -> None:

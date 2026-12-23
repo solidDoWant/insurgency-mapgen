@@ -22,7 +22,14 @@ from mapgen.sim.level1pickup import NO_DROPS, repeated_pickups
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_drops_engine import _kill_learner_1_and_step, _level1_env
-from tests.sim.test_level1_pickup_head import ITEM, _decide, _env, _logits, _seen_by_all
+from tests.sim.test_level1_pickup_head import (  # noqa: F401 (pickups_played is a fixture)
+    ITEM,
+    _decide,
+    _env,
+    _logits,
+    _seen_by_all,
+    pickups_played,
+)
 from tests.sim.test_level1env import _region_map, _tables
 from tests.sim.test_level1trainer import _sim
 from tests.sim.test_level1trainer import _tables as _trainer_tables
@@ -78,6 +85,7 @@ def test_another_bots_not_found_does_not_count_and_a_held_order_is_counted_once(
     assert (t.orders, t.repeated) == (1, 0)
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_the_env_counts_the_orders_and_the_not_found_spots_of_its_bots() -> None:
     env = _env(contract=True)
     _decide(env, _seen_by_all(env), pickup=1)
@@ -92,6 +100,7 @@ def test_the_env_counts_the_orders_and_the_not_found_spots_of_its_bots() -> None
     assert env.repeated_pickups.orders == count + 1
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_a_sighting_of_the_item_before_the_next_order_makes_it_no_repeat() -> None:
     env = _env(contract=True)
     obs = _seen_by_all(env)
@@ -100,7 +109,9 @@ def test_a_sighting_of_the_item_before_the_next_order_makes_it_no_repeat() -> No
     status[0, 0] = PICKUP_NOT_FOUND
     env.report_pickup_status(status)
     env.repeated_pickups.saw((LEARNER_TEAM, 0, 0), [ITEM])
+    before = env.repeated_pickups.orders
     _decide(env, _seen_by_all(env), pickup=1)
+    assert env.repeated_pickups.orders == before + 1
     assert env.repeated_pickups.repeated == 0
 
 
@@ -137,7 +148,7 @@ def test_a_dropped_item_in_a_smoke_or_flash_blocked_sight_is_not_seen(monkeypatc
     monkeypatch.setattr(
         Level1Env,
         "_sees_points",
-        lambda self, players, points, area: np.zeros(
+        lambda self, players, points, area, lies: np.zeros(
             (*np.asarray(self.batch.state["alive"])[:, players].shape, np.asarray(points).shape[1]), bool
         ),
     )
@@ -202,6 +213,7 @@ class _DeathAndSearch:
         return action_with_heads(obs, jnp.zeros(shape, jnp.int32), logits)
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_a_repeated_pickup_reaches_the_exam_report_through_the_smoke_and_flash_sight_feed() -> None:
     config = replace(
         CONTRACT, stage=LEVEL1_RESPAWNS.stage, learners=3, opponents_count=1, heads=True, rounds=2, episode_seconds=6.0

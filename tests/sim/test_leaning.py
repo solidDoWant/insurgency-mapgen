@@ -108,7 +108,9 @@ def test_a_leaning_bot_goes_back_upright_when_the_game_refuses_the_lean(refusal:
 
 
 def test_a_deployed_bipod_refuses_the_lean() -> None:
-    deployed = _upright()._replace(bipod_stance=jnp.int32(0), bipod_yaw=jnp.float32(0.0))
+    deployed = _upright()._replace(
+        bipod_stance=jnp.int32(0), bipod_yaw=jnp.float32(0.0), bipod_eye=jnp.float32(STAND_EYE_HEIGHT)
+    )
     order = {"bipod": jnp.bool_(True), "bipod_surface": True}
     assert float(_held(deployed, 20, **order).lean) == 0.0
     assert float(_held(deployed, 20, bipod=jnp.bool_(False)).lean) == 1.0
