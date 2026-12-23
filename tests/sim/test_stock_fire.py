@@ -45,8 +45,8 @@ MAGAZINE = 30
 # The game's bots do correct their aim during a burst: the angle of
 # their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
 # one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 300 units in the light the
-# bot is inside the tolerance by less than 0.001.
-KNOWN_GAPS = {("dark", 300): 1.42, ("bright", 1000): 1.35, ("bright", 2500): 0.24}
+# bot is inside the tolerance by less than 0.002.
+KNOWN_GAPS = {("dark", 300): 1.41, ("bright", 1000): 1.35, ("bright", 2500): 0.24}
 # (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
 # the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
 # on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
