@@ -6,6 +6,7 @@ returns zeros.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 from collections.abc import Generator
 from typing import Any
@@ -19,6 +20,9 @@ from mapgen.sim.jaxbatch import JaxBatch
 
 # Programs with more equations than this are traced only. Smaller ones build inputs (keys, tables), so they run.
 LARGE = 150
+# More calls of one traced program than this is a play that does not end: a program is called about once a tick, and
+# the zeros leave a play that waits for its rounds to end nothing that moves.
+CALLS = 2000
 
 
 def _equations(jaxpr: Any, limit: int) -> int:
@@ -52,10 +56,13 @@ def _zeros(aval: Any) -> Any:
 @contextlib.contextmanager
 def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
     """Inside, a call of a large jitted function returns zeros of the right shapes after JAX has traced it, and a
-    batch whose tick is one program ends its rounds after one call of it: the zeros would hold its tick and its
-    rounds where they are, so that a play until the rounds end never stops."""
+    batch ends its rounds after a call of `frames` that was traced only (or whose tick is one program): the zeros
+    would hold its tick and its rounds where they are, so that a play until the rounds end never stops. A play that
+    goes on all the same (a batch that steps on the host, or games stepped together) fails after `CALLS` calls of one
+    program."""
     run = pjit._pjit_call_impl_python
     sizes: dict[int, tuple[Any, int]] = {}
+    calls: collections.Counter[int] = collections.Counter()
 
     def call(*args: Any, jaxpr: Any, name: str, **rest: Any) -> Any:
         if id(jaxpr) not in sizes:
@@ -64,13 +71,23 @@ def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
                 log.append((name, sizes[id(jaxpr)][1]))
         if sizes[id(jaxpr)][1] <= LARGE:
             return run(*args, jaxpr=jaxpr, name=name, **rest)
+        calls[id(jaxpr)] += 1
+        if calls[id(jaxpr)] > CALLS:
+            pytest.fail(
+                f"trace_only: `{name}` was called more than {CALLS} times. The play does not end: the traced programs "
+                "return zeros, so ticks, rounds and game time may never move. Bound the play by a number of steps."
+            )
         return [_zeros(v) for v in jaxpr.out_avals], None, None, []
 
     frames = JaxBatch.frames
 
     def ending(batch: JaxBatch, count: int) -> Generator[int]:
-        yield from frames(batch, count)
-        if batch.one_program:
+        played = 0
+        for tick in frames(batch, count):
+            played += 1
+            yield tick
+        # A call that gave no tick was traced only: a play that counts its ticks would ask again for ever.
+        if batch.one_program or not played:
             batch.state["round_over"] = np.ones(batch.state["round_over"].shape, np.bool_)
 
     with pytest.MonkeyPatch.context() as patch:
