@@ -1751,14 +1751,14 @@ class JaxBatch:
         line = (line | self._past_boards(s, eyes, eyes, self._sight_grid)) & living & ~s["round_over"]
         seen = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
         if "view" in s:
-            seen = seen & in_cone(s["view"][:, 0], s["view_cone"], eyes)
+            seen = seen & in_cone(s["view"], s["view_cone"], eyes)
         return line, seen
 
     def ahead(self, s: State) -> Any:
         """A x A: whether the row's view cone holds the column. A bot without a view looks to all sides."""
         if "view" not in s:
             return jnp.ones((s["alive"].shape[0],) * 2, jnp.bool_)
-        return in_cone(s["view"][:, 0], s["view_cone"], self._eyes(s))
+        return in_cone(s["view"], s["view_cone"], self._eyes(s))
 
     def _obscurants(self, s: State, tick: Any) -> Obscurants:
         """The smoke clouds, fires, fog and flash blindness of this round at `tick`, for `mapgen.sim.sight`."""
