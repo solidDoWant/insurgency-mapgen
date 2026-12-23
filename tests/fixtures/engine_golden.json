@@ -5958,6 +5958,24 @@
       "note": "ConVar ins_cache_health, default string, registered in a static initialiser at 0x161d23. No theater or server config sets it. The operator's cache tries measured the same 200."
     },
     {
+      "name": "charge.plant_reach",
+      "expected": 48.0,
+      "source": "server_library",
+      "key": "CINSRemoteBase::UpdatePlantTarget",
+      "note": "Units from the eye along the view within which a surface takes a planted charge. Static read of the function's constant."
+    },
+    {
+      "name": "charge.take_back",
+      "expected": {
+       "owner": true,
+       "other_player": false,
+       "owner_after_the_trigger": false
+      },
+      "source": "server_library",
+      "key": "CGrenadeRemoteBase::Use",
+      "note": "Who gets a lying charge back with the use key. Static read of the function's code."
+    },
+    {
       "name": "explosive.grenade_anm14",
       "expected": {
         "fuse_seconds": 1.8,

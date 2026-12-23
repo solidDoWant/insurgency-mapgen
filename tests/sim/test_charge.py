@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import json
+from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
@@ -30,6 +32,8 @@ DAMAGE, RADIUS, PENETRATION, FUSE = 380.0, 1200.0, 240.0, 0.5
 OWNER, MATE, FOE = 0, 1, 2
 FUSE_TICKS, DRAW_TICKS = ticks(FUSE), ticks(grenadeenv.TRIGGER_DRAW)
 WALL = (100.0, -100.0, 0.0, 116.0, 100.0, 200.0)
+_GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+READS = {r["name"]: r["expected"] for r in _GOLDEN["static_reads"]}
 
 
 @functools.cache
@@ -388,6 +392,15 @@ def test_a_planted_charge_sticks_to_the_wall_and_its_blast_starts_there() -> Non
     assert world.lost(MATE) == 0.0, "the wall covers who stands behind it"
 
 
+def test_a_charge_sticks_as_far_as_the_library_lets_it() -> None:
+    # The wall is known to the size of a box of the sight field.
+    for gap, state in ((-6.0, LYING), (6.0, NO_CHARGE)):
+        world = _at_the_wall()
+        world.at[0, OWNER, 0] = WALL[0] - READS["charge.plant_reach"] - gap
+        world.step(PLANT_TICKS + 2)
+        assert world.charge() == state, gap
+
+
 def test_a_player_keeps_the_charge_when_the_button_or_the_view_leaves_the_wall() -> None:
     world = _at_the_wall()
     for name, off, on in (("plant_request", False, True), ("view", (90.0, 0.0), (0.0, 0.0))):
@@ -467,6 +480,27 @@ def test_the_owner_takes_a_lying_charge_back_with_the_use_key() -> None:
         world.set(name, value)
     world.step(PLANT_TICKS + 1)
     assert (world.charge(), world.held()) == (LYING, 0), "it can be used again at once"
+
+
+def test_only_those_whom_the_library_lets_take_a_charge_back() -> None:
+    read = READS["charge.take_back"]
+    own = _next_to_a_charge()
+    own.step()
+    assert (own.held() == 1) is read["owner"]
+    pressed = _next_to_a_charge()
+    pressed.set("take_back_request", False)
+    pressed.trigger()
+    pressed.step()
+    pressed.set("take_back_request", True)
+    pressed.step()
+    assert (pressed.held() == 1) is read["owner_after_the_trigger"]
+    other = _next_to_a_charge()
+    other.set("take_back_request", False)
+    other.at[0, MATE] = other.at[0, OWNER]
+    other.set("take_back_request", True, MATE)
+    other.set("view", np.asarray(other.batch.state["view"])[0, OWNER], MATE)
+    other.step(2)
+    assert (other.held(MATE) == 1) is read["other_player"]
 
 
 def test_nobody_takes_back_a_charge_that_is_set_off_or_out_of_reach_or_not_theirs() -> None:
