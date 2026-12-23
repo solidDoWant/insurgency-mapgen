@@ -6,9 +6,10 @@ Every push to master starts a quick run (.tekton/push.yaml: `lint`, `unit`, the 
 tests/ci/quick_tests.txt) and a daily run (.tekton/push-daily.yaml: the other simulator groups, the slow and pipeline
 groups, `perf`). The daily stages take hours, so a daily run plays the ones that are due: a change touched it, its last
 result is a failure, or it has no result in the last MAX_AGE_S. They start in the order of the list. When a newer push
-waits, the run ends after about PART_SECONDS (scripts/ci/memory-gate.sh) and the next one goes on, so in that first
-part changed and failed stages get at most half before the oldest ones get their turn: a stage that stays red cannot
-keep the others out. Without a newer push the run goes on through the list, up to LONG_SECONDS.
+waits, the run starts no more stages after a while (scripts/ci/memory-gate.sh) and the next one goes on, so the stages
+without a result come first, the never played and longest ones before the others: every change touches nearly every
+stage, and with touched and failed ones first the end of the list is never reached. Without a newer push the run goes on
+through the list, up to LONG_SECONDS.
 `SIM_STAGES_PERIODIC: "1"` in ci.yaml turns this on; without it a daily run runs every daily stage.
 
 A change touches a stage when a test file of it changed, imports a changed file itself, names a changed data file, or
@@ -50,7 +51,6 @@ REASON = "not tested in this run: each daily run tests the stages that are due"
 API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
 MUST_FILE = "tests/ci/must_tests.txt"
 MAX_AGE_S = 24 * 3600
-PART_SECONDS = 30 * 60
 LONG_SECONDS = 140 * 60
 # A run starts at most this long after its commit was merged: it waits behind the run that holds the push slot.
 MAX_WAIT_S = 8 * 3600
@@ -258,23 +258,14 @@ def choose(history: History, touch: Mapping[str, int], plans: Mapping[str, tuple
     red = [n for n in plans if n in history.last and not history.last[n].passed and n not in touch]
     red.sort(key=lambda n: -history.last[n].age)
     old = [n for n in plans if n not in history.last or history.last[n].age > MAX_AGE_S]
-    old.sort(key=lambda n: -history.last[n].age if n in history.last else float("-inf"))
+    # Never played first, the longest of those at the front: a long one must not wait until a run has no time left.
+    old.sort(key=lambda n: (1, -history.last[n].age) if n in history.last else (0, -plans[n][1]))
     part: dict[str, tuple[int, float]] = {}
 
-    def take(waiting: list[str], limit: float) -> None:
-        for name in waiting:
-            if name in part:
-                continue
-            # One stage always fits: some take longer than a part.
-            if not part or quick_plan.play({**part, name: plans[name]}) <= limit:
-                part[name] = plans[name]
-
-    take([*changed, *red], PART_SECONDS / 2 if old else PART_SECONDS)
-    take(old, PART_SECONDS)
-    take([*changed, *red], PART_SECONDS)
-    # A longer run plays these too.
-    take(old, LONG_SECONDS)
-    take([*changed, *red], LONG_SECONDS)
+    for name in [*old, *changed, *red]:
+        # One stage always fits, however long it is.
+        if name not in part and (not part or quick_plan.play({**part, name: plans[name]}) <= LONG_SECONDS):
+            part[name] = plans[name]
     return list(part)
 
 
