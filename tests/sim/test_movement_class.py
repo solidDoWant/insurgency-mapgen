@@ -157,7 +157,9 @@ def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend
 
     def unmarked(obs: Any, *rest: Any) -> Any:
         orders, state = stock(obs._replace(stock=None, enemies=jnp.zeros_like(obs.enemies)), *rest)
-        return orders._replace(aim_error=None, turn_rate=None, hurry_over=None, look=None, suppress_at=None), state
+        return orders._replace(
+            aim_error=None, turn_rate=None, hurry_over=None, route_kind=None, look=None, suppress_at=None
+        ), state
 
     @stock_bot_policy
     def marked(*args: Any) -> Any:

@@ -189,6 +189,73 @@ def test_a_stock_defender_of_level_2_walks_to_the_place_it_chose() -> None:
     assert env.ignored_goals == {"attack": 0, "defend": 0}
 
 
+def _square() -> SimMap:
+    """Nine times nine areas of 150 units. The defenders spawn in the middle and in a corner, the attacker far away."""
+    side, at = 9, {}
+    for i in range(side * side):
+        at[i + 1] = ((i % side) * 150.0, (i // side) * 150.0)
+    at[100] = (-4000.0, 0.0)
+    areas = tuple(
+        SimArea(
+            i,
+            (x, y, 0.0),
+            0,
+            ((x - 75, y - 75, 0), (x + 75, y - 75, 0), (x + 75, y + 75, 0), (x - 75, y + 75, 0)),
+            None,
+        )
+        for i, (x, y) in at.items()
+    )
+    ways = [(a, b) for a in at for b in at if a < b < 100 and np.hypot(*np.subtract(at[a], at[b])) < 151.0]
+    edges = tuple(SimEdge(a, b, 150.0, 150.0 / 220.0, "walk") for s, t in ways for a, b in ((s, t), (t, s)))
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (0.0, 0.0, 0.0), (1,)),
+        SimZone("a", ATTACK, ((*at[100], 0.0),), (100,)),
+        SimZone("d", DEFEND, ((*at[41], 0.0), (*at[81], 0.0)), (41, 81)),
+    )
+    sees = visibility_matrix(list(at), {i: [] for i in at})
+    return with_rays_like_nav(SimMap("square", ATTACK, areas, edges, sees, (stage,)))
+
+
+def test_each_guard_of_level_2_goes_its_own_way_to_the_same_place() -> None:
+    config = replace(CONFIG, attackers=1, defenders=6, rounds=4, stock_defenders=True)
+    env = Level2Env(_square(), config, SEED)
+    own = next(i for i, state in enumerate(env.batch.hook_state) if f"state.{env.defend_team}.0" in state)
+
+    def kept(name: str) -> np.ndarray[Any, Any]:
+        field = f"state.{env.defend_team}.{StockState._fields.index(name)}"
+        return np.asarray(env.batch.hook_state[own][field]).reshape(4, 6)
+
+    ids = np.array([area.id for area in env.sim_map.areas])
+    source, target = (np.asarray(getattr(env.batch, name)) for name in ("_source", "_target"))
+    ways, before, follows = [set() for _ in range(6)], None, []
+    arrived = 0
+    for _ in range(600):
+        env.tick()
+        guards = kept("mode") == GUARD
+        here = np.asarray(env.batch.state["area_index"])[:, 1:]
+        arrived += int((guards & (ids[here] == kept("area"))).sum())
+        paths = np.asarray(env.batch.state["path_edges"])[:, 1:]
+        for r, p in zip(*np.nonzero(guards), strict=True):
+            chosen = {int(source[e]): int(target[e]) for e in paths[r, p] if e >= 0}
+            if before is not None and before[0][r, p] and here[r, p] != before[1][r, p]:
+                planned = before[2].get((r, p), {}).get(int(before[1][r, p]))
+                if planned is not None:
+                    follows.append(planned == here[r, p])
+            if ids[here[r, p]] == 41 and kept("area")[r, p] == 81 and int(here[r, p]) in chosen:
+                ways[p].add(chosen[int(here[r, p])])
+        plans = {
+            (r, p): {int(source[e]): int(target[e]) for e in paths[r, p] if e >= 0}
+            for r, p in zip(*np.nonzero(guards), strict=True)
+        }
+        before = guards, here, plans
+    assert arrived > 0
+    # The walk tables know one way out of the middle, the guards take several, and they go the way they chose.
+    assert len(set().union(*ways)) >= 3
+    assert len(follows) > 20
+    assert np.mean(follows) > 0.9
+
+
 def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_walk(tmp_path: Path) -> None:
     # The map has no cache, and one level-2 stage plays caches only.
     sim = _sim()

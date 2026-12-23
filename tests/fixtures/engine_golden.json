@@ -6664,6 +6664,37 @@
       "note": "Seconds a stock bot guards a spawn point, and seconds until a guard answers a capture."
     },
     {
+      "name": "stock_bot.path_cost",
+      "expected": {
+        "simple_from": 1000.0,
+        "preference": [
+          1.0,
+          101.0
+        ],
+        "slot": 10.0,
+        "teammate": 5.0,
+        "step": 3.0,
+        "avoid": 10.0,
+        "shared": 0.5,
+        "most_shared": 3,
+        "guard_every": 1.5,
+        "path_for": 30.0,
+        "route": {
+          "guard": "default",
+          "look": "safest",
+          "combat": "safest",
+          "retake": "fastest"
+        }
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x6e4840",
+        "0x6e4940",
+        "0x74faa0"
+      ],
+      "note": "CINSNextBotPathCost, the branch for ins_nav_enable_pathfinding_updates 0 (the default). While the cost so far is at most ins_bot_path_simplify_range (1000 in the settings of the recorded rounds): crowd + F * (L + 5 * L * living teammates in the area), F = 1 + 50 * (1 + cos(area id * entity index * (int(t / 10) + 1))) on the default route and 1 on the others. L is the length, times 3 for a step up or down and times 10 for an area to avoid. The crowd of n = min(3, paths of others through the area) is 0.5 * L ^ n on the default route and 0.5 * n * L on the fastest and the safest. Past that cost: L alone. CINSBotGuardCP asks for a path every 1.5 s, UpdateMovement keeps one for 30 s."
+    },
+    {
       "name": "stock_bot.hold",
       "expected": {
         "class": "template_coop_sharpshooter",

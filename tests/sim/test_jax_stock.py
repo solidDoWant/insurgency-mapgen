@@ -1199,6 +1199,27 @@ def test_a_listed_place_goes_when_it_is_old_or_near_but_only_once_another_event_
     assert left(lit=5) == left(lit=6) == [5, 1]
 
 
+@pytest.mark.parametrize("mode", [GUARD, RETAKE])
+def test_a_bot_on_guard_goes_to_a_listed_place_only_after_its_guard(mode: int) -> None:
+    fresh = QUIET + 9.0
+    # At its place in area 3 and on the way there from area 2.
+    for at in (3, 2):
+        bots = _Bots(_hold_map(zone=(5,)), nav=(at, at, at))
+        retakes: dict[str, Any] = {"attacker": 4, "counterattack": mode == RETAKE}
+        bots.call(QUIET, **retakes)
+        bots.state = bots.state._replace(
+            mode=jnp.full(3, mode, jnp.int32),
+            area=jnp.full(3, 3, jnp.int32),
+            leave_at=jnp.full(3, QUIET + 0.5, jnp.float32),
+        )
+        bots.forget_places()
+        bots.list_places((1, jaxstock.STEP_RANK, fresh))
+        bots.call(QUIET + 0.1, **retakes)
+        assert (bots.mode[0], int(bots.state.area[0]), bots.listed) == (mode, 3, [1])
+        bots.call(QUIET + 0.6, **retakes)
+        assert (bots.mode[0], int(bots.state.area[0])) == (LOOK, 1)
+
+
 def test_the_list_holds_ten_places_and_drops_the_last_one() -> None:
     bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
     bots.call(QUIET)

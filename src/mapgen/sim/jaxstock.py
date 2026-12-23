@@ -15,7 +15,8 @@ The rules are those of the game's checkpoint action for its own bots (static rea
   and sees nobody, or after `FORGET` seconds without news.
 - look: it walks to a place that caught its attention, and is done when it gets there: an enemy shot or footsteps
   it heard, where it lost an enemy, or where a teammate fell. It keeps up to `PLACES` such places, goes to the most
-  important one first and to the nearest of equal ones (`_listed`).
+  important one first and to the nearest of equal ones (`_listed`). A bot on guard, or on its way there, ends that
+  first.
 - counterattack: it goes from hiding spot to hiding spot in the zone, `SPOT_WAIT` seconds each. At each pick it may
   instead go for the attacker nearest to the point: the chance grows from 0 at 20 s to 1 at 60 s, counted from its own
   first look at the counterattack. With attackers in the zone it goes to a random area of the zone.
@@ -24,7 +25,8 @@ The rules are those of the game's checkpoint action for its own bots (static rea
 - hold: a sharpshooter (`HOLDER`) with none of that to do goes to a hiding spot around the point, crouches there and
   stays. Only an enemy in sight, a new point or, now and then, attackers in the zone make it leave.
 - guard: it stands still, and now and then guards a spawn point of its team for `GUARD_SECONDS`. `idle_draw` decides
-  that for each `IDLE_SLOT` seconds, for about a third of them.
+  that for each `IDLE_SLOT` seconds, for about a third of them. It goes there by a way of its own, much longer than
+  the shortest one (`mapgen.sim.botpath`).
 
 A bot that sees no attacker sprints while its goal is far (`HURRY_OVER`, `HURRY_RETAKE`, `HURRY_CHASE`), and runs the
 rest.
@@ -57,7 +59,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import bullet_damage, bullet_hits, fireperception, live_classes
+from mapgen.sim import botpath, bullet_damage, bullet_hits, fireperception, live_classes
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
@@ -356,6 +358,10 @@ ENGINE_TICK: Final = 1.0 / 64.0
 # counterattack, fight, hold a hiding spot around the point.
 IDLE, GUARD, LOOK, RETAKE, COMBAT, HOLD = range(6)
 _DRAWS = 11
+# The kind of path of each of them (`CINSBotLocomotion::UpdateMovement`, `CINSBotGuardCP::Update`,
+# `CINSBotGuardDefensive::Update`): a chase and the walk to a place are movement types 2 and 9, that to a spot of the
+# point and to cover 6.
+_ROUTES: Final = (botpath.NO_PATH, botpath.DEFAULT, botpath.SAFEST, botpath.FASTEST, botpath.SAFEST, botpath.HELD)
 
 
 class StockSettings(NamedTuple):
@@ -2002,7 +2008,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
 
     look = _look(obs, facts, state, settings, foes, live, know, draws[:, 9:11])
 
-    # What the engine's events call the bot to. A bot in a fight or at its hiding spot goes there later.
+    # What the engine's events call the bot to. A bot in a fight, on guard or at its hiding spot goes
+    # there later.
     places, wait = _alerted(obs, facts, state, settings, foes, draws)
     look_after = jnp.where(live & (wait > 0), now + wait, look_after)
     rows, before = jnp.arange(count), jnp.maximum(state.target, 0)
@@ -2014,11 +2021,13 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     kept = _Places(jnp.where(fresh[:, None], -1, state.places), state.place_ranks, state.place_until)
     # An enemy ends the look at a place, as the arrival there does.
     kept = _listed(tables, obs, kept, places, ranks, live & (mode == LOOK) & (there | fights))
-    alerted = live & ~fights & ~holding & (kept.places[:, 0] >= 0)
+    # A bot on guard, on its way there too, or on its way round the point does so first (`CINSBotGuardCP::Update` and
+    # `CINSBotCaptureCP::Update` never ask for the list).
+    guards = (mode == GUARD) | (mode == RETAKE)
+    alerted = live & ~fights & ~holding & ~guards & (kept.places[:, 0] >= 0)
 
     # A task ends: a fight with nobody left to fight, a look with no place left, a guard or a hiding spot in its time.
     capturing = _capturing(tables, obs, stage, foes)
-    guards = (mode == GUARD) | (mode == RETAKE)
     stay = jnp.where(mode == GUARD, _between(GUARD_SECONDS, draws[:, 3]), _between(SPOT_WAIT, draws[:, 3]))
     leave_at = jnp.where(guards & there & jnp.isinf(leave_at), now + stay, leave_at)
     # Attackers in the zone call a guard away.
@@ -2027,14 +2036,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     called = called | call
     thinks = holding & capturing & (idle_draw(obs.players, now, HOLD_SLOT) < HOLD_LEAVES)
     leaves = thinks & (draws[:, 4] * LEAVE_GUARD[1] < jnp.nan_to_num(now - state.time))
-    over = (
-        leaves
-        | (mode == IDLE)
-        | ((mode == COMBAT) & ~fights)
-        | ((mode == LOOK) & (kept.places[:, 0] < 0))
-        | (guards & (now >= leave_at - _SLACK))
-    )
-    # A bot that leaves its hiding spot goes to the listed places first.
+    leaves |= guards & (now >= leave_at - _SLACK)
+    over = leaves | (mode == IDLE) | ((mode == COMBAT) & ~fights) | ((mode == LOOK) & (kept.places[:, 0] < 0))
+    # A bot that leaves its hiding spot or its guard goes to the listed places first.
     alerted |= leaves & ~fights & (kept.places[:, 0] >= 0)
     free = live & ~fights & ~alerted & over
 
@@ -2204,6 +2208,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         fire=fires,
         reload=reload,
         hurry_over=hurry,
+        route_kind=jnp.where(runs, botpath.FASTEST, jnp.asarray(_ROUTES, jnp.int32)[mode]),
         aim_error=error,
         turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), *HEAD_SPEED)
         * arousal_factor(arousal, settings.turn_calm, settings.turn_middle, settings.turn_high),

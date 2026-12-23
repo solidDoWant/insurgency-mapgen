@@ -866,6 +866,9 @@ class TeamOrders(NamedTuple):
     turn_rate: Any = None
     switch_to: Any = None
     hurry_over: Any = None
+    # P: the kind of path a bot asks for on its way (`mapgen.sim.botpath`); None: the shortest walk. Only a stock-bot
+    # policy sets it.
+    route_kind: Any = None
     detonate: Any = None
     # P x 4: 1 and the place on the ground the head turns to while the bot aims at nobody, or 0. Only a stock-bot policy
     # sets it.
