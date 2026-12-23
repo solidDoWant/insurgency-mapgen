@@ -1983,7 +1983,7 @@ def _obscured_batch(batch: Any, kind: str) -> float:
         batch.low_light = BLACK
         extra["low_light_strength"] = np.ones(rounds, np.float32)
     else:
-        batch._fog = FOG
+        batch.set_fog(FOG)
     seen = []
     for viewer, target in _obscured_pairs(kind):
         state = {**dict(batch.state), **extra}

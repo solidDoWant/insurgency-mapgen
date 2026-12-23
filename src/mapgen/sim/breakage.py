@@ -50,6 +50,7 @@ from mapgen.model.objectives import build_objective_graph
 from mapgen.sim import foliage, hullfield, jumping
 from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
+from mapgen.sim.joined import join_tables
 from mapgen.sim.map import SimDoor, SimMap, SimStage, Vec3
 from mapgen.sim.roundfield import FieldWithRounds
 from mapgen.sim.sightfield import RISE, ViewGrid, line_clear, lines_clear, samples_of
@@ -577,6 +578,23 @@ def of_field(field: HullField | None) -> Breakables | None:
     size = _padded(len(table.health), len(table.owner), len(table.boards))
     nx, ny = walked.floors.shape[:2]
     return stacked([table], (nx, ny), size)
+
+
+def of_fields(fields: Sequence[HullField]) -> list[Breakables | None]:
+    """`of_field` of the maps of a group (`mapgen.sim.mapshare.join_maps`) on the device, all of one size but for the
+    grids, which are joined. A map on which nothing breaks gets an empty table when something breaks on another."""
+    tables = [breakables_in(f) for f in fields]
+    some = [t for t in tables if t is not None]
+    if not some:
+        return [None] * len(fields)
+    size = _padded(*(max(len(getattr(t, name)) for t in some) for name in ("health", "owner", "boards")))
+    cells = [(f if f.passage is None else f.passage).floors.shape[:2] for f in fields]
+    whole = [stacked([t], (nx, ny), size) for t, (nx, ny) in zip(tables, cells, strict=True)]
+    rows = join_tables([t.rows for t in whole if t is not None], 3)
+    return [
+        jax.tree.map(jnp.asarray, t._replace(rows=None))._replace(rows=r)
+        for t, r in zip((t for t in whole if t is not None), rows, strict=True)
+    ]
 
 
 def _nothing() -> Breakables:

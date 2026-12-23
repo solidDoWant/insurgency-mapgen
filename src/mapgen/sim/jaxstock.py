@@ -87,6 +87,7 @@ from mapgen.sim.jaxscripted import (
 from mapgen.sim.level0guns import launcher_values
 from mapgen.sim.limits import MIN_REACTION
 from mapgen.sim.map import SimArea, SimMap, SimZone
+from mapgen.sim.mapshare import filled_up
 from mapgen.sim.policy import (
     STANCES,
     VIEW_AHEAD,
@@ -598,6 +599,10 @@ class Places(NamedTuple):
         return Places(pad(self.areas, -1, (1,)), pad(self.running, np.inf, (1,)), self.total)
 
 
+# Pads the axes of a table: table, fill, axes.
+type Pad = Callable[[Any, Any, Sequence[int]], Any]
+
+
 class StockTables(NamedTuple):
     """Per stage S: the areas of the hiding spots in the objective's zone, those of the hiding spots around it, the
     defenders' spawn areas and the zone's areas (`Places`), the objective's position (S x 3) and its nav-area
@@ -624,23 +629,43 @@ class StockTables(NamedTuple):
     spot_counts: Any
     covers: Any
 
-    def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> StockTables:
+    def padded(self, pad: Pad) -> StockTables:
         """The tables with their places, zone rectangles and reach padded by `pad` (`JaxBatch.padded`): no padded
         place is picked, padded rectangles are empty (min above max)."""
+        return self._padded_by(pad, pad, pad)
+
+    def places(self) -> int:
+        """The longest list of places or rectangles of a stage."""
+        lists = (self.spots, self.holds, self.guards, self.zone_areas)
+        return max(self.zone.shape[1], *(np.shape(leaf)[1] for p in lists for leaf in p if np.ndim(leaf) > 1))
+
+    def filled_up(self, places: int, areas: int) -> StockTables:
+        """The tables with room for `places` places in each list and for a map of `areas` areas."""
+        bits = -(-areas // 8)
+        return self._padded_by(
+            functools.partial(filled_up, places),
+            functools.partial(filled_up, areas),
+            functools.partial(filled_up, bits),
+        )
+
+    def _padded_by(self, pad_places: Pad, pad: Pad, pad_bits: Pad) -> StockTables:
+        """The tables with the axes of the places, of the areas and of the bits of the areas padded by the three."""
         zone = np.asarray(self.zone)
         tables = StockTables(
-            self.spots.padded(pad),
-            self.holds.padded(pad),
-            self.guards.padded(pad),
-            self.zone_areas.padded(pad),
+            self.spots.padded(pad_places),
+            self.holds.padded(pad_places),
+            self.guards.padded(pad_places),
+            self.zone_areas.padded(pad_places),
             self.objective,
-            np.concatenate([pad(zone[..., :2], np.inf, (1,)), pad(zone[..., 2:], -np.inf, (1,))], axis=-1),
+            np.concatenate(
+                [pad_places(zone[..., :2], np.inf, (1,)), pad_places(zone[..., 2:], -np.inf, (1,))], axis=-1
+            ),
             pad(self.reach, np.iinfo(np.int32).max, (0,)),
             pad(self.ids, np.iinfo(np.int32).max, (0,)),
             pad(self.centers, 0.0, (0,)),
             pad(self.cover, -1, (0,)),
-            pad(self.sees, 0, (0, 1)),
-            pad(self.throws, 0, (0, 1)),
+            pad_bits(pad(self.sees, 0, (0,)), 0, (1,)),
+            pad_bits(pad(self.throws, 0, (0,)), 0, (1,)),
             pad(self.spot_counts, 0, (0,)),
             pad(self.covers, 0, (0,)),
         )

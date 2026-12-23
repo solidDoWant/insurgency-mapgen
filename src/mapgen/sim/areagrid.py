@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.hullfield import STEP_HEIGHT
+from mapgen.sim.joined import whole
 
 # With so few areas a test of all of them costs no more than the lookup.
 DIRECT_AREAS: Final = 48
@@ -205,8 +206,8 @@ def area_at(grid: AreaGrid | None, rects: Any, heights: Any, real: Any, position
     area whose rectangle is nearest in x and y and whose floor is nearest in height. `real`: how many of the `rects`
     are areas (the rest is padding)."""
     if grid is None:
-        rows = jnp.concatenate([rects, heights], axis=-1)
-        counts = jnp.arange(rects.shape[0]) < real
+        rows = jnp.concatenate([whole(rects, 0.0), whole(heights, 0.0)], axis=-1)
+        counts = jnp.arange(rows.shape[0]) < real
         under = _under(rows, position, counts)
         near = jnp.argmin(_apart(rows, position, counts), axis=-1)
         return jnp.where(under.max(axis=-1) > -jnp.inf, jnp.argmax(under, axis=-1), near).astype(jnp.int32)

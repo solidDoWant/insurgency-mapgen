@@ -28,8 +28,16 @@ def master_fog(sim_map: SimMap) -> tuple[float, float, float] | None:
     return (fog.start, fog.end, fog.max_density)
 
 
-def see_chance(xp: Any, distance: Any, start: float, end: float, max_density: float) -> Any:
+def ramp(xp: Any, distance: Any, start: Any, end: Any, per_unit: Any = None) -> Any:
+    """The share of the fog's full density at `distance`: 0 up to `start`, 1 from `end` on. `per_unit` is
+    `1 / (end - start)`, for a caller that knows it."""
+    past = distance - start
+    return xp.clip(past / (end - start) if per_unit is None else past * per_unit, 0.0, 1.0)
+
+
+def see_chance(  # noqa: PLR0917
+    xp: Any, distance: Any, start: Any, end: Any, max_density: Any, per_unit: Any = None
+) -> Any:
     """The chance to see a target at `distance` (game units) through the fog. `xp` is `numpy` or `jax.numpy`."""
-    ramp = xp.clip((distance - start) / (end - start), 0.0, 1.0)
-    chance = xp.clip(1.0 - max_density * ramp, 0.0, 1.0)
+    chance = xp.clip(1.0 - max_density * ramp(xp, distance, start, end, per_unit), 0.0, 1.0)
     return xp.where(distance >= end, 0.0, chance)

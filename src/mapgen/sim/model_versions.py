@@ -261,6 +261,7 @@ NO_RULE: Final = {
     "simdevice": "picks the device",
     "somerows": "runs a function for part of a batch, with the same result",
     "mapshare": "one copy of the arrays of a map on the device, with the same values",
+    "joined": "tables of several maps in one array, read with the values of each map's own",
     "sidebyside": "plays environments in one loop, each with the result it has alone",
     "startup": "prints progress",
     "workload": "the speed bench",

@@ -34,6 +34,7 @@ from mapgen.sim import bullet_damage, theater_values, wall_penetration
 from mapgen.sim.bullet_damage import HIT_GROUPS, _cells
 from mapgen.sim.bullet_hits import interp
 from mapgen.sim.hullfield import _GRAZE, CELL, UNKNOWN_MATERIAL, Walls, _extent, _heights
+from mapgen.sim.joined import longest_side
 
 # The share of a round's damage that a body leaves to the players behind it, measured: through the front or the back
 # (the mean of 60 rounds up the chest, 0 for the 37 that stop in the body: 0.13 for an AK-74, 0.12 for an M9), through a
@@ -225,7 +226,7 @@ def solid_on_line(grid: tuple[Any, ...], materials: Any, start: Any, end: Any, w
     nx, ny = _extent(floors)
     delta = end - start
     length = jnp.linalg.norm(delta)
-    cell, first, last = _crossed_cells(start[:2], delta[:2], origin[:2], max(nx, ny))
+    cell, first, last = _crossed_cells(start[:2], delta[:2], origin[:2], longest_side(floors, nx, ny))
     inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny) & (last > first)
     i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
     at = (i, j) if len(grid) == 3 else (grid[3], i, j)

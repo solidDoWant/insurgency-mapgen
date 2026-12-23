@@ -7,8 +7,8 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.hullfield import hull_sight
 from mapgen.sim.jaxmotor import LEAN_NONE, MotorState, lean_shot_offset, to_world
+from mapgen.sim.joined import hull_sight
 
 # Half the width of the box that the game sweeps from the eye to the leaned eye.
 BOX_HALF: Final = 12.0

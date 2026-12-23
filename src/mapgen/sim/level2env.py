@@ -106,6 +106,7 @@ from mapgen.sim.jaxstock import (
     stock_state,
     stock_tables,
 )
+from mapgen.sim.joined import whole
 from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import Pool
 from mapgen.sim.kit_items import MAX_CHOICES, Shop, live
@@ -119,6 +120,7 @@ from mapgen.sim.level0hook import (
     PICKUP_POINT,
     Level0Hook,
     latency_steps,
+    rooms_of,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import ORDER_LATENCY
@@ -141,6 +143,7 @@ from mapgen.sim.level2orders import CONTRACT_FIELDS, Orders, OrderTables, no_ord
 from mapgen.sim.level2reports import CHARGE_LIES, KitClasses, ticks_back
 from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, sim_cache_dir
+from mapgen.sim.mapshare import MapGroup, filled_up, join_maps, room
 from mapgen.sim.ordercontract import (
     GOAL_HOLD,
     GOAL_KINDS,
@@ -545,16 +548,18 @@ def area_centers(sim_map: SimMap) -> AreaCenters:
 
 
 def _center(where: AreaCenters, area: Any) -> Any:
+    ids = whole(where.ids, np.iinfo(np.int32).max)
     # A search in a loop costs the GPU several starts of a program for each of its 12 turns, in every tick.
-    i = jnp.clip(jnp.searchsorted(where.ids, area, method="scan_unrolled"), 0, where.ids.shape[0] - 1)
-    return jnp.where((where.ids[i] == area)[..., None], where.centers[i], jnp.nan)
+    i = jnp.clip(jnp.searchsorted(ids, area, method="scan_unrolled"), 0, ids.shape[0] - 1)
+    return jnp.where((ids[i] == area)[..., None], where.centers[i], jnp.nan)
 
 
 def _outside(where: AreaCenters, area: Any) -> Any:
     """The area a leave of each `area` (P ids) goes to: the nearest other area of the map, by centre; -1 for none."""
-    gap = jnp.linalg.norm(where.centers[None, :, :] - _center(where, area)[:, None, :], axis=-1)
-    gap = jnp.where(jnp.isnan(gap) | (where.ids[None, :] == area[:, None]), jnp.inf, gap)
-    return jnp.where(jnp.isfinite(gap).any(axis=1), where.ids[jnp.argmin(gap, axis=1)], -1)
+    ids = whole(where.ids, np.iinfo(np.int32).max)
+    gap = jnp.linalg.norm(whole(where.centers, jnp.nan)[None, :, :] - _center(where, area)[:, None, :], axis=-1)
+    gap = jnp.where(jnp.isnan(gap) | (ids[None, :] == area[:, None]), jnp.inf, gap)
+    return jnp.where(jnp.isfinite(gap).any(axis=1), ids[jnp.argmin(gap, axis=1)], -1)
 
 
 def watch_points(orders: Orders, where: AreaCenters, team: Orders | None = None) -> tuple[Any, Any]:
@@ -1103,6 +1108,33 @@ def _map_explosives(shared: _MapTables) -> ExplosiveTables:
     return shared.explosives
 
 
+def level2_rooms(sims: Sequence[SimMap], tables: Sequence[AttackTables], params: ScriptedParams) -> dict[str, int]:
+    """`rooms_of` with the longest axis of the scripted policies' tables of `sims`, but for the stages (`policy`),
+    and the longest list of places of the stock bots (`places`)."""
+    attack = [n for t in tables for n in (*t.waypoints.shape[1:], t.zone.shape[1])]
+    return {
+        **rooms_of(sims),
+        "ids": max(max(area.id for area in sim.areas) for sim in sims) + 1,
+        "policy": max(*attack, *(defend_tables(sim, params).holds.shape[1] for sim in sims)),
+        "places": max(stock_tables(sim).places() for sim in sims),
+    }
+
+
+def join_level2_maps(sims: Sequence[SimMap], config: Level2Config) -> MapGroup | None:
+    """Join the grids and the throw tables of `sims` (`mapgen.sim.mapshare.join_maps`), so that environments of `config`
+    on different ones of them can play in one loop, for as long as the result is held. None when there is nothing to
+    join: a single map, or one without a hull field."""
+    fields = [sim.hull_field for sim in sims]
+    held = [f for f in fields if f is not None]
+    if len(sims) < 2 or len(held) < len(fields):
+        return None
+    shared = [_map_tables(sim if config.jumping else without_jumps(sim), config) for sim in sims]
+    rooms = level2_rooms([s.played for s in shared], [s.tables for s in shared], config.scripted)
+    if not any(replace(config.stage.features.explosives, flash=config.stage.features.flash).enabled()):
+        return join_maps(held, rooms=rooms)
+    return join_maps(held, [_map_explosives(s) for s in shared], rooms)
+
+
 @on_sim_device
 class Level2Env:
     """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy.
@@ -1207,7 +1239,8 @@ class Level2Env:
         # A learned level 1 reads and commands the batch through its own environment (`mapgen.sim.level2lower`); None
         # with the scripted skills.
         self.level1: Level1Env | None = None
-        teams, targets, stock_targets = self._policies(len(agents))
+        self._hull_field = hull_field
+        teams, targets, stock_targets = self._policies(len(agents), hull_field)
         self.memory = Level2Memory(self._commanded(teams, len(agents)))
         if self.lower.level1 is None:
             self.policies = JaxPolicies(
@@ -1436,13 +1469,27 @@ class Level2Env:
             outside = np.asarray(_outside(self._centers, jnp.asarray(goals, jnp.int32)))
             # One row that no area points to while no order has a goal: the device cannot index an empty table.
             walks = [self._walk_to(int(goal)) for goal in goals] or [np.full(len(ids), np.inf)]
+            # Beside other maps these tables have one size, with room for every area as a goal.
+            field = self._hull_field
+            areas, size = room(field, "areas", len(ids)), room(field, "ids", len(row_of))
+            rows = room(field, "areas", len(walks))
             found = OrderTables(
-                row_of=jnp.asarray(row_of),
-                goal_of=jnp.asarray(goal_of),
-                walks=jnp.asarray(np.stack(walks), jnp.float32),
-                walkable=jnp.asarray([int(goal) in self._walkable for goal in goals] or [False]),
-                leaves=jnp.asarray([int(area) in self._walkable for area in outside] or [False]),
-                throwable=jnp.asarray(np.ones(len(ids), bool) if throwable is None else np.isin(ids, throwable)),
+                row_of=jnp.asarray(filled_up(size, row_of, -1, (0,))),
+                goal_of=jnp.asarray(filled_up(areas, goal_of, -1, (0,))),
+                walks=jnp.asarray(
+                    filled_up(areas, filled_up(rows, np.stack(walks), np.inf, (0,)), np.inf, (1,)), jnp.float32
+                ),
+                walkable=jnp.asarray(
+                    filled_up(rows, [int(goal) in self._walkable for goal in goals] or [False], False, (0,))
+                ),
+                leaves=jnp.asarray(
+                    filled_up(rows, [int(area) in self._walkable for area in outside] or [False], False, (0,))
+                ),
+                throwable=jnp.asarray(
+                    filled_up(
+                        areas, np.ones(len(ids), bool) if throwable is None else np.isin(ids, throwable), False, (0,)
+                    )
+                ),
             )
             self._shared.orders[key] = found
         return found
@@ -1703,7 +1750,7 @@ class Level2Env:
     def _commanded_teams(self) -> tuple[int, ...]:
         return (self.attack_team, *((self.defend_team,) if self._defenders_commanded else ()))
 
-    def _policies(self, agents: int) -> tuple[dict[int, JaxTeam], list[int], list[int]]:
+    def _policies(self, agents: int, hull_field: HullField | None) -> tuple[dict[int, JaxTeam], list[int], list[int]]:
         """The scripted policy of each team, the areas their walks go to, and those that only stock bots go to."""
         sim, config = self.sim_map, self.config
         attack = self.tables
@@ -1723,6 +1770,10 @@ class Level2Env:
         )
         self._walkable = frozenset(np.unique(named[named >= 0]).tolist())
         self._goals = self._walkable & self._area_index.keys()
+        if size := room(hull_field, "policy", 0):
+            # The state has the waypoints of a bot's route, so beside other maps the tables have one size.
+            attack = attack.padded(functools.partial(filled_up, size))
+            defend = defend.padded(functools.partial(filled_up, size))
         width = attack.waypoints.shape[2]
 
         def attack_init(players: int) -> CommandedState:
@@ -1756,9 +1807,11 @@ class Level2Env:
         stock_targets: list[int] = []
         if self.config.stock_defenders:
             stock = stock_tables(sim, self._throw_matrix)
-            scripted = JaxTeam(stock_defenders(stock), stock_state, stock_params(self.config.stock_settings))
             # Without a walk to it a bot stands where it is and keeps the goal it cannot reach.
             stock_targets = named_areas(stock)
+            if places := room(hull_field, "places", 0):
+                stock = stock.filled_up(places, room(hull_field, "areas", len(sim.areas)))
+            scripted = JaxTeam(stock_defenders(stock), stock_state, stock_params(self.config.stock_settings))
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
         if self.lower.level1 is not None:
             # The learned level 1 walks to every area.
@@ -2249,6 +2302,7 @@ __all__ = [
     "StepReward",
     "area_centers",
     "contract_goals_of",
+    "join_level2_maps",
     "no_orders",
     "observe",
     "order_fields",
