@@ -129,6 +129,13 @@ def test_the_spread_factor_is_an_engine_value_of_one() -> None:
     assert row["value"].startswith("1.")
 
 
+@pytest.mark.parametrize("source", ["engine", "measured"])
+def test_a_row_from_the_game_without_a_test_is_refused(source: str) -> None:
+    assert "names no engine_check" in ledger.problems([_row(source=source)], ROOT)[0]
+    check = "tests/sim/test_ladder_values.py::test_crouch_eye_height_is_the_measured_one"
+    assert ledger.problems([_row(source=source, engine_check=check)], ROOT) == []
+
+
 def test_a_shared_rule_names_a_guard_case() -> None:
     shared = {"used_by": ["level0", "level1"]}
     assert ledger.problems([_row(**shared, parity_case="drop_damage")], ROOT) == []
@@ -153,7 +160,7 @@ def test_a_rule_no_level_plays_may_say_it_is_not_modelled() -> None:
     assert ledger.problems([_row(**shared, **open_row)], ROOT) == []
     assert "reason" in ledger.problems([_row(**shared, **{**open_row, "value": " "})], ROOT)[0]
     # A rule some level plays needs a case, whatever the row says.
-    played = ledger.problems([_row(**shared, source="engine")], ROOT)
+    played = ledger.problems([_row(**shared, source="theater")], ROOT)
     assert len(played) == 1
     assert "nothing implements" in played[0]
     implemented = ledger.problems([_row(**shared, source="not_modelled", owner="#50: signed as later")], ROOT)

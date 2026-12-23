@@ -447,6 +447,8 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
             if level not in LEVELS & set(row["used_by"])
         ]
         found += _check_problems(rid, row["engine_check"], root)
+        if row["source"] in ("engine", "measured") and row["engine_check"] == "none":
+            found.append(f"{rid}: a {row['source']} row names no engine_check: name a test that uses game data")
         case = row["parity_case"]
         if shared(row) and case == "none":
             found.append(f"{rid}: played by {sorted(LEVELS & set(row['used_by']))} and has no parity_case")
