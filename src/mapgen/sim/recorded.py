@@ -51,7 +51,7 @@ NOT_APPLIED: Final = (
 )
 
 
-# Cvars of `server_settings.GAME_FIELDS` that the recordings don't hold: a comparison plays the game's default and says so.
+# Of `server_settings.GAME_FIELDS`, what recordings don't hold: a comparison plays the game's default and says so.
 NOT_RECORDED: Final = ("mp_spawnprotectontime",)
 
 
