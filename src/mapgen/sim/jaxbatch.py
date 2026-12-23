@@ -299,6 +299,23 @@ def _drop_old_tables() -> None:
         _map_tables.pop(id(_map_tables_owner.pop(0)), None)
 
 
+def walk_units(first: Any, target: Any, distance: Any) -> np.ndarray[Any, Any]:
+    """How many units each walk of the table `first` (T x N: the first edge from each area, -1 at the end or with no
+    walk) is long, from the edges' end areas and lengths. Two bytes an entry; a longer walk counts as the most they
+    hold."""
+    most, areas = np.iinfo(np.uint16).max, np.arange(first.shape[1])
+    # One more edge for the areas with none.
+    target, distance = np.append(target, 0), np.append(distance, 0.0)
+    units = np.zeros(first.shape, np.uint16)
+    for row, edges in enumerate(first):
+        end, length = np.where(edges >= 0, target[edges], areas), distance[np.where(edges >= 0, edges, -1)]
+        # Every pass doubles the edges each length holds.
+        while (end[end] != end).any():
+            length, end = length + length[end], end[end]
+        units[row] = np.minimum(length, most)
+    return units
+
+
 def shared_table(sim_map: SimMap, key: Hashable, build: Callable[[], Any]) -> Any:
     """The device value of `build()` for `sim_map` under `key`, built and uploaded on the first call for
     the map and shared by the later ones. A call for a map not held drops the tables of the least recently
@@ -4868,6 +4885,16 @@ class JaxPolicies:
         )
         batch.use_walks(first)
         self._hops = hops
+        # How long each walk to a target is, which only the stock bots ask for.
+        self._walk_units: Any = (
+            shared_table(
+                batch.sim_map,
+                ("walk_units", self.targets, self._human_targets, self._by_class, targets, batch.size(len(g.ids))),
+                lambda: walk_units(np.asarray(first)[: hops.shape[0]], g.target, g.distance),
+            )
+            if stock_teams
+            else None
+        )
         self._objective_hops = objective_hops
         self._objective_ends = ends
         self._stage_rows = stage_rows
@@ -4998,6 +5025,13 @@ class JaxPolicies:
             f"{_STOCK}shot_target": jnp.where(fired, core["fired_at"], own[f"{_STOCK}shot_target"]),
         }
 
+    def _path_left(self, core: State) -> Any:
+        """The units of walk from each agent's area to the end of its walk, NaN without a walk to a target."""
+        walk = core["walk"]
+        known = (walk >= 0) & (walk < self._objective_row)
+        units = self._walk_units[jnp.where(known, walk, 0), core["area_index"]]
+        return jnp.where(known, units.astype(jnp.float32), jnp.nan)
+
     def _stock_facts(  # noqa: PLR0917 - the pieces of one tick
         self, batch: JaxBatch, core: State, own: State, mates: Any, team: int, tick: Any
     ) -> StockFacts | None:
@@ -5031,6 +5065,7 @@ class JaxPolicies:
             flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,
             halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
             kit_class=core.get("kit_class", never)[players],
+            path_left=self._path_left(core)[players],
             gun_suppresses=self._gun_suppresses[core["gun_row"]] if "gun_row" in core else self._gun_suppresses,
             gun_attacks=self._gun_attacks[core["gun_row"]] if "gun_row" in core else self._gun_attacks,
             view=core["view"][players] if "view" in core else None,

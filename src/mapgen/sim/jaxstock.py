@@ -80,13 +80,22 @@ from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
 from mapgen.sim.stepperception import LOOK_STEPS, STEP_EVERY, told_steps
 
-# A stock bot sprints while the end of its path is farther than this in a straight line
-# (`CINSBotActionCheckpoint::ShouldHurry`, a static read of the server library). A bot that investigates also sprints
-# while more than 1440 units of path are left, which is nearly the same rule. A bot that retakes the point and a bot
-# that chases an enemy have their own distances; the chase's is one of path in the game.
+# When a stock bot begins to sprint, and when it stops (static reads of the server library). It begins while the end of
+# its path is farther than `HURRY_OVER` in a straight line (`CINSBotActionCheckpoint::ShouldHurry`). A bot that
+# investigates begins with more than `HURRY_PATH` units of path left, and never with less than `CALM_PATH`
+# (`CINSBotInvestigate::ShouldHurry`). A bot that retakes the point begins at any distance until it sees its hiding
+# spot (`CINSBotCaptureCP::ShouldHurry`). A sprint goes on when these rules no longer ask for it, because
+# `CINSBotBody::UpdatePosture` sets no other posture then. It ends with an attack, a reload, the crouch at a hiding spot
+# and the start of a walk that is a movement request: to a place to investigate, a spot of the point or a lost enemy.
+# Such a walk also sets the run again now and then on its way (`CINSBotLocomotion::AdjustPosture`), which a bot that
+# still asks for the sprint ignores; the walk to a guard's place never does.
 HURRY_OVER: Final = 1400.0
-HURRY_RETAKE: Final = 1500.0
-HURRY_CHASE: Final = 2600.0
+HURRY_PATH: Final = 1440.0
+CALM_PATH: Final = 180.0
+# Seconds from one such moment to the next. The path is followed every 4th tick (`ins_bot_path_update_interval` 0.05).
+# The moment comes when a timer of 33 ticks ends on such a tick; else the timer starts again with 65 ticks. So it takes
+# 33 + 3 x 65 ticks of 1/64 s.
+RUN_AGAIN: Final = 228.0 / 64.0
 # Units (x-y) from the objective within which a stock bot follows an attacker or a sound.
 REACH: Final = 4000.0
 # Seconds without news after which a bot forgets an enemy.
@@ -545,6 +554,7 @@ class StockState(NamedTuple):
     arousal: Any  # how excited it is, from 0
     aroused_at: Any  # when that changes next
     fired_at: Any  # when it last fired
+    sprints: Any  # bool: it goes on sprinting until something ends that
 
 
 def stock_state(players: int, agents: int | None = None) -> StockState:
@@ -610,6 +620,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         arousal=jnp.zeros(players, jnp.float32),
         aroused_at=jnp.full(players, -jnp.inf, jnp.float32),
         fired_at=jnp.full(players, -jnp.inf, jnp.float32),
+        sprints=jnp.zeros(players, jnp.bool_),
     )
 
 
@@ -1624,6 +1635,35 @@ def _stand_flashed(
     return orders, new
 
 
+def _sprints(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables,
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    mode: Any,
+    area: Any,
+    *,
+    stops: Any,
+) -> Any:
+    """Which bots sprint on their way to `area` (P, -1 for none). `stops` (P): an attack, a reload or the crouch at a
+    hiding spot ends the sprint now."""
+    goal, at = _row(tables, area), obs.positions[obs.players]
+    far = jnp.linalg.norm(tables.centers[goal] - at, axis=1) > HURRY_OVER
+    same = (area == state.area) & (mode == state.mode)
+    if facts.path_left is not None:
+        # The path is that of the last decision's goal.
+        known = (mode == LOOK) & same & ~jnp.isnan(facts.path_left)
+        looks = (facts.path_left > HURRY_PATH) | (far & (facts.path_left >= CALM_PATH))
+        far = jnp.where(known, looks, far)
+    here = _row(tables, obs.nav_area)
+    asks = (area >= 0) & (far | ((mode == RETAKE) & ~_bit(tables.sees, here, goal)))
+    requested = (area >= 0) & ((mode == LOOK) | (mode == RETAKE) | (mode == COMBAT))
+    # Each bot's own phase of the timer: the golden ratio spreads them.
+    last, now = (jnp.floor(t / RUN_AGAIN + obs.players * 0.618034) for t in (state.time, obs.time))
+    ends = requested & (~same | (now > last))
+    return (asks | (state.sprints & ~ends)) & ~stops
+
+
 @stock_bot_policy
 def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     tables: StockTables, obs: TeamObservations, state: StockState, params: StockParams, key: jax.Array
@@ -1799,18 +1839,20 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         throws = live & (now < nades.throw_at + THROW_SECONDS)
         stands, fires, target = stands | throws, fires & ~throws, jnp.where(throws, -1, target)
     reload, cover, until = scripted_reload(obs, share=0.0), state.cover, state.cover_until
-    hurry = jnp.where(
-        sees, jnp.inf, jnp.select([mode == RETAKE, mode == COMBAT], [HURRY_RETAKE, HURRY_CHASE], HURRY_OVER)
-    )
+    stops = (sees & aware) | (settled & (mode != GUARD))
+    if reload is not None:
+        stops |= obs.reloading
+    sprints = _sprints(tables, obs, facts, state, mode, area, stops=stops)
     away = jnp.zeros(count, jnp.bool_)
     if reload is not None:
         cover, until, now_reloads = _take_cover(tables, obs, state, fights, know.where[jnp.arange(count), threat])
         away = until > -jnp.inf
         # A bot on its way to cover runs all the way, and one without cover stands. In a retreat only it decides about
         # the reload.
-        area, hurry = jnp.where(away, cover, area), jnp.where(away & (cover >= 0), 0.0, hurry)
+        area, sprints = jnp.where(away, cover, area), jnp.where(away, cover >= 0, sprints)
         stands = jnp.where(away, (cover < 0) | busy, stands)
         reload = jnp.where(away, now_reloads, reload)
+        sprints &= ~reload
     # A bot that fires at a lost enemy's place stands still, and fires on there when an enemy shows up for a moment. A
     # throw, the way to cover and the run from a grenade come first.
     suppress_at, swing, lost_enemy = _suppress(
@@ -1823,7 +1865,10 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     target, error = jnp.where(suppresses, -1, target), jnp.where(suppresses[:, None], swing, error)
     # It runs all the way and does nothing else. After that it goes on with its task, at the place of that task.
     task_area = area
-    area, hurry = jnp.where(flees, flee_to, area), jnp.where(flees, 0.0, hurry)
+    area, sprints = jnp.where(flees, flee_to, area), sprints | flees
+    # A dead bot keeps its posture. One that sees an enemy does not sprint, but the way to cover or from a grenade does.
+    sprints = jnp.where(live, sprints, state.sprints)
+    hurry = jnp.where(sprints & (~sees | away | flees), 0.0, jnp.inf)
     fires, target = fires & ~flees, jnp.where(flees, -1, target)
     reload = None if reload is None else reload & ~flees
     halt = obs.nav_area if facts.halt is None else facts.halt
@@ -1869,6 +1914,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         arousal=arousal,
         aroused_at=aroused_at,
         fired_at=jnp.where(fires | suppresses, now, state.fired_at),
+        sprints=sprints,
         look_after=look_after,
         health=facts.health,
         was_alive=obs.alive,

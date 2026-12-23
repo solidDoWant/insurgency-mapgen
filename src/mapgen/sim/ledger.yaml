@@ -96,11 +96,11 @@ rows:
     used_by: [level2]
     owner: "#3916"
   - id: move.stock_hurry
-    rule: A stock bot sprints while its goal is far, and runs the rest. It does not fire while it sprints.
+    rule: A stock bot that began to sprint goes on until something else sets its posture. It does not fire while it sprints.
     source: engine
-    value: "It hurries while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`). A bot that investigates also hurries with more than 1440 units of path left; the simulator plays 1400 in a straight line for both. A bot that retakes the point hurries beyond 1500, and one that chases an enemy beyond 2600 units of path (the simulator: in a straight line). A retreat always hurries, but no simulated bot retreats. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
-    implemented_at: [mapgen.sim.jaxstock.HURRY_OVER]
-    engine_check: tests/sim/test_jax_stock.py::test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest
+    value: "It begins while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`); a chase has no distance of its own (`CINSBotPursue::ShouldHurry`). A bot that investigates begins with more than 1440 units of path left, never with less than 180. A bot that retakes the point begins at any distance until it sees its hiding spot; the simulator asks whether the two areas see each other. `CINSBotBody::UpdatePosture` asks every 0.5 s (the simulator: at each decision) and sets nothing when the answer is no, so the sprint goes on, also after a death. It ends with an attack, a reload, the crouch at a hiding spot, and the start of a walk to a place to investigate, a spot of the point or a lost enemy. On such a walk `CINSBotLocomotion::AdjustPosture` sets the run again every 228 ticks (3.56 s) unless the bot still asks for the sprint. This time follows from the two timers that `UpdateMovement` and `Approach` share. A guard's walk is no such walk. Not built: a climb or a jump over a gap also ends a sprint, and an excited bot walks crouched to a place to investigate. A retreat always hurries. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
+    implemented_at: [mapgen.sim.jaxstock._sprints]
+    engine_check: tests/sim/test_jax_stock.py::test_a_sprint_goes_on_until_something_ends_it
     parity_case: none
     used_by: [level2]
     owner: "#4381"

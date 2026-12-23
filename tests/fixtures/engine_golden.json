@@ -5884,6 +5884,28 @@
       "note": "gearDefinition_t::ComputeDamageModification and CTheaterPlayerSettings::ComputeDamageModification are called only from CINSPlayer::TraceAttack (0x69ac60, 0x69ae10), the trace path of bullets. CINSRules::RadiusDamage (0x231060) deals blast damage through CBaseEntity::TakeDamage (0x2316c8), which does not pass through the hit-group factors. The game multiplies blast damage by the explosive_damage_frac of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there and armour changes nothing. The stock checkpoint theater sets it, through default_gear_test: light armour 0.75, heavy armour 0.5."
     },
     {
+      "name": "move.stock_hurry",
+      "expected": {
+        "straight": 1400.0,
+        "investigate_path": 1440.0,
+        "investigate_calm": 180.0,
+        "run_again_ticks": 228
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x7269c0",
+        "0x713410",
+        "0x702d00",
+        "0x71a230",
+        "0x747820",
+        "0x74dd5c",
+        "0x74f7b0",
+        "0x74fdf9",
+        "0x7507e2"
+      ],
+      "note": "The ShouldHurry of the checkpoint action, of Investigate, CaptureCP and Pursue. CINSBotBody::UpdatePosture sets posture 13 for 0.6 s at priority 4 on YES and nothing else; an expired posture stays. UpdateMovement sets 12 when it starts a movement request. Approach calls AdjustPosture, which sets 12 at priority 3 for a request, when the timer at 0x4968 is over, and sets it to 0.5 s; UpdateMovement sets the same timer to 1 s when it finds it over, after it has followed the path, which it does every 0.05 s. At 64 ticks a second that is 33 ticks and then 65 until the end falls on every 4th tick: 33 + 3 x 65."
+    },
+    {
       "name": "melee.swing_sweep_seconds",
       "expected": [
         0.1,

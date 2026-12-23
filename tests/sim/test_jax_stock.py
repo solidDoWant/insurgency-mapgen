@@ -39,8 +39,10 @@ from mapgen.sim.jaxbatch import (
     agent_squared_distances,
     clear_loop_cache,
     loop_traces,
+    walk_units,
 )
 from mapgen.sim.jaxstock import (
+    CALM_PATH,
     CHASE_AFTER,
     COMBAT,
     FIT_PARAMETERS,
@@ -51,9 +53,8 @@ from mapgen.sim.jaxstock import (
     HOLD_LEAVES,
     HOLD_SLOT,
     HUNT_FROM,
-    HURRY_CHASE,
     HURRY_OVER,
-    HURRY_RETAKE,
+    HURRY_PATH,
     IDLE,
     IDLE_SLOT,
     LEAVE_GUARD,
@@ -62,6 +63,7 @@ from mapgen.sim.jaxstock import (
     POSTURES,
     REACH,
     RETAKE,
+    RUN_AGAIN,
     STOCK_CVARS,
     STOCK_SETTINGS,
     VOICE_SECONDS,
@@ -188,6 +190,7 @@ class _Bots:
         crouched: tuple[int, ...] = (),
         attacks: str | None = None,
         respawned: tuple[int, ...] = (),
+        path_left: float | None = None,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -224,6 +227,7 @@ class _Bots:
             halt=None if halt is None else jnp.full(3, halt, jnp.int32),
             view=None if view is None else jnp.tile(jnp.asarray(view, jnp.float32), (3, 1)),
             aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
+            path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
         )
         obs = TeamObservations(
@@ -1690,7 +1694,7 @@ def _long_map() -> SimMap:
     )
 
 
-def test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest() -> None:
+def test_a_stock_bot_sprints_on_past_1400_units_until_its_walk_sets_the_run_again() -> None:
     # An attacker in the zone calls the bot there.
     agents = [AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((1,),))]
     policies = stock_policies(_long_map(), attackers=ATTACK, defenders=DEFEND)
@@ -1700,25 +1704,113 @@ def test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest
         batch.step()
         places.append(float(np.asarray(batch.positions)[0, 1, 0]))
     speeds, left = np.diff(places) / TICK, 2500.0 - np.asarray(places[:-1])
-    # The first decisions and the step across the limit are neither.
-    far, near = left[5:] > 1400.0 + 30.0, (left[5:] < 1400.0) & (left[5:] > 30.0)
-    assert far.sum() > 20
-    assert near.sum() > 50
-    np.testing.assert_allclose(speeds[5:][far], SPRINT_SPEED, rtol=1e-3)
-    np.testing.assert_allclose(speeds[5:][near], RUN_SPEED, rtol=1e-3)
+    # The first decisions and the step across the change are neither.
+    times = np.arange(1, 150) * TICK
+    asks = left > HURRY_PATH
+    ends = next(t for k in range(1, 20) if (t := (k - 0.618034) * RUN_AGAIN) > times[asks][-1] + 0.5)
+    fast, slow = (times > 0.6) & (times < ends - 0.2), (times > ends + 0.6) & (left > 30.0)
+    assert (fast & ~asks).sum() > 3
+    assert slow.sum() > 10
+    np.testing.assert_allclose(speeds[fast], SPRINT_SPEED, rtol=1e-3)
+    np.testing.assert_allclose(speeds[slow], RUN_SPEED, rtol=1e-3)
 
 
-def test_a_stock_bot_sprints_from_the_distance_of_its_task_and_never_in_sight_of_an_attacker() -> None:
+# Two times with no moment between them at which a walk sets the run again, for any of the three bots.
+def _calm_pair() -> tuple[float, float]:
+    def slot(t: float) -> list[int]:
+        return [int(np.floor(t / RUN_AGAIN + p * 0.618034)) for p in DEFENDERS]
+
+    return next((t, t + 0.3) for k in range(500) if slot((t := QUIET + k / 10) - 0.05) == slot(t + 0.35))
+
+
+def _on_the_way(mode: int, area: int, *, sprints: bool, nav: int = 2, **facts: Any) -> tuple[bool, bool]:
+    """Whether the first bot, on its way to `area`, sprints at the next decision, and whether it keeps the sprint."""
+    before, now = _calm_pair()
+    now = facts.pop("now", now)
+    bots = _Bots(_hold_map(zone=(1, 5), hidden=facts.pop("hidden", None)), nav=(nav, 3, 4))
+    bots.call(before, counterattack=facts.get("counterattack", False))
+    bots.state = bots.state._replace(
+        mode=jnp.full(3, mode, jnp.int32), area=jnp.full(3, area, jnp.int32), sprints=jnp.full(3, sprints)
+    )
+    orders = bots.call(now, **facts)
+    return float(orders.hurry_over[0]) == 0.0, bool(bots.state.sprints[0])
+
+
+def test_a_sprint_goes_on_until_something_ends_it() -> None:
+    assert CENTRES[2] - CENTRES[1] < HURRY_OVER
+    # Nothing asks for a sprint 1000 units from the goal: each task only goes on with one.
+    for mode in (GUARD, LOOK):
+        assert _on_the_way(mode, 1, sprints=True) == (True, True)
+        assert _on_the_way(mode, 1, sprints=False) == (False, False)
+    # An enemy it recognises, and a reload.
+    seen: dict[str, Any] = {"attacker": 4, "seen_by": (0,), "open_line": True, "ahead": True}
+    assert _on_the_way(GUARD, 1, sprints=True, **seen)[0] is False
+    assert _on_the_way(GUARD, 1, sprints=True, rounds=20.0, reloading=True) == (False, False)
+    # The crouch at a hiding spot of the point, but not a guard's place.
+    assert _on_the_way(RETAKE, 2, sprints=True, counterattack=True) == (False, False)
+    assert _on_the_way(GUARD, 2, sprints=True)[1] is True
+
+
+def test_a_walk_to_a_place_to_look_at_sets_the_run_again_and_a_guards_walk_does_not() -> None:
+    before, _ = _calm_pair()
+    later = before + RUN_AGAIN
+    assert _on_the_way(LOOK, 1, sprints=True, now=later) == (False, False)
+    assert _on_the_way(GUARD, 1, sprints=True, now=later) == (True, True)
+    # A new walk begins with a run.
     bots = _Bots(_hold_map())
-    orders = bots.call(QUIET, seen_by=(2,))
-    assert orders.hurry_over.tolist() == [HURRY_OVER, HURRY_OVER, np.inf]
-    orders = bots.call(QUIET + CHASE_AFTER + 0.1)
-    assert bots.mode[2] == COMBAT
-    assert float(orders.hurry_over[2]) == HURRY_CHASE
-    bots = _Bots(_hold_map())
-    orders = bots.call(QUIET, counterattack=True)
+    bots.state = bots.state._replace(sprints=jnp.ones(3, jnp.bool_))
+    bots.call(QUIET, counterattack=True)
     assert bots.mode == [RETAKE] * 3
-    assert orders.hurry_over.tolist() == [HURRY_RETAKE] * 3
+    assert [bool(s) for s in bots.state.sprints] == [False, True, True]
+
+
+def test_a_bot_that_investigates_begins_to_sprint_by_the_length_of_its_path() -> None:
+    for path, sprints in ((HURRY_PATH + 1, True), (HURRY_PATH - 1, False)):
+        assert _on_the_way(LOOK, 1, sprints=False, path_left=path) == (sprints, sprints)
+        # A guard goes by the straight line alone.
+        assert _on_the_way(GUARD, 1, sprints=False, path_left=path) == (False, False)
+    # 2000 units in a straight line are enough, unless the path says that it is there.
+    assert _on_the_way(LOOK, 1, sprints=False, nav=3, path_left=CALM_PATH + 1) == (True, True)
+    assert _on_the_way(LOOK, 1, sprints=False, nav=3, path_left=CALM_PATH - 1) == (False, False)
+
+
+def test_a_bot_that_retakes_the_point_sprints_until_it_sees_its_hiding_spot() -> None:
+    assert _on_the_way(RETAKE, 1, sprints=False, counterattack=True) == (False, False)
+    assert _on_the_way(RETAKE, 1, sprints=False, counterattack=True, hidden=(1, 2)) == (True, True)
+
+
+def test_a_bot_that_chases_an_enemy_sprints_from_1400_units() -> None:
+    for nav, sprints in ((2, False), (3, True)):
+        bots = _Bots(_hold_map(), nav=(nav, 3, 4))
+        bots.call(QUIET, attacker=1, seen_by=(0,))
+        orders = bots.call(QUIET + CHASE_AFTER + 0.1, attacker=1)
+        assert bots.mode[0] == COMBAT
+        assert int(orders.move_area[0]) == 1
+        assert (float(orders.hurry_over[0]) == 0.0) is sprints
+
+
+def test_a_bot_that_sees_an_attacker_does_not_sprint() -> None:
+    orders = _Bots(_hold_map()).call(QUIET, seen_by=(2,))
+    assert float(orders.hurry_over[2]) == np.inf
+
+
+def test_the_sprint_goes_by_the_numbers_read_from_the_server_library() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    (read,) = (r["expected"] for r in golden["static_reads"] if r["name"] == "move.stock_hurry")
+    assert read == {
+        "straight": HURRY_OVER,
+        "investigate_path": HURRY_PATH,
+        "investigate_calm": CALM_PATH,
+        "run_again_ticks": RUN_AGAIN * 64,
+    }
+
+
+def test_the_walk_table_gives_the_length_of_each_walk() -> None:
+    # Edges 0: 1 -> 0, 1: 2 -> 1, 2: 3 -> 2, 3: 0 -> 1. Area 4 has no walk.
+    first = np.array([[-1, 0, 1, 2, -1], [3, -1, 1, 2, -1]])
+    target, distance = np.array([0, 1, 2, 1]), np.array([10.0, 20.0, 30.0, 40.0])
+    assert walk_units(first, target, distance).tolist() == [[0, 10, 30, 60, 0], [40, 0, 20, 50, 0]]
+    assert walk_units(np.full((1, 2), -1), np.array([], int), np.array([])).tolist() == [[0, 0]]
 
 
 def _rocket_run(
