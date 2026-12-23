@@ -126,9 +126,12 @@ def test_one_dropped_by_a_thrower_who_dies_with_it_armed(kit: DrawnKit, seconds:
     assert (_until(batch, GONE_OFF) + 1) * TICK == pytest.approx(seconds, abs=2 * TICK)
 
 
-@pytest.mark.parametrize(("contact", "share"), [(True, 1.0 - BODY_SHARE), (False, 0.0)])
+_EYE_ALONE: Final = 1.0 - BODY_SHARE  # the eye without the body
+
+
+@pytest.mark.parametrize(("contact", "share"), [(True, _EYE_ALONE), (False, 0.0)])
 def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contact: bool, share: float) -> None:
-    assert IMPACT_FRAG_PENETRATION == READ["penetration_radius"]
+    assert READ["penetration_radius"] == IMPACT_FRAG_PENETRATION
     batch = _throw(M26)
     batch.step()
     hook = batch.hooks[2]
