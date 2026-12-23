@@ -13,7 +13,7 @@
 # A stage run with MEMORY_GATE_NOWAIT=1 starts at once, whatever runs, and its plan counts against the budget
 # of the stages that start after it: on a pull request the stages every run has (`unit`, `lint`, `docs`) start
 # together, and the split stages wait for the memory they leave.
-# The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the waiting stage
+# The stage named by MEMORY_GATE_FIRST (`unit`) goes before all others; then the waiting stage
 # with the most expected MiB x seconds goes first (expected_seconds below): a simulation of the
 # stages' plans and run times gave a shorter run with this order than with the biggest or the longest
 # stage first. Then the bigger one; ties go to the label that sorts first. A smaller stage
@@ -377,8 +377,9 @@ part_is_over() {
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
 stale=${MEMORY_GATE_STALE:-60}
 poll=${MEMORY_GATE_POLL:-2}
-# A stage named here goes before the others (a pull request run sets it to `unit`, the one that always runs).
-first=${MEMORY_GATE_FIRST:-}
+# The stage that goes before the others. `unit`: on a pull request it always runs, and in a quick run it is the longest
+# stage that has to wait for memory, so the run ends with it.
+first=${MEMORY_GATE_FIRST:-unit}
 limit=${MEMORY_POD_LIMIT_MIB:-8192}
 max=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null || true)
 if [ -n "$max" ] && [ "$max" -gt 0 ] 2>/dev/null && [ "$((max / 1048576))" -lt "$limit" ]; then

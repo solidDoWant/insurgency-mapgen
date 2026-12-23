@@ -3,7 +3,8 @@
     python3 -m tests.ci.quick_plan
 
 It plays the stages of a quick run through the rule of scripts/ci/memory-gate.sh: a stage starts when its planned
-memory fits beside the running ones, and of the waiting ones the largest MiB x seconds goes first. The simulator groups
+memory fits beside the running ones, and of the waiting ones `unit` goes first, then the largest MiB x seconds. The
+stages of stage_seconds.json ask SETTLE_SECONDS after the simulator groups. The simulator groups
 take the recorded times of their files (tests/ci/file_seconds.json), the other stages those of
 tests/ci/stage_seconds.json. `make refresh-stage-tables` takes both from the last runs.
 Stages that the gate does not queue (`docs`, `scripts`, `chart`, `trace-package`) end before these.
@@ -21,6 +22,9 @@ POD_MIB = 8192 * 80 // 100
 # From the start of the pod to the start of the stages (61 s on 2026-12-23): the VM, the clone, the CI image, the Python
 # environment.
 START_SECONDS = 90
+FIRST = "unit"
+# MEMORY_GATE_SETTLE of the stages beside the simulator groups in ci.yaml.
+SETTLE_SECONDS = 30
 # The stages beside the simulator groups that wait at the gate: the longest time of each in the last runs, without that
 # wait.
 STAGE_FILE = "tests/ci/stage_seconds.json"
@@ -42,18 +46,21 @@ def gate_seconds(stage: str, root: Path = sg.ROOT) -> float:
     return float(_gate_row("expected_seconds", stage, root))
 
 
-def play(stages: dict[str, tuple[int, float]], budget: int = POD_MIB) -> float:
-    """When the last of these stages (name: MiB, seconds) ends."""
-    waiting = sorted(stages, key=lambda s: (-stages[s][0] * stages[s][1], -stages[s][0], s))
+def play(stages: dict[str, tuple[int, float]], budget: int = POD_MIB, late: frozenset[str] = frozenset()) -> float:
+    """When the last of these stages (name: MiB, seconds) ends. The stages of `late` ask SETTLE_SECONDS late."""
+    waiting = sorted(stages, key=lambda s: (s != FIRST, -stages[s][0] * stages[s][1], -stages[s][0], s))
     running: list[tuple[float, int]] = []
     now = 0.0
     while waiting or running:
         for name in list(waiting):
             mib, seconds = stages[name]
+            if name in late and now < SETTLE_SECONDS:
+                continue
             if not running or sum(m for _, m in running) + mib <= budget:
                 running.append((now + seconds, mib))
                 waiting.remove(name)
-        now = min(running)[0]
+        asks = [SETTLE_SECONDS] if now < SETTLE_SECONDS and late & set(waiting) else []
+        now = min([end for end, _ in running] + asks)
         running = [r for r in running if r[0] > now]
     return now
 
@@ -79,7 +86,8 @@ def daily_stages(names: list[str], root: Path = sg.ROOT) -> dict[str, tuple[int,
 
 
 def planned_seconds(root: Path = sg.ROOT) -> float:
-    return START_SECONDS + play(quick_stages(root))
+    late = frozenset(json.loads((root / STAGE_FILE).read_text()))
+    return START_SECONDS + play(quick_stages(root), late=late)
 
 
 if __name__ == "__main__":
