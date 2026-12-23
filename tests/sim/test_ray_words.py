@@ -141,6 +141,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": "view",
     "sim/jaxbatch.py JaxPolicies._shine _vis": "view",
     "sim/jaxbatch.py JaxPolicies._stock_facts _vis": "view",
+    "sim/jaxbatch.py JaxPolicies._view_walled _sight_grid": "view",
     "sim/jaxdrops.py finds_own hand_reaches": "thing",
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
     "sim/jaxdrops.py play_tick items_in_sight": "thing",
