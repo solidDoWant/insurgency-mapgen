@@ -122,6 +122,8 @@ def _lie(env: Level1Env, rng: np.random.Generator) -> None:
             # At an agent's feet (its own drop), near it, or far off.
             step = rng.choice([0.0, 40.0, 100.0, 300.0]) * rng.choice([-1.0, 1.0], 2)
             leaves["kind"][r, n] = kind
+            # Off the exact diagonals: an item on the edge of the field of view is seen in 32 bits and not in 64.
+            step = step + rng.uniform(-0.3, 0.3, 2) * (step != 0.0)
             leaves["pos"][r, n] = positions[r, who] + np.array([*step, 0.0])
             leaves["area"][r, n] = areas[r, who]
             leaves["gun"][r, n] = rng.integers(3)

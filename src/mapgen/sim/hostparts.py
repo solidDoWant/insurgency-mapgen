@@ -87,13 +87,14 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             reads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
                 "joined.host_table",
-                "level1env.Level1Env._hold_pickups",
                 "level1env.Level1Env._switch_lights",
                 "level1env.Level1Env.set_action",
             ),
             uploads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
                 "jaxmotor.idle_intents",
+                "level1env.Level1Env._feed_items",
+                "level1env.Level1Env._hold_pickups",
             ),
         ),
         HostPart(
@@ -109,11 +110,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
         ),
         HostPart(
             "what a bot makes out in smoke, dark and flash",
-            reads=(
-                "level1env.Level1Env._clear_of_smoke_and_flash",
-                "weaponlights.own_fields",
-            ),
-            uploads=("level1env.Level1Env._clear_of_smoke_and_flash",),
+            reads=("weaponlights.own_fields",),
         ),
         HostPart(
             "the rest of what a bot reads",
@@ -122,7 +119,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1concentration._Watch.before",
                 "level1env.Level1Env._area_offset",
                 "level1env.Level1Env._heads_reading",
-                "level1env.Level1Env._item_catalogue",
                 "level1env.Level1Env._reaches",
                 "level1env.Level1Env._resolve_slots",
                 "level1env.Level1Env.knowledge",
@@ -142,6 +138,8 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env._fire_reading",
                 "level1env.Level1Env._grenade_reading",
                 "level1env.Level1Env._hear",
+                "level1env.Level1Env._item_map",
+                "level1env.Level1Env._item_reading",
                 "level1env.Level1Env._notice",
                 "level1env.Level1Env._recall_seats",
                 "level1env.Level1Env._recall_tables",
@@ -154,6 +152,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env.observation",
                 "level1env.Level1Env.spare_loads",
                 "level1env.observe",
+                "level1items.catalogue",
                 "level1learned.critic_input",
                 "level1learned.flat_input",
                 "level1learned.order_input",
@@ -214,9 +213,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             reads=(
                 "jaxexplosives.JaxExplosives.throw_reach",
                 "joined.host_table",
-                "level1env.Level1Env._hold_pickups",
                 "level1env.Level1Env._switch_lights",
-                "level1env.Level1Env._write_pickups",
                 "level1env.Level1Env.gun_choices",
                 "level1env.Level1Env.set_action",
             ),
@@ -224,6 +221,10 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "jaxexplosives.JaxExplosives.throw_reach",
                 "jaxmotor.primitive_seconds",
                 "level0order.ordered_speed",
+                "level1env.Level1Env._feed_items",
+                "level1env.Level1Env._hold_pickups",
+                "level1env.Level1Env._write_pickups",
+                "level1env.Level1Env.report_pickup_status",
                 "simdevice.to_device",
             ),
         ),
@@ -238,11 +239,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
         ),
         HostPart(
             "what a bot makes out in smoke, dark and flash",
-            reads=(
-                "level1env.Level1Env._clear_of_smoke_and_flash",
-                "weaponlights.own_fields",
-            ),
-            uploads=("level1env.Level1Env._clear_of_smoke_and_flash",),
+            reads=("weaponlights.own_fields",),
         ),
         HostPart(
             "the rest of what a bot reads",
@@ -250,7 +247,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "jaxexplosives.JaxExplosives.reaches",
                 "level1env.Level1Env._area_offset",
                 "level1env.Level1Env._heads_reading",
-                "level1env.Level1Env._item_catalogue",
                 "level1env.Level1Env._reaches",
                 "level1env.Level1Env._resolve_slots",
                 "level1env.Level1Env.knowledge",
@@ -269,6 +265,8 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env._count_reading",
                 "level1env.Level1Env._grenade_reading",
                 "level1env.Level1Env._hear",
+                "level1env.Level1Env._item_map",
+                "level1env.Level1Env._item_reading",
                 "level1env.Level1Env._notice",
                 "level1env.Level1Env._recall_seats",
                 "level1env.Level1Env._recall_tables",
@@ -281,6 +279,7 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env.spare_loads",
                 "level1env.observe",
                 "level1held.held_rows",
+                "level1items.catalogue",
             ),
         ),
         HostPart(
