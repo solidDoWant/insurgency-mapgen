@@ -21,13 +21,15 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import ExamError, give_orders, scripted_benchmark, skill_knobs
-from mapgen.sim.level1learned import network_input
+from mapgen.sim.level1learned import critic_input, network_input
 from mapgen.sim.level1trainer import policy_factory
 from mapgen.sim.map import SimMap
 from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=3.0, area_rows=6)
+# The net of a training run: its value head also reads when the round ends.
+NET = AreaNet(critic_width=CONFIG.critic_width())
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -50,7 +52,7 @@ def _env_obs() -> Any:
 @functools.cache
 def _params() -> Any:
     obs = _env_obs()
-    return AreaNet().init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, network_input(obs))
+    return NET.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, network_input(obs), critic_input(obs))
 
 
 def _regions() -> list[SimMap]:
@@ -81,20 +83,18 @@ def test_step_zero_value_is_the_mean_value_of_the_live_learners() -> None:
     obs = _env_obs()
     moved = jnp.asarray(obs.position).at[1].add(900.0)
     obs = obs._replace(position=moved)
-    _, value = AreaNet().apply(_params(), obs.area_features, obs.area_mask, network_input(obs))
+    _, value = NET.apply(_params(), obs.area_features, obs.area_mask, network_input(obs), critic_input(obs))
     alive = np.asarray(obs.alive)
     expect = float(np.asarray(value)[alive].mean())
     assert alive.any()
-    assert sv.step_zero_value(AreaNet(), _params(), obs) == pytest.approx(expect)
+    assert sv.step_zero_value(NET, _params(), obs) == pytest.approx(expect)
     half = alive.copy()
     half[0] = False
     values = np.asarray(value)
     assert values[0].tolist() != values[1].tolist()
-    assert sv.step_zero_value(AreaNet(), _params(), obs._replace(alive=half)) == pytest.approx(
-        float(values[half].mean())
-    )
+    assert sv.step_zero_value(NET, _params(), obs._replace(alive=half)) == pytest.approx(float(values[half].mean()))
     dead = obs._replace(alive=np.zeros_like(alive))
-    assert sv.step_zero_value(AreaNet(), _params(), dead) == 0.0
+    assert sv.step_zero_value(NET, _params(), dead) == 0.0
 
 
 def test_correlation_of_a_followed_series_is_one_and_of_a_flat_one_is_none() -> None:
@@ -153,9 +153,9 @@ def test_each_seat_is_played_once_for_each_replicate() -> None:
     pairs = sv.play_pairs(
         _regions(),
         CONFIG,
-        policy_factory(_params(), AreaNet()),
+        policy_factory(_params(), NET),
         scripted_benchmark,
-        AreaNet(),
+        NET,
         _params(),
         kit=CONFIG.kit,
         setups=1,
@@ -268,7 +268,6 @@ def test_each_games_value_is_the_critic_on_the_learners_own_first_observation() 
     config = replace(CONFIG, opponents="goals")
     sim_map, tasks, seed = sv.setup_inputs(_regions(), config, 0, 5)
     learners, opponents = config.team_sizes()
-    net = AreaNet()
     expected = []
     for swapped in (False, True):
         mine = skill_knobs("mid", opponents if swapped else learners, seed)
@@ -278,7 +277,7 @@ def test_each_games_value_is_the_critic_on_the_learners_own_first_observation() 
             sim_map, config, seed, episode=Level1Episode(knobs, config.settings), explosive_tables=_tables()
         )
         give_orders(env, tasks, seed)  # the critic reads the order, and a game starts with one
-        expected.append(sv.step_zero_value(net, _params(), env.observation(OPPONENT_TEAM if swapped else LEARNER_TEAM)))
+        expected.append(sv.step_zero_value(NET, _params(), env.observation(OPPONENT_TEAM if swapped else LEARNER_TEAM)))
     pair = _cached(3, 5)["pairs"][0]
     assert pair["values_first_seat"][0] == pytest.approx(expected[0], abs=1e-5)
     assert pair["values_second_seat"][0] == pytest.approx(expected[1], abs=1e-5)

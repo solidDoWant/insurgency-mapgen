@@ -118,9 +118,10 @@ def test_a_run_starts_from_the_initialized_policy_and_logs_only_ppo_updates(runs
 
 
 def test_the_first_update_starts_from_the_initialized_weights(runs: tuple[Path, Path]) -> None:
-    initial = initial_params([_sim()], LEVEL1, AreaNet(), CONFIG.seed, tables_for=lambda _m: _tables())
-    again = initial_params([_sim()], LEVEL1, AreaNet(), CONFIG.seed, tables_for=lambda _m: _tables())
-    other = initial_params([_sim()], LEVEL1, AreaNet(), CONFIG.seed + 1, tables_for=lambda _m: _tables())
+    net = AreaNet(critic_width=LEVEL1.critic_width())  # as the run makes it
+    initial = initial_params([_sim()], LEVEL1, net, CONFIG.seed, tables_for=lambda _m: _tables())
+    again = initial_params([_sim()], LEVEL1, net, CONFIG.seed, tables_for=lambda _m: _tables())
+    other = initial_params([_sim()], LEVEL1, net, CONFIG.seed + 1, tables_for=lambda _m: _tables())
     first = load_params(runs[0] / "checkpoints" / "level1-00001.msgpack")
     final = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
     assert all(np.array_equal(x, y) for x, y in zip(jax.tree.leaves(initial), jax.tree.leaves(again), strict=True))
@@ -438,7 +439,7 @@ class _CountingNet(AreaNet):
 def test_the_learner_traces_its_network_once_across_steps_and_policy_objects(runs: tuple[Path, Path]) -> None:
     params = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
     env = Level1Env(_sim(), replace(LEVEL1, opponents="goals"), 1, explosive_tables=_tables())
-    make = policy_factory(params, _CountingNet())
+    make = policy_factory(params, _CountingNet(critic_width=LEVEL1.critic_width()))
     task = Task("move", min(a.id for a in _sim().areas))
     _CountingNet.calls.clear()
     # The first call of a policy is its scripted opening, so each policy needs four calls for three learned steps.
