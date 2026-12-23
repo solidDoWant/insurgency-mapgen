@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import Any
 
 import numpy as np
+import pytest
 
-from mapgen.sim import kit_values, loadout
+from mapgen.sim import kit_values, loadout, weapon_stats
 from mapgen.sim.guns import GUNS
 from mapgen.sim.kits import kit_guns, kit_primaries, report_block
 
@@ -149,3 +151,21 @@ def test_every_kit_primary_has_an_engagement_class() -> None:
             "marksman",
             "machine_gun",
         }
+
+
+def test_the_class_of_a_gun_is_read_from_the_theater_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An environment with drawn kits asks for thousands of rows of a few guns."""
+    load, reads = weapon_stats.load, []
+
+    def counted() -> dict[str, Any]:
+        reads.append(1)
+        return load()
+
+    monkeypatch.setattr(weapon_stats, "load", counted)
+    loadout.engagement_class.cache_clear()
+    names = sorted(load()["weapons"])
+    first = [loadout.engagement_class(name) for name in names]
+    count = len(reads)
+    assert count >= 1
+    assert [loadout.engagement_class(name) for name in names * 20] == first * 20
+    assert len(reads) == count

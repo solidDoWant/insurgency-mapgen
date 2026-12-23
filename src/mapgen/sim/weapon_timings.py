@@ -44,6 +44,7 @@ import json
 import math
 import sys
 from collections.abc import Callable, Mapping
+from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
@@ -260,9 +261,16 @@ def load_bipod() -> dict[str, dict[str, float]]:
     return bipod
 
 
+@cache
+def _mode_changes() -> Mapping[str, float]:
+    changes: Mapping[str, float] = _document().get("mode_change", {})
+    return changes
+
+
 def load_mode_changes() -> dict[str, float]:
-    """The committed fire mode change times by weapon (`derive_mode_change`)."""
-    return dict(_document().get("mode_change", {}))
+    """The committed fire mode change times by weapon (`derive_mode_change`), read from the file once: every row of a
+    gun asks for them."""
+    return dict(_mode_changes())
 
 
 def load_underbarrel() -> dict[str, dict[str, dict[str, float | None]]]:

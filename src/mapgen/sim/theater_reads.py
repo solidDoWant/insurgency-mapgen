@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
@@ -185,7 +186,10 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
     }
 
 
+@cache
 def load() -> dict[str, Any]:
+    """The committed document, read from its file once: the stats and the weight of each gun and kit ask for it. Every
+    caller gets the same one, so none may change it."""
     return json.loads(READS_FILE.read_text())
 
 

@@ -330,8 +330,14 @@ def _filler(count: int) -> int:
 
 
 @cache
+def _stat_table() -> Mapping[str, Any]:
+    """The weapon stat table of the live theater, read from its file once."""
+    return weapon_stats.load()
+
+
+@cache
 def _stats_of(gun: DrawnGun) -> np.ndarray[Any, Any]:
-    doc = Pool.live().stats
+    doc = _stat_table()
     if gun.weapon not in doc["weapons"]:
         return np.zeros(len(weapon_stats.LAYOUT), np.float32)
     # A knife has the values of its swing only.

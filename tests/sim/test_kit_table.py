@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -10,7 +11,17 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bullet_damage, explosives, kit_draw, live_classes, weapon_stats, weightmotion
+from mapgen.sim import (
+    bullet_damage,
+    explosives,
+    kit_draw,
+    kit_table,
+    level0recoil,
+    live_classes,
+    sights,
+    weapon_stats,
+    weightmotion,
+)
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS as GUN_STATS
@@ -321,3 +332,25 @@ def test_a_grip_lowers_the_kick_of_a_drawn_gun() -> None:
     bare, grip = (DrawnGun("weapon_m4a1", fitted) for fitted in ((), ("underbarrel_foregrip_sec1",)))
     bare_kick, grip_kick = np.asarray(gun_recoils([bare, grip]).vertical)
     np.testing.assert_allclose(grip_kick, 0.7 * bare_kick, rtol=1e-5)
+
+
+def test_the_stats_of_another_gun_read_no_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An environment with drawn kits asks for the stats of more than a thousand guns, and the theater's files are
+    large."""
+    first, *others = [DrawnGun(w, ()) for w in ("weapon_m16a4", "weapon_ak74", "weapon_mosin", "weapon_m9")]
+    kit_table._stats_of.cache_clear()
+    kit_table._stats_of(first)
+    read: list[str] = []
+    real = json.loads
+
+    def loads(text: str) -> Any:
+        read.append(text[:80])
+        return real(text)
+
+    # These two read a file once for each weapon, not for each gun.
+    for gun in others:
+        sights.of(gun.weapon, level0recoil.carried_weight(gun.weapon))
+    monkeypatch.setattr(json, "loads", loads)
+    rows = [kit_table._stats_of(gun) for gun in others]
+    assert not read
+    assert len({row.tobytes() for row in rows}) == len(others)
