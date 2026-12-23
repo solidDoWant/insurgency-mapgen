@@ -223,6 +223,8 @@ def _level1_env(*, drops: bool) -> Level1Env:
         episode_seconds=3.0,
         contract=True,
         area_rows=6,
+        # The test map is dark, and in the dark a bot notices each item only with a chance.
+        low_light=None,
     )
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
 
