@@ -21,7 +21,7 @@ from mapgen.sim.level0loadout import ARMOUR_CLASSES, misread_shift
 # No other stream of the simulator that starts with the seed has this number.
 GLANCE_STREAM: Final = 11
 # The steps of the share of a list that a wrong weapon read keeps.
-_STEPS: Final = 1 << 20
+WEAPON_STEPS: Final = 1 << 20
 
 
 def class_weapons(doc: Mapping[str, Any]) -> list[str]:
@@ -55,7 +55,7 @@ class EnemyGlances:
         self.held = np.zeros(size, np.int32)
         # Places round the ring of classes from the true one; 0 is a right read.
         self.armour_shift = np.zeros(size, np.int32)
-        # 0: the true weapon. Else 1 plus a share (in `_STEPS`) of the list of weapons of another class (`kits`).
+        # 0: the true weapon. Else 1 plus a share (in `WEAPON_STEPS`) of the list of weapons of another class (`kits`).
         self.weapon_shift = np.zeros(size, np.int32)
 
     @cached_property
@@ -92,7 +92,7 @@ class EnemyGlances:
         places = 1 + (which[0] * (len(ARMOUR_CLASSES) - 1)).astype(np.int32)
         armour = np.asarray(misread_shift(wrong[0], places, distance, self.armour_most))
         # A share of the list, so one draw serves agents whose lists have other lengths (`kits`).
-        shares = 1 + (which[1] * _STEPS).astype(np.int32)
+        shares = 1 + (which[1] * WEAPON_STEPS).astype(np.int32)
         weapon = np.asarray(misread_shift(wrong[1], shares, distance, self.weapon_most))
         self.armour_shift = np.where(fresh, armour, self.armour_shift)
         self.weapon_shift = np.where(other, weapon, self.weapon_shift)
@@ -110,5 +110,5 @@ class EnemyGlances:
         others, lists, counts = self._wrong_guns
         rounds, looker = np.arange(len(enemies))[:, None, None], np.asarray(players)[None, :, None]
         shift, held = self.weapon_shift[rounds, looker, enemies], self.held[rounds, looker, enemies]
-        pick = np.maximum(shift - 1, 0).astype(np.int64) * counts[held] // _STEPS
+        pick = np.maximum(shift - 1, 0).astype(np.int64) * counts[held] // WEAPON_STEPS
         return np.where((shift > 0)[..., None], others[lists[held, pick]], stats[held])
