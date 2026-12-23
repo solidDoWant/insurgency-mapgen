@@ -25,7 +25,7 @@ from mapgen.sim.sweep import (
     settings_for,
     trial_config,
 )
-from mapgen.sim.trainer import TrainConfig, Trainer, TrainerError, strip_human_limits
+from mapgen.sim.trainer import TrainConfig, Trainer, TrainerError, stage_reward_weights, strip_human_limits
 
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
@@ -174,6 +174,13 @@ def test_reward_weights_keep_outcomes_only_and_the_goal_above_a_hit() -> None:
     assert rewards["goal"].low is not None
     assert rewards["hit"].high is not None
     assert rewards["goal"].low >= rewards["hit"].high
+    # The move-and-shoot stage pays both, a hit several times over, and its goal weight is the config's.
+    walking = settings_for(load_space(), "level0-3-move-and-shoot")
+    hit = next(s for s in walking.values() if s.target == "reward" and s.key == "hit")
+    assert hit.high is not None
+    config = TrainConfig(reward_hit=hit.high)
+    weights = stage_reward_weights(config, "level0-3-move-and-shoot")
+    assert weights["goal"] > weights["hit"]
 
 
 def test_exam_and_physics_settings_are_not_in_the_space() -> None:

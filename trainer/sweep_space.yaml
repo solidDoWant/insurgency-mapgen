@@ -45,4 +45,6 @@ settings:
   reward_fall: {target: reward, key: fall, kind: float, low: 5.0, high: 50.0, stages: [level0-1-movement]}
   # The base weight of the urgency-weighted time cost; urgency itself is drawn per episode and never tuned.
   reward_time_base: {target: reward, key: time, kind: float, low: 0.1, high: 0.999, stages: [level0-1-movement]}
-  reward_hit: {target: reward, key: hit, kind: float, low: 0.5, high: 2.0, stages: [level0-2-aim, level0-3-move-and-shoot, level0-4-positional-primitives]}
+  reward_hit: {target: reward, key: hit, kind: float, low: 0.5, high: 2.0, stages: [level0-2-aim, level0-4-positional-primitives]}
+  # `reward_move_and_shoot_hit` (3) multiplies this one, and the product stays below the goal's weight (5).
+  reward_hit_move_and_shoot: {target: reward, key: hit, kind: float, low: 0.5, high: 1.6, stages: [level0-3-move-and-shoot]}

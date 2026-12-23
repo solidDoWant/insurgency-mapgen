@@ -94,7 +94,9 @@ def test_the_positional_stage_pays_hits_and_charges_no_exposure_or_round(tmp_pat
 
 def test_the_move_and_shoot_stage_trains_with_hits_goal_and_time() -> None:
     weights = stage_reward_weights(TrainConfig(), LEVEL0_MOVE_AND_SHOOT.name)
-    assert weights == {"path_error": 0.0, "hit": 1.0, "goal": 5.0, "time": 0.5}
+    assert weights == {"path_error": 0.0, "hit": 3.0, "goal": 5.0, "time": 0.5}
+    tuned = stage_reward_weights(TrainConfig(reward_hit=0.5), LEVEL0_MOVE_AND_SHOOT.name)
+    assert tuned["hit"] == 1.5  # a sweep of `reward_hit` still moves the stage's weight
 
 
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)

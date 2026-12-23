@@ -92,6 +92,7 @@ from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import (
     AIM_SKILL_SMOOTHING,
     LEVEL0_AIM,
+    LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
@@ -339,6 +340,8 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "against_order": config.reward_against_order,
         "carried_out": config.reward_carried_out,
     }
+    if stage == LEVEL0_MOVE_AND_SHOOT.name:
+        weights["hit"] *= config.reward_move_and_shoot_hit
     # The target's rounds cost health only where it fires (`Level0Config.target_fires`).
     terms = tuple(t for t in stage_reward_terms(stage, config.orders) if t != "taken")
     if config.target_fires and "taken" in STAGE_REWARD_TERMS[stage] and "taken" not in terms:
@@ -488,6 +491,10 @@ class TrainConfig(BaseModel):
     reward_fall: float = Field(default=MOVEMENT_REWARD["fall"], gt=0)
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
+    # How many times `reward_hit` a hit pays in the move-and-shoot stage, the only one that pays both hits and the goal.
+    # Aiming at the target and firing make a bot arrive later (a prone bot that fires stands still), so at 1 a bot that
+    # looks ahead and never fires earns as much as one that shoots.
+    reward_move_and_shoot_hit: float = Field(default=3.0, gt=0)
     # The weight of the health the target's rounds take from the bot, per full health (the same scale as a hit's
     # share of the target's health); used only with `target_fires`.
     reward_taken: float = Field(default=1.0, gt=0)
