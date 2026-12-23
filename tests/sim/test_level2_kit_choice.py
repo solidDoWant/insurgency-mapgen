@@ -315,8 +315,8 @@ def test_a_defender_that_the_round_plays_without_gets_no_kit() -> None:
     np.testing.assert_array_equal(asked[0].ask, np.asarray(env.batch.state["alive"])[:, PLAYERS:])
 
 
-def test_the_commander_gets_the_points_that_a_team_at_a_cache_plays_with(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Too few points for any explosive that destroys a cache: the round has more, and the choice sees them.
+def test_a_team_at_a_cache_gets_no_points_on_top_of_its_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Too few points for any explosive that destroys a cache: the round has no more, and the choice sees them.
     monkeypatch.setattr(kit_draw, "draw_budgets", lambda *_: (0, 0))
     env = _env(replace(CONFIG, kit_budget=None))
     _, gun, _ = _names()
@@ -330,7 +330,7 @@ def test_the_commander_gets_the_points_that_a_team_at_a_cache_plays_with(monkeyp
     env.step(KitCommander(scripted_commander(env.sim_map, tables=env.tables), kits))
     assert env.kits is not None
     points = env.kits.budgets[:, :PLAYERS]
-    assert (points > 0).all()
+    assert (points == 0).all()
     np.testing.assert_array_equal(asked[0].budget, points)
 
 

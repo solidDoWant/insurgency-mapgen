@@ -203,14 +203,14 @@ def test_an_opponent_with_a_launcher_in_its_kit_fires_it_and_a_learner_sees_the_
     holds = np.asarray([held[c.round, c.agent] > 0 for c in hook.commands], np.bool_)
     assert holds.any()
     assert not holds.all()
-    seen = np.zeros(8, bool)
+    seen, fired = np.zeros(8, bool), np.zeros(8, bool)
     for _ in range(20):
         env.play(None, seconds=0.5)
+        # A round that ends starts anew, with a command that has not gone off.
+        fired |= np.asarray(env.batch.hook_state[env.batch.hooks.index(hook)]["command_state"])[:, 0] == GONE_OFF
         obs = env.observation()
         rows = np.asarray(obs.grenade_known) & (np.asarray(obs.grenade_kind) == launcher)
         seen |= rows.any(axis=(1, 2))
-    own = env.batch.hook_state[env.batch.hooks.index(hook)]
-    fired = np.asarray(own["command_state"])[:, 0] == GONE_OFF
     assert fired.any()
     assert not (fired & ~holds).any()
     assert seen.any()
