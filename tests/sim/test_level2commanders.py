@@ -200,4 +200,6 @@ def test_a_round_that_is_over_first_cuts_no_row_of_the_other(tmp_path: Path, mon
     assert len(new["logp"]) == len(old["logp"])
     assert len(old["logp"]) % 2 == 0
     for name in ("alive", "actions"):
-        np.testing.assert_array_equal(np.asarray(new[name]), old[name].astype(np.asarray(new[name]).dtype), err_msg=name)
+        np.testing.assert_array_equal(
+            np.asarray(new[name]), old[name].astype(np.asarray(new[name]).dtype), err_msg=name
+        )
