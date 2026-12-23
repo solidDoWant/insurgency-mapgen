@@ -35,7 +35,7 @@ from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import _field_with_doors, region_world
-from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
+from mapgen.sim.level1env import LEARNER_TEAM, Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
 from mapgen.sim.level1order import UTILITY_KINDS
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.movement import RUN_SPEED

@@ -79,8 +79,8 @@ def test_the_senses_on_the_device_are_those_of_the_host(make: Any) -> None:
             }
             got = {**env._body_reading(team), **env._fire_reading(team)}
             assert want.keys() == got.keys()
-            for name, value in want.items():
-                have, value = np.asarray(got[name]), np.asarray(value)
+            for name, by_hand in want.items():
+                have, value = np.asarray(got[name]), np.asarray(by_hand)
                 assert have.shape == value.shape, name
                 assert have.dtype == value.dtype, name
                 if have.dtype.kind == "f":

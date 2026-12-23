@@ -16,7 +16,7 @@ BLOCK: Final = 2048
 
 def lines(grid: tuple[Any, ...], table: Any, eyes: Any, ends: Any, taken: Any) -> Any:
     """N: no wall is between each of `eyes` (N x 3) and its end (N x 3). The line stops a cell before the end, so what a
-    thing leans on does not hide it. `table` are the breakable boards of the map and `taken` (N x boards) their damage in
+    thing leans on does not hide it. `table` are the breakable boards of the map, `taken` (N x boards) their damage in
     the round of each line; None without them."""
     gap = eyes - ends
     short = jnp.minimum(grid[1][3] / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
