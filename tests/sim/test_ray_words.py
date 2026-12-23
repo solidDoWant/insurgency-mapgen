@@ -108,6 +108,7 @@ READERS: Final[dict[str, str]] = {
     "sim/explosives.py _shut_by_glass open_many": "blast",
     "sim/explosives.py blast_exposure ray_visibility": "blast",
     # The light of a flash passes what a view passes.
+    "sim/floorsight.py lines.clear eye_line_clear": "view",
     "sim/flashlines.py flash_shares.open_lines blast_lines": "view",
     "sim/grenadebounce.py settle.cast first_hits": "thing",
     "sim/grenadeenv.py _clear open_many": "thing",
@@ -133,7 +134,6 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch._tables solid_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables view_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
-    "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines.clear eye_line_clear": "view",
     "sim/jaxbatch.py JaxEngagement._drops _vis": HANDS_ON,
     # Whether an item can be in view at all: one that is not vanishes.
     "sim/jaxbatch.py JaxEngagement._item_state ray_visibility": "view",
@@ -193,9 +193,13 @@ READERS: Final[dict[str, str]] = {
     # The game sweeps the body of the leaning player, so what a player cannot walk through stops the lean.
     "sim/leaning.py blocked hull_sight": "walk",
     "sim/level1cache.py cache_sites ray_visibility": "view",
+    "sim/level1env.py Level1Env._hearing_map JaxExplosives._sight": "view",
+    "sim/level1env.py Level1Env._hearing_tables _sight_grid": "view",
     "sim/level1env.py Level1Env._sees_points _vis": HANDS_ON,
     "sim/level1env.py Level1Env._sees_points items_in_sight": "view",
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": "view",
+    "sim/level1env.py Level1Env._sense_tables JaxExplosives._sight": "view",
+    "sim/level1env.py Level1Env._sense_tables _sight_grid": "view",
     "sim/lighting.py area_lighting visible_many": "view",
     "sim/lowcover.py covered_sight grid_sees": "view",
     "sim/lowcover.py covered_sight grid_sees_many": HANDS_ON,
@@ -239,7 +243,7 @@ WAITS: Final[dict[str, str]] = {
 # The files that play a round, and what each of their readers does where a board broke or an objective took a wall down
 # (`mapgen.sim.breakage`). The fields still hold it, so a reader that doesn't ask takes the opening for a wall.
 IN_PLAY: Final = frozenset({
-    "bipod", "breakage", "flashlines", "jaxbatch", "jaxdrops", "jaxexplosives", "launcher_flight", "leaning",
+    "bipod", "breakage", "flashlines", "floorsight", "jaxbatch", "jaxdrops", "jaxexplosives", "launcher_flight", "leaning",
     "level0env", "level0hook", "level1env", "sight",
 })  # fmt: skip
 OPEN: Final = "open"
@@ -253,10 +257,10 @@ BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/breakage.py _past_boards lines_clear": OPEN,
     "sim/breakage.py _struck_by line_clear": "closed: a window behind a broken board breaks once somebody is beside it",
     "sim/flashlines.py flash_shares.open_lines blast_lines": OPEN,
+    "sim/floorsight.py lines.clear eye_line_clear": OPEN,
     "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": OPEN,
     "sim/jaxbatch.py JaxBatch._solids_read line_use": OPEN,
     "sim/jaxbatch.py JaxPolicies._view_walled _sight_grid": TURNED,
-    "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines.clear eye_line_clear": OPEN,
     "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": OPEN,
     "sim/jaxbatch.py JaxEngagement._item_state ray_visibility": AREAS,
     "sim/jaxbatch.py JaxPolicies._perceive_fire muffled": OPEN,
@@ -286,6 +290,10 @@ BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/level0hook.py own_rays.cast.one rays.recast": SMALL,
     "sim/level1env.py Level1Env._sees_points items_in_sight": AREAS,
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": AREAS,
+    "sim/level1env.py Level1Env._hearing_map JaxExplosives._sight": AREAS,
+    "sim/level1env.py Level1Env._hearing_tables _sight_grid": OPEN,
+    "sim/level1env.py Level1Env._sense_tables JaxExplosives._sight": AREAS,
+    "sim/level1env.py Level1Env._sense_tables _sight_grid": OPEN,
     "sim/sight.py pair_sight eye_line_clear": OPEN,
     "sim/sight.py sees eye_line_clear": OPEN,
 }
