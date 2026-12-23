@@ -2,28 +2,17 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
 from mapgen.sim import level1device as dev
-from mapgen.sim.level1env import Level1Env
+from tests.sim import credit_by_hand
 from tests.sim.host_trackers import EnemyEvents
 
 GAMES, ROUNDS, AGENTS = 2, 3, 6
 TEAM = np.array([0, 0, 0, 1, 1, 1])
 OBSERVERS, TARGETS = np.array([0, 1, 2]), np.array([3, 4, 5])
-
-
-def _stub(kills: Any, mates: Any, victims: Any, thrower: Any, *, killers: Any = None) -> Any:
-    return SimpleNamespace(
-        batch=SimpleNamespace(team=TEAM),
-        _credit_counts=lambda: (kills, mates),
-        _command_state=lambda: None if victims is None else (victims, thrower),
-        config=SimpleNamespace(combat=True),
-        killers=killers,
-    )
 
 
 def _ticks(seed: int, count: int) -> list[dict[str, Any]]:
@@ -112,37 +101,27 @@ def _blasts(seed: int) -> tuple[Any, ...]:
     return victims, thrower, kills, mates
 
 
-def test_credit_for_gunfire_and_blasts_matches_the_env() -> None:
+def test_credit_for_gunfire_and_blasts_matches_the_host_rule() -> None:
     for seed in range(20):
         victims, thrower, kills, mates = _blasts(seed)
         now_kills, now_mates = kills + seed % 3, mates + seed % 2
         credit = np.zeros((2, ROUNDS, AGENTS), np.int64)
-        stub = _stub(now_kills, now_mates, victims, thrower)
-        Level1Env._credit_tick(stub, credit, kills, mates)
+        counts = {"kills": kills, "mates": mates, "now_kills": now_kills, "now_mates": now_mates}
+        credit_by_hand.credit_tick(credit, **counts, blasts=(victims, thrower), team=TEAM)
         got = dev.credit_tick(
-            np.zeros((2, ROUNDS, AGENTS), np.int32),
-            kills=kills,
-            mates=mates,
-            now_kills=now_kills,
-            now_mates=now_mates,
-            victims=victims,
-            thrower=thrower,
-            team=TEAM,
+            np.zeros((2, ROUNDS, AGENTS), np.int32), **counts, victims=victims, thrower=thrower, team=TEAM
         )
         np.testing.assert_array_equal(np.asarray(got), credit)
         assert credit.sum() > 0
 
 
-def test_killers_match_the_env_including_the_last_command_winning() -> None:
+def test_killers_match_the_host_rule_including_the_last_command_winning() -> None:
     for seed in range(20):
         victims, thrower, _, _ = _blasts(seed)
         rng = np.random.default_rng(100 + seed)
         died = rng.random((ROUNDS, AGENTS)) < 0.6
         gun = rng.integers(-1, AGENTS, (ROUNDS, AGENTS))
         before = rng.integers(-1, AGENTS, (ROUNDS, AGENTS))
-        stub = _stub(None, None, victims, thrower, killers=before.copy())
-        stub.batch.hooks, stub.batch.hook_state = ["g"], [{"killer": gun}]
-        stub._engagement = "g"
-        Level1Env._log_killers(stub, died)
+        want = credit_by_hand.log_killers(before, died=died, gun_killer=gun, blasts=(victims, thrower), team=TEAM)
         got = dev.log_killers(before, died=died, gun_killer=gun, victims=victims, thrower=thrower, team=TEAM)
-        np.testing.assert_array_equal(np.asarray(got), stub.killers)
+        np.testing.assert_array_equal(np.asarray(got), want)

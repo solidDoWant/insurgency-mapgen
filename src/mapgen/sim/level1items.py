@@ -1,9 +1,13 @@
 """The dropped items each level-1 bot knows of: up to `SLOTS` slots made only from what the bot itself saw.
 
-With `Level1Config.contract` on, each team has one `KnownItems` memory that holds R x L slot lists: one list for each
-bot of each round, and no list is shared between bots. A slot is made only when the bot sees an
-item (`KnownItems.see_items`), or sees an agent die or swap a weapon (`KnownItems.see_drop`). Teammates do not share
-item sightings: no game channel carries them, so each bot's memory is fed by its own sight alone.
+With `Level1Config.contract` on, each team has R x L slot lists, one for each bot of each round, and no list is shared
+between bots. A slot is made only when the bot sees an item, or sees an agent die or swap a weapon (`feed`). Teammates
+do not share item sightings: no game channel carries them, so each bot's memory is fed by its own sight alone.
+
+Everything is a compiled function of a flat dict of arrays with rounds on axis 0 (`setup`): the slots are
+`item.TEAM.*` (R x L x `SLOTS`, a free slot has index -1 and stands behind the used ones), the held pickup orders
+`pickup.TEAM.*`. `feed` is the part of a tick, `decide`, `hold` and `report` that of a decision and `rows` the
+observation.
 
 What a slot holds is what the bot saw, never the world's item:
 
@@ -16,8 +20,8 @@ What a slot holds is what the bot saw, never the world's item:
   gets the prior;
 - the grenade count: exact for its own drop, else 1;
 - the `not found` mark that level 0's pickup sets. A marked slot is removed at the next decision
-  (`KnownItems.decide`) unless the bot saw the item again before it, which clears the mark. Slots re-sort on every
-  sighting, so a pickup names its item by the handle of the slot it chose (`KnownItems.ordered_item`, from the slot
+  (`decide`) unless the bot saw the item again before it, which clears the mark. Slots re-sort on every
+  sighting, so a pickup names its item by the handle of the slot it chose (`hold`, from the slot
   order the decision saw), and the mark goes to that item wherever its slot is by then.
 
 A world index that a later item reuses is not the same item: when the bot sees the index of a slot farther than
@@ -27,22 +31,32 @@ the handle is the world index with that generation: a `not found` for a handle w
 now holds another item) marks nothing.
 
 The slots in the observation are newest sighting first, then nearest, padded with empty slots. With more than
-`SLOTS` items known, the oldest (then the farthest) is forgotten. The world's item index is the host's handle to
-match a new sighting of the same item; it never reaches the observation.
+`SLOTS` items known, the oldest (then the farthest) is forgotten. The world's item index is the handle to match a new
+sighting of the same item; it never reaches the observation.
+
+A pickup order given at a spot where the same bot's pickup just ended `not found` is a repeated pickup: a new order
+(not the held one given again at the next decision) within `PICKUP_RANGE` of the spot, at most `REPEAT_SECONDS` after
+the `not found`, with no sighting of an item near the spot since. Information only: no pass rule reads the count. Each
+bot keeps `SPOTS` spots; `pickup.TEAM.lost` counts those that a newer one pushed out while they still counted.
 """
 
 from __future__ import annotations
 
-import itertools
-import math
-from dataclasses import dataclass, field
-from typing import Any, Final
+import functools
+from collections.abc import Mapping
+from typing import Any, Final, NamedTuple
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE, PICKUP_RANGE
+from mapgen.sim import floorsight, level1senses, level1sight
+from mapgen.sim.constants import TICK
+from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE, PICKUP_RANGE, items_in_sight
+from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NOT_FOUND
 from mapgen.sim.ordercontract import UTILITY_FRAG, UTILITY_NAMES
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
+from mapgen.sim.sightfield import RISE
 from mapgen.sim.weapon_stats import LAYOUT as GUN_STATS
 
 SLOTS: Final = 4
@@ -86,330 +100,523 @@ LAYOUT: Final = {
     "item_kinds": list(ITEM_KINDS),
     "grenade_kinds": list(GRENADE_KINDS),
 }
+# A spot where a pickup ended `not found` counts this long, and each bot keeps so many of them.
+REPEAT_SECONDS: Final = 30.0
+REPEAT_TICKS: Final = round(REPEAT_SECONDS / TICK)
+SPOTS: Final = 16
+# How near a new item an agent must stand to be the one that dropped it, and know it as its own drop.
+DROP_REACH: Final = 64.0
+# The last-seen tick of a free slot and the spot tick of a free spot: older than any.
+NEVER: Final = -(2**30)
 
 
-@dataclass(eq=False)
-class _Slot:
-    item: int  # the world item index: the host's handle, never observed
-    position: tuple[float, ...]
-    seen_at: float
-    kind: int  # `jaxdrops.FIREARM` or `jaxdrops.GRENADE`
-    gun: int
-    fill: float
-    grenade_kind: int  # an index into `GRENADE_KINDS`, -1 for none
-    count: int
-    gen: int  # new each time the slot is made or its belief starts again; part of the handle
-    not_found: bool = False
+class Rules(NamedTuple):
+    """What the item memory follows: the same for every tick of a stage."""
 
-
-class _Near:
-    """The order of one bot's slots, as seen from `here`: newest sighting first, then nearest, then the world index so
-    a tie has one order. The distances are kept, because every item in sight is seen again at every tick."""
-
-    def __init__(self, here: np.ndarray[Any, Any]) -> None:
-        self._here = here.tolist()
-        self._gaps: dict[tuple[float, ...], float] = {}
-
-    def rank(self, seen_at: float, position: tuple[float, ...], item: int) -> tuple[float, float, int]:
-        gap = self._gaps.get(position)
-        if gap is None:
-            gap = self._gaps[position] = math.dist(position, self._here)
-        return (-seen_at, gap, item)
-
-    def key(self, slot: _Slot) -> tuple[float, float, int]:
-        return self.rank(slot.seen_at, slot.position, slot.item)
-
-
-@dataclass
-class KnownItems:
-    """The item memory of one team's bots: R rounds x L bots, each with its own slots.
-
-    `class_rows` is G x width, the class row of each gun of the catalogue (`jaxdrops.ItemTables.gun` indexes it);
-    `magazines` is G, each gun's magazine in rounds. `grenade_columns` names, for each column of the agents'
-    grenade counts, its kind in `GRENADE_KINDS` (None: a kind the slot cannot show). `fill_prior` is the share of
-    the magazine a dropped gun is believed to hold before any shot is counted."""
-
-    rounds: int
-    learners: int
-    class_rows: np.ndarray[Any, Any]
-    magazines: np.ndarray[Any, Any]
-    grenade_columns: tuple[str | None, ...]
+    teams: tuple[tuple[int, tuple[int, ...]], ...]  # each team with its players, as agent indices
+    looks: level1sight.Looks
+    # Whether smoke, flash and dark are asked of a look at an item.
+    obscured: bool
+    stream: int  # of the draws of those looks
     fill_prior: float
-    slots: list[list[list[_Slot]]] = field(init=False)
-    # The item handle (world index, generation) in each observation slot when the last decision was made, R x L lists.
-    decided: list[list[list[tuple[int, int]]]] = field(init=False)
-    # The kind (`jaxdrops.FIREARM` or `GRENADE`) of each item in `decided`, in the same order.
-    decided_kinds: list[list[list[int]]] = field(init=False)
-    _gens: int = field(init=False, default=0)
 
-    def __post_init__(self) -> None:
-        if not 0.0 <= self.fill_prior <= 1.0:
-            raise ValueError(f"fill_prior {self.fill_prior} is outside [0, 1]")
-        if any(k is not None and k not in GRENADE_KINDS for k in self.grenade_columns):
-            raise ValueError(f"grenade columns {self.grenade_columns} name a kind not in {GRENADE_KINDS}")
-        self.slots = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
-        self.decided = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
-        self.decided_kinds = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
 
-    def _new_gen(self) -> int:
-        self._gens += 1
-        return self._gens
+class Tables(NamedTuple):
+    """The fixed tables of a play."""
 
-    @property
-    def class_width(self) -> int:
-        return int(self.class_rows.shape[1])
+    class_rows: Any  # G x `CLASS_WIDTH`: the class row of each gun of the catalogue, at least one row
+    magazines: Any  # G: each gun's magazine in rounds
+    grenade_columns: Any  # for each column of the agents' grenade counts its index in `GRENADE_KINDS`, -1 for none
+    grid: tuple[Any, ...] | None  # the sight grid; None to see by the areas
+    boards: Any  # the breakable boards of the grid
+    sight: Any  # areas x areas: the sight between areas, used without the grid
+    light: Any  # areas: the light of each area
 
-    def _grenade_kind(self, column: int) -> int:
-        if not 0 <= column < len(self.grenade_columns):
-            return -1
-        kind = self.grenade_columns[column]
-        return -1 if kind is None else GRENADE_KINDS.index(kind)
 
-    def _find(self, r: int, i: int, item: int) -> _Slot | None:
-        return next((s for s in self.slots[r][i] if s.item == item), None)
+def catalogue(
+    class_rows: Any, magazines: Any, columns: tuple[str | None, ...]
+) -> tuple[Any, Any, np.ndarray[Any, np.dtype[np.int32]]]:
+    """The first three of `Tables`, from the catalogue's class rows (G x `CLASS_WIDTH`) and magazines (G) and the kind
+    of each grenade column (None: a kind a slot cannot show). An empty catalogue gets one row of zeros."""
+    if any(k is not None and k not in GRENADE_KINDS for k in columns):
+        raise ValueError(f"grenade columns {columns} name a kind not in {GRENADE_KINDS}")
+    if not len(class_rows):
+        class_rows, magazines = np.zeros((1, np.shape(class_rows)[1]), np.float32), np.zeros(1, np.int32)
+    kinds = [-1 if k is None else GRENADE_KINDS.index(k) for k in columns] or [-1]
+    return (
+        jnp.asarray(class_rows, jnp.float32),
+        jnp.asarray(magazines, jnp.int32),
+        np.asarray(kinds, np.int32),
+    )
 
-    def _keep(self, r: int, i: int, slot: _Slot, near: _Near) -> None:
-        """Add `slot`; when the bot then holds too many, its last one in the order of `near` goes."""
-        mine = self.slots[r][i]
-        mine.append(slot)
-        if len(mine) > SLOTS:
-            mine.remove(max(mine, key=near.key))
 
-    def see_items(self, items: Any, visible: np.ndarray[Any, Any], positions: np.ndarray[Any, Any], now: float) -> None:
-        """Each bot sees the items marked in `visible` (R x L x capacity, the sight test from its eye) of the world
-        `items` (`jaxdrops.ItemTables` with R x capacity rows); `positions` is R x L x 3. A seen item updates its
-        slot (position, kind, class and grenade kind; fill and count stay what the bot believed) and clears the
-        `not found` mark, or makes a slot. Items not seen change nothing."""
-        kinds, guns, grenades = (np.asarray(x).tolist() for x in (items.kind, items.gun, items.grenade_kind))
-        spots = [[tuple(spot) for spot in row] for row in np.asarray(items.pos, np.float64).tolist()]
-        hits = np.argwhere(np.asarray(visible, bool) & (np.asarray(items.kind)[:, None, :] != FREE)).tolist()
-        for (r, i), group in itertools.groupby(hits, key=lambda hit: (hit[0], hit[1])):
-            near = _Near(np.asarray(positions[r, i], np.float64))
-            last: tuple[float, float, int] | None = None  # the rank of the full list's last slot, None when not known
-            mine = self.slots[r][i]
-            for _, _, n in group:
-                where = spots[r][n]
-                # Looked up each time: an item seen earlier in this loop can have pushed the slot out.
-                slot = self._find(r, i, n)
-                if slot is None and len(mine) == SLOTS:
-                    last = last or max(map(near.key, mine))
-                    if last < near.rank(now, where, n):
-                        self._new_gen()  # it would go again at once: only its generation is used up
-                        continue
-                last = None
-                k = kinds[r][n]
-                g = guns[r][n] if k == FIREARM else 0
-                nade = self._grenade_kind(grenades[r][n]) if k == GRENADE else -1
-                fill = self.fill_prior if k == FIREARM else 0.0
-                if slot is None:
-                    self._keep(r, i, _Slot(n, where, now, k, g, fill, nade, 1, self._new_gen()), near)
-                    continue
-                moved = where != slot.position and math.dist(where, slot.position) > REUSE_DISTANCE
-                if slot.kind != k or slot.gun != g or moved:
-                    # The index holds another item than the one remembered: the belief starts again.
-                    slot.fill, slot.count = fill, 1
-                    slot.gen = self._new_gen()
-                slot.position, slot.seen_at, slot.kind, slot.gun, slot.grenade_kind = where, now, k, g, nade
-                slot.not_found = False
-            mine.sort(key=near.key)
+# The fields of a slot in the state, with the value of a free one.
+_FREE_SLOT: Final = {
+    "index": -1,  # the world item index; never observed
+    "seen": NEVER,  # the tick of the last sighting
+    "position": 0.0,
+    "kind": -1,
+    "gun": 0,
+    "fill": 0.0,
+    "nade": -1,  # an index into `GRENADE_KINDS`, -1 for none
+    "count": 0,
+    "gen": 0,  # new each time the slot is made or its belief starts again; part of the handle
+    "not_found": False,
+}
+_FLOATS: Final = ("position", "fill")
 
-    def see_drop(
-        self,
-        r: int,
-        i: int,
-        dropped: list[int],
-        *,
-        items: Any,
-        where: np.ndarray[Any, Any],
-        now: float,
-        here: np.ndarray[Any, Any],
-        own: bool = False,
-        rounds_seen_fired: int = 0,
-    ) -> None:
-        """Bot `i` of round `r` saw an agent die or swap a weapon at `where`, which dropped the world items
-        `dropped`. Each gets a slot at `where` (not where the item rests). With `own`, the bot dropped them itself
-        and knows the fill and count exactly; else the fill is the prior less `rounds_seen_fired` (the rounds it saw
-        the owner fire since its last seen reload) over the gun's magazine, and the count is 1."""
-        kind = np.asarray(items.kind)[r]
-        near = _Near(np.asarray(here, np.float64))
-        for n in dropped:
-            k = int(kind[n])
-            if k == FREE:
-                continue
-            g = int(np.asarray(items.gun)[r, n]) if k == FIREARM else 0
-            fill, count = 0.0, 1
-            if k == FIREARM:
-                magazine = max(int(self.magazines[g]), 1)
-                if own:
-                    fill = float(np.asarray(items.rounds)[r, n]) / magazine
-                else:
-                    fill = self.fill_prior - rounds_seen_fired / magazine
-                fill = float(np.clip(fill, 0.0, 1.0))
-            elif own:
-                count = int(np.asarray(items.count)[r, n])
-            nade = self._grenade_kind(int(np.asarray(items.grenade_kind)[r, n])) if k == GRENADE else -1
-            old = self._find(r, i, n)
-            if old is not None:
-                self.slots[r][i].remove(old)
-            spot = tuple(np.asarray(where, np.float64).tolist())
-            self._keep(r, i, _Slot(n, spot, now, k, g, fill, nade, count, self._new_gen()), near)
-        self.slots[r][i].sort(key=near.key)
 
-    def ordered_item(self, r: int, i: int, slot: int) -> tuple[int, int] | None:
-        """The handle `(item, gen)` of the item in observation slot `slot` of bot `i` in round `r` as the last
-        decision saw it (None: an empty slot). A pickup order keeps this handle, not the slot number."""
-        handles = self.decided[r][i]
-        return handles[slot] if 0 <= slot < len(handles) else None
+def setup(rounds: int, teams: Mapping[int, int], agents: int) -> dict[str, np.ndarray[Any, Any]]:
+    """The item memory and the pickup orders of the teams `teams` (team to its number of players) in a batch of
+    `agents`, before the first tick."""
+    out: dict[str, np.ndarray[Any, Any]] = {}
+    for team, size in teams.items():
+        slots = (rounds, size, SLOTS)
+        for name, free in _FREE_SLOT.items():
+            kind = np.float32 if name in _FLOATS else bool if name == "not_found" else np.int32
+            shape = (*slots, 3) if name == "position" else slots
+            out[f"item.{team}.{name}"] = np.full(shape, free, kind)
+        # The generations used up so far, and the rounds each bot saw each agent fire since it saw it reload.
+        out[f"item.{team}.gens"] = np.zeros((rounds, size), np.int32)
+        out[f"item.{team}.fired"] = np.zeros((rounds, size, agents), np.int32)
+        # The handle and kind in each slot as the last decision saw them.
+        for name in ("decided_index", "decided_gen", "decided_kind"):
+            out[f"item.{team}.{name}"] = np.full(slots, -1, np.int32)
+        bots = (rounds, size)
+        out[f"pickup.{team}.has"] = np.zeros(bots, bool)
+        out[f"pickup.{team}.point"] = np.zeros((*bots, 3), np.float32)
+        for name in ("item", "gen", "kind", "counted_item", "counted_gen"):
+            out[f"pickup.{team}.{name}"] = np.full(bots, -1, np.int32)
+        for name in ("orders", "repeated", "lost"):
+            out[f"pickup.{team}.{name}"] = np.zeros(bots, np.int32)
+        out[f"pickup.{team}.spot"] = np.zeros((*bots, SPOTS, 3), np.float32)
+        out[f"pickup.{team}.spot_tick"] = np.full((*bots, SPOTS), NEVER, np.int32)
+    return out
 
-    def ordered_kind(self, r: int, i: int, slot: int) -> int | None:
-        """The kind (`jaxdrops.FIREARM` or `GRENADE`) of the item in observation slot `slot`, as `ordered_item` sees
-        it (None: an empty slot)."""
-        kinds = self.decided_kinds[r][i]
-        return kinds[slot] if 0 <= slot < len(kinds) else None
 
-    def mark_not_found(self, r: int, i: int, handle: tuple[int, int] | None) -> None:
-        """Level 0 reports "not found" for the item with `handle` (from `ordered_item`) of bot `i` in round `r`. An
-        item the bot no longer remembers, or whose world index now holds another item (another generation), is not
-        marked."""
-        slot = None if handle is None else self._find(r, i, handle[0])
-        if slot is not None and handle is not None and slot.gen == handle[1]:
-            slot.not_found = True
+def _worse(slot: Mapping[str, Any], than: Mapping[str, Any]) -> Any:
+    """Whether `slot` stands behind `than`: seen longer ago, then farther, then the higher world index."""
+    tie = (slot["gap"] > than["gap"]) | ((slot["gap"] == than["gap"]) & (slot["index"] > than["index"]))
+    return (slot["seen"] < than["seen"]) | ((slot["seen"] == than["seen"]) & tie)
 
-    def decide(self) -> None:
-        """A decision: the slot order that the decision saw is kept for `ordered_item`, then every slot still marked
-        `not found` (the item was not seen again since the mark) is removed."""
-        for r, row in enumerate(self.slots):
-            for i, mine in enumerate(row):
-                self.decided[r][i] = [(s.item, s.gen) for s in mine]
-                self.decided_kinds[r][i] = [s.kind for s in mine]
-                row[i] = [s for s in mine if not s.not_found]
 
-    def pickup_mask(self) -> np.ndarray[Any, Any]:
-        """R x L x `SLOTS`: the slots a pickup may name (the used ones)."""
-        out = np.zeros((self.rounds, self.learners, SLOTS), bool)
-        for r, row in enumerate(self.slots):
-            for i, mine in enumerate(row):
-                out[r, i, : len(mine)] = True
-        return out
+def _worst(slots: Mapping[str, Any]) -> Any:
+    """The slot behind all others (a free one when there is one)."""
+    order = {name: slots[name] for name in ("seen", "gap", "index")}
+    behind = _worse({k: v[:, None] for k, v in order.items()}, {k: v[None] for k, v in order.items()})
+    return jnp.argmax(behind.sum(axis=-1))
 
-    def seen_since(self, moment: float) -> np.ndarray[Any, Any]:
-        """R x L x `SLOTS`: the items the bot saw at `moment` or later."""
-        out = np.zeros((self.rounds, self.learners, SLOTS), bool)
-        for r, row in enumerate(self.slots):
-            for i, mine in enumerate(row):
-                out[r, i, : len(mine)] = [s.seen_at >= moment for s in mine]
-        return out
 
-    def rows(
-        self, positions: np.ndarray[Any, Any], now: float, in_sight: np.ndarray[Any, Any] | None = None
-    ) -> dict[str, np.ndarray[Any, Any]]:
-        """The observation fields (`FIELDS`) for bots at `positions` (R x L x 3) at game second `now`. `in_sight`
-        (R x L x `SLOTS`, the sight test from each eye to each slot's item now) fills `item_in_sight`; None is
-        none in sight."""
-        rounds, learners = self.rounds, self.learners
-        f = np.float32
-        out = {
-            "item_known": np.zeros((rounds, learners, SLOTS), f),
-            "item_position": np.zeros((rounds, learners, SLOTS, 3), f),
-            "item_seen_ago": np.zeros((rounds, learners, SLOTS), f),
-            "item_in_sight": np.zeros((rounds, learners, SLOTS), f),
-            "item_kind": np.zeros((rounds, learners, SLOTS, len(ITEM_KINDS)), f),
-            "item_class": np.zeros((rounds, learners, SLOTS, self.class_width), f),
-            "item_fill": np.zeros((rounds, learners, SLOTS), f),
-            "item_grenade_kind": np.zeros((rounds, learners, SLOTS, len(GRENADE_KINDS)), f),
-            "item_count": np.zeros((rounds, learners, SLOTS), f),
-            "item_not_found": np.zeros((rounds, learners, SLOTS), f),
-        }
-        sight = np.zeros((rounds, learners, SLOTS), bool) if in_sight is None else np.asarray(in_sight, bool)
-        for r, row in enumerate(self.slots):
-            for i, mine in enumerate(row):
-                if not mine:
-                    continue
-                here = np.asarray(positions[r, i], np.float64)
-                spots = np.array([slot.position for slot in mine])
-                out["item_position"][r, i, : len(mine)] = (spots - here) / POSITION_SCALE
-                for s, slot in enumerate(mine):
-                    out["item_known"][r, i, s] = 1.0
-                    out["item_seen_ago"][r, i, s] = max(now - slot.seen_at, 0.0)
-                    out["item_in_sight"][r, i, s] = float(sight[r, i, s])
-                    out["item_not_found"][r, i, s] = float(slot.not_found)
-                    if slot.kind == FIREARM:
-                        out["item_kind"][r, i, s, 0] = 1.0
-                        out["item_class"][r, i, s] = self.class_rows[slot.gun]
-                        out["item_fill"][r, i, s] = slot.fill
-                    else:
-                        out["item_kind"][r, i, s, 1] = 1.0
-                        out["item_count"][r, i, s] = slot.count
-                        if slot.grenade_kind >= 0:
-                            out["item_grenade_kind"][r, i, s, slot.grenade_kind] = 1.0
-        return out
+def _put(slots: Mapping[str, Any], at: Any, new: Mapping[str, Any], write: Any) -> dict[str, Any]:
+    """`slots` with `new` in slot `at`, where `write`."""
+    return {k: v.at[at].set(jnp.where(write, jnp.asarray(new[k]).astype(v.dtype), v[at])) for k, v in slots.items()}
+
+
+def _see_drop(carry: tuple[dict[str, Any], Any], item: Mapping[str, Any]) -> tuple[tuple[dict[str, Any], Any], None]:
+    """One dropped item that the bot saw fall (`item["takes"]`): a slot where the owner stood."""
+    slots, gens = carry
+    takes = item["takes"]
+    # A slot of this index goes first.
+    old = takes & (slots["index"] == item["index"])
+    slots = {
+        k: jnp.where(old.reshape(-1, *[1] * (v.ndim - 1)), _FREE_SLOT.get(k, 0.0), v).astype(v.dtype)
+        for k, v in slots.items()
+    }
+    at = _worst(slots)
+    write = takes & ~_worse(item, {k: v[at] for k, v in slots.items()})
+    gens = gens + takes
+    slots = _put(slots, at, {**item, "gen": gens, "not_found": False}, write)
+    return (slots, gens), None
+
+
+def _see_item(carry: tuple[dict[str, Any], Any], item: Mapping[str, Any]) -> tuple[tuple[dict[str, Any], Any], None]:
+    """One world item that the bot sees now (`item["takes"]`): its slot is brought up to date or made."""
+    slots, gens = carry
+    takes = item["takes"]
+    mine = slots["index"] == item["index"]
+    found = mine.any()
+    at = jnp.where(found, jnp.argmax(mine), _worst(slots))
+    old = {k: v[at] for k, v in slots.items()}
+    # A new item behind a full list would go again at once: only its generation is used up.
+    skipped = ~found & _worse(item, old)
+    moved = jnp.linalg.norm(item["position"] - old["position"]) > REUSE_DISTANCE
+    # The index holds another item than the one remembered: the belief starts again.
+    fresh = ~found | (old["kind"] != item["kind"]) | (old["gun"] != item["gun"]) | moved
+    write = takes & ~skipped
+    gens = gens + (takes & (fresh | skipped))
+    new = {
+        **item,
+        "fill": jnp.where(fresh, item["fill"], old["fill"]),
+        "count": jnp.where(fresh, 1, old["count"]),
+        "gen": jnp.where(fresh, gens, old["gen"]),
+        "not_found": False,
+    }
+    return (_put(slots, at, new, write), gens), None
+
+
+def _bot(
+    slots: Mapping[str, Any], gens: Any, here: Any, drops: Mapping[str, Any], sights: Mapping[str, Any]
+) -> tuple[dict[str, Any], Any]:
+    """One bot's slots after the drops it saw this tick (in the order of their owners) and then the items it sees."""
+    gap = jnp.linalg.norm(slots["position"] - here, axis=-1)
+    carry = ({**slots, "gap": gap}, gens)
+    carry = jax.lax.scan(_see_drop, carry, {**drops, "gap": jnp.linalg.norm(drops["position"] - here, axis=-1)})[0]
+    carry = jax.lax.scan(_see_item, carry, {**sights, "gap": jnp.linalg.norm(sights["position"] - here, axis=-1)})[0]
+    after, gens = carry
+    # Only a bot that took something in puts its slots in order again.
+    order = jnp.lexsort((after["index"], after["gap"], -after["seen"]))
+    changed = drops["takes"].any() | sights["takes"].any()
+    order = jnp.where(changed, order, jnp.arange(SLOTS))
+    return {k: after[k][order] for k in slots}, gens
+
+
+def _slots(memory: Mapping[str, Any], team: int) -> dict[str, Any]:
+    return {name: memory[f"item.{team}.{name}"] for name in _FREE_SLOT}
+
+
+def sees_items(
+    rules: Rules,
+    tables: Tables,
+    *,
+    items: Mapping[str, Any],
+    core: Mapping[str, Any],
+    who: level1sight.Onlookers,
+    tick: Any,
+) -> Any:
+    """R x A x C: which agent sees each world item now: inside its view and by the exact line from the eye when there is
+    the sight grid, else by the areas, and past the dark, the smoke up and the flash blindness, as grenades are seen."""
+    where, area = items["pos"], core["area_index"]
+    lies = items["kind"] != FREE
+    inside = jnp.ones((*area.shape, where.shape[1]), bool)
+    if who.view_yaw is not None:
+        inside = level1senses.in_view(where, core["positions"], who.view_yaw)
+    if tables.grid is not None:
+        clear = floorsight.wanted_lines(
+            tables.grid,
+            tables.boards,
+            eyes=who.eyes,
+            ends=where.astype(jnp.float32) + jnp.asarray([0.0, 0.0, RISE], jnp.float32),
+            wanted=core["alive"][:, :, None] & lies[:, None, :] & inside,
+            taken=core.get("breaking_taken"),
+        )
+    else:
+        clear = items_in_sight(tables.sight, area, items["area"]) & inside
+    if rules.obscured:
+        level = None if rules.looks.dark is None else tables.light[items["area"]]
+        clear &= level1sight.clear_of_smoke_and_flash(
+            who, where.astype(jnp.float32), level, tick, stream=rules.stream, past_smoke=True, looks=rules.looks
+        )
+    return clear
+
+
+def _dropped(items: Mapping[str, Any], before: Mapping[str, Any], positions: Any) -> dict[str, Any]:
+    """One round's items that were dropped in this tick: `fresh` (C), the agent that stood nearest (`owner`, C), the
+    first item of the same owner (`first`, C), the order in which the owners' drops are taken in (`order`, C) and
+    which agents stand near what they dropped (`near`, A). An owner that came back to life elsewhere in this tick is no
+    longer near, and then no other one is taken for it."""
+    kind, pos = items["kind"], items["pos"]
+    capacity = kind.shape[0]
+    fresh = (kind != FREE) & ((before["kind"] == FREE) | (pos != before["pos"]).any(axis=-1))
+    gap = ((positions[None] - pos[:, None]) ** 2).sum(axis=-1)  # C x A
+    owner = jnp.argmin(gap, axis=-1)
+    first = jnp.argmax(fresh[None] & (owner[None] == owner[:, None]), axis=-1)
+    order = jnp.argsort(jnp.where(fresh, owner * capacity + jnp.arange(capacity), capacity * positions.shape[0]))
+    reached = fresh & (gap.min(axis=-1) <= DROP_REACH**2)
+    near = (reached[:, None] & (owner[:, None] == jnp.arange(positions.shape[0])[None])).any(axis=0)
+    return {"fresh": fresh, "owner": owner, "first": first, "order": order, "near": near}
+
+
+def _kinds(tables: Tables, items: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    """R x C: what a slot shows of each world item: whether it is a firearm, its gun's row (0 else) and its grenade
+    kind."""
+    kind, column, columns = items["kind"], items["grenade_kind"], tables.grenade_columns
+    firearm = kind == FIREARM
+    known = (kind == GRENADE) & (column >= 0) & (column < columns.shape[0])
+    nade = jnp.where(known, columns[jnp.clip(column, 0, columns.shape[0] - 1)], -1)
+    return firearm, jnp.where(firearm, items["gun"], 0), nade
+
+
+def sighted(tables: Tables, items: Mapping[str, Any], visible: Any, *, tick: Any, fill_prior: float) -> dict[str, Any]:
+    """What `take_in` takes of the world items (R x C) that each bot sees now (`visible`, R x L x C)."""
+    kind = items["kind"]
+    firearm, gun, nade = _kinds(tables, items)
+    of_bot = visible.shape
+    return {
+        "takes": visible & (kind[:, None, :] != FREE),
+        "index": jnp.broadcast_to(jnp.arange(of_bot[2]), of_bot),
+        "seen": jnp.full(of_bot, tick, jnp.int32),
+        "position": jnp.broadcast_to(items["pos"].astype(jnp.float32)[:, None], (*of_bot, 3)),
+        "kind": jnp.broadcast_to(kind[:, None], of_bot),
+        "gun": jnp.broadcast_to(gun[:, None], of_bot),
+        "fill": jnp.broadcast_to(jnp.where(firearm, fill_prior, 0.0)[:, None], of_bot),
+        "nade": jnp.broadcast_to(nade[:, None], of_bot),
+        "count": jnp.ones(of_bot, jnp.int32),
+    }
+
+
+def fallen(
+    tables: Tables,
+    items: Mapping[str, Any],
+    *,
+    order: Any,
+    takes: Any,
+    where: Any,
+    own: Any,
+    fired: Any,
+    tick: Any,
+    fill_prior: float,
+) -> dict[str, Any]:
+    """What `take_in` takes of the items that each bot saw fall. `order` (R x L x C) names them in the order in which
+    they are taken in, `takes` which of those the bot saw, `where` (R x L x C x 3) where their owner stood, `own`
+    whether the bot dropped them itself and `fired` how many rounds it saw the owner fire. A bot knows the fill and the
+    count of its own drop."""
+    firearm, gun, nade = _kinds(tables, items)
+    r = jnp.arange(order.shape[0])[:, None, None]
+    kind, gun = items["kind"][r, order], gun[r, order]
+    firearm = firearm[r, order]
+    magazine = jnp.maximum(tables.magazines[gun], 1).astype(jnp.float32)
+    # One division, so a whole number of rounds gives the same share as the rule's in double precision.
+    left = jnp.where(own, items["rounds"][r, order], fill_prior * magazine - fired)
+    return {
+        "takes": takes & (kind != FREE),
+        "index": order,
+        "seen": jnp.full(order.shape, tick, jnp.int32),
+        "position": where.astype(jnp.float32),
+        "kind": kind,
+        "gun": gun,
+        "fill": jnp.where(firearm, jnp.clip(left / magazine, 0.0, 1.0), 0.0),
+        "nade": nade[r, order],
+        "count": jnp.where(own & ~firearm, items["count"][r, order], 1),
+    }
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def take_in(memory: Mapping[str, Any], *, team: int, here: Any, drops: Any, sights: Any) -> dict[str, Any]:
+    """`memory` after each bot of `team`, standing at `here` (R x L x 3), took in the drops it saw (`fallen`) and then
+    the items it sees (`sighted`)."""
+    slots, gens = jax.vmap(jax.vmap(_bot))(
+        _slots(memory, team), memory[f"item.{team}.gens"], here.astype(jnp.float32), drops, sights
+    )
+    return {**memory, **{f"item.{team}.{name}": v for name, v in slots.items()}, f"item.{team}.gens": gens}
+
+
+@functools.partial(jax.jit, static_argnames=("rules",))
+def feed(
+    tables: Tables,
+    memory: Mapping[str, Any],
+    *,
+    rules: Rules,
+    items: Mapping[str, Any],
+    before: Mapping[str, Any],
+    core: Mapping[str, Any],
+    who: level1sight.Onlookers,
+    shots: Any,
+    tick: Any,
+) -> dict[str, Any]:
+    """`memory` after one tick of drops: a bot that sees where an agent dropped items in this tick (a death or a swap)
+    gets them as a drop it saw (its own when it dropped them), then every living bot sees the items in sight of its eye.
+    Each bot counts the rounds it saw each agent fire since it last saw that agent reload, by the sight between players
+    (`core["pair_sight"]`), for the fill of a gun it saw dropped. `items` are the world's items after the tick (R x C,
+    with `area`), `before` their `kind` and `pos` before it, `shots` (R x A) the rounds fired in it. Also the spots of
+    repeated pickups that a bot now sees an item at are no longer empty."""
+    rounds, agents = core["alive"].shape
+    alive, positions = core["alive"], core["positions"].astype(jnp.float32)
+    sees = sees_items(rules, tables, items=items, core=core, who=who, tick=tick)
+    drop = jax.vmap(_dropped)(dict(items), dict(before), positions)
+    pos = items["pos"].astype(jnp.float32)
+    reloading = core.get("reloading", jnp.zeros(alive.shape, bool))
+    watches = core["pair_sight"] | jnp.eye(agents, dtype=bool)
+    out = dict(memory)
+    r = jnp.arange(rounds)[:, None, None]  # rounds x bots x items
+    for team, players in rules.teams:
+        mine = jnp.asarray(players)
+        size = len(players)
+        of_bot = (rounds, size, pos.shape[1])
+        visible = sees[:, mine] & alive[:, mine, None]
+        watch = watches[:, mine] & alive[:, mine, None]
+        fired = memory[f"item.{team}.fired"] + jnp.where(watch, shots[:, None, :].astype(jnp.int32), 0)
+        fired = jnp.where(watch & reloading[:, None, :], 0, fired)
+        # The items in the order in which drops are taken in, for each bot.
+        n = jnp.broadcast_to(drop["order"][:, None, :], of_bot)
+        owner, first = drop["owner"][r, n], drop["first"][r, n]
+        bot, player = jnp.arange(size)[None, :, None], mine[None, :, None]
+        own = (player == owner) & drop["near"][r, owner]
+        drops = fallen(
+            tables,
+            items,
+            order=n,
+            takes=drop["fresh"][r, n] & (visible[r, bot, first] | (own & alive[r, player])),
+            where=pos[r, first],
+            own=own,
+            fired=fired[r, bot, owner],
+            tick=tick,
+            fill_prior=rules.fill_prior,
+        )
+        sights = sighted(tables, items, visible, tick=tick, fill_prior=rules.fill_prior)
+        out = take_in(out, team=team, here=positions[:, mine], drops=drops, sights=sights)
+        out[f"item.{team}.fired"] = fired
+        out[f"pickup.{team}.spot_tick"] = seen_spots(
+            memory[f"pickup.{team}.spot"], memory[f"pickup.{team}.spot_tick"], sights["takes"], pos
+        )
+    return out
+
+
+def seen_spots(spot: Any, spot_tick: Any, visible: Any, pos: Any) -> Any:
+    """`spot_tick` (R x L x `SPOTS`) without the spots that the bot sees an item near (`visible` R x L x C, the items
+    at `pos`, R x C x 3)."""
+    near = jnp.linalg.norm(pos[:, None, None] - spot[:, :, :, None], axis=-1) <= PICKUP_RANGE
+    return jnp.where((near & visible[:, :, None]).any(axis=-1), NEVER, spot_tick)
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def decide(memory: Mapping[str, Any], *, team: int) -> dict[str, Any]:
+    """A decision of `team`: the slot order that the decision saw is kept for `hold`, then every slot still marked
+    `not found` (the item was not seen again since the mark) is removed."""
+    slots = _slots(memory, team)
+    used = slots["index"] >= 0
+    removed = ~used | slots["not_found"]
+    order = jnp.argsort(removed, axis=-1, stable=True)
+    kept: dict[str, Any] = {}
+    for name, value in slots.items():
+        tail = (1,) * (value.ndim - 3)
+        free = jnp.where(removed.reshape(*removed.shape, *tail), _FREE_SLOT[name], value).astype(value.dtype)
+        kept[f"item.{team}.{name}"] = jnp.take_along_axis(free, order.reshape(*order.shape, *tail), axis=2)
+    return {
+        **memory,
+        **kept,
+        f"item.{team}.decided_index": slots["index"],
+        f"item.{team}.decided_gen": jnp.where(used, slots["gen"], -1),
+        f"item.{team}.decided_kind": jnp.where(used, slots["kind"], -1),
+    }
+
+
+def ordered(memory: Mapping[str, Any], team: int, slot: Any) -> tuple[Any, Any, Any, Any]:
+    """Of each bot of `team` (`slot` R x L), whether observation slot `slot` held an item when the last decision was
+    made, and its world index, generation and kind (-1 for none). A pickup order keeps this handle, not the slot."""
+    at = jnp.clip(slot, 0, SLOTS - 1)[..., None]
+    index, gen, kind = (
+        jnp.take_along_axis(memory[f"item.{team}.decided_{name}"], at, axis=-1)[..., 0]
+        for name in ("index", "gen", "kind")
+    )
+    used = (slot >= 0) & (slot < SLOTS) & (index >= 0)
+    return used, jnp.where(used, index, -1), jnp.where(used, gen, -1), jnp.where(used, kind, -1)
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def hold(memory: Mapping[str, Any], *, team: int, slot: Any, has_pickup: Any, point: Any, tick: Any) -> dict[str, Any]:
+    """Keep each bot's pickup order: the handle of the item in the slot it named, as the decision saw the slots, and the
+    point level 0 goes to. A bot with no pickup holds none. A new order near a spot of an ended one is counted."""
+    used, item, gen, kind = ordered(memory, team, slot)
+    held = has_pickup & used
+    point = point.astype(jnp.float32)
+    key = f"pickup.{team}."
+    new = held & ((memory[key + "counted_item"] != item) | (memory[key + "counted_gen"] != gen))
+    spot, spot_tick = memory[key + "spot"], memory[key + "spot_tick"]
+    live = tick - spot_tick <= REPEAT_TICKS
+    near = live & (jnp.linalg.norm(point[:, :, None] - spot, axis=-1) <= PICKUP_RANGE)
+    return {
+        **memory,
+        key + "has": held,
+        key + "item": jnp.where(held, item, -1),
+        key + "gen": jnp.where(held, gen, -1),
+        key + "kind": jnp.where(held, kind, -1),
+        key + "point": jnp.where(held[..., None], point, 0.0),
+        key + "counted_item": jnp.where(new, item, memory[key + "counted_item"]),
+        key + "counted_gen": jnp.where(new, gen, memory[key + "counted_gen"]),
+        key + "orders": memory[key + "orders"] + new,
+        key + "repeated": memory[key + "repeated"] + (new & near.any(axis=-1)),
+    }
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def report(memory: Mapping[str, Any], *, team: int, status: Any, tick: Any) -> dict[str, Any]:
+    """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots: a `not found` marks the
+    ordered item in the bot's memory (not one the bot no longer remembers, nor one whose world index now holds another
+    item), so the next decision removes its slot unless the bot sees it again first; a `not found` or a `done` ends the
+    bot's pickup order."""
+    key = f"pickup.{team}."
+    held = memory[key + "has"]
+    failed = held & (status == PICKUP_NOT_FOUND)
+    ended = failed | (held & (status == PICKUP_DONE))
+    mine = (
+        failed[..., None]
+        & (memory[f"item.{team}.index"] == memory[key + "item"][..., None])
+        & (memory[f"item.{team}.gen"] == memory[key + "gen"][..., None])
+    )
+    spot_tick = memory[key + "spot_tick"]
+    at = jnp.argmin(spot_tick, axis=-1)[..., None]  # a free one, else the oldest
+    oldest = jnp.take_along_axis(spot_tick, at, axis=-1)[..., 0]
+    where = (jnp.arange(SPOTS) == at) & failed[..., None]
+    return {
+        **memory,
+        f"item.{team}.not_found": memory[f"item.{team}.not_found"] | mine,
+        key + "spot": jnp.where(where[..., None], memory[key + "point"][:, :, None], memory[key + "spot"]),
+        key + "spot_tick": jnp.where(where, tick, spot_tick),
+        key + "lost": memory[key + "lost"] + (failed & (tick - oldest <= REPEAT_TICKS)),
+        key + "counted_item": jnp.where(ended, -1, memory[key + "counted_item"]),
+        key + "counted_gen": jnp.where(ended, -1, memory[key + "counted_gen"]),
+        key + "has": held & ~ended,
+        key + "item": jnp.where(ended, -1, memory[key + "item"]),
+        key + "gen": jnp.where(ended, -1, memory[key + "gen"]),
+        key + "kind": jnp.where(ended, -1, memory[key + "kind"]),
+        key + "point": jnp.where(ended[..., None], 0.0, memory[key + "point"]),
+    }
+
+
+@functools.partial(jax.jit, static_argnames=("team",))
+def rows(memory: Mapping[str, Any], *, team: int, class_rows: Any, positions: Any, tick: Any) -> dict[str, Any]:
+    """The observation fields (`FIELDS`) for the bots of `team` at `positions` (R x L x 3) at `tick`. An item is in
+    sight when this tick's sight test saw it."""
+    slots = _slots(memory, team)
+    used = slots["index"] >= 0
+    firearm = used & (slots["kind"] == FIREARM)
+    grenade = used & (slots["kind"] != FIREARM)
+    here = positions.astype(jnp.float32)[:, :, None]
+    ago = (tick - slots["seen"]).astype(jnp.float32) * TICK
+    f = jnp.float32
+    return {
+        "item_known": used.astype(f),
+        "item_position": jnp.where(used[..., None], (slots["position"] - here) / POSITION_SCALE, 0.0),
+        "item_seen_ago": jnp.where(used, jnp.maximum(ago, 0.0), 0.0),
+        "item_in_sight": (used & (slots["seen"] >= tick)).astype(f),
+        "item_kind": jnp.stack([firearm, grenade], axis=-1).astype(f),
+        "item_class": jnp.where(firearm[..., None], class_rows[slots["gun"]], 0.0),
+        "item_fill": jnp.where(firearm, slots["fill"], 0.0),
+        "item_grenade_kind": (grenade[..., None] & (slots["nade"][..., None] == jnp.arange(len(GRENADE_KINDS)))).astype(
+            f
+        ),
+        "item_count": jnp.where(grenade, slots["count"], 0).astype(f),
+        "item_not_found": (used & slots["not_found"]).astype(f),
+    }
 
 
 __all__ = [
     "CLASS_WIDTH",
+    "DROP_REACH",
     "FIELDS",
     "FILL_PRIOR",
     "GRENADE_KINDS",
     "ITEM_KINDS",
     "LAYOUT",
+    "NEVER",
     "POSITION_SCALE",
+    "REPEAT_SECONDS",
     "REUSE_DISTANCE",
     "SLOTS",
-    "KnownItems",
-    "RepeatedPickups",
+    "SPOTS",
+    "Rules",
+    "Tables",
+    "catalogue",
+    "decide",
+    "fallen",
+    "feed",
+    "hold",
+    "ordered",
+    "report",
+    "rows",
+    "seen_spots",
+    "sees_items",
+    "setup",
+    "sighted",
+    "take_in",
 ]
-
-
-class RepeatedPickups:
-    """Counts the pickup orders given at a spot where the same bot's pickup just ended `not found`.
-
-    A `not found` marks a spot. A later pickup order of the same bot (a new order, not the held one given again
-    at the next decision) within `radius` of the spot, at most `window` seconds after the `not found`, with no
-    sighting of an item near the spot since, is a repeated pickup. Information only: no pass rule reads the count.
-    Keys are `(team, round, bot)`.
-    """
-
-    def __init__(self, radius: float = PICKUP_RANGE, window: float = 30.0) -> None:
-        self.radius, self.window = radius, window
-        self.orders = 0
-        self.repeated = 0
-        self._held: dict[tuple[int, int, int], tuple[int, int]] = {}
-        self._spots: dict[tuple[int, int, int], list[tuple[np.ndarray[Any, Any], float]]] = {}
-
-    def order(self, key: tuple[int, int, int], handle: tuple[int, int], point: Any, now: float) -> None:
-        """The bot holds the pickup order `handle` going to `point` at time `now`; counted when it is a new one."""
-        if self._held.get(key) == handle:
-            return
-        self._held[key] = handle
-        self.orders += 1
-        point = np.asarray(point, np.float64)
-        spots = [(s, t) for s, t in self._spots.get(key, []) if now - t <= self.window]
-        self._spots[key] = spots
-        if any(float(np.linalg.norm(point - s)) <= self.radius for s, _ in spots):
-            self.repeated += 1
-
-    def not_found(self, key: tuple[int, int, int], spot: Any, now: float) -> None:
-        """The bot's pickup order ended `not found` at `spot`."""
-        self._held.pop(key, None)
-        self._spots.setdefault(key, []).append((np.asarray(spot, np.float64), now))
-
-    def done(self, key: tuple[int, int, int]) -> None:
-        """The bot's pickup order ended with the pickup done."""
-        self._held.pop(key, None)
-
-    def saw_items(self, team: int, visible: Any, item_pos: Any) -> None:
-        """Every bot of `team` saw the items `visible` (R x L x capacity) at `item_pos` (R x capacity x 3). Only the
-        bots that hold a `not found` spot are looked at, so a tick with none costs nothing."""
-        for key in [k for k, v in self._spots.items() if k[0] == team and v]:
-            _, r, i = key
-            self.saw(key, item_pos[r][np.asarray(visible)[r, i]])
-
-    def saw(self, key: tuple[int, int, int], item_points: Any) -> None:
-        """The bot saw items at `item_points` (K x 3): an unmatched spot near one is no longer an empty spot."""
-        points = np.asarray(item_points, np.float64).reshape(-1, 3)
-        if points.size and key in self._spots:
-            spots = self._spots[key]
-            gap = np.linalg.norm(points[None, :, :] - np.stack([s for s, _ in spots])[:, None, :], axis=-1)
-            self._spots[key] = [
-                spot for spot, near in zip(spots, (gap <= self.radius).any(axis=1), strict=True) if not near
-            ]

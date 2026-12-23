@@ -10,8 +10,9 @@ import pytest
 
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env
-from mapgen.sim.level1hints import NEVER_AGO, EnemyHints
+from mapgen.sim.level1hints import NEVER_AGO, silent
 from mapgen.sim.level1learned import flat_input
+from tests.sim.hints_by_hand import Compiled as EnemyHints
 from tests.sim.test_level1env import _env, _region_map, _tables
 
 RESPAWN_STAGE = next(i for i, s in enumerate(LEVEL1) if s.stage.features.respawns)
@@ -220,6 +221,6 @@ def test_a_stage_without_respawns_shows_the_hints_of_a_server_that_gave_none() -
     without.step(None)
     obs = without.observation()
     assert flat_input(obs).shape[-1] == flat_input(lives.observation()).shape[-1]
-    silent = EnemyHints.silent((1,))
-    for name, value in silent.items():
+    never = silent((1,))
+    for name, value in never.items():
         assert (np.asarray(getattr(obs, name)) == value).all(), name

@@ -158,10 +158,11 @@ def _blasts(env: Level1Env, victims: dict[int, list[int]], throwers: dict[int, i
 
 
 def _credit(env: Level1Env) -> np.ndarray[Any, Any]:
-    credit = np.zeros((2, *np.asarray(env.batch.state["alive"]).shape), np.int64)
-    zeros = np.zeros(credit.shape[1:], np.int64)
-    env._credit_tick(credit, zeros, zeros)
-    return credit
+    """The credit of one tick's kills since the guns' counts stood at nothing."""
+    shape = np.asarray(env.batch.state["alive"]).shape
+    zeros = np.zeros(shape, np.int32)
+    env._credit_tick(zeros, zeros, np.zeros(shape, bool))
+    return env.step_record()[0]
 
 
 def test_each_blast_kill_is_credited_to_the_thrower_of_its_own_command() -> None:
@@ -242,12 +243,12 @@ def _blast_round(
         team = np.array(batch.team)
         team[as_enemy] = team[4]
         batch.team = team
-    credit = np.zeros((2, *np.asarray(batch.state["alive"]).shape), np.int64)
+    died = np.zeros(np.asarray(batch.state["alive"]).shape, bool)
     for _ in range(70):
         kills, mates = env._credit_counts()
         batch.step()
-        env._credit_tick(credit, kills, mates)
-    return credit
+        env._credit_tick(kills, mates, died)
+    return env.step_record()[0]
 
 
 def test_a_frag_and_a_smoke_in_one_tick_credit_only_the_frags_thrower_with_the_real_record() -> None:

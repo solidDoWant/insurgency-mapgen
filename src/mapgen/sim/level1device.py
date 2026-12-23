@@ -1,6 +1,7 @@
 """Level 1's per-tick event trackers, kill credit and killer log as jitted functions over leading game axes.
 
-These are the device twins of `Level1Env._before_tick`, `_notice`, `_credit_tick` and `_log_killers` and of
+Kill credit and killers are what `Level1Env` plays (`step_credit`); the rest are the device twins of
+`Level1Env._before_tick` and `_notice` and of
 `mapgen.sim.enemyevents.EnemyEvents.update`. Every array has any number of leading axes (games, rounds) before the
 axes named in the docstrings, so one call covers all games. Random draws are inputs (the tracker's seeded stream
 draws them on the host: `tracker_draws`), so the results repeat byte for byte and match the NumPy tracker.
@@ -8,6 +9,7 @@ draws them on the host: `tracker_draws`), so the results repeat byte for byte an
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 import jax
@@ -160,7 +162,7 @@ def reading(tracker: Tracker, tick: Any) -> tuple[Any, Any, Any]:
 def credit_tick(
     credit: Any, *, kills: Any, mates: Any, now_kills: Any, now_mates: Any, victims: Any, thrower: Any, team: Any
 ) -> Any:
-    """`Level1Env._credit_tick`: `credit` (2, ..., A) plus this tick's gunfire kills (counts now minus before) and
+    """The kills of one tick: `credit` (2, ..., A) plus this tick's gunfire kills (counts now minus before) and
     blast kills. `victims` (..., C, A) are who each command's blast killed, `thrower` (..., C) its thrower, `team`
     (A,). Without throws pass `victims` with zero commands."""
     players = team.shape[0]
@@ -176,7 +178,7 @@ def credit_tick(
 
 @jax.jit
 def log_killers(killers: Any, *, died: Any, gun_killer: Any, victims: Any, thrower: Any, team: Any) -> Any:
-    """`Level1Env._log_killers`: `killers` (..., A) with the killer of each player in `died` set: the gunfire
+    """`killers` (..., A) with the killer of each player in `died` set: the gunfire
     killer, or the thrower of the last command whose blast killed an opponent. `victims` and `thrower` as in
     `credit_tick`."""
     out = jnp.where(died, gun_killer, killers)
@@ -187,3 +189,43 @@ def log_killers(killers: Any, *, died: Any, gun_killer: Any, victims: Any, throw
     last = commands - 1 - jnp.argmax(hits[..., ::-1, :], axis=-2)
     who = jnp.take_along_axis(thrower, last, axis=-1)
     return jnp.where(hits.any(axis=-2), who, out)
+
+
+def step_setup(rounds: int, agents: int) -> dict[str, Any]:
+    """What a decision step adds up over its ticks, R x A each, at its start: `step.kills` and `step.team_kills`, the
+    enemies and teammates each player killed, and `step.killers`, who killed each player that died (-1: nobody)."""
+    zero = jnp.zeros((rounds, agents), jnp.int32)
+    return {"step.kills": zero, "step.team_kills": zero, "step.killers": jnp.full((rounds, agents), -1, jnp.int32)}
+
+
+@jax.jit
+def step_credit(
+    memory: Mapping[str, Any],
+    *,
+    kills: Any,
+    mates: Any,
+    now_kills: Any,
+    now_mates: Any,
+    victims: Any,
+    thrower: Any,
+    died: Any,
+    gun_killer: Any,
+    team: Any,
+) -> dict[str, Any]:
+    """`memory` with one tick's kills (`credit_tick`) and killers (`log_killers`) added to the step's (`step_setup`).
+    `died` (R x A) are the players of whom a killer is noted."""
+    credit = jnp.stack([memory["step.kills"], memory["step.team_kills"]])
+    credit = credit_tick(
+        credit,
+        kills=kills,
+        mates=mates,
+        now_kills=now_kills,
+        now_mates=now_mates,
+        victims=victims,
+        thrower=thrower,
+        team=team,
+    ).astype(jnp.int32)
+    killers = log_killers(
+        memory["step.killers"], died=died, gun_killer=gun_killer, victims=victims, thrower=thrower, team=team
+    ).astype(jnp.int32)
+    return {**memory, "step.kills": credit[0], "step.team_kills": credit[1], "step.killers": killers}

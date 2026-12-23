@@ -7,8 +7,9 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim.jaxdrops import FIREARM, GRENADE, ItemTables
-from mapgen.sim.level1items import CLASS_WIDTH, FIELDS, GRENADE_KINDS, SLOTS, KnownItems
+from mapgen.sim.level1items import CLASS_WIDTH, FIELDS, GRENADE_KINDS, SLOTS
 from mapgen.sim.observation_sources import LEVEL1
+from tests.sim.items_by_hand import Compiled
 from tests.sim.test_level1env import _env, _goto
 
 CAPACITY = 20
@@ -35,8 +36,8 @@ def world(entries: list[dict[str, Any]]) -> ItemTables:
     return ItemTables(kind=kind, pos=pos, gun=gun, rounds=rounds, count=count, grenade_kind=grenade)
 
 
-def memory() -> KnownItems:
-    return KnownItems(1, 1, CLASS_ROWS, MAGAZINES, ("frag", "smoke", "flash"), fill_prior=0.5)
+def memory() -> Compiled:
+    return Compiled(1, 1, CLASS_ROWS, MAGAZINES, ("frag", "smoke", "flash"), fill_prior=0.5)
 
 
 def seen(*items: int) -> np.ndarray[Any, Any]:
@@ -45,7 +46,7 @@ def seen(*items: int) -> np.ndarray[Any, Any]:
     return out
 
 
-def observed(m: KnownItems, now: float = 10.0) -> bytes:
+def observed(m: Compiled, now: float = 10.0) -> bytes:
     rows = m.rows(HERE, now)
     return b"".join(rows[k].tobytes() for k in sorted(rows))
 
@@ -177,7 +178,7 @@ def test_with_the_contract_the_observation_holds_the_item_slots_empty_and_withou
 
 def test_a_decision_in_the_environment_removes_a_slot_marked_not_found() -> None:
     env = _env(1, contract=True, area_rows=6)
-    known = env.known_items()
+    known = Compiled(env=env)
     rounds, learners = np.asarray(env.observation().alive).shape
     items = world([{"kind": GRENADE, "pos": (5.0, 0, 0)}])
     items = items._replace(**{k: np.repeat(np.asarray(v), rounds, axis=0) for k, v in items._asdict().items()})

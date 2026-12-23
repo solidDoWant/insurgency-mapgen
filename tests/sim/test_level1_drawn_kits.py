@@ -13,7 +13,6 @@ from mapgen.sim import kit_table, level1exam, level1guns, weapon_stats, weaponli
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import ALL_KINDS, GONE_OFF
 from mapgen.sim.kit_draw import EXAM_BUDGETS, Pool, kit_cost
-from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -27,7 +26,6 @@ from mapgen.sim.level1env import (
 from mapgen.sim.level1exam import Task
 from mapgen.sim.level1heads import head_masks, orders_from_choices
 from mapgen.sim.level1run import settings_of
-from mapgen.sim.policy import ENGAGEMENT_CLASSES
 from mapgen.sim.weaponlights import OWN_FIELDS
 from tests.sim.test_level1_combat import _tables
 from tests.sim.test_level1_heads import _choices
@@ -96,17 +94,15 @@ def test_a_kit_report_names_the_first_gun_and_the_armour_of_the_life() -> None:
     env = _env(contract=True)
     dealt = env.kits
     assert dealt is not None
-    env._kit_respawns = np.full_like(env._kit_respawns, -1)
+    name = f"kit.{LEARNER_TEAM}."
+    env.remembers[name + "respawns"] = np.full_like(env.remembers[name + "respawns"], -1)
     env._send_kit_reports()
-    reports = env._kit_reports[LEARNER_TEAM]
-    sent = np.asarray(reports.kit)
+    gun, worn = np.asarray(env.remembers[name + "gun"]), np.asarray(env.remembers[name + "armour"])
     rows = np.asarray(env.batch.state["kit_row"])[:, np.flatnonzero(env.batch.team == LEARNER_TEAM)]
     first = level1guns.first_gun(env._gun_state())[:, np.flatnonzero(env.batch.team == LEARNER_TEAM)]
     assert (first == dealt.kit_guns[rows, 0]).all()
-    classes = sent[..., len(ALL_KINDS) : len(ALL_KINDS) + len(ENGAGEMENT_CLASSES)]
-    assert (classes.sum(axis=-1) == (env._gun_classes[first] >= 0)).all()
-    armour = sent[..., -len(ARMOUR_CLASSES) :].argmax(axis=-1)
-    assert (armour == kit_table.armour_classes(dealt)[rows]).all()
+    assert (gun == env._gun_classes[first]).all()
+    assert (worn == kit_table.armour_classes(dealt)[rows]).all()
 
 
 def test_a_bought_light_and_bought_goggles_go_on_by_an_order_and_no_other_does() -> None:

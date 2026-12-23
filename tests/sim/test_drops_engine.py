@@ -22,6 +22,7 @@ from mapgen.sim.jaxdrops import FIREARM, FREE, ITEM_SECONDS, hand_reaches, no_it
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1items import POSITION_SCALE
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from tests.sim.items_by_hand import Compiled
 from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.support import with_rays_like_nav
 from tests.sim.test_hull_clip import _box_mesh
@@ -257,7 +258,7 @@ def test_a_level1_bot_that_saw_a_death_gets_a_known_item_slot_at_the_death_posit
     assert kinds.tolist() == [[1.0, 0.0]] * env.config.rounds
     here = np.asarray(env.batch.state["positions"])[:, int(env._players[seer])]
     for r in range(env.config.rounds):
-        firearm = [s for s in env.known_items().slots[r][seer] if s.kind == FIREARM]
+        firearm = [s for s in Compiled(env=env).slots[r][seer] if s.kind == FIREARM]
         assert len(firearm) == 1
         np.testing.assert_allclose(firearm[0].position, where[r], atol=1e-4)
         np.testing.assert_allclose(

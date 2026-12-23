@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1env, level1exam, level1progress, level1route, level1utility
+from mapgen.sim import level1exam, level1progress, level1route, level1utility, level1watch
 from mapgen.sim.explosive_use import GONE_OFF, KINDS
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxskills import MOVE_TO
@@ -139,7 +139,7 @@ def test_an_item_that_goes_off_after_the_deadline_does_not_do_the_order(
 ) -> None:
     landed, y = _landing()  # the order arrived at tick 0
     # The deadline is a starting value; setting it to the landing tick, or one tick less, tests the boundary.
-    monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (landed - ticks_short) * 0.1)
+    monkeypatch.setattr(level1watch, "UTILITY_DEADLINE", (landed - ticks_short) * 0.1)
     env, _, _ = _ordered()
     env.play(_thrower(env, SMOKE, y), seconds=5.0)
     assert _blast_tick(env) == landed
@@ -383,7 +383,7 @@ def test_an_order_not_done_fails_as_late_once_the_deadline_passes(
 
     reached = int(play(3).batch.tick)  # the order arrived at tick 0
     # The deadline is a starting value; ending it at the tick reached, or one tick before, tests the boundary.
-    monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (reached - ticks_past) * 0.1)
+    monkeypatch.setattr(level1watch, "UTILITY_DEADLINE", (reached - ticks_past) * 0.1)
     env = play(3)
     assert np.isnan(env.utility_done_seconds()).all()
     expected = UTILITY_LATE if ticks_past else UTILITY_NOT_FAILED
@@ -398,7 +398,7 @@ def test_the_exam_counts_failed_orders_by_why() -> None:
     assert _scripted_report()["failed"] == {"no_kit": 0, "late": 0}
     # The deadline is a starting value; a short one passes inside the exam's rounds.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(level1env, "UTILITY_DEADLINE", 2.0)
+        patch.setattr(level1watch, "UTILITY_DEADLINE", 2.0)
         assert _report(policy=never)["failed"] == {"no_kit": 0, "late": 4}
 
 
@@ -465,7 +465,7 @@ def test_only_the_bot_with_an_unfinished_utility_order_is_late(monkeypatch: pyte
         return env
 
     reached = int(play(3).batch.tick)
-    monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (reached - 1) * 0.1)
+    monkeypatch.setattr(level1watch, "UTILITY_DEADLINE", (reached - 1) * 0.1)
     assert (play(3).utility_failed() == [[UTILITY_LATE, UTILITY_NOT_FAILED]] * 2).all()
 
 

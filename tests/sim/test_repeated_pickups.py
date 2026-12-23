@@ -7,20 +7,22 @@ import json
 from dataclasses import replace
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import level1items
 from mapgen.sim.curriculum import LEVEL1, LEVEL1_RESPAWNS
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.level0order import PICKUP_NONE, PICKUP_NOT_FOUND
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1exam import scripted_benchmark
-from mapgen.sim.level1items import RepeatedPickups
 from mapgen.sim.level1learned import action_with_heads
 from mapgen.sim.level1pickup import NO_DROPS, repeated_pickups
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.items_by_hand import CompiledSpots
 from tests.sim.test_drops_engine import _kill_learner_1_and_step, _level1_env
 from tests.sim.test_level1_pickup_head import (  # noqa: F401 (pickups_played is a fixture)
     ITEM,
@@ -40,8 +42,8 @@ KEY = (0, 0, 0)
 SPOT = (100.0, 0.0, 0.0)
 
 
-def _tracker() -> RepeatedPickups:
-    return RepeatedPickups(radius=50.0, window=30.0)
+def _tracker() -> CompiledSpots:
+    return CompiledSpots(learners=2)
 
 
 def test_an_order_at_the_spot_of_a_not_found_within_the_window_is_repeated() -> None:
@@ -52,7 +54,7 @@ def test_an_order_at_the_spot_of_a_not_found_within_the_window_is_repeated() -> 
     assert (t.orders, t.repeated) == (2, 1)
 
 
-@pytest.mark.parametrize(("gap", "counted"), [(50.0, 1), (50.5, 0)])
+@pytest.mark.parametrize(("gap", "counted"), [(CompiledSpots.radius, 1), (CompiledSpots.radius + 0.5, 0)])
 def test_the_radius_edge_is_inclusive(gap: float, counted: int) -> None:
     t = _tracker()
     t.not_found(KEY, SPOT, 0.0)
@@ -88,16 +90,18 @@ def test_another_bots_not_found_does_not_count_and_a_held_order_is_counted_once(
 @pytest.mark.usefixtures("pickups_played")
 def test_the_env_counts_the_orders_and_the_not_found_spots_of_its_bots() -> None:
     env = _env(contract=True)
+    tracker = CompiledSpots(env=env)
     _decide(env, _seen_by_all(env), pickup=1)
     count = np.asarray(env.pickup_orders()[0]).size
-    assert env.repeated_pickups.orders == count
+    assert tracker.orders == count
     status = np.full(env.pickup_orders()[0].shape, PICKUP_NONE, np.int32)
     status[0, 0] = PICKUP_NOT_FOUND
     env.report_pickup_status(status)
     # The slot is gone, so the bot has no item to order again at the spot; the others' orders are unchanged.
     _decide(env, _seen_by_all(env), pickup=1)
-    assert env.repeated_pickups.repeated == 1
-    assert env.repeated_pickups.orders == count + 1
+    assert tracker.repeated == 1
+    assert tracker.orders == count + 1
+    assert env.repeated_pickups == (tracker.orders, tracker.repeated)
 
 
 @pytest.mark.usefixtures("pickups_played")
@@ -108,11 +112,12 @@ def test_a_sighting_of_the_item_before_the_next_order_makes_it_no_repeat() -> No
     status = np.full(env.pickup_orders()[0].shape, PICKUP_NONE, np.int32)
     status[0, 0] = PICKUP_NOT_FOUND
     env.report_pickup_status(status)
-    env.repeated_pickups.saw((LEARNER_TEAM, 0, 0), [ITEM])
-    before = env.repeated_pickups.orders
+    tracker = CompiledSpots(env=env)
+    tracker.saw((LEARNER_TEAM, 0, 0), [ITEM])
+    before = tracker.orders
     _decide(env, _seen_by_all(env), pickup=1)
-    assert env.repeated_pickups.orders == before + 1
-    assert env.repeated_pickups.repeated == 0
+    assert tracker.orders == before + 1
+    assert tracker.repeated == 0
 
 
 def test_the_respawn_stage_and_every_level_2_stage_turn_drops_on_and_the_others_off() -> None:
@@ -146,13 +151,16 @@ def test_a_dropped_item_in_a_smoke_or_flash_blocked_sight_is_not_seen(monkeypatc
     env = _level1_env(drops=True)
     env.step()
     monkeypatch.setattr(
-        Level1Env,
-        "_sees_points",
-        lambda self, players, points, area, lies: np.zeros(
-            (*np.asarray(self.batch.state["alive"])[:, players].shape, np.asarray(points).shape[1]), bool
-        ),
+        level1items,
+        "sees_items",
+        lambda rules, tables, *, items, core, who, tick: jnp.zeros((*core["alive"].shape, items["pos"].shape[1]), bool),
     )
-    _kill_learner_1_and_step(env)
+    # The compiled tick holds the rule it was traced with.
+    jax.clear_caches()
+    try:
+        _kill_learner_1_and_step(env)
+    finally:
+        jax.clear_caches()
     assert not np.asarray(env.observation().item_known).any()
 
 
@@ -232,7 +240,7 @@ def test_a_repeated_pickup_reaches_the_exam_report_through_the_smoke_and_flash_s
 
 def test_a_batched_sighting_clears_only_the_spots_of_the_bots_that_saw_an_item_there() -> None:
     t = _tracker()
-    seer, blind = (2, 0, 0), (2, 0, 1)
+    seer, blind = (0, 0, 0), (0, 0, 1)
     t.not_found(seer, SPOT, 0.0)
     t.not_found(blind, SPOT, 0.0)
     positions = np.zeros((1, 2, 3))
@@ -241,7 +249,7 @@ def test_a_batched_sighting_clears_only_the_spots_of_the_bots_that_saw_an_item_t
     visible = np.zeros((1, 2, 2), bool)
     visible[0, 0, 0] = True  # the first bot sees the item at the spot
     visible[0, 1, 1] = True  # the second bot sees only the far item
-    t.saw_items(2, visible, positions)
+    t.saw_items(0, visible, positions)
     t.order(seer, (0, 1), SPOT, 1.0)
     t.order(blind, (0, 2), SPOT, 1.0)
     assert t.repeated == 1
@@ -253,7 +261,7 @@ def test_an_item_a_bot_sees_at_a_not_found_spot_through_the_env_step_ends_that_s
     p = int(env._players[1])
     where = np.asarray(env.batch.state["positions"])[:, p].copy()
     far = where[0] + np.array([900.0, 0.0, 0.0])
-    seer, tracker = (LEARNER_TEAM, 0, 0), env.repeated_pickups
+    seer, tracker = (LEARNER_TEAM, 0, 0), CompiledSpots(env=env)
     tracker.not_found(seer, where[0], env.time)
     tracker.not_found(seer, far, env.time)
     # A free slot lies at the origin, away from the death; seeing a free slot is not seeing an item.

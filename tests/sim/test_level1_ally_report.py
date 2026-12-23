@@ -7,7 +7,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.kitreport import ALLIES, KIT_REPORT_WIDTH, KitReports
+from mapgen.sim.kitreport import KIT_REPORT_WIDTH, KitReports
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.policy import DECISION_STEP
@@ -80,13 +80,13 @@ def test_every_report_lost_leaves_every_ally_row_unknown() -> None:
 def test_the_report_reader_state_is_part_of_the_env_reports() -> None:
     env = _env_with_smokes(1)
     _play(env, STEPS_BEFORE_DELIVERY + STEPS_AFTER_DELIVERY)
-    assert set(env._kit_reports[2].views) == {ALLIES}
+    assert {"kit.2.sent", "kit.2.sent_at"} <= set(env.remembers)
 
 
 def test_without_the_switch_there_is_no_kit_state_and_the_columns_do_not_exist() -> None:
     env = _env(1)
     _play(env, STEPS_AFTER_DELIVERY)
-    assert env._kit_reports == {}
+    assert not [name for name in env.remembers if name.startswith("kit.")]
     assert env.observation().ally_known is None
 
 

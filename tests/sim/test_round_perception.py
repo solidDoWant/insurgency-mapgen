@@ -20,6 +20,7 @@ from mapgen.sim.launcher_flight import round_values
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.sightfield import grid_of
 from tests.sim.hearing_by_hand import round_events
+from tests.sim.items_by_hand import grenade_tables
 from tests.sim.support import BACKENDS
 from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_launcher_flight import _fired
@@ -226,7 +227,7 @@ def test_a_round_in_flight_before_a_wall_is_seen_though_the_wall_hides_where_it_
 
 def _hook_tables(env: Level1Env) -> dict[str, Any]:
     hook = env._grenade_hook()[0]
-    return {**env._grenade_tables(hook), "centers": np.asarray(hook._centers)}
+    return {**grenade_tables(hook), "centers": np.asarray(hook._centers)}
 
 
 def test_the_rows_are_the_same_bytes_in_two_runs() -> None:

@@ -20,6 +20,7 @@ from mapgen.sim.level1learned import UNITS, network_input
 from mapgen.sim.settings import HealthNoise, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.items_by_hand import grenade_tables
 from tests.sim.level1_mind import put, record
 from tests.sim.test_level1_combat import _forget, _look
 from tests.sim.test_level1env import _region_map, _tables
@@ -178,7 +179,7 @@ def test_an_item_is_in_sight_only_while_the_bot_sees_it(item_area_seen: bool) ->
     env = _env()
     # Walls between all areas: a bot sees only what lies in its own.
     assert env._explosives is not None
-    tables = env._grenade_tables(env._explosives)
+    tables = grenade_tables(env._explosives)
     tables["sight"] = np.zeros_like(tables["sight"])
     viewer, hidden = 0, 1
     own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]

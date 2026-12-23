@@ -23,8 +23,9 @@ from mapgen.sim.level0order import (
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import AIM_MOVE, Choices, orders_from_choices
 from mapgen.sim.level1learned import flat_input
-from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY, OwnTrack
+from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY
 from mapgen.sim.movement import SPRINT_SPEED
+from tests.sim.own_by_hand import Compiled as OwnTrack
 from tests.sim.test_level0hook import _own
 from tests.sim.test_level1_heads import _choices
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables

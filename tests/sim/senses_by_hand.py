@@ -17,6 +17,7 @@ from mapgen.sim.launcher_flight import area_grid, area_under
 from mapgen.sim.level1env import FIRE_SLOTS, HIT_QUARTER, MARK_SECONDS, Level1Env
 from mapgen.sim.level1senses import FIRE_LOOK_STREAM
 from mapgen.sim.limits import SHARE_DELAY
+from tests.sim.items_by_hand import grenade_tables, in_view
 
 
 class SensesByHand:
@@ -139,7 +140,7 @@ class SensesByHand:
         ends = np.repeat(points[:, :, :, None, :], len(rises), axis=3)
         ends[..., 2] += rises
         ends = ends.reshape(rounds, -1, 3)  # R x F * E x 3, E ends to a fire
-        inside = self._in_view(ends)[:, players].reshape(rounds, len(players), fires, -1)
+        inside = in_view(self.env, ends)[:, players].reshape(rounds, len(players), fires, -1)
         passes = passes[..., None] & inside
         wanted = np.zeros((rounds, len(self.batch.team), ends.shape[1]), bool)
         wanted[:, players] = (passes & burning[:, None, :, None]).reshape(rounds, len(players), -1)
@@ -153,7 +154,7 @@ class SensesByHand:
             covered.reshape(points.shape[:3]), under.reshape(points.shape[:3]), np.asarray(fire_area)[:, :, None]
         )
         areas[:, :, 0] = fire_area  # the centre is always judged by the fire's own area
-        sight = self._grenade_tables(hook)["sight"]
+        sight = grenade_tables(hook)["sight"]
         mine = peek(self.batch.state, "area_index")[:, players]  # R x P
         theirs = areas.reshape(rounds, 1, fires, len(offsets))
         in_sight = sight[mine[:, :, None, None], theirs] | (mine[:, :, None, None] == theirs)
