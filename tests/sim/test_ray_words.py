@@ -16,6 +16,7 @@ import ast
 import copy
 import functools
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ from mapgen.sim import (
     explosives,
     hullfield,
     jaxdrops,
+    jaxstock,
     launcher_flight,
     level0env,
     rays,
@@ -159,6 +161,8 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxplay.py ray_map ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map with_ray_visibility": HANDS_ON,
     "sim/jumplinks.py _try_line link_passable": "walk",
+    "sim/jaxstock.py _spot_covers solid_at": "thing",
+    "sim/jaxstock.py _spot_covers view_grid_of": HANDS_ON,
     "sim/launcher_flight.py _open_share solid_at": "thing",
     "sim/breakage.py _blasted blast_lines": "blast",
     # Whether a wall hides a breakable from the shooter. The panes on the way are taken from the table of breakables.
@@ -516,6 +520,14 @@ def _bipod_rest(barrier: str) -> bool:
     return not bool(bipod.can_deploy(sightfield.grid_of(_field(barrier, top)), feet, 0.0, False))
 
 
+def _spot_cover(barrier: str) -> bool:
+    """Whether a hiding spot 40 units before the barrier has no cover to the east."""
+    sim = _sim(barrier)
+    spots = (replace(sim.areas[0], hiding_spots=((LEFT, 50.0, 0.0),)), *sim.areas[1:])
+    _, covers = jaxstock._spot_covers(replace(sim, areas=spots, hull_field=_field(barrier)))
+    return not int(covers[0]) & 0x04
+
+
 # How a question is asked: the play of the reader itself where it picks its own field, else of the name that it reads.
 # Each gives whether the thing gets past the barrier.
 PLAYS: Final[dict[str, Callable[[str], Any]]] = {
@@ -540,6 +552,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/explosives.py _shut_by_glass open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
     "sim/explosives.py blast_exposure ray_visibility": _blast_table,
     "sim/jaxexplosives.py JaxExplosives._shift blast_lines": _carried,
+    "sim/jaxstock.py _spot_covers solid_at": _spot_cover,
     "sim/launcher_flight.py _open_share solid_at": _rocket,
     "sim/flashlines.py flash_shares.open_lines blast_lines": _flash,
     "walls_on_line": _fixed_glass(_round),
