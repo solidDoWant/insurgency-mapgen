@@ -622,6 +622,13 @@ def _direct_tests(changed: list[str]) -> list[str]:
     return own + imported
 
 
+def own_and_importing_tests(changed: list[str]) -> list[str]:
+    """The test files that changed, import a changed file themselves, or name a changed data file."""
+    data = [f for f in changed if not f.endswith(".py") and not f.endswith(".md")]
+    named = {t for f in data for t in _referencing(f, _sources()) if _is_test(t)}
+    return sorted({*_direct_tests(changed), *named})
+
+
 def file_stage(file: str) -> str | None:
     """The split stage that runs a file (None when no split stage does)."""
     return next((s for s in SPLIT_STAGES if _in_stage(file, s)), None)

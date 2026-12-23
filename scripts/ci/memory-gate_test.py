@@ -410,15 +410,33 @@ class MemoryGate(unittest.TestCase):
         self.assertLess(events.index("start lint"), events.index("end unit"))
         self.assertLess(events.index("end lint"), events.index("start small"))
 
-    def test_a_stage_that_the_last_full_run_did_not_reach_goes_first(self) -> None:
-        (self.dir / "first-stages").write_text("late\n")
+    def part(self, *stages: str) -> None:
+        (self.dir / "part-stages").write_text("".join(f"{s}\n" for s in stages))
         os.environ["CI_SHARED_DIR"] = str(self.dir)
-        try:
-            for p in self.launch_waiting_together([("big", 600, 900), ("late", 600, 100)]):
-                p.communicate(timeout=60)
-        finally:
-            del os.environ["CI_SHARED_DIR"]
-        self.assertEqual(self.without_hold()[0], "start late")
+        self.addCleanup(os.environ.pop, "CI_SHARED_DIR", None)
+
+    def test_a_daily_stage_starts_after_the_waiting_quick_ones_in_the_order_of_the_part(self) -> None:
+        self.part("late", "later")
+        together = [("later", 600, 900), ("quick", 600, 1), ("late", 600, 100)]
+        for p in self.launch_waiting_together(together):
+            p.communicate(timeout=60)
+        starts = [e for e in self.without_hold() if e.startswith("start")]
+        self.assertEqual(starts, ["start quick", "start late", "start later"])
+
+    def test_no_daily_stage_starts_once_the_time_of_the_part_is_over(self) -> None:
+        self.part("late")
+        (self.dir / "gate").mkdir()
+        (self.dir / "gate" / "part-started").write_text(f"{int(time.time()) - 2400}\n")
+        os.environ["STAGE_TABLE_FILE"] = str(self.dir / "late.table")
+        self.addCleanup(os.environ.pop, "STAGE_TABLE_FILE", None)
+        late = self.launch("late", 100, settle="0")
+        late.communicate(timeout=60)
+        self.assertEqual(late.returncode, 75)
+        self.assertFalse(self.log.exists(), "the stage started")
+        self.assertIn("a later run plays it", (self.dir / "late.ended-early").read_text())
+        quick = self.launch("quick", 100, settle="0")
+        quick.communicate(timeout=60)
+        self.assertEqual(quick.returncode, 0)
 
     def test_a_push_run_plans_lint_and_perf(self) -> None:
         self.assertIn("expected 768 MiB", self.plan_of("lint", ""))

@@ -34,6 +34,8 @@ from typing import Any, Callable, Protocol
 
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
 STAGE_PREFIX = "stage: "
+# They wait for the other stages of a push run and sum them up (scripts/ci/run-result.py), so their time says nothing.
+SUM_STAGES = (STAGE_PREFIX + "quick", STAGE_PREFIX + "daily")
 ISSUE_TITLE = "ci: master stage time is over the limit or growing"
 QUEUE_ISSUE_TITLE = "ci: more than 2 master push runs wait to start"
 MAX_WAITING = 2
@@ -94,7 +96,7 @@ def stage_times(runs: list[dict]) -> dict | None:
     selective: list[str] = []
     for r in sorted(runs, key=lambda r: r.get("id") or 0):
         name = r.get("name") or ""
-        if not name.startswith(STAGE_PREFIX):
+        if not name.startswith(STAGE_PREFIX) or name in SUM_STAGES:
             continue
         out = r.get("output") or {}
         m = STAGE_TIME_RE.match(str(out.get("title") or ""))

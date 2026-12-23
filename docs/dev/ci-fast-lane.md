@@ -1,6 +1,6 @@
 # CI fast lane
 
-A pull request gets a short CI run, the fast lane. A push to `master` gets a quick run, and once a day the full run. No label gives a pull request a full run.
+A pull request gets a short CI run, the fast lane. A push to `master` gets a quick run and a part of the daily tests. No label gives a pull request a full run.
 
 ## What a pull request runs
 
@@ -73,21 +73,28 @@ A push to `master` does not run every stage every time. `scripts/ci/master-lane.
 
 A docs or dashboard merge therefore runs no JAX stage, unless it changes a page a test names: the push trigger in `.tekton/push.yaml` and the `paths` of the stage that runs the test list those pages, and `tests/ci` checks both lists. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.
 
-## The quick run and the full run of the day
+## The quick run and the daily stages
 
 Every simulator test file has one of three places. `tests/ci/test_test_places.py` fails when a file has none.
 
 - **Quick**, on every push to `master`: the files in `tests/ci/quick_tests.txt`. They run in the stages `sim` to `sim-4`, beside `lint`, `unit`, `solve`, `docs`, `scripts` and the chart checks. The list holds the parity guard, the files that failed most often, and rule tests that call the function of the rule. The run is planned from the recorded file times. `python3 -m tests.ci.quick_plan` prints the plan, and `tests/ci/test_quick_plan.py` fails when it is over 25 minutes. To add a file, take a slower one out.
-- **Daily**, in the full run: all other files, in `sim-5` to `sim-57`, `sim-slow` to `sim-slow-3` and `sim-pipeline`. `perf` runs then too.
+- **Daily**, a part of them in each push run: all other files, in `sim-5` to `sim-57`, `sim-slow` to `sim-slow-3` and `sim-pipeline`. `perf` runs then too.
 - **Paused**: the files in `tests/paused_model_tests.txt`, in groups that each start with the reason. No run plays them.
 
-A push run is the full run when the last full run started over 24 hours ago. `tests/ci/sim_due.py` decides it before any stage starts, from the check runs of master's commits. A quick run reports each daily stage as `skipped`, never as passed, so it is no base for a later run.
+Each push run plays its quick stages first, then one part of the daily stages, planned at 30 minutes. `tests/ci/sim_due.py` chooses the part before any stage starts, from the check runs of master's commits:
 
-- `master` has one push slot, so later push runs wait for a full run and never cancel it. They then run on the newest commit only. A full run may take up to the 4 hours of its time limit, and there is no quick result in that time.
-- A full run that reached its time limit counts, so the next push is a quick run again. Its saved compiles go to the golden cache, so the next full run gets further, and it starts with the stages that this one did not reach. A full run that died early does not count: the next push starts it again.
-- If GitHub does not answer, the run is a quick one.
+- First the stages whose own tests the push touched: a test file that changed, imports a changed file itself, names a changed data file, or stands beside the changed file in `tests/ci/must_tests.txt`. A stage stays touched until it has run, for two runs at most.
+- Then the red stages, the oldest result first. A red stage is due until it is green.
+- Then the stages without a result in the last 24 hours, the oldest first.
+- While old stages wait, touched and red stages together get at most half of the part.
 
-`python3 scripts/agents/master-result.py` prints what failed in the newest quick run and the newest full run, by test name. With a commit it prints the run of that commit.
+A stage that is not in the part is reported as `skipped`, never as passed. No stage of the part starts once 40 minutes have passed since the first one started (`PART_START_SECONDS` in `scripts/ci/memory-gate.sh`). A running stage ends, and the others are reported as `skipped` and stay due. On a day with few merges some stages do not run.
+
+`GROUPS_SINCE` in `tests/ci/sim_due.py` is the time of the last large move of files between the groups. Older results do not count. When a new file time moves a few files, each of them can wait up to a day longer.
+
+The check runs `stage: quick` and `stage: daily` sum up the two sets, so a red daily stage does not hide the quick result. Their logs list the seconds that JAX compiled in each stage (`scripts/ci/run-result.py`). `stage: daily` also fails when GitHub did not answer, because the run then has no part.
+
+`python3 scripts/agents/master-result.py` prints the failed tests of the newest quick stages and the newest result of each daily stage. For a red daily stage it names the last commit on which it was green. With a commit it prints the run of that commit.
 
 `SIM_STAGES_PERIODIC` in `ci.yaml` turns this on. To run every stage on every push, set it to `"0"`.
 

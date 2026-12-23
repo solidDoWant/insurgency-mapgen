@@ -1,0 +1,72 @@
+# The tests that must run soon after a change of a source file, because they have found what such a change broke.
+# tests/ci/sim_due.py puts the daily stages that hold them first in the next push run.
+#
+# Format: SOURCE TEST... on one line, from the repository root. `#` starts a comment.
+src/mapgen/build/plugin_source.py tests/build/test_gateway.py
+src/mapgen/build/theater.py tests/build/test_theater.py
+src/mapgen/model/bsp_entities.py tests/model/test_bsp_entities.py
+src/mapgen/model/objectives.py tests/model/test_objectives.py
+src/mapgen/sim/breakage.py tests/sim/test_breaks.py
+src/mapgen/sim/curriculum.py tests/sim/test_level0_urgency.py
+src/mapgen/sim/curriculum.py tests/sim/test_level1_stages.py
+src/mapgen/sim/curriculum_run.py tests/sim/test_level2pin.py
+src/mapgen/sim/explosive_use.py tests/sim/test_kit_table.py
+src/mapgen/sim/explosive_use.py tests/sim/test_level1network_input.py
+src/mapgen/sim/explosive_use.py tests/sim/test_level2pin.py
+src/mapgen/sim/export_check.py tests/sim/test_region_ladders.py tests/sim/test_export_check.py
+src/mapgen/sim/guns.py tests/sim/test_jax_guns.py
+src/mapgen/sim/hullfield.py tests/sim/test_field_walls.py
+src/mapgen/sim/hullfield.py tests/sim/test_hullfield.py
+src/mapgen/sim/jaxbatch.py tests/sim/test_loop_keys.py
+src/mapgen/sim/jaxbatch.py tests/sim/test_random_keys.py
+src/mapgen/sim/jaxdrops.py tests/sim/test_drops_engine.py
+src/mapgen/sim/jaxexplosives.py tests/sim/test_loop_keys.py
+src/mapgen/sim/jaxexplosives.py tests/sim/test_slot_loop.py
+src/mapgen/sim/jaxguns.py tests/sim/test_jax_guns.py
+src/mapgen/sim/jaxmotor.py tests/sim/test_jax_stock.py tests/sim/test_stock_fire.py
+src/mapgen/sim/jaxmotor.py tests/sim/test_order_gait.py
+src/mapgen/sim/jaxmotor.py tests/sim/test_scripted_reload.py
+src/mapgen/sim/jaxstock.py tests/sim/test_flash_blind.py tests/sim/test_stock_fire.py
+src/mapgen/sim/keepapart.py tests/sim/test_flash_blind.py
+src/mapgen/sim/kit_draw.py tests/sim/test_kit_draw.py
+src/mapgen/sim/kit_shares.json tests/sim/test_kit_draw.py
+src/mapgen/sim/ledger.yaml tests/sim/test_ledger.py
+src/mapgen/sim/level0env.py tests/sim/test_degenerate_policies.py
+src/mapgen/sim/level0env.py tests/sim/test_hullfall.py
+src/mapgen/sim/level0env.py tests/sim/test_level0_order_time.py
+src/mapgen/sim/level0env.py tests/sim/test_movement_follow_up.py
+src/mapgen/sim/level0env.py tests/sim/test_order_gait.py
+src/mapgen/sim/level0env.py tests/sim/test_rounds_after_the_move.py
+src/mapgen/sim/level0hook.py tests/sim/test_jax_stock.py tests/sim/test_stock_fire.py
+src/mapgen/sim/level0hook.py tests/sim/test_level0hook.py
+src/mapgen/sim/level0hook.py tests/sim/test_step_together.py
+src/mapgen/sim/level0order.py tests/sim/test_level0hook.py
+src/mapgen/sim/level1env.py tests/sim/test_level1_ally_report.py
+src/mapgen/sim/level1env.py tests/sim/test_off_switches.py
+src/mapgen/sim/level1heads.py tests/sim/test_level1_pickup_head.py
+src/mapgen/sim/level1heads.py tests/sim/test_level2pin.py
+src/mapgen/sim/level1run.py tests/sim/test_final_configs.py
+src/mapgen/sim/level2env.py tests/sim/test_level2exam.py
+src/mapgen/sim/level2env.py tests/sim/test_level2_kit_choice.py
+src/mapgen/sim/level2env.py tests/sim/test_level2_sightings.py
+src/mapgen/sim/level2env.py tests/sim/test_off_switches.py
+src/mapgen/sim/level2pin.py tests/sim/test_final_configs.py
+src/mapgen/sim/level2pin.py tests/sim/test_level2pin.py
+src/mapgen/sim/level2stage.py tests/sim/test_level2pin.py
+src/mapgen/sim/map.py tests/sim/test_stage_walks.py
+src/mapgen/sim/ordercontract.py tests/sim/test_fingerprint.py
+src/mapgen/sim/ordercontract.py tests/sim/test_level1network_input.py
+src/mapgen/sim/regions.py tests/sim/test_region_export.py tests/sim/test_region_ladders.py
+src/mapgen/sim/round_order.py tests/sim/test_random_keys.py
+src/mapgen/sim/sightfield.py tests/sim/test_sight_field.py
+src/mapgen/sim/speedfactors.py tests/sim/test_rounds_after_the_move.py
+src/mapgen/sim/trainer.py tests/sim/test_level0_urgency.py
+src/mapgen/sim/weapon_stats.json tests/sim/test_weapon_stats.py
+src/mapgen/sim/weapon_stats.py tests/sim/test_weapon_stats.py
+tests/fixtures/engine_golden.json tests/build/test_stance_puppet.py tests/sim/test_engine_static_reads.py
+trainer/config.yaml tests/sim/test_final_configs.py
+trainer/config.yaml tests/sim/test_off_switches.py
+trainer/level1.yaml tests/sim/test_final_configs.py
+trainer/level1.yaml tests/sim/test_off_switches.py
+trainer/level2.yaml tests/sim/test_final_configs.py
+trainer/level2.yaml tests/sim/test_off_switches.py

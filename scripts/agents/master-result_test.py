@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The report of master's newest quick and full run (scripts/agents/master-result.py)."""
+"""The report of master's newest results (scripts/agents/master-result.py)."""
 
 import contextlib
 import importlib.util
@@ -24,8 +24,8 @@ def check(number: int, stage: str, conclusion: str, text: str = "", minutes: int
         "id": number,
         "name": f"stage: {stage}",
         "conclusion": conclusion,
-        "started_at": "2026-12-23T04:00:00Z",
-        "completed_at": f"2026-12-23T04:{minutes:02}:00Z",
+        "started_at": "2026-12-23T07:00:00Z",
+        "completed_at": f"2026-12-23T07:{minutes:02}:00Z",
         "output": {"title": f"{stage} {conclusion}", "text": text},
     }
 
@@ -35,23 +35,24 @@ FAILED = (
 )
 RUNS = {
     "replaced": [check(1, "unit", "skipped"), check(2, "sim", "skipped")],
-    "quick": [
+    "newest": [
         check(3, "unit", "success"),
         check(4, "sim", "success"),
         check(5, "sim", "failure", FAILED),
-        *(check(6 + i, name, "skipped") for i, name in enumerate(DAILY)),
+        check(6, "quick", "failure", FAILED),
+        check(7, "sim-5", "failure", FAILED.replace("test_a", "test_daily")),
+        check(8, "sim-6", "skipped"),
     ],
-    "full": [
-        check(10, "unit", "success"),
-        check(11, "sim-5", "success"),
-        check(12, "sim-6", "failure", "stopped after its hang guard"),
-    ],
+    "between": [check(10, "unit", "success"), check(11, "sim-5", "failure", FAILED)],
+    "good": [check(20, "unit", "success"), check(21, "sim-5", "success"), check(22, "sim-6", "success")],
+    "older": [check(30, "unit", "failure"), check(31, "sim-5", "success")],
 }
 
 
 def answer(path: str) -> Any:
     if path.startswith("commits?"):
-        return [{"sha": sha} for sha in RUNS]
+        found = [{"sha": sha, "commit": {"committer": {"date": "2026-12-23T07:00:00Z"}}} for sha in RUNS]
+        return found if path.endswith("&page=1") else []
     return {"check_runs": RUNS[path.split("/")[1]]}
 
 
@@ -65,19 +66,17 @@ class MasterResult(unittest.TestCase):
         ):
             return mr.main(list(argv)), out.getvalue()
 
-    def test_it_names_the_failed_tests_of_the_newest_quick_and_full_run(self) -> None:
+    def test_it_names_the_failed_tests_and_the_last_commit_on_which_a_red_daily_stage_was_green(self) -> None:
         status, out = self.run_main()
         self.assertEqual(status, 1)
-        self.assertIn("quick run of quick: 1 failure, 3 skipped, 1 success", out)
+        self.assertIn("quick stages on newest: 1 failure, 1 success\n", out)
         self.assertEqual(out.count("tests/sim/test_a.py::test_x[1]"), 1)
-        self.assertIn("full run of full: 1 failure, 2 success", out)
-        self.assertIn("sim-6: no failed test named: sim-6 failure", out)
-        self.assertNotIn("replaced", out)
+        self.assertIn("daily stages: 1 green, 1 red, 1 without a result\n  without a result: perf\n", out)
+        self.assertIn("  sim-5: 1 failed, on newest, last green on good\n    tests/sim/test_daily.py::test_x[1]\n", out)
 
     def test_one_commit_can_be_asked_for(self) -> None:
-        status, out = self.run_main("quick")
-        self.assertEqual(status, 1)
-        self.assertNotIn("full run", out)
+        status, out = self.run_main("good")
+        self.assertEqual((status, out), (0, "run of good: 3 success\n"))
 
 
 if __name__ == "__main__":

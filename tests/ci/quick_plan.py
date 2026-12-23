@@ -22,12 +22,20 @@ START_SECONDS = 180
 OTHER_STAGES = {"lint": 60, "unit": 980, "solve": 125}
 
 
-def planned_mib(stage: str, root: Path = sg.ROOT) -> int:
-    body = re.search(r"^expected_mib\(\) \{.*?^\}", (root / "scripts/ci/memory-gate.sh").read_text(), re.M | re.S)
+def _gate_row(table: str, stage: str, root: Path) -> int:
+    body = re.search(rf"^{table}\(\) \{{.*?^\}}", (root / "scripts/ci/memory-gate.sh").read_text(), re.M | re.S)
     row = re.search(rf"^\t{stage}\) echo (\d+) ;;$", body[0], re.M) if body else None
     if row is None:
-        raise ValueError(f"no planned memory for stage {stage}")
+        raise ValueError(f"no {table} for stage {stage}")
     return int(row[1])
+
+
+def planned_mib(stage: str, root: Path = sg.ROOT) -> int:
+    return _gate_row("expected_mib", stage, root)
+
+
+def gate_seconds(stage: str, root: Path = sg.ROOT) -> float:
+    return float(_gate_row("expected_seconds", stage, root))
 
 
 def play(stages: dict[str, tuple[int, float]], budget: int = POD_MIB) -> float:
@@ -51,6 +59,17 @@ def quick_stages(root: Path = sg.ROOT) -> dict[str, tuple[int, float]]:
     for number, files in enumerate(sg.shard(root)[: sg.QUICK_GROUPS], 1):
         name = "sim" if number == 1 else f"sim-{number}"
         found[name] = (planned_mib(name, root), sg.planned_seconds(files, root))
+    return found
+
+
+def daily_stages(names: list[str], root: Path = sg.ROOT) -> dict[str, tuple[int, float]]:
+    """The planned memory and seconds of the daily stages, by the recorded times of their files."""
+    groups = sg.shard(root)
+    found = {}
+    for name in names:
+        number = re.fullmatch(r"sim-(\d+)", name)
+        seconds = sg.planned_seconds(groups[int(number[1]) - 1], root) if number else gate_seconds(name, root)
+        found[name] = (planned_mib(name, root), seconds)
     return found
 
 

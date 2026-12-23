@@ -32,6 +32,8 @@ from typing import Any, Callable, Iterator, Protocol
 
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
 STAGE_PREFIX = "stage: "
+# They sum up the other stages of a push run (scripts/ci/run-result.py), so they say nothing new.
+SUM_STAGES = (STAGE_PREFIX + "quick", STAGE_PREFIX + "daily")
 
 # Signs in a run's or a stage's report that the cluster, not the code, stopped it.
 INFRA_MARKERS = (
@@ -179,10 +181,11 @@ def has_test_result(text: str) -> bool:
 
 
 def latest_by_name(runs: list[dict]) -> dict[str, dict]:
-    """The newest check run of each name (a retried run adds check runs with the same names)."""
+    """The newest check run of each name (a retried run adds check runs with the same names), without SUM_STAGES."""
     out: dict[str, dict] = {}
     for run in sorted(runs, key=lambda r: r.get("id") or 0):
-        out[run["name"]] = run
+        if run["name"] not in SUM_STAGES:
+            out[run["name"]] = run
     return out
 
 
