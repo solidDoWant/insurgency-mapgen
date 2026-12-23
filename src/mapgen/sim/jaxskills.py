@@ -139,7 +139,7 @@ def skills(  # noqa: PLR0915
     obs: TeamObservations, goals: Goals, state: SkillState, params: JaxSkillParams, key: jax.Array
 ) -> tuple[IntentArrays, SkillState]:
     """One decision step of the level-1 skills of a team: the intents of its P bots and the new state."""
-    now = obs.time
+    now = jax.lax.optimization_barrier(obs.time)
     players = obs.alive.shape[0]
     live = obs.alive & obs.active
     # A bot that died is forgotten and starts afresh when it respawns.
@@ -328,7 +328,9 @@ def skills(  # noqa: PLR0915
     decided_peek = jnp.where(kind == HOLD_ANGLE, hold_peek, st.next_peek)
     # A decision is due now; between decisions the last intent stays.
     due = now >= st.next_decision - DECISION_STEP / 2
-    lateness = jax.random.normal(key, (players,)) * DECISION_NOISE
+    # The barriers here keep the compiler from merging a product into the sum after it: the last digit of a decision's
+    # time would then depend on the program around it.
+    lateness = jax.lax.optimization_barrier(jax.random.normal(key, (players,)) * DECISION_NOISE)
     new_decision = jnp.where(due, now + DECISION_STEP + lateness, st.next_decision)
     out = _pick(due, decided, st.last)
     reload = scripted_reload(obs)
