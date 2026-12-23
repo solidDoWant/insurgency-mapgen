@@ -13,6 +13,7 @@ from flax import linen
 
 from mapgen.sim import hlocount, level0env, rays, trainer
 from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.level0io import NEVER_CHOSEN
 from mapgen.sim.trainer import Level0Net, RingEncoder, TrainConfig
 
 RAYS = 8
@@ -141,7 +142,8 @@ def test_conv_net_trains_one_step() -> None:
 
     def loss(p: Any) -> jax.Array:
         mean, logits, _, value = net.apply(p, x)
-        return jnp.sum(mean**2) + jnp.sum(logits**2) + jnp.sum(value**2)
+        # A choice that the input shuts has a logit far below every other one, which no weight moves.
+        return jnp.sum(mean**2) + jnp.sum(jnp.where(logits > NEVER_CHOSEN, logits, 0.0) ** 2) + jnp.sum(value**2)
 
     grads = jax.grad(loss)(params)
     optimizer = optax.adam(1e-2)

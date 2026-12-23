@@ -551,8 +551,10 @@ def test_the_movement_reward_breakdown_splits_the_return_into_goal_fall_and_the_
     for policy in (walking_policy, _still):
         played = level0env.rollout(jax.random.key(7), config, policy)
         got = level0env.reward_breakdown(played, weights)
-        reached = np.asarray(played.info.reached).any(axis=0)
-        lost = np.asarray(played.info.fall_health).sum(axis=0) / 100.0
+        # The steps after an episode's own limit earn nothing.
+        own = np.arange(len(played.rewards))[:, None] < np.asarray(played.lengths)
+        reached = (np.asarray(played.info.reached) & own).any(axis=0)
+        lost = (np.asarray(played.info.fall_health) * own).sum(axis=0) / 100.0
         assert got["reward_goal"] == pytest.approx(weights["goal"] * reached.mean(), abs=1e-6)
         assert got["reward_fall"] == pytest.approx(-weights["fall"] * lost.mean(), abs=1e-4)
         assert sum(got.values()) == pytest.approx(float(np.mean(episode_returns(played))), abs=1e-3)

@@ -17,15 +17,13 @@ from mapgen.sim import jaxcache
 from mapgen.sim.jaxcache import ProgramStore, jax_cache_dir, prune
 
 # Plays the corridor rounds of `tests.sim.test_play_loop` in a fresh process, so the cache is read from disk, never
-# from memory, then prints their digest and the persistent cache's hits.
+# from memory, then prints their digest and the persistent cache's hits and misses.
 _PLAY = """
 import jax.monitoring
-hits = []
-jax.monitoring.register_event_listener(
-    lambda event, **_: hits.append(event) if event == "/jax/compilation_cache/cache_hits" else None
-)
+seen = []
+jax.monitoring.register_event_listener(lambda event, **_: seen.append(event))
 from tests.sim.test_play_loop import _played_digest
-print(_played_digest(), len(hits))
+print(_played_digest(), *(seen.count(f"/jax/compilation_cache/cache_{kind}") for kind in ("hits", "misses")))
 """
 
 
@@ -48,7 +46,7 @@ def test_the_compilation_cache_directory_follows_the_environment(
     assert jax_cache_dir() == expected
 
 
-def _play(cache: Path) -> tuple[str, int]:
+def _play(cache: Path) -> tuple[str, int, int]:
     environment = {k: v for k, v in os.environ.items() if not k.startswith("JAX_COMPILATION_CACHE")}
     environment["MAPGEN_JAX_CACHE"] = str(cache)
     # Every program is cached, however quickly it compiles, so the small corridor loop is too.
@@ -63,17 +61,19 @@ def _play(cache: Path) -> tuple[str, int]:
         timeout=240,
         check=True,
     )
-    digest, hits = done.stdout.split()
-    return digest, int(hits)
+    digest, hits, misses = done.stdout.split()
+    return digest, int(hits), int(misses)
 
 
 def test_a_play_loaded_from_the_compilation_cache_gives_the_same_bytes(tmp_path: Path) -> None:
     cache = tmp_path / "jax"
-    first, first_hits = _play(cache)
-    assert first_hits == 0
+    # The cache is empty, so each program is compiled here. A process that makes a program twice loads its own the
+    # second time, so there can be hits too.
+    first, _, compiled = _play(cache)
+    assert compiled > 0
     assert any(cache.iterdir())
-    second, second_hits = _play(cache)
-    assert second_hits > 0
+    second, loaded, compiled = _play(cache)
+    assert (loaded > 0, compiled) == (True, 0)
     assert first == second
 
 

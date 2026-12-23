@@ -111,8 +111,14 @@ def test_attackers_without_an_explosive_lose_even_when_they_stand_at_the_cache()
 
 
 def test_an_attacker_with_nothing_left_gets_a_new_kit_in_its_spawn_zone() -> None:
+    """A bot asks for a kit only while it sees no enemy, so nobody sees into another area here. The server gives none of
+    the quick resupplies at the start of a life, so the next one is a whole delay away."""
     tasks = _tasks()
-    sim, config = cache_round(_region_map(), _cache_config(), tasks)
+    config = _cache_config()
+    config = replace(config, settings=replace(config.settings, resupply_grace=0.0, resupply_grace_initial=0.0))
+    sim, config = cache_round(_region_map(), config, tasks)
+    own_area = np.packbits(np.eye(len(sim.areas), dtype=np.uint8), axis=1)
+    sim = replace(sim, ray_visibility=own_area)
     zone = sim.stages[0].attacker_spawn
     assert zone is not None
     with quick_compiles():

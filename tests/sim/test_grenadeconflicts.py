@@ -9,12 +9,12 @@ import jax.numpy as jnp
 
 from mapgen.sim import grenadeconflicts, grenadeexam
 from mapgen.sim.grenadeconflicts import CHECKS
-from mapgen.sim.grenadeenv import aimed, cooking, cover_blind
+from mapgen.sim.grenadeenv import aimed
 from mapgen.sim.level0hook import Level0, Level0Input, scripted_level0
 from mapgen.sim.level0io import level0_features
 from mapgen.sim.level0order import DRAW_SECONDS, Order, to_intents
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
-from tests.sim.test_grenadeexam import FLOOR, WALL, _config
+from tests.sim.test_grenadeexam import FLOOR, WALL, _config, _off_by, _stronger
 
 
 def _breaking(change: Callable[[Order], dict[str, Any]]) -> Level0:
@@ -89,11 +89,11 @@ def test_a_policy_that_puts_a_pressed_throw_away_fails_the_committed_check() -> 
 def test_the_exam_reports_the_checks_and_fails_when_a_level0_breaks_one() -> None:
     def run(level0: Level0) -> dict[str, Any]:
         return grenadeexam.run(
-            cooking(aimed),
+            _stronger,
             benchmark=aimed,
-            warm_start=cover_blind,
+            warm_start=_off_by(1.5),
             training=_config(FLOOR, WALL),
-            batch=4,
+            batch=32,
             level0=level0,
         )
 

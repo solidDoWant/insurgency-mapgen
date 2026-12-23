@@ -156,6 +156,11 @@ def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> Non
     env = _env(replace(CONTRACT, defenders=3))
     enemy_area = int(env.batch.area_ids[0, 3])
     env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[enemy_area] * 3] * 2))
+    # Bot 0 fights alone: a bot sees only what it looks at, and it would go on knowing of an enemy that a teammate shot
+    # behind its back.
+    alive = np.asarray(env.batch.state["alive"]).copy()
+    alive[:, 1:3] = False
+    env.batch.state["alive"] = alive
     # Where bot 0 of each round last saw each defender alive, -1 for one it never saw or saw die.
     known = np.full((2, 3), -1)
     contested = cleared = 0
