@@ -38,7 +38,8 @@ def test_a_network_that_began_with_three_against_three_commands_both_sides(defen
         logits, value = NET.apply(params, inputs, seen.alive, masks)
         filled = Inputs(np.pad(inputs.tokens, ((0, 0), (0, 4), (0, 0)), constant_values=7.0), *inputs[1:])
         wide = masks._replace(
-            here=np.pad(masks.here, ((0, 0), (0, 4))), here_features=np.pad(masks.here_features, ((0, 0), (0, 4), (0, 0)))
+            here=np.pad(masks.here, ((0, 0), (0, 4))),
+            here_features=np.pad(masks.here_features, ((0, 0), (0, 4), (0, 0))),
         )
         more, more_value = NET.apply(params, filled, np.pad(seen.alive, ((0, 0), (0, 4))), wide)
         for a, b in zip((*logits, value), (*more, more_value), strict=True):

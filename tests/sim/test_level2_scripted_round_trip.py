@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.jaxscripted import choice_tables
+from mapgen.sim.jaxscripted import AttackTables, choice_tables
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -55,14 +55,14 @@ def _many(env: Level2Env, side: int, seed: int = 0) -> CommanderObs:
     )
 
 
-def _lost(env: Level2Env, obs: CommanderObs, orders: Orders, tables: object) -> dict[str, int]:
+def _lost(env: Level2Env, obs: CommanderObs, orders: Orders, tables: AttackTables) -> dict[str, int]:
     """For each field of the orders, how many of them encode and decode changes."""
     back = decode_orders(encode_orders(orders, tables, obs), tables, obs)
     lost = {n: int((np.asarray(getattr(back, n)) != np.asarray(getattr(orders, n))).sum()) for n in Orders._fields}
     return {name: count for name, count in lost.items() if count}
 
 
-def _away(env: Level2Env) -> object:
+def _away(env: Level2Env) -> AttackTables:
     """Tables in which every branch of the attackers' script names an area of its own kind: a bot reaches the cache from
     any area (so it stops where it stands, far from the objective too), the choices have no hold positions, and the
     place away from a charge is neither a place of the stage nor the one for a new kit."""
@@ -72,9 +72,7 @@ def _away(env: Level2Env) -> object:
     named = {int(a) for t in (near.places, tables.resupply) for a in np.asarray(t).ravel()}
     far = next(a.id for a in env.sim_map.areas if a.id not in named)
     tables = tables._replace(shelter=jnp.full_like(tables.shelter, far), cache_reach=jnp.ones_like(tables.cache_reach))
-    return tables._replace(
-        choices=choice_tables(env.sim_map, replace(env.config.scripted, hold_radius=0.0), tables)
-    )
+    return tables._replace(choices=choice_tables(env.sim_map, replace(env.config.scripted, hold_radius=0.0), tables))
 
 
 def test_every_order_of_the_scripted_attackers_can_be_said() -> None:
