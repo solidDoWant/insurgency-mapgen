@@ -240,6 +240,14 @@ PAIRS_THAT_CAN_TIE = {
 }
 
 
+# These cases of the move-and-shoot stage need more than `BATCH` episodes and a scripted policy that lets go of the
+# trigger: `test_shooting_on_the_way_to_the_goal_earns_more_than_idling` judges them.
+JUDGED_IN_PAIRED_EPISODES = {
+    ("move-and-shoot", name)
+    for name in ("never fire", "look away", "track the route and hold fire", "fire continuously")
+}
+
+
 def _beats(stage: str, name: str, scripted: float, got: float) -> bool:
     """Whether `scripted` beats `got` by `MARGIN`; a pair that can tie needs only `got - MARGIN`."""
     if (stage, name) in PAIRS_THAT_CAN_TIE:

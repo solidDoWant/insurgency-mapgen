@@ -13,6 +13,7 @@ import numpy as np
 
 from mapgen.sim import level0env, movementexam
 from mapgen.sim.level0env import FOLLOW_MID_ROUTE, FOLLOW_NONE, FOLLOW_ON_ARRIVAL, Level0Config
+from mapgen.sim.level0order import ORDER_LATENCY
 from tests.sim.test_movement_route_orders import _config, _straight_to_the_order
 
 
@@ -161,7 +162,7 @@ def test_a_bot_that_goes_past_its_first_goal_out_of_reach_gets_the_follow_up_and
 
 
 def test_a_changed_order_reaches_the_bot_late_by_the_order_latency_on_average() -> None:
-    config = _followed()
+    config = replace(_followed(), order_latency=ORDER_LATENCY)
     state, obs = level0env.reset(jax.random.key(4), config)
     late = np.asarray(state.order_late)
     assert 0.35 < late.mean() < 0.9  # 0.0625 s in steps of 0.1 s
