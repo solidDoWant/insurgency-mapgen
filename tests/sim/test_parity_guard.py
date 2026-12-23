@@ -1033,6 +1033,8 @@ GAIT_RULES = (
     "prone_fire_distance",
     "low_ceiling_distance",
 )
+# They are walks too, over the same compiled programs as `GAIT_RULES`.
+WALK_RULES = ("reload_distance", "reload_in_sprint_distance", "hit_slowdown_distance")
 RECOIL_RULES = (
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
@@ -1187,7 +1189,7 @@ OTHER_FILES: dict[str, tuple[str, ...]] = {
     "test_breakage.py": ("window_walk", "sight_board", "shot_damage_through_pane"),
     "test_window_throw.py": ("window_throw",),
     "test_parity_squads.py": SQUAD_RULES,
-    "test_parity_gaits.py": (*GAIT_RULES, *ROUND_RULES),
+    "test_parity_gaits.py": (*GAIT_RULES, *WALK_RULES, *ROUND_RULES),
     "test_parity_moves.py": (*MOVE_RULES, *MAP_RULES),
     "test_parity_pickup.py": PICKUP_RULES,
     "test_parity_puppets.py": PUPPET_RULES,

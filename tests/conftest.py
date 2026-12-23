@@ -159,7 +159,8 @@ def _resident_mib() -> int:
 
 
 def release_if_over_limit() -> bool:
-    """Drop the compiled JAX loops when the process is over `RELEASE_OVER_MIB`; True when it released.
+    """Drop the compiled JAX loops when the process is over `RELEASE_OVER_MIB`, also after it handed its freed memory
+    back; True when it released.
 
     After a release that leaves the process over the limit, the next release waits until it has been under it once.
     """
@@ -167,6 +168,12 @@ def release_if_over_limit() -> bool:
     if limit <= 0:
         return False
     before = _resident_mib()
+    if before > limit and _release_armed["armed"]:
+        # Most of it can be freed memory that the process has not handed back. The programs stay when that is enough, so
+        # the next test finds them.
+        gc.collect()
+        trim_heap()
+        before = _resident_mib()
     if before <= limit:
         _release_armed["armed"] = True
         return False
