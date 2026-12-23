@@ -77,7 +77,7 @@ from mapgen.sim.hullfield import (
     players_fall,
     players_move,
 )
-from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
+from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State, peek
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     AIM_NONE,
@@ -1204,17 +1204,24 @@ class Level0Hook:
     def learners_now(self, own: State, team: int) -> dict[str, Any]:
         """What the hook's state `own` holds of the bodies and level 0 of `team`'s learners (R x L leaves): their
         `motor`, the `carry` under the order rules and the `velocity` of the last step."""
-        mine, rows = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names]), self.team_rows[team]
         # The learners come first among the players, so their rows are the same in all three.
-        return jax.tree.map(
-            lambda leaf: np.asarray(leaf)[:, rows], {k: mine[k] for k in ("motor", "velocity", "carry")}
-        )
+        rows = self.team_rows[team]
+        return jax.tree.map(lambda name: peek(own, name)[:, rows], self._learner_tree())
+
+    def _learner_tree(self) -> dict[str, Any]:
+        """The names in the hook's state of what `learners_now` gives, in its structure."""
+        names = jax.tree_util.tree_unflatten(self._tree, self._names)
+        return {k: names[k] for k in ("motor", "velocity", "carry")}
+
+    def learner_names(self, team: int) -> list[str]:
+        """The entries of the hook's state that the host reads of `team`'s learners after each tick."""
+        return jax.tree.leaves(self._learner_tree()) if self.team_rows.get(team) is not None else []
 
     def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
         """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
         state `own`; only for a hook with a carry under the order rules. With no learner, of every scripted bot."""
-        tree = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names])
-        return np.asarray(tree["search" if "search" in tree else "carry"].pickup_status)
+        names = jax.tree_util.tree_unflatten(self._tree, self._names)
+        return peek(own, names["search" if "search" in names else "carry"].pickup_status)
 
     @property
     def field(self) -> HullField | None:

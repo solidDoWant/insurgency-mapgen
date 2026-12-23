@@ -254,6 +254,7 @@ CORE_READ: Final = (
     "counterattack",
     "kit_row",
     "night_vision_gear",
+    "objective_progress",
     "positions",
     "respawns",
     "resupplied",
@@ -1473,7 +1474,13 @@ class Level2Env:
             heard = [side.team for side in self._sides.values() if side.commanded]
             hooks[0] += tuple(f"area_{kind}.{team}" for team in heard for kind in SOUND_KINDS)
         hooks |= {i: EXPLOSIVES_READ for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives)}
-        self.batch.read_each_tick(CORE_READ, hooks)
+        if self.level1 is None:
+            self.batch.read_each_tick(CORE_READ, hooks)
+            return
+        # The learned level 1 reads its own part of the same ticks.
+        core, own = self.level1.tick_reads()
+        joined = {i: tuple(dict.fromkeys((*hooks.get(i, ()), *own.get(i, ())))) for i in sorted({*hooks, *own})}
+        self.batch.read_each_tick(tuple(dict.fromkeys((*CORE_READ, *core))), joined, mates=True, most=1)
 
     def _where_now(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """The area index of every agent and the active stage, per round."""

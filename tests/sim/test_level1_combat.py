@@ -275,11 +275,11 @@ def test_the_ammo_a_learner_sees_is_its_own_estimate_not_the_true_count() -> Non
 def only_callouts(env: Level1Env) -> Level1Env:
     """`env`, whose bots see no teammate, so that a place comes from a callout or the tactical map alone."""
 
-    def nobody(state: Any, _tick: Any) -> np.ndarray[Any, Any]:
-        rounds, count = np.shape(state["alive"])
+    def nobody() -> np.ndarray[Any, Any]:
+        rounds, count = np.shape(env.batch.state["alive"])
         return np.zeros((rounds, count, count), bool)
 
-    env.mate_sight = nobody  # ty: ignore[invalid-assignment]
+    env._teammates_seen = nobody
     return env
 
 
