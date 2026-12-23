@@ -58,6 +58,7 @@ TABLES: Final[dict[str, str]] = {
     "sim/level2env.py _MAP_TABLES": REBUILT,
     "sim/level2exam.py _WORKER": WORKER,
     "sim/level2stage.py _WORKER": WORKER,
+    "sim/mapshare.py _kept": REBUILT,
     "sim/parallel.py _installed": WORKER,
     "sim/positionalexam.py _RESETS": NO_MAP,
     "sim/regions.py _MEMO": REBUILT,
