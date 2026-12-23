@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import math
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -377,13 +378,17 @@ def _first_order(env: Level2Env, seconds: int) -> float:
     """The game time at which the bots first get the commander's orders. The bots' moves are not the measure: they
     fire real rounds, and a bot that fights holds its ground whatever its order says."""
     given: list[float] = []
-    original = env.set_orders
+    frames = env.batch.frames
 
-    def logged(*args: Any, **kwargs: Any) -> None:
-        given.append(env.time)
-        original(*args, **kwargs)
+    def watched(count: int) -> Iterator[int]:
+        # Orders come into force inside a call, so each tick is played on its own and looked at.
+        for _ in range(count):
+            for tick in list(frames(1)):
+                if not given and (np.asarray(env.standing_orders().goal_kind) != GOAL_NONE).any():
+                    given.append(env.time)
+                yield tick
 
-    env.set_orders = logged  # type: ignore[method-assign]
+    env.batch.frames = watched  # type: ignore[method-assign]
     for _ in range(seconds):
         env.step(_walker)
         if given:
