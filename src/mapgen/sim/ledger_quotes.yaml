@@ -7,6 +7,7 @@ tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where
 tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height: "static read of `CINSWeapon::CanBipod`; the theater sway fraction 0.25"
 tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage: "`armour.applies_to_blasts` of the golden file: a blast ignores armour"
 tests/sim/test_boxwalk.py::test_a_ledge_is_walked_up_only_if_it_is_a_step: "static read of the default of `sv_stepsize`: 18"
+tests/sim/test_breakage.py::test_the_outputs_of_an_objective_name_the_doors_that_it_opens: "static read of the entity list of siege: three outputs `OnCapturedBySecurity` of `cp_5` open five `func_door`"
 tests/sim/test_bullet_hits.py::test_a_round_at_the_leg_of_a_prone_target_seen_from_its_side_takes_what_the_engine_measured: "measured on the game server: 10 of 10 AK-74 rounds at 200 units, 57 health each"
 tests/sim/test_charge_measured.py::test_a_blast_sets_a_charge_off_after_the_measured_time_and_a_teammates_does_not: "measured: 0.70 to 0.75 s after the blast of an enemy or the owner, two tries each; nothing after a teammate's, two tries"
 tests/sim/test_charge_measured.py::test_a_charge_lies_for_six_seconds_without_a_press_and_then_takes_one: "measured: nothing for 6 s without a press, and a press then works"
