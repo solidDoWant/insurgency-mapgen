@@ -17,8 +17,8 @@ start for the stage to pass; and `step_cap`, the most training steps it may take
 Level 0 is five ordered sub-stages: movement, aim, move-and-shoot, positional primitives and grenades. A
 sub-stage is declared here before its environment exists; the trainer stops before a stage that has none.
 
-Level 1 is three stages: one against one, many against many, and many against many with respawns. Their metrics
-and rules come with the level-1 exam, so they declare none yet.
+Level 1 is five stages: one against one, many against many, many against many with respawns, then with fire and with
+a weapon cache. Each is judged against the scripted benchmark (`level1exam.stage_exam`).
 """
 
 from __future__ import annotations
@@ -1289,8 +1289,30 @@ _LEVEL1_FIELDS: Final = (
 )
 
 
+# A level-1 stage is judged on its games against the scripted benchmark at the mid skill setting
+# (`level1exam.stage_exam`), by pass rules 1 and 5 of the design: the win rate, and an exchange ratio at least the
+# benchmark's own. The bar of the win rate is `level1exam.MIN_WIN_RATE`, which reads this.
+LEVEL1_MIN_WIN_RATE: Final = 0.55
+_LEVEL1_METRICS: Final = (
+    StageMetric("win_rate", "Win rate against the scripted benchmark", "higher"),
+    StageMetric("exchange_ratio", "Exchange ratio (kills per death)", "higher"),
+)
+_LEVEL1_RULES: Final = (
+    ExamRule("win_rate", "value", LEVEL1_MIN_WIN_RATE),
+    ExamRule("exchange_ratio", "scripted", 0.0),
+)
+
+
 def _level1(name: str, starts_from: str, features: Features) -> StageDeclaration:
-    return StageDeclaration(CurriculumStage(name, features), 1, (), (), _LEVEL1_FIELDS, starts_from=starts_from)
+    return StageDeclaration(
+        CurriculumStage(name, features),
+        1,
+        _LEVEL1_METRICS,
+        _LEVEL1_RULES,
+        _LEVEL1_FIELDS,
+        starts_from=starts_from,
+        main_metric="win_rate",
+    )
 
 
 LEVEL1_1V1: Final = _level1("level1-1-one-v-one", LEVEL0_GRENADES.name, _LEVEL1_FEATURES)

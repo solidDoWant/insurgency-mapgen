@@ -147,6 +147,56 @@ def _log_std(params: Any) -> np.ndarray:
     return np.asarray(params["params"]["log_std"])
 
 
+def _loaded(giver: Any, env: Any, saved: bytes, state: Any, obs: Any) -> dict[str, Any]:
+    """What `env` holds right after it loads `saved`, beside what the stage before (`giver`) does with it."""
+    # What the stage before computes with its own network, so a load that changes the actor shows.
+    carried = giver.trainer.params_from_bytes(level0_checkpoint(saved))
+    return {
+        "before": _actor_outputs(giver, carried, obs),
+        "at_load": _actor_outputs(env, state.params, obs),
+        "actor_before": _actor(giver, carried),
+        "actor_at_load": _actor(env, state.params),
+        "carried_log_std": _log_std(carried),
+        "start_log_std": _log_std(state.params),
+    }
+
+
+def _check_actor(record: dict[str, Any], name: str) -> None:
+    """The actor of `record` at `name` is the one that was saved, to the bit, and plays the same."""
+    where = f"{record['name']} {name}"
+    # The network itself stays the same to the bit.
+    given, taken = record["actor_before"], record[f"actor_{name}"]
+    assert given
+    assert set(taken) == set(given), where
+    for leaf in given:
+        np.testing.assert_array_equal(taken[leaf], given[leaf], err_msg=f"{where} {leaf}")
+    # And it plays the same. Two computations of the same numbers can differ in the last digits.
+    for want, got in zip(record["before"], record[name], strict=True):
+        np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-5, err_msg=where)
+
+
+def check_that_a_changed_load_is_found(folder: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A planted fault for the hand-over to the stage `name`: its load changes the network a little, and the check
+    of the actor at load says so. The stage before only saves what it starts with, so nothing is trained here."""
+    config = gate_config()
+    by_stage = curriculum_run.environments(config, folder)
+    env: Any = by_stage[str(source_named(name).stage)]
+    giver: Any = by_stage[str(source_named(SEQUENCE[SEQUENCE.index(name) - 1]).stage)]
+    saved = giver.save(giver.start(None))
+    start = env.start
+
+    def changed(checkpoint: bytes | None) -> Any:
+        state = start(checkpoint)
+        return replace(state, params=jax.tree.map(lambda x: x * 1.01, state.params))
+
+    monkeypatch.setattr(env, "start", changed)
+    state = env.start(saved)
+    obs = env.draw_episodes(jax.random.key(7), env.episode_config())[1]
+    record = {"name": name, **_loaded(giver, env, saved, state, obs)}
+    with pytest.raises(AssertionError, match=f"{name} at_load"):
+        _check_actor(record, "at_load")
+
+
 def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
     """What each hand-over to the stages `names` did. The stage before the first of them only trains one step."""
     config = gate_config()
@@ -177,17 +227,7 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
             stepped = env.step(state, 0)
         else:
             obs = env.draw_episodes(key, env.episode_config())[1]
-            # What the stage before computes with its own network, so a load that changes the actor shows.
-            giver = envs[SEQUENCE[position - 1]]
-            carried = giver.trainer.params_from_bytes(level0_checkpoint(saved))
-            record |= {
-                "before": _actor_outputs(giver, carried, obs),
-                "at_load": _actor_outputs(env, state.params, obs),
-                "actor_before": _actor(giver, carried),
-                "actor_at_load": _actor(env, state.params),
-                "carried_log_std": _log_std(carried),
-                "start_log_std": _log_std(state.params),
-            }
+            record |= _loaded(envs[SEQUENCE[position - 1]], env, saved, state, obs)
             warmed = warm_pending_critic(env, state, key)
             _free_programs()  # each part of a hand-over compiles its own: all of them held at once are too many
             record |= {
@@ -239,16 +279,7 @@ class HandOver:
     def test_each_stage_keeps_the_actor_it_loads_while_the_critic_warms(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
             for name in ("at_load", "after_warm_up"):
-                where = f"{record['name']} {name}"
-                # The network itself stays the same to the bit.
-                given, taken = record["actor_before"], record[f"actor_{name}"]
-                assert given
-                assert set(taken) == set(given), where
-                for leaf in given:
-                    np.testing.assert_array_equal(taken[leaf], given[leaf], err_msg=f"{where} {leaf}")
-                # And it plays the same. Two computations of the same numbers can differ in the last digits.
-                for want, got in zip(record["before"], record[name], strict=True):
-                    np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-5, err_msg=where)
+                _check_actor(record, name)
 
     def test_each_stage_warms_its_critic_on_every_source(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
