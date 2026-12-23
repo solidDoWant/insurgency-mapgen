@@ -9,27 +9,26 @@
 tests/sim/test_parity_guard.py
 tests/sim/test_parity_gaits.py
 tests/sim/test_parity_learned.py
+tests/sim/test_parity_learned_cases.py
+tests/sim/test_parity_learned_cases2.py
 tests/sim/test_parity_learned_others.py
 
-# The files that failed most often on master and in landings on 2026-12-22. Eleven of them are daily, because they take
+# The files that failed most often on master and in landings on 2026-12-22. Fifteen of them are daily, because they take
 # the most time for each failure they found: test_config_traces.py, test_breakage.py, test_level2_cache.py,
 # test_jax_stock.py (464 s in the first quick run), test_stock_fire.py (263 s), test_level2_kit_choice.py (256 s),
 # test_level2_defenders.py (254 s), test_level0_stage_rewards.py (180 s), test_rounds_after_the_move.py (187 s),
-# test_loop_keys.py (73 s) and test_random_keys.py (62 s). A change of the code that the last two watch puts them first in
-# the next daily run (tests/ci/must_tests.txt).
-tests/sim/test_drops_engine.py
+# test_loop_keys.py (73 s), test_explosive_use.py (68 s), test_drops_engine.py (67 s), test_random_keys.py (62 s),
+# test_movement_follow_up.py (61 s) and test_level0_order_time.py (55 s). A change of the code that they watch puts them
+# first in the next daily run (tests/ci/must_tests.txt, tests/ci/sim_due.py).
 tests/sim/test_engine_static_reads.py
-tests/sim/test_explosive_use.py
 tests/sim/test_fingerprint.py
 tests/sim/test_grenadeexam.py
 tests/sim/test_kit_draw.py
 tests/sim/test_ledger.py
-tests/sim/test_level0_order_time.py
 tests/sim/test_level1network_input.py
 tests/sim/test_level1_stages.py
 tests/sim/test_level2pin.py
 tests/sim/test_level2_skill.py
-tests/sim/test_movement_follow_up.py
 tests/sim/test_off_switches.py
 tests/sim/test_parity_cases_bundle.py
 tests/sim/test_parity_cases_view.py
