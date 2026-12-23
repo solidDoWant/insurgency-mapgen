@@ -208,7 +208,7 @@ def _random_map(rng: np.random.Generator, count: int) -> SimMap:
     )
     links = {(int(a), int(b)) for a, b in rng.integers(0, count, (2 * count, 2)) if a != b}
     edges = tuple(SimEdge(ids[a], ids[b], 100.0 * int(rng.integers(1, 5)), 0.5, "walk") for a, b in sorted(links))
-    sees = {a: [int(b) for b in rng.choice(ids, 8, replace=False)] for a in ids}
+    sees = {a: [int(b) for b in rng.choice(ids, min(8, count), replace=False)] for a in ids}
     return SimMap("code_map", None, areas, edges, visibility_matrix(ids, sees), ())
 
 
