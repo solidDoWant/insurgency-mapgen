@@ -196,6 +196,7 @@ from mapgen.sim.policy import (
     EVENT_HISTORY,
     EVENT_KINDS,
     STANCES,
+    VIEW_AHEAD,
     LoadoutArrays,
     StockFacts,
     TeamObservations,
@@ -238,7 +239,7 @@ from mapgen.sim.sight import (
     plant_chance,
     smoke_hides,
 )
-from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of, view_grid_of
+from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of, view_grid_of, walled_ahead
 from mapgen.sim.sights import of as sights_of
 from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH
 from mapgen.sim.weapon_slots import LIST_PLACES
@@ -5434,10 +5435,18 @@ class JaxPolicies:
             gun_attacks=self._gun_attacks[core["gun_row"]] if "gun_row" in core else self._gun_attacks,
             gun_moves=self._gun_moves[core["gun_row"]] if "gun_row" in core else self._gun_moves,
             view=core["view"][players] if "view" in core else None,
+            view_walled=self._view_walled(batch, core, players),
             aim_punch=core["aim_punch"][players] if "aim_punch" in core else None,
             view_climb=core["view_climb"][players] if "view_climb" in core else None,
             **self._dangers(core, players),
         )
+
+    @staticmethod
+    def _view_walled(batch: JaxBatch, core: State, players: Any) -> Any:
+        """`StockFacts.view_walled` of the `players`; None without a view or without walls."""
+        if "view" not in core or batch._sight_grid is None:
+            return None
+        return walled_ahead(batch._sight_grid, batch._eyes(core)[players], core["view"][players], VIEW_AHEAD)
 
     @staticmethod
     def _dangers(core: State, players: Any) -> dict[str, Any]:

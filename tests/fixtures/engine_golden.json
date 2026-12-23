@@ -5906,6 +5906,28 @@
       "note": "Seconds after a stock bot lost sight of its enemy at which it goes after them, at the difficulties 0 and 1 (0x706200; 3 at difficulty 2, 2 at 3)."
     },
     {
+      "name": "stock_bot.view",
+      "expected": {
+        "still_speed": 5.0,
+        "stood": 2.0,
+        "again": 10.0,
+        "ahead": 76.0,
+        "pitch_reach": 300.0,
+        "yaw": 337.5,
+        "far": 1000.0,
+        "up": 38.0,
+        "seconds": 1.0
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x745700",
+        "0x74d8a0",
+        "0x71ab46",
+        "0x74835e"
+      ],
+      "note": "CINSBotBody::CheckBadViewTarget, called each body update and at the start of a reload, which skips the two waits. After 2 s below 5 units/s and 10 s after the last check it traces 76 units along the view; a view whose ray over 300 units would rise or fall more than 76 is not traced and counts as blocked. A blocked bot looks for 1 s, with priority 3, at the end of one of 16 traces of 1,000 units, 38 above its eye. The best length is never stored (0x745bab), so it is always the last direction, 337.5 degrees. The branch for a walking bot that looks backwards cannot reach its 1.5 s: the timer is stopped at the next call (0x746090)."
+    },
+    {
       "name": "stock_bot.cover",
       "expected": {
         "low_rounds": 0.1,

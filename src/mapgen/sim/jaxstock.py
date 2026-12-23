@@ -87,7 +87,16 @@ from mapgen.sim.jaxscripted import (
 from mapgen.sim.level0guns import launcher_values
 from mapgen.sim.limits import MIN_REACTION
 from mapgen.sim.map import SimArea, SimMap, SimZone
-from mapgen.sim.policy import STANCES, Policy, StageState, StockFacts, TeamObservations, TeamOrders, new_lives
+from mapgen.sim.policy import (
+    STANCES,
+    VIEW_AHEAD,
+    Policy,
+    StageState,
+    StockFacts,
+    TeamObservations,
+    TeamOrders,
+    new_lives,
+)
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
 from mapgen.sim.stepperception import LOOK_STEPS, STEP_EVERY, told_steps
@@ -384,6 +393,21 @@ HEAD_RENEWS: Final = (0.8, 1.2)
 LOOK_LASTS: Final = 0.3
 LOOK_SETTLES: Final = 0.3
 LOOK_ASKED: Final = 18.0 / 64.0
+# A bot that has stood still looks whether it faces a wall (`CINSBotBody::CheckBadViewTarget`): slower than
+# `VIEW_STILL` units a second (`CINSBotLocomotion::Update`) for more than `VIEW_STOOD` seconds, and at most every
+# `VIEW_AGAIN` seconds; a reload that begins asks at once. A wall is something within `VIEW_AHEAD` units of its eye
+# along its view. A view that rises or falls by more than that over `VIEW_PITCH` units counts as one without a ray. It
+# then looks for `VIEW_LOOK` seconds at a point `VIEW_FAR` units away at the yaw `VIEW_YAW`, `VIEW_UP` units above its
+# eye. The game traces 16 directions to find the longest one and never keeps the length of the best, so it takes the
+# last, which is the same for every bot.
+VIEW_STILL: Final = 5.0
+VIEW_STOOD: Final = 2.0
+VIEW_AGAIN: Final = 10.0
+VIEW_PITCH: Final = 300.0
+VIEW_YAW: Final = 15 * 22.5
+VIEW_FAR: Final = 1000.0
+VIEW_UP: Final = 38.0
+VIEW_LOOK: Final = 1.0
 # The cosine of the angle to its point below which a head counts as on it.
 LOOK_ON: Final = 0.98
 # A bot in a fight whose arousal is at least `SCARED` goes to cover instead of attacking (`CINSBotCombat::Update`). What
@@ -708,6 +732,9 @@ class StockState(NamedTuple):
     places: Any  # P x `PLACES`: the areas it is to look at, the first one first, -1 past the last one
     place_ranks: Any  # how important each of them is
     place_until: Any  # when each of them is out of date
+    stood_since: Any  # since when it has not moved, inf while it moves
+    view_checked: Any  # when it last looked whether it faces a wall
+    reloading: Any  # bool: a reload was under way at the last call
 
 
 def stock_state(players: int, agents: int | None = None) -> StockState:
@@ -792,6 +819,9 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         places=jnp.full((players, PLACES), -1, jnp.int32),
         place_ranks=jnp.zeros((players, PLACES), jnp.int8),
         place_until=jnp.zeros((players, PLACES), jnp.float32),
+        stood_since=jnp.full(players, jnp.inf, jnp.float32),
+        view_checked=jnp.full(players, -jnp.inf, jnp.float32),
+        reloading=jnp.zeros(players, jnp.bool_),
     )
 
 
@@ -1643,6 +1673,36 @@ class _Look(NamedTuple):
     look_at: Any
     look_until: Any
     look_first: Any
+    stood_since: Any
+    view_checked: Any
+    reloading: Any
+
+
+def _view_wall(
+    obs: TeamObservations, facts: StockFacts, state: StockState, live: Any, held: Any
+) -> tuple[Any, Any, Any, Any, Any]:
+    """Which bots turn away from a wall in front of them (`CINSBotBody::CheckBadViewTarget`) and to what point (P x 3),
+    then the three `StockState` fields that say when each asks. `held`: a look that the bot keeps."""
+    now, here = obs.time, obs.positions[obs.players]
+    moved = jnp.linalg.norm((here - state.positions[obs.players])[:, :2], axis=1)
+    stands = live & state.was_alive & (moved < VIEW_STILL * jnp.nan_to_num(now - state.time) - _SLACK)
+    stood_since = jnp.where(stands, jnp.minimum(state.stood_since, state.time), jnp.inf)
+    reloading = jnp.zeros_like(live) if obs.reloading is None else obs.reloading & live
+    checks = live & (now - stood_since > VIEW_STOOD) & (now - state.view_checked > VIEW_AGAIN)
+    checks |= reloading & ~state.reloading
+    view_checked = jnp.where(checks, now, state.view_checked)
+    yaw = jnp.radians(VIEW_YAW)
+    # The motor's view goes from feet to feet, so the rise above the eye counts from the feet.
+    out = jnp.asarray([VIEW_FAR * jnp.cos(yaw), VIEW_FAR * jnp.sin(yaw), VIEW_UP], jnp.float32)
+    walled = jnp.zeros_like(live)
+    if facts.view is not None:
+        steep = jnp.abs(VIEW_PITCH * jnp.sin(jnp.radians(facts.view[:, 1]))) > VIEW_AHEAD
+        walled = steep if facts.view_walled is None else steep | facts.view_walled
+        # The look ranks as a fight's: it does not end the attack's aim (`KEEPS_AIM`) or the rocket's, and it ends
+        # another look of its rank only once the head has been still (`LOOK_SETTLES`).
+        busy = state.look_first & (now < state.look_until - _SLACK) & (now - state.still < LOOK_SETTLES - _SLACK)
+        walled &= checks & ~held & ~busy & (now >= state.rocket_busy)
+    return walled, here + out, stood_since, view_checked, reloading
 
 
 def _look(  # noqa: PLR0917 - the pieces of one call
@@ -1706,10 +1766,18 @@ def _look(  # noqa: PLR0917 - the pieces of one call
         # A bot that came to a new place by a respawn did not walk there.
         went &= live & state.was_alive & ~jnp.isnan(state.time)
         at = jnp.where((went & (now >= until - _SLACK))[:, None], ahead, at)
+    first |= keeps | turns | fired | struck | sees
+    held = sees | keeps | turns | fired | struck | (now - know.last_seen < KEEPS_AIM - _SLACK)
+    walled, wall_at, stood_since, view_checked, reloading = _view_wall(obs, facts, state, live, held)
+    at, until = jnp.where(walled[:, None], wall_at, at), jnp.where(walled, now + VIEW_LOOK, until)
+    first |= walled
     return _Look(
         jnp.where(sees[:, None], state.look_at, at),
         jnp.where(sees, now + KEEPS_AIM, until),
-        first | keeps | turns | fired | struck | sees,
+        first,
+        stood_since,
+        view_checked,
+        reloading,
     )
 
 
