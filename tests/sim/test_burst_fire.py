@@ -148,10 +148,8 @@ def test_the_stat_vector_holds_the_burst_values_of_a_burst_weapon_only() -> None
     m4 = weapon_stats.vector(doc, "weapon_m4a1")
     assert beretta[layout.index("cycling_burst")] == 1.0
     assert m4[layout.index("cycling_burst")] == -1.0
-    scale = dict(zip(("kind", "lo", "hi"), weapon_stats.SCALES["cycling_burst_count"], strict=True))
-    assert beretta[layout.index("cycling_burst_count")] == pytest.approx(
-        2 * (3 - scale["lo"]) / (scale["hi"] - scale["lo"]) - 1
-    )
+    _, lo, hi = weapon_stats.SCALES["cycling_burst_count"]
+    assert beretta[layout.index("cycling_burst_count")] == pytest.approx(2 * (3 - lo) / (hi - lo) - 1)
     assert m4[layout.index("cycling_burst_count")] == pytest.approx(-1.0)
 
 
@@ -249,8 +247,8 @@ def _loadout_config(**changes: Any) -> Level0Config:
 
 
 def _scaled_value(name: str, value: float) -> float:
-    scale = dict(zip(("kind", "lo", "hi"), weapon_stats.SCALES[name], strict=True))
-    return float(2 * (value - scale["lo"]) / (scale["hi"] - scale["lo"]) - 1)
+    _, lo, hi = weapon_stats.SCALES[name]
+    return float(2 * (value - lo) / (hi - lo) - 1)
 
 
 def test_the_observation_reads_the_burst_columns_only_when_the_weapon_is_drawn() -> None:

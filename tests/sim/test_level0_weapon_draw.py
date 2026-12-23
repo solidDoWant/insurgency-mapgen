@@ -59,9 +59,9 @@ def _expected(index: int, factors: np.ndarray) -> dict[str, float]:
 
 
 def _scaled(name: str, value: float) -> float:
-    scale = dict(zip(("kind", "lo", "hi"), weapon_stats.SCALES[name], strict=True))
-    lo, hi, x = float(scale["lo"]), float(scale["hi"]), value
-    if scale["kind"] == "log1p":
+    kind, lo, hi = weapon_stats.SCALES[name]
+    x = value
+    if kind == "log1p":
         lo, hi, x = np.log1p(lo), np.log1p(hi), np.log1p(x)
     return float(2 * (x - lo) / (hi - lo) - 1)
 

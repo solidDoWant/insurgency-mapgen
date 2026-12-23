@@ -715,8 +715,8 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
                 else 0
             )
             want[name] = lost / 50 - 1
-        spread, scale = math.log1p(math.degrees(gun.spread)), scales["spread"]
-        low, high = math.log1p(scale["lo"]), math.log1p(scale["hi"])
+        spread = math.log1p(math.degrees(gun.spread))
+        _, low, high = weapon_stats.scaled_bounds("spread")
         want["spread"] = 2.0 * (spread - low) / (high - low) - 1.0
         want["projectile_pellets"] = weapon_stats.pellet_descriptor(gun.pellets)
         # The guns of the class kits are bare.
