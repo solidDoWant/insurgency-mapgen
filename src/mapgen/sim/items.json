@@ -1,0 +1,16 @@
+{
+  "measurements_sha256": "10244bc27114574027d835335b7a08aa060bc4b75338ab90b6cd8de9b45beb09",
+  "parts": {
+    "kit_values.json": "d2092d3fa2eee827dac9376027275aeaeea7e9ee75819baa12361b0ce94c32f6",
+    "live_classes.json": "9de9d4e574e5b46771474c8607321a0856479fd465f40f348dc25eb1c89f649d",
+    "theater_reads.json": "0a53cec9fd866f73f6b87bae9ad435b7a7e92bf08a04b2d4ace35b10abc7a7d6",
+    "weapon_slots.json": "7b31e560be9718137f7655ff84d3044793132fbd3e6852566f21bda65b6a6cf4",
+    "weapon_stats.json": "0d23bef7af3f43a4e60beef157cb2b8628c8354fb2120c521d2029e170412ed5",
+    "weapon_timings.json": "cc175b15065fb5861259b0c8190ce2999549de7d21e8ba05c781a71fb974f445"
+  },
+  "schema_version": 1,
+  "theater": {
+    "file": "theater_tug_39_medicbomber_12p_default_checkpoint.theater",
+    "merged_sha256": "5833182cb7d03e3c2106a2ece2672134813f0e7f3e9b00f1b62488c7200ab6d8"
+  }
+}

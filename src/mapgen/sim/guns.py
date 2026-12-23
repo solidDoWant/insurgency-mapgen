@@ -54,12 +54,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from mapgen.sim import theater_values, weapon_timings
+from mapgen.sim import items, theater_values, weapon_timings
 
 Choice = Literal["fullest", "next"]
 
@@ -277,6 +278,9 @@ def with_rates(
 
 _VALUES: Final = theater_values.load()
 
+# The item tables below and in the other modules are read together: refuse tables of two theaters.
+if not os.environ.get(items.MAKING):
+    items.verify()
 # What is measured and in no theater, one row an item (see the file's ``about``).
 MEASUREMENTS_FILE: Final = Path(__file__).with_name("item_measurements.json")
 _MEASUREMENTS: Final = json.loads(MEASUREMENTS_FILE.read_text(encoding="utf-8"))

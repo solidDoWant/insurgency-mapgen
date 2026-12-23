@@ -23,6 +23,8 @@ Files from the game never go into the repository. This includes BSPs, NAV files,
 
 The chart in `deploy/chart` deploys it. See [the chart page](build-service-chart.md).
 
+To add a weapon or to change the theater of the simulator, see [the item tables page](items.md).
+
 To run the engine check with a theater that you installed on the server, see [the engine check theater page](engine-check-theater.md). That page also tells you how to add measurements to the check.
 
 The workers also ingest human traces from a bucket. See [the trace ingest page](trace-ingest.md).
