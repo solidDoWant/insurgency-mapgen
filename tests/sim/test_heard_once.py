@@ -15,7 +15,7 @@ from mapgen.sim.explosive_use import FRAG, GONE_OFF, PENDING, WAITING
 from mapgen.sim.fireperception import RECENT_SECONDS
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, Observation
-from tests.sim.test_level1env import _config, _goto, _region_map, _tables
+from tests.sim.test_level1env import _config, _goto, _no_habits, _region_map, _tables
 from tests.sim.test_live_grenades import _facing, _offset, _own, _set_state, _stand, _throw
 from tests.sim.test_round_perception import LAUNCHER, _round
 
@@ -33,7 +33,14 @@ def _env(*, voices: bool = True) -> Level1Env:
         stage=replace(stage, features=features),
         episode_seconds=20.0,
     )
-    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), record_blast_damage=True)
+    return Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        record_blast_damage=True,
+        episode=_no_habits(config, 3),
+    )
 
 
 def _tick(env: Level1Env, ticks: int = 1) -> Observation:
