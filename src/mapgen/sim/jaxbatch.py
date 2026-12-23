@@ -76,6 +76,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import (
     areagrid,
+    botpath,
     breakage,
     bullet_damage,
     bullet_hits,
@@ -1488,6 +1489,17 @@ class JaxBatch:
         """The first edge from `area` on the walk of row `walk`, -1 at its end or with no walk."""
         edge = self._next_edge[walk, area]
         return edge if edge.dtype == jnp.int32 else jnp.where(edge == _NO_EDGE, -1, edge.astype(jnp.int32))
+
+    def walk_edge(self, s: State, players: Any, here: Any) -> Any:
+        """The next edge of each of `players` on its walk from the area `here`: of the path its stock bot chose
+        (`mapgen.sim.botpath`) while it is on that, else of the walk table."""
+        hop = self.next_edge(jnp.maximum(s["walk"][players], 0), here)
+        if "path_edges" not in s:
+            return hop
+        edges = s["path_edges"][players]
+        leaves = (edges >= 0) & (self._source[jnp.maximum(edges, 0)] == here[:, None])
+        chosen = jnp.take_along_axis(edges, jnp.argmax(leaves, axis=-1)[:, None], 1)[:, 0]
+        return jnp.where(leaves.any(axis=-1), chosen, hop)
 
     def _place(self, s: State) -> State:
         """Positions and areas from each agent's edge and progress."""
@@ -4885,6 +4897,12 @@ class JaxPolicies:
         if stock_teams:
             # The distance to its goal beyond which each agent sprints (`TeamOrders.hurry_over`).
             batch.state["hurry_over"] = np.full(batch.alive.shape, np.inf, np.float32)
+            # The way each stock bot goes: the edges at its start, last one first, its areas, and when it asks for
+            # another one (`mapgen.sim.botpath`).
+            shape = batch.alive.shape
+            batch.state["path_edges"] = np.full((*shape, botpath.ROUNDS), -1, np.int32)
+            batch.state["path_areas"] = np.full((*shape, botpath.ROUNDS + botpath.AFTER), -1, np.int32)
+            batch.state["path_due"] = np.zeros(shape, np.float32)
             # A flash stops a stock bot, but does not dim its sight or its aim.
             batch.state["sees_in_flash"] = np.broadcast_to(np.isin(batch.team, stock_teams), batch.alive.shape).copy()
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
@@ -4911,6 +4929,15 @@ class JaxPolicies:
                 batch.sim_map,
                 ("walk_units", self.targets, self._human_targets, self._by_class, targets, batch.size(len(g.ids))),
                 lambda: walk_units(np.asarray(first)[: hops.shape[0]], g.target, g.distance),
+            )
+            if stock_teams
+            else None
+        )
+        self._paths: Any = (
+            shared_table(
+                batch.sim_map,
+                ("bot_paths", batch.size(len(g.ids)), batch.size(max(1, len(g.seconds)))),
+                lambda: botpath.path_tables(batch.sim_map, batch.padded),
             )
             if stock_teams
             else None
@@ -5056,7 +5083,7 @@ class JaxPolicies:
     def _leaps(batch: JaxBatch, core: State) -> Any:
         """Whether each agent's walk leaves the area it is in with a jump."""
         walk = core["walk"]
-        edge = batch.next_edge(jnp.maximum(walk, 0), core["area_index"])
+        edge = batch.walk_edge(core, jnp.arange(walk.shape[0]), core["area_index"])
         return (walk >= 0) & (edge >= 0) & batch._jump[jnp.maximum(edge, 0)]
 
     def _stock_facts(  # noqa: PLR0917 - the pieces of one tick
@@ -5380,6 +5407,69 @@ class JaxPolicies:
         }
         return (self._stay(core, walked, move) if "motor_driven" in core else walked), ignored
 
+    def _choose_paths(self, batch: JaxBatch, before: State, core: State, kinds: Any, tick: Any) -> State:
+        """`core` with the paths of the stock bots that ask for one now (`mapgen.sim.botpath`): each bot at the start
+        of a walk, then again in its time. The bots of a team that wait longest come first, as many in one decision as
+        keep up with a team of guards."""
+        now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        walk, every = core["walk"], self._every * TICK
+        for team in self._stock_teams:
+            p = jnp.asarray(self._players[team])
+            count = p.shape[0]
+            going = (kinds[p] > 0) & (walk[p] >= 0) & (walk[p] < self._objective_row)
+            going &= core["alive"][p] & core["motor_driven"][p] & ~core["round_over"]
+            starts = (core["goal"][p] != before["goal"][p]) | (walk[p] != before["walk"][p])
+            due = jnp.where(starts | ~going, now, core["path_due"][p])
+            keeps = (going & ~starts)[:, None]
+            edges = jnp.where(keeps, core["path_edges"][p], -1)
+            areas = jnp.where(keeps, core["path_areas"][p], -1)
+            most = min(count, math.ceil(count * every / botpath.GUARD_EVERY) + 1)
+            late, chosen = jax.lax.top_k(-jnp.where(going & (due <= now), due, jnp.inf), most)
+            size = self._paths.edges.shape[0]
+            here = core["area_index"][p]
+            mates = jnp.zeros(size, jnp.int32).at[here].add(core["alive"][p].astype(jnp.int32))
+            paths = jnp.zeros(size + 1, jnp.int32).at[jnp.where(areas >= 0, areas, size).ravel()].add(1)
+
+            def search(  # noqa: PLR0917 - the values of this team
+                k: Any, p: Any = p, here: Any = here, mates: Any = mates, paths: Any = paths, areas: Any = areas
+            ) -> Any:
+                row = jnp.maximum(walk[p[k]], 0)
+
+                def left(area: Any) -> Any:
+                    units = self._walk_units[row, area].astype(jnp.float32)
+                    return jnp.where(self._hops[row, area] >= 0, units, jnp.inf)
+
+                def others(area: Any) -> Any:
+                    return paths[area] - (area[..., None] == areas[k]).any(axis=-1)
+
+                return botpath.first_edges(
+                    self._paths,
+                    left,
+                    lambda area: batch.next_edge(row, area),
+                    here[k],
+                    kinds[p[k]],
+                    p[k] + 1,
+                    now,
+                    lambda area: mates[area],
+                    others,
+                )
+
+            found, through = jax.vmap(search)(chosen)
+            works = jnp.isfinite(late)
+            again = jnp.where(
+                (kinds[p] == botpath.DEFAULT) | (kinds[p] == botpath.HELD), botpath.GUARD_EVERY, botpath.PATH_FOR
+            )
+            edges = edges.at[chosen].set(jnp.where(works[:, None], found, edges[chosen]))
+            areas = areas.at[chosen].set(jnp.where(works[:, None], through, areas[chosen]))
+            due = due.at[chosen].set(jnp.where(works, now + again[chosen], due[chosen]))
+            core = {
+                **core,
+                "path_edges": core["path_edges"].at[p].set(edges),
+                "path_areas": core["path_areas"].at[p].set(areas),
+                "path_due": core["path_due"].at[p].set(due),
+            }
+        return core
+
     def _count_ignored(self, own: State, ignored: Any) -> State:
         """Each team's count of ignored goals with the bots of `ignored` added."""
         names = {f"{IGNORED_GOALS}.{team}": jnp.asarray(players) for team, players in self._players.items()}
@@ -5544,7 +5634,7 @@ class JaxPolicies:
             out.update(self._hear_steps(core, own, walled=walled, hearing=hearing, key=key, now=now))
         return out
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0912, PLR0915
         decide = tick % self._every == 0
         # Fire is perceived every tick, not only at a decision step, so a burst between two decisions counts.
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
@@ -5568,6 +5658,7 @@ class JaxPolicies:
         aims = jnp.full(agents, -1, jnp.int32)
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
+        route_kinds = jnp.zeros(agents, jnp.int32)
         charge_asks = {name: jnp.zeros(agents, jnp.bool_) for name in _CHARGE_ASKS}
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
@@ -5603,13 +5694,15 @@ class JaxPolicies:
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
                 # A weapon switch or a trigger is a request of one tick: it lives in the core state only.
-                if value is not None and field not in ("switch_to", "hurry_over", *_CHARGE_ASKS):
+                if value is not None and field not in ("switch_to", "hurry_over", "route_kind", *_CHARGE_ASKS):
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
             if orders.switch_to is not None:
                 switches = switches.at[players].set(jnp.where(observed.alive, orders.switch_to, -1).astype(jnp.int32))
             charge_asks = {n: _with_ask(a, players, getattr(orders, n), observed) for n, a in charge_asks.items()}
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
+            if orders.route_kind is not None:
+                route_kinds = route_kinds.at[players].set(orders.route_kind.astype(jnp.int32))
             reload = scripted_reload(observed) if orders.reload is None else orders.reload
             if reload is not None:
                 reloads = reloads.at[players].set(reload & observed.alive)
@@ -5625,6 +5718,8 @@ class JaxPolicies:
         move = jnp.concatenate([*moves, jnp.full(1, -1, jnp.int32)])[self._slot]
         held = jnp.concatenate([*stays, jnp.zeros(1, jnp.bool_)])[self._slot]
         new_core, ignored = self._walk(core, move)
+        if self._stock_teams and "motor_driven" in core:
+            new_core = self._choose_paths(batch, core, new_core, route_kinds, tick)
         new_own |= self._count_ignored(own, ignored)
         new_core = {**new_core, "holding": jnp.where(self._in_team, held, core["holding"])}
         new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)

@@ -13,7 +13,7 @@ The rules are the game's own, read from the server library (`CINSBotActionCheckp
 3. **Counterattack.** The bot goes from hiding spot to hiding spot inside the zone, 1 to 5 seconds each. At each pick it may go for the attacker nearest to the point instead. That chance grows from 0 at 20 seconds to 1 at 60 seconds.
 4. **Contested point.** With attackers in the zone, the bot goes to a random area of the zone. A bot on guard leaves within 8 seconds.
 5. **Hold.** A sharpshooter goes to a hiding spot within 620 units of path around the point, crouches there and stays. It leaves when it sees an enemy or when the point changes, and now and then when attackers are in the zone. About one in eight of our server's bots has this class. The class comes with the drawn kits, so without them no bot holds a spot.
-6. **Guard.** The bot stands still. In about a third of the 4-second slots it goes to a spawn point of its team and guards it for 5 to 15 seconds.
+6. **Guard.** The bot stands still. In about a third of the 4-second slots it goes to a spawn point of its team and guards it for 5 to 15 seconds. It takes a way of its own there, by the game's path cost (`mapgen.sim.botpath`), and looks at the places it heard of only after that.
 
 A bot gets excited, and that changes how it aims. Suppression and its own fire raise its arousal by 0.5 a second, a fight by 0.25, and quiet lowers it by 0.25. With our servers' settings, the head of a calm bot follows its target in 0.76 seconds and that of a fully excited one in 0.34. The time to recognise a target falls from 0.64 to 0.4 seconds.
 

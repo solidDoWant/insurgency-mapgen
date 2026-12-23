@@ -1199,6 +1199,27 @@ def test_a_listed_place_goes_when_it_is_old_or_near_but_only_once_another_event_
     assert left(lit=5) == left(lit=6) == [5, 1]
 
 
+@pytest.mark.parametrize("mode", [GUARD, RETAKE])
+def test_a_bot_on_guard_goes_to_a_listed_place_only_after_its_guard(mode: int) -> None:
+    fresh = QUIET + 9.0
+    # At its place in area 3 and on the way there from area 2.
+    for at in (3, 2):
+        bots = _Bots(_hold_map(zone=(5,)), nav=(at, at, at))
+        retakes: dict[str, Any] = {"attacker": 4, "counterattack": mode == RETAKE}
+        bots.call(QUIET, **retakes)
+        bots.state = bots.state._replace(
+            mode=jnp.full(3, mode, jnp.int32),
+            area=jnp.full(3, 3, jnp.int32),
+            leave_at=jnp.full(3, QUIET + 0.5, jnp.float32),
+        )
+        bots.forget_places()
+        bots.list_places((1, jaxstock.STEP_RANK, fresh))
+        bots.call(QUIET + 0.1, **retakes)
+        assert (bots.mode[0], int(bots.state.area[0]), bots.listed) == (mode, 3, [1])
+        bots.call(QUIET + 0.6, **retakes)
+        assert (bots.mode[0], int(bots.state.area[0])) == (LOOK, 1)
+
+
 def test_the_list_holds_ten_places_and_drops_the_last_one() -> None:
     bots = _Bots(_hold_map(zone=(5,)), nav=(3, 3, 3))
     bots.call(QUIET)
@@ -2136,9 +2157,18 @@ def test_the_batch_tells_a_stock_bot_that_its_walk_goes_on_with_a_jump() -> None
     links = jump_edges(replace(sim, edges=jumps))
     edge = np.array([[0, 2, -1, -1]])  # the walk of row 0: from the first area by edge 0, from the second by edge 2
     assert links.nonzero()[0].tolist() == [2]
-    batch: Any = SimpleNamespace(_jump=jnp.asarray(links), next_edge=lambda walk, area: jnp.asarray(edge)[walk, area])
+    order = {area.id: i for i, area in enumerate(sim.areas)}
+    source = jnp.asarray([order[e.source] for e in sim.edges])
+    batch: Any = SimpleNamespace(
+        _jump=jnp.asarray(links), _source=source, next_edge=lambda walk, area: jnp.asarray(edge)[walk, area]
+    )
+    batch.walk_edge = lambda *args: JaxBatch.walk_edge(batch, *args)
     core = {"walk": jnp.asarray([0, 0, 0, -1]), "area_index": jnp.asarray([0, 1, 2, 1])}
     assert JaxPolicies._leaps(batch, core).tolist() == [False, True, False, False]
+    # A path of its own that leaves the second area by another edge has no jump there.
+    (back,) = (i for i, e in enumerate(sim.edges) if (e.source, e.target) == (2, 1))
+    core["path_edges"] = jnp.asarray([[-1, -1], [-1, back], [-1, -1], [-1, -1]])
+    assert not JaxPolicies._leaps(batch, core).any()
 
 
 def _low(mode: int, *, later: bool = True, low: int = 0, arousal: float = 0.0, **facts: Any) -> tuple[int, int]:
