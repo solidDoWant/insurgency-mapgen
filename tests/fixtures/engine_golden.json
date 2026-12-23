@@ -6670,7 +6670,7 @@
       },
       "source": "server_library",
       "key": "PlayerBody::Upkeep",
-      "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base)."
+      "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base). PlayerBody::AimHeadTowards(CBaseEntity*) (0x7a3d40) sets a new target and leaves the point that the head is on, and the times of the corrections, as they are. The next correction (0x7a5059) sends that point to the target in a straight line, in one tracking time, plus the speed of the target. CINSBotAttack::Update and CINSBotCombat::Update aim at an enemy this way. AimHeadTowards(Vector const&) (0x7a3710) sets the point itself: sounds, the place of a lost enemy, cover and suppressing fire."
     },
     {
       "name": "stock_bot.look_ahead",

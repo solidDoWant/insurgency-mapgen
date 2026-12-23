@@ -1285,6 +1285,39 @@ def test_a_bots_arousal_sets_the_speed_of_its_head_and_of_its_recognition() -> N
     assert excited_off < calm_off
 
 
+def _glides(level: float, decisions: int = 40, walks: float = 0.0) -> list[float]:
+    """How many degrees to the side bot 1 points off its enemy, 1,000 units away, in each decision from when it
+    recognised them. It looked 90 degrees away before, its arousal is `level`, and its view follows its orders. The
+    enemy goes `walks` units along the line of sight in each decision."""
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    bots, view, off = _Bots(_hold_map(), **server), (90.0, 0.0), []
+    bots.call(QUIET, view=view)
+    bots.state = bots.state._replace(arousal=jnp.full(3, level))
+    for i in range(1, decisions):
+        calls = bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=view, moved=walks * i)
+        if int(calls.aim_agent[0]) >= 0:
+            view = (float(calls.aim_error[0, 0]), float(calls.aim_error[0, 1]))
+            off.append(abs(view[0]))
+    return off
+
+
+def test_the_head_glides_to_a_new_enemy_in_its_tracking_time() -> None:
+    arrives = {}
+    for level, tracking in ((0.0, 0.76), (10.0, 0.34)):
+        off = _glides(level)
+        # The first order leads at most a tenth of a second along the way, and no order jumps to the enemy.
+        assert off[0] > 45.0
+        arrives[level] = (next(i for i, o in enumerate(off) if o < 10.0) + 1) / 10
+        # It gets there in one tracking time. Where the speed is set anew before that, the rest takes one more.
+        assert 0.8 * tracking <= arrives[level] <= 2.0 * tracking + 0.1
+        assert max(off[20:]) < 1.0
+    assert arrives[10.0] < arrives[0.0]
+
+
+def test_the_head_does_not_lag_behind_an_enemy_that_moves_on() -> None:
+    assert max(_glides(10.0, walks=20.0)[20:]) < 1.0
+
+
 def test_a_burst_climbs_as_the_games_bots_measured_it() -> None:
     # Median degrees off the target of rounds 1, 3, 5 and 8 of a burst at 2,500 units, in the game with our settings.
     measured = {1: 0.7, 3: 1.5, 5: 2.2, 8: 3.0}

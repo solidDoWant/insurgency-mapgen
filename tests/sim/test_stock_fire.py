@@ -56,7 +56,7 @@ BESIDE = 400.0
 AROUSAL = 10.0
 # What a bot does not have when a try begins.
 FORGOTTEN = {
-    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at"),
+    *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide", "glide_rate"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
