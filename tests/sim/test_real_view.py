@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim.explosive_use import FLASH, FRAG, driven_yaw
 from mapgen.sim.level0order import to_intents
-from mapgen.sim.level1env import Level0Plug, Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, Level0Plug, Level1Env
 from mapgen.sim.level1exam import LiveLevel0, live_arguments
 from tests.sim.test_level1env import _config, _goto
 from tests.sim.test_live_grenades import _own, _throw
@@ -69,7 +69,7 @@ def test_the_side_of_a_hit_goes_by_the_bots_real_view(yaw: float, side: float) -
     source[:, LEARNER, 0] += 100.0
     state["blast_from"] = source
     state["blast_hit_tick"] = np.full_like(np.asarray(state["blast_hit_tick"]), int(env.batch.tick))
-    reading = env._hit_reading(np.array([LEARNER]), np.ones((1, 1), bool))
+    reading = env._body_reading(LEARNER_TEAM)
     x, y = np.asarray(reading["hit_direction"])[0, 0]
     assert np.degrees(np.arctan2(y, x)) == pytest.approx((yaw + side + 180.0) % 360.0 - 180.0, abs=1.5)
 
