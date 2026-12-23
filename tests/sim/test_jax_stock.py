@@ -689,8 +689,8 @@ def _suppresses(bots: _Bots, seen: float, hip: float, **call: Any) -> list[bool]
 def test_a_bot_fires_at_the_place_where_it_lost_an_enemy_for_3_to_6_seconds() -> None:
     bots = _Bots(_hold_map())
     fires = _suppresses(bots, 1.5, 480.0)
-    # The place is 1,000 units away, beyond the hip-fire range, so it begins when its attack is over, half a second after
-    # the loss. It may begin again within the setting's 2 s after the loss, which are over by then.
+    # The place is 1,000 units away, beyond the hip-fire range, so it begins when its attack is over, half a second
+    # after the loss. It may begin again within the setting's 2 s after the loss, which are over by then.
     begins = fires.index(True)
     ends = fires.index(False, begins)
     assert 4 <= begins <= 6
@@ -950,7 +950,8 @@ def test_a_chase_under_way_goes_on_when_the_bot_gets_too_aroused() -> None:
     assert int(bots.call(lost, attacker=4).move_area[0]) == 4
     _excited(bots, 10.0)
     assert int(bots.call(lost + 0.1, attacker=4).move_area[0]) == 4
-    # The chase looks for its enemy once a second and ends with the sight of them. The fight asks about the arousal again.
+    # The chase looks for its enemy once a second and ends with the sight of them. The fight asks about the arousal
+    # again.
     for step in range(2, 14):
         orders = bots.call(lost + step / 10, attacker=4, seen_by=(0,))
     assert int(orders.move_area[0]) == 1
@@ -1824,7 +1825,8 @@ def test_a_calm_bot_of_our_servers_fires_once_its_head_was_still_and_then_holds_
 
 @pytest.mark.parametrize(("delay", "first"), [(0.01, 16), (10.0, 26)])
 def test_the_attack_delay_runs_beside_the_recognition_and_the_still_head(delay: float, first: int) -> None:
-    # Recognition ends after 1 s, the attack begins two thinks later and the head is still 0.39 s after that. The attack delay is 0.26 times `delay` here.
+    # Recognition ends after 1 s, the attack begins two thinks later and the head is still 0.39 s after that. The attack
+    # delay is 0.26 times `delay` here.
     assert _shots(_Bots(_hold_map(), recognise=1.0, attack_delay=delay), 4.0).index(True) == first
 
 

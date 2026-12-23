@@ -1985,7 +1985,8 @@ def _engage(  # noqa: PLR0917 - the pieces of one call
     fights: Any,
 ) -> tuple[Any, Any, Any, _Engaged]:
     """Which bots begin an attack on the enemy that they fight now, which go on with theirs because they saw that enemy
-    a moment ago, which may fire at the place where they lost it, and what they keep. `seen` (P x A): the enemies each sees."""
+    a moment ago, which may fire at the place where they lost it, and what they keep.
+    `seen` (P x A): the enemies each sees."""
     now, mine = obs.time, jnp.arange(fights.shape[0])
     # Each bot's own phase of the timers.
     phase = obs.players * 0.618034
@@ -2023,8 +2024,8 @@ def _engage(  # noqa: PLR0917 - the pieces of one call
     sees = (foe >= 0) & seen[mine, who]
     foe_seen = jnp.where(sees, now, jnp.where(foe == state.foe, state.foe_seen, -jnp.inf))
 
-    # A chase ends when it asks and sees its enemy, or has another one. It asks for no look at them: the fight does not run
-    # while it chases. A look that the fight asked for just before runs to its end.
+    # A chase ends when it asks and sees its enemy, or has another one. It asks for no look at them: the fight does not
+    # run while it chases. A look that the fight asked for just before runs to its end.
     asked = (chased >= 0) & (now >= state.ask_at - _SLACK)
     ends = asked & (sees | (foe != chased))
     chased = jnp.where(ends, -1, chased)
@@ -2042,9 +2043,7 @@ def _engage(  # noqa: PLR0917 - the pieces of one call
     view_since = jnp.where(seen, jnp.where(jnp.isnan(state.view_since), now, state.view_since), jnp.nan)
     attack_at = jnp.where(strikes, now, state.attack_at)
     foe = foe.astype(jnp.int32)
-    new = _Engaged(
-        primary, foe, foe_at, foe_line, foe_seen, chased, ask_at, turn_until, attack_at, view_since
-    )
+    new = _Engaged(primary, foe, foe_at, foe_line, foe_seen, chased, ask_at, turn_until, attack_at, view_since)
     return strikes, attacks, due & ~sees & ~leaves, new
 
 
