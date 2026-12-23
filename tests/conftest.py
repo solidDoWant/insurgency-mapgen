@@ -94,7 +94,8 @@ def trim_heap() -> None:
     ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
-def _release_compiled_loops() -> None:
+def release_compiled_loops() -> None:
+    """Drop what this process compiled so far, and give the memory back."""
     # Read from sys.modules, not imported: an import here would make every test file depend on the
     # simulator sources in the result cache, which follows imports.
     jax = sys.modules.get("jax")
@@ -117,7 +118,7 @@ def free_compiled_loops() -> Iterator[None]:
     still reuse the compiles through JAX's on-disk cache.
     """
     yield
-    _release_compiled_loops()
+    release_compiled_loops()
 
 
 # A test process over this many MiB of resident memory after a test drops its compiled loops at once, not at the end
@@ -179,7 +180,7 @@ def release_if_over_limit() -> bool:
         return False
     if not _release_armed["armed"]:
         return False
-    _release_compiled_loops()
+    release_compiled_loops()
     after = _resident_mib()
     _release_armed["armed"] = after <= limit
     _log.warning("released compiled JAX loops: %d MiB -> %d MiB (limit %d MiB)", before, after, limit)
@@ -205,7 +206,7 @@ def free_compiled_loops_each_test() -> Iterator[None]:
     pile up to more than the biggest single test needs.
     """
     yield
-    _release_compiled_loops()
+    release_compiled_loops()
 
 
 @pytest.fixture(scope="session")

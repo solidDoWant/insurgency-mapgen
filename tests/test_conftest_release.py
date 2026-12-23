@@ -9,7 +9,7 @@ from tests import conftest
 def released(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Fake memory and release: the list records one entry per release; set `memory` to the RSS readings."""
     calls: list[int] = []
-    monkeypatch.setattr(conftest, "_release_compiled_loops", lambda: calls.append(1))
+    monkeypatch.setattr(conftest, "release_compiled_loops", lambda: calls.append(1))
     monkeypatch.setitem(conftest._release_armed, "armed", True)
     monkeypatch.setattr(conftest, "RELEASE_OVER_MIB", 1000)
     return calls
