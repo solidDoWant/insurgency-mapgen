@@ -188,6 +188,7 @@ def test_the_compiled_eyes_are_those_of_the_rule_to_the_last_bit(known: tuple[st
     plain = np.asarray(jax.vmap(eyes_of)({name: jnp.asarray(value) for name, value in state.items()}))
     # What the eyes do not read must not reach the compiled function.
     batch: Any = SimpleNamespace(state={**state, "health": np.ones(shape, np.float32)})
+    batch.eyes_held = lambda: JaxBatch.eyes_held(batch)
     eyes = JaxBatch.eyes(batch)
     assert eyes.dtype == plain.dtype == np.float32
     assert eyes.tobytes() == plain.tobytes()

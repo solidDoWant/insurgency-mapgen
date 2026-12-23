@@ -2165,6 +2165,8 @@ class Level1Env:
                 seed=self.seed,
             )
         )
+        if burns:
+            _ = self._sense_tables  # before the play, which copies nothing of it
         self._before: _Before | None = None
         self._record()
         # A tick is one program and one transfer: it plays every hook and gives all that the host reads after it.
