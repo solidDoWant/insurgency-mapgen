@@ -194,10 +194,11 @@ def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
     # The attacker outlives every hit, has no rounds and stays where it is.
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
     places = np.asarray(batch.state["positions"]).copy()
-    landed = np.zeros(ROUNDS, np.int32)
     magazine = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1].copy()
     env.play(scripted_commander(env.sim_map), seconds=1 / 64)
     _start_as_in_the_game(env, engagement, magazine, looked_at)
+    # A round of the second before is none of the try's.
+    landed = np.asarray(batch.hook_state[engagement]["rounds_hit"])[:, 1].copy()
     fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
@@ -222,6 +223,7 @@ def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
         leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
         fired += leave
         total = np.asarray(batch.hook_state[engagement]["rounds_hit"])[:, 1]
+        assert (total - landed <= leave).all(), "more hits than rounds"
         hits += np.where(counts, total - landed, 0)
         landed = total
         shots += np.where(counts, leave, 0)
