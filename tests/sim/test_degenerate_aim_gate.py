@@ -15,7 +15,7 @@ from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import exam_config
 from tests.sim import degenerate_shared as ds
 
-AIM_WARM_START_SPREAD_FACTOR = 3.0
+AIM_WARM_START_SPREAD_FACTOR = 5.0
 
 
 @functools.cache
@@ -28,8 +28,7 @@ def _aim_at_warm_start() -> tuple[Level0Config, float]:
         AIM_WARM_START_SPREAD_FACTOR,
     )
     played = ds.STAGES["aim"].play(jax.random.key(7), config, ds.STAGES["aim"].scripted)
-    fired_in_sight = float(np.asarray(played.info.fired * played.info.hit_sight).sum())
-    share = float(np.asarray(played.info.hit).sum()) / fired_in_sight
+    share = ds.hit_share(played.info)
     assert ds.HIT_SHARE[0] <= share <= ds.HIT_SHARE[1], (
         f"the scripted aim hits {share:.3f} of the rounds fired in sight"
     )
