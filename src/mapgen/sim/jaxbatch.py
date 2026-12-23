@@ -1559,7 +1559,11 @@ class JaxBatch:
 
     def areas_under(self, position: Any) -> Any:
         """`area_at` for the host, as one compiled function."""
-        return _areas_under(self._area_grid, self._rects, self._heights, self._real_areas, position)
+        return _areas_under(*self.area_tables(), position)
+
+    def area_tables(self) -> tuple[Any, ...]:
+        """What `area_at` finds the area under a point with, before the point."""
+        return self._area_grid, self._rects, self._heights, self._real_areas
 
     def hurries(self, s: State) -> Any:
         """Whether each agent sprints: its goal is farther than the distance beyond which its policy lets it hurry

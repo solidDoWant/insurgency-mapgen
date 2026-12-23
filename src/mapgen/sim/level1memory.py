@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -166,6 +167,17 @@ def snapshot(m: Mapping[str, Any], tick: Any) -> Memory:
     first = jnp.argmin(jnp.where(at == NEVER, jnp.iinfo(jnp.int32).max, at))
     row = jnp.where(old.any(), jnp.argmax(jnp.where(old, at, NEVER)), first)
     return {k.removeprefix("past."): v[row] for k, v in m.items() if k.startswith("past.")} | {"found": old.any()}
+
+
+def grenades_called(m: Mapping[str, Any], habits: Any, tick: Any) -> Any:
+    """A: the "grenade!" of each agent that reaches its team at `tick`, each as late as its caller is."""
+    delay = jnp.rint(CHANNELS.sighting_delay * _habit(habits, "callout_delay") / TICK).astype(jnp.int32)
+    called = m["past.sees_grenade"] & m["past.alive"]
+
+    def of(agent: Any, when: Any) -> Any:
+        return snapshot({"past.tick": m["past.tick"], "past.called": called[:, agent]}, when)["called"]
+
+    return jax.vmap(of)(jnp.arange(delay.shape[0]), tick - delay)
 
 
 def _velocity(m: Mapping[str, Any], *, tick: Any, alive: Any, positions: Any, respawns: Any) -> Any:
@@ -368,6 +380,7 @@ __all__ = [
     "arriving_call",
     "call_tick",
     "events_setup",
+    "grenades_called",
     "host_draws",
     "noticed",
     "record",

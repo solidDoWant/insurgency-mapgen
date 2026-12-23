@@ -39,6 +39,17 @@ def other_guns() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     return stats, np.array([table[w]["class"] for w in weapons])
 
 
+def wrong_guns(weapons: Sequence[str]) -> tuple[Any, Any, Any]:
+    """The stats of `class_weapons`, and for each row of the catalogue `weapons` the ones of another weapon class:
+    their indexes, repeated to one length, and how many they are."""
+    others, classes = other_guns()
+    table = weapon_stats.load()["weapons"]
+    # A gun that is not in the table (an empty hand) has no class: the wrong read can be any of them.
+    kinds = [table[w]["class"] if w in table else None for w in weapons]
+    wrong = [np.flatnonzero(classes != kind) for kind in kinds]
+    return others, np.stack([np.resize(o, len(others)) for o in wrong]), np.array([len(o) for o in wrong])
+
+
 class EnemyGlances:
     """R x A x A (round, looker, seen): how far off each player's last read of each enemy is."""
 
@@ -60,14 +71,7 @@ class EnemyGlances:
 
     @cached_property
     def _wrong_guns(self) -> tuple[Any, Any, Any]:
-        """The stats of `class_weapons`, and for each row of the catalogue the ones of another weapon class: their
-        indexes, repeated to one length, and how many they are."""
-        others, classes = other_guns()
-        table = weapon_stats.load()["weapons"]
-        # A gun that is not in the table (an empty hand) has no class: the wrong read can be any of them.
-        kinds = [table[w]["class"] if w in table else None for w in self.weapons]
-        wrong = [np.flatnonzero(classes != kind) for kind in kinds]
-        return others, np.stack([np.resize(o, len(others)) for o in wrong]), np.array([len(o) for o in wrong])
+        return wrong_guns(self.weapons)
 
     def watch(
         self,

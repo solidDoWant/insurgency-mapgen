@@ -12,9 +12,10 @@ import pytest
 from mapgen.sim import level1memory as memory
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.level1device import tracker_draws
-from mapgen.sim.level1env import Level1Env, sample_episode
-from mapgen.sim.settings import HABITS, PositionNoise
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env, sample_episode
+from mapgen.sim.settings import HABITS, Concealment, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.memory_by_hand import MemoryByHand
 from tests.sim.test_level1env import _config, _region_map, _tables
 
 ROUNDS = 2  # as `_config` plays
@@ -64,8 +65,8 @@ def _unequal(**kw: Any) -> Level1Env:
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), episode=replace(episode, knobs=knobs))
 
 
-def _kept(env: Level1Env) -> dict[str, Any]:
-    """What `env` remembers, by the names of the device memory; the ring of looks as it is."""
+def _kept(env: MemoryByHand) -> dict[str, Any]:
+    """What the memory by hand holds, by the names of the device memory; the ring of looks as it is."""
     mates, glances, last = env._mates, env._glances, env._history[-1]
     return {
         "call.due": np.moveaxis(env._callouts, 0, 1),
@@ -98,9 +99,11 @@ def _kept(env: Level1Env) -> dict[str, Any]:
 def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | None) -> None:
     env = _unequal(team_skills=SKILLS, position_noise=noise)
     env.batch.one_program = False
+    hand = MemoryByHand(env)
+    hand.record()
     rng = np.random.default_rng(5)
     team, agents = np.asarray(env.batch.team), len(env.batch.team)
-    rules = memory.Rules(team, env._mates.on_map, SKILLS, noise, env.config.armour_misread, env.config.weapon_misread)
+    rules = memory.Rules(team, hand._mates.on_map, SKILLS, noise, env.config.armour_misread, env.config.weapon_misread)
     record = jax.jit(
         jax.vmap(
             lambda m, w, d, *at: memory.record(rules, m, w, d, tick=at[0], arrives=at[1], arrives_of=at[2]),
@@ -109,18 +112,18 @@ def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | 
     )
     # The host has seen the first world when it was built: the device begins with the same.
     mine = memory.setup(ROUNDS, agents, skills=SKILLS, seed=env.seed, step=1, habits=env._habits)
-    first = env._history[0]
+    first = hand._history[0]
     for name in ("tick", "alive", "positions", "sees", "deaths", "respawns"):
         mine[f"past.{name}"][:, 0] = getattr(first, name)
     mine["past.call"][:, 0] = np.moveaxis(first.call, 0, 1)
     changed: set[str] = set()
-    for name, value in _kept(env).items():
+    for name, value in _kept(hand).items():
         if name in mine:
             mine[name] = np.asarray(value, mine[name].dtype)
     types = {k: (v.shape, v.dtype) for k, v in mine.items()}
     for _ in range(90):
         world = _shake(env, rng)
-        env._record(world["sees_mate"])
+        hand.record(world["sees_mate"])
         tick, before = int(env.batch.tick), mine
         call = memory.arriving_call(tick)
         draws = memory.host_draws(env.seed, tick, ROUNDS, agents)
@@ -128,7 +131,7 @@ def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | 
         assert {k: (v.shape, v.dtype) for k, v in mine.items()} == types
         newest = memory.snapshot(jax.tree.map(lambda x: x[0], mine), tick)
         got = {**mine, "last.sees": newest["sees"][None], "last.call": newest["call"][None]}
-        for name, value in _kept(env).items():
+        for name, value in _kept(hand).items():
             have, want = np.asarray(got[name]), value[:1] if name.startswith("last.") else value
             if have.dtype.kind == "f":
                 assert np.allclose(have, want, atol=0.02, rtol=1e-5), (tick, name)
@@ -137,6 +140,60 @@ def test_the_memory_on_the_device_is_the_one_of_the_host(noise: PositionNoise | 
         changed |= {k for k in mine if not np.array_equal(np.asarray(mine[k]), np.asarray(before[k]))}
     # Every part was played.
     assert set(mine) - changed <= {"past.sees_grenade", "glance.held"}
+
+
+def test_a_play_recalls_what_the_memory_by_hand_recalls() -> None:
+    """Whole decisions with fights, deaths and callouts: what the players of both teams recall is what the NumPy memory
+    beside the env gives. Ids, flags and ticks are equal; numbers differ by the rounding of 32 bits alone."""
+    noise = PositionNoise(concealment=Concealment(foliage=((150.0, 0.0, 40.0, 60.0, 1.0),)))
+    env = _unequal(team_skills=SKILLS, position_noise=noise, live_grenades=True, armour_classes=True)
+    hand = MemoryByHand(env)
+    hand.record()
+    worst: dict[str, float] = {}
+    seen: set[str] = set()
+    before: Any = None
+    start, end, record = env._before_tick, env._notice, env._remember
+
+    def tick_starts() -> Any:
+        nonlocal before
+        before = hand.before_tick()
+        return start()
+
+    def tick_ends(state: Any) -> Any:
+        died = end(state)
+        assert np.array_equal(hand.notice(before), died)
+        if died.any():
+            seen.add("death")
+        return died
+
+    def remember(tick: int, sees_mate: Any, sees_grenade: Any) -> None:
+        record(tick, sees_mate, sees_grenade)
+        hand.record(sees_mate, sees_grenade)
+
+    for name, call in (("_before_tick", tick_starts), ("_notice", tick_ends), ("_remember", remember)):
+        setattr(env, name, call)
+    learners = np.flatnonzero(np.asarray(env.batch.team) == LEARNER_TEAM)
+    others = np.flatnonzero(np.asarray(env.batch.team) != LEARNER_TEAM)
+    for _ in range(160):
+        if env.done:
+            break
+        env.step(None)
+        for team, players, enemies in ((LEARNER_TEAM, learners, others), (OPPONENT_TEAM, others, learners)):
+            got = {k: np.asarray(v) for k, v in env._remembered(team).items()}
+            want = hand.recalled(team, players, enemies)
+            for name, value in want.items():
+                have = got[name]
+                assert have.shape == value.shape, name
+                if have.dtype.kind == "f":
+                    worst[name] = max(worst.get(name, 0.0), float(np.abs(have - value).max(initial=0.0)))
+                    assert np.allclose(have, value, atol=0.01, rtol=1e-4), (int(env.batch.tick), team, name)
+                else:
+                    assert np.array_equal(have, value), (int(env.batch.tick), team, name)
+                if value.any():
+                    seen.add(name)
+    print("largest differences:", {k: f"{v:.2g}" for k, v in sorted(worst.items())})
+    print("never set:", sorted(set(want) - seen))
+    assert {"death", "ally_sees_enemy", "enemy_event_known", "enemy_known", "enemy_armour", "fed_alive"} <= seen
 
 
 @pytest.mark.parametrize("team", [0, 1])

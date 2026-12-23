@@ -40,6 +40,15 @@ class Callout(NamedTuple):
     velocity: np.ndarray[Any, Any]
 
 
+def map_shows(team: Any, skills: TeamSkills) -> np.ndarray[Any, Any]:
+    """P x P: whom each player finds on its tactical map: the teammates of its squad, or all of them."""
+    team = np.asarray(team)
+    rank = np.asarray([int((team[:i] == team[i]).sum()) for i in range(team.size)])
+    same_squad = rank[:, None] // SQUAD_SIZE == rank[None, :] // SQUAD_SIZE
+    mates = (team[:, None] == team[None, :]) & ~np.eye(team.size, dtype=bool)
+    return np.asarray(mates & (same_squad | (skills.map_shows == "team")))
+
+
 class MatePlaces:
     """What every player of a batch believes of where its teammates are (R x reader x teammate)."""
 
@@ -61,9 +70,7 @@ class MatePlaces:
         count = team.size
         self.seed, self.skills, self.noise = seed, skills, noise
         self.mates = (team[:, None] == team[None, :]) & ~np.eye(count, dtype=bool)
-        rank = np.asarray([int((team[:i] == team[i]).sum()) for i in range(count)])
-        same_squad = rank[:, None] // SQUAD_SIZE == rank[None, :] // SQUAD_SIZE
-        self.on_map = self.mates & (same_squad | (skills.map_shows == "team"))
+        self.on_map = map_shows(team, skills)
         shape = (rounds, count, count)
         self.place = np.zeros((*shape, 3), np.float32)
         self.velocity = np.zeros((*shape, 3), np.float32)
@@ -144,4 +151,4 @@ class MatePlaces:
         return ready
 
 
-__all__ = ["SQUAD_SIZE", "Callout", "MatePlaces"]
+__all__ = ["SQUAD_SIZE", "Callout", "MatePlaces", "map_shows"]
