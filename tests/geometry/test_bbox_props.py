@@ -35,7 +35,7 @@ def models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "models" / "props" / "barrier.mdl").write_bytes(b"IDST")
 
     def model(_system: Any, _file: Any) -> Any:
-        return SimpleNamespace(hull_min=Vec(-10, -50, 0), hull_max=Vec(10, 50, 60))
+        return SimpleNamespace(hull_min=Vec(-10, -50, 0), hull_max=Vec(10, 50, 60), surfaceprop="metal")
 
     monkeypatch.setattr(collision, "Model", model)
     return root

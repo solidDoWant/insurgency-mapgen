@@ -7,16 +7,16 @@ Layout of the install this reads (under `<game dir>/insurgency/`):
   (`maps/<map>.txt`) and overviews (`resource/overviews/<map>.txt`), read
   with srctools' VPK reader;
 - `steam.inf`, whose `PatchVersion` is the game build;
-- the models the maps' static props name, with the `.phy` physics model next
-  to each where the game has one: loose under `models/`, or in any of the
-  install's `*_dir.vpk` archives.
+- the models the maps' props name (static props, and the solid entities that
+  place a model), with the `.phy` physics model next to each where the game has
+  one: loose under `models/`, or in any of the install's `*_dir.vpk` archives.
 
 The checkpoint maps are the ones whose map script has a checkpoint block and
 whose BSP is installed. A map that ships no nav of its own uses the nav its
 script names with `navfile` (the game loads that base map's nav), and the
 manifest says so.
 
-The corpus holds the `.mdl` of every static prop the checkpoint maps use and
+The corpus holds the `.mdl` of every such prop the checkpoint maps use and
 its `.phy`, at their game paths in lower case under `models/`, because the
 sight analyzers count a prop as solid only when its `.phy` is in the corpus.
 """
@@ -34,6 +34,7 @@ from srctools.keyvalues import KeyValError
 from srctools.vpk import VPK, FileInfo
 
 from mapgen.corpus.manifest import MANIFEST_NAME
+from mapgen.geometry.collision import dynamic_props
 from mapgen.hashing import file_sha256
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import MapScriptError, parse_map_script
@@ -202,9 +203,10 @@ class _Source:
 
 
 def _find_models(content: Path, names: list[str]) -> dict[str, _Source]:
-    """Corpus path -> installed file, for the `.mdl` of every static prop in the
+    """Corpus path -> installed file, for the `.mdl` of every static prop and solid prop entity in the
     named maps and the `.phy` next to it where the install has one. A loose
-    file wins over a packed one; VPKs are searched in name order."""
+    file wins over a packed one; VPKs are searched in name order. An entity's model that the install does not have
+    is left out (the map can pack it); the region export's check names one that is nowhere."""
     installed: dict[str, _Source] = {}
     loose_root = content / MODELS_DIR
     if loose_root.is_dir():
@@ -221,12 +223,17 @@ def _find_models(content: Path, names: list[str]) -> dict[str, _Source]:
     for name in names:
         bsp_path = content / "maps" / f"{name}.bsp"
         try:
-            props = open_bsp(bsp_path).props
+            bsp = open_bsp(bsp_path)
+            props = bsp.props
+            entities = dynamic_props(bsp)
         except (OSError, ValueError, KeyError) as error:
             raise CorpusImportError(f"{bsp_path}: cannot read its static props: {error}") from error
-        for raw in sorted({prop.model for prop in props}):
+        static = {prop.model for prop in props}
+        for raw in sorted(static | {prop.model for prop in entities}):
             model = _model_path(name, raw)
             if model not in installed:
+                if raw not in static:
+                    continue
                 raise CorpusImportError(f"{name}: static prop model {model} is not in the install")
             found[model] = installed[model]
             physics = model.removesuffix(".mdl") + ".phy"

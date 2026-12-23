@@ -16,6 +16,10 @@ to (`CollisionMesh.face_sources`). Points it cannot name, all of them when the m
   off the floor of its area), by reason. The region data leaves them out; the check fails a map where more than
   `LADDER_DEFECT_LIMIT` of its ladder edges are such, which says the ladder data of the map is wrong as a whole.
 
+- `props` (`mapgen.geometry.collision.prop_shapes`): the solid props, static ones and those of entities, with how many
+  have a shape in the mesh, a model without one, and no model at all. A prop with no model is missing from the mesh
+  without a trace, so the check fails and names it, unless the export allows it.
+
 The report also holds the map's `unknown_classes`, the brush entity classes the exporter neither keeps as solid
 nor knows to leave out (`mapgen.geometry.collision.unknown_brush_classes`).
 
@@ -37,7 +41,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.regions import FLOOR_REACH_DOWN, FLOOR_REACH_UP, LADDER_OFF_FLOOR, LADDER_TOO_SHORT, RegionSource
 
 SCHEMA: Final = "sim_export_check"
-VERSION: Final = 3
+VERSION: Final = 4
 # A standing player's hull is 72 units tall, a crouching one's 36; a player steps up 18 units without a jump.
 HULL_HEIGHT: Final = 72.0
 CROUCH_MIDDLE: Final = 18.0
@@ -66,9 +70,11 @@ def processor_name() -> str:
     return platform.processor() or platform.machine()
 
 
-def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str, int]) -> dict[str, Any]:
-    """The check's report of one exported map: the number of areas, the count and share of each check, and the
-    unknown brush classes with their entity counts."""
+def check_export(
+    sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str, int], props: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """The check's report of one exported map: the number of areas, the count and share of each check, the unknown
+    brush classes with their entity counts, and `props` (`prop_shapes`)."""
     centres = np.array([a.center for a in sim.areas], np.float64).reshape(-1, 3)
     probes = centres.copy()
     probes[:, 2] += FLOOR_REACH_UP
@@ -112,11 +118,13 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
         "in_solid_sources": dict(sorted(sources.items())),
         "limits": dict(sorted(LIMITS.items())),
         "unknown_classes": dict(sorted(unknown_classes.items())),
+        "props": dict(props or {}),
     }
 
 
-def failures(report: Mapping[str, Any]) -> list[str]:
-    """Why the report fails, one line per reason; empty when it passes."""
+def failures(report: Mapping[str, Any], *, missing_models: bool = False) -> list[str]:
+    """Why the report fails, one line per reason; empty when it passes. With `missing_models`, a solid prop whose model
+    is nowhere is no reason."""
     name = report["map"]
     sources = report.get("in_solid_sources", {})
     detail = ", ".join(f"{source} {count}" for source, count in sorted(sources.items(), key=lambda i: (-i[1], i[0])))
@@ -141,6 +149,12 @@ def failures(report: Mapping[str, Any]) -> list[str]:
         "the left-out classes in mapgen.geometry.collision"
         for cls, count in report["unknown_classes"].items()
     ]
+    if not missing_models:
+        reasons += [
+            f"{name}: no model {model!r} for {count} solid props, so they are missing from the mesh: import the corpus "
+            "again from a game install, or allow it with --allow-missing-models"
+            for model, count in report.get("props", {}).get("missing", {}).items()
+        ]
     return reasons
 
 
