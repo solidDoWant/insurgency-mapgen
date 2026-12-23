@@ -177,8 +177,8 @@ from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
 from mapgen.sim.jaxmotor import (
-    HEAD_TICKS,
     CROUCH_EYE_HEIGHT,
+    HEAD_TICKS,
     PRONE_EYE_HEIGHT,
     STAND_EYE_HEIGHT,
     is_behind,
