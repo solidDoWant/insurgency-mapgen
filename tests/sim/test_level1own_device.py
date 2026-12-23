@@ -327,8 +327,12 @@ def test_a_planted_fault_in_the_credit_shows(monkeypatch: pytest.MonkeyPatch) ->
         _Credit(env, monkeypatch)
         rng = np.random.default_rng(5)
         _wound(env, rng)
-        with pytest.raises(AssertionError, match="Arrays are not equal"):
+
+        def played() -> None:
             for _ in range(MOMENTS):
                 _act(env, rng)
+
+        with pytest.raises(AssertionError, match="Arrays are not equal"):
+            played()
     finally:
         jax.clear_caches()
