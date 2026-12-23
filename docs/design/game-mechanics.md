@@ -3270,7 +3270,7 @@ The owner chose to build it. The simulator rule is in `docs/dev/sim-core.md` (Fo
 
 | Plugin | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
-| `bm2_respawn` placement | Reinforcements appear near the active objective, at least 800 from players and from the objective, not in the stage spawn zone. A retry step widens the search. | respawn cfg: `sm_botspawns_min_player_distance`, `sm_botspawns_min_objective_distance`. bm2_respawn: `sm_botspawn_objmax` 400, `sm_botspawn_next`, `sm_botspawn_capped` 500. | **yes** (nav layout around the objective) | **In** (the `bm2_respawn` setting, owner profile). |
+| `bm2_respawn` placement | Reinforcements appear near the active objective, at least 800 from players and from the objective, not in the stage spawn zone. A retry step widens the search. | respawn cfg: `sm_botspawns_min_player_distance`, `sm_botspawns_min_objective_distance`. bm2_respawn: `sm_botspawn_objmax` 400, `sm_botspawn_next`, `sm_botspawn_capped` 500. | **yes** (nav layout around the objective) | **In** (the `bm2_respawn` setting; off in both profiles: plugin behaviour comes later). |
 | Revive | A medic revives a downed player. Time 4 s (minor), 6 s (moderate), 8 s (critical). Revive health 70, 50, 35. A non-medic needs 10 s and a medpack, and gives 25 health. | respawn cfg: `sm_minor_revive_time`, `sm_moderate_revive_time`, `sm_critical_revive_time`, `sm_non_medic_revive_time`, `sm_non_medic_revive_hp`. bm2_respawn: `sm_medic_*_revive_hp`. | slightly | **Later.** Needed for the owner-server profile only. |
 | Heal | A medic heals 10 per 0.5 s with a medpack and 5 with paddles. A non-medic heals 3. Self-heal limit 80. | respawn cfg: `sm_heal_amount_medpack`, `sm_heal_amount_paddles`, `sm_non_medic_heal_amt`, `sm_non_medic_heal_self_max`. | no | **Later**, with revive. |
 | `sm_respawn_*` waves | See reinforcement waves above. | respawn cfg. | yes | **In:** `respawn_mode="lives"`. The `owner-server` profile stays on the game's rule for now. |
@@ -3292,8 +3292,8 @@ The simulator reads a profile of `GameSettings`. There are two.
 
 | Setting | `round-server` | `owner-server` | Why |
 |---|---|---|---|
-| Counterattacks | off | on | Our round servers turn them off. The owner's servers use `sm_respawn_counterattack_type 1`. |
-| `bm2_respawn` placement | off | on | Only the owner's servers run the plugin. |
+| Counterattacks | off | on | Our round servers turn them off. The owner's server leaves the game's own rule on: its odds, its lengths and nothing special on the last objective. What the respawn plugin makes of them is not played. |
+| `bm2_respawn` placement | off | off | A plugin's behaviour. The stock game is matched first. |
 | Revive and heal | off | on, when the simulator models them | Same reason. |
 | Respawns | the game's rule: each capture brings back the dead of both teams | the game's rule for now. `respawn_mode="lives"` gives the respawn cfg values | The owner's servers set lives by player count. The `owner-server` profile does not switch to lives yet. |
 

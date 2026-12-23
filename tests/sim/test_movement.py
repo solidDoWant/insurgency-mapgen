@@ -1,4 +1,4 @@
-"""The simulator moves its players at the stock theater's running speeds, as the engine baselines' puppets do."""
+"""The simulator moves its players at the running speeds of the server's theater, which are the stock ones today."""
 
 from __future__ import annotations
 

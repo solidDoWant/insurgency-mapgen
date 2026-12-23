@@ -38,14 +38,14 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim import live_classes, thrown, weapon_slots, weapon_stats
+from mapgen.sim import live_classes, server_settings, thrown, weapon_slots, weapon_stats
 
 SHARES_FILE: Final = Path(__file__).with_name("kit_shares.json")
 TEAMS: Final = live_classes.TEAMS
 # The server's own modes go from 2 supply points (the start of survival) to 200 (its maximum).
 BUDGET_RANGE: Final = (2, 200)
-# The fixed budgets of an exam: the lowest, what the server gives one of its bots, and what checkpoint gives a player.
-EXAM_BUDGETS: Final = (2, 35, 120)
+# The fixed budgets of an exam: the lowest, and what the server gives in checkpoint.
+EXAM_BUDGETS: Final = (2, int(server_settings.load().number("mp_supply_token_base", 120)))
 NONE: Final = "none"
 _ALL: Final = "all"
 # What the theater calls the class of each weapon, as the measured types. The sniper rifles and the marksman rifles are

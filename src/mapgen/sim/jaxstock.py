@@ -67,6 +67,7 @@ from mapgen.sim import (
     fireperception,
     level0recoil,
     live_classes,
+    server_settings,
     sightfield,
 )
 from mapgen.sim.climbs import stock_bot_policy
@@ -310,8 +311,6 @@ HUNT_FROM: Final = (20.0, 60.0)
 # the error is and how much longer it lasts for a target in a nav area without light. The larger of this error and
 # `HEAD_ERROR` units counts, where the second is gone after the head was still for a second.
 AIM_FAR: Final = 3500.0
-DARK_AMOUNT: Final = 1.4
-DARK_TIME: Final = 1.6
 HEAD_ERROR: Final = 50.0
 # Fire (`CINSNextBot::FireWeaponAtEnemy`): the seconds the head must be still, at most the first and at least the last
 # range, a straight line between them, and none nearer than `POINT_BLANK`.
@@ -351,14 +350,12 @@ IDLE_SLOT: Final = 4.0
 FREEZE: Final = 15.0
 CHOSE_IN_FREEZE: Final = 1.0 - (2.0 / 3.0) ** (FREEZE / IDLE_SLOT)
 
-# Rockets (`CINSBotTacticalMonitor::Update`, `CINSBotFireRPG`, with the game's settings `ins_bot_rpg_*`, which our
-# servers leave alone). Once in this many seconds a bot that sees an enemy and holds a rocket launcher looks whether the
-# enemy is farther away than `ROCKET_FROM` units, and whether at least `ROCKET_CLUSTER` of them, each in the game for
-# `ROCKET_GRACE` seconds, stand within `ROCKET_RADIUS` units of that one. The game counts players that no bot sees.
+# Rockets (`CINSBotTacticalMonitor::Update`, `CINSBotFireRPG`, with the game's settings `ins_bot_rpg_*`).
+# Once in this many seconds a bot that sees an enemy and holds a rocket launcher looks whether the enemy is farther
+# away than `StockSettings.rocket_from` units, and whether at least `rocket_cluster` of them, each in the game for
+# `ROCKET_GRACE` seconds (the game's default of `ins_bot_rpg_grace_time`), stand within `rocket_radius` units of that
+# one. The game counts players that no bot sees.
 ROCKET_EVERY: Final = 1.0
-ROCKET_FROM: Final = 1200.0
-ROCKET_CLUSTER: Final = 2
-ROCKET_RADIUS: Final = 460.0
 ROCKET_GRACE: Final = 20.0
 # It stands, takes the launcher out and aims. It fires no sooner than `ROCKET_AIM` seconds after it began, and only with
 # the enemy in sight. It gives up after `ROCKET_LIMIT`. It holds its fire for `ROCKET_AFTER` seconds after the shot. It
@@ -527,42 +524,52 @@ class StockSettings(NamedTuple):
     arousal_fire: Any  # ... that its own fire gives
     arousal_suppressed: Any  # ... and that suppression gives
     view_kick: Any  # the part of the pitch of its view kick that it gets
+    dark_amount: Any  # the factor on the aim error for a target in a nav area without light ...
+    dark_time: Any  # ... and on how long the error lasts
+    rocket_from: Any  # units: a rocket goes only at an enemy farther away than this ...
+    rocket_cluster: Any  # ... with this many enemies ...
+    rocket_radius: Any  # ... within these units of it
 
 
-# The game's default of each setting (server library) and the value of our servers (`mapgen.build.bot_settings`).
-STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
-    "aim_near": (50.0, 25.0),
-    "aim_far": (120.0, 45.0),
-    "settle_near": (0.85, 0.85),
-    "settle_far": (9.0, 8.0),
-    "tracking": (0.45, 0.4),
-    "recognise": (0.08, 0.8),
-    "attack_delay": (1.0, 0.75),
-    "delay_hip": (0.07, 0.75),
-    "delay_desired": (0.26, 0.3),
-    "delay_max": (1.1, 1.0),
-    "delay_out": (1.8, 0.5),
-    "burst_min": (0.2, 1.0),
-    "burst_max": (0.8, 3.0),
-    "share_seen": (2000.0, 1500.0),
-    "share_unseen": (1300.0, 975.0),
-    "silenced": (0.35, 0.65),
-    "death_radius": (100.0, 200.0),
-    "suppress_seen": (1.0, 0.25),
-    "suppress_for": (2.0, 5.0),
-    "tracking_calm": (1.25, 1.9),
-    "tracking_middle": (1.0, 1.6),
-    "tracking_high": (1.0, 0.85),
-    "recognise_calm": (1.0, 0.8),
-    "recognise_middle": (0.9, 0.85),
-    "recognise_high": (1.3, 0.5),
-    "turn_calm": (0.85, 1.05),
-    "turn_middle": (1.0, 1.6),
-    "turn_high": (1.1, 1.6),
-    "arousal_combat": (5.0, 10.0),
-    "arousal_fire": (5.0, 10.0),
-    "arousal_suppressed": (7.0, 12.0),
-    "view_kick": level0recoil.BOT_VIEW_KICK,
+# The game's default of each setting (server library).
+_GAME_DEFAULTS: Final[dict[str, float]] = {
+    "aim_near": 50.0,
+    "aim_far": 120.0,
+    "settle_near": 0.85,
+    "settle_far": 9.0,
+    "tracking": 0.45,
+    "recognise": 0.08,
+    "attack_delay": 1.0,
+    "delay_hip": 0.07,
+    "delay_desired": 0.26,
+    "delay_max": 1.1,
+    "delay_out": 1.8,
+    "burst_min": 0.2,
+    "burst_max": 0.8,
+    "share_seen": 2000.0,
+    "share_unseen": 1300.0,
+    "silenced": 0.35,
+    "death_radius": 100.0,
+    "suppress_seen": 1.0,
+    "suppress_for": 2.0,
+    "tracking_calm": 1.25,
+    "tracking_middle": 1.0,
+    "tracking_high": 1.0,
+    "recognise_calm": 1.0,
+    "recognise_middle": 0.9,
+    "recognise_high": 1.3,
+    "turn_calm": 0.85,
+    "turn_middle": 1.0,
+    "turn_high": 1.1,
+    "arousal_combat": 5.0,
+    "arousal_fire": 5.0,
+    "arousal_suppressed": 7.0,
+    "view_kick": level0recoil.BOT_VIEW_KICK[0],
+    "dark_amount": 1.4,
+    "dark_time": 1.6,
+    "rocket_from": 1200.0,
+    "rocket_cluster": 2.0,
+    "rocket_radius": 460.0,
 }
 # The game's name of each setting. `share_unseen` is 0.65 times the same setting as `share_seen`.
 STOCK_CVARS: Final[dict[str, str]] = {
@@ -598,8 +605,32 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "arousal_fire": "ins_bot_arousal_firing_max",
     "arousal_suppressed": "ins_bot_arousal_suppression_max",
     "view_kick": "bot_recoil_multiplier",
+    "dark_amount": "bot_attack_aimpenalty_amt_frac_dark",
+    "dark_time": "bot_attack_aimpenalty_time_frac_dark",
+    "rocket_from": "ins_bot_rpg_minimum_firing_distance",
+    "rocket_cluster": "ins_bot_rpg_minimum_player_cluster",
+    "rocket_radius": "ins_bot_rpg_player_cluster_radius",
 }
-SettingsChoice = Literal["default", "server", "drawn"]
+
+
+def _owners(name: str, server: server_settings.ServerSettings) -> float:
+    """The value of `name` on the owner's server `server`, the game's default when unset."""
+    cvar = STOCK_CVARS[name]
+    if name != "share_unseen":
+        return server.number(cvar, _GAME_DEFAULTS[name])
+    # The same cvar as `share_seen`, of which this is the same part as by default.
+    part = _GAME_DEFAULTS["share_unseen"] / _GAME_DEFAULTS["share_seen"]
+    return part * server.number(cvar, _GAME_DEFAULTS["share_seen"])
+
+
+# Each setting's two ends: the game's default and the owner's server, which runs the game's own rules.
+STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
+    n: (d, _owners(n, server_settings.load())) for n, d in _GAME_DEFAULTS.items()
+}
+# The owner's server with its respawn plugin's layer (``betterbots.cfg``). Off unless asked for: the engine-check runs
+# that measured the game's stock bot had these values.
+PLUGIN_SETTINGS: Final[dict[str, float]] = {n: _owners(n, server_settings.load().with_plugin()) for n in _GAME_DEFAULTS}
+SettingsChoice = Literal["default", "server", "drawn", "plugin"]
 
 
 class StockParams(NamedTuple):
@@ -610,14 +641,16 @@ class StockParams(NamedTuple):
 
 
 def stock_params(settings: SettingsChoice = "server", **values: float) -> StockParams:
-    """The settings of our servers, the game's defaults, or (`drawn`) a draw between the two for each round. `values`
-    fixes single ones."""
-    ends = {"default": (0, 0), "server": (1, 1), "drawn": (0, 1)}[settings]
+    """The settings of our servers, the game's defaults, (`drawn`) a draw between the two for each round, or (`plugin`)
+    our servers with the respawn plugin's bot settings. `values` fixes single ones."""
+    ends = {"default": (0, 0), "server": (1, 1), "drawn": (0, 1), "plugin": (2, 2)}[settings]
     unknown = sorted(set(values) - set(STOCK_SETTINGS))
     if unknown:
         raise ValueError(f"{unknown} are not settings of the stock bots")
     low, high = (
-        StockSettings(**{n: jnp.float32(values.get(n, pair[end])) for n, pair in STOCK_SETTINGS.items()})
+        StockSettings(
+            **{n: jnp.float32(values.get(n, (*pair, PLUGIN_SETTINGS[n])[end])) for n, pair in STOCK_SETTINGS.items()}
+        )
         for end in ends
     )
     return StockParams(low, high)
@@ -1293,9 +1326,11 @@ def aim_offset(settings: StockSettings, distance: Any, light: Any, seen_for: Any
     saw that target for `seen_for` seconds in all and held its head still for `steady_for`."""
     share = distance / AIM_FAR
     dark = 1.0 - jnp.clip(light, 0.0, 1.0)
-    amount = (settings.aim_near + (settings.aim_far - settings.aim_near) * share) * (1.0 + (DARK_AMOUNT - 1.0) * dark)
+    amount = (settings.aim_near + (settings.aim_far - settings.aim_near) * share) * (
+        1.0 + (settings.dark_amount - 1.0) * dark
+    )
     settle = (settings.settle_near + (settings.settle_far - settings.settle_near) * share) * (
-        1.0 + (DARK_TIME - 1.0) * dark
+        1.0 + (settings.dark_time - 1.0) * dark
     )
     return jnp.maximum(
         amount * jnp.clip(1.0 - seen_for / settle, 0.0, 1.0), HEAD_ERROR * jnp.clip(1.0 - steady_for, 0.0, 1.0)
@@ -1721,7 +1756,13 @@ def _mate_before(obs: TeamObservations, facts: StockFacts, threat: Any) -> Any:
 
 
 def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
-    obs: TeamObservations, facts: StockFacts, state: StockState, foes: Any, sees: Any, threat: Any
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    settings: StockSettings,
+    foes: Any,
+    sees: Any,
+    threat: Any,
 ) -> tuple[Any, Any, _Rocket]:
     """Whether each bot (P) fires a rocket now, at the area of its `threat`, whether it is busy with its launcher, and
     what it keeps. The hook of the explosives fires the round and takes it off the kit."""
@@ -1742,10 +1783,10 @@ def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
     # A new try.
     looks = live & held & sees & ~state.rocket_up & (now >= state.rocket_look - _SLACK)
     at = obs.positions[threat]
-    near = jnp.linalg.norm(obs.positions[None] - at[:, None], axis=-1) <= ROCKET_RADIUS
+    near = jnp.linalg.norm(obs.positions[None] - at[:, None], axis=-1) <= settings.rocket_radius
     settled = foes & (now - since > ROCKET_GRACE)
-    crowd = (near & settled[None]).sum(axis=1) >= ROCKET_CLUSTER
-    far = jnp.linalg.norm(at - obs.positions[obs.players], axis=-1) > ROCKET_FROM
+    crowd = (near & settled[None]).sum(axis=1) >= settings.rocket_cluster
+    far = jnp.linalg.norm(at - obs.positions[obs.players], axis=-1) > settings.rocket_from
     begins = looks & crowd & far & (now - began >= ROCKET_AGAIN - _SLACK) & (now >= busy_until - _SLACK)
     busy_until = jnp.where(shoots | given_up, now + away, busy_until)
     kept = _Rocket(
@@ -2770,7 +2811,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     look = look._replace(look_at=jnp.where(aware[:, None], head_at, look.look_at))
     # Until it recognises an enemy it does not turn to them.
     target = jnp.where(aware, target, -1)
-    rockets, busy, rocket = _fire_rocket(obs, facts, state, foes, sees, threat)
+    rockets, busy, rocket = _fire_rocket(obs, facts, state, settings, foes, sees, threat)
     calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
     danger_since, flee_to, flee_until = _flee(tables, obs, facts, state, settings, enemy_at)
     flees = flee_to >= 0

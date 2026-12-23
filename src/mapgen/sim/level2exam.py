@@ -144,10 +144,9 @@ def _skills(skill: str, config: Level2Config, seed: int) -> tuple[float, ...]:
 
 
 def centre_settings(base: GameSettings) -> GameSettings:
-    """`base` with every modelled numeric setting at the centre of its range and the switches off."""
+    """`base`, the owner's server, with every modelled numeric setting at the centre of its range."""
     kinds = {f: type(getattr(base, f)) for f in SETTING_RANGES}
     values: dict[str, Any] = {n: kinds[n](r.centre) for n, r in SETTING_RANGES.items()}
-    values |= {n: False for n in SETTING_SWITCHES if n != "counterattack_disable"}
     return replace(base, **values)
 
 

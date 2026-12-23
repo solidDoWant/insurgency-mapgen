@@ -58,7 +58,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import kit_values, sights, theater_reads, weapon_timings
+from mapgen.sim import kit_values, server_settings, sights, theater_reads, weapon_timings
 from mapgen.sim.guns import GUNS, TICK_RATE, spread_angles, whole_ticks
 from mapgen.sim.jaxmotor import RoundTurns
 
@@ -67,8 +67,8 @@ from mapgen.sim.jaxmotor import RoundTurns
 KICK_FULL: Final = 1.8496
 KICK_TIME: Final = 0.1
 # The part of the pitch of its view kick that one of the game's own bots gets (`bot_recoil_multiplier`): the game's
-# default and the value of our servers (`mapgen.build.bot_settings`).
-BOT_VIEW_KICK: Final = (0.8, 0.3)
+# default and the value of the owner's server (`mapgen.sim.server_settings`).
+BOT_VIEW_KICK: Final = (0.8, server_settings.load().number("bot_recoil_multiplier", 0.8))
 
 
 def _tick_turns() -> np.ndarray:

@@ -79,8 +79,11 @@ from mapgen.sim.jaxstock import (
     SILHOUETTE_EVERY,
     STILL_SPEED,
     STOCK_CVARS,
+    PLUGIN_SETTINGS,
     STOCK_SETTINGS,
     VOICE_SECONDS,
+    SettingsChoice,
+    StockParams,
     StockSettings,
     StockState,
     aim_error,
@@ -360,8 +363,6 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
     played = {
         "aim": {
             "far_range": j.AIM_FAR,
-            "dark_amount": j.DARK_AMOUNT,
-            "dark_time": j.DARK_TIME,
             "head_error": j.HEAD_ERROR,
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
@@ -440,9 +441,6 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "rockets": {
             "every": j.ROCKET_EVERY,
-            "farther_than": j.ROCKET_FROM,
-            "cluster": j.ROCKET_CLUSTER,
-            "radius": j.ROCKET_RADIUS,
             "grace": j.ROCKET_GRACE,
             "aim": j.ROCKET_AIM,
             "limit": j.ROCKET_LIMIT,
@@ -500,7 +498,7 @@ def test_our_servers_values_are_those_of_the_engine_checks_and_the_ledger_names_
     ours = {name: float(value) for name, value in BOT_SETTINGS}
     # The engine-check runs leave out the settings of hearing and of callouts.
     checked = {n: c for n, c in STOCK_CVARS.items() if not c.startswith(("ins_bot_", "bot_hearing_"))}
-    assert {n: STOCK_SETTINGS[n][1] for n in checked} == {n: ours[c] for n, c in checked.items()}
+    assert {n: PLUGIN_SETTINGS[n] for n in checked} == {n: ours[c] for n, c in checked.items()}
     rows = " ".join(str(r["value"]) for r in ledger.load() if r["id"].startswith("stock_bot.") and r["implemented_at"])
     assert set(STOCK_CVARS) == set(STOCK_SETTINGS)
     # The settings that the played rows give as a pair are those that the policy reads.
@@ -1649,7 +1647,9 @@ def test_in_a_counterattack_the_bots_hold_hiding_spots_of_the_zone_and_later_all
     assert list(np.asarray(bots.state.area)) == [5, 5, 5]
 
 
-GAME, OURS = (stock_params(name).low for name in ("default", "server"))
+# The game's own settings, and those of our servers with the respawn plugin's layer (``betterbots.cfg``), with which the
+# engine-check runs measured the game's bot.
+GAME, OURS = (stock_params(name).low for name in ("default", "plugin"))
 
 
 def _off(distance: float, seen: float, light: float = 1.0) -> float:
@@ -1808,7 +1808,7 @@ def test_a_head_that_turns_slowly_stays_still() -> None:
 
 
 def test_the_aim_follows_the_settling_error_with_the_lag_of_the_head() -> None:
-    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    server: dict[str, Any] = dict(PLUGIN_SETTINGS)
     off = _watch(_Bots(_hold_map(), **server), [3] * 60)
     wanted = [float(aim_offset(OURS, 1000.0, 1.0, i / 10, 9.0)) for i in range(60)]
     # The head follows with a lag: where the error alone would be gone, a rest is left, and a second later it is gone.
@@ -1823,7 +1823,7 @@ def _shots(bots: _Bots, seconds: float) -> list[bool]:
 
 
 def test_a_calm_bot_of_our_servers_fires_once_its_head_was_still_and_then_holds_the_trigger() -> None:
-    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    server: dict[str, Any] = dict(PLUGIN_SETTINGS)
     # Its attack in place lasts at least 8 s.
     fired = _shots(_Bots(_hold_map(), **server), 8.5)
     # It recognises its enemy after 0.8 x 0.8 s, thinks twice, attacks and turns to them, and then its head must be
@@ -1943,7 +1943,7 @@ def test_a_bots_arousal_sets_the_speed_of_its_head_and_of_its_recognition() -> N
     levels = jnp.asarray([0.0, 2.75, 5.0, 7.5, 10.0, 12.5])
     factor = np.asarray(jaxstock.arousal_factor(levels, 1.9, 1.6, 0.85))
     assert factor == pytest.approx([1.9, 1.78, 1.6, 1.3, 0.85, 0.85])
-    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    server: dict[str, Any] = dict(PLUGIN_SETTINGS)
 
     def play(level: float) -> tuple[int, float]:
         """The decision of bot 1's first shot at a new enemy, and how far off its aim is two seconds after it began."""
@@ -1967,7 +1967,7 @@ def _glides(
     """How many degrees to the side bot 1 points off its enemy, 1,000 units ahead, in each decision from when it
     recognised them. It looked at the point `looked_at` from it before (ahead and to the left), its arousal is `level`,
     and its view follows its orders. The enemy goes `walks` units along the line of sight in each decision."""
-    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    server: dict[str, Any] = dict(PLUGIN_SETTINGS)
     bots, view, off = _Bots(_hold_map(), seed, **server), (0.0, 0.0), []
     bots.call(QUIET, view=view)
     ahead, left = looked_at
@@ -2094,7 +2094,7 @@ def test_a_bot_looks_ahead_on_its_way_and_a_new_life_starts_at_the_origin() -> N
 def test_the_head_turns_as_fast_as_the_games_bot() -> None:
     # A bot of our servers in a fight. The recorded heads turned 10.0, 11.5, 13.0, 14.3, 15.8, 17.2, 18.7, 20.0 and
     # 21.6 degrees in the ticks before they had their full speed, and then 23.0 in up to six ticks in a row.
-    rate = jaxstock.HEAD_SPEED[0] * STOCK_SETTINGS["turn_high"][1]
+    rate = jaxstock.HEAD_SPEED[0] * PLUGIN_SETTINGS["turn_high"]
 
     def step(tick: float, off: float, *, sighted: bool = False) -> Any:
         wanted = jnp.asarray([off - 170.0, 0.0])
@@ -2122,7 +2122,7 @@ def test_the_head_turns_as_fast_as_the_games_bot() -> None:
 
 
 def test_the_head_goes_on_to_an_enemy_out_of_sight_until_its_look_ends() -> None:
-    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    server: dict[str, Any] = dict(PLUGIN_SETTINGS)
     bots, view = _Bots(_hold_map(), 0, **server), (0.0, 0.0)
     bots.call(QUIET, view=view)
     seen = [bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=view) for i in range(1, 15)]
@@ -2208,11 +2208,12 @@ def test_a_bot_whose_orders_take_it_to_another_area_stands_while_it_fires() -> N
     assert found.tolist() == [crouch, prone, STANCES.index("stand")]
 
 
-def test_training_draws_each_setting_between_the_games_and_our_servers_value_once_a_round() -> None:
+def test_a_range_of_settings_draws_each_one_once_a_round() -> None:
     found = []
     for seed in range(12):
         bots = _Bots(_hold_map(), seed)
-        bots.params = stock_params("drawn")
+        # A range whose ends differ in every setting that the plugin's layer changes.
+        bots.params = StockParams(stock_params("default").low, stock_params("plugin").low)
         bots.call(QUIET)
         first = np.asarray(bots.state.drawn)
         bots.call(QUIET + 0.1)
@@ -2222,7 +2223,7 @@ def test_training_draws_each_setting_between_the_games_and_our_servers_value_onc
     assert stock_params("server").low == stock_params("server").high
     # The kick of the gun goes to the engagement with the orders.
     kick = float(bots.call(QUIET + 0.2).view_kick[0])
-    low, high = sorted(STOCK_SETTINGS["view_kick"])
+    low, high = sorted((STOCK_SETTINGS["view_kick"][0], PLUGIN_SETTINGS["view_kick"]))
     assert kick == pytest.approx(0.8 - 0.5 * found[-1][StockSettings._fields.index("view_kick")], abs=1e-5)
     assert low <= kick <= high
     assert StockSettings._fields == tuple(STOCK_SETTINGS)
@@ -2748,6 +2749,7 @@ def _rocket_run(
     aside_from: float = np.inf,
     suppresses: float = np.nan,
     places: list[float] | None = None,
+    settings: SettingsChoice | StockParams = "default",
 ) -> tuple[list[tuple[float, int]], list[tuple[float, bool, int]]]:
     """One stock defender with an RPG-7 at x = 0 and two attackers, the first at `distance` and in sight until
     `unseen_from`, the second `apart` units behind it. `since` is how long all are in the game when it first sees one.
@@ -2757,7 +2759,11 @@ def _rocket_run(
     The times of its rockets with the area each is for, and per decision the time, the gun's trigger and the area it
     moves to."""
     fn = jax.jit(stock_defenders(stock_tables(_hold_map())))
-    state, params, key = stock_state(2, 4), stock_params("default"), jax.random.key(0)
+    state, params, key = (
+        stock_state(2, 4),
+        stock_params(settings) if isinstance(settings, str) else settings,
+        jax.random.key(0),
+    )
     team = jnp.asarray([0, 3], jnp.int32)
     # The teammate is out of the game when no place is given for it.
     alive = np.array([True, True, True, mate is not None])
@@ -2833,8 +2839,8 @@ def test_a_stock_bot_fires_its_rocket_at_a_group_far_away() -> None:
 @pytest.mark.parametrize(
     "case",
     [
-        {"apart": jaxstock.ROCKET_RADIUS + 1.0},
-        {"distance": jaxstock.ROCKET_FROM},
+        {"apart": STOCK_SETTINGS["rocket_radius"][0] + 1.0},
+        {"distance": STOCK_SETTINGS["rocket_from"][0]},
         {"rockets": 0},
         {"since": 5.0},
         {"unseen_from": 0.3},
@@ -2843,6 +2849,17 @@ def test_a_stock_bot_fires_its_rocket_at_a_group_far_away() -> None:
 )
 def test_a_stock_bot_keeps_its_rocket(case: dict[str, Any]) -> None:
     assert _rocket_run(**case)[0] == []
+
+
+def test_a_stock_bot_of_the_owners_server_takes_one_enemy_for_a_group() -> None:
+    # A group is 2 by the game's default and 1 in the server's checkpoint cfg; a bot that wants 5 keeps its rocket.
+    assert STOCK_SETTINGS["rocket_cluster"][1] == 1
+    assert len(_rocket_run(settings="server")[0]) == 1
+    assert _rocket_run(settings=stock_params("default", rocket_cluster=5.0))[0] == []
+    # The shorter firing distance is the respawn plugin's: 500 units are far enough only with its layer.
+    assert STOCK_SETTINGS["rocket_from"][1] == STOCK_SETTINGS["rocket_from"][0]
+    assert _rocket_run(distance=500.0, settings="server")[0] == []
+    assert len(_rocket_run(distance=500.0, settings="plugin")[0]) == 1
 
 
 def test_a_stock_bot_fires_once_the_group_has_been_in_the_game_long_enough() -> None:

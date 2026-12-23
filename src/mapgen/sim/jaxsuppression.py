@@ -26,7 +26,7 @@ from typing import Any, Final
 
 import jax.numpy as jnp
 
-from mapgen.sim import theater_values
+from mapgen.sim import server_settings, theater_values
 from mapgen.sim.bullet_damage import _cells
 from mapgen.sim.flash import GOLDEN_FILE
 
@@ -116,7 +116,12 @@ class Suppression:
         if increments is None:
             increments = [_cells(values, "weapon_ammo", w, theater).get("suppressionincrement", 0.0) for w in weapons]
         self.increment = jnp.asarray(increments, jnp.float32)
-        player = _cells(values, "player", "player_settings", theater)
+        # The player block of the server's own theater; the stock one only for a run that asks for stock.
+        player = (
+            _cells(values, "player", "player_settings", theater)
+            if theater == "stock"
+            else server_settings.load().player
+        )
         self.resistance = float(player["suppression/suppression_resistance"])
 
     def round_rise(self, shooter: Any, across: Any, vertical: Any, fired: Any) -> Any:
