@@ -930,7 +930,8 @@ def test_a_value_outside_its_range_names_the_item_and_the_value(doc: dict[str, A
 
 def test_loading_refuses_a_table_with_a_value_outside_its_range(tmp_path: Path) -> None:
     doc = json.loads(ws.TABLE_FILE.read_text(encoding="utf-8"))
-    doc["weapons"]["weapon_m4a1"]["values"]["ammo_clip/clip_max_rounds"] = 1000.0
+    # The magazine of the m4a1 is that of its ammunition, not its clip size: the gun's own size wins over both.
+    doc["weapons"]["weapon_m4a1"]["values"]["ammo_clip/magsize_override"] = 1000.0
     path = tmp_path / "over.json"
     path.write_bytes(dumps(doc))
     (tmp_path / "over_slots.json").write_bytes(ws.weapon_slots.SLOTS_FILE.read_bytes())

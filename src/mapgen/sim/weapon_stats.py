@@ -1336,7 +1336,9 @@ def main(argv: list[str] | None = None) -> int:
     except WeaponStatsError as error:
         print(error, file=sys.stderr)
         return 1
-    check_timings(doc)
+    # The table that is played; a table written to another path is only read.
+    if out == TABLE_FILE:
+        check_timings(doc)
     out.write_bytes(_stats_json(doc))
     _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))
     return 0
