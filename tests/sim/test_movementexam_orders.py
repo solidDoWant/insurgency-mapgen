@@ -36,6 +36,12 @@ def _ignores_the_order(obs: Observation, key: jax.Array) -> IntentArrays:
     )
 
 
+def _half_stand_still(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Follows the order in every second episode and stands still in the others."""
+    walks = _follows_the_order(obs, key)
+    return walks._replace(has_move_point=walks.has_move_point & (jnp.arange(obs.time.shape[0]) % 2 == 0))
+
+
 @functools.cache
 def _episodes(policy: object) -> list[dict[str, Any]]:
     # Enough episodes for about 30 of each ordered gait.
@@ -112,13 +118,17 @@ def test_the_order_scores_are_the_same_bytes_for_a_seed() -> None:
 
 def test_episodes_that_never_arrive_are_left_out_of_the_time_ratio_and_counted_in_the_reach_rate() -> None:
     config = movementexam.exam_config(replace(TRAINING, batch=64), _maps(), 64)
-    episodes = movementexam.play(_stands_still, config, SEED)
+    # No episode starts at its goal, so a bot that stands still never arrives and has no time to compare.
+    still = movementexam.scores(movementexam.play(_stands_still, config, SEED))
+    assert still["ordered_reach_rate"] == 0.0
+    assert "time_ratio" not in still
+    episodes = movementexam.play(_half_stand_still, config, SEED)
     arrived = [e for e in episodes if e["reached"]]
     missed = [e for e in episodes if not e["reached"]]
-    assert missed  # a bot that stands still misses most goals; the whole episode is the time of each miss
+    assert len(missed) >= len(episodes) / 2  # the whole episode is the time of each miss
+    assert arrived
     scores = movementexam.scores(episodes)
     assert scores["ordered_reach_rate"] == round(len(arrived) / len(episodes), 4)
-    assert scores["ordered_reach_rate"] < 0.2
     expected = sum(e["time"] / e["ideal_seconds"] for e in arrived) / len(arrived)
     assert scores["time_ratio"] == round(expected, 4)
 
@@ -134,7 +144,9 @@ def test_an_order_that_names_no_speed_is_still_graded_on_its_stance_which_the_mo
     episodes = movementexam.play(_ignores_the_order, config, SEED, no_speed_crouched)
     scores = movementexam.scores(episodes)
     # The policy stands, and the order asks for a crouch run: the motor crouches the bot, so its stance is held.
-    assert scores["stance_held"] >= 0.9
+    assert scores["stance_held_crouch_run"] >= 0.9
+    # Some orders are for prone. Whatever the stance, only the steps in which the bot changes into it are missed.
+    assert max(e["order_steps"] - e["stance_steps"] for e in episodes) <= 3
     assert scores["episodes"] == 32.0
 
 

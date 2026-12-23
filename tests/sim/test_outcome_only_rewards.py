@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.sim.curriculum import LEVEL0_POSITIONAL, OUTCOME_TERMS, STAGE_REWARD_TERMS
+from mapgen.sim.curriculum import LEVEL0_POSITIONAL, LEVEL0_TURN, OUTCOME_TERMS, STAGE_REWARD_TERMS
+from mapgen.sim.level0skills import SKILLS
 from mapgen.sim.level1trainer import Rewards
 from mapgen.sim.level2env import RewardWeights
 from mapgen.sim.sweep import load_space
@@ -34,7 +35,13 @@ def _paid(weights: dict[str, float]) -> set[str]:
 @pytest.mark.parametrize("switches", SWITCHES, ids=str)
 @pytest.mark.parametrize("stage", sorted(STAGE_REWARD_TERMS))
 def test_every_level0_stage_pays_outcome_terms_only(stage: str, switches: dict[str, bool]) -> None:
-    assert _paid(stage_reward_weights(TrainConfig(**switches), stage)) <= set(OUTCOME_TERMS)  # type: ignore[arg-type]
+    if stage == LEVEL0_TURN.name:
+        # The run config has no weight for the point of a turn: this stage trains with the weights of its skill.
+        paid = _paid(dict(SKILLS["turn"].rewards))
+        assert paid == set(STAGE_REWARD_TERMS[stage])
+    else:
+        paid = _paid(stage_reward_weights(TrainConfig(**switches), stage))  # type: ignore[arg-type]
+    assert paid <= set(OUTCOME_TERMS)
 
 
 def test_the_stage_term_table_lists_outcome_terms_only() -> None:
@@ -81,4 +88,5 @@ def test_every_level2_reward_weight_is_an_outcome() -> None:
 def test_the_positional_stage_pays_no_exposure_with_or_without_orders() -> None:
     for orders in (False, True):
         weights = stage_reward_weights(TrainConfig(orders=orders), LEVEL0_POSITIONAL.name)
-        assert _paid(weights) == {"hit"}
+        # With orders the stage also pays for the order: a round against it, and a peek or a pie carried out.
+        assert _paid(weights) == ({"hit", "against_order", "carried_out"} if orders else {"hit"})
