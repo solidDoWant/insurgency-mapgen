@@ -53,15 +53,16 @@ def _off_the_share(pick: np.ndarray, share: float) -> list[int]:
     """The catalogue indices (0: the rifle) whose part of the draws is over 4 standard errors from what `share` of
     launcher episodes, drawn evenly over the rows, gives."""
     wanted = [1 - share] + [share / len(ROWS)] * len(ROWS)
-    return [
-        i for i, p in enumerate(wanted) if abs((pick == i).mean() - p) > 4 * (p * (1 - p) / len(pick)) ** 0.5
-    ]
+    return [i for i, p in enumerate(wanted) if abs((pick == i).mean() - p) > 4 * (p * (1 - p) / len(pick)) ** 0.5]
 
 
 def test_the_share_of_launcher_episodes_follows_the_config() -> None:
     config = _config(0.25)
     rifle = level0guns.learner_gun(config.weapon, config.gun)
-    drawn = lambda share: np.asarray(level0guns.mixed(rifle, ROWS, share, jax.random.key(1), DRAWS)[2])
+
+    def drawn(share: float) -> np.ndarray:
+        return np.asarray(level0guns.mixed(rifle, ROWS, share, jax.random.key(1), DRAWS)[2])
+
     assert _off_the_share(drawn(config.launcher_share), 0.25) == []
     assert _off_the_share(drawn(0.15), 0.25)  # a wrong share shows
     # The config's share reaches the episodes: both rows are played, and none without a share.
