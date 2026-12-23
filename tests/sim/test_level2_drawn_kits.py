@@ -172,8 +172,6 @@ def test_one_transfer_a_tick_gives_the_same_round_as_a_transfer_for_each_entry(m
     config = replace(CONFIG, stage=LEVEL2_STAGES[-1], time_limit=30.0)
     together = _all_that_a_round_gives(config)
     monkeypatch.setattr(JaxBatch, "read_each_tick", lambda *_, **__: None)
-    # Of the ticks that one call plays, only the last one leaves whole states to read from.
-    monkeypatch.setattr(Level2Env, "_ticks_to_orders", lambda *_: 1)
     for module in (jaxbatch, level1guns, level2env, utilityorder):
         monkeypatch.setattr(module, "peek", _read_one_by_one)
     alone = _all_that_a_round_gives(config)
