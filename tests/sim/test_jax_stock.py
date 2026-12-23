@@ -1092,9 +1092,9 @@ def test_every_gun_of_the_drawn_kits_has_attack_ranges() -> None:
     assert len(guns) > 40
     assert {weapon_stats.load()["weapons"][gun]["class"] for gun in guns} <= set(BOT_ATTACK_RANGES)
     views = JaxPolicies.__new__(JaxPolicies)
-    views._gun_facts(["weapon_aks74u", None])
+    views._gun_facts(["weapon_aks74u", None, "none"])
     assert np.asarray(views._gun_attacks).tolist() == [
-        list(BOT_ATTACK_RANGES[c]) for c in ("smg", "rifle_controlled_fire")
+        list(BOT_ATTACK_RANGES[c]) for c in ("smg", "rifle_controlled_fire", "rifle_controlled_fire")
     ]
     with pytest.raises(ValueError, match="weapon_nobody_knows"):
         views._gun_facts(["weapon_nobody_knows"])

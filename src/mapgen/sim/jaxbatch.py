@@ -4797,7 +4797,8 @@ class JaxPolicies:
         self._gun_range = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
         self._gun_suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
         ranges = fireperception.BOT_ATTACK_RANGES
-        unknown = sorted({w for w, c in zip(weapons, classes, strict=True) if w and c not in ranges})
+        # "none" is the row of an empty hand, which fires nothing.
+        unknown = sorted({w for w, c in zip(weapons, classes, strict=True) if w and w != "none" and c not in ranges})
         if unknown:
             raise ValueError(f"the game's bots have no attack ranges for {unknown}: their class is not known")
         self._gun_attacks = jnp.asarray([ranges[c or "rifle_controlled_fire"] for c in classes], jnp.float32)
