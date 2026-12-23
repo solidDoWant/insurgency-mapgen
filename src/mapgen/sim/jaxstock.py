@@ -1310,6 +1310,7 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     # A bot without a motor has no head that stops.
     follows = jnp.where(driven & sighted, jnp.clip(tracks_until - now, 0.0, passed), passed)
     # The point may pass the bot on its way, so the head needs to know where it is in each server tick.
+    passed = jnp.broadcast_to(passed, distance.shape)
     times = passed[:, None] * jnp.arange(1, HEAD_TICKS + 1) / HEAD_TICKS
     head, ahead, on_way = _follow(state, settings, now, follows, aware, off, gap, wanted, draw, times)
     ahead = jnp.where((aware & driven)[:, None], ahead, 0.0)
