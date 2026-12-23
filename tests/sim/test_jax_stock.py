@@ -867,6 +867,18 @@ def test_a_scared_bot_stays_in_cover_and_attacks_again_once_it_calmed_down() -> 
     assert (bool(bots.state.scared[0]), bool(bots.state.attacks[0])) == (False, True)
 
 
+@pytest.mark.parametrize(("level", "fires"), [(10.0, False), (5.0, True)])
+def test_a_scared_bot_fires_no_round_in_its_cover(level: float, fires: bool) -> None:
+    # The enemy sees no part of the area of the spot, but the bot sees them for a moment.
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.nav[0] = 1
+    bots.call(QUIET)
+    _excited(bots, level)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(50)]
+    assert bool(bots.state.scared[0]) == (not fires)
+    assert any(bool(c.fire[0]) for c in calls) == fires
+
+
 def test_a_chase_under_way_goes_on_when_the_bot_gets_too_aroused() -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
     bots.call(QUIET, attacker=4, seen_by=(0,))

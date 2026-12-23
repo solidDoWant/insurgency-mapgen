@@ -2156,7 +2156,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 3))], axis=1),
         scared,
     )
-    fires &= sees
+    # In its cover a scared bot fires no round: the retreat ends there before it comes to its fire, and the fight starts it
+    # again (`CINSBotRetreatToCover::Update`).
+    fires &= sees & ~(scared & (scared_to == obs.nav_area))
     look = look._replace(look_at=jnp.where(aware[:, None], head_at, look.look_at))
     # Until it recognises an enemy it does not turn to them.
     target = jnp.where(aware, target, -1)
