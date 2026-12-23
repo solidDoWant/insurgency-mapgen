@@ -615,7 +615,8 @@ def area_centers(sim_map: SimMap) -> AreaCenters:
 
 
 def _center(where: AreaCenters, area: Any) -> Any:
-    i = jnp.clip(jnp.searchsorted(where.ids, area), 0, where.ids.shape[0] - 1)
+    # A search in a loop costs the GPU several starts of a program for each of its 12 turns, in every tick.
+    i = jnp.clip(jnp.searchsorted(where.ids, area, method="scan_unrolled"), 0, where.ids.shape[0] - 1)
     return jnp.where((where.ids[i] == area)[..., None], where.centers[i], jnp.nan)
 
 
