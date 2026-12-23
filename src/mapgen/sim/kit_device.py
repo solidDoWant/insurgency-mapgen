@@ -31,7 +31,7 @@ from mapgen.sim import (
     weapon_stats,
     weightmotion,
 )
-from mapgen.sim.explosive_use import ALL_KINDS, DEFAULT_DEFINITIONS
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbullets import share
 from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun
@@ -382,17 +382,10 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
             item_kind = thrown.kind_of(name)
             assert item_kind is not None
             explosive[i, ALL_KINDS.index(item_kind)] = 1
-            if item_kind == "frag" and buyable[i]:
+            if buyable[i]:
                 # Any bot can buy it, so an item that cannot be played stops the build.
-                try:
-                    frags.append((not thrown.frag(name).contact, name, i, items.index(name)))
-                except (thrown.ThrownError, ValueError) as error:
-                    raise kit_draw.KitDrawError(str(error)) from error
-            elif item_kind not in ("frag", "launcher") and buyable[i]:
-                try:
-                    thrown.like(name, DEFAULT_DEFINITIONS[item_kind])
-                except thrown.ThrownError as error:
-                    raise kit_draw.KitDrawError(str(error)) from error
+                held_frags = kit_table._frags(name, item_kind, 1, items)
+                frags += [(not contact, name, i, row) for contact, row in held_frags]
             if name in KIT_LAUNCHERS:
                 launcher[i] = KIT_LAUNCHERS.index(name)
                 rank[i] = 1 + sorted(shop.names).index(name)
