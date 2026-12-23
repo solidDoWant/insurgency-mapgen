@@ -182,6 +182,25 @@ class Prepare(unittest.TestCase):
             result, shared = run_in(root, "push")
             self.assertIn("no kept environment", result.stdout)
 
+    def test_the_programs_of_the_old_folders_move_to_the_shared_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            programs = pathlib.Path(tmp) / "cache" / "jax"
+            for stage, names in (("sim", ("a-cache", "a-atime", "b-cache")), ("sim-2", ("b-cache", "c-cache"))):
+                (programs / stage / "compile-misses").mkdir(parents=True)
+                (programs / stage / "compile-misses" / f"{stage}.json").write_text(stage)
+                for name in names:
+                    (programs / stage / name).write_text(name)
+            os.utime(programs / "sim" / "a-cache", (1000, 1000))
+            for _ in range(2):  # the second run finds nothing to move and keeps what is there
+                run_in(pathlib.Path(tmp), "push")
+                self.assertEqual([path.name for path in programs.iterdir()], ["shared"])
+                shared = programs / "shared"
+                self.assertEqual(
+                    sorted(path.name for path in shared.iterdir()), ["a-cache", "b-cache", "c-cache", "compile-misses"]
+                )
+                self.assertEqual((shared / "a-cache").stat().st_mtime, 1000)
+                self.assertEqual((shared / "compile-misses" / "sim-2.json").read_text(), "sim-2")
+
     def test_a_kept_environment_that_no_longer_syncs_is_dropped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

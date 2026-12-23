@@ -38,7 +38,13 @@ MAX_AGE_SECONDS = 3 * 24 * 3600
 # folder differs between a worker's session and the scheduler. What the dev shell sets (these two, and paths in the Nix
 # store) is left out as well: the scheduler may run outside that shell, and the key covers the files that define it.
 ENV_PREFIXES = ("HYPOTHESIS_", "JAX_", "MAPGEN_", "OMP_", "PYTHON", "XLA_")
-ENV_IGNORED = ("JAX_COMPILATION_CACHE_", "JAX_PERSISTENT_CACHE_", "PYTHONHASHSEED", "PYTHONNOUSERSITE")
+ENV_IGNORED = (
+    "JAX_COMPILATION_CACHE_",
+    "JAX_PERSISTENT_CACHE_",
+    "MAPGEN_JAX_CACHE_LIMIT_BYTES",
+    "PYTHONHASHSEED",
+    "PYTHONNOUSERSITE",
+)
 
 # Every test loads these; what they look up outside their imports does not decide a test's result.
 SHARED_TEST_FILES = frozenset({"tests/conftest.py", "tests/compile_budget.py", "tests/worker_exit.py"})

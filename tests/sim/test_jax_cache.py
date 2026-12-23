@@ -6,11 +6,15 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
+from jax._src import compilation_cache
 
-from mapgen.sim.jaxcache import jax_cache_dir
+from mapgen.sim import jaxcache
+from mapgen.sim.jaxcache import ProgramStore, jax_cache_dir, prune
 
 # Plays the corridor rounds of `tests.sim.test_play_loop` in a fresh process, so the cache is read from disk, never
 # from memory, then prints their digest and the persistent cache's hits.
@@ -101,3 +105,68 @@ def test_the_summary_line_reports_misses_then_hits_for_the_same_program_run_twic
     assert second is not None
     assert (first[1], int(first[2]) > 0) == ("0", True)
     assert (int(second[1]) > 0, second[2]) == (True, "0")
+
+
+def test_the_simulator_keeps_its_programs_in_the_store_that_processes_can_share() -> None:
+    jaxcache.configure()
+    assert compilation_cache.LRUCache is ProgramStore
+
+
+def test_a_program_is_read_whole_or_not_at_all_while_it_is_written(tmp_path: Path) -> None:
+    value = os.urandom(4_000_000)
+    stores = [ProgramStore(str(tmp_path), max_size=-1) for _ in range(4)]
+    seen: list[bytes | None] = []
+    done = threading.Event()
+
+    def read() -> None:
+        while not done.is_set():
+            seen.append(stores[0].get("a"))
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    writers = [threading.Thread(target=store.put, args=("a", value)) for store in stores]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+    done.set()
+    reader.join()
+    assert set(seen) <= {None, value}
+    assert stores[1].get("a") == value
+    assert [path.name for path in tmp_path.iterdir()] == ["a-cache"]
+
+
+def test_a_write_that_is_stopped_leaves_no_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = ProgramStore(str(tmp_path), max_size=-1)
+
+    def stopped(self: Path, target: Path) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            store.put("a", b"half")
+    assert store.get("a") is None
+    store.put("a", b"whole")
+    assert store.get("a") == b"whole"
+
+
+def test_pruning_drops_what_was_not_used_for_the_longest_time(tmp_path: Path) -> None:
+    store = ProgramStore(str(tmp_path), max_size=-1)
+    for age, name in enumerate(("new", "middle", "old", "oldest")):
+        store.put(name, b"x" * 100)
+        used = time.time() - 1000 * (age + 1)
+        os.utime(tmp_path / f"{name}-cache", (used, used))
+    (tmp_path / "compile-misses").mkdir()
+    (tmp_path / "stopped.1.2.part").write_bytes(b"x")
+    os.utime(tmp_path / "stopped.1.2.part", (0, 0))
+    (tmp_path / "written-now.1.2.part").write_bytes(b"x")
+    assert store.get("oldest") is not None  # used now, so it stays
+    assert prune(tmp_path, 200) == 2
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "compile-misses",
+        "new-cache",
+        "oldest-cache",
+        "written-now.1.2.part",
+    ]
+    assert prune(tmp_path, 200) == 0

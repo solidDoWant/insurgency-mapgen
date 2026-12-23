@@ -11,15 +11,24 @@ are the same bytes.
 
 JAX reads the directory once, at the first compile of the process, so `configure` runs when the
 simulator's JAX modules are imported.
+
+Several processes can use one directory at the same time, so `configure` also installs `ProgramStore`, and
+`prune` keeps the directory under a size. JAX's own limit is slower: with it, every write reads the use time of every
+stored program, under a lock that every read takes too.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Final
 
 import jax
+from jax._src import compilation_cache
+from jax._src.lru_cache import LRUCache
 
 from mapgen.analyze.cache import default_cache_dir
 
@@ -37,8 +46,73 @@ def jax_cache_dir() -> Path:
     return default_cache_dir() / "jax"
 
 
+class ProgramStore(LRUCache):  # type: ignore[misc, unused-ignore]  # JAX has no types for it
+    """JAX's directory of compiled programs. Without JAX's size limit a program appears whole or not at all: JAX writes
+    the file in place, and one that a stopped process left half written would be a miss for ever, because JAX never
+    replaces a file. A read also marks the program as used, for `prune`. With JAX's limit it is JAX's own store."""
+
+    def _program(self, key: str) -> Path:
+        return Path(str(self.path)) / f"{key}{PROGRAM_SUFFIX}"
+
+    def get(self, key: str) -> bytes | None:
+        if self.eviction_enabled:
+            kept: bytes | None = super().get(key)
+            return kept
+        program = self._program(key)
+        try:
+            value = program.read_bytes()
+        except FileNotFoundError:
+            return None
+        with contextlib.suppress(OSError):  # pruned meanwhile, or a directory that this user can only read
+            os.utime(program)
+        return value
+
+    def put(self, key: str, value: bytes) -> None:
+        if self.eviction_enabled:
+            super().put(key, value)
+            return
+        program = self._program(key)
+        if program.exists():
+            return
+        part = program.with_name(f"{key}.{os.getpid()}.{threading.get_ident()}{_PART_SUFFIX}")
+        try:
+            part.write_bytes(value)
+            part.replace(program)
+        finally:
+            part.unlink(missing_ok=True)
+
+
+PROGRAM_SUFFIX: Final = "-cache"  # JAX's own name for a program's file
+_PART_SUFFIX: Final = ".part"
+_PART_SECONDS: Final = 3600.0  # a part file this old belongs to a process that was stopped
+
+
+def prune(directory: Path, limit_bytes: int) -> int:
+    """Drop the programs in `directory` that were not used for the longest time until the rest take at most
+    `limit_bytes`, and what stopped processes left half written; the number of programs dropped. Safe while other
+    processes read and write there: what they use is the newest."""
+    programs: list[tuple[float, int, Path]] = []
+    for path in directory.iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            stat = path.stat()
+            if path.name.endswith(PROGRAM_SUFFIX):
+                programs.append((stat.st_mtime, stat.st_size, path))
+            elif path.name.endswith(_PART_SUFFIX) and time.time() - stat.st_mtime > _PART_SECONDS:
+                path.unlink()
+    over = sum(size for _, size, _ in programs) - limit_bytes
+    dropped = 0
+    for _, size, path in sorted(programs):
+        if over <= 0:
+            break
+        path.unlink(missing_ok=True)
+        over -= size
+        dropped += 1
+    return dropped
+
+
 def configure() -> None:
-    """Point JAX's persistent compilation cache at `jax_cache_dir()`."""
+    """Point JAX's persistent compilation cache at `jax_cache_dir()`, and keep its programs in a `ProgramStore`."""
+    setattr(compilation_cache, "LRUCache", ProgramStore)  # noqa: B010 - the types take no other class here
     jax.config.update("jax_compilation_cache_dir", str(jax_cache_dir()))
 
 
