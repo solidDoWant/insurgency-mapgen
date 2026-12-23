@@ -257,14 +257,8 @@ CALL_SEEN: Final = 5.0
 CALL_WAITS: Final = 8.0
 # A bot that knew an enemy or fought turns to who hit it within these units.
 HIT_RANGE: Final = 1500.0
-# Where the head of a bot turns when it sees no enemy (`CINSNextBot::UpdateLookingAroundForEnemies` and the handlers of
-# `CINSBotTacticalMonitor`). To an enemy lost less than `TURN_FOR` seconds ago, within `TURN_RANGE` units and with a
-# clear line: to where they are now, off by up to `TURN_ERROR` of the distance in x and in y, drawn again every
-# `TURN_SECONDS`.
-TURN_FOR: Final = 3.0
-TURN_RANGE: Final = 256.0
-TURN_ERROR: Final = 0.5
-TURN_SECONDS: Final = 0.5
+# Where the head of a bot turns when it sees no enemy: the handlers of `CINSBotTacticalMonitor`. The library also has
+# `CINSNextBot::UpdateLookingAroundForEnemies`, a turn to an enemy lost a moment ago, but nothing in it calls that.
 # A bot in an attack keeps its head on an enemy for this long after it lost them (`CINSBotAttack::Update`).
 KEEPS_AIM: Final = 0.5
 # Seconds of a look at who hit it, at an enemy's shot and at an enemy's footsteps, the last from this distance on.
@@ -470,6 +464,7 @@ ENGINE_TICK: Final = 1.0 / 64.0
 # What a bot does: nothing, guard a spawn point, look at a place, go round the hiding spots of the point in a
 # counterattack, fight, hold a hiding spot around the point.
 IDLE, GUARD, LOOK, RETAKE, COMBAT, HOLD = range(6)
+# Columns 9 and 10 of the draws are free.
 _DRAWS = 11
 # The kind of path of each of them (`CINSBotLocomotion::UpdateMovement`, `CINSBotGuardCP::Update`,
 # `CINSBotGuardDefensive::Update`): a chase and the walk to a place are movement types 2 and 9, that to a spot of the
@@ -1789,7 +1784,6 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     foes: Any,
     live: Any,
     know: _Knowledge,
-    draws: Any,
 ) -> _Look:
     """Where each bot turns its head while it sees no enemy. While it sees one, `_shoot` moves the point."""
     now, rows = obs.time, jnp.arange(obs.alive.shape[0])
@@ -1812,16 +1806,11 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     at = jnp.where(walks[:, None], obs.positions[who], at)
     until = jnp.where(walks, now + LOOK_STEPS, until)
 
-    # The enemy it lost: their true place, exact while its attack still lasts and off by a drawn error after that.
+    # The enemy it lost: their true place, while its attack still lasts.
     threat = know.known_at.argmax(axis=1)
-    lost, far = now - know.last_seen, away[rows, threat]
-    clear = live & fights & ~sees & facts.agent_open[rows, threat]
-    keeps = clear & (lost < KEEPS_AIM - _SLACK)
-    turns = clear & ~keeps & (lost < TURN_FOR - _SLACK) & (far <= TURN_RANGE) & (now >= state.look_until - _SLACK)
-    error = jnp.where(turns, TURN_ERROR * far, 0.0)[:, None] * (2.0 * draws - 1.0)
-    place = obs.positions[threat] + jnp.pad(error, ((0, 0), (0, 1)))
-    at = jnp.where((keeps | turns)[:, None], place, at)
-    until = jnp.where(keeps | turns, now + TURN_SECONDS, until)
+    keeps = live & fights & ~sees & facts.agent_open[rows, threat] & (now - know.last_seen < KEEPS_AIM - _SLACK)
+    at = jnp.where(keeps[:, None], obs.positions[threat], at)
+    until = jnp.where(keeps, now + KEEPS_AIM, until)
 
     fired, shooter = nearest(shots & facts.agent_open)
     fired &= live & ~sees & ~combat
@@ -1842,8 +1831,8 @@ def _look(  # noqa: PLR0917 - the pieces of one call
         # A bot that came to a new place by a respawn did not walk there.
         went &= live & state.was_alive & ~jnp.isnan(state.time)
         at = jnp.where((went & (now >= until - _SLACK))[:, None], ahead, at)
-    first |= keeps | turns | fired | struck | sees
-    held = sees | keeps | turns | fired | struck | (now - know.last_seen < KEEPS_AIM - _SLACK)
+    first |= keeps | fired | struck | sees
+    held = sees | keeps | fired | struck | (now - know.last_seen < KEEPS_AIM - _SLACK)
     walled, wall_at, stood_since, view_checked, reloading = _view_wall(obs, facts, state, live, held)
     at, until = jnp.where(walled[:, None], wall_at, at), jnp.where(walled, now + VIEW_LOOK, until)
     first |= walled
@@ -2505,7 +2494,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     threat = jnp.where(sees, nearest, know.known_at.argmax(axis=1)).astype(jnp.int32)
     there = obs.nav_area == area
 
-    look = _look(obs, facts, state, settings, foes, live, know, draws[:, 9:11])
+    look = _look(obs, facts, state, settings, foes, live, know)
 
     # What the engine's events call the bot to. A bot in a fight, on guard or at its hiding spot goes
     # there later.
