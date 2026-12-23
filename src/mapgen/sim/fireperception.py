@@ -265,8 +265,7 @@ def observe_fire(
     to_gun = (line & from_origin)[rows, nearest]
     distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * jnp.where(to_gun, 0.0, far)
     delta = to_shooter[rows, nearest]
-    true_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0]))
-    noisy_yaw = true_yaw + bearing_sd * draw(k_bearing, rows.shape)
+    noisy_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0])) + bearing_sd * draw(k_bearing, rows.shape)
     noisy_yaw = (noisy_yaw + 180.0) % 360.0 - 180.0
     noisy_distance = jnp.maximum(distance[rows, nearest] * (1.0 + distance_sd * draw(k_distance, rows.shape)), 0.0)
 
@@ -282,7 +281,8 @@ def observe_fire(
         # The errors come from streams of their own, so the heard fire keeps its bytes.
         k_spot, k_time = jax.random.split(jax.random.fold_in(key, 7))
         spot = spot + (noise.near + noise.per_range * gap[rows, near])[:, None] * draw(k_spot, spot.shape)
-        seen_stamp = jnp.minimum(stamp + noise.fire_time * draw(k_time, rows.shape), now)
+        late = noise.fire_time * jax.random.normal(k_time, rows.shape)
+        seen_stamp = jnp.minimum(stamp + late + (place_error - 1.0) * late, now)  # as in `_hear_passes`
     else:
         seen_stamp = stamp
 
@@ -344,8 +344,10 @@ def _hear_passes(
     take = passes.any(axis=1) & (now - last > PASS_SECONDS - 1e-4)
     rows = jnp.arange(passes.shape[0])
     toward = to_shooter[rows, jnp.argmin(jnp.where(passes, jnp.linalg.norm(to_shooter, axis=-1), jnp.inf), axis=1)]
-    error = PASS_BEARING_NOISE * _errors(place_error)(key, rows.shape)
-    angle = jnp.arctan2(toward[:, 1], toward[:, 0]) + jnp.radians(error)
+    error = jnp.radians(PASS_BEARING_NOISE * jax.random.normal(key, rows.shape))
+    # The compiler folds the constants of `error` and of its draw into one. So the habit adds its share at the end, and
+    # a habit of 1 adds exactly nothing.
+    angle = jnp.arctan2(toward[:, 1], toward[:, 0]) + error + (place_error - 1.0) * error
     beside = eyes + PASS_DISTANCE * jnp.stack([jnp.cos(angle), jnp.sin(angle), jnp.zeros_like(angle)], axis=-1)
     old = jnp.where(is_pass.any(axis=1), jnp.argmax(is_pass, axis=1), SLOTS - 1)
     kept = jnp.arange(SLOTS - 1)[None, :] + (jnp.arange(SLOTS - 1)[None, :] >= old[:, None])
