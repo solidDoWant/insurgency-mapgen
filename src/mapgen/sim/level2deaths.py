@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from mapgen.sim.constants import TICK
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -67,19 +69,16 @@ class DeathLog:
     ) -> None:
         """Take what the last step did. `died` is R x A (`MemberCredit.lost`) and `stages_before` the stages taken
         (R) before the step; `indices` maps the environment's rounds to the log's."""
-        queue = env._sides["attack"].sightings
-        if queue is None:
-            raise ValueError("the death log needs the level contract (sighting events)")
+        sent = env.sighting_ticks("attack")
         delay = env.episode.knobs.report_delay
         players = env._players("attack")
         done = np.asarray(env.batch.state["stages_done"])
         for r, index in enumerate(indices):
             log = self.rounds[index]
-            for time, reporter, *_ in queue.events[r]:
-                if time > self._seen[index] + _EPS:
-                    log.events.append((reporter, time, delay))
-            if queue.events[r]:
-                self._seen[index] = max(self._seen[index], queue.events[r][-1][0])
+            for tick, reporter in sent[r]:
+                if tick * TICK > self._seen[index] + _EPS:
+                    log.events.append((reporter, tick * TICK, delay))
+            self._seen[index] = env.time
             log.deaths += [(p, env.time) for p, agent in enumerate(players) if died[r, agent] > 0]
             if done[r] > stages_before[r]:
                 log.objectives.append(env.time)

@@ -260,7 +260,9 @@ def test_a_respawn_sends_a_new_kit_report_after_the_first_was_lost() -> None:
     env = _env(drop=1.0)
     env.tick()
     assert (_commander_smokes(env) == 0).all()
-    env.episode = replace(env.episode, knobs=replace(env.episode.knobs, report_drop=0.0))
+    # From here on no report is lost.
+    own, lost = env.batch.hook_state[env._memory], f"draw2.{env.attack_team}.kit"
+    own[lost] = np.zeros_like(own[lost])
     # Nothing changed in the kit, so without a respawn no event goes out.
     env.tick()
     assert (_commander_smokes(env) == 0).all()

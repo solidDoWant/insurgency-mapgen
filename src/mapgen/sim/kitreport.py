@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.explosive_use import ALL_KINDS
@@ -52,6 +54,15 @@ def kit_stats(counts: Any, engagement: Any, armour: Any, night_vision: Any = Fal
     worn = np.broadcast_to(np.asarray(armour, np.int64), (rounds, players))
     stats[np.arange(rounds)[:, None], bots[None, :], _ARMOUR_AT + worn] = 1.0
     return stats
+
+
+def kit_stats_of(counts: Any, engagement: Any, armour: Any, night_vision: Any) -> Any:
+    """`kit_stats` for one round on the device: P x `KIT_REPORT_WIDTH`, every argument without its axis of rounds."""
+    held = counts.astype(jnp.float32)
+    guns = jax.nn.one_hot(engagement, len(ENGAGEMENT_CLASSES), dtype=jnp.float32)
+    worn = jax.nn.one_hot(armour, len(ARMOUR_CLASSES), dtype=jnp.float32)
+    room = jnp.zeros((held.shape[0], _COUNTS - held.shape[1]), jnp.float32)
+    return jnp.concatenate([held, room, guns, night_vision.astype(jnp.float32)[:, None], worn], axis=1)
 
 
 def reported_counts(stats: Any) -> np.ndarray[Any, Any]:
@@ -192,5 +203,6 @@ __all__ = [
     "KitReports",
     "kit_events",
     "kit_stats",
+    "kit_stats_of",
     "reported_counts",
 ]

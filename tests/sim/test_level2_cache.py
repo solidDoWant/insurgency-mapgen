@@ -168,7 +168,7 @@ def test_the_scripted_commander_destroys_the_cache_also_after_its_team_used_up_i
         own = env.batch.hook_state[1]
         own["count"] = np.zeros_like(own["count"])
         env.batch.state["explosive_count"] = np.zeros_like(env.batch.state["explosive_count"])
-        env._sides["attack"].status["thrown"][:] = (1 << len(REPORTED_KINDS)) - 1
+        env._set_side_state("attack", "thrown", np.full((1, PLAYERS), (1 << len(REPORTED_KINDS)) - 1))
         env._snapshot()
     commander = scripted_commander(env.sim_map, tables=env.tables)
     first = commander(env.observation())
@@ -211,7 +211,7 @@ def test_a_bot_leaves_its_shelter_for_a_new_kit_once_its_charge_went_off(lies: b
     own = env.batch.hook_state[1]
     own["count"] = np.zeros_like(own["count"])
     env.batch.state["explosive_count"] = np.zeros_like(env.batch.state["explosive_count"])
-    env._sides["attack"].status["thrown"][:] = (1 << len(REPORTED_KINDS)) - 1
+    env._set_side_state("attack", "thrown", np.full((1, PLAYERS), (1 << len(REPORTED_KINDS)) - 1))
     own["charge_state"] = np.full_like(own["charge_state"], LYING if lies else NO_CHARGE)
     env._snapshot()
     orders = scripted_commander(env.sim_map, tables=tables)(env.observation())

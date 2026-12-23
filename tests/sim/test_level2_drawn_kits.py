@@ -40,15 +40,12 @@ def _check_life(env: Level2Env) -> None:
     rows = np.take_along_axis(dealt.lives[:, players], lives[..., None], axis=2)[..., 0]
     assert (np.asarray(env.batch.state["kit_row"])[:, players] == rows).all()
     assert (np.asarray(env.observation().kit) == kit_table.kit_blocks(dealt)[rows]).all()
-    guns, armour = env._kit_classes()
-    assert (armour[:, players] == kit_table.armour_classes(dealt)[rows]).all()
-    assert (guns[:, players] == env._engagement[dealt.kit_guns[rows, 0]]).all()
-    reports = env._sides["attack"].kit_reports
-    assert reports is not None
-    sent = np.asarray(reports.kit)
-    assert (sent[..., -len(ARMOUR_CLASSES) :].argmax(axis=-1) == armour[:, players]).all()
+    guns, armour = env._engagement[dealt.kit_guns[rows, 0]], kit_table.armour_classes(dealt)[rows]
+    sent = env.side_state("attack", "kit")
+    assert (sent[..., -len(ARMOUR_CLASSES) :].argmax(axis=-1) == armour).all()
     named = sent[..., len(ALL_KINDS) : len(ALL_KINDS) + len(ENGAGEMENT_CLASSES)]
-    assert (named.sum(axis=-1) == (guns[:, players] >= 0)).all()
+    assert (named.sum(axis=-1) == (guns >= 0)).all()
+    assert (named.argmax(axis=-1) == guns)[guns >= 0].all()
 
 
 def test_the_kit_block_and_the_kit_report_follow_the_kit_of_each_life() -> None:
@@ -57,7 +54,6 @@ def test_the_kit_block_and_the_kit_report_follow_the_kit_of_each_life() -> None:
     before = np.asarray(env.batch.state["kit_row"]).copy()
     env.batch.state["respawns"] = np.asarray(env.batch.state["respawns"]) + 1
     env.batch.step()
-    env._send_kit_reports()
     assert (np.asarray(env.batch.state["kit_row"]) != before).any()
     _check_life(env)
 

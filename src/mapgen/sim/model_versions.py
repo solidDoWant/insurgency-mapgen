@@ -206,6 +206,7 @@ RULE_SOURCES: Final = {
         "level2env",
         "level2lower",
         "level2memory",
+        "level2reports",
         "ordercontract",
         "policy",
         "routes",

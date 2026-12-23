@@ -383,7 +383,7 @@ def test_an_item_that_goes_off_after_the_deadline_between_snapshots_does_not_do_
     for _ in range(round(UTILITY_DEADLINE / TICK)):
         probe.tick()
     assert (np.asarray(probe.batch.hook_state[1]["command_state"])[:, slots] == GONE_OFF).all()
-    since = probe._sides["attack"].status["utility_since"]
+    since = probe.side_state("attack", "utility_since")
     took = np.asarray(probe.batch.hook_state[1]["blast_tick"])[:, slots] - since
     # The deadline is a starting value; setting it to the latest landing tick, or one tick less, tests the boundary.
     deadline = int(took.max()) - ticks_short
@@ -393,7 +393,7 @@ def test_an_item_that_goes_off_after_the_deadline_between_snapshots_does_not_do_
     for _ in range(int(took.max())):
         env.batch.step()
     env._snapshot()
-    status = env._sides["attack"].snapshots[-1][1][level2env.REPORT_FIELDS.index("utility_status")]
+    status = env.side_state("attack", "utility_status")
     expected = np.where(took <= deadline, UTILITY_STATUS_DONE, UTILITY_STATUS_FAILED)
     assert status.tolist() == expected.tolist()
     assert (status == UTILITY_STATUS_FAILED).any() == bool(ticks_short)

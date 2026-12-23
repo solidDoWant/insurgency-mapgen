@@ -634,7 +634,9 @@ def test_the_armour_draw_follows_the_seed_and_the_switch() -> None:
     assert first.tobytes() == again.tobytes()
     off = Level2Env(_sim(), replace(CONFIG, rounds=12, attackers=6, defenders=6), 5)
     assert off.armour_class is None
-    assert off._kit_classes()[1].tolist() == [0] * len(off.weapons)
+    assert not np.asarray(off.batch.hook_state[off._memory]["kit.armour"]).any()
+    worn = np.asarray(_armour_env(5).batch.hook_state[off._memory]["kit.armour"])
+    assert (worn == first).all()
 
 
 def test_the_armour_the_engagement_plays_follows_the_drawn_class() -> None:
