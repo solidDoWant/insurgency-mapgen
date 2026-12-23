@@ -189,6 +189,7 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
                 "start_log_std": _log_std(state.params),
             }
             warmed = warm_pending_critic(env, state, key)
+            _free_programs()  # each part of a hand-over compiles its own: all of them held at once are too many
             record |= {
                 "warm_history": env.warm_history,
                 "critic_moved": _critic_moved(state.params, warmed.params),
@@ -196,8 +197,10 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
                 "actor_after_warm_up": _actor(env, warmed.params),
                 "after_warm_up": _actor_outputs(env, warmed.params, obs),
             }
+            _free_programs()
             stepped = env.step(warmed, 0)
             record["after_step"] = _actor_outputs(env, stepped.params, obs)
+        _free_programs()
         _leave_out_the_scripted_bots(env, stepped.params)
         record["exam"] = env.exam(stepped)
         record["saved"] = saved = env.save(stepped)
