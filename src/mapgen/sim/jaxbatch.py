@@ -3637,7 +3637,8 @@ class JaxCheckpointRules:
         # Padded places lie past each stage's count and are never read.
         self._places, self._sizes = jnp.asarray(batch.padded(table, 0, (2,))), jnp.asarray(sizes)
         self._spawn_points = jnp.asarray(batch.padded(points, 0.0, (2,)))
-        self._set_turns(order, attacks, width)
+        # Padded as `_places` is, or games on maps with more or fewer places can't be stepped together.
+        self._set_turns(order, attacks, batch.size(width))
         batch.state["last_point"] = batch.last_point.copy()
 
     def _set_turns(self, order: TurnList, attacks: Any, width: int) -> None:
