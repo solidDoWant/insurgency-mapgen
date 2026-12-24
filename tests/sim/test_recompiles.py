@@ -49,7 +49,8 @@ def _obs() -> CommanderObs:
 def test_each_scripted_commander_compiles_once_for_tables_of_one_shape() -> None:
     sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
     obs = _obs()
-    obs = obs._replace(key=jnp.asarray(np.zeros((2, 2), np.uint32)))
+    keys = jnp.asarray(np.zeros((2, 2), np.uint32))
+    obs = obs._replace(key=keys, round_key=keys)
     scripted_commander(sim, tables=_tables(2))(obs)
     drain_compiles()
     scripted_commander(sim, tables=_tables(2))(obs)

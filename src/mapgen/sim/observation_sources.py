@@ -328,6 +328,7 @@ LEVEL2: Final[dict[str, Source]] = {
     "knobs": OWN,
     "settings": K,
     "key": H,
+    "round_key": H,
     # The kit block of each of the commander's own bots, from `weapon_stats.played_kit_vectors`.
     "kit": OWN,
     # What each bot calls out of its goal and its utility order, delayed and lost like the other reports.

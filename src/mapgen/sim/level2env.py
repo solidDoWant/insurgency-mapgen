@@ -819,6 +819,8 @@ class CommanderObs(NamedTuple):
     known_enemy_reporter: Any = None
     known_enemy_position: Any = None
     known_enemy_age: Any = None
+    # R: one random key per round, the same in all its decisions: for a choice that lasts longer than one of them.
+    round_key: Any = None
 
 
 class CommanderOwn(NamedTuple):
@@ -876,6 +878,7 @@ class CommanderKnowledge(NamedTuple):
     team: CommanderChannels
     map: CommanderMap
     key: Any
+    round_key: Any
 
 
 def observe(knowledge: CommanderKnowledge) -> CommanderObs:
@@ -896,6 +899,7 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         knobs=own.knobs,
         settings=known.settings,
         key=knowledge.key,
+        round_key=knowledge.round_key,
         sound_place=team.sound_place,
         sound_amount=team.sound_amount,
         kit=own.kit,
@@ -919,7 +923,8 @@ CommanderPolicy = Callable[[CommanderObs], Orders]
 
 @functools.partial(jax.jit, static_argnames=("params",))
 def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedParams) -> Orders:
-    """The orders of `scripted_commander`: one compiled program for every map, as the tables are an argument."""
+    """The orders of `scripted_commander`: one compiled program for every map, as the tables are an argument. A group
+    keeps the route it draws for the whole stage: a new route is a new order, and its bots walk to the start of it."""
     group_size = max(params.group_size, 1)
     names = {name: i for i, name in enumerate(KNOB_NAMES)}
 
@@ -954,7 +959,7 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
         )
 
     players = obs.alive.shape[1]
-    orders = jax.vmap(lambda k, s, kn: one(k, s, kn, players))(obs.key, obs.stage, obs.knobs)
+    orders = jax.vmap(lambda k, s, kn: one(k, s, kn, players))(obs.round_key, obs.stage, obs.knobs)
     return orders if tables.cache_reach is None else _with_cache_throws(tables, obs, orders)
 
 
@@ -1908,6 +1913,7 @@ class Level2Env:
                     cache_health=jnp.where(jnp.asarray(self._is_cache[stage]), CACHE_HEALTH, 0.0).astype(jnp.float32),
                 ),
                 key=keys,
+                round_key=self._keys,
             )
         )
 

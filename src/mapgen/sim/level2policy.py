@@ -265,8 +265,8 @@ def _sound_tokens(obs: CommanderObs) -> Any:
     return jnp.where(heard, row, 0.0).astype(jnp.float32)
 
 
-# The field of `CommanderObs` that the network does not read: the random key.
-HOST_FIELDS: Final = ("key",)
+# The fields of `CommanderObs` that the network does not read: the random keys.
+HOST_FIELDS: Final = ("key", "round_key")
 
 
 def _to_cache(obs: CommanderObs) -> Any:
