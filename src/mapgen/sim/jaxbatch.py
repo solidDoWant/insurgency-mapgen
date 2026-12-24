@@ -91,6 +91,7 @@ from mapgen.sim import (
     jaxsuppression,
     level0recoil,
     roundfield,
+    soundevents,
     speedfactors,
     stepperception,
     turning,
@@ -6135,6 +6136,9 @@ class JaxPolicies:
         if self.footsteps:
             own[f"{_STEPS}left"] = np.zeros((rounds, agents), dtype=np.float32)
             own[f"{_STEPS}airborne"] = np.zeros((rounds, agents), dtype=bool)
+            own[f"{_STEPS}walked"] = np.zeros((rounds, agents), dtype=bool)
+            for name, value in soundevents.STATES.items():
+                own[f"{_STEPS}was.{name}"] = np.full((rounds, agents), value, dtype=np.float32)
             for team, players in self._players.items():
                 for name, value in stepperception.empty_buffers(len(players), agents)._asdict().items():
                     own[f"{_STEPS}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
@@ -6162,7 +6166,15 @@ class JaxPolicies:
         # A step in the same tick drowns the landing. The sounds of a jump have the level of a ladder step.
         jumps = walks & ~made & (jump > 0.0)
         made, volume, quiet = made | jumps, jnp.where(jumps, jump, volume), climbing | jumps
-        out: State = {f"{_STEPS}left": left, f"{_STEPS}airborne": airborne}
+        # Every sound as a share of a step's gain; of two in a tick the louder one is heard.
+        volume = volume * jnp.where(quiet, 10.0 ** ((stepperception.LADDER_DB - stepperception.STEP_DB) / 20.0), 1.0)
+        event, was = soundevents.made(
+            core, {name: own[f"{_STEPS}was.{name}"] for name in soundevents.STATES}, walks & own[f"{_STEPS}walked"]
+        )
+        volume = jnp.maximum(jnp.where(made, volume, 0.0), event)
+        made = made | (event > 0.0)
+        out: State = {f"{_STEPS}left": left, f"{_STEPS}airborne": airborne, f"{_STEPS}walked": walks}
+        out.update({f"{_STEPS}was.{name}": value for name, value in was.items()})
         for team, players in self._players.items():
             p = jnp.asarray(players)
             heard = stepperception.hear_steps(
@@ -6171,7 +6183,7 @@ class JaxPolicies:
                 ),
                 made=made,
                 volume=volume,
-                climbing=quiet,
+                climbing=still,
                 now=now,
                 players=p,
                 positions=positions,

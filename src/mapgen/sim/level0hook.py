@@ -1121,6 +1121,10 @@ class Level0Hook:
         if self.jumping:
             one_round = with_jump(one_round)
         batch.state.update(self._sights_state(batch.alive.shape))
+        # What others hear of the motor (`mapgen.sim.soundevents`): how far each leans, and when its slide began.
+        batch.state["slid_at"] = np.full(batch.alive.shape, -1.0, np.float32)
+        if self.switches.lean:
+            batch.state["lean"] = np.zeros(batch.alive.shape, np.float32)
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
         motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
@@ -1554,6 +1558,8 @@ class Level0Hook:
             "shot_error": core["shot_error"].at[p].set(self._shot_error(moved, intents, count)),
             "crouched": core["crouched"].at[p].set(crouched & live),
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
+            "slid_at": core["slid_at"].at[p].set(jnp.where(live, jnp.nan_to_num(moved.slide_since, nan=-1.0), -1.0)),
+            **({"lean": core["lean"].at[p].set(jnp.where(live, moved.lean, 0.0))} if self.switches.lean else {}),
             **({"airborne": core["airborne"].at[p].set(fall_speed != 0.0)} if self.jumping else {}),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
             "slowed": core["slowed"]
