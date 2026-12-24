@@ -113,6 +113,7 @@
   "tests/sim/test_directhit.py": 29.08,
   "tests/sim/test_door_walk.py": 240.05,
   "tests/sim/test_doors.py": 2.35,
+  "tests/sim/test_draw_shares.py": 7.09,
   "tests/sim/test_drawtime.py": 46.76,
   "tests/sim/test_drop_link_floor.py": 1.11,
   "tests/sim/test_drop_slots.py": 7.22,
