@@ -3,6 +3,9 @@ once (`mapgen.sim.jaxstock`, ``IDLE_KILL``)."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -16,14 +19,16 @@ from tests.sim.test_jax_stock import QUIET, _Bots, _hold_map, _slot
 
 # The attacker of `_Bots` stands in area 6, which no other area sees with `apart=6`.
 LONG = 61.0
+GOLDEN = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
 
 
 def _idle(bots: _Bots, since: float) -> None:
     bots.state = bots.state._replace(idle_since=jnp.full(3, since, jnp.float32))
 
 
-def test_the_game_reads_60_seconds() -> None:
-    assert jaxstock.IDLE_KILL == 60.0
+def test_the_idle_time_is_the_one_read_from_the_game() -> None:
+    reads = {r["name"]: r["expected"] for r in json.loads(GOLDEN.read_text())["static_reads"]}
+    assert reads["bot.idle_suicide"]["seconds"] == jaxstock.IDLE_KILL
 
 
 def test_a_bot_that_stands_60_seconds_where_no_enemy_can_see_it_dies() -> None:

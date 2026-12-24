@@ -1121,9 +1121,9 @@ rows:
     source: engine
     value: "Static read of the server library (sha256 5d7fa541). `CINSBotMainAction::Update` (0x743aa0): the bot is idle (`CINSNextBot::IsIdle`, 0x738230) for more than 60 s, has a last known area, and no living enemy's last known area potentially sees it (`CNavArea::IsPotentiallyVisibleToTeam`, 0x4af7c0); then `CommitSuicide` and the flag that lets it spawn at once (`CINSRules::CheckInstantRespawn`, 0x68d3f0, while the round runs). `CINSNextBot::UpdateIdleStatus` (0x738130) starts the idle time again while the bot is dead, moves, fires, reloads or is marked as on guard or arrived (set by the guard, patrol, capture and escort actions, cleared at their end), and each attack, fight, investigation, pursuit, retreat and reload starts it again. The stock policy of the defenders, the only side of the game's bots, has the clock: a guard, a holder or a bot that retakes the point at its place is marked. What the simulator sees stands for the game's potentially visible areas. The bot dies in the next tick and the checkpoint rules bring it back in the one after. The limit of spawns is not read: it is not reached in checkpoint. Learned and scripted bots never die so."
     implemented_at: [mapgen.sim.jaxstock.IDLE_KILL]
-    engine_check: tests/sim/test_idle_suicide.py::test_the_stock_bot_dies_and_is_back_at_its_spawn_at_once
+    engine_check: tests/sim/test_idle_suicide.py::test_the_idle_time_is_the_one_read_from_the_game
     parity_case: none
-    used_by: [level1, level2]
+    used_by: [level2]
     owner: "#5177"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.

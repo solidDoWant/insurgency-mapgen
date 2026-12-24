@@ -6032,6 +6032,15 @@
       "note": "The beam in the user's own picture: the defaults of r_flashlightfov, r_flashlightfar and r_flashlightlinear. In the picture of another player: the units the client follows the beam and the radius of the light where it ends."
     },
     {
+      "name": "bot.idle_suicide",
+      "expected": {
+        "seconds": 60.0
+      },
+      "source": "server_library",
+      "key": "CINSBotMainAction::Update",
+      "note": "Seconds of idle time after which a bot of the game that no living enemy can potentially see kills itself and may spawn at once (0x743aa0)."
+    },
+    {
       "name": "stock_bot.chase",
       "expected": {
         "seconds": 5.0
