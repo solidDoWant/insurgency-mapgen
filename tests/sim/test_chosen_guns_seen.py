@@ -31,7 +31,7 @@ def _placed(*upgrades: str) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]
     lives = np.zeros((ROUNDS, AGENTS, kit_table.LIVES), np.int32)
     first = kit_table.padded(kit_table.table(pool, [_kit()], lives, np.zeros((ROUNDS, AGENTS), np.int32)), pellets)
     wardrobe = kit_table.Wardrobe(pool, first, room=4)
-    kits = JaxKits(wardrobe.table, changes=True)
+    kits = JaxKits(wardrobe.table, changes=True, armour_classes=kit_table.armour_classes(wardrobe.table))
     fight = JaxEngagement(["rifle"] * AGENTS, kit_table=wardrobe.table)
     sim_map = corridor_map(sight=4)
     agents = [AgentSpec(ATTACK, ((6,),)), AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((10,),))]
