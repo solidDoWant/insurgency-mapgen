@@ -37,6 +37,7 @@ OTHER_CVARS = {
     "played, and no input yet: these get their rows before any training": (
         *server_settings.MOTION_FIELDS,
         *server_settings.DAMAGE_FIELDS,
+        *server_settings._HANDLING,
     ),
     "the lives of a plugin's pool": tuple(f"{server_settings._LIVES}{n:02d}" for n in range(1, 21)),
     "the name of the theater, whose items have inputs of their own": (server_settings._THEATER,),
