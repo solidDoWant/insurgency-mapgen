@@ -241,7 +241,8 @@ def test_the_exam_reports_each_sides_win_share_per_region_and_goal_pair() -> Non
         goals = pair.split(" vs ")
         assert sorted(cell) == sorted([*goals, "draw", "rounds"])
         assert cell["rounds"] == 12
-        assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 1e-9
+        # The report has six digits of each share.
+        assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 2e-6
 
 
 def test_the_setup_balance_simulates_each_setup_once_and_credits_the_goal_that_won(
