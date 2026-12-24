@@ -2644,6 +2644,8 @@ class Trainer:
     def run(self, stop_after_steps: int | None = None) -> int:
         """Train to `config.steps`, or stop with a checkpoint after `stop_after_steps` steps. Return the step."""
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        # First: a new run is told from an old one by its files, and a refused resume changes none of them.
+        self._write_run_info()
         existing = self.checkpoints()
         if existing:
             state = self._load(existing[-1])
@@ -2653,7 +2655,6 @@ class Trainer:
             (self.run_dir / METRICS_NAME).write_text("", encoding="utf-8")
             exams = []
             self._checkpoint(state, exams)
-        self._write_run_info()
         base = jax.random.key(self.config.seed + 1)
         done = episodes = 0
         started = time.monotonic()
