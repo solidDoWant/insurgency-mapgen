@@ -5,14 +5,14 @@ reached the commander after `t_d`: the bot paid a life and the commander still l
 reports both death counts and the chance of an objective within `OBJECTIVE_WINDOW` seconds after each, with a
 seeded percentile bootstrap interval. It is a diagnostic: no rule reads it and no reward pays for it.
 
-The log reads the environment once for each commander step, so a death is dated to the end of the step it fell in
-(one `COMMANDER_STEP`). A death with no objective in the following window and a round that ended before the window
-closed is censored: it is counted apart and left out of the chance.
+The log has one entry for each commander step, so a death is dated to the end of the step it fell in
+(one `COMMANDER_STEP`), and of a bot's sightings in a step the last one is kept: no earlier one says more. A death
+with no objective in the following window and a round that ended before the window closed is censored: it is counted
+apart and left out of the chance.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
@@ -22,8 +22,6 @@ from mapgen.sim.constants import TICK
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from mapgen.sim.level2env import Level2Env
 
 # Seconds before a death in which a sighting of the dead bot counts.
 SIGHT_WINDOW: Final = 3.0
@@ -47,42 +45,39 @@ class _Round:
 
 @dataclass
 class DeathLog:
-    """The attackers' deaths, sighting events and objective times of the rounds played through `observe`."""
+    """The attackers' deaths, sighting events and objective times of the rounds of the plays given to `add_play`."""
 
     rounds: list[_Round] = field(default_factory=list)
-    _seen: list[float] = field(default_factory=list)
 
     def start_cell(self, rounds: int) -> list[int]:
         """Open `rounds` new rounds; the indices of those rounds in this log."""
         first = len(self.rounds)
         self.rounds.extend(_Round() for _ in range(rounds))
-        self._seen.extend([-math.inf] * rounds)
         return list(range(first, first + rounds))
 
     def extend(self, other: DeathLog) -> None:
         """Append the rounds of `other` (the log of a cell played elsewhere) after this log's."""
         self.rounds.extend(other.rounds)
-        self._seen.extend(other._seen)
 
-    def observe(
-        self, env: Level2Env, indices: Sequence[int], died: np.ndarray[Any, Any], stages_before: np.ndarray[Any, Any]
+    def add_play(  # noqa: PLR0917 - the arrays of a play, by round and second
+        self,
+        indices: Sequence[int],
+        ends: Sequence[float],
+        delay: float,
+        died: np.ndarray[Any, Any],
+        objectives: np.ndarray[Any, Any],
+        sent: np.ndarray[Any, Any],
     ) -> None:
-        """Take what the last step did. `died` is R x A (`MemberCredit.lost`) and `stages_before` the stages taken
-        (R) before the step; `indices` maps the environment's rounds to the log's."""
-        sent = env.sighting_ticks("attack")
-        delay = env.episode.knobs.report_delay
-        players = env._players("attack")
-        done = np.asarray(env.batch.state["stages_done"])
+        """Take a play into the rounds `indices`. `ends` are the times (s) at the end of each second of it, and the
+        arrays have the rounds first, then the seconds: `died` how often each own bot died, `objectives` how many
+        fell, `sent` the last tick in which each own bot sent a sighting that was not lost (negative: none). `delay`
+        is the commander's report delay."""
         for r, index in enumerate(indices):
             log = self.rounds[index]
-            for tick, reporter in sent[r]:
-                if tick * TICK > self._seen[index] + _EPS:
-                    log.events.append((reporter, tick * TICK, delay))
-            self._seen[index] = env.time
-            log.deaths += [(p, env.time) for p, agent in enumerate(players) if died[r, agent] > 0]
-            if done[r] > stages_before[r]:
-                log.objectives.append(env.time)
-            log.end = env.time
+            log.events += [(int(bot), sent[r, s, bot] * TICK, delay) for s, bot in np.argwhere(sent[r] >= 0)]
+            log.deaths += [(int(bot), ends[s]) for s, bot in np.argwhere(died[r] > 0)]
+            log.objectives += [end for end, fell in zip(ends, objectives[r], strict=True) if fell]
+            log.end = ends[-1]
 
     def classify(self) -> dict[str, Any]:
         """Both death counts and the chance of an objective within the window after each, with intervals."""

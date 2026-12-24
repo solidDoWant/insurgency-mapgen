@@ -22,15 +22,26 @@ from mapgen.sim import (
     level1loop,
     level1trainer,
     level2commanders,
+    level2exam,
     level2stage,
 )
-from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL1_EXAM, LEVEL2, LEVEL2_LEARNED, LEVEL2_SCRIPTED
+from mapgen.sim.hostparts import (
+    HOST_PARTS,
+    LEVEL1,
+    LEVEL1_EXAM,
+    LEVEL2,
+    LEVEL2_EXAM,
+    LEVEL2_EXAM_LEARNED,
+    LEVEL2_LEARNED,
+    LEVEL2_SCRIPTED,
+)
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import sample_episode
 from mapgen.sim.level1observations import Counts
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig
+from mapgen.sim.level2deaths import DeathLog
 from mapgen.sim.trainer import TrainConfig, read_config
 from tests.conftest import release_compiled_loops
 from tests.sim.host_transfers import READ, UPLOAD, transfers
@@ -155,21 +166,19 @@ def _level1_exam(_root: Path) -> Seen:
     )
 
 
-def _level2_run(config: TrainConfig, root: Path, index: int, *, whole: bool = False) -> Seen:
+def _level2_run(config: TrainConfig, root: Path, index: int) -> Seen:
     stage = level2stage.Level2Environment(config, root / "run", index)
     start = stage.start(None)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level2stage, "MID_SHARE", 0.0)  # every play is a fresh round
         # A rollout that is one call is watched from the call on, and its advantages are worked out inside.
-        play = (level2commanders, "_play_compiled") if whole else (level2stage, "_play")
-        ends = (level2stage, "_once_per_play") if whole else (level2stage, "advantages")
         return _watched(
             lambda: stage.step(start, 0),
-            [play, (level2stage, "_one_batch")],
+            [(level2commanders, "_play_compiled"), (level2stage, "_one_batch")],
             # Plays that go side by side take turns: the next one is built while the one before it is watched. A play
             # starts by looking up its maps, and is watched again from its first decision.
             [
-                ends,
+                (level2stage, "_once_per_play"),
                 (level2stage.Level2Environment, "_training_log"),
                 (level2stage.Level2Environment, "_log"),
                 (level2stage.Level2Environment, "maps"),
@@ -185,7 +194,7 @@ def _level2(root: Path, *, kit_choice: bool = True) -> Seen:
     if not kit_choice:
         update["level2"] = {**config.level2, "choose_kits": False}
     last = len(level2stage.LEVEL2) - 1
-    return _level2_run(config.model_copy(update=update), root, last, whole=True)
+    return _level2_run(config.model_copy(update=update), root, last)
 
 
 def _level2_scripted(root: Path) -> Seen:
@@ -193,11 +202,58 @@ def _level2_scripted(root: Path) -> Seen:
     return _level2(root, kit_choice=False)
 
 
-def _level2_learned(root: Path) -> Seen:
+def _small_level2(root: Path, *, learned: bool) -> TrainConfig:
+    """The shipped configuration with few bots, over untrained checkpoints or over the scripted skills."""
+    small = _config(root).model_dump(include=SMALL)
+    config = read_config(TRAINER / "level2.yaml").model_copy(update={**small, "level2_seconds": 4.0})
+    if not learned:
+        return config
     level0 = level0_checkpoint(root)
-    lower = {"level1": _named(level1_checkpoint(root, level0=level0)), "level0": _named(level0)}
-    config = _config(root, level2={**lower, "choose_kits": False}).model_copy(update={"level2_seconds": 4.0})
-    return _level2_run(config, root, 0)
+    level1 = level1_checkpoint(root, level0=level0, sights=True, player_slots=8)
+    # No commander chooses kits over learned lower levels yet.
+    lower = {"level1": _named(level1), "level0": _named(level0), "choose_kits": False}
+    return config.model_copy(update={"level2": {**config.level2, **lower}, "rollout_episodes": 2})
+
+
+def _last_stage(patch: pytest.MonkeyPatch, *, learned: bool) -> int:
+    """The last stage of level 2. The stages of level 1 have every throw but C4, so over a learned one it has none."""
+    *earlier, last = level2stage.LEVEL2_STAGES
+    if learned:
+        features = replace(last.features, explosives=replace(last.features.explosives, c4=False))
+        patch.setattr(level2stage, "LEVEL2_STAGES", (*earlier, replace(last, features=features)))
+    return len(earlier)
+
+
+def _level2_learned(root: Path) -> Seen:
+    with pytest.MonkeyPatch.context() as patch:
+        last = _last_stage(patch, learned=True)
+        return _level2_run(_small_level2(root, learned=True), root, last)
+
+
+def _level2_exam(root: Path, *, learned: bool = False) -> Seen:
+    """A cell of the attackers' exam, by an untrained commander that chooses its kits, and one of the defenders'."""
+    config = _small_level2(root, learned=learned)
+    with pytest.MonkeyPatch.context() as patch:
+        stage = level2stage.Level2Environment(config, root / "run", _last_stage(patch, learned=learned))
+    state, sim = stage.start(None), next(iter(stage.maps()[1].values()))
+    given = replace(stage._exam_config(stage.env.defenders), rounds=2, time_limit=4.0)
+    policy = level2stage._ExamCommanders("learned", stage.env, stage.net, jax.device_get(state.params), 4.0)(sim)
+    attackers = level2stage._ExamCommanders("scripted_attack", stage.env)(sim)
+    # Over learned lower levels no commander chooses kits, so there is no cell for them.
+    prefix = "cross/" if learned else level2exam.KITS_PREFIX
+    name = next(n for n in level2exam.cells(given) if n.startswith(prefix))
+    config, cell = level2exam.cell_config(given, name), level2exam.cells(given)[name]
+
+    def both() -> None:
+        level2exam.play_cell(sim, config, policy, cell, 1, deaths=DeathLog())
+        level2exam.play_defend_cell(sim, config, policy, attackers, cell, 1)
+
+    # What the report counts is read from the log of the play, once, after it.
+    return _watched(both, [(level2commanders, "_play_compiled")], [(level2commanders.Whole, "read_back")])
+
+
+def _level2_exam_learned(root: Path) -> Seen:
+    return _level2_exam(root, learned=True)
 
 
 PLAYS = {
@@ -206,6 +262,8 @@ PLAYS = {
     LEVEL2: _level2,
     LEVEL2_SCRIPTED: _level2_scripted,
     LEVEL2_LEARNED: _level2_learned,
+    LEVEL2_EXAM: _level2_exam,
+    LEVEL2_EXAM_LEARNED: _level2_exam_learned,
 }
 _done: dict[str, Seen] = {}
 

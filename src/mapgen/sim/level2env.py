@@ -45,7 +45,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import breakage, habits, kit_device, kit_draw, kit_table, kit_values, level2lower, weapon_stats
+from mapgen.sim import (
+    breakage,
+    habits,
+    kit_device,
+    kit_draw,
+    kit_table,
+    kit_values,
+    level2held,
+    level2lower,
+    weapon_stats,
+)
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import (
     THROWN_KINDS,
@@ -60,7 +70,7 @@ from mapgen.sim.cacheattack import (
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import ExplosiveFeatures
+from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
@@ -149,7 +159,6 @@ from mapgen.sim.level1env import (
     learned_hook,
     left_to_level0,
 )
-from mapgen.sim.level1order import NO_ORDER, GoalOrder
 from mapgen.sim.level2memory import MEMBER_SCORES, SCORE_READ, Commanded, Level2Memory, score_reward
 from mapgen.sim.level2orders import CONTRACT_FIELDS, Orders, OrderTables, no_orders, order_fields, ordered_of
 from mapgen.sim.level2reports import CHARGE_LIES, KitClasses, ticks_back
@@ -605,9 +614,6 @@ def watch_points(orders: Orders, where: AreaCenters, team: Orders | None = None)
     has_watch = jnp.where(use_group, named.any(axis=1), area_known)
     point = jnp.where(use_group[:, None], by_group, by_area)
     return jnp.where(has_watch[:, None], point, 0.0).astype(jnp.float32), has_watch
-
-
-_watched = jax.jit(jax.vmap(watch_points, in_axes=(0, None, 0)))
 
 
 def contract_goals_of(  # noqa: PLR0917
@@ -1091,8 +1097,6 @@ class _SideState:
     players: np.ndarray[Any, Any]
     commanded: bool
     next_replan: float = 0.0
-    # The order each bot holds at a learned level 1, without its throw; None before the first, and with scripted skills.
-    level1_orders: list[list[GoalOrder]] | None = None
 
 
 @dataclass
@@ -1106,6 +1110,8 @@ class _MapTables:
     walk_seconds: dict[int, np.ndarray[Any, Any]]
     # What the environments' orders read of the map, by the areas that a walk goes to and those a grenade can go to.
     orders: dict[Any, OrderTables] = field(default_factory=dict)
+    # What a learned level 1 reads of the routes to the areas that an order can name.
+    routes: dict[Any, level2held.RouteTables] = field(default_factory=dict)
     # The throw and blast tables, built when a stage with explosives first asks for them.
     explosives: ExplosiveTables | None = None
 
@@ -1295,6 +1301,11 @@ class Level2Env:
         else:
             self.level1 = self._level1(agents, teams, first_round, explosive_tables, hull_field)
             self.policies, self.batch = self.level1.policies, self.level1.batch
+            if not self.level1.config.contract:
+                raise Level2EnvError("the learned level 1 takes no orders from above: it lacks the contract switch")
+            for team in self._commanded_teams():
+                count = int((self.batch.team == team).sum())
+                self.level1.remembers |= level2held.no_holding(team, config.rounds, count, self.route_tables())
 
     def _scripted_batch(
         self,
@@ -1422,16 +1433,6 @@ class Level2Env:
         """Entry `name` of what level 2 keeps of `side` on the device (``side.TEAM.*``, `mapgen.sim.level2reports`),
         for reading only."""
         return peek(self.batch.hook_state[self._memory], f"side.{self._sides[side].team}.{name}")
-
-    def sighting_ticks(self, side: Side) -> list[list[tuple[int, int]]]:
-        """For each round the ticks of the last second in which a bot of `side` sent a sighting that was not lost, each
-        with the index of the bot among its side's players, oldest first."""
-        sent = peek(self.batch.hook_state[self._memory], f"report.{self._sides[side].team}.event_tick")
-        now, found = self.batch.tick, [[] for _ in sent]
-        for tick in range(max(now - round(1.0 / TICK) + 1, 0), now + 1):
-            for r, bot in np.argwhere(sent[:, tick % sent.shape[1]] == tick):
-                found[r].append((tick, int(bot)))
-        return found
 
     def _set_side_state(self, side: Side, name: str, value: Any) -> None:
         entry, own = f"side.{self._sides[side].team}.{name}", self.batch.hook_state[self._memory]
@@ -1999,45 +2000,55 @@ class Level2Env:
         yield self.batch.tick
 
     def _start_due_orders(self, level1: Level1Env, side: _SideState) -> None:
-        """Hand level 1 the orders of `side` whose start time has come, by the rule of the scripted skills
-        (`_commanded_attack`): until then a bot goes on with the order it had, and a throw is ordered once."""
-        count = len(self._order_names)
-        keys = [f"state.{side.team}.{k}" for k in range(2 * count + 3)]
-        own = self._order_state()
-        held = [np.asarray(own[key]) for key in keys]
-        orders, playing = Orders(*held[:count]), Orders(*held[count + 2 : -1])
-        depart, given_stage, playing_stage = held[count], held[count + 1], held[-1]
-        due = self.time >= depart - SLACK
-        playing = Orders(*(np.where(due, new, old) for new, old in zip(orders, playing, strict=True)))
-        stage = np.where(due, given_stage, playing_stage)
-        own.update(zip(keys[count + 2 :], (*playing, stage), strict=True))
-        alive = np.asarray(self.batch.state["alive"])[:, side.players] & ~np.asarray(self.batch.round_over)[:, None]
-        thrown = due & alive & (orders.utility > UTILITY_NONE) & (orders.utility_area >= 0)
-        watch, has_watch = _watched(playing, self._centers, orders)
-        # The waypoints of each bot's route; none for the shortest path.
-        waypoints, lengths = np.asarray(self.tables.waypoints), np.asarray(self.tables.lengths)
-        picked = np.clip(playing.route, 0, waypoints.shape[1] - 1)
-        routed = (playing.route >= 0) & (playing.route < waypoints.shape[1]) & (lengths[stage, picked] > 0)
-        rows = level2lower.goal_orders(
-            kind=playing.goal_kind,
-            area=playing.area,
-            urgency=playing.urgency,
-            routes=np.where(routed[..., None], waypoints[stage, picked], -1),
-            watch=np.asarray(watch),
-            has_watch=np.asarray(has_watch),
-            throw=np.where(thrown, orders.utility, UTILITY_NONE),
-            throw_area=orders.utility_area,
-            known=self._walkable,
+        """Hand level 1 the orders of `side` whose start time has come (`mapgen.sim.level2held.start_due`)."""
+        level1._utility_given = True  # so it follows the throws that these orders ask for
+        batch, own = self.batch, self._order_state()
+        state = {name: v for name, v in device_tree(own).items() if name.startswith(f"state.{side.team}.")}
+        core = {name: v for name, v in device_tree(batch.state).items() if name in level2held.CORE_KEYS}
+        at = self.charge_hook
+        charge = None if at is None else device_tree(batch.hook_state[at])["charge_order"]
+        changes, level1.remembers, charge = level2held.start_due_now(
+            level2held.Starts(side.team, tuple(int(p) for p in side.players)),
+            self.route_tables(),
+            self._centers,
+            state,
+            level1.remembers,
+            core,
+            charge,
+            batch.tick,
         )
-        # Only what is new goes down, so a bot keeps the route and the clock of an order it already has.
-        before = side.level1_orders or [[NO_ORDER] * len(side.players) for _ in rows]
-        fresh = [[a if a != b else None for a, b in zip(*pair, strict=True)] for pair in zip(rows, before, strict=True)]
-        if any(one is not None for row in fresh for one in row):
-            level1.set_order(fresh, side.team)
-        side.level1_orders = [[replace(o, utility_kind=None, utility_area=-1) for o in row] for row in rows]
-        k, where = self._order_names.index("utility"), self._order_names.index("utility_area")
-        own[keys[k]] = np.where(thrown, UTILITY_NONE, orders.utility).astype(np.int32)
-        own[keys[where]] = np.where(thrown, -1, orders.utility_area).astype(np.int32)
+        own.update(changes)
+        if at is not None:
+            batch.hook_state[at]["charge_order"] = charge
+
+    @functools.cached_property
+    def charge_hook(self) -> int | None:
+        """Which hook takes the area of each bot's charge order (``charge_order``); None without charges."""
+        if not self.explosives.c4:
+            return None
+        found = (i for i, own in enumerate(self.batch.hook_state) if "charge_order" in own)
+        return next(found, None)
+
+    def route_tables(self) -> level2held.RouteTables:
+        """What a learned level 1 reads of the routes to the areas that an order can name."""
+        level1 = self.level1
+        assert level1 is not None
+        on = tuple(bool(k) for k in level1.explosives.enabled())
+        key = tuple(sorted(self._goals)), on
+        found = self._shared.routes.get(key)
+        if found is None:
+            assert level1._areas is not None
+            found = level2held.route_tables(
+                level1._nav_graph,
+                level1._areas.ids,
+                self.batch.geometry.ids,
+                key[0],
+                self.tables.waypoints,
+                self.tables.lengths,
+                np.pad(on, (0, len(ALL_KINDS) - len(on))),
+            )
+            self._shared.routes[key] = found
+        return found
 
     def _stage_began(self) -> np.ndarray[Any, Any]:
         """The game second at which each round's stage began."""

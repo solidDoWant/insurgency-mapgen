@@ -557,28 +557,6 @@ def greedy(logits: tuple[Any, ...]) -> Any:
     return jnp.stack([jnp.argmax(h, axis=-1) for h in logits], axis=-1)
 
 
-def advantages(
-    rewards: np.ndarray[Any, Any],
-    values: np.ndarray[Any, Any],
-    last: np.ndarray[Any, Any],
-    discount: np.ndarray[Any, Any],
-    lam: float,
-) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """Generalised advantage estimation over decisions. `rewards` and `values` are T x R x P, `last` is the value
-    after the final decision (R x P, 0 where the round ended) and `discount` is the per-decision discount T x R."""
-    steps = rewards.shape[0]
-    adv = np.zeros_like(rewards)
-    carry = np.zeros_like(last)
-    after = last
-    for t in range(steps - 1, -1, -1):
-        g = discount[t][:, None]
-        delta = rewards[t] + g * after - values[t]
-        carry = delta + g * lam * carry
-        adv[t] = carry
-        after = values[t]
-    return adv, adv + values
-
-
 def ppo_loss(
     net: Net,
     params: Any,
@@ -643,7 +621,6 @@ __all__ = [
     "Inputs",
     "Masks",
     "Net",
-    "advantages",
     "decode_orders",
     "encode_orders",
     "entropy",

@@ -24,14 +24,16 @@ import functools
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from dataclasses import field as entry
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from flax.errors import FlaxError
 
-from mapgen.sim import kit_device, level2kits
+from mapgen.sim import kit_device, level1loop, level2held, level2kits, level2lower
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import CACHE_HEALTH, DeviceState, FramesTogether, device_tree
 from mapgen.sim.jaxkits import CHOSEN, ENTRIES, where
@@ -51,9 +53,11 @@ from mapgen.sim.policy import DECISION_STEP
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import State
+    from mapgen.sim.level1env import Level1Env
     from mapgen.sim.level2env import Level2Env, Side
 
 _SCORES: Final = (*ROUND_SCORES, *MEMBER_SCORES)
+_LOOK: Final = "commander.log.look."
 # The ticks of a second of play, as `Level2Env.step` plays them.
 SECOND_TICKS: Final = max(1, round(COMMANDER_STEP / max(TICK, DECISION_STEP)))
 
@@ -122,6 +126,32 @@ class Either:
         parts = [commander.compiled() for commander in self.commanders]
         arrays = tuple(own for _, own in parts)
         return _DecideEither(tuple(decide for decide, _ in parts)), (jnp.asarray(self.which, jnp.int32), arrays)
+
+
+class Look(NamedTuple):
+    """What a reader of the play wants to know of the end of each second. `rule(inputs, own, core, began)` gives arrays
+    of one round, from the memory's state and the core state at the end of the second that began after tick `began`. It
+    is hashable and a part of the program, `inputs` are arrays."""
+
+    rule: Callable[..., dict[str, Any]]
+    inputs: Any
+
+
+@dataclass(frozen=True)
+class _DecideByFunction:
+    policy: Callable[[Any], Any]
+
+    def __call__(self, inputs: Any, obs: Any, rounds: Any, call: Any) -> tuple[Any, dict[str, Any]]:
+        return self.policy(obs), {}
+
+
+def compiled_of(commander: Any) -> tuple[Callable[..., Any], Any]:
+    """The compiled form of a commander. A plain function of the observation is its own: it must be one that JAX can
+    trace, and a new function is a new program."""
+    if hasattr(commander, "compiled"):
+        decide, inputs = commander.compiled()
+        return decide, inputs
+    return _DecideByFunction(commander), ()
 
 
 @dataclass(frozen=True)
@@ -234,6 +264,7 @@ class Leading:
     sides: tuple[Led, ...]
     every: int  # the ticks of a second of play
     kits: tuple[KitSide, ...] = ()  # the sides that choose kits, in the order of `sides`
+    look: Callable[..., dict[str, Any]] | None = None  # `Look.rule`
 
     def before(  # noqa: PLR0917 - the pieces of one tick
         self, inputs: Mapping[str, Any], holder: int, at: int, owns: list[State], core: Mapping[str, Any], tick: Any
@@ -326,6 +357,9 @@ class Leading:
             keep(f"commander.log.score.{name}", own[f"score.{name}"])
         for side in self.sides:
             keep(f"commander.log.group.{side.team}", held[side.team])
+        if self.look is not None:
+            for name, value in self.look(inputs["look"], own, core, now - self.every).items():
+                keep(f"{_LOOK}{name}", value)
         asked = jnp.zeros((), bool)
         for at, side in enumerate(self.sides):
             if side.decide is None:
@@ -418,6 +452,7 @@ class PlayLog(NamedTuple):
     end: Any  # the tick after which it ended
     every: int  # the ticks of a second of play
     stages_done: Any  # R
+    looks: Mapping[str, Any] = MappingProxyType({})  # what the `Look` saw at the end of each second, R x S x ...
     kits: Mapping[str, Any] = MappingProxyType({})
 
 
@@ -523,9 +558,11 @@ def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entrie
     return room
 
 
-@functools.partial(jax.jit, static_argnames=("sides",))
-def _log_of(own: State, held: State, start: State, sides: tuple[int, ...]) -> tuple[Any, ...]:
-    """The score and the groups of a finished play, second by second: the last second ends with the play."""
+@functools.partial(jax.jit, static_argnames=("teams", "every", "look"))
+def _log_of(  # noqa: PLR0917 - the states at the end, and what names the entries
+    own: State, core: State, held: State, start: State, seen: Any, teams: tuple[int, ...], every: int, look: Any
+) -> tuple[Any, ...]:
+    """The score, the groups and the looks of a finished play, second by second: the last second ends with the play."""
     count = own["commander.seconds"]
     rows = jnp.arange(count.shape[0])
     last = jnp.maximum(count - 1, 0)
@@ -541,8 +578,37 @@ def _log_of(own: State, held: State, start: State, sides: tuple[int, ...]) -> tu
         change = jnp.diff(total, axis=1, prepend=start[name][:, None])
         played = jnp.arange(total.shape[1])[None, :] < count[:, None]
         brought[name] = jnp.where(played.reshape(played.shape + (1,) * (total.ndim - 2)), change, 0)
-    groups = {team: ended(own[f"commander.log.group.{team}"], held[f"state.{team}.0"]) for team in sides}
-    return brought, groups
+    groups = {team: ended(own[f"commander.log.group.{team}"], held[f"state.{team}.0"]) for team in teams}
+    if look is None:
+        return brought, groups, {}
+    found = jax.vmap(look, in_axes=(None, 0, 0, 0))(seen, own, core, own["commander.next"] - every)
+    return brought, groups, {name: ended(own[f"{_LOOK}{name}"], value) for name, value in found.items()}
+
+
+@dataclass(frozen=True)
+class _Above:
+    """`Level2Env.step` ahead of a decision of the learned level 1 (`level1loop.Above`): the commanders decide, and
+    level 1 gets the orders that start now. `inputs` are the route tables and the area centres."""
+
+    starts: tuple[level2held.Starts, ...]
+    charge: int | None  # `Level2Env.charge_hook`
+    env: Any = entry(compare=False)
+
+    def __call__(
+        self, inputs: Any, core: State, owns: list[State], memory: State, tick: Any
+    ) -> tuple[State, list[State], State]:
+        batch, mine = self.env.batch, self.env.memory
+        if mine.choosing:
+            core, owns = batch.with_kits(mine, core, owns, tick + 1)
+        core, owns = jax.vmap(lambda c, o: mine.before(batch, c, o, tick=tick + 1))(core, list(owns))
+        at, routes, centers = mine.holder(batch), *inputs
+        for side in self.starts:
+            charge = None if self.charge is None else owns[self.charge]["charge_order"]
+            new, memory, charge = level2held.start_due(side, routes, centers, owns[at], memory, core, charge, tick)
+            owns = [{**own, **new} if i == at else own for i, own in enumerate(owns)]
+            if self.charge is not None:
+                owns[self.charge] = {**owns[self.charge], "charge_order": charge}
+        return core, owns, memory
 
 
 @dataclass
@@ -557,6 +623,7 @@ class Whole:
     start: State  # the score at the start
     first_tick: Any
     learner: int  # the team whose kept decisions the log gives
+    seen: Any  # the inputs of the `Look`
     choosers: Sequence[Any] = ()  # the policies for kits, by the number of their counter
 
     @property
@@ -565,8 +632,25 @@ class Whole:
 
     def alone(self) -> PlayLog:
         """Play it by itself."""
-        run = self.batch.prepare_play(self.count)
-        return self.finished(_play_compiled(run))
+        if self.env.level1 is None:
+            return self.finished(_play_compiled(self.batch.prepare_play(self.count)))
+        try:
+            return self.finished(_play_compiled(self._over_level1(self.env.level1)))
+        except FlaxError as error:
+            raise level2lower.LowerLevelError(level2lower.MISFIT.format(error)) from error
+
+    def _over_level1(self, level1: Level1Env) -> Callable[[], Any]:
+        """The play over the learned level 1, ready to run."""
+        env = self.env
+        sides = [side for side in env._sides.values() if side.commanded]
+        starts = tuple(level2held.Starts(side.team, tuple(int(p) for p in side.players)) for side in sides)
+        above = level1loop.Above(_Above(starts, env.charge_hook, env), (env.route_tables(), env._centers))
+        return level1loop.prepare_led(level1, {side.team: env.lower.policy for side in sides}, above, self.count)
+
+    @property
+    def joins(self) -> bool:
+        """Whether it can play in one loop with others (`together`): over the scripted lower levels."""
+        return self.env.config.lower is None
 
     def finished(self, end: Any) -> PlayLog:
         """The log of the play that ran to tick `end`: all of it stays on the device."""
@@ -576,8 +660,12 @@ class Whole:
         held = device_tree(batch.hook_state[env.memory.holder(batch)])
         teams = tuple(side.team for side in self.leading.sides)
         orders = {f"state.{team}.0": held[f"state.{team}.0"] for team in teams}
-        mine = {n: v for n, v in own.items() if n.startswith(("commander.", "score."))}
-        brought, groups = _log_of(mine, orders, self.start, teams)
+        core = device_tree(batch.state)
+        look = self.leading.look
+        mine = {n: v for n, v in own.items() if look or n.startswith(("commander.", "score."))}
+        brought, groups, looks = _log_of(
+            mine, core if look else {}, orders, self.start, self.seen, teams, self.leading.every, look
+        )
         log = PlayLog(
             own["commander.seconds"],
             brought,
@@ -592,7 +680,8 @@ class Whole:
             self.first_tick,
             end,
             self.leading.every,
-            device_tree(batch.state)["stages_done"],
+            core["stages_done"],
+            looks,
             {
                 f"commander.{n.removeprefix(f'commander.kitrow.{self.learner}.')}": v
                 for n, v in own.items()
@@ -644,14 +733,18 @@ def _play_compiled(run: Callable[[], Any]) -> Any:
 
 
 def prepare_whole(
-    env: Level2Env, commander: Any, opponent: Any = None, *, count: int | None = None, record: bool = False
+    env: Level2Env,
+    commander: Any,
+    opponent: Any = None,
+    *,
+    count: int | None = None,
+    record: bool = False,
+    look: Look | None = None,
 ) -> Whole:
     """Make the rounds of `env` ready to be played in one call, led by compiled commanders: `commander` leads the
     learner's side and `opponent` the other one. It plays to their end, or `count` ticks. With `record`, what the
-    learner's commander keeps of its decisions is stored."""
+    learner's commander keeps of its decisions is stored, with `look` what that sees at the end of each second."""
     batch, config = env.batch, env.config
-    if env.level1 is not None:
-        raise Level2EnvError("a play in one call is over the scripted level-1 skills")
     learner = config.learner
     given = {learner: commander, ("defend" if learner == "attack" else "attack"): opponent}
     by_team = {side.team: (name, side.commanded) for name, side in env._sides.items()}
@@ -659,7 +752,7 @@ def prepare_whole(
     for team in env._commanded_teams():
         name, commanded = by_team[team]
         led = given[name] if commanded else None
-        decide, arrays = (None, None) if led is None else led.compiled()
+        decide, arrays = (None, None) if led is None else compiled_of(led)
         players = tuple(int(p) for p in env._players(name))
         sides.append(Led(team, players, name == "defend", decide, decide is not None))
         records.append(record and name == learner and led is not None)
@@ -667,7 +760,7 @@ def prepare_whole(
     every = SECOND_TICKS
     names = {team: name for team, (name, _) in by_team.items()}
     kit_sides, kit_data, policies = _kit_sides(env, sides, given, names, record=record)
-    leading = Leading(tuple(sides), every, kit_sides)
+    leading = Leading(tuple(sides), every, kit_sides, None if look is None else look.rule)
     ticks = np.arange(batch.limit_ticks + 2)
     at = batch.hooks.index(env.memory)
     before = device_tree(batch.hook_state[at])
@@ -690,19 +783,39 @@ def prepare_whole(
         "seconds": jnp.asarray((ticks * TICK).astype(np.float32)),
         "is_cache": jnp.asarray(env._is_cache),
         "cache_place": jnp.asarray(env._cache_place),
+        "look": None if look is None else jax.tree.map(jnp.asarray, look.inputs),
     }
+    if look is not None:
+        room = config.rounds, entries["commander.log.asked"].shape[1]
+        began = jnp.zeros(config.rounds, jnp.int32)
+        shapes = jax.eval_shape(
+            jax.vmap(look.rule, in_axes=(None, 0, 0, 0)), given_inputs["look"], before, device_tree(batch.state), began
+        )
+        entries |= {f"{_LOOK}{n}": jnp.zeros((*room, *x.shape[1:]), x.dtype) for n, x in shapes.items()}
     entries |= _rows_of(env, leading, given_inputs, entries, device_tree(batch.state))
     batch.hook_state[at] = DeviceState({**before, **entries})
     env.memory.lead(batch, leading, given_inputs)
     most = batch.limit_ticks if count is None else count
     mine = env._sides[learner].team
-    return Whole(env, leading, at, batch.tick, most, start, jnp.asarray(batch.tick, jnp.int32), mine, policies)
+    return Whole(
+        env,
+        leading,
+        at,
+        batch.tick,
+        most,
+        start,
+        jnp.asarray(batch.tick, jnp.int32),
+        mine,
+        given_inputs["look"],
+        policies,
+    )
 
 
-def play_whole(env: Level2Env, commander: Any, opponent: Any = None, *, count: int | None = None) -> PlayLog:
-    """`prepare_whole`, the play and `Whole.read_back`: it is `Level2Env.step` until the rounds are done, over the
-    scripted skills."""
-    whole = prepare_whole(env, commander, opponent, count=count)
+def play_whole(
+    env: Level2Env, commander: Any, opponent: Any = None, *, count: int | None = None, look: Look | None = None
+) -> PlayLog:
+    """`prepare_whole`, the play and `Whole.read_back`: it is `Level2Env.step` until the rounds are done."""
+    whole = prepare_whole(env, commander, opponent, count=count, look=look)
     log = whole.alone()
     whole.read_back()
     return log
@@ -715,8 +828,10 @@ __all__ = [
     "KitSide",
     "Leading",
     "Led",
+    "Look",
     "PlayLog",
     "Whole",
+    "compiled_of",
     "kit_apply",
     "kit_asks",
     "play_whole",
