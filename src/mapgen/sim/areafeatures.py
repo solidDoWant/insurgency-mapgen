@@ -18,6 +18,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.sim.countedareas import counted_in
 from mapgen.sim.map import SimMap
 
 FEATURES: Final = (
@@ -49,6 +50,8 @@ class AreaFeatures:
     centers: npt.NDArray[np.float64]
     static: npt.NDArray[np.float32]  # areas x len(FEATURES); the columns that do not depend on a bot are set
     graph: nx.DiGraph[int]
+    # By row, the row of the area that a bot counts as standing in at the centre (`mapgen.sim.countedareas`).
+    counted: npt.NDArray[np.int64]
     visible: npt.NDArray[np.bool_]  # areas x areas: [a, b] when area a sees area b
 
 
@@ -75,7 +78,10 @@ def area_features(sim: SimMap) -> AreaFeatures:
         static[k, FEATURES.index("seen_by")] = len(seen_by[a]) / scale
         static[k, FEATURES.index("cover")] = len(near - seen_by[a]) / len(near) if near else 0.0
     visible = np.asarray([[b in sees[a] for b in ids] for a in ids], np.bool_)
-    return AreaFeatures(ids, centers, static, graph, visible)
+    # From the rows of the map to those of the sorted areas.
+    order = np.argsort([a.id for a in sim.areas], kind="stable").astype(np.int64)
+    counted = np.argsort(order)[counted_in(sim)[order]]
+    return AreaFeatures(ids, centers, static, graph, counted, visible)
 
 
 __all__ = ["FEATURES", "UNITS", "AreaFeatures", "area_features"]

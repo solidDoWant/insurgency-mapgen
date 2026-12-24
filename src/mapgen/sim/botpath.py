@@ -34,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.navgraph import STEP_HEIGHT
+from mapgen.sim.countedareas import counted_in, counted_links
 from mapgen.sim.joined import rows_of
 from mapgen.sim.map import SimMap
 
@@ -64,8 +65,8 @@ AFTER: Final = 16
 class PathTables(NamedTuple):
     """The links of a map as the search reads them, by area index (V) and edge index (E)."""
 
-    edges: Any  # V x K: the edges that leave each area, -1 past the last one
-    target: Any  # E
+    edges: Any  # V x K: the edges that a bot in each area can take, -1 past the last one
+    target: Any  # E: the area that a bot counts as standing in at the edge's end (`mapgen.sim.countedareas`)
     length: Any  # E: units from center to center
     factor: Any  # E: what the step and the area at its end multiply that by
     ids: Any  # V: the nav's area numbers
@@ -75,20 +76,24 @@ def path_tables(sim_map: SimMap, pad: Callable[[Any, float, Sequence[int]], Any]
     """The links that a stock bot walks, each table padded by `pad` (`JaxBatch.padded`)."""
     index = {a.id: i for i, a in enumerate(sim_map.areas)}
     leaving: list[list[int]] = [[] for _ in sim_map.areas]
-    for number, edge in sim_map.usable_edges("stock_bot"):
-        leaving[index[edge.source]].append(number)
+    counted, usable = counted_in(sim_map, "stock_bot"), sim_map.usable_edges("stock_bot")
+    ends = np.array([(index[e.source], index[e.target]) for _, e in usable], np.int64).reshape(-1, 2)
+    none = np.zeros(max(len(usable), len(counted)))
+    links = counted_links(ends[:, 0], ends[:, 1], none[: len(usable)], counted, none)
+    for number, area in zip(links[0].tolist(), links[1].tolist(), strict=True):
+        leaving[area].append(usable[number][0])
     edges = np.full((len(leaving), max(1, *map(len, leaving))), -1, np.int32)
     for row, numbers in zip(edges, leaving, strict=True):
         row[: len(numbers)] = numbers
     centers = np.array([a.center for a in sim_map.areas], np.float32).reshape(-1, 3)
     # A map without a link gets one blank one, as in the batch.
-    ends = [(index[e.source], index[e.target], e.kind in STEPS) for e in sim_map.edges] or [(0, 0, False)]
-    source, target, steep = (np.array(column) for column in zip(*ends, strict=True))
+    every = [(index[e.source], index[e.target], e.kind in STEPS) for e in sim_map.edges] or [(0, 0, False)]
+    source, target, steep = (np.array(column) for column in zip(*every, strict=True))
     avoid = np.array([bool(a.attributes & AVOID) for a in sim_map.areas], bool)
     factor = np.where(steep, STEP_COST, 1.0) * np.where(avoid[target], AVOID_COST, 1.0)
     return PathTables(
         jnp.asarray(pad(edges, -1, (0, 1))),
-        jnp.asarray(pad(target.astype(np.int32), 0, (0,))),
+        jnp.asarray(pad(counted[target].astype(np.int32), 0, (0,))),
         jnp.asarray(pad(np.linalg.norm(centers[target] - centers[source], axis=1).astype(np.float32), 0.0, (0,))),
         jnp.asarray(pad(factor.astype(np.float32), 1.0, (0,))),
         jnp.asarray(pad(np.array([a.id for a in sim_map.areas], np.int32), 0, (0,))),

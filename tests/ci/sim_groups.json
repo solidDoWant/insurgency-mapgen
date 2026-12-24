@@ -61,6 +61,7 @@
   "tests/sim/test_config_traces_level2.py": 51,
   "tests/sim/test_contact_frag.py": 42,
   "tests/sim/test_core.py": 52,
+  "tests/sim/test_countedareas.py": 90,
   "tests/sim/test_critic_context.py": 78,
   "tests/sim/test_crouch.py": 82,
   "tests/sim/test_crouch_areas.py": 2,

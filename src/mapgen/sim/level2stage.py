@@ -50,6 +50,7 @@ from flax import serialization
 
 from mapgen.sim import breakage, fingerprint, foliage, hostparts, level2exam, level2kits, level2pin, sprinklers, startup
 from mapgen.sim.constants import TICK
+from mapgen.sim.countedareas import lost_starts
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -97,7 +98,7 @@ from mapgen.sim.level2policy import (
     sample,
     token_width,
 )
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import MOVEMENT_CLASSES, SimMap
 from mapgen.sim.mapshare import MapGroup
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
@@ -315,6 +316,21 @@ def refuse_routeless_stages(maps: Mapping[str, SimMap], accepted: Mapping[str, C
             f"no route from the attackers' spawn to the objective (stages count from 0): {listed}. Fix the map, or "
             f"name the stages this run accepts in level2_routeless_stages, for example {cut}"
         )
+
+
+def refuse_circles(maps: Mapping[str, SimMap]) -> None:
+    """Refuse maps where a bot that follows the walk table from a spawn area of the attackers walks in a circle and
+    never gets to the objective (`mapgen.sim.countedareas`): its round stalls without a word."""
+    found = [
+        f"{name} stage {lost.stage} ({movement}): {len(lost.circles)} of {lost.starts} spawn areas, such as "
+        + ", ".join(map(str, lost.circles[:3]))
+        for name, sim in sorted(maps.items())
+        for movement in MOVEMENT_CLASSES
+        for lost in lost_starts(sim, movement)
+        if lost.circles
+    ]
+    if found:
+        raise TrainerError(f"the walk to the objective goes in a circle: {'; '.join(found)}. The walk tables are wrong")
 
 
 def _stock_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -845,6 +861,7 @@ class Level2Environment:
             whole = replace(self.stage.features, objectives="all", stages=None)
             played = {name: whole.play_map(sim) for name, sim in {**train, **hold}.items()}
             refuse_routeless_stages(played, self.config.level2_routeless_stages)
+            refuse_circles(played)
             self._maps = (train, hold)
             if self.config.level2_group_size > 1 and self.config.rollout_workers <= 1 and self.env.lower is None:
                 # Environments on different training maps then play in one loop too.

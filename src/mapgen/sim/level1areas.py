@@ -20,6 +20,7 @@ from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim.areafeatures import FEATURES, UNITS, AreaFeatures, area_features
+from mapgen.sim.countedareas import center_gaps, counted_links
 from mapgen.sim.map import SimMap
 
 NONE = -1
@@ -38,6 +39,7 @@ class AreaTables(NamedTuple):
     visible: Any  # A x A / 8: whether one area sees another, as bits
     links: Any  # A x most links of an area: the areas a bot walks to from each area, `NONE` past the last
     link_length: Any  # as `links`: how far each is, in `UNITS`
+    counted: Any  # A: the area that a bot counts as standing in at the centre of each (`countedareas`)
 
 
 class Known(NamedTuple):
@@ -58,25 +60,45 @@ class Known(NamedTuple):
     zone: Any  # R x A: where a bot gets a new kit
 
 
-def path_lengths(cache: AreaFeatures) -> np.ndarray[Any, np.dtype[np.float64]]:
-    """A x A: the length of the shortest path from each area to each other (inf: none)."""
+def _walked(cache: AreaFeatures) -> tuple[Any, Any, Any, Any, Any]:
+    """The links as bots are counted (`countedareas.counted_links`): the area each leaves, the area it goes to, the area
+    a bot then counts as in and the length; and how far each area's centre is from that of the area it counts as."""
     row = {a: k for k, a in enumerate(cache.ids)}
-    links = [(row[a], row[b], d) for a, b, d in cache.graph.edges(data="distance")]
-    source, target, distance = (np.asarray(c) for c in zip(*links, strict=True)) if links else (np.zeros(0, int),) * 3
+    links = np.array([(row[a], row[b], d) for a, b, d in cache.graph.edges(data="distance")], np.float64).reshape(-1, 3)
+    source, target = links[:, 0].astype(np.int64), links[:, 1].astype(np.int64)
+    gap = center_gaps(cache.centers, cache.counted)
+    number, leaves, leads, length = counted_links(source, target, links[:, 2], cache.counted, gap)
+    return leaves, target[number], leads, length, gap
+
+
+def path_lengths(cache: AreaFeatures) -> np.ndarray[Any, np.dtype[np.float64]]:
+    """A x A: the length of the shortest path from each area to each other (inf: none), as bots are counted."""
+    leaves, _, leads, length, gap = _walked(cache)
     size = len(cache.ids)
-    graph = csr_array((np.asarray(distance, np.float64), (source, target)), shape=(size, size))
-    return np.asarray(dijkstra(graph))
+    # Of several links between two areas the shortest; a sparse matrix would add them up.
+    order = np.lexsort((length, leads, leaves))
+    order = order[np.unique(leaves[order] * size + leads[order], return_index=True)[1]]
+    graph = csr_array((np.asarray(length[order], np.float64), (leaves[order], leads[order])), shape=(size, size))
+    found = np.asarray(dijkstra(graph))
+    entered = np.zeros(size, bool)
+    entered[[k for k, a in enumerate(cache.ids) if cache.graph.in_degree(a)]] = True
+    # The way to an area where a bot counts as in another one is the way to that one and on to its centre.
+    for area in np.flatnonzero(entered & (cache.counted != np.arange(size))):
+        found[:, area] = found[:, cache.counted[area]] + gap[area]
+        found[area, area] = 0.0
+    return found
 
 
 def _links(cache: AreaFeatures) -> tuple[Any, Any]:
     """`AreaTables.links` and `AreaTables.link_length`."""
-    row = {a: k for k, a in enumerate(cache.ids)}
-    most = max((cache.graph.out_degree(a) for a in cache.ids), default=0)
-    links = np.full((len(cache.ids), max(most, 1)), NONE, np.int32)
+    leaves, target, _, far, _ = _walked(cache)
+    size = len(cache.ids)
+    order = np.argsort(leaves, kind="stable")
+    count = np.bincount(leaves, minlength=size)
+    slot = np.arange(len(order)) - (np.cumsum(count) - count)[leaves[order]]
+    links = np.full((size, max(int(count.max(initial=0)), 1)), NONE, np.int32)
     length = np.zeros(links.shape, np.float32)
-    for k, a in enumerate(cache.ids):
-        for n, (b, link) in enumerate(cache.graph[a].items()):
-            links[k, n], length[k, n] = row[b], link["distance"] / UNITS
+    links[leaves[order], slot], length[leaves[order], slot] = target[order], far[order] / UNITS
     return jnp.asarray(links), jnp.asarray(length)
 
 
@@ -94,6 +116,7 @@ def area_tables(cache: AreaFeatures, rows: int, waypoints: int) -> AreaTables:
         jnp.asarray(np.where(np.isfinite(length), length / UNITS, 0.0), jnp.float32),
         jnp.asarray(np.packbits(cache.visible, axis=1, bitorder="little")),
         *_links(cache),
+        jnp.asarray(cache.counted, jnp.int32),
     )
 
 

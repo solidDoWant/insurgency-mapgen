@@ -44,8 +44,6 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import breakage, habits, kit_device, kit_draw, kit_table, kit_values, level2lower, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
@@ -190,7 +188,7 @@ from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.throwcache import saved_tables
-from mapgen.sim.walks import WalkGraph, walk_graph
+from mapgen.sim.walks import WalkGraph, seconds_to, walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 if TYPE_CHECKING:
@@ -1944,12 +1942,12 @@ class Level2Env:
     def _walk_to(self, goal: int) -> np.ndarray[Any, Any]:
         """The seconds of the walk from each area (by index) to the goal area `goal` (an id); inf with none."""
         if goal not in self._walk_seconds:
-            graph, count = self._walk_graph, len(self.sim_map.areas)
-            if goal in self._area_index and count:
-                back = csr_matrix((graph.seconds, (graph.target, graph.source)), shape=(count, count))
-                self._walk_seconds[goal] = dijkstra(back, directed=True, indices=self._area_index[goal])
-            else:
-                self._walk_seconds[goal] = np.full(count, np.inf)
+            known = goal in self._area_index
+            self._walk_seconds[goal] = (
+                seconds_to(self._walk_graph, self._area_index[goal])
+                if known
+                else np.full(len(self.sim_map.areas), np.inf)
+            )
         return self._walk_seconds[goal]
 
     def standing_orders(self, side: Side = "attack") -> Orders:

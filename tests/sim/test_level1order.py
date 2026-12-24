@@ -85,7 +85,9 @@ def _cache(centers: dict[int, Any], graph: nx.DiGraph[int]) -> AreaFeatures:
     ids = tuple(sorted(centers))
     size = len(ids)
     places = np.array([centers[a] for a in ids], np.float64)
-    return AreaFeatures(ids, places, np.zeros((size, len(FEATURES)), np.float32), graph, np.zeros((size, size), bool))
+    return AreaFeatures(
+        ids, places, np.zeros((size, len(FEATURES)), np.float32), graph, np.arange(size), np.zeros((size, size), bool)
+    )
 
 
 def _rows_of(ids: tuple[int, ...]) -> Any:

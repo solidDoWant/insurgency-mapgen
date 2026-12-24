@@ -70,9 +70,10 @@ def held_rows(held: Sequence[Sequence[HeldOrder | None]], rows_of: Callable[[Any
 def _toward(tables: AreaTables, area: Any, target: Any) -> Any:
     """The next area of the shortest path from `area` to `target`; `NONE` with no path."""
     near = tables.links[area]
-    # A length of 0 between two areas is no path.
-    rest = tables.length[near, target]
-    open_ = (near != NONE) & ((rest > 0.0) | (near == target))
+    # Read from the area a bot counts as standing in there. A length of 0 between two areas is no path.
+    there = tables.counted[near]
+    rest = jnp.where(near == target, 0.0, tables.length[there, target])
+    open_ = (near != NONE) & ((rest > 0.0) | (near == target) | (there == target))
     whole = jnp.where(open_, tables.link_length[area] + rest, jnp.inf)
     best = jnp.argmin(whole)
     return jnp.where(open_[best], near[best], NONE)
@@ -90,15 +91,18 @@ def _ahead(tables: AreaTables, route: Any, length: Any, position: Any, area: Any
     off = jnp.where(length > 1, gap[segment], jnp.linalg.norm(position - points[0]))
     target = route[first]
     # Off the route the bot walks to its next area by the shortest path, and then on along it.
-    walking = (off > ROUTE_REJOIN) & (area != NONE) & (area != target)
+    ends = tables.counted[target]
+    walking = (off > ROUTE_REJOIN) & (area != NONE) & (area != target) & (area != ends)
     walking &= _toward(tables, jnp.maximum(area, 0), target) != NONE
     out, here, at = [], jnp.maximum(area, 0), first
     for _ in range(WAYPOINTS):
         step = _toward(tables, here, target)
         out.append(jnp.where(walking, step, route[jnp.minimum(at, last)]))
-        at = jnp.where(walking & (step != target), at, at + 1)
-        here = jnp.where(walking, step, here)
-        walking &= step != target
+        there = tables.counted[step]
+        on = walking & (step != target) & (there != ends)
+        at = jnp.where(on, at, at + 1)
+        here = jnp.where(walking, there, here)
+        walking = on
     return jnp.where(length > 0, jnp.stack(out), NONE)
 
 
