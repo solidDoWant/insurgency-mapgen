@@ -120,9 +120,9 @@ def test_a_sighting_of_the_item_before_the_next_order_makes_it_no_repeat() -> No
     assert tracker.repeated == 0
 
 
-def test_the_respawn_stage_and_every_level_2_stage_turn_drops_on_and_the_others_off() -> None:
+def test_every_level_1_and_level_2_stage_turns_drops_on() -> None:
     assert LEVEL1_RESPAWNS.stage.features.drops
-    assert [s.stage.features.drops for s in LEVEL1[:2]] == [False, False]
+    assert all(s.stage.features.drops for s in LEVEL1)
     assert all(s.features.drops for s in LEVEL2_STAGES)
 
 
