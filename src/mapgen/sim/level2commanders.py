@@ -526,7 +526,7 @@ def _kit_sides(
     return tuple(found), data, policies
 
 
-# The shapes of what a commander keeps, by the program and the shapes that it reads: working them out traces the network.
+# The shapes of what a commander keeps, by the program and the shapes it reads: working them out traces the network.
 _ROW_SHAPES: dict[Any, State] = {}
 _MOST_ROW_SHAPES: Final = 256
 
