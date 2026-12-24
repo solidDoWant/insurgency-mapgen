@@ -78,6 +78,7 @@ def exam_config(training: Level0Config, setting: str, batch: int = DEFAULT_BATCH
     config = replace(
         training,
         holdout=True,
+        draw_server_values=False,
         batch=batch,
         knob_ranges=ranges,
         skill_ranges=skills,

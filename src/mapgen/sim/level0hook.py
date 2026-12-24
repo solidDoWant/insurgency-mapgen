@@ -143,6 +143,7 @@ from mapgen.sim.level0io import (
     lookahead_input,
     next_link_input,
     see,
+    server_input,
     skill_input,
 )
 from mapgen.sim.level0order import (
@@ -1448,7 +1449,10 @@ class Level0Hook:
                 fire_mode=core["mode_seen"][learners] if "mode_seen" in core else None,
                 habit=self._habits_of(core, learners),
             )
-            inputs = inputs._replace(view=jnp.stack([seen_yaw, seen_pitch], axis=-1))
+            inputs = inputs._replace(
+                view=jnp.stack([seen_yaw, seen_pitch], axis=-1),
+                server=server_input(batch.play_values, jnp.shape(seen_yaw)),
+            )
             inputs = self._launcher_inputs(inputs, hands, now)
             inputs = self._route_inputs(inputs, batch, positions[learners], orders)
             inputs, sightings = self._sightings(inputs, sightings, core, sight, orders.aim_at, mine_motors.tracking_lag)

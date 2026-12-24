@@ -469,7 +469,7 @@ class ServerSettings:
         out: dict[str, Any] = {
             field: float(self.settings[name]) for name, field in GAME_FIELDS.items() if name in self.settings
         }
-        for field in ("speedup_max", "lobby_size", "reinforce_multiplier", "reinforce_multiplier_base"):
+        for field in ("speedup_max", "lobby_size", "reinforce_multiplier", "reinforce_multiplier_base", "slow_on_hit"):
             if field in out:
                 out[field] = int(out[field])
         if f"{_LIVES}01" in self.settings:  # only with the respawn plugin's layer

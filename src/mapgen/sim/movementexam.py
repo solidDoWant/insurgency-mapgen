@@ -617,6 +617,7 @@ def exam_config(
     config = replace(
         training,
         holdout=holdout,
+        draw_server_values=False,
         batch=batch,
         knob_ranges=mid,
         skill_ranges={name: pinned(name, "mid", *ends) for name, ends in training.skill_ranges.items()},

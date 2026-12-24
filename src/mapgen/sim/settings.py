@@ -141,7 +141,7 @@ class GameSettings:
     breakdmg_club: float = 1.5
     breakdmg_explosive: float = 1.25
     # sv_slowonhit: whether a hit slows the one it hits (0 is off).
-    slow_on_hit: float = 1.0
+    slow_on_hit: int = 1
     # What a stock bot sees and how it turns and calms down (`mapgen.sim.jaxstock.StockSettings`, the same names
     # without `stock_`). bot_silhouette_range_close, _light_threshold_low, _medium.
     stock_dark_near: float = 1200.0
@@ -657,12 +657,34 @@ _STOCK_PVP = "stock playlist pvp_sustained.playlist"
 _OWNER_RESPAWN = "owner cfg sourcemod/plugin.respawn.cfg"
 _BINARY = "server_srv.so cvar default"
 
+
 # The range of each numeric setting that training draws, by `GameSettings` field. Each end is the lowest or
 # highest value among the owner's server cfgs, the stock playlists and the cvar's registered default, as its
 # source says. Where those files give only the centre, the end stays an estimate (marked as such): the server
 # binary registers a minimum and maximum only for mp_roundtime (0 to 3600) and a minimum for mp_cp_capture_time
 # (1), so no end was widened to a hard limit. Sources were read from the server library with sha256
 # 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483.
+def _fall_threshold() -> SettingRange:
+    """The range of `fall_damage_threshold`: the game's value is 0, which half and one and a half times leave at 0."""
+    source = "estimate: up to a fifth of a full health; the game's value is 0"
+    return replace(_around_server("fall_damage_threshold", 0.0, 20.0, source, source), usual=0.5)
+
+
+# The fields of a play (`PlayValues`) that decide what is worth doing and are inputs of the models.
+_SEEN_VALUES: Final = (
+    "crawl_grace",
+    "slide_speedfrac_max",
+    "slide_speedfrac_warmup",
+    "slide_warmup_interval",
+    "fall_speed_safe",
+    "fall_speed_fatal",
+    "slow_on_hit",
+)
+# Those that training draws and no model reads here: a bot sees what they do, and level 2 reads the health of a cache.
+UNSEEN_DRAWN: Final = ("stop_speed_low", "cache_health", "breakdmg_bullet", "breakdmg_club", "breakdmg_explosive")
+# A drawn server's fatal fall speed is at least this much above its safe one.
+LEAST_FALL_SPAN: Final = 40.0
+
 SETTING_RANGES: Final[dict[str, SettingRange]] = {
     "capture_time": _around_server(
         "capture_time", 15.0, 60.0, f"{_STOCK_PVP} mp_cp_capture_time", f"{_NO_LIMIT}; {_OWNER_CHECKPOINT} runs 30"
@@ -717,6 +739,9 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
         "friendly_fire_damage_spawn_area", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT
     ),
     **{name: _around_game(name) for name in STOCK_FIELDS},
+    **{name: _around_game(name) for name in (*_SEEN_VALUES, *UNSEEN_DRAWN) if name != "slow_on_hit"},
+    "fall_damage_threshold": _fall_threshold(),
+    "slow_on_hit": SettingRange(0, 1, 1, "a switch", "a switch", usual=0.5),
 }
 # The chance that a map sets for itself; most maps set none.
 MAP_CHANCE_RANGE: Final = SettingRange(0.0, 0.5, 1.0, "a chance", "a chance")
@@ -794,6 +819,14 @@ SETTING_TABLE: Final[tuple[SettingRow, ...]] = (
     _number_row("stock_falloff_suppressed", -2.0),
     _number_row("stock_falloff_combat", -2.0),
     _number_row("stock_falloff_default", 2.0),
+    _number_row("crawl_grace", 1.0),
+    _number_row("slide_speedfrac_max", 4.0),
+    _number_row("slide_speedfrac_warmup", 4.0),
+    _number_row("slide_warmup_interval", 1.0),
+    _number_row("fall_speed_safe", 2000.0),
+    _number_row("fall_speed_fatal", 2000.0),
+    _number_row("fall_damage_threshold", 100.0),
+    _number_row("slow_on_hit", 1.0),
 )
 SETTING_NAMES: Final = tuple(row.name for row in SETTING_TABLE)
 
@@ -818,8 +851,9 @@ NOT_INPUTS: Final[dict[str, str]] = {
     "reinforce_multiplier": _PLUGIN,
     "reinforce_multiplier_base": _PLUGIN,
     "counterattack_infinite_pool": _PLUGIN,
-    # Loop inputs of the play, no inputs of a model yet.
-    **dict.fromkeys(PlayValues._fields, "played at run time; its row comes with the draws, before any training"),
+    "stop_speed_low": "the bot's own velocity shows the stop",
+    "cache_health": "level 2 reads the health of the cache in play (its `cache_health` input)",
+    **dict.fromkeys(("breakdmg_bullet", "breakdmg_club", "breakdmg_explosive"), "the bot sees what breaks"),
 }
 
 
@@ -905,6 +939,9 @@ def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSetting
             values |= _draw(rng, {row.name: row.trained}, {row.name: kinds[row.name]})
         else:
             values[row.name] = rng.random() < row.trained
+    for name in UNSEEN_DRAWN:
+        values |= _draw(random.Random(f"{seed}/{name}"), {name: SETTING_RANGES[name]}, {name: kinds[name]})
+    values["fall_speed_fatal"] = max(values["fall_speed_fatal"], values["fall_speed_safe"] + LEAST_FALL_SPAN)
     if not values.pop("counterattack_map_chance"):
         values["counterattack_chance"] = None
     return replace(base, **values)
