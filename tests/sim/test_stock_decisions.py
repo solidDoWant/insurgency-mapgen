@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import pytest
 
 from mapgen.sim import jaxstock
-from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map
+from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map, _named
 
 
 @pytest.mark.parametrize(("stands", "runs_off"), [(1, False), (2, True)])
@@ -52,8 +52,7 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
     call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "suppresses": 480.0}
     for step in range(16):
         bots.call(QUIET + step / 10, seen_by=(0,), **call)
-    state = bots.state
-    bots.state = state._replace(named=state.named.at[2].set(3), named_until=state.named_until.at[2].set(QUIET + 20.0))
+    bots.state = _named(bots.state, 2, 3, QUIET + 20.0)
     kinds, fires, until = [], [], []
     for step in range(90):
         orders = bots.call(QUIET + 1.6 + step / 10, **call)
