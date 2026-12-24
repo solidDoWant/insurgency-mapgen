@@ -135,7 +135,7 @@ from mapgen.sim.explosive_use import (
     turned_view,
 )
 from mapgen.sim.fireperception import open_point
-from mapgen.sim.firesight import fire_extent
+from mapgen.sim.firesight import fire_extent, value_rows
 from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
@@ -1770,7 +1770,11 @@ class JaxBatch:
         if self.fire_sight is not None and "fire_start" in s:
             fires = s["fire_start"].size
             live, radius = fire_extent(
-                jnp, tick, s["fire_start"].reshape(-1), s["fire_row"].reshape(-1), *self.fire_sight
+                jnp,
+                tick,
+                s["fire_start"].reshape(-1),
+                value_rows(jnp, s["fire_row"], s["fire_kind"]).reshape(-1),
+                *self.fire_sight,
             )
             burning = (s["flame_until"] > tick).any(-1)
             fire = Fire(s["fire_center"].reshape(fires, 3), radius, live, burning)

@@ -4,7 +4,7 @@ array observations carry it."""
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, Final
 
 import jax.numpy as jnp
 import numpy as np
@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
+from mapgen.sim import explosives, thrown
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.healthbit import HURT
@@ -27,12 +27,15 @@ FRAGS = ExplosiveFeatures(frag=True)
 # The stock fuse of a frag (grenade_m67), in ticks of 0.1 s.
 FRAG_FUSE = 40
 
+# The frag that plays where no kit says which one is thrown.
+USUAL_FRAG: Final = thrown.default_definitions()["frag"]
+
 
 def _facts(damage: float) -> dict[str, dict[str, explosives.Fact]]:
     """The stock facts with the frag's `detonatedamage` set to `damage`."""
     facts = explosives.explosive_facts()
-    frag = facts["grenade_m67"]
-    return {**facts, "grenade_m67": {**frag, "damage": replace(frag["damage"], value=damage)}}
+    frag = facts[USUAL_FRAG]
+    return {**facts, USUAL_FRAG: {**frag, "damage": replace(frag["damage"], value=damage)}}
 
 
 def _blasted(backend: str, damage: float, ticks: int, extra: tuple[Any, ...] = ()) -> tuple[Any, list[Any]]:
@@ -56,7 +59,7 @@ def _blasted(backend: str, damage: float, ticks: int, extra: tuple[Any, ...] = (
 def _taken(damage: float) -> float:
     """What a standing player loses to a frag of `damage` at its feet. The game measures from 1 unit above the origin of
     the grenade, which lies 2 units up, to the eye, and the damage falls to 0 at the radius."""
-    radius = explosives.explosive_facts()["grenade_m67"]["radius"].value
+    radius = explosives.explosive_facts()[USUAL_FRAG]["radius"].value
     return damage * (1.0 - (STAND_EYE_HEIGHT - REST_HEIGHT - BLAST_RISE) / radius)
 
 

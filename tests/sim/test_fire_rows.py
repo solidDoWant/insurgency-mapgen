@@ -344,6 +344,9 @@ def _two_kinds(env: Level1Env) -> None:
         "fire": FireValues(lifetime=0.5, sound_db=55.0, **base),
         "incendiary": FireValues(lifetime=20.0, sound_db=75.0, **base),
     }
+    # The hook makes its columns when the batch is built: the lifetimes of the two kinds' rows go in by hand.
+    hook = env._explosives
+    hook._fire_ticks = hook._fire_ticks.at[FIRE].set(ticks(0.5)).at[INCENDIARY].set(ticks(20.0))
 
 
 @pytest.mark.parametrize(("kind", "present"), [(FIRE, False), (INCENDIARY, True)])

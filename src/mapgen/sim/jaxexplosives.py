@@ -88,6 +88,7 @@ from mapgen.sim.fire import (
     FireValues,
     flame_places,
 )
+from mapgen.sim.firesight import value_rows
 from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS_SHARE, USUAL_FLASH
 from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.grenadeenv import (
@@ -1192,8 +1193,8 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["fire_center"] = np.zeros((rounds, slots, FIRE_RING, 3), dtype=np.float32)
             batch.state["fire_area"] = np.zeros((rounds, slots, FIRE_RING), dtype=np.int32)
             batch.state["fire_kind"] = np.full((rounds, slots, FIRE_RING), FIRE, dtype=np.int32)
-            # The row of each fire's values (`_profile`).
-            batch.state["fire_row"] = np.full((rounds, slots, FIRE_RING), FIRE, dtype=np.int32)
+            # The row of each fire's values (`_profile`); -1 for the values of its kind (`firesight.value_rows`).
+            batch.state["fire_row"] = np.full((rounds, slots, FIRE_RING), -1, dtype=np.int32)
             batch.state["fire_start"] = np.full((rounds, slots, FIRE_RING), -1, dtype=np.int32)
             batch.state["fire_next"] = np.zeros((rounds, slots), dtype=np.int32)
             # When a sprinkler puts each fire out (-1: none does), and what each sprinkler does.
@@ -1378,11 +1379,12 @@ class JaxExplosives(ExplosiveSettings):
         (ring x A) what reaches each agent (`_shares`). `factor` scales the damage per agent (`_damage_factor`); a
         hit that takes no health is no hit, so it sets nobody alight. Returns who is hurt, by how much (the fires of
         one slot add up), the centre of the nearest fire that reached each agent, and how many fires hit it."""
-        radius = self._fire_radius_now(fire["fire_row"][i], tick - fire["fire_start"][i])
+        rows = value_rows(jnp, fire["fire_row"][i], fire["fire_kind"][i])
+        radius = self._fire_radius_now(rows, tick - fire["fire_start"][i])
         centres = fire["fire_center"][i]
         away = jnp.linalg.norm(eyes[:, None] - centres[None] - self._rise[fire["fire_kind"][i]][None], axis=-1)
         falloff = jnp.maximum(1.0 - away / jnp.maximum(radius[None], 1.0), 0.0)  # A x ring
-        strength = self._fire_damage[fire["fire_row"][i]] * due
+        strength = self._fire_damage[rows] * due
         damage = jnp.where(alive[:, None], strength[None] * falloff * shares.T * factor[:, None], 0.0)
         place = fire["fire_next"][i] % FIRE_RING
         for name, value in (
@@ -1739,7 +1741,7 @@ class JaxExplosives(ExplosiveSettings):
         rows = [(bursts, spots, kinds, sources)]
         if fire["fire_start"] is not None:
             flames_at, flames_kind, flames_area = (core[k] for k in ("fire_center", "fire_kind", "fire_area"))
-            flames_row = core["fire_row"]
+            flames_row = value_rows(jnp, core["fire_row"], flames_kind)
             fire_due = jnp.where(live, self._fire_due(fire["fire_start"], flames_row, tick), 0.0)
             rows.append(
                 (fire_due.reshape(-1) > 0, flames_at.reshape(-1, 3), flames_kind.reshape(-1), flames_area.reshape(-1))

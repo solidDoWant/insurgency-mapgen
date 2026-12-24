@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
+from mapgen.sim import explosives, thrown
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import GONE_OFF, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -20,13 +20,16 @@ TIMED = ExplosiveFeatures(frag=True, fuse_timing=True)
 FROM_PRESS = 54
 FROM_DROP = 40
 
+# The frag that plays where no kit says which one is thrown.
+USUAL_FRAG: Final = thrown.default_definitions()["frag"]
+
 
 def _facts(cookable: float | None = None) -> dict[str, Any]:
     facts = explosives.explosive_facts()
     if cookable is None:
         return facts
-    frag = facts["grenade_m67"]
-    return {**facts, "grenade_m67": {**frag, "cookable": explosives.Fact(cookable, "test", "cookable")}}
+    frag = facts[USUAL_FRAG]
+    return {**facts, USUAL_FRAG: {**frag, "cookable": explosives.Fact(cookable, "test", "cookable")}}
 
 
 def _run(

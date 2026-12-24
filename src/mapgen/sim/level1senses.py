@@ -47,7 +47,7 @@ class Rules(NamedTuple):
 class Tables(NamedTuple):
     """What the map gives, the same for every round."""
 
-    extent: tuple[Any, ...]  # `firesight.fire_extent`: lifetime, spread, first radius and radius by kind
+    extent: tuple[Any, ...]  # `firesight.fire_extent`: lifetime, spread, first radius and radius by row
     grid: Any  # the sight field; None without walls
     boards: Any
     sight: Any  # areas x areas
@@ -240,8 +240,9 @@ def fires(
     fire and listener. `seats` are the players (P) and the habits of all agents."""
     players, habits = seats
     rounds = core["alive"].shape[0]
+    held = firesight.value_rows(jnp, core["fire_row"], core["fire_kind"])
     row = _Fires(
-        *(core[k].reshape(rounds, -1) for k in ("fire_start", "fire_area", "fire_kind", "fire_row")),
+        *(a.reshape(rounds, -1) for a in (core["fire_start"], core["fire_area"], core["fire_kind"], held)),
         core["fire_center"].reshape(rounds, -1, 3),
     )
     alive, position = core["alive"][:, players], core["positions"][:, players]

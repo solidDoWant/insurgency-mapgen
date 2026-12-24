@@ -2167,7 +2167,7 @@ rows:
   - id: w50.flashbang
     rule: "A flashbang blinds each living player that its line reaches, by distance and side of the view. It does no damage."
     source: engine
-    value: "The flash grenade's theater duration over 1.4, times one minus the distance over twice its theater radius, up to that radius (M84: 12 s over 1.4 = 8.57 s, and 1500 units), each grenade by its own entry (row `kit.item_values`). In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. The line to the eye is stopped by the world, props and other players, and not by glass or a grate. When it is stopped, the game tries three points beside the flash: 50 units above it, and 75 to each side and 10 up. Each point that sees the eye gives 0.167 of the time at full strength (`mapgen.sim.flashlines`, static read of `CFlashBangGrenade::PercentageOfFlashForPlayer`; not measured). A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The grenade stage of level 0 follows the same rule on the mesh, and its throw succeeds only when the target's eye sees the flash. The angle is off the view that the bot's motor turns. Only a bot without a motor has a stand-in view."
+    value: "The flash grenade's theater duration over 1.4, times one minus the distance over twice its theater radius, up to that radius (M84: 12 s over 1.4 = 8.57 s, and 1500 units), each grenade by its own entry, as every thrown item plays the values of its own. In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. The line to the eye is stopped by the world, props and other players, and not by glass or a grate. When it is stopped, the game tries three points beside the flash: 50 units above it, and 75 to each side and 10 up. Each point that sees the eye gives 0.167 of the time at full strength (`mapgen.sim.flashlines`, static read of `CFlashBangGrenade::PercentageOfFlashForPlayer`; not measured). A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The grenade stage of level 0 follows the same rule on the mesh, and its throw succeeds only when the target's eye sees the flash. The angle is off the view that the bot's motor turns. Only a bot without a motor has a stand-in view."
     implemented_at: [mapgen.sim.explosive_use.flash_blinds]
     engine_check: tests/sim/test_blast_cover.py::test_a_flash_blinds_as_measured_in_the_game
     parity_case: none
@@ -2423,15 +2423,6 @@ rows:
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_explosive_use.py::test_a_bundle_goes_off_a_second_later_than_a_frag_and_hurts_farther_than_a_frag_reaches
     parity_case: bundle
-    used_by: [level1, level2]
-    owner: "#4346"
-  - id: kit.item_values
-    rule: "Every thrown item of a kit (frag, Geballte Ladung, smoke, flashbang, molotov, incendiary, charge) plays the values of its own theater entry: fuse, blast damage, radius and penetration radius, a flash's radius, duration and hold, and a burning area's time, radii, growth, damage and period."
-    source: theater
-    value: "The values come from `theater_items.json`, which `python -m mapgen.sim.items` makes from the server's theater. The kind of an item comes from its class, its base and what it throws, not from its name. Where no kit says which item is thrown, a kind plays the values that most items of the kind have (`thrown.usual_items`). A combination that no kind has a rule for is an error that names the item (`thrown.check`), and so are throw speeds or a gravity that the throw tables do not fly. Not from the theater, which has no key for them: the radius and the life of a smoke cloud (row `w49.smoke_grenade`) and the press, release and pin times (row `w46.release_and_fuse`). A thing that lies on the ground as a dropped item reads as its kind."
-    implemented_at: [mapgen.sim.thrown.check, mapgen.sim.jaxexplosives.JaxExplosives.item_values]
-    engine_check: tests/sim/test_theater_change.py::test_a_smoke_with_another_fuse_goes_off_at_that_fuse
-    parity_case: none
     used_by: [level1, level2]
     owner: "#4346"
   - id: respawn.new_kit

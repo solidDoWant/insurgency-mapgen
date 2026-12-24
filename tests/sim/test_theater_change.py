@@ -17,7 +17,6 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
     C4,
-    FIRE,
     FLASH,
     GONE_OFF,
     PENDING,
@@ -34,8 +33,8 @@ from tests.sim.test_batch_reload_throw import _team
 from tests.sim.test_contact_frag import _own
 from tests.sim.test_explosive_use import NO_WALL
 from tests.sim.test_hull_clip import _box_mesh
-from tests.sim.test_one_sight import FLOOR
 from tests.sim.test_kit_table import RIFLEMAN, _table
+from tests.sim.test_one_sight import FLOOR
 
 SMOKE_FUSE, BURN_SECONDS, C4_RADIUS = 6.0, 5.0, 600.0
 FLASH_DURATION, FLASH_REACH = 5.0, 800.0
@@ -115,8 +114,8 @@ def changed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Mapping[str, Any
 
 
 def _batch(weapon: str, kind: int) -> JaxBatch:
-    """An attacker whose kit holds `weapon` asks for a throw of `kind` at the sixth area, where a defender stands (`kind`
-    -1: nobody asks)."""
+    """An attacker whose kit holds `weapon` asks for a throw of `kind` at the sixth area, where a defender stands
+    (`kind` -1: nobody asks)."""
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((6,),))]
     kit = DrawnKit(RIFLEMAN, "security", explosives=((weapon, 1),))

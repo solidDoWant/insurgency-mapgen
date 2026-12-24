@@ -40,6 +40,11 @@ def flame_offsets() -> np.ndarray[Any, Any]:
     return np.asarray([(0.0, 0.0), *ring], np.float64)
 
 
+def value_rows(xp: Any, row: Any, kind: Any) -> Any:
+    """The row of each fire's values: its own `row`, or that of its `kind` where it has none (-1)."""
+    return xp.where(row >= 0, row, kind)
+
+
 def fire_extent(  # noqa: PLR0917
     xp: Any, tick: Any, start: Any, kind: Any, lifetime: Any, spread: Any, start_radius: Any, radius: Any
 ) -> tuple[Any, Any]:
