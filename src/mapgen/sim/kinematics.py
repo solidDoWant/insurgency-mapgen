@@ -11,7 +11,8 @@ Aim is smooth and follows the bot's level-0 knobs (`mapgen.sim.settings.Level0Kn
 is not looked at until `reaction_time` seconds after it appeared. The view then turns at most the smaller
 of `turn_rate` and the theater's turn limit for the bot's state (`mapgen.sim.turning`) toward where the target was
 `tracking_lag` seconds ago, plus a random error with the standard deviation `aim_spread_at` (from `aim_spread` and the
-distance) that is drawn for each new target and again after a while (`aim_corrected`). The lagged point comes from the
+distance) that is drawn for each new target and again after a while (`aim_corrected`). An agent that comes back into
+view within `KNOWN_SECONDS` is no new target. The lagged point comes from the
 last `TRACK_HISTORY` positions of the target, interpolated in time; before the target has been held that long, the
 oldest position is used. The bot fires only with the view within `FIRE_CONE` degrees of the
 target's true position.
@@ -23,12 +24,14 @@ import math
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
 from mapgen.sim.limits import (
+    KNOWN_SECONDS,
     RUN_SPEED,
     SPRINT_ABOVE,
     aim_corrected,
@@ -115,12 +118,14 @@ class Motor:
         self._aim_key: object = None
         self._aim_since = 0.0
         self._error = (0.0, 0.0)
+        # The agent it last aimed at: its key, when it began to, when it last did, and the error it had then.
+        self._known: tuple[tuple[str, Any], float, float, tuple[float, float]] | None = None
         self._primitive: Primitive | None = None
         self._primitive_since = 0.0
         self._origin: Vec3 = pose.position
         self.fired = False
 
-    def _aim_target(self, intent: Intent, agents: dict[int, Vec3]) -> tuple[object, Vec3 | None]:
+    def _aim_target(self, intent: Intent, agents: dict[int, Vec3]) -> tuple[tuple[str, Any] | None, Vec3 | None]:
         p = intent.primitive
         if intent.aim_at is not None and intent.aim_at in agents:
             return ("agent", intent.aim_at), agents[intent.aim_at]
@@ -141,15 +146,26 @@ class Motor:
         """Turn the view for the step that moves the bot to `pos`; True if it is on the target."""
         knobs = self.knobs
         key, target = self._aim_target(intent, agents)
+        known = self._known
+        if known is not None and (known[0][1] not in agents or now - known[2] > KNOWN_SECONDS + 1e-9):
+            known = self._known = None
         if key != self._aim_key:
             self._aim_key = key
-            self._aim_since = now
             self._track.clear()
-            self._error = self._drawn_error(None if target is None else math.dist(pos, target))
+            if known is not None and target is not None and key == known[0]:
+                # It lost this agent from view and knows it still: no new target.
+                self._aim_since, self._error = known[1], known[3]
+                if aim_corrected(self.rng, now - known[2], math.dist(pos, target)):
+                    self._error = self._drawn_error(math.dist(pos, target))
+            else:
+                self._aim_since = now
+                self._error = self._drawn_error(None if target is None else math.dist(pos, target))
         elif target is not None and aim_corrected(self.rng, dt, math.dist(pos, target)):
             self._error = self._drawn_error(math.dist(pos, target))
         if target is not None:
             self._track.appendleft((now, target))
+        if key is not None and key[0] == "agent":
+            self._known = (key, self._aim_since, now, self._error)
         if target is None or now < self._aim_since + knobs.reaction_time - 1e-9:
             return False
         yaw, pitch = look_at(pos, lagged_point(self._track, now - knobs.tracking_lag))

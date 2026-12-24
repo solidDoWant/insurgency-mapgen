@@ -59,6 +59,7 @@ from mapgen.sim.limits import (
     AIM_TAIL_DF,
     AIM_VERTICAL_OFFSET_UNITS,
     AIM_VERTICAL_RATIO,
+    KNOWN_SECONDS,
     MAX_CROUCH_SPEED,
     MAX_SPEED,
     RUN_SPEED,
@@ -475,6 +476,10 @@ class MotorState(NamedTuple):
     aim_point: Any  # 3
     aim_since: Any
     error: Any  # 2: yaw and pitch error of the current target
+    known_id: Any  # the agent the bot last aimed at, -1 for none: it stays known for `KNOWN_SECONDS`
+    known_since: Any  # when it began to aim at that agent
+    known_at: Any  # when it last aimed at that agent
+    known_error: Any  # 2: the error it had then
     primitive: Any
     primitive_point: Any  # 3
     primitive_side: Any
@@ -917,6 +922,10 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Kn
         aim_point=zero3,
         aim_since=jnp.float32(0.0),
         error=jnp.zeros(2, jnp.float32),
+        known_id=jnp.int32(-1),
+        known_since=jnp.float32(0.0),
+        known_at=jnp.float32(0.0),
+        known_error=jnp.zeros(2, jnp.float32),
         primitive=jnp.int32(NO_PRIMITIVE),
         primitive_point=zero3,
         primitive_side=jnp.int32(1),
@@ -1805,10 +1814,16 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     yaw_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
     pitch_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_pitch_at(state.aim_spread, distance))
     fresh = aim_error(aim_noise(key, (2,)), jnp.stack([yaw_spread, pitch_spread]))
-    aim_since = jnp.where(same_aim, state.aim_since, now)
-    # A person corrects a miss: the error at the same target is drawn again after a while.
-    keeps = same_aim & ~aim_corrected(key, dt, distance)
-    error = jnp.where(keeps, state.error, fresh)
+    # An agent that it lost from view is no new target when it comes back: the bot knows it, so its reaction time does
+    # not start again. A stock bot's policy keeps its own memory of its enemies.
+    known = (state.known_id >= 0) & present[jnp.maximum(state.known_id, 0)]
+    known = known & (now - state.known_at <= KNOWN_SECONDS + SLACK)
+    returns = ~same_aim & (kind == AIM_AGENT) & known & (aim_id == state.known_id) & (bot_turn <= 0.0)
+    aim_since = jnp.where(same_aim, state.aim_since, jnp.where(returns, state.known_since, now))
+    # A person corrects a miss: the error at the same target is drawn again after a while, in view or not.
+    unchecked = jnp.where(returns, now - state.known_at, dt)
+    keeps = (same_aim | returns) & ~aim_corrected(key, unchecked, distance)
+    error = jnp.where(keeps, jnp.where(returns, state.known_error, state.error), fresh)
     if intent.aim_error is not None:
         error = jnp.where(intent.aim_error[0] > 0, intent.aim_error[1:], error)
     # The target's positions, newest first; a new target starts a new history.
@@ -1953,6 +1968,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         aim_point=aim_point,
         aim_since=aim_since,
         error=error,
+        known_id=jnp.where(kind == AIM_AGENT, aim_id, jnp.where(known, state.known_id, -1)).astype(jnp.int32),
+        known_since=jnp.where(kind == AIM_AGENT, aim_since, state.known_since).astype(jnp.float32),
+        known_at=jnp.where(kind == AIM_AGENT, now, state.known_at).astype(jnp.float32),
+        known_error=jnp.where(kind == AIM_AGENT, error, state.known_error).astype(jnp.float32),
         primitive=intent.primitive.astype(jnp.int32),
         primitive_point=intent.primitive_point,
         primitive_side=intent.primitive_side.astype(jnp.int32),

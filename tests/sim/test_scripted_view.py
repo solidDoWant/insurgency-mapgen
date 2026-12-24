@@ -79,6 +79,36 @@ def test_a_scripted_bot_with_nobody_in_sight_turns_to_where_it_last_saw_an_enemy
     assert abs(_turn(float(np.asarray(batch.state["view"])[0, bot, 0]), 90.0)) < 10.0
 
 
+@pytest.mark.parametrize("told", ["remembered", "turned"])
+def test_a_scripted_bot_looks_level_at_a_place_near_by_on_its_own_floor(told: str) -> None:
+    env = _env(MANY, position_noise=PositionNoise())
+    env.step(None)
+    batch, team = env.batch, np.asarray(env.batch.team)
+    bot, enemy = int(np.flatnonzero(team != LEARNER_TEAM)[0]), int(np.flatnonzero(team == LEARNER_TEAM)[0])
+    alive = np.asarray(batch.state["alive"]).copy()
+    alive[:, team == LEARNER_TEAM] = False
+    hook = next(h for h in batch.hooks if isinstance(h, Level0Hook))
+    for _ in range(20):
+        batch.state["alive"] = alive.copy()
+        x, y, z = (float(v) for v in np.asarray(batch.state["positions"])[0, bot])
+        place = (x, y + 60.0, z)
+        _forget(env)
+        until, points = np.full(alive.shape, -1, np.int32), np.asarray(batch.state["turn_point"]).copy()
+        batch.state["turn_enemy"] = np.full_like(np.asarray(batch.state["turn_enemy"]), -1)
+        if told == "turned":
+            until[0, bot], points[0, bot] = batch.tick + 5, place
+        else:
+            _look(env, bot, enemy, place, tick=batch.tick)
+        batch.state["turn_until"], batch.state["turn_point"] = until, points
+        batch.step()
+    own = batch.hook_state[batch.hooks.index(hook)]
+    motor = jax.tree_util.tree_unflatten(hook._tree, [own[name] for name in hook._names])["motor"]
+    row = int(np.flatnonzero(np.asarray(hook._players) == bot)[0])
+    assert abs(_turn(float(np.asarray(motor.yaw)[0, row]), 90.0)) <= 31.0
+    # What is left is the aim error that it drew for this place.
+    assert float(np.asarray(motor.pitch - motor.error[..., 1])[0, row]) == pytest.approx(0.0, abs=3.0)
+
+
 def _looks_until(apart: float, **changed: Any) -> int | None:
     """The ticks for which a bot that sees nobody looks to an enemy `apart` units away; None when it does not.
     `changed`: what differs from two quiet players with an open line between them."""

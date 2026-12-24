@@ -1839,8 +1839,7 @@ class Level0Hook:
                 heard_tick=core.get("view_heard_tick"),
                 heard_point=core.get("view_heard_point"),
             )
-            eyes = point[s] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
-            idles = idles._replace(has_aim_point=remembered[s], aim_point=eyes)
+            idles = idles._replace(has_aim_point=remembered[s], aim_point=point[s])
         if self._ladders is not None:
             # A straight walk to the area at the other end of a ladder may pass the ladder by: it walks to the foot.
             rows = (self._ladders.areas == here[:, None]) & (self._ladders.links[:, 0] == area[:, None])
@@ -1892,12 +1891,12 @@ class Level0Hook:
             if f"look.{team}" in own:
                 looks = looks.at[players].set(own[f"look.{team}"])
                 own_rule = own_rule.at[players].set(True)
-        up = jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
         turned = ((core["turn_until"] >= tick) & ~own_rule)[s]
         turns, placed = looks[s, 0] > 0.0, ~jnp.isnan(places[s, 0])
+        # The motor turns the view along the line from the bot's feet to the point, so a place is where feet stand.
         point = jnp.select(
             [placed[:, None], turns[:, None], turned[:, None]],
-            [places[s], looks[s, 1:] + up, core["turn_point"][s] + up],
+            [places[s], looks[s, 1:], core["turn_point"][s]],
             idles.aim_point,
         )
         return (
