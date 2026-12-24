@@ -498,15 +498,16 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
 def test_our_servers_values_are_those_of_the_engine_checks_and_the_ledger_names_every_setting() -> None:
     ours = {name: float(value) for name, value in BOT_SETTINGS}
     # The engine-check runs leave out the settings of hearing and of callouts.
-    # No cfg sets the size of the dark factor, so it stays the game's.
-    assert PLUGIN_SETTINGS["dark_amount"] == STOCK_SETTINGS["dark_amount"][0]
     checked = {n: c for n, c in STOCK_CVARS.items() if not c.startswith(("ins_bot_", "bot_hearing_")) and c in ours}
-    assert len(checked) == sum(not c.startswith(("ins_bot_", "bot_hearing_")) for c in STOCK_CVARS.values()) - 1
+    # No cfg sets the others, so they stay the game's.
+    unset = {n for n, c in STOCK_CVARS.items() if not c.startswith(("ins_bot_", "bot_hearing_")) and c not in ours}
+    assert unset == {"dark_amount", "dark_near", "light_low", "light_medium", "turn_fight", "turn_idle", "newthreat"}
+    assert {n: PLUGIN_SETTINGS[n] for n in unset} == {n: STOCK_SETTINGS[n][0] for n in unset}
     assert {n: PLUGIN_SETTINGS[n] for n in checked} == {n: ours[c] for n, c in checked.items()}
     rows = " ".join(str(r["value"]) for r in ledger.load() if r["id"].startswith("stock_bot.") and r["implemented_at"])
     assert set(STOCK_CVARS) == set(STOCK_SETTINGS)
     # The settings that the played rows give as a pair are those that the policy reads.
-    assert set(re.findall(r"`(\w+)` [\d.]+, [\d.]+", rows)) == set(STOCK_CVARS.values())
+    assert set(re.findall(r"`(\w+)` -?[\d.]+, -?[\d.]+", rows)) == set(STOCK_CVARS.values())
 
 
 def test_a_third_of_the_idle_slots_send_a_bot_to_guard_a_spawn_point() -> None:
