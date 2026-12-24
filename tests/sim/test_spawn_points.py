@@ -72,7 +72,9 @@ def test_players_start_at_random_spawn_points_and_never_two_at_one(batch: JaxBat
         assert {tuple(p) for p in one[:3].tolist()} <= set(POINTS)
         assert _least_gap(one[:3]) >= PLAYER_WIDTH
         assert _least_gap(one[3:]) >= PLAYER_WIDTH
-    assert len({tuple(p) for p in start[:, 0].tolist()}) == len(POINTS)
+    # Of 16 rounds one or more points may be missing for one player, never for all three together.
+    assert len({tuple(p) for p in start[:, 0].tolist()}) > 1
+    assert {tuple(p) for p in start[:, :3].reshape(-1, 3).tolist()} == set(POINTS)
 
 
 def test_the_dead_come_back_at_free_points(batch: JaxBatch) -> None:
@@ -89,7 +91,10 @@ def test_the_dead_come_back_at_free_points(batch: JaxBatch) -> None:
         assert len(set(at)) == 3
         assert set(at) <= set(POINTS)
         seen.add(at[1])
-    assert len(seen) == 3
+    # One to three places after the last point taken, or the first free one after that.
+    last = int(core["last_point"])
+    nexts = (range(last + step, last + step + 4) for step in (1, 2, 3))
+    assert seen == {POINTS[next(k % 4 for k in ks if k % 4 != 2)] for ks in nexts}
 
 
 def _in_turn(row: list[int], listed: int, last: int, steps: list[int], stood_on: set[int]) -> tuple[list[int], int]:
@@ -125,12 +130,15 @@ def test_the_attackers_take_their_points_in_the_order_of_the_teams_list(monkeypa
 
 
 def test_a_round_starts_with_the_attackers_in_turn() -> None:
-    order = TurnList(((4, 5, 6, 7, 8, 9),), 12)
-    for seed in range(20):
+    # Eight points, so that three players never come round to one that is taken.
+    order, first = TurnList((tuple(range(4, 12)),), 12), set()
+    for seed in range(100):
         taken, last = order.starts(3, np.random.default_rng(seed))
-        steps = [(b - a) % 6 for a, b in itertools.pairwise(taken)]
+        steps = [(b - a) % 8 for a, b in itertools.pairwise(taken)]
         assert all(1 <= step <= 3 for step in steps)
         assert last == 4 + taken[-1]
+        first.add(taken[0])
+    assert len(first) == 8
 
 
 def _entity(classname: str, team: int, *, name: str | None = None, at: Any = (0.0, 0.0, 0.0), x: Any = None) -> Any:
