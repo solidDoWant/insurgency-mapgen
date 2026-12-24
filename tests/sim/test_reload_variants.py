@@ -51,10 +51,16 @@ def _loop(tables: Any, state: Any, down: Any, changed: Any, fire: Any) -> Any:
     return jax.lax.scan(one, state, (jnp.arange(down.shape[0]), down, changed))[1]
 
 
-def _play(cases: list[tuple[Gun, int, bool]], *, loose: int | None = None, fold_at: float | None = None, fire_from: float = 0.0) -> Any:
+def _play(
+    cases: list[tuple[Gun, int, bool]],
+    *,
+    loose: int | None = None,
+    fold_at: float | None = None,
+    fire_from: float = 0.0,
+) -> Any:
     """What each case (its gun, the rounds in it, whether its bipod is down) does for 14 s after a press of reload in
-    the first tick, with the trigger held from then on, or from `fire_from`. `loose`: the loose rounds carried. `fold_at`: every bipod comes
-    up at that time."""
+    the first tick, with the trigger held from then on, or from `fire_from`. `loose`: the loose rounds carried.
+    `fold_at`: every bipod comes up at that time."""
     ticks = round(14.0 / TICK)
     tables = gun_tables([gun for gun, _, _ in cases])
     state = {k: jnp.asarray(v[0]) for k, v in gun_state([gun for gun, _, _ in cases], tables, 1).items()}
