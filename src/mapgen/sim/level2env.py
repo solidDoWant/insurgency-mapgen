@@ -59,6 +59,7 @@ from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
+    CACHE_HEALTH,
     IGNORED_GOALS,
     DeviceState,
     JaxBatch,
@@ -791,6 +792,12 @@ class CommanderObs(NamedTuple):
     thrown: Any = None
     # R: whether the objective is a cache; the commander knows the map.
     takes_cache: Any = None
+    # The cache of the objective (zeros without one): R x 3 its place, which the commander's map shows, and R the
+    # health that the server's setting gives a new one. R: the health that the damage the team saw or did takes, since
+    # the objective's cache is new. A hit that no living member saw or did is not in it: the true health never is.
+    cache_place: Any = None
+    cache_health: Any = None
+    cache_seen: Any = None
     # The known-enemy tokens of the level contract (`mapgen.sim.level2reports`), R x `KNOWN_ENEMY_SLOTS` (position
     # R x slots x 3), newest delivered sighting first: whether the slot holds one, the index of the reporting bot,
     # where it saw the enemy and the seconds since. None when the config's `contract` is off.
@@ -827,6 +834,7 @@ class CommanderChannels(NamedTuple):
     # The fire that the bots called out (`CommanderObs`); None with `recent_fire` off.
     sound_place: Any = None
     sound_amount: Any = None
+    cache_seen: Any = None
     # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
     # contract.
     known_enemy: Any = None
@@ -842,6 +850,8 @@ class CommanderMap(NamedTuple):
     side: Any
     settings: Any
     takes_cache: Any
+    cache_place: Any = None
+    cache_health: Any = None
 
 
 class CommanderKnowledge(NamedTuple):
@@ -880,6 +890,9 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         kit_report=team.kit_report,
         thrown=team.thrown,
         takes_cache=known.takes_cache,
+        cache_place=known.cache_place,
+        cache_health=known.cache_health,
+        cache_seen=team.cache_seen,
         known_enemy=team.known_enemy,
         known_enemy_reporter=team.known_enemy_reporter,
         known_enemy_position=team.known_enemy_position,
@@ -1409,6 +1422,13 @@ class Level2Env:
         self._is_cache = np.asarray(
             [st.objective is not None and st.objective.kind == "cache" for st in self.sim_map.stages]
         )
+        self._cache_place = np.asarray(
+            [
+                st.objective.position if st.objective is not None and cache else (0.0, 0.0, 0.0)
+                for st, cache in zip(self.sim_map.stages, self._is_cache, strict=True)
+            ],
+            np.float32,
+        )
         self.tables = shared.tables
         # The areas a grenade can be thrown at; None: every area.
         self._throw_areas: np.ndarray[Any, Any] | None = None
@@ -1854,6 +1874,8 @@ class Level2Env:
                         jnp.asarray(self.episode.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
                     ),
                     takes_cache=jnp.asarray(self._is_cache[stage]),
+                    cache_place=jnp.asarray(self._cache_place[stage]),
+                    cache_health=jnp.where(jnp.asarray(self._is_cache[stage]), CACHE_HEALTH, 0.0).astype(jnp.float32),
                 ),
                 key=keys,
             )

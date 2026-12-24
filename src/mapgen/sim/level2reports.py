@@ -122,6 +122,7 @@ def empty_reports(who: Reporters, rounds: int, armour: np.ndarray[Any, Any] | No
         "kit.respawns": np.zeros((rounds, count), np.int32),
         "kit.started": np.zeros(rounds, bool),
         "kit.armour": np.zeros((rounds, count), np.int32) if armour is None else np.asarray(armour, np.int32),
+        "cache.stage": np.zeros(rounds, np.int32),
     }
     for team, players in who.teams:
         bots = (rounds, len(players))
@@ -144,10 +145,12 @@ def empty_reports(who: Reporters, rounds: int, armour: np.ndarray[Any, Any] | No
             "token_place": np.zeros((rounds, KNOWN_ENEMY_SLOTS, 3), np.float32),
             "kit": np.zeros((*bots, KIT_REPORT_WIDTH), np.float32),
             "kit_told": np.zeros((*bots, KIT_REPORT_WIDTH), np.float32),
+            "cache_seen": np.zeros(rounds, np.float32),
         }
         told: State = {name: np.zeros((*bots, *shape), dtype) for name, (dtype, shape) in _TOLD.items()}
         told["area"] = np.full(bots, -1, np.int32)
         ring = {name: held[name] for name in _RING} | told
+        ring["cache_seen"] = np.zeros(rounds, np.float32)
         if who.sounds:
             ring["loud_place"] = np.zeros((rounds, SOUND_SLOTS, 3), np.float32)
             ring["loud_amount"] = np.zeros((rounds, SOUND_SLOTS, len(SOUND_KINDS)), np.float32)
@@ -196,17 +199,32 @@ def _draw(entropy: Sequence[int], shape: tuple[int, ...]) -> Any:
 
 
 def recorded(  # noqa: PLR0917 - one tick of the rounds
-    who: Reporters, ids: Any, kits: KitClasses, own: State, core: Mapping[str, Any], owns: Any, sight: Any, tick: Any
+    who: Reporters,
+    ids: Any,
+    kits: KitClasses,
+    own: State,
+    core: Mapping[str, Any],
+    owns: Any,
+    sight: Any,
+    tick: Any,
+    cache: tuple[Any, Any] | None = None,
 ) -> State:
     """The entries of `own` that the reports of one tick of one round change. `core` and `owns` are the core state and
-    the hooks' states (by index) after the tick, `ids` the nav area of each area row, `sight` (A x A) who sees whom."""
+    the hooks' states (by index) after the tick, `ids` the nav area of each area row, `sight` (A x A) who sees whom.
+    With `cache`, the health that the objective's cache lost in the tick and who perceived that (A, the living who saw
+    the cache or did the damage)."""
     here = ids[core["area_index"]].astype(jnp.int32)
     spawned = core["respawns"] > own["kit.respawns"]
     full = spawned | core["resupplied"] if "resupplied" in core else spawned
     guns, armour = _classes(who, kits, own, core, owns)
+    fresh: Any = None
+    if cache is not None:
+        # A new objective has a new cache, and a destroyed one gets its health back for the counterattack.
+        fresh = (core["stage"] != own["cache.stage"]) | core["counterattack"]
     new: State = {
         "kit.respawns": core["respawns"].astype(jnp.int32),
         "kit.started": jnp.ones_like(own["kit.started"]),
+        **({} if cache is None else {"cache.stage": core["stage"].astype(jnp.int32)}),
     }
     slot = tick % who.slots
     for team, players in who.teams:
@@ -242,6 +260,13 @@ def recorded(  # noqa: PLR0917 - one tick of the rounds
         ring: State = {name: held[name] for name in _RING}
         if who.sounds:
             ring |= {name: owns[0][f"{name}.{team}"] for name in LOUDEST}
+        if cache is not None:
+            lost, perceived = cache
+            gained = jnp.where(perceived[me].any(), lost, 0.0)
+            held["cache_seen"] = jnp.where(fresh, 0.0, old["cache_seen"] + gained).astype(jnp.float32)
+            entry = f"report.{team}.cache_seen"
+            # What the ring still holds of the old cache is not news of the new one.
+            new[entry] = jnp.where(fresh, 0.0, own[entry]).at[slot].set(held["cache_seen"])
         new |= {f"side.{team}.{name}": value for name, value in held.items()}
         for name, value in (ring | told).items():
             entry = f"report.{team}.{name}"
@@ -255,7 +280,7 @@ def recorded(  # noqa: PLR0917 - one tick of the rounds
 _KEPT: Final = (
     *("goal_kind", "goal_area", "known_area", "blocked", "utility_status", "utility_kind", "utility_area"),
     *("utility_since", "thrown", "full_since", "seen", "events", "event_tick", "token_tick", "token_who"),
-    *("token_place", "kit", "kit_told"),
+    *("token_place", "kit", "kit_told", "cache_seen"),
 )
 
 
@@ -371,6 +396,7 @@ class Delivered(NamedTuple):
     kit_report: Any
     sound_place: Any | None
     sound_amount: Any | None
+    cache_seen: Any
 
 
 def delivered(own: State, team: int, tick: Any, decision: Any) -> tuple[Delivered, State]:
@@ -404,6 +430,7 @@ def delivered(own: State, team: int, tick: Any, decision: Any) -> tuple[Delivere
         kit_report=jnp.where(at >= 0, there["kit_told"], 0.0),
         sound_place=heard[0],
         sound_amount=heard[1],
+        cache_seen=jnp.where(at >= 0, there["cache_seen"], 0.0),
     ), {f"{mine}told.{name}": value for name, value in told.items()}
 
 

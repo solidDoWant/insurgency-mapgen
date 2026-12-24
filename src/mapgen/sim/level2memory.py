@@ -30,7 +30,7 @@ import numpy as np
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxCheckpointRules, JaxEngagement, device_tree, next_power_of_two
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import CACHE_MIDDLE, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.level2orders import (
     Orderers,
@@ -278,9 +278,23 @@ class Level2Memory:
             retaken=owns[self._rules]["outcome"] == RETAKEN,
             tick=tick,
         )
-        reports = recorded(self._who, self._ids, self._kits, owns[at], core, owns, seen["sight"], tick)
+        cache = self._cache_hit(batch, core, owns, tick)
+        reports = recorded(self._who, self._ids, self._kits, owns[at], core, owns, seen["sight"], tick, cache)
         mine = {**owns[at], **score, "score.member_kills": owns[self._engage]["kills"], **reports}
         return [*owns[:at], mine, *owns[at + 1 :]]
+
+    def _cache_hit(self, batch: JaxBatch, core: State, owns: list[State], tick: Any) -> tuple[Any, Any] | None:
+        """What `recorded` reads of the objective's cache after a tick of one round; None where no cache can lose
+        health."""
+        if "cache_lost" not in core:
+            return None
+        at = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxExplosives))
+        explosives: Any = batch.hooks[at]
+        stage = core["stage"]
+        middle = explosives._cache_at[stage] + jnp.asarray([0.0, 0.0, CACHE_MIDDLE])
+        sees = batch.point_sight(core, middle[None], explosives._cache_area[stage][None], tick)[:, 0]
+        did = (jnp.arange(sees.shape[0]) == owns[at]["cache_by"][stage]) & core["alive"]
+        return core["cache_lost"][stage], sees | did
 
     def record_now(self, batch: JaxBatch) -> None:
         """Take the reports of the tick at which `batch` stands: at the start no tick has been played yet."""

@@ -303,6 +303,11 @@ LEVEL2: Final[dict[str, Source]] = {
     "thrown": T,
     # The commander knows which objective of the map is a cache.
     "takes_cache": K,
+    # The place of the objective's cache, which the map shows, and the health that the server's setting gives one.
+    "cache_place": K,
+    "cache_health": K,
+    # The health the cache lost by hits that a living member of the team saw or did.
+    "cache_seen": T,
     # Called out by the bots, after the report delay.
     "sound_place": T,
     "sound_amount": T,
