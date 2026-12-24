@@ -335,10 +335,14 @@ def put_guns(catalogue: GunTables, guns: Sequence[Gun], rows: Sequence[int]) -> 
     return GunTables(**out)
 
 
-def agent_tables(catalogue: GunTables, kit: Any, deploy: Any = None) -> GunTables:
+def agent_tables(catalogue: GunTables, kit: Any, deploy: Any = None, no_rack: Any = None) -> GunTables:
     """The tables of each agent's gun: the rows of `catalogue` its index in `kit` picks. `deploy` is how many times as
-    fast each agent draws and readies a gun (`GunTables.draw` and `rack`, not `holster`); None: as the catalogue."""
+    fast each agent draws and readies a gun (`GunTables.draw` and `rack`, not `holster`); None: as the catalogue.
+    `no_rack`: the agents that ready a new gun in its plain draw time, the game's own bots (static read of
+    ``CINSWeapon::GetDeployActivity``, which gives an owner with ``IsBot`` the draw without the rack)."""
     out = GunTables(*(None if field is None else field[kit] for field in catalogue))
+    if no_rack is not None:
+        out = out._replace(rack=jnp.where(no_rack, jnp.where(out.draw > 0, out.draw, DRAW_SECONDS), out.rack))
     if deploy is None:
         return out
     return out._replace(draw=out.draw / deploy, rack=out.rack / deploy)
@@ -537,7 +541,7 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
     request = (to >= 0) & (row >= 0) & (place != g["hand"]) & (g["queue"] <= 0)
     new = {name: _at(g[f"list_{name}"], place) for name in STOWED}
     out = agent_tables(catalogue, g["kit"])
-    taken = agent_tables(catalogue, jnp.maximum(row, 0), g.get("deploy"))
+    taken = agent_tables(catalogue, jnp.maximum(row, 0), g.get("deploy"), g.get("no_rack"))
     seconds = switch_seconds(out, taken, racked=new["racked"], in_zone=in_zone)
     seconds = seconds + jnp.where(new["uncocked"], taken.cocking, 0.0)
     pick = request[:, None]
@@ -934,7 +938,7 @@ def gun_tick(
     swap = fresh & (g["pending"] >= 0)
     kit = jnp.where(swap, g["pending"], g["kit"])
     deploy = g.get("deploy")
-    t = _with_bipod(agent_tables(catalogue, kit, deploy), bipod_down)
+    t = _with_bipod(agent_tables(catalogue, kit, deploy, g.get("no_rack")), bipod_down)
     cancel_reload = jnp.asarray(cancel_reload) | bipod_changed
     g = {
         **g,

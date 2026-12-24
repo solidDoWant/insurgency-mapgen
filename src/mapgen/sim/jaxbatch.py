@@ -4485,6 +4485,12 @@ class JaxEngagement:
         assert self._guns is not None
         state = {_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds).items()}
         state |= self._listed_guns(batch, rounds)
+        stock = np.asarray(batch._stock_viewers)
+        if stock.any():
+            # The game's own bots do not rack a new gun.
+            state[_GUN + "no_rack"] = np.tile(stock, (rounds, 1))
+            own = agent_tables(self._guns, state[_GUN + "kit"], None, state[_GUN + "no_rack"])
+            state[_GUN + "wait"] = np.array(own.rack, np.float32)
         bots = bot_team(batch.team, batch.sim_map.attacking_team)
         if bots.any():
             # The bot team draws and readies faster, the gun of the spawn too.
@@ -4654,7 +4660,7 @@ class JaxEngagement:
             hull=batch._hull_grid,
             near=self._could_see,
         )
-        tables = agent_tables(self._guns, g["kit"], g.get("deploy"))
+        tables = agent_tables(self._guns, g["kit"], g.get("deploy"), g.get("no_rack"))
         core = {
             **core,
             "picked_kind": taken,
@@ -4789,7 +4795,7 @@ class JaxEngagement:
                 bipod_changed=core.get("bipod_changed", False),
                 aim_held=core.get("aim_held", False),
             )
-            tables = agent_tables(self._guns, guns["kit"], guns.get("deploy"))
+            tables = agent_tables(self._guns, guns["kit"], guns.get("deploy"), guns.get("no_rack"))
             core = {
                 **core,
                 "ammo_estimate": guns["estimate"],
@@ -5883,6 +5889,7 @@ class JaxPolicies:
             view_walled=self._view_walled(batch, core, players),
             aim_punch=core["aim_punch"][players] if "aim_punch" in core else None,
             view_climb=core["view_climb"][players] if "view_climb" in core else None,
+            round_key=core["sight_key"],
             **self._dangers(core, players),
         )
 
