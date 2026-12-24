@@ -2544,12 +2544,21 @@ rows:
   - id: kit.supply_points
     rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
     source: theater
-    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. The points of a round stay fixed. In the game kills with assists, captures and regroups can earn more, but only up to `mp_supply_token_max` (30 by default) for all that a player ever got, the first points included (`CPlayerInventory::OnNewGame` and `AwardTokenSupply`, static read). Our servers begin with 120 (`mp_supply_token_base`), so nobody earns any there. A server that begins with less than the maximum would play otherwise. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. What a player earns on top is the row `round.supply`. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
     engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: kit_supply_points
     used_by: [level1, level2]
     owner: "#4346"
+  - id: round.supply
+    rule: "A player earns supply points in play: 1 for each 5 kills and assists together and 1 for each capture, a destroyed cache included, until all it ever got, the points of the start included, reaches the maximum. An assist goes to the enemy of the victim, other than its killer, that did the most damage to it since it spawned, of its four latest attackers, when that one last hit it at most 25 s before the death. The next choice of a kit may spend the earned points. A regroup pays nothing."
+    source: engine
+    value: "Static read of the server library (sha256 5d7fa541). `CPlayerInventory::RewardEarnedSupply` (0x2acae0), called at a death, at the touch of a spawn zone and in a new round, pays `mp_supply_gain_kill_assist_amount` 1 for each full `mp_supply_gain_kill_assist_threshold` 5 of `CINSPlayerResource::GetFrags` and `GetAssists`, and `mp_supply_gain_obj_cap` 1 for each capture. `AwardTokenSupply` (0x2ac890) stops at `mp_supply_token_max` 30. `mp_supply_gain` 1 turns it on. The count of regroups is never written. The assist: `CINSRules::PlayerKilled` (0x2354d0) asks `GetAssister` (0x235080), which asks `GetHeaviestDamager` (0x234f50) with 25 s; `CINSPlayer::AddDamagerToHistory` (0x69fd40) keeps four attackers with their whole damage, and `CINSPlayer::Spawn` empties the list. A kill of a teammate or of oneself is no kill (`IncrementFragScore` 0x68f7b0), but a victim of its own teammate still gives an assist. A live grenade that a dying player drops belongs to its killer where it hurts the mates of the dead (`CINSPlayer::OnTakeDamage` 0x69fee0, `CBaseDetonator::GetAssister`). A cache gives a capture to the one that destroys it and to the one of the others that did most damage to it (`Event_ObjectDestroyed` 0x6b0a30, `CBaseObject::GetAssister` 0x67c100); a point gives one to each player of the capturing team in it (`Event_CapturedPoint` 0x6b0e00). The five settings are `GameSettings` fields and inputs of the models. Training keeps the game's value of each number in half of its episodes. The owner's servers begin with 120 points, so nobody earns there. Model choices: a round starts with the points of its draw, not with what earlier rounds paid, and the burn of a player on fire belongs to the thrower of the last fire that lit it."
+    implemented_at: [mapgen.sim.supply.points, mapgen.sim.supply.hit, mapgen.sim.supply.JaxSupply]
+    engine_check: tests/sim/test_supply.py::test_the_points_are_those_of_the_games_settings
+    parity_case: none
+    used_by: [level2]
+    owner: "#5177"
   - id: kit.class_access
     rule: "A class may buy an item when its team has access (`team_access`) and the item is not restricted (`class_restricted`) or the class lists it (`allowed_items`)."
     source: theater

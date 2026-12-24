@@ -54,6 +54,7 @@ from mapgen.sim import (
     kit_values,
     level2held,
     level2lower,
+    supply,
     weapon_stats,
 )
 from mapgen.sim.agentspec import AgentSpec
@@ -1401,6 +1402,7 @@ class Level2Env:
                 self._motor(hull_field),
                 # The explosives and the engagement read the kit of the life that begins in this tick.
                 *(() if self._kit_hook is None else (self._kit_hook,)),
+                *(() if self._kit_hook is None or not config.choose_kits else (supply.JaxSupply(),)),
                 *self._explosive_hooks(explosive_tables, [a.team for a in agents]),
                 JaxResupply(self.settings, who=self._resupplied([a.team for a in agents])),
                 *(() if self._kit_hook is None or not config.choose_kits else (JaxKitChange(self._kit_hook),)),
@@ -1698,6 +1700,7 @@ class Level2Env:
         return {
             "resupply": jnp.asarray(self.tables.resupply),
             "budgets": jnp.asarray(self.kits.budgets, jnp.int32),
+            "supply": supply.rules(self.settings),
             "items": jax.tree.map(jnp.asarray, self.shop.items),
             "tables": self._kit_tables,
         }
@@ -1722,7 +1725,7 @@ class Level2Env:
         if not ask.any():
             return
         assert self.kits is not None
-        budget = np.asarray(self.kits.budgets[:, mine.players], np.int32)
+        budget = np.asarray(supply.budgets(inputs, batch.state), np.int32)[:, mine.players]
         chosen = policy(KitRequest(inputs=self.observation(side), budget=budget, ask=ask, free=np.array(asks.free)))
         klass, choices = np.asarray(chosen.klass, np.int32), np.asarray(chosen.choices, np.int32)
         for k, row, points in zip(klass[ask], choices[ask], budget[ask], strict=True):

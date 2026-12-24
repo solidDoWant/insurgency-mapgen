@@ -75,6 +75,14 @@ class GameSettings:
     # mp_restricted_area_wpn_time: seconds in the enemy's spawn area until the weapon goes down
     # (`mapgen.sim.jaxrestricted`).
     restricted_area_time: float = 3.0
+    # What a player earns in play (`mapgen.sim.supply`). mp_supply_gain: whether anything is paid. mp_supply_token_max:
+    # the most supply points a player ever gets, those of the start included. mp_supply_gain_kill_assist_threshold and
+    # _amount: the points for each so many kills and assists. mp_supply_gain_obj_cap: the points for a capture.
+    supply_gain: bool = True
+    supply_token_max: int = 30
+    supply_kill_threshold: int = 5
+    supply_kill_amount: int = 1
+    supply_capture_amount: int = 1
     # Model choice: seconds an attacker must stay at a cache to destroy it.
     cache_destroy_time: float = 5.0
     # bm2_respawn placement of the defenders that respawn (the owner's servers). Off: they appear in the stage's spawn
@@ -166,7 +174,12 @@ class GameSettings:
             raise SettingsError(f"spawn_protect_time must be at least 0, not {self.spawn_protect_time!r}")
         if not self.restricted_area_time >= 0.0:
             raise SettingsError(f"restricted_area_time must be at least 0, not {self.restricted_area_time!r}")
+        if self.supply_kill_threshold < 1:
+            raise SettingsError(f"supply_kill_threshold must be at least 1, not {self.supply_kill_threshold!r}")
         for name in (
+            "supply_token_max",
+            "supply_kill_amount",
+            "supply_capture_amount",
             "resupply_delay",
             "resupply_delay_max",
             "resupply_penalty",
@@ -650,6 +663,8 @@ def _around_game(name: str) -> SettingRange:
 STOCK_FIELDS: Final = tuple(f.name for f in fields(GameSettings) if f.name.startswith("stock_"))
 
 _EST = "estimate: no file gives a value other than the centre"
+_HALF = "a training choice: 0.5 to 1.5 times the game's value"
+_WHOLE = "a training choice: the whole numbers next to the game's 1"
 _NO_LIMIT = "estimate: the server binary registers no limit for the cvar"
 _OWNER_CHECKPOINT = "owner cfg server_checkpoint.cfg"
 _STOCK_COMP = "stock playlist comp.playlist"
@@ -734,6 +749,10 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
     "restricted_area_time": _around_server("restricted_area_time", 1.5, 4.5, _EST, _EST),
     "resupply_grace": _around_server("resupply_grace", 0.0, 30.0, _NO_LIMIT, _NO_LIMIT),
     "resupply_grace_initial": _around_server("resupply_grace_initial", 0.0, 60.0, _NO_LIMIT, _NO_LIMIT),
+    "supply_token_max": _around_server("supply_token_max", 15, 45, _HALF, _HALF),
+    "supply_kill_threshold": _around_server("supply_kill_threshold", 3, 7, _HALF, _HALF),
+    "supply_kill_amount": _around_server("supply_kill_amount", 0, 2, _WHOLE, _WHOLE),
+    "supply_capture_amount": _around_server("supply_capture_amount", 0, 2, _WHOLE, _WHOLE),
     "friendly_fire_damage": _around_server("friendly_fire_damage", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT),
     "friendly_fire_damage_spawn_area": _around_server(
         "friendly_fire_damage_spawn_area", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT
@@ -761,6 +780,8 @@ class SettingRow:
     kind: str  # "flag" or "number"
     scale: float
     trained: SettingRange | float
+    # The share of the training episodes that keep the server's value of a number.
+    kept: float = 0.0
 
     def __post_init__(self) -> None:
         if self.kind not in ("flag", "number") or isinstance(self.trained, SettingRange) != (self.kind == "number"):
@@ -777,8 +798,8 @@ class SettingRow:
         return abs(float(value) / self.scale)
 
 
-def _number_row(name: str, scale: float) -> SettingRow:
-    return SettingRow(name, "number", scale, SETTING_RANGES[name])
+def _number_row(name: str, scale: float, kept: float = 0.0) -> SettingRow:
+    return SettingRow(name, "number", scale, SETTING_RANGES[name], kept)
 
 
 # The settings that the models read, in the order of their input. A new setting is a new row at the end; a row more, or
@@ -827,6 +848,11 @@ SETTING_TABLE: Final[tuple[SettingRow, ...]] = (
     _number_row("fall_speed_fatal", 2000.0),
     _number_row("fall_damage_threshold", 100.0),
     _number_row("slow_on_hit", 1.0),
+    SettingRow("supply_gain", "flag", 1.0, 0.75),
+    _number_row("supply_token_max", 256.0, 0.5),
+    _number_row("supply_kill_threshold", 64.0, 0.5),
+    _number_row("supply_kill_amount", 32.0, 0.5),
+    _number_row("supply_capture_amount", 32.0, 0.5),
 )
 SETTING_NAMES: Final = tuple(row.name for row in SETTING_TABLE)
 
@@ -936,6 +962,9 @@ def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSetting
     for row in SETTING_TABLE:
         rng = random.Random(f"{seed}/{row.name}")
         if isinstance(row.trained, SettingRange):
+            if row.kept and rng.random() < row.kept:
+                values[row.name] = kinds[row.name](row.trained.centre)
+                continue
             values |= _draw(rng, {row.name: row.trained}, {row.name: kinds[row.name]})
         else:
             values[row.name] = rng.random() < row.trained

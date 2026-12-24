@@ -51,6 +51,7 @@ from mapgen.sim import (
     deafness,
     directhit,
     sprinklers,
+    supply,
     throwtimes,
     turning,
     viewpunch,
@@ -1835,6 +1836,7 @@ class JaxExplosives(ExplosiveSettings):
             for k in ("fire_center", "fire_area", "fire_kind", "fire_row", "fire_start", "fire_next", "fire_out")
         }
         kills = own["blast_kills"]
+        bill = supply.owed(core)
         ignited = jnp.zeros(alive.shape, jnp.int32)
         victims = own.get("command_victims")
         damage = own.get("command_damage")
@@ -1997,6 +1999,10 @@ class JaxExplosives(ExplosiveSettings):
             blast_hit_tick = jnp.where(hurt, tick, blast_hit_tick)
             felled = touched & hurt & (health <= 0.0)
             kills = kills + felled.any(axis=0).sum().astype(jnp.int32)
+            if bill:
+                # One player touches a victim in a tick at most a few times; the first counts for all.
+                by = own["command_agent"][jnp.argmax(touched, axis=0)]
+                bill = supply.note(bill, by, bruise.sum(axis=0), felled.any(axis=0))
             alive = alive & ~felled.any(axis=0)
         launcher = self.features.launcher
         command_tick = own["command_tick"]
@@ -2152,6 +2158,12 @@ class JaxExplosives(ExplosiveSettings):
             )
             by_slot = blown_off + (by_slot if fire["fire_start"] is not None else 0.0)
             cache_lost = by_slot.sum(axis=0)
+            if bill:
+                here = core["stage"].astype(jnp.int32)
+                now = jnp.where(live & ~jnp.asarray(core.get("counterattack", False)), by_slot[:, here], 0.0)
+                of_each = jnp.zeros(alive.shape, jnp.float32).at[throwers].add(now)
+                goes_off = live & (core["cache_blast"] >= 0)
+                core = supply.cache_gone(core, goes_off, own["cache_by"][core["cache_blast"]], of_each)
             most = jnp.argmax(by_slot, axis=0)
             hit = cache_lost > 0.0
             cache_by, cache_slot = own["cache_by"][core["cache_blast"]], own["cache_slot"][core["cache_blast"]]
@@ -2198,7 +2210,7 @@ class JaxExplosives(ExplosiveSettings):
                     fire,
                 ),
                 (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
-                (punch, deaf, blind, stopped),
+                (punch, deaf, blind, stopped, bill),
             ) = loop
             charge, fire = dict(charge), dict(fire)
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], targets[i]
@@ -2404,6 +2416,9 @@ class JaxExplosives(ExplosiveSettings):
             factor = self._damage_factor(agent, in_spawn) * open_to
             strength = jnp.maximum(self._damage[of] * (1.0 - falloff), 0.0) * factor * shares[i]
             struck = blasts & (shares[i] > 0.0) & (falloff < 1.0) & alive & open_to
+            owner, other = agent, jnp.bool_(False)
+            if bill and local is not None and drop_tick is not None:
+                owner, other = supply.grenade_owner(core, self._team, agent, local[i] & (drop_tick[i] >= 0))
             if damage is not None:
                 # What the blast took: a death takes only the health the victim had left.
                 damage = damage.at[i].set(jnp.where(struck, jnp.minimum(strength, health), dud_taken))
@@ -2417,6 +2432,7 @@ class JaxExplosives(ExplosiveSettings):
             blast_rise = blast_rise + jnp.where(struck & ~burns, SUPPRESSION_RISE, 0.0)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
+            bill = supply.note(bill, owner, jnp.where(struck, strength, 0.0), killed, alone=other)
             if victims is not None:
                 victims = victims.at[i].set(killed | dud_killed)
             alive = alive & ~killed
@@ -2445,6 +2461,10 @@ class JaxExplosives(ExplosiveSettings):
                 blast_hit_tick = jnp.where(hurt, tick, blast_hit_tick)
                 ignited = ignited + hits
                 burnt = hurt & (health <= 0.0)
+                bill = supply.note(bill, owner, jnp.where(hurt, damaged, 0.0), burnt, alone=other)
+                if bill:
+                    lit = (struck & burns & (strength > 0.0)) | (hits > 0)
+                    bill["lit_by"] = jnp.where(lit, owner, bill["lit_by"]).astype(jnp.int32)
                 kills = kills + burnt.sum().astype(jnp.int32)
                 if victims is not None:
                     victims = victims.at[i].set(victims[i] | burnt)
@@ -2495,7 +2515,7 @@ class JaxExplosives(ExplosiveSettings):
                     fire,
                 ),
                 (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
-                (punch, deaf, blind, stopped),
+                (punch, deaf, blind, stopped, bill),
             )
 
         def following(last: Any, loop: Any) -> Any:
@@ -2534,7 +2554,7 @@ class JaxExplosives(ExplosiveSettings):
                 fire,
             ),
             (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
-            (punch, deaf, blind, stopped),
+            (punch, deaf, blind, stopped, bill),
         )
         begin = jax.tree.map(lambda x: jax.lax.convert_element_type(x, x.dtype), begin)
         (
@@ -2553,7 +2573,7 @@ class JaxExplosives(ExplosiveSettings):
                 fire,
             ),
             (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
-            (punch, deaf, blind, stopped),
+            (punch, deaf, blind, stopped, bill),
         ) = jax.lax.while_loop(lambda at: at[0] < slots, turn, (following(-1, begin), begin))[1]
         if self.policy_throws and victims is not None:
             victims = victims | felled
@@ -2579,6 +2599,7 @@ class JaxExplosives(ExplosiveSettings):
             blast_rise = blast_rise + jnp.where(struck, SUPPRESSION_RISE, 0.0)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
+            bill = supply.note(bill, cache_by, jnp.where(struck, strength, 0.0), killed)
             if victims is not None:
                 victims = victims.at[cache_slot].set(victims[cache_slot] | (killed & still))
             alive = alive & ~killed
@@ -2593,10 +2614,16 @@ class JaxExplosives(ExplosiveSettings):
             core = self._sprinkle(core, fire, scorched, shaken, live, tick)
         flames = core.get("flame_until")
         if flames is not None and self.features.player_burn:
+            before, living = health, alive
             health, alive, flames = self._burn_players(
                 flames, core["prone"], ignited, health, alive, positions, live, tick, hurtable
             )
+            if bill:
+                bill = supply.note(bill, core["supply_lit_by"], before - health, living & ~alive)
         core = {**core, "alive": alive, "health": health, "explosive_count": count}
+        if bill:
+            core["supply_lit_by"] = jnp.where(bill["lit_by"] >= 0, bill["lit_by"], core["supply_lit_by"])
+        core = supply.hit(core, self._team, bill, tick)
         if flames is not None:
             core["flame_until"] = flames
         core["blast_from"], core["blast_hit_tick"] = blast_from, blast_hit_tick

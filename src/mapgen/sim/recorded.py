@@ -50,7 +50,14 @@ NOT_APPLIED: Final = (
 
 
 # Of `server_settings.GAME_FIELDS`, what recordings don't hold: a comparison plays the game's default and says so.
-NOT_RECORDED: Final = ("mp_coop_lobbysize", "mp_spawnprotectontime")
+NOT_RECORDED: Final = (
+    "mp_coop_lobbysize",
+    "mp_spawnprotectontime",
+    "mp_supply_token_max",
+    "mp_supply_gain_kill_assist_threshold",
+    "mp_supply_gain_kill_assist_amount",
+    "mp_supply_gain_obj_cap",
+)
 
 
 class RecordedSettingsError(ValueError):

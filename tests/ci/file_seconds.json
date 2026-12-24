@@ -694,6 +694,7 @@
   "tests/sim/test_stock_fire.py": 610.5,
   "tests/sim/test_stock_rocket.py": 134.42,
   "tests/sim/test_stuckguard.py": 16.56,
+  "tests/sim/test_supply.py": 60.0,
   "tests/sim/test_suppression.py": 19.11,
   "tests/sim/test_suspect_runs.py": 72.77,
   "tests/sim/test_sweep.py": 189.95,

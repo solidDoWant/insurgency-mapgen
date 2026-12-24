@@ -33,7 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 from flax.errors import FlaxError
 
-from mapgen.sim import kit_device, level1loop, level2held, level2kits, level2lower
+from mapgen.sim import kit_device, level1loop, level2held, level2kits, level2lower, supply
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import DeviceState, FramesTogether, device_tree
 from mapgen.sim.jaxkits import CHOSEN, ENTRIES, where
@@ -232,7 +232,7 @@ def kit_apply(  # noqa: PLR0917
     state and in the hooks' states. Before the first tick of a play (`first`) the bots wear their first kit at once, so
     that nobody throws an item of the drawn one; its guns come with the resupply of the first tick."""
     players = np.asarray(side.players)
-    budget = inputs["budgets"][:, players]
+    budget = supply.budgets(inputs, core)[:, players]
     carts = jax.vmap(jax.vmap(functools.partial(kit_device.cart_of, inputs["items"])))(klass, budget, choices)
     worn = jax.vmap(jax.vmap(functools.partial(kit_device.kit_of, inputs["tables"])))(carts)
 
@@ -314,7 +314,7 @@ class Leading:
             obs, kept = jax.vmap(look)(mine, core)
             obs = jax.tree.map(lambda v: v[:, 0], obs)
             counter = f"commander.kit.calls{side.counter}"
-            budget = inputs["kit"]["budgets"][:, np.asarray(side.players)]
+            budget = supply.budgets(inputs["kit"], core)[:, np.asarray(side.players)]
             klass, choices, record = side.decide(
                 inputs["choosers"][j], obs, budget, asked.ask, asked.free, mine[counter][0]
             )
@@ -513,7 +513,7 @@ def _kit_sides(
         compiled = getattr(policy, "compiled_kits", None)
         if compiled is None:
             raise Level2EnvError("a play in one call needs a policy for kits that runs inside it")
-        decide, arrays = compiled(np.asarray(env.kits.budgets))
+        decide, arrays = compiled(supply.most_points(np.asarray(env.kits.budgets), env.settings))
         if policy not in policies:
             policies.append(policy)
         room = isinstance(policy, level2kits.NetKits)
