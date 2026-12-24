@@ -95,6 +95,7 @@ def test_the_level2_run_trains_its_last_stage(tmp_path: Path) -> None:
         **{"level2_train_maps": (str(BSP),), "level2_holdout_maps": (str(hold),)},
         **{"level2_attackers": 2, "level2_exam_defenders": (2,), "level2_rounds": 1, "level2_seconds": 4.0},
         **{"rollout_episodes": 2, "ppo_epochs": 1, "hidden": 16},
+        "level2_group_size": 2,  # a place for each episode: the 8 of the file would hold 6 idle copies of a round
     }
     stage = Level2Environment(read_config(TRAINER / "level2.yaml").model_copy(update=small), tmp_path, len(LEVEL2) - 1)
     state = stage.step(stage.start(None), 0)
