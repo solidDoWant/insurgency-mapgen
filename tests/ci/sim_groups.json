@@ -326,6 +326,7 @@
   "tests/sim/test_level1_cache_rounds.py": 85,
   "tests/sim/test_level1_cache_stage.py": 67,
   "tests/sim/test_level1_cache_training.py": 21,
+  "tests/sim/test_level1_charge_exam_fails.py": 94,
   "tests/sim/test_level1_charges.py": 93,
   "tests/sim/test_level1_combat.py": 46,
   "tests/sim/test_level1_drawn_kits.py": 61,
