@@ -6102,7 +6102,8 @@
         "named_for": 10.0,
         "named_radius": 100.0,
         "point_for": 40.0,
-        "point_radius": 250.0,
+        "point_radius": 220.0,
+        "around_radius": 250.0,
         "think_every": [
           1.0,
           4.0
@@ -6115,7 +6116,7 @@
       },
       "source": "server_library",
       "key": "CINSBotCombat::Update",
-      "note": "The stock bots' grenades: seconds after the loss of an enemy at which the place is named at difficulty 1, and for how long and with which radius (0x7073da, 0x707446); the same for a point of a counterattack (CINSNextBotManager::GenerateCPGrenadeTargets); seconds between looks in a fight and out of one, and how far away an enemy lately in view must be, who must not aim at the bot, beyond this cosine (CINSBotTacticalMonitor::Update); the range (default of ins_bot_max_grenade_range); the margin around a teammate (CINSNextBotManager::UpdateGrenadeTargets); seconds between two throws of a bot (CINSBotThrowGrenade::OnStart)."
+      "note": "The stock bots' grenades: seconds after the loss of an enemy at which the place is named at difficulty 1, and for how long and with which radius (0x7073da, 0x707446); the same for the point of a counterattack, for frags and fire in it and for smoke around it (CINSNextBotManager::GenerateCPGrenadeTargets, 0x755df0); seconds between looks in a fight and out of one, and how far away an enemy lately in view must be, who must not aim at the bot, beyond this cosine (CINSBotTacticalMonitor::Update); the range (default of ins_bot_max_grenade_range); the margin around a teammate (CINSNextBotManager::UpdateGrenadeTargets); seconds between two throws of a bot (CINSBotThrowGrenade::OnStart)."
     },
     {
       "name": "stock_bot.low_posture",

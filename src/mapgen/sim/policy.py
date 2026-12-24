@@ -777,6 +777,12 @@ class StockFacts(NamedTuple):
     leaps: Any = None
     # A: how often each agent has respawned in the round; None where nobody does.
     agent_spawns: Any = None
+    # A: whether each agent sprints now, and whether it stands in the spawn zone of its team; None: nobody does.
+    agent_sprints: Any = None
+    agent_home: Any = None
+    # P: the enemy whose shot or knife killed the player, -1 for a living one and one that died of something else;
+    # None: not known.
+    killed_by: Any = None
 
 
 class TeamObservations(NamedTuple):
