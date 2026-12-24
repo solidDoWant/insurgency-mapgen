@@ -275,6 +275,8 @@ _DONE: Final = 1 - 1e-4
 CACHE_HEALTH: Final = settings.GAME_VALUES.cache_health
 # Folded into the tick key of the checkpoint rules (plus the side) to draw who takes which spawn point.
 _SPAWN_STREAM: Final = 0x5A
+# The draw of the spawn of a bot that comes back after its idle time.
+_IDLE_STREAM: Final = 0x1D
 # Lines from eyes to things on the floor that are cast in one call (`JaxBatch.eyes_to_floor`).
 FLOOR_LINES: Final = floorsight.BLOCK
 _CAPTURING, _COUNTER = 0, 1
@@ -891,7 +893,7 @@ def next_power_of_two(n: int) -> int:
 # The fields of `TeamOrders` that ask something of a bot's charge. They live in the core state only.
 _CHARGE_ASKS: Final = ("detonate", "plant", "take_back")
 # The orders that go into the state of the batch and not into that of the policies.
-_TO_THE_CORE: Final = ("switch_to", "hurry_over", "route_kind", "view_kick", *_CHARGE_ASKS)
+_TO_THE_CORE: Final = ("switch_to", "hurry_over", "route_kind", "view_kick", "suicide", *_CHARGE_ASKS)
 
 
 def _with_ask(asks: Any, players: Any, ask: Any, observed: Any) -> Any:
@@ -3810,7 +3812,7 @@ class JaxCheckpointRules:
         gone = self._fallen[stage, (own["stage_done"][stage] >= 0).astype(jnp.int32)]
         return {"breaking_taken": jnp.where(gone, jnp.inf, core["breaking_taken"])}
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - the rules of one tick in the game's order
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
         in_zone = self._zone[stage, core["area_index"]] & core["alive"]
@@ -3896,12 +3898,23 @@ class JaxCheckpointRules:
             defending,
             key,
         )
+        if "instant_spawn" in core:
+            core = self._instant_spawn(batch, core, own["stage"], key)
         if self.waves is not None:
             own = {**own, "waves": jnp.where(moves_on, own["waves"].at[2].set(self._waves_per_stage), own["waves"])}
             core, own = self._waves(batch, core, own, tick, key)
         if self._lives:
             core, own = self._lives_tick(batch, core, own, tick, captured | held, key)
         return self._eliminated(core, own, tick)
+
+    def _instant_spawn(self, batch: JaxBatch, core: State, stage: Any, key: Any) -> State:
+        """A defender that the game killed for its idle time is back at once at a spawn of the stage, while the round
+        runs (`CINSRules::CheckInstantRespawn`, 0x68d3f0). The game's own bots play the defenders only."""
+        mark, alive = core["instant_spawn"], core["alive"]
+        back = (mark == 2) & ~alive & ~core["round_over"] & (self._sizes[stage, 1] > 0)
+        area, points = self._defender_places(core, stage, back, jax.random.fold_in(key, _IDLE_STREAM))
+        core = batch.place_round(core, back, area, points)
+        return {**core, "instant_spawn": jnp.where(mark == 1, jnp.where(alive, 1, 2), 0).astype(jnp.int8)}
 
     def _wave_size(self, alive: Any, defenders: Any) -> Any:
         """How many of a team of `defenders` a wave of a counterattack may bring back with `alive` attackers alive. The
@@ -5745,6 +5758,9 @@ class JaxPolicies:
         if stock_teams:
             # The distance to its goal beyond which each agent sprints (`TeamOrders.hurry_over`).
             batch.state["hurry_over"] = np.full(batch.alive.shape, np.inf, np.float32)
+            # The game killed this bot for its idle time and brings it back: 1 until it is dead, 2 then, and the rules
+            # respawn it in the next tick, after all hooks saw its death.
+            batch.state["instant_spawn"] = np.zeros(batch.alive.shape, np.int8)
             # The way each stock bot goes: the edges at its start, last one first, its areas, and when it asks for
             # another one (`mapgen.sim.botpath`).
             shape = batch.alive.shape
@@ -6619,6 +6635,7 @@ class JaxPolicies:
         view_kick = core.get("bot_view_kick")
         view_kicks = jnp.zeros(agents, jnp.float32) if view_kick is None else view_kick
         charge_asks = {name: jnp.zeros(agents, jnp.bool_) for name in _CHARGE_ASKS}
+        idles_out = jnp.zeros(agents, jnp.bool_)
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
         team_keys = jax.random.split(key, len(self.teams))
@@ -6659,6 +6676,7 @@ class JaxPolicies:
             if orders.switch_to is not None:
                 switches = switches.at[players].set(jnp.where(observed.alive, orders.switch_to, -1).astype(jnp.int32))
             charge_asks = {n: _with_ask(a, players, getattr(orders, n), observed) for n, a in charge_asks.items()}
+            idles_out = _with_ask(idles_out, players, orders.suicide, observed)
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
             if orders.view_kick is not None:
                 view_kicks = view_kicks.at[players].set(orders.view_kick)
@@ -6705,6 +6723,10 @@ class JaxPolicies:
             **({"bot_view_kick": jnp.where(decide, view_kicks, view_kick)} if view_kick is not None else {}),
             **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
+        if self._stock_teams:
+            kills = decide & idles_out
+            new_core["suicide_order"] = core["suicide_order"] | kills
+            new_core["instant_spawn"] = jnp.where(kills, 1, core["instant_spawn"]).astype(jnp.int8)
         if "aim_request" in core:
             # An aim stays until the next decision.
             new_core["aim_request"] = jnp.where(decide, aims, core["aim_request"])

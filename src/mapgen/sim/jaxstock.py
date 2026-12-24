@@ -423,6 +423,9 @@ RIFLE_MOVES: Final = fireperception.BOT_ATTACK_MOVES["rifle_controlled_fire"]
 SPAWN_GRACE: Final = 10.0
 # A bot that moves slower than this many units a second counts as still (`UTIL_IsMoving`).
 STILL_UNDER: Final = 1.0
+# The game kills a bot of its own that was idle this long where no living enemy can potentially see its area, and lets
+# it respawn at once (`CINSBotMainAction::Update`, 0x743aa0).
+IDLE_KILL: Final = 60.0
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
 IDLE_SLOT: Final = 4.0
 # A round begins at any time in the first hour after the server loaded the map (`server_clock`). The length is a choice
@@ -1012,6 +1015,7 @@ class StockState(NamedTuple):
     post: Any  # the firing position it chose last, -1 for none
     post_until: Any  # until when it gets that one again without a test
     still_since: Any  # since when it hasn't moved or reloaded
+    idle_since: Any  # since when it is idle for the game, which also ends with a shot, a new action or a guard's place
     walk_to: Any  # the area of the walk its legs are asked for, -1 for none
     walk_rank: Any  # the rank of that walk
     walk_leg: Any  # the units from `fight_from` after which it ends, inf for all the way
@@ -1128,6 +1132,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         post=jnp.full(players, -1, jnp.int32),
         post_until=jnp.full(players, -jnp.inf, jnp.float32),
         still_since=jnp.zeros(players, jnp.float32),
+        idle_since=jnp.zeros(players, jnp.float32),
         walk_to=jnp.full(players, -1, jnp.int32),
         walk_rank=jnp.zeros(players, jnp.int8),
         walk_leg=jnp.full(players, jnp.inf, jnp.float32),
@@ -2669,13 +2674,32 @@ def _scared(  # noqa: PLR0917 - the pieces of one call
 NO_FIGHT, INTO_COVER, FROM_COVER, ADVANCE, PLACE, OVER, SEARCH = range(7)
 
 
-def _still_since(obs: TeamObservations, state: StockState) -> Any:
-    """Since when each bot hasn't moved or reloaded."""
+def _is_still(obs: TeamObservations, state: StockState) -> Any:
+    """Whether each bot lives and neither moved nor reloads since the last call."""
     gone = jnp.linalg.norm(obs.positions[obs.players] - state.positions[obs.players], axis=1)
     still = obs.alive & (gone <= jnp.nan_to_num(obs.time - state.time) * STILL_UNDER)
     if obs.reloading is not None:
         still &= ~obs.reloading
-    return jnp.where(still, state.still_since, obs.time)
+    return still
+
+
+def _still_since(obs: TeamObservations, state: StockState) -> Any:
+    """Since when each bot hasn't moved or reloaded."""
+    return jnp.where(_is_still(obs, state), state.still_since, obs.time)
+
+
+def _idle_kill(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables, obs: TeamObservations, facts: StockFacts, state: StockState, foes: Any, busy: Any
+) -> tuple[Any, Any]:
+    """Since when each bot is idle, and whether the game kills it now (`CINSNextBot::UpdateIdleStatus`, 0x738130,
+    and `CINSBotMainAction::Update`, 0x743aa0). `busy`: it shoots, starts an action, has come to life or holds a place
+    that it guards, each of which ends its idle time. It dies only where no living enemy's area potentially sees its
+    own (`CNavArea::IsPotentiallyVisibleToTeam`, 0x4af7c0)."""
+    since = jnp.where(_is_still(obs, state) & ~busy, state.idle_since, obs.time)
+    mine, theirs = obs.nav_area[:, None], facts.agent_area[None, :]
+    open_to = _bit(tables.sees, _row(tables, mine), _row(tables, theirs)) | (mine == theirs)
+    unseen = ~(open_to & foes[None, :]).any(axis=1)
+    return since, obs.alive & obs.active & (obs.nav_area >= 0) & (obs.time - since > IDLE_KILL) & unseen
 
 
 def _firing_position(
@@ -3632,6 +3656,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         suppress_at=suppress_at,
     )
     new = StockState(
+        idle_since=state.idle_since,
         mode=mode.astype(jnp.int32),
         area=task_area.astype(jnp.int32),
         stage=jnp.broadcast_to(stage, (count,)).astype(jnp.int32),
@@ -3674,6 +3699,14 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         spawned_at=spawned_at,
         spawns=spawns,
     )
+    # An action of the game starts again its idle time: an attack, a fight, a look at a place, a chase, a retreat.
+    starts = begins | ((mode != state.mode) & ((mode == LOOK) | (mode == COMBAT)))
+    starts |= (chases & (state.chased < 0)) | (away & jnp.isneginf(state.cover_until))
+    idle_since, idles_out = _idle_kill(
+        tables, obs, facts, state, foes, again | settled | starts | fires | suppresses | busy | throws
+    )
+    orders = orders._replace(suicide=idles_out)
+    new = new._replace(idle_since=idle_since)
     # Nor does a bot that throws, or runs from a grenade, change its weapon or go at an enemy with its knife.
     armed = armed_orders(obs, orders, busy=busy | throws | flees)
     return _stand_flashed(obs, facts, state, armed, new)
