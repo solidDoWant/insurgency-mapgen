@@ -3225,6 +3225,7 @@ def _rocket_run(
     places: list[float] | None = None,
     settings: SettingsChoice | StockParams = "default",
     home: tuple[int, ...] = (),
+    aims: list[tuple[float, ...]] | None = None,
 ) -> tuple[list[tuple[float, int]], list[tuple[float, bool, int]]]:
     """One stock defender with an RPG-7 at x = 0 and two attackers, the first at `distance` and in sight until
     `unseen_from` and again from `back_from`, the second `apart` units behind it. `since` is how long all are in
@@ -3233,6 +3234,7 @@ def _rocket_run(
     `mate` is where a teammate without a launcher stands, until it steps 100 units aside at `aside_from`.
     `suppresses` is the hip-fire range of its gun, and `places` gets the times at which that gun fires at the place of
     a lost enemy. The agents of `home` stand in the spawn zone of their team.
+    `aims` gets the points its rockets go at.
     The times of its rockets with the area each is for, and per decision the time, the gun's trigger and the area it
     moves to."""
     fn = jax.jit(stock_defenders(stock_tables(_hold_map())))
@@ -3295,6 +3297,8 @@ def _rocket_run(
         orders, state = fn(obs, state, params, jax.random.fold_in(key, tick))
         if int(orders.throw_kind[0]) == LAUNCHER:
             shots.append((round(now, 1), int(orders.throw_area[0])))
+            if aims is not None:
+                aims.append(tuple(float(x) for x in orders.throw_at[0]))
             held -= 1
         if places is not None and not np.isnan(orders.suppress_at[0, 0]):
             places.append(round(now, 1))
@@ -3328,6 +3332,12 @@ def test_a_stock_bot_fires_its_rocket_at_a_group_far_away() -> None:
 )
 def test_a_stock_bot_keeps_its_rocket(case: dict[str, Any]) -> None:
     assert _rocket_run(**case)[0] == []
+
+
+def test_a_rocket_goes_at_the_middle_of_the_group() -> None:
+    aims: list[tuple[float, ...]] = []
+    _rocket_run(apart=400.0, aims=aims)
+    assert aims == [pytest.approx((2200.0, 0.0, 36.0))]
 
 
 def test_enemies_in_their_own_spawn_zone_are_no_group_for_a_rocket() -> None:

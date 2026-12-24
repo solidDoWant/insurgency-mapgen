@@ -943,10 +943,11 @@ class StockState(NamedTuple):
     look_first: Any  # bool: only a look of the same rank ends it early, which a sound of footsteps is not
     # A: since when each agent lives (inf while it is dead), for all of the team's bots alike.
     alive_since: Any
-    # P: the enemy the bot began its last try with a rocket for and the area it aims at, when it began that try, whether
-    # it still holds the round of it, and until when it holds the fire of its gun.
+    # P: the enemy the bot began its last try with a rocket for, that enemy's area then, the point it aims at (P x 3),
+    # when it began that try, whether it still holds the round of it, and until when it holds the fire of its gun.
     rocket_foe: Any
     rocket_area: Any
+    rocket_at: Any
     rocket_since: Any
     rocket_up: Any
     rocket_busy: Any
@@ -1050,6 +1051,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         alive_since=jnp.full(agents or players, jnp.inf, jnp.float32),
         rocket_foe=jnp.full(players, -1, jnp.int32),
         rocket_area=jnp.full(players, -1, jnp.int32),
+        rocket_at=jnp.zeros((players, 3), jnp.float32),
         rocket_since=jnp.full(players, -jnp.inf, jnp.float32),
         rocket_up=jnp.zeros(players, jnp.bool_),
         rocket_busy=jnp.full(players, -jnp.inf, jnp.float32),
@@ -1949,6 +1951,7 @@ class _Rocket(NamedTuple):
     alive_since: Any
     rocket_foe: Any
     rocket_area: Any
+    rocket_at: Any
     rocket_since: Any
     rocket_up: Any
     rocket_busy: Any
@@ -1991,7 +1994,9 @@ def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
     live = obs.alive & obs.active
     if obs.explosives is None:
         no = jnp.zeros(count, jnp.bool_)
-        idle = _Rocket(since, state.rocket_foe, state.rocket_area, state.rocket_since, no, state.rocket_busy)
+        idle = _Rocket(
+            since, state.rocket_foe, state.rocket_area, state.rocket_at, state.rocket_since, no, state.rocket_busy
+        )
         return no, no, no, idle
     up_after, away = _rocket_times()
     held = obs.explosives[:, LAUNCHER] > 0
@@ -2014,7 +2019,12 @@ def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
     near = jnp.linalg.norm(obs.positions[None] - at[:, None], axis=-1) <= settings.rocket_radius
     settled = foes & (now - since > ROCKET_GRACE)
     settled &= True if facts.agent_home is None else ~facts.agent_home
-    crowd = (near & settled[None]).sum(axis=1) >= settings.rocket_cluster
+    group = near & settled[None]
+    crowd = group.sum(axis=1) >= settings.rocket_cluster
+    # The middle of the box round the group.
+    low = jnp.where(group[..., None], obs.positions[None], jnp.inf).min(axis=1)
+    high = jnp.where(group[..., None], obs.positions[None], -jnp.inf).max(axis=1)
+    middle = (low + high) / 2.0 + jnp.asarray([0.0, 0.0, HULL_MIDDLE[0]], jnp.float32)
     away_from = jnp.linalg.norm(at - obs.positions[obs.players], axis=-1)
     far = away_from > jnp.maximum(ROCKET_NEAREST, settings.rocket_from)
     begins = looks & live & held & crowd & far & ~state.rocket_up & (now >= busy_until - _SLACK)
@@ -2023,6 +2033,7 @@ def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
         since,
         jnp.where(begins, threat, state.rocket_foe).astype(jnp.int32),
         jnp.where(begins, facts.agent_area[threat], state.rocket_area).astype(jnp.int32),
+        jnp.where(begins[:, None], middle, state.rocket_at),
         jnp.where(begins, now, began),
         begins | (up & ~shoots),
         busy_until,
@@ -3260,7 +3271,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     due = live & ~acts & (now >= think_at - _SLACK)
     free = now >= jnp.maximum(state.throw_at, state.rocket_since) + THROW_AGAIN - _SLACK
     throws = begun = jnp.zeros(count, jnp.bool_)
-    throw_kind = throw_area = None
+    throw_kind = throw_area = throw_at = None
     nades = _Throws(*(getattr(state, name) for name in _Throws._fields))
     if obs.explosives is not None:
         # The fight names the place of its enemy while it waits before it goes after them.
@@ -3294,6 +3305,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     if throw_kind is not None and throw_area is not None:
         throw_kind = jnp.where(rockets, LAUNCHER, throw_kind).astype(jnp.int32)
         throw_area = jnp.where(rockets, state.rocket_area, throw_area).astype(jnp.int32)
+        throw_at = jnp.where(rockets[:, None], state.rocket_at, jnp.nan)
     in_combat = fights | state.in_combat | (now - state.fired_at <= IN_COMBAT)
     every = jnp.where(in_combat, *THINK_EVERY)
     nades = nades._replace(think_at=jnp.where(due & ~begun & ~tries, now + every, think_at))
@@ -3430,6 +3442,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         ),
         throw_kind=throw_kind,
         throw_area=throw_area,
+        throw_at=throw_at,
         suppress_at=suppress_at,
     )
     new = StockState(

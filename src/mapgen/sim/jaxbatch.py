@@ -5805,6 +5805,7 @@ class JaxPolicies:
                 own[f"hip.{team}"] = np.zeros((rounds, p), dtype=bool)
                 own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
                 own[f"suppress_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
+                own[f"throw_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
@@ -5813,6 +5814,8 @@ class JaxPolicies:
         # No gun reloads by itself: scripted teams order their reloads and read the size of a magazine for it.
         self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.guns is not None for h in batch.hooks)
         self._publish_requests(batch, rounds)
+        if self._stock_teams:
+            batch.state["throw_request_at"] = np.full((*batch.alive.shape, 3), np.nan, dtype=np.float32)
         if self.fire_perception and self.position_noise is not None:
             # Nobody has heard fire yet (`_heard_points`).
             batch.state["view_heard_point"] = np.zeros((*batch.alive.shape, 3), np.float32)
@@ -6565,6 +6568,7 @@ class JaxPolicies:
         reloads = jnp.zeros(agents, jnp.bool_)
         throw_kinds = jnp.full(agents, -1, jnp.int32)
         throw_areas = jnp.full(agents, -1, jnp.int32)
+        throw_points = jnp.full((agents, 3), jnp.nan, jnp.float32)
         aims = jnp.full(agents, -1, jnp.int32)
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
@@ -6623,6 +6627,8 @@ class JaxPolicies:
             if orders.throw_kind is not None and orders.throw_area is not None:
                 throw_kinds = throw_kinds.at[players].set(orders.throw_kind.astype(jnp.int32))
                 throw_areas = throw_areas.at[players].set(orders.throw_area.astype(jnp.int32))
+                if orders.throw_at is not None:
+                    throw_points = throw_points.at[players].set(orders.throw_at)
             if orders.aim_group is not None:
                 aims = aims.at[players].set(orders.aim_group.astype(jnp.int32))
             moves.append(orders.move_area.astype(jnp.int32))
@@ -6643,6 +6649,7 @@ class JaxPolicies:
             "reload_request": decide & reloads,
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
+            **({"throw_request_at": throw_points} if "throw_request_at" in core else {}),
             "switch_to": jnp.where(decide, switches, -1),
             # The hook of the explosives puts it into the state when charges are on.
             **({"detonate_request": decide & charge_asks["detonate"]} if "detonate_request" in core else {}),

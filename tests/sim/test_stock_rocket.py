@@ -104,6 +104,9 @@ def _play(*, at_home: bool = False) -> _Shot:
         states += [int(s) for s in np.asarray(now["command_state"])[0, slot]]
         if (np.asarray(batch.state["blast_hit_tick"])[0, ATTACKERS] >= 0).all():
             went_off, point = step, np.asarray(now["launch_point"])[0, slot[0]]
+            # It was aimed at the middle of the two, as near as they stood when the bot chose the point.
+            aim, stood = np.asarray(now["command_at"])[0, slot[0]], np.asarray(batch.state["positions"])[0, ATTACKERS]
+            np.testing.assert_allclose(aim[:2], (stood.min(axis=0) + stood.max(axis=0))[:2] / 2.0, atol=80.0)
             break
     return _Shot(left, fired, went_off, states, point)
 

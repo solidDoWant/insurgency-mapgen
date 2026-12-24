@@ -882,6 +882,9 @@ class TeamOrders(NamedTuple):
     reload: Any = None
     throw_kind: Any = None
     throw_area: Any = None
+    # P x 3: the point in `throw_area` that a launcher round goes at, NaN for the middle of that area. Only a stock-bot
+    # policy sets it.
+    throw_at: Any = None
     aim_group: Any = None
     # P x 2: how many degrees (yaw, pitch) the aim is off, where the policy decides that (a stock bot's); `None` leaves
     # it to the motor's own draw.

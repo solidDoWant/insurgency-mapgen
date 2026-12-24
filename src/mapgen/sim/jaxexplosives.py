@@ -1097,6 +1097,8 @@ class JaxExplosives(ExplosiveSettings):
         width = table["command_tick"].shape[1]
         if self.policy_throws:
             table = self._with_victims(self._with_policy_slots(table, agents, charges=self.features.c4), agents)
+            # The point that a stock bot fires its launcher at (`TeamOrders.throw_at`).
+            table["command_at"] = np.full((*table["command_tick"].shape, 3), np.nan, dtype=np.float32)
             ids = g.ids.astype(np.int64)
             # Padded to the batch's bucket with -1 (no area), so regions whose nav ids end elsewhere share a shape.
             lookup = np.full(batch.size(int(ids.max()) + 1), -1, dtype=np.int32)
@@ -1585,6 +1587,9 @@ class JaxExplosives(ExplosiveSettings):
         )
         out["command_target"] = own["command_target"].at[slot].set(jnp.where(take, target, own["command_target"][slot]))
         out["command_state"] = own["command_state"].at[slot].set(jnp.where(take, WAITING, own["command_state"][slot]))
+        if "throw_request_at" in core:
+            at = jnp.where(take[:, None], core["throw_request_at"], own["command_at"][slot])
+            out["command_at"] = own["command_at"].at[slot].set(at)
         return out
 
     def tick(  # noqa: PLR0912, PLR0915
@@ -1771,6 +1776,11 @@ class JaxExplosives(ExplosiveSettings):
                 apart = jnp.where(enemy, jnp.linalg.norm(positions - positions[shooter], axis=-1), jnp.inf)
                 aim_at = jnp.where(aim_at < 0, area[jnp.argmin(apart)], aim_at)
 
+            aim_point = self._centers[aim_at]
+            if "command_at" in own:
+                point = own["command_at"][first]
+                aim_point = jnp.where(jnp.isfinite(point).all(), point, aim_point)
+
             table = batch.breaking
             passed = None if table is None else breakage.opened(table, 0, core["breaking_taken"])
 
@@ -1779,7 +1789,7 @@ class JaxExplosives(ExplosiveSettings):
                     jnp,
                     positions[shooter],
                     moving[shooter],
-                    self._centers[aim_at],
+                    aim_point,
                     self._aim_spread[shooter],
                     draws,
                     area[shooter],
