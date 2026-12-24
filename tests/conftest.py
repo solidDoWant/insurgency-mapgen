@@ -42,7 +42,9 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     # Every worker collects the same tests: one of them writes the list.
     path = os.environ.get(TEST_PLAN_FILE_ENV)
     if path and os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":
-        Path(path).write_text("".join(f"{item.nodeid}\n" for item in session.items))
+        # Appended: a stage can run a pytest process for each of its files (scripts/ci/pytest-each-file.sh).
+        with Path(path).open("a") as handle:
+            handle.write("".join(f"{item.nodeid}\n" for item in session.items))
 
 
 # Many tests compile the same JAX program again. A shared on-disk cache makes each compile happen once for
