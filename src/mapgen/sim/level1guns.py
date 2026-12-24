@@ -105,7 +105,7 @@ def gun_rows(
     # A gun that loads round by round has loose rounds: they count as full magazines.
     spare = xp.where(
         xp.asarray(tables.by_round)[row], have["mags"].sum(axis=-1) / size, (have["mags"] > 0).sum(axis=-1)
-    )
+    ).astype(xp.float32)  # before the next division: a float64 chain rounds otherwise than the device
     # A knife has no rounds.
     swings = xp.zeros(row.shape, bool) if tables.melee is None else xp.asarray(tables.melee)[row, 0] > 0
     numbers = xp.stack(

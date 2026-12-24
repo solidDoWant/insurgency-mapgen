@@ -1,5 +1,6 @@
 """The compiled observation (`mapgen.sim.level1observe`) against the one that the host assembles
-(`Level1Env.observation`), by bytes, at every reading of the plays of a training step."""
+(`Level1Env.observation`), by bytes, at every reading of games stepped on the host. Training plays in one call on the
+device (`mapgen.sim.level1loop`); `test_level1loop` compares what that call feeds the network with the host's play."""
 
 from __future__ import annotations
 
@@ -11,10 +12,10 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import explosives, level1observe, level1trainer
-from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from mapgen.sim import explosives, level1observe
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env
+from mapgen.sim.level1exam import cache_round, give_orders, group_inputs, opponent_policy, scripted_benchmark
 from mapgen.sim.level1run import settings_of, stage_mappings
-from mapgen.sim.level1trainer import Level1TrainConfig
 from mapgen.sim.trainer import read_config
 from tests.sim.support import load_world
 from tests.sim.test_final_configs import BSP, MESH, TRAINER
@@ -69,8 +70,14 @@ def test_the_compiled_observation_is_the_assembled_one(monkeypatch: pytest.Monke
         return want
 
     monkeypatch.setattr(Level1Env, "observation", both)
-    config = Level1TrainConfig(iterations=1, episodes_per_iteration=2, ppo_epochs=1)
-    level1trainer.train([sim], small, config, tables_for=lambda _: tables)
+    for game in range(4):
+        sim_map, tasks, seed = group_inputs([sim], small, game, 1)
+        round_map, config = cache_round(sim_map, replace(small, opponents="goals"), tasks)
+        env = Level1Env(round_map, config, seed, explosive_tables=tables)
+        give_orders(env, tasks, seed)
+        mine, theirs = scripted_benchmark(env, tasks[0]), opponent_policy(env, tasks[1], scripted_benchmark)
+        while not env.done:
+            env.step(mine(env.observation()), theirs(env.observation(OPPONENT_TEAM)))
     assert readings[0] > 40
     assert planted["observation.time values"] == 1, planted
     print(f"{readings[0]} readings; on: {sorted(features)}")
