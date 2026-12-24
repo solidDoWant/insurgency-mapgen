@@ -302,8 +302,11 @@ def _one_of(level0s: dict[str, tuple[Level0, str | None]]) -> Level0:
     def play(name: str, level0: Level0, field: str | None) -> Any:
         def branch(params: Any, carry: _Memory, own: Level0Input, order: Order) -> tuple[IntentArrays, _Memory]:
             out, after = level0((params or {}).get(name), () if field is None else getattr(carry, field), own, order)
-            # No lean asked is an upright bot, which has a number.
-            out = out._replace(lean=jnp.int32(LEAN_NONE) if out.lean is None else out.lean)
+            # No lean asked is an upright bot and no breath asked a key that is up; both have a value.
+            out = out._replace(
+                lean=jnp.int32(LEAN_NONE) if out.lean is None else out.lean,
+                breath=jnp.bool_(False) if out.breath is None else out.breath,
+            )
             return out, carry if field is None else carry._replace(**{field: after})
 
         return branch
