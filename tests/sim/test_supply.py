@@ -15,7 +15,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.level2commanders import SECOND_TICKS, play_whole
 from mapgen.sim.level2kits import KitCommander
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
-from tests.sim.test_level2_kit_choice import CONFIG, _env, _holder, _names, _policy
+from tests.sim.test_level2_kit_choice import CONFIG, _commander, _env, _names, _policy
 
 # Player 0 is the victim, 1 its mate, the others are its enemies.
 TEAM = jnp.asarray([3, 3, 2, 2, 2, 2, 2, 2])
@@ -73,7 +73,7 @@ def _of(*who: int) -> list[int]:
         pytest.param(
             [(A, 20, 90.0), (B, 21, 9.0), (C, 22, 8.0), (D, 23, 7.0), (E, 24, 6.0), (A, 25, 1.0)],
             {},
-            (KILLER, C),
+            (KILLER, D),
             id="a forgotten one starts again",
         ),
     ],
@@ -154,13 +154,17 @@ def test_a_choice_of_kits_may_spend_what_the_bot_earned() -> None:
     state["alive"][:, 0] = False
     env.step(commander)
     assert asked[1].ask[:, 0].all()
-    assert (asked[1].budget[:, 0] == 22).all()
+    drawn = env.settings
+    earned = 11 // drawn.supply_kill_threshold * drawn.supply_kill_amount
+    assert earned > 0
+    assert drawn.supply_token_max >= 20 + earned
+    assert (asked[1].budget[:, 0] == 20 + earned).all()
     assert (asked[1].budget[:, 1:] == 20).all()
 
 
 def test_the_kills_of_a_played_round_are_counted() -> None:
     env = _env()
-    play_whole(env, _holder(env, _names()[1]), count=60 * SECOND_TICKS)
+    play_whole(env, _commander(env, _names()[1]), count=60 * SECOND_TICKS)
     state = env.batch.state
     thrown = next(own for own in env.batch.hook_state if "blast_kills" in own)
     engaged = next(own for own in env.batch.hook_state if "killer" in own and "kills" in own)
