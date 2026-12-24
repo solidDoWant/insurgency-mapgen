@@ -3399,7 +3399,7 @@ The m590 and the m40a1 load one round at a time. Their ammo has no magazine obje
 
 A load has three phases: a start, the rounds, and an end. The first round is in after the start and one round time. A dry `weapon_m590` has a longer start (2.578 s), which chambers one round. The end takes 0.328 s for the `weapon_m590` and 0.453 s for the `weapon_m40a1`.
 
-A new press of the aim button ends the load the same way (a static read). A fire press stops the load after the round under way. With a dry gun, only a new press stops it, not a trigger held since before the load. Pressed at the start of a dry load, the `weapon_m590` held 1 round, ended at 2.906 s and fired at 3.531 s. The `weapon_m40a1` held no round, ended at 0.890 s and fired no shot.
+The first round of a dry load shows in the gun at the fill event of the start sequence; the gun cannot fire then. A new press of the aim button ends the load the same way (a static read). A fire press stops the load after the round under way. With a dry gun, only a new press stops it, not a trigger held since before the load. Pressed at the start of a dry load, the `weapon_m590` held 1 round, ended at 2.906 s and fired at 3.531 s. The `weapon_m40a1` held no round, ended at 0.890 s and fired no shot.
 
 The interrupt time is how long after the fire press the shot comes, when the press stops a reload. The source is the `round_by_round` entry in `measure.json` of `measure14` (the same numbers are in `measure12`).
 

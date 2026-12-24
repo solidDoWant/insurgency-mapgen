@@ -317,6 +317,20 @@ def derive_mode_change(models: list[mdl_sequences.Model]) -> float | None:
     return _length(_first(models, "ACT_VM_FIREMODE"), 1.0)
 
 
+def derive_grip_changes(models: list[mdl_sequences.Model]) -> dict[str, float]:
+    """The fire mode changes of a gun with a grip that take another time than the bare gun's, by the activity suffix."""
+    bare = derive_mode_change(models)
+    out: dict[str, float] = {}
+    for model in models:
+        for seq in model.sequences:
+            tail = seq.activity.removeprefix("ACT_VM_FIREMODE")
+            if tail != seq.activity and tail.endswith("GRIP") and tail not in out:
+                time = to_tick(seq.duration)
+                if bare is not None and time != bare:
+                    out[tail] = time
+    return dict(sorted(out.items()))
+
+
 def derive_throw(models: list[mdl_sequences.Model]) -> dict[str, float | None] | None:
     """The lengths of a grenade's three pin pulls (``high``, ``bake`` of a cookable one, ``low`` underhand), in exact
     seconds, and the time of the event in the ``bake`` pull that starts the fuse (``pin``); None for a model without
@@ -396,6 +410,13 @@ def load_mode_changes() -> dict[str, float]:
     return dict(_mode_changes())
 
 
+@cache
+def load_grip_changes() -> Mapping[str, Mapping[str, float]]:
+    """The committed mode change times with a grip, where they differ (`derive_grip_changes`), read once."""
+    changes: Mapping[str, Mapping[str, float]] = _document().get("grip_mode_change", {})
+    return changes
+
+
 def load_underbarrel() -> dict[str, dict[str, dict[str, float | None]]]:
     """The committed table's underbarrel times: launcher, then host rifle."""
     underbarrel: dict[str, dict[str, dict[str, float | None]]] = _document()["underbarrel"]
@@ -438,6 +459,7 @@ def table_json(
     reloads: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     by_round_bipod: Mapping[str, Mapping[str, float]] | None = None,
     cocking: Mapping[str, Mapping[str, float]] | None = None,
+    grip_mode_change: Mapping[str, Mapping[str, float]] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
     doc = {
@@ -445,6 +467,7 @@ def table_json(
         "tick": TICK,
         "bipod": bipod or {},
         "cocking": cocking or {},
+        "grip_mode_change": grip_mode_change or {},
         "mode_change": mode_change or {},
         "by_round": by_round or {},
         "by_round_bipod": by_round_bipod or {},
@@ -469,6 +492,21 @@ def directory_reader(root: Path) -> Callable[[str], bytes | None]:
     return read
 
 
+def _derive_by_suffix(
+    view_models: Mapping[str, str], read: Callable[[str], bytes | None], weapons: Mapping[str, Mapping[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The committed cocking and grip mode change times with those of `view_models` derived again: `derive_cocking` for
+    the bolt and pump guns of `weapons` (the stat table's), `derive_grip_changes` for those with several fire modes."""
+    cocking, grips = dict(load_cocking()), dict(load_grip_changes())
+    for weapon in sorted(view_models):
+        modes = weapons.get(weapon, {}).get("fire_modes", [])
+        if {"bolt", "pump"} & set(modes) and (cycles := derive_cocking(mdl_sequences.load(read, view_models[weapon]))):
+            cocking[weapon] = cycles
+        if len(modes) > 1 and (changes := derive_grip_changes(mdl_sequences.load(read, view_models[weapon]))):
+            grips[weapon] = changes
+    return cocking, grips
+
+
 def main(argv: list[str] | None = None) -> int:
     from mapgen.sim import weapon_stats  # noqa: PLC0415 (the stat table imports the gun table, which reads this one)
 
@@ -488,12 +526,8 @@ def main(argv: list[str] | None = None) -> int:
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
     by_round, bipod, mode_change = load_rounds(), load_bipod(), load_mode_changes()
     throw, by_round_bipod, reloads = load_throws(), load_rounds_bipod(), dict(load_reloads())
-    cocking = dict(load_cocking())
+    cocking, grips = _derive_by_suffix(view_models, read, stats["weapons"])
     for weapon in sorted(view_models):
-        if {"bolt", "pump"} & set(stats["weapons"].get(weapon, {}).get("fire_modes", [])):
-            cycles = derive_cocking(mdl_sequences.load(read, view_models[weapon]))
-            if cycles:
-                cocking[weapon] = cycles
         sequences = derive_reloads(mdl_sequences.load(read, view_models[weapon]), rates.get(weapon))
         if weapon in stats["weapons"] and sequences:
             reloads[weapon] = sequences
@@ -514,8 +548,19 @@ def main(argv: list[str] | None = None) -> int:
             if rounds is not None:
                 by_round_bipod[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    tables = {"throw": throw, "reloads": reloads, "by_round_bipod": by_round_bipod, "cocking": cocking}
-    out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change, **tables))
+    table = table_json(
+        timings,
+        underbarrel,
+        by_round,
+        bipod,
+        mode_change,
+        throw=throw,
+        reloads=reloads,
+        by_round_bipod=by_round_bipod,
+        cocking=cocking,
+        grip_mode_change=grips,
+    )
+    out.write_bytes(table)
     return 0
 
 

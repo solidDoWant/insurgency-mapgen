@@ -272,6 +272,11 @@
       "_FOREGRIP": 0.5468
     }
   },
+  "grip_mode_change": {
+    "weapon_mini14": {
+      "_FOREGRIP": 0.7812
+    }
+  },
   "mode_change": {
     "weapon_acr": 0.8437,
     "weapon_ak12u": 0.8437,

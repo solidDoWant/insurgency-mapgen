@@ -1112,6 +1112,8 @@ class Level0Hook:
         if self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod))):
             # Whose bipod is down, and whose changes in this tick: the gun reads both.
             batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("bipod_down", "bipod_changed")})
+            # The seconds until the bipod is at rest: a reload asked before that waits.
+            batch.state["bipod_left"] = np.zeros(batch.alive.shape, np.float32)
         # The order's fire mode, which the engagement's gun reads (`mapgen.sim.jaxguns.gun_tick`).
         batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("fire_burst", "fire_semi")})
         if self.sights:
@@ -1482,7 +1484,7 @@ class Level0Hook:
             "grounded": climbs | (mine["fall_speed"] == 0.0),
         }
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, e, f, b, n, d, t, r, slow: motor_step(
+            lambda m, i, w, h, k, a, c, s, e, f, b, n, d, t, r, q, slow: motor_step(
                 m,
                 i,
                 now,
@@ -1502,6 +1504,7 @@ class Level0Hook:
                 water=d,
                 sights_seconds=t,
                 sights_ready=r,
+                gun_queued=q,
                 **slow,
             )
         )
@@ -1521,6 +1524,7 @@ class Level0Hook:
             water.depth(jnp, self._water, positions[p]),
             core["sights_seconds"][p] if self.sights else None,
             sights_ready,
+            core["gun_queue"][p] > 0 if "gun_queue" in core else jnp.zeros(p.shape[0], jnp.bool_),
             slows,
         )
         # The guns of the learners, which turn their own views, point beside them.
@@ -1623,6 +1627,8 @@ class Level0Hook:
         if "bipod_down" in core and moved.bipod_stance is not None:
             down = core["bipod_down"].at[p].set((moved.bipod_stance >= 0) & live)
             core |= {"bipod_down": down, "bipod_changed": down != core["bipod_down"]}
+            still = jnp.where(live, moved.bipod_ready_at - (now + jnp.float32(TICK)), 0.0)
+            core["bipod_left"] = core["bipod_left"].at[p].set(jnp.maximum(still, 0.0))
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
         if "recoil" in mine:
             punch = jnp.where(live[:count], level0recoil.screen_punch(mine["recoil"]), 0.0)

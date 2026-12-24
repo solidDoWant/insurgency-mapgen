@@ -1472,6 +1472,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     sights_ready: Any = True,
     gun_table: Any = None,
     suppression: Any = 0.0,
+    gun_queued: Any = False,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
@@ -1542,6 +1543,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     With a state that has `sights`, `sights_seconds` (2) is how long the weapon takes to raise and to lower its
     sights, and `sights_ready` whether it can have them up at all (`_sights_up`).
+    `gun_queued`: rounds of a burst are still to fire, which keeps a sprint from going on (``AllowPlayerSprint``).
 
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
@@ -1623,7 +1625,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         )
         speed = jnp.where(stance_held, jnp.minimum(asked, change_limit), speed)
     # The attack button ends a sprint, and keeps one from starting.
-    speed = jnp.where(intent.fire & ~jnp.asarray(sprint_shoot, jnp.bool_), jnp.minimum(speed, RUN_SPEED), speed)
+    held = (intent.fire & ~jnp.asarray(sprint_shoot, jnp.bool_)) | jnp.asarray(gun_queued, jnp.bool_)
+    speed = jnp.where(held, jnp.minimum(speed, RUN_SPEED), speed)
     aims, sights = jnp.bool_(False), state.sights
     if sights is not None:
         aims = _sights_up(

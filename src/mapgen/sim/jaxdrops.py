@@ -157,6 +157,7 @@ class ItemTables(NamedTuple):
     rounds: Any
     count: Any
     grenade_kind: Any
+    mode: Any = -1  # the fire mode a gun lies in (-1: its own start mode)
 
 
 def no_items(capacity: int = ITEM_LIMIT) -> ItemTables:
@@ -170,6 +171,7 @@ def no_items(capacity: int = ITEM_LIMIT) -> ItemTables:
         rounds=jnp.zeros(capacity, jnp.int32),
         count=jnp.zeros(capacity, jnp.int32),
         grenade_kind=jnp.zeros(capacity, jnp.int32),
+        mode=jnp.full(capacity, -1, jnp.int32),
     )
 
 
@@ -198,14 +200,22 @@ def _make_room(items: ItemTables, new: Any, age: Any) -> ItemTables:
     return items._replace(kind=jnp.where(used & (rank < lacking), FREE, items.kind))
 
 
-def _gun_items(pos: Any, gun: Any, rounds: Any) -> ItemTables:
+def _gun_items(pos: Any, gun: Any, rounds: Any, mode: Any = None) -> ItemTables:
     none = jnp.zeros(gun.shape, jnp.int32)
-    return ItemTables(jnp.full(gun.shape, FIREARM, jnp.int32), pos, gun, rounds, count=none, grenade_kind=none)
+    return ItemTables(
+        jnp.full(gun.shape, FIREARM, jnp.int32),
+        pos,
+        gun,
+        rounds,
+        count=none,
+        grenade_kind=none,
+        mode=none - 1 if mode is None else mode.astype(jnp.int32),
+    )
 
 
 def _nade_items(pos: Any, count: Any, kind: Any) -> ItemTables:
     none = jnp.zeros(count.shape, jnp.int32)
-    return ItemTables(jnp.full(count.shape, GRENADE, jnp.int32), pos, none, none, count, kind)
+    return ItemTables(jnp.full(count.shape, GRENADE, jnp.int32), pos, none, none, count, kind, mode=none - 1)
 
 
 def _listed(g: dict[str, Any]) -> dict[str, Any]:
@@ -247,7 +257,7 @@ def drop_on_death(
     kind = jnp.broadcast_to(jnp.arange(kinds, dtype=jnp.int32), held.shape)
     blocks = jax.tree.map(
         lambda a, b: jnp.concatenate([a, b], axis=1).reshape(agents * (places + kinds), *a.shape[2:]),
-        _gun_items(at[:, :places], rows, clips),
+        _gun_items(at[:, :places], rows, clips, away.get("list_fire_mode")),
         _nade_items(at[:, places:], jnp.ones(held.shape, jnp.int32), kind),
     )
     put = jnp.concatenate([guns, leaves & (held > 0)], axis=1).reshape(-1)
@@ -360,7 +370,8 @@ def _take_gun(
 ) -> tuple[ItemTables, dict[str, Any], Any]:
     """One agent (`one`: its rows of the gun state) takes the gun of item `slot` when `take` holds. `cap` is the
     capacity of its gun slots. Returns the items, its gun state and whether it has the gun."""
-    new, rounds = items.gun[slot], items.rounds[slot]
+    # Read before the swap: the gun put down can go into the slot that this one leaves.
+    new, rounds, lies = items.gun[slot], items.rounds[slot], items.mode[slot]
     away = {k: v[0] for k, v in put_away({k: v[None] for k, v in one.items()}, take[None]).items()}
     rows, place = away["list_kit"], jnp.arange(away["list_kit"].shape[0])
     kinds = jnp.where(rows >= 0, rules.slot[jnp.maximum(rows, 0)], -1)
@@ -373,7 +384,10 @@ def _take_gun(
     has = take & (held - drops < limit) & empty.any()
     # The gun of the item leaves the world, and the gun that makes room lies where the agent stands.
     items = items._replace(kind=jnp.where(has & (jnp.arange(items.kind.shape[0]) == slot), FREE, items.kind))
-    dropped = _gun_items(pos[None], rows[lost][None], away["list_clip"][lost][None])
+    modes = away.get("list_fire_mode")
+    dropped = _gun_items(
+        pos[None], rows[lost][None], away["list_clip"][lost][None], None if modes is None else modes[lost][None]
+    )
     items = _put(items, dropped, drops[None])
     before = jnp.maximum(rows[lost], 0)
     fits = drops & ((before == new) | takes_spares(rules.fits, new, before))
@@ -418,8 +432,9 @@ def _take_gun(
         ),
     }
     if "fire_mode" in one:
-        # The world does not keep the fire mode of a gun that lies there: it starts in its highest.
+        # A gun keeps its fire mode where it lies; one never set starts in its highest.
         first = AUTO if rules.start_mode is None else rules.start_mode[row]
+        first = jnp.where(lies >= 0, lies, first)
         mode = jnp.where(has, first, away["list_fire_mode"][hand])
         out |= {
             "fire_mode": jnp.where(changed, mode, one["fire_mode"]),

@@ -1386,3 +1386,12 @@ def test_the_magazines_are_the_ones_the_game_fired_and_the_upgrades_bring_their_
     m110 = "weapon_sandstorm_m110"
     assert ws.gun(table, ws.configure(table, m110)).magazine == 10
     assert ws.gun(table, ws.configure(table, m110, ["ammo_ap_m14"])).magazine == 20
+
+
+def test_a_foregrip_changes_the_mode_change_of_the_gun_whose_model_has_its_own_sequence() -> None:
+    doc = ws.load()
+    bare = ws.gun(doc, ws.configure(doc, "weapon_mini14"))
+    grip = ws.gun(doc, ws.configure(doc, "weapon_mini14", ("underbarrel_foregrip_sec2",)))
+    # The model's two sequences: 22 and 23 frames at 30 a second.
+    assert bare.played_mode_change == pytest.approx(0.7343)
+    assert grip.played_mode_change == pytest.approx(0.7812)

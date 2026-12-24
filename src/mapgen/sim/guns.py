@@ -212,6 +212,8 @@ class Gun:
     semi_only: bool = False
     no_auto: bool = False
     trigger_delay: float = 0.0
+    # Seconds into the start of a dry load at which its round shows in the gun (0: at the end of the start).
+    dry_fill: float = 0.0
     cocking: float = 0.0
     mode_change: float | None = None  # None: not known, and a change then takes `STAND_IN_MODE_CHANGE`
     cycle_measured: bool = False
@@ -248,6 +250,14 @@ class Gun:
         if self.cycle is None or self.cycle_measured:
             return self.cycle
         return float(whole_ticks(self.cycle))
+
+    @property
+    def start_lead(self) -> float:
+        """How long before the end of the start of a dry round-by-round load its round shows in the gun."""
+        if not (self.start_loads and self.dry_fill > 0 and self.first_round and self.per_round):
+            return 0.0
+        start = self.first_round - self.per_round + (self.chamber_time or 0.0)
+        return max(start - self.dry_fill, 0.0)
 
     @property
     def played_trigger_delay(self) -> float:
@@ -979,6 +989,9 @@ def with_reloads(
     cocks = weapon_timings.load_cocking().get(weapon, {})
     if cocks:
         gun = replace(gun, cocking=weapon_timings.with_suffixes(cocks, "", suffixes))
+    changes = weapon_timings.load_grip_changes().get(weapon)
+    if changes and gun.mode_change is not None:
+        gun = replace(gun, mode_change=weapon_timings.with_suffixes({"": gun.mode_change, **changes}, "", suffixes))
     sequences = weapon_timings.load_reloads().get(weapon, {})
     bare = {dry: weapon_timings.reload_sequence(sequences, dry=dry) for dry in (False, True)}
     has_bipod = bool(_READS.get(weapon, {}).get("built_in_bipod")) or any(
@@ -996,6 +1009,9 @@ def with_reloads(
             return own
         return plays["in"][0], plays["gap"]
 
+    if gun.round_by_round and gun.start_loads:
+        loads = weapon_timings.reload_sequence(sequences, dry=True, suffixes=suffixes)
+        gun = replace(gun, dry_fill=loads["in"][0] if loads and loads["in"] else 0.0)
     if gun.round_by_round:
         clip = SPEED_LOADER in abilities or STRIPPER_CLIP in abilities
         folded, down = _ROUND_TIMES.get(weapon), _ROUND_TIMES_BIPOD.get(weapon)
