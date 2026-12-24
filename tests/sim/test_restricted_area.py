@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,14 +14,17 @@ import pytest
 from mapgen.model.bsp_entities import CheckpointEntity, Volume
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.guns import GUNS
-from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, clear_loop_cache, loop_traces, next_power_of_two
 from mapgen.sim.jaxrestricted import JaxRestrictedArea, active_blocks
 from mapgen.sim.map import SimStage, SimZone
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.spawnpoints import (
+    SUFFIX,
     FacingZone,
+    SpawnPointError,
     ZoneBlock,
     read_blocks,
+    with_exported_points,
     with_points,
     write_points,
     zone_blocks,
@@ -59,11 +63,27 @@ def test_the_block_zones_of_a_map_come_with_its_spawn_zones(tmp_path: Path) -> N
     held = with_points(sim, points, blocks).stages[0].defender_spawn
     assert isinstance(held, FacingZone)
     assert held.blocks == (ZoneBlock("block_a", DEFEND, (8, 9)),)
-    # A file of before has none.
-    doc = json.loads((tmp_path / "m.json").read_text())
-    del doc["blocks"]
-    (tmp_path / "m.json").write_text(json.dumps(doc))
-    assert read_blocks(tmp_path / "m.json") == {}
+
+
+@pytest.mark.parametrize("lost", ["blocks", "turns"])
+def test_a_file_from_before_the_zones_is_refused(tmp_path: Path, lost: str) -> None:
+    path = tmp_path / f"m{SUFFIX}"
+    write_points({("a", ATTACK): ((0.0, 0.0, 0.0, 90.0, 0),)}, "a" * 64, path)
+    doc = json.loads(path.read_text())
+    for part in (doc, *doc["zones"]):
+        part.pop(lost, None)
+    path.write_text(json.dumps(doc))
+    (tmp_path / "m.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": "a" * 64}))
+    for lenient in (False, True):
+        with pytest.raises(SpawnPointError, match="export-spawns"):
+            with_exported_points(corridor_map(), tmp_path, "m", allow_missing=lenient)
+
+
+def test_an_export_without_the_file_is_refused_unless_a_measurement_allows_it(tmp_path: Path) -> None:
+    sim = corridor_map()
+    with pytest.raises(SpawnPointError, match="missing"):
+        with_exported_points(sim, tmp_path, "m")
+    assert with_exported_points(sim, tmp_path, "m", allow_missing=True) is sim
 
 
 def _stages(count: int) -> list[SimStage]:
@@ -96,14 +116,26 @@ def test_the_block_zones_go_on_and_off_with_the_stages(index: int, phase: int, n
     assert {b.name for b in active_blocks(_stages(4), index, phase)} == names
 
 
-def _batch(attacker: int, defender: int, limit: float) -> JaxBatch:
-    """An attacker and a defender who see and fire at each other; areas 9 and 10 are the defenders' block zone, and
-    area 1 the attackers'."""
+def _batch(
+    attacker: int,
+    defender: int,
+    limit: float,
+    closed: tuple[tuple[int, ...], ...] = ((9, 10),),
+    bucket: Callable[[int], int] | None = None,
+) -> JaxBatch:
+    """An attacker and a defender who see and fire at each other; `closed` has the areas of the defenders' block zones,
+    and area 1 is the attackers'."""
     sim = corridor_map()
-    ends = {"attacker_spawn": (ATTACK, (1,)), "defender_spawn": (DEFEND, (9, 10))}
+    ends = {"attacker_spawn": (ATTACK, 1, ((1,),)), "defender_spawn": (DEFEND, 9, closed)}
     zones: dict[str, SimZone] = {
-        key: FacingZone(key, team, (sim.areas[areas[0] - 1].center,), areas, blocks=(ZoneBlock(key, team, areas),))
-        for key, (team, areas) in ends.items()
+        key: FacingZone(
+            key,
+            team,
+            (sim.areas[spawn - 1].center,),
+            (spawn,),
+            blocks=tuple(ZoneBlock(f"{key}{i}", team, areas) for i, areas in enumerate(blocks)),
+        )
+        for key, (team, spawn, blocks) in ends.items()
     }
     sim = replace(sim, stages=tuple(replace(s, **zones) for s in sim.stages))
     engagement = JaxEngagement(
@@ -111,7 +143,9 @@ def _batch(attacker: int, defender: int, limit: float) -> JaxBatch:
     )
     agents = [AgentSpec(ATTACK, ((attacker,),)), AgentSpec(DEFEND, ((defender,),))]
     rule = JaxRestrictedArea(replace(ROUND_SERVER, restricted_area_time=limit))
-    return JaxBatch(sim, agents, seed=3, rounds=1, time_limit=60.0, hooks=(engagement, rule), ends_on_arrival=False)
+    return JaxBatch(
+        sim, agents, seed=3, rounds=1, time_limit=60.0, hooks=(engagement, rule), ends_on_arrival=False, bucket=bucket
+    )
 
 
 @pytest.mark.parametrize(("attacker", "defender", "closed"), [(9, 10, 0), (2, 1, 1), (2, 8, None)])
@@ -143,3 +177,17 @@ def test_a_weapon_that_is_down_does_not_fire() -> None:
         fired += np.asarray(batch.state["shots_fired"])[0] > 0
     assert fired[1] > 0
     assert fired[0] == 0
+
+
+def test_maps_with_other_block_zones_share_the_compiled_loop() -> None:
+    clear_loop_cache()
+    before = loop_traces()
+    shares = []
+    # No block zone, one of two areas, and three that overlap, on maps padded to one size.
+    for zones in ((), ((9, 10),), ((2,), (2, 3, 4), (9,))):
+        batch = _batch(9, 10, 3.0, zones, bucket=next_power_of_two)
+        assert batch.size(10) == 16
+        batch.run()
+        shares.append(np.asarray(batch.state["restricted"])[0, 0] > 0)
+    assert loop_traces() == before + 1
+    assert shares == [False, True, True]

@@ -13,7 +13,8 @@ order of the entities in the map.
 A map file gives each point to one zone only and holds no angles. So the points are read from the map's entities into a
 file of their own beside the export (`SUFFIX`, written by scripts/sim/export-spawns.py), bound to the map by the digest
 of its BSP. It needs no mesh and no nav, and stays right when the export is built again. The same file has the block
-zones that each spawn zone switches on (`mapgen.sim.jaxrestricted`).
+zones that each spawn zone switches on (`mapgen.sim.jaxrestricted`). A file that lacks a part, written before the export
+knew it, is refused: played without the part, a rule would do nothing on that map and nobody would see it.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import numpy as np
 
@@ -39,7 +40,7 @@ SUFFIX: Final = ".simspawns.json"
 _VERSION: Final = 1
 
 # The points of each zone, by its name in lower case and its team: x, y, z, the yaw in degrees and the point's place in
-# the list of all of its team's points (without it in a file written before the place was).
+# the list of all of its team's points.
 ZonePoints = Mapping[tuple[str, int], tuple[tuple[float, ...], ...]]
 # Units from the ground to the middle of a standing player's body.
 _BODY_MIDDLE: Final = 36.0
@@ -67,7 +68,7 @@ class ZoneBlock(NamedTuple):
 
 
 class SpawnPointError(ValueError):
-    """The file of a map's spawn points is of another map."""
+    """The file of a map's spawn points is missing, of another map, or lacks a part."""
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,7 @@ def points_of_bsp(path: Path) -> ZonePoints:
 
 
 def write_points(points: ZonePoints, bsp_sha256: str, out: Path, blocks: ZoneBlocks | None = None) -> None:
-    # The places in the list stand apart, so a reader that does not know them still reads the points.
+    # The parts stand apart, so a reader that does not know one still reads the others.
     rows = [
         {
             "zone": name,
@@ -162,27 +163,36 @@ def write_points(points: ZonePoints, bsp_sha256: str, out: Path, blocks: ZoneBlo
     out.write_text(json.dumps(doc) + "\n")
 
 
+def _read(path: Path) -> dict[str, Any]:
+    """The document in the file `path`, refused when it lacks a part that the export writes."""
+    doc: dict[str, Any] = json.loads(path.read_text())
+    if "blocks" not in doc or any("turns" not in z for z in doc["zones"]):
+        raise SpawnPointError(
+            f"{path}: written before the export knew the block zones and the order of the points, so the map would "
+            "play without them; write it again with scripts/sim/export-spawns.py (it needs the BSP only)"
+        )
+    return doc
+
+
 def read_points(path: Path, bsp_sha256: str) -> ZonePoints:
     """What the file `path` holds, refused when it is of another map than the one with this digest."""
-    doc = json.loads(path.read_text())
+    doc = _read(path)
     if doc.get("version") != _VERSION or doc.get("bsp_sha256") != bsp_sha256:
         raise SpawnPointError(f"{path}: made for another map; build it with scripts/sim/export-spawns.py")
-    zones = {}
-    for z in doc["zones"]:
-        at, turns = z["points"], z.get("turns")
-        rows = [(*p, turn) for p, turn in zip(at, turns, strict=True)] if turns else [tuple(p) for p in at]
-        zones[z["zone"], z["team"]] = tuple(rows)
-    return zones
+    return {
+        (z["zone"], z["team"]): tuple((*p, turn) for p, turn in zip(z["points"], z["turns"], strict=True))
+        for z in doc["zones"]
+    }
 
 
 def read_blocks(path: Path) -> ZoneBlocks:
-    """The block zones that the file `path` holds; none in a file written before it had them."""
+    """The block zones that the file `path` holds."""
     return {
         (z["zone"], z["team"]): tuple(
             BlockVolume(b["name"], b["team"], tuple(tuple(map(tuple, brush)) for brush in b["brushes"]))
             for b in z["blocks"]
         )
-        for z in json.loads(path.read_text()).get("blocks", ())
+        for z in _read(path)["blocks"]
     }
 
 
@@ -232,24 +242,23 @@ def with_points(sim: SimMap, points: ZonePoints, blocks: ZoneBlocks | None = Non
     return replace(sim, stages=tuple(stages))
 
 
-def with_exported_points(sim: SimMap, folder: Path, name: str) -> SimMap:
-    """`with_points` of the map `name` of an export, from the file beside it. A map without that file keeps the points
-    of its map file, and a line in the log says so."""
+def with_exported_points(sim: SimMap, folder: Path, name: str, *, allow_missing: bool = False) -> SimMap:
+    """`with_points` of the map `name` of an export, from the file beside it. An export without that file is refused;
+    with `allow_missing` the map keeps the points of its map file, and a line in the log says so."""
     path = folder / f"{name}{SUFFIX}"
     if not path.is_file():
-        _warn_missing(path)
+        lost = "stages can lack spawn points, no point has a direction and no spawn area is closed"
+        if not allow_missing:
+            raise SpawnPointError(f"{path}: missing, so {lost}; write it with scripts/sim/export-spawns.py")
+        _warn_missing(path, lost)
         return sim
     stamp = json.loads(source_stamp_path(folder / f"{name}.simmap.json").read_text(encoding="utf-8"))
     return with_points(sim, read_points(path, stamp["bsp_sha256"]), read_blocks(path))
 
 
 @functools.cache
-def _warn_missing(path: Path) -> None:
-    logger.warning(
-        "%s: missing, so stages can lack spawn points and no point has a direction; scripts/sim/export-spawns.py "
-        "writes it",
-        path,
-    )
+def _warn_missing(path: Path, lost: str) -> None:
+    logger.warning("%s: missing, so %s; scripts/sim/export-spawns.py writes it", path, lost)
 
 
 __all__ = [
