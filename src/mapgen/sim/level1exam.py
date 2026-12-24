@@ -1137,7 +1137,7 @@ def card_lines(report: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def run(  # noqa: PLR0915
+def run(
     policy: PolicyFactory,
     *,
     warm_start: PolicyFactory,
@@ -1312,6 +1312,7 @@ def run(  # noqa: PLR0915
                 seed=seed,
                 benchmark=benchmark,
                 tables_for=tables_for,
+                level0=level0,
             )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error

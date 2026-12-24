@@ -429,8 +429,7 @@ def test_a_charge_whose_owner_dies_first_is_gone_without_a_blast() -> None:
     env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
     assert (np.asarray(_own(env)["charge_state"])[:, learner] == NO_CHARGE).all()
     assert (np.asarray(_own(env)["charge_blast_tick"])[:, learner] < 0).all()
-    seen = env.charges_seen()
-    assert seen is None or not np.asarray(seen)[..., learner].any()
+    assert not np.asarray(env._hear()).any(), "somebody still sees it"
     assert rows
     assert not np.asarray(env.observation().own_charge)[:, 0].any()
 
