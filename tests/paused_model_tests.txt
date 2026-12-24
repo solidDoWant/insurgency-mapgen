@@ -11,9 +11,6 @@
 # Format: one test file per line, from the repository root. `#` starts a comment. Each group of lines starts with the
 # reason why its files are paused (tests/ci/test_test_places.py checks that it has one).
 
-# They train a network or test the PPO trainer (losses, critics, checkpoints, resume), and training is frozen.
-tests/sim/test_trainer.py
-
 # Sweeps of training settings: no sweep runs while training is frozen.
 tests/sim/test_sweep.py
 tests/sim/test_sweep_driver.py
@@ -22,7 +19,6 @@ tests/sim/test_sweep_driver.py
 tests/sim/test_level1setupvalue.py
 tests/sim/test_level1run.py
 tests/sim/test_level1team_run.py
-tests/sim/test_level2stage.py
 
 # Red on 2026-12-23, when they finished for the first time: a spread factor should let the scripted policy hit with 1 to 3%
 # of its rounds, and it hits with 3.4% in the aim stage and 0.85% in the move-and-shoot stage. They come back when both

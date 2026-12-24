@@ -474,6 +474,9 @@ def _one_update(folder: Path, **update: Any) -> tuple[Any, Any]:
     rollout = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": 0}))._collect(
         state.params, env_state, obs, k_play
     )
+    # The untrained policy may hit nothing in so short a rollout, and then no gradient is left. One hit at the end of
+    # every other episode gives each update something to learn from.
+    rollout = (*rollout[:4], rollout[4].at[-1, ::2].add(1.0), *rollout[5:])
     params, _, logged = run._update(
         state.params,
         state.opt_state,
@@ -511,13 +514,15 @@ def _update_program(folder: Path, minibatches: int) -> str:
 
 
 def test_one_minibatch_runs_the_full_batch_update_without_a_shuffle(tmp_path: Path) -> None:
-    # Bytes of the old update differ between machines, so the check is on the program: the default has no
-    # shuffle (random numbers, a permutation, a gather of episodes), and two minibatches have.
+    # Bytes of the old update differ between machines, so the check is on the program: the default draws no random
+    # numbers, so nothing in it can be shuffled, and two minibatches draw them and gather episodes. A gather alone is
+    # no sign of a shuffle: the loss itself gathers the columns of the choices that are never made.
     folder = _run_dir(tmp_path, "run")
-    shuffle = ("random_bits", "threefry2x32", "gather")
     default = _update_program(folder, 1)
-    assert not [name for name in shuffle if name in default]
-    assert [name for name in shuffle if name in _update_program(folder, 2)]
+    assert not [name for name in ("random_bits", "threefry2x32") if name in default]
+    split = _update_program(folder, 2)
+    assert "gather" in split
+    assert [name for name in ("random_bits", "threefry2x32") if name in split]
 
 
 def test_minibatches_are_deterministic_and_differ_from_the_full_batch(tmp_path: Path) -> None:
