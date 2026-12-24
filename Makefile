@@ -274,13 +274,13 @@ test-sim-5-py: ## Run the fifth group of JAX simulator test files (the CI `sim-5
 	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_5_TESTS)
 
 .PHONY: test-sim-pipeline-py
-test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
+test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests, then the calibration smoke test (the master-only CI `sim-pipeline` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_PIPELINE_RUN) & p1=$$!; \
-	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=900 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
-	status=0; \
-	wait $$p1 || status=$$?; \
-	wait $$p2 || status=$$?; \
+	# One after the other: beside each other they did not fit the stage's memory limit.
+	@status=0; \
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_PIPELINE_RUN) || status=$$?; \
+	case $$status in 124 | 130 | 137 | 143) exit $$status ;; esac; \
+	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=900 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) || status=$$?; \
 	exit $$status
 
 .PHONY: test-sim-slow-py
