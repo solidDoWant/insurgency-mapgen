@@ -5974,6 +5974,26 @@
       "note": "grenade_m26a2 of the checkpoint theater has ImpactDetonation 1 and no FuseTime. CBaseGrenade::UsesGrenadeTimer is false without a fuse, so no think is set at the spawn. ImpactGrenadeTouch ignores triggers and volume contents; any other touch runs HandleGrenadeImpact, which sets the detonation at once unless the grenade is not yet armed (no ArmDelay here). CGrenadeThrownBase::ResolveFlyCollisionCustom on a player with an impact damage above 0 calls MakeDud, which replaces the think by SUB_Remove in 2 s."
     },
     {
+      "name": "coop_bot.draw_speed",
+      "expected": 3.0,
+      "source": "server_library",
+      "offsets": [
+        "0x2fed70",
+        "0x23c9d0"
+      ],
+      "note": "CINSWeapon::DefaultDeploy: with CINSRules::IsCoopBot (a bot, in co-op, on the bot team) true, GetDrawSpeedModifier is multiplied by 3. It times the draw and the ready of every weapon, not the holster."
+    },
+    {
+      "name": "coop_bot.grenade_prime_rate",
+      "expected": 3.0,
+      "source": "server_library",
+      "offsets": [
+        "0x2e7430",
+        "0x23c9d0"
+      ],
+      "note": "CINSGrenadeBase::StartGrenadePrime: with CINSRules::IsCoopBot true the pin pull animation plays at rate 3 and its timer is SequenceDuration / 3."
+    },
+    {
       "name": "armour.applies_to_blasts",
       "expected": "no",
       "source": "server_library",

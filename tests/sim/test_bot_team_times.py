@@ -3,6 +3,8 @@ it puts a weapon away as fast as anyone, and the attackers, who stand for player
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
@@ -25,6 +27,13 @@ from tests.sim.test_level0_switch_order import RIFLE as CARBINE
 
 # The team of agent 0 and of agent 1: the map's attackers are `ATTACK`.
 SIDES = (1.0, guns.BOT_DRAW_RATE)
+GOLDEN = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
+READS = {r["name"]: r["expected"] for r in GOLDEN["static_reads"]}
+
+
+def test_the_bot_team_rates_are_the_ones_read_in_the_server_library() -> None:
+    assert guns.BOT_DRAW_RATE == READS["coop_bot.draw_speed"]
+    assert guns.BOT_PRIME_RATE == READS["coop_bot.grenade_prime_rate"]
 
 
 def test_the_times_the_bot_team_saves_come_from_each_items_own_pulls() -> None:

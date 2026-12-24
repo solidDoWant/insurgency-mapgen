@@ -212,12 +212,12 @@ def test_a_share_needs_a_drawn_full_gun_and_orders(extra: dict[str, Any]) -> Non
         _config(0.5, **extra)
 
 
-def _level_1_guns(orders: dict[int, str], ticks: int) -> list[dict[str, Any]]:
+def _level_1_guns(orders: dict[int, str], ticks: int, agent: int = 0) -> list[dict[str, Any]]:
     """The gun state of a bot in the engagement of level 1, after each tick, with a reload or a switch ordered at the
-    ticks of `orders`. It holds its fire."""
+    ticks of `orders`. It holds its fire. `agent` 0 attacks, 1 is on the bot team."""
     doc = weapon_stats.load()
     rifle, pistol = (weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in (RIFLE, PISTOL))
-    engagement = JaxEngagement(["rifle", "rifle"], reactions=[0.1] * 2, guns=[rifle] * 2, secondaries=[pistol, None])
+    engagement = JaxEngagement(["rifle", "rifle"], reactions=[0.1] * 2, guns=[rifle] * 2, secondaries=[pistol] * 2)
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     batch = JaxBatch(
         corridor_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(engagement,), ends_on_arrival=False
@@ -227,34 +227,37 @@ def _level_1_guns(orders: dict[int, str], ticks: int) -> list[dict[str, Any]]:
     for tick in range(ticks):
         for name, order in (("switch_weapon", "switch"), ("reload_request", "reload")):
             asked = np.zeros((1, 2), bool)
-            asked[0, 0] = orders.get(tick) == order
+            asked[0, agent] = orders.get(tick) == order
             batch.state[name] = asked
         if tick == 1:
-            _spend(batch.hook_state[0], "gun_")
+            _spend(batch.hook_state[0], "gun_", agent)
         batch.step()
-        out.append({k[4:]: np.asarray(v)[0, 0] for k, v in batch.hook_state[0].items() if k.startswith("gun_")})
+        out.append({k[4:]: np.asarray(v)[0, agent] for k, v in batch.hook_state[0].items() if k.startswith("gun_")})
     return out
 
 
-def _spend(own: Any, prefix: str) -> None:
+def _spend(own: Any, prefix: str, agent: int | None = None) -> None:
     """Take ten rounds out of the gun in the bot's hand, which knows it."""
     for name in ("clip", "estimate"):
         value = np.array(own[prefix + name])
-        value[(0,) * value.ndim] -= 10
+        value[(0,) * value.ndim if agent is None else (0, agent)] -= 10
         own[prefix + name] = value
 
 
-def _level_0_guns(orders: dict[int, str], ticks: int) -> list[dict[str, Any]]:
-    """The same for the gun of a level-0 episode that carries the two guns, unperturbed."""
+def _level_0_guns(orders: dict[int, str], ticks: int, deploy: float = 1.0) -> list[dict[str, Any]]:
+    """The same for the gun of a level-0 episode that carries the two guns, unperturbed. `deploy` is how many times as
+    fast as an attacker it draws (`mapgen.sim.guns.BOT_DRAW_RATE` for the bot team)."""
     first, second = (
         level0weapons.episode_guns(jnp.int32(level0weapons.catalogue_index(w)), ONES) for w in (RIFLE, PISTOL)
     )
     tables, gun = level0weapons.with_second(first, second, level0weapons.gun_start(first), jnp.bool_(True))
+    if deploy != 1.0:
+        gun = {**gun, "deploy": jnp.full((1,), deploy, jnp.float32)}
     no = jnp.bool_(False)
     out = []
     for tick in range(ticks):
         if tick == 1:
-            gun = {k: np.asarray(v) for k, v in gun.items()}
+            gun = {k: np.array(v) for k, v in gun.items()}
             _spend(gun, "")
         gun, _ = level0guns.tick(
             tables,

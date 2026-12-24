@@ -1358,6 +1358,15 @@ rows:
     parity_case: draw_after_throw
     used_by: [level0, level1, level2]
     owner: "#4024, #3703"
+  - id: w19.bot_team_draw
+    rule: "A bot of a co-op round's bot team draws and readies every weapon three times as fast as a player. It puts one away no faster."
+    source: engine
+    value: "Static read of `CINSWeapon::DefaultDeploy`: `IsCoopBot` multiplies `GetDrawSpeedModifier` by 3. Every defender (stock, scripted or learned) of levels 1 and 2 has the rate in its gun state: the draw and the first draw after a spawn, after a throw, a switch and a pickup, and the launcher it takes out. The holster and every attacker stay at 1. Levels without an attacking side on the map have no bot team. Level 0's own drill has no teams and plays an attacker's times. A stock bot's RPG waits are divided in `mapgen.sim.jaxstock`, on every map. Not split: the 1.24 s of taking a charge's trigger in hand holds a deploy and is played for both sides."
+    implemented_at: [mapgen.sim.guns.BOT_DRAW_RATE, mapgen.sim.jaxguns.agent_tables]
+    engine_check: tests/sim/test_bot_team_times.py::test_the_bot_team_rates_are_the_ones_read_in_the_server_library
+    parity_case: weapon_switch_of_the_bot_team
+    used_by: [level0, level1, level2]
+    owner: "#4240"
   - id: w20.reload_in_sprint
     rule: "A reload pressed in a sprint runs, and the player sprints on at the speed of a reload."
     source: measured
@@ -1938,6 +1947,15 @@ rows:
     engine_check: tests/sim/test_grenade_bounce.py::test_a_grenade_goes_off_as_far_away_as_measured
     parity_case: throw_fuse_steps
     used_by: [level0, level1, level2]
+    owner: "#4240"
+  - id: w46.bot_team_pin
+    rule: "A bot of a co-op round's bot team pulls a grenade's pin three times as fast as a player, so it releases sooner and a fuse that the pin starts starts sooner."
+    source: engine
+    value: "Static read of `CINSGrenadeBase::StartGrenadePrime`: for `IsCoopBot` the pull plays at rate 3. The measured release times (1.81, 1.48, molotov 2.14 s) were taken from a thrower of the attacking side and stay theirs. A defender's are those less two thirds of the pull of the item's own view model (`weapon_timings.json` `throw`), in engine ticks: a frag leaves overhand after 45 ticks (attacker 116), underhand after 38 (95), a molotov after 52 (137), and a frag's fuse starts after 31 (89); the simulator plays 0.7, 0.6, 0.8 and 0.5 s in its steps of 0.1 s. The measured press-to-release differs from the pull plus the throw event by 2 ticks overhand and 4 underhand, which this leaves in. A cooked defender's grenade leaves as much earlier as its fuse starts. A stock bot holds the button 0.85 s, so its release is at 0.9 s. A grenade that is not cookable pulls `PULLBACK_HIGH`, and its attacker time is the frag's: its defender releases after 59 ticks. Not measured in the game for a bot of the bot team. The landing point of the throw tables stays, so a bot's overhand frag flies longer before its fuse ends. The bundle's pin starts its fuse later than the 1.39 s that the simulator gives every attacker, which is not repaired here."
+    implemented_at: [mapgen.sim.jaxexplosives.pull_savings]
+    engine_check: tests/sim/test_bot_team_times.py::test_the_bot_team_rates_are_the_ones_read_in_the_server_library
+    parity_case: throw_fuse_steps
+    used_by: [level1, level2]
     owner: "#4240"
   - id: w47.armed_grenade_at_death
     rule: "A player who dies with an armed grenade drops it, and it goes off on the rest of its fuse. A cancelled cookable grenade stays in the hand."
