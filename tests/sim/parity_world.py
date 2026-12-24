@@ -1067,7 +1067,13 @@ def _hold(env: Level1Env, gun: Gun) -> Any:
     engagement, tables = level1_engagement(env), gun_tables([gun, gun])
     spare = engagement._guns.start_mags.shape[1] - tables.start_mags.shape[1]
     assert spare >= 0, "the gun has more spare magazines than the world has places"
-    engagement._guns = tables._replace(start_mags=jnp.pad(tables.start_mags, ((0, 0), (0, spare))))
+    # A gun made here has no sounds; the world's program reads the columns of them.
+    quiet = {
+        name: jnp.zeros_like(getattr(engagement._guns, name)[:2])
+        for name in ("noise", "dry_noise", "hit_noise")
+        if getattr(engagement._guns, name) is not None and getattr(tables, name) is None
+    }
+    engagement._guns = tables._replace(start_mags=jnp.pad(tables.start_mags, ((0, 0), (0, spare))), **quiet)
     return engagement._guns
 
 
