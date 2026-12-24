@@ -121,7 +121,7 @@ def measure(
         level1exam.give_orders(env, tasks, group_seed)
         own, enemy = scripted(env, tasks[0]), scripted(env, tasks[1])
         recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area)
-        for rec in recorder.recordings(film(env, (own, enemy), recorder.entries, sight=True)):
+        for rec in recorder.recordings(film(env, (own, enemy), recorder.entries)):
             rounds += 1
             seconds = fight_seconds(rec)
             if seconds is None:

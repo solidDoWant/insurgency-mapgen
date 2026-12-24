@@ -435,7 +435,7 @@ def _simulate(  # noqa: PLR0917
         entries += recorder.entries
     if concentrated is not None:
         entries += [("core", n) for n in ("health", "respawns")]
-    played = film(env, (own, enemy), entries, sight=recorder is not None, blasts=None if blasts is None else seat)
+    played = film(env, (own, enemy), entries, blasts=None if blasts is None else seat)
     if concentrated is not None:
         concentrated.add(played, env.batch.team, seat)
     if blasts is not None:

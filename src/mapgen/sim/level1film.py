@@ -23,19 +23,35 @@ class Film(NamedTuple):
     blasts: Any  # `level1blast.Did`, T x R, of a play that followed them
 
 
+def _common(env: Level1Env) -> list[tuple[str | int, str]]:
+    """What every log holds, whoever reads it. What a log holds is part of the program, so plays that kept only what
+    their reader needs would each compile a program of their own."""
+    batch = env.batch
+    entries: list[tuple[str | int, str]] = [
+        ("core", n)
+        for n in ("alive", "area_index", "round_over", "health", "respawns", "explosive_count")
+        if n in batch.state
+    ]
+    if env.config.combat:
+        entries += [(batch.hooks.index(env._engagement), n) for n in ("gun_shots", "gun_kind")]
+    if env._cache_health is not None:
+        entries.append((batch.hooks.index(env._cache_health), "left"))
+    return entries
+
+
 def film(
     env: Level1Env,
     policies: Sequence[Any],
     entries: Sequence[tuple[str | int, str]] = (),
     *,
     report: int = LEARNER_TEAM,
-    sight: bool = False,
     blasts: int | None = None,
 ) -> Film:
     """Play `env` to its end, the learners' team by the first of `policies` and the other one by the second, and read
-    the log. `blasts` is the team whose blasts are followed."""
+    the log. `entries` is what it has to hold beside the common ones and who sees whom, and `blasts` the team whose
+    blasts are followed."""
     first = env.batch.tick
-    keep = Keep(tuple(dict.fromkeys(entries)), sight, blasts)
+    keep = Keep(tuple(dict.fromkeys((*_common(env), *entries))), True, blasts)
     played = play_whole(env, dict(zip((LEARNER_TEAM, OPPONENT_TEAM), policies, strict=True)), report, keep=keep)
     return _once_per_play(played, first, env.ticks_per_step)
 
