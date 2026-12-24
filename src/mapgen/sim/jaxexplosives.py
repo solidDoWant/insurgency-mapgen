@@ -203,6 +203,8 @@ CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
 NO_CHARGE, LYING, SET_OFF, HIT, OWNERLESS = range(5)
 # The seconds from its owner's death until a charge is gone; it can no longer go off (`OWNERLESS`).
 OWNERLESS_SECONDS: Final = 0.5
+PLANT_TICKS, PLANT_READY_TICKS, TAKE_BACK_TICKS = ticks(PLANT_SECONDS), ticks(PLANT_READY), ticks(TAKE_BACK_SECONDS)
+TRIGGER_DRAW_TICKS, TRIGGER_READY_TICKS, HIT_FUSE_TICKS = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY), ticks(HIT_FUSE)
 
 # The team whose charge is a C4; that of the other one is an IED, which cannot be planted.
 SECURITY_TEAM: Final = 2
