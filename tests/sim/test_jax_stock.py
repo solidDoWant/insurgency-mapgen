@@ -33,7 +33,7 @@ from mapgen.sim import (
 )
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areageometry import jump_edges
-from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
+from mapgen.sim.explosive_use import FLASH, FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_ATTACK_MOVES, BOT_ATTACK_RANGES, BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
     TICK,
@@ -173,7 +173,19 @@ def _with_second(obs: TeamObservations, area: int, seen_by: tuple[int, ...]) -> 
     """The same with a second attacker, agent 4, in this area."""
     facts = obs.stock
     assert facts is not None
-    own = ("health", "lit_time", "lit_user", "flashed", "kit_class", "halt", "view", "aim_punch", "path_left", "leaps")
+    own = (
+        "killed_by",
+        "health",
+        "lit_time",
+        "lit_user",
+        "flashed",
+        "kit_class",
+        "halt",
+        "view",
+        "aim_punch",
+        "path_left",
+        "leaps",
+    )
     pairs = ("agent_ahead", "agent_open")
     wide = {
         name: jnp.concatenate([value, value[:, :1]], axis=1) if name in pairs else jnp.concatenate([value, value[:1]])
@@ -274,6 +286,8 @@ class _Bots:
         spawns: int = 0,
         second: tuple[int, tuple[int, ...]] | None = None,
         facing: float | None = None,
+        sprints: bool = False,
+        killed: tuple[int, ...] = (),
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -315,6 +329,8 @@ class _Bots:
             leaps=jnp.full(3, leaps),
             view_walled=None if walled is None else jnp.full(3, walled),
             agent_spawns=jnp.asarray([spawns, 0, 0, 0], jnp.int32),
+            agent_sprints=jnp.asarray([sprints, False, False, False]),
+            killed_by=jnp.asarray([ATTACKER if p in killed else -1 for p in range(3)], jnp.int32),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
             gun_moves=None
             if attacks not in BOT_ATTACK_MOVES
@@ -508,6 +524,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "named_radius": j.NAMED_RADIUS,
             "point_for": j.POINT_FOR,
             "point_radius": j.POINT_RADIUS,
+            "around_radius": j.AROUND_RADIUS,
             "think_every": list(j.THINK_EVERY),
             "throw_from": j.THROW_FROM,
             "aims_at": j.AIMS_AT,
@@ -996,6 +1013,8 @@ def test_the_difficulty_of_the_server_scales_the_settings_that_the_game_scales()
             "turn_calm": 1.1,
             "turn_middle": 1.1,
             "turn_high": 1.1,
+            # The level itself (`ins_bot_difficulty`, 2 for hard against 1), a setting that the bots' rules read.
+            "difficulty": 2.0,
         }
     )
     assert owners("0")["recognise"] == pytest.approx(2.0 * normal["recognise"])
@@ -1502,11 +1521,11 @@ def test_a_bot_from_which_no_throw_lands_leaves_the_place_to_another() -> None:
 def test_a_bot_throws_with_an_enemy_in_view_that_is_far_and_does_not_aim_at_it(
     place: int, aims: bool, throws: bool
 ) -> None:
-    # The team smokes the point in a counterattack while bot 0 sees an enemy, and only bot 0 can throw.
+    # The team throws at the point in a counterattack while bot 0 sees an enemy, and only bot 0 can throw.
     bots = _Bots(_hold_map(zone=(1,)), nav=(2, 2, 2))
     line = CENTRES[2] - CENTRES[place]
     facing = float(np.arctan2(0.0, line if aims else -line))
-    call: dict[str, Any] = {"counterattack": True, "grenades": (0, 3, 0, 0), "facing": facing}
+    call: dict[str, Any] = {"counterattack": True, "grenades": (3, 0, 0, 0), "facing": facing}
     assert bool(_throws(bots, QUIET, 4.0, attacker=place, seen_by=(0, 1, 2), **call)) == throws
 
 
@@ -1582,15 +1601,58 @@ def test_a_bot_that_left_the_fight_to_reload_begins_no_throw(rounds: float, thro
     assert [t[1] for t in thrown] == throwers
 
 
-def test_in_a_counterattack_the_bots_throw_smoke_at_the_point() -> None:
-    bots = _Bots(_hold_map(zone=(1,)), nav=(2, 2, 2))
-    held = (3, 3, 0, 0)
+@pytest.mark.parametrize(
+    ("held", "bots_at", "kind", "places"),
+    [((3, 3, 0, 0), 3, SMOKE, {2, 4}), ((3, 3, 0, 0), 2, FRAG, {3}), ((0, 0, 0, 3), 2, FLASH, set())],
+    ids=["smoke goes around the point", "a frag goes into the point", "a flash goes nowhere"],
+)
+def test_in_a_counterattack_the_bots_throw_around_the_point_and_into_it(
+    held: tuple[int, ...], bots_at: int, kind: int, places: set[int]
+) -> None:
+    # The point is area 3. No bot throws at the area that it and the others stand in.
+    sim, nav = _hold_map(zone=(3,)), (bots_at,) * 3
+    bots = _Bots(sim, nav=nav)
     thrown = _throws(bots, QUIET, 45.0, counterattack=True, grenades=held)
-    assert {t[2:] for t in thrown} == {(SMOKE, 1)}
-    # The point is named every 40 s, and one bot throws at it.
-    assert len(thrown) == 2
-    assert thrown[1][0] - thrown[0][0] > 38.0
-    assert _throws(_Bots(_hold_map(zone=(1,)), nav=(2, 2, 2)), QUIET, 5.0, grenades=held) == []
+    lethal = [t for t in thrown if t[2] != SMOKE]
+    if kind == SMOKE:
+        assert not lethal
+        assert {t[3] for t in thrown} <= places
+        assert thrown
+    else:
+        assert {(t[2], t[3]) for t in lethal} == {(kind, place) for place in places}
+        # The point is named every 40 s, and one bot throws at it.
+        assert len(lethal) == 2 * len(places)
+        assert not lethal or lethal[1][0] - lethal[0][0] > 34.0
+    assert _throws(_Bots(sim, nav=nav), QUIET, 5.0, grenades=held) == []
+
+
+def test_the_place_of_a_lost_enemy_who_sprints_is_not_named() -> None:
+    call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS}
+    for sprints, throws in ((True, 0), (False, 1)):
+        bots = _late(_hold_map(zone=(6,)))
+        bots.call(QUIET, seen_by=(0,), **call)
+        assert len(_throws(bots, QUIET, 4.9, sprints=sprints, **call)) == throws
+
+
+@pytest.mark.parametrize(
+    ("before", "kinds"), [(None, set()), (1.0, {SMOKE}), (5.0, {FRAG}), (12.0, set())], ids=["alone", "1", "5", "12"]
+)
+def test_a_bot_that_dies_where_another_died_names_the_place_of_its_killer(
+    before: float | None, kinds: set[int]
+) -> None:
+    # Bots 1 and 2 stand in one area, 1,000 units from the enemy whom nobody sees.
+    bots = _Bots(_hold_map(zone=(6,)), nav=(2, 2, 2))
+    call: dict[str, Any] = {"attacker": 3, "grenades": (3, 3, 0, 0)}
+    bots.call(QUIET, **call)
+    start = QUIET + 0.1
+    if before is not None:
+        bots.call(start, alive=(True, True, False), killed=(2,), **call)
+        start += before
+    # Whoever died is no teammate in the way; the first of the dead stays dead.
+    dead: dict[str, Any] = {"alive": (True, False, before is None), "killed": (1,) if before is None else (1, 2)}
+    thrown = _throws(bots, start, 5.0, **dead, **call)
+    assert {t[2] for t in thrown} == kinds
+    assert {t[3] for t in thrown} <= {3}
 
 
 def test_a_bot_that_runs_from_a_grenade_leaves_the_place_to_throw_at_for_later() -> None:
@@ -3141,6 +3203,7 @@ def _rocket_run(
     suppresses: float = np.nan,
     places: list[float] | None = None,
     settings: SettingsChoice | StockParams = "default",
+    home: tuple[int, ...] = (),
 ) -> tuple[list[tuple[float, int]], list[tuple[float, bool, int]]]:
     """One stock defender with an RPG-7 at x = 0 and two attackers, the first at `distance` and in sight until
     `unseen_from` and again from `back_from`, the second `apart` units behind it. `since` is how long all are in
@@ -3148,7 +3211,7 @@ def _rocket_run(
     `look` is when it first looks for a target after that.
     `mate` is where a teammate without a launcher stands, until it steps 100 units aside at `aside_from`.
     `suppresses` is the hip-fire range of its gun, and `places` gets the times at which that gun fires at the place of
-    a lost enemy.
+    a lost enemy. The agents of `home` stand in the spawn zone of their team.
     The times of its rockets with the area each is for, and per decision the time, the gun's trigger and the area it
     moves to."""
     fn = jax.jit(stock_defenders(stock_tables(_hold_map())))
@@ -3173,6 +3236,7 @@ def _rocket_run(
         )
         facts = StockFacts(
             agent_alive=jnp.asarray(alive),
+            agent_home=jnp.asarray([agent in home for agent in range(4)]),
             agent_eyes=jnp.asarray(positions + np.array([0.0, 0.0, 64.0], np.float32)),
             agent_area=jnp.asarray([1, 3, 4, 1], jnp.int32),
             health=jnp.full(2, 100.0),
@@ -3243,6 +3307,13 @@ def test_a_stock_bot_fires_its_rocket_at_a_group_far_away() -> None:
 )
 def test_a_stock_bot_keeps_its_rocket(case: dict[str, Any]) -> None:
     assert _rocket_run(**case)[0] == []
+
+
+def test_enemies_in_their_own_spawn_zone_are_no_group_for_a_rocket() -> None:
+    assert _rocket_run(home=(1, 2))[0] == []
+    # One of the two at home leaves a group of one.
+    assert _rocket_run(home=(2,))[0] == []
+    assert len(_rocket_run(home=(0, 3))[0]) == 1
 
 
 def test_a_stock_bot_of_the_owners_server_takes_one_enemy_for_a_group() -> None:

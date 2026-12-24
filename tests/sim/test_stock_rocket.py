@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, NamedTuple
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -54,8 +55,9 @@ class _Shot(NamedTuple):
     point: np.ndarray[Any, Any]  # where it went off
 
 
-def _play() -> _Shot:
-    """One round of at most 6 s. The attackers have no orders and no rocket. Nobody dies."""
+def _play(*, at_home: bool = False) -> _Shot:
+    """One round of at most 6 s. The attackers have no orders and no rocket. Nobody dies. They stand where they spawned,
+    which counts as their spawn zone for the bot only with `at_home`."""
     base = LEVEL2_STAGES[1]
     stage = replace(base, features=replace(base.features, explosives=ExplosiveFeatures(launcher=True)))
     config = Level2Config(
@@ -75,6 +77,9 @@ def _play() -> _Shot:
     count = np.array(batch.hook_state[hook]["count"])
     count[0, ATTACKERS] = 0
     batch.hook_state[hook]["count"] = count
+    if not at_home:
+        zone, side = env.policies._home
+        env.policies._home = (jnp.zeros_like(zone), side)
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
     # Everyone has been in the game for long: the bot counts an enemy only after its first seconds.
     since = f"state.{env.defend_team}.{jaxstock.StockState._fields.index('alive_since')}"
@@ -122,6 +127,15 @@ def _check(shot: _Shot) -> None:
 
 def test_a_bot_of_the_server_fires_its_rocket_in_a_round_and_it_goes_off_at_the_group() -> None:
     _check(_play())
+
+
+def test_a_bot_fires_no_rocket_at_a_group_in_its_own_spawn_zone() -> None:
+    # The compiled step holds the zones, so this round gets one of its own.
+    clear_loop_cache()
+    try:
+        assert _play(at_home=True).fired is None
+    finally:
+        clear_loop_cache()
 
 
 def test_the_check_sees_a_rocket_that_never_leaves(monkeypatch: pytest.MonkeyPatch) -> None:

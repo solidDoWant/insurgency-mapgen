@@ -188,12 +188,23 @@ SWING: Final = ((32.0, 3.5), (16.0, 0.75))
 SWING_NOISE: Final = 5.0
 # Grenades (`CINSBotCombat::Update`, `CINSBotTacticalMonitor::Update`, `CINSBotThrowGrenade`). A bot that lost its enemy
 # this many seconds ago names the place to its whole team. The name lasts `NAMED_FOR` seconds and covers `NAMED_RADIUS`
-# units. In a counterattack the areas of the point are named every `POINT_FOR` seconds, for smoke alone.
+# units, for a frag, a flash or fire; an enemy who sprints right then is not named. In a counterattack places are named
+# every `POINT_FOR` seconds (`CINSNextBotManager::GenerateCPGrenadeTargets`): for smoke in the areas around the point,
+# `AROUND_RADIUS` units wide, and then for frags and fire in the point itself, `POINT_RADIUS` units wide. No place is
+# named that overlaps a named one.
 NAME_AFTER: Final = 3.0
 NAMED_FOR: Final = 10.0
 NAMED_RADIUS: Final = 100.0
 POINT_FOR: Final = 40.0
-POINT_RADIUS: Final = 250.0
+AROUND_RADIUS: Final = 250.0
+POINT_RADIUS: Final = 220.0
+# A bot that a living player kills names the place of its killer like that of a lost enemy when its team lost others in
+# its area shortly before (`CINSNextBot::Event_Killed`): each death there adds `DEATH_ADDS` to the number of the area,
+# up to 1, which falls by `DEATH_FALLS` a second. Over the first of `DEATH_NAMES` the place is for smoke, over the
+# second for what a lost enemy's place is for.
+DEATH_ADDS: Final = 0.7
+DEATH_FALLS: Final = 0.04
+DEATH_NAMES: Final = (0.6, 0.3)
 # A bot looks every `THINK_EVERY` seconds, in a fight and out of one, for a named place to throw at, and if it finds
 # none for a target of its rocket. With an enemy that it saw in the last `CALM` seconds it throws only when that enemy
 # is more than `THROW_FROM` units away and does not aim at it: the cosine between the enemy's view and the line to the
@@ -283,6 +294,19 @@ SPOT_KEPT: Final = 5.0
 FLEE_WITHIN: Final = 1.0
 # The kinds a bot throws at a place where it lost an enemy. Which one it takes when it holds more is a choice.
 LOST_KINDS: Final = (FRAG, FIRE, INCENDIARY, FLASH)
+POINT_KINDS: Final = (FRAG, FIRE, INCENDIARY)
+# The lists of named places, one place a bot in each: what goes there, the radius, the seconds.
+NAMED: Final = (
+    (LOST_KINDS, NAMED_RADIUS, NAMED_FOR),  # its lost enemy
+    ((SMOKE,), NAMED_RADIUS, NAMED_FOR),  # its killer
+    (LOST_KINDS, NAMED_RADIUS, NAMED_FOR),  # its killer
+    ((SMOKE,), AROUND_RADIUS, POINT_FOR),  # around the point
+    (POINT_KINDS, POINT_RADIUS, POINT_FOR),  # in the point
+)
+# The list of the areas around a point has room for this many, or for a power of two above it.
+AROUND_PLACES: Final = 16
+# How often the places of one moment are compared with each other: a place stays out only for one that is named.
+NAMED_PASSES: Final = 3
 # How long the voice line of a first sighting takes. The length of the lines is not read; this is a choice.
 # A bot that knew an enemy or fought turns to who hit it within these units.
 HIT_RANGE: Final = 1500.0
@@ -783,8 +807,9 @@ type Pad = Callable[[Any, Any, Sequence[int]], Any]
 
 class StockTables(NamedTuple):
     """Per stage S: the areas of the hiding spots in the objective's zone, those of the hiding spots around it, the
-    defenders' spawn areas and the zone's areas (`Places`), the objective's position (S x 3) and its nav-area
-    rectangles (S x Z x 4: min x, min y, max x, max y; empty rows have min above max). `reach` (H) is every area within
+    defenders' spawn areas, the zone's areas and the areas around the zone (`Places`), the objective's
+    position (S x 3) and its nav-area rectangles (S x Z x 4: min x, min y, max x, max y; empty rows have min above
+    max). `reach` (H) is every area within
     `REACH` of an objective that the stage's defender spawn reaches: a bot follows an attacker or a sound there and
     nowhere else. `ids` (V) and `centers` (V x 3) are all areas of the map, `cover` (V x K) the areas with a hiding
     spot near each one, nearest first (-1 padded), `retreat` (V x `RETREAT_WAYS`) those within `RETREAT_LENGTH` of each
@@ -797,6 +822,7 @@ class StockTables(NamedTuple):
     holds: Places
     guards: Places
     zone_areas: Places
+    around: Places
     objective: Any
     zone: Any
     reach: Any
@@ -816,7 +842,7 @@ class StockTables(NamedTuple):
 
     def places(self) -> int:
         """The longest list of places or rectangles of a stage."""
-        lists = (self.spots, self.holds, self.guards, self.zone_areas)
+        lists = (self.spots, self.holds, self.guards, self.zone_areas, self.around)
         return max(self.zone.shape[1], *(np.shape(leaf)[1] for p in lists for leaf in p if np.ndim(leaf) > 1))
 
     def filled_up(self, places: int, areas: int) -> StockTables:
@@ -836,6 +862,7 @@ class StockTables(NamedTuple):
             self.holds.padded(pad_places),
             self.guards.padded(pad_places),
             self.zone_areas.padded(pad_places),
+            self.around.padded(pad_places),
             self.objective,
             np.concatenate(
                 [pad_places(zone[..., :2], np.inf, (1,)), pad_places(zone[..., 2:], -np.inf, (1,))], axis=-1
@@ -921,11 +948,14 @@ class StockState(NamedTuple):
     known_since: Any  # P x A: when it last came to know of each agent, NaN for an agent it does not know of
     suppress_until: Any  # when it stops firing at a lost enemy's place, -inf when it does not
     suppress_from: Any  # P x 3: that place
-    # 2P: the places the team is to throw at, first each bot's own lost enemy, then areas of the point.
+    # P for each list of `NAMED`: the places the team is to throw at.
     named: Any  # the area, -1 for none
     named_until: Any
     thrown: Any  # bool: a bot has thrown at it
-    point_at: Any  # scalar: when the areas of the point are named again
+    point_at: Any  # scalar: when the places in and around the point are named again
+    death_area: Any  # the area it died in last, -1 before that ...
+    death_load: Any  # ... the number of the deaths there right after ...
+    death_at: Any  # ... and when that was
     think_at: Any  # when it looks for a place to throw at again
     throw_at: Any  # when its last throw began
     cover: Any  # the area it goes to for a reload or because it is scared, -1 for none
@@ -1029,10 +1059,13 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         known_since=jnp.full((players, count), jnp.nan, jnp.float32),
         chase_at=jnp.full(players, -jnp.inf, jnp.float32),
         suppress_until=jnp.full(players, -jnp.inf, jnp.float32),
-        named=jnp.full(2 * players, -1, jnp.int32),
-        named_until=jnp.full(2 * players, -jnp.inf, jnp.float32),
-        thrown=jnp.zeros(2 * players, jnp.bool_),
+        named=jnp.full(len(NAMED) * players, -1, jnp.int32),
+        named_until=jnp.full(len(NAMED) * players, -jnp.inf, jnp.float32),
+        thrown=jnp.zeros(len(NAMED) * players, jnp.bool_),
         point_at=jnp.float32(-jnp.inf),
+        death_area=jnp.full(players, -1, jnp.int32),
+        death_load=jnp.zeros(players, jnp.float32),
+        death_at=jnp.full(players, -jnp.inf, jnp.float32),
         think_at=jnp.full(players, -jnp.inf, jnp.float32),
         throw_at=jnp.full(players, -jnp.inf, jnp.float32),
         cover=jnp.full(players, -1, jnp.int32),
@@ -1098,14 +1131,9 @@ def _spots_of(area: SimArea) -> int:
     return sum(not flag & HidingSpotFlag.EXPOSED for flag in flags)
 
 
-def _held_spots(sim_map: SimMap, stage: int) -> dict[int, int]:
-    """The areas around the point of a stage with the number of hiding spots a holder may take in each: no exposed ones,
-    or only those when there are no others. An area that the defenders' spawn does not reach is out: the game's bot
-    gives up the way there and takes the next spot."""
-    st = sim_map.stages[stage]
-    if st.defender_spawn is None:
-        return {}
-    by_id, zone = {a.id: a for a in sim_map.areas}, set(st.objective_areas)
+def _around(sim_map: SimMap, stage: int) -> set[int]:
+    """The areas around the point of a stage (`CollectControlPointAreas`)."""
+    by_id, zone = {a.id: a for a in sim_map.areas}, set(sim_map.stages[stage].objective_areas)
     walks = nx.DiGraph()
     for e in sim_map.edges:
         rise = by_id[e.target].center[2] - by_id[e.source].center[2]
@@ -1114,8 +1142,18 @@ def _held_spots(sim_map: SimMap, stage: int) -> dict[int, int]:
             walks.add_edge(e.source, e.target, distance=e.distance)
     starts = {b for a in zone if a in walks for b in walks.successors(a)} - zone
     if not starts:
+        return set()
+    return set(nx.multi_source_dijkstra_path_length(walks, starts, cutoff=SPOT_REACH, weight="distance")) - zone
+
+
+def _held_spots(sim_map: SimMap, stage: int) -> dict[int, int]:
+    """The areas around the point of a stage with the number of hiding spots a holder may take in each: no exposed ones,
+    or only those when there are no others. An area that the defenders' spawn does not reach is out: the game's bot
+    gives up the way there and takes the next spot."""
+    st = sim_map.stages[stage]
+    if st.defender_spawn is None:
         return {}
-    near = set(nx.multi_source_dijkstra_path_length(walks, starts, cutoff=SPOT_REACH, weight="distance")) - zone
+    by_id, near = {a.id: a for a in sim_map.areas}, _around(sim_map, stage)
     graph = sim_map.graph("stock_bot")
     spawns = [a for a in st.defender_spawn.nav_areas if a in graph]
     near &= set(spawns).union(*(nx.descendants(graph, a) for a in spawns))
@@ -1135,8 +1173,11 @@ def _guard_areas(sim_map: SimMap, zone: SimZone | None) -> dict[int, int]:
     return {a: found.count(a) for a in sorted(set(found))}
 
 
-def _places(weights: Sequence[dict[int, int]]) -> Places:
+def _places(weights: Sequence[dict[int, int]], least: int = 0) -> Places:
+    """The places of each stage. With `least` their number is rounded up to it and else to the next power of two, for a
+    list whose length follows from distances: maps that differ in nothing else share a compiled step."""
     width = max([len(w) for w in weights] + [1])
+    width = max(least, 1 << (width - 1).bit_length()) if least else width
     areas = np.full((max(len(weights), 1), width), -1, np.int32)
     running = np.full(areas.shape, np.inf, np.float32)
     total = np.zeros(len(areas), np.float32)
@@ -1265,6 +1306,7 @@ def stock_tables(sim_map: SimMap, throw: Any = None) -> StockTables:
         _places(holds),
         _places(guards),
         _places([dict.fromkeys(ids, 1) for ids in zones]),
+        _places([dict.fromkeys(sorted(_around(sim_map, s)), 1) for s in range(len(sim_map.stages))], AROUND_PLACES),
         objective,
         zone,
         np.array(reach or [-1], np.int32),
@@ -1955,6 +1997,7 @@ def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
     at = obs.positions[threat]
     near = jnp.linalg.norm(obs.positions[None] - at[:, None], axis=-1) <= settings.rocket_radius
     settled = foes & (now - since > ROCKET_GRACE)
+    settled &= True if facts.agent_home is None else ~facts.agent_home
     crowd = (near & settled[None]).sum(axis=1) >= settings.rocket_cluster
     away_from = jnp.linalg.norm(at - obs.positions[obs.players], axis=-1)
     far = away_from > jnp.maximum(ROCKET_NEAREST, settings.rocket_from)
@@ -2669,12 +2712,44 @@ class _Throws(NamedTuple):
     named_until: Any
     thrown: Any
     point_at: Any
+    death_area: Any
+    death_load: Any
+    death_at: Any
     think_at: Any
     throw_at: Any
 
 
+def _killers_places(obs: TeamObservations, facts: StockFacts, state: StockState) -> tuple[Any, Any, tuple[Any, ...]]:
+    """The areas of the killers that the bots which just died name for smoke and for what a lost enemy gets (P, -1 for
+    none), and `death_area`, `death_load` and `death_at`."""
+    now = obs.time
+    died = ~facts.agent_alive[obs.players] & ~jnp.isinf(state.alive_since[obs.players])
+    there = state.death_area[None, :] == obs.nav_area[:, None]
+    load = jnp.where(there, state.death_load - DEATH_FALLS * (now - state.death_at), 0.0).max(axis=1, initial=0.0)
+    marks = (
+        jnp.where(died, obs.nav_area, state.death_area).astype(jnp.int32),
+        jnp.where(died, jnp.minimum(load + DEATH_ADDS, 1.0), state.death_load),
+        jnp.where(died, now, state.death_at),
+    )
+    if facts.killed_by is None:
+        nobody = jnp.full(died.shape, -1, jnp.int32)
+        return nobody, nobody, marks
+    killer = jnp.maximum(facts.killed_by, 0)
+    names = died & (facts.killed_by >= 0) & facts.agent_alive[killer]
+    place, (smokes, burns) = facts.agent_area[killer], DEATH_NAMES
+    smoked = jnp.where(names & (load > smokes), place, -1)
+    return smoked, jnp.where(names & (load <= smokes) & (load > burns), place, -1), marks
+
+
 def _throw(  # noqa: PLR0917 - the pieces of one call
-    tables: StockTables, obs: TeamObservations, state: StockState, stage: Any, lost: Any, looks: Any, key: Any
+    tables: StockTables,
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    stage: Any,
+    lost: Any,
+    looks: Any,
+    key: Any,
 ) -> tuple[Any, Any, _Throws]:
     """The kind and the area of each bot's throw, -1 for none. `lost` (P) is the area each bot names for its lost enemy,
     -1 for none, and `looks` says who looks for a place to throw at now."""
@@ -2688,34 +2763,49 @@ def _throw(  # noqa: PLR0917 - the pieces of one call
         return jnp.linalg.norm(a[:, None] - b[None, :], axis=-1)
 
     draws = jax.random.uniform(jax.random.fold_in(key, 4), (2, count))
-    radius = jnp.repeat(jnp.asarray([NAMED_RADIUS, POINT_RADIUS], jnp.float32), count)
+    radius, lasts = jnp.repeat(jnp.asarray([part[1:] for part in NAMED], jnp.float32), count, axis=0).T
     points = obs.counterattack & live.any() & (now >= state.point_at - _SLACK)
-    new = jnp.concatenate([lost, jnp.where(points, _pick(tables.zone_areas, stage, draws[0]), -1)])
-    # A place within twice the radius of one that is still named is not named again. A point is named again as its time
-    # ends, so a name does not stand in the way in its last moment.
+    smoked, burned, deaths = _killers_places(obs, facts, state)
+    at_point = [
+        _pick(places, stage, draw) for places, draw in zip((tables.around, tables.zone_areas), draws, strict=True)
+    ]
+    new = jnp.concatenate([lost, smoked, burned, *(jnp.where(points, at, -1) for at in at_point)])
+    # A place that overlaps one that is still named is not named. A point is named again as its time ends, so a name
+    # does not stand in the way in its last moment.
+    wide, middle = radius[:, None] + radius[None, :], center(new)
     stands = (state.named >= 0) & (now < state.named_until - _SLACK)
-    near = (stands[None, :] & (apart(center(new), center(state.named)) < 2.0 * radius)).any(axis=1)
-    twice = jnp.tril((new >= 0)[None, :] & (apart(center(new), center(new)) < 2.0 * radius), -1).any(axis=1)
-    adds = (new >= 0) & ~near & ~twice
+    asks = (new >= 0) & ~(stands[None, :] & (apart(middle, center(state.named)) < wide)).any(axis=1)
+    # Of those of one moment the first in the list goes before the others.
+    near = apart(middle, middle) < wide
+    adds = jnp.zeros(asks.shape, jnp.bool_)
+    for _ in range(NAMED_PASSES):
+        firsts = asks & ~(jnp.tril(near, -1) & asks[None, :]).any(axis=1)
+        adds |= firsts
+        asks &= ~(near & firsts[None, :]).any(axis=1)
     named = jnp.where(adds, new, state.named)
-    until = jnp.where(
-        adds, now + jnp.repeat(jnp.asarray([NAMED_FOR, POINT_FOR], jnp.float32), count), state.named_until
-    )
+    until = jnp.where(adds, now + lasts, state.named_until)
     thrown = state.thrown & ~adds
 
     held = jnp.zeros((count, INCENDIARY + 1), jnp.bool_).at[:, : obs.explosives.shape[1]].set(obs.explosives > 0)
-    lethal = held[:, jnp.asarray(LOST_KINDS)]
-    kinds = jnp.where(lethal.any(axis=1), jnp.asarray(LOST_KINDS)[lethal.argmax(axis=1)], -1)
-    has = jnp.stack([kinds >= 0, held[:, SMOKE]], axis=1)[:, jnp.repeat(jnp.arange(2), count)]
+    # What each bot would throw at each place: the first kind of the list that it holds.
+    kinds = jnp.stack(
+        [
+            jnp.where(
+                held[:, jnp.asarray(of)].any(axis=1), jnp.asarray(of)[held[:, jnp.asarray(of)].argmax(axis=1)], -1
+            )
+            for of, *_ in NAMED
+        ],
+        axis=1,
+    )[:, jnp.repeat(jnp.arange(len(NAMED)), count)]
     away = apart(obs.positions[obs.players], center(named))
     clear = (~live[:, None] | (away >= radius + MATE_MARGIN)).all(axis=0)
     lands = _bit(tables.throws, _row(tables, obs.nav_area)[:, None], _row(tables, named)[None, :])
-    fits = (named >= 0) & (now <= until) & ~thrown & clear & has & lands & (away <= THROW_RANGE + radius)
+    fits = (named >= 0) & (now <= until) & ~thrown & clear & (kinds >= 0) & lands & (away <= THROW_RANGE + radius)
     # Each bot takes the oldest place, and of the bots that take the same one the first throws.
-    which = jnp.where(fits, until - radius / POINT_RADIUS * (POINT_FOR - NAMED_FOR), jnp.inf).argmin(axis=1)
+    which = jnp.where(fits, until - lasts, jnp.inf).argmin(axis=1)
     throws = looks & fits.any(axis=1)
     throws &= ~jnp.tril(throws[None, :] & (which[:, None] == which[None, :]), -1).any(axis=1)
-    kind = jnp.where(throws, jnp.where(which < count, kinds, SMOKE), -1).astype(jnp.int32)
+    kind = jnp.where(throws, kinds[jnp.arange(count), which], -1).astype(jnp.int32)
     area = jnp.where(throws, named[which], -1).astype(jnp.int32)
     return (
         kind,
@@ -2723,8 +2813,9 @@ def _throw(  # noqa: PLR0917 - the pieces of one call
         _Throws(
             named,
             until,
-            thrown.at[jnp.where(throws, which, 2 * count)].set(True, mode="drop"),
+            thrown.at[jnp.where(throws, which, named.shape[0])].set(True, mode="drop"),
             jnp.where(points, now + POINT_FOR, state.point_at),
+            *deaths,
             state.think_at,
             jnp.where(throws, now, jnp.where(live, state.throw_at, -jnp.inf)),
         ),
@@ -3119,13 +3210,14 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         # The fight names the place of its enemy while it waits before it goes after them.
         names = fights & ~sees_foe & (engaged.foe >= 0) & ~chases & (now < engaged.chase_at - _SLACK)
         names &= now - engaged.foe_seen >= NAME_AFTER - _SLACK
+        names &= True if facts.agent_sprints is None else ~facts.agent_sprints[foe]
         lost_at = jnp.where(names, know.where[mine, foe], -1)
         # Its worst enemy keeps it from a throw while they are near or aim at it. Nor does one begin a throw on its way
         # to cover.
         apart = jnp.linalg.norm(obs.positions[main] - obs.positions[obs.players], axis=1)
         may = ~recent | ((apart > THROW_FROM) & ~_aims_at_it(obs, facts, main))
         may &= jnp.isneginf(state.cover_until)
-        throw_kind, throw_area, nades = _throw(tables, obs, state, stage, lost_at, due & free & may, key)
+        throw_kind, throw_area, nades = _throw(tables, obs, facts, state, stage, lost_at, due & free & may, key)
         begun = throw_kind >= 0
         # The head goes to that place, and stays there until the grenade left.
         look = look._replace(

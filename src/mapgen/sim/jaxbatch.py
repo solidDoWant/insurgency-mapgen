@@ -196,6 +196,7 @@ from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.joined import Joined, join_tables, most_rows, rows_of, whole
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
+from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.mapshare import fields_with, hull_grid_of, map_arrays, map_group, room, shared_ids
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
@@ -4947,6 +4948,8 @@ class JaxEngagement:
             killed = (jnp.arange(count)[:, None] == struck_by.killer[None, :]) & (core["alive"] & ~alive)[None, :]
         counts, friendly_kills = self._kill_counts(own, killed, core["alive"], alive)
         after.update(counts)
+        if "killed_by" in core:
+            core = {**core, "killed_by": counts["killer"]}
         if self._bullets is not None:
             core = {**self._publish_hits(core), "health": jnp.where(alive, core["health"], 0.0)}
             if "blast_hit_tick" in core:
@@ -5841,17 +5844,21 @@ class JaxPolicies:
         self._gun_facts(weapons or [None] * agents)
         # A stock bot asks for the line to an enemy it does not look at.
         batch.state["clear_sight"] = np.zeros((rounds, agents, agents), dtype=bool)
+        # `JaxEngagement` writes it, for a bot that names the place of its killer.
+        batch.state["killed_by"] = np.full((rounds, agents), -1, dtype=np.int32)
+        self._home = spawn_zone_table(batch)
         return {
             f"{_STOCK}shot_time": np.full((rounds, agents), -np.inf, dtype=np.float32),
             f"{_STOCK}shot_target": np.full((rounds, agents), -1, dtype=np.int32),
             f"{_STOCK}view": np.zeros((rounds, agents), dtype=np.float32),
             f"{_STOCK}body": np.zeros((rounds, agents), dtype=np.float32),
             f"{_STOCK}stood": np.full((rounds, agents, 3), np.inf, dtype=np.float32),
+            f"{_STOCK}sprints": np.zeros((rounds, agents), dtype=bool),
         }
 
     def _stock_bodies(self, core: State, own: State, sight: Any) -> State:
-        """The way every agent looks and the way its body faces, radians, under their `own` names. An agent with no view
-        of its own looks at the nearest enemy it sees, else the way it last moved."""
+        """The way every agent looks and the way its body faces, radians, and who sprints, under their
+        `own` names. An agent with no view of its own looks at the nearest enemy it sees, else the way it last moved."""
         at, last = core["positions"], own[f"{_STOCK}stood"]
         first = jnp.isinf(last[:, 0])
         came = jnp.where(first[:, None], at, last)
@@ -5859,7 +5866,8 @@ class JaxPolicies:
         # On its first tick an agent's body faces the way it looks.
         speed = jnp.where(first, jnp.inf, jnp.linalg.norm((at - came)[:, :2], axis=1) / TICK)
         body = body_behind(jnp, own[f"{_STOCK}body"], view, speed)
-        return {f"{_STOCK}view": view, f"{_STOCK}body": body, f"{_STOCK}stood": at}
+        sprints = ~first & (speed > SPRINT_ABOVE)
+        return {f"{_STOCK}view": view, f"{_STOCK}body": body, f"{_STOCK}stood": at, f"{_STOCK}sprints": sprints}
 
     def _stock_shots(self, core: State, own: State, tick: Any) -> State:
         """Every agent's last shot after the engagement's shots of the last tick, under their `own` names."""
@@ -5896,6 +5904,9 @@ class JaxPolicies:
         return StockFacts(
             agent_alive=core["alive"],
             agent_spawns=core["respawns"],
+            agent_sprints=own[f"{_STOCK}sprints"],
+            agent_home=in_own_spawn_zone(*self._home, core),
+            killed_by=core["killed_by"][players],
             agent_eyes=batch._eyes(core),
             agent_area=here,
             health=core["health"][players],
