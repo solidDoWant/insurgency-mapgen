@@ -40,7 +40,6 @@ tests/sim/test_sweep_driver.py
 # They train level 1 or level 2, or measure and pin trained checkpoints, and training is frozen.
 tests/sim/test_level1setupvalue.py
 tests/sim/test_level1run.py
-tests/sim/test_level1league.py
 tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
 
