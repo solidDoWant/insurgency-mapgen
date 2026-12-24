@@ -166,7 +166,8 @@ def test_level_two_plays_the_protection_and_a_region_without_a_real_spawn_zone_d
 
 
 def test_a_round_starts_when_the_wait_before_it_is_over() -> None:
-    env = Level2Env(_sim(), CONFIG, 5)
+    # A wait of 15 s, whatever the server's is.
+    env = Level2Env(_sim(), replace(CONFIG, settings=replace(CONFIG.settings, preround_time=15.0)), 5)
     states = env.batch.hook_state
     clock = next(own for own in states if "deadline" in own)
     protection = next(own for own in states if "spawn_tick" in own)

@@ -288,6 +288,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         time_limit=60.0,
         # The game's bots fired with their sights up.
         sights=True,
+        # They had the bot settings of the server's respawn plugin (``mapgen.build.bot_settings``).
+        stock_settings="plugin",
     )
     env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch
@@ -473,7 +475,13 @@ def test_a_stock_bot_fires_at_the_place_where_it_lost_its_enemy(
 ) -> None:
     monkeypatch.setattr(level2env, "defender_weapons", lambda count: [weapon] * count)
     config = Level2Config(
-        stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=8, stock_defenders=True, time_limit=60.0
+        stage=LEVEL2_STAGES[1],
+        attackers=1,
+        defenders=1,
+        rounds=8,
+        stock_defenders=True,
+        time_limit=60.0,
+        stock_settings="plugin",
     )
     batch = Level2Env(_line(600.0, 1.0, corner=True), config, 5).batch
     engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))

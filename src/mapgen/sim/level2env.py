@@ -166,7 +166,7 @@ from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import (
     EXAM_LOW_LIGHT,
     LOW_LIGHT,
-    ROUND_SERVER,
+    OWNER_SERVER,
     Darkness,
     GameSettings,
     Level0Knobs,
@@ -393,8 +393,8 @@ class Level2Config:
     most_defenders_share: float = 0.5
     rounds: int = 4
     time_limit: float | None = None
-    # The settings the stages' switches start from: the round server's, with counterattacks allowed.
-    settings: GameSettings = field(default_factory=lambda: replace(ROUND_SERVER, counterattack_disable=False))
+    # The settings the stages' switches start from: the owner server's.
+    settings: GameSettings = OWNER_SERVER
     knob_ranges: dict[str, tuple[float, float]] = field(default_factory=lambda: dict(KNOB_RANGES))
     scripted: ScriptedParams = DEFAULT_PARAMS
     kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
@@ -409,8 +409,10 @@ class Level2Config:
     # The bots of both teams raise their sights (`Level1Config.sights`). Off: only the kick of the stock bots is the one
     # with their sights up.
     sights: bool = False
-    # Which settings those stock bots have: our servers' (exams), the game's, or a draw between the two (training).
-    stock_settings: SettingsChoice = "server"
+    # Which settings those stock bots have: our servers' (exams), the game's, our servers' with the bot settings of
+    # their respawn plugin (`plugin`), a draw between the game's and the plugin's (`drawn`, training), or a recorded
+    # server's (`mapgen.sim.recorded`).
+    stock_settings: SettingsChoice | tuple[tuple[str, float], ...] = "server"
     # The commander also hears of the recent fire its bots perceived (`CommanderObs.sound_place`). Off leaves these
     # inputs of the network at 0.
     recent_fire: bool = True

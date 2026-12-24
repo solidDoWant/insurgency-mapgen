@@ -56,7 +56,6 @@ class _Shot(NamedTuple):
 
 def _play() -> _Shot:
     """One round of at most 6 s. The attackers have no orders and no rocket. Nobody dies."""
-    assert np.isclose(jaxstock.ROCKET_FROM, 1200.0)
     base = LEVEL2_STAGES[1]
     stage = replace(base, features=replace(base.features, explosives=ExplosiveFeatures(launcher=True)))
     config = Level2Config(

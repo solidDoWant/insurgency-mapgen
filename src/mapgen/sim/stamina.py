@@ -1,4 +1,4 @@
-"""Sprint stamina, from the theater's player block (the stock values of the committed theater values).
+"""Sprint stamina, from the player block of the server's theater (`mapgen.sim.server_settings`).
 
 A sprint takes `SPRINT_TAKE` a second and anything else gives `REGAIN` a second back, up to the maximum of the
 carried weight. An empty bar neither ends nor slows a sprint (`CINSPlayer::CanSprint` does not read the stamina, and
@@ -12,15 +12,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import theater_values
-
-_VALUES: Final = theater_values.load()
+from mapgen.sim import server_settings
 
 
 def _value(key: str) -> float:
-    value = theater_values.stock_value(_VALUES, "player", "player_settings", f"stamina/{key}")
+    value = server_settings.load().player.get(f"stamina/{key}")
     if not isinstance(value, int | float) or isinstance(value, bool) or value <= 0:
-        raise ValueError(f"the stock theater value of stamina/{key} is {value!r}, not a positive number")
+        raise ValueError(f"the server theater's value of stamina/{key} is {value!r}, not a positive number")
     return float(value)
 
 

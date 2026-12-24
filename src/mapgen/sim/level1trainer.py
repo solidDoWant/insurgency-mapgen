@@ -82,7 +82,7 @@ from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.rehearsal import stopped_rising
-from mapgen.sim.settings import ROUND_SERVER, GameSettings
+from mapgen.sim.settings import OWNER_SERVER, GameSettings
 
 SCHEMA_NAME: Final = "level1_train"
 SCHEMA_VERSION: Final = 2
@@ -804,7 +804,7 @@ def train(
     run_dir: Path | None = None,
     *,
     net: AreaNet | None = None,
-    settings: GameSettings = ROUND_SERVER,
+    settings: GameSettings = OWNER_SERVER,
     tables_for: TablesFor = _no_tables,
     resume: bool = False,
     stop: threading.Event | None = None,

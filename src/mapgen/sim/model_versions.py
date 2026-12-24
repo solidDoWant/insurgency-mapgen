@@ -17,11 +17,11 @@ from typing import Final
 from mapgen.hashing import code_only
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 112
+MOVEMENT_VERSION: Final = 113
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 76
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
-RECOIL_VERSION: Final = 26
+RECOIL_VERSION: Final = 27
 # Where a bullet lands and what it hits.
 HIT_MODEL_VERSION: Final = 82
 # Climbing and leaving ladders.
@@ -271,6 +271,8 @@ NO_RULE: Final = {
     "ranges": "reports exam results",
     "record": "writes recordings",
     "sanity": "flags odd rounds after they are played",
+    # No digest of the values either: a changed server setting must not refuse a checkpoint. What reads them is listed.
+    "server_settings": "reads the server's settings from their data file",
     "setuptiming": "times the setup",
     "simdevice": "picks the device",
     "somerows": "runs a function for part of a batch, with the same result",

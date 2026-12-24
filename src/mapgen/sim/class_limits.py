@@ -27,8 +27,8 @@ REPORT_SCHEMA: Final = 3
 CHECKPOINT_CFG: Final = "insurgency/cfg/server_checkpoint.cfg"
 # The checkpoint cfg sets both engine budgets to 120 (the game mechanics design page, settings profile table).
 # The main server's ``gg2_supply`` plugin then sets each bot's tokens from its cvar ``sm_supply_bot_tokens``
-# (35, read over rcon by the operator), on round start and when a bot joins a team. It runs after the engine,
-# so a bot gets 35 and the engine value 120 is kept only to show what the plugin overrides.
+# (35, read over rcon by the operator), on round start and when a bot joins a team. It only raises a bot that has
+# fewer (static read of ``gg2_supply.sp``), so under the engine's 120 it changes nothing.
 PLUGIN_CFG: Final = "gg2_supply plugin cvar (main server, read over rcon)"
 SUPPLY_BUDGET: Final = {"mp_supply_token_base": 120, "mp_supply_token_bot_base": 120}
 BOT_PLUGIN_BUDGET: Final = {"sm_supply_bot_tokens": 35}

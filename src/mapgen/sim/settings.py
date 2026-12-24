@@ -3,8 +3,10 @@
 Every game value is a console variable (cvar) of the Insurgency server, read from
 a round server by the operator; the field comment names the cvar. Movement
 speeds are not here: the game hard-codes them, and `mapgen.model.navgraph` keeps
-the estimates. A *profile* is a named set of settings: `round-server` (the
-default) matches our round servers, `owner-server` the owner's servers.
+the estimates. A *profile* is a named set of settings. `owner-server`, which training and exams play, is read from the
+settings file of the owner's server (`mapgen.sim.server_settings`). It holds the game's own rules with that server's
+values; what the server's plugins do is off. `round-server`, the class's defaults, matches the
+round servers of engine checks and calibration, which run no plugin.
 
 One field is not a game value and has no source in the game files: the cache's destroy
 time. It is a model choice, kept here so calibration or the owner can change it.
@@ -17,6 +19,8 @@ import os
 import random
 from dataclasses import dataclass, fields, replace
 from typing import Final
+
+from mapgen.sim import server_settings
 
 
 class SettingsError(ValueError):
@@ -152,7 +156,7 @@ DEFAULT_TRAINING_WAVES: Final = TrainingWaves()
 
 
 ROUND_SERVER: Final = GameSettings()
-OWNER_SERVER: Final = replace(GameSettings(), counterattack_disable=False, bm2_respawn=True, preround_time=7.0)
+OWNER_SERVER: Final = replace(GameSettings(), **server_settings.load().game_fields())
 PROFILES: Final[dict[str, GameSettings]] = {"round-server": ROUND_SERVER, "owner-server": OWNER_SERVER}
 
 
@@ -524,9 +528,9 @@ DEFAULT_KNOBS: Final = Level0Knobs()
 class SettingRange:
     """The range of one numeric server setting: the lowest, the usual and the highest value a server runs.
 
-    The centre is the value of the default profile. Integer settings take whole numbers. `low_from` and
-    `high_from` say where each end comes from; a source that starts with `estimate` is a guess that no file
-    backs.
+    The centre is the value of the owner's server, and the range holds it. Integer settings take whole numbers.
+    `low_from` and `high_from` say where each end comes from; a source that starts with `estimate` is a guess that no
+    file backs.
     """
 
     low: float
@@ -544,6 +548,12 @@ class SettingRange:
             raise SettingsError("a range needs a source for each end")
 
 
+def _around_server(name: str, low: float, high: float, low_from: str, high_from: str) -> SettingRange:
+    """The range of setting `name` around the owner server's value, stretched to it when the server is outside."""
+    centre = getattr(OWNER_SERVER, name)
+    return SettingRange(min(low, centre), centre, max(high, centre), low_from, high_from)
+
+
 _EST = "estimate: no file gives a value other than the centre"
 _NO_LIMIT = "estimate: the server binary registers no limit for the cvar"
 _OWNER_CHECKPOINT = "owner cfg server_checkpoint.cfg"
@@ -559,33 +569,39 @@ _BINARY = "server_srv.so cvar default"
 # (1), so no end was widened to a hard limit. Sources were read from the server library with sha256
 # 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483.
 SETTING_RANGES: Final[dict[str, SettingRange]] = {
-    "capture_time": SettingRange(
-        15.0, 30.0, 60.0, f"{_STOCK_PVP} mp_cp_capture_time", f"{_NO_LIMIT}; {_OWNER_CHECKPOINT} runs 30"
+    "capture_time": _around_server(
+        "capture_time", 15.0, 60.0, f"{_STOCK_PVP} mp_cp_capture_time", f"{_NO_LIMIT}; {_OWNER_CHECKPOINT} runs 30"
     ),
-    "speedup_rate": SettingRange(0.0, 0.25, 0.33, f"{_NO_LIMIT}; {_BINARY} 0.25", f"{_STOCK_COMP} mp_cp_speedup_rate"),
-    "speedup_max": SettingRange(3, 5, 8, f"{_NO_LIMIT}; {_BINARY} 5", f"{_NO_LIMIT}; {_BINARY} 5"),
-    "counterattack_capture_speedup": SettingRange(
-        1.0, 2.0, 3.0, f"{_NO_LIMIT}; {_BINARY} 2.0", f"{_NO_LIMIT}; {_BINARY} 2.0"
+    "speedup_rate": _around_server(
+        "speedup_rate", 0.0, 0.33, f"{_NO_LIMIT}; {_BINARY} 0.25", f"{_STOCK_COMP} mp_cp_speedup_rate"
     ),
-    "counterattack_delay": SettingRange(6.0, 12.0, 24.0, f"{_EST} ({_BINARY} 12)", f"{_EST} ({_BINARY} 12)"),
-    "counterattack_delay_finale": SettingRange(10.0, 20.0, 40.0, f"{_EST} ({_BINARY} 20)", f"{_EST} ({_BINARY} 20)"),
-    "counterattack_duration": SettingRange(
+    "speedup_max": _around_server("speedup_max", 3, 8, f"{_NO_LIMIT}; {_BINARY} 5", f"{_NO_LIMIT}; {_BINARY} 5"),
+    "counterattack_capture_speedup": _around_server(
+        "counterattack_capture_speedup", 1.0, 3.0, f"{_NO_LIMIT}; {_BINARY} 2.0", f"{_NO_LIMIT}; {_BINARY} 2.0"
+    ),
+    "counterattack_delay": _around_server(
+        "counterattack_delay", 6.0, 24.0, f"{_EST} ({_BINARY} 12)", f"{_EST} ({_BINARY} 12)"
+    ),
+    "counterattack_delay_finale": _around_server(
+        "counterattack_delay_finale", 10.0, 40.0, f"{_EST} ({_BINARY} 20)", f"{_EST} ({_BINARY} 20)"
+    ),
+    "counterattack_duration": _around_server(
+        "counterattack_duration",
         40.0,
-        65.0,
         150.0,
         f"{_OWNER_RESPAWN} sm_respawn_min_counter_dur_sec",
         f"{_OWNER_RESPAWN} sm_respawn_max_counter_dur_sec",
     ),
-    "counterattack_duration_finale": SettingRange(
-        120.0,
+    "counterattack_duration_finale": _around_server(
+        "counterattack_duration_finale",
         120.0,
         180.0,
         f"{_BINARY} 120",
         "owner plugin bm2_respawn.sp sm_respawn_final_counter_dur_sec default 180",
     ),
-    "round_time": SettingRange(
+    "round_time": _around_server(
+        "round_time",
         210.0,
-        900.0,
         1200.0,
         f"{_BINARY} 210 (mp_roundtime registered 0 to 3600)",
         f"estimate: {_OWNER_CHECKPOINT} runs 900; the round clock resets at each capture",

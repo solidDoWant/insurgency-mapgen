@@ -8,7 +8,7 @@ import pytest
 
 from mapgen.sim import level1env
 from mapgen.sim.jaxprotection import JaxSpawnProtection
-from mapgen.sim.settings import ROUND_SERVER, GameSettings
+from mapgen.sim.settings import OWNER_SERVER, GameSettings
 from tests.sim import parity_cases_protection
 from tests.sim import test_parity_guard as guard
 
@@ -19,7 +19,7 @@ def test_a_level_plays_the_rule_as_the_lowest_level_does(rule: str, level: str) 
 
 
 def test_the_protection_lasts_as_long_as_the_server_says() -> None:
-    held = ROUND_SERVER.spawn_protect_time - ROUND_SERVER.preround_time
+    held = OWNER_SERVER.spawn_protect_time - OWNER_SERVER.preround_time
     step = float(parity_cases_protection.TIMES[1] - parity_cases_protection.TIMES[0])
     assert guard._reference("spawn_protection") == pytest.approx(held, abs=step)
 
@@ -30,4 +30,4 @@ def test_a_level_that_forgets_the_freeze_before_the_round_gives_another_time(mon
 
     level2 = parity_cases_protection.spawn_protection("level2")
     monkeypatch.setattr(level1env, "JaxSpawnProtection", without_freeze)
-    assert parity_cases_protection.spawn_protection("level1") > level2 + 10.0
+    assert parity_cases_protection.spawn_protection("level1") > level2 + 0.8 * OWNER_SERVER.preround_time

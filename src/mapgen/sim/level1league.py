@@ -39,7 +39,7 @@ from mapgen.sim.level1exam import (
     skill_knobs,
 )
 from mapgen.sim.map import SimMap
-from mapgen.sim.settings import ROUND_SERVER, GameSettings
+from mapgen.sim.settings import OWNER_SERVER, GameSettings
 
 LEAGUE_FILE: Final = Path("exams") / "league.json"
 
@@ -160,7 +160,7 @@ def run_league_training(  # noqa: PLR0917
     checkpoint_every: int,
     seed: int,
     run_dir: Path | None = None,
-    settings: GameSettings = ROUND_SERVER,
+    settings: GameSettings = OWNER_SERVER,
     tables_for: TablesFor = _no_tables,
     level0: LiveLevel0 | None = None,
     play: PlayGroup = play_group,

@@ -186,7 +186,7 @@ from mapgen.sim.settings import (
     HUMAN_AIM,
     LOW_LIGHT,
     MEASURED_AIM_RANGE,
-    ROUND_SERVER,
+    OWNER_SERVER,
     SETTING_RANGES,
     TURN_RATE_RANGE,
     Darkness,
@@ -305,7 +305,7 @@ class Level1Config:
     # learned agent aims at the hit group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a
     # scripted bot keeps the chest.
     combat: bool = True
-    settings: GameSettings = ROUND_SERVER
+    settings: GameSettings = OWNER_SERVER
     # The seconds since the last hit while its flash shows (`HealthNoise`), as every player sees it; None: no flash. The
     # health is one bit anyway.
     health_noise: HealthNoise | None = field(default_factory=HealthNoise)
