@@ -98,10 +98,12 @@ def test_a_throw_that_a_whole_window_stops_short_opens_with_the_window(monkeypat
     env, _ = squads._window_env("level1")
     hook = next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))
     entry = (0, here, there, FRAG)
+    # Whether there is a throw does not depend on who throws: the times are read as the table has them.
+    as_listed = (0, 0, 0)
     whole = {"breaking_taken": jnp.zeros(env.batch.state["breaking_taken"].shape[1])}
     broken = {"breaking_taken": jnp.full(env.batch.state["breaking_taken"].shape[1], jnp.inf)}
-    assert not bool(hook._entry(env.batch, whole, entry)[0])
-    assert bool(hook._entry(env.batch, broken, entry)[0])
+    assert not bool(hook._entry(env.batch, whole, entry, as_listed)[0])
+    assert bool(hook._entry(env.batch, broken, entry, as_listed)[0])
     # What level 1 tells a bot about its throws follows.
     env._throw_tables = tables
     env.batch.state["breaking_taken"] = np.stack([np.asarray(whole["breaking_taken"]), broken["breaking_taken"]])
