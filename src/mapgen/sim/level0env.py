@@ -112,7 +112,6 @@ from mapgen.sim.jaxmotor import (
     land_rounds,
     limit_speed,
     look_at,
-    loop_values,
     low_stance,
     motor_state,
     motor_step,
@@ -160,6 +159,7 @@ URGENCY_STREAM = 0x59
 ORDER_STREAM = 0x5A
 # Folded into a reset key to draw each episode's learner and target weapons and their factors.
 WEAPON_STREAM = 0x5B
+SERVER_STREAM = 0x6A
 # Folded into a reset key to draw each episode's follow-up order (`Level0Config.follow_up_share`).
 FOLLOW_STREAM = 0x5C
 # Folded into a reset key to draw which episodes' orders ask for tactical reloads (`TACTICAL_RELOAD_SHARE`).
@@ -318,6 +318,8 @@ class Level0Config:
     batch: int = 64
     # Play the hold-out maps (exams) instead of the training maps.
     holdout: bool = False
+    # Each episode draws the server's movement and damage values (`_episode_values`): training turns it on.
+    draw_server_values: bool = False
     episode_seconds: float = 5.0
     dt: float = 0.1
     map_sizes: Mapping[str, tuple[int, ...]] = field(
@@ -833,6 +835,7 @@ class Observation(NamedTuple):
     pitch: Any
     knobs: Any  # len(KNOBS), in that order
     skill: Any  # len(level0io.SKILLS), in that order: the learner's skill knobs, the motor's and its habits
+    server: Any  # len(level0io.SERVER_VALUES), in that order: the server's movement and fall values
     waypoint: Any  # 3: the next point of the route
     route_point: Any  # 3: where the route says the agent should be now
     target_position: Any  # 3: where the target is now (the replays and scores read it; the policy does not)
@@ -952,6 +955,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         breath=obs.breath,
         fire_mode=obs.fire_mode,
         skill=obs.skill,
+        server=obs.server,
     )
 
 
@@ -2010,6 +2014,7 @@ class OwnState(NamedTuple):
     pitch: Any
     knobs: Any
     skill: Any
+    server: Any
     view_rate: Any
     velocity: Any
     tracking_lag: Any
@@ -2177,6 +2182,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             pitch=pitch,
             knobs=jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise]),
             skill=level0io.skill_input(learner, state.habits),
+            server=level0io.server_input(settings.GAME_VALUES if state.play_values is None else state.play_values, ()),
             view_rate=state.view_rate,
             velocity=state.velocity,
             tracking_lag=learner.tracking_lag,
@@ -2299,6 +2305,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         pitch=own.pitch,
         knobs=own.knobs,
         skill=own.skill,
+        server=own.server,
         waypoint=ground.waypoint,
         route_point=ground.route_point,
         target_position=host.target_position,
@@ -4471,6 +4478,34 @@ def _falls(
     )
 
 
+def _episode_values(config: Level0Config, keys: jax.Array) -> settings.PlayValues:
+    """The server's values of each episode: the owner server's, or with `Level0Config.draw_server_values` and no
+    holdout each drawn from its range (`settings.SETTING_RANGES`), as `settings.sample_settings` draws them."""
+    batch = keys.shape[0]
+    own = settings.play_values(settings.OWNER_SERVER)
+    if not config.draw_server_values or config.holdout:
+        fixed: settings.PlayValues = jax.tree.map(lambda value: jnp.full(batch, value, jnp.float32), own)
+        return fixed
+
+    def draw(name: str, stream: jax.Array) -> jax.Array:
+        r = settings.SETTING_RANGES[name]
+        u = jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, SERVER_STREAM), (2,)))(stream)
+        if isinstance(r.centre, int):
+            other = jnp.floor(r.low + u[:, 1] * (r.high - r.low + 1.0))
+        else:
+            other = r.low + u[:, 1] * (r.high - r.low)
+        return jnp.where(u[:, 0] < r.usual, float(r.centre), other).astype(jnp.float32)
+
+    drawn = {
+        name: draw(name, jax.vmap(jax.random.fold_in, in_axes=(0, None))(keys, i))
+        for i, name in enumerate(settings.PlayValues._fields)
+    }
+    drawn["fall_speed_fatal"] = jnp.maximum(
+        drawn["fall_speed_fatal"], drawn["fall_speed_safe"] + settings.LEAST_FALL_SPAN
+    )
+    return settings.PlayValues(**drawn)
+
+
 def _beside_bots(values: settings.PlayValues) -> settings.PlayValues:
     """The episodes' `values` with an axis for their bots."""
     one: settings.PlayValues = jax.tree.map(lambda value: value[:, None], values)
@@ -5223,7 +5258,7 @@ def _draw(
         breaking=t.breaking,
         breaking_taken=None if t.breaking is None else jnp.zeros((batch, t.breaking.health.shape[1]), jnp.float32),
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
-        play_values=jax.tree.map(lambda value: jnp.full(batch, value), loop_values(settings.OWNER_SERVER)),
+        play_values=_episode_values(config, k_next),
         under_water=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         view_punch=viewpunch.initial((batch,)) if config.falling else None,
         bot_scale=jnp.full(batch, config.skills.bot_scale, jnp.float32) if config.falling else None,

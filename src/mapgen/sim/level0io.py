@@ -37,6 +37,7 @@ from mapgen.sim.level0order import DRAW_SECONDS, Order
 from mapgen.sim.level0orderinput import ORDER_FEATURES, order_features
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
+from mapgen.sim.settings import GAME_VALUES, SETTING_TABLE, PlayValues
 
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
 # change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner, side (set: right, clear:
@@ -90,6 +91,19 @@ SKILL_SCALES: Final[Mapping[str, float]] = MappingProxyType(
     }
 )
 SKILLS: Final = tuple(SKILL_SCALES)
+# The server's values that a level-0 network reads, in the order of `Level0Input.server`: those that decide what one
+# bot does (`settings.PlayValues`), each with the scale of its row of `settings.SETTING_TABLE`.
+SERVER_VALUES: Final = (
+    "crawl_grace",
+    "slide_speedfrac_max",
+    "slide_speedfrac_warmup",
+    "slide_warmup_interval",
+    "fall_speed_safe",
+    "fall_speed_fatal",
+    "fall_damage_threshold",
+    "slow_on_hit",
+)
+SERVER_SCALES: Final = tuple({row.name: row.scale for row in SETTING_TABLE}[name] for name in SERVER_VALUES)
 # How far the gun points beside the view, yaw and pitch, in units of `GUN_OFF_SCALE` degrees.
 GUN_OFF_FEATURES: Final = 2
 GUN_OFF_SCALE: Final = 10.0
@@ -109,6 +123,7 @@ OWN_FEATURES: Final = (
     + GUN_OFF_FEATURES
     + BREATH_FEATURES
     + len(SKILLS)
+    + len(SERVER_VALUES)
     + TARGET_FEATURES
     + VIEW_ERROR_FEATURES
 )
@@ -181,6 +196,7 @@ class Level0Input(NamedTuple):
     breath: Any = None  # 3: `mapgen.sim.gunaim.breath_seen` (None: it cannot hold its breath)
     fire_mode: Any = None  # the fire mode of the gun in hand, `mapgen.sim.jaxguns.mode_seen` (None: no gun in play)
     skill: Any = None  # the bot's own skill knobs, in the order of `SKILLS` (`skill_input`)
+    server: Any = None  # the server's values, in the order of `SERVER_VALUES` (`server_input`; None: the game's)
 
 
 # The sightings a bot keeps of its target: enough to look back the longest tracking lag in steps of a tick.
@@ -228,6 +244,13 @@ def skill_input(motor: Any, habits: Mapping[str, Any]) -> jax.Array:
 def skill_features(skill: Any) -> jax.Array:
     """`Level0Input.skill` scaled to about 1."""
     return jnp.asarray(skill, jnp.float32) / jnp.asarray(tuple(SKILL_SCALES.values()), jnp.float32)
+
+
+def server_input(values: PlayValues, batch: tuple[int, ...]) -> jax.Array:
+    """The `Level0Input.server` of `batch` bots on a server with `values` (one number for all, or one for each bot).
+    Level 0's own environment and the level-1 hook both call it."""
+    columns = [jnp.broadcast_to(jnp.asarray(getattr(values, n), jnp.float32), batch) for n in SERVER_VALUES]
+    return jnp.stack(columns, axis=-1)
 
 
 def _target_columns(own: Level0Input, order: Order) -> list[jax.Array]:
@@ -360,6 +383,8 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         if own.breath is None
         else jnp.asarray(own.breath, jnp.float32) / jnp.asarray((BREATH_SCALE, BREATH_SCALE, 1.0), jnp.float32),
         skill_features(own.skill),
+        (server_input(GAME_VALUES, crouched.shape) if own.server is None else jnp.asarray(own.server, jnp.float32))
+        / jnp.asarray(SERVER_SCALES, jnp.float32),
         *_target_columns(own, order),
         ring,
     ]

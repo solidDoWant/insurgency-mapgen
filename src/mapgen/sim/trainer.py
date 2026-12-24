@@ -1606,6 +1606,7 @@ class Trainer:
             stage=LEVEL0_MOVEMENT.stage if c.stage == "movement" else LEVEL0_STAGE,
             batch=batch,
             skill_ranges=level0env.SKILL_RANGES,
+            draw_server_values=True,
             episode_seconds=c.seconds,
             region_sources=self.sources,
             held_out=(
