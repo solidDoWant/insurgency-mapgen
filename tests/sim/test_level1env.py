@@ -260,13 +260,18 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
     assert (after["list_kit"][:, first, 0] == before["kit"][:, first]).all()
 
 
-def test_both_sides_of_a_region_round_can_fire_from_the_first_tick() -> None:
-    """A region round starts in the middle of a life: nobody has just spawned, the bot team neither."""
-    env = _env(1, combat=True)
+@pytest.mark.parametrize("stage", [1, 2], ids=["no_bot_team", "bot_team"])
+def test_both_sides_of_a_region_round_can_fire_from_the_first_tick(stage: int) -> None:
+    """A region round starts in the middle of a life: nobody has just spawned, the bot team neither. The stage with
+    respawns names the team that attacks, so the other one is the bot team there."""
+    env = _env(stage, combat=True)
+    assert (env.batch.sim_map.attacking_team is None) == (stage == 1)
     env.batch.step()
     own = next(own for own in env.batch.hook_state if "gun_racked" in own)
     assert np.asarray(own["gun_racked"]).all()
     assert not np.asarray(env.batch.state["racking"]).any()
+    # No gun is still being drawn.
+    assert not np.asarray(own["gun_wait"]).any()
 
 
 def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:

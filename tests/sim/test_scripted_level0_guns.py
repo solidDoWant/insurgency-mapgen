@@ -89,12 +89,19 @@ def test_a_scripted_bot_reloads_a_dry_gun_and_not_the_full_gun_it_starts_with(bu
 
 
 @pytest.mark.parametrize("build", [_play_batch, _jaxplay_batch])
-def test_both_teams_guns_are_ready_when_the_round_starts(build: Callable[..., JaxBatch]) -> None:
-    """The first draw runs in the freeze before the round, so the faster draw of the bot team is no head start."""
+def test_the_attackers_gun_is_ready_at_the_round_start_and_the_bot_team_draws_anew(
+    build: Callable[..., JaxBatch],
+) -> None:
+    """The attackers' first draw runs in the freeze before the round. The bot team spawns again when the freeze ends,
+    so its first draw begins with the round, and these bots, puppets to the game, rack their guns in it."""
     sim = corridor_map(sight=3)
     batch = build(lambda _: JaxPolicies(sim, {ATTACK: _still(None), DEFEND: _still(None)}, [1]))
     index = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxEngagement))
     batch.step()
+    assert np.asarray(batch.state["racking"])[0].tolist() == [False, True]
+    assert np.asarray(batch.hook_state[index]["gun_racked"])[0].tolist() == [True, False]
+    for _ in range(round(2.0 / TICK)):
+        batch.step()
     assert not np.asarray(batch.state["racking"]).any()
     assert np.asarray(batch.hook_state[index]["gun_racked"]).all()
 
