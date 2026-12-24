@@ -7114,7 +7114,17 @@
         "bot_attack_aimpenalty_time_frac_dark": 1.6,
         "ins_bot_rpg_minimum_firing_distance": 1200.0,
         "ins_bot_rpg_minimum_player_cluster": 2,
-        "ins_bot_rpg_player_cluster_radius": 460.0
+        "ins_bot_rpg_player_cluster_radius": 460.0,
+        "bot_silhouette_range_close": 1200.0,
+        "bot_silhouette_light_threshold_low": 0.4,
+        "bot_silhouette_light_threshold_medium": 0.7,
+        "bot_aim_angularvelocity_base": 920.0,
+        "bot_aim_angularvelocity_base_ooc": 800.0,
+        "ins_bot_pathfollower_aimahead": 240.0,
+        "bot_attack_aimtolerance_newthreat_time": 0.8,
+        "ins_bot_arousal_suppression_falloff": -0.5,
+        "ins_bot_arousal_combat_falloff": -0.25,
+        "ins_bot_arousal_default_falloff": 0.25
       },
       "source": "server_library",
       "key": "ConVar constructors",

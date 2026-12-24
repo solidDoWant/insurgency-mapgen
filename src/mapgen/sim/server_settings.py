@@ -142,6 +142,19 @@ _AIMING: Final = (
     "bot_attack_aimpenalty_amt_frac_dark",
     "bot_attack_aimpenalty_time_frac_dark",
 )
+# The dark silhouette, the head's turn and look, a new enemy and the arousal (`mapgen.sim.jaxstock.STOCK_CVARS`).
+_SENSES: Final = (
+    "bot_silhouette_range_close",
+    "bot_silhouette_light_threshold_low",
+    "bot_silhouette_light_threshold_medium",
+    "bot_aim_angularvelocity_base",
+    "bot_aim_angularvelocity_base_ooc",
+    "ins_bot_pathfollower_aimahead",
+    "bot_attack_aimtolerance_newthreat_time",
+    "ins_bot_arousal_suppression_falloff",
+    "ins_bot_arousal_combat_falloff",
+    "ins_bot_arousal_default_falloff",
+)
 # The difficulty of the bots and the factors of its levels that `BOT_CVARS` lacks (`mapgen.sim.jaxstock`).
 _DIFFICULTY: Final = (
     "ins_bot_difficulty",
@@ -184,6 +197,7 @@ PLAYED: Final = frozenset(
         *BOT_CVARS,
         *_HEARING,
         *_AIMING,
+        *_SENSES,
         *_DIFFICULTY,
         "mp_supply_token_base",  # the exams' supply points (`mapgen.sim.kit_draw.EXAM_BUDGETS`)
     )

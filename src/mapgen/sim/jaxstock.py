@@ -529,6 +529,17 @@ class StockSettings(NamedTuple):
     rocket_from: Any  # units: a rocket goes only at an enemy farther away than this ...
     rocket_cluster: Any  # ... with this many enemies ...
     rocket_radius: Any  # ... within these units of it
+    dark_near: Any  # units within which an enemy can be a dark silhouette (`_dark_silhouette`) ...
+    light_low: Any  # ... that stands in less than this light ...
+    light_medium: Any  # ... seen from an area with more than this
+    turn_fight: Any  # degrees a second it turns its head while it fights ...
+    turn_idle: Any  # ... and else
+    look_ahead: Any  # units ahead on its path at which a walking bot looks
+    newthreat: Any  # seconds of sight in all while a new enemy widens its aim tolerance
+    # The steps of the arousal of one second, as the game holds them: below 0 rises it.
+    falloff_suppressed: Any  # while it is suppressed, and while it fired lately
+    falloff_combat: Any  # in a fight
+    falloff_default: Any  # without a cause
 
 
 # The game's default of each setting (server library).
@@ -570,6 +581,16 @@ _GAME_DEFAULTS: Final[dict[str, float]] = {
     "rocket_from": 1200.0,
     "rocket_cluster": 2.0,
     "rocket_radius": 460.0,
+    "dark_near": SILHOUETTE_CLOSE,
+    "light_low": LIGHT_LOW,
+    "light_medium": LIGHT_MEDIUM,
+    "turn_fight": HEAD_SPEED[0],
+    "turn_idle": HEAD_SPEED[1],
+    "look_ahead": LOOK_AHEAD,
+    "newthreat": BLOAT_SEEN,
+    "falloff_suppressed": -AROUSAL_SUPPRESSED,
+    "falloff_combat": -AROUSAL_COMBAT,
+    "falloff_default": AROUSAL_FALLS,
 }
 # The game's name of each setting. `share_unseen` is 0.65 times the same setting as `share_seen`.
 STOCK_CVARS: Final[dict[str, str]] = {
@@ -610,6 +631,17 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "rocket_from": "ins_bot_rpg_minimum_firing_distance",
     "rocket_cluster": "ins_bot_rpg_minimum_player_cluster",
     "rocket_radius": "ins_bot_rpg_player_cluster_radius",
+    "dark_near": "bot_silhouette_range_close",
+    "light_low": "bot_silhouette_light_threshold_low",
+    "light_medium": "bot_silhouette_light_threshold_medium",
+    "turn_fight": "bot_aim_angularvelocity_base",
+    "turn_idle": "bot_aim_angularvelocity_base_ooc",
+    "look_ahead": "ins_bot_pathfollower_aimahead",
+    "newthreat": "bot_attack_aimtolerance_newthreat_time",
+    # The game registers this name twice, for suppression and for its own fire: both read the one value.
+    "falloff_suppressed": "ins_bot_arousal_suppression_falloff",
+    "falloff_combat": "ins_bot_arousal_combat_falloff",
+    "falloff_default": "ins_bot_arousal_default_falloff",
 }
 
 
@@ -1378,10 +1410,13 @@ def excite(settings: StockSettings, level: Any, *, suppressed: Any, fired_ago: A
     """The arousal of each bot after a step from `level`. `fired_ago` is the time since its last shot in seconds."""
     causes = [suppressed, fired_ago < FIRED_LATELY, fights | (fired_ago <= IN_COMBAT)]
     highest = jnp.select(causes, [settings.arousal_suppressed, settings.arousal_fire, settings.arousal_combat])
-    step = jnp.select(causes, [AROUSAL_SUPPRESSED, AROUSAL_FIRE, AROUSAL_COMBAT])
+    own = -settings.falloff_suppressed
+    step = jnp.select(causes, [own, own, -settings.falloff_combat])
     rises = causes[0] | causes[1] | causes[2]
     return jnp.where(
-        rises, level + jnp.where(jnp.floor(level) < highest, step, 0.0), jnp.maximum(level - AROUSAL_FALLS, 0.0)
+        rises,
+        level + jnp.where(jnp.floor(level) < highest, step, 0.0),
+        jnp.maximum(level - settings.falloff_default, 0.0),
     )
 
 
@@ -1457,12 +1492,13 @@ def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0, eye: Any = 
     return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / away[..., None]))
 
 
-def aim_tolerance(distance: Any, seen_for: Any, steady_for: Any) -> Any:
+def aim_tolerance(distance: Any, seen_for: Any, steady_for: Any, newthreat: Any = BLOAT_SEEN) -> Any:
     """How many degrees the view of a bot that fires may be off the point it wants to aim at, `distance` away, after it
-    saw that target for `seen_for` seconds in all and held its head still for `steady_for`."""
+    saw that target for `seen_for` seconds in all and held its head still for `steady_for`. A target seen for at most
+    `newthreat` seconds in all is a new one."""
     by_sight, by_head = BLOAT_FADE
     fresh = jnp.maximum(1.0 - seen_for / by_sight, 1.0 - steady_for / by_head)
-    fresh = jnp.where(seen_for <= BLOAT_SEEN, jnp.clip(fresh, 0.0, 1.0), 0.0)
+    fresh = jnp.where(seen_for <= newthreat, jnp.clip(fresh, 0.0, 1.0), 0.0)
     bloat = 1.0 + (BLOAT - 1.0) * fresh * jnp.minimum(distance / BLOAT_RANGE, 1.0)
     return jnp.degrees(jnp.arctan(TOLERANCE * TARGET_WIDTH * bloat / jnp.maximum(distance, 1.0)))
 
@@ -1732,7 +1768,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
         decides
         & (~scared | (distance <= SIGHTS_PART * ranges[..., 2]) | (now < state.aims_until - _SLACK))
         & (steady_for >= steady_seconds(distance) - _SLACK)
-        & (wide <= aim_tolerance(distance, seen_for, steady_for))
+        & (wide <= aim_tolerance(distance, seen_for, steady_for, settings.newthreat))
     )
     length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
     burst_end = jnp.where(good, now + length, state.burst_end)
@@ -1943,7 +1979,7 @@ def _look(  # noqa: PLR0917 - the pieces of one call
     # Its path turns the head of a bot that walks and looks at nothing else.
     if facts.view is not None:
         went = jnp.linalg.norm((here - state.positions[obs.players])[:, :2], axis=1) > 1.0
-        ahead = here + LOOK_AHEAD * _directions(facts.view)
+        ahead = here + settings.look_ahead * _directions(facts.view)
         # A bot that came to a new place by a respawn did not walk there.
         went &= live & state.was_alive & ~jnp.isnan(state.time)
         at = jnp.where((went & (now >= until - _SLACK))[:, None], ahead, at)
@@ -2558,16 +2594,18 @@ class _Posture(NamedTuple):
     silhouette_at: Any
 
 
-def _dark_silhouette(obs: TeamObservations, facts: StockFacts, state: StockState, who: Any) -> Any:
+def _dark_silhouette(
+    obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, who: Any
+) -> Any:
     """Whether the agent `who` (P) is a dark silhouette near each bot."""
     passed = obs.time - state.time
     speed = jnp.linalg.norm((obs.positions - state.positions)[:, :2], axis=1) / jnp.where(passed > 0, passed, jnp.inf)
     light = facts.agent_light
     return (
-        (light[obs.players] > LIGHT_MEDIUM)
-        & (light[who] < LIGHT_LOW)
+        (light[obs.players] > settings.light_medium)
+        & (light[who] < settings.light_low)
         & (speed[who] <= STILL_SPEED)
-        & (jnp.sqrt(obs.squared_distance[jnp.arange(who.shape[0]), who]) < SILHOUETTE_CLOSE)
+        & (jnp.sqrt(obs.squared_distance[jnp.arange(who.shape[0]), who]) < settings.dark_near)
     )
 
 
@@ -2583,6 +2621,7 @@ def _postures(  # noqa: PLR0917 - the pieces of one call
     target: Any,
     settled: Any,
     recognise: Any,
+    settings: StockSettings,
 ) -> _Posture:
     """The posture of each bot on its way to `area` (P, -1 for none). An attack on the `target` it recognised (P, -1 for
     none), a reload and the crouch at a hiding spot (`settled`) end a sprint and a low posture. `recognise`: the seconds
@@ -2623,7 +2662,9 @@ def _postures(  # noqa: PLR0917 - the pieces of one call
     stands = facts.agent_stance[obs.players] == 0
     since = state.known_since[jnp.arange(target.shape[0]), jnp.maximum(state.target, 0)]
     fought = (state.target >= 0) & (state.time - since >= recognise - _SLACK)
-    dark = due & ~fought & stands & ~state.sprints & _dark_silhouette(obs, facts, state, jnp.maximum(target, 0))
+    dark = (
+        due & ~fought & stands & ~state.sprints & _dark_silhouette(obs, facts, state, settings, jnp.maximum(target, 0))
+    )
     prone = idle_draw(obs.players, now, 1.0) > DARK_PRONE_OVER
     draw = jax.random.uniform(jax.random.fold_in(key, 3), dark.shape)
     seconds = jnp.where(prone, _between(DARK_PRONE, draw), _between(DARK_CROUCH, draw))
@@ -2870,7 +2911,17 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     seen_target = jnp.where(sees & aware, nearest, -1)
     hides = settled & (mode != GUARD)
     posture = _postures(
-        tables, obs, facts, state, mode, area, key, target=seen_target, settled=hides, recognise=settings.recognise
+        tables,
+        obs,
+        facts,
+        state,
+        mode,
+        area,
+        key,
+        target=seen_target,
+        settled=hides,
+        recognise=settings.recognise,
+        settings=settings,
     )
     sprints = posture.sprints
     away = jnp.zeros(count, jnp.bool_)
@@ -2951,7 +3002,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         aim_path=path,
         hip=scared & (now >= aim.aims_until - _SLACK),
         view_kick=jnp.full(count, settings.view_kick, jnp.float32),
-        turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), *HEAD_SPEED)
+        turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), settings.turn_fight, settings.turn_idle)
         * arousal_factor(arousal, settings.turn_calm, settings.turn_middle, settings.turn_high),
         aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),
         look=jnp.concatenate(
