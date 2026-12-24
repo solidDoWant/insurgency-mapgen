@@ -17,7 +17,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveCommand
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxdrops import PICKUP_SECONDS, pickup_tick
-from mapgen.sim.jaxexplosives import pull_savings
+from mapgen.sim.jaxexplosives import item_times
 from tests.sim import parity_world as world
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_drops import DRAWS, RIFLE, _aim, _picker
@@ -36,17 +36,19 @@ def test_the_bot_team_rates_are_the_ones_read_in_the_server_library() -> None:
     assert read == (guns.BOT_DRAW_RATE, guns.BOT_PRIME_RATE)
 
 
-def test_the_times_the_bot_team_saves_come_from_each_items_own_pulls() -> None:
+def test_the_times_of_the_bot_team_come_from_each_items_own_pulls() -> None:
     kinds = ["frag", "smoke", "fire", "c4"]
-    saved = pull_savings(kinds, [True, False, False, False])
-    # In steps of 0.1 s: on the release overhand and underhand, and on the fuse that the pin starts. A frag's release
-    # goes from 1.81 s to 0.70 s (45 engine ticks) and from 1.48 s to 0.59 s, a molotov's from 2.14 s to 0.81 s.
-    assert saved[0].tolist() == [18 - 7, 15 - 6, 14 - 5]
-    assert saved[2][:2].tolist() == [21 - 8, 21 - 8]
-    assert saved[3].tolist() == [0, 0, 0], "a charge has no pin"
-    rows = dict(zip(thrown.thrown_names(), saved[len(kinds) + 1 :].tolist(), strict=True))
-    assert rows["weapon_m67"] == saved[0].tolist()
-    assert rows["weapon_m18_us"] == saved[1].tolist(), "no view model: the pulls of the usual smoke"
+    times = item_times(kinds)
+    player, bot = times.release[:, 0, 0], times.release[:, 1, 0]
+    # In steps of 0.1 s: a frag's release goes from 1.80 s to 0.69 s overhand and from 1.47 s to 0.58 s underhand, a
+    # molotov's from 2.13 s to 0.80 s, and the fuse that the pin starts from 1.38 s to 0.47 s.
+    assert (player - bot)[0].tolist() == [18 - 7, 15 - 6]
+    assert (times.fuse[0, 0] - times.fuse[0, 1]) == 14 - 5
+    assert (player - bot)[2].tolist() == [21 - 8, 21 - 8]
+    assert (player - bot)[3].tolist() == [0, 0], "a charge has no pin"
+    rows = dict(zip(thrown.thrown_names(), (player - bot)[len(kinds) + 1 :].tolist(), strict=True))
+    assert rows["weapon_m67"] == (player - bot)[0].tolist()
+    assert rows["weapon_m18_us"] == (player - bot)[1].tolist(), "no view model: the times of the usual smoke"
     assert all(row[0] > 0 for name, row in rows.items() if not name.startswith("weapon_c4"))
 
 

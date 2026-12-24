@@ -111,7 +111,7 @@ def test_a_cook_shorter_than_the_release_time_changes_nothing() -> None:
     ep = _episode(config, OPEN, 0, 1)
     pitch = float(aimed(ep, 0).pitch[0])
     first = grenadeenv.throw(ep, _action(pitch, cook=0.0), config)
-    second = grenadeenv.throw(ep, _action(pitch, cook=grenadeenv.RELEASE[0] - grenadeenv.COOK_RELEASE), config)
+    second = grenadeenv.throw(ep, _action(pitch, cook=grenadeenv.RELEASE[0] - grenadeenv.DELAYS[0][0]), config)
     assert float(first.error[0]) == float(second.error[0])
     assert float(first.dwell[0]) == float(second.dwell[0])
 
@@ -247,7 +247,7 @@ def test_every_kind_ends_where_the_reference_aims_and_none_but_the_frag_with_the
     actions = [grenadestage.reference_thrower(_open_throw(kind), 0) for kind in kinds]
     assert _missing(actions) == set()
     # The planted fault: the reference aims by the true values of each kind, and every kind flies with the frag's.
-    for name in ("GRAVITIES", "ALL_FUSES", "FUSE_STARTS", "RELEASES", "IMPACT", "SHAPES"):
+    for name in ("GRAVITIES", "ALL_FUSES", "FUSE_STARTS", "RELEASES", "DELAYS", "IMPACT", "SHAPES"):
         values = getattr(grenadeenv, name)
         monkeypatch.setattr(grenadeenv, name, (values[FRAG],) * len(values))
     monkeypatch.setattr(grenadeenv, "throw_speeds", lambda grenade, _: np.full(np.shape(grenade), THROW_SPEED))

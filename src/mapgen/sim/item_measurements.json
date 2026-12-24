@@ -1,10 +1,50 @@
 {
   "schema_version": 1,
-  "about": "Values of items that the theater does not hold, measured in the game or read from the game's files.",
+  "about": "Values of items that the theater does not hold, measured in the game or read from the game's files. `throw`: for a thrown item, the seconds from the press to the release for a player who lets go at once, overhand and underhand; the pin pull of its view model (`weapon_timings.json` `throw`) that each of the two plays; and the seconds from the press to the start of the fuse of an overhand throw, for a timed item. An item without a row, or a value, takes it from the usual item of its kind.",
   "magazine": {
     "weapon_enfield": 10
   },
   "shot_sound_db": {
     "weapon_welrod.single": 60.0
+  },
+  "throw": {
+    "weapon_anm14": {
+      "release": [1.796, 1.468],
+      "pulls": ["bake", "low"],
+      "fuse_start": 1.375
+    },
+    "weapon_f1": {
+      "release": [1.796, 1.468],
+      "pulls": ["bake", "low"],
+      "fuse_start": 1.375
+    },
+    "weapon_geballteladung": {
+      "release": [1.968, 2.453],
+      "pulls": ["bake", "high"],
+      "fuse_start": 1.562
+    },
+    "weapon_m18": {
+      "release": [1.796, 1.468],
+      "pulls": ["bake", "low"],
+      "fuse_start": 1.375
+    },
+    "weapon_m26a2": {
+      "release": [1.796, 1.468],
+      "pulls": ["bake", "low"]
+    },
+    "weapon_m67": {
+      "release": [1.796, 1.468],
+      "pulls": ["bake", "low"],
+      "fuse_start": 1.375
+    },
+    "weapon_m84": {
+      "release": [1.796, 1.468],
+      "pulls": ["bake", "low"],
+      "fuse_start": 1.437
+    },
+    "weapon_molotov": {
+      "release": [2.125, 2.125],
+      "pulls": ["bake", "low"]
+    }
   }
 }

@@ -47,7 +47,7 @@ def _blast(
         rise=np.array([8.0 - EYE]),
     )
     if seconds is not None:
-        cook = grenadeenv.FUSE_STARTS[index][0] + grenadeenv.ALL_FUSES[index] - seconds - grenadeenv.COOK_RELEASE
+        cook = grenadeenv.FUSE_STARTS[index][0] + grenadeenv.ALL_FUSES[index] - seconds - grenadeenv.DELAYS[index][0]
     action = Action(np.array([yaw]), np.zeros(1), np.zeros(1, np.bool_), np.array([cook]))
     return np.asarray(grenadeenv.fly(ep, action, {0: mesh}).blast[0])
 
@@ -77,7 +77,7 @@ HELD = [(weapon, held) for weapon in ("m67", "m18", "m84", "anm14") for held in 
 @pytest.mark.parametrize(("weapon", "held"), HELD)
 def test_a_grenade_goes_off_as_far_away_as_measured(weapon: str, held: float) -> None:
     """From the thrower to the explosion of an overhand throw, not cooked and held for 2.5 s. The fuse runs in the hand,
-    so a wrong release moves the explosion. The throws held for 2.5 s are in the fit of `COOK_RELEASE` (m84 and AN-M14).
+    so a wrong release moves the explosion. The throws held for 2.5 s show a wrong delay (`DELAYS`).
     The engine rounds each contact, so the same throw elsewhere on a map moved by up to 6 %."""
     assert _off(weapon, held) <= (0.04 if held else 0.06)
 
@@ -97,7 +97,7 @@ def test_a_wrong_release_shows_in_the_distance(late: float, monkeypatch: pytest.
     short = ("m84", "anm14")
     monkeypatch.setattr(grenadeenv, "RELEASES", tuple((over + late, under) for over, under in grenadeenv.RELEASES))
     assert max(_off(weapon, 0.0) for weapon in short) > 0.06
-    monkeypatch.setattr(grenadeenv, "COOK_RELEASE", grenadeenv.COOK_RELEASE + late)
+    monkeypatch.setattr(grenadeenv, "DELAYS", tuple((over + late, under) for over, under in grenadeenv.DELAYS))
     assert max(_off(weapon, 2.5) for weapon in short) > 0.04
 
 

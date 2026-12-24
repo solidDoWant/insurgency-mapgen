@@ -45,6 +45,7 @@ import numpy.typing as npt
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.sim import throwtimes
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
 from mapgen.sim.explosives import (
@@ -87,17 +88,11 @@ ENTITIES: Final = {name: _DEFAULTS["fire" if name == "molotov" else name] for na
 # The place of the charge in `ENTITIES`: the last, after all grenades.
 CHARGE: Final = len(ENTITIES) - 1
 BUNDLE: Final = CHARGE - 1
-# Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
-RELEASE: Final = (1.81, 1.48)
-FUSE_START: Final = (1.39, 1.48)
-# Seconds from the end of a cook to the release: 6 engine ticks. A fit to the distances of the m84 and the AN-M14 held
-# for 2.5 s; the m67 and the m18 agree with it.
-COOK_RELEASE: Final = 6.0 / 64.0
 # How long a stock bot holds the button after the press (static read of `CINSBotThrowGrenade`). Only the bot team's
 # pin pull is short enough for this to hold the grenade back (`mapgen.sim.guns.BOT_PRIME_RATE`).
 STOCK_PRESS_SECONDS: Final = 0.85
-# A molotov has one throw: the underhand button throws it overhand too, and it leaves the hand this late.
-MOLOTOV_RELEASE: Final = 2.14
+# The kinds with one throw: a molotov's two buttons throw it alike (measured), and a charge has one.
+_ONE_HANDED: Final = frozenset({"molotov", "c4"})
 # A charge, measured in the game: seconds from the press to the release, from the release until its owner can press the
 # trigger (the IED needs 1.36), and from the order to set it off with a gun in hand until the press. The last is 1.14
 # after a pistol; a rifle takes 0.10 longer to put away.
@@ -115,13 +110,23 @@ TAKE_BACK_SECONDS: Final = 1.28
 HIT_FUSE: Final = 0.73
 # How each of `ENTITIES` slides after it lands (`mapgen.sim.grenadebounce`).
 SHAPES: Final = tuple(LONG if kind == "smoke" else ROUND for kind in ENTITIES)
-# `RELEASE` of each of `ENTITIES`.
-_ONE_THROW: Final = {"molotov": (MOLOTOV_RELEASE,) * 2, "c4": (CHARGE_RELEASE,) * 2}
-RELEASES: Final = tuple(_ONE_THROW.get(kind, RELEASE) for kind in ENTITIES)
-# `FUSE_START` of each of `ENTITIES`: the pin of the m84 comes out 3 engine ticks later (measured).
-_FLASH_START: Final = (FUSE_START[0] + 3.0 / 64.0, FUSE_START[1])
-FUSE_STARTS: Final = tuple(_FLASH_START if kind == "flash" else FUSE_START for kind in ENTITIES)
 DT: Final = 1.0 / 64.0
+# The times of each of `ENTITIES`, from its kind's usual item (`mapgen.sim.throwtimes`); None for the charge.
+_TIMES: Final = tuple(throwtimes.of(None, "fire" if kind == "molotov" else kind) for kind in ENTITIES)
+# A player's seconds from the press to the release, overhand and underhand.
+RELEASES: Final = tuple(
+    (CHARGE_RELEASE,) * 2 if times is None else (times.release(0), times.release(1)) for times in _TIMES
+)
+# The seconds from the end of a longer hold to the release: the delay of the throw's animation.
+DELAYS: Final = tuple((0.0, 0.0) if times is None else (times.delay[0] * DT, times.delay[1] * DT) for times in _TIMES)
+# Seconds from the press to the start of the fuse, overhand and underhand (where it starts at the release).
+FUSE_STARTS: Final = tuple(
+    (RELEASES[i][0] if times is None else times.fuse_start(), RELEASES[i][1]) for i, times in enumerate(_TIMES)
+)
+# A frag's.
+RELEASE: Final = RELEASES[list(ENTITIES).index("frag")]
+FUSE_START: Final = FUSE_STARTS[list(ENTITIES).index("frag")]
+MOLOTOV_RELEASE: Final = RELEASES[list(ENTITIES).index("molotov")][0]
 # The halvings of the step in which a grenade meets the mesh: the contact is then known to a hundredth of a unit.
 CONTACT_HALVINGS: Final = 11
 MAX_FLIGHT: Final = 4.0
@@ -477,9 +482,10 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
 
 
 def press_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
-    """Seconds from the press to the release: a longer cook holds the grenade, which leaves `COOK_RELEASE` after it."""
-    shortest = np.asarray(RELEASES)[np.asarray(grenade), np.asarray(underhand).astype(np.int64)]
-    return np.maximum(shortest, np.asarray(cook) + COOK_RELEASE)
+    """Seconds from the press to the release: a longer cook holds the grenade, which leaves its delay (`DELAYS`) after
+    it."""
+    at = np.asarray(grenade), np.asarray(underhand).astype(np.int64)
+    return np.maximum(np.asarray(RELEASES)[at], np.asarray(cook) + np.asarray(DELAYS)[at])
 
 
 def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
@@ -534,7 +540,7 @@ def start_points(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh
 def one_hand(grenade: Any, underhand: Any) -> npt.NDArray[np.bool_]:
     """The underhand throws of a batch: a molotov has none (measured: both buttons throw it alike), and a charge has one
     throw too."""
-    one = np.asarray([kind in _ONE_THROW for kind in ENTITIES])[np.asarray(grenade)]
+    one = np.asarray([kind in _ONE_HANDED for kind in ENTITIES])[np.asarray(grenade)]
     return np.asarray(np.asarray(underhand, np.bool_) & ~one)
 
 
@@ -762,7 +768,7 @@ def cooking(policy: Policy) -> Policy:
     def timed(ep: Episode, seed: int) -> Action:
         action = policy(ep, seed)
         off = np.asarray(FUSE_STARTS)[ep.grenade, 0] + np.asarray(ALL_FUSES)[ep.grenade]
-        cook = off - landing_time(ep, action) - COOK_RELEASE
+        cook = off - landing_time(ep, action) - np.asarray(DELAYS)[ep.grenade, 0]
         at_once = np.asarray(action.underhand) | (np.asarray(ep.grenade) == CHARGE)
         return action._replace(cook=np.where(at_once, 0.0, np.clip(cook, 0.0, MAX_COOK)))
 
