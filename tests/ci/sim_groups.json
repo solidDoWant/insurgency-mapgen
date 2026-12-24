@@ -587,6 +587,7 @@
   "tests/sim/test_sight_memory_walls.py": 19,
   "tests/sim/test_sights.py": 71,
   "tests/sim/test_sights_hook.py": 37,
+  "tests/sim/test_silhouettes.py": 91,
   "tests/sim/test_simdevice.py": 86,
   "tests/sim/test_skill_knobs.py": 36,
   "tests/sim/test_skillsources.py": 65,
