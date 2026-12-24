@@ -1787,19 +1787,17 @@ class JaxBatch:
         gun, which moves the eyes of a bot of the game and the picture of a player."""
         return s["view"].at[:, 1].add(s.get("aim_punch", 0.0) + s.get("screen_punch", 0.0))
 
-    def _lines_of_sight(self, s: State, tick: Any) -> tuple[Any, Any]:
-        """A x A each: the pairs of living agents, of any team, with no wall between them this tick, and those where
-        the row sees the column."""
+    def _lines_of_sight(self, s: State, tick: Any) -> tuple[Any, Any, Any]:
+        """A x A each: the pairs of living agents, of any team, with no wall between them this tick, those where the row
+        would see the column if it looked there, and those where it does."""
         area = s["area_index"]
         living = s["alive"][:, None] & s["alive"][None, :]
         feet = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
         eyes = self._eyes(s)
         line = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], eyes)
         line = (line | self._past_boards(s, eyes, eyes, self._sight_grid)) & living & ~s["round_over"]
-        seen = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
-        if "view" in s:
-            seen = seen & in_cone(self._looks(s), s["view_cone"], eyes)
-        return line, seen
+        clear = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
+        return line, clear, clear & in_cone(self._looks(s), s["view_cone"], eyes) if "view" in s else clear
 
     def ahead(self, s: State) -> Any:
         """A x A: whether the row's view cone holds the column. A bot without a view looks to all sides."""
@@ -1980,12 +1978,12 @@ class JaxBatch:
 
     def pair_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, where the row sees the column this tick."""
-        return self._lines_of_sight(s, tick)[1]
+        return self._lines_of_sight(s, tick)[2]
 
     def teammate_sight(self, s: State, tick: Any) -> Any:
         """A x A: the teammates each agent sees, by the test that gives the enemies it sees; never itself."""
         mates = ~self._enemies & ~jnp.eye(self._enemies.shape[0], dtype=jnp.bool_)
-        return self._lines_of_sight(s, tick)[1] & mates
+        return self._lines_of_sight(s, tick)[2] & mates
 
     def point_sight(self, s: State, points: Any, areas: Any, tick: Any) -> Any:
         """A x S: the agents that see each of `points` (S x 3, in the areas `areas`) this tick, by the walls, the eye
@@ -2131,7 +2129,9 @@ class JaxBatch:
         attacks = s["fired_at"] >= 0
         s = {**s, "view_cone": jnp.where(attacks, jnp.float32(ATTACK_CONE), jnp.float32(IDLE_CONE))}
         s["own_shot_tick"] = jnp.where(s["alive"], jnp.where(attacks, tick, s["own_shot_tick"]), -1).astype(jnp.int32)
-        line, sight = self._lines_of_sight(s, tick)
+        line, clear, sight = self._lines_of_sight(s, tick)
+        if "clear_sight" in s:
+            s["clear_sight"] = clear
         if "pair_sight" in s:
             s["pair_sight"] = sight
         sight = sight & self._enemies
@@ -5804,6 +5804,8 @@ class JaxPolicies:
         self._nav_light = jnp.asarray(batch.padded(light, 1.0, (0,)))
         self._low = jnp.asarray(batch.padded(crouch_only(self.sim_map), False, (0,)))
         self._gun_facts(weapons or [None] * agents)
+        # A stock bot asks for the line to an enemy it does not look at.
+        batch.state["clear_sight"] = np.zeros((rounds, agents, agents), dtype=bool)
         return {
             f"{_STOCK}shot_time": np.full((rounds, agents), -np.inf, dtype=np.float32),
             f"{_STOCK}shot_target": np.full((rounds, agents), -1, dtype=np.int32),
@@ -5867,7 +5869,7 @@ class JaxPolicies:
             gun_range=self._gun_range[core["gun_row"]] if "gun_row" in core else self._gun_range,
             gun_silenced=core.get("shot_silenced", jnp.zeros(core["alive"].shape[0], jnp.bool_)),
             agent_ahead=batch.ahead(core)[players],
-            agent_open=batch._vis[core["area_index"][players][:, None], core["area_index"]],
+            agent_open=core["clear_sight"][players],
             sees_teammate=mates[players][:, players],
             agent_light=self._nav_light[core["area_index"]],
             agent_stance=jnp.where(

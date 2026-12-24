@@ -7104,7 +7104,6 @@
         "bot_attackdelay_frac_outofrange": 1.8,
         "bot_attack_burst_mintime": 0.2,
         "bot_attack_burst_maxtime": 0.8,
-        "ins_bot_radio_range": 2000.0,
         "bot_hearing_silenced_weapon_sound_reduction": 0.35,
         "ins_bot_friendly_death_hearing_distance": 100.0,
         "ins_bot_suppress_visible_requirement": 1.0,
@@ -7368,15 +7367,11 @@
     {
       "name": "stock_bot.sharing",
       "expected": {
-        "unseen_share": 0.65,
-        "forget": 30,
-        "call_every": 1.5,
-        "call_seen": 5.0,
-        "call_waits": 8.0
+        "forget": 30
       },
       "source": "server_library",
       "key": "CINSNextBot",
-      "note": "The part of ins_bot_radio_range within which a teammate out of the speaker's sight learns of an enemy, and the seconds without news after which a bot forgets one. CINSNextBot::Update (0x73b440) counts every 1.5 s the enemies that the bot saw in the last 5 s. CINSBotChatter::ReportEnemies (0x749240) makes one line when the count is above 0 and it made none since it was 0, about the first such enemy by player number, whatever the bot knew before; the line is dropped after 8 s. GetActiveStatement (0x7490d0) lets one bot of a team speak at a time, the line that waits longest first, and CINSBotChatter::Update (0x749670) drops a waiting line about the enemy that is being called out. IVision::AddKnownEntity (0x795fc0) also sets the place and the time of an enemy that is known already. It is called for the walker of a step when the bot knows an enemy and does not fire (CINSBotTacticalMonitor::OnHeardFootsteps 0x7302a0), for the shooter of a shot it hears when it sees its enemy or its nav area is potentially visible from the shooter's (OnWeaponFired 0x730730), and for whoever hits it, at any distance (CINSBotMainAction::OnInjured 0x7440e0)."
+      "note": "The seconds without news after which a bot forgets an enemy. No bot learns of an enemy from a teammate in any mode of the game: CINSBotChatter::ReportEnemies (0x749240) makes a line about the enemy, but gives it words only where g_pGameRules->IsCoOp() holds (0x74959a). That slot of the rules of all modes, checkpoint too, is CMultiplayRules::IsCoOp (0x3142c0), which returns false. CINSBotChatter::AddStatement (0x748ee0) deletes a line without words, so BotMeme::Transmit (0x7485f0) never runs. CINSNextBotManager::OnEnemySight (0x7517e0) tells the bots nearby, but only the actions CINSBotEscort and CINSBotPatrol call it, which no defender of a checkpoint has. IVision::AddKnownEntity (0x795fc0) also sets the place and the time of an enemy that is known already. It is called for the walker of a step when the bot knows an enemy and does not fire (CINSBotTacticalMonitor::OnHeardFootsteps 0x7302a0), for the shooter of a shot it hears when it sees its enemy or its nav area is potentially visible from the shooter's (OnWeaponFired 0x730730), and for whoever hits it, at any distance (CINSBotMainAction::OnInjured 0x7440e0)."
     },
     {
       "name": "stock_bot.places",
