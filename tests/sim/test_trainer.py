@@ -121,6 +121,7 @@ def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
         "kl",
         "clip_fraction",
         "explained_variance",
+        "unseen_explained_0",
         "grad_norm",
         "learning_rate",
         "epochs",
