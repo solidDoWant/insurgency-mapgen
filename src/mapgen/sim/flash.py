@@ -17,6 +17,8 @@ from typing import Any, Final
 
 import numpy as np
 
+from mapgen.sim.thrown import usual_items, values
+
 # An installed package carries the file next to this module; a source checkout reads the fixture itself.
 _PACKAGED_GOLDEN: Final = Path(__file__).resolve().with_name("engine_golden.json")
 GOLDEN_FILE: Final = (
@@ -25,14 +27,20 @@ GOLDEN_FILE: Final = (
     else Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "engine_golden.json"
 )
 
-# Units from the blast beyond which a flashbang does nothing.
-FLASH_RADIUS: Final = 1500.0
-# Seconds a flash at the eye of a player facing it lasts: the theater's 12 s (`DetonateFlashDuration`) over 1.4.
-FLASH_SECONDS: Final = 12.0 / 1.4
-# Seconds a flash at the eye of a player facing it holds before it fades: the theater's damage of the grenade.
-FLASH_HOLD: Final = 6.0
+# A flash at the eye of a player facing it lasts the theater's `DetonateFlashDuration` over this.
+FLASH_SECONDS_SHARE: Final = 1.4
+# The theater's usual flash grenade: what a flash does where no kit says which one is thrown.
+_USUAL: Final = values(usual_items()["flash"])
+# Units from the blast beyond which it does nothing.
+FLASH_RADIUS: Final = _USUAL.radius
+# Seconds a flash at the eye of a player facing it lasts.
+FLASH_SECONDS: Final = _USUAL.flash_seconds / FLASH_SECONDS_SHARE
+# Seconds it holds before it fades: the theater's damage of the grenade.
+FLASH_HOLD: Final = _USUAL.damage
 # The distance at which the duration would reach 0.
 FLASH_FADE_DISTANCE: Final = 2.0 * FLASH_RADIUS
+# The radius, the seconds and the hold of a flash: the arguments of `flash_peaks` and `flash_stops`.
+USUAL_FLASH: Final = (FLASH_RADIUS, FLASH_SECONDS, FLASH_HOLD)
 # Degrees off the view where a flash is no longer in front, and where it is behind.
 FACING_ANGLES: Final = (60.0, 120.0)
 # In front, beside and behind: the share of the duration, and the alpha of the game (0 to `MAX_ALPHA`).
@@ -49,23 +57,27 @@ def facing_side(xp: Any, angle: Any) -> Any:
     return (off >= FACING_ANGLES[0]).astype(xp.int32) + (off > FACING_ANGLES[1]).astype(xp.int32)
 
 
-def flash_stops(xp: Any, distance: Any, angle: Any, sight: Any) -> Any:
+def flash_stops(xp: Any, distance: Any, angle: Any, sight: Any, flash: tuple[Any, Any, Any] = USUAL_FLASH) -> Any:
     """How many seconds a flash stops a stock bot: the hold, which falls to 0 at `FLASH_RADIUS`, and half of the
     duration of `flash_peaks`. This is the timer of `CINSPlayer::Blind` (static read of the server library). It is not
     the duration that a client sees."""
     side = xp.asarray(SIDE_SECONDS, xp.float32)[facing_side(xp, angle)]
-    hold = FLASH_HOLD * xp.maximum(1.0 - distance / FLASH_RADIUS, 0.0) * side
-    seconds = flash_peaks(xp, distance, angle, sight)[1]
+    radius, _, held = flash
+    hold = held * xp.maximum(1.0 - distance / radius, 0.0) * side
+    seconds = flash_peaks(xp, distance, angle, sight, flash)[1]
     return xp.where(seconds > 0.0, hold + 0.5 * seconds, 0.0)
 
 
-def flash_peaks(xp: Any, distance: Any, angle: Any, sight: Any) -> tuple[Any, Any]:
+def flash_peaks(
+    xp: Any, distance: Any, angle: Any, sight: Any, flash: tuple[Any, Any, Any] = USUAL_FLASH
+) -> tuple[Any, Any]:
     """The strength at the blast (0 to 1) and the duration in seconds, for arrays of distances, angles (degrees) and
     sight. `xp` is `numpy` or `jax.numpy`."""
     side = facing_side(xp, angle)
-    on = sight & (distance <= FLASH_RADIUS)
+    radius, lasts, _ = flash
+    on = sight & (distance <= radius)
     strength = xp.asarray(SIDE_ALPHA, xp.float32)[side] / MAX_ALPHA
-    seconds = FLASH_SECONDS * (1.0 - distance / FLASH_FADE_DISTANCE) * xp.asarray(SIDE_SECONDS, xp.float32)[side]
+    seconds = lasts * (1.0 - distance / (2.0 * radius)) * xp.asarray(SIDE_SECONDS, xp.float32)[side]
     return xp.where(on, strength, 0.0), xp.where(on, seconds, 0.0)
 
 

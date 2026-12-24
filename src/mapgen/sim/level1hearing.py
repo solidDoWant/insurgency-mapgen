@@ -42,7 +42,16 @@ CHARGE_LOOK_STREAM: Final = 0x10_0013
 OWN_KEYS: Final = (
     *("command_kind", "command_state", "command_agent", "command_target", "command_tick", "blast_tick"),
     *("land_release", "land_air", "land_point", "local", "drop_tick", "drop_at", "drop_area"),
-    *("launch_origin", "launch_point", "launch_armed", "charge_state", "charge_at", "charge_area", "land_item"),
+    *(
+        "launch_origin",
+        "launch_point",
+        "launch_armed",
+        "charge_state",
+        "charge_at",
+        "charge_area",
+        "charge_item",
+        "land_item",
+    ),
 )
 CORE_KEYS: Final = ("alive", "positions", "area_index", "reloading", "breaking_taken", *deafness.KEYS)
 
@@ -323,7 +332,7 @@ def _lying_world(
         return where, area, kind, there, jnp.full(kind.shape, -1, jnp.int32)
 
     thrown = plain(world["where"], world["target"], world["kind"], world["live"])
-    # A thrown frag keeps the item it was thrown as; the other things have only their kind.
+    # A thrown item and a lying charge keep their item; the other things have only their kind.
     blocks = [(*thrown[:4], own["land_item"]) if "land_item" in own else thrown]
     if rules.launcher is not None:
         events = round_events(rules, own, tick)
@@ -331,7 +340,8 @@ def _lying_world(
         blocks.append(plain(events["impact_where"], own["command_target"], own["command_kind"], dud))
     if rules.charges:
         charges = charge_world(own, tick)
-        blocks.append(plain(charges["where"], charges["target"], charges["kind"], charges["live"]))
+        of_charge = plain(charges["where"], charges["target"], charges["kind"], charges["live"])
+        blocks.append((*of_charge[:4], own["charge_item"]) if "charge_item" in own else of_charge)
     if items is not None:
         blocks.append(plain(items["pos"], items["area"], items["grenade_kind"], items["kind"] == GRENADE_ITEM))
     where, area, kind, there, item = (jnp.concatenate(field, axis=1) for field in zip(*blocks, strict=True))

@@ -25,7 +25,7 @@ import numpy.typing as npt
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry import collision, materials
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import theater_values
+from mapgen.sim import theater_reads
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.grenadetable import TABLE_VERSION, LandingTable
 from mapgen.sim.map import SimMap, eye_height
@@ -46,7 +46,7 @@ def _code() -> str:
 def tables_digest(sim: SimMap, mesh: CollisionMesh, targets: npt.NDArray[np.int64]) -> str:
     """The digest of all that `build_tables` reads."""
     digest = hashlib.sha256(f"{TABLE_VERSION} {_code()} {sim.nav_sha256}\0".encode())
-    digest.update(json.dumps(theater_values.load(), sort_keys=True).encode())
+    digest.update(json.dumps(theater_reads.load_items(), sort_keys=True).encode())
     sight = sim.visibility if sim.ray_visibility is None else sim.ray_visibility
     arrays: dict[str, Any] = {
         "centers": np.asarray([a.center for a in sim.areas], np.float64),

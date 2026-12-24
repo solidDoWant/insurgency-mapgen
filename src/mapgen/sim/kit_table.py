@@ -40,7 +40,7 @@ from mapgen.sim import (
 )
 from mapgen.sim.bullet_hits import DamageTable
 from mapgen.sim.bullet_pierce import PierceTable
-from mapgen.sim.explosive_use import ALL_KINDS, DEFAULT_DEFINITIONS
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.guns import MELEE_CLASS, Gun
 from mapgen.sim.jaxbullets import BulletRows
 from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
@@ -49,8 +49,8 @@ from mapgen.sim.kits import with_extra
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level0loadout import ARMOUR_ITEMS
 
-# The most frags of a kit that play the values of their own items (`KitTable.frags`).
-FRAG_PLACES: Final = 8
+# The most thrown items of one kind in a kit that play the values of their own entries (`KitTable.items`).
+ITEM_PLACES: Final = 8
 
 
 def most_carried() -> tuple[int, ...]:
@@ -91,9 +91,9 @@ class KitTable:
     ]  # K x LIST_PLACES catalogue rows, -1 for none; the first is the gun in hand, the last the knife
     explosives: np.ndarray[Any, Any]  # K x len(ALL_KINDS)
     launchers: np.ndarray[Any, Any]  # K: which of `launcher_flight.KIT_LAUNCHERS` it holds, 0 with none
-    # K x FRAG_PLACES rows of `thrown.frag_names`, -1 for none: the item at place n - 1 is thrown when n frags are left,
-    # so the last to go are first. The frags that go off at their first contact go last.
-    frags: np.ndarray[Any, Any]
+    # K x len(ALL_KINDS) x ITEM_PLACES rows of `thrown.thrown_names`, -1 for none: of a kind, the item at place n - 1 is
+    # thrown when n are left, so the last to go are first. The frags that go off at their first contact go last.
+    items: np.ndarray[Any, Any]
     armour: np.ndarray[Any, Any]  # K x G damage factors
     weights: np.ndarray[Any, Any]  # K: what the kit weighs, for how its bearer speeds up and stops
     night_vision: np.ndarray[Any, Any]  # K: whether the kit has night vision goggles
@@ -155,7 +155,7 @@ def padded(t: KitTable, pellets: int, least: tuple[int, int] = (1, 1)) -> KitTab
         kit_guns=rows(t.kit_guns, kits),
         explosives=rows(t.explosives, kits),
         launchers=rows(t.launchers, kits),
-        frags=rows(t.frags, kits),
+        items=rows(t.items, kits),
         armour=rows(t.armour, kits),
         capacity=rows(t.capacity, kits),
         kit_class=np.concatenate([t.kit_class, np.full(kits, -1, np.int32)]),
@@ -172,7 +172,7 @@ _KIT_FIELDS: Final = (
     "kit_guns",
     "explosives",
     "launchers",
-    "frags",
+    "items",
     "armour",
     "weights",
     "night_vision",
@@ -470,17 +470,15 @@ def kit_weight(kit: DrawnKit) -> float:
     return kit_values.WEAPON_WEIGHT_COUNT * weapons + upgrades + sum(of(reads["gear_weights"], g) for g in kit.gear)
 
 
-def _frags(name: str, kind: str, count: int, items: tuple[str, ...]) -> list[tuple[bool, int]]:
-    """For each of `count` frags of the item `name`, whether it goes off on contact and its row of `items`; none for
-    another kind. A thrown item that cannot be played is an error that names it."""
+def _held(name: str, kind: str, count: int, items: tuple[str, ...]) -> list[tuple[bool, int]]:
+    """For each of `count` of the thrown item `name`, whether it goes off on contact and its row of `items`; none for a
+    launcher. A thrown item that cannot be played is an error that names it."""
+    if kind == "launcher":
+        return []
     try:
-        if kind == "frag":
-            return [(thrown.frag(name).contact, items.index(name))] * count
-        if kind != "launcher":
-            thrown.like(name, DEFAULT_DEFINITIONS[kind])
+        return [(thrown.check(name).contact, items.index(name))] * count
     except (thrown.ThrownError, ValueError) as error:
         raise kit_draw.KitDrawError(str(error)) from error
-    return []
 
 
 def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], budgets: np.ndarray[Any, Any]) -> KitTable:
@@ -502,8 +500,8 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
 
     explosives = np.zeros((len(kits), len(ALL_KINDS)), np.int32)
     launchers = np.zeros(len(kits), np.int32)
-    frags = np.full((len(kits), FRAG_PLACES), -1, np.int32)
-    items = thrown.frag_names()
+    listed = np.full((len(kits), len(ALL_KINDS), ITEM_PLACES), -1, np.int32)
+    items = thrown.thrown_names()
     for k, kit in enumerate(kits):
         places: dict[str, int] = {}
         for i, gun in enumerate(kit.guns):
@@ -516,21 +514,22 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
             kit_guns[k, weapon_slots.MELEE_PLACE] = row_of(DrawnGun(knife), 0)
         if not kit.guns:
             kit_guns[k, 0] = 0
-        held: list[tuple[bool, int]] = []  # each frag: whether it goes off on contact, and its item
+        held: dict[int, list[tuple[bool, int]]] = {}  # of each kind: whether each goes off on contact, and its item
         for name, count in kit.explosives:
             kind = thrown.kind_of(name)
             if kind is not None:
                 explosives[k, ALL_KINDS.index(kind)] += count
-                held += _frags(name, kind, count, items)
+                held.setdefault(ALL_KINDS.index(kind), []).extend(_held(name, kind, count, items))
                 if kind == "launcher":
                     # A launcher that is not listed is an error: index 0 would fly it as an RPG-7.
                     launchers[k] = KIT_LAUNCHERS.index(name)
             elif name not in kit_draw.NOT_PLAYED:
                 raise kit_draw.KitDrawError(f"no rule for the explosive {name!r}")
-        if len(held) > FRAG_PLACES:
-            raise kit_draw.KitDrawError(f"a kit holds more than {FRAG_PLACES} frags")
-        for place, (_, item) in enumerate(sorted(held, key=lambda h: not h[0])):
-            frags[k, place] = item
+        for at, of_kind in held.items():
+            if len(of_kind) > ITEM_PLACES:
+                raise kit_draw.KitDrawError(f"a kit holds more than {ITEM_PLACES} of the kind {ALL_KINDS[at]}")
+            for place, (_, item) in enumerate(sorted(of_kind, key=lambda h: not h[0])):
+                listed[k, at, place] = item
     return KitTable(
         guns=tuple(catalogue),
         names=(DrawnGun(kit_values.NO_WEAPON), *(gun for gun, _ in rows)),
@@ -540,7 +539,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         kit_guns=kit_guns,
         explosives=explosives,
         launchers=launchers,
-        frags=frags,
+        items=listed,
         slots=np.asarray(
             [-1, *(_LIST_SLOTS.index(weapon_slots.slot_of(pool.slots, gun.weapon)) for gun, _ in rows)], np.int32
         ),

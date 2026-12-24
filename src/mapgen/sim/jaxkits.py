@@ -43,7 +43,7 @@ ENTRIES: Final = {
     "guns": "kit_guns",
     "explosives": "kit_explosives",
     "launcher": "kit_launcher",
-    "frags": "kit_frags",
+    "items": "kit_items",
     "armour": "kit_armour",
     "armour_class": "kit_armour_class",
     "weight": "kit_weight",
@@ -101,7 +101,7 @@ class JaxKits:
         self._capacity = jnp.asarray(t.capacity, jnp.int32)
         self._explosives = jnp.asarray(t.explosives, jnp.int32)
         self._launchers = jnp.asarray(t.launchers, jnp.int32)
-        self._frags = jnp.asarray(t.frags, jnp.int32)
+        self._items = jnp.asarray(t.items, jnp.int32)
         self._armour = jnp.asarray(t.armour, jnp.float32)
         self._weight = jnp.asarray(t.weights, jnp.float32)
         self._class = jnp.asarray(t.kit_class, jnp.int32)
@@ -119,7 +119,7 @@ class JaxKits:
             "kit_guns": self._guns[row],
             "kit_explosives": self._explosives[row],
             "kit_launcher": self._launchers[row],
-            "kit_frags": self._frags[row],
+            "kit_items": self._items[row],
             "kit_armour": self._armour[row],
             "kit_motion": self._motion[row],
             "kit_weight": self._weight[row],
@@ -138,7 +138,7 @@ class JaxKits:
         batch.state["kit_guns"] = np.array(t.kit_guns[first], np.int32)
         batch.state["kit_explosives"] = np.array(t.explosives[first], np.int32)
         batch.state["kit_launcher"] = np.array(t.launchers[first], np.int32)
-        batch.state["kit_frags"] = np.array(t.frags[first], np.int32)
+        batch.state["kit_items"] = np.array(t.items[first], np.int32)
         batch.state["kit_armour"] = np.array(t.armour[first], np.float32)
         self._curves: dict[float, Any] = {}
         batch.state["kit_motion"] = self._load(t)[first]

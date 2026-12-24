@@ -27,7 +27,7 @@ FIRE_LOOK_STREAM: Final = 0x10_000D  # the draws of who makes a fire out
 NOBODY_TOLD: Final = np.iinfo(np.int32).max
 CORE_KEYS: Final = (
     *("alive", "health", "positions", "area_index", "breaking_taken", "under_water", "flame_until"),
-    *("blast_hit_tick", "blast_from", "fire_start", "fire_area", "fire_center", "fire_kind"),
+    *("blast_hit_tick", "blast_from", "fire_start", "fire_area", "fire_center", "fire_kind", "fire_row"),
     *deafness.KEYS,
 )
 
@@ -39,7 +39,6 @@ class Rules(NamedTuple):
     flash: float | None  # the seconds the health bit flashes after a hit; None: no flash is read
     mark_seconds: float
     quarter: float  # degrees: half the width of the quarter of the view that a hit mark names
-    lifetimes: tuple[int, ...]  # ticks, for each fire kind
     ranges: tuple[float, ...]  # units at which each fire kind is heard
     share_ticks: float  # after how many ticks a teammate passes a fire on
     slots: int
@@ -48,7 +47,7 @@ class Rules(NamedTuple):
 class Tables(NamedTuple):
     """What the map gives, the same for every round."""
 
-    extent: tuple[Any, ...]  # `firesight.fire_extent`: lifetime, spread, first radius and radius by kind
+    extent: tuple[Any, ...]  # `firesight.fire_extent`: lifetime, spread, first radius and radius by row
     grid: Any  # the sight field; None without walls
     boards: Any
     sight: Any  # areas x areas
@@ -139,6 +138,7 @@ class _Fires(NamedTuple):
     start: Any
     area: Any
     kind: Any
+    row: Any  # the row of each fire's values (`jaxexplosives`): its item's, else its kind's
     centre: Any  # x 3
 
 
@@ -149,7 +149,7 @@ def _sees(
     (`firesight.FLAME_POINTS`, spread over the radius it has now, at the heights `FLAME_ENDS`) is clear, and that
     point is in the view. Without the sight grid the areas decide: a point is judged by the area under it, or by
     the fire's own where there is none."""
-    burning, radius = firesight.fire_extent(jnp, tick, fires.start, fires.kind, *tables.extent)
+    burning, radius = firesight.fire_extent(jnp, tick, fires.start, fires.row, *tables.extent)
     rounds, count = fires.start.shape
     offsets = jnp.asarray(firesight.flame_offsets(), jnp.float32)
     flat = fires.centre[:, :, None, :2] + radius[:, :, None, None] * offsets
@@ -240,12 +240,13 @@ def fires(
     fire and listener. `seats` are the players (P) and the habits of all agents."""
     players, habits = seats
     rounds = core["alive"].shape[0]
+    held = firesight.value_rows(jnp, core["fire_row"], core["fire_kind"])
     row = _Fires(
-        *(core[k].reshape(rounds, -1) for k in ("fire_start", "fire_area", "fire_kind")),
+        *(a.reshape(rounds, -1) for a in (core["fire_start"], core["fire_area"], core["fire_kind"], held)),
         core["fire_center"].reshape(rounds, -1, 3),
     )
     alive, position = core["alive"][:, players], core["positions"][:, players]
-    burning = (row.start >= 0) & (tick - row.start < jnp.asarray(rules.lifetimes)[row.kind - FIRE])
+    burning = (row.start >= 0) & (tick - row.start < tables.extent[0][row.row])
     live = burning[:, None, :] & alive[:, :, None]
     looking = live & _sees(rules, tables, row, players, core=core, who=who, tick=tick)
     late = jnp.rint(rules.share_ticks * habits[players, HABITS.index("callout_delay")]).astype(jnp.int32)

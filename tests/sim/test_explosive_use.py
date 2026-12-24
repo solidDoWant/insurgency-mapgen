@@ -6,7 +6,7 @@ import json
 import math
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +14,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
+from mapgen.sim import explosives, thrown
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
@@ -39,6 +39,9 @@ GOLDEN = {row["name"]: row for row in _FILE["values"]}
 READS = {row["name"]: row["expected"] for row in _FILE["static_reads"]}
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
+
+# The frag that plays where no kit says which one is thrown.
+USUAL_FRAG: Final = thrown.default_definitions()["frag"]
 
 
 def _tables(sim: SimMap) -> explosives.ExplosiveTables:
@@ -504,10 +507,10 @@ def test_explosives_switched_off_play_the_same_bytes_as_a_batch_without_them(bac
 def _frag_damage(damage: float) -> dict[str, dict[str, explosives.Fact]]:
     """The stock facts with a frag that takes `damage` from a player standing on it: the distance goes to its eye."""
     facts = explosives.explosive_facts()
-    frag = facts["grenade_m67"]
+    frag = facts[USUAL_FRAG]
     return {
         **facts,
-        "grenade_m67": {
+        USUAL_FRAG: {
             **frag,
             "damage": replace(
                 frag["damage"], value=damage / (1.0 - (EYE_HEIGHT - REST_HEIGHT - BLAST_RISE) / frag["radius"].value)

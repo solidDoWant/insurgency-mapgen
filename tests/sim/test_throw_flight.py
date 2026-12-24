@@ -16,7 +16,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, grenadeenv, grenadetable
+from mapgen.sim import explosives, grenadeenv, grenadetable, thrown
 from mapgen.sim.explosives import Fact
 from mapgen.sim.grenadebounce import FLOOR_OF, FLOORS
 from mapgen.sim.grenadeenv import Action, Episode, Flight
@@ -113,7 +113,8 @@ def test_each_explosive_falls_at_the_theaters_factor_of_the_maps_gravity_and_at_
 
 def test_a_theater_with_two_factors_for_thrown_explosives_has_no_single_throw_matrix() -> None:
     assert explosives.thrown_gravity(explosives.explosive_facts()) == pytest.approx(680.0)
-    facts = {"grenade_m67": {"gravity": Fact(1.0, "f", "k")}, "grenade_m18": {}}
+    usual = thrown.default_definitions()
+    facts = {usual["frag"]: {"gravity": Fact(1.0, "f", "k")}, usual["smoke"]: {}}
     with pytest.raises(SimMapError, match="one gravity"):
         explosives.thrown_gravity(facts)
 

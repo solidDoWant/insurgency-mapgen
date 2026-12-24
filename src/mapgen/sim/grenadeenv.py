@@ -74,20 +74,16 @@ from mapgen.sim.grenadebounce import LONG, ROUND, settle
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regions import Region
+from mapgen.sim.thrown import default_definitions
 
 GEOMETRIES: Final = THROW_GEOMETRIES
 GRENADES: Final = THROW_GRENADES
 OPEN, OVER = range(2)
 # The thrown kinds the model can fly. The stage throws all of them (`GRENADES`, in the same order).
-ENTITIES: Final = {
-    "frag": "grenade_m67",
-    "smoke": "grenade_m18",
-    "flash": "grenade_m84",
-    "molotov": "grenade_molotov",
-    "incendiary": "grenade_anm14",
-    "bundle": "grenade_geballteladung",
-    "c4": "grenade_c4",
-}
+# Each kind's explosive definition: that of its usual item in the theater (`thrown.default_definitions`). The molotov
+# is the kind "fire" of `explosive_use`.
+_DEFAULTS: Final = default_definitions()
+ENTITIES: Final = {name: _DEFAULTS["fire" if name == "molotov" else name] for name in GRENADES}
 # The place of the charge in `ENTITIES`: the last, after all grenades.
 CHARGE: Final = len(ENTITIES) - 1
 BUNDLE: Final = CHARGE - 1

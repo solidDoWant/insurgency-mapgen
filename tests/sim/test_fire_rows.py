@@ -75,8 +75,18 @@ def _env(
         sound_db=sound_db,
     )
     env._explosives.fire_values = dict.fromkeys(FIRE_KINDS, values)
-    env.__dict__.pop("_sense_rules", None)  # worked out in the steps before, from the values of the stage
+    _burns_for(env, lifetime, lifetime)
     return env
+
+
+def _burns_for(env: Level1Env, molotov: float, incendiary: float) -> None:
+    """Give the fires of the two kinds these lifetimes in the columns that the hook made when the batch was built, and
+    drop what was worked out from the values of the stage."""
+    hook = env._explosives
+    assert hook is not None
+    hook._fire_ticks = hook._fire_ticks.at[FIRE].set(ticks(molotov)).at[INCENDIARY].set(ticks(incendiary))
+    env.__dict__.pop("_sense_rules", None)
+    env.__dict__.pop("_sense_tables", None)
 
 
 def _light(
@@ -344,6 +354,7 @@ def _two_kinds(env: Level1Env) -> None:
         "fire": FireValues(lifetime=0.5, sound_db=55.0, **base),
         "incendiary": FireValues(lifetime=20.0, sound_db=75.0, **base),
     }
+    _burns_for(env, 0.5, 20.0)
 
 
 @pytest.mark.parametrize(("kind", "present"), [(FIRE, False), (INCENDIARY, True)])

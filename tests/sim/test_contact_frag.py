@@ -20,7 +20,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import DROP_SECONDS, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
-from mapgen.sim.thrown import frag_names, values
+from mapgen.sim.thrown import thrown_names, values
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.parity_cases_life import contact_frag
 from tests.sim.test_batch_reload_throw import _team
@@ -131,7 +131,7 @@ _EYE_ALONE: Final = 1.0 - BODY_SHARE  # the eye without the body
 
 @pytest.mark.parametrize(("contact", "share"), [(True, _EYE_ALONE), (False, 0.0)])
 def test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius(contact: bool, share: float) -> None:
-    item = frag_names().index("weapon_m26a2")
+    item = thrown_names().index("weapon_m26a2")
     assert values("weapon_m26a2").penetration == READ["penetration_radius"]
     batch = _throw(M26)
     batch.step()

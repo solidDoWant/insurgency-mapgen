@@ -40,42 +40,44 @@ _DAMAGE_SCALE: Final = 500.0
 _NONE: Final = -(2**30)
 
 
-def explosive_values(
+def explosive_values(  # noqa: PLR0917
     kinds: tuple[str, ...],
     fuse: tuple[float, ...],
     radius: tuple[float, ...],
     damage: tuple[float, ...],
     items: Any = None,
+    item_kinds: tuple[str, ...] = (),
 ) -> np.ndarray[Any, np.dtype[np.float32]]:
     """(`ALL_KINDS` + the items) x `VALUES`: the one place where the values of an explosive come from. The first rows
     are those of the kinds (`kinds` with their `fuse`, `radius` and `damage`, as the explosives of the stage hold
-    them). `items` (`jaxexplosives.ItemValues` of the frag items, in the order of `thrown.frag_names`) gives a row for
-    each item after them: a thing with an item reads as its item."""
-    out = np.zeros((len(ALL_KINDS), len(VALUES)), np.float32)
-    for name, seconds, reach, hurt in zip(kinds, fuse, radius, damage, strict=True):
-        smoke, flash, fire = name == "smoke", name == "flash", name in FIRE_KINDS
+    them). `items` (`jaxexplosives.ItemValues` of the thrown items, in the order of `thrown.thrown_names`, each of the
+    kind `item_kinds`) gives a row for each item after them: a thing with an item reads as its item."""
+
+    def row(name: str, seconds: float, reach: float, hurt: float) -> tuple[float, ...]:
         remote = name in ("c4", "bundle")
-        out[ALL_KINDS.index(name)] = (
+        return (
             1.0,
             float(seconds <= 0.0 and not remote),
             float(remote),
             seconds / _FUSE_SCALE,
             reach / _RADIUS_SCALE,
             hurt / _DAMAGE_SCALE,
-            float(smoke),
-            float(flash),
-            float(fire),
+            float(name == "smoke"),
+            float(name == "flash"),
+            float(name in FIRE_KINDS),
         )
+
+    out = np.zeros((len(ALL_KINDS), len(VALUES)), np.float32)
+    for name, seconds, reach, hurt in zip(kinds, fuse, radius, damage, strict=True):
+        out[ALL_KINDS.index(name)] = row(name, seconds, reach, hurt)
     if items is None:
         return out
-    contact = np.asarray(items.contact, np.float32)
-    rows = np.zeros((len(contact), len(VALUES)), np.float32)
-    rows[:, VALUES.index("recognised")] = 1.0
-    rows[:, VALUES.index("contact")] = contact
-    rows[:, VALUES.index("fuse")] = np.asarray(items.fuse_ticks) * TICK / _FUSE_SCALE
-    rows[:, VALUES.index("radius")] = np.asarray(items.radius) / _RADIUS_SCALE
-    rows[:, VALUES.index("damage")] = np.asarray(items.damage) / _DAMAGE_SCALE
-    return np.concatenate([out, rows])
+    seconds_of = np.asarray(items.fuse_ticks) * TICK
+    rows = [
+        row(name, float(s), float(reach), float(hurt))
+        for name, s, reach, hurt in zip(item_kinds, seconds_of, items.radius, items.damage, strict=True)
+    ]
+    return np.concatenate([out, np.asarray(rows, np.float32).reshape(-1, len(VALUES))])
 
 
 def setup(rounds: int, agents: int) -> dict[str, Any]:
@@ -86,7 +88,7 @@ def setup(rounds: int, agents: int) -> dict[str, Any]:
         "known.place": jnp.zeros((*rows, 3), jnp.float32),
         "known.area": jnp.zeros(rows, jnp.int32),
         "known.kind": jnp.full(rows, -1, jnp.int32),
-        # The row of the frag item (`thrown.frag_names`); -1 where the thing has only its kind.
+        # The row of the thrown item (`thrown.thrown_names`); -1 where the thing has only its kind.
         "known.item": jnp.full(rows, -1, jnp.int32),
         "known.first": jnp.full(rows, _NONE, jnp.int32),
         "known.seen": jnp.full(rows, _NONE, jnp.int32),

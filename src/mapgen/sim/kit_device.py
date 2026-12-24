@@ -50,7 +50,7 @@ class Worn(NamedTuple):
     guns: Any  # LIST_PLACES catalogue rows, -1 for none
     explosives: Any  # len(ALL_KINDS)
     launcher: Any
-    frags: Any  # FRAG_PLACES: `kit_table.KitTable.frags`
+    items: Any  # len(ALL_KINDS) x ITEM_PLACES: `kit_table.KitTable.items`
     armour: Any  # G damage factors
     armour_class: Any
     weight: Any
@@ -86,8 +86,9 @@ class KitTables(NamedTuple):
     class_index: Any  # C: `Worn.klass`
     explosive: Any  # N x len(ALL_KINDS)
     launcher: Any  # N: which of `KIT_LAUNCHERS`
-    frag_of: Any  # F: the shop's items that are frags, in the order in which a kit lists them
-    frag_item: Any  # F: the row of each in `thrown.frag_names`; -1 in the one entry of a shop without frags
+    thrown_of: Any  # F: the shop's items that are thrown, in the order in which a kit lists those of one kind
+    thrown_item: Any  # F: the row of each in `thrown.thrown_names`; -1 in the one entry of a shop without any
+    thrown_kind: Any  # F: the kind of each, an index into `ALL_KINDS`
     launcher_rank: Any  # N: of two launchers the one with the higher rank counts; 0 for no launcher
     armour_of: Any  # N: 1 and up for the items that have damage factors
     armour: Any  # A x G, float32
@@ -127,7 +128,7 @@ def _empty_table(pool: Any) -> KitTable:
         kit_guns=np.zeros((0, LIST_PLACES), np.int32),
         explosives=np.zeros((0, len(ALL_KINDS)), np.int32),
         launchers=none,
-        frags=np.zeros((0, kit_table.FRAG_PLACES), np.int32),
+        items=np.zeros((0, len(ALL_KINDS), kit_table.ITEM_PLACES), np.int32),
         armour=np.zeros((0, len(bullet_damage.HIT_GROUPS)), np.float32),
         weights=np.zeros(0, np.float32),
         night_vision=np.zeros(0, bool),
@@ -359,8 +360,8 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     explosive = np.zeros((n, len(ALL_KINDS)), np.int32)
     launcher, rank = np.zeros(n, np.int32), np.zeros(n, np.int32)
     night = np.zeros(n, bool)
-    frags: list[tuple[bool, str, int, int]] = []  # not on contact, name, shop item, item row
-    items = thrown.frag_names()
+    listed: list[tuple[bool, str, int, int, int]] = []  # not on contact, name, shop item, item row, kind
+    items = thrown.thrown_names()
     buyable = np.asarray(shop.items.legal).any(0)
     carried, held = np.zeros(n, np.int32), np.zeros(n, np.int32)
     gun_weight = np.asarray(
@@ -384,16 +385,16 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
             explosive[i, ALL_KINDS.index(item_kind)] = 1
             if buyable[i]:
                 # Any bot can buy it, so an item that cannot be played stops the build.
-                held_frags = kit_table._frags(name, item_kind, 1, items)
-                frags += [(not contact, name, i, row) for contact, row in held_frags]
+                held_of = kit_table._held(name, item_kind, 1, items)
+                listed += [(not contact, name, i, row, ALL_KINDS.index(item_kind)) for contact, row in held_of]
             if name in KIT_LAUNCHERS:
                 launcher[i] = KIT_LAUNCHERS.index(name)
                 rank[i] = 1 + sorted(shop.names).index(name)
     # The frags that go off at their first contact go first in the list, so they are thrown last (`kit_table.table`).
-    frags.sort()
+    listed.sort()
     most = _most_places(shop, "explosive")
-    if frags and most > kit_table.FRAG_PLACES:
-        raise kit_draw.KitDrawError(f"a kit can hold {most} frags, more than {kit_table.FRAG_PLACES}")
+    if listed and most > kit_table.ITEM_PLACES:
+        raise kit_draw.KitDrawError(f"a kit can hold {most} thrown items, more than {kit_table.ITEM_PLACES}")
     upgrade_weight = np.asarray([read("upgrade_weights", u) for u in shop.upgrades], np.int32)
     # Armour: the items that change a damage factor share one place on the body, so a kit wears one of them.
     plated = [i for i in gear if any(f != 1.0 for f in kit_table.armour_factors(pool, [shop.names[i]]))]
@@ -416,8 +417,9 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     return {
         "explosive": explosive,
         "launcher": launcher,
-        "frag_of": np.asarray([f[2] for f in frags] or [0], np.int32),
-        "frag_item": np.asarray([f[3] for f in frags] or [-1], np.int32),
+        "thrown_of": np.asarray([f[2] for f in listed] or [0], np.int32),
+        "thrown_item": np.asarray([f[3] for f in listed] or [-1], np.int32),
+        "thrown_kind": np.asarray([f[4] for f in listed] or [0], np.int32),
         "launcher_rank": rank,
         "armour_of": armour_of,
         "armour": armour,
@@ -487,15 +489,19 @@ def kit_of(t: KitTables, cart: Cart) -> Worn:
     )
     plate = (t.armour_of * bought).sum()
     rank = jnp.where(bought, t.launcher_rank, 0)
-    of_item = cart.counts[t.frag_of] * (t.frag_item >= 0)
-    upto = jnp.cumsum(of_item)
-    places = jnp.arange(kit_table.FRAG_PLACES)
-    which = jnp.minimum(jnp.searchsorted(upto, places, side="right"), of_item.shape[0] - 1)
+    of_item = cart.counts[t.thrown_of] * (t.thrown_item >= 0)
+    places = jnp.arange(kit_table.ITEM_PLACES)
+
+    def of_kind(kind: Any) -> Any:
+        upto = jnp.cumsum(of_item * (t.thrown_kind == kind))
+        which = jnp.minimum(jnp.searchsorted(upto, places, side="right"), of_item.shape[0] - 1)
+        return jnp.where(places < upto[-1], t.thrown_item[which], -1)
+
     return Worn(
         guns=guns,
         explosives=cart.counts @ t.explosive,
         launcher=jnp.where(rank.max() > 0, t.launcher[rank.argmax()], 0),
-        frags=jnp.where(places < upto[-1], t.frag_item[which], -1),
+        items=jax.vmap(of_kind)(jnp.arange(len(ALL_KINDS))),
         armour=t.armour[plate],
         armour_class=t.armour_class[plate],
         weight=weight.astype(jnp.float32),
