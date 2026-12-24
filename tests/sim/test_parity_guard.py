@@ -676,11 +676,13 @@ def _own_side_damage(level: str) -> float:
 
 
 def _launcher_flight(level: str) -> Samples:
-    """For each of many launcher rounds fired along y, how far to the side of the line it goes off, plus 10 times its
-    steps in the air. (Along the line it goes off where a step ends, so the aim error hardly shows there.)"""
+    """For each of many launcher rounds fired along y: where it goes off (to the side of the thrower, and along the
+    line) and its steps in the air (rounds x 3). Both levels fire through one hook with the same draws, so they give
+    the same numbers round for round: a mean over the rounds would hide a changed wobble or speed."""
     rounds = [squads.of(level)[name] for name in squads.LAUNCHER_ROUNDS]
-    aside = [float(np.nanmax(np.abs(shot.blast_from[-1][:, 0] - squads.HERE[0]))) for shot in rounds]
-    return np.asarray([off + 10.0 * shot.went_off() for off, shot in zip(aside, rounds, strict=True)])
+    at = np.asarray([np.nanmax(shot.blast_from[-1], axis=0)[:2] for shot in rounds]) - np.asarray(squads.HERE[:2])
+    assert np.isfinite(at).all(), "a round strikes nobody"
+    return np.column_stack([at, [shot.went_off() for shot in rounds]])
 
 
 def _areas_seen(level: str) -> float:
@@ -956,7 +958,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "throw_fuse_steps": (_fuse_time, 0.0),
     "armed_grenade_at_death": (_armed_grenade_at_death, 0.0),
     "frag_damage_own_side": (_own_side_damage, 0.01),
-    "launcher_flight": (_launcher_flight, None),
+    "launcher_flight": (_launcher_flight, 0.01),
     "areas_seen": (_areas_seen, 0.0),
     "drop_on_death": (_drop_on_death, 0.0),
     "item_limit": (_item_limit, 0.0),
