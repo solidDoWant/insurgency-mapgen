@@ -348,6 +348,9 @@ class IntentArrays(NamedTuple):
     use: Any = None
     # The bot presses the jump key; `None` (no leaves): the jump switch is off.
     jump: Any = None
+    # The bot holds the key that holds its breath (`mapgen.sim.gunaim.breathed`); `None` (no leaves): no bot whose gun
+    # points beside its view.
+    breath: Any = None
     # The bot holds the aim button, which raises the sights (`mapgen.sim.sights`); `None` (no leaves): no sights in
     # play, the same compiled code as before.
     sights: Any = None
@@ -1661,6 +1664,19 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
     primitive_speed = pace(jnp.minimum(speed, RUN_SPEED))
+    gun, holding = state.gun, jnp.bool_(False)
+    if gun is not None and intent.view_change is not None:
+        asks = jnp.bool_(False) if intent.breath is None else jnp.asarray(intent.breath, jnp.bool_)
+        # A peek or a strafe is the movement keys.
+        gun = gunaim.breathed(
+            gun_table,
+            gun,
+            asks,
+            aims & (intent.primitive == NO_PRIMITIVE),
+            _FULL_STAMINA if state.stamina is None else state.stamina,
+            dt,
+        )
+        holding = gun.held
     # Movement: a primitive replaces the walk.
     yaw_to_point, _ = look_at(origin, intent.primitive_point)
     on_path = _primitive_position(
@@ -1674,7 +1690,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         hold,
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
-    has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
+    # A bot that holds its breath lets go of the movement keys: the game holds it with none down only.
+    has_goal = (intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)) & ~holding
     # Going prone from standing is a crouch first. The body goes down in the last part of the change, which takes as
     # long as the whole change of a crouched bot: from there on the weapon is down, and a bot that fires stays put.
     crouches_down = prone & stance_held & (change_left > (PRONE_FROM_CROUCH_SECONDS or 0.0) + SLACK)
@@ -1892,7 +1909,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if kick_ahead is not None:
         turns = replace(turns, turn=turns.turn + kick_ahead)
     pellets_fired = _pellets_fired(turns, hits)
-    gun = state.gun
     if intent.view_change is None:
         # The point that a stock bot's head is on lags behind its target already (`mapgen.sim.jaxstock`).
         lag = jnp.where(bot_turn > 0.0, 0.0, state.tracking_lag)

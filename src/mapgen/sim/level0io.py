@@ -40,18 +40,20 @@ from mapgen.sim.micromaps import SPACING
 
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
 # change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner, side (set: right, clear:
-# left), jump and use (it takes the item of a pickup order). A network without the jump switch
-# (`mapgen.sim.trainer.TrainConfig.jumping`) never chooses the jump (`with_reserved_off`).
+# left), jump, use (it takes the item of a pickup order) and breath (hold it, `mapgen.sim.gunaim.breathed`). A network
+# without the jump switch (`mapgen.sim.trainer.TrainConfig.jumping`) never chooses the jump, and one without `gun_aim`
+# never the breath (`with_reserved_off`).
 # There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
 # on also gives `LEAN_CHOICES` (slide, lean left, lean right), and one with a launcher `SWITCH_CHOICES` after those
 # (launcher out: set). There is no crouch, gait or fire-mode output: the motor applies those from the order.
 MOVE: Final = 3
 VIEW: Final = 2
 GAUSSIAN: Final = MOVE + VIEW
-CHOICES: Final = 6
-# The places of the jump and of the use press among the choices.
+CHOICES: Final = 7
+# The places of the jump, of the use press and of the held breath among the choices.
 JUMP: Final = 4
 USE: Final = 5
+BREATH: Final = 6
 # The logit of a choice that is never taken: its chance, its entropy and its gradient are 0.
 NEVER_CHOSEN: Final = -1e9
 ACTION: Final = GAUSSIAN + CHOICES
@@ -91,11 +93,24 @@ SKILLS: Final = tuple(SKILL_SCALES)
 # How far the gun points beside the view, yaw and pitch, in units of `GUN_OFF_SCALE` degrees.
 GUN_OFF_FEATURES: Final = 2
 GUN_OFF_SCALE: Final = 10.0
+# What a bot knows of its breath (`mapgen.sim.gunaim.breath_seen`): the seconds held and the seconds of cooldown left,
+# both in units of `BREATH_SCALE` seconds, and whether the key was down.
+BREATH_FEATURES: Final = 3
+BREATH_SCALE: Final = 5.0
 # The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, prone, reloading, weapon
 # ready, bipod down, sights up, the fire mode (`mapgen.sim.jaxguns.mode_seen`), the ammunition estimate, the
 # offset of the gun, the skill knobs, the ordered target as seen and the view error of the order's aim point.
 OWN_FEATURES: Final = (
-    3 + 2 + 6 + MODE_FEATURES + 1 + GUN_OFF_FEATURES + len(SKILLS) + TARGET_FEATURES + VIEW_ERROR_FEATURES
+    3
+    + 2
+    + 6
+    + MODE_FEATURES
+    + 1
+    + GUN_OFF_FEATURES
+    + BREATH_FEATURES
+    + len(SKILLS)
+    + TARGET_FEATURES
+    + VIEW_ERROR_FEATURES
 )
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link (its foot
@@ -163,6 +178,7 @@ class Level0Input(NamedTuple):
     bipod_down: Any = None  # the bot's bipod is down (None: no bipod in play)
     sights: Any = None  # how far the bot's sights are up, from 0 to 1 (None: no sights in play)
     gun_off: Any = None  # 2: how far its gun points beside its view, degrees (None: along the view)
+    breath: Any = None  # 3: `mapgen.sim.gunaim.breath_seen` (None: it cannot hold its breath)
     fire_mode: Any = None  # the fire mode of the gun in hand, `mapgen.sim.jaxguns.mode_seen` (None: no gun in play)
     skill: Any = None  # the bot's own skill knobs, in the order of `SKILLS` (`skill_input`)
 
@@ -230,11 +246,12 @@ def _target_columns(own: Level0Input, order: Order) -> list[jax.Array]:
     return [jnp.where(seen, numbers, 0.0).astype(jnp.float32), aim.astype(jnp.float32)]
 
 
-def with_reserved_off(logits: Any, jumps: bool = False) -> jax.Array:
-    """The choice logits (... x at least `CHOICES`), without `jumps` with the jump never chosen."""
-    if jumps:
-        return jnp.asarray(logits)
-    return jnp.asarray(logits).at[..., JUMP].set(NEVER_CHOSEN)
+def with_reserved_off(logits: Any, jumps: bool = False, breath: bool = False) -> jax.Array:
+    """The choice logits (... x at least `CHOICES`), without `jumps` with the jump never chosen, and without `breath`
+    with the held breath never chosen."""
+    logits = jnp.asarray(logits)
+    off = [place for place, on in ((JUMP, jumps), (BREATH, breath)) if not on]
+    return logits.at[..., jnp.asarray(off, jnp.int32)].set(NEVER_CHOSEN) if off else logits
 
 
 def lookahead_input(position: Any, point: Any, has_next: Any) -> jax.Array:
@@ -339,6 +356,9 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         jnp.zeros((*crouched.shape, GUN_OFF_FEATURES), jnp.float32)
         if own.gun_off is None
         else jnp.asarray(own.gun_off, jnp.float32) / GUN_OFF_SCALE,
+        jnp.zeros((*crouched.shape, BREATH_FEATURES), jnp.float32)
+        if own.breath is None
+        else jnp.asarray(own.breath, jnp.float32) / jnp.asarray((BREATH_SCALE, BREATH_SCALE, 1.0), jnp.float32),
         skill_features(own.skill),
         *_target_columns(own, order),
         ring,
@@ -405,6 +425,7 @@ def action_intents(
         fire=action[:, GAUSSIAN] > CHOICE_THRESHOLD,
         use=action[:, GAUSSIAN + USE] > CHOICE_THRESHOLD,
         jump=action[:, GAUSSIAN + JUMP] > CHOICE_THRESHOLD if jumps else None,
+        breath=action[:, GAUSSIAN + BREATH] > CHOICE_THRESHOLD,
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, peek_point()),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > CHOICE_THRESHOLD, 1, -1).astype(jnp.int32),
@@ -418,6 +439,9 @@ __all__ = [
     "ACTION",
     "AMMO_SCALE",
     "ARMOUR_SEEN_FEATURES",
+    "BREATH",
+    "BREATH_FEATURES",
+    "BREATH_SCALE",
     "CHOICES",
     "GAUSSIAN",
     "GUN_OFF_FEATURES",

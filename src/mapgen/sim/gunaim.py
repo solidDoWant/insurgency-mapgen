@@ -13,6 +13,9 @@ client that stood still showed no wider rounds from the hip, though by the read 
   far as they are not (`swayed`). Its size follows stamina, suppression, stance, speed, lean, bipod and upgrades; its
   direction wanders by a smoothed noise.
 * A round kicks the free-aim angles on top of the view, while the sights are not up (`kicked`, `rounds`).
+* Holding the breath (`breathed`) calms the sway and the kick for a while. It starts on a new press with the sights up
+  and no movement key held, and lasts at most a time set by stamina; then it cools down, the longer the more of that
+  time was used. All of it from the server library, its effect on the sway from the client library.
 
 Angles are degrees, yaw first, and pitch is positive up. The values of each weapon and upgrade come from the theater
 (`theater_handling.json`).
@@ -49,6 +52,12 @@ CURVES: Final = (
     "SwayRadiusBySuppression",
     "SwaySpeedBySuppression",
 )
+# The player's curves over stamina of holding the breath, in the order of `GunAimTable.breath_curves`: the longest
+# time, how well it works and the cooldown after a whole hold.
+BREATH_CURVES: Final = ("FocusTimeStamina", "FocusEffectivenessStamina", "FocusCooldownStamina")
+# Under this share of the longest time the effect fades: the client multiplies the share left by 4.
+_FADING: Final = 0.2
+_FADE: Final = 4.0
 _CURVE_POINTS: Final = 6
 _OCTAVES: Final = (1.0, 2.0, 4.0)
 
@@ -71,6 +80,9 @@ class GunAimTable(NamedTuple):
     noise_speed: Any
     shares: Any  # 3: of the sway for the view with the sights up, and for the free aim from the hip and in the sights
     settling: Any  # how fast the radius follows its target, a second
+    breath: Any  # 4: radius and speed while the breath is held, then radius and speed right after it is let go
+    breath_kick: Any  # what a held breath multiplies the kick by
+    breath_curves: Any  # 3 x P x 2, in the order of `BREATH_CURVES`
 
 
 class GunAim(NamedTuple):
@@ -80,12 +92,17 @@ class GunAim(NamedTuple):
     radius: Any  # the turning speed of the sway, degrees a second
     phase: Any  # how far the noise that gives the sway its direction has run; under 0: not drawn yet
     off: Any  # 2: how far the gun points beside the view, yaw and pitch (`offset`)
+    held: Any  # the breath is held
+    left: Any  # seconds left of the hold, or of the cooldown after it
+    span: Any  # how long that hold or cooldown is in all
+    asked: Any  # the key was down in the last step: a hold starts on a new press
 
 
 def initial(shape: tuple[int, ...] = ()) -> GunAim:
     """Guns along the view. The first step of each draws where its noise starts (`step`)."""
     none = jnp.zeros((*shape, 2), jnp.float32)
-    return GunAim(none, jnp.zeros(shape, jnp.float32), jnp.full(shape, -1.0, jnp.float32), none)
+    zero, no = jnp.zeros(shape, jnp.float32), jnp.zeros(shape, jnp.bool_)
+    return GunAim(none, zero, jnp.full(shape, -1.0, jnp.float32), none, no, zero, zero, no)
 
 
 def _curve(points: Sequence[Sequence[float]], fallback: float = 1.0) -> np.ndarray:
@@ -118,6 +135,8 @@ def table_of(weapon: str, upgrades: Sequence[str] = (), values: Mapping[str, flo
         curves["SwayRadiusByStamina"] = [[0.0, 0.0]]
     fov = row["fov"].get("fov_wpn_default", values["viewmodel_fov"])
     far = share("freeaim_distance_frac")
+    player = theater_reads.load()["player"]["curves"]
+    breathing = [[[p["x"], p["y"]] for p in player["focus/" + name]] for name in BREATH_CURVES]
     return GunAimTable(
         distance=np.asarray([aim.get(n, 0.0) * far for n in ("freeaim_distance", "freeaim_distance_ads")], np.float32),
         in_sights=np.float32(aim.get("freeaim_ads", 0.0) > 0.0),
@@ -134,6 +153,14 @@ def table_of(weapon: str, upgrades: Sequence[str] = (), values: Mapping[str, flo
         noise_speed=number("sway_speed")[0],
         shares=number("sway_screen_ads_ratio", "sway_viewmodel_ratio", "sway_viewmodel_ads_ratio"),
         settling=number("sway_radius_interp_speed")[0],
+        breath=number(
+            "sway_amount_focus_frac",
+            "sway_speed_focus_frac",
+            "sway_amount_focus_penalty",
+            "sway_speed_focus_penalty",
+        ),
+        breath_kick=np.float32(row["recoil"].get("recoil_focus_frac", 1.0)),
+        breath_curves=np.stack([_curve(points) for points in breathing]),
     )
 
 
@@ -202,6 +229,49 @@ def sway(  # noqa: PLR0917 - what the sway reads
     return jnp.minimum(radius, MOST_RADIUS), wander
 
 
+def breathed(table: GunAimTable, aim: GunAim, asks: Any, can: Any, stamina: Any, dt: Any) -> GunAim:  # noqa: PLR0917
+    """The gun after a step of `dt` seconds in which the bot has the key down (`asks`) and may hold its breath
+    (`can`: the sights are up and no movement key is held). A hold lasts as long as the key, `can` and the time do.
+    The next one needs the cooldown to be over and a new press."""
+    curves = jnp.asarray(table.breath_curves)
+    left = jnp.maximum(aim.left - dt, 0.0)
+    goes_on = aim.held & asks & can & (left > 1e-4)
+    starts = ~aim.held & asks & ~aim.asked & can & (left <= 1e-4)
+    stops = aim.held & ~goes_on
+    longest = _at(curves[0], stamina)
+    # A hold that ends cools down for the share of its time that was used.
+    used = 1.0 - jnp.clip(left / jnp.maximum(aim.span, 1e-6), 0.0, 1.0)
+    cooldown = _at(curves[2], stamina) * used
+    left = jnp.where(starts, longest, jnp.where(stops, cooldown, left))
+    span = jnp.where(starts, longest, jnp.where(stops, cooldown, aim.span))
+    return aim._replace(
+        held=goes_on | starts,
+        left=jnp.asarray(left, jnp.float32),
+        span=jnp.asarray(span, jnp.float32),
+        asked=jnp.asarray(asks, jnp.bool_),
+    )
+
+
+def breath_factors(table: GunAimTable, aim: GunAim, stamina: Any) -> Any:
+    """What holding the breath, or having held it, multiplies the radius and the speed of the sway by (2)."""
+    breath = jnp.asarray(table.breath)
+    share = jnp.clip(aim.left / jnp.maximum(aim.span, 1e-6), 0.0, 1.0)
+    works = _at(jnp.asarray(table.breath_curves)[1], stamina)
+    works = works * jnp.where(share < _FADING, _FADE * share, 1.0)
+    held = 1.0 + (breath[:2] - 1.0) * works
+    # From the factor right after the hold back to 1 over the cooldown.
+    after = breath[2:] + (1.0 - share) * (1.0 - breath[2:])
+    return jnp.where(aim.held, held, jnp.where(aim.left > 0.0, after, 1.0))
+
+
+def breath_seen(aim: GunAim) -> Any:
+    """What a bot knows of its breath (... x 3): the seconds it has held it, the seconds of cooldown left and whether
+    the key was down in the last step."""
+    held = jnp.where(aim.held, aim.span - aim.left, 0.0)
+    cooling = jnp.where(aim.held, 0.0, aim.left)
+    return jnp.stack([held, cooling, jnp.asarray(aim.asked, jnp.float32)], axis=-1).astype(jnp.float32)
+
+
 def swayed(  # noqa: PLR0917
     table: GunAimTable, aim: GunAim, radius: Any, wander: Any, sights: Any, far: Any, dt: Any
 ) -> tuple[GunAim, Any]:
@@ -229,7 +299,7 @@ def offset(table: GunAimTable, free: Any, sights: Any) -> Any:
 def _pointed(table: GunAimTable, aim: GunAim, free: Any, sights: Any, far: Any) -> GunAim:
     """`aim` with its free-aim angles at `free`, no farther out than `far`."""
     free = _kept(free, far)
-    return GunAim(*(jnp.asarray(v, jnp.float32) for v in (free, aim.radius, aim.phase, offset(table, free, sights))))
+    return aim._replace(free=jnp.asarray(free, jnp.float32), off=jnp.asarray(offset(table, free, sights), jnp.float32))
 
 
 def step(
@@ -254,6 +324,8 @@ def step(
     far = reach(table, sights, deployed)
     free, view = mouse(table, aim.free, move, far)
     radius, wander = sway(table, stance, speed, stamina, suppression, sights, lean, deployed)
+    calm = breath_factors(table, aim, stamina)
+    radius, wander = radius * calm[0], wander * calm[1]
     aim, turn = swayed(table, aim._replace(free=free), radius, wander, sights, far, dt)
     return aim, view + turn
 
@@ -276,6 +348,7 @@ def rounds(table: GunAimTable, aim: GunAim, kicks: Any, sights: Any, deployed: A
 
 
 __all__ = [
+    "BREATH_CURVES",
     "CURVES",
     "DRAWN_FRACTION",
     "MOST_RADIUS",
@@ -283,6 +356,9 @@ __all__ = [
     "SETTINGS",
     "GunAim",
     "GunAimTable",
+    "breath_factors",
+    "breath_seen",
+    "breathed",
     "initial",
     "kicked",
     "mouse",

@@ -609,6 +609,7 @@ def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays
             "slide",
             "lean",
             "switch",
+            "breath",
         )
         # An action without the switch column decodes it as None, and the order's stays.
         if getattr(decoded, name) is not None
@@ -684,6 +685,7 @@ def learner_input(
         bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
         sights=motors.sights,
         gun_off=None if motors.gun is None else motors.gun.off,
+        breath=None if motors.gun is None else gunaim.breath_seen(motors.gun),
         fire_mode=fire_mode,
         skill=skill_input(motors, habit or {}),
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
@@ -1170,6 +1172,8 @@ class Level0Hook:
         # Whether its gun is down before a wall, or in a sprint or a slide.
         batch.state["gun_walled"] = np.zeros(batch.alive.shape, bool)
         batch.state["gun_sprint"] = np.zeros(batch.alive.shape, bool)
+        # Whether it holds its breath.
+        batch.state["breath"] = np.zeros(batch.alive.shape, bool)
         if self.switches.lean:
             batch.state["lean"] = np.zeros(batch.alive.shape, np.float32)
         placed_at = jnp.asarray(positions, jnp.float32)
@@ -1630,6 +1634,8 @@ class Level0Hook:
             still = jnp.where(live, moved.bipod_ready_at - (now + jnp.float32(TICK)), 0.0)
             core["bipod_left"] = core["bipod_left"].at[p].set(jnp.maximum(still, 0.0))
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
+        if self._gun_aim:
+            core |= {"breath": core["breath"].at[p].set(moved.gun.held & live)}
         if "recoil" in mine:
             punch = jnp.where(live[:count], level0recoil.screen_punch(mine["recoil"]), 0.0)
             core |= {"screen_punch": core["screen_punch"].at[learners].set(punch)}
@@ -1753,6 +1759,8 @@ class Level0Hook:
             how["aimed"] = motor.sights[:count]
         if motor.stamina is not None:
             how["spent"] = stamina_spent(motor)[:count]
+        if motor.gun is not None:
+            how["holds"] = motor.gun.held[:count]
         return how
 
     def _kicks(self, core: State, motor: MotorState, velocity: Any, key: Any) -> tuple[State, Any]:
@@ -2489,6 +2497,10 @@ class Level0Hook:
             intents = intents._replace(jump=None)
         elif intents.jump is None:
             intents = intents._replace(jump=jnp.zeros(intents.fire.shape, jnp.bool_))
+        if not self._gun_aim:
+            intents = intents._replace(breath=None)
+        elif intents.breath is None:
+            intents = intents._replace(breath=jnp.zeros(intents.fire.shape, jnp.bool_))
         slides = jnp.bool_(self.slides)
         return intents._replace(
             slide=intents.slide & slides, slide_off=jnp.broadcast_to(~slides, jnp.shape(intents.slide))
