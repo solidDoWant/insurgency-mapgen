@@ -81,6 +81,7 @@ from mapgen.sim.guns import (
 )
 
 SCHEMA_VERSION: Final = 4
+FADE_FILE: Final = "night_vision.json"  # written beside the table
 # The key of the weapon slots (`mapgen.sim.weapon_slots`) in the table in memory; they are written to their own file.
 SLOTS_KEY: Final = "slots"
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
@@ -478,6 +479,27 @@ def _magazine_fed(ammo: theater_files.Node) -> bool:
         for key in ("flags", "flags_clear")
     }
     return named["flags"] and not named["flags_clear"]
+
+
+def _night_vision_fade(theater: theater_files.Theater, names: list[str]) -> dict[str, list[float]]:
+    """For each pair of goggles the seconds that the wearer's screen stays black after they go on, and the seconds that
+    it then takes to clear (``settings/fade_in_hold`` and ``fade_in_time``, with the client's defaults)."""
+    out: dict[str, list[float]] = {}
+
+    def walk(node: theater_files.Node) -> None:
+        if node.name.lower() in names:
+            settings = node.child("settings")
+            read = [None if settings is None else settings.leaf(k) for k in ("fade_in_hold", "fade_in_time")]
+            out[node.name.lower()] = [float(d if v is None else v) for v, d in zip(read, (0.5, 1.0), strict=True)]
+        for child in node.children:
+            walk(child)
+
+    block = theater.root.child("player_gear")
+    if block is not None:
+        walk(block)
+        for item in _section(theater, "player_gear"):
+            walk(item)
+    return dict(sorted(out.items()))
 
 
 def _night_vision(theater: theater_files.Theater) -> list[str]:
@@ -1402,7 +1424,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     out = Path(args[1]) if len(args) == 2 else TABLE_FILE
     try:
-        doc = table(theater_files.load_path(Path(args[0])))
+        theater = theater_files.load_path(Path(args[0]))
+        doc = table(theater)
     except WeaponStatsError as error:
         print(error, file=sys.stderr)
         return 1
@@ -1412,6 +1435,9 @@ def main(argv: list[str] | None = None) -> int:
         check_timings(doc)
     out.write_bytes(_stats_json(doc))
     _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))
+    # A file of its own: `mapgen.sim.items` and the kit values pin the bytes of the table.
+    fade = _night_vision_fade(theater, doc["night_vision"])
+    out.with_name(FADE_FILE).write_bytes(dumps({"theater": doc["theater"], "fade": fade}))
     return 0
 
 

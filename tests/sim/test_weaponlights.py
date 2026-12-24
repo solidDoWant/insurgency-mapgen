@@ -57,9 +57,9 @@ def _order(batch: JaxBatch, name: str, agent: int) -> None:
     batch.state[name] = on
 
 
-def _seen(batch: JaxBatch) -> int:
+def _seen(batch: JaxBatch, steps: int = 5) -> int:
     """In how many rounds the attacker saw the defender."""
-    for _ in range(5):
+    for _ in range(steps):
         batch.step()
     state = batch.hook_state[-1]
     key = next(k for k in state if k.startswith(f"state.{ATTACK}."))
@@ -97,6 +97,21 @@ def test_night_vision_goggles_show_a_target_in_the_dark_to_their_wearer_alone() 
         seen[name] = _seen(batch)
     assert seen["nothing"] == seen["order only"] == seen["off"] == seen["on the enemy"] < 64
     assert seen["on"] == 64
+
+
+def test_goggles_that_have_just_gone_on_take_the_view_for_a_moment() -> None:
+    # The items' 0.1 s of black screen and 0.3 s of clearing; in full light the goggles add nothing afterwards.
+    share = wl.glare_share(jnp.ones(6, bool), jnp.arange(6))
+    np.testing.assert_allclose(share, [0.0, 1.0, 1.0, 2 / 3, 1 / 3, 0.0], atol=1e-6)
+    assert np.asarray(wl.glare_share(jnp.zeros(6, bool), jnp.arange(6))).tolist() == [0.0] * 6
+    plain, just_on, worn = (_batch(lit_areas=(TARGET, SHOOTER)) for _ in range(3))
+    for batch in (just_on, worn):
+        _order(batch, "night_vision_order", 0)
+        _order(batch, "night_vision_gear", 0)
+    just_on.state["night_vision_worn"] = np.ones((64, 2), np.int32)
+    worn.state["night_vision_worn"] = np.full((64, 2), 100, np.int32)
+    assert _seen(just_on, 1) == 0
+    assert _seen(plain, 1) == _seen(worn, 1) > 0
 
 
 def test_a_lit_lamp_shows_its_user_in_the_dark() -> None:
