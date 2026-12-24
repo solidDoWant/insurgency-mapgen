@@ -553,7 +553,7 @@ def test_in_each_round_other_bots_go_on_guard_first() -> None:
         at = server_clock(bots.round_key) + 0.1
         assert first[-1] == [bool(idle_draw(jnp.int32(p), at) < 0.5) for p in DEFENDERS]
     # Each of the bots guards in some rounds and stands in others, and not all of them together.
-    assert ((0 < np.sum(first, axis=0)) & (np.sum(first, axis=0) < 40)).all()
+    assert ((np.sum(first, axis=0) > 0) & (np.sum(first, axis=0) < 40)).all()
     assert len({tuple(f) for f in first}) > 2
 
 
