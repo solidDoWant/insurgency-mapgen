@@ -584,7 +584,7 @@ class ExplosiveSettings:
             table["launch_origin"] = np.zeros((rounds, width, 3), dtype=np.float32)
             table["launch_armed"] = np.zeros((rounds, width), dtype=bool)
             table["launch_speed"] = np.zeros((rounds, width), dtype=np.float32)
-            table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float64)
+            table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
         return table
 
     def flight_values(self, played: RoundValues | None = None) -> tuple[float, ...]:

@@ -113,3 +113,16 @@ def test_the_commanders_of_a_second_level2_play_are_asked_too() -> None:
         jax.clear_caches()
     assert any(asked[0][0])
     assert asked[1] == asked[0]
+
+
+def test_a_first_tick_with_a_64_bit_state_of_the_host_plays_the_program_of_the_later_ticks() -> None:
+    batch = _batch()
+    batch.state["health"] = np.asarray(batch.state["health"], np.float64)
+    before = step_traces()
+    batch.step()
+    first = step_traces()
+    assert first > before
+    # The state now comes from the device, in 32 bits.
+    assert np.asarray(batch.state["health"]).dtype == np.float32
+    batch.step()
+    assert step_traces() == first
