@@ -24,6 +24,7 @@ from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import agent_tables
 from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
+from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import STANCES
@@ -158,8 +159,8 @@ def _start_as_in_the_game(
     env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[tuple[float, float], int]
 ) -> None:
     """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on a point as
-    many units ahead and to the left as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
-    full one."""
+    many units ahead and to the left as `looked_at` says (with how often), and have their gun in hand with
+    `magazine` rounds in it, a full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
     fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
@@ -425,6 +426,24 @@ def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick
     climb = np.asarray(out["view_climb"])
     assert climb[0] > ahead[0, 1]
     assert list(climb[1:]) == [0.0, 0.0]
+
+
+def test_a_stock_bot_turns_to_its_enemy_in_the_step_that_decides_it() -> None:
+    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=16, stock_defenders=True)
+    env = Level2Env(_line(600.0, 1.0), config, 5)
+    batch, hook = env.batch, env.batch.hooks[0]
+    assert isinstance(hook, Level0Hook)
+    bot, turned = int(np.flatnonzero(np.asarray(hook._players) == 1)[0]), np.zeros(16, bool)
+    for _ in range(30):
+        batch.step()
+        own = batch.hook_state[0]
+        motors = jax.tree_util.tree_unflatten(hook._tree, [np.asarray(own[name]) for name in hook._names])
+        # The orders of our own bots wait for a step in some rounds and not in the others.
+        assert 0 < motors["early"][:, bot].sum() < 16
+        aimed = np.asarray(own[f"aim_agent.{env.defend_team}"])[:, 0]
+        np.testing.assert_array_equal(motors["motor"].aim_id[:, bot], aimed)
+        turned |= aimed >= 0
+    assert turned.sum() > 8
 
 
 @pytest.mark.parametrize(("weapon", "fires"), [("weapon_rpk", True), ("weapon_mosin", False)])
