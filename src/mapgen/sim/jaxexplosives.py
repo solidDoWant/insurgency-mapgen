@@ -242,7 +242,8 @@ class ItemValues(NamedTuple):
 
 def _releases(kind: str) -> tuple[float, float]:
     """An attacker's seconds from the press to the release of a throw of `kind`, overhand and underhand."""
-    return {"fire": (MOLOTOV_RELEASE,) * 2, "c4": (CHARGE_RELEASE,) * 2}.get(kind, RELEASE)
+    own = {"fire": (MOLOTOV_RELEASE, MOLOTOV_RELEASE), "c4": (CHARGE_RELEASE, CHARGE_RELEASE)}
+    return own.get(kind, RELEASE)
 
 
 def pull_savings(kinds: Sequence[str], cookable: Sequence[bool]) -> np.ndarray[Any, Any]:

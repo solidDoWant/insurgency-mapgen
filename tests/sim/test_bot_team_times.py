@@ -32,8 +32,8 @@ READS = {r["name"]: r["expected"] for r in GOLDEN["static_reads"]}
 
 
 def test_the_bot_team_rates_are_the_ones_read_in_the_server_library() -> None:
-    assert guns.BOT_DRAW_RATE == READS["coop_bot.draw_speed"]
-    assert guns.BOT_PRIME_RATE == READS["coop_bot.grenade_prime_rate"]
+    read = (READS["coop_bot.draw_speed"], READS["coop_bot.grenade_prime_rate"])
+    assert read == (guns.BOT_DRAW_RATE, guns.BOT_PRIME_RATE)
 
 
 def test_the_times_the_bot_team_saves_come_from_each_items_own_pulls() -> None:
@@ -89,7 +89,9 @@ def test_spawn_throw_and_switch_draw_at_the_rate_of_the_side(agent: int) -> None
     doc = weapon_stats.load()
     rifle, pistol = (weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in (CARBINE, PISTOL))
     rate = SIDES[agent]
-    assert rifle.rack is not None and rifle.draw is not None and pistol.draw is not None
+    assert rifle.rack is not None
+    assert rifle.draw is not None
+    assert pistol.draw is not None
     out = _engagement({30: "throw", 60: "switch"}, 62, agent)
     assert float(out[0]["wait"]) == pytest.approx(rifle.rack / rate - TICK, abs=1e-4)
     # The hands are free a tick after the press, and the draw starts then.
