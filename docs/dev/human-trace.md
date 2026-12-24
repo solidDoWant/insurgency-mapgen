@@ -345,3 +345,20 @@ The groups are `human` and `bots` (the players of the traces, split by the `bot`
 Each figure has its sample count and a 95% band from 200 seeded bootstrap resamples of whole rounds. The same files give the same bytes. A trace that fails the reader is skipped and listed under `skipped`. The report holds no player id.
 
 `--jobs N` reads rounds with `N` worker processes (default 1). Rounds are merged in path order, so the report is the same bytes for any `N`. Each round is reduced and freed as it is read: the occupancy cells are added into one total per map and group, and only the per-round figures the bootstrap resamples (a few counts, a speed histogram of 61 bins and the life and kill-distance values) stay in memory.
+
+## Floor check
+
+For: the acceptance run of the simulator's maps, and whoever changes the map builder.
+
+A recorded foot height of a player on the ground is a measurement of the game's floor. `scripts/sim/floor-check.py` compares it with ours, for every stock map that has recordings:
+
+```
+python scripts/sim/floor-check.py MAPS RECORDINGS [RECORDINGS...] [--map NAME] [--corpus CORPUS] [--save DIR] [--compare DIR]
+```
+
+`MAPS` is a folder of exported maps and `RECORDINGS` a folder of version 2 traces. Run it on a machine that holds the traces (about 2 GB of memory). Only totals are printed. `--corpus` builds each mesh from the game's BSP with the code of the tree, to measure a change of the builder before the maps are built again; with `--save` before the change and `--compare` after it, the script says how many samples changed, how many of them got better or worse, and how many of them rest on no displacement.
+
+**What is measured** (`mapgen.sim.floorcheck`): samples of people and bots after `round_start`, not in the first second of a life, standing or crouched, with no vertical speed for a quarter second before and after. Left out: water, and a player on another player's head. One life counts a box of 8 x 8 x 4 units once. Our height is where a box of 32 by 32 comes to rest on the mesh when it is dropped from 40 units above the recorded feet: the highest floor surface inside its outline. "In our solid" means that a surface reaches from below that start to above it: our map has something solid where the player stood. "No floor" means none within 256 units.
+
+**How to read it.** The check row "flat brush floor" tests the method itself: its median and nearly all of its samples must be within a few hundredths of a unit. A map is as good as its "all" row; the two lists below the table name the places that are not. A new cause shows there first: a prop without collision (no floor, or ours low), a clip that is missing or wrong, a door or lift that was open or moved in the recording (in our solid).
+
