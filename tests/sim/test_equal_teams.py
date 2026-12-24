@@ -82,6 +82,11 @@ def _fight(monkeypatch: pytest.MonkeyPatch, defenders_health: float = 100.0) -> 
     health: Any = np.array(env.batch.state["health"])
     health[:, SIDE:] = defenders_health
     env.batch.state["health"] = health
+    # The attackers draw their guns in the freeze before a round, and the bot team when the round begins. Here every gun
+    # is in hand and racked, so neither side fires first.
+    guns = env.batch.hook_state[next(i for i, h in enumerate(env.batch.hooks) if isinstance(h, JaxEngagement))]
+    guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
+    guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
     # The bots start at random points of their spawn. Here each team stands in a row, 30 units apart, as the other one
     # does after a turn by 180 degrees.
     positions: Any = np.array(env.batch.positions)
