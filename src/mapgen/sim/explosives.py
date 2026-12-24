@@ -123,7 +123,7 @@ def explosive_facts(items: Mapping[str, Any] | None = None) -> dict[str, dict[st
     for definition, cells in document["explosives"].items():
         by_key = {key.lower(): cell for key, cell in cells.items() if isinstance(cell, Mapping)}
         result[definition] = {
-            name: Fact(float(by_key[key]["value"]), *str(by_key[key]["source"]).split(":", 1))
+            name: Fact(float(by_key[key]["value"]), *str(by_key[key]["source"]).partition(":")[::2])
             for name, key in FACT_KEYS.items()
             if key in by_key
         }

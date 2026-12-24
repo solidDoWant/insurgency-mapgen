@@ -27,43 +27,64 @@ from tests.sim.test_kit_table import RIFLEMAN, _table
 
 SMOKE_FUSE, BURN_SECONDS, C4_RADIUS = 6.0, 5.0, 600.0
 FLASH_DURATION, FLASH_REACH = 5.0, 800.0
-_SPEEDS: Final = " ".join(f'"{key}" "{speed:g}"' for key, speed in thrown.throw_speeds().items())
+
+
+def _text(name: str, block: Mapping[str, Any], depth: int = 0) -> str:
+    """The theater file's text of `block`: one key on a line."""
+    pad = "    " * depth
+    lines = [
+        _text(key, value, depth + 1) if isinstance(value, Mapping) else f'{pad}    "{key}" "{value}"'
+        for key, value in block.items()
+    ]
+    return "\n".join([f'{pad}"{name}"', pad + "{", *lines, pad + "}"])
+
+
 # The changed entries as a theater file holds them: three values of the server's theater, and an item of its own.
-THEATER: Final = f"""
-"theater"
-{{
-    "explosives"
-    {{
-        "grenade_m18" {{ "entity_class" "grenade_smoke" "FuseTime" "{SMOKE_FUSE}" }}
-        "grenade_molotov"
-        {{
-            "entity_class" "grenade_aoe" "DetonateDamage" "100" "DetonateDamageRadius" "240" "FuseTime" "0"
-            "ImpactDetonation" "1" "Cookable" "0" "AreaDamageTime" "{BURN_SECONDS}" "AreaDamageFrequency" "0.44"
-            "AreaDamageMinRadius" "240" "AreaDamageMaxRadius" "260" "AreaDamageGrowSpeed" "9"
-            "AreaDamageAmount" "18"
-        }}
-        "grenade_c4"
-        {{
-            "entity_class" "remote" "DetonateDamage" "380" "DetonateDamageRadius" "{C4_RADIUS}"
-            "DetonatePenetrationRadius" "240" "FuseTime" "0.5"
-        }}
-        "grenade_made_up"
-        {{
-            "entity_class" "grenade_flash" "DetonateDamage" "6" "DetonateDamageRadius" "{FLASH_REACH}"
-            "DetonateFlashDuration" "{FLASH_DURATION}" "FuseTime" "2"
-        }}
-    }}
-    "weapons"
-    {{
-        "weapon_made_up"
-        {{
-            "weapon_class" "grenade_flash" "weapon_type" "grenade" "weapon_slot" "explosive"
-            "import" "weapon_grenade_base"
-            "explosives" {{ "entity" "grenade_made_up" {_SPEEDS} }}
-        }}
-    }}
-}}
-"""
+THEATER: Final = _text(
+    "theater",
+    {
+        "explosives": {
+            "grenade_m18": {"entity_class": "grenade_smoke", "FuseTime": SMOKE_FUSE},
+            "grenade_molotov": {
+                "entity_class": "grenade_aoe",
+                "DetonateDamage": 100,
+                "DetonateDamageRadius": 240,
+                "FuseTime": 0,
+                "ImpactDetonation": 1,
+                "Cookable": 0,
+                "AreaDamageTime": BURN_SECONDS,
+                "AreaDamageFrequency": 0.44,
+                "AreaDamageMinRadius": 240,
+                "AreaDamageMaxRadius": 260,
+                "AreaDamageGrowSpeed": 9,
+                "AreaDamageAmount": 18,
+            },
+            "grenade_c4": {
+                "entity_class": "remote",
+                "DetonateDamage": 380,
+                "DetonateDamageRadius": C4_RADIUS,
+                "DetonatePenetrationRadius": 240,
+                "FuseTime": 0.5,
+            },
+            "grenade_made_up": {
+                "entity_class": "grenade_flash",
+                "DetonateDamage": 6,
+                "DetonateDamageRadius": FLASH_REACH,
+                "DetonateFlashDuration": FLASH_DURATION,
+                "FuseTime": 2,
+            },
+        },
+        "weapons": {
+            "weapon_made_up": {
+                "weapon_class": "grenade_flash",
+                "weapon_type": "grenade",
+                "weapon_slot": "explosive",
+                "import": "weapon_grenade_base",
+                "explosives": {"entity": "grenade_made_up", **thrown.throw_speeds()},
+            }
+        },
+    },
+)
 
 
 @pytest.fixture

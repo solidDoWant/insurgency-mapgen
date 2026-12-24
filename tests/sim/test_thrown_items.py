@@ -96,7 +96,7 @@ def test_every_thrown_item_of_the_server_can_be_played() -> None:
     [
         ("weapon_m18", {"ImpactDetonation": 1.0, "FuseTime": None}, "ImpactDetonation on a smoke"),
         ("weapon_m84", {"DetonateFlashDuration": None}, "no flash"),
-        ("weapon_molotov", {"AreaDamageTime": None}, "burning area"),
+        ("weapon_molotov", {"AreaDamageAmount": None}, "burning area"),
         ("weapon_molotov", {"Cookable": 1.0}, "Cookable"),
         ("weapon_c4_clicker", {"DetonateDamageRadius": None}, "no blast"),
     ],

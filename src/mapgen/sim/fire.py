@@ -116,7 +116,7 @@ def area_damage_facts() -> dict[str, dict[str, Fact]]:
     for definition, cells in theater_reads.load_items()["explosives"].items():
         by_key = {key.lower(): cell for key, cell in cells.items() if isinstance(cell, Mapping)}
         found = {
-            name: Fact(float(by_key[key]["value"]), *str(by_key[key]["source"]).split(":", 1))
+            name: Fact(float(by_key[key]["value"]), *str(by_key[key]["source"]).partition(":")[::2])
             for name, key in AREA_DAMAGE_KEYS.items()
             if key in by_key
         }
