@@ -450,12 +450,12 @@ def decode_orders(actions: Any, tables: AttackTables, obs: CommanderObs) -> Orde
     zone = rows_of(tables.zone, stage, -1)[:, None, :]
 
     def pick(table: Any, slot: Any) -> Any:
+        # A slot past the end of the row names no area: a row of maps joined is as long as the longest of any map.
+        width = table.shape[-1]
         picked = jnp.take_along_axis(
-            jnp.broadcast_to(table, (*slot.shape, table.shape[-1])),
-            jnp.clip(slot - 1, 0, table.shape[-1] - 1)[..., None],
-            axis=-1,
+            jnp.broadcast_to(table, (*slot.shape, width)), jnp.clip(slot - 1, 0, width - 1)[..., None], axis=-1
         )[..., 0]
-        return jnp.where(slot > 0, picked, -1).astype(jnp.int32)
+        return jnp.where((slot > 0) & (slot <= width), picked, -1).astype(jnp.int32)
 
     def area_of(slot: Any) -> Any:
         return pick(zone, slot)
