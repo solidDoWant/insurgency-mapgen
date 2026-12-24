@@ -1,0 +1,67 @@
+"""When the game's own bots reload, hold their fire and break off (`mapgen.sim.jaxstock`)."""
+
+import itertools
+from typing import Any
+
+import jax.numpy as jnp
+import pytest
+
+from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map
+
+
+@pytest.mark.parametrize(("stands", "runs_off"), [(1, False), (2, True)])
+def test_a_bot_with_little_left_and_no_enemy_in_sight_reloads_in_cover_or_retreats_first(
+    stands: int, runs_off: bool
+) -> None:
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}), nav=(stands, 3, 3))
+    # 4 of 30 rounds: more than the limit at which it leaves an attack. It knows of its enemy only by the shot at it, so
+    # it waits before it goes after them.
+    reloads = []
+    for step in range(30):
+        hurt = (60.0, 100.0, 100.0) if step else (100.0, 100.0, 100.0)
+        orders = bots.call(QUIET + step / 10, attacker=3, rounds=4.0, health=hurt, fires_at=1 if step < 2 else None)
+        reloads.append((bool(orders.reload[0]), bool(bots.state.runs_off[0]), int(orders.move_area[0])))
+        if reloads[-1][0]:
+            break
+    print(reloads, bots.mode, bots.state.chased, bots.state.chase_at, bots.state.foe, bots.state.known_at[0])
+    assert reloads[-1][0]
+    assert any(run for _, run, _ in reloads) == runs_off
+    # In its cover it reloads where it stands, without a step of its own.
+    assert runs_off or reloads[-1][2] == stands
+
+
+def test_a_suppressed_bot_drops_decisions_to_fire() -> None:
+    def presses(suppression: float) -> int:
+        bots = _Bots(_hold_map())
+        ends = []
+        for step in range(60):
+            bots.call(QUIET + step / 10, attacker=3, seen_by=(0,), suppression=suppression)
+            ends.append(float(bots.state.burst_end[0]))
+        return sum(now != before for before, now in itertools.pairwise(ends[20:]))
+
+    calm, pinned = presses(10.0), presses(95.0)
+    # At the normal difficulty it keeps 0.2 + (0.7 - 0.2) / 3 of them.
+    assert calm > 25
+    assert pinned < 0.6 * calm
+
+
+def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
+    bots = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1), suppress_for=5.0)
+    call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "suppresses": 480.0}
+    for step in range(16):
+        bots.call(QUIET + step / 10, seen_by=(0,), **call)
+    state = bots.state
+    bots.state = state._replace(named=state.named.at[2].set(3), named_until=state.named_until.at[2].set(QUIET + 20.0))
+    kinds, fires, until = [], [], []
+    for step in range(60):
+        orders = bots.call(QUIET + 1.6 + step / 10, **call)
+        kinds.append(int(orders.throw_kind[0]))
+        fires.append(not bool(jnp.isnan(orders.suppress_at[0, 0])))
+        until.append(float(bots.state.suppress_until[0]))
+        if kinds[-1] == FRAG:
+            # The throw takes 2.2 s: the fire that it pauses has to last longer than that.
+            bots.state = bots.state._replace(suppress_until=bots.state.suppress_until + 5.0)
+    throw = kinds.index(FRAG)
+    assert not any(fires[throw : throw + 22])
+    assert until[throw + 10] > QUIET + 1.6 + (throw + 10) / 10
+    assert any(fires[throw + 22 :])

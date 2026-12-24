@@ -6049,9 +6049,22 @@
       "note": "CINSBotBody::CheckBadViewTarget, called each body update and at the start of a reload, which skips the two waits. After 2 s below 5 units/s and 10 s after the last check it traces 76 units along the view; a view whose ray over 300 units would rise or fall more than 76 is not traced and counts as blocked. A blocked bot looks for 1 s, with priority 3, at the end of one of 16 traces of 1,000 units, 38 above its eye. The best length is never stored (0x745bab), so it is always the last direction, 337.5 degrees. The branch for a walking bot that looks backwards cannot reach its 1.5 s: the timer is stopped at the next call (0x746090)."
     },
     {
+      "name": "stock_bot.fire_drop",
+      "expected": {
+        "from": 15.0,
+        "low": [0.5, 0.3, 0.2],
+        "high": [1.6, 0.9, 0.7],
+        "factors": [0.75, 1.0, 1.25, 1.5]
+      },
+      "source": "server_library",
+      "key": "CINSNextBot::FireWeaponAtEnemy",
+      "note": "Above 0.15 of suppression a decision to fire stands with a chance between two ends by the difficulty (0x74b0ca to 0x74b294)."
+    },
+    {
       "name": "stock_bot.cover",
       "expected": {
         "low_rounds": 0.1,
+        "unseen_low_rounds": 0.15,
         "cover_for": 15.0,
         "search": 2000.0,
         "tries": 20,
@@ -7139,7 +7152,8 @@
         "bot_attack_aimtolerance_newthreat_time": 0.8,
         "ins_bot_arousal_suppression_falloff": -0.5,
         "ins_bot_arousal_combat_falloff": -0.25,
-        "ins_bot_arousal_default_falloff": 0.25
+        "ins_bot_arousal_default_falloff": 0.25,
+        "ins_bot_difficulty": 1.0
       },
       "source": "server_library",
       "key": "ConVar constructors",

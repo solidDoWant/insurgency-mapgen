@@ -518,10 +518,17 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         "grenade_flight": {"within": j.FLEE_WITHIN, "cover_for": j.COVER_FOR},
         "cover": {
             "low_rounds": j.LOW_ROUNDS,
+            "unseen_low_rounds": j.UNSEEN_LOW_ROUNDS,
             "cover_for": j.COVER_FOR,
             "search": j.COVER_SEARCH,
             "tries": j.COVER_TRIES,
             "listed": j.COVER_LISTED,
+        },
+        "fire_drop": {
+            "from": j.DROPS_FIRE_FROM,
+            "low": list(j.DROP_LOW),
+            "high": list(j.DROP_HIGH),
+            "factors": list(j.DROP_FACTORS),
         },
         "retreat_open": {
             "lasts": j.RETREAT_FOR,
