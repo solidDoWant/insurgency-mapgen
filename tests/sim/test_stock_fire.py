@@ -105,8 +105,9 @@ FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
     *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until", "runs_off"),
     *("fight", "fight_at", "post", "post_until"),
-    *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
+    *("seen_for", "known_at", "where", "last_seen", "known_since", "seen_at", "chase_at", "lost_who"),
     *("primary", "foe", "foe_at", "foe_line", "foe_seen", "chased", "ask_at", "turn_until", "attack_at", "view_since"),
+    *("where_at", "walk_to", "walk_rank", "walk_leg"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
@@ -540,6 +541,9 @@ def test_a_stock_bot_fires_at_the_place_where_it_lost_its_enemy(
         batch.state["positions"] = np.tile(
             np.array([[600.0, 0.0 if tick < 25 else BESIDE, 0.0], [0.0, 0.0, 0.0]], np.float32), (8, 1, 1)
         )
+        # The attacker does not shoot: a shot or a hit is news, which gives the bot the place behind the corner.
+        guns = batch.hook_state[engagement]
+        guns["gun_clip"] = jnp.asarray(guns["gun_clip"]).at[:, 0].set(0)
         batch.step()
         if tick >= 27:
             fired = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]

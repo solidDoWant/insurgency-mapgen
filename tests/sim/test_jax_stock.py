@@ -82,11 +82,11 @@ from mapgen.sim.jaxstock import (
     STILL_SPEED,
     STOCK_CVARS,
     STOCK_SETTINGS,
-    VOICE_SECONDS,
     SettingsChoice,
     StockParams,
     StockSettings,
     StockState,
+    _menace,
     aim_error,
     aim_offset,
     attack_stance,
@@ -169,6 +169,33 @@ def _hold_map(
 _defend = jax.jit(lambda tables, *call: stock_defenders(tables)(*call))
 
 
+def _with_second(obs: TeamObservations, area: int, seen_by: tuple[int, ...]) -> TeamObservations:
+    """The same with a second attacker, agent 4, in this area."""
+    facts = obs.stock
+    assert facts is not None
+    own = ("health", "lit_time", "lit_user", "flashed", "kit_class", "halt", "view", "aim_punch", "path_left", "leaps")
+    pairs = ("agent_ahead", "agent_open")
+    wide = {
+        name: jnp.concatenate([value, value[:, :1]], axis=1) if name in pairs else jnp.concatenate([value, value[:1]])
+        for name, value in facts._asdict().items()
+        if value is not None and name not in (*own, "view_walled", "sees_teammate", "danger_seen", "danger_away")
+    }
+    positions = jnp.concatenate([obs.positions, jnp.asarray([[CENTRES[area], 0.0, 0.0]], jnp.float32)])
+    wide |= {
+        "agent_area": wide["agent_area"].at[4].set(area),
+        "agent_eyes": positions + jnp.asarray([0.0, 0.0, 64.0]),
+        "danger_seen": jnp.zeros((3, 10), jnp.bool_),
+        "danger_away": jnp.full((3, 10), jnp.inf),
+    }
+    sees = jnp.asarray([[p in seen_by] for p in range(3)])
+    return obs._replace(
+        stock=facts._replace(**wide),
+        positions=positions,
+        enemies=jnp.concatenate([obs.enemies, sees], axis=1),
+        squared_distance=agent_squared_distances(positions)[jnp.asarray(DEFENDERS)],
+    )
+
+
 class _Bots:
     """The three stock defenders of one round, called one decision at a time. Each stands in the area of `nav`, the
     attacker (one, far away unless placed) where `attacker` says, and nothing happens unless a call says so."""
@@ -176,7 +203,7 @@ class _Bots:
     def __init__(
         self, sim: SimMap, seed: int = 0, nav: tuple[int, ...] = (2, 3, 4), throw: Any = None, **params: float
     ) -> None:
-        self.fn = functools.partial(_defend, stock_tables(sim, throw))
+        self.fn: Any = functools.partial(_defend, stock_tables(sim, throw))
         self.params = stock_params("default", **params)
         self.state: StockState = stock_state(3, 4)
         self.key = jax.random.key(seed)
@@ -245,6 +272,7 @@ class _Bots:
         leaps: bool = False,
         walled: bool | None = None,
         spawns: int = 0,
+        second: tuple[int, tuple[int, ...]] | None = None,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -325,6 +353,8 @@ class _Bots:
                 magazine_size=jnp.full(3, 30, jnp.int32),
                 reloading=jnp.full(3, reloading),
             )
+        if second is not None:
+            obs = _with_second(obs, *second)
         orders, self.state = self.fn(obs, self.state, self.params, jax.random.fold_in(self.key, round(time * 10)))
         return orders
 
@@ -362,7 +392,7 @@ QUIET = _slot(guards=False)
 
 
 def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
-    defaults = {STOCK_CVARS[n]: pair[0] for n, pair in STOCK_SETTINGS.items() if n != "share_unseen"}
+    defaults = {STOCK_CVARS[n]: pair[0] for n, pair in STOCK_SETTINGS.items()}
     assert defaults == READS["settings"]
     j = jaxstock
     played = {
@@ -403,11 +433,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "combat_for": j.COMBAT_FOR,
         },
         "sharing": {
-            "unseen_share": STOCK_SETTINGS["share_unseen"][0] / STOCK_SETTINGS["share_seen"][0],
             "forget": FORGET,
-            "call_every": j.CALL_EVERY,
-            "call_seen": j.CALL_SEEN,
-            "call_waits": j.CALL_WAITS,
         },
         "retake": {"hunt_from": list(HUNT_FROM), "spot_wait": list(j.SPOT_WAIT)},
         "arousal": {
@@ -651,7 +677,7 @@ def test_a_sharpshooter_leaves_a_contested_point_at_one_in_8_seconds_in_a_fifth_
     assert share == pytest.approx(1.0 - np.exp(-7.5 / 8.0), abs=0.2)
 
 
-def test_a_bot_fights_who_it_sees_and_goes_after_them_5_seconds_after_it_lost_them() -> None:
+def test_a_bot_fights_who_it_sees_and_goes_after_them_when_its_attack_is_over() -> None:
     # A bot turns to an enemy once it has recognised them, here at once.
     bots = _Bots(_hold_map(), recognise=0.0)
     bots.begins(QUIET, attacker=5, seen_by=(0,))
@@ -661,13 +687,29 @@ def test_a_bot_fights_who_it_sees_and_goes_after_them_5_seconds_after_it_lost_th
     orders = bots.call(last, attacker=5, seen_by=(0,))
     # It advances: the attacker is beyond the desired range of its gun.
     assert (int(orders.aim_agent[0]), int(orders.move_area[0])) == (ATTACKER, 5)
-    # The attacker walks on unseen: the bot knows the area it saw last, not the new one.
-    assert int(bots.call(last + CHASE_AFTER - 0.1, attacker=3).move_area[0]) == 2
-    assert int(bots.call(last + CHASE_AFTER, attacker=3).move_area[0]) == 5
-    # There it finds nobody and forgets them.
+    # The attacker walks on unseen: the bot knows the area it saw last, not the new one. Its attack goes on for half a
+    # second, and the fight asks a few thinks after that.
+    chased = [bots.call(last + step / 10, attacker=3) and int(bots.state.chased[0]) for step in range(1, 11)]
+    assert chased.index(ATTACKER) in range(4, 8)
+    assert int(bots.call(last + 1.1, attacker=3).move_area[0]) == 5
+    # There it finds nobody. It forgets them 5 s after it last saw them.
     bots.nav[0] = 5
-    bots.call(last + CHASE_AFTER + 0.1, attacker=3)
+    bots.call(last + CHASE_AFTER - 0.1, attacker=3)
+    assert bots.mode[0] == COMBAT
+    bots.call(last + CHASE_AFTER, attacker=3)
     assert bots.mode[0] != COMBAT
+
+
+def test_a_bot_waits_5_seconds_before_it_goes_after_an_enemy_it_never_saw() -> None:
+    # It has heard of the attacker for longer than a second when it recognises them, and there is no line to them.
+    bots = _Bots(_hold_map(), recognise=2.0)
+    chased = []
+    for step in range(90):
+        bots.state = bots.state._replace(known_at=bots.state.known_at.at[0, ATTACKER].set(QUIET + step / 10))
+        bots.state = bots.state._replace(where=bots.state.where.at[0, ATTACKER].set(5))
+        bots.call(QUIET + step / 10, attacker=5)
+        chased.append(int(bots.state.chased[0]))
+    assert chased.index(ATTACKER) in range(64, 78)
 
 
 def test_a_flash_stops_a_bot_and_it_aims_anew_afterwards() -> None:
@@ -681,9 +723,11 @@ def test_a_flash_stops_a_bot_and_it_aims_anew_afterwards() -> None:
         if orders.fire[0] and orders.fire[1]:
             break
     assert bool(orders.fire[0])
-    task = bots.mode[0]
+    # It advances on its enemy, and nothing ends that walk while the flash stops it.
+    task, walk_to = bots.mode[0], int(bots.state.walk_to[0])
+    assert walk_to == 5
     stopped = bots.call(t, attacker=5, seen_by=(0, 1), flashed=(0,), empty=True)
-    assert (bool(stopped.fire[0]), int(stopped.aim_agent[0]), int(stopped.move_area[0])) == (False, -1, bots.nav[0])
+    assert (bool(stopped.fire[0]), int(stopped.aim_agent[0]), int(stopped.move_area[0])) == (False, -1, walk_to)
     assert stopped.reload[:2].tolist() == [False, True], "both guns are empty"
     assert int(stopped.aim_agent[1]) == ATTACKER, "the other bot fights on"
     assert bots.mode[0] == task
@@ -747,24 +791,29 @@ def test_what_keeps_a_bot_from_firing_at_a_lost_enemys_place() -> None:
     # A rifle with controlled fire, an enemy seen for less than the setting's second, and a place in hip-fire range.
     assert not any(_suppresses(_Bots(_hold_map()), 1.5, np.nan))
     assert not any(_suppresses(_Bots(_hold_map()), 0.5, 480.0))
-    assert not any(_suppresses(_Bots(_hold_map()), 1.5, 1500.0))
-    # Our servers' 5 s leave time for it after the 3 s in which that range counts.
-    server = _suppresses(_Bots(_hold_map(), suppress_for=5.0), 1.5, 1500.0)
-    assert 28 <= server.index(True) <= 31
-    # With less than a fifth of the magazine left it begins after the setting's time too, but not with more.
-    assert _suppresses(_Bots(_hold_map()), 1.5, 1500.0, rounds=5.0).index(True) in range(28, 32)
-    assert not any(_suppresses(_Bots(_hold_map()), 1.5, 1500.0, rounds=7.0))
+    # The enemy themself is meant with that range, at area 5, and not the place at 1,000 units.
+    assert any(_suppresses(_Bots(_hold_map()), 1.5, REACH - 1010.0))
+    near = REACH + 1000.0
+    assert not any(_suppresses(_Bots(_hold_map()), 1.5, near))
+    # Such a bot goes after its enemy, so our servers' 5 s do not bring the fire once the range counts no more.
+    assert not any(_suppresses(_Bots(_hold_map(), suppress_for=5.0), 1.5, near))
+    # Where it knew them it asks again. With less than a fifth of the magazine left it begins after the setting's time
+    # too, but not with more.
+    assert _suppresses(_Bots(_hold_map(), nav=(3, 3, 4)), 1.5, near, rounds=5.0).index(True) in range(28, 34)
+    assert not any(_suppresses(_Bots(_hold_map(), nav=(3, 3, 4)), 1.5, near, rounds=7.0))
 
 
-def test_a_bot_that_fires_at_a_place_stands_still_and_stops_a_second_after_an_enemy_shows_up() -> None:
+def test_a_bot_that_fires_at_a_place_goes_on_with_its_walk_and_stops_a_second_after_an_enemy_shows_up() -> None:
     bots = _Bots(_hold_map())
     for step in range(16):
         bots.call(QUIET + step / 10, attacker=3, seen_by=(0,), suppresses=480.0)
-    # Its attack goes on for half a second after the loss.
+    # Its attack goes on for half a second after the loss, and advances on them.
     for step in range(16, 23):
         orders = bots.call(QUIET + step / 10, attacker=5, suppresses=480.0)
+        if step == 19:
+            assert (int(orders.move_area[0]), bool(jnp.isnan(orders.suppress_at[0, 0]))) == (walk := 3, True)
     np.testing.assert_allclose(orders.suppress_at[0], (CENTRES[3], 0.0, 0.0))
-    assert (int(orders.move_area[0]), int(orders.aim_agent[0]), bool(orders.fire[0])) == (2, -1, False)
+    assert (int(orders.move_area[0]), int(orders.aim_agent[0]), bool(orders.fire[0])) == (walk, -1, False)
     # The aim swings by at most 37 units to the side and 21 up.
     assert (np.abs(np.tan(np.radians(orders.aim_error[0])) * 1000.0) <= (37.0, 21.0)).all()
     shown = [
@@ -772,6 +821,82 @@ def test_a_bot_that_fires_at_a_place_stands_still_and_stops_a_second_after_an_en
         for step in range(12)
     ]
     assert [bool(jnp.isnan(x)) for x in shown] == [False] * 11 + [True]
+
+
+def test_a_bot_fires_at_the_place_of_the_enemy_of_its_fight_while_another_one_shows_up() -> None:
+    bots = _Bots(_hold_map(), suppress_for=5.0)
+    bots.state = stock_state(3, 5)
+    for step in range(16):
+        bots.call(QUIET + step / 10, attacker=3, seen_by=(0,), suppresses=480.0, second=(5, ()))
+    # The first one goes out of view for good, the second one comes into view 0.4 s later, farther away.
+    places = []
+    for step in range(16, 32):
+        shows = (0,) if step >= 19 else ()
+        orders = bots.call(QUIET + step / 10, attacker=6, suppresses=480.0, second=(5, shows))
+        places.append(float(orders.suppress_at[0, 0]))
+        assert int(orders.aim_agent[0]) != 4 or np.isnan(places[-1])
+    fires = [not np.isnan(x) for x in places]
+    begins = fires.index(True)
+    assert begins in range(4, 8), "it doesn't wait until nobody is in view"
+    assert places[begins] == CENTRES[3], "the place where it lost the first one"
+    # The second one is in view for over a second then.
+    assert fires.index(False, begins) in range(13, 16)
+
+
+def test_the_eyes_choose_the_worst_enemy_and_not_the_nearest_in_view() -> None:
+    def scores(**facts: Any) -> list[float]:
+        seen = {}
+        bots = _Bots(_hold_map())
+        bots.fn = lambda obs, *_: (seen.setdefault("obs", obs), bots.state)
+        bots.call(QUIET, attacker=2, second=(4, (0,)))
+        obs = seen["obs"]
+        obs = obs._replace(stock=obs.stock._replace(**facts))
+        return [float(x) for x in _menace(obs, obs.stock, obs.enemies)[0][0, jnp.asarray([ATTACKER, 4])]]
+
+    away = jnp.zeros(5, jnp.float32)  # everybody faces along the x axis, away from the bot at its low end
+    # The bot stands at 1,000: one is there, out of sight, the other is 2,000 away and in view. Points for the distance
+    # to them, for its share of the range between 1,200 and 4,800, for the danger with the share for an open line.
+    unseen, seen = scores(agent_body=away)
+    assert unseen == pytest.approx(100.0 + 5.0 * (1.0 - 1200.0 / 3600.0) + 2.0)
+    assert seen == pytest.approx(5.0 * (1.0 - 800.0 / 3600.0) + 2.0 * (1.0 + 1.25))
+    # One that faces the bot and fired just now: the danger ends at 10.
+    fired = jnp.asarray([-np.inf] * 4 + [QUIET - 0.5], jnp.float32)
+    _, fires = scores(agent_body=away.at[4].set(np.pi), shot_time=fired)
+    assert fires == pytest.approx(5.0 * (1.0 - 800.0 / 3600.0) + 1.0 + 9.0 * (1.0 + 2.0 + 1.25))
+
+
+@pytest.mark.parametrize(
+    ("away", "old_fires", "new_fires", "line", "since", "exchanges"),
+    [
+        (1000.0, False, False, True, 1.0, False),
+        (1600.0, False, False, True, 1.0, True),  # too far
+        (1600.0, True, False, True, 1.0, False),  # but it fires at the bot
+        (1600.0, True, True, True, 1.0, False),
+        (1000.0, False, True, True, 1.0, True),  # the new one fires at the bot
+        (1000.0, True, True, True, 1.0, False),
+        (1000.0, True, False, False, 1.0, True),  # no line to the old one
+        (1000.0, True, False, True, 5.1, True),  # its last look is old
+    ],
+)
+def test_a_fight_exchanges_its_enemy_as_the_game_does(  # noqa: PLR0917 - one line of the table
+    away: float, old_fires: bool, new_fires: bool, line: bool, since: float, exchanges: bool
+) -> None:
+    obs: Any = SimpleNamespace(time=100.0, squared_distance=jnp.asarray([[away**2, 500.0**2]]))
+    state = stock_state(1, 2)._replace(foe_line=jnp.asarray([line]), foe_at=jnp.asarray([100.0 - since]))
+    fires = jnp.asarray([[old_fires, new_fires]])
+    found = jaxstock._exchanges(obs, state, fires, jnp.asarray([0]), jnp.asarray([1]))
+    assert bool(found[0]) == exchanges
+
+
+def test_the_fight_stays_with_a_near_enemy_it_lost_while_another_one_is_in_view() -> None:
+    bots = _Bots(_hold_map())
+    bots.state = stock_state(3, 5)
+    for step in range(16):
+        bots.call(QUIET + step / 10, attacker=3, seen_by=(0,), second=(5, ()))
+    # Both stay where they are, 1,000 and 3,000 units away. Only the far one is in view from here on.
+    for step in range(16, 45):
+        bots.call(QUIET + step / 10, attacker=3, second=(5, (0,)))
+        assert (int(bots.state.primary[0]), int(bots.state.foe[0])) == (ATTACKER, ATTACKER)
 
 
 def test_a_run_from_a_grenade_comes_before_the_fire_at_a_lost_enemys_place() -> None:
@@ -806,9 +931,12 @@ def test_a_run_from_a_grenade_comes_before_a_fight_with_the_knife() -> None:
 
 def test_a_throw_comes_before_the_fire_at_a_lost_enemys_place() -> None:
     bots = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1), suppress_for=5.0)
-    call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "suppresses": 1500.0}
+    call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "suppresses": 480.0}
     for step in range(16):
         bots.call(QUIET + step / 10, seen_by=(0,), **call)
+    # The third one named the place: a fight that fires or goes after its enemy names none itself.
+    state = bots.state
+    bots.state = state._replace(named=state.named.at[2].set(3), named_until=state.named_until.at[2].set(QUIET + 20.0))
     kinds, fires = [], []
     for step in range(60):
         orders = bots.call(QUIET + 1.6 + step / 10, **call)
@@ -818,7 +946,7 @@ def test_a_throw_comes_before_the_fire_at_a_lost_enemys_place() -> None:
     # From the decision in which it throws until the grenade has left its hand.
     assert not any(fires[throw : throw + 22])
     without = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1), suppress_for=5.0)
-    assert any(_suppresses(without, 1.5, 1500.0)[throw : throw + 22])
+    assert any(_suppresses(without, 1.5, 480.0)[throw : throw + 22])
 
 
 def test_the_stock_bots_play_at_the_normal_difficulty_everywhere() -> None:
@@ -1057,14 +1185,34 @@ def test_a_bot_walks_up_to_a_charge_that_it_saw_from_afar() -> None:
     assert _runs((True, 1.5), (False, 0.5), (True, 0.5))[-1] == 1
 
 
+def _without_a_walk(bots: _Bots) -> None:
+    bots.state = bots.state._replace(walk_to=jnp.full(3, -1, jnp.int32))
+
+
 def _excited(bots: _Bots, level: float) -> None:
     bots.state = bots.state._replace(arousal=jnp.full(3, level, jnp.float32))
+
+
+@pytest.mark.parametrize(("level", "goes"), [(7.9, 5), (8.0, 1)])
+def test_a_walk_to_a_place_outlives_an_advance_but_not_a_retreat(level: float, goes: int) -> None:
+    # An advance asks for its walk with a lower rank and ends no other, a retreat ends them all as it begins.
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET)
+    bots.state = bots.state._replace(
+        walk_to=jnp.full(3, 5, jnp.int32), walk_rank=jnp.full(3, jaxstock.WALK_LOOK, jnp.int8)
+    )
+    _excited(bots, level)
+    calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(20)]
+    assert int(calls[0].move_area[0]) == 5
+    assert [int(c.move_area[0]) for c in calls[5:]] == [goes] * 15
+    assert bool(bots.state.attacks[0]) == (goes == 5)
 
 
 @pytest.mark.parametrize(("level", "goes"), [(7.9, 4), (8.0, 1)])
 def test_a_bot_that_is_too_aroused_to_attack_goes_to_cover_and_fires_on_the_way(level: float, goes: int) -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
     bots.call(QUIET)
+    _without_a_walk(bots)
     _excited(bots, level)
     calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(55)]
     # In the first calls it recognises them and thinks.
@@ -1264,7 +1412,8 @@ def test_a_scared_bot_that_can_go_nowhere_stands_and_fires_no_round() -> None:
     _excited(bots, 10.0)
     calls = [bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,)) for i in range(50)]
     assert bool(bots.state.scared[0])
-    assert {int(c.move_area[0]) for c in calls} == {2}
+    # The retreat ends the walk it was on.
+    assert {int(c.move_area[0]) for c in calls[10:]} == {2}
     assert not any(bool(c.fire[0]) for c in calls)
 
 
@@ -1293,6 +1442,12 @@ def test_a_bot_reloads_where_it_is_without_cover_or_after_15_seconds_on_the_way(
 FRAGS = (1, 0, 0, 0)
 
 
+def _late(sim: SimMap, nav: tuple[int, ...] = (2, 1, 1), throw: Any = None) -> _Bots:
+    """Bots that begin a fight some 2 s after they saw an enemy for a moment. There is no line to them by then, so the
+    fight waits before it goes after them, and names their place for a grenade."""
+    return _Bots(sim, nav=nav, throw=throw, recognise=2.0)
+
+
 @pytest.mark.parametrize(
     ("nav", "attacker", "bot"),
     [
@@ -1307,7 +1462,7 @@ FRAGS = (1, 0, 0, 0)
 def test_a_bot_throws_a_grenade_where_its_team_lost_an_enemy(
     nav: tuple[int, ...], attacker: int, bot: int | None
 ) -> None:
-    bots = _Bots(_hold_map(zone=(6,)), nav=nav)
+    bots = _late(_hold_map(zone=(6,)), nav)
     bots.call(QUIET, attacker=attacker, seen_by=(0,), grenades=FRAGS)
     thrown = _throws(bots, QUIET, 4.9, attacker=attacker, grenades=FRAGS)
     assert [t[1:] for t in thrown] == ([] if bot is None else [(bot, FRAG, attacker)])
@@ -1321,7 +1476,7 @@ def test_a_bot_from_which_no_throw_lands_leaves_the_place_to_another() -> None:
     lands = np.ones((len(row), len(row)), np.bool_)
     lands[row[2], row[3]] = False
     for nav, throwers in (((2, 1, 1), []), ((2, 2, 4), [2])):
-        bots = _Bots(sim, nav=nav, throw=np.packbits(lands, axis=1))
+        bots = _late(sim, nav, np.packbits(lands, axis=1))
         bots.call(QUIET, attacker=3, seen_by=(0,), grenades=FRAGS)
         thrown = _throws(bots, QUIET, 4.9, attacker=3, grenades=FRAGS)
         assert [(t[1], t[3]) for t in thrown] == [(bot, 3) for bot in throwers]
@@ -1331,7 +1486,7 @@ def test_a_bot_from_which_no_throw_lands_leaves_the_place_to_another() -> None:
 
 
 def test_a_bot_that_throws_stands_still_and_holds_its_fire_and_no_other_bot_throws_at_that_place() -> None:
-    bots = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1))
+    bots = _late(_hold_map(zone=(6,)))
     bots.call(QUIET, attacker=3, seen_by=(0,), grenades=(5, 0, 0, 0))
     start = _throws(bots, QUIET, 4.0, attacker=3, grenades=(5, 0, 0, 0))[0][0]
     after = [bots.call(QUIET + start + t, attacker=3, seen_by=(0,), grenades=(5, 0, 0, 0)) for t in (1.0, 2.0)]
@@ -1340,21 +1495,33 @@ def test_a_bot_that_throws_stands_still_and_holds_its_fire_and_no_other_bot_thro
     assert _throws(bots, QUIET + start + 2.0, 5.0, attacker=3, grenades=(5, 0, 0, 0)) == []
 
 
-def test_a_bot_that_throws_or_reloads_without_cover_stops_where_it_stands() -> None:
-    bots = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1))
+def test_a_bot_that_throws_goes_on_with_its_walk_and_one_that_reloads_without_cover_stops_where_it_stands() -> None:
+    bots = _late(_hold_map(zone=(6,)))
     call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "halt": -1}
     bots.call(QUIET, **call, seen_by=(0,))
+    walk = 5
+    bots.state = bots.state._replace(
+        walk_to=jnp.full(3, walk, jnp.int32), walk_rank=jnp.full(3, jaxstock.WALK_LOOK, jnp.int8)
+    )
     start = _throws(bots, QUIET, 4.0, **call)[0][0]
+    assert int(bots.state.walk_to[0]) == walk
+    assert int(bots.call(QUIET + start + 1.0, **call).move_area[0]) == walk
     # With an area as its goal a walking bot would go on to the middle of that area.
-    assert int(bots.call(QUIET + start + 1.0, **call).move_area[0]) == -1
-    assert int(bots.call(QUIET + start + 2.5, **call).move_area[0]) != -1
     orders = _Bots(_hold_map(zone=(5,))).call(QUIET, attacker=4, seen_by=(0,), rounds=2.0, halt=-1)
     assert (int(orders.move_area[0]), bool(orders.reload[0])) == (-1, True)
 
 
+def test_a_bot_that_a_flash_stops_goes_on_with_its_walk_and_stands_without_one() -> None:
+    walks = _Bots(_hold_map(zone=(5,)))
+    walks.call(QUIET, halt=-1)
+    for walk_to, goes in ((4, 4), (-1, -1)):
+        walks.state = walks.state._replace(walk_to=jnp.full(3, walk_to, jnp.int32))
+        assert int(walks.call(QUIET + 0.1, flashed=(0,), halt=-1).move_area[0]) == goes
+
+
 @pytest.mark.parametrize(("rounds", "throwers"), [(30.0, [0]), (2.0, [])])
 def test_a_bot_that_left_the_fight_to_reload_begins_no_throw(rounds: float, throwers: list[int]) -> None:
-    bots = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1))
+    bots = _late(_hold_map(zone=(6,)))
     bots.call(QUIET, attacker=3, seen_by=(0,), grenades=FRAGS, rounds=rounds)
     thrown = _throws(bots, QUIET, 4.9, attacker=3, grenades=FRAGS, rounds=rounds)
     assert [t[1] for t in thrown] == throwers
@@ -1395,59 +1562,16 @@ def test_a_bot_forgets_an_enemy_after_30_seconds_without_news() -> None:
     assert float(bots.state.seen_for[0, ATTACKER]) == 0.0
 
 
-@pytest.mark.parametrize(("mates", "told"), [(True, [True, True]), (False, [True, False])])
-def test_a_callout_reaches_the_teammates_in_range_when_the_line_ends(mates: bool, told: list[bool]) -> None:
-    # Bots 2 and 3 are 1,000 and 2,000 units from the speaker: 1,300 for one it does not see, 2,000 for one it does.
-    bots = _Bots(_hold_map())
-    bots.call(QUIET, attacker=5, seen_by=(0,), mates=mates)
-    bots.call(QUIET + VOICE_SECONDS - 0.1, attacker=5, seen_by=(0,), mates=mates)
-    assert np.isneginf(np.asarray(bots.state.known_at[1:, ATTACKER])).all()
-    bots.call(QUIET + VOICE_SECONDS, attacker=5, seen_by=(0,), mates=mates)
-    assert (~np.isneginf(np.asarray(bots.state.known_at[1:, ATTACKER]))).tolist() == told
-
-
-def test_our_servers_callout_range_is_shorter() -> None:
-    bots = _Bots(_hold_map(), share_seen=1500.0, share_unseen=975.0)
-    bots.call(QUIET, attacker=5, seen_by=(0,))
-    bots.call(QUIET + VOICE_SECONDS, attacker=5, seen_by=(0,))
-    assert np.isneginf(np.asarray(bots.state.known_at[1:, ATTACKER])).all()
+def test_no_bot_learns_of_an_enemy_from_a_teammate_that_sees_them() -> None:
+    # Bots 2 and 3 are 1,000 and 2,000 units from the one that sees the enemy, and it sees both.
+    bots = _Bots(_hold_map(hidden=(2, 5)))
+    for step in range(120):
+        bots.call(QUIET + step / 10, attacker=5, seen_by=(0,), mates=True)
+    assert np.isfinite(np.asarray(bots.state.known_at[:, ATTACKER])).tolist() == [True, False, False]
 
 
 def _knows(bots: _Bots, p: int = 0) -> bool:
     return bool(np.isfinite(np.asarray(bots.state.known_at[p, ATTACKER])))
-
-
-def test_a_bot_calls_an_enemy_out_again_once_it_saw_nobody_for_five_seconds() -> None:
-    bots = _Bots(_hold_map(hidden=(2, 5)))
-    ends = []
-    for i in range(200):
-        # It sees the enemy for 1 s at 0, 4 and 12 s, and it knows them all the time.
-        t = i / 10
-        sees = any(at <= t < at + 1.0 for at in (0.0, 4.0, 12.0))
-        bots.call(QUIET + t, attacker=5, seen_by=(0,) if sees else ())
-        if np.isfinite(float(bots.state.say_at[0])):
-            ends.append(round(float(bots.state.say_at[0]) - QUIET, 1))
-    assert _knows(bots)
-    first, *others = sorted(set(ends))
-    assert first == pytest.approx(VOICE_SECONDS)
-    # It counts every 1.5 s, so the second line begins up to that much later.
-    assert len(others) == 1
-    assert 12.0 + VOICE_SECONDS <= others[0] <= 12.0 + VOICE_SECONDS + jaxstock.CALL_EVERY
-
-
-def test_one_bot_of_a_team_speaks_at_a_time_and_nobody_repeats_its_line() -> None:
-    bots = _Bots(_hold_map())
-    bots.call(QUIET, attacker=5, seen_by=(0, 1, 2))
-    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [True, False, False]
-    assert np.isinf(np.asarray(bots.state.say_since)).all()
-    # One that has another enemy to name waits for the end of the line.
-    bots.state = bots.state._replace(
-        say_since=jnp.asarray([jnp.inf, QUIET, jnp.inf]), say_who=jnp.asarray([ATTACKER, 2, 0], jnp.int32)
-    )
-    bots.call(QUIET + 1.0, attacker=5)
-    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [True, False, False]
-    bots.call(QUIET + VOICE_SECONDS, attacker=5)
-    assert np.isfinite(np.asarray(bots.state.say_at)).tolist() == [False, True, False]
 
 
 @pytest.mark.parametrize(("knew", "fires", "news"), [(True, False, True), (False, False, False), (True, True, False)])
@@ -1479,14 +1603,6 @@ def test_a_hit_is_news_from_any_distance() -> None:
     bots.call(QUIET + 0.1, attacker=4, fires_at=1, gun=0.0, health=(60.0, 100.0, 100.0))
     assert CENTRES[4] - CENTRES[2] > jaxstock.HIT_RANGE
     assert _knows(bots)
-
-
-def test_a_callout_dies_with_its_speaker() -> None:
-    bots = _Bots(_hold_map())
-    bots.call(QUIET, attacker=5, seen_by=(0,))
-    bots.call(QUIET + 1.0, attacker=5, alive=(False, True, True))
-    bots.call(QUIET + VOICE_SECONDS, attacker=5, alive=(False, True, True))
-    assert np.isneginf(np.asarray(bots.state.known_at[1:, ATTACKER])).all()
 
 
 def _lured(**shot: Any) -> float:

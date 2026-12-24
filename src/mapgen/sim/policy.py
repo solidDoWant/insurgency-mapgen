@@ -735,7 +735,9 @@ class StockFacts(NamedTuple):
     gun_range: Any  # A: units within which a bot hears its gun without a silencer
     gun_silenced: Any  # A
     agent_ahead: Any  # P x A: whether the agent stands in the player's view cone
-    agent_open: Any  # P x A: whether the player's nav area sees the agent's
+    # P x A: whether the player would see the agent if it looked there (`CINSBotVision::IsAbleToSee` without the test of
+    # the field of view), so no wall, smoke or plant is between.
+    agent_open: Any
     sees_teammate: Any  # P x P: the player (row) sees the teammate
     agent_light: Any  # A: the light of the nav area each agent is in, as the nav file gives it, 0 to 1
     agent_stance: Any  # A: the stance each agent is hit in, an index into `STANCES`

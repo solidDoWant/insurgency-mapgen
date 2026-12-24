@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import sight, weaponlights
+from mapgen.sim import jaxbatch, sight, weaponlights
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
@@ -43,7 +43,7 @@ def _batch(
     sim_map = replace(
         base, areas=(replace(base.areas[0], light=300.0), *(replace(a, light=light) for a in base.areas[1:]))
     )
-    init = lambda players: jnp.zeros((agents, 3), jnp.float32)  # noqa: E731
+    init = lambda players, *_: jnp.zeros((agents, 3), jnp.float32)  # noqa: E731
     teams = {t: JaxTeam(_record, init, jnp.float32(0)) for t in (ATTACK, DEFEND)}
     return JaxBatch(
         sim_map,
@@ -143,6 +143,31 @@ def test_our_bots_see_into_smoke_by_depth_and_a_stock_bot_never_does() -> None:
     assert seen(10.0, stock=True) == seen(300.0, stock=True) == 0.0
     # Beside the cloud everybody sees.
     assert seen(-5.0, stock=True) == seen(-5.0) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("yaw", "smoke", "line", "ahead"),
+    [(180.0, False, True, True), (0.0, False, True, False), (180.0, True, False, True)],
+)
+def test_a_stock_bot_has_a_line_to_an_enemy_behind_it_and_none_through_smoke(
+    monkeypatch: pytest.MonkeyPatch, yaw: float, smoke: bool, line: bool, ahead: bool
+) -> None:
+    monkeypatch.setattr(jaxbatch, "movement_of", lambda policy: "stock_bot")
+    # The two areas see each other in every case, which is not what the game asks before a bot turns to a shot.
+    batch = _stock(_batch())
+    cloud = _smoke(batch, (DISTANCE / 2, 0.0, 69.0)) if smoke else {}
+    places = np.asarray([[0.0, 0.0, 0.0], [DISTANCE, 0.0, 0.0]], np.float32)
+    given = {"positions": places, "eye_z": places[:, 2], "view": np.asarray([[0.0, 0.0], [yaw, 0.0]], np.float32)}
+    state = {name: jnp.asarray(value)[0] for name, value in batch.state.items()}
+    state |= {name: jnp.asarray(value) for name, value in (given | cloud).items()}
+    policies, own = batch.hooks[2], {k: jnp.asarray(v)[0] for k, v in batch.hook_state[2].items()}
+    assert isinstance(policies, JaxPolicies)
+    area = state["area_index"]
+    assert bool(batch._vis[area[1], area[0]])
+    seen, _ = batch._sight(state, jnp.int32(1))
+    facts = policies._stock_facts(batch, seen, own, jnp.zeros((2, 2), jnp.bool_), DEFEND, jnp.int32(1))
+    assert facts is not None
+    assert (bool(facts.agent_open[0, 0]), bool(facts.agent_ahead[0, 0])) == (line, ahead)
 
 
 def test_our_bot_fires_at_a_target_that_it_sees_in_smoke() -> None:

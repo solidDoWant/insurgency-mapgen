@@ -15,7 +15,7 @@ from mapgen.sim import jaxstock
 from mapgen.sim.fireperception import BOT_ATTACK_MOVES, BOT_ATTACK_RANGES
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.policy import STANCES
-from tests.sim.test_jax_stock import CENTRES, CHASE_AFTER, QUIET, READS, _Bots, _hold_map
+from tests.sim.test_jax_stock import ATTACKER, CENTRES, QUIET, READS, _Bots, _hold_map
 from tests.sim.test_sight_field import SPAN, _mesh
 
 J = jaxstock
@@ -40,6 +40,12 @@ def _plays(bots: _Bots, start: float, seconds: float, **call: Any) -> list[tuple
 
 def _sees(**more: Any) -> dict[str, Any]:
     return {"seen_by": (0,), "attacks": "rifle_controlled_fire", **more}
+
+
+def _waits(bots: _Bots) -> None:
+    """The first decision, and no walk after it: a walk to a place to look at would go on through an attack."""
+    bots.call(QUIET)
+    bots.state = bots.state._replace(walk_to=jnp.full(3, -1, jnp.int32))
 
 
 def _calm(bots: _Bots) -> None:
@@ -90,7 +96,7 @@ def test_a_hiding_spot_has_cover_where_a_wall_stands_near_a_crouched_eye() -> No
 
 def test_a_bot_sprints_to_its_firing_position_without_a_shot_and_fires_from_there() -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={3: (1,)}), nav=(2, 6, 6))
-    bots.call(QUIET)
+    _waits(bots)
     # 3000 units to the enemy: beyond the desired 1200.
     now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=5))
     way = _plays(bots, now + STEP, 2.0, **_sees(attacker=5))
@@ -113,7 +119,7 @@ def test_a_bot_sprints_to_its_firing_position_without_a_shot_and_fires_from_ther
 
 def test_within_the_desired_range_a_bot_fires_on_the_way_to_its_position() -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={3: (1,)}), nav=(2, 6, 6))
-    bots.call(QUIET)
+    _waits(bots)
     shots = []
     # 1700 units to the enemy, and the desired range is 1800.
     near = _sees(attacker=4, moved=-300.0, attacks="sniper_rifle")
@@ -140,43 +146,47 @@ def test_a_spot_that_does_not_fit_is_no_firing_position(
     spots: dict[int, tuple[int, ...]], nav: tuple[int, ...], attacker: int
 ) -> None:
     bots = _Bots(_hold_map(zone=(5,), spots=spots), nav=nav)
-    bots.call(QUIET)
+    _waits(bots)
     bots.begins(QUIET + 0.1, **_sees(attacker=attacker))
     assert _doing(bots) == J.ADVANCE
 
 
 def test_a_bot_takes_the_farthest_position_that_fits_and_gets_the_same_one_for_5_seconds() -> None:
-    # Two spots fit, 500 and 1500 units ahead of the bot; the enemy is 2500 away.
-    bots = _Bots(_hold_map(zone=(5,), spots={2: (1,), 3: (1,)}), nav=(7, 6, 6))
-    bots.call(QUIET)
-    now, orders = bots.begins(QUIET + 0.1, **_sees(attacker=4))
-    assert (_doing(bots), int(orders.move_area[0])) == (J.INTO_COVER, 3)
-    # A teammate stands on it now, which only a new choice would ask about.
-    bots.nav[1] = 3
-    _plays(bots, now + STEP, 1.5, **_sees(attacker=4))
-    where = {}
-    for i in range(16, 60):
-        orders = bots.call(now + i * STEP, attacker=4, attacks="rifle_controlled_fire")
-        if _doing(bots) == J.SEARCH:
-            where[i] = int(orders.move_area[0])
-    kept = round(J.SPOT_KEPT / STEP)
-    assert {i < kept for i in where} == {True, False}
-    assert {a for i, a in where.items() if i < kept} == {3}
-    assert {a for i, a in where.items() if i > kept} == {2}
+    def next_attack(hidden: float) -> tuple[float, int]:
+        """How long after its first attack the bot begins the next one, and the position it takes then, when its enemy
+        was out of sight for `hidden` seconds in between."""
+        # Two spots fit, 500 and 1500 units ahead of the bot; the enemy is 2500 away.
+        bots = _Bots(_hold_map(zone=(5,), spots={2: (1,), 3: (1,)}), nav=(7, 6, 6))
+        bots.call(QUIET)
+        now, orders = bots.begins(QUIET + 0.1, **_sees(attacker=4))
+        assert (_doing(bots), int(orders.move_area[0])) == (J.INTO_COVER, 3)
+        # A teammate stands on it now, which only a new choice would ask about.
+        bots.nav[1] = 3
+        _plays(bots, now + STEP, 1.0, **_sees(attacker=4))
+        # It goes after its enemy at once, and attacks again when it sees them.
+        _plays(bots, now + STEP + 1.0, hidden, attacker=4, attacks="rifle_controlled_fire")
+        assert int(bots.state.chased[0]) == ATTACKER
+        again, _ = bots.begins(now + STEP + 1.0 + hidden, **_sees(attacker=4))
+        assert _doing(bots) == J.INTO_COVER
+        return again - now, int(bots.state.fight_at[0])
+
+    (soon, same), (late, other) = next_attack(1.0), next_attack(5.0)
+    assert soon < J.SPOT_KEPT < late
+    assert (same, other) == (3, 2)
 
 
 def test_a_spot_without_cover_towards_the_enemy_or_a_line_to_it_is_no_firing_position() -> None:
     nav = (2, 6, 6)
     sim = _hold_map(zone=(5,), spots={3: (1,)}, hidden=(3, 4))
     bots = _Bots(sim, nav=nav)
-    bots.call(QUIET)
+    _waits(bots)
     bots.begins(QUIET + 0.1, **_sees(attacker=4))
     assert _doing(bots) == J.ADVANCE
     x = CENTRES[3]
     for wall, does in (((x + 30, -20, 0, x + 40, 20, 60), J.INTO_COVER), ((x - 40, -20, 0, x - 30, 20, 60), J.ADVANCE)):
         sim = replace(_hold_map(zone=(5,), spots={3: (1,)}), hull_field=_walls(x, wall))
         bots = _Bots(sim, nav=nav)
-        bots.call(QUIET)
+        _waits(bots)
         bots.begins(QUIET + 0.1, **_sees(attacker=4))
         assert _doing(bots) == does
 
@@ -198,7 +208,7 @@ def test_without_a_position_a_bot_advances_beyond_the_desired_range_of_its_gun(
     gun: str, attacker: int, does: int, sprints: bool
 ) -> None:
     bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
+    _waits(bots)
     away = CENTRES[attacker] - CENTRES[2]
     assert (away > BOT_ATTACK_RANGES[gun][1]) == (does == J.ADVANCE or gun == "sniper_rifle")
     now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=attacker, attacks=gun))
@@ -211,7 +221,7 @@ def test_without_a_position_a_bot_advances_beyond_the_desired_range_of_its_gun(
 
 def test_an_advance_goes_leg_after_leg_and_an_automatic_rifleman_stays_within_its_range() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
+    _waits(bots)
     now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=4))
     assert float(bots.state.fight_leg[0]) == 1200.0
     # It came 1000 units on: 1000 units to the enemy, and 200 of the leg left.
@@ -223,7 +233,7 @@ def test_an_advance_goes_leg_after_leg_and_an_automatic_rifleman_stays_within_it
     assert {int(o.move_area[0]) for o, _ in after} == {3, 4}
     assert float(bots.state.fight_leg[0]) == pytest.approx(150.0)
     bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
+    _waits(bots)
     near = _sees(attacker=3, moved=-500.0, attacks="rifle_automatic_fire")
     now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=4, attacks="rifle_automatic_fire"))
     bots.state = bots.state._replace(fight_from=bots.state.fight_from - 9000.0)
@@ -234,15 +244,64 @@ def test_an_advance_goes_leg_after_leg_and_an_automatic_rifleman_stays_within_it
 
 def test_a_bot_near_its_enemy_stops_and_fires_in_place() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
+    _waits(bots)
     now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=4))
     bots.call(now + STEP, **_sees(attacker=2, moved=150.0))
     assert _doing(bots) == J.PLACE
 
 
+def test_a_bot_walks_on_while_it_fires_at_the_place_of_a_lost_enemy() -> None:
+    def fires(attacks: str) -> tuple[_Bots, float, int]:
+        """The bot attacks an enemy in area 3, loses them, and fires at the place: when, and where its legs go then."""
+        bots = _Bots(_hold_map(zone=(5,)), suppress_for=5.0)
+        _waits(bots)
+        now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=3, attacks=attacks, suppresses=480.0))
+        for i in range(1, 16):
+            bots.call(now + i * STEP, **_sees(attacker=3, attacks=attacks, suppresses=480.0))
+        for i in range(16, 40):
+            orders = bots.call(now + i * STEP, attacker=5, attacks=attacks, suppresses=480.0)
+            if not np.isnan(orders.suppress_at[0, 0]):
+                return bots, now + i * STEP, int(orders.move_area[0])
+        raise AssertionError("it never fires at the place")
+
+    # 1,000 units are more than the desired range of a pistol: such a bot is on the way to its enemy.
+    bots, now, goes = fires("pistol")
+    assert goes == 3
+    lost: dict[str, Any] = {"attacker": 5, "attacks": "pistol", "suppresses": 480.0}
+    assert int(bots.call(now + STEP, **lost).move_area[0]) == 3
+    # The leg of its advance is over: it stands and fires on.
+    bots.state = bots.state._replace(fight_from=bots.state.fight_from - 9000.0)
+    orders = bots.call(now + 2 * STEP, **lost)
+    assert (int(orders.move_area[0]), bool(np.isnan(orders.suppress_at[0, 0]))) == (2, False)
+
+
+@pytest.mark.parametrize(("attacks", "goes"), [("rifle_controlled_fire", 2), ("pistol", 4)])
+def test_an_attack_in_place_ends_the_walk_under_way_and_an_advance_does_not(attacks: str, goes: int) -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    _waits(bots)
+    # On its way to a cover, which no walk of a fight replaces.
+    cover, rank = jnp.full(3, 4, jnp.int32), jnp.full(3, J.WALK_COVER, jnp.int8)
+    bots.state = bots.state._replace(walk_to=cover, walk_rank=rank)
+    _, orders = bots.begins(QUIET + 0.1, **_sees(attacker=3, attacks=attacks))
+    assert int(orders.move_area[0]) == goes
+
+
+def test_a_fight_goes_after_its_enemy_only_when_a_walk_of_a_higher_rank_is_over() -> None:
+    state = J.stock_state(1, 2)._replace(walk_to=jnp.asarray([4]), walk_rank=jnp.asarray([J.WALK_LOOK], jnp.int8))
+    fight = J._Fight(*(getattr(state, name) for name in J._Fight._fields))
+
+    def goes(rank: int, here: int = 2, ends: bool = False) -> int:
+        asked: dict[str, Any] = {"asks": jnp.asarray([3]), "rank": jnp.asarray([rank]), "leg": jnp.full(1, jnp.inf)}
+        walk = J._walk(state, jnp.asarray([here]), jnp.zeros((1, 3)), **asked, fight=fight, ends=jnp.asarray([ends]))
+        return int(walk.walk_to[0])
+
+    assert (goes(J.WALK_TASK), goes(J.WALK_LOOK), goes(J.WALK_COVER)) == (4, 3, 3)
+    assert (goes(J.WALK_TASK, here=4), goes(J.WALK_TASK, ends=True)) == (3, 3)
+
+
 def test_after_its_time_in_place_a_bot_neither_fires_nor_moves_until_a_new_attack_begins() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
+    _waits(bots)
     now, _ = bots.begins(QUIET + 0.1, **_sees(attacker=3))
     does, orders = [], []
     for i in range(260):
@@ -261,23 +320,23 @@ def test_after_its_time_in_place_a_bot_neither_fires_nor_moves_until_a_new_attac
     assert {int(o.move_area[0]) for o in orders} == {2}
 
 
-def test_a_bot_that_lost_its_enemy_walks_to_a_firing_position_until_it_goes_after_it() -> None:
-    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,), 3: (1,)}), nav=(2, 6, 6))
-    bots.call(QUIET)
-    bots.begins(QUIET + 0.1, **_sees(attacker=4))
-    # One that it has known for less than a second it would go after at once.
-    last = QUIET + 1.5
-    bots.call(last, **_sees(attacker=4))
-    lost = _plays(bots, last + STEP, 4.7, attacker=4, attacks="rifle_controlled_fire")
-    assert {f for _, f in lost[6:]} == {J.SEARCH}
-    assert {int(o.move_area[0]) for o, _ in lost[6:]} == {3}
-    chase = bots.call(last + CHASE_AFTER + STEP, attacker=4, attacks="rifle_controlled_fire")
-    assert (_doing(bots), int(chase.move_area[0])) == (J.NO_FIGHT, 4)
+def test_a_bot_walks_to_a_firing_position_while_it_waits_for_an_enemy_it_never_saw() -> None:
+    # It heard of them more than a second before it recognises them, else it would go after them at once.
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,), 3: (1,)}), nav=(2, 6, 6), recognise=2.0)
+    moves = []
+    for step in range(90):
+        now = QUIET + step * STEP
+        known_at, where = bots.state.known_at.at[0, ATTACKER].set(now), bots.state.where.at[0, ATTACKER].set(4)
+        bots.state = bots.state._replace(known_at=known_at, where=where)
+        orders = bots.call(now, attacker=4, attacks="rifle_controlled_fire")
+        moves.append((_doing(bots), int(orders.move_area[0])))
+    chases = [int(m == (J.NO_FIGHT, 4)) for m in moves].index(1)
+    assert set(moves[chases - 40 : chases]) == {(J.SEARCH, 3)}
 
 
 def test_the_retreat_of_a_scared_bot_comes_before_the_choice() -> None:
     bots = _Bots(_hold_map(zone=(5,), spots={1: (1,), 3: (1,)}, hidden=(1, 4)), nav=(2, 6, 6))
-    bots.call(QUIET)
+    _waits(bots)
     bots.state = bots.state._replace(arousal=jnp.full(3, 9.0), aroused_at=jnp.full(3, QUIET))
     for step in range(1, 6):
         orders = bots.call(QUIET + step * STEP, **_sees(attacker=4))
@@ -286,7 +345,7 @@ def test_the_retreat_of_a_scared_bot_comes_before_the_choice() -> None:
 
 def test_a_new_life_begins_without_the_attack_of_the_old_one() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
-    bots.call(QUIET)
+    _waits(bots)
     bots.begins(QUIET + 0.1, **_sees(attacker=4))
     assert _doing(bots) == J.ADVANCE
     bots.call(QUIET + 1.0, attacker=4, respawned=(0,))
