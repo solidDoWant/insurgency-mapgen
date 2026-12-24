@@ -234,6 +234,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "step_heard_ago": P,
     "step_heard_bearing": P,
     "step_heard_distance": P,
+    "step_heard_sound": P,
     # Fire the learner sees (its area sees the fire's area, past smoke and flash blindness) or is told of, and
     # hears (within the hearing range of the burning).
     "flame_seen_position": P,

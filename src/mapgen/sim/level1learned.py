@@ -224,6 +224,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
             own(jnp.asarray(obs.step_heard_bearing, f) / 180.0),
             own(jnp.asarray(obs.step_heard_distance, f) / UNITS),
             own(obs.step_heard_known),
+            own(obs.step_heard_sound),
         ]
     if obs.own_alive_count is not None:
         # Only with the team-count switch on, so the input keeps its width with it off.

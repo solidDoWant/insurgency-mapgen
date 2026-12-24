@@ -151,7 +151,7 @@ def test_fire_memory_sets_how_long_a_heard_step_stays() -> None:
     now = 20.0
     ago = np.array([0.3, 0.8, 1.4, 1.7]) * fp.RECENT_SECONDS
     heard = np.broadcast_to((now - ago).astype(np.float32), (1, 3, 4))
-    buffers = stepperception.StepBuffers(heard, np.zeros_like(heard), np.ones_like(heard))
+    buffers = stepperception.StepBuffers(heard, np.zeros_like(heard), np.ones_like(heard), np.zeros_like(heard))
     mates = np.zeros((3, 4), bool)
     rows = stepperception.rows(buffers, now=now, mates=mates, memory=np.array([LOW, 1.0, HIGH]))
     assert rows.known[0].sum(axis=-1).tolist() == [1, 2, 3]
