@@ -145,6 +145,26 @@ def test_a_spot_that_does_not_fit_is_no_firing_position(
     assert _doing(bots) == J.ADVANCE
 
 
+def test_a_bot_takes_the_farthest_position_that_fits_and_gets_the_same_one_for_5_seconds() -> None:
+    # Two spots fit, 500 and 1500 units ahead of the bot; the enemy is 2500 away.
+    bots = _Bots(_hold_map(zone=(5,), spots={2: (1,), 3: (1,)}), nav=(7, 6, 6))
+    bots.call(QUIET)
+    now, orders = bots.begins(QUIET + 0.1, **_sees(attacker=4))
+    assert (_doing(bots), int(orders.move_area[0])) == (J.INTO_COVER, 3)
+    # A teammate stands on it now, which only a new choice would ask about.
+    bots.nav[1] = 3
+    _plays(bots, now + STEP, 1.5, **_sees(attacker=4))
+    where = {}
+    for i in range(16, 60):
+        orders = bots.call(now + i * STEP, attacker=4, attacks="rifle_controlled_fire")
+        if _doing(bots) == J.SEARCH:
+            where[i] = int(orders.move_area[0])
+    kept = round(J.SPOT_KEPT / STEP)
+    assert {i < kept for i in where} == {True, False}
+    assert {a for i, a in where.items() if i < kept} == {3}
+    assert {a for i, a in where.items() if i > kept} == {2}
+
+
 def test_a_spot_without_cover_towards_the_enemy_or_a_line_to_it_is_no_firing_position() -> None:
     nav = (2, 6, 6)
     sim = _hold_map(zone=(5,), spots={3: (1,)}, hidden=(3, 4))

@@ -6054,11 +6054,23 @@
         "low_rounds": 0.1,
         "cover_for": 15.0,
         "search": 2000.0,
-        "tries": 20
+        "tries": 20,
+        "listed": 50
       },
       "source": "server_library",
       "key": "CINSBotAttack::Update",
-      "note": "The share of the magazine below which a fighting stock bot leaves for cover, for how long at most, and the units and the number of hiding spots that CINSNextBot::UpdateCover (0x73b0a7) and GetHidingCover (0x73494f) search."
+      "note": "The share of the magazine below which a fighting stock bot leaves for cover, for how long at most, and the units and the number of hiding spots that CINSNextBot::UpdateCover (0x73b0a7) and GetHidingCover (0x73494f) search. UpdateCover lists areas until it holds more than `listed` spots; SortBotCoverSpots (0x733000) puts the farthest first; INSBotSafeCoverTest::Inspect (0x73ddb0) calls every spot safe."
+    },
+    {
+      "name": "stock_bot.retreat_open",
+      "expected": {
+        "lasts": 5.0,
+        "length": 420.0,
+        "cover_kept": 5.0
+      },
+      "source": "server_library",
+      "key": "CINSBotRetreat::Update",
+      "note": "Without a hiding spot CINSBotCombat::Update (0x706550) starts CINSBotRetreat: for at most min(15, 5) seconds to the area farthest from the enemy among those within bot_loco_path_max_retreat_length of the bot (CINSRetreatPathBuilder::ComputePath 0x71cd50; the game's default), without a look or a round. GetHidingCover (0x734790) returns the same spot for `cover_kept` seconds."
     },
     {
       "name": "stock_bot.grenade_flight",

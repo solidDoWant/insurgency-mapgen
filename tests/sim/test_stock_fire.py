@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ import pytest
 
 from mapgen.sim import bullet_hits, jaxstock, level0recoil, level2env
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, clear_loop_cache
 from mapgen.sim.jaxbullets import BulletHits
@@ -34,8 +36,8 @@ from tests.sim.support import with_rays_like_nav
 # As many tries as the measured sizes of the gaps come from: at 1,000 units the rate of 128 tries scatters by a quarter.
 ROUNDS = 512
 WATCH = 10.0
-# The game's bot fired one magazine at most in a try. The simulated bot reloads with two rounds left, as it has no cover
-# to run to, and fires on with a gun at rest and an aim that has settled.
+# The game's bot fired one magazine at most in a try. The simulated bot can reload before its last two rounds, and fires
+# on with a gun at rest and an aim that has settled.
 MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 512 tries. A hit
 # is counted for each round on both sides. At 2,500 units the game's bots began to fire later, so their first pause came
@@ -47,7 +49,13 @@ MAGAZINE = 30
 # their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
 # one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 2,500
 # units in the light only part of the game's tries are like the simulated ones (`QUICK_AT_2500`).
-KNOWN_GAPS = {("dark", 300): 1.245, ("bright", 2500): 0.079}
+#
+# Both sizes changed (1.245 and 0.079 before) when the bot got a hiding spot and its retreat began with the decision of
+# its fight. It no longer reloads after 28 rounds where it stands: all 30 rounds leave, as in the game's tries, and the
+# last one, with the aim error gone, is 0.5 of the 1.0 hits more in each try at 300 units in the dark and 17 of the 26
+# more at 2,500 in the light. The rest comes from the first round, which leaves later and so with a smaller error: 0.9 s
+# after the head is on the target at 300 units in the dark (0.7 before; 0.84 is the median of the game's last run).
+KNOWN_GAPS = {("dark", 300): 1.406, ("bright", 2500): 0.207}
 # The game's tries at 2,500 units in the light, by how many server ticks passed between the head's return to the target
 # and the first round: 140 tries of the two runs that logged the view in every tick. Those that fired within 200 ticks
 # (94 tries, 2,606 rounds, 8 hits) are of the simulated kind; in 75 of them it took at least 70 ticks (2,037 rounds,
@@ -57,7 +65,7 @@ QUICK_AT_2500 = (3, 2037)
 # MISSING in the simulator: the tries that fired later, 46 of 140 with 1,362 of the 3,968 rounds and 33 of the 41 hits.
 # A scared bot without cover retreats without a look at its enemy or a round, until it was idle for 5 s
 # (`CINSBotRetreat::Update`): in 109 of the 140 tries the sights went up for the first round at tick 344 or later, and
-# in none between 300 and 343. The simulated one fights where it stands (row `stock_bot.retreat`).
+# in none between 300 and 343. The simulated one has a hiding spot in every try (`_held_defend`).
 LATE_AT_2500 = 46 / 140
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
@@ -95,7 +103,8 @@ LOOKED_AT = {
 # What a bot does not have when a try begins.
 FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
-    *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until"),
+    *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until", "runs_off"),
+    *("fight", "fight_at", "post", "post_until"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
     *("primary", "foe", "foe_at", "foe_line", "foe_seen", "chased", "ask_at", "turn_until", "attack_at", "view_since"),
 }
@@ -109,9 +118,14 @@ def _two_errors(hits: np.ndarray[Any, Any], shots: np.ndarray[Any, Any]) -> floa
     return float(2.0 * np.sqrt((off**2).sum() / (tries * (tries - 1))) / shots.mean())
 
 
-def _line(distance: float, light: float, *, corner: bool = False) -> SimMap:
+# Units from the bot's area to the one with the hiding spot: nearer than the attacker in every try.
+COVER_AWAY = 250.0
+
+
+def _line(distance: float, light: float, *, corner: bool = False, cover: bool = False) -> SimMap:
     """The bot and the attacker on ground with nav light `light`, `distance` apart with a free line. With `corner` a
-    third area lies beside the attacker's, out of the bot's sight."""
+    third area lies beside the attacker's, out of the bot's sight. With `cover` one beside the bot's has a hiding spot
+    in full view, like those of the measured map."""
 
     def area(number: int, x: float, y: float = 0.0) -> SimArea:
         corners = ((x - 40, y - 40, 0.0), (x + 40, y - 40, 0.0), (x + 40, y + 40, 0.0), (x - 40, y + 40, 0.0))
@@ -130,6 +144,14 @@ def _line(distance: float, light: float, *, corner: bool = False) -> SimMap:
         areas = (area(1, 0.0), area(2, distance), area(3, distance, BESIDE))
         sees = visibility_matrix([1, 2, 3], {1: [2], 2: [1, 3], 3: [2]})
         return with_rays_like_nav(SimMap("corner", 2, areas, edges, sees, (stage,)))
+    if cover:
+        edges += (
+            SimEdge(1, 3, COVER_AWAY, COVER_AWAY / 220, "walk"),
+            SimEdge(3, 1, COVER_AWAY, COVER_AWAY / 220, "walk"),
+        )
+        spot = replace(area(3, 0.0, COVER_AWAY), hiding_spots=((0.0, COVER_AWAY, 0.0),), hiding_spot_flags=(1,))
+        sees = visibility_matrix([1, 2, 3], {1: [2, 3], 2: [1, 3], 3: [1, 2]})
+        return with_rays_like_nav(SimMap("cover", 2, (area(1, 0.0), area(2, distance), spot), edges, sees, (stage,)))
     sees = visibility_matrix([1, 2], {1: [2], 2: [1]})
     return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
 
@@ -140,6 +162,32 @@ def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
     monkeypatch.setattr(jaxstock, "POSTURES", tuple((far, (0.5, 0.5, 0.0)) for far, _ in jaxstock.POSTURES))
     monkeypatch.setattr(jaxstock, "POSTURE_AGAIN", 0.0)
+    monkeypatch.setattr(jaxstock, "_stock_defend", _held_defend)
+
+
+_decide = jaxstock._stock_defend
+
+
+@stock_bot_policy
+def _held_defend(
+    tables: jaxstock.StockTables, obs: Any, state: StockState, params: Any, key: jax.Array
+) -> tuple[Any, StockState]:
+    """The stock defenders with their feet held, as the plugin of the game's runs held its bot (`StockFireHold`): it
+    took the move keys and the sprint out of the commands and left the bot its decisions. A bot this excited retreats
+    to a hiding spot and fires on the way (`CINSBotRetreatToCover`), so it never arrived and went on firing. A bot
+    without any spot to go to runs off and fires no round (`CINSBotRetreat`), so the map needs one. At 300 units the
+    measured map has none that is nearer than the attacker. The tries there without a round (56 of 140 in the last run)
+    are not counted, and the bots of the others probably kept a spot from before the try: nothing logged it.
+    A held bot crouched for the share of its rounds in `CROUCHED`, so it keeps its posture, where one that walks
+    stands."""
+    orders, after = _decide(tables, obs, state, params, key)
+    halt = obs.nav_area if obs.stock.halt is None else obs.stock.halt
+    held = orders._replace(
+        move_area=jnp.where(after.scared, halt, orders.move_area),
+        hurry_over=jnp.where(after.scared, jnp.inf, orders.hurry_over),
+        stance=jnp.where(after.scared, after.posture, orders.stance).astype(jnp.int32),
+    )
+    return held, after
 
 
 # The way the game's target looked in all of these runs, radians: its right side was to the bot, which aimed 8.7 units
@@ -291,7 +339,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         # They had the bot settings of the server's respawn plugin (``mapgen.build.bot_settings``).
         stock_settings="plugin",
     )
-    env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
+    env = Level2Env(_line(float(distance), float(light == "bright"), cover=True), config, 5)
     batch = env.batch
     engagement, _, shots, hits, held, punch, fastest, waited = _fire(env, LOOKED_AT[light, distance])
     assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
