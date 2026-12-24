@@ -260,6 +260,15 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
     assert (after["list_kit"][:, first, 0] == before["kit"][:, first]).all()
 
 
+def test_both_sides_of_a_region_round_can_fire_from_the_first_tick() -> None:
+    """A region round starts in the middle of a life: nobody has just spawned, the bot team neither."""
+    env = _env(1, combat=True)
+    env.batch.step()
+    own = next(own for own in env.batch.hook_state if "gun_racked" in own)
+    assert np.asarray(own["gun_racked"]).all()
+    assert not np.asarray(env.batch.state["racking"]).any()
+
+
 def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:
     assert all("gun_list_kit" not in s for s in _env(1).batch.hook_state)
     with pytest.raises(Level1EnvError, match="second gun"):

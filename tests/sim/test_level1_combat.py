@@ -111,6 +111,14 @@ def _after_play(
     return env
 
 
+def _held_fire(env: Level1Env) -> Level1Env:
+    """`env` in which no gun can fire: a round starts with every gun ready, and these tests stand in for the shots."""
+    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    own["gun_wait"] = np.full(np.shape(own["gun_wait"]), 1e6, np.float32)
+    own["gun_racked"] = np.zeros(np.shape(own["gun_racked"]), np.bool_)
+    return env
+
+
 def _bytes(seed: int) -> bytes:
     env = _env(MANY, seed, opponents="shooting")
     env.play(None, seconds=3.0)
@@ -156,9 +164,15 @@ def test_a_bot_that_fires_uses_ammo_and_does_not_reload_by_itself() -> None:
     spares = np.asarray(env.observation().magazines)
     for _ in range(40):
         env.step(None)
-    assert (np.asarray(env.batch.hook_state[engagement]["gun_clip"]) == 0).any()
-    assert (np.asarray(env.observation().ammo) < 2).any()
-    np.testing.assert_array_equal(np.asarray(env.observation().magazines), spares)
+        empty = np.asarray(env.batch.hook_state[engagement]["gun_clip"])[:, : env.learners] == 0
+        if empty.any():
+            break
+    # In the step in which a gun runs empty nobody has asked for its reload yet. A bot with no enemy in sight may have
+    # asked for one before that, at two rounds left.
+    assert empty.any()
+    # The bot counts its own shots.
+    assert (np.asarray(env.observation().ammo)[empty] < start[empty]).all()
+    np.testing.assert_array_equal(np.asarray(env.observation().magazines)[empty], spares[empty])
 
 
 def _kill_first_learner(env: Level1Env) -> None:
@@ -446,7 +460,7 @@ def _set_health(env: Level1Env, agent: int, value: float) -> None:
 
 
 def test_with_the_health_noise_off_a_bot_reads_only_whether_it_is_hurt_with_age_zero() -> None:
-    env = _env(MANY, health_noise=None)
+    env = _held_fire(_env(MANY, health_noise=None))
     env.play(None, seconds=2.0)
     _set_health(env, 0, 60.0)
     env.step(None)
@@ -473,7 +487,7 @@ def _hear(env: Level1Env, listener: int, *, heard_at: float, bearing: float, dis
 
 
 def test_a_learner_gets_the_shots_it_heard_with_their_age_and_noisy_place() -> None:
-    env = _env(MANY)
+    env = _held_fire(_env(MANY))
     env.play(None, seconds=1.0)
     _hear(env, 1, heard_at=env.time - 0.5, bearing=-90.0, distance=700.0)
     obs = env.observation()
@@ -489,7 +503,7 @@ def test_a_learner_gets_the_shots_it_heard_with_their_age_and_noisy_place() -> N
 
 
 def test_a_learner_gets_the_impacts_it_saw_relative_to_itself() -> None:
-    env = _env(MANY)
+    env = _held_fire(_env(MANY))
     env.play(None, seconds=1.0)
     obs = env.observation()
     assert not np.asarray(obs.seen_fire_known).any()
@@ -638,7 +652,7 @@ def _mark(env: Level1Env) -> np.ndarray[Any, Any]:
 
 
 def test_a_hit_mark_gives_the_quarter_of_the_view_in_the_map_frame() -> None:
-    env = _env(MANY)
+    env = _held_fire(_env(MANY))
     env.play(None, seconds=1.0)
     assert (_mark(env) == 0.0).all()
     # The view points along +y (90 degrees). Each source reads as the middle of its quarter of the view.
@@ -658,7 +672,7 @@ def test_a_hit_mark_gives_the_quarter_of_the_view_in_the_map_frame() -> None:
 
 
 def test_a_hit_mark_keeps_its_direction_when_the_player_turns_and_moves() -> None:
-    env = _env(MANY)
+    env = _held_fire(_env(MANY))
     env.play(None, seconds=1.0)
     _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=2)
     before = _mark(env)
@@ -765,7 +779,7 @@ def test_the_kit_switch_off_leaves_the_kit_fields_empty() -> None:
 
 
 def test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings() -> None:
-    env = _env(MANY)
+    env = _held_fire(_env(MANY))
     env.play(None, seconds=1.0)
     obs = env.observation()
     assert (np.asarray(obs.health)[:, 0] == 100.0).all()
