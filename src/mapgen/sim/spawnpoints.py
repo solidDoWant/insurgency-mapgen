@@ -22,8 +22,8 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -65,6 +65,13 @@ class ZoneBlock(NamedTuple):
     name: str
     team: int
     areas: tuple[int, ...]
+
+
+class HurtVolume(NamedTuple):
+    """A trigger that hurts: its damage a second and its brushes, rows (nx, ny, nz, d) with n . p <= d inside."""
+
+    damage: float
+    brushes: tuple[tuple[tuple[float, ...], ...], ...]
 
 
 class SpawnPointError(ValueError):
@@ -131,6 +138,60 @@ def blocks_of_bsp(path: Path) -> ZoneBlocks:
     return zone_blocks(read_bsp_entities(path).entities)
 
 
+# The spawn flag of a trigger that acts on players, the game's own bots among them.
+_TRIGGER_CLIENTS: Final = 1
+
+
+def hurts_of_bsp(path: Path) -> tuple[HurtVolume, ...]:
+    """The triggers of the compiled map at `path` that hurt players from the start of a round (`trigger_hurt`), sorted
+    by place."""
+    # Only the export reads the BSP. The reader is here because `bsp_entities` is part of the maps' stamp.
+    from mapgen.model import bsp_entities as entities  # noqa: PLC0415
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
+
+    try:
+        bsp = open_bsp(path)
+        bsp.read()
+    except Exception as err:  # srctools raises many types on corrupt files
+        raise entities.BspEntityError(f"bsp {path.stem!r}: cannot read {path.name}: {err}") from err
+    wanted = [e for e in bsp.ents.entities if e["classname"] == "trigger_hurt"]
+    found = []
+    # Parsing the brush models rewrites the entities' `model` keys.
+    bmodels = bsp.bmodels
+    for ent in wanted:
+        if not int(ent.get("spawnflags") or 0) & _TRIGGER_CLIENTS or int(ent.get("StartDisabled") or 0):
+            continue
+        if any(float(a) for a in ent.get("angles", "0 0 0").split()):
+            raise entities.BspEntityError(f"bsp {path.stem!r}: a trigger_hurt is turned, which is not read")
+        bmodel = bmodels.get(ent)
+        origin = entities._vector(ent.get("origin", "0 0 0"), path.stem, "trigger_hurt")
+        volume = None if bmodel is None else entities._world_volume(bmodel, origin)
+        if volume is None:
+            raise entities.BspEntityError(f"bsp {path.stem!r}: a trigger_hurt has no volume")
+        brushes = tuple(tuple(map(tuple, b.tolist())) for b in volume.brushes)
+        found.append((origin, float(ent.get("damage", "0")), brushes))
+    return tuple(HurtVolume(damage, brushes) for _, damage, brushes in sorted(found, key=lambda f: f[:2]))
+
+
+@dataclass(frozen=True, eq=False)
+class HurtSimMap(SimMap):
+    """A `SimMap` with the triggers that hurt (`mapgen.sim.hurt`), from the file beside an export. They stand here and
+    not in `SimMap`, whose file is part of the maps' stamp."""
+
+    hurts: tuple[HurtVolume, ...] = ()
+
+
+def with_hurts(sim: SimMap, hurts: tuple[HurtVolume, ...]) -> SimMap:
+    """`sim` with the triggers `hurts`."""
+    held = {f.name: getattr(sim, f.name) for f in fields(SimMap) if f.init}
+    return HurtSimMap(**held, hurts=hurts)
+
+
+def hurts_of(sim: SimMap) -> tuple[HurtVolume, ...]:
+    """The triggers of `sim` that hurt."""
+    return sim.hurts if isinstance(sim, HurtSimMap) else ()
+
+
 def points_of_bsp(path: Path) -> ZonePoints:
     """The points of each zone of the compiled map at `path`."""
     from mapgen.model.bsp_entities import read_bsp_entities  # noqa: PLC0415 - only the export reads the BSP
@@ -144,7 +205,13 @@ def points_of_bsp(path: Path) -> ZonePoints:
     return zone_points(read_bsp_entities(path).entities, yaws)
 
 
-def write_points(points: ZonePoints, bsp_sha256: str, out: Path, blocks: ZoneBlocks | None = None) -> None:
+def write_points(
+    points: ZonePoints,
+    bsp_sha256: str,
+    out: Path,
+    blocks: ZoneBlocks | None = None,
+    hurts: Sequence[HurtVolume] = (),
+) -> None:
     # The parts stand apart, so a reader that does not know one still reads the others.
     rows = [
         {
@@ -159,16 +226,23 @@ def write_points(points: ZonePoints, bsp_sha256: str, out: Path, blocks: ZoneBlo
         {"zone": name, "team": team, "blocks": [b._asdict() for b in found]}
         for (name, team), found in (blocks or {}).items()
     ]
-    doc = {"version": _VERSION, "bsp_sha256": bsp_sha256, "zones": rows, "blocks": held}
+    doc = {
+        "version": _VERSION,
+        "bsp_sha256": bsp_sha256,
+        "zones": rows,
+        "blocks": held,
+        "hurts": [h._asdict() for h in hurts],
+    }
     out.write_text(json.dumps(doc) + "\n")
 
 
 def _read(path: Path) -> dict[str, Any]:
     """The document in the file `path`, refused when it lacks a part that the export writes."""
     doc: dict[str, Any] = json.loads(path.read_text())
-    if "blocks" not in doc or any("turns" not in z for z in doc["zones"]):
+    if "blocks" not in doc or "hurts" not in doc or any("turns" not in z for z in doc["zones"]):
         raise SpawnPointError(
-            f"{path}: written before the export knew the block zones and the order of the points, so the map would "
+            f"{path}: written before the export knew the block zones, the order of the points and "
+            "the triggers that hurt, so the map would "
             "play without them; write it again with scripts/sim/export-spawns.py (it needs the BSP only)"
         )
     return doc
@@ -196,6 +270,13 @@ def read_blocks(path: Path) -> ZoneBlocks:
     }
 
 
+def read_hurts(path: Path) -> tuple[HurtVolume, ...]:
+    """The triggers that hurt that the file `path` holds."""
+    return tuple(
+        HurtVolume(h["damage"], tuple(tuple(map(tuple, brush)) for brush in h["brushes"])) for h in _read(path)["hurts"]
+    )
+
+
 def _areas_in(volume: BlockVolume, areas: tuple[SimArea, ...]) -> tuple[int, ...]:
     """The areas over whose centre the middle of a standing body is in the volume."""
     at = np.array([a.center for a in areas]).reshape(-1, 3) + np.array([0.0, 0.0, _BODY_MIDDLE])
@@ -206,9 +287,11 @@ def _areas_in(volume: BlockVolume, areas: tuple[SimArea, ...]) -> tuple[int, ...
     return tuple(a.id for a, there in zip(areas, inside, strict=True) if there)
 
 
-def with_points(sim: SimMap, points: ZonePoints, blocks: ZoneBlocks | None = None) -> SimMap:
-    """`sim` with these points in the zones of its stages, and the block zones of `blocks`. A zone that is not in
-    `points` keeps its own."""
+def with_points(
+    sim: SimMap, points: ZonePoints, blocks: ZoneBlocks | None = None, hurts: tuple[HurtVolume, ...] = ()
+) -> SimMap:
+    """`sim` with these points in the zones of its stages, the block zones of `blocks` and the triggers of `hurts`. A
+    zone that is not in `points` keeps its own."""
     found = {
         key: tuple(ZoneBlock(b.name, b.team, _areas_in(b, sim.areas)) for b in volumes)
         for key, volumes in (blocks or {}).items()
@@ -239,7 +322,7 @@ def with_points(sim: SimMap, points: ZonePoints, blocks: ZoneBlocks | None = Non
     stages = (
         replace(s, attacker_spawn=full(s.attacker_spawn), defender_spawn=full(s.defender_spawn)) for s in sim.stages
     )
-    return replace(sim, stages=tuple(stages))
+    return with_hurts(replace(sim, stages=tuple(stages)), hurts)
 
 
 def with_exported_points(sim: SimMap, folder: Path, name: str, *, allow_missing: bool = False) -> SimMap:
@@ -253,7 +336,7 @@ def with_exported_points(sim: SimMap, folder: Path, name: str, *, allow_missing:
         _warn_missing(path, lost)
         return sim
     stamp = json.loads(source_stamp_path(folder / f"{name}.simmap.json").read_text(encoding="utf-8"))
-    return with_points(sim, read_points(path, stamp["bsp_sha256"]), read_blocks(path))
+    return with_points(sim, read_points(path, stamp["bsp_sha256"]), read_blocks(path), read_hurts(path))
 
 
 @functools.cache
@@ -265,15 +348,21 @@ __all__ = [
     "SUFFIX",
     "BlockVolume",
     "FacingZone",
+    "HurtSimMap",
+    "HurtVolume",
     "SpawnPointError",
     "ZoneBlock",
     "ZoneBlocks",
     "ZonePoints",
     "blocks_of_bsp",
+    "hurts_of",
+    "hurts_of_bsp",
     "points_of_bsp",
     "read_blocks",
+    "read_hurts",
     "read_points",
     "with_exported_points",
+    "with_hurts",
     "with_points",
     "write_points",
     "yaws_of",

@@ -1,0 +1,68 @@
+"""Barbed wire and fire take health from everybody who touches them (`mapgen.sim.hurt`)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mapgen.sim import hurt
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.spawnpoints import HurtVolume, SpawnPointError, read_hurts, with_hurts, write_points
+from tests.sim.jax_support import ATTACK, corridor_map
+from tests.sim.support import new_batch
+
+
+def _box(low: tuple[float, float, float], high: tuple[float, float, float], damage: float = 15.0) -> HurtVolume:
+    sides = [(-1.0, 0.0, 0.0, -low[0]), (0.0, -1.0, 0.0, -low[1]), (0.0, 0.0, -1.0, -low[2])]
+    sides += [(1.0, 0.0, 0.0, high[0]), (0.0, 1.0, 0.0, high[1]), (0.0, 0.0, 1.0, high[2])]
+    return HurtVolume(damage, (tuple(sides),))
+
+
+def test_wire_takes_8_health_at_the_touch_and_every_half_second() -> None:
+    sim = corridor_map()
+    x, y, z = next(a.center for a in sim.areas if a.id == 1)
+    # The wire begins 15 units beside the body's middle: the body's box reaches it.
+    sim = with_hurts(sim, (_box((x + 15.0, y - 200.0, z), (x + 60.0, y + 200.0, z + 20.0)),))
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(ATTACK, ((6,),))]
+    batch = new_batch("jax", sim, agents, seed=1, rounds=1, time_limit=60.0, ends_on_arrival=False)
+    health = []
+    for _ in range(3 * hurt.HURT_TICKS):
+        batch.step()
+        health.append(np.asarray(batch.state["health"])[0].copy())
+    mine = [float(row[0]) for row in health]
+    assert mine == [92.0] * hurt.HURT_TICKS + [84.0] * hurt.HURT_TICKS + [76.0] * hurt.HURT_TICKS
+    assert all(row[1] == 100.0 for row in health)
+
+
+def test_a_body_beside_or_over_the_wire_is_not_hurt_and_one_at_no_health_dies() -> None:
+    tables = hurt.tables((_box((0.0, 0.0, 0.0), (10.0, 10.0, 20.0)),))
+    feet = np.array([[-17.0, 5.0, 0.0], [5.0, 5.0, 21.0], [5.0, 5.0, -73.0], [-15.0, 5.0, 0.0]])
+    health = np.full(4, 8.0)
+    after, ready = hurt.step(np, tables, feet, health, np.ones(4, bool), np.zeros(4, np.int32), 5)
+    assert after.tolist() == [8.0, 8.0, 8.0, 0.0]
+    assert ready.tolist() == [0, 0, 0, 5 + hurt.HURT_TICKS]
+
+
+def test_maps_with_and_without_triggers_have_tables_of_one_shape() -> None:
+    none = [t.shape for t in hurt.tables(())]
+    some = [t.shape for t in hurt.tables([_box((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))] * 12)]
+    assert none == some
+
+
+def test_the_triggers_come_back_from_the_file_and_a_file_without_them_is_refused(tmp_path: Path) -> None:
+    volumes = (_box((0.0, 0.0, 0.0), (10.0, 10.0, 20.0), damage=5.0),)
+    path = tmp_path / "m.json"
+    write_points({}, "a" * 64, path, hurts=volumes)
+    assert read_hurts(path) == volumes
+    path.write_text(path.read_text().replace('"hurts"', '"other"'))
+    with pytest.raises(SpawnPointError, match="triggers that hurt"):
+        read_hurts(path)
+
+
+def test_the_time_between_two_hits_is_the_one_read_from_the_game() -> None:
+    golden = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
+    read = next(r for r in golden["static_reads"] if r["name"] == "trigger.hurt")
+    assert read["expected"]["interval_seconds"] == hurt.HURT_SECONDS

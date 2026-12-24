@@ -5957,6 +5957,19 @@
   },
   "static_reads": [
     {
+      "name": "trigger.hurt",
+      "expected": {
+        "interval_seconds": 0.5
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x5fea40",
+        "0x60c930",
+        "0x60c7d0"
+      ],
+      "note": "CTriggerHurt::Touch starts the trigger's think if it has none; HurtThink calls HurtAllTouchers(0.5), which hurts each toucher by 0.5 of the damage a second, and runs again 0.5 s later while it hurt somebody."
+    },
+    {
       "name": "grenade_m26a2.contact",
       "expected": {
         "penetration_radius": 50,
