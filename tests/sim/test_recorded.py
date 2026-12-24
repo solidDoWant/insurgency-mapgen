@@ -9,22 +9,19 @@ from mapgen.sim.jaxstock import STOCK_CVARS, fit_inputs, stock_params
 from mapgen.sim.recorded import HELD, NOT_APPLIED, NOT_RECORDED, RecordedSettingsError, recorded
 from mapgen.sim.settings import GameSettings
 
-BLOCKED = "ins_bot_radio_range_blocked_fraction"
-
 
 def _cvars() -> dict[str, str]:
     """A recording's cvars: each bot setting with a value that no layer of the settings file has."""
     cvars = {name: str(100 + i) for i, name in enumerate(sorted(set(STOCK_CVARS.values())))}
     cvars |= {name: str(3 + i) for i, name in enumerate(sorted(server_settings.GAME_FIELDS)) if name.startswith("mp_")}
     cvars |= {name: str(value) for name, value in HELD.items()}
-    return cvars | {BLOCKED: "0.5", "mp_checkpoint_counterattack_disable": "1", "bot_damage": "0.25"}
+    return cvars | {"mp_checkpoint_counterattack_disable": "1", "bot_damage": "0.25"}
 
 
 def test_a_comparison_plays_the_recording_and_not_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     cvars = _cvars()
     got = recorded(cvars)
     expected = {n: float(cvars[c]) for n, c in STOCK_CVARS.items()}
-    expected["share_unseen"] *= 0.5
     assert dict(got.stock) == expected
     for name, field in server_settings.GAME_FIELDS.items():
         if name.startswith("mp_"):
@@ -48,7 +45,6 @@ def test_a_comparison_plays_the_recording_and_not_the_default(monkeypatch: pytes
     ("change", "message"),
     [
         ({"bot_vis_recognizetime_base": None}, "has no bot_vis_recognizetime_base"),
-        ({BLOCKED: None}, f"has no {BLOCKED}"),
         ({"mp_cp_capture_time": None}, "has no mp_cp_capture_time"),
         ({"ins_bot_difficulty": "3"}, "the simulator plays 1"),
         ({"ins_bot_max_grenade_range": "600"}, "the simulator plays 900"),

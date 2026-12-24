@@ -25,8 +25,6 @@ from typing import Final
 from mapgen.sim import foliage, jaxstock, server_settings, sight
 from mapgen.sim.settings import GameSettings
 
-# The part of `ins_bot_radio_range` that reaches a bot without sight of the sender: the setting `share_unseen`.
-_BLOCKED: Final = "ins_bot_radio_range_blocked_fraction"
 # Cvars that the simulator holds as a constant: a recording must have this value.
 HELD: Final[dict[str, float]] = {
     "ins_bot_difficulty": 1.0,
@@ -78,9 +76,7 @@ def _number(cvars: Mapping[str, str], name: str) -> float:
 
 
 def _stock(cvars: Mapping[str, str]) -> tuple[tuple[str, float], ...]:
-    values = {n: _number(cvars, c) for n, c in jaxstock.STOCK_CVARS.items()}
-    values["share_unseen"] *= _number(cvars, _BLOCKED)
-    return tuple(sorted(values.items()))
+    return tuple(sorted((n, _number(cvars, c)) for n, c in jaxstock.STOCK_CVARS.items()))
 
 
 def _game(cvars: Mapping[str, str]) -> GameSettings:
@@ -97,7 +93,7 @@ def _game(cvars: Mapping[str, str]) -> GameSettings:
 
 def recorded(cvars: Mapping[str, str]) -> Recorded:
     """The settings of the recording with the cvars `cvars` (its ``settings.cvars``)."""
-    applied = {*jaxstock.STOCK_CVARS.values(), _BLOCKED}
+    applied = set(jaxstock.STOCK_CVARS.values())
     for name, held in HELD.items():
         if name in cvars and _number(cvars, name) != held:
             raise RecordedSettingsError(f"the recording has {name} {cvars[name]}; the simulator plays {held:g}")

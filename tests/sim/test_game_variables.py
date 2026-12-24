@@ -32,7 +32,7 @@ def test_each_variable_is_read_from_the_settings_or_named_as_a_fixed_number() ->
 
 
 def test_a_read_variable_of_the_stock_bots_starts_at_the_games_default() -> None:
-    defaults = {STOCK_CVARS[n]: pair[0] for n, pair in STOCK_SETTINGS.items() if n != "share_unseen"}
+    defaults = {STOCK_CVARS[n]: pair[0] for n, pair in STOCK_SETTINGS.items()}
     assert {n: defaults[n] for n in VARIABLES if n in defaults} == {
         n: v["default"] for n, v in VARIABLES.items() if n in defaults
     }

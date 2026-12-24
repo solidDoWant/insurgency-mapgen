@@ -192,6 +192,7 @@ UNREAD_BY_THE_GAME: Final = (
     "bot_attack_retarget_mintime",
     "bot_rpg_spawn_attackdelay",
     "ins_bot_attack_pistol_fire_rate",  # `CINSNextBot::GetPistolFireRate` has no caller
+    "ins_bot_radio_range",  # its only use words a line that co-op drops (ledger `stock_bot.sharing`)
     *(
         f"ins_bot_arousal_frac_{what}_{level}"
         for what in ("aimtolerance", "attackdelay")
