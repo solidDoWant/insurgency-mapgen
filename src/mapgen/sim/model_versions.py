@@ -243,6 +243,7 @@ RULE_SOURCES: Final = {
     "world": [
         "areageometry",
         "areagrid",
+        "borderledges",
         "boxwalk",
         "breakage",
         "climbs",

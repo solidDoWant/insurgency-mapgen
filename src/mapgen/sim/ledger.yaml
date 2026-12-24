@@ -909,7 +909,7 @@ rows:
   - id: collision.route_links
     rule: A bot's route takes only the links between nav areas that a standing player walks.
     source: model_choice
-    value: "The map build walks each link on the 8-unit hull field. It walks a link that fails there again with the player's exact box on the mesh, and the link stays in the routes if that box and the bot's mover both get over. The mover plays on the 8-unit field, so a link that only the exact box walks stays out. Such links exist: the field misses some narrow ways."
+    value: "The map build walks each link on the 8-unit hull field. It walks a link that fails there again with the player's exact box on the mesh, and the link stays in the routes if that box and the bot's mover both get over. The mover plays on the 8-unit field, so a link that only the exact box walks stays out. Such links exist: the field misses some narrow ways. A link that leads up a ledge at the border of its two areas is walked again when the map is loaded (`mapgen.sim.borderledges`), from the foot of the ledge, and is left out if the hull does not get up; the build walked the two sides apart and passed such links."
     implemented_at: [mapgen.sim.hullroutes.with_hull_links]
     engine_check: tests/sim/test_boxwalk.py::test_a_ledge_is_walked_up_only_if_it_is_a_step
     parity_case: route_links

@@ -45,6 +45,7 @@
   "tests/sim/test_blast_hit_record.py": 4.91,
   "tests/sim/test_blast_suppression.py": 31.84,
   "tests/sim/test_bolt_pump.py": 6.79,
+  "tests/sim/test_borderledges.py": 13.0,
   "tests/sim/test_bot_team_times.py": 16.05,
   "tests/sim/test_botpath.py": 30.43,
   "tests/sim/test_boxwalk.py": 3.27,

@@ -1,0 +1,197 @@
+"""Links that lead up a ledge at the border of their two areas, left out of every route.
+
+`mapgen.sim.hullroutes` walks a link that its straight walk fails in two halves: from the near centre to the border,
+and from the border to the far centre. The second half starts on the far area's floor, so nothing walked from one floor
+up to the other: a ledge of 36 units between two areas passed, and a bot sent over it stood at its foot for good. Here
+the second half starts where the first one ended. Only links whose far floor is higher at the border can be wrong in
+that way, a few hundred of a map's thousands. They are walked again when a map is loaded, whatever its export holds,
+and the closed ones are kept beside the map files (`border_ledges_path`), so that is done once per map.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullfield, hullroutes, setuptiming
+from mapgen.sim.map import SimArea, SimMap, sim_cache_dir
+
+logger = logging.getLogger(__name__)
+
+# A border whose floors, as the areas' own planes give them, rise by no more than this (units) is not walked again.
+# Half a step: the planes of a stair or a slope miss its floor by less than that.
+RISE: Final = hullfield.STEP_HEIGHT / 2
+# Links whose fields are filled and walked together: bounds the memory.
+_TOGETHER: Final = 64
+SCHEMA_NAME: Final = "mapgen-border-ledges"
+SCHEMA_VERSION: Final = 1
+_SHIFTS: Final = ((0.0, 0.0), *hullroutes._GRID_SHIFTS)
+
+type _Points = npt.NDArray[np.float32]
+
+
+@jax.jit
+def _floors_at(floors: jax.Array, free: jax.Array, origins: jax.Array, feet: jax.Array) -> jax.Array:
+    """The height a hull stands on at each of `feet` (field, place, 3), on the field of its row."""
+
+    def one(field: jax.Array, foot: jax.Array) -> Any:
+        grid = (floors, free, origins[field], field)
+        return hullfield._fits(grid, foot[2], foot[:2], hullfield.STANCE_HEIGHTS[0], hullfield.STEP_HEIGHT)[1]
+
+    result: jax.Array = jax.vmap(lambda k, row: jax.vmap(lambda foot: one(k, foot))(row))(
+        jnp.arange(feet.shape[0]), feet
+    )
+    return result
+
+
+def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
+    """`feet` (link, place, 3) at the height of the floor a hull stands on there, each link on its own field."""
+    bucket = hullroutes._GRID_BUCKET
+    nx, ny = (max(-(-np.shape(g[0])[k] // bucket) * bucket for g in grids) for k in (0, 1))
+
+    def stacked(which: int, fill: float) -> npt.NDArray[np.float32]:
+        out = np.full((_TOGETHER, nx, ny, hullfield.LAYERS), fill, np.float32)
+        for k, grid in enumerate(grids):
+            part = np.asarray(grid[which])
+            out[k, : part.shape[0], : part.shape[1]] = part
+        return out
+
+    rows = ((0, _TOGETHER - len(grids)), (0, 0))
+    origins = np.pad(np.stack([np.asarray(g[2]) for g in grids]), rows)
+    heights = _floors_at(stacked(0, -np.inf), stacked(1, 0.0), origins, np.pad(feet, (*rows, (0, 0))))
+    z = np.asarray(heights)[: len(grids)]
+    return np.concatenate([feet[..., :2], np.where(np.isfinite(z), z, feet[..., 2])[..., None]], axis=-1)
+
+
+def _climbed(
+    triangles: hullfield.MeshTriangles, areas: Mapping[int, SimArea], links: Sequence[tuple[int, int]]
+) -> npt.NDArray[np.bool_]:
+    """Whether a standing hull walks each of `links`, straight or through the border, with the grid at any of its
+    places. All of `links` share a border."""
+    good = np.zeros(len(links), np.bool_)
+    centers = np.array([[areas[a].center, areas[b].center] for a, b in links], np.float32)
+    borders = np.array([[p[0] for p in hullroutes._portals(areas[a], areas[b])] for a, b in links], np.float32)
+    strides = 1 << (max(hullroutes._strides(c[:1], c[1:]) for c in centers) - 1).bit_length()
+    for shift in _SHIFTS:
+        left = np.flatnonzero(~good)
+        for first in range(0, len(left), _TOGETHER):
+            some = left[first : first + _TOGETHER]
+            places = np.concatenate([centers[some], borders[some]], axis=1).astype(np.float64)
+            low, high = places.min(axis=1), places.max(axis=1)
+            around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1)
+            around += np.tile(shift, 2)
+            spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
+            requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
+            fields = hullroutes._fields(hullfield.field_hits_many(triangles, requests))
+            grids = [(f.floors, f.free, f.origin) for f in fields]
+            count = borders.shape[1]
+            near, far = (np.repeat(centers[some, k : k + 1], count, axis=1) for k in (0, 1))
+            middle = _settled(grids, borders[some])
+            jobs: list[tuple[Any, _Points, _Points, int]] = [
+                (g, centers[k : k + 1, 0], centers[k : k + 1, 1], strides) for g, k in zip(grids, some, strict=True)
+            ]
+            for begins, ends in ((near, borders[some]), (middle, far)):
+                jobs += [(g, begins[i], ends[i], strides) for i, g in enumerate(grids)]
+            walked = hullroutes._walk_jobs(jobs)
+            stands = hullroutes._standing_jobs([(g, centers[k : k + 1, 0]) for g, k in zip(grids, some, strict=True)])
+            n = len(some)
+            for i, k in enumerate(some):
+                through = (walked[n + i] | ~stands[i]) & walked[2 * n + i]
+                good[k] = bool(walked[i].any() or through.any())
+    return good
+
+
+def _shut(sim: SimMap, mesh: CollisionMesh, links: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The links of `links` that nobody walks: not on the field, and not with the player's exact box either."""
+    if not links:
+        return []
+    areas = {a.id: a for a in sim.areas}
+    triangles = hullfield.mesh_triangles(mesh)
+    failed = [link for link, good in zip(links, _climbed(triangles, areas, links), strict=True) if not good]
+    return sorted(set(failed) - hullroutes._walked_exactly(triangles, areas, failed))
+
+
+def rising_links(sim: SimMap) -> list[tuple[int, int]]:
+    """The open links of `sim` whose far floor is over `RISE` higher at the border of the two areas."""
+    areas = {a.id: a for a in sim.areas}
+    links = {(e.source, e.target) for e in sim.edges if e.kind != "ladder"} - sim.blocked_links
+    return [
+        (a, b)
+        for a, b in sorted(links)
+        if any(there[2] - here[2] > RISE for here, there in hullroutes._portals(areas[a], areas[b]))
+    ]
+
+
+def border_ledges_path(folder: Path, map_name: str) -> Path:
+    """Where the links that `without_border_ledges` closes on a map are kept, beside its hull links."""
+    return folder / f"{map_name}.borderledges.json"
+
+
+def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
+    return {
+        **hullroutes._stamp(sim, mesh),
+        "schema": SCHEMA_NAME,
+        "version": SCHEMA_VERSION,
+        "blocked_sha256": hashlib.sha256(repr(sorted(sim.blocked_links)).encode()).hexdigest(),
+        "rule": repr((RISE, hullfield.STEP_HEIGHT, hullfield.CELL)),
+    }
+
+
+def _ledges(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+    """The open links of `sim` up a ledge at their border. A link through a door that opens is walked without it."""
+    shut = set(_shut(sim, mesh, rising_links(sim)))
+    doored = shut & hullroutes._door_links(sim)
+    if doored:
+        opened = hullroutes.without_doors(sim, mesh, breakables=True)
+        shut = (shut - doored) | set(_shut(sim, opened, sorted(doored)))
+    return frozenset(shut)
+
+
+def _keep(path: Path, document: dict[str, object]) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(path, dumps(document))
+    except OSError as error:
+        logger.info("cannot keep the border ledges in %s: %s", path, error)
+        return False
+    return True
+
+
+def without_border_ledges(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None) -> SimMap:
+    """`sim`, a map with its climbs and its hull links (`hullroutes.with_hull_links`), with the links closed that lead
+    up a ledge at their border which no hull walks up. `cache` is the folder that keeps them; when nobody may write
+    there, as in a finished export, the simulator's own cache does (`sim_cache_dir`)."""
+    folders = [] if cache is None else list(dict.fromkeys((cache, sim_cache_dir())))
+    paths, stamp = [border_ledges_path(folder, sim.map_name) for folder in folders], _stamp(sim, mesh)
+    shut = None
+    for path in paths:
+        if shut is None and path.is_file():
+            shut = hullroutes._stored_links(sim, mesh, path, stamp)
+    if shut is None:
+        with setuptiming.timed("border_ledges", sim.map_name):
+            shut = _ledges(sim, mesh)
+        document = {**stamp, "blocked": [list(link) for link in sorted(shut)]}
+        if paths and not any(_keep(path, document) for path in paths):
+            logger.warning("the border ledges of %s are kept nowhere: each run walks them again", sim.map_name)
+    logger.info("border ledges of %s: %d links closed", sim.map_name, len(shut))
+    if not shut:
+        return sim
+    closed = replace(sim, blocked_links=sim.blocked_links | shut)
+    for stage in sorted(set(hullroutes.cut_off_stages(closed)) - set(hullroutes.cut_off_stages(sim))):
+        logger.warning("%s stage %d: only a way up a ledge leads to the objective", sim.map_name, stage)
+    return closed
+
+
+__all__ = ["RISE", "border_ledges_path", "rising_links", "without_border_ledges"]

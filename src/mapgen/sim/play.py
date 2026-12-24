@@ -31,6 +31,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bench import summary_block
+from mapgen.sim.borderledges import without_border_ledges
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import PAD, build_field, mesh_triangles
@@ -98,7 +99,8 @@ def with_mesh(scenario: Scenario, mesh: CollisionMesh, cache: Path | None = None
     box = np.concatenate([bounds[:, :2].min(axis=0) - PAD, bounds[:, 2:].max(axis=0) + PAD])
     span = (min(heights) - PAD * 4, max(heights) + PAD * 4)
     field = build_field(mesh_triangles(mesh), box, span)
-    return replace(scenario, sim_map=with_hull_links(sim, mesh, cache), hull_field=field)
+    linked = without_border_ledges(with_hull_links(sim, mesh, cache), mesh, cache)
+    return replace(scenario, sim_map=linked, hull_field=field)
 
 
 class _Play:
