@@ -1031,10 +1031,10 @@ class Level2Environment:
         spirit = _spirit(self.index, fraction)
         results = self._rollouts(state, step, spirit)
         self._let_go()
-        flat = [f for f, _ in results if f is not None]
-        if self._whole and not any(r["decisions"] for _, r in results):
-            flat = []
-        returns = [r for f, r in results if f is not None]
+        # A rollout without a decision is not in the log's means. Its rows are left out only if no other has one either:
+        # a batch without them would have another shape.
+        returns = [r for f, r in results if f is not None and r.get("decisions", 1)]
+        flat = [f for f, _ in results if f is not None] if returns else []
         if not flat:
             return _State(state.params, state.opt_state, state.step + 1, state.hall)
         kits = [f.pop("kits") for f in flat if "kits" in f]

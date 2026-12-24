@@ -156,6 +156,32 @@ def _updated(stage: level2stage.Level2Environment, state: Any, rows: list[dict[s
     return jax.device_get(params), jax.device_get({**stats, **shares})
 
 
+def _gradients(stage: level2stage.Level2Environment, params: Any, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The gradients of an update on `rows`, before the optimizer: this one leaves the weights and keeps the gradients
+    as its state."""
+
+    def update_fn(updates: Any, state: Any, params: Any = None) -> tuple[Any, Any]:
+        del state, params
+        return jax.tree.map(lambda x: 0 * x, updates), updates
+
+    keep = optax.with_extra_args_support(
+        optax.GradientTransformation(lambda params: jax.tree.map(np.zeros_like, params), update_fn)
+    )
+    stage.optimizer = keep
+    update = jax.jit(stage._epochs_fn)
+    batch = level2stage._one_batch(rows)
+    batch["advantage"] = level2stage._normalized(batch["advantage"], batch["alive"])
+    _, found, _, epochs = update(params, keep.init(params), batch)
+    assert int(epochs) >= 1
+    leaves = jax.tree_util.tree_leaves_with_path(jax.device_get(found))
+    return {jax.tree_util.keystr(path): np.asarray(leaf) for path, leaf in leaves}
+
+
+def _apart(new: dict[str, Any], old: dict[str, Any]) -> dict[str, float]:
+    """How far apart the gradients of each leaf are, as a share of the largest of that leaf."""
+    return {n: float(np.abs(new[n] - old[n]).max() / max(np.abs(old[n]).max(), 1e-30)) for n in old}
+
+
 def test_what_nobody_decided_counts_nowhere_in_an_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One training step on the rows of every second and seat gives the weights of the step on the decisions alone, the
     shape of before; and no value of a second without a decision, or of a seat without a living bot, changes it."""
@@ -170,8 +196,8 @@ def test_what_nobody_decided_counts_nowhere_in_an_update(tmp_path: Path, monkeyp
     kept = [np.flatnonzero(np.asarray(f["context"]).any(axis=-1)) for f in rows]
     # Both have seconds that nobody decided in, or the comparison would show nothing.
     assert all(0 < len(k) < len(f["alive"]) for k, f in zip(kept, rows, strict=True))
-    weights, numbers = _updated(stage, state, rows)
     before = [{name: value[k] for name, value in f.items()} for k, f in zip(kept, rows, strict=True)]
+    weights, numbers = _updated(stage, state, rows)
     old_weights, old_numbers = _updated(stage, state, before)
     first = jax.tree.leaves(jax.device_get(state.params))
     moved = max(np.abs(a - b).max() for a, b in zip(jax.tree.leaves(weights), first, strict=True))
@@ -192,3 +218,32 @@ def test_what_nobody_decided_counts_nowhere_in_an_update(tmp_path: Path, monkeyp
     same, _ = _updated(stage, state, planted)
     for new, old in zip(jax.tree.leaves(same), jax.tree.leaves(weights), strict=True):
         np.testing.assert_array_equal(new, old)
+
+
+def test_the_gradients_of_an_update_are_those_of_the_decisions_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the optimizer: what is left between the two shapes is the rounding of sums of other lengths, because in
+    double precision it is gone."""
+    stage = _stage(tmp_path, monkeypatch)
+    state = stage.start(None)
+    rows = [jax.device_get(f) for f, _ in stage._rollouts(state, 0, 1.0) if f is not None]
+    kept = [np.flatnonzero(f["context"].any(axis=-1)) for f in rows]
+    assert all(0 < len(k) < len(f["alive"]) for k, f in zip(kept, rows, strict=True))
+    before = [{name: value[k] for name, value in f.items()} for k, f in zip(kept, rows, strict=True)]
+    params = jax.device_get(state.params)
+    single = _apart(_gradients(stage, params, rows), _gradients(stage, params, before))
+
+    def double(tree: Any) -> Any:
+        return jax.tree.map(lambda x: np.asarray(x, np.float64) if np.asarray(x).dtype == np.float32 else x, tree)
+
+    with jax.enable_x64(True):
+        old = _gradients(stage, double(params), double(before))
+        twice = _apart(_gradients(stage, double(params), double(rows)), old)
+    print("DTYPES", {str(v.dtype) for v in old.values()})
+    for name in sorted(single, key=lambda n: -single[n]):
+        largest = np.abs(old[name]).max()
+        print(f"APART {name}: single {single[name]:.1e}, double {twice[name]:.1e}, largest {largest:.1e}")
+    assert sum(np.abs(v).max() > 0 for v in old.values()) > len(old) // 2
+    assert max(twice.values()) < 1e-10
+    assert max(single.values()) < 1e-6
