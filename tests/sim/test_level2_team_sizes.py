@@ -25,7 +25,7 @@ def _env(attackers: int, defenders: int) -> Level2Env:
 def test_a_network_that_began_with_three_against_three_commands_both_sides(defenders: int) -> None:
     small, large = _env(3, 3), _env(6, defenders)
     obs = small.observation("attack")
-    params = NET.init(jax.random.key(1), features(obs, LIMIT), obs.alive, masks_of(small.tables, obs.stage))
+    params = NET.init(jax.random.key(1), features(obs, LIMIT), obs.alive, masks_of(small.tables, obs))
     sides: tuple[tuple[Side, int], ...] = (("attack", 6), ("defend", defenders))
     for side, bots in sides:
         seen = large.observation(side)
@@ -34,9 +34,13 @@ def test_a_network_that_began_with_three_against_three_commands_both_sides(defen
         assert np.shape(orders.area) == (CONFIG.rounds, bots)
 
         # Bots that are dead from the start change nothing for the living ones.
-        inputs, masks = features(seen, LIMIT), masks_of(large.tables, seen.stage)
+        inputs, masks = features(seen, LIMIT), masks_of(large.tables, seen)
         logits, value = NET.apply(params, inputs, seen.alive, masks)
         filled = Inputs(np.pad(inputs.tokens, ((0, 0), (0, 4), (0, 0)), constant_values=7.0), *inputs[1:])
-        more, more_value = NET.apply(params, filled, np.pad(seen.alive, ((0, 0), (0, 4))), masks)
+        wide = masks._replace(
+            here=np.pad(masks.here, ((0, 0), (0, 4))),
+            here_features=np.pad(masks.here_features, ((0, 0), (0, 4), (0, 0))),
+        )
+        more, more_value = NET.apply(params, filled, np.pad(seen.alive, ((0, 0), (0, 4))), wide)
         for a, b in zip((*logits, value), (*more, more_value), strict=True):
             np.testing.assert_allclose(np.asarray(b)[:, :bots], np.asarray(a), rtol=1e-5, atol=1e-5)

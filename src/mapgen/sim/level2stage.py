@@ -91,6 +91,7 @@ from mapgen.sim.level2policy import (
     head_share_counts,
     log_prob,
     masks_of,
+    open_masks,
     ppo_loss,
     sample,
     token_width,
@@ -151,9 +152,7 @@ class _Rollout:
     enemies: Any
     sounds: Any
     alive: Any
-    mask_area: Any
-    mask_route: Any
-    mask_resupply: Any
+    masks: dict[str, Any]  # `Masks` by field
     actions: Any
     logp: Any
     value: Any
@@ -326,11 +325,11 @@ def _decide(  # noqa: PLR0917
     net: Net, params: Any, tables: AttackTables, limit: float, obs: CommanderObs, key: Any, explore: bool
 ) -> tuple[Orders, Any, Any, Any, Inputs, Masks]:
     inputs = features(obs, limit)
-    masks = masks_of(tables, obs.stage, obs.side)
+    masks = masks_of(tables, obs)
     logits, value = net.apply(params, inputs, obs.alive, masks)
     actions = sample(key, logits) if explore else greedy(logits)
     return (
-        decode_orders(actions, tables, obs.stage, obs.side),
+        decode_orders(actions, tables, obs),
         actions,
         log_prob(logits, actions),
         value,
@@ -362,7 +361,7 @@ class _DecideNet:
     ) -> tuple[Orders, dict[str, Any]]:
         params, tables, base, draws = inputs
         x = features(obs, self.limit)
-        masks = masks_of(tables, obs.stage, obs.side)
+        masks = masks_of(tables, obs)
         logits, value = self.net.apply(params, x, obs.alive, masks)
         key = jax.random.fold_in(jax.random.wrap_key_data(base), call)
         keys = jax.random.split(key, len(logits))
@@ -372,13 +371,11 @@ class _DecideNet:
             drawn.append(jnp.argmax(noise[rounds] + head, axis=-1))
         # Greedy and drawn are one program.
         actions = jnp.where(draws, jnp.stack(drawn, axis=-1), greedy(logits))
-        orders = decode_orders(actions, tables, obs.stage, obs.side)
+        orders = decode_orders(actions, tables, obs)
         row = {
             **x._asdict(),
             "alive": obs.alive,
-            "mask_area": masks.area,
-            "mask_route": masks.route,
-            "mask_resupply": masks.resupply,
+            **{f"mask_{name}": value_ for name, value_ in masks._asdict().items()},
             "actions": actions,
             "logp": log_prob(logits, actions),
             "value": value,
@@ -461,7 +458,7 @@ class _Recorder:
         key = jax.random.fold_in(self.key, len(self.calls))
         orders: Orders
         orders, actions, logp, value, inputs, masks = _decide_jit(*self.args, obs, key, self.explore)
-        self.calls.append((*inputs, masks.area, masks.route, masks.resupply, actions, logp, value))
+        self.calls.append((*inputs, *masks, actions, logp, value))
         self.stages.append(obs.stage)
         self.alive.append(obs.alive)
         return orders
@@ -503,7 +500,17 @@ def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | Non
 
 
 # The arrays of a rollout with an axis of bots, the second one.
-_PER_BOT: Final = ("tokens", "alive", "actions", "logp", "value", "advantage", "target")
+_PER_BOT: Final = (
+    "tokens",
+    "alive",
+    "actions",
+    "logp",
+    "value",
+    "advantage",
+    "target",
+    "mask_here",
+    "mask_here_features",
+)
 
 
 @jax.jit
@@ -722,10 +729,10 @@ def _play(  # noqa: PLR0917
     if not count:
         # A saved round that was over before the learner's first decision: it has outcomes and no rows.
         outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won}
-        empty: list[Any] = [np.zeros(0)] * 15
+        empty: list[Any] = [np.zeros(0)] * 13
         return _Rollout(*empty, outcomes)
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(10)]
-    tokens, context, enemies, sounds, mask_area, mask_route, mask_resupply, actions, logp, value = stack
+    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(len(recorder.calls[0]))]
+    tokens, context, enemies, sounds, *masks, actions, logp, value = stack
     blend = np.stack(team)
     return _Rollout(
         tokens,
@@ -733,9 +740,7 @@ def _play(  # noqa: PLR0917
         enemies,
         sounds,
         np.stack([np.asarray(a) for a in recorder.alive]),
-        mask_area,
-        mask_route,
-        mask_resupply,
+        dict(zip(Masks._fields, masks, strict=True)),
         actions,
         logp,
         value,
@@ -843,7 +848,7 @@ class Level2Environment:
         return level2kits.shop_of(replace(features_.explosives, flash=features_.flash).kinds())
 
     def _init(self) -> Any:
-        masks = Masks(jnp.ones((1, 9), bool), jnp.ones((1, 9), bool))
+        masks = open_masks(1, 2)
         params = self.net.init(
             jax.random.key(self.config.seed),
             Inputs(
@@ -1070,9 +1075,7 @@ class Level2Environment:
             "enemies": roll.enemies.reshape(rows, *roll.enemies.shape[2:]),
             "sounds": roll.sounds.reshape(rows, *roll.sounds.shape[2:]),
             "alive": roll.alive.reshape(rows, -1),
-            "mask_area": roll.mask_area.reshape(rows, -1),
-            "mask_route": roll.mask_route.reshape(rows, -1),
-            "mask_resupply": roll.mask_resupply.reshape(rows),
+            **{f"mask_{name}": x.reshape(rows, *x.shape[2:]) for name, x in roll.masks.items()},
             "actions": roll.actions.reshape(rows, roll.actions.shape[2], -1),
             "logp": roll.logp.reshape(rows, -1),
             "value": roll.value.reshape(rows, -1),

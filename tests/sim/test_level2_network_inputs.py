@@ -62,7 +62,7 @@ def test_a_change_of_each_field_changes_the_network_input(name: str) -> None:
 @functools.cache
 def _net() -> tuple[Net, Any, Masks]:
     net, obs = Net(width=16, heads=2), _obs()
-    masks = masks_of(_env().tables, obs.stage)
+    masks = masks_of(_env().tables, obs)
     return net, net.init(jax.random.key(0), features(obs, 100.0), obs.alive, masks), masks
 
 

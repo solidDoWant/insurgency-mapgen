@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Sequence
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -123,6 +123,73 @@ def _pad(rows: Sequence[Sequence[int]], width: int) -> np.ndarray[Any, np.dtype[
     return table
 
 
+# The most areas of a stage that a commander's orders can name besides the slots with a meaning of their own
+# (`Choices`): the objective's areas and the hold positions around it. The stock maps have up to 229.
+PLACES: Final = 320
+# The columns of the features of one choice: its place from the objective (3), the distance to it, and whether it lies
+# outside the objective; lengths in units of `CHOICE_SCALE`.
+CHOICE_FEATURES: Final = 5
+CHOICE_SCALE: Final = 4096.0
+
+
+class Choices(NamedTuple):
+    """The areas that a commander's order can go to, for each stage (S), with the features of each."""
+
+    places: Any  # S x PLACES: the objective's areas, then the hold positions that are not among them; -1 pads
+    features: Any  # S x PLACES x CHOICE_FEATURES
+    back: Any  # S x 2 x CHOICE_FEATURES: of the place for a new kit of each side (`AttackTables.resupply`)
+    shelter: Any  # S x CHOICE_FEATURES: of `AttackTables.shelter`
+    objective: Any  # S x 3: the objective's position
+
+
+def choice_features(at: Any, objective: Any, outside: Any) -> jax.Array:
+    """The features (... x CHOICE_FEATURES) of places `at` (... x 3) around `objective`; `outside` says which lie
+    outside the objective's areas."""
+    rel = (jnp.asarray(at, jnp.float32) - objective) / CHOICE_SCALE
+    flag = jnp.broadcast_to(jnp.asarray(outside, jnp.float32)[..., None], (*rel.shape[:-1], 1))
+    return jnp.concatenate([rel, jnp.linalg.norm(rel, axis=-1, keepdims=True), flag], axis=-1)
+
+
+def choice_tables(sim_map: SimMap, params: ScriptedParams, tables: AttackTables) -> Choices:
+    """The choices of every stage of `sim_map`, with the places of `tables` for a new kit and away from a charge."""
+    finder = DefendCommander(sim_map, params, np.random.default_rng(0))
+    centers = {a.id: a.center for a in sim_map.areas}
+    stages = len(sim_map.stages)
+    places = np.full((stages, PLACES), -1, np.int32)
+    at, back_at = np.zeros((stages, PLACES, 3), np.float32), np.zeros((stages, 2, 3), np.float32)
+    shelter_at, objective = np.zeros((stages, 3), np.float32), np.zeros((stages, 3), np.float32)
+    outside = np.zeros((stages, PLACES), bool)
+    back = np.full((stages, 2), -1) if tables.resupply is None else np.asarray(tables.resupply)
+    shelter = np.full(stages, -1) if tables.shelter is None else np.asarray(tables.shelter)
+    back_outside, shelter_outside = np.zeros((stages, 2), bool), np.zeros(stages, bool)
+    for s, stage in enumerate(sim_map.stages):
+        zone = list(stage.objective_areas)
+        row = list(dict.fromkeys([*zone, *finder.holds(s)]))
+        if len(row) > PLACES:
+            raise ValueError(f"stage {s} of the map has {len(row)} places around its objective, over {PLACES}")
+        places[s, : len(row)] = row
+        if row:
+            at[s, : len(row)] = [centers[a] for a in row]
+            outside[s, : len(row)] = [a not in zone for a in row]
+        if stage.objective is not None:
+            objective[s] = stage.objective.position
+        for side in range(2):
+            if back[s, side] >= 0:
+                back_at[s, side] = centers[int(back[s, side])]
+                back_outside[s, side] = int(back[s, side]) not in zone
+        if shelter[s] >= 0:
+            shelter_at[s] = centers[int(shelter[s])]
+            shelter_outside[s] = int(shelter[s]) not in zone
+    where = jnp.asarray(objective)
+    return Choices(
+        jnp.asarray(places),
+        choice_features(at, where[:, None, :], outside),
+        choice_features(back_at, where[:, None, :], back_outside),
+        choice_features(shelter_at, where, shelter_outside),
+        where,
+    )
+
+
 class AttackTables(NamedTuple):
     """The waypoints of every route of every stage: S x R x W padded with -1, and their counts S x R, and the
     nav areas of each stage's objective, which attackers that arrived sweep when the capture does not finish."""
@@ -140,6 +207,8 @@ class AttackTables(NamedTuple):
     # A areas in ascending order. None: the stages play no explosives.
     cache_reach: Any = None
     area_ids: Any = None
+    # What a learned commander can name (`choice_tables`); None where no commander reads these tables.
+    choices: Choices | None = None
 
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> AttackTables:
         """The tables with their routes, waypoints and zone areas padded by `pad` (`JaxBatch.padded`): padded
@@ -514,8 +583,12 @@ def scripted_policies(
 
 
 __all__ = [
+    "CHOICE_FEATURES",
+    "CHOICE_SCALE",
+    "PLACES",
     "AttackState",
     "AttackTables",
+    "Choices",
     "DefendState",
     "DefendTables",
     "JaxScriptedAttackerFactory",
@@ -524,6 +597,8 @@ __all__ = [
     "JaxTeamPolicy",
     "attack_state",
     "attack_tables",
+    "choice_features",
+    "choice_tables",
     "defend_state",
     "defend_tables",
     "jax_params",

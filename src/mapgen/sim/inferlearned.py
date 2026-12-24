@@ -272,7 +272,7 @@ class _Level2:
         import jax.numpy as jnp  # noqa: PLC0415
 
         from mapgen.sim.level2env import Level2Config, Level2Env  # noqa: PLC0415
-        from mapgen.sim.level2policy import ROUTES, SLOTS, Masks, Net, features  # noqa: PLC0415
+        from mapgen.sim.level2policy import Net, features, open_masks  # noqa: PLC0415
 
         config = Level2Config(attackers=team_size, defenders=team_size, rounds=1)
         self.env = Level2Env(sim_map, config, 0, explosive_tables=_tables(sim_map, config.stage))
@@ -281,7 +281,7 @@ class _Level2:
         obs = self.env.observation("attack")
         inputs = features(obs, self.limit)
         self.alive = jnp.asarray(obs.alive)
-        self.masks = Masks(jnp.ones((1, SLOTS + 1), jnp.bool_), jnp.ones((1, ROUTES + 1), jnp.bool_))
+        self.masks = open_masks(1, self.alive.shape[1])
         net = Net(width=width, heads=heads)
         self.params = net.init(jax.random.key(0), inputs, self.alive, self.masks)
         self.parameters = _param_count(self.params)

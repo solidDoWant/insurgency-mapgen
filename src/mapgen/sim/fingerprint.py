@@ -438,6 +438,8 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     }
     # The names of the heads: a checkpoint of another encoding reads `retrain`.
     layout["heads"] = list(level2policy.HEAD_NAMES)
+    # The pointer of the area head: its classes and what it reads of each.
+    layout["area_choices"] = [level2policy.AREA_CHOICES, level2policy.CHOICE_FEATURES]
     # Likewise absent with the switch off: armour changes the damage the bots take.
     if config.armour_classes:
         layout["armour_classes"] = True

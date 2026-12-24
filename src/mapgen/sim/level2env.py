@@ -85,6 +85,7 @@ from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxscripted import (
     AttackTables,
     attack_tables,
+    choice_tables,
     defend_state,
     defend_tables,
     pick_weighted,
@@ -1100,6 +1101,12 @@ MAP_CACHE_SIZE = 32
 _MAP_TABLES: dict[tuple[int, Any, Any], _MapTables] = {}
 
 
+def _commander_tables(sim_map: SimMap, params: ScriptedParams) -> AttackTables:
+    """The attack tables with what a learned commander can name."""
+    tables = attack_tables(sim_map, RouteBook(params))
+    return tables._replace(choices=choice_tables(sim_map, params, tables))
+
+
 def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
     """The per-map tables of `sim_map` under the config's features and scripted parameters, shared across
     every `Level2Env` of the process (they are never written to, except the walk cache, which only fills)."""
@@ -1110,7 +1117,7 @@ def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
         found = _MapTables(
             sim_map,
             played,
-            attack_tables(played, RouteBook(config.scripted)),
+            _commander_tables(played, config.scripted),
             walk_graph(played, "human"),
             {},
         )
@@ -1442,6 +1449,8 @@ class Level2Env:
                 cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
                 area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
             )
+            # The choices of a learned commander name the places for a new kit and from a charge.
+            self.tables = self.tables._replace(choices=choice_tables(self.sim_map, self.config.scripted, self.tables))
         # From which area a throw lands in which other one; None: without explosives.
         self._throw_matrix = None if explosive_tables is None else explosive_tables.throw
         return explosive_tables
@@ -1743,7 +1752,8 @@ class Level2Env:
     def _policies(self, agents: int, hull_field: HullField | None) -> tuple[dict[int, JaxTeam], list[int], list[int]]:
         """The scripted policy of each team, the areas their walks go to, and those that only stock bots go to."""
         sim, config = self.sim_map, self.config
-        attack = self.tables
+        # The scripted bots read no `choices`.
+        attack = self.tables._replace(choices=None)
         defend = defend_tables(sim, config.scripted)
         # A bot walks only to an area that is named here: every area an order can name, and where a leave of it goes.
         places = [np.asarray(t).ravel() for t in (attack.zone, attack.resupply, attack.shelter) if t is not None]
