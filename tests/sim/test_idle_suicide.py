@@ -66,32 +66,41 @@ def test_a_bot_on_guard_at_its_place_stays() -> None:
     assert not bool(orders.suicide[0])
 
 
+# The defender of the batch rounds stands here, which no other area sees. The attackers leave area 6 at once.
+STANDS = 3
+
+
 def _round(policies: JaxPolicies) -> JaxBatch:
-    sim = _hold_map(apart=6)
-    agents = [AgentSpec(ATTACK, ((6,),)), AgentSpec(DEFEND, ((3,),))]
+    sim = _hold_map(apart=STANDS)
+    agents = [AgentSpec(ATTACK, ((6,),)), AgentSpec(DEFEND, ((STANDS,),))]
     hooks = (policies, JaxCheckpointRules(sim))
     return JaxBatch(sim, agents, seed=3, rounds=1, time_limit=60.0, hooks=hooks, ends_on_arrival=False)
 
 
 def test_the_stock_bot_dies_and_is_back_at_its_spawn_at_once() -> None:
-    batch = _round(stock_policies(_hold_map(apart=6), attackers=ATTACK, defenders=DEFEND))
+    batch = _round(stock_policies(_hold_map(apart=STANDS), attackers=ATTACK, defenders=DEFEND))
     batch.step()
     since = f"state.{DEFEND}.{StockState._fields.index('idle_since')}"
-    batch.hook_state[0][since] = np.full((1, 1), -100.0, np.float32)
     alive, lives = [], []
-    for _ in range(10):
+    for _ in range(100):
+        # Idle for long at each decision until it dies; a walk or a place on guard still keeps it alive.
+        if False not in alive:
+            batch.hook_state[0][since] = np.full((1, 1), -100.0, np.float32)
         batch.step()
         alive.append(bool(np.asarray(batch.alive)[0, 1]))
         lives.append(int(np.asarray(batch.state["respawns"])[0, 1]))
-    assert alive.count(False) == 1, alive
+        if lives[-1]:
+            break
+    assert alive.count(False) == 1, (alive, np.asarray(batch.positions)[0], batch.hook_state[0][since])
     assert lives[-1] == 1
     assert alive[-1]
+    assert not alive[-2]
     # Back at the defenders' spawn in area 2.
     assert abs(float(np.asarray(batch.positions)[0, 1, 0]) - 1000.0) < 100.0
 
 
 def test_a_round_without_bots_of_the_game_has_no_such_rule() -> None:
-    sim = _hold_map(apart=6)
+    sim = _hold_map(apart=STANDS)
     batch = _round(scripted_policies(sim, attackers=ATTACK, defenders=DEFEND))
     for _ in range(5):
         batch.step()
