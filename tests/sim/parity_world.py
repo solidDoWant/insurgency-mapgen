@@ -25,7 +25,7 @@ from mapgen.geometry.collision import BrushPlanes, CollisionMesh
 from mapgen.sim import explosives, foliage, hullfield, level0env, level0guns, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS, DUST_ROWS, dust_of, ticks
+from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS, DUST_ROWS, ExplosiveFeatures, dust_of, ticks
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, mesh_triangles
 from mapgen.sim.jaxguns import gun_state, gun_tables
@@ -707,7 +707,8 @@ class CarriesOutOrders:
     def __init__(self, config: Level1Config, sim_map: SimMap) -> None:
         from mapgen.sim.level1policy import ScriptedLevel1Policy  # noqa: PLC0415
 
-        env: Any = SimpleNamespace(config=config, sim_map=sim_map)
+        # Without charges in its script: what it does with one is decided here.
+        env: Any = SimpleNamespace(config=config, sim_map=sim_map, explosives=ExplosiveFeatures())
         self._policy = ScriptedLevel1Policy(env)
         self._charged: Any = False  # R x L: the bots that had an order for a charge
 
