@@ -5,14 +5,16 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import level0draw, level0weapons
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Choice, Gun, with_rates
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
-from mapgen.sim.jaxguns import FINISH
+from mapgen.sim.jaxguns import FINISH, gun_state
 from mapgen.sim.settings import AmmoNoise
 from tests.sim.jax_support import ATTACK, DEFEND, ReloadOrders, corridor_map
 
@@ -325,3 +327,13 @@ def test_a_load_that_a_fire_press_cannot_stop_runs_to_a_full_magazine() -> None:
     ends = [i for i in loading if states[i + 1]["kind"][0] == FINISH]
     assert ends
     assert all(states[i + 1]["clip"][0] == BOLT.magazine for i in ends)
+
+
+def test_level_0_starts_with_every_entry_of_the_gun_state() -> None:
+    """Level 0 writes its start itself but plays the shared gun rules, which read every entry."""
+    ones = jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32)
+    own = level0weapons.gun_start(level0weapons.episode_guns(0, ones))
+    shared = gun_state([RIFLE], level0weapons.catalogue().guns, 1)
+    # A level 0 agent has no other fighter to die by: `alive` is its own, the other levels take it from the round.
+    assert {*own} - {"alive"} == {*shared}
+    assert {k: own[k].dtype for k in shared} == {k: jnp.asarray(v).dtype for k, v in shared.items()}
