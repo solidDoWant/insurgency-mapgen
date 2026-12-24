@@ -79,9 +79,9 @@ def test_a_cell_over_learned_levels_in_one_call_is_the_cell_by_seconds(tmp_path:
 def test_cells_in_one_loop_are_the_cells_one_by_one(job: Any) -> None:
     config = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2, time_limit=30.0)
     sim, names = _sim(cache=False), ("cross/weak/low", "cross/mid/mid", "cross/strong/high")
-    builders: dict[str, Any] = dict.fromkeys(("policy", "attackers"), scripted_commander)
+    builders: dict[str, Any] = dict.fromkeys(("policy", "benchmark", "attackers"), scripted_commander)
     if job is level2exam._play_defend_job:
-        builders["policy"] = scripted_defend_commander
+        builders |= dict.fromkeys(("policy", "benchmark"), scripted_defend_commander)
     cells = {n: level2exam.cells(config)[n] for n in names}
     context = level2exam._exam_context({"a": sim}, config, SEED, builders, cells, deaths=True)
     played = []

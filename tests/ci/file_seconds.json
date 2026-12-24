@@ -445,6 +445,8 @@
   "tests/sim/test_level2deaths.py": 34.57,
   "tests/sim/test_level2env.py": 586.92,
   "tests/sim/test_level2exam.py": 1407.89,
+  "tests/sim/test_level2exam_play.py": 337.88,
+  "tests/sim/test_level2held.py": 51.42,
   "tests/sim/test_level2lower.py": 730.96,
   "tests/sim/test_level2lowerrun.py": 34.82,
   "tests/sim/test_level2pin.py": 4.12,
