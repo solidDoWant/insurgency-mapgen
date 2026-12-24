@@ -229,7 +229,7 @@
   "tests/sim/test_learnability_key_actions.py": 56,
   "tests/sim/test_learnability_ladders.py": 27,
   "tests/sim/test_learnability_static_fire.py": 48,
-  "tests/sim/test_learnability_track.py": 29,
+  "tests/sim/test_learnability_track.py": 69,
   "tests/sim/test_learnability_turn.py": 47,
   "tests/sim/test_learnability_walk.py": 26,
   "tests/sim/test_learned_aim_group.py": 28,
