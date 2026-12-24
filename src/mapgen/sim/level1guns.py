@@ -105,13 +105,14 @@ def gun_rows(
     # A gun that loads round by round has loose rounds: they count as full magazines.
     spare = xp.where(
         xp.asarray(tables.by_round)[row], have["mags"].sum(axis=-1) / size, (have["mags"] > 0).sum(axis=-1)
-    ).astype(xp.float32)  # before the next division: a float64 chain rounds otherwise than the device
+    ).astype(xp.float32)  # a float64 chain rounds otherwise than the device
     # A knife has no rounds.
     swings = xp.zeros(row.shape, bool) if tables.melee is None else xp.asarray(tables.melee)[row, 0] > 0
     numbers = xp.stack(
         [
             xp.where(swings, 0.0, have["loaded"] / size),
-            spare / MAGAZINE_SCALE,
+            # XLA divides by a constant as a product with its float32 reciprocal: the host does the same.
+            spare * xp.float32(1.0 / MAGAZINE_SCALE),
             xp.asarray(tables.draw)[row] / DRAW_SCALE,
             have["in_hand"].astype(xp.float32),
         ],
