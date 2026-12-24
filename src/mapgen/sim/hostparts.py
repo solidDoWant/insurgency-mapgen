@@ -90,6 +90,15 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
             ),
         ),
         HostPart(
+            "the draws of a bot's errors and glances",
+            uploads=(
+                "level1device.tracker_draws",
+                "level1draws.round_keys",
+                "level1env._slow_errors",
+                "level1memory.host_draws",
+            ),
+        ),
+        HostPart(
             "the kills a step credits and who killed whom",
             reads=("level1env.Level1Env.step_record",),
             uploads=(
@@ -117,7 +126,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env.start_step",
                 "level1env.Level1Env.worn_armour",
                 "level1env._peek_or",
-                "level1env.observe",
                 "level1guns.carried",
                 "level1guns.gun_rows",
             ),
@@ -140,7 +148,6 @@ HOST_PARTS: Final[dict[str, tuple[HostPart, ...]]] = {
                 "level1env.Level1Env._watchers",
                 "level1env.Level1Env.knowledge",
                 "level1env.Level1Env.spare_loads",
-                "level1env.observe",
                 "level1held.held_rows",
                 "level1items.catalogue",
                 "level1reports.reading",
