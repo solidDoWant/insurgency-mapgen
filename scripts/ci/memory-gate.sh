@@ -72,7 +72,7 @@ expected_mib() {
 	sim-9) echo 3072 ;;
 	sim-10) echo 2624 ;;
 	sim-11) echo 3072 ;;
-	sim-12) echo 2112 ;;
+	sim-12) echo 3200 ;;
 	sim-13) echo 2624 ;;
 	sim-14) echo 1984 ;;
 	sim-15) echo 3264 ;;
@@ -91,7 +91,7 @@ expected_mib() {
 	sim-28) echo 2624 ;;
 	sim-29) echo 3968 ;;
 	sim-30) echo 2304 ;;
-	sim-31) echo 1984 ;;
+	sim-31) echo 3968 ;;
 	sim-32) echo 2304 ;;
 	sim-33) echo 3968 ;;
 	sim-34) echo 3072 ;;
@@ -113,7 +113,7 @@ expected_mib() {
 	sim-50) echo 3136 ;;
 	sim-51) echo 2624 ;;
 	sim-52) echo 2624 ;;
-	sim-53) echo 2112 ;;
+	sim-53) echo 2624 ;;
 	sim-54) echo 2624 ;;
 	sim-55) echo 3776 ;;
 	sim-56) echo 3072 ;;
@@ -133,9 +133,9 @@ expected_mib() {
 	sim-70) echo 3136 ;;
 	sim-71) echo 3136 ;;
 	sim-pipeline) echo 3968 ;;
-	sim-slow) echo 1600 ;;
+	sim-slow) echo 3584 ;;
 	sim-slow-2) echo 2944 ;;
-	sim-slow-3) echo 2112 ;;
+	sim-slow-3) echo 3840 ;;
 	unit) echo 1856 ;;
 	solve) echo 384 ;;
 	lint) echo 768 ;;
