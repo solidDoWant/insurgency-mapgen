@@ -85,7 +85,7 @@ A push starts two runs: the quick one (`.tekton/push.yaml`) and the daily one (`
 
 `tests/ci/sim_due.py` chooses the stages of a daily run before any of them starts, from the check runs of master's commits. They start in this order:
 
-- First the stages without a result in the last 24 hours: the never played ones, the longest first, then the oldest.
+- First the stages without a result in the last 12 hours: the never played ones, the longest first, then the oldest. No result is to be older than a day, and a round of all stages takes 14 to 20 hours of daily runs, so a stage is due at half a day.
 - Then the stages whose own tests the push touched: a test file that changed, imports a changed file itself, names a changed data file, or stands beside the changed file in `tests/ci/must_tests.txt`. A stage stays touched until it has run, for two runs at most.
 - Then the red stages, the oldest result first. A red stage is due until it is green.
 
