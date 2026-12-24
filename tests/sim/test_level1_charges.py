@@ -341,7 +341,7 @@ def test_a_charge_behind_a_wall_from_y_does_not_do_the_order(wall: bool, done: b
 
 @pytest.mark.parametrize("named", [True, False])
 def test_a_charge_that_destroys_the_cache_of_y_does_the_order_however_far_y_lies(named: bool) -> None:
-    config = replace(_config(LAST, contract=True, **SWITCHES), episode_seconds=12.0)
+    config = replace(_config(LAST, contract=True, **SWITCHES), episode_seconds=12.0, opponents="goals")
     there = _region_map().areas[-1]
     # So high over its area that a charge at it is out of the killing distance of every point on the ground.
     above = (there.center[0], there.center[1], there.center[2] + 2000.0)
