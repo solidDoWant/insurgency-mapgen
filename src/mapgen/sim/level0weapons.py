@@ -28,7 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import armour as armour_values
-from mapgen.sim import bullet_damage, kit_values, level0draw, level0recoil, weapon_stats
+from mapgen.sim import bullet_damage, gunaim, kit_values, level0draw, level0recoil, weapon_stats
 from mapgen.sim.bullet_hits import interp
 from mapgen.sim.guns import BIPOD_TIMES, whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_list, gun_tables
@@ -147,6 +147,9 @@ def _catalogue() -> Catalogue:
             tables_of[form] = level0recoil.table_of(config.weapon, kit, cycle=gun.cycle, upgrades=config.upgrades)
         recoils.append(tables_of[form])
     recoil = jax.tree.map(lambda *xs: jnp.stack([jnp.asarray(x, jnp.float32) for x in xs]), *recoils)
+    aims = jax.tree.map(
+        lambda *xs: jnp.asarray(np.stack(xs)), *(gunaim.table_of(c.weapon, c.upgrades) for c in configs)
+    )
     curves = [_curve(doc, w) for w in weapons]
     longest = max(len(points) for points, _ in curves)
     padded = [points + [points[-1]] * (longest - len(points)) for points, _ in curves]
@@ -154,7 +157,7 @@ def _catalogue() -> Catalogue:
         guns=tables,
         cycle_measured=np.asarray([g.cycle_measured for g in guns]),
         spares=np.asarray([int(g.spares or 0) for g in guns], np.int32),
-        recoil=recoil,
+        recoil=recoil._replace(aim=aims),
         raw=np.asarray(
             [[values[n] for n in _CONTINUOUS_NAMES] for values in (weapon_stats.raw_values(doc, c) for c in configs)],
             np.float32,
@@ -250,10 +253,12 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     )
 
 
-def episode_recoil(index: Any, factors: Any) -> level0recoil.RecoilTable:
+def episode_recoil(index: Any, factors: Any, gun_aim: bool = False) -> level0recoil.RecoilTable:
     """The recoil table of an episode that drew pool weapon `index` with `factors`: each recoil value and the
     spread times its factor (a range's two ends share one), and the perturbed fire cycle."""
-    row: level0recoil.RecoilTable = jax.tree.map(lambda a: a[index], catalogue().recoil)
+    row: level0recoil.RecoilTable = jax.tree.map(
+        lambda a: a[index], catalogue().recoil if gun_aim else catalogue().recoil._replace(aim=None)
+    )
     values = perturbed_raw(index, factors)
     f = jnp.float32
     return row._replace(

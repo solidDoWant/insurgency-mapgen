@@ -61,6 +61,19 @@ def test_a_launcher_mix_with_the_loadout_and_the_weapon_draw_loads_and_steps() -
     assert np.isfinite(np.asarray(played.rewards)).all()
 
 
+def test_each_drawn_gun_and_launcher_points_beside_the_view_by_its_own_values() -> None:
+    config = _config(orders=True, sights=True, gun_aim=True)
+    state, _ = reset(jax.random.key(3), config)
+    kind, aim = np.asarray(state.launcher_kind), state.drawn_recoil_table.aim
+    distance = np.asarray(aim.distance)[..., 0].reshape(BATCH, -1)[:, 0]
+    for row, expected in ((1, 13.0), (2, 10.25)):
+        assert (kind == row).any()
+        assert np.unique(distance[kind == row]).tolist() == [expected]
+    assert len(np.unique(np.asarray(aim.widening).reshape(BATCH, -1)[kind == 0, 0])) > 2
+    played = rollout(jax.random.key(4), config, scripted_policy)
+    assert np.isfinite(np.asarray(played.rewards)).all()
+
+
 def test_the_mix_still_refuses_what_it_has_no_rows_for() -> None:
     with pytest.raises(Level0EnvError):
         Level0Config(guns="full", launcher_mix=ROWS, launcher_share=0.5, target_health=True)

@@ -521,6 +521,8 @@ class TrainConfig(BaseModel):
     # Let an order raise the bot's sights (`Level0Config.sights`, only with `orders` and a gun). The input always has
     # its two numbers. Off by default.
     sights: bool = False
+    # Let the bot's gun point beside its view (`Level0Config.gun_aim`, only with `orders` and a gun).
+    gun_aim: bool = False
     # Draw each episode's ammo and the target's armour (`Level0Config.episode_loadout`, which needs the target's
     # health, so this turns that on too) and show the bot its own weapon's stat vector: the input grows by
     # `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Works with `orders`: the bot knows its
@@ -1635,6 +1637,7 @@ class Trainer:
             lean=c.lean,
             weapon_lowering=c.weapon_lowering,
             sights=c.sights,
+            gun_aim=c.gun_aim,
             episode_loadout=c.episode_loadout,
             armour_seen=c.armour_seen,
             own_armour=c.own_armour,

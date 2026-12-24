@@ -24,6 +24,9 @@ READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 # The thrown and launched items. A file of their own: `READS_FILE` is a source of the gun and recoil models.
 ITEMS_FILE: Final = Path(__file__).with_name("theater_items.json")
 ITEMS_SCHEMA_VERSION: Final = 1
+# How a person's gun points: free aim, sway and what holding the breath does to them. A file of their own, as the items.
+HANDLING_FILE: Final = Path(__file__).with_name("theater_handling.json")
+HANDLING_SCHEMA_VERSION: Final = 1
 
 _BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
 _WEAPON_SCALARS: Final = ("weapon_weight", "fire_cycle", "rounds_per_minute")
@@ -250,6 +253,86 @@ def items(theater: theater_files.Theater) -> dict[str, Any]:
     }
 
 
+_FREE_AIM_KEYS: Final = (
+    "freeaim_distance",
+    "freeaim_distance_ads",
+    "freeaim_screenratio",
+    "freeaim_ads",
+    "freeaim_frac",
+)
+_SWAY_KEYS: Final = (
+    "sway_speed",
+    "sway_radius_stand_frac",
+    "sway_radius_crouch_frac",
+    "sway_radius_prone_frac",
+    "sway_radius_lean_frac",
+    "sway_radius_bipod_frac",
+    "sway_radius_ironsight_frac",
+    "sway_speed_ironsight_frac",
+    "sway_speed_bipod_frac",
+    "sway_amount_focus_frac",
+    "sway_speed_focus_frac",
+    "sway_amount_focus_penalty",
+    "sway_speed_focus_penalty",
+    "sway_screen_ads_ratio",
+    "sway_viewmodel_ratio",
+    "sway_viewmodel_ads_ratio",
+    "sway_radius_interp_speed",
+)
+_SWAY_CURVES: Final = (
+    "SwayRadiusByStamina",
+    "SwaySpeedByStamina",
+    "SwayRadiusFracBySpeed",
+    "SwaySpeedFracBySpeed",
+    "SwayRadiusBySuppression",
+    "SwaySpeedBySuppression",
+)
+
+
+def _values(block: Node | None, names: tuple[str, ...]) -> dict[str, float]:
+    return {name: cell["value"] for name, cell in _pick(block, names).items()}
+
+
+def handling(theater: theater_files.Theater) -> dict[str, Any]:
+    """How the gun of a person points beside the view: each weapon's free aim and sway with its base's values, and what
+    each upgrade multiplies them by. Values only: every key stands at `weapons/<weapon or its base>/<block>/<key>`."""
+    root = theater.root
+    empty = Node("", None, [], "", ())
+    weapons: dict[str, Any] = {}
+    for definition in theater_files.resolve_imports(root.child("weapons") or empty):
+        sway = definition.child("sway")
+        style = sway.leaf("sway_style") if sway is not None else None
+        weapons[definition.name] = {
+            "free_aim": _values(definition.child("freeaim"), _FREE_AIM_KEYS),
+            "fov": _values(definition.child("fov"), ("fov_wpn_default",)),
+            "recoil": _values(definition.child("recoil"), ("recoil_freeaim_frac", "recoil_focus_frac")),
+            "sway_noise": (style or "").strip() == "noise",
+            "sway": _values(sway, _SWAY_KEYS),
+            "curves": {
+                name: [[p["x"], p["y"]] for p in _curve(_walk(definition, ("sway", name)))] for name in _SWAY_CURVES
+            },
+        }
+    upgrades: dict[str, Any] = {}
+    for up in theater_files.resolve_imports(root.child("weapon_upgrades") or empty):
+        row: dict[str, float] = _values(up.child("freeaim"), ("freeaim_distance_frac",))
+        row.update(_values(up.child("sway"), ("sway_radius_frac", "sway_speed_frac")))
+        if row:
+            upgrades[up.name] = row
+    return {
+        "schema_version": HANDLING_SCHEMA_VERSION,
+        "theater": Path(theater.entry).name,
+        "theater_sha256": theater.merged_sha256(),
+        "weapons": dict(sorted(weapons.items())),
+        "upgrades": dict(sorted(upgrades.items())),
+    }
+
+
+@cache
+def load_handling() -> dict[str, Any]:
+    """The committed `HANDLING_FILE`, read once. Every caller gets the same one, so none may change it."""
+    return json.loads(HANDLING_FILE.read_text())
+
+
 @cache
 def load_items() -> dict[str, Any]:
     """The committed `ITEMS_FILE`, read once. Every caller gets the same one, so none may change it."""
@@ -264,15 +347,18 @@ def load() -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
-    if not 1 <= len(argv) <= 3:
-        print("usage: python -m mapgen.sim.theater_reads <theater path> [<out> [<items out>]]", file=sys.stderr)
+    documents = ((READS_FILE, document), (ITEMS_FILE, items), (HANDLING_FILE, handling))
+    if not 1 <= len(argv) <= 1 + len(documents):
+        print(
+            "usage: python -m mapgen.sim.theater_reads <theater path> [<out> [<items out> [<handling out>]]]",
+            file=sys.stderr,
+        )
         return 2
     theater = theater_files.load_path(Path(argv[0]))
-    out = Path(argv[1]) if len(argv) > 1 else READS_FILE
-    out.write_bytes(dumps(document(theater)))
-    # With a path of its own for the reads and none for the items, the committed items stay.
-    if len(argv) != 2:
-        (Path(argv[2]) if len(argv) == 3 else ITEMS_FILE).write_bytes(dumps(items(theater)))
+    # With paths of its own the committed files stay, and only the documents that have a path are written.
+    paths = [Path(p) for p in argv[1:]] or [file for file, _ in documents]
+    for path, (_, make) in zip(paths, documents, strict=False):
+        path.write_bytes(dumps(make(theater)))
     return 0
 
 

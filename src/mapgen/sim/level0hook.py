@@ -49,6 +49,7 @@ from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
 from mapgen.sim import (
     bipod,
     breakage,
+    gunaim,
     habits,
     jumping,
     kit_values,
@@ -682,6 +683,7 @@ def learner_input(
         own_weight=own_weight,
         bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
         sights=motors.sights,
+        gun_off=None if motors.gun is None else motors.gun.off,
         fire_mode=fire_mode,
         skill=skill_input(motors, habit or {}),
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
@@ -775,7 +777,8 @@ class Level0Switches(NamedTuple):
     own weapon's stat vector (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when
     it reads none. `loadout_drawn`: it was trained with drawn guns (`weapon_draw`), so it reads the vector of a drawn
     gun (`level0weapons.own_vector`), which also has the rack time and the pellets.
-    `own_armour` and `own_weight`: the network reads the armour class it wears and the weight it carries."""
+    `own_armour` and `own_weight`: the network reads the armour class it wears and the weight it carries.
+    `gun_aim`: its gun points beside its view (`mapgen.sim.gunaim`)."""
 
     lean: bool = False
     crouch: bool = True
@@ -788,6 +791,7 @@ class Level0Switches(NamedTuple):
     own_weight: bool = False
     loadout_drawn: bool = False
     launcher: bool = False
+    gun_aim: bool = False
 
 
 def _with_weight(weights: Sequence[float], motors: MotorState) -> MotorState:
@@ -838,6 +842,12 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, dr
     return np.stack([rows[gun] for gun in catalogue])
 
 
+def _aim_of_launcher(row: str) -> gunaim.GunAimTable:
+    """Where the launcher of table `row` points beside the view: one under the barrel is a weapon of its own too."""
+    weapon, *upgrades = row.split("+")
+    return gunaim.table_of(weapon, upgrades)
+
+
 def _launcher_vector(row: str, guns: str, bursts: bool) -> jax.Array:
     """The stat vector that a learner reads with the launcher of table `row` in its hands, as in its training."""
     from mapgen.sim import level0guns, level0loadout, level0weapons  # noqa: PLC0415
@@ -876,9 +886,18 @@ def _recoil_of(gun: str | DrawnGun) -> level0recoil.RecoilTable:
     return jax.device_get(level0recoil.table_of(name, {"weapons": {name: values}}, cycle=cycle, upgrades=upgrades))
 
 
-def gun_recoils(catalogue: Sequence[str | DrawnGun]) -> level0recoil.RecoilTable:
-    """The recoil of each gun of `catalogue`, one row each. An empty hand fires nothing, so its row never plays."""
-    return jax.tree.map(lambda *leaves: jnp.asarray(np.stack(leaves)), *(_recoil_of(gun) for gun in catalogue))
+def gun_recoils(catalogue: Sequence[str | DrawnGun], gun_aim: bool = False) -> level0recoil.RecoilTable:
+    """The recoil of each gun of `catalogue`, one row each, and with `gun_aim` where it points beside the view. An empty
+    hand fires nothing, so its row never plays."""
+
+    def rows(tables: list[Any]) -> Any:
+        return jax.tree.map(lambda *leaves: jnp.asarray(np.stack(leaves)), *tables)
+
+    recoils: level0recoil.RecoilTable = rows([_recoil_of(gun) for gun in catalogue])
+    if not gun_aim:
+        return recoils
+    names = [(gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades) for gun in catalogue]
+    return recoils._replace(aim=rows([gunaim.table_of(*name) for name in names]))
 
 
 def armour_class_of(factors: Any) -> jax.Array:
@@ -992,9 +1011,14 @@ class Level0Hook:
         # engagement's count of them kicks its view, as in level 0's own environment. A learner stands for a puppet, so
         # its aim punch turns no bullet and the engagement's `aim_punch` stays 0.
         self.recoil_tables: Any = None
+        # Whether the guns of the learners point beside their views.
+        self._gun_aim = level0 is not None and bool(gun_catalogue) and switches is not None and switches.gun_aim
+        self._launcher_aim = None if launcher is None or not self._gun_aim else _aim_of_launcher(launcher)
         self._stock_mates: Any = None
         if level0 is not None and gun_catalogue:
-            self.recoil_tables = once(gun_catalogue, "recoils", lambda: gun_recoils(gun_catalogue))
+            self.recoil_tables = once(
+                gun_catalogue, f"recoils {self._gun_aim}", lambda: gun_recoils(gun_catalogue, self._gun_aim)
+            )
         if switches is not None and switches.loadout_guns is not None:
             if not gun_catalogue:
                 raise ValueError("level 0 reads the stat vector of its own weapon, so it needs the gun catalogue")
@@ -1134,6 +1158,8 @@ class Level0Hook:
             ),
         )
         one_round = _with_sights(_with_bipod(one_round, bipods), self.sights)
+        if self._gun_aim:
+            one_round = one_round._replace(gun=gunaim.initial(one_round.yaw.shape))
         if self.jumping:
             one_round = with_jump(one_round)
         batch.state.update(self._sights_state(batch.alive.shape))
@@ -1497,7 +1523,11 @@ class Level0Hook:
             sights_ready,
             slows,
         )
-        if intents.view_change is None or count == p.shape[0]:
+        # The guns of the learners, which turn their own views, point beside them.
+        aims = self._aims_in_hand(core, hands, slows)
+        if count == p.shape[0]:
+            moved = step(*bots[:-1], aims)
+        elif intents.view_change is None:
             moved = step(*bots)
         else:
             # The learners turn their own views; the motor turns the scripted bots' views to their targets.
@@ -1505,7 +1535,7 @@ class Level0Hook:
                 jax.tree.map(lambda leaf, at=at: leaf[at], bots) for at in (slice(count), slice(count, None))
             )
             scripted = (second[0], second[1]._replace(view_change=None), *second[2:])
-            moved = jax.tree.map(lambda a, b: jnp.concatenate([a, b]), step(*first), step(*scripted))
+            moved = jax.tree.map(lambda a, b: jnp.concatenate([a, b]), step(*first[:-1], aims), step(*scripted))
         live = present[p]
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
@@ -1601,7 +1631,9 @@ class Level0Hook:
             learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
             core, rest = self._requests(core, rest, learned_part, live[:count], tick)
             pressed = live[:count] & learned_part.fire & ~lowered[:count] & (climb_link[:count] < 0)
-            core = self._launch(core, hands, launches, pressed, now)
+            core = self._launch(
+                core, hands, launches, pressed, now, None if moved.gun is None else moved.gun.off[:count]
+            )
         velocity = jnp.where(live[:, None], (climbed - positions[p]) / TICK, 0.0)
         tree = {
             "motor": moved,
@@ -1644,6 +1676,32 @@ class Level0Hook:
         rows = self._guns_in_hand(core)
         return jax.tree.map(lambda leaf: leaf[rows], self.recoil_tables)
 
+    def _aims_in_hand(self, core: State, hands: Any, slows: dict[str, Any]) -> dict[str, Any]:
+        """The learners' rows of `slows`, and with guns that point beside the view what turns them (`motor_step`): the
+        table of the gun, or launcher, in each hand and the suppression of its bot."""
+        count = self._learners
+        mine = jax.tree.map(lambda leaf: leaf[:count], slows)
+        if not self._gun_aim:
+            return mine
+        table = self._recoil_in_hand(core).aim
+        if hands is not None and self._launcher_aim is not None:
+            table = jax.tree.map(
+                lambda own, gun: jnp.where(jnp.reshape(hands.out, (-1,) + (1,) * (gun.ndim - 1)), own, gun),
+                self._launcher_aim,
+                table,
+            )
+        level = core["suppression"][self._players[:count]] if "suppression" in core else jnp.zeros(count, jnp.float32)
+        return {**mine, "gun_table": table, "suppression": level}
+
+    def _beside_view(self, motor: MotorState) -> tuple[Any, Any, Any]:
+        """What `gunaim.kicked` and `gunaim.rounds` read of each learner: its gun, its sights and its bipod."""
+        count, none = self._learners, jnp.zeros(self._learners, jnp.float32)
+        return (
+            jax.tree.map(lambda leaf: leaf[:count], motor.gun),
+            none if motor.sights is None else motor.sights[:count],
+            none > 0.0 if motor.bipod_stance is None else motor.bipod_stance[:count] >= 0,
+        )
+
     def _recoil(self, core: State, mine: dict[str, Any], live: Any, key: Any) -> tuple[dict[str, Any], Any]:
         """The bots' state with the recoil of the rounds the engagement counted last tick, and the turn (A x 2: yaw
         and pitch) that the kick still gives the view before the next rounds leave. As in level 0's own environment,
@@ -1666,6 +1724,10 @@ class Level0Hook:
         )
         yaw, pitch = clamp_view(motor.yaw[:count] + kick[:, 0], motor.pitch[:count] + kick[:, 1])
         motor = motor._replace(yaw=motor.yaw.at[:count].set(yaw), pitch=motor.pitch.at[:count].set(pitch))
+        if self._gun_aim:
+            gun, up, down = self._beside_view(motor)
+            gun = jax.vmap(gunaim.kicked)(tables.aim, gun, kick, up, down)
+            motor = motor._replace(gun=jax.tree.map(lambda old, new: old.at[:count].set(new), motor.gun, gun))
         ahead = jax.vmap(level0recoil.kick_before_shot)(tables, recoil)
         return {**mine, "motor": motor, "recoil": recoil}, core["kick_ahead"].at[learners].set(ahead)
 
@@ -1695,6 +1757,14 @@ class Level0Hook:
         kicks = jax.vmap(lambda table, k, how: level0recoil.kick_between(table, k, ROUNDS_PER_STEP, **how))(
             self._recoil_in_hand(core), keys, self._footing(core, motor, velocity)
         )
+        if self._gun_aim:
+            # The kicks turn the gun more than the view: the first round by what is left of the last one's.
+            learners = self._players[:count]
+            gun, up, down = self._beside_view(motor)
+            turns = kicks + core["kick_ahead"][learners][:, None]
+            beside = jax.vmap(gunaim.rounds)(self._recoil_in_hand(core).aim, gun, turns, up, down)
+            core = {**core, "shot_error": core["shot_error"].at[learners].add(beside[:, 0] - gun.off)}
+            kicks = kicks + beside - beside[:, :1]
         core = {**core, "kick_between": core["kick_between"].at[self._players[:count]].set(kicks)}
         return core, jax.random.key_data(keys)
 
@@ -2185,15 +2255,19 @@ class Level0Hook:
         hands = level0launcher.step(hands, times, wants=asked, held=held, free=free, now=now, holster=away)
         return hands, level0launcher.carried_out(orders, hands, now), area
 
-    def _launch(self, core: State, hands: Any, area: Any, pressed: Any, now: Any) -> State:
+    def _launch(  # noqa: PLR0917 - what a shot of the launcher needs
+        self, core: State, hands: Any, area: Any, pressed: Any, now: Any, beside: Any = None
+    ) -> State:
         """`core` with the learners' launcher shots: a press of fire with the launcher ready sends the round along the
-        view, in this tick. Until the launcher is away the gun is not in the hands."""
+        view, turned by `beside` (yaw and pitch: where the launcher points), in this tick. Until the launcher
+        is away the gun is not in the hands."""
         if hands is None:
             return core
         p = self._players[: self._learners]
         fires = pressed & level0launcher.ready(hands, now) & (area >= 0)
         kind, target = core["throw_request_kind"], core["throw_request_area"]
-        line = jnp.where(hands.out[:, None], level0launcher.view_direction(core["view"][p]), jnp.nan)
+        aim = core["view"][p] if beside is None else core["view"][p] + beside
+        line = jnp.where(hands.out[:, None], level0launcher.view_direction(aim), jnp.nan)
         busy = level0launcher.busy(hands, now)
         return {
             **core,
@@ -2357,12 +2431,14 @@ class Level0Hook:
     @staticmethod
     def _shot_error(moved: MotorState, intents: IntentArrays, learners: int) -> Any:
         """P x 2: how far (yaw and pitch, degrees) the bullets of each bot leave off its view. A learner that
-        turns its own view has its aim error there, as in level 0's motor. The motor puts any other bot's error on
+        turns its own view has its aim error there, as in level 0's motor, and how far its gun points beside its view
+        (the rounds of a step differ by their kicks: `_kicks`). The motor puts any other bot's error on
         its view."""
         if intents.view_change is None:
             return jnp.zeros_like(moved.error)
         turns = (jnp.arange(moved.yaw.shape[0]) < learners) & (moved.aim_kind != AIM_NONE)
-        return jnp.where(turns[:, None], moved.error, 0.0)
+        error = jnp.where(turns[:, None], moved.error, 0.0)
+        return error if moved.gun is None else error + moved.gun.off
 
     def _mates_of_stock_bots(self, batch: JaxBatch, players: Any) -> Any:
         """Which agents push the move of each player (`mapgen.sim.keepapart`): the teammates of the game's own bots.

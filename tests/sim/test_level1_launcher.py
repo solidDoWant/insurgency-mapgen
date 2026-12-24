@@ -71,7 +71,7 @@ def test_the_throw_head_offers_no_launcher_shot_with_the_launcher_switch_off() -
     assert not per_kind[..., LAUNCHER_KIND_INDEX, :].any()
 
 
-def _marksman(turn: float) -> Level0Plug:
+def _marksman(turn: float, *, gun_aim: bool = False) -> Level0Plug:
     """A level 0 that stands, turns its view to the point of its order plus `turn` degrees, and presses fire only with
     a launcher that its inputs show as out, up and loaded."""
 
@@ -85,7 +85,7 @@ def _marksman(turn: float) -> Level0Plug:
         up = own.launcher_out & ~own.launcher_switching & ~own.reloading & (own.ammo_estimate > 0)
         return intents._replace(view_change=off.astype(jnp.float32), fire=order.fire & up & steady), carry
 
-    return Level0Plug(level0, switches=Level0Switches(launcher=True))
+    return Level0Plug(level0, switches=Level0Switches(launcher=True, gun_aim=gun_aim))
 
 
 def _orders(env: Level1Env, area: int, wanted: Callable[[int], bool]) -> Callable[[Observation], Action]:
@@ -143,6 +143,22 @@ def test_level_0_takes_the_launcher_out_and_the_round_follows_its_view(turn: flo
     yaw = np.degrees(np.arctan2(line[1], line[0]))
     # The rocket's own wobble turns it by a few degrees; an aim of the explosives' own would ignore `turn`.
     assert abs((yaw - view[0] + 180.0) % 360.0 - 180.0) < 10.0
+
+
+def test_a_launcher_that_points_beside_the_view_sends_its_round_along_itself() -> None:
+    env = _env(launcher=True, level0=_marksman(60.0, gun_aim=True))
+    area = _two_away(env, int(np.asarray(env.observation().area)[0, 0]))
+    policy, learner = _orders(env, area, lambda _: True), int(env._players[0])
+    beside: list[float] = []
+    for _ in range(50):
+        env.play(policy, seconds=TICK)
+        line = np.asarray(env.batch.state["launch_direction"])[0, learner]
+        if np.isfinite(line).all():
+            yaw = np.degrees(np.arctan2(line[1], line[0]))
+            beside.append((yaw - np.asarray(env.batch.state["view"])[0, learner, 0] + 180.0) % 360.0 - 180.0)
+    assert beside
+    # The turn moved the free aim of the launcher, whose edge is 10.25 degrees, ahead of the view.
+    assert 2.0 < max(np.abs(beside)) < 10.25
 
 
 def test_an_order_that_ends_before_the_shot_puts_the_launcher_away_unfired() -> None:

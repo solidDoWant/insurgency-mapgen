@@ -14,7 +14,8 @@ Whose bullets follow the aim punch: only those of a shooter that the engine coun
 `CINSWeapon::FindMuzzle` takes the eye angles plus the punch for a bot, and the muzzle angles of the user command, with
 nothing added, for everyone else. A learner stands for a puppet, which is not a bot to the engine: its bullets leave
 along its view, and only the view kick moves its next round. In the engine, the rounds of a burst that a puppet holds
-are no wider than its single shots. A stock bot's bullets do follow the punch (`follows_punch`), and the pitch of its
+are no wider than its single shots. With `RecoilTable.aim` the gun of a learner also points beside its view
+(`mapgen.sim.gunaim`). A stock bot's bullets do follow the punch (`follows_punch`), and the pitch of its
 view kick is also multiplied by the cvar `bot_recoil_multiplier` (`BOT_VIEW_KICK`).
 
 Each bullet leaves in a cone around its line: a draw of `spread_offset`, as the game draws a pellet, scaled by
@@ -58,7 +59,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import kit_values, server_settings, sights, theater_reads, weapon_timings
+from mapgen.sim import gunaim, kit_values, server_settings, sights, theater_reads, weapon_timings
 from mapgen.sim.guns import GUNS, TICK_RATE, spread_angles, whole_ticks
 from mapgen.sim.jaxmotor import RoundTurns
 
@@ -181,6 +182,7 @@ class RecoilTable(NamedTuple):
     sights: Any = 1.0  # what the raised sights multiply the kick by (`mapgen.sim.sights`)
     has_sights: Any = False
     sights_seconds: Any = (0.0, 0.0)  # how long they take to go up and to come down
+    aim: Any = None  # where the gun points beside the view (`mapgen.sim.gunaim.GunAimTable`); None: along it
 
 
 class RecoilState(NamedTuple):
@@ -277,11 +279,14 @@ def table_of(
     cycle: float | None = None,
     weight: float | None = None,
     upgrades: Sequence[str] = (),
+    *,
+    gun_aim: bool = False,
 ) -> RecoilTable:
     """The recoil table of a weapon of the kit values, or without `doc` also of any other gun of the weapon stat table
     (both hold the values of the theater that the server runs); `cycle` is its fire cycle in seconds (default: the gun
     model's, else the 6-tick cycle). The kick scales by the weapon's recoil curves at the carried `weight` (default:
-    `carried_weight`). Of the `upgrades` it carries, this adds only a bipod. Raises ValueError for a
+    `carried_weight`). Of the `upgrades` it carries, this adds only a bipod, and with `gun_aim` where the
+    gun points beside the view. Raises ValueError for a
     weapon it does not hold."""
     given = doc is not None
     doc = dict(kit_values.load()) if doc is None else doc
@@ -317,6 +322,7 @@ def table_of(
         sights=f(aimed.kick),
         has_sights=jnp.asarray(aimed.has),
         sights_seconds=jnp.asarray((aimed.raise_seconds, aimed.lower_seconds), f),
+        aim=gunaim.table_of(weapon, upgrades) if gun_aim else None,
     )
 
 

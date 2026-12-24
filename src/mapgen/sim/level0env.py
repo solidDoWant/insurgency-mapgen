@@ -55,6 +55,7 @@ from mapgen.sim import (
     bullet_damage,
     bullet_pierce,
     drowning,
+    gunaim,
     habits,
     hullfield,
     jaxcache,
@@ -457,6 +458,9 @@ class Level0Config:
     # The learner raises its sights when its order says so (`mapgen.sim.sights`): `SIGHTS_SHARE` of the episodes of a
     # stage that fires, with `orders` and a gun. Off: nobody has sights.
     sights: bool = False
+    # The learner's gun points beside its view (`mapgen.sim.gunaim`): free aim from the hip and sway, as for a person.
+    # Only with `orders` and a gun. Off: its rounds leave along its view.
+    gun_aim: bool = False
     # The learner has an eye height that follows its stance, which its sight, its exposure and the target's sight of its
     # head use (a crouch the order or a scripted intent asks for). On whenever `orders` is. Off: its eye is always the
     # standing one.
@@ -855,6 +859,8 @@ class Observation(NamedTuple):
     bipod_down: Any = None
     # With the sights in play (else None): how far the learner's are up, from 0 to 1.
     sights: Any = None
+    # With the gun aim in play (else None): how far the learner's gun points beside its view, yaw and pitch in degrees.
+    gun_off: Any = None
     fire_mode: Any = None  # `mapgen.sim.jaxguns.mode_seen` of its gun
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
@@ -937,6 +943,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         prone=obs.prone,
         bipod_down=obs.bipod_down,
         sights=obs.sights,
+        gun_off=obs.gun_off,
         fire_mode=obs.fire_mode,
         skill=obs.skill,
     )
@@ -2348,6 +2355,7 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "recoil_settled": level0recoil.settled(_recoil_table_of(state), state.recoil),
         "bipod_down": None if state.motors.bipod_stance is None else state.motors.bipod_stance[LEARNER] >= 0,
         "sights": None if state.motors.sights is None else state.motors.sights[LEARNER],
+        "gun_off": None if state.motors.gun is None else state.motors.gun.off[LEARNER],
     }
 
 
@@ -2516,14 +2524,15 @@ def _drawn_gun_fields(config: Level0Config, key: jax.Array, drawn: Any, second: 
     # The shared fields keep the first pool weapon's rows so the batch has the shapes of a gun stage; every reader
     # takes the drawn tables.
     first = jax.tree.map(lambda a: a[0], tables)
-    recoil = jax.vmap(level0weapons.episode_recoil)(index, factors)
+    recoil_of = jax.vmap(functools.partial(level0weapons.episode_recoil, gun_aim=_gun_aim_in_play(config)))
+    recoil = recoil_of(index, factors)
     first_recoil = jax.tree.map(lambda a: a[0], recoil)
     if second is not None:
         # The second gun takes the factors of the episode too.
         carried, row = second
         spare = jax.vmap(level0weapons.episode_guns)(row, factors)
         tables, gun = jax.vmap(level0weapons.with_second)(tables, spare, gun, carried)
-        other = jax.vmap(level0weapons.episode_recoil)(row, factors)
+        other = recoil_of(row, factors)
         recoil = jax.tree.map(lambda a, b: jnp.stack([a, b], axis=1), recoil, other)
     return {
         "gun": gun,
@@ -2638,8 +2647,9 @@ def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable
             lateral=jnp.zeros_like(base.lateral),
             aim_punch=jnp.zeros_like(base.aim_punch),
             spread=jnp.float32(0.0),
+            aim=gunaim.table_of(config.weapon) if _gun_aim_in_play(config) else None,
         )
-    table = level0recoil.table_of(config.weapon, cycle=played.cycle)
+    table = level0recoil.table_of(config.weapon, cycle=played.cycle, gun_aim=_gun_aim_in_play(config))
     return table if config.launcher is None else level0guns.launcher_recoil(table, config.launcher)
 
 
@@ -2880,6 +2890,19 @@ def _sights_in_play(config: Level0Config) -> bool:
 def _with_sights(motors: MotorState, sights_in_play: bool) -> MotorState:
     """The bots' motor states with their sights down when any are in play, else unchanged."""
     return motors._replace(sights=jnp.zeros(motors.yaw.shape, jnp.float32)) if sights_in_play else motors
+
+
+def _gun_aim_in_play(config: Level0Config) -> bool:
+    """Whether the learner's gun points beside its view: the switch, orders and a gun."""
+    return config.gun_aim and config.orders and config.guns != "off"
+
+
+def _beside_view(motor: MotorState) -> dict[str, Any]:
+    """What `gunaim.kicked` and `gunaim.rounds` read of the bot: its sights and its bipod."""
+    return {
+        "sights": 0.0 if motor.sights is None else motor.sights,
+        "deployed": False if motor.bipod_stance is None else motor.bipod_stance >= 0,
+    }
 
 
 def _sights_ready(state: Level0State) -> Any:
@@ -3358,7 +3381,7 @@ def _slows(state: Level0State, bot: int) -> dict[str, Any]:
     }
 
 
-def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
+def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:  # noqa: PLR0915 - the parts of one step
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
     if state.order is not None:
@@ -3426,6 +3449,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         turns = replace(turns, turn=turns.turn + between[np.asarray(turns.round)])
         held = held._replace(punch=turns.turn[0])
         lowering["turns"] = turns
+    aim_table = None if held.gun is None else _recoil_table_of(state).aim
     learner = motor_step(
         held,
         _with_swing(state, applied),
@@ -3443,10 +3467,17 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         body_fits=_body_fits(state, before),
         water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
         lands_later=True,
+        gun_table=aim_table,
         **_slows(state, LEARNER),
         **lowering,
         **_lean_room(state, before, applied),
     )
+    if aim_table is not None and "turns" in lowering:
+        # The rounds leave along the gun: beside the view, and the kicks before them turn it more than the view.
+        beside = gunaim.rounds(aim_table, learner.gun, lowering["kick_ahead"] + between, **_beside_view(learner))
+        away: Any = learner.landing
+        away = away._replace(view=away.view + beside[0], directions=away.directions + beside[np.asarray(turns.round)])
+        learner = learner._replace(landing=away)
     walk = learner.walk
     learner = learner._replace(tracking_lag=before.tracking_lag, walk=None, motion=None)
     target_hits, target_turns = None, None
@@ -4033,6 +4064,9 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         )
         kicked_yaw, kicked_pitch = clamp_view(learner.yaw + kick[0], learner.pitch + kick[1])
         learner = learner._replace(yaw=kicked_yaw, pitch=kicked_pitch)
+        if learner.gun is not None:
+            in_hand = _recoil_table_of(state._replace(gun=gun)).aim
+            learner = learner._replace(gun=gunaim.kicked(in_hand, learner.gun, kick, **_beside_view(learner)))
         if switching is not None:
             # The step of a switch counts the rounds of the gun in hand after it.
             before_clip = jnp.where(switching, gun["clip"][0], before_clip)
@@ -4251,7 +4285,8 @@ def _after_shots(state: Level0State, learner: MotorState, target: MotorState, sh
     table, m = state.breaking, state.map_id
 
     def met(taken: Any, shooter: MotorState, fires: Any, reach: Any, cause: str) -> Any:
-        yaw, pitch = jnp.radians(shooter.yaw), jnp.radians(shooter.pitch)
+        beside = jnp.zeros(2, jnp.float32) if shooter.gun is None else shooter.gun.off
+        yaw, pitch = jnp.radians(shooter.yaw + beside[0]), jnp.radians(shooter.pitch + beside[1])
         ahead = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
         start = leaned_points(shooter)[0] + jnp.array([0.0, 0.0, 1.0]) * eye_height(shooter)
         fires = fires & state.has_hull & ~_over(state)
@@ -5078,7 +5113,7 @@ def _draw(
                 _bipod_in_play(config),
             ),
             _sights_in_play(config),
-        ),
+        )._replace(gun=gunaim.initial(motors.yaw.shape) if _gun_aim_in_play(config) else None),
         route=route,
         route_arc=arc,
         progress=jnp.zeros(batch, jnp.int32),

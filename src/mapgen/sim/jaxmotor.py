@@ -45,7 +45,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import jaxcache, jumping, settings, speedfactors, stamina, theater_reads, turning, weightmotion
+from mapgen.sim import gunaim, jaxcache, jumping, settings, speedfactors, stamina, theater_reads, turning, weightmotion
 from mapgen.sim.constants import TICK
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
@@ -536,6 +536,9 @@ class MotorState(NamedTuple):
     # 2: the hit group (an index into `bullet_damage.HIT_GROUPS`, `bullet_hits.MISS` for none) and the health points
     # that the round of the step takes, 0 when no round left; None for a bot without a hit model.
     landing: Any = None
+    # Where the gun of a bot that stands for a person points beside its view (`mapgen.sim.gunaim.GunAim`); None for a
+    # bot whose rounds leave along its view, as those of the game's own bots do.
+    gun: Any = None
     # With the weight-motion switch (None without it, so the walk is as before): the bot's velocity and run limit
     # (`weightmotion.Walk`), and its (acceleration, friction, fall of the run limit) at the weight it carries
     # (`weightmotion.curves_at`). A bot with no goal then coasts to a stop.
@@ -1376,6 +1379,11 @@ def _takes_off(state: MotorState, intent: IntentArrays, now: Any, *, on_ground: 
     return result
 
 
+# The stream of a bot's key that its sway starts from, and the stamina of a bot without a bar.
+_SWAY_STREAM: Final = 9173
+_FULL_STAMINA: Final = 100.0
+
+
 class RoundsAway(NamedTuple):
     """The rounds that a bot sends off in a step, before anybody asks what they meet. `motor_step` gives them as the
     `landing` of a bot whose rounds land later (`lands_later`), and `land_rounds` lands them."""
@@ -1462,6 +1470,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     water: Any = None,
     sights_seconds: Any = (0.0, 0.0),
     sights_ready: Any = True,
+    gun_table: Any = None,
+    suppression: Any = 0.0,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
@@ -1473,6 +1483,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     `kick_ahead` (2) is the yaw and pitch by which the kick of the last round still turns the view between the bot's own
     turn and this step's round (`mapgen.sim.level0recoil.kick_before_shot`).
+
+    `gun_table` (`mapgen.sim.gunaim.GunAimTable`) is that of the gun in the hands of a bot with the state of one
+    (`gun`) that turns its own view: its turn moves the gun first, and the gun sways, the more the higher its
+    `suppression` (0 to 100). The caller adds the gun's offset to the rounds (`mapgen.sim.gunaim.rounds`).
 
     `lean_blocked` says that a wall beside the bot leaves no room for the lean it asks for (`mapgen.sim.leaning`).
 
@@ -1875,6 +1889,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if kick_ahead is not None:
         turns = replace(turns, turn=turns.turn + kick_ahead)
     pellets_fired = _pellets_fired(turns, hits)
+    gun = state.gun
     if intent.view_change is None:
         # The point that a stock bot's head is on lags behind its target already (`mapgen.sim.jaxstock`).
         lag = jnp.where(bot_turn > 0.0, 0.0, state.tracking_lag)
@@ -1909,6 +1924,21 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit, limit)
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
+        if gun is not None:
+            gun, change = gunaim.step(
+                gun_table,
+                gun,
+                change,
+                jax.random.fold_in(key, _SWAY_STREAM),
+                dt,
+                stance=jnp.where(prone, 2, jnp.where(intent.crouch, 1, 0)),
+                speed=step_length / dt,
+                stamina=_FULL_STAMINA if state.stamina is None else state.stamina,
+                suppression=suppression,
+                sights=0.0 if sights is None else sights,
+                lean=0.0 if state.lean is None else state.lean,
+                deployed=False if deployed is None else deployed,
+            )
         yaw, pitch = held(*clamp_view(state.yaw + turned(change[0]), state.pitch + change[1]))
     lift = None
     if state.sights is not None and sights is not None:
@@ -2011,6 +2041,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         slide_since=slide_since.astype(jnp.float32),
         slide_origin=slide_origin,
         punch=state.punch,
+        gun=gun,
         lean=lean,
         lean_offsets=lean_offsets,
         eye=eye,
@@ -2064,8 +2095,12 @@ def teacher_view_change(  # noqa: PLR0917
     scripted = intent._replace(view_change=None)
     # The teacher looks at the target itself: the motor puts the target's error on the bullets.
     exact = state._replace(aim_spread=jnp.float32(0.0), error=jnp.zeros(2, jnp.float32))
+    if state.gun is not None:
+        # It aims the gun, along which the rounds leave, and not the view.
+        yaw, pitch = clamp_view(state.yaw + state.gun.off[0], state.pitch + state.gun.off[1])
+        exact = exact._replace(yaw=yaw, pitch=pitch)
     aimed = motor_step(exact, scripted, now, dt, agents, present, walk_to, has_walk_to, key)
-    return jnp.stack([_wrap(aimed.yaw - state.yaw), aimed.pitch - state.pitch])
+    return jnp.stack([_wrap(aimed.yaw - exact.yaw), aimed.pitch - exact.pitch])
 
 
 __all__ = [

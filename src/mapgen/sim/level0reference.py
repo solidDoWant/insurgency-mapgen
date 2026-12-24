@@ -31,11 +31,14 @@ Reference = Callable[[Level0Input, Order], IntentArrays]
 
 
 def _off_view(own: Level0Input, point: Any) -> tuple[Any, Any, Any]:
-    """How far the view is from `point` (yaw and pitch, degrees) and how far away the point is."""
+    """How far the view is from `point` (yaw and pitch, degrees) and how far away the point is. Of a bot whose gun
+    points beside its view it is how far the gun is from it: its rounds leave along that."""
     offset = point - own.position
     flat = jnp.hypot(offset[..., 0], offset[..., 1])
     yaw = jnp.degrees(jnp.arctan2(offset[..., 1], offset[..., 0])) - own.view[..., 0]
     pitch = jnp.degrees(jnp.arctan2(offset[..., 2], flat)) - own.view[..., 1]
+    if own.gun_off is not None:
+        yaw, pitch = yaw - own.gun_off[..., 0], pitch - own.gun_off[..., 1]
     return clamp_view(yaw, 0.0)[0], pitch, jnp.maximum(jnp.hypot(flat, offset[..., 2]), 1.0)
 
 
