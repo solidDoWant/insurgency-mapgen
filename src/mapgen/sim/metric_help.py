@@ -304,6 +304,30 @@ FAMILIES: Final[tuple[Family, ...]] = (
     ),
     Family("exchange_ratio", "Exchange ratio", "Enemies the bots killed for each death of their own", "higher"),
     Family("objective_success", "Objectives taken", "Share of exam rounds where the bots took the objective", "higher"),
+    Family(
+        "attack_lead",
+        "Attack, lead over the bar",
+        "How far the attack measure is above 1.1 times the scripted commander's, at the mid tier and mid skill",
+        "higher",
+    ),
+    Family(
+        "attack_lead_stock",
+        "Attack on stock bots, lead over the bar",
+        "How far the attack measure against the game's stock bots is above 1.1 times the scripted commander's",
+        "higher",
+    ),
+    Family(
+        "defend_lead",
+        "Defence, lead over the bar",
+        "How far the share of objectives lost stays below 0.9 times what the scripted defenders lose",
+        "higher",
+    ),
+    Family(
+        "exam_rules_held",
+        "Exam rules that hold",
+        "Share of the pass rules of the attack and defend exams that hold",
+        "higher",
+    ),
     Family("win_rate", "Round win rate", "Share of exam rounds the bots won", "higher"),
 )
 

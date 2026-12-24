@@ -110,6 +110,10 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `lives_ratio` | Lives ratio | ↑ | Enemy lives the bots took for each life they lost |
 | `exchange_ratio` | Exchange ratio | ↑ | Enemies the bots killed for each death of their own |
 | `objective_success` | Objectives taken | ↑ | Share of exam rounds where the bots took the objective |
+| `attack_lead` | Attack, lead over the bar | ↑ | How far the attack measure is above 1.1 times the scripted commander's, at the mid tier and mid skill |
+| `attack_lead_stock` | Attack on stock bots, lead over the bar | ↑ | How far the attack measure against the game's stock bots is above 1.1 times the scripted commander's |
+| `defend_lead` | Defence, lead over the bar | ↑ | How far the share of objectives lost stays below 0.9 times what the scripted defenders lose |
+| `exam_rules_held` | Exam rules that hold | ↑ | Share of the pass rules of the attack and defend exams that hold |
 | `win_rate` | Round win rate | ↑ | Share of exam rounds the bots won |
 
 The exams of the aim, move-and-shoot, positional and movement stages also report their results for each range bucket (`mapgen.sim.ranges`): `close` under 300 units, `mid` 300 to 1000, `long` 1000 to 3000. The range of an episode is the distance from the bot to its target at the start (for movement, to its goal). The keys are `hit_rate_<bucket>`, `time_to_first_hit_<bucket>`, `reach_rate_<bucket>` and `episodes_<bucket>`, where they apply. The aim exam also reports `range_episodes_drawn_<bucket>` and `range_fallbacks_<bucket>`: the setups drawn for each bucket and those that found no area in it and took another range. The range table shows both as the Drawn and Fell back columns; a bucket with fallbacks reads "N of M fell back to another range", so a share that cannot be met is never silent. A bucket with no episode has a count of 0 and no rates, and the stage page shows "not measured" for them, not 0. The stage page lists the buckets with their counts in a section after the replays.
