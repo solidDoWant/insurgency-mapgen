@@ -2078,7 +2078,8 @@ class Level0Hook:
         any other damage (`jumping.fall_damage`), and a death when none is left."""
         lost = jnp.where(live, jumping.fall_damage(landed), 0.0)
         health = jnp.maximum(core["health"].at[self._players].add(-lost), 0.0)
-        return {**core, "health": health, "alive": core["alive"] & (health > 0.0)}
+        pain = core["pain_fall"].at[self._players].set(lost > 0.0)
+        return {**core, "health": health, "alive": core["alive"] & (health > 0.0), "pain_fall": pain}
 
     def _punched(  # noqa: PLR0917 - the pieces of one bot's step
         self, core: State, mine: dict[str, Any], landed: Any, live: Any, key: Any, jumped: Any, up: Any

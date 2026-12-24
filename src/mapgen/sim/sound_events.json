@@ -11,5 +11,10 @@
   {"name": "gun_lowered_sprint", "script": "Universal.SprintWeaponLower", "state": "gun_sprint", "change": "rise", "level_db": 75, "volume": 0.1, "sound": "gun"},
   {"name": "gun_raised_sprint", "script": "Universal.WeaponRaise", "state": "gun_sprint", "change": "fall", "level_db": 75, "volume": 0.08, "sound": "gun"},
   {"name": "gun_handling", "script": "the gun's own (item_measurements.json)", "state": "gun_noise", "change": "given", "sound": "gun"},
-  {"name": "melee_hit", "script": "the weapon's own (item_measurements.json)", "state": "melee_noise", "change": "given", "sound": "melee"}
+  {"name": "melee_hit", "script": "the weapon's own (item_measurements.json)", "state": "melee_noise", "change": "given", "sound": "melee"},
+  {"name": "pain_head", "script": "Player.Headshot", "state": "pain_head", "change": "flag", "reach": 1299, "dying": true, "sound": "pain"},
+  {"name": "pain_bullet", "script": "Player.DamageBullet", "state": "pain_bullet", "change": "flag", "level_db": 60, "volume": 0.9, "dying": true, "sound": "pain"},
+  {"name": "pain_blow", "script": "Player.DamageMajor", "state": "pain_blow", "change": "flag", "level_db": 75, "volume": 0.3, "dying": true, "sound": "pain"},
+  {"name": "pain_blast", "script": "Player.DamageMajor", "state": "blast_hit_tick", "change": "new", "level_db": 75, "volume": 0.3, "dying": true, "sound": "pain"},
+  {"name": "pain_fall", "script": "Player.FallDamage", "state": "pain_fall", "change": "flag", "level_db": 75, "volume": 0.25, "dying": true, "sound": "pain"}
 ]

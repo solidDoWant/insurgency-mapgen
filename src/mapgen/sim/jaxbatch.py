@@ -1121,6 +1121,9 @@ class JaxBatch:
             # Each agent's health, 0 to `FULL_HEALTH`: full at a spawn or a respawn (`place_round`), lowered by
             # blasts, 0 once the agent is dead. A bullet hit still kills outright.
             "health": np.full((rounds, count), FULL_HEALTH, dtype=np.float32),
+            # What hurt each agent in this tick so that others hear it (`mapgen.sim.soundevents`): a bullet in the head,
+            # a bullet elsewhere, a knife, and a fall.
+            **{f"pain_{kind}": np.zeros((rounds, count), dtype=bool) for kind in ("head", "bullet", "blow", "fall")},
             # How often each agent was placed while dead (`place_round`): a respawn. A host that compares `alive`
             # before and after a tick misses a death that a respawn undid in the same tick; this count shows it.
             "respawns": np.zeros((rounds, count), dtype=np.int32),
@@ -5166,6 +5169,13 @@ class JaxEngagement:
         if "bullet_punch" in core:
             core = {**core, "bullet_punch": hits.punch}
         health = jnp.maximum(core["health"] - hits.lost, 0.0)
+        hurt, in_head = health < core["health"], hits.group == bullet_damage.HIT_GROUPS.index("head")
+        core = {
+            **core,
+            "pain_head": hurt & in_head,
+            "pain_bullet": hurt & (hits.group >= 0) & ~in_head,
+            "pain_blow": hurt & (hits.group < 0),
+        }
         if "slowed" in core:
             # A bullet slows the bot it hits, also when its armour stops the damage.
             core = {**core, "slowed": speedfactors.after_hit(core["slowed"], hits.group)}
@@ -6339,7 +6349,10 @@ class JaxPolicies:
         # Every sound as a share of a step's gain; of two in a tick the louder one is heard.
         volume = volume * jnp.where(quiet, 10.0 ** ((stepperception.LADDER_DB - stepperception.STEP_DB) / 20.0), 1.0)
         event, sound, was = soundevents.made(
-            core, {name: own[f"{_STEPS}was.{name}"] for name in soundevents.STATES}, walks & own[f"{_STEPS}walked"]
+            core,
+            {name: own[f"{_STEPS}was.{name}"] for name in soundevents.STATES},
+            walks & own[f"{_STEPS}walked"],
+            dying=own[f"{_STEPS}walked"] & ~core["round_over"],
         )
         volume = jnp.where(made, volume, 0.0)
         sound = jnp.where(event > volume, sound, stepperception.STEP_CLASS)
