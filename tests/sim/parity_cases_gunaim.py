@@ -144,6 +144,11 @@ def level1(
         if "gun_" + name in held:
             held["gun_" + name] = jnp.asarray(value)
     slot = env.batch.hooks.index(hook)
+    if holds:
+        # How long the gun's sights take is written by a tick for the next one. Level 0 knows it from the first tick on,
+        # so without this the sights of level 1 start up one tick later, and the sway differs by that tick.
+        seconds = np.asarray(env._engagement._sights_seconds)[np.asarray(held["gun_kit"])]
+        env.batch.state["sights_seconds"] = seconds.astype(np.float32)
     if gun_aim:
         tree = world._hook_tree(env, hook, slot)
         fresh: Any = jax.tree.map(np.asarray, gunaim.initial(tree["motor"].gun.phase.shape))
