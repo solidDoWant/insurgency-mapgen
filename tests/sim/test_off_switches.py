@@ -86,6 +86,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "open: levels 1 and 2 turn the jump on once their bots take the run-up that a gap needs": ("jumping",),
         "a drawn kit brings its own armour": ("armour_classes",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
+        "off means that each exam draws its own kits; only the training rollouts share sets": ("kit_sets",),
         "`Features.flash` turns the flash on": ("stage.features.explosives.flash",),
         "level 1 trains with it": ("stage.features.training_waves",),
         "every checkpoint of the map is played": ("stage.features.stages",),
