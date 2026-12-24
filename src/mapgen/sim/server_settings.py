@@ -74,17 +74,12 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "sm_respawn_reinforce_time_subsequent": "reinforce_time_subsequent",
     "sm_respawn_reinforce_multiplier": "reinforce_multiplier",
     "sm_respawn_reinforce_multiplier_base": "reinforce_multiplier_base",
-}
-# ... those of `mapgen.sim.settings.MotionRules` ...
-MOTION_FIELDS: Final[dict[str, str]] = {
+    # The movement and damage rules, which a play reads as `mapgen.sim.settings.PlayValues`.
     "sv_stopspeed_prone": "stop_speed_low",
     "sv_crawl_grace_timer": "crawl_grace",
     "player_slide_speedfrac_max": "slide_speedfrac_max",
     "player_slide_speedfrac_warmup": "slide_speedfrac_warmup",
     "player_slide_warmup_interval": "slide_warmup_interval",
-}
-# ... those of `mapgen.sim.settings.DamageRules` ...
-DAMAGE_FIELDS: Final[dict[str, str]] = {
     "mp_fall_speed_safe": "fall_speed_safe",
     "mp_fall_speed_fatal": "fall_speed_fatal",
     "mp_fall_damage_threshold": "fall_damage_threshold",
@@ -214,8 +209,6 @@ _BOTS_NOT_PLAYED: Final = (
 PLAYED: Final = frozenset(
     (
         *GAME_FIELDS,
-        *MOTION_FIELDS,
-        *DAMAGE_FIELDS,
         *_SWITCHES,
         _THEATER,
         *(f"{_LIVES}{n:02d}" for n in range(1, 21)),

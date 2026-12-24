@@ -1046,7 +1046,7 @@ class JaxExplosives(ExplosiveSettings):
             lost = jax.vmap(
                 lambda goes, at, r, d: breakage.blasted(table, taken, goes, at, r, d, self._line_reach, field)
             )(blasts, starts, radius, self._damage[of]).sum(axis=0)
-        after = breakage.hurt(table, 0, taken, lost, "blast")
+        after = breakage.hurt(table, 0, taken, lost, "blast", values=batch.play_values)
         if not self.policy_throws:
             return after
         since = (tick - own["land_release"]).astype(jnp.float32) * TICK
@@ -1068,7 +1068,7 @@ class JaxExplosives(ExplosiveSettings):
             now = thrown & (own["land_row"] >= 0) & (since >= 0.0)
             meets = now[:, None] & (panes >= 0) & (when >= since[:, None]) & (when < since[:, None] + TICK)
             hits = hits.at[jnp.maximum(panes, 0)].add(meets)
-        return breakage.hurt(table, 0, after, hits * breakage.GRENADE_DAMAGE, "club")
+        return breakage.hurt(table, 0, after, hits * breakage.GRENADE_DAMAGE, "club", values=batch.play_values)
 
     def _cache_points(self, start: Any, half_width: float = 0.0) -> Any:
         """S x 3: the point of the cache of each stage that an explosion at `start` is measured to: its middle, or

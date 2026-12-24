@@ -103,7 +103,6 @@ from mapgen.sim.fireperception import RECENT_SECONDS, SEEN_KINDS, hearing_range
 from mapgen.sim.guns import BURST, SEMI
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
-    CACHE_HEALTH,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -1175,7 +1174,7 @@ class CacheHealth:
     """The hook that keeps the health of the first stage's weapon cache (R) in a stage without the checkpoint rules."""
 
     def setup(self, batch: JaxBatch) -> dict[str, Any]:
-        return {"left": np.full(batch.alive.shape[0], CACHE_HEALTH, np.float32)}
+        return {"left": np.full(batch.alive.shape[0], float(batch.play_values.cache_health), np.float32)}
 
     def tick(
         self, batch: JaxBatch, core: dict[str, Any], own: dict[str, Any], *, sight: Any, key: Any, tick: Any
@@ -2069,6 +2068,7 @@ class Level1Env:
             coarse_sight=hull_field is None,
             low_light=config.low_light,
             low_light_strength=self.episode.low_light,
+            play_settings=self.episode.settings,
         )
         self.batch.state[habits.STATE] = np.broadcast_to(self._habits, (config.rounds, *self._habits.shape)).copy()
         # The row in the area cache of each area as the batch numbers them (-1: none), and the other way round.

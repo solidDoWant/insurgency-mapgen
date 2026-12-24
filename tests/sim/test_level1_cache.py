@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim import level1env
 from mapgen.sim.explosive_use import ALL_KINDS, KINDS
@@ -32,9 +31,11 @@ FRAG = KINDS.index("frag")
 FRAG_AT_CACHE = 1 + THROW_KINDS.index(FRAG) * THROW_TARGETS + THROW_CACHE
 
 
-def _env(cache: bool = True) -> Level1Env:
+def _env(cache: bool = True, health: float | None = None) -> Level1Env:
     """The heads on a small region. The cache is in an area that every learner's start reaches with a throw."""
     config = replace(_config(0, heads=True, area_rows=6), episode_seconds=8.0)
+    if health is not None:
+        config = replace(config, settings=replace(config.settings, cache_health=health))
     if not cache:
         return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     features = replace(config.stage.features, objectives="cache")
@@ -95,9 +96,7 @@ def test_an_order_at_the_cache_names_its_area_and_its_middle() -> None:
 
 
 def test_a_frag_ordered_at_the_cache_destroys_it_and_every_learner_sees_that() -> None:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(level1env, "CACHE_HEALTH", 1.0)  # one frag does not take the 200 health of a cache
-        env = _env()
+    env = _env(health=1.0)  # one frag does not take the 200 health of a cache
     scripted = ScriptedLevel1Policy(env)
     assert np.asarray(env.observation().cache_stands).all()
 

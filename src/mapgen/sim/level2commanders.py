@@ -35,7 +35,7 @@ from flax.errors import FlaxError
 
 from mapgen.sim import kit_device, level1loop, level2held, level2kits, level2lower
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxbatch import CACHE_HEALTH, DeviceState, FramesTogether, device_tree
+from mapgen.sim.jaxbatch import DeviceState, FramesTogether, device_tree
 from mapgen.sim.jaxkits import CHOSEN, ENTRIES, where
 from mapgen.sim.level2env import (
     COMMANDER_STEP,
@@ -407,7 +407,7 @@ class Leading:
                     settings=own["commander.settings"],
                     takes_cache=inputs["is_cache"][stage],
                     cache_place=inputs["cache_place"][stage],
-                    cache_health=jnp.where(inputs["is_cache"][stage], CACHE_HEALTH, 0.0).astype(jnp.float32),
+                    cache_health=jnp.where(inputs["is_cache"][stage], inputs["cache_health"], 0.0).astype(jnp.float32),
                 ),
                 key=key,
                 round_key=jax.random.wrap_key_data(own["commander.key"]),
@@ -783,6 +783,7 @@ def prepare_whole(
         "seconds": jnp.asarray((ticks * TICK).astype(np.float32)),
         "is_cache": jnp.asarray(env._is_cache),
         "cache_place": jnp.asarray(env._cache_place),
+        "cache_health": jnp.float32(env.settings.cache_health),
         "look": None if look is None else jax.tree.map(jnp.asarray, look.inputs),
     }
     if look is not None:

@@ -57,20 +57,19 @@ class Flight(NamedTuple):
 FALL_FULL_HEALTH: Final = 100.0
 
 
-def fall_damage(speed: Any) -> jax.Array:
+def fall_damage(speed: Any, values: settings.PlayValues = settings.GAME_VALUES) -> jax.Array:
     """The health a player loses landing at downward `speed` (units a second), by the engine's rule with the server's
-    speeds (`settings.DamageRules`)."""
-    rules = settings.DAMAGE
-    safe, fatal = rules.fall_speed_safe, rules.fall_speed_fatal
+    speeds (`settings.PlayValues`)."""
+    safe, fatal = values.fall_speed_safe, values.fall_speed_fatal
     lost = jnp.maximum(speed - safe, 0.0) * (FALL_FULL_HEALTH / (fatal - safe))
-    return jnp.where(lost < rules.fall_damage_threshold, 0.0, lost)
+    return jnp.where(lost < values.fall_damage_threshold, 0.0, lost)
 
 
-def drop_damage(drop: Any) -> jax.Array:
+def drop_damage(drop: Any, values: settings.PlayValues = settings.GAME_VALUES) -> jax.Array:
     """The health a player loses falling `drop` units from rest and landing at once: none for a drop of a stair step or
     less, else `fall_damage` at the speed of contact, `sqrt(2 * GRAVITY * drop)`."""
     height = jnp.maximum(drop, 0.0)
-    return jnp.where(height > STEP_HEIGHT, fall_damage(jnp.sqrt(2.0 * GRAVITY * height)), 0.0)
+    return jnp.where(height > STEP_HEIGHT, fall_damage(jnp.sqrt(2.0 * GRAVITY * height), values), 0.0)
 
 
 def take_off(  # noqa: PLR0917 - one argument for each condition of the game

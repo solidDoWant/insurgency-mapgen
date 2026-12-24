@@ -65,17 +65,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def factors(rules: settings.DamageRules) -> dict[str, float]:
-    """The factor of each kind of damage on a server with `rules`."""
-    blast = rules.breakdmg_explosive / settings.DamageRules().breakdmg_explosive
-    return {"bullet": rules.breakdmg_bullet, "club": rules.breakdmg_club, "blast": blast}
+def factors(values: settings.PlayValues = settings.GAME_VALUES) -> dict[str, Any]:
+    """The factor of each kind of damage on a server with `values`."""
+    blast = values.breakdmg_explosive / settings.GAME_VALUES.breakdmg_explosive
+    return {"bullet": values.breakdmg_bullet, "club": values.breakdmg_club, "blast": blast}
 
 
 # What a breakable loses for each point of damage: `func_breakdmg_bullet` and `func_breakdmg_club` (a
 # melee hit and a thrown grenade). The engine check agrees for bullets: a breakable of health 50 stands after one round
 # of the m4a1 (98 damage) and breaks at the second. `func_breakdmg_explosive` is 1.25, but the same breakable broke at
 # 50 points of blast damage and not at 40, so the measured 1 is played, times a server's value over 1.25.
-FACTORS: Final[Mapping[str, float]] = factors(settings.DAMAGE)
+FACTORS: Final[Mapping[str, float]] = factors()
 
 # How loud the breaking of a window is: level (dB) and volume of the sound script `Glass.Break`. A `func_breakable` of
 # glass plays `Breakable.Glass`, whose volume is 0. What a board plays is not known, so it makes no sound here.
@@ -701,10 +701,18 @@ def _breakable(table: Breakables, m: Any, taken: Any) -> Any:
     return ~broken(table, m, taken) & (table.falls[m] < 0)
 
 
-def hurt(table: Breakables, m: Any, taken: Any, damage: Any, cause: str) -> Any:
+def hurt(
+    table: Breakables,
+    m: Any,
+    taken: Any,
+    damage: Any,
+    cause: str,
+    *,
+    values: settings.PlayValues = settings.GAME_VALUES,
+) -> Any:
     """The damage taken after each breakable of map `m` has met `damage` (D, 0: none) of `cause` (a key of
     `FACTORS`). What only an objective breaks takes none."""
-    lost = jnp.where(table.window[m], jnp.where(damage > 0.0, jnp.inf, 0.0), damage * FACTORS[cause])
+    lost = jnp.where(table.window[m], jnp.where(damage > 0.0, jnp.inf, 0.0), damage * factors(values)[cause])
     return taken + jnp.where(jnp.isfinite(table.health[m]) & (table.falls[m] < 0), lost, 0.0)
 
 

@@ -193,6 +193,7 @@ from mapgen.sim.jaxmotor import (
     PRONE_EYE_HEIGHT,
     STAND_EYE_HEIGHT,
     is_behind,
+    loop_values,
     melee_hits,
     scripted_reload,
 )
@@ -219,6 +220,7 @@ from mapgen.sim.policy import (
 )
 from mapgen.sim.settings import (
     LEVEL0_AMMO_NOISE,
+    OWNER_SERVER,
     ROUND_SERVER,
     TRAINING_WAVE_RANGES,
     AmmoNoise,
@@ -270,7 +272,7 @@ TIME_DIGITS: Final = 3
 # A capture counts as done at this progress; float32 sums of a few hundred steps miss 1 by about 1e-5.
 _DONE: Final = 1 - 1e-4
 # The health of a new weapon cache (`ins_cache_health`; 200 as measured, `cache.attacker.*.health`).
-CACHE_HEALTH: Final = settings.DAMAGE.cache_health
+CACHE_HEALTH: Final = settings.GAME_VALUES.cache_health
 # Folded into the tick key of the checkpoint rules (plus the side) to draw who takes which spawn point.
 _SPAWN_STREAM: Final = 0x5A
 # Lines from eyes to things on the floor that are cast in one call (`JaxBatch.eyes_to_floor`).
@@ -1048,7 +1050,7 @@ class JaxBatch:
     def sight(self, value: Any) -> None:
         self._sight_source = None if value is None else value if isinstance(value, _Row) else _Held(value)
 
-    def __init__(
+    def __init__(  # noqa: PLR0915 - the batch's tables
         self,
         sim_map: SimMap,
         agents: Sequence[AgentSpec],
@@ -1067,8 +1069,12 @@ class JaxBatch:
         coarse_sight: bool = True,
         low_light: Darkness | None = None,
         low_light_strength: float | None = None,
+        play_settings: GameSettings = OWNER_SERVER,
     ) -> None:
-        """`start_separation`: when above 0, agents that choose among several routes start at least this far
+        """`play_settings`: the settings whose movement and damage values the batch plays (`settings.PlayValues`)
+        when no checkpoint rules say them.
+
+        `start_separation`: when above 0, agents that choose among several routes start at least this far
         (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
         spawn on top of each other. 0 keeps the independent draws.
 
@@ -1108,6 +1114,9 @@ class JaxBatch:
         self.limit_ticks = _ticks(time_limit)
         # The limit is a loop input, not a constant of the trace, so maps with other time limits share a loop.
         self._limit = jnp.asarray(self.limit_ticks, jnp.int32)
+        # The server's movement and damage values, loop inputs too. The checkpoint rules set those of the episode's
+        # settings in their `setup`.
+        self.play_values = loop_values(play_settings)
         self.keys = round_keys(seed, first_round, rounds)
 
         count = len(self.agents)
@@ -1774,7 +1783,7 @@ class JaxBatch:
             edge, duration = self._current({**s, "step_index": step, "walk_from": start})
             over = act & (prog >= duration)
             # An agent that finishes a drop edge lands: the fall costs health like any other damage.
-            lost = lost + jnp.where(over, jumping.drop_damage(self._fall[edge]), 0.0)
+            lost = lost + jnp.where(over, jumping.drop_damage(self._fall[edge], self.play_values), 0.0)
             prog = jnp.where(over, prog - duration, prog)
             step = jnp.where(over, step + 1, step)
             start = jnp.where(over & walking, self._leads[edge], start)
@@ -2111,7 +2120,7 @@ class JaxBatch:
             targets >= 0, eyes, ahead, jnp.minimum(reach, breakage.FAR)
         )
         lost = hit.sum(axis=0) * breakage.ONE_ROUND
-        return {**s, "breaking_taken": breakage.hurt(table, 0, taken, lost, "bullet")}
+        return {**s, "breaking_taken": breakage.hurt(table, 0, taken, lost, "bullet", values=self.play_values)}
 
     def _past_boards(self, s: State, eyes: Any, points: Any, grid: Any) -> Any:
         """A x S: the line from each of `eyes` to each of `points` is open in the field `grid` because a board on it
@@ -3603,6 +3612,7 @@ class JaxCheckpointRules:
         for i, stage in enumerate(self.stages):
             for area in stage.objective_areas:
                 zone[i, g.index[area]] = True
+        batch.play_values = loop_values(s)
         self._set_places(batch, attacks)
         self._attacks, self._fallen = jnp.asarray(attacks), batch.falling(self.stages)
         # Padded areas are in no zone.
@@ -3676,7 +3686,7 @@ class JaxCheckpointRules:
             "since": np.zeros(rounds, dtype=np.int32),
             "deadline": np.full(rounds, clock[0], dtype=np.int32),
             "progress": np.zeros(rounds, dtype=np.float32),
-            **({"cache_health": np.full(rounds, CACHE_HEALTH, np.float32)} if "cache_lost" in batch.state else {}),
+            **({"cache_health": np.full(rounds, s.cache_health, np.float32)} if "cache_lost" in batch.state else {}),
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
         }
@@ -3808,7 +3818,7 @@ class JaxCheckpointRules:
             left = own["cache_health"] - jnp.where(taking & cache, core["cache_lost"][stage], 0.0)
             progress = jnp.where(taking & cache & (left <= 0.0), _DONE, progress)
             own, core = (
-                {**own, "cache_health": jnp.where(left <= 0.0, CACHE_HEALTH, left)},
+                {**own, "cache_health": jnp.where(left <= 0.0, batch.play_values.cache_health, left)},
                 # The explosives hook plays the blast of the cache.
                 {**core, "cache_blast": jnp.where(taking & cache & (left <= 0.0), stage, -1).astype(jnp.int32)},
             )
@@ -4941,6 +4951,7 @@ class JaxEngagement:
                 walls=walls,
                 lines=lines,
                 facing=facing,
+                values=batch.play_values,
             )
             after["aim_group"] = own["aim_group"]
             gained, landed = struck_by.gained, struck_by.landed
@@ -5180,6 +5191,7 @@ class JaxEngagement:
         lines: Any = None,
         blind: Any = None,
         facing: Any = None,
+        values: settings.PlayValues = settings.GAME_VALUES,
     ) -> tuple[State, Any, Any, Hits]:
         """The switch's hits: each round takes read health from the players on its line that it can reach (`walls`,
         A x A: `JaxBatch.shot_walls`), a teammate too; a player at 0 dies. Gives the core with the new health, who died
@@ -5249,7 +5261,7 @@ class JaxEngagement:
         }
         if "slowed" in core:
             # A bullet slows the bot it hits, also when its armour stops the damage.
-            core = {**core, "slowed": speedfactors.after_hit(core["slowed"], hits.group)}
+            core = {**core, "slowed": speedfactors.after_hit(core["slowed"], hits.group, values)}
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)

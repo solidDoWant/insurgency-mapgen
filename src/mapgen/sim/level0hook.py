@@ -179,7 +179,7 @@ from mapgen.sim.map import LADDER_REACH, SimMap
 from mapgen.sim.mapshare import fields_with, gates_of_one_size, hull_grid_of, map_arrays, room
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
-from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
+from mapgen.sim.settings import DEFAULT_KNOBS, GAME_VALUES, Level0Knobs, PlayValues
 from mapgen.sim.sightfield import SightFieldError, grid_of, line_clear
 from mapgen.sim.stuckguard import guard_state, guard_step, recovery_direction
 
@@ -1509,6 +1509,7 @@ class Level0Hook:
                 sights_seconds=t,
                 sights_ready=r,
                 gun_queued=q,
+                values=batch.play_values,
                 **slow,
             )
         )
@@ -1605,7 +1606,7 @@ class Level0Hook:
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
         core = {
-            **self._land(core, landed, live),
+            **self._land(core, landed, live, batch.play_values),
             "positions": positions.at[p].set(climbed),
             "climbing": core["climbing"].at[p].set(climb_link >= 0),
             "on_ladder": core["on_ladder"].at[p].set(self._on_ladder(climb_link, climb_time)),
@@ -1658,7 +1659,7 @@ class Level0Hook:
             "climb_link": climb_link,
             "climb_time": climb_time,
             "fall_speed": fall_speed,
-            "view_punch": self._punched(core, mine, landed[:count], live[:count], key, jumped, up),
+            "view_punch": self._punched(core, mine, landed[:count], live[:count], key, jumped, up, batch.play_values),
             "sighted": sightings[0],
             "seen_times": sightings[1],
             "seen_points": sightings[2],
@@ -2157,16 +2158,24 @@ class Level0Hook:
         side = (heights > z[:, None] + ON_AREA) & (heights <= low[:, None] + JUMP_HEIGHT)
         return (inside & side).any(axis=-1)
 
-    def _land(self, core: State, landed: Any, live: Any) -> State:
+    def _land(self, core: State, landed: Any, live: Any, values: PlayValues = GAME_VALUES) -> State:
         """`core` with each live learner's landing (at speed `landed`, 0: none) paid for: the health it costs like
         any other damage (`jumping.fall_damage`), and a death when none is left."""
-        lost = jnp.where(live, jumping.fall_damage(landed), 0.0)
+        lost = jnp.where(live, jumping.fall_damage(landed, values), 0.0)
         health = jnp.maximum(core["health"].at[self._players].add(-lost), 0.0)
         pain = core["pain_fall"].at[self._players].set(lost > 0.0)
         return {**core, "health": health, "alive": core["alive"] & (health > 0.0), "pain_fall": pain}
 
     def _punched(  # noqa: PLR0917 - the pieces of one bot's step
-        self, core: State, mine: dict[str, Any], landed: Any, live: Any, key: Any, jumped: Any, up: Any
+        self,
+        core: State,
+        mine: dict[str, Any],
+        landed: Any,
+        live: Any,
+        key: Any,
+        jumped: Any,
+        up: Any,
+        values: PlayValues = GAME_VALUES,
     ) -> Any:
         """The learners' view punch after this step (`mapgen.sim.viewpunch`): the landing of this step (steeper after a
         jump, `jumped`), its take-off (`up`) and the hits that the engagement and the explosives wrote since the last
@@ -2179,13 +2188,13 @@ class Level0Hook:
             added = jnp.where(up[:count, None], jnp.asarray(jumping.TAKE_OFF_PUNCH, jnp.float32), 0.0)
             punch = jax.vmap(
                 lambda p, fall, s, hit, jump, add: viewpunch.step(
-                    p, TICK, landed=fall, side=s, struck=hit, jumped=jump, added=add
+                    p, TICK, landed=fall, side=s, struck=hit, jumped=jump, added=add, values=values
                 )
             )(mine["view_punch"], landed, side, struck, jumped[:count], added)
         else:
-            punch = jax.vmap(lambda p, fall, s, hit: viewpunch.step(p, TICK, landed=fall, side=s, struck=hit))(
-                mine["view_punch"], landed, side, struck
-            )
+            punch = jax.vmap(
+                lambda p, fall, s, hit: viewpunch.step(p, TICK, landed=fall, side=s, struck=hit, values=values)
+            )(mine["view_punch"], landed, side, struck)
         return jnp.where(live[:, None], punch, 0.0)
 
     def _next_links(self, batch: JaxBatch, positions: Any, move_to: Any) -> Any:

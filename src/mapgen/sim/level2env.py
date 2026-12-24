@@ -76,7 +76,6 @@ from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
-    CACHE_HEALTH,
     IGNORED_GOALS,
     DeviceState,
     JaxBatch,
@@ -1905,7 +1904,9 @@ class Level2Env:
                     ),
                     takes_cache=jnp.asarray(self._is_cache[stage]),
                     cache_place=jnp.asarray(self._cache_place[stage]),
-                    cache_health=jnp.where(jnp.asarray(self._is_cache[stage]), CACHE_HEALTH, 0.0).astype(jnp.float32),
+                    cache_health=jnp.where(jnp.asarray(self._is_cache[stage]), self.settings.cache_health, 0.0).astype(
+                        jnp.float32
+                    ),
                 ),
                 key=keys,
                 round_key=self._keys,
