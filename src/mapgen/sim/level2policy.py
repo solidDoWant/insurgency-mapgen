@@ -11,8 +11,9 @@ The goal area is one of the choices of `jaxscripted.Choices`: the areas of the a
 around it, the place for a new kit, the place away from a charge at the cache, and the area the bot stands in (a list
 of places, not plans). The head is a pointer: each choice is scored from its own features, the same for every kind,
 so it works on any map. The utility area and the watched area are slots in the objective's own areas; the utility area
-can also be the one nearest the cache of the objective (`cacheattack.cache_aim`). A choice or slot that has no area, and a route the stage lacks, are masked. The
-value head gives one value per attacker. Nothing in the vocabulary names a tactic.
+can also be the one nearest the cache of the objective (`cacheattack.cache_aim`). A choice or slot that has no area,
+and a route the stage lacks, are masked. The value head gives one value per attacker. Nothing in the vocabulary names a
+tactic.
 
 The level contract's heads are the goal kind (none, move, take, hold, leave), the urgency (0, 0.5 or 1) and the
 watch (none, one of the groups, or one of the area slots). The watch has no default: "none" is a class like the

@@ -23,6 +23,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.level2policy import (
     AREA_CHOICES,
+    CACHE_AIM_SLOT,
     HEADS,
     HERE_SLOT,
     SHELTER_SLOT,
@@ -78,7 +79,8 @@ def _lost(env: Level2Env, obs: CommanderObs, orders: Orders, tables: AttackTable
 def _away(env: Level2Env) -> AttackTables:
     """Tables in which every branch of the attackers' script names an area of its own kind: a bot reaches the cache from
     any area (so it stops where it stands, far from the objective too), the choices have no hold positions, and the
-    place away from a charge is neither a place of the stage nor the one for a new kit."""
+    place away from a charge is neither a place of the stage nor the one for a new kit, and neither is the area that
+    a throw at the cache goes to."""
     tables = env.tables
     assert tables.choices is not None
     assert tables.shelter is not None
@@ -86,7 +88,11 @@ def _away(env: Level2Env) -> AttackTables:
     near = choice_tables(env.sim_map, replace(env.config.scripted, hold_radius=0.0), tables)
     named = {int(a) for t in (near.places, tables.resupply) for a in np.asarray(t).ravel()}
     far = next(a.id for a in env.sim_map.areas if a.id not in named)
-    tables = tables._replace(shelter=jnp.full_like(tables.shelter, far), cache_reach=jnp.ones_like(tables.cache_reach))
+    tables = tables._replace(
+        shelter=jnp.full_like(tables.shelter, far),
+        cache_reach=jnp.ones_like(tables.cache_reach),
+        cache_aim=jnp.full_like(tables.shelter, far),
+    )
     return tables._replace(choices=choice_tables(env.sim_map, replace(env.config.scripted, hold_radius=0.0), tables))
 
 
@@ -106,6 +112,8 @@ def test_every_order_of_the_scripted_attackers_can_be_said() -> None:
     classes = np.asarray(encode_orders(orders, tables, obs))[..., head_columns()["area"]]
     assert (classes == SHELTER_SLOT).any()
     assert (classes == HERE_SLOT).any()
+    throws = np.asarray(encode_orders(orders, tables, obs))[..., head_columns()["utility_area"]]
+    assert (throws == CACHE_AIM_SLOT).any()
 
 
 def test_every_order_of_the_scripted_defenders_can_be_said() -> None:
@@ -140,6 +148,7 @@ def test_joined_tables_of_maps_of_other_sizes_give_each_map_its_own_choices() ->
     env = _env()
     sims = [env.sim_map, _two_stages()]
     maps = [_commander_tables(sim, env.config.scripted) for sim in sims]
+    maps = [m._replace(cache_aim=jnp.full(len(sim.stages), SPAWN)) for m, sim in zip(maps, sims, strict=True)]
     assert maps[0].zone.shape != maps[1].zone.shape
     base = _many(env, 0)
     rng = np.random.default_rng(3)
