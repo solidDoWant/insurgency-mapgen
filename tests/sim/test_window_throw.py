@@ -1,5 +1,5 @@
 """Grenades go through windows: a whole one breaks and takes speed (static read of the server library,
-`CGrenadeThrownBase::ResolveFlyCollisionCustom`: the grenade keeps 0.4 of it), and a broken one takes nothing."""
+`CBaseGrenade::VPhysicsCollision`: the grenade keeps half of it), and a broken one takes nothing."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import grenadetable
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import build_tables
 from mapgen.sim.grenadeenv import ENTITIES, fly, scripted_policy
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -21,6 +22,7 @@ from tests.sim.reached import reached_areas
 from tests.sim.test_parity_guard import cases, check
 
 FRAG = list(ENTITIES).index("frag")
+MOLOTOV = list(ENTITIES).index("molotov")
 LEVELS = ("level1", "level2")
 
 
@@ -57,6 +59,28 @@ def test_the_table_holds_a_throw_through_a_window_whole_and_broken() -> None:
     panes = table.through.panes[row[0]]
     assert np.isnan(panes[1:]).all()
     assert world.WINDOW.mins[0] - 0.1 <= panes[0, 0] <= world.WINDOW.maxs[0] + 0.1
+
+
+def test_a_frag_with_a_contact_fuse_breaks_the_window_and_goes_off_behind_it() -> None:
+    sim, mesh, here, there = _yard()
+    tables = build_tables(sim, mesh)
+    table = tables.landing
+    assert table is not None
+    through, glass = table.through, float(world.WINDOW.maxs[0])
+    row = int(np.flatnonzero((through.here == here) & (through.there == there) & (through.kind == MOLOTOV))[0])
+    # The molotov has the same arc and goes off at the pane. The frag flies on slower than past a broken window.
+    assert float(through.after[row, 0]) < float(through.past_seconds[row])
+    assert glass < float(through.past[row, 0]) < float(through.landing[row, 0]) + 1.0
+    env, _ = squads._window_env("level1")
+    hook = next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))
+    whole = {"breaking_taken": jnp.zeros(env.batch.state["breaking_taken"].shape[1])}
+    entry = (0, here, there, MOLOTOV)
+    _, frag, _, release, blast, pane = hook._entry(env.batch, whole, entry, (0, 0, 0), jnp.bool_(True))
+    np.testing.assert_allclose(frag, through.past[row], atol=1e-2)
+    assert int(blast - release) == round(float(through.past_seconds[row]) / TICK)
+    assert int(pane) >= 0, "it breaks the pane on its way"
+    _, molotov, *_ = hook._entry(env.batch, whole, entry, (0, 0, 0), jnp.bool_(False))
+    assert float(molotov[0]) < glass + 1.0
 
 
 def test_a_grenade_that_strays_into_a_pane_has_both_landings() -> None:

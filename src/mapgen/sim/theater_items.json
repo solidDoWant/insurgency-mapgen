@@ -45,6 +45,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_anm14/fusetime",
         "value": 1.8
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_anm14/rocketstartspeed",
         "value": 2000.0
@@ -68,6 +85,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_c4/fusetime",
         "value": 0.5
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "entity_class": "remote"
     },
     "grenade_f1": {
@@ -87,6 +121,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_f1/fusetime",
         "value": 4.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_f1/rocketstartspeed",
         "value": 2000.0
@@ -110,6 +161,23 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_geballteladung/fusetime",
         "value": 5.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_geballteladung/rocketstartspeed",
         "value": 1000.0
@@ -137,6 +205,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_he/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_he/impactdetonation",
         "value": 1.0
@@ -156,6 +241,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_smoke/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_smoke/impactdetonation",
         "value": 1.0
@@ -183,6 +285,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_ied/fusetime",
         "value": 0.5
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "entity_class": "remote"
     },
     "grenade_m18": {
@@ -190,6 +309,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m18/fusetime",
         "value": 3.5
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m18/rocketstartspeed",
         "value": 2500.0
@@ -201,6 +337,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m18_impact/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m18_impact/impactdetonation",
         "value": 1.0
@@ -216,6 +369,23 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m18_ins/fusetime",
         "value": 3.5
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m18_ins/rocketstartspeed",
         "value": 2500.0
@@ -227,6 +397,23 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m18_us/fusetime",
         "value": 3.5
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m18_us/rocketstartspeed",
         "value": 2500.0
@@ -254,6 +441,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_he/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_he/impactdetonation",
         "value": 1.0
@@ -309,6 +513,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_incid/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_incid/impactdetonation",
         "value": 1.0
@@ -328,6 +549,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_smoke/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m203_smoke/impactdetonation",
         "value": 1.0
@@ -351,6 +589,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m26a2/detonatepenetrationradius",
         "value": 50.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m26a2/impactdetonation",
         "value": 1.0
@@ -378,6 +633,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m67/fusetime",
         "value": 4.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "RocketStartSpeed": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m67/rocketstartspeed",
         "value": 2000.0
@@ -401,6 +673,23 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m777_ins/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m777_ins/impactdetonation",
         "value": 1.0
@@ -428,6 +717,23 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m777_us/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_m777_us/impactdetonation",
         "value": 1.0
@@ -459,6 +765,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79/impactdetonation",
         "value": 1.0
@@ -506,10 +829,31 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79_napalm/detonatepenetrationradius",
         "value": 14.0
       },
+      "Elasticity": {
+        "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79_napalm/elasticity",
+        "value": 0.0
+      },
       "FuseTime": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79_napalm/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79_napalm/impactdetonation",
         "value": 1.0
@@ -529,6 +873,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79_smoke/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m79_smoke/impactdetonation",
         "value": 1.0
@@ -560,6 +921,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m84/fusetime",
         "value": 1.8
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "entity_class": "grenade_flash"
     },
     "grenade_molotov": {
@@ -603,10 +981,31 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_molotov/detonatepenetrationradius",
         "value": 0.0
       },
+      "Elasticity": {
+        "source": "theater_tug_39_default_weapon.theater:explosives/grenade_molotov/elasticity",
+        "value": 0.0
+      },
       "FuseTime": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_molotov/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_molotov/impactdetonation",
         "value": 1.0
@@ -638,6 +1037,23 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_rifle_enfield/fusetime",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "ImpactDetonation": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/grenade_rifle_enfield/impactdetonation",
         "value": 1.0
@@ -661,6 +1077,23 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/healthkit/detonatepenetrationradius",
         "value": 0.0
       },
+      "ImpactDamage": [
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/0",
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/1000",
+          "x": 1000.0,
+          "y": 20.0
+        },
+        {
+          "source": "theater_tug_39_base_explosives.theater:explosives/basegrenade/impactdamage/4000",
+          "x": 4000.0,
+          "y": 200.0
+        }
+      ],
       "entity_class": "remote"
     },
     "rocket_arty_ins": {
@@ -676,6 +1109,7 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/rocket_arty_ins/detonatepenetrationradius",
         "value": 200.0
       },
+      "ImpactDamage": [],
       "RocketAcceleration": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/rocket_arty_ins/rocketacceleration",
         "value": 400.0
@@ -711,6 +1145,7 @@
         "source": "theater_tug_39_custom_weapon.theater:explosives/rocket_arty_us/detonatepenetrationradius",
         "value": 200.0
       },
+      "ImpactDamage": [],
       "RocketAcceleration": {
         "source": "theater_tug_39_custom_weapon.theater:explosives/rocket_arty_us/rocketacceleration",
         "value": 400.0
@@ -746,6 +1181,7 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/rocket_at4/detonatepenetrationradius",
         "value": 200.0
       },
+      "ImpactDamage": [],
       "RocketAcceleration": {
         "source": "theater_tug_39_default_weapon.theater:explosives/rocket_at4/rocketacceleration",
         "value": 400.0
@@ -781,6 +1217,7 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/rocket_rpg7/detonatepenetrationradius",
         "value": 200.0
       },
+      "ImpactDamage": [],
       "RocketAcceleration": {
         "source": "theater_tug_39_default_weapon.theater:explosives/rocket_rpg7/rocketacceleration",
         "value": 400.0
@@ -804,7 +1241,7 @@
       "entity_class": "rocket"
     }
   },
-  "schema_version": 1,
+  "schema_version": 2,
   "theater": "theater_tug_39_medicbomber_12p_default_checkpoint.theater",
   "theater_sha256": "5833182cb7d03e3c2106a2ece2672134813f0e7f3e9b00f1b62488c7200ab6d8",
   "weapons": {

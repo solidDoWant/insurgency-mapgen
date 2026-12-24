@@ -1,9 +1,10 @@
-"""A thrown grenade that touches a player hurts that player and falls down there. A molotov flies through."""
+"""A thrown grenade that touches a player hurts an enemy and flies off the body. A molotov flies through."""
 
 from __future__ import annotations
 
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -15,9 +16,13 @@ from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.launcher_flight import area_grid
+from mapgen.sim.sightfield import solid_grid_of
+from mapgen.sim.thrown import values
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_batch_reload_throw import _team
 from tests.sim.test_grenade_bounce import _floor
+from tests.sim.test_one_sight import _field
 
 START, END, AIR, GRAVITY = jnp.asarray([0.0, 0.0, 64.0]), jnp.asarray([800.0, 0.0, 2.0]), 1.0, 680.0
 OPEN_FIELD = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
@@ -27,7 +32,7 @@ SMOKE = 1
 def _touch(*feet: tuple[float, float, float], height: float = 72.0) -> tuple[list[bool], float, list[float]]:
     """Who the whole arc touches, one simulation tick after the other."""
     for tick in range(10):
-        who, speed, falls = directhit.contact(
+        who, speed, place = directhit.contact(
             START,
             END,
             AIR,
@@ -39,7 +44,7 @@ def _touch(*feet: tuple[float, float, float], height: float = 72.0) -> tuple[lis
             jnp.ones(len(feet), bool),
         )
         if bool(who.any()):
-            return np.asarray(who).tolist(), float(speed), np.asarray(falls).tolist()
+            return np.asarray(who).tolist(), float(speed), np.asarray(place).tolist()
     return [False] * len(feet), 0.0, []
 
 
@@ -62,11 +67,55 @@ def test_a_grenade_flies_over_a_prone_player_that_it_would_touch_standing() -> N
     assert _touch((700.0, 0.0, 0.0), height=STANCE_HEIGHTS[2])[0] == [False]
 
 
-def test_the_grenade_falls_down_in_front_of_the_player_and_its_speed_is_that_of_the_arc() -> None:
-    _, speed, falls = _touch((750.0, 0.0, 0.0))
-    assert falls == pytest.approx([750.0 - directhit.FALLS_BEFORE, 0.0, 0.0], abs=1e-3)
+def test_the_grenade_touches_the_side_of_the_hull_at_the_speed_of_the_arc() -> None:
+    _, speed, place = _touch((750.0, 0.0, 0.0))
+    assert place[0] == pytest.approx(750.0 - HULL_HALF_WIDTH, abs=8.0)
+    assert 0.0 <= place[2] <= 72.0
     # 800 units a second along the ground, and between the 0 at the top and the 402 down at the end.
     assert 800.0 < speed < float(np.hypot(800.0, 402.0))
+
+
+@pytest.mark.parametrize(("speed", "health"), [(500.0, 10.0), (1000.0, 20.0), (1200.0, 32.0), (3000.0, 140.0)])
+def test_a_touch_takes_health_by_the_curve_of_the_theater(speed: float, health: float) -> None:
+    curve = jnp.asarray(values("weapon_m67").touch.impact, jnp.float32)
+    assert float(directhit.taken(curve, speed)) == pytest.approx(health, abs=1e-3)
+
+
+def test_a_body_throws_a_grenade_evenly_in_every_direction() -> None:
+    ways = np.asarray(jax.vmap(directhit.any_way)(jax.random.split(jax.random.key(1), 4000)))
+    np.testing.assert_allclose(np.linalg.norm(ways, axis=1), 1.0, atol=1e-5)
+    # Even over a sphere: each part of a direction is even between -1 and 1.
+    np.testing.assert_allclose(ways.mean(axis=0), 0.0, atol=0.05)
+    np.testing.assert_allclose((ways**2).mean(axis=0), 1.0 / 3.0, atol=0.03)
+
+
+FLOOR = (
+    jnp.asarray([[-1000.0, -1000.0, 1000.0, 1000.0]]),
+    jnp.zeros((1, 4)),
+    jax.tree.map(jnp.asarray, area_grid(np.asarray([[-1000.0, -1000.0, 1000.0, 1000.0]], np.float32))),
+)
+
+
+def _off(leaves: tuple[float, float, float], left: float = 5.0, solid: Any = None) -> tuple[np.ndarray, float]:
+    point, area, air = directhit.fly_on(
+        jnp.asarray([0.0, 0.0, 60.0]), jnp.asarray(leaves), 680.0, left, 0, 0, FLOOR, jnp.ones((1, 1), bool), solid
+    )
+    assert int(area) == 0
+    return np.asarray(point), float(air)
+
+
+def test_a_grenade_off_a_body_falls_and_slides_and_a_wall_or_its_fuse_ends_the_way() -> None:
+    falls = float(np.sqrt(2 * 60.0 / 680.0))
+    point, air = _off((400.0, 0.0, 0.0))
+    assert air == pytest.approx(falls, abs=0.03)
+    # 168 units in the air, and then the slide with what the floor leaves of 400.
+    slides = (400.0 - 163.0 / 290.0 * 680.0 * falls) ** 2 / (2 * 404.0)
+    assert point == pytest.approx([400.0 * falls + slides, 0.0, 0.0], abs=12.0)
+    early, _ = _off((400.0, 0.0, 0.0), left=0.2)
+    assert early == pytest.approx([80.0, 0.0, 60.0 - 340.0 * 0.04], abs=0.5)
+    held, _ = _off((400.0, 0.0, 0.0), solid=solid_grid_of(_field([(100.0, -200.0, 0.0, 104.0, 200.0, 200.0)])))
+    assert 80.0 <= held[0] <= 100.0
+    assert held[2] == pytest.approx(0.0, abs=0.5)
 
 
 def _throw(kind: int, name: str, there: bool, team: int = DEFEND, mesh: CollisionMesh = OPEN_FIELD) -> Any:
@@ -106,36 +155,55 @@ def test_a_thrower_with_a_teammate_on_the_same_place_still_reaches_the_target() 
     assert np.asarray(own["land_point"])[0, slot, :2] == pytest.approx(target[:2], abs=1.0)
 
 
-def _lost(batch: Any, ticks: int) -> float:
+def _lost(batch: Any, ticks: int, *, uncooked: bool = False) -> float:
+    """The health that agent 1 loses in `ticks`. The throws are cooked to go off as they land; one that is not
+    (`uncooked`) goes off 4 seconds later, so what it does after a touch can be seen."""
+    own = batch.hook_state[1]
     for _ in range(ticks):
         batch.step()
+        if uncooked and (np.asarray(own["land_release"]) == batch.tick).any():
+            own["blast_tick"] = np.asarray(own["blast_tick"]) + 40 * (np.asarray(own["land_release"]) == batch.tick)
+            uncooked = False
     return 100.0 - float(np.asarray(batch.state["health"])[0, 1])
 
 
-def _falls_before(batch: Any) -> float:
-    """How far from agent 1 the one thrown grenade lies."""
+def _place(batch: Any) -> tuple[float, bool]:
+    """How far from agent 1 the one thrown grenade lies, and whether it flew off a player."""
     own = batch.hook_state[1]
     (slot,) = np.flatnonzero(np.asarray(own["land_release"])[0] >= 0)
     gap = np.asarray(own["land_point"])[0, slot] - np.asarray(batch.state["positions"])[0, 1]
-    return float(np.linalg.norm(gap[:2]))
+    return float(np.linalg.norm(gap[:2])), bool(np.asarray(own["land_late"])[0, slot] > 0)
 
 
-def test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_in_front_of_them() -> None:
+def test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_beside_them() -> None:
     batch = _throw(SMOKE, "smoke", there=True)
-    lost = _lost(batch, 70)
-    speed = lost / directhit.DAMAGE_PER_SPEED
-    assert 400.0 < speed < 1200.0, "one hit at the speed of a throw"
-    assert _falls_before(batch) == pytest.approx(directhit.FALLS_BEFORE, abs=0.1)
+    lost = _lost(batch, 70, uncooked=True)
+    # One hit at the speed of a throw: about 1,000 units a second.
+    assert 16.0 < lost < 32.0
+    away, flew_off = _place(batch)
+    assert flew_off
+    # With 0.06 of its speed it gets no further than this in its fall.
+    assert away < 60.0
 
 
 def test_a_smoke_past_nobody_hurts_nobody() -> None:
-    assert _lost(_throw(SMOKE, "smoke", there=False), 70) == 0.0
-
-
-def test_a_smoke_that_touches_a_teammate_takes_no_health_and_falls_down_there_too() -> None:
-    batch = _throw(SMOKE, "smoke", there=True, team=ATTACK)
+    batch = _throw(SMOKE, "smoke", there=False)
     assert _lost(batch, 70) == 0.0
-    assert _falls_before(batch) == pytest.approx(directhit.FALLS_BEFORE, abs=0.1)
+    assert not _place(batch)[1]
+
+
+def test_a_smoke_that_touches_a_teammate_takes_no_health_and_flies_off_with_more_of_its_speed() -> None:
+    batch = _throw(SMOKE, "smoke", there=True, team=ATTACK)
+    assert _lost(batch, 70, uncooked=True) == 0.0
+    assert _place(batch)[1]
+    own = batch.hook_state[1]
+    (slot,) = np.flatnonzero(np.asarray(own["land_release"])[0] >= 0)
+    start, end = (np.asarray(own[k])[0, slot] for k in ("land_from", "land_point"))
+    air = float(np.asarray(own["land_air"])[0, slot])
+    # The speed it left the body with, from the drop, the time and the way (with the slide).
+    up = (end[2] - start[2]) / air + 0.5 * 680.0 * air
+    along = float(np.linalg.norm((end - start)[:2])) / air
+    assert float(np.hypot(along, up)) > 250.0, "off an enemy it has 60"
 
 
 def test_no_throw_slides_so_its_arc_ends_where_the_table_says_it_lands() -> None:

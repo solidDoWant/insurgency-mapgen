@@ -5975,7 +5975,7 @@
       "expected": {
         "penetration_radius": 50,
         "fuse": "none",
-        "player_hit": "impact damage and a dud"
+        "player_hit": "goes off on the body"
       },
       "source": "server_library",
       "offsets": [
@@ -5985,7 +5985,7 @@
         "0x21efc0",
         "0x21da50"
       ],
-      "note": "grenade_m26a2 of the checkpoint theater has ImpactDetonation 1 and no FuseTime. CBaseGrenade::UsesGrenadeTimer is false without a fuse, so no think is set at the spawn. ImpactGrenadeTouch ignores triggers and volume contents; any other touch runs HandleGrenadeImpact, which sets the detonation at once unless the grenade is not yet armed (no ArmDelay here). CGrenadeThrownBase::ResolveFlyCollisionCustom on a player with an impact damage above 0 calls MakeDud, which replaces the think by SUB_Remove in 2 s."
+      "note": "grenade_m26a2 of the checkpoint theater has ImpactDetonation 1 and no FuseTime. CBaseGrenade::UsesGrenadeTimer is false without a fuse, so no think is set at the spawn. ImpactGrenadeTouch ignores triggers and volume contents; any other touch runs HandleGrenadeImpact, which sets the detonation at once unless the grenade is not yet armed (no ArmDelay here). CBaseGrenade::VPhysicsUpdate finds players by a trace of its own and calls Touch, which runs HandleGrenadeImpact for a teammate and an enemy alike. (CGrenadeThrownBase::ResolveFlyCollisionCustom with its MakeDud belongs to the molotov.) Watched on the engine check server: 7 of 7 at each. At glass VPhysicsCollision returns before HandleGrenadeImpact."
     },
     {
       "name": "coop_bot.draw_speed",

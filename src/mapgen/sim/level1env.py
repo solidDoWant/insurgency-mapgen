@@ -1732,7 +1732,7 @@ GUN_READS: Final = (
 GRENADE_READS: Final = (
     *("blast_tick", "charge_area", "charge_at", "charge_item", "charge_state", "command_agent", "command_kind"),
     "command_state",
-    *("command_target", "command_tick", "drop_area", "drop_at", "drop_tick", "land_air"),
+    *("command_target", "command_tick", "drop_area", "drop_at", "drop_tick", "land_air", "land_late"),
     *("land_point", "land_release", "launch_armed", "launch_origin", "launch_point", "local"),
 )
 TEAM_READS: Final = (

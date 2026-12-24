@@ -257,7 +257,7 @@ def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, 
     return area, covered, under
 
 
-def _open_share(solid: tuple[Any, ...], starts: Any, ends: Any, passed: Callable[[Any], Any] | None = None) -> Any:
+def open_share(solid: tuple[Any, ...], starts: Any, ends: Any, passed: Callable[[Any], Any] | None = None) -> Any:
     """How much of each step from `starts` to `ends` (N x 3) comes before its first solid place (1: all of it).
     `passed` says which places (..., 3) are open whatever the field holds there."""
     import jax.numpy as jnp  # noqa: PLC0415
@@ -319,7 +319,7 @@ def fly(  # noqa: PLR0917
     share = None
     if solid is not None:
         starts = xp.concatenate([origin[None], points[:-1]])
-        share = _open_share(solid, starts, points, passed)
+        share = open_share(solid, starts, points, passed)
         wall, seen = share < 1.0, True
     landed = covered & seen & (points[:, 2] <= under)
     stop = wall | landed
@@ -363,6 +363,7 @@ __all__ = [
     "flight_times",
     "fly",
     "kit_rounds",
+    "open_share",
     "round_values",
     "row_of",
     "spread_degrees",

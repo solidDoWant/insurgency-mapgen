@@ -1,6 +1,6 @@
 """Glass and boards that break: which ones a map has, what breaks them, and what is open after that.
 
-The rule is a static read of the game's server library (`CBreakable`, `CBreakableSurface`, `CGrenadeThrownBase`) and
+The rule is a static read of the game's server library (`CBreakable`, `CBreakableSurface`) and
 of the entity lists of the 13 stock maps:
 
 - **Window** (`func_breakable_surf`): any bullet, melee hit, thrown grenade or blast damage opens the whole window,
@@ -81,7 +81,8 @@ FACTORS: Final[Mapping[str, float]] = factors()
 # glass plays `Breakable.Glass`, whose volume is 0. What a board plays is not known, so it makes no sound here.
 BREAK_DB: Final = 75.0
 BREAK_VOLUME: Final = 0.7
-# The damage that a thrown grenade does to what it touches (`ResolveFlyCollisionCustom`), and its cause.
+# The damage that a thrown grenade does to what it touches: enough for every pane, as each throw of the engine check
+# at a whole pane broke it. (The game takes it from the weights of the two and the speed.)
 GRENADE_DAMAGE: Final = 10.0
 # The least damage of any round of the weapon table, taken for each round that meets a breakable: it breaks all of them.
 ONE_ROUND: Final = 20.0

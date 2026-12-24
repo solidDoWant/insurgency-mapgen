@@ -41,7 +41,7 @@ CHARGE_LOOK_STREAM: Final = 0x10_0013
 # The entries of the explosives' state that are read (those of a stage that has them).
 OWN_KEYS: Final = (
     *("command_kind", "command_state", "command_agent", "command_target", "command_tick", "blast_tick"),
-    *("land_release", "land_air", "land_point", "local", "drop_tick", "drop_at", "drop_area"),
+    *("land_release", "land_air", "land_late", "land_point", "local", "drop_tick", "drop_at", "drop_area"),
     *(
         "launch_origin",
         "launch_point",
@@ -118,7 +118,7 @@ def grenade_world(own: Mapping[str, Any], tick: Any) -> dict[str, Any]:
     grenade in the hand (a cooked one) is neither: nobody sees or hears it."""
     kind, state = own["command_kind"], own["command_state"]
     # A grenade lands where and when its flight ends (the landing table).
-    landed_tick = own["land_release"] + jnp.round(own["land_air"] / TICK).astype(jnp.int32)
+    landed_tick = own["land_release"] + own["land_late"] + jnp.round(own["land_air"] / TICK).astype(jnp.int32)
     local = own["local"] if "local" in own else jnp.zeros(kind.shape, bool)
     # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the holder
     # fell, from the tick the hook dropped it; a holder killed by the blast itself never dropped it.

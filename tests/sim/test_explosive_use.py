@@ -80,9 +80,10 @@ def _batch(
     tables: explosives.ExplosiveTables | None = None,
     rules: bool = False,
     extra: tuple[Any, ...] = (),
+    team: int = DEFEND,
     **settings: Any,
 ) -> tuple[Any, Any]:
-    agents = [AgentSpec(ATTACK, ((places[0],),)), AgentSpec(DEFEND, ((places[1],),))]
+    agents = [AgentSpec(ATTACK, ((places[0],),)), AgentSpec(team, ((places[1],),))]
     hook = _hook(backend, tables or _tables(sim), counts, commands, **settings)
     hooks = (hook, checkpoint_rules(backend, sim, ROUND_SERVER)) if rules else (hook,)
     batch = new_batch(

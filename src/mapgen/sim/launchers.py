@@ -163,7 +163,11 @@ def _apply_measured(entity: str, projectile: dict[str, Any], arming: dict[str, A
     }
     if arm is not None:
         arming["arm_after_launch"] = _measured(arm[0], MEASURED_SOURCE, arm[1])
-        arming["dud_damage"] = _measured(0, MEASURED_SOURCE, "0 damage in 105 dud tries, 79 of them on a player")
+        arming["dud_damage"] = _measured(
+            0,
+            MEASURED_SOURCE,
+            "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
+        )
         arming["dud_seen_seconds"] = _measured(
             DUD_SEEN_SECONDS, MEASURED_SOURCE, "the round lies there and the game removes it 2.0-2.16 s after the shot"
         )
