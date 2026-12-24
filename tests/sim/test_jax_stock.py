@@ -3152,7 +3152,12 @@ def test_the_batch_tells_a_stock_bot_that_its_walk_goes_on_with_a_jump() -> None
     order = {area.id: i for i, area in enumerate(sim.areas)}
     source = jnp.asarray([order[e.source] for e in sim.edges])
     batch: Any = SimpleNamespace(
-        _jump=jnp.asarray(links), _source=source, next_edge=lambda walk, area: jnp.asarray(edge)[walk, area]
+        _jump=jnp.asarray(links),
+        _source=source,
+        # Each area is one of the game's, so a bot counts as in its own.
+        _leaves=source,
+        _under=jnp.arange(len(sim.areas)),
+        next_edge=lambda walk, area: jnp.asarray(edge)[walk, area],
     )
     batch.walk_edge = lambda *args: JaxBatch.walk_edge(batch, *args)
     core = {"walk": jnp.asarray([0, 0, 0, -1]), "area_index": jnp.asarray([0, 1, 2, 1])}
