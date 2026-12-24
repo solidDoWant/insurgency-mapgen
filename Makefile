@@ -618,12 +618,12 @@ test-sim-71-py: ## Run group 71 of the JAX simulator test files (the CI `sim-71`
 .PHONY: test-sim-72-py
 test-sim-72-py: ## Run group 72 of the JAX simulator test files (the CI `sim-72` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_72_TESTS)
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_72_TESTS)
 
 .PHONY: test-sim-73-py
 test-sim-73-py: ## Run group 73 of the JAX simulator test files (the CI `sim-73` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_73_TESTS)
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_73_TESTS)
 
 .PHONY: test-sim-10-py
 test-sim-10-py: ## Run the level exams split off the pipeline tests (the CI `sim-10` stage).
