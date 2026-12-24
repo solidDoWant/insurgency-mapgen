@@ -95,6 +95,7 @@ def _disturb(env: Level1Env, rng: np.random.Generator, near: Any) -> None:
     now = rng.random(slots) < 0.33
     draw("land_release", np.where(now, tick, tick - rng.integers(1, 30, slots)))
     draw("land_air", np.where(now, 0.0, rng.uniform(0.0, 1.0, slots)))
+    draw("land_late", rng.integers(0, 3, slots))
     for name in ("land_point", "launch_origin", "launch_point"):
         draw(name, near_places(slots))
     draw("launch_armed", rng.random(slots) < 0.5)

@@ -11,9 +11,12 @@ The engine check threw an m67 and an m18 on pads of concrete, dirt, wood and met
   far as its golden row says. The theory agrees: the friction 0.8 of the grenade times the 0.8 of a floor, at the fall
   of 680 units per second squared, is 435, and the m67 on metal needs 439. So the engine multiplies the two frictions.
   The small rebounds make the other floors a little less rough.
-- **Glass.** A grenade breaks a pane and flies on with `PANE_SPEED` of its speed (static read of
-  `CGrenadeThrownBase::ResolveFlyCollisionCustom`: it does 10 damage to a breakable, and a pane has 10 health at most).
-  Other glass, a fence and a grate stop it as a wall does. The pane is whole again for the next grenade.
+- **Glass.** A grenade breaks a pane and flies on with `PANE_SPEED` of its speed, a frag with a contact fuse too (static
+  read of `CBaseGrenade::VPhysicsCollision`). The engine check threw frags and smokes at panes of 64 x 64 units: all
+  broke. Behind a window (`func_breakable_surf`) they had 0.46 to 0.48 of their speed. Behind glass of the class
+  `func_breakable` 0.5 to 0.62 in 14 of 30 tries; in the others the grenade met the pane a second time before it was
+  gone and fell down there. That is not played. Other glass, a fence and a grate stop it as a wall does. The pane is
+  whole again for the next grenade.
 - **Edge.** A grenade that slides over an edge falls again.
 
 The throw distances of the engine check (`grenade.*.distance`) are not in the fit. The model gives them within 3 % when
@@ -46,7 +49,7 @@ ROUND, LONG = 0, 1
 # The speed along the surface that a contact takes, as a share of the speed into it, for each shape.
 CONTACT_FRICTION: Final = (163.0 / 290.0, 130.0 / 290.0)
 # The share of its speed that a grenade keeps when it breaks a pane.
-PANE_SPEED: Final = 0.4
+PANE_SPEED: Final = 0.5
 FLOORS: Final = ("concrete", "dirt", "wood", "metal")
 # The slowing on each of `FLOORS` (units per second squared), for each shape: fitted to `grenade_bounce.*.x_travel`.
 SLIDE: Final = ((404.0, 340.8, 373.9, 439.2), (359.7, 302.8, 356.3, 329.4))
@@ -88,10 +91,12 @@ def settle(  # noqa: PLR0917
     shape: Any,
     gravity: Any,
     met: list[tuple[Any, Floats, Floats]] | None = None,
+    first: Floats | None = None,
 ) -> Floats:
     """Where N grenades are `seconds` after they were at `points` (N x 3) with `velocity`, each on the mesh of its key.
     A point lies in the open, just before a contact. `shape` is `ROUND` or `LONG` and `gravity` the fall of each. The
-    panes that they fly into go to `met`: the grenades, the points on the glass and the seconds until then."""
+    panes that they fly into go to `met`: the grenades, the points on the glass and the seconds until then. With `first`
+    (N) each goes off at its first contact that is no pane, and `first` takes the seconds until then."""
     at, speed = np.array(points, np.float64), np.array(velocity, np.float64)
     left = np.array(seconds, np.float64)
     shape, gravity, keys = np.asarray(shape), np.broadcast_to(gravity, left.shape), np.asarray(keys)
@@ -161,6 +166,9 @@ def settle(  # noqa: PLR0917
             near &= up[:, 2] >= FLOOR_NORMAL
             at[rows[slid[near]]] = floor[near] + up[near] * OFF
             slide[rows[slid]] = np.where(near, slowing[shape[rows[slid]], FLOOR_OF[stuff]], 0.0)
+        if first is not None:
+            ends = rows[hit & ~pane]
+            first[ends], left[ends] = np.asarray(seconds)[ends] - left[ends], 0.0
         # At rest on a floor: nothing more happens.
         still = (slide[rows] > 0) & (np.linalg.norm(speed[rows], axis=1) < 1.0)
         left[rows[still]] = 0.0

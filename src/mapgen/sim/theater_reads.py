@@ -23,7 +23,7 @@ SCHEMA_VERSION: Final = 5
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 # The thrown and launched items. A file of their own: `READS_FILE` is a source of the gun and recoil models.
 ITEMS_FILE: Final = Path(__file__).with_name("theater_items.json")
-ITEMS_SCHEMA_VERSION: Final = 1
+ITEMS_SCHEMA_VERSION: Final = 2
 # How a person's gun points: free aim, sway and what holding the breath does to them. A file of their own, as the items.
 HANDLING_FILE: Final = Path(__file__).with_name("theater_handling.json")
 HANDLING_SCHEMA_VERSION: Final = 1
@@ -63,6 +63,7 @@ _EXPLOSIVE_KEYS: Final = (
     "ImpactDetonation",
     "Cookable",
     "Gravity",
+    "Elasticity",
     "RocketStartSpeed",
     "RocketAcceleration",
     "RocketTopSpeed",
@@ -241,6 +242,8 @@ def items(theater: theater_files.Theater) -> dict[str, Any]:
     explosives: dict[str, Any] = {}
     for definition in theater_files.resolve_imports(root.child("explosives") or empty):
         row = _pick(definition, _EXPLOSIVE_KEYS)
+        # What a player loses to its touch, by its speed.
+        row["ImpactDamage"] = _curve(definition.child("ImpactDamage"))
         if definition.leaf("entity_class"):
             row["entity_class"] = definition.leaf("entity_class")
         explosives[definition.name] = row

@@ -169,7 +169,7 @@
           "value": 360.0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -341,7 +341,7 @@
           "value": 360.0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -516,7 +516,7 @@
           "value": 360.0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -687,7 +687,7 @@
           "value": 360.0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -892,7 +892,7 @@
           "value": 0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -1049,7 +1049,7 @@
           "value": 0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -1209,7 +1209,7 @@
           "value": 0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -1365,7 +1365,7 @@
           "value": 360.0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -1541,7 +1541,7 @@
           "value": 0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -1749,7 +1749,7 @@
           "value": 0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },
@@ -1912,7 +1912,7 @@
           "value": 0
         },
         "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
           "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
         },

@@ -5,8 +5,8 @@ plays its usual item (`default_definitions`).
 
 A grenade with `ImpactDetonation` and no `FuseTime` goes off at its first contact (static read of the server library:
 with no fuse no timer starts (`CBaseGrenade::UsesGrenadeTimer`), and the first touch of anything but a trigger sets it
-off (`ImpactGrenadeTouch`, `HandleGrenadeImpact`)). A player who is touched takes the impact damage and the grenade is
-a dud (`CGrenadeThrownBase::ResolveFlyCollisionCustom`: `MakeDud` replaces the think that would set it off).
+off (`ImpactGrenadeTouch`, `HandleGrenadeImpact`)), a player too; only glass does not
+(`CBaseGrenade::VPhysicsCollision`).
 
 Not modelled, and so an error where the kit table is built (`check`): a combination of properties that no kind has a
 rule for, an `ArmDelay` above 0, a `Gravity` other than the usual one, and throw speeds other than those the throw
@@ -25,6 +25,8 @@ GRENADE_BASE: Final = "weapon_grenade_base"
 FRAG_CLASS: Final = "grenade_frag"
 # The gravity factor of an explosive whose theater sets none.
 DEFAULT_GRAVITY_FACTOR: Final = 0.85
+# The elasticity of one whose theater sets none (static read of `explosiveDefinition_t::Clear`).
+DEFAULT_ELASTICITY: Final = 0.4
 # The thrown kinds (`explosive_use.ALL_KINDS` without the launcher).
 THROWN_KINDS: Final = ("frag", "smoke", "flash", "c4", "bundle", "fire", "incendiary")
 # The bundle (`weapon_geballteladung`) imports a base that no theater file defines, so its throw speeds stay at what the
@@ -46,6 +48,13 @@ class ThrownError(ValueError):
     """A thrown item that the simulator has no rule for."""
 
 
+class Touch(NamedTuple):
+    """What an explosive does to a player that it touches in flight, and how it leaves them."""
+
+    elasticity: float  # the share of its speed that it keeps off a teammate
+    impact: tuple[tuple[float, float], ...]  # `ImpactDamage`: speeds, rising, and the health that each takes
+
+
 class Values(NamedTuple):
     damage: float
     radius: float
@@ -56,6 +65,7 @@ class Values(NamedTuple):
     # The burning area: its seconds, the seconds between two hits, its first and full radius, the seconds it grows in
     # and the damage of a hit. All 0 for no fire.
     area: tuple[float, float, float, float, float, float]
+    touch: Touch
 
 
 def grenade_source(key: str, speed: float) -> tuple[str, str]:
@@ -144,9 +154,16 @@ def _explosive(name: str) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     return row, items["explosives"][row["entity"]]
 
 
+def touch_of(entity: str) -> Touch:
+    """The `Touch` of the explosive definition `entity` of the theater."""
+    cells = theater_reads.load_items()["explosives"][entity]
+    curve = tuple((float(p["x"]), float(p["y"])) for p in cells.get("ImpactDamage", ()))
+    return Touch(_number(cells, "Elasticity", DEFAULT_ELASTICITY), curve)
+
+
 def values(name: str) -> Values:
     """The numbers of the thrown item `name`, as the theater gives them; `check` says whether they can be played."""
-    cells = _explosive(name)[1]
+    row, cells = _explosive(name)
     area = [_number(cells, key) for key in AREA_KEYS]
     return Values(
         _number(cells, "DetonateDamage"),
@@ -156,6 +173,7 @@ def values(name: str) -> Values:
         _number(cells, "ImpactDetonation") != 0.0,
         _number(cells, "DetonateFlashDuration"),
         (area[0], area[1], area[2], area[3], area[4], area[5]),
+        touch_of(row["entity"]),
     )
 
 

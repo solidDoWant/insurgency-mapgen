@@ -312,7 +312,8 @@ class HearingByHand:
         kind, state = peek(own, "command_kind"), peek(own, "command_state")
         agent = peek(own, "command_agent")
         # A grenade lands where and when its flight ends (the landing table).
-        landed_tick = peek(own, "land_release") + np.round(peek(own, "land_air") / TICK).astype(np.int64)
+        starts = peek(own, "land_release") + peek(own, "land_late")
+        landed_tick = starts + np.round(peek(own, "land_air") / TICK).astype(np.int64)
         local = peek(own, "local") if "local" in own else np.zeros(kind.shape, bool)
         # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the
         # holder fell, from the tick the hook dropped it; a holder killed by the blast itself never dropped it.

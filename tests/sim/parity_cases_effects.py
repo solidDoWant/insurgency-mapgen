@@ -99,6 +99,7 @@ class Outcome(NamedTuple):
     lost: float
     away: float
     unheard: float
+    flew_off: float  # whether the grenade touched a player and flew on
 
 
 def _play(env: Any, step: Callable[[], object]) -> dict[str, Outcome]:
@@ -137,7 +138,8 @@ def _play(env: Any, step: Callable[[], object]) -> dict[str, Outcome]:
     slot = thrown.argmax(axis=1)
     lies = np.asarray(own["land_point"])[rows, slot]
     away = np.linalg.norm((lies - places[rows, who])[:, :2], axis=-1)
-    return {name: Outcome(*map(float, row)) for name, *row in zip(SCENES, lost, away, unheard, strict=True)}
+    flew_off = np.asarray(own["land_late"])[rows, slot] > 0
+    return {name: Outcome(*map(float, row)) for name, *row in zip(SCENES, lost, away, unheard, flew_off, strict=True)}
 
 
 @functools.cache
@@ -220,14 +222,16 @@ def _direct_hit(level: str) -> float:
 
 
 def _direct_hit_place(level: str) -> float:
-    """How far in front of the enemy that it hits a smoke grenade comes down."""
-    return _of("at_an_enemy", level).away
+    """Whether the smoke grenade comes down beside the enemy that it hits: the direction is drawn, the levels draw
+    their own."""
+    return float(_of("at_an_enemy", level).away < world.SPACING)
 
 
 def _direct_hit_teammate(level: str) -> float:
-    """How far in front of a teammate a smoke grenade comes down. It takes no health from the teammate."""
-    assert _lost("at_a_teammate", level) == 0.0
-    return _of("at_a_teammate", level).away
+    """The health that a smoke grenade takes from the teammate that it hits. It must fly off the teammate, or the case
+    shows nothing."""
+    assert _of("at_a_teammate", level).flew_off
+    return _lost("at_a_teammate", level)
 
 
 def _deafened(level: str) -> float:

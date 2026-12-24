@@ -43,7 +43,14 @@ ROCKET = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg
 
 
 def _fired(
-    backend: str, target: int, *, sight: int = 10, places: tuple[int, int] = (1, 10), rocket: bool = False
+    backend: str,
+    target: int,
+    *,
+    sight: int = 10,
+    places: tuple[int, int] = (1, 10),
+    rocket: bool = False,
+    team: int = DEFEND,
+    health: float = 100.0,
 ) -> tuple[Any, Any]:
     """Agent 0 fires one round at `target` at tick 2; the batch after 20 ticks."""
     batch, hook = _batch(
@@ -54,7 +61,9 @@ def _fired(
         [ExplosiveCommand(0, 2, 0, "launcher", target)],
         features=ALL_ON,
         definitions=ROCKET if rocket else GRENADE,
+        team=team,
     )
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), health)
     for _ in range(20):
         batch.step()
     return batch, hook
@@ -91,12 +100,15 @@ def test_an_armed_round_blasts_the_player_beside_where_it_lands(backend: str) ->
     assert not bool(np.asarray(batch.alive)[0, 1])
 
 
+@pytest.mark.parametrize("team", [DEFEND, ATTACK])
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_dud_does_no_damage_to_the_player_it_hits(backend: str) -> None:
-    # 105 dud tries in the game, 79 of them on a player, hurt nobody.
-    batch, _ = _fired(backend, 3, places=(1, 3))
-    assert bool(np.asarray(batch.alive)[0, 1])
-    assert float(np.asarray(batch.health)[0, 1]) == 100.0
+def test_a_dud_hurts_the_enemy_it_hits_by_its_speed_and_no_teammate(backend: str, team: int) -> None:
+    # Area 3 is 200 units away. The game: 139 to 140 to an enemy at 300 units, nothing to a teammate.
+    batch, hook = _fired(backend, 3, places=(1, 3), team=team, health=1000.0)
+    own = _own(backend, batch, hook)
+    assert not bool(own["launch_armed"][0])
+    lost = 1000.0 - float(np.asarray(batch.health)[0, 1])
+    assert lost == (0.0 if team == ATTACK else pytest.approx(140.0, abs=1.5))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

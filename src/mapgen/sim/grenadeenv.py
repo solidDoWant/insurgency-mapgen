@@ -549,10 +549,13 @@ def fly(  # noqa: PLR0915
     action: Action,
     meshes: Mapping[Any, CollisionMesh],
     met: list[tuple[Any, Floats, Floats]] | None = None,
+    past_glass: bool = False,
 ) -> Flight:
     """Fly every throw of a batch through the mesh of its map: to its first contact, and from there along the floor
     (`mapgen.sim.grenadebounce`) until it goes off. An impact explosive goes off at the contact. The panes that the
-    throws fly into go to `met`: the throws, the points on the glass and the seconds from the release."""
+    throws fly into go to `met`: the throws, the points on the glass and the seconds from the release. With `past_glass`
+    an impact explosive does not go off at a pane that it breaks, but at its next contact, as a frag with a contact fuse
+    does."""
     count = len(ep.grenade)
     ep = ep._replace(map_id=_by_mesh(meshes, ep.map_id))
     under = one_hand(ep.grenade, action.underhand)
@@ -602,7 +605,7 @@ def fly(  # noqa: PLR0915
             found = meshes[key].first_hits(np.stack([first[rows], last[rows]], axis=1))
             glass = np.flatnonzero(found.hit & found.pane)
             met.append((rows[glass], found.points[glass], air[rows[glass]]))
-    rolls = np.flatnonzero(touched & ~impact & (flight > air))
+    rolls = np.flatnonzero(touched & impact) if past_glass else np.flatnonzero(touched & ~impact & (flight > air))
     if len(rolls):
         fall = _gravity(ep.grenade)[rolls]
         # From just before the step that meets something, so that the ray to the contact starts in the open.
@@ -612,16 +615,21 @@ def fly(  # noqa: PLR0915
         begin = points[rolls, 0] + leaves[rolls] * since[:, None]
         begin[:, 2] -= 0.5 * fall * since**2
         later: list[tuple[Any, Floats, Floats]] = []
+        longest = np.full(len(rolls), MAX_FLIGHT) if past_glass else flight[rolls]
+        ends = longest - since if past_glass else None
         blast[rolls] = settle(
             meshes,
             np.asarray(ep.map_id)[rolls],
             begin,
             moving,
-            flight[rolls] - since,
+            longest - since,
             np.asarray(SHAPES)[np.asarray(ep.grenade)[rolls]],
             fall,
             later,
+            ends,
         )
+        if ends is not None:
+            flight[rolls] = since + ends
         if met is not None:
             met += [(rolls[rows], place, since[rows] + seconds) for rows, place, seconds in later]
     # A charge has no timer: it comes to lie, and its flight ends, when it lands.

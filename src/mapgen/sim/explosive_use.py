@@ -91,7 +91,7 @@ from mapgen.sim.launcher_flight import (
 )
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
-from mapgen.sim.thrown import default_definitions
+from mapgen.sim.thrown import default_definitions, touch_of
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4", "bundle")
 FRAG, SMOKE, LAUNCHER, FLASH, C4, BUNDLE = range(6)
@@ -446,7 +446,7 @@ class ExplosiveSettings:
     """What the explosives hook takes. `counts` gives each agent its count of each kind (a mapping from kind to
     count; a missing kind is 0)."""
 
-    def __init__(  # noqa: PLR0912
+    def __init__(  # noqa: PLR0912, PLR0915
         self,
         tables: ExplosiveTables,
         counts: Sequence[Mapping[str, int]],
@@ -495,6 +495,8 @@ class ExplosiveSettings:
         self.aim_spread = tuple(float(v) for v in spreads)
         self.launcher_spread = (0.0, 0.0, 0.0)
         self.launcher_entity = definitions["launcher"]
+        # What each kind does to a player that it touches in flight.
+        self.touches = tuple(touch_of(definitions[kind]) for kind in self.kinds)
         self.round = round_values(definitions["launcher"]) if self.features.launcher else None
         if self.features.launcher:
             if launcher_spread is None:
@@ -584,6 +586,8 @@ class ExplosiveSettings:
             table["launch_origin"] = np.zeros((rounds, width, 3), dtype=np.float32)
             table["launch_armed"] = np.zeros((rounds, width), dtype=bool)
             table["launch_speed"] = np.zeros((rounds, width), dtype=np.float32)
+            # The player that stopped it before it was armed (-1: none).
+            table["launch_body"] = np.full((rounds, width), -1, dtype=np.int32)
             table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
         return table
 

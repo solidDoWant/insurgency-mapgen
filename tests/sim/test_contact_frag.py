@@ -11,15 +11,16 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import directhit, explosives, grenadeenv
+from mapgen.sim import explosives, grenadeenv
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import GONE_OFF, NOTHING, PENDING, ExplosiveFeatures
+from mapgen.sim.explosive_use import GONE_OFF, PENDING, ExplosiveFeatures
 from mapgen.sim.grenadeenv import BODY_SHARE
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import DROP_SECONDS, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
+from mapgen.sim.settings import GameSettings
 from mapgen.sim.thrown import thrown_names, values
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.parity_cases_life import contact_frag
@@ -41,10 +42,11 @@ def _kit(*weapons: str) -> DrawnKit:
 M26, M67, BOTH = _kit("weapon_m26a2"), _kit("weapon_m67"), _kit("weapon_m26a2", "weapon_m67")
 
 
-def _throw(kit: DrawnKit, defender: int = 10) -> JaxBatch:
-    """Agent 0 with `kit` throws a frag from the first area to the sixth, 500 units away."""
+def _throw(kit: DrawnKit, defender: int = 10, *, friend: bool = False) -> JaxBatch:
+    """Agent 0 with `kit` throws a frag from the first area to the sixth, 500 units away. Agent 1 stands in the area
+    `defender` and is an enemy, or a teammate who is hurt as one (`friend`)."""
     sim = corridor_map()
-    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((defender,),))]
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(ATTACK if friend else DEFEND, ((defender,),))]
     hooks = (
         JaxPolicies(sim, {ATTACK: _team(kind=0, area=6)}, [1]),
         JaxKits(_table([[kit], [_kit()]])),
@@ -53,6 +55,7 @@ def _throw(kit: DrawnKit, defender: int = 10) -> JaxBatch:
             [{}, {}],
             features=ExplosiveFeatures(frag=True, smoke=True, fuse_timing=True),
             policy_throws=True,
+            game_settings=GameSettings(friendly_fire_damage=1.0, friendly_fire_damage_spawn_area=1.0),
         ),
     )
     return JaxBatch(sim, agents, seed=3, rounds=1, time_limit=12.0, hooks=hooks, ends_on_arrival=False)
@@ -99,18 +102,18 @@ def test_a_timed_frag_of_the_kit_goes_off_at_its_fuse(kit: DrawnKit) -> None:
     assert held == pytest.approx(grenadeenv.FUSE_START[0] + grenadeenv.FUSES[0], abs=2 * TICK)
 
 
-def test_one_that_touches_a_player_hurts_by_the_touch_and_never_goes_off() -> None:
-    timed, contact = _throw(M67, defender=6), _throw(M26, defender=6)
-    lost = []
-    for batch in (timed, contact):
-        for _ in range(400):
-            batch.step()
-        lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
-    assert _own(timed, "command_state")[_slot(timed)] == GONE_OFF
-    assert _own(contact, "command_state")[_slot(contact)] == NOTHING
-    # The same touch hurts both; only the timed one has a blast after it.
-    assert 0.0 < lost[1] < 1200.0 * directhit.DAMAGE_PER_SPEED
-    assert lost[0] > lost[1]
+@pytest.mark.parametrize("friend", [False, True])
+def test_one_that_touches_a_player_goes_off_on_the_body(friend: bool) -> None:
+    batch = _throw(M26, defender=6, friend=friend)
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1000.0)
+    _until(batch, GONE_OFF)
+    slot = _slot(batch)
+    place, body = _own(batch, "land_point")[slot], np.asarray(batch.state["positions"])[0, 1]
+    assert np.linalg.norm((place - body)[:2]) < 24.0
+    lost = 1000.0 - float(np.asarray(batch.state["health"])[0, 1])
+    # The game: 155 to 157 from the blast, and an enemy loses 20 to the touch besides.
+    blast = lost if friend else lost - 20.0
+    assert 145.0 < blast < 160.0
 
 
 @pytest.mark.parametrize(("kit", "seconds"), [(M26, DROP_SECONDS), (M67, grenadeenv.FUSES[0])])

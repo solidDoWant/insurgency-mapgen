@@ -15,11 +15,11 @@ own feet. A pair with no clear arc, or farther than a throw carries, has none.
 Approximation: the thrower stands still at its area's eye point (the area centre plus the eye height), not at its exact
 position inside the area, and the target point is the area centre just above the floor.
 
-**Panes.** A grenade breaks a pane that it meets and flies on slower, and where the pane is gone already it flies on at
-full speed. The table holds the throw at a whole pane, and `Through` where the same throw ends once its panes are gone.
-Through a window a throw exists too, for a pair with no arc that is clear of glass: with the window whole only when it
-still ends near its target (`WHOLE_ERROR`), and with the window gone always (`Through`). Most maps have few of these,
-and a map without panes has none and pays nothing.
+**Panes.** A grenade breaks a pane that it meets and flies on slower (a molotov goes off there), and where the pane is
+gone already it flies on at full speed. The table holds the throw at a whole pane, and `Through` where the same throw
+ends once its panes are gone. Through a window a throw exists too, for a pair with no arc that is clear of glass: with
+the window whole only when it still ends near its target (`WHOLE_ERROR`), and with the window gone always (`Through`).
+Most maps have few of these, and a map without panes has none and pays nothing.
 
 The table is a function of the region, its mesh and the constants of `grenadeenv` only, and `to_bytes` gives the same
 bytes for the same inputs. Its size is `areas x areas x kinds` entries; the rows that are in range are flown in chunks.
@@ -52,7 +52,7 @@ from mapgen.sim.grenadeenv import (
     throw_speeds,
 )
 
-TABLE_VERSION: Final = 11
+TABLE_VERSION: Final = 12
 # A throw at a whole window is one to its target when it ends this near to it (units): the error that the throw exam
 # takes for a hit.
 WHOLE_ERROR: Final = SUCCESS_RADIUS
@@ -60,6 +60,8 @@ WHOLE_ERROR: Final = SUCCESS_RADIUS
 PANES: Final = 3
 # Throws flown at once: bounds the memory of the flight (one row is about 6 KB of points).
 CHUNK: Final = 2048
+
+MOLOTOV: Final = list(ENTITIES).index("molotov")
 
 Floats = npt.NDArray[np.float64]
 # The numbers of a table: a whole map has millions of them, and the simulator plays them in single precision.
@@ -78,6 +80,11 @@ class Through(NamedTuple):
     air: Numbers
     panes: Numbers  # K x PANES x 3: where it meets each whole pane (NaN: none)
     after: Numbers  # K x PANES: the seconds from the release until then
+    # A frag that goes off at its first contact has the throw of the molotov, and flies on behind whole panes. For the
+    # rows of the molotov (0 elsewhere): where it goes off, when, and whether that is near the target.
+    past: Numbers  # K x 3
+    past_seconds: Numbers
+    past_valid: npt.NDArray[np.bool_]
 
 
 def no_panes() -> Through:
@@ -85,7 +92,10 @@ def no_panes() -> Through:
         return np.zeros((0, *shape), np.float32)
 
     of = np.zeros(0, np.int32)
-    return Through(of, of, of, none(3), none(), none(), none(), none(PANES, 3), none(PANES))
+    return Through(
+        of, of, of, none(3), none(), none(), none(), none(PANES, 3), none(PANES),
+        none(3), none(), np.zeros(0, np.bool_),
+    )  # fmt: skip
 
 
 class LandingTable(NamedTuple):
@@ -205,7 +215,7 @@ def build(  # noqa: PLR0915
             astray = np.linalg.norm(flown.blast - ep.target, axis=1) > WHOLE_ERROR
             kept = ~(blocked[rows] & astray)
             if opened is not None:
-                through.append(_through(kind, ep, action, opened, met, h, t))
+                through.append(_through(kind, ep, action, (meshes, opened), met, h, t))
             rows, h, t = rows[kept], h[kept], t[kept]
             valid[h, t, kind] = True
             geometry[h, t, kind] = found[rows]
@@ -230,9 +240,16 @@ def without_panes(mesh: CollisionMesh) -> CollisionMesh:
 
 
 def _through(  # noqa: PLR0917
-    kind: int, ep: Episode, action: Action, opened: Mapping[int, CollisionMesh], met: list[Any], here: Any, there: Any
+    kind: int,
+    ep: Episode,
+    action: Action,
+    meshes: tuple[Mapping[int, CollisionMesh], Mapping[int, CollisionMesh]],
+    met: list[Any],
+    here: Any,
+    there: Any,
 ) -> Through:
-    """The throws of `ep` that flew into the panes `met` (`grenadeenv.fly`), flown again with those gone."""
+    """The throws of `ep` that flew into the panes `met` (`grenadeenv.fly`), flown again with those gone. `meshes` are
+    the map as it is and with every pane broken."""
     row, place, seconds = (
         np.concatenate(leaf) for leaf in zip((np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros(0)), *met, strict=True)
     )
@@ -251,7 +268,14 @@ def _through(  # noqa: PLR0917
     throws, panes, after = throws[few], panes[few], after[few]
     again = Episode(*(np.asarray(leaf)[throws] for leaf in ep))
     let_go = Action(*(np.asarray(leaf)[throws] for leaf in action))
+    whole, opened = meshes
     flown = fly(again, let_go, opened)
+    past, seconds_past = np.zeros((len(throws), 3), np.float32), np.zeros(len(throws), np.float32)
+    near = np.zeros(len(throws), np.bool_)
+    if kind == MOLOTOV:
+        beyond = fly(again, let_go, whole, past_glass=True)
+        past, seconds_past = beyond.blast.astype(np.float32), beyond.flight.astype(np.float32)
+        near = np.linalg.norm(beyond.blast - again.target, axis=1) <= WHOLE_ERROR
     return Through(
         here[throws].astype(np.int32),
         there[throws].astype(np.int32),
@@ -262,6 +286,9 @@ def _through(  # noqa: PLR0917
         flown.air.astype(np.float32),
         panes,
         after,
+        past,
+        seconds_past,
+        near,
     )
 
 
