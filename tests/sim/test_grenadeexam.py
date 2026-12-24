@@ -480,7 +480,7 @@ def test_a_flash_that_reaches_the_target_only_round_an_edge_scores_and_is_no_suc
         ep = _episode(config, OPEN, 0, 1, FLASH)
         blast, still = ep.target + np.array([[150.0, 0.0, -8.0]]), np.ones(1)
         flight = grenadeenv.Flight(blast, blast, np.ones(1, bool), still, still, 1)
-        monkeypatch.setattr(grenadeenv, "fly", lambda *_, flight=flight: flight)
+        monkeypatch.setattr(grenadeenv, "fly", lambda *_, flight=flight, **_kw: flight)
         outcomes.append(grenadeenv.throw(ep, grenadestage.reference_thrower(ep, 0), config))
     assert [bool(out.success[0]) for out in outcomes] == [True, False]
     assert float(outcomes[1].reward[0]) == pytest.approx(CORNER_SHARE * float(outcomes[0].reward[0]))
