@@ -52,7 +52,11 @@ def test_the_level1_hook_gives_each_bot_the_draw_time_of_the_gun_it_holds() -> N
     jax.effects_barrier()  # type: ignore[no-untyped-call]
     expected = [float(gun.draw or 0.0) for gun in kit_guns(attacker_weapons(env.learners))]
     assert any(abs(draw - DRAW_SECONDS) > 0.01 for draw in expected)
-    assert sorted(float(d) for d in np.ravel(seen[-env.learners :])) == pytest.approx(sorted(expected), abs=1e-4)
+    # Each bot's own time, as the hook hands it on. The callbacks come in no fixed order, so of what the level 0 got
+    # only the values count: each gun's time and no other.
+    own_times = np.asarray(env.batch.state["draw_seconds"])[0, : env.learners]
+    assert own_times.tolist() == pytest.approx(expected, abs=1e-4)
+    assert {round(float(d), 4) for d in np.ravel(seen)} == {round(draw, 4) for draw in expected}
 
 
 def test_fire_after_a_throw_waits_for_the_held_guns_own_draw_time() -> None:
