@@ -11,6 +11,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import borderledges
 from mapgen.sim.borderledges import border_ledges_path, without_border_ledges
+from mapgen.sim.countedareas import counted_in
 from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from tests.sim.test_hull_clip import _box_mesh
@@ -20,9 +21,9 @@ type Box = tuple[float, ...]
 STAIR: tuple[Box, ...] = ((150.0, -300.0, 0.0, 222.0, 300.0, 12.0), (186.0, -300.0, 12.0, 222.0, 300.0, 24.0))
 
 
-def _area(key: int, low: float, high: float, z: float) -> SimArea:
-    corners = ((low, -60.0, z), (high, -60.0, z), (high, 60.0, z), (low, 60.0, z))
-    return SimArea(key, ((low + high) / 2, 0.0, z), 0, corners, None)
+def _area(key: int, low: float, high: float, z: float, y: float = 0.0) -> SimArea:
+    corners = ((low, y - 60.0, z), (high, y - 60.0, z), (high, y + 60.0, z), (low, y + 60.0, z))
+    return SimArea(key, ((low + high) / 2, y, z), 0, corners, None)
 
 
 def _border(height: float, *steps: Box) -> tuple[SimMap, CollisionMesh]:
@@ -66,17 +67,29 @@ def test_a_link_walked_only_round_a_post_stays_open_over_a_step_and_not_over_a_l
         assert without_border_ledges(replace(sim, blocked_links=frozenset()), mesh).blocked_links == shut
 
 
-def test_the_route_takes_the_long_way_that_a_hull_walks() -> None:
+@pytest.mark.parametrize("under", [pytest.param(False, id="open"), pytest.param(True, id="under-another-area")])
+def test_the_route_takes_the_long_way_that_a_hull_walks(under: bool) -> None:
     sim, mesh = _border(36.0)
-    stairs = replace(sim.areas[0], id=2, center=(75.0, 200.0, 0.0))
+    areas = [*sim.areas, _area(2, -50.0, 200.0, 0.0, y=200.0)]
+    if under:
+        # An area over the centre of the stairs, as on real maps: a bot there counts as standing in this one.
+        areas.append(_area(3, 50.0, 100.0, 10.0, y=200.0))
+    ids = [a.id for a in areas]
     ways = [SimEdge(0, 2, 200.0, 5.0, "walk"), SimEdge(2, 1, 300.0, 5.0, "ladder")]
-    seen = visibility_matrix([0, 1, 2], {k: [0, 1, 2] for k in range(3)})
-    whole = replace(sim, areas=(*sim.areas, stairs), edges=(*sim.edges, *ways), visibility=seen)
+    seen = visibility_matrix(ids, dict.fromkeys(ids, ids))
+    whole = replace(sim, areas=tuple(areas), edges=(*sim.edges, *ways), visibility=seen)
+    assert counted_in(whole)[2] == (3 if under else 2)
     first, _ = whole.next_hops([1])
     assert whole.edges[int(np.asarray(first)[0, 0])].target == 1, "the ledge is the short way"
     closed = without_border_ledges(whole, mesh)
     first, _ = closed.next_hops([1])
-    assert closed.edges[int(np.asarray(first)[0, 0])].target == 2
+    # The links a bot follows from area 0, read each time in the area it then counts as standing in.
+    at, followed = 0, []
+    while at != 1 and len(followed) < len(ids):
+        edge = closed.edges[int(np.asarray(first)[0, at])]
+        followed.append((edge.source, edge.target))
+        at = int(counted_in(closed)[ids.index(edge.target)])
+    assert followed == [(0, 2), (2, 1)]
 
 
 def test_the_closed_links_are_kept_beside_the_map_until_the_map_changes(
