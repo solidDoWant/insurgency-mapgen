@@ -17,6 +17,7 @@ import pytest
 
 from mapgen.sim import level1exam, level1progress, level1route, level1utility, level1watch
 from mapgen.sim.explosive_use import GONE_OFF, KINDS
+from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.level1env import (
@@ -35,6 +36,7 @@ from mapgen.sim.level1trainer import Rewards, play_recorded
 from mapgen.sim.level1utility import NO_UTILITY, utility_orders
 from mapgen.sim.ordercontract import UTILITY_DEADLINE
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.changed_policy import Changed
 from tests.sim.level1_learners import Demonstrator
 from tests.sim.test_level1env import _config, _region_map, _tables
 from tests.sim.test_level1trainer import LEVEL1, _sim
@@ -196,6 +198,20 @@ def _benchmark(env: Level1Env, task: Task) -> Level1Policy:
     return scripted_benchmark(env, task)
 
 
+def _stay(obs: Observation, action: Action) -> Action:
+    stay = jnp.full_like(action.kind, MOVE_TO)
+    return action._replace(kind=stay, area=obs.area, waypoints=jnp.full_like(action.waypoints, -1))
+
+
+def _hide_throws(obs: Observation) -> Observation:
+    return obs._replace(utility_kind=jnp.zeros_like(obs.utility_kind))
+
+
+def _never_throws(env: Level1Env, task: Task) -> Level1Policy:
+    """The scripted policy throws a held utility order, so hiding it leaves the move alone."""
+    return Changed(ScriptedLevel1Policy(env, task.area), before=_hide_throws)
+
+
 def _report(config: Any = CONTRACT, policy: Any = _benchmark) -> dict[str, Any]:
     return utility_orders(
         policy, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=lambda _m: _trainer_tables()
@@ -244,14 +260,7 @@ def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done(
 def test_every_utility_order_is_done_when_the_throwers_stand_still() -> None:
     def standing(env: Level1Env, task: Task) -> Level1Policy:
         _outlast(env)
-        scripted = ScriptedLevel1Policy(env, task.area)
-
-        def policy(obs: Observation) -> Action:
-            action = scripted(obs)
-            stay = jnp.full_like(action.kind, MOVE_TO)
-            return action._replace(kind=stay, area=jnp.asarray(obs.area), waypoints=jnp.full_like(action.waypoints, -1))
-
-        return policy
+        return Changed(ScriptedLevel1Policy(env, task.area), after=_stay)
 
     report = _report(policy=standing)
     assert report["orders"] == 4
@@ -260,12 +269,7 @@ def test_every_utility_order_is_done_when_the_throwers_stand_still() -> None:
 
 
 def test_a_policy_that_never_throws_does_none_of_its_utility_orders() -> None:
-    def never(env: Level1Env, task: Task) -> Level1Policy:
-        scripted = ScriptedLevel1Policy(env, task.area)
-        # The scripted policy throws a held utility order, so hiding it leaves the move alone.
-        return lambda obs: scripted(obs._replace(utility_kind=jnp.zeros_like(obs.utility_kind)))
-
-    report = _report(policy=never)
+    report = _report(policy=_never_throws)
     assert report["orders"] == 4
     assert report["done"] == 0
     assert report["share_done"] == 0.0
@@ -395,15 +399,13 @@ def test_an_order_not_done_fails_as_late_once_the_deadline_passes(
 
 
 def test_the_exam_counts_failed_orders_by_why() -> None:
-    def never(env: Level1Env, task: Task) -> Level1Policy:
-        scripted = ScriptedLevel1Policy(env, task.area)
-        return lambda obs: scripted(obs._replace(utility_kind=jnp.zeros_like(obs.utility_kind)))
-
     assert _scripted_report()["failed"] == {"no_kit": 0, "late": 0}
     # The deadline is a starting value; a short one passes inside the exam's rounds.
+    clear_loop_cache()  # a compiled play holds the deadline
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1watch, "UTILITY_DEADLINE", 2.0)
-        assert _report(policy=never)["failed"] == {"no_kit": 0, "late": 4}
+        assert _report(policy=_never_throws)["failed"] == {"no_kit": 0, "late": 4}
+    clear_loop_cache()
 
 
 def _two_bot_env(seconds: float = 6.0) -> tuple[Level1Env, int, int]:

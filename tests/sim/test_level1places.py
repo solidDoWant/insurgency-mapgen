@@ -20,6 +20,7 @@ from mapgen.sim.level1progress import play_round_set, progress_under_fire
 from mapgen.sim.level1route import GOAL, SAFE_HEIGHT, play_case, route_choice
 from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.changed_policy import Changed
 from tests.sim.test_final_configs import TRAINER, read_config, settings_of, stage_mappings
 from tests.sim.test_level1trainer import LEVEL1, _sim, _tables
 
@@ -52,11 +53,11 @@ def _watching(rows: set[tuple[int, int]]) -> Any:
     def build(env: Level1Env, task: Any) -> Level1Policy:
         play = scripted_benchmark(env, task)
 
-        def act(obs: Any) -> Any:
+        def note(obs: Any) -> Any:
             rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
-            return play(obs)
+            return obs
 
-        return act
+        return Changed(play, before=note)
 
     return build
 
@@ -153,11 +154,11 @@ def test_a_network_with_player_slots_gets_no_added_row_and_plays_the_progress_pa
     def counted(env: Level1Env, task: Any) -> Level1Policy:
         play = network(env, task)
 
-        def act(obs: Any) -> Any:
+        def note(obs: Any) -> Any:
             rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
-            return play(obs)
+            return obs
 
-        return act
+        return Changed(play, before=note)
 
     report = progress_under_fire(
         counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for

@@ -9,11 +9,12 @@ from typing import Any
 import networkx as nx
 import pytest
 
-from mapgen.sim.level1env import Level1Env
+from mapgen.sim.level1env import Level1Env, Observation
 from mapgen.sim.level1exam import PROGRESS_KEY, Task, pass_rules
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1progress import bootstrap_lower, progress_under_fire, rules
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.changed_policy import Changed
 from tests.sim.test_level1trainer import LEVEL1, _sim, _tables
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
@@ -39,13 +40,17 @@ def _farthest(env: Level1Env, area: int) -> int:
     return max(sorted(lengths), key=lambda a: lengths[a])
 
 
+def _hide_order(obs: Observation) -> Observation:
+    return obs._replace(order_kind=None)
+
+
 def _hurried(env: Level1Env, task: Task) -> Level1Policy:
     """Goes to X only at full urgency; otherwise walks away from it."""
     if task.urgency == 1.0:
         return ScriptedLevel1Policy(env, task.area)
     away = ScriptedLevel1Policy(env, _farthest(env, task.area))
     # The scripted policy plays a held order's goal, so the walk away hides the order from it.
-    return lambda obs: away(obs._replace(order_kind=None))
+    return Changed(away, before=_hide_order)
 
 
 def _cell(policy: object, games: int = 4) -> dict[str, Any]:
