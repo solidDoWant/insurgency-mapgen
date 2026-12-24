@@ -77,7 +77,7 @@ TOUGH = 1000.0
 class Scene(NamedTuple):
     """One round. `kind` and `target`: what the thrower asks for, at every step. `carries`: how many of the kind it
     has. `others`: where its teammate and its two enemies stand. `dies_after`: the steps after the throw began at which
-    the thrower dies. `runs`: from a few steps before the grenade leaves its hand, the thrower runs along +x. `dead`: the
+    the thrower dies. `runs`: from some steps before the grenade leaves its hand, it runs along +x. `dead`: the
     bots that die before the first step. `crowded`: as many items as the world holds lie there from the start. `uses`:
     the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at
     which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry.
