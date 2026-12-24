@@ -1313,6 +1313,51 @@ def both_spans(one: Spans, other: Spans) -> Spans:
     return np.concatenate([one[0], other[0]]), np.concatenate([one[1], other[1]]), np.concatenate([one[2], other[2]])
 
 
+# A gap between two solids is no opening when both lie within this of a column, on opposite sides of it (units).
+_CRACK: Final = 1.0
+# The ways in which a crack is looked for: across both axes and both diagonals.
+_ACROSS: Final = np.array([[1.0, 0.0], [0.0, 1.0], [np.sqrt(0.5), np.sqrt(0.5)], [np.sqrt(0.5), -np.sqrt(0.5)]])
+
+
+def _moved(solid: Solid, by: NDArray[np.float64]) -> Solid:
+    """`solid` moved sideways (`by`: x, y)."""
+    way = np.array([by[0], by[1], 0.0])
+    return Solid(solid.normals, solid.dists + solid.normals @ way, solid.low + way, solid.high + way)
+
+
+def _shared_spans(one: Spans, other: Spans) -> Spans:
+    """The heights that both `one` and `other` fill in the same column."""
+    order = np.argsort(other[0], kind="stable")
+    column, low, high = (values[order] for values in other)
+    first = np.searchsorted(column, one[0])
+    count = np.searchsorted(column, one[0], side="right") - first
+    mine = np.repeat(np.arange(len(count)), count)
+    theirs = np.arange(len(mine)) - np.repeat(np.cumsum(count) - count, count) + first[mine]
+    bottom, top = np.maximum(one[1][mine], low[theirs]), np.minimum(one[2][mine], high[theirs])
+    full = top > bottom
+    return one[0][mine[full]], bottom[full], top[full]
+
+
+def crack_spans(
+    view: Sequence[Solid], clips: Sequence[Solid], cells: NDArray[np.int64], offsets: NDArray[np.float64]
+) -> tuple[Spans, Spans]:
+    """Where columns (as in `solid_spans`) stand in a crack: solids lie within `_CRACK` on two opposite sides. Two
+    pieces of one wall rarely touch exactly, and a column down between them meets neither. First the cracks among the
+    solids of `view`, then those among all solids."""
+    nothing: Spans = (np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
+    seen, every = nothing, nothing
+    reach = np.concatenate([cells - 1, cells + 1])
+    view, clips = _over(view, reach), _over(clips, reach)
+    for way in _ACROSS * _CRACK:
+        ahead, behind = (solid_spans([_moved(solid, by) for solid in view], cells, offsets) for by in (way, -way))
+        seen = both_spans(seen, _shared_spans(ahead, behind))
+        clip_ahead, clip_behind = (
+            solid_spans([_moved(solid, by) for solid in clips], cells, offsets) for by in (way, -way)
+        )
+        every = both_spans(every, _shared_spans(both_spans(ahead, clip_ahead), both_spans(behind, clip_behind)))
+    return seen, every
+
+
 # The cells whose openings are found at a time: each has 64 columns, and every solid over a column takes a row there.
 _OPENING_PART: Final = 16384
 
@@ -1326,7 +1371,8 @@ def _over(solids: Sequence[Solid], cells: NDArray[np.int64]) -> list[Solid]:
 def openings_among(view: Sequence[Solid], clips: Sequence[Solid], cells: NDArray[np.int64]) -> Openings:
     """The `Openings` of `cells` (N x 2, world cells of `OPENING_CELL`) among the convex solids that stop a view
     (`view`) and, for a mover, also those of player clip (`clips`). A column is a vertical line: a hull is stopped by a
-    solid beside an open column through the columns of that solid, which its footprint also covers."""
+    solid beside an open column through the columns of that solid, which its footprint also covers. A crack between two
+    solids is no opening (`crack_spans`)."""
     cells = np.asarray(cells, np.int64).reshape(-1, 2)
     cells = cells[np.argsort(_cell_keys(cells))]
     if not len(cells):
@@ -1338,7 +1384,11 @@ def openings_among(view: Sequence[Solid], clips: Sequence[Solid], cells: NDArray
     for first in range(0, len(cells), _OPENING_PART):
         part = cells[first : first + _OPENING_PART]
         seen, clipped = (solid_spans(_over(solids, part), part, offsets) for solids in (view, clips))
-        for clip, spans in ((False, seen), (True, both_spans(seen, clipped))):
+        cracks, all_cracks = crack_spans(view, clips, part, offsets)
+        for clip, spans in (
+            (False, both_spans(seen, cracks)),
+            (True, both_spans(both_spans(seen, clipped), all_cracks)),
+        ):
             cell, low, high, mask = _empty_rows(spans, len(part))
             rows[clip].append((_cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)))
     return Openings(*(np.concatenate(column) for column in zip(*rows[False], *rows[True], strict=True)))

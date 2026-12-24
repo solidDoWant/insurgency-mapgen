@@ -293,6 +293,60 @@ def test_only_the_columns_inside_a_solid_stay_closed() -> None:
     assert over_ground == [True, False, False, True]
 
 
+def _open_between(*boxes: tuple[float, ...], at: tuple[float, float] = (0.5, 0.5), z: float = 50.0) -> bool:
+    """Whether the column at `at` is open at the height `z` between `boxes`."""
+    _, low, high = _openings(*boxes).of(np.array([at]), clip=False)
+    return bool(((low <= z) & (high >= z)).any())
+
+
+def test_a_crack_between_two_pieces_of_a_wall_is_no_opening_and_a_gap_is_one() -> None:
+    """A column falls in the crack, 0.8 units wide, where two pieces of a wall 16 thick meet."""
+    left, right = (-8.0, -200.0, 0.0, 8.0, 0.1, 100.0), (-8.0, 0.9, 0.0, 8.0, 200.0, 100.0)
+    assert not _open_between(left, right)
+    assert not _open_between((-200.0, -8.0, 0.0, 0.1, 8.0, 100.0), (0.9, -8.0, 0.0, 200.0, 8.0, 100.0))
+    # Over the lower piece there is no crack any more, so only its height is shut.
+    assert _open_between(left, (*right[:5], 40.0))
+    assert not _open_between(left, (*right[:5], 40.0), z=20.0)
+    # The pieces 4 units apart, and one of them alone, half a unit beside the column.
+    assert _open_between((*left[:4], -1.5, 100.0), (-8.0, 2.5, 0.0, 8.0, 200.0, 100.0))
+    assert _open_between((*left[:4], 0.0, 100.0))
+
+
+def test_a_solid_that_stays_in_a_crack_is_no_fault_of_the_build() -> None:
+    """A wall past the bottom of the window, in two pieces: where a column falls between them, the mesh holds a solid
+    that no piece ends."""
+    corner = _grid(build_field(_with([]), BOX, SPAN))[2]
+    x = float(corner[0]) + 8.0 * round((0.0 - float(corner[0])) / 8.0)
+    for width, held in ((0.8, True), (12.0, False)):
+        low, high = x - 40.0, x + 40.0
+        mesh = _with([(low, -200.0, -300.0, high, 200.0, 600.0)])
+        halves = [
+            _planes((low, -200.0, -300.0, x - width / 2, 200.0, 600.0)),
+            _planes((x + width / 2, -200.0, -300.0, high, 200.0, 600.0)),
+        ]
+        solids = [_planes(GROUND), *halves]
+        mesh.openings = openings_among(solids, [], opening_cells(mesh, BOX, WINDOWS, (solids, [])))
+        assert len(unended_columns(mesh, BOX, WINDOWS, (solids, []))) == 0
+        ends = jnp.array([[x, -90.0, EYE], [x, 90.0, EYE]])
+        assert bool(line_clear(grid_of(build_field(mesh, BOX, SPAN)), *ends)) != held
+
+
+def test_a_crack_that_runs_diagonally_is_no_opening() -> None:
+    """Two halves of a slab, cut along a diagonal with 0.8 units between them; the column stands in the cut."""
+    half = np.sqrt(0.5)
+    slab = _planes((-60.0, -60.0, 0.0, 60.0, 60.0, 100.0))
+
+    def cut(sign: float, width: float) -> Solid:
+        # The side of the line x = y that `sign` names, half of `width` away from it.
+        normal = np.array([[-sign * half, sign * half, 0.0]])
+        return Solid(np.concatenate([slab.normals, normal]), np.append(slab.dists, -width / 2), slab.low, slab.high)
+
+    for width, is_open in ((0.8, False), (4.0, True)):
+        found = openings_among([cut(1.0, width), cut(-1.0, width)], [], np.array([[0, 0]]))
+        _, low, high = found.of(np.array([[0.5, 0.5]]), clip=False)
+        assert bool(((low <= 50.0) & (high >= 50.0)).any()) == is_open
+
+
 def test_a_wall_under_a_solid_with_no_underside_still_stops_a_hull() -> None:
     wall = (-8.0, -200.0, 0.0, 8.0, 200.0, 100.0)
     roof = _with([wall, _HIGH])

@@ -42,7 +42,16 @@ import numpy.typing as npt
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 
-from mapgen.geometry.collision import OPENING_CELL, OPENING_STEP, CollisionMesh, Solid, Spans, both_spans, solid_spans
+from mapgen.geometry.collision import (
+    OPENING_CELL,
+    OPENING_STEP,
+    CollisionMesh,
+    Solid,
+    Spans,
+    both_spans,
+    crack_spans,
+    solid_spans,
+)
 
 if TYPE_CHECKING:
     from mapgen.sim.sightfield import SightField
@@ -648,14 +657,18 @@ def unended_columns(
     solids: tuple[Sequence[Solid], Sequence[Solid]],
 ) -> npt.NDArray[np.float64]:
     """The columns (N x 2, their x and y) over `box` where a field of `mesh` holds a solid down to its bottom that is
-    none of the convex `solids` of the map (those that stop a view, and those that stop a mover alone) and no upright
-    displacement: nothing ended it. Both the field of the hull and that of a view, over each of
+    none of the convex `solids` of the map (those that stop a view, and those that stop a mover alone), no crack between
+    them and no upright displacement: nothing ended it. Both the field of the hull and that of a view, over each of
     `windows`. None in a mesh with the right openings."""
     whole = mesh_triangles(mesh)
     grids = _half_cell_grids(box, *solids)
     count = int(grids.size.prod()) * len(grids.shifts)
+    cracks, all_cracks = crack_spans(*solids, grids.cells, grids.corners % OPENING_CELL)
     found: list[npt.NDArray[np.float64]] = []
-    for triangles, kinds in ((whole, (grids.seen, grids.clipped)), (sight_triangles(whole), (grids.seen,))):
+    for triangles, kinds in (
+        (whole, (grids.seen, grids.clipped, all_cracks)),
+        (sight_triangles(whole), (grids.seen, cracks)),
+    ):
         for cell, shift, k in grids.rasters():
             if k is None and triangles is whole:
                 continue
