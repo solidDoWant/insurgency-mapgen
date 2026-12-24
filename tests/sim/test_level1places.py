@@ -22,6 +22,7 @@ from mapgen.sim.level1route import GOAL, SAFE_HEIGHT, play_case, route_choice
 from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.changed_policy import Changed
+from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_final_configs import TRAINER, read_config, settings_of, stage_mappings
 from tests.sim.test_level1trainer import LEVEL1, _sim, _tables
 
@@ -167,14 +168,16 @@ def test_two_policies_of_one_program_stay_it_and_full_teams_get_no_row() -> None
 
 
 def test_a_network_of_larger_teams_plays_the_progress_part() -> None:
-    report = progress_under_fire(
-        _network(), [_sim()], CONFIG, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
-    )
+    with quick_compiles():
+        report = progress_under_fire(
+            _network(), [_sim()], CONFIG, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
+        )
     assert report["urgency"]["1"]["rounds"] == 4
 
 
 def test_a_network_of_larger_teams_plays_the_route_part() -> None:
-    report = route_choice(_network(), CONFIG, settings=ROUND_SERVER, games=1, seed=5)
+    with quick_compiles():
+        report = route_choice(_network(), CONFIG, settings=ROUND_SERVER, games=1, seed=5)
     assert report["cases"]["safe_drop"]["rounds"] > 0
 
 
@@ -197,8 +200,9 @@ def test_a_network_with_player_slots_gets_no_added_row_and_plays_the_progress_pa
 
         return Changed(play, before=note)
 
-    report = progress_under_fire(
-        counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
-    )
+    with quick_compiles():
+        report = progress_under_fire(
+            counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
+        )
     assert report["urgency"]["1"]["rounds"] == 4
     assert rows == {(2, 1)}
