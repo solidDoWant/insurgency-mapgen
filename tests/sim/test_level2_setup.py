@@ -223,8 +223,9 @@ def test_what_nobody_decided_counts_nowhere_in_an_update(tmp_path: Path, monkeyp
 def test_the_gradients_of_an_update_are_those_of_the_decisions_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Before the optimizer: what is left between the two shapes is the rounding of sums of other lengths, because in
-    double precision it is gone."""
+    """Before the optimizer, the two shapes differ only by the rounding of sums of other lengths. In single precision
+    that is up to 3.4e-5 of a leaf's largest gradient (the attention's queries and keys, whose gradients are a
+    thousandth of the others'); in double precision it is 3e-14, so no row of padding is counted."""
     stage = _stage(tmp_path, monkeypatch)
     state = stage.start(None)
     rows = [jax.device_get(f) for f, _ in stage._rollouts(state, 0, 1.0) if f is not None]
@@ -245,5 +246,9 @@ def test_the_gradients_of_an_update_are_those_of_the_decisions_alone(
         largest = np.abs(old[name]).max()
         print(f"APART {name}: single {single[name]:.1e}, double {twice[name]:.1e}, largest {largest:.1e}")
     assert sum(np.abs(v).max() > 0 for v in old.values()) > len(old) // 2
-    assert max(twice.values()) < 1e-10
-    assert max(single.values()) < 1e-6
+    # The same bias on every key changes no attention, so its gradient is zero and holds nothing but rounding.
+    top = max(np.abs(v).max() for v in old.values())
+    nothing = {n for n, v in old.items() if 0 < np.abs(v).max() < 1e-12 * top}
+    assert nothing <= {"['params']['MultiHeadDotProductAttention_0']['key']['bias']"}
+    assert max(apart for name, apart in twice.items() if name not in nothing) < 1e-10
+    assert max(single[n] * np.abs(old[n]).max() for n in old) < 1e-6 * top
