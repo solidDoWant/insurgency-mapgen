@@ -216,26 +216,14 @@ def _small_level2(root: Path, *, learned: bool) -> TrainConfig:
     return config.model_copy(update={"level2": {**config.level2, **lower}, "rollout_episodes": 2})
 
 
-def _last_stage(patch: pytest.MonkeyPatch, *, learned: bool) -> int:
-    """The last stage of level 2. The stages of level 1 have every throw but C4, so over a learned one it has none."""
-    *earlier, last = level2stage.LEVEL2_STAGES
-    if learned:
-        features = replace(last.features, explosives=replace(last.features.explosives, c4=False))
-        patch.setattr(level2stage, "LEVEL2_STAGES", (*earlier, replace(last, features=features)))
-    return len(earlier)
-
-
 def _level2_learned(root: Path) -> Seen:
-    with pytest.MonkeyPatch.context() as patch:
-        last = _last_stage(patch, learned=True)
-        return _level2_run(_small_level2(root, learned=True), root, last)
+    return _level2_run(_small_level2(root, learned=True), root, len(level2stage.LEVEL2) - 1)
 
 
 def _level2_exam(root: Path, *, learned: bool = False) -> Seen:
     """A cell of the attackers' exam, by an untrained commander that chooses its kits, and one of the defenders'."""
     config = _small_level2(root, learned=learned)
-    with pytest.MonkeyPatch.context() as patch:
-        stage = level2stage.Level2Environment(config, root / "run", _last_stage(patch, learned=learned))
+    stage = level2stage.Level2Environment(config, root / "run", len(level2stage.LEVEL2) - 1)
     state, sim = stage.start(None), next(iter(stage.maps()[1].values()))
     given = replace(stage._exam_config(stage.env.defenders), rounds=2, time_limit=4.0)
     policy = level2stage._ExamCommanders("learned", stage.env, stage.net, jax.device_get(state.params), 4.0)(sim)
