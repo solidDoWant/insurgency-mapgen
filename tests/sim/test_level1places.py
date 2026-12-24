@@ -16,7 +16,7 @@ from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1exam import PolicyFactory, Task, in_one_program, scripted_benchmark
 from mapgen.sim.level1learned import ENEMY_ROWS, MATE_ROWS, network_input
 from mapgen.sim.level1places import at_trained_size, filled_places
-from mapgen.sim.level1policy import Either, Level1Policy
+from mapgen.sim.level1policy import Either
 from mapgen.sim.level1progress import play_round_set, progress_under_fire
 from mapgen.sim.level1route import GOAL, SAFE_HEIGHT, play_case, route_choice
 from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
@@ -49,19 +49,21 @@ def _tables_for(_map: Any) -> Any:
     return _tables()
 
 
+def _noting(rows: set[tuple[int, int]], factory: PolicyFactory) -> PolicyFactory:
+    """`factory`'s players, noting the numbers of teammate and enemy rows they are given. One `note` for all of them: a
+    new one for each environment would compile its play anew."""
+
+    def note(obs: Any) -> Any:
+        rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
+        return obs
+
+    return lambda env, task: Changed(factory(env, task), before=note)
+
+
 def _watching(rows: set[tuple[int, int]]) -> Any:
     """The scripted player, noting the numbers of teammate and enemy rows it is given."""
 
-    def build(env: Level1Env, task: Any) -> Level1Policy:
-        play = scripted_benchmark(env, task)
-
-        def note(obs: Any) -> Any:
-            rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
-            return obs
-
-        return Changed(play, before=note)
-
-    return build
+    return _noting(rows, scripted_benchmark)
 
 
 def test_more_places_change_no_result_of_the_progress_part() -> None:
@@ -189,17 +191,7 @@ def test_every_field_that_is_as_wide_as_a_team_is_filled() -> None:
 def test_a_network_with_player_slots_gets_no_added_row_and_plays_the_progress_part() -> None:
     config = replace(CONFIG, player_slots=4)
     rows: set[tuple[int, int]] = set()
-    network = _network(config)
-
-    def counted(env: Level1Env, task: Any) -> Level1Policy:
-        play = network(env, task)
-
-        def note(obs: Any) -> Any:
-            rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
-            return obs
-
-        return Changed(play, before=note)
-
+    counted = _noting(rows, _network(config))
     with quick_compiles():
         report = progress_under_fire(
             counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
