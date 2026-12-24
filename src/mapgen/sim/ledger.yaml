@@ -1129,7 +1129,7 @@ rows:
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
     source: model_choice
     value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Training also draws the switches of a counterattack and a map's own chance (`SETTING_TABLE`). Reinforcement waves have no range: the engine sets them (`round.no_waves`). Ten numbers of the stock bots (`STOCK_FIELDS`) run from half to one and a half times the game's value, and half of the episodes keep the game's value; level 2's stock bots play the drawn ones"
-    implemented_at: [mapgen.sim.settings.SETTING_RANGES, mapgen.sim.level2env.played_stock_params]
+    implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
     parity_case: settings_drawn
     used_by: [level1, level2]
