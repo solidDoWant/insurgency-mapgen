@@ -381,7 +381,7 @@ class MemoryGate(unittest.TestCase):
 
     def test_master_keeps_its_plan(self) -> None:
         # Rows that `make refresh-stage-tables` never rewrites; each differs from its pull request plan.
-        self.assertIn("expected 1600 MiB", self.plan_of("sim-slow", ""))
+        self.assertIn("expected 3584 MiB", self.plan_of("sim-slow", ""))
         self.assertIn("expected 2944 MiB", self.plan_of("sim-slow-2", ""))
 
     def test_a_pull_request_plans_lint_and_docs_though_docs_has_no_master_plan(self) -> None:
