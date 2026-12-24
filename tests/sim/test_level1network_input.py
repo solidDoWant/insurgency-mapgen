@@ -12,16 +12,16 @@ import pytest
 
 from mapgen.sim import fingerprint, level1contract, level1order
 from mapgen.sim.areafeatures import area_features
-from mapgen.sim.level1areanet import WIDTH, AreaNet
+from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1exam import play_cell, scripted_benchmark
 from mapgen.sim.level1learned import flat_input, network_input, order_input
 from mapgen.sim.level1order import GoalOrder, shortest_path
-from mapgen.sim.level1trainer import load_params, policy_factory, save_params, train
+from mapgen.sim.level1trainer import load_params, policy_factory, save_params
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_areafeatures import _map, view_of
 from tests.sim.test_level1env import _env
-from tests.sim.test_level1trainer import CONFIG, LEVEL1, _sim, _tables
+from tests.sim.test_level1trainer import LEVEL1, _sim, _tables
 
 ROWS = 8
 ONE_HOT = {goal: [int(i == k) for i in range(len(level1order.GOALS))] for k, goal in enumerate(level1order.GOALS)}
@@ -162,16 +162,3 @@ def test_a_saved_checkpoint_loads_and_plays_under_its_switch(contract: bool, tmp
         tables_for=lambda _m: _tables(),
     )
     assert cell["games"] == 2.0 * level1.rounds
-
-
-def test_a_short_training_run_with_the_switch_on_saves_a_network_that_reads_the_order_rows(tmp_path: Path) -> None:
-    level1 = dataclasses.replace(LEVEL1, contract=True)
-    config = dataclasses.replace(CONFIG, iterations=1)
-    train([_sim()], level1, config, tmp_path, tables_for=lambda _m: _tables())
-    checkpoint = sorted((tmp_path / "checkpoints").glob("level1-*.msgpack"))[-1]
-    params = load_params(checkpoint)
-    obs = Level1Env(_sim(), level1, 0, explosive_tables=_tables()).observation()
-    stored = fingerprint.read_sidecar(checkpoint)
-    assert stored is not None
-    assert stored["layout"]["input_widths"]["pooled_and_flat"] == WIDTH + int(np.asarray(network_input(obs)).shape[-1])
-    assert fingerprint.level1_input_widths(params) == stored["layout"]["input_widths"]

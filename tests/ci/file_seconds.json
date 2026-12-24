@@ -319,6 +319,7 @@
   "tests/sim/test_level1learned.py": 19.75,
   "tests/sim/test_level1live.py": 100.27,
   "tests/sim/test_level1network_input.py": 45.01,
+  "tests/sim/test_level1network_training.py": 100.0,
   "tests/sim/test_level1observations.py": 0.33,
   "tests/sim/test_level1order.py": 40.27,
   "tests/sim/test_level1pin.py": 2.24,

@@ -103,6 +103,7 @@
   "tests/sim/test_level1live.py": 3136,
   "tests/sim/test_level1lockstep.py": 1060,
   "tests/sim/test_level1network_input.py": 862,
+  "tests/sim/test_level1network_training.py": 2238,
   "tests/sim/test_level1pin.py": 652,
   "tests/sim/test_level1pinned_pool.py": 2193,
   "tests/sim/test_level1pinnedlevel0.py": 2268,

@@ -27,6 +27,7 @@ tests/sim/test_grenadeexam.py
 tests/sim/test_kit_draw.py
 tests/sim/test_ledger.py
 tests/sim/test_level1network_input.py
+tests/sim/test_level1network_training.py
 tests/sim/test_level1_stages.py
 tests/sim/test_level2pin.py
 tests/sim/test_level2_skill.py

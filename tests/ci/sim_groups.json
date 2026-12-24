@@ -345,6 +345,7 @@
   "tests/sim/test_level1loop.py": 66,
   "tests/sim/test_level1memory.py": 62,
   "tests/sim/test_level1network_input.py": 5,
+  "tests/sim/test_level1network_training.py": 5,
   "tests/sim/test_level1observations.py": 6,
   "tests/sim/test_level1observe.py": 63,
   "tests/sim/test_level1order.py": 45,
