@@ -238,14 +238,15 @@ def _forget_kept() -> Iterator[None]:
 def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done() -> None:
     # A thrower who runs gives the item its speed, and its aim leads for that: each item that leaves the hand does its
     # order. The hook that flies the items says in which area each went off.
-    went_off: list[Callable[[], tuple[int, int]]] = []
+    # By environment: the program of the other seat holds this policy too, and asks for it again.
+    went_off: dict[int, Callable[[], tuple[int, int]]] = {}
 
     def watched(env: Level1Env, task: Task) -> Level1Policy:
-        went_off.append(functools.partial(_throws, env, task.area))
+        went_off[id(env)] = functools.partial(_throws, env, task.area)
         return _benchmark(env, task)
 
     report = _report(policy=watched)
-    flew, done = np.sum([count() for count in went_off], axis=0).tolist()
+    flew, done = np.sum([count() for count in went_off.values()], axis=0).tolist()
     assert report["orders"] == 4
     assert report["done"] == done
     assert report["share_done"] == done / 4
@@ -295,7 +296,8 @@ class _Scripted:
 
 def _stand_in_games(sim_map: Any, config: Any, learner: Any, other: Any, *args: Any, **kw: Any) -> Any:
     """The cells' games without a simulation: the stronger seat wins every round."""
-    win = np.full(config.rounds, float(learner.strength > other.strength))
+    ours, theirs = (getattr(factory, "player", factory).strength for factory in (learner, other))
+    win = np.full(config.rounds, float(ours > theirs))
     return win, win * 2, 1.0 - win
 
 
