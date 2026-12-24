@@ -42,8 +42,10 @@ def test_the_stage_trains_and_its_exam_plays_the_checkpoint(tmp_path: Path, monk
         train(regions, config, training, tmp_path, tables_for=lambda _m: _tables())
         assert drawn
         assert all(attack.cache and not guard.guarded for attack, guard in drawn)
-        # The games of the other cells are stand-ins: they play the same rounds as the training did.
+        # The games of the other cells are stand-ins: they play the same rounds as the training did. The order cells of
+        # the contract are left out: their programs are their own, and their own files play them.
         monkeypatch.setattr(level1exam, "play_group", _even_games)
+        monkeypatch.setattr(level1exam, "order_cells", lambda *_args, **_kw: {})
         report = level1exam.run(
             policy_factory(load_params(tmp_path / "checkpoints" / "level1-00001.msgpack"), default_net(config)),
             warm_start=scripted_benchmark,
