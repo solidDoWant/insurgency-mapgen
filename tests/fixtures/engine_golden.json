@@ -6090,14 +6090,19 @@
         "named_radius": 100.0,
         "point_for": 40.0,
         "point_radius": 250.0,
-        "think_every": 1.0,
+        "think_every": [
+          1.0,
+          4.0
+        ],
+        "throw_from": 240.0,
+        "aims_at": 0.8,
         "range": 900.0,
         "mate_margin": 32.0,
         "again": 3.0
       },
       "source": "server_library",
       "key": "CINSBotCombat::Update",
-      "note": "The stock bots' grenades: seconds after the loss of an enemy at which the place is named at difficulty 1, and for how long and with which radius (0x7073da, 0x707446); the same for a point of a counterattack (CINSNextBotManager::GenerateCPGrenadeTargets); seconds between looks (CINSBotTacticalMonitor::Update); the range (default of ins_bot_max_grenade_range); the margin around a teammate (CINSNextBotManager::UpdateGrenadeTargets); seconds between two throws of a bot (CINSBotThrowGrenade::OnStart)."
+      "note": "The stock bots' grenades: seconds after the loss of an enemy at which the place is named at difficulty 1, and for how long and with which radius (0x7073da, 0x707446); the same for a point of a counterattack (CINSNextBotManager::GenerateCPGrenadeTargets); seconds between looks in a fight and out of one, and how far away an enemy lately in view must be, who must not aim at the bot, beyond this cosine (CINSBotTacticalMonitor::Update); the range (default of ins_bot_max_grenade_range); the margin around a teammate (CINSNextBotManager::UpdateGrenadeTargets); seconds between two throws of a bot (CINSBotThrowGrenade::OnStart)."
     },
     {
       "name": "stock_bot.low_posture",
@@ -6854,12 +6859,11 @@
     {
       "name": "stock_bot.rockets",
       "expected": {
-        "every": 1.0,
+        "nearest": 1200.0,
         "grace": 20.0,
         "aim": 0.5,
         "limit": 4.0,
-        "after": 0.75,
-        "again": 3.0
+        "after": 0.75
       },
       "source": "server_library",
       "key": "CINSBotFireRPG",
@@ -7123,7 +7127,7 @@
         "bot_recoil_multiplier": 0.8,
         "bot_attack_aimpenalty_amt_frac_dark": 1.4,
         "bot_attack_aimpenalty_time_frac_dark": 1.6,
-        "ins_bot_rpg_minimum_firing_distance": 1200.0,
+        "ins_bot_rpg_minimum_firing_distance": 512.0,
         "ins_bot_rpg_minimum_player_cluster": 2,
         "ins_bot_rpg_player_cluster_radius": 460.0,
         "bot_silhouette_range_close": 1200.0,
