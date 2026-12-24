@@ -20,6 +20,7 @@ from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.blasts_by_steps import follow
+from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_level1env import _config, _no_habits, _region_map, _region_world, _tables
 from tests.sim.test_live_grenades import _facing, _listen, _stand, _throw
 
@@ -324,16 +325,17 @@ def test_the_exam_reports_both_blast_numbers_for_the_policy_in_both_seatings(mon
 
     monkeypatch.setattr(level1exam, "_simulate", spy)
     config = Level1Config(stage=LEVEL1[1].stage, rounds=2, episode_seconds=2.0, live_grenades=True)
-    report = level1exam.run(
-        level1exam.scripted_benchmark,
-        warm_start=level1exam.scripted_benchmark,
-        regions=[_region_world()],
-        inference_p99_ms=0.5,
-        config=config,
-        episodes=4,
-        elo_games=4,
-        tables_for=lambda _m: _tables(),
-    )
+    with quick_compiles():
+        report = level1exam.run(
+            level1exam.scripted_benchmark,
+            warm_start=level1exam.scripted_benchmark,
+            regions=[_region_world()],
+            inference_p99_ms=0.5,
+            config=config,
+            episodes=4,
+            elo_games=4,
+            tables_for=lambda _m: _tables(),
+        )
     assert report["schema_version"] == level1exam.SCHEMA_VERSION == 11
     # Four skill settings, each played by the policy once in each seating.
     assert sorted(reached) == [(False, True)] * 4 + [(True, True)] * 4
