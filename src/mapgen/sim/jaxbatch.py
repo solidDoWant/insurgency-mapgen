@@ -128,6 +128,7 @@ from mapgen.sim.constants import FULL_HEALTH, SCHEMA_NAME, SCHEMA_VERSION, TICK
 from mapgen.sim.countedareas import counted_in
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.explosive_use import (
+    DANGERS,
     DEFAULT_SMOKE_LIFE_TICKS,
     EYE_HEIGHT,
     TURN_FIGHT,
@@ -6078,7 +6079,7 @@ class JaxPolicies:
     def _dangers(core: State, players: Any) -> dict[str, Any]:
         """`StockFacts.danger_seen` and `danger_away`: what lies on the ground near each of the `players`."""
         if "danger_at" not in core:
-            shape = (players.shape[0], 2 * core["alive"].shape[0])
+            shape = (players.shape[0], DANGERS * core["alive"].shape[0])
             return {"danger_seen": jnp.zeros(shape, jnp.bool_), "danger_away": jnp.full(shape, jnp.inf, jnp.float32)}
         line = core["danger_at"][None] - core["positions"][players][:, None]
         yaw = jnp.degrees(jnp.arctan2(line[..., 1], line[..., 0]))

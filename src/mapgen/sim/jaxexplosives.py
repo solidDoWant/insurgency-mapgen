@@ -63,6 +63,8 @@ from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.explosive_use import (
     BUNDLE,
     C4,
+    CHARGES,
+    DANGERS,
     DUST_ROWS,
     EYE_HEIGHT,
     FIRE,
@@ -194,9 +196,6 @@ DROP_SECONDS = 0.4687
 _CONTACT_COLUMN: Final = list(ENTITIES).index("molotov")
 _CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[0] / TICK))
 
-# How many charges of one player can be out: the columns of the `charge_*` arrays are each player's last one, and then
-# each player's one before it. The game sets no limit; a kit holds one, and a resupply gives another.
-CHARGES: Final = 2
 CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
 # What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, a blast did, or its owner
 # is dead.
@@ -987,7 +986,7 @@ class JaxExplosives(ExplosiveSettings):
         """The core state of `_dangers` with nothing on the ground; empty when no bot runs from it."""
         if not self.bots_flee:
             return {}
-        rows = 2 * agents
+        rows = agents * DANGERS
         return {
             "danger_at": np.full((rounds, rows, 3), np.nan, dtype=np.float32),
             "danger_radius": np.zeros((rounds, rows), dtype=np.float32),
@@ -998,8 +997,8 @@ class JaxExplosives(ExplosiveSettings):
         self, own: State, core: State, tick: Any, points: Any, release: Any, air: Any, sources: Any
     ) -> State:
         """What lies on the ground and will hurt who is near: a row for each player's last grenade, then one for each
-        player's charge. Its place (NaN for none), its damage radius, and who has a line to it (agents x rows, by nav
-        area)."""
+        charge that a player can have out. Its place (NaN for none), its damage radius, and who has a line to it
+        (agents x rows, by nav area)."""
         mine = slice(self._static_slots, None)
         kind, release = own["command_kind"][mine], release[mine]
         down = tick >= release + jnp.round(air[mine] / TICK).astype(release.dtype)
@@ -1014,12 +1013,13 @@ class JaxExplosives(ExplosiveSettings):
         of = self._profile(kind, own["land_item"][mine]) if "land_item" in own else kind
         lies &= (self._damage[of] > 0.0) & (self._radius[of] > 0.0) & (kind != LAUNCHER)
         nowhere = jnp.full_like(points[mine], jnp.nan)
-        charge_at, charge_area, charge_radius = nowhere, jnp.zeros_like(kind), jnp.zeros(kind.shape, jnp.float32)
+        charge_at, charge_area = jnp.tile(nowhere, (CHARGES, 1)), jnp.tile(jnp.zeros_like(kind), CHARGES)
+        charge_radius = jnp.zeros(charge_area.shape, jnp.float32)
         if self.features.c4:
             charge_at = jnp.where((own["charge_state"] != NO_CHARGE)[:, None], own["charge_at"], jnp.nan)
             charged = self._profile(C4, own["charge_item"]) if "charge_item" in own else C4
             charge_area = own["charge_area"]
-            charge_radius = jnp.zeros(charge_area.shape, jnp.float32) + self._radius[charged]
+            charge_radius += self._radius[charged]
         here, areas = core["area_index"], jnp.concatenate([area, charge_area])
         places = jnp.concatenate([jnp.where(lies[:, None], at, nowhere), charge_at])
         return {

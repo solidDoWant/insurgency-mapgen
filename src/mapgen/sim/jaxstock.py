@@ -75,7 +75,7 @@ from mapgen.sim import (
 )
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import ALL_KINDS, FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
+from mapgen.sim.explosive_use import ALL_KINDS, DANGERS, FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
 from mapgen.sim.grenadeenv import STOCK_PRESS_SECONDS
 from mapgen.sim.guns import BOT_DRAW_RATE, BOT_PRIME_RATE
 from mapgen.sim.hullfield import GRAVITY
@@ -1019,7 +1019,7 @@ class StockState(NamedTuple):
     walk_to: Any  # the area of the walk its legs are asked for, -1 for none
     walk_rank: Any  # the rank of that walk
     walk_leg: Any  # the units from `fight_from` after which it ends, inf for all the way
-    danger_since: Any  # P x 2A: since when it has each grenade and charge on the ground in view, inf without
+    danger_since: Any  # P x (`DANGERS` * A): when each grenade and charge on the ground came into view, inf without
     flee_to: Any  # the area it runs to from one of them, -1 for none
     flee_until: Any  # when it gives that up, -inf when it does not run
     # bool: it counts as in a fight. A fight that ends with the bot alive ends that, its death does not
@@ -1136,7 +1136,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         walk_to=jnp.full(players, -1, jnp.int32),
         walk_rank=jnp.zeros(players, jnp.int8),
         walk_leg=jnp.full(players, jnp.inf, jnp.float32),
-        danger_since=jnp.full((players, 2 * count), jnp.inf, jnp.float32),
+        danger_since=jnp.full((players, DANGERS * count), jnp.inf, jnp.float32),
         flee_to=jnp.full(players, -1, jnp.int32),
         flee_until=jnp.full(players, -jnp.inf, jnp.float32),
         in_combat=jnp.zeros(players, jnp.bool_),
@@ -1641,8 +1641,8 @@ def no_facts(obs: TeamObservations) -> StockFacts:
         lit_user=jnp.full(players, -1, jnp.int32),
         kit_class=jnp.full(players, -1, jnp.int32),
         gun_suppresses=jnp.full(agents, jnp.nan, jnp.float32),
-        danger_seen=jnp.zeros((players, 2 * agents), jnp.bool_),
-        danger_away=jnp.full((players, 2 * agents), jnp.inf, jnp.float32),
+        danger_seen=jnp.zeros((players, DANGERS * agents), jnp.bool_),
+        danger_away=jnp.full((players, DANGERS * agents), jnp.inf, jnp.float32),
     )
 
 
