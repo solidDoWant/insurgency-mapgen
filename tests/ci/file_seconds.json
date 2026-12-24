@@ -187,6 +187,7 @@
   "tests/sim/test_gun_after_ladder.py": 4.09,
   "tests/sim/test_gun_in_hand.py": 61.35,
   "tests/sim/test_gun_list.py": 16.81,
+  "tests/sim/test_gun_sounds.py": 47.33,
   "tests/sim/test_gun_states.py": 11.46,
   "tests/sim/test_gun_waits_after_throw.py": 37.7,
   "tests/sim/test_habits.py": 45.62,
