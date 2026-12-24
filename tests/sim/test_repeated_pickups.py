@@ -120,9 +120,9 @@ def test_a_sighting_of_the_item_before_the_next_order_makes_it_no_repeat() -> No
     assert tracker.repeated == 0
 
 
-def test_the_respawn_stage_and_every_level_2_stage_turn_drops_on_and_the_others_off() -> None:
+def test_every_level_1_and_level_2_stage_turns_drops_on() -> None:
     assert LEVEL1_RESPAWNS.stage.features.drops
-    assert [s.stage.features.drops for s in LEVEL1[:2]] == [False, False]
+    assert all(s.stage.features.drops for s in LEVEL1)
     assert all(s.features.drops for s in LEVEL2_STAGES)
 
 
@@ -183,7 +183,9 @@ def test_the_exam_reports_the_pickup_orders_and_the_repeated_ones_only_for_a_sta
     on = _report(LEVEL1_RESPAWNS.stage)
     assert on == {"orders": 0, "repeated": 0}  # the scripted stand-in gives no pickup order
     assert json.dumps(on) == json.dumps(_report(LEVEL1_RESPAWNS.stage))
-    assert _report(LEVEL1[1].stage) == {"not_measured": NO_DROPS}
+    stage = LEVEL1[1].stage  # every stage has drops; the report must still say so where one has none
+    without = replace(stage, features=replace(stage.features, drops=False))
+    assert _report(without) == {"not_measured": NO_DROPS}
 
 
 def test_a_level_2_stage_plays_drops_only_with_the_contract() -> None:
