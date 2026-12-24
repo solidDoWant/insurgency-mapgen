@@ -835,7 +835,6 @@ class Observation(NamedTuple):
     pitch: Any
     knobs: Any  # len(KNOBS), in that order
     skill: Any  # len(level0io.SKILLS), in that order: the learner's skill knobs, the motor's and its habits
-    server: Any  # len(level0io.SERVER_VALUES), in that order: the server's movement and fall values
     waypoint: Any  # 3: the next point of the route
     route_point: Any  # 3: where the route says the agent should be now
     target_position: Any  # 3: where the target is now (the replays and scores read it; the policy does not)
@@ -915,6 +914,7 @@ class Observation(NamedTuple):
     prone: Any = None
     # With `Level0Config.falling` (else None): the learner's own health as a share of a full health, in [0, 1].
     health: Any = None
+    server: Any = None  # len(level0io.SERVER_VALUES), in that order: the server's movement and fall values
 
 
 def level0_input(obs: Observation) -> level0io.Level0Input:
@@ -2014,7 +2014,6 @@ class OwnState(NamedTuple):
     pitch: Any
     knobs: Any
     skill: Any
-    server: Any
     view_rate: Any
     velocity: Any
     tracking_lag: Any
@@ -2026,6 +2025,7 @@ class OwnState(NamedTuple):
     prone: Any = None  # it lies down (None without `orders`)
     armour_class: Any = None  # its own armour class (an index; None without `own_armour`)
     weight: Any = None  # its carried weight over the maximum (None without `Level0Config.own_weight`)
+    server: Any = None  # the server's values it plays under (`level0io.server_input`)
 
 
 class Perception(NamedTuple):
