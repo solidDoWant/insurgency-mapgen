@@ -1763,6 +1763,10 @@ class JaxBatch:
             **s,
             "under_water": under.astype(jnp.float32),
             "health": health,
+            # Of a motor-driven agent the hook of level 0 says it.
+            "pain_fall": jnp.where(s["motor_driven"], s["pain_fall"], fall_lost > 0.0)
+            if "motor_driven" in s
+            else fall_lost > 0.0,
             "alive": s["alive"] & (health > 0.0),
             "step_index": step,
             "progress": progress,
