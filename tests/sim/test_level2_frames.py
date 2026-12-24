@@ -154,7 +154,8 @@ def test_single_ticks_of_a_round_against_stock_bots_give_the_same_bytes_both_way
         patch.setattr(batch, "frames", recorded)
         for _ in range(5):
             env.step(attack, None)
-    assert len(ticks) == 50
+    # The last step ends early when both rounds are over, which moves with every change of how well the bots fight.
+    assert 40 <= len(ticks) <= 50
     assert sum(int(after[0]["shots_fired"].sum()) for _, _, after in ticks) > 100
     differ = {}
     for tick, before, after in ticks:
