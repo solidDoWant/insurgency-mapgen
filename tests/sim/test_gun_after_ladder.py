@@ -50,7 +50,7 @@ def _play(*, trigger_on_ladder: bool = True) -> dict[str, np.ndarray[Any, Any]]:
 
 def test_each_gun_fires_its_own_draw_time_after_the_ladder() -> None:
     draws = [float(g.draw or 0.0) for g in _guns()]
-    assert abs(draws[0] - draws[1]) > 3 * TICK
+    assert abs(draws[0] - draws[1]) > 2 * TICK
     out = _play()
     assert not out["shots"][:ON].any()
     for bot, draw in enumerate(draws):

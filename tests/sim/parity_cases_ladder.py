@@ -111,8 +111,11 @@ def draw_after_ladder(level: str) -> float:
     """The seconds by which the gun's wait after the ladder is longer than its draw."""
     on, wait, draw = _level0() if level == "level0" else _level(level)
     assert on.any(), "the bot never got onto the ladder"
-    off = int(np.flatnonzero(on)[-1]) + 1
-    assert not on[off]
+    # The first time it leaves the ladder: a walker climbs it again later.
+    first = int(np.argmax(on))
+    off = first + int(np.argmax(~on[first:]))
+    assert off > first, "the bot never got off the ladder"
+    assert (wait[off:] <= 1e-6).any(), "the gun is never ready again"
     ready = off + int(np.argmax(wait[off:] <= 1e-6))
     return float((ready - off + 1) * TICK - draw)
 
