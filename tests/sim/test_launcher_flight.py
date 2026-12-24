@@ -100,6 +100,16 @@ def test_an_armed_round_blasts_the_player_beside_where_it_lands(backend: str) ->
     assert not bool(np.asarray(batch.alive)[0, 1])
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_armed_round_goes_off_on_the_player_on_its_way(backend: str) -> None:
+    # Aimed at area 10, 900 units away, with the defender in area 7, 600 units away.
+    batch, hook = _fired(backend, 10, places=(1, 7), health=1000.0)
+    own = _own(backend, batch, hook)
+    assert bool(own["launch_armed"][0])
+    assert float(own["launch_point"][0][0]) == pytest.approx(float(np.asarray(batch.positions)[0, 1, 0]), abs=20.0)
+    assert float(np.asarray(batch.health)[0, 1]) < 1000.0 - 150.0
+
+
 @pytest.mark.parametrize("team", [DEFEND, ATTACK])
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_dud_hurts_the_enemy_it_hits_by_its_speed_and_no_teammate(backend: str, team: int) -> None:

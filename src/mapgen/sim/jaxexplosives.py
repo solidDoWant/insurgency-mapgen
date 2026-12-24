@@ -1514,29 +1514,34 @@ class JaxExplosives(ExplosiveSettings):
         return jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
 
     def _meets(self, core: State, shooter: Any, eye: Any, values: Any, flown: tuple[Any, ...]) -> tuple[Any, ...]:
-        """The flight `flown` (`launch`) of a round of `shooter` from `eye`, which the first player on its way stops
-        when it is not armed there yet: it is a dud that lies there. Last comes that player (-1: none). `values` are
-        those of `launcher_flight.fly`. An armed round flies past players, a known gap."""
+        """The flight `flown` (`launch`) of a round of `shooter` from `eye`, which the first player on its way stops:
+        short of the round's arming distance as a dud that lies there, else it goes off on the body. Last comes the
+        player that a dud met (-1: none). `values` are those of `launcher_flight.fly`. The way is the arc of the
+        round's gravity to where it stops, without its wobble."""
         stop, point, where, armed, speed = flown
-        start, arms, drag, appears = values[0], values[4], values[5], values[6]
-        way = point - eye
-        far = jnp.maximum(jnp.linalg.norm(way), 1.0)
-        # So short a way is as good as straight.
+        start, gravity, arms, drag, appears = values[0], values[3], values[4], values[5], values[6]
+        far = jnp.maximum(jnp.linalg.norm(point - eye), 1.0)
         unarmed = jnp.maximum(arms - appears, 0.0)
-        reach = jnp.minimum(start * unarmed - 0.5 * drag * unarmed**2, far)
+        reach = start * unarmed - 0.5 * drag * unarmed**2
+        air = jnp.maximum(stop * TICK - appears, TICK)
         others = core["alive"] & (jnp.arange(core["alive"].shape[0]) != shooter)
-        end = eye + way * reach / far
-        who, _, place = directhit.contact(eye, end, 1.0, 0.0, 0.0, 1.0, core["positions"], self._heights(core), others)
-        met, body = who.any() & (unarmed > 0.0), jnp.argmax(who)
-        after = jnp.linalg.norm(place - eye) / start
-        there = jnp.maximum(jnp.ceil((appears + after) / TICK), 1.0)
+        who, _, place = directhit.contact(
+            eye, point, air, gravity, 0.0, air, core["positions"], self._heights(core), others
+        )
+        met, body = who.any(), jnp.argmax(who)
+        way = jnp.linalg.norm(place - eye)
+        dud = met & (way < reach)
+        after = way / start
+        # An armed round keeps the pace of its flight up to the body, a rocket's climb in speed included.
+        there = jnp.where(dud, after, way / far * air)
+        there = jnp.maximum(jnp.ceil((appears + there) / TICK), 1.0)
         return (
-            jnp.where(met, there, stop).astype(stop.dtype),
+            jnp.where(met, jnp.minimum(there, stop), stop).astype(stop.dtype),
             jnp.where(met, place, point),
             jnp.where(met, core["area_index"][body], where).astype(where.dtype),
-            armed & ~met,
-            jnp.where(met, start - drag * after, speed),
-            jnp.where(met, body, -1).astype(jnp.int32),
+            jnp.where(met, ~dud, armed),
+            jnp.where(dud, start - drag * after, speed),
+            jnp.where(dud, body, -1).astype(jnp.int32),
         )
 
     def _busy(self, own: State, hand: Any, burning: Any, live: Any, dead: Any, tick: Any) -> Any:  # noqa: PLR0917
