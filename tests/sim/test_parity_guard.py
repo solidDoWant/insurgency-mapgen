@@ -834,10 +834,9 @@ def _charge_plant(level: str) -> float:
 
 def _charge_ordered(level: str) -> np.ndarray[Any, Any]:
     """What an order for the charge leads to, thrown at a nav area and planted: the steps from the start to the blast,
-    and where the thrown one goes off. The place on the wall of the planted one goes by the view, which a stand-in for
-    level 0 turns in level 1 and the motor in level 2 (`_charge_plant` asks that it is on the wall)."""
-    thrown, planted = (squads.of(level)[name] for name in ("charge", "planted"))
-    return np.asarray([thrown.went_off(), *thrown.blast_from[-1][squads.FOE], planted.went_off()])
+    and where it goes off."""
+    scenes = [squads.of(level)[name] for name in ("charge", "planted")]
+    return np.concatenate([[scene.went_off(), *scene.blast_from[-1][squads.FOE]] for scene in scenes])
 
 
 def _charge_seen(level: str) -> np.ndarray[Any, Any]:
