@@ -4569,11 +4569,13 @@ class JaxEngagement:
             state[_GUN + "wait"] = (state[_GUN + "wait"] / deploy).astype(np.float32)
         if self.waited > 0:
             # The attackers' first draw began at the spawn and goes on through the freeze. The whole bot team spawns
-            # again when the freeze ends, puppets on it too, so its first draw begins with the round.
-            waited = np.where(bots, np.float32(0.0), np.float32(self.waited))
+            # again when the freeze ends, puppets on it too, so its first draw begins with the round. A round in the
+            # middle of a life (`waited` is infinite) has no freeze and no new spawn: every gun is long drawn.
+            anew = bots & math.isfinite(self.waited)
+            waited = np.where(anew, np.float32(0.0), np.float32(self.waited))
             wait = np.maximum(state[_GUN + "wait"] - waited, np.float32(0.0))
             state[_GUN + "wait"] = wait
-            state[_GUN + "racked"] = np.where(bots, state[_GUN + "racked"], wait <= 0)
+            state[_GUN + "racked"] = np.where(anew, state[_GUN + "racked"], wait <= 0)
         held = state[_GUN + "kit"]
         batch.state["gun_row"] = np.array(held, np.int32)
         batch.state["kit_used"] = np.zeros(held.shape, bool)

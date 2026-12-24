@@ -40,8 +40,13 @@ def test_the_stat_table_and_vector_hold_the_knifes_own_stats(knife: str) -> None
     vector = dict(zip(ws.LAYOUT, ws.vector(doc, knife).tolist(), strict=True))
     rifle = dict(zip(ws.LAYOUT, ws.vector(doc, "weapon_m4a1").tolist(), strict=True))
     assert (vector["class_melee"], rifle["class_melee"]) == (1.0, -1.0)
-    assert (vector["melee_range"], rifle["melee_range"]) == (1.0, -1.0)
-    assert (vector["melee_damage"], rifle["melee_damage"]) == (1.0, -1.0)
+    # Fixed scales with room for items to come, not the largest of today's: an added weapon moves no other's input.
+    # A firearm has 0, which is the low end of each.
+    for name, key in (("melee_range", "MeleeRange"), ("melee_damage", "MeleeDamage")):
+        _, low, high = ws.SCALES[name]
+        scaled = 2 * (read[key]["value"] - low) / (high - low) - 1
+        assert (vector[name], rifle[name]) == pytest.approx((scaled, -1.0)), name
+        assert vector[name] > rifle[name], name
     assert vector["magazine"] == 0.0
 
 

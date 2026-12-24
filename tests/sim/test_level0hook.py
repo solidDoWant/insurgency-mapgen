@@ -506,6 +506,9 @@ def test_the_level0_hook_in_level1env_keeps_the_order_rules_carry_of_each_learne
 def test_level_1_reads_the_state_of_the_plugged_level0_and_its_motor() -> None:
     # A level 0 that crouches whatever level 1 orders: a copy played from the orders would say it stands.
     env = _env_of(_plug("crouches", LEAN_AND_CROUCH), heads=True, level0_state=True, order_latency=0.0)
+    # No gun fires: every side's is ready at the start of a round, and a dead bot reads as not crouched.
+    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    own["gun_wait"] = np.full(np.shape(own["gun_wait"]), 1e6, np.float32)
     action = _no_orders(env)
     env.step(action)
     seen = env.observation()
@@ -516,6 +519,7 @@ def test_level_1_reads_the_state_of_the_plugged_level0_and_its_motor() -> None:
     assert np.array_equal(np.asarray(seen.conflict_rows), np.asarray(carry.row))
     for _ in range(6):
         env.step(action)
+    assert np.asarray(env.batch.state["alive"]).all()
     assert np.asarray(env.observation().own_crouch).all()
 
 
