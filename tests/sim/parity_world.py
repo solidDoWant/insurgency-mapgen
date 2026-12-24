@@ -2018,6 +2018,7 @@ class Held(NamedTuple):
     bullet_punch: float  # degrees that the engagement turns its rounds up off its view
     own_punch: float  # degrees of aim punch in the learner's own recoil state
     lost: Any  # the health that its rounds took from the enemy in each step after the first
+    screen_punch: float  # degrees that its view cone is up off its view
 
 
 def _hook_tree(env: Level1Env, hook: Any, slot: int) -> Any:
@@ -2074,7 +2075,10 @@ def hold_level1(
         env.step(stay)
     recoil = _hook_tree(env, hook, slot)["recoil"]
     return Held(
-        float(np.asarray(env.batch.state["aim_punch"])[0, 0]), float(np.asarray(recoil.pitch)[0, 0]), np.asarray(lost)
+        float(np.asarray(env.batch.state["aim_punch"])[0, 0]),
+        float(np.asarray(recoil.pitch)[0, 0]),
+        np.asarray(lost),
+        float(np.asarray(env.batch.state["screen_punch"])[0, 0]),
     )
 
 

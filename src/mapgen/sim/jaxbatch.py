@@ -1188,6 +1188,10 @@ class JaxBatch:
             # rounds. Only a stock bot's bullets follow it in the engine, so the engagement model writes it for the
             # simulated stock bots only. A learner stands for a puppet: its entry must stay 0.
             "aim_punch": np.zeros((rounds, count), dtype=np.float32),
+            # The pitch, in degrees, by which the picture of an agent that stands for a player is above its view: from
+            # its aim punch, which its rounds do not follow (`mapgen.sim.level0recoil.SCREEN_PUNCH`). Level 0's hook
+            # writes it.
+            "screen_punch": np.zeros((rounds, count), dtype=np.float32),
             # How many degrees up the kicks of this tick turned the view of a stock bot that did not turn it back.
             "view_climb": np.zeros((rounds, count), dtype=np.float32),
             # The part of the pitch of its view kick that each agent gets if it is a stock bot. Its policy writes it.
@@ -1748,6 +1752,12 @@ class JaxBatch:
         """A x 3: each agent's eye (`eyes_of`)."""
         return eyes_of(s)
 
+    @staticmethod
+    def _looks(s: State) -> Any:
+        """A x 2: the yaw and pitch (degrees) that each agent's view cone is around: its view and the aim punch of its
+        gun, which moves the eyes of a bot of the game and the picture of a player."""
+        return s["view"].at[:, 1].add(s.get("aim_punch", 0.0) + s.get("screen_punch", 0.0))
+
     def _lines_of_sight(self, s: State, tick: Any) -> tuple[Any, Any]:
         """A x A each: the pairs of living agents, of any team, with no wall between them this tick, and those where
         the row sees the column."""
@@ -1759,14 +1769,14 @@ class JaxBatch:
         line = (line | self._past_boards(s, eyes, eyes, self._sight_grid)) & living & ~s["round_over"]
         seen = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
         if "view" in s:
-            seen = seen & in_cone(s["view"], s["view_cone"], eyes)
+            seen = seen & in_cone(self._looks(s), s["view_cone"], eyes)
         return line, seen
 
     def ahead(self, s: State) -> Any:
         """A x A: whether the row's view cone holds the column. A bot without a view looks to all sides."""
         if "view" not in s:
             return jnp.ones((s["alive"].shape[0],) * 2, jnp.bool_)
-        return in_cone(s["view"], s["view_cone"], self._eyes(s))
+        return in_cone(self._looks(s), s["view_cone"], self._eyes(s))
 
     def _obscurants(self, s: State, tick: Any) -> Obscurants:
         """The smoke clouds, fires, fog and flash blindness of this round at `tick`, for `mapgen.sim.sight`."""

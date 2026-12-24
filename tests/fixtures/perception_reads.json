@@ -14,6 +14,12 @@
       "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar registered with default \"150.0\", range 90 to 200; the owner's betterbots.cfg does not set it"
     },
     {
+      "name": "view_recoil_tracking",
+      "expected": 0.97,
+      "unit": "part of the aim punch",
+      "source": "game library client.so (sha256 a535d605), ConVar registered with default \"0.97\"; its only reader, C_BasePlayer::CalcPlayerView (0x22a900), adds the eye angles, the view punch and the aim punch times this value"
+    },
+    {
       "name": "server_tickrate",
       "expected": 64,
       "unit": "Hz",

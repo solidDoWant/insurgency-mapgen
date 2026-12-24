@@ -1567,6 +1567,9 @@ class Level0Hook:
             .set(speedfactors.recovered(slowed, live & (climb_link < 0) & (fall_speed == 0.0), TICK)),
         }
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
+        if "recoil" in mine:
+            punch = jnp.where(live[:count], mine["recoil"].pitch, 0.0) * level0recoil.SCREEN_PUNCH
+            core |= {"screen_punch": core["screen_punch"].at[learners].set(punch.astype(jnp.float32))}
         if count:
             learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
             core, rest = self._requests(core, rest, learned_part, live[:count], tick)

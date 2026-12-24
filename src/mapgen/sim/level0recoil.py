@@ -69,6 +69,9 @@ KICK_TIME: Final = 0.1
 # The part of the pitch of its view kick that one of the game's own bots gets (`bot_recoil_multiplier`): the game's
 # default and the value of the owner's server (`mapgen.sim.server_settings`).
 BOT_VIEW_KICK: Final = (0.8, server_settings.load().number("bot_recoil_multiplier", 0.8))
+# The part of the aim punch that moves the picture of a player: the default of the cvar `view_recoil_tracking` in the
+# game's client (`C_BasePlayer::CalcPlayerView`). Their rounds do not follow it.
+SCREEN_PUNCH: Final = 0.97
 
 
 def _tick_turns() -> np.ndarray:
@@ -577,6 +580,7 @@ __all__ = [
     "MAX_SHOTS",
     "MOVE_FULL_SPEED",
     "NUMBER_DEFAULTS",
+    "SCREEN_PUNCH",
     "RecoilState",
     "RecoilTable",
     "WeightFactors",
