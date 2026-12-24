@@ -63,7 +63,10 @@ def test_a_walk_edge_down_the_same_height_costs_nothing() -> None:
 
 @pytest.mark.parametrize(("drop", "cries"), [(100.0, 0), (250.0, 1)])
 def test_a_scripted_agent_cries_in_the_one_tick_in_which_a_fall_hurts_it(drop: float, cries: int) -> None:
-    batch = JaxBatch(_drop_map(drop), [AgentSpec(ATTACK, ((1, 2),))], seed=1, rounds=1, time_limit=10.0)
+    # The round goes on after the arrival, so ticks follow in which the agent only stands.
+    batch = JaxBatch(
+        _drop_map(drop), [AgentSpec(ATTACK, ((1, 2),))], seed=1, rounds=1, time_limit=10.0, ends_on_arrival=False
+    )
     health, heard = 100.0, []
     for _ in range(60):
         batch.step()
@@ -71,7 +74,9 @@ def test_a_scripted_agent_cries_in_the_one_tick_in_which_a_fall_hurts_it(drop: f
         pain = bool(np.asarray(batch.state["pain_fall"])[0, 0])
         assert pain == (now < health)
         heard, health = [*heard, pain], now
+    assert not batch.finished
     assert sum(heard) == cries
+    assert not heard[-1]
 
 
 def _hook_walk(plateau: float) -> float:
