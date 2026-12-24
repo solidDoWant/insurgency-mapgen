@@ -532,6 +532,12 @@ class JaxExplosives(ExplosiveSettings):
         earlier = jnp.where(self._from_pin[kind] & ~impact & ~under, own, usual - shortest)
         return earlier, shortest, usual
 
+    def _airborne(self, of: Any, impact: Any, seconds: Any) -> Any:
+        """The ticks from the release to the blast of a grenade that lands after `seconds`, when its fuse starts at the
+        release: its fuse, or the flight for one that goes off at its first contact."""
+        flight = jnp.maximum(jnp.round(jnp.nan_to_num(seconds) / TICK).astype(jnp.int32), 1)
+        return jnp.where((self._fuse[of] > 0) & ~impact, self._fuse[of], flight)
+
     @staticmethod
     def _held(release: Any, times: tuple[Any, Any, Any]) -> Any:
         """`release`, the ticks from the press in the landing table, for a throw with `times` (`_bot_times`): a cooked
@@ -618,6 +624,15 @@ class JaxExplosives(ExplosiveSettings):
         valid, lands, still, release, blast, row = self._entry(
             batch, core, self._contact_entry(entry, impact), times, impact
         )
+        flight = jnp.maximum(blast - release, 1)
+        if "command_at" in own:
+            # A point that the thrower chose, by the arc that it tested.
+            at = own["command_at"]
+            chosen = jnp.isfinite(at).all(axis=-1)
+            valid, row = valid | chosen, jnp.where(chosen, -1, row)
+            lands = jnp.where(chosen[:, None], at[:, :3], lands)
+            still = jnp.where(chosen, at[:, 3], still)
+            flight = jnp.where(chosen, self._airborne(of, impact, at[:, 3]), flight)
         again = leaves & valid
         # On a low arc the time in the air goes with the distance of the point aimed at. A high arc keeps its time.
         way = lands[:, :2] - core["positions"][thrower, :2]
@@ -628,7 +643,6 @@ class JaxExplosives(ExplosiveSettings):
         for _ in range(LEAD_PASSES):
             share = jnp.linalg.norm(way - velocity[thrower] * air[:, None], axis=-1) / far
             air = jnp.where(low, still * share, still)
-        flight = jnp.maximum(blast - release, 1)
         flight = jnp.maximum(flight + jnp.round((air - still) / TICK).astype(flight.dtype), 1)
         blast_tick = jnp.where(again & ~(self._from_pin[kind] & ~impact), tick + flight, blast_tick)
         air = jnp.where(again, air, own["land_air"])
@@ -638,14 +652,23 @@ class JaxExplosives(ExplosiveSettings):
         point = jnp.where(again[:, None], hand + (lands - hand) * share, own["land_point"])
         return again, point.astype(own["land_point"].dtype), air, blast_tick, jnp.where(again, row, own["land_row"])
 
-    def _carry(self, batch: JaxBatch, leaves: Any, points: Any, targets: Any, carried: Any) -> tuple[Any, Any]:
+    def _carry(  # noqa: PLR0917 - the pieces of one call
+        self, batch: JaxBatch, leaves: Any, points: Any, targets: Any, carried: Any, chosen: Any
+    ) -> tuple[Any, Any]:
         """The landing points and areas of all command slots after the grenades of the slots `leaves` left the hand,
-        each `carried` (x, y) by its thrower. It shifts one grenade a pass: most ticks have none, so they cost none."""
+        each `carried` (x, y) by its thrower. The slots `chosen` landed at a point of the thrower's choice: they fall to
+        the floor under it, in its area. It shifts one grenade a pass: most ticks have none, so they cost none."""
 
         def shift(loop: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
             left, points, targets = loop
             i = jnp.argmax(left)
-            point, where = self._shift(batch, points[i], targets[i], carried[i])
+            start, over = points[i], targets[i]
+            if chosen is not None:
+                area, covered, under = area_under(jnp, start[None], *self._floor)
+                falls = chosen[i] & covered[0]
+                start = jnp.where(falls, start.at[2].set(under[0] + LAND_HEIGHT), start)
+                over = jnp.where(falls, area[0], over)
+            point, where = self._shift(batch, start, over, carried[i])
             return left.at[i].set(False), points.at[i].set(point), targets.at[i].set(where.astype(targets.dtype))
 
         _, points, targets = jax.lax.while_loop(lambda loop: loop[0].any(), shift, (leaves, points, targets))
@@ -1097,8 +1120,9 @@ class JaxExplosives(ExplosiveSettings):
         width = table["command_tick"].shape[1]
         if self.policy_throws:
             table = self._with_victims(self._with_policy_slots(table, agents, charges=self.features.c4), agents)
-            # The point that a stock bot fires its launcher at (`TeamOrders.throw_at`).
-            table["command_at"] = np.full((*table["command_tick"].shape, 3), np.nan, dtype=np.float32)
+            # The point that a stock bot throws or fires its launcher at, and the seconds a grenade flies there
+            # (`TeamOrders.throw_at`).
+            table["command_at"] = np.full((*table["command_tick"].shape, 4), np.nan, dtype=np.float32)
             ids = g.ids.astype(np.int64)
             # Padded to the batch's bucket with -1 (no area), so regions whose nav ids end elsewhere share a shape.
             lookup = np.full(batch.size(int(ids.max()) + 1), -1, dtype=np.int32)
@@ -1720,7 +1744,11 @@ class JaxExplosives(ExplosiveSettings):
             walked = jnp.where((there & ~again)[:, None], positions[thrower, :2] - own["press_at"], 0.0)
             drift = jnp.where(again[:, None], 0.0, velocity[thrower] * land_air[:, None])
             carried = drift + walked
-            land_point, targets = self._carry(batch, leaves, land_point, targets, carried)
+            chosen = None
+            if "command_at" in own:
+                # A grenade whose fuse ends in the air never comes to its point.
+                chosen = leaves & (jnp.abs(land_point - own["command_at"][:, :3]).max(axis=-1) < 1.0)
+            land_point, targets = self._carry(batch, leaves, land_point, targets, carried, chosen)
             assert land_from is not None
             land_from = jnp.where(leaves[:, None], eyes[own["command_agent"]], land_from)
             # A grenade that touches a player hurts that player and falls down there, its fuse running on. A molotov
@@ -1778,7 +1806,7 @@ class JaxExplosives(ExplosiveSettings):
 
             aim_point = self._centers[aim_at]
             if "command_at" in own:
-                point = own["command_at"][first]
+                point = own["command_at"][first, :3]
                 aim_point = jnp.where(jnp.isfinite(point).all(), point, aim_point)
 
             table = batch.breaking
@@ -1992,6 +2020,18 @@ class JaxExplosives(ExplosiveSettings):
                     plain = jnp.asarray(self.uncooked)[agent] & self._from_pin[kind] & ~impact
                     release_after = jnp.where(plain, shortest, release_after)
                     blast_after = jnp.where(plain, self._fuse_start[kind, 0] - earlier + self._fuse[of], blast_after)
+                if "command_at" in own:
+                    # The thrower chose the point and knows that the way is free: the table is not asked.
+                    chosen_at = own["command_at"][i]
+                    aimed = jnp.isfinite(chosen_at).all() & (kind != LAUNCHER)
+                    timer = self._fuse_start[kind, 0] - earlier + self._fuse[of]
+                    after = shortest + self._airborne(of, impact, chosen_at[3])
+                    reaches, window = reaches | aimed, window | aimed
+                    lands_at = jnp.where(aimed, chosen_at[:3], lands_at)
+                    lands_after = jnp.where(aimed, chosen_at[3], lands_after)
+                    release_after = jnp.where(aimed, shortest, release_after)
+                    blast_after = jnp.where(aimed, jnp.where(self._from_pin[kind] & ~impact, timer, after), blast_after)
+                    through = jnp.where(aimed, -1, through)
             used = usable & jnp.where(thrown & (kind != C4) & (kind != BUNDLE), in_throw | window, True)
             if players:
                 used = used & jnp.where(thrown, reaches, True)

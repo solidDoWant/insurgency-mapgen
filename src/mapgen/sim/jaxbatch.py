@@ -5805,7 +5805,7 @@ class JaxPolicies:
                 own[f"hip.{team}"] = np.zeros((rounds, p), dtype=bool)
                 own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
                 own[f"suppress_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
-                own[f"throw_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
+                own[f"throw_at.{team}"] = np.full((rounds, p, 4), np.nan, dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
@@ -5815,7 +5815,7 @@ class JaxPolicies:
         self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.guns is not None for h in batch.hooks)
         self._publish_requests(batch, rounds)
         if self._stock_teams:
-            batch.state["throw_request_at"] = np.full((*batch.alive.shape, 3), np.nan, dtype=np.float32)
+            batch.state["throw_request_at"] = np.full((*batch.alive.shape, 4), np.nan, dtype=np.float32)
         if self.fire_perception and self.position_noise is not None:
             # Nobody has heard fire yet (`_heard_points`).
             batch.state["view_heard_point"] = np.zeros((*batch.alive.shape, 3), np.float32)
@@ -5941,6 +5941,7 @@ class JaxPolicies:
             agent_sprints=own[f"{_STOCK}sprints"],
             agent_home=in_own_spawn_zone(*self._home, core),
             killed_by=core["killed_by"][players],
+            walls=batch._solid_grid,
             agent_eyes=batch._eyes(core),
             agent_area=here,
             health=core["health"][players],
@@ -6568,7 +6569,7 @@ class JaxPolicies:
         reloads = jnp.zeros(agents, jnp.bool_)
         throw_kinds = jnp.full(agents, -1, jnp.int32)
         throw_areas = jnp.full(agents, -1, jnp.int32)
-        throw_points = jnp.full((agents, 3), jnp.nan, jnp.float32)
+        throw_points = jnp.full((agents, 4), jnp.nan, jnp.float32)
         aims = jnp.full(agents, -1, jnp.int32)
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)

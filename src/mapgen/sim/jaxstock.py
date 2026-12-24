@@ -78,6 +78,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ALL_KINDS, FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
 from mapgen.sim.grenadeenv import STOCK_PRESS_SECONDS
 from mapgen.sim.guns import BOT_DRAW_RATE, BOT_PRIME_RATE
+from mapgen.sim.hullfield import GRAVITY
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam
 from mapgen.sim.jaxguns import DRAW_SECONDS
 from mapgen.sim.jaxmotor import (
@@ -219,6 +220,30 @@ THROW_FROM: Final = 240.0
 AIMS_AT: Final = 0.8
 THROW_RANGE: Final = 900.0
 MATE_MARGIN: Final = 32.0
+# It tries the places from the oldest on, and at each the middle, then `TOSS_WAYS` directions, in each the points at
+# half of the radius and at all of it, `TOSS_RISE` units over the place; what stands between the middle and a point
+# ends the direction (`CINSBotThrowGrenade::CanIThrowGrenade`). It throws at the first point that the low or else the
+# high arc reaches, with the speed and the gravity that the code of the aim has, whatever the grenade
+# (`AimForGrenadeToss`). The first thing on the arc, a wall, a fence, the floor or any player, must be within
+# `TOSS_NEAR` units of the point (`TraceTrajectory`). A player is `TOSS_BODY` units wide to each side with the box of
+# that trace. The simulator tests `TOSSES` bots a decision with one place each, those first that look longest, with
+# `TOSS_SAMPLES` samples on a low and a high arc and `TOSS_RIM` on a direction.
+TOSS_WAYS: Final = 12
+TOSS_RISE: Final = 12.0
+TOSS_SPEED: Final = 1000.0
+TOSS_FALL: Final = 0.85 * GRAVITY
+TOSS_NEAR: Final = 45.0
+TOSS_BODY: Final = 19.0
+# How high the top of a player is over its eye.
+OVER_EYE: Final = 8.0
+# The arc is followed past its point for so many times `TOSS_NEAR` units at the speed of the throw.
+TOSS_TAIL: Final = 1.5
+TOSSES: Final = 2
+TOSS_SAMPLES: Final = (192, 384)
+TOSS_RIM: Final = 32
+# A bot that crouches at its firing position looks for a throw every `COVER_LOOKS` seconds, whatever its enemy does, and
+# as it goes from there to reload it names the place of its enemy like that of a lost one (`CINSBotAttackFromCover`).
+COVER_LOOKS: Final = 0.5
 # After it began a throw or a rocket a bot begins no other of the two for `THROW_AGAIN` seconds. It begins no walk or
 # retreat, does not reload and holds its fire until the grenade left (`_throw_seconds`); then it goes on with what it
 # did. It presses the button for 0.85 s, so it never cooks a grenade.
@@ -814,10 +839,13 @@ class StockTables(NamedTuple):
     position (S x 3) and its nav-area rectangles (S x Z x 4: min x, min y, max x, max y; empty rows have min above
     max). `reach` (H) is every area within
     `REACH` of an objective that the stage's defender spawn reaches: a bot follows an attacker or a sound there and
-    nowhere else. `ids` (V) and `centers` (V x 3) are all areas of the map, `cover` (V x K) the areas with a hiding
+    nowhere else. `ids` (V) and `centers` (V x 3) are all areas of the map, `floors` (V x 8) their rectangles (min x,
+    min y, max x, max y) with the heights of the corners (min x and min y, max x and min y, max x and max y, min x and
+    max y), `cover` (V x K) the areas with a hiding
     spot near each one, nearest first (-1 padded), `retreat` (V x `RETREAT_WAYS`) those within `RETREAT_LENGTH` of each
     one that lie outermost in each direction (-1 for none), `sees` (V x W) the rows of the map's visibility in packed
-    bits, `throws` (V x W) the areas that a grenade thrown in each one can land in, `spot_counts` (V) how many hiding
+    bits, `throws` (V x W) the areas that a grenade thrown in each one can land in, which only a map without walls
+    asks, `spot_counts` (V) how many hiding
     spots each area has and `covers` (V) the directions in which one of them has cover (`COVER_WAYS`), all in the order
     of `ids`."""
 
@@ -831,6 +859,7 @@ class StockTables(NamedTuple):
     reach: Any
     ids: Any
     centers: Any
+    floors: Any
     cover: Any
     retreat: Any
     sees: Any
@@ -875,6 +904,7 @@ class StockTables(NamedTuple):
             pad(self.reach, np.iinfo(np.int32).max, (0,)),
             pad(self.ids, np.iinfo(np.int32).max, (0,)),
             pad(self.centers, 0.0, (0,)),
+            pad(self.floors, 0.0, (0,)),
             pad(self.cover, -1, (0,)),
             pad(self.retreat, -1, (0,)),
             pad_bits(pad(self.sees, 0, (0,)), 0, (1,)),
@@ -957,6 +987,7 @@ class StockState(NamedTuple):
     suppress_from: Any  # P x 3: that place
     # P for each list of `NAMED`: the places the team is to throw at.
     named: Any  # the area, -1 for none
+    named_at: Any  # the middle, a point (3)
     named_until: Any
     thrown: Any  # bool: a bot has thrown at it
     point_at: Any  # scalar: when the places in and around the point are named again
@@ -964,6 +995,7 @@ class StockState(NamedTuple):
     death_load: Any  # ... the number of the deaths there right after ...
     death_at: Any  # ... and when that was
     think_at: Any  # when it looks for a place to throw at again
+    tries: Any  # the places it found out of reach in the look for a throw under way, -1 without one
     throw_at: Any  # when its last throw began ...
     throw_until: Any  # ... and when that grenade leaves its hand
     cover: Any  # the area it goes to for a reload or because it is scared, -1 for none
@@ -1071,6 +1103,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         chase_at=jnp.full(players, -jnp.inf, jnp.float32),
         suppress_until=jnp.full(players, -jnp.inf, jnp.float32),
         named=jnp.full(len(NAMED) * players, -1, jnp.int32),
+        named_at=jnp.zeros((len(NAMED) * players, 3), jnp.float32),
         named_until=jnp.full(len(NAMED) * players, -jnp.inf, jnp.float32),
         thrown=jnp.zeros(len(NAMED) * players, jnp.bool_),
         point_at=jnp.float32(-jnp.inf),
@@ -1078,6 +1111,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         death_load=jnp.zeros(players, jnp.float32),
         death_at=jnp.full(players, -jnp.inf, jnp.float32),
         think_at=jnp.full(players, -jnp.inf, jnp.float32),
+        tries=jnp.full(players, -1, jnp.int32),
         throw_at=jnp.full(players, -jnp.inf, jnp.float32),
         throw_until=jnp.full(players, -jnp.inf, jnp.float32),
         cover=jnp.full(players, -1, jnp.int32),
@@ -1295,6 +1329,90 @@ def _by_id(sim_map: SimMap, packed: Any) -> Any:
     return np.packbits(rows[np.ix_(order, order)], axis=1)
 
 
+def _floor_of(area: SimArea) -> list[float]:
+    """The row of `area` in `StockTables.floors`."""
+    corners = np.asarray(area.corners, np.float64)
+    (x0, y0), (x1, y1) = corners[:, :2].min(axis=0), corners[:, :2].max(axis=0)
+    heights = [
+        corners[np.linalg.norm(corners[:, :2] - corner, axis=1).argmin(), 2]
+        for corner in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    ]
+    return [float(v) for v in (x0, y0, x1, y1, *heights)]
+
+
+def _somewhere_in(tables: StockTables, area: Any, draws: Any) -> Any:
+    """A point (P x 3) on the floor of each `area` (P), by two uniform numbers each (2 x P)."""
+    floor, (u, v) = tables.floors[_row(tables, area)], draws
+    shares = jnp.stack([(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v], axis=1)
+    x, y = (floor[:, i] + share * (floor[:, i + 2] - floor[:, i]) for i, share in ((0, u), (1, v)))
+    return jnp.stack([x, y, (shares * floor[:, 4:]).sum(axis=1)], axis=1)
+
+
+def toss(  # noqa: PLR0917 - the pieces of one call
+    walls: tuple[Any, ...], eye: Any, middle: Any, radius: Any, bodies: Any, feet: Any, tops: Any
+) -> tuple[Any, Any, Any]:
+    """Whether a grenade from `eye` (3) reaches the place round `middle` (3) with `radius`, the point (3) where it
+    comes down and the seconds it flies there. The `walls` (`StockFacts.walls`) stop it, and those players `bodies` (A)
+    whose `feet` (A x 3) and `tops` (A, a height) are on its way."""
+    turns = 2.0 * np.pi * np.arange(TOSS_WAYS) / TOSS_WAYS
+    ways = jnp.asarray(np.stack([np.cos(turns), np.sin(turns), np.zeros(TOSS_WAYS)], axis=1), jnp.float32)
+    over = middle + jnp.asarray([0.0, 0.0, TOSS_RISE])
+    rim = over + ways[:, None] * (radius * jnp.arange(1, TOSS_RIM + 1) / TOSS_RIM)[None, :, None]
+    free = jnp.cumprod(~sightfield.solid_at(walls, rim), axis=1)
+    ends = jnp.asarray([TOSS_RIM // 2 - 1, TOSS_RIM - 1])
+    points = jnp.concatenate([over[None], rim[:, ends].reshape(-1, 3)])
+    usable = jnp.concatenate([jnp.ones(1, jnp.bool_), free[:, ends].reshape(-1) > 0])
+
+    # The low and the high arc to each point (K x 2).
+    line = points - eye
+    away = jnp.maximum(jnp.linalg.norm(line[:, :2], axis=1), 1.0)
+    ahead = line[:, :2] / away[:, None]
+    square = TOSS_SPEED**2
+    root = square**2 - TOSS_FALL * (TOSS_FALL * away**2 + 2.0 * line[:, 2] * square)
+    slope = (square + jnp.asarray([-1.0, 1.0]) * jnp.sqrt(jnp.maximum(root, 0.0))[:, None]) / (TOSS_FALL * away)[
+        :, None
+    ]
+    level = TOSS_SPEED / jnp.sqrt(1.0 + slope**2)
+    seconds = away[:, None] / level
+
+    def place(time: Any, arcs: slice = slice(None)) -> Any:
+        """Where the grenade of each of `arcs` is at `time` (K x 2 x T)."""
+        flat, steep = level[:, arcs, None], (slope * level)[:, arcs, None]
+        ground = eye[:2] + ahead[:, None, None] * (flat * time)[..., None]
+        height = eye[2] + steep * time - 0.5 * TOSS_FALL * time**2
+        return jnp.concatenate([ground, height[..., None]], axis=-1)
+
+    # It flies on past the point until it meets something, which must be near the point.
+    past = TOSS_NEAR / TOSS_SPEED * TOSS_TAIL * jnp.arange(1, 13, dtype=jnp.float32) / 12.0
+    walled = []
+    for arc, count in enumerate(TOSS_SAMPLES):
+        one = slice(arc, arc + 1)
+        share = jnp.arange(1, count + 1, dtype=jnp.float32) / count
+        times = jnp.concatenate([seconds[:, one, None] * share, seconds[:, one, None] + past], axis=-1)
+        hits = sightfield.solid_at(walls, place(times, one))
+        first = jnp.take_along_axis(times, hits.argmax(axis=-1)[..., None], axis=-1)[..., 0]
+        walled.append(jnp.where(hits.any(axis=-1), first, jnp.inf))
+    wall = jnp.concatenate(walled, axis=1)
+    # The player it meets first (K x 2 x A).
+    offset = feet[:, :2] - eye[:2]
+    along, aside = offset @ ahead.T, offset[:, :1] * ahead[:, 1] - offset[:, 1:] * ahead[:, 0]
+    passes = jnp.maximum(along.T - TOSS_BODY, 0.0)[:, None] / level[..., None]
+    height = place(passes)[..., 2]
+    meets = bodies & (along.T > 0.0)[:, None] & (jnp.abs(aside.T) < TOSS_BODY)[:, None]
+    meets &= (height > feet[:, 2]) & (height < tops)
+    body = jnp.where(meets, passes, jnp.inf).min(axis=-1)
+
+    stop = jnp.minimum(wall, body)
+    # It comes down one sample before what it meets.
+    before = jnp.where(jnp.isfinite(stop), jnp.maximum(stop - seconds / jnp.asarray(TOSS_SAMPLES), 0.0), 0.0)
+    down = place(before[..., None])[..., 0, :]
+    reach = jnp.isfinite(stop) & (jnp.linalg.norm(down - points[:, None], axis=-1) < TOSS_NEAR)
+    reach &= (usable & (root > 0.0))[:, None]
+    best = reach.any(axis=1).argmax()
+    way = jnp.where(reach[best, 0], 0, 1)
+    return reach.any(), down[best, way], before[best, way]
+
+
 def stock_tables(sim_map: SimMap, throw: Any = None) -> StockTables:
     """The tables of a map. `throw` is the throw matrix of its explosive tables; without one every throw lands."""
     by_id = {a.id: a for a in sim_map.areas}
@@ -1326,6 +1444,7 @@ def stock_tables(sim_map: SimMap, throw: Any = None) -> StockTables:
         np.array(reach or [-1], np.int32),
         np.array(sorted(by_id), np.int32),
         np.array([by_id[a].center for a in sorted(by_id)], np.float32),
+        np.array([_floor_of(by_id[a]) for a in sorted(by_id)], np.float32),
         *_cover_tables(sim_map, reach),
         _by_id(sim_map, np.full_like(np.asarray(sim_map.visibility), 0xFF) if throw is None else throw),
         *_spot_covers(sim_map),
@@ -2737,6 +2856,7 @@ class _Throws(NamedTuple):
     """The throws of this call (`kind` and `area`, -1 for none) and the `StockState` fields of the same names."""
 
     named: Any
+    named_at: Any
     named_until: Any
     thrown: Any
     point_at: Any
@@ -2744,6 +2864,7 @@ class _Throws(NamedTuple):
     death_load: Any
     death_at: Any
     think_at: Any
+    tries: Any
     throw_at: Any
     throw_until: Any
 
@@ -2778,6 +2899,49 @@ def _killers_places(obs: TeamObservations, facts: StockFacts, state: StockState)
     return smoked, jnp.where(names & (load <= smokes) & (load > burns), place, -1), marks
 
 
+def _reachable(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    looks: Any,
+    fits: Any,
+    ages: Any,
+    middles: Any,
+    radius: Any,
+) -> tuple[Any, Any, Any, Any]:
+    """On a map with walls: which bot (P) throws now, at which place, the point and the seconds of the flight (P x 4),
+    and `StockState.tries`. `fits` and `ages` (P x N) say which of the places round `middles` with `radius` each bot
+    could throw at, and since when they are named. A look goes on over the next decisions until a place is in reach or
+    none is left."""
+    count = looks.shape[0]
+    assert facts.walls is not None
+    tried = jnp.maximum(state.tries, 0)
+    asks = looks & (fits.sum(axis=1) > tried)
+    _, bots = jax.lax.top_k(jnp.where(asks, -state.think_at, -jnp.inf), min(TOSSES, count))
+    places = jnp.take_along_axis(jnp.argsort(ages[bots], axis=1), tried[bots][:, None], axis=1)[:, 0]
+    agents = facts.agent_alive.shape[0]
+    others = facts.agent_alive & (jnp.arange(agents) != obs.players[bots][:, None])
+    reach, points, seconds = jax.vmap(toss, in_axes=(None, 0, 0, 0, 0, None, None))(
+        facts.walls,
+        facts.agent_eyes[obs.players[bots]],
+        middles[places],
+        radius[places],
+        others,
+        obs.positions,
+        facts.agent_eyes[:, 2] + OVER_EYE,
+    )
+    reach &= asks[bots]
+    # Of the bots that take the same place the first throws.
+    good = reach & ~jnp.tril(reach[None, :] & (places[:, None] == places[None, :]), -1).any(axis=1)
+    throws = jnp.zeros(count, jnp.bool_).at[bots].set(good)
+    which = jnp.zeros(count, places.dtype).at[bots].set(places)
+    found = jnp.where(good[:, None], jnp.concatenate([points, seconds[:, None]], axis=1), jnp.nan)
+    at = jnp.full((count, 4), jnp.nan, jnp.float32).at[bots].set(found.astype(jnp.float32))
+    tried = tried.at[bots].add((asks[bots] & ~reach).astype(tried.dtype))
+    goes_on = looks & ~throws & (fits.sum(axis=1) > tried)
+    return throws, which, at, jnp.where(goes_on, tried, -1).astype(jnp.int32)
+
+
 def _throw(  # noqa: PLR0917 - the pieces of one call
     tables: StockTables,
     obs: TeamObservations,
@@ -2785,33 +2949,35 @@ def _throw(  # noqa: PLR0917 - the pieces of one call
     state: StockState,
     stage: Any,
     lost: Any,
+    lost_at: Any,
     looks: Any,
     key: Any,
-) -> tuple[Any, Any, _Throws]:
-    """The kind and the area of each bot's throw, -1 for none. `lost` (P) is the area each bot names for its lost enemy,
-    -1 for none, and `looks` says who looks for a place to throw at now."""
+) -> tuple[Any, Any, Any, _Throws]:
+    """The kind and the area of each bot's throw, -1 for none, and its point with the seconds of the flight (P x 4, NaN
+    on a map without walls). `lost` (P) is the area each bot names for its lost enemy, -1 for none, and `lost_at` (P x
+    3) the place in it; `looks` says who looks for a place to throw at now."""
     now, count = obs.time, obs.alive.shape[0]
     live = obs.alive & obs.active
-
-    def center(area: Any) -> Any:
-        return tables.centers[_row(tables, area)]
 
     def apart(a: Any, b: Any) -> Any:
         return jnp.linalg.norm(a[:, None] - b[None, :], axis=-1)
 
-    draws = jax.random.uniform(jax.random.fold_in(key, 4), (2, count))
+    draws = jax.random.uniform(jax.random.fold_in(key, 4), (6, count))
     radius, lasts = jnp.repeat(jnp.asarray([part[1:] for part in NAMED], jnp.float32), count, axis=0).T
     points = obs.counterattack & live.any() & (now >= state.point_at - _SLACK)
     smoked, burned, deaths = _killers_places(obs, facts, state)
     at_point = [
-        _pick(places, stage, draw) for places, draw in zip((tables.around, tables.zone_areas), draws, strict=True)
+        _pick(places, stage, draw) for places, draw in zip((tables.around, tables.zone_areas), draws[:2], strict=True)
     ]
     new = jnp.concatenate([lost, smoked, burned, *(jnp.where(points, at, -1) for at in at_point)])
+    killers = obs.positions[jnp.maximum(-1 if facts.killed_by is None else facts.killed_by, 0)]
+    killers = jnp.broadcast_to(killers, (count, 3))
+    spots = [_somewhere_in(tables, at, two) for at, two in zip(at_point, (draws[2:4], draws[4:]), strict=True)]
     # A place that overlaps one that is still named is not named. A point is named again as its time ends, so a name
     # does not stand in the way in its last moment.
-    wide, middle = radius[:, None] + radius[None, :], center(new)
+    wide, middle = radius[:, None] + radius[None, :], jnp.concatenate([lost_at, killers, killers, *spots])
     stands = (state.named >= 0) & (now < state.named_until - _SLACK)
-    asks = (new >= 0) & ~(stands[None, :] & (apart(middle, center(state.named)) < wide)).any(axis=1)
+    asks = (new >= 0) & ~(stands[None, :] & (apart(middle, state.named_at) < wide)).any(axis=1)
     # Of those of one moment the first in the list goes before the others.
     near = apart(middle, middle) < wide
     adds = jnp.zeros(asks.shape, jnp.bool_)
@@ -2820,6 +2986,7 @@ def _throw(  # noqa: PLR0917 - the pieces of one call
         adds |= firsts
         asks &= ~(near & firsts[None, :]).any(axis=1)
     named = jnp.where(adds, new, state.named)
+    named_at = jnp.where(adds[:, None], middle, state.named_at).astype(jnp.float32)
     until = jnp.where(adds, now + lasts, state.named_until)
     thrown = state.thrown & ~adds
 
@@ -2834,26 +3001,35 @@ def _throw(  # noqa: PLR0917 - the pieces of one call
         ],
         axis=1,
     )[:, jnp.repeat(jnp.arange(len(NAMED)), count)]
-    away = apart(obs.positions[obs.players], center(named))
+    away = apart(obs.positions[obs.players], named_at)
     clear = (~live[:, None] | (away >= radius + MATE_MARGIN)).all(axis=0)
-    lands = _bit(tables.throws, _row(tables, obs.nav_area)[:, None], _row(tables, named)[None, :])
-    fits = (named >= 0) & (now <= until) & ~thrown & clear & (kinds >= 0) & lands & (away <= THROW_RANGE + radius)
+    fits = (named >= 0) & (now <= until) & ~thrown & clear & (kinds >= 0) & (away <= THROW_RANGE + radius)
+    tries, at = jnp.full(count, -1, jnp.int32), jnp.full((count, 4), jnp.nan, jnp.float32)
+    if facts.walls is None:
+        fits &= _bit(tables.throws, _row(tables, obs.nav_area)[:, None], _row(tables, named)[None, :])
+    ages = jnp.where(fits, until - lasts, jnp.inf)
     # Each bot takes the oldest place, and of the bots that take the same one the first throws.
-    which = jnp.where(fits, until - lasts, jnp.inf).argmin(axis=1)
-    throws = looks & fits.any(axis=1)
-    throws &= ~jnp.tril(throws[None, :] & (which[:, None] == which[None, :]), -1).any(axis=1)
+    if facts.walls is None:
+        which = ages.argmin(axis=1)
+        throws = looks & fits.any(axis=1)
+        throws &= ~jnp.tril(throws[None, :] & (which[:, None] == which[None, :]), -1).any(axis=1)
+    else:
+        throws, which, at, tries = _reachable(obs, facts, state, looks, fits, ages, named_at, radius)
     kind = jnp.where(throws, kinds[jnp.arange(count), which], -1).astype(jnp.int32)
     area = jnp.where(throws, named[which], -1).astype(jnp.int32)
     return (
         kind,
         area,
+        at,
         _Throws(
             named,
+            named_at,
             until,
             thrown.at[jnp.where(throws, which, named.shape[0])].set(True, mode="drop"),
             jnp.where(points, now + POINT_FOR, state.point_at),
             *deaths,
             state.think_at,
+            tries,
             jnp.where(throws, now, jnp.where(live, state.throw_at, -jnp.inf)),
             jnp.where(
                 throws,
@@ -3278,16 +3454,25 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         names = fights & ~sees_foe & (engaged.foe >= 0) & ~chases & (now < engaged.chase_at - _SLACK)
         names &= now - engaged.foe_seen >= NAME_AFTER - _SLACK
         names &= True if facts.agent_sprints is None else ~facts.agent_sprints[foe]
-        lost_at = jnp.where(names, know.where[mine, foe], -1)
+        # At its firing position it does so as it goes to reload.
+        crouches = live & state.attacks & (state.fight == FROM_COVER) & ~jnp.isinf(state.fight_low)
+        names |= crouches & fights & (engaged.foe >= 0) & (until > -jnp.inf) & jnp.isneginf(state.cover_until)
+        lost = jnp.where(names, know.where[mine, foe], -1)
         # Its worst enemy keeps it from a throw while they are near or aim at it. A throw comes before the
         # way to cover.
         apart = jnp.linalg.norm(obs.positions[main] - obs.positions[obs.players], axis=1)
         may = ~recent | ((apart > THROW_FROM) & ~_aims_at_it(obs, facts, main))
-        throw_kind, throw_area, nades = _throw(tables, obs, facts, state, stage, lost_at, due & free & may, key)
+        phase = obs.players * 0.618034
+        asks_there = jnp.floor(now / COVER_LOOKS + phase) > jnp.floor(state.time / COVER_LOOKS + phase)
+        tests = (due & may) | (crouches & ~away & asks_there) | (state.tries >= 0)
+        throw_kind, throw_area, throw_at, nades = _throw(
+            tables, obs, facts, state, stage, lost, know.where_at[mine, foe], tests & live & ~acts & free, key
+        )
+        throw_to = jnp.where(jnp.isnan(throw_at[:, :3]), tables.centers[_row(tables, throw_area)], throw_at[:, :3])
         begun = throw_kind >= 0
         # The head goes to that place, and stays there until the grenade left.
         look = look._replace(
-            look_at=jnp.where(begun[:, None], tables.centers[_row(tables, throw_area)], look.look_at),
+            look_at=jnp.where(begun[:, None], throw_to, look.look_at),
             look_until=jnp.where(begun, nades.throw_until, look.look_until),
             look_first=look.look_first | begun,
         )
@@ -3298,17 +3483,18 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
             look_at=jnp.where(held_look[:, None], state.look_at, look.look_at),
             look_until=jnp.where(held_look, state.throw_until, look.look_until),
         )
-    looks = due & free & recent & ~begun
+    seeks = nades.tries >= 0
+    looks = due & free & recent & ~begun & ~seeks
     rockets, tries, busy, rocket = _fire_rocket(tables, obs, facts, state, settings, foes, main, looks)
     # A bot that runs away fires no rocket.
     rockets &= ~flees
-    if throw_kind is not None and throw_area is not None:
+    if throw_kind is not None and throw_area is not None and throw_at is not None:
         throw_kind = jnp.where(rockets, LAUNCHER, throw_kind).astype(jnp.int32)
         throw_area = jnp.where(rockets, state.rocket_area, throw_area).astype(jnp.int32)
-        throw_at = jnp.where(rockets[:, None], state.rocket_at, jnp.nan)
+        throw_at = throw_at.at[:, :3].set(jnp.where(rockets[:, None], state.rocket_at, throw_at[:, :3]))
     in_combat = fights | state.in_combat | (now - state.fired_at <= IN_COMBAT)
     every = jnp.where(in_combat, *THINK_EVERY)
-    nades = nades._replace(think_at=jnp.where(due & ~begun & ~tries, now + every, think_at))
+    nades = nades._replace(think_at=jnp.where(due & ~begun & ~tries & ~seeks, now + every, think_at))
     # With the launcher in its hands, or while it throws, a bot stands and fires no gun. With the launcher it still
     # looks at its enemy.
     stands, fires, target = busy | throws, fires & ~(busy | throws), jnp.where(throws, -1, target)
