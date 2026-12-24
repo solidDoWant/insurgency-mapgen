@@ -4835,6 +4835,7 @@ class JaxEngagement:
                 bipod_down=core.get("bipod_down"),
                 bipod_changed=core.get("bipod_changed", False),
                 aim_held=core.get("aim_held", False),
+                bipod_left=core.get("bipod_left", 0.0),
             )
             tables = agent_tables(self._guns, guns["kit"], guns.get("deploy"), guns.get("no_rack"))
             core = {

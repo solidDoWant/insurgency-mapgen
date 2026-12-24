@@ -3420,6 +3420,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:  # noqa: 
         applied, bipod = _bipod_order(state, before, applied)
         lowering |= bipod
     lowering |= _sights_fields(state)
+    if state.gun is not None:
+        # No sprint while rounds of a burst are still to fire.
+        lowering["gun_queued"] = state.gun["queue"][0] > 0
     model = _episode_hits(state)
     if state.recoil is not None and _melee_of(state) is None:
         # This step's bullets leave off the view by the weapon's spread, each with its own draw. The learner stands for
@@ -3911,12 +3914,14 @@ def _after_bullets(state: Level0State, hits: Any, landing: Any, struck: Any) -> 
     return speedfactors.after_hit(state.slowed, jnp.stack([none if struck is None else struck, given]))
 
 
-def _bipod_of_gun(before: MotorState, learner: MotorState) -> dict[str, Any]:
-    """What `level0guns.tick` reads of the learner's bipod: whether it is down, and whether it changed in this step."""
+def _bipod_of_gun(before: MotorState, learner: MotorState, end: Any) -> dict[str, Any]:
+    """What `level0guns.tick` reads of the learner's bipod: whether it is down, whether it changed in this step, and how
+    long after the step's end (`end`) it is at rest."""
     if learner.bipod_stance is None:
         return {}
     down = learner.bipod_stance >= 0
-    return {"bipod_down": down, "bipod_changed": down != (before.bipod_stance >= 0)}
+    left = 0.0 if learner.bipod_ready_at is None else jnp.maximum(learner.bipod_ready_at - end, 0.0)
+    return {"bipod_down": down, "bipod_changed": down != (before.bipod_stance >= 0), "bipod_left": left}
 
 
 def _on_ladder(state: Level0State, bot: int) -> Any:
@@ -4043,7 +4048,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             aim_held=False if applied.sights is None else applied.sights,
             count_error=state.habits["ammo_error"],
             on_ladder=_on_ladder(state, LEARNER),
-            **_bipod_of_gun(before, learner),
+            **_bipod_of_gun(before, learner, now + state.dt),
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state._replace(gun=gun)),

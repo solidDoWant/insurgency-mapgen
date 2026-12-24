@@ -42,6 +42,7 @@ def _step(
     sprint_shoot: bool = False,
     speed: float = MAX_SPEED,
     fire: bool = True,
+    queued: bool = False,
 ) -> MotorState:
     intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
         has_move_point=jnp.bool_(move),
@@ -55,6 +56,7 @@ def _step(
     return motor_step(
         state, intent, jnp.float32(now), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
         jax.random.key(0), wall_ahead=jnp.bool_(wall), sprint_shoot=sprint_shoot,
+        gun_queued=jnp.bool_(queued),
     )  # fmt: skip
 
 
@@ -89,6 +91,13 @@ def test_the_attack_ends_a_sprint_and_the_first_round_leaves_once_the_weapon_is_
         assert RAISE_SECONDS <= waited < RAISE_SECONDS + DT + 1e-3
     else:
         assert waited == pytest.approx(DT)
+
+
+def test_queued_rounds_of_a_burst_keep_a_bot_from_sprinting() -> None:
+    state, now = _warm(_bot(False), 30, move=True, fire=False)
+    before = float(state.position[0])
+    held = _step(state, now, move=True, fire=False, queued=True)
+    assert float(held.position[0]) - before == pytest.approx(RUN_SPEED * DT, rel=1e-2)
 
 
 def test_a_sprint_that_the_weapon_can_fire_in_does_not_lower_it() -> None:

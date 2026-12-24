@@ -42,6 +42,8 @@ class _Bot:
     def step(self, **orders: Any) -> None:
         one = jnp.ones(1, bool)
         ladder = jnp.full(1, orders.pop("ladder", False))
+        # The time at which a grenade thrown before this step leaves the hand, from the start of the step.
+        thrown = orders.pop("thrown_until", None)
         self.state = self._tick(
             self.state,
             alive=one,
@@ -53,6 +55,8 @@ class _Bot:
             reload_request=jnp.full(1, orders.pop("reload", False)),
             aim_held=jnp.full(1, orders.pop("aim", False)),
             on_ladder=ladder,
+            bipod_left=jnp.full(1, orders.pop("bipod_left", 0.0), jnp.float32),
+            hands_free_at=jnp.full(1, -jnp.inf if thrown is None else thrown, jnp.float32),
         )
         assert not orders
         if int(self.state["shots"][0]):
@@ -132,3 +136,40 @@ def test_a_gun_with_a_trigger_delay_fires_after_it_without_the_trigger() -> None
     plain = _Bot("weapon_m9")
     plain.step(fire=True)
     assert plain.shots == [pytest.approx(0.0)]
+
+
+def test_the_round_of_a_dry_load_shows_before_the_start_ends() -> None:
+    bot = _Bot("weapon_m590")
+    bot.state["clip"] = jnp.zeros(1, jnp.int32)
+    bot.step(reload=True)
+    shown = None
+    while int(bot.state["kind"][0]) != NONE:
+        bot.step()
+        if shown is None and int(bot.state["clip"][0]) > 0:
+            shown = bot.now - TICK
+    # The start of a dry m590 ends 2.578 s after the press (measured); the game shows its round up to 0.4 s sooner.
+    assert shown is not None
+    assert 2.578 - 0.4 <= shown < 2.578 - TICK
+    assert int(bot.state["clip"][0]) == 9
+
+
+def test_a_reload_asked_while_the_bipod_changes_starts_when_it_is_at_rest() -> None:
+    ends = []
+    for left in (0.0, 1.0):
+        bot = _Bot("weapon_m9")
+        bot.state["clip"] = jnp.ones(1, jnp.int32)
+        bot.step(reload=True, bipod_left=left)
+        while int(bot.state["kind"][0]) != NONE:
+            bot.step()
+        ends.append(bot.now)
+    assert ends[1] - ends[0] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("how", ["ladder", "throw"])
+def test_a_ladder_or_a_throw_does_not_end_a_burst(how: str) -> None:
+    bot = _Bot("weapon_cobra")
+    bot.state["wait"] = jnp.full(1, 0.08, jnp.float32)
+    bot.step(fire=True)
+    # A round is queued: the gun is not put away until it has left.
+    bot.step(**({"ladder": True} if how == "ladder" else {"thrown_until": 1.0}))
+    assert bot.shots == [pytest.approx(0.08 + 3 * SERVER_TICK)]

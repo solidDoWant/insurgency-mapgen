@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.features import Features
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import SEMI, Gun
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxdrops import (
     FIREARM,
@@ -368,3 +368,15 @@ def test_a_grenade_pickup_adds_one_grenade_of_the_items_kind() -> None:
         items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert np.asarray(nades).tolist() == [[0, 0, 0], [0, 0, 1]]
+
+
+def test_a_gun_keeps_its_fire_mode_where_it_lies() -> None:
+    items, g, nades, pos = _picker(50.0, [RIFLE, OTHER])
+    lying = int(np.flatnonzero(np.asarray(items.kind) == FIREARM)[0])
+    # The dropper's rifle was never set to another mode than the one it starts in; the picker takes it in that mode.
+    assert int(items.mode[lying]) == int(g["fire_mode"][0])
+    items = items._replace(mode=items.mode.at[lying].set(SEMI))
+    _, g, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
+    )
+    assert int(g["fire_mode"][1]) == SEMI

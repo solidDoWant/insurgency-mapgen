@@ -177,6 +177,7 @@ class GunTables(NamedTuple):
     cocking: Any  # what an uncocked bolt or pump gun takes after its draw; 0 without the step
     start_mode: Any  # the fire mode the gun starts in (`mapgen.sim.guns.Gun.start_mode`)
     mode_change: Any  # the seconds a change of the fire mode takes
+    start_lead: Any  # how long before the end of a dry load's start its round is in the gun (`Gun.start_lead`)
     no_interrupt: Any  # a fire press does not stop a round-by-round load
     has_semi: Any  # the weapon has a semi-automatic mode
     next_draw_rate: Any  # what this gun's upgrades divide the draw of the gun taken after it by
@@ -276,6 +277,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         cocking=floats("cocking"),
         start_mode=jnp.asarray([g.start_mode for g in guns], jnp.int32),
         mode_change=floats("played_mode_change"),
+        start_lead=floats("start_lead"),
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
         has_semi=jnp.asarray([g.has_semi for g in guns]),
         next_draw_rate=floats("next_draw_rate"),
@@ -738,9 +740,13 @@ def _load_tick(
     full = jnp.where(from_dry & ~t.start_loads, t.magazine, capacity(t))
     # The tube of a chambered gun is empty at one round.
     first = t.start_loads & (g["clip"] <= t.chamber) & (g["mags"][:, 0] > 0)
-    round_in = done & loading & (~starting | first)
+    # The round of a dry load shows at the fill event of the start, before the start ends.
+    early_gun = (g["kind"] == START) & (t.start_lead > 0)
+    early = busy & early_gun & ~done & (left <= t.start_lead) & (g["clip"] == 0) & (g["mags"][:, 0] > 0)
+    in_early = early_gun & (g["clip"] > 0)
+    round_in = early | (done & loading & (~starting | (first & ~in_early)))
     # A gun that loses its rounds in a reload drops them at the end of the start.
-    g = {**g, "clip": jnp.where(done & starting & t.drop_partial, 0, g["clip"])}
+    g = {**g, "clip": jnp.where(done & starting & t.drop_partial & ~in_early, 0, g["clip"])}
     g = _take_magazine(t, g, magazine | (second & ~singles))
     g["kind"] = jnp.where(more_clips, SECOND_CLIP, jnp.where(singles, ROUNDS, g["kind"]))
     clip = g["clip"] + round_in
@@ -763,10 +769,11 @@ def _load_tick(
     }, magazine | second | round_in
 
 
-def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any) -> dict[str, Any]:
+def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any, after: Any = 0.0) -> dict[str, Any]:
     """The state after the reloads that start at the end of a tick, for the agents in `request`. A request needs only
     a spare, as in the game: it may top up a chambered gun, or load a magazine with fewer rounds. It does not work on a
-    gun that holds all it can, or while rounds of a burst are still to fire. A press with no spare starts nothing and
+    gun that holds all it can, or while rounds of a burst are still to fire. One asked while the bipod goes down or
+    comes up starts when that ends, `after` seconds from now. A press with no spare starts nothing and
     holds the fire for `NO_SPARE_SECONDS`, unless the gun holds a round and the trigger is held (`firing`)."""
     has_spare = jnp.where(t.by_round, g["mags"][:, 0] > 0, g["mags"].max(axis=1) > 0)
     press = request & (g["kind"] == NONE) & (g["clip"] < capacity(t)) & (g["queue"] <= 0)
@@ -785,7 +792,7 @@ def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any
     return {
         **g,
         "kind": jnp.where(start, kind, g["kind"]),
-        "reload": jnp.where(start, seconds, g["reload"]),
+        "reload": jnp.where(start, seconds + after, g["reload"]),
         "load_stop": g["load_stop"] & ~start,
         "wait": jnp.where(refused, jnp.maximum(g["wait"], NO_SPARE_SECONDS), g["wait"]),
     }
@@ -809,7 +816,6 @@ def _holster_on_ladder(g: dict[str, Any], draw: Any, up: Any) -> tuple[dict[str,
         "reload": jnp.where(up, 0.0, g["reload"]),
         "load_stop": g["load_stop"] & ~up,
         "changing": g["changing"] & ~up,
-        "queue": jnp.where(up, 0, g["queue"]),
         "swing": jnp.where(up, 0.0, g["swing"]),
     }, holding
 
@@ -828,7 +834,10 @@ def _hands_away(
     f = jnp.float32
     drawing: Any = jnp.bool_(False)
     if hands_free_at is not None:
-        free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)
+        # A gun with rounds of a burst still to fire is not put away (``CanHolster``).
+        free_in = jnp.where(
+            fresh | (g["queue"] > 0), -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK
+        )
         drawn_in = free_in + _draw_time(t, g) - _cock_time(t, g)
         # The cocking goes with that draw: a shot after it must not count the throw again.
         ready_in = drawn_in + jnp.where(drawn_in > _SLACK, _cock_time(t, g), 0.0)
@@ -844,7 +853,8 @@ def _hands_away(
             "swing": jnp.where(away, 0.0, g["swing"]),
         }
     if on_ladder is not None:
-        g, holding = _holster_on_ladder(g, _draw_time(t, g), jnp.asarray(on_ladder) & alive)
+        up = jnp.asarray(on_ladder) & alive & (g["queue"] <= 0)
+        g, holding = _holster_on_ladder(g, _draw_time(t, g), up)
         drawing = drawing | holding
     return g, drawing
 
@@ -882,6 +892,7 @@ def gun_tick(
     bipod_down: Any = None,
     bipod_changed: Any = False,
     aim_held: Any = False,
+    bipod_left: Any = 0.0,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `respawned`: the agent began a new life since the last tick, also when it died in that
@@ -920,7 +931,8 @@ def gun_tick(
 
     `bipod_down` (per agent; None: no bipods): the agent's bipod is deployed, and its reload takes the times for that
     (`GunTables.bipod`). `bipod_changed`: it goes down or comes up in this tick, which stops a reload (static read of
-    ``CINSWeapon::ToggleBipod``).
+    ``CINSWeapon::ToggleBipod``). `bipod_left` (per agent): the seconds from the end of this tick until the bipod is at
+    rest; a reload asked for before that starts then.
 
     `aim_held` (per agent): the order holds the aim button. A new press ends a round-by-round load after the round under
     way, as a press of the trigger does.
@@ -1025,7 +1037,8 @@ def gun_tick(
         "changing": g["changing"] & (shots == 0) & (wait > _SLACK),
         **burst_state,
     }
-    return _start_reloads(t, g, reload_request & alive & live & ~drawing, firing=aiming)
+    after = jnp.maximum(jnp.asarray(bipod_left, jnp.float32), 0.0)
+    return _start_reloads(t, g, reload_request & alive & live & ~drawing, firing=aiming, after=after)
 
 
 # The `NOISE_PHASES` of each kind of reload: none, tactical, empty, rounds, top up, the two starts, the end and the
