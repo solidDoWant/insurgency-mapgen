@@ -1859,7 +1859,8 @@ class JaxExplosives(ExplosiveSettings):
             drift = jnp.where(again[:, None], 0.0, velocity[thrower] * air[:, None] + higher)
             # A round that goes off on contact does so later or earlier with it. A fuse runs on as it was.
             moved = jnp.round((air - land_air) / TICK).astype(blast_tick.dtype)
-            blast_tick = jnp.where(self._from_pin[kinds], blast_tick, jnp.maximum(blast_tick + moved, tick + 1))
+            later_blast = jnp.maximum(blast_tick + moved, tick + 1)
+            blast_tick = jnp.where((moved != 0) & ~self._from_pin[kinds], later_blast, blast_tick)
             land_air = air.astype(land_air.dtype)
             carried = drift + walked
             chosen = None
