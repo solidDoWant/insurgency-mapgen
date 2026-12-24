@@ -36,6 +36,7 @@
   "tests/sim/test_bullet_hits.py": 47,
   "tests/sim/test_bullet_pierce.py": 34,
   "tests/sim/test_burst_fire.py": 83,
+  "tests/sim/test_cache_damage.py": 91,
   "tests/sim/test_calibrate_emd.py": 82,
   "tests/sim/test_calibrate_memory.py": 23,
   "tests/sim/test_calibrate_stages.py": 32,
