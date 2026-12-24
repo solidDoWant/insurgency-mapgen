@@ -29,7 +29,6 @@ tests/sim/test_ring_encoder.py
 # They run a level-0 curriculum or one of its stages through the trainer, and training is frozen.
 tests/sim/test_curriculum_command.py
 tests/sim/test_curriculum_launcher_mix.py
-tests/sim/test_curriculum_run.py
 tests/sim/test_draw_shares.py
 tests/sim/test_first_exam_marks.py
 tests/sim/test_movementstage.py
@@ -42,8 +41,6 @@ tests/sim/test_sweep_driver.py
 tests/sim/test_level1setupvalue.py
 tests/sim/test_level1run.py
 tests/sim/test_level1league.py
-tests/sim/test_level1pinned_pool.py
-tests/sim/test_level1_play_pool.py
 tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
 
