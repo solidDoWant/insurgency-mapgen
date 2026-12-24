@@ -372,7 +372,7 @@ def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_
     (folder / "config.yaml").write_text(CONFIG + "region_files: regions\n", encoding="utf-8")
     seen: list[str] = []
 
-    def loading(path: Path, names: Any = None) -> dict[str, Any]:
+    def loading(path: Path, names: Any = None, **_: Any) -> dict[str, Any]:
         setuptiming.record("hull_links_build", 4.0, "yard_coop")
         seen.append((folder / "timing.jsonl").read_text(encoding="utf-8"))
         setuptiming.record("hull_links_build", 5.0, "court_coop")

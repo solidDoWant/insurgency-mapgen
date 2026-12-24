@@ -309,9 +309,9 @@ def test_elo_ratings_play_a_different_region_and_goal_pair_each_game(
     groups: list[int] = []
     real = level1exam.group_inputs
 
-    def spy(regions: Any, config: Any, group: int, seed: int) -> Any:
+    def spy(regions: Any, config: Any, group: int, seed: int, *more: Any, **named: Any) -> Any:
         groups.append(group)
-        return real(regions, config, group, seed)
+        return real(regions, config, group, seed, *more, **named)
 
     monkeypatch.setattr(level1exam, "group_inputs", spy)
     _elo(1)
