@@ -240,10 +240,15 @@ def test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_th
     detonate = float(VALUES[f"grenade_death.{weapon}.detonate"])
     from_pin = float(VALUES[f"grenade_death.{weapon}.from_pin"])
     assert VALUES[f"grenade_death.{weapon}.dropped"] == "yes"
-    pressed = 45
-    # The defender's frag kills the attacker, who pressed a throw at the defender's area and has not released it yet.
-    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), ExplosiveCommand(0, pressed, 0, kind, 10)]
+    # The check's holder and ours are attackers. The frag that kills ours is a defender's, of the bot team, which
+    # pulls its pin faster: the holder presses as long before that blast as the game's holder held its grenade.
+    killer = ExplosiveCommand(0, 1, 1, "frag", 1)
     counts = [{kind: 1}, {"frag": 1}]
+    never = ExplosiveCommand(0, 1000, 0, kind, 10)
+    killed = _timed_run([killer, never], counts, defender=10)[0][0]
+    pressed = killed - round((from_pin - detonate) / TICK)
+    # The attacker presses a throw at the defender's area and has not released it when it dies.
+    commands = [killer, ExplosiveCommand(0, pressed, 0, kind, 10)]
     gone, alive, state, _ = _timed_run(commands, counts, defender=10)
     assert alive[gone[0] - 1][0] is False
     dropped = int(np.asarray(state["drop_tick"])[0, 1])
