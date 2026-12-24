@@ -162,7 +162,7 @@ def plans(groups: list[list[str]], runs: list[dict[str, Stage]], ci: str) -> dic
     found = {}
     for number, files in enumerate(groups, 1):
         name = "sim" if number == 1 else f"sim-{number}"
-        peak = max(bound.get(f, usual) for f in files)
+        peak = max((bound.get(f, usual) for f in files), default=usual)  # a group can be empty
         if workers(ci, name) > 1:
             peak = max(peak, own.get(name, 0))
         found[name] = math.ceil(peak / ROUND_MIB) * ROUND_MIB
