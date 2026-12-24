@@ -40,7 +40,7 @@
     "weapon_m84": {
       "release": [1.796, 1.468],
       "pulls": ["bake", "low"],
-      "fuse_start": 1.375
+      "fuse_start": 1.437
     },
     "weapon_molotov": {
       "release": [2.125, 2.125],
