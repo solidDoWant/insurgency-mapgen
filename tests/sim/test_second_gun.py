@@ -160,7 +160,7 @@ def test_a_respawn_gives_the_primary_in_hand_and_a_full_secondary() -> None:
     batch.state["respawns"][0, 0] += 1
     state = _run(batch, 1, switch_at=-1)[0]
     assert state["kit"][0] == 0
-    assert state["list_kit"][0].tolist() == [0, 2, -1]
+    assert state["list_kit"][0].tolist() == [0, 2, -1, -1]  # no third gun, and this duel gives no knife
     assert state["list_clip"][0, 1] == 10
 
 
