@@ -549,7 +549,7 @@ class MemoryGate(unittest.TestCase):
 [ {docker_status} -eq 0 ] || exit {docker_status}
 if [ "$1" = run ]; then
     while [ "$1" != -c ]; do shift; done
-    exec sh -c "$2" "$3" "$4" "$5" "{self.dir}/tree" "{self.dir}/proc-cgroup"
+    PATH= exec /bin/sh -c "$2" "$3" "$4" "$5" "{self.dir}/tree" "{self.dir}/proc-cgroup"
 fi
 '''
         )

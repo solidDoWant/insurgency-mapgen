@@ -10,6 +10,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 from tests.ci import quick_plan as qp
+from tests.ci import select_tests as st
 from tests.ci import sim_due as sd
 from tests.ci import sim_groups as sg
 
@@ -160,6 +161,11 @@ def test_a_stage_is_due_when_it_was_changed_is_red_or_has_no_result_of_the_last_
     assert sd.choose(old, {}, PLANS) == ["perf", "sim-7", "sim-6"]  # never played, then the longest ago
 
 
+def test_a_stage_is_due_at_half_a_day_so_that_no_result_gets_a_day_old() -> None:
+    history = _history(_run(11, sim_5="success"), _run(13, sim_6="success"), _run(1, sim_7="success", perf="success"))
+    assert sd.choose(history, {"sim-7": 1}, PLANS) == ["sim-6", "sim-7"]
+
+
 def test_stages_without_a_result_come_before_changed_and_red_ones_and_a_long_run_goes_on() -> None:
     names = [f"sim-{n}" for n in range(5, 75)]
     plans = dict.fromkeys(names, (2000, 600.0))  # three fit side by side
@@ -226,7 +232,8 @@ def test_every_push_run_keeps_the_quick_stages() -> None:
     names = set(sd.stages())
     quick = {"sim"} | {f"sim-{n}" for n in range(2, sg.QUICK_GROUPS + 1)}
     assert not names & {*quick, "lint", "unit", "solve", "docs", "scripts"}
-    assert names | quick >= {f"sim-{n}" for n in range(2, sg.GROUPS + 1)} | {"sim-slow", "sim-pipeline", "perf"}
+    empty = set(st.empty_stages())  # groups that wait for new files
+    assert names | quick | empty >= {f"sim-{n}" for n in range(2, sg.GROUPS + 1)} | {"sim-slow", "sim-pipeline", "perf"}
     assert set(qp.daily_stages(sorted(names))) == names
 
 

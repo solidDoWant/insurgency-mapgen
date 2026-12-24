@@ -5,7 +5,7 @@
 Every push to master starts a quick run (.tekton/push.yaml: `lint`, `unit`, the simulator groups of
 tests/ci/quick_tests.txt) and a daily run (.tekton/push-daily.yaml: the other simulator groups, the slow and pipeline
 groups, `perf`). The daily stages take hours, so a daily run plays the ones that are due: a change touched it, its last
-result is a failure, or it has no result in the last MAX_AGE_S. They start in the order of the list. When a newer push
+result is a failure, or it has no result in the last DUE_AGE_S. They start in the order of the list. When a newer push
 waits, the run starts no more stages after a while (scripts/ci/memory-gate.sh) and the next one goes on, so the stages
 without a result come first, the never played and longest ones before the others: every change touches nearly every
 stage, and with touched and failed ones first the end of the list is never reached. Without a newer push the run goes on
@@ -50,7 +50,11 @@ SWITCH = "SIM_STAGES_PERIODIC"
 REASON = "not tested in this run: each daily run tests the stages that are due"
 API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
 MUST_FILE = "tests/ci/must_tests.txt"
+# No stage's result is to be older than this.
 MAX_AGE_S = 24 * 3600
+# A stage is due at half of that: a round of all stages takes many daily runs (14 to 20 hours of them on 2026-12-24),
+# so one that waits until its result is a day old is played hours later than that.
+DUE_AGE_S = MAX_AGE_S // 2
 # What the run tools write in the report of a stage that they stop before the run's time limit (a stage that passes its
 # own hang guard says something else).
 RUN_LIMIT = "stopped after its limit: the run's time limit"
@@ -266,7 +270,7 @@ def choose(history: History, touch: Mapping[str, int], plans: Mapping[str, tuple
     changed = sorted(touch, key=lambda n: (-touch[n], n))
     red = [n for n in plans if n in history.last and not history.last[n].passed and n not in touch]
     red.sort(key=lambda n: -history.last[n].age)
-    old = [n for n in plans if n not in history.last or history.last[n].age > MAX_AGE_S]
+    old = [n for n in plans if n not in history.last or history.last[n].age > DUE_AGE_S]
     # Never played first, the longest of those at the front: a long one must not wait until a run has no time left.
     old.sort(key=lambda n: (1, -history.last[n].age) if n in history.last else (0, -plans[n][1]))
     part: dict[str, tuple[int, float]] = {}
@@ -292,9 +296,9 @@ def main() -> None:
         history = read_history(commits, files_now(names), now)
         touch = recently_touched(history, names, head, changed_files)
         part = choose(history, touch, quick_plan.daily_stages(names))
-        due = sum(n not in history.last or history.last[n].age > MAX_AGE_S for n in names)
+        due = sum(n not in history.last or history.last[n].age > DUE_AGE_S for n in names)
         red = sum(not r.passed for r in history.last.values())
-        why = f"{due} of {len(names)} have no result of the last day, {red} are red, a change touched {len(touch)}"
+        why = f"{due} of {len(names)} have no result of the last 12 hours, {red} are red, a change touched {len(touch)}"
     except Exception as e:
         known = False
         why = f"no part, because their results are unknown: {type(e).__name__}: {e}"

@@ -11,6 +11,11 @@ A stage that runs several files can also reach the release limit of tests/confte
 compiled loops of earlier files until it passes 1.5 GiB) plus the next test's own growth, so it plans at
 least `SEVERAL_FILES_MIB`.
 
+A file with no entry is unmeasured, and no peak is guessed for it: a pull request stage that runs one plans its row
+in `pull_request_mib` of scripts/ci/memory-gate.sh, the careful default (3,161 MiB for the sharded stages). The
+entries of 2026-12-24 also come from master run logs and from the agents' one-file runs (anonymous memory of the
+process tree); a bound taken from a shared stage is only written when it is under that default.
+
 Usage:
   python3 -m tests.ci.file_peaks plan FILE...     print the plan in MiB, or nothing when a file has no peak
   python3 -m tests.ci.file_peaks --record LOG...  replace the peaks of the files these CI logs measured
