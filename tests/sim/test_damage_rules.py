@@ -25,11 +25,12 @@ def test_a_fall_costs_by_the_servers_speeds(monkeypatch: pytest.MonkeyPatch) -> 
     speed, drop = jnp.float32(640.0), jnp.float32(250.0)
     assert float(jumping.fall_damage(speed)) == pytest.approx(50.0)
     of_the_drop = float(jumping.drop_damage(drop))
-    landed = float(viewpunch.landing_pitch(speed))
+    assert jnp.isnan(viewpunch.landing_pitch(jnp.float32(570.0)))
     monkeypatch.setattr(settings, "DAMAGE", replace(GAME, fall_speed_safe=600.0, fall_speed_fatal=800.0))
     assert float(jumping.fall_damage(speed)) == pytest.approx(20.0)
     assert float(jumping.drop_damage(drop)) < of_the_drop
-    assert float(viewpunch.landing_pitch(speed)) != landed
+    # Under the safe speed the whole speed counts for the jolt, just above it only the little that is over.
+    assert float(viewpunch.landing_pitch(jnp.float32(570.0))) == pytest.approx(-viewpunch.LAND_DIP)
     monkeypatch.setattr(settings, "DAMAGE", replace(GAME, fall_damage_threshold=60.0))
     assert float(jumping.fall_damage(speed)) == 0.0
 
