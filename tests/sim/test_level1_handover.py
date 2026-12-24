@@ -36,11 +36,6 @@ CHAIN = [
     {"stage": FIRST, "iterations": 1},
     {"stage": SECOND, "iterations": 3, "learners": 2, "opponents_count": 2, "critic_warmup_iterations": 1},
 ]
-# Every kind of opponent is a pair of programs of its own, and what a stage takes over doesn't depend on it: no game
-# against the scripted benchmark.
-LEAGUE = {"pool_size": 2, "self_play": 0.5, "past": 0.5, "scripted": 0.0}
-
-
 def _write(folder: Path, level1: dict[str, Any]) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "config.yaml"
@@ -50,7 +45,7 @@ def _write(folder: Path, level1: dict[str, Any]) -> Path:
 
 
 def _chain(folder: Path) -> Path:
-    return _write(folder, {**SMALL, **TRAINER, "league": LEAGUE, "player_slots": 2, "stages": CHAIN})
+    return _write(folder, {**SMALL, **TRAINER, "player_slots": 2, "stages": CHAIN})
 
 
 def _layers(path: Path) -> dict[str, list[np.ndarray[Any, Any]]]:
