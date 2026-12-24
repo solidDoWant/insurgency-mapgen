@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -12,11 +13,11 @@ import numpy as np
 import pytest
 
 from mapgen.model.bsp_entities import CheckpointEntity, Volume
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules
+from mapgen.sim.jaxbatch import _SPAWN_STREAM, JaxBatch, JaxCheckpointRules
 from mapgen.sim.jaxplay import ATTACK, DEFEND, spawn_agents
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap, SimZone
-from mapgen.sim.spawnplaces import PLAYER_WIDTH, zone_places
+from mapgen.sim.spawnplaces import PLAYER_WIDTH, TurnList, zone_places
 from mapgen.sim.spawnpoints import (
     FacingZone,
     SpawnPointError,
@@ -91,6 +92,47 @@ def test_the_dead_come_back_at_free_points(batch: JaxBatch) -> None:
     assert len(seen) == 3
 
 
+def _in_turn(row: list[int], listed: int, last: int, steps: list[int], stood_on: set[int]) -> tuple[list[int], int]:
+    """`CTeam::SpawnPlayer`, one list place at a time: the place in `row` that each player takes, and the last one."""
+    open_places, taken = {turn: j for j, turn in enumerate(row) if j not in stood_on}, []
+    for step in steps:
+        last = (last + step) % listed
+        while last not in open_places:
+            last = (last + 1) % listed
+        taken.append(open_places.pop(last))
+    return taken, last
+
+
+def test_the_attackers_take_their_points_in_the_order_of_the_teams_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forty points of a list of 90, which more than one whole number holds, for five players, over the list's end."""
+    rng = np.random.default_rng(4)
+    row = sorted(int(v) for v in rng.choice(90, 40, replace=False))
+    order = TurnList((tuple(row),), 90)
+    rules = object.__new__(JaxCheckpointRules)
+    rules._set_turns(order, np.array([True, False, True, True, True, True]), 40)
+    rules._places = jax.numpy.arange(40)[None, None]
+    comes, players = np.array([True, True, True, False, True, True]), [0, 2, 4, 5]
+    for seed in range(30):
+        stood_on = set(rng.choice(40, 12, replace=False).tolist())
+        last, key = int(rng.integers(90)), jax.random.key(seed)
+        taken = jax.numpy.asarray([j in stood_on for j in range(40)])
+        monkeypatch.setattr(rules, "_open_places", lambda *_, t=taken: (40, jax.numpy.zeros((40, 4)), t))
+        at, _, end = rules._places_in_turn({"last_point": jax.numpy.int32(last)}, 0, jax.numpy.asarray(comes), key)
+        draws = np.asarray(jax.random.uniform(jax.random.fold_in(key, _SPAWN_STREAM), (5, 2)))[[0, 1, 3, 4], 0]
+        wanted, left_at = _in_turn(row, 90, last, [1 + int(d * 3) for d in draws], stood_on)
+        assert np.asarray(at)[players].tolist() == wanted
+        assert int(end) == left_at
+
+
+def test_a_round_starts_with_the_attackers_in_turn() -> None:
+    order = TurnList(((4, 5, 6, 7, 8, 9),), 12)
+    for seed in range(20):
+        taken, last = order.starts(3, np.random.default_rng(seed))
+        steps = [(b - a) % 6 for a, b in itertools.pairwise(taken)]
+        assert all(1 <= step <= 3 for step in steps)
+        assert last == 4 + taken[-1]
+
+
 def _entity(classname: str, team: int, *, name: str | None = None, at: Any = (0.0, 0.0, 0.0), x: Any = None) -> Any:
     """A spawn point at `at`, or a zone over the range `x`, 100 units deep and high."""
     volume = None
@@ -110,8 +152,8 @@ def test_a_point_in_the_zones_of_two_stages_serves_in_both() -> None:
     )
     found = zone_points(entities, {first: 0.0, both: 90.0, second: 180.0})
     assert found == {
-        ("zone_1", ATTACK): ((*first, 0.0), (*both, 90.0)),
-        ("zone_2", ATTACK): ((*both, 90.0), (*second, 180.0)),
+        ("zone_1", ATTACK): ((*first, 0.0, 1), (*both, 90.0, 2)),
+        ("zone_2", ATTACK): ((*both, 90.0, 2), (*second, 180.0, 0)),
         ("zone_2", DEFEND): (),
     }
 

@@ -180,23 +180,30 @@ def test_a_round_starts_when_the_wait_before_it_is_over() -> None:
 
 
 def test_the_guns_are_racked_when_the_wait_before_the_round_is_over() -> None:
-    """The first draw starts at the spawn: `CINSWeapon::DefaultDeploy` does not wait for the end of the freeze."""
+    """The first draw starts at the spawn: `CINSWeapon::DefaultDeploy` does not wait for the end of the freeze. The
+    whole bot team spawns again at that end (17 of 17 round starts in the game), so its first draw starts there."""
 
-    def first_guns(preround: float) -> tuple[Any, Any, Any]:
+    def first_guns(preround: float) -> tuple[Any, Any, Any, Any]:
         settings = replace(CONFIG.settings, preround_time=preround)
         env = Level2Env(_sim(), replace(CONFIG, settings=settings), 5)
         assert env.settings.preround_time == preround
         own = next(own for own in env.batch.hook_state if "gun_wait" in own)
         before = np.array(own["gun_wait"])
         env.tick()
-        return before, np.array(own["gun_racked"]), np.array(env.batch.state["racking"])
+        attacks = np.asarray(env.batch.team) == env.batch.sim_map.attacking_team
+        return before, np.array(own["gun_racked"]), np.array(env.batch.state["racking"]), attacks
 
-    rack, _, waits = first_guns(0.0)
+    rack, _, waits, attacks = first_guns(0.0)
     assert (rack > 2 * TICK).any()
     assert waits.any()
     short = float(rack[rack > 0].min()) / 2
-    np.testing.assert_allclose(first_guns(short)[0], np.maximum(rack - short, 0.0), atol=1e-6)
-    left, racked, waits = first_guns(15.0)
-    assert (left == 0).all()
-    assert racked.all()
-    assert not waits.any()
+    left = first_guns(short)[0]
+    np.testing.assert_allclose(left[:, attacks], np.maximum(rack - short, 0.0)[:, attacks], atol=1e-6)
+    np.testing.assert_array_equal(left[:, ~attacks], rack[:, ~attacks])
+    left, racked, waits, _ = first_guns(15.0)
+    assert (left[:, attacks] == 0).all()
+    assert racked[:, attacks].all()
+    assert not waits[:, attacks].any()
+    assert (left[:, ~attacks] == rack[:, ~attacks]).all()
+    assert (left[:, ~attacks] > 2 * TICK).any()
+    assert waits[:, ~attacks].any()

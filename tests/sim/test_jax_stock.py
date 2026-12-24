@@ -524,7 +524,7 @@ def test_a_third_of_the_idle_slots_send_a_bot_to_guard_a_spawn_point() -> None:
     assert float(idle_draw(jnp.int32(3), jnp.float32(8.0))) == float(idle_draw(jnp.int32(3), jnp.float32(11.9)))
 
 
-def test_most_bots_set_off_as_the_round_begins_because_they_chose_a_place_in_the_freeze_before() -> None:
+def test_a_round_begins_with_new_bots_that_did_not_choose_a_place_in_the_freeze_before() -> None:
     def leave(time: float) -> float:
         found = []
         for seed in range(30):
@@ -533,10 +533,9 @@ def test_most_bots_set_off_as_the_round_begins_because_they_chose_a_place_in_the
             found += [m == GUARD for m in bots.mode]
         return float(np.mean(found))
 
-    # Four slots of 4 s, a third of them each. In the game 68% and 70% on two maps had left their spawn after 3 s.
+    # The whole bot team spawns again as the freeze ends, so only the slot that the round begins in counts.
     slots = float(np.mean([idle_draw(jnp.int32(p), jnp.float32(0.1)) < 0.5 for p in DEFENDERS]))
-    assert leave(0.1) == pytest.approx(slots + (1.0 - slots) * 0.78, abs=0.12)
-    # A bot that comes later begins with the slot it is in.
+    assert leave(0.1) == pytest.approx(slots)
     assert leave(QUIET) == 0.0
 
 

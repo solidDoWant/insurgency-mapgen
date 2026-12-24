@@ -36,6 +36,7 @@ import numpy as np
 
 from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
+from mapgen.sim.spawnplaces import counterattack_spawn
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
@@ -51,26 +52,29 @@ _NEVER: Final = -(10**6)
 
 def spawn_zone_table(batch: JaxBatch) -> tuple[Any, Any]:
     """The spawn zones of the batch's map as device arrays: whether an area is in the zone of a team in a stage
-    (stages x teams x areas), and each agent's row in the team axis (`in_own_spawn_zone` reads both)."""
+    (stages x 2 x teams x areas; the second row of a stage is for its counterattack, in which the defenders have
+    another zone), and each agent's row in the team axis (`in_own_spawn_zone` reads both)."""
     g = batch.geometry
     stages = batch.sim_map.stages
     teams = sorted({int(t) for t in batch.team})
-    zone = np.zeros((max(1, len(stages)), len(teams), len(g.ids)), dtype=bool)
+    zone = np.zeros((max(1, len(stages)), 2, len(teams), len(g.ids)), dtype=bool)
     for i, stage in enumerate(stages):
-        for spawn in (stage.attacker_spawn, stage.defender_spawn):
-            if spawn is None or spawn.team not in teams:
-                continue
-            for area in spawn.nav_areas:
-                if area in g.index:
-                    zone[i, teams.index(spawn.team), g.index[area]] = True
+        for k, theirs in enumerate((stage.defender_spawn, counterattack_spawn(stages, i))):
+            for spawn in (stage.attacker_spawn, theirs):
+                if spawn is None or spawn.team not in teams:
+                    continue
+                for area in spawn.nav_areas:
+                    if area in g.index:
+                        zone[i, k, teams.index(spawn.team), g.index[area]] = True
     # Padded areas are in no zone.
     side = jnp.asarray([teams.index(int(t)) for t in batch.team], jnp.int32)
-    return jnp.asarray(batch.padded(zone, False, (2,))), side
+    return jnp.asarray(batch.padded(zone, False, (3,))), side
 
 
 def in_own_spawn_zone(zone: Any, side: Any, core: State) -> Any:
     """Per agent, whether it stands in the spawn zone of its team in the round's stage."""
-    return zone[jnp.clip(core["stage"], 0, zone.shape[0] - 1), side, core["area_index"]]
+    counter = jnp.asarray(core.get("counterattack", False), jnp.int32)
+    return zone[jnp.clip(core["stage"], 0, zone.shape[0] - 1), counter, side, core["area_index"]]
 
 
 def friendly_factor(team: Any, in_spawn: Any, factors: Any, attacker: Any) -> Any:

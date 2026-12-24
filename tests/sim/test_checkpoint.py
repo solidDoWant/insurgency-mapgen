@@ -19,6 +19,7 @@ from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.regions import RegionError, refuse_own_counterattack_chance
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, TrainingWaves, profile
+from mapgen.sim.spawnplaces import counterattack_spawn
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
@@ -337,8 +338,8 @@ def test_the_dead_wait_for_the_end_of_a_counterattack() -> None:
     assert during.alive[0].tolist() == [True, False, True, True]
     after = _taken_with_two_dead(settings, 61.5)
     assert after.alive[0].tolist() == [True] * 4
-    # The wave used the spawns of the captured stage, the attacker those of the next one.
-    assert after.area_ids[0].tolist() == [3, 2, 8, 8]
+    # The defenders' spawns moved on when the counterattack started, the attackers' at its end.
+    assert after.area_ids[0].tolist() == [3, 2, 8, 7]
 
 
 def test_an_attack_team_that_dies_out_as_a_counterattack_ends_loses() -> None:
@@ -446,6 +447,31 @@ def test_a_wave_is_smaller_when_attackers_are_dead_and_never_larger_than_the_dea
     assert alive_after_the_wave(0, 10) == 10
     assert alive_after_the_wave(3, 10) == int(10 * (size["base"] + size["per_share_of_attackers_alive"] / 4)) == 5
     assert alive_after_the_wave(3, 2) == 10
+
+
+def test_a_wave_of_a_team_of_two_brings_back_one_with_most_attackers_dead() -> None:
+    # Two defenders and one of eight attackers: 1.04 of them. One defender: 0.52, which the game rounds down to 0.
+    rules = _play(_map(), _agents(8, 2), _counter(), limit=1.0)[1]
+    assert int(rules._wave_size(1, 1)) == 1
+    assert int(rules._wave_size(1, 2)) == 1
+
+
+def test_the_waves_of_a_counterattack_come_from_the_next_spawns_and_on_the_last_point_from_two_stages_before() -> None:
+    def stages(count: int) -> list[SimStage]:
+        return [_stage(i, "capture_zone", 3, 1, i + 1) for i in range(count)]
+
+    def areas(count: int) -> list[int]:
+        zones = [counterattack_spawn(stages(count), i) for i in range(count)]
+        return [zone.nav_areas[0] - 1 for zone in zones if zone is not None]
+
+    assert areas(5) == [1, 2, 3, 4, 2]
+    assert areas(4) == [1, 2, 3, 1]
+    assert areas(3) == [1, 2, 0]
+    # A stage without a zone of the defenders leaves the one before it on.
+    bare = stages(5)
+    bare[2] = replace(bare[2], defender_spawn=None)
+    zones = [counterattack_spawn(bare, i) for i in (1, 4)]
+    assert [zone.nav_areas[0] - 1 for zone in zones if zone is not None] == [1, 1]
 
 
 def test_dead_attackers_come_back_at_the_start_of_the_last_counterattack() -> None:
