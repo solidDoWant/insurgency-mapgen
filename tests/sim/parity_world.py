@@ -1977,6 +1977,7 @@ def _obscured_batch(batch: Any, kind: str) -> float:
         batch.fire_sight = tuple(jnp.asarray(t) for t in table)
         extra["fire_start"] = np.zeros((rounds, 1), np.int32)
         extra["fire_kind"] = np.zeros((rounds, 1), np.int32)
+        extra["fire_row"] = np.full((rounds, 1), -1, np.int32)  # no item of its own: the values of the kind
         extra["fire_center"] = np.broadcast_to(np.asarray(FIRE_CENTRE, np.float32), (rounds, 1, 3)).copy()
         extra["flame_until"] = np.zeros((rounds, agents, 1), np.int32)
     elif kind == "darkness":
