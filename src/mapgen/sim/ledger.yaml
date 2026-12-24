@@ -1199,7 +1199,7 @@ rows:
     rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst. The wait replaces the cycle after the last round. While rounds are still to fire, the gun cannot be put away or reloaded."
     source: engine
     value: "A bot that keeps firing starts the next burst when the delay ends (measured with a puppet under a standing fire order: the m16a4 starts a burst 15 ticks after the last round of the one before). 2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Measured: the rounds and their interval (m16a4 and mp5: 3 rounds, 5 ticks apart), and the delay of the m16a4 (15 ticks for 0.22 s). Levels 1 and 2 fire bursts through level 0. Burst against single-shot impact spread is not measured. That the gun is neither put away nor reloaded, and that the player cannot sprint, is a static read (`CINSWeaponBallistic::CanHolster`, `CanReload`, `AllowPlayerSprint`). Not played: the sprint block, and a throw or a ladder still ends a burst."
-    implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.jaxguns.switch_guns, mapgen.sim.jaxguns._start_reloads]
+    implemented_at: [mapgen.sim.jaxguns._burst_trigger]
     engine_check: tests/sim/test_fire_interval.py::test_a_burst_has_the_rounds_and_the_interval_that_the_engine_gives
     parity_case: burst_fire
     used_by: [level0, level1, level2]
