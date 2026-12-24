@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from tests.ci import quick_plan as qp, select_tests as st
+from tests.ci import quick_plan as qp
+from tests.ci import select_tests as st
 from tests.ci import sim_due as sd
 from tests.ci import sim_groups as sg
 
