@@ -857,9 +857,8 @@ def _charge_seen(level: str) -> np.ndarray[Any, Any]:
         view = np.array(memory["perceived.view_yaw"])
         view[:, squads.MATE] = np.radians(yaw)
         memory["perceived.view_yaw"] = view
-        charges = env.charges_seen()
-        assert charges is not None
-        seen.append(np.asarray(charges)[:, squads.MATE, squads.THROWER])
+        # The charge is the only thing that lies there.
+        seen.append(np.asarray(env._hear())[:, squads.MATE])
     assert seen[0].all(), "the teammate does not see the charge ahead of it"
     assert not seen[1].any(), "it sees a charge behind it"
     return np.stack(seen).astype(np.float64)
