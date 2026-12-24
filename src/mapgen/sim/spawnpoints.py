@@ -12,7 +12,8 @@ order of the entities in the map.
 
 A map file gives each point to one zone only and holds no angles. So the points are read from the map's entities into a
 file of their own beside the export (`SUFFIX`, written by scripts/sim/export-spawns.py), bound to the map by the digest
-of its BSP. It needs no mesh and no nav, and stays right when the export is built again.
+of its BSP. It needs no mesh and no nav, and stays right when the export is built again. The same file has the block
+zones that each spawn zone switches on (`mapgen.sim.jaxrestricted`).
 """
 
 from __future__ import annotations
@@ -23,9 +24,11 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
-from mapgen.sim.map import SimMap, SimZone, Vec3, source_stamp_path
+import numpy as np
+
+from mapgen.sim.map import SimArea, SimMap, SimZone, Vec3, source_stamp_path
 
 if TYPE_CHECKING:
     from mapgen.model.bsp_entities import CheckpointEntity
@@ -38,6 +41,29 @@ _VERSION: Final = 1
 # The points of each zone, by its name in lower case and its team: x, y, z, the yaw in degrees and the point's place in
 # the list of all of its team's points (without it in a file written before the place was).
 ZonePoints = Mapping[tuple[str, int], tuple[tuple[float, ...], ...]]
+# Units from the ground to the middle of a standing player's body.
+_BODY_MIDDLE: Final = 36.0
+
+
+class BlockVolume(NamedTuple):
+    """A block zone of the map: its name in lower case, its team, and its convex brushes, each with a row
+    (nx, ny, nz, d) for every side; a point is inside where n . p <= d for all of them."""
+
+    name: str
+    team: int
+    brushes: tuple[tuple[tuple[float, ...], ...], ...]
+
+
+# The block zones of each spawn zone, by the zone's name in lower case and its team.
+ZoneBlocks = Mapping[tuple[str, int], tuple[BlockVolume, ...]]
+
+
+class ZoneBlock(NamedTuple):
+    """A block zone with the nav areas in it."""
+
+    name: str
+    team: int
+    areas: tuple[int, ...]
 
 
 class SpawnPointError(ValueError):
@@ -47,11 +73,13 @@ class SpawnPointError(ValueError):
 @dataclass(frozen=True)
 class FacingZone(SimZone):
     """A spawn zone whose points are known with the yaw (degrees) that each one faces. `turns` is the place of each
-    point in the list of its team's `listed` points; empty and 0 where the file does not have it."""
+    point in the list of its team's `listed` points; empty and 0 where the file does not have it. `blocks`: the block
+    zones that go on with it."""
 
     spawn_yaws: tuple[float, ...] = ()
     turns: tuple[int, ...] = ()
     listed: int = 0
+    blocks: tuple[ZoneBlock, ...] = ()
 
 
 def yaws_of(zone: SimZone) -> tuple[float, ...]:
@@ -76,6 +104,32 @@ def zone_points(entities: tuple[CheckpointEntity, ...], yaws: Mapping[Vec3, floa
     }
 
 
+def zone_blocks(entities: tuple[CheckpointEntity, ...]) -> ZoneBlocks:
+    """The block zones that each spawn zone of `entities` names."""
+    blocks = [
+        BlockVolume(e.targetname.lower(), e.team or 0, tuple(tuple(map(tuple, b.tolist())) for b in e.volume.brushes))
+        for e in entities
+        if e.classname == "ins_blockzone" and e.targetname and e.volume is not None
+    ]
+    found: dict[tuple[str, int], tuple[BlockVolume, ...]] = {}
+    for zone in entities:
+        if zone.classname != "ins_spawnzone" or zone.team is None or not zone.targetname:
+            continue
+        named = {value.lower() for key, value in zone.links if key == "blockzone"}
+        key = (zone.targetname.lower(), zone.team)
+        own = [b for b in blocks if b.name in named and b not in found.get(key, ())]
+        if own:
+            found[key] = (*found.get(key, ()), *own)
+    return dict(sorted(found.items()))
+
+
+def blocks_of_bsp(path: Path) -> ZoneBlocks:
+    """The block zones of the compiled map at `path`."""
+    from mapgen.model.bsp_entities import read_bsp_entities  # noqa: PLC0415 - only the export reads the BSP
+
+    return zone_blocks(read_bsp_entities(path).entities)
+
+
 def points_of_bsp(path: Path) -> ZonePoints:
     """The points of each zone of the compiled map at `path`."""
     from mapgen.model.bsp_entities import read_bsp_entities  # noqa: PLC0415 - only the export reads the BSP
@@ -89,7 +143,7 @@ def points_of_bsp(path: Path) -> ZonePoints:
     return zone_points(read_bsp_entities(path).entities, yaws)
 
 
-def write_points(points: ZonePoints, bsp_sha256: str, out: Path) -> None:
+def write_points(points: ZonePoints, bsp_sha256: str, out: Path, blocks: ZoneBlocks | None = None) -> None:
     # The places in the list stand apart, so a reader that does not know them still reads the points.
     rows = [
         {
@@ -100,7 +154,12 @@ def write_points(points: ZonePoints, bsp_sha256: str, out: Path) -> None:
         }
         for (name, team), at in points.items()
     ]
-    out.write_text(json.dumps({"version": _VERSION, "bsp_sha256": bsp_sha256, "zones": rows}) + "\n")
+    held = [
+        {"zone": name, "team": team, "blocks": [b._asdict() for b in found]}
+        for (name, team), found in (blocks or {}).items()
+    ]
+    doc = {"version": _VERSION, "bsp_sha256": bsp_sha256, "zones": rows, "blocks": held}
+    out.write_text(json.dumps(doc) + "\n")
 
 
 def read_points(path: Path, bsp_sha256: str) -> ZonePoints:
@@ -116,8 +175,34 @@ def read_points(path: Path, bsp_sha256: str) -> ZonePoints:
     return zones
 
 
-def with_points(sim: SimMap, points: ZonePoints) -> SimMap:
-    """`sim` with these points in the zones of its stages. A zone that is not in `points` keeps its own."""
+def read_blocks(path: Path) -> ZoneBlocks:
+    """The block zones that the file `path` holds; none in a file written before it had them."""
+    return {
+        (z["zone"], z["team"]): tuple(
+            BlockVolume(b["name"], b["team"], tuple(tuple(map(tuple, brush)) for brush in b["brushes"]))
+            for b in z["blocks"]
+        )
+        for z in json.loads(path.read_text()).get("blocks", ())
+    }
+
+
+def _areas_in(volume: BlockVolume, areas: tuple[SimArea, ...]) -> tuple[int, ...]:
+    """The areas over whose centre the middle of a standing body is in the volume."""
+    at = np.array([a.center for a in areas]).reshape(-1, 3) + np.array([0.0, 0.0, _BODY_MIDDLE])
+    inside = np.zeros(len(areas), bool)
+    for sides in volume.brushes:
+        rows = np.array(sides)
+        inside |= (at @ rows[:, :3].T <= rows[:, 3]).all(axis=1)
+    return tuple(a.id for a, there in zip(areas, inside, strict=True) if there)
+
+
+def with_points(sim: SimMap, points: ZonePoints, blocks: ZoneBlocks | None = None) -> SimMap:
+    """`sim` with these points in the zones of its stages, and the block zones of `blocks`. A zone that is not in
+    `points` keeps its own."""
+    found = {
+        key: tuple(ZoneBlock(b.name, b.team, _areas_in(b, sim.areas)) for b in volumes)
+        for key, volumes in (blocks or {}).items()
+    }
     listed: dict[int, int] = {}
     for (_, team), at in points.items():
         for p in at:
@@ -138,6 +223,7 @@ def with_points(sim: SimMap, points: ZonePoints) -> SimMap:
             spawn_yaws=tuple(p[3] for p in at),
             turns=turns,
             listed=listed.get(zone.team, 0) if turns else 0,
+            blocks=found.get((zone.name.lower(), zone.team), ()),
         )
 
     stages = (
@@ -154,7 +240,7 @@ def with_exported_points(sim: SimMap, folder: Path, name: str) -> SimMap:
         _warn_missing(path)
         return sim
     stamp = json.loads(source_stamp_path(folder / f"{name}.simmap.json").read_text(encoding="utf-8"))
-    return with_points(sim, read_points(path, stamp["bsp_sha256"]))
+    return with_points(sim, read_points(path, stamp["bsp_sha256"]), read_blocks(path))
 
 
 @functools.cache
@@ -168,14 +254,20 @@ def _warn_missing(path: Path) -> None:
 
 __all__ = [
     "SUFFIX",
+    "BlockVolume",
     "FacingZone",
     "SpawnPointError",
+    "ZoneBlock",
+    "ZoneBlocks",
     "ZonePoints",
+    "blocks_of_bsp",
     "points_of_bsp",
+    "read_blocks",
     "read_points",
     "with_exported_points",
     "with_points",
     "write_points",
     "yaws_of",
+    "zone_blocks",
     "zone_points",
 ]

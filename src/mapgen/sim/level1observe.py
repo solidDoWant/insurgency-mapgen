@@ -43,6 +43,7 @@ from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Knowledge, Level1E
 # What the observation reads of the core state beside the keys of the compiled readings.
 CORE_KEYS = (
     *("alive", "positions", "area_index", "health", "respawns", "protected", "suppression", "under_water"),
+    "restricted",
     *("explosive_count", "can_plant", "plant_point", "prone", "round_over", "mode_seen", "sights", "kit_row"),
     *("night_vision_gear", "night_vision_order", "siderail_kind", "siderail_on", "breaking_taken", "stage"),
     *("smoke_center", "smoke_until"),
@@ -293,6 +294,8 @@ def assembled(fixed: Fixed, maps: Maps, live: Live) -> tuple[Observation, dict[s
     if own_flames:
         under = core.get("under_water")
         own_flames["own_air_used"] = level1senses.air_used(under, maps.seats.players)
+        share = core["restricted"] if "restricted" in core else jnp.zeros_like(jnp.asarray(under))
+        own_flames["own_restricted"] = share[:, maps.seats.players]
 
     grenades = {}
     if fixed.hearing is not None:

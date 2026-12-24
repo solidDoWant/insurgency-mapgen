@@ -249,6 +249,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
         parts.append(own(obs.flame_heard_known))
         parts.append(own(jnp.asarray(obs.own_flames, f) / FLAME_SCALE))
         parts.append(own(obs.own_air_used))
+        parts.append(own(obs.own_restricted))
     if obs.enemy_gun is not None:
         # Only with the kit-stats switch on, so the input keeps its width with it off. The stats are already scaled to
         # about -1 to 1. The rows of the bot's own guns come at the end of the input (`network_input`).

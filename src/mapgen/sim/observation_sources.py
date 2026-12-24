@@ -246,6 +246,8 @@ LEVEL1: Final[dict[str, Source]] = {
     # How many flames burn on the learner itself: it feels them.
     "own_flames": OWN,
     "own_air_used": OWN,
+    # The game says so when a player comes into the enemy's spawn area.
+    "own_restricted": OWN,
     # How deaf a blast or a flash has left the learner: its ears ring.
     "own_deaf": OWN,
     # The weapon stat blocks of the gun the bot plays, and of each enemy's gun it saw itself (a teammate's callout

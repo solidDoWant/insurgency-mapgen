@@ -81,6 +81,7 @@ from mapgen.sim.jaxlayered import (
 )
 from mapgen.sim.jaxmotor import SLACK, IntentArrays, scripted_command
 from mapgen.sim.jaxprotection import JaxSpawnProtection
+from mapgen.sim.jaxrestricted import JaxRestrictedArea
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxscripted import (
     AttackTables,
@@ -1327,6 +1328,7 @@ class Level2Env:
                 engage,
                 self.rules,
                 JaxSpawnProtection(self.settings),
+                JaxRestrictedArea(self.settings),
                 self.memory,
             ),
             ends_on_arrival=False,

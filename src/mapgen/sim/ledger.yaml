@@ -1071,6 +1071,42 @@ rows:
     parity_case: spawn_protection
     used_by: [level1, level2]
     owner: "#4256: the engine check"
+  - id: round.restricted_area
+    rule: "A living player in a block zone of the other team's active spawn is told so at once, and after a time there its weapon goes down: it begins no attack until it is out. This holds for both teams."
+    source: engine
+    value: "3 s (`GameSettings.restricted_area_time`), the default of `mp_restricted_area_wpn_time`. Static read of the server library: `CINSBlockZoneBase::StartTouch` and `EndTouch`, `CINSPlayer::SetRestricted`, `PlayerWeaponPostThink`, `CINSWeapon::GetDesiredIdleState` and `CanAttack`, which guns, knives, grenades and charges all ask. A spawn zone switches the block zones that it names on and off with itself. A counterattack before the last objective also switches those of the stage N - 1 - i on and at its end off (N stages, i the one captured: `CINSRules_Checkpoint::CounterWaveStarted` and `CounterWaveFinished`), so the next stage can be without the defenders' one. The zones come from the map's file of spawn points; a file written before it had them gives none. A player is in a zone when the middle of a body over the centre of its nav area is. The weapon comes up again one tick late. A learned bot has the share of the time that is gone as an input. A grenade with the pin out is not put back. Not measured in the game."
+    implemented_at: [mapgen.sim.jaxrestricted.JaxRestrictedArea]
+    engine_check: tests/sim/test_restricted_area.py::test_a_player_fires_for_three_seconds_in_the_enemys_spawn_area
+    parity_case: none
+    used_by: [level2]
+    owner: "#5177"
+  - id: round.after_end
+    rule: "After the end of a round the players stay for some seconds. They cannot move and cannot attack. The simulator ends the round at once."
+    source: not_modelled
+    value: "19 s, the default of `mp_timer_postround`. Static read: `CINSRules::State_Enter_POSTROUND` freezes every player, and `CINSWeapon::GetDesiredIdleState` keeps every weapon down outside the running round. The winner is set before, so nothing in this time changes a result and a bot has nothing to decide."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#5177"
+  - id: round.spawn_frames
+    rule: "At most 6 players appear in one frame of the server. In the simulator all of a wave appear in one tick."
+    source: not_modelled
+    value: "`mp_spawns_per_frame`. A wave of 25 takes 5 frames, less than one tick of 0.1 s."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#5177"
+  - id: round.suicide
+    rule: "A player can kill itself by a console command, at most once in 5 s. No bot of the simulator can."
+    source: not_modelled
+    value: "Static read of `CINSPlayer::CommitSuicide`; the damage is dealt at once. The game's own bots never ask for it. For a learned bot it would be a new action, which waits for a decision of the owner."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#5177"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
     source: not_modelled

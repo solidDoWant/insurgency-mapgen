@@ -81,7 +81,7 @@ from mapgen.sim.mapkeys import SUFFIX as KEYS_SUFFIX
 from mapgen.sim.mapkeys import KeyedMap, read_night_lighting, script_night_lighting, with_night_lighting, write_keys
 from mapgen.sim.record import write_npz
 from mapgen.sim.spawnpoints import SUFFIX as SPAWNS_SUFFIX
-from mapgen.sim.spawnpoints import points_of_bsp, with_exported_points, with_points, write_points
+from mapgen.sim.spawnpoints import blocks_of_bsp, points_of_bsp, with_exported_points, with_points, write_points
 from mapgen.workerpool import worker_pool
 
 # Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
@@ -1026,7 +1026,8 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
         loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, sim_cache_dir())
-    facing = {name: with_points(swept[name], points_of_bsp(_map_file(corpus / name, name, ".bsp"))) for name in loaded}
+    bsps = {name: _map_file(corpus / name, name, ".bsp") for name in loaded}
+    facing = {name: with_points(swept[name], points_of_bsp(bsp), blocks_of_bsp(bsp)) for name, bsp in bsps.items()}
     return {name: RegionSource(facing[name], loaded[name][1]) for name in sorted(loaded)}
 
 
@@ -1141,7 +1142,7 @@ def _export_one(
     stamp_path = source_stamp_path(map_path)
     write_bytes_atomic(stamp_path, dumps(source_stamp(bsp)))
     spawns_path = _map_file(out, name, SPAWNS_SUFFIX)
-    write_points(points_of_bsp(bsp), file_sha256(bsp), spawns_path)
+    write_points(points_of_bsp(bsp), file_sha256(bsp), spawns_path, blocks_of_bsp(bsp))
     keys_path = _map_file(out, name, KEYS_SUFFIX)
     write_keys(sim, keys_path)
     written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path, spawns_path, keys_path]

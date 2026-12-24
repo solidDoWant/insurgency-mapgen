@@ -920,6 +920,10 @@ class Observation(NamedTuple):
     # With `Level1Config.fire_rows` (else None): R x L, how much of its air the learner has used with its eyes under
     # water, 0 (out of it) to 1 (it drowns: `mapgen.sim.drowning`). It sees that it is under water and for how long.
     own_air_used: Any = None
+    # With `Level1Config.fire_rows` (else None): R x L, how long the learner has been in the enemy's spawn area,
+    # as a share of the time until its weapon goes down, 0 (outside) to 1 (`mapgen.sim.jaxrestricted`). The game tells
+    # it.
+    own_restricted: Any = None
     # R x L: no other player can hurt the learner now (`mapgen.sim.jaxprotection`). The screen does not show it, but a
     # player knows the rule. Never true on a region: it has no real spawn zone.
     own_protected: Any = None
@@ -1080,6 +1084,10 @@ class OwnState(NamedTuple):
     # With `Level1Config.fire_rows` (else None): R x L, how much of its air the learner has used with its eyes under
     # water, 0 (out of it) to 1 (it drowns). It sees that it is under water and for how long.
     own_air_used: Any = None
+    # With `Level1Config.fire_rows` (else None): R x L, how long the learner has been in the enemy's spawn area,
+    # as a share of the time until its weapon goes down, 0 (outside) to 1 (`mapgen.sim.jaxrestricted`). The game tells
+    # it.
+    own_restricted: Any = None
     # With `Level1Config.live_grenades` (else None): R x L, how deaf the learner is now, which it notices.
     own_deaf: Any = None
     # With `Level1Config.contract` (else None): the reserved resupply and kit columns of `Observation`.
@@ -1290,6 +1298,7 @@ def observe(knowledge: Knowledge) -> Observation:
         flame_heard_known=seen.flame_heard_known,
         own_flames=own.own_flames,
         own_air_used=own.own_air_used,
+        own_restricted=own.own_restricted,
         own_deaf=own.own_deaf,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
@@ -1716,6 +1725,7 @@ CORE_READS: Final = (
     *("dust", "explosive_count", "flame_until", "health", "kit_row", "light_shows", "lives", "low_light_strength"),
     *("mode_seen", "night_vision_gear", "night_vision_order", "pair_sight", "plant_point", "positions", "prone"),
     *("protected", "reached", "reloading", "respawns", "resupplied", "round_over", "siderail_kind", "siderail_on"),
+    "restricted",
     *("sight_key", "sights", "smoke_center", "smoke_until", "stage", "suppression", "under_water", "view"),
     *("fire_area", "fire_center", "fire_kind", "fire_row", "fire_start", "blind_peak", "blind_from", "blind_ticks"),
     *("eye_offset", "eye_z", *deafness.KEYS),
@@ -2360,6 +2370,8 @@ class Level1Env:
         if own_flames:
             under = as_held(batch.state, "under_water")
             own_flames["own_air_used"] = level1senses.air_used(under, self._recall_seats[team].players)
+            share = as_held(batch.state, "restricted") if "restricted" in batch.state else jnp.zeros_like(under)
+            own_flames["own_restricted"] = share[:, self._recall_seats[team].players]
         return Knowledge(
             own=OwnState(
                 alive=to_device(alive),
