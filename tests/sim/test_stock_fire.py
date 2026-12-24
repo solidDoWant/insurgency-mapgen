@@ -47,11 +47,6 @@ MAGAZINE = 30
 # one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 300 units in the light the
 # bot is inside the tolerance by less than 0.002.
 KNOWN_GAPS = {("dark", 300): 1.41, ("bright", 1000): 1.35, ("bright", 2500): 0.24}
-# (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
-# the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
-# on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
-# place of the point in each server tick, and that made the head at 2,500 units only a little faster (0.167 before).
-KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.238}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -85,6 +80,7 @@ FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
     *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
+    *("primary", "foe", "foe_at", "foe_line", "foe_seen", "chased", "ask_at", "turn_until", "attack_at", "view_since"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
@@ -287,7 +283,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
     # A head that comes from behind has the full speed of the game's: 23.0 degrees a server tick in the same runs.
     if min(LOOKED_AT[light, distance]) < 0:
-        assert fastest / (23.0 * 64 * TICK) == pytest.approx(KNOWN_SLOW_HEADS.get((light, distance), 1.0), rel=0.01)
+        assert fastest / (23.0 * 64 * TICK) == pytest.approx(1.0, rel=0.01)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0

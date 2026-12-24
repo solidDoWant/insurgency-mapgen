@@ -1435,14 +1435,18 @@ def test_a_wall_close_ahead_of_the_eye_is_found_and_one_farther_away_or_behind_i
 
 
 def test_a_bot_keeps_its_head_on_an_enemy_it_lost_for_half_a_second_and_then_lets_go() -> None:
-    # Bot 1 stands at 1,000 units and the attacker at 800, then at 850. The line stays clear.
+    # Bot 1 stands at 1,000 units and the attacker at 800, then at 850 out of its sight. The line is clear for
+    # as long as the attack runs, and closed after that: with a clear line the fight would turn the bot back.
     bots = _Bots(_hold_map(zone=(5,)))
-    assert _looks(bots.call(QUIET, attacker=7, moved=300.0, seen_by=(0,))) is None
-    lost = [bots.call(QUIET + 0.1 * n, attacker=7, moved=350.0, open_line=True) for n in range(1, 41)]
-    looks = [_looks(o) for o in lost]
-    assert looks[:4] == [850.0] * 4
-    # The last look lasts half a second. Nothing turns it back after that, however near the enemy is.
-    assert looks[10:] == [None] * 30
+    bots.begins(QUIET, attacker=7, moved=300.0, seen_by=(0,))
+    # One that it has known for less than a second it would go after at once.
+    last = QUIET + 1.5
+    bots.call(last, attacker=7, moved=300.0, seen_by=(0,))
+    lost = [bots.call(last + 0.1 * n, attacker=7, moved=350.0, open_line=n < 5) for n in range(1, 41)]
+    # Its attack, which lasts half a second more, aims at them. Nothing turns it back after that, however near they are.
+    assert [int(o.aim_agent[0]) for o in lost[:4]] == [ATTACKER] * 4
+    assert [int(o.aim_agent[0]) for o in lost[10:]] == [-1] * 30
+    assert [_looks(o) for o in lost[10:]] == [None] * 30
 
 
 def test_the_fight_turns_the_head_to_an_enemy_out_of_view_and_a_chase_does_not() -> None:
