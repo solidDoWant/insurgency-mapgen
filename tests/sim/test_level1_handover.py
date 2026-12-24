@@ -13,7 +13,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level1handover, level1run, level1trainer
+from mapgen.sim import fingerprint, jaxbatch, level1handover, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.level1cache import cache_round, cache_sites, is_cache_stage
 from mapgen.sim.level1env import Level1Config, Level1Env
@@ -36,6 +36,9 @@ CHAIN = [
     {"stage": FIRST, "iterations": 1},
     {"stage": SECOND, "iterations": 3, "learners": 2, "opponents_count": 2, "critic_warmup_iterations": 1},
 ]
+# Every kind of opponent is a pair of programs of its own, and what a stage takes over doesn't depend on it: no game
+# against the scripted benchmark.
+LEAGUE = {"pool_size": 2, "self_play": 0.5, "past": 0.5, "scripted": 0.0}
 
 
 def _write(folder: Path, level1: dict[str, Any]) -> Path:
@@ -47,7 +50,7 @@ def _write(folder: Path, level1: dict[str, Any]) -> Path:
 
 
 def _chain(folder: Path) -> Path:
-    return _write(folder, {**SMALL, **TRAINER, "player_slots": 2, "stages": CHAIN})
+    return _write(folder, {**SMALL, **TRAINER, "league": LEAGUE, "player_slots": 2, "stages": CHAIN})
 
 
 def _layers(path: Path) -> dict[str, list[np.ndarray[Any, Any]]]:
@@ -66,11 +69,20 @@ def _checkpoint(run: Path, update: int) -> Path:
 
 @pytest.fixture(scope="module")
 def chain(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A finished run of the first two stages."""
+    """A finished run of the first two stages. `kept.json`: the compiled steps in memory as each stage starts."""
     run = tmp_path_factory.mktemp("chains") / "whole"
+    kept: list[int] = []
+    train = level1run._train_level1
+
+    def counted(*args: Any) -> Any:
+        kept.append(len(jaxbatch._steps))
+        return train(*args)
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1run, "shared_sources", _shared())
+        patch.setattr(level1run, "_train_level1", counted)
         assert not level1run.train_level1(run, config=_chain(run)).stopped
+    (run.parent / "kept.json").write_text(json.dumps(kept))
     return run
 
 
@@ -92,6 +104,10 @@ def test_the_second_stage_starts_with_the_policy_of_the_first_and_warms_its_crit
     assert fingerprint.read_sidecar(_checkpoint(second, 3))["stage"] == SECOND  # ty: ignore[not-subscriptable]
     states = json.loads((chain / "stages.json").read_text())["stages"]
     assert states == {FIRST: {"state": "passed"}, SECOND: {"state": "passed"}}
+
+
+def test_a_stage_starts_without_the_programs_of_the_one_before_it(chain: Path) -> None:
+    assert json.loads((chain.parent / "kept.json").read_text())[1:] == [0]
 
 
 def test_a_chain_stopped_in_the_warm_up_goes_on_to_the_bytes_of_an_unbroken_one(

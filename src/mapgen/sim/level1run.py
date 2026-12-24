@@ -51,6 +51,7 @@ from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.hullfield import HullField
+from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0tables import region_hull_field, region_world
 from mapgen.sim.level1env import Level1Config
@@ -80,7 +81,15 @@ from mapgen.sim.perceptionsettings import PERCEPTION_KEYS, read_perception
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.settings import SettingsError
-from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config, read_yaml_mapping
+from mapgen.sim.trainer import (
+    TIMING_NAME,
+    TrainConfig,
+    TrainerError,
+    prepare_run,
+    read_config,
+    read_yaml_mapping,
+    release_compiled_memory,
+)
 
 PID_NAME: Final = "train.pid"
 PEAK_MEMORY_FILE: Final = "peak_memory.json"
@@ -491,6 +500,10 @@ def _train_chain(run_dir: Path, stop: threading.Event | None) -> TrainResult:
             if (folder / level1handover.SUMMARY_FILE).is_file() and i < len(names) - 1:
                 mark(name, "passed", i)
                 continue
+            if result is not None:
+                # The next stage has programs of its own: those of the one before it would only take memory.
+                clear_loop_cache()
+                release_compiled_memory()
             mark(name, "training", i)
             beat.set_phase(name, "training", i)
             folder.mkdir(parents=True, exist_ok=True)
