@@ -201,7 +201,8 @@ def test_a_round_by_round_gun_tops_up_past_the_tube_only_with_a_round_in_the_cha
     gun.holds(size - 2)
     assert gun.reload() != NONE
     assert gun.clip == most
-    assert gun.mags[0] == loose - (most - size + 2)
+    # A gun that loses its rounds in a reload (the cobra) drops them at the end of the start and loads them all anew.
+    assert gun.mags[0] == loose - (most if _gun(weapon).drop_partial else most - size + 2)
     assert gun.reload() == NONE
     gun.g["mags"] = gun.g["mags"].at[0, 0].set(40)
     gun.holds(0)

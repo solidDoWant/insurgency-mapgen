@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple
 
@@ -64,7 +64,7 @@ class Worn(NamedTuple):
 class KitTables(NamedTuple):
     """What `kit_of` reads. G guns of the shop, U upgrades, N fixed items, C shop classes."""
 
-    row_weight: Any  # G x U: an upgrade's digit in the index of its gun's set, over `kit_catalogue.ROW_SLOTS`
+    row_weight: Any  # G x U: an upgrade's digit in the index of its gun's set, over `kit_catalogue.Guns.row_part`
     recoil_weight: Any  # G x U, over `RECOIL_SLOTS`
     optics_weight: Any  # G x U, over `OPTICS_SLOTS`
     row_at: Any  # G: where the gun's sets begin in `rows`
@@ -266,18 +266,29 @@ def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None
 
 
 class _Sets:
-    """The sets of one gun over some upgrade slots as a mixed radix: a digit for each slot, 0 for no upgrade."""
+    """The sets of one gun over some upgrade slots as a mixed radix: a digit for each slot, 0 for no upgrade. An upgrade
+    of `alike` has no digit of its own: it counts as what stands for it (`kit_catalogue.Guns.alike`)."""
 
-    def __init__(self, guns: kit_catalogue.Guns, g: int, slots: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        guns: kit_catalogue.Guns,
+        g: int,
+        slots: tuple[str, ...],
+        alike: Mapping[int, tuple[int, ...]] | None = None,
+    ) -> None:
+        alike = alike or {}
         self.weight = np.zeros(len(guns.shop.upgrades), np.int32)
         usable = sorted({u for c in guns.candidates[g] for u in c})
         self.size = 1
         for slot in slots:
-            of_slot = [u for u in usable if guns.slot[u] == slot]
+            of_slot = [u for u in usable if guns.slot[u] == slot and alike.get(u, (u,)) == (u,)]
             for digit, u in enumerate(of_slot, start=1):
                 self.weight[u] = digit * self.size
             self.size *= len(of_slot) + 1
-        self.legal = [(int(self.weight[list(s)].sum()), s) for s in guns.sets(g, slots)]
+        for u, stands in alike.items():
+            self.weight[u] = self.weight[list(stands)].sum()
+        # One set for each code.
+        self.legal = list({int(self.weight[list(s)].sum()): s for s in guns.sets(g, slots)}.items())
 
 
 def _gun_tables(
@@ -305,8 +316,9 @@ def _gun_tables(
     gun_slot = np.zeros(len(guns.names), np.int32)
     for g, name in enumerate(guns.names):
         sets = [
-            _Sets(guns, g, slots)
-            for slots in (kit_catalogue.ROW_SLOTS, kit_catalogue.RECOIL_SLOTS, kit_catalogue.OPTICS_SLOTS)
+            _Sets(guns, g, kit_catalogue.ROW_SLOTS, guns.alike(g)),
+            _Sets(guns, g, kit_catalogue.RECOIL_SLOTS),
+            _Sets(guns, g, kit_catalogue.OPTICS_SLOTS),
         ]
         for k, s in enumerate(sets):
             weights[k, g], begins[k, g] = s.weight, ends[k]
@@ -319,7 +331,7 @@ def _gun_tables(
         of_set = np.zeros((sets[0].size, len(extras)), np.int32)
         stats = np.zeros((sets[0].size, len(weapon_stats.LAYOUT)), np.float32)
         for code, s in sets[0].legal:
-            part = guns.part(s, kit_catalogue.ROW_SLOTS)
+            part = guns.row_part(g, s)
             of_set[code] = [offset + catalogue.at[name, part, extra] for extra in extras]
             stats[code] = weapon_stats.vector(pool.stats, name, part)
         vector_at[g] = sum(len(v) for v in vectors)
@@ -451,7 +463,7 @@ def cart_of(items: Items, klass: Any, budget: Any, choices: Any) -> Cart:
 
 
 def _block(t: KitTables, host: Any, second: Any, has_second: Any) -> Any:
-    """`weapon_stats.kit_block` without an underbarrel."""
+    """`weapon_stats.kit_block` without an underbarrel weapon."""
     one = jnp.ones(1, jnp.float32)
     none = jnp.where(has_second, -1.0, 1.0).astype(jnp.float32)[None]
     return jnp.concatenate([one, host, one, jnp.zeros_like(host), none, jnp.where(has_second, second, 0.0)])

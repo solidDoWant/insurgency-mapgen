@@ -166,7 +166,8 @@ def test_a_chosen_kit_is_worn_from_the_start_then_after_a_death_and_at_a_resuppl
 
 
 def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
-    """A gun of the class of `_names` with a foregrip and an optic that change its recoil and its zoom. Of those, one
+    """A gun of the class of `_names` with a foregrip and an optic that change its recoil and its zoom, and nothing that
+    it plays. Of those, one
     whose upgrades weigh something, where there is one: the theater gives most of them no weight."""
     shop = env.shop
     assert shop is not None
@@ -187,6 +188,10 @@ def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
             may = np.asarray(shop.items.upgrade_legal[klass])
             if len(fitted) != 2 or not all(may[shop.upgrades.index(u)] for u in fitted):
                 continue
+            if kit_table._played(shop.pool, DrawnGun(name, fitted), 0) != kit_table._played(
+                shop.pool, DrawnGun(name), 0
+            ):
+                continue  # a foregrip with a reload sequence of its own on this gun
             vector = weapon_stats.vector(doc, name, fitted)
             if (vector[recoil] != bare[recoil]).any() and vector[zoom] != bare[zoom]:
                 found.append((name, (fitted[0], fitted[1])))
@@ -196,8 +201,8 @@ def _fitted_gun(env: Level2Env) -> tuple[str, tuple[str, str]]:
 
 
 def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> None:
-    """A catalogue row has no underbarrel and no optics. Scripted bots read neither: between the same gun with and
-    without them only the weight can differ, which comes from the kit of the bot."""
+    """A catalogue row has no optics, and no underbarrel that changes nothing the gun plays. Scripted bots read neither:
+    between the same gun with and without them only the weight can differ, which comes from the kit of the bot."""
     env = _env(replace(CONFIG, kit_budget=1000))
     shop = env.shop
     assert shop is not None

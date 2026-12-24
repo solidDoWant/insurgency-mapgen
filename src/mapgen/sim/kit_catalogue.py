@@ -3,7 +3,12 @@
 A gun is a weapon, a set of upgrades and the extra magazines of the worn vest. The sets are too many for a row each, so
 they are split by upgrade slot: the played gun (`kit_table._played`) depends on the slots of `ROW_SLOTS` only, and the
 stat vector (`weapon_stats.vector`) is that of the row with the columns of the recoil (`RECOIL_SLOTS`) and of the optics
-(`OPTICS_SLOTS`) laid over it. `differences` proves both for a set, by bytes. No number of supply points limits the
+(`OPTICS_SLOTS`) laid over it. `differences` proves both for a set, by bytes.
+
+An underbarrel changes the played gun only through the reload and cocking sequences that the gun's model has for it
+(its activity suffix) and through its bipod, and most change nothing. A row has a digit for each underbarrel of a gun
+only as far as they play differently: `Guns.row_part` puts one of them for all that play alike, and none for those that
+play as the bare gun. No number of supply points limits the
 sets: the points are a setting.
 
 Building takes minutes, so `live` keeps the catalogue in the simulator's cache directory
@@ -38,7 +43,9 @@ from mapgen.sim.kit_items import Shop
 from mapgen.sim.kits import with_extra
 from mapgen.sim.map import sim_cache_dir
 
-ROW_SLOTS: Final = ("aesthetic", "stock", "barrel", "magazine", "ammo", "siderail")
+ROW_SLOTS: Final = ("aesthetic", "stock", "barrel", "underbarrel", "magazine", "ammo", "siderail")
+# The slot of `ROW_SLOTS` whose upgrades that play alike share their rows.
+SHARED_SLOT: Final = "underbarrel"
 RECOIL_SLOTS: Final = ("aesthetic", "stock", "barrel", "underbarrel")
 OPTICS_SLOTS: Final = ("optics",)
 
@@ -73,6 +80,7 @@ class Guns:
             self.names.append(shop.names[int(item)])
             by_class = {tuple(np.nonzero(fits[g] & may[c])[0].tolist()) for c in np.nonzero(legal[:, item])[0]}
             self.candidates.append(sorted(by_class))
+        self._alike: dict[int, dict[int, tuple[int, ...]]] = {}
 
     def sets(self, g: int, slots: Sequence[str] | None = None) -> list[tuple[int, ...]]:
         """The legal upgrade sets of gun `g`, or their parts in `slots`: each pair of upgrades of a legal set fits
@@ -82,6 +90,27 @@ class Guns:
             kept = [u for u in cands if slots is None or self.slot[u] in slots]
             out.update(_independent(kept, self.clash))
         return sorted(out)
+
+    def alike(self, g: int) -> dict[int, tuple[int, ...]]:
+        """For each upgrade of `SHARED_SLOT` that gun `g` may get: what stands for it in a row, an upgrade that gives
+        the same played gun with every magazine, or nothing when the gun without one is that gun."""
+        if g not in self._alike:
+            usable = sorted({u for c in self.candidates[g] for u in c})
+            magazines = [(), *((u,) for u in usable if self.slot[u] == "magazine")]
+
+            def plays(shared: tuple[int, ...]) -> tuple[str, ...]:
+                fitted = (self.part((*m, *shared), ROW_SLOTS) for m in magazines)
+                return tuple(repr(kit_table._played(self.pool, DrawnGun(self.names[g], f), 0)) for f in fitted)
+
+            first: dict[tuple[str, ...], tuple[int, ...]] = {plays(()): ()}
+            self._alike[g] = {u: first.setdefault(plays((u,)), (u,)) for u in usable if self.slot[u] == SHARED_SLOT}
+        return self._alike[g]
+
+    def row_part(self, g: int, upgrades: Sequence[int]) -> tuple[str, ...]:
+        """The part of a set of gun `g` that names its row: the upgrades in `ROW_SLOTS`, those of `SHARED_SLOT` by what
+        stands for them."""
+        alike = self.alike(g)
+        return self.part([v for u in upgrades for v in alike.get(u, (u,))], ROW_SLOTS)
 
     def part(self, upgrades: Sequence[int], slots: Sequence[str]) -> tuple[str, ...]:
         return tuple(self.shop.upgrades[u] for u in sorted(upgrades) if self.slot[u] in slots)
@@ -98,7 +127,7 @@ class Guns:
 @dataclass(frozen=True)
 class Catalogue:
     """``rows`` holds each different played gun once, with its ammunition and the names of one set that gives it.
-    ``at[(gun, part, extra)]`` is the row of a set, by its part in `ROW_SLOTS`."""
+    ``at[(gun, part, extra)]`` is the row of a set, by its `Guns.row_part`."""
 
     theater: str
     rows: tuple[tuple[Gun, str, DrawnGun], ...]
@@ -112,8 +141,7 @@ def build(shop: Shop) -> Catalogue:
     at: dict[tuple[str, tuple[str, ...], int], int] = {}
     for g, name in enumerate(guns.names):
         extras = guns.extras(g)
-        for s in guns.sets(g, ROW_SLOTS):
-            part = guns.part(s, ROW_SLOTS)
+        for part in dict.fromkeys(guns.row_part(g, s) for s in guns.sets(g, ROW_SLOTS)):
             played, ammo = kit_table._played(pool, DrawnGun(name, part), 0)
             for extra in extras:
                 gun = with_extra(played, extra)
@@ -224,7 +252,8 @@ class Proof:
         """What of set `s` of gun `g` its parts don't give; empty when it splits."""
         guns, name = self.guns, self.guns.names[g]
         every = tuple(guns.shop.upgrades[u] for u in s)
-        row, recoil, optics = (guns.part(s, slots) for slots in (ROW_SLOTS, RECOIL_SLOTS, OPTICS_SLOTS))
+        row = guns.row_part(g, s)
+        recoil, optics = (guns.part(s, slots) for slots in (RECOIL_SLOTS, OPTICS_SLOTS))
         out = ["order"] if self.order_matters(name, every) else []
         if (name, row) not in self._played:
             self._played[name, row] = self.played(name, row)
