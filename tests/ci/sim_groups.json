@@ -154,6 +154,7 @@
   "tests/sim/test_gun_after_ladder.py": 70,
   "tests/sim/test_gun_in_hand.py": 25,
   "tests/sim/test_gun_list.py": 48,
+  "tests/sim/test_gun_sounds.py": 89,
   "tests/sim/test_gun_states.py": 84,
   "tests/sim/test_gun_waits_after_throw.py": 20,
   "tests/sim/test_habits.py": 73,

@@ -35,7 +35,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 88
+GROUPS = 92
 # `sim` to `sim-5`: the groups that every push to master runs. Three stages fit the pod at once, so with `unit` these
 # play in two rounds of about the same length.
 QUICK_GROUPS = 5
