@@ -10117,7 +10117,8 @@
         "recoil/recoilmovefracbyweight/640": 1.4,
         "recoil/recoilpronefracbyweight/0": 0.4,
         "recoil/recoilstandfracbyweight/0": 1.0,
-        "rounds_per_minute": 380.0
+        "rounds_per_minute": 380.0,
+        "trigger_delay": 0.04
       }
     },
     "weapon_colt9mm": {

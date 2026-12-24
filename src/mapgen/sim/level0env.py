@@ -4009,6 +4009,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             burst=burst,
             semi=semi,
             next_gun=switching,
+            aim_held=False if applied.sights is None else applied.sights,
             count_error=state.habits["ammo_error"],
             on_ladder=_on_ladder(state, LEARNER),
             **_bipod_of_gun(before, learner),

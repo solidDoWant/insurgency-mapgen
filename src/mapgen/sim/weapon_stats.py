@@ -152,6 +152,8 @@ _WEAPON_KEYS: Final = (
     "rounds_per_minute",
     # The time from a bolt or pump gun's shot to its cocking step.
     "fire_cycle",
+    # The seconds from a press of the trigger to the shot.
+    "trigger_delay",
     "bursts",
     "burst_delay",
     "closed_bolt",

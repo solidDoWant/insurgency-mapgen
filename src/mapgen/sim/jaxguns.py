@@ -162,6 +162,8 @@ class GunTables(NamedTuple):
     drop_partial: Any
     burst_rounds: Any  # rounds of a burst; 0 without a burst mode
     burst_delay: Any
+    trigger_delay: Any  # from a press of the trigger until the round leaves; 0 for all but a gun with such a delay
+    cocking: Any  # what an uncocked bolt or pump gun takes after its draw; 0 without the step
     start_mode: Any  # the fire mode the gun starts in (`mapgen.sim.guns.Gun.start_mode`)
     mode_change: Any  # the seconds a change of the fire mode takes
     no_interrupt: Any  # a fire press does not stop a round-by-round load
@@ -237,6 +239,8 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
         burst_delay=floats("played_burst_delay"),
+        trigger_delay=floats("played_trigger_delay"),
+        cocking=floats("cocking"),
         start_mode=jnp.asarray([g.start_mode for g in guns], jnp.int32),
         mode_change=floats("played_mode_change"),
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
@@ -363,6 +367,8 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "changing": np.zeros((rounds, count), bool),
         "swing": np.zeros((rounds, count), np.float32),
         "redraw": np.zeros((rounds, count), np.float32),
+        "uncocked": np.zeros((rounds, count), bool),
+        "aim_held": np.zeros((rounds, count), bool),
     }
 
 
@@ -392,8 +398,8 @@ def gun_list(catalogue: GunTables, rows: Any) -> dict[str, Any]:
     a kit with no primary starts with its first secondary in hand.
 
     ``list_kit`` holds the row of each gun, also of the one in hand. The other ``list_`` fields are the ammunition of
-    the guns that are put away; those of the gun in hand are ``clip``, ``mags``, ``estimate``, ``racked`` and
-    ``fire_mode``, and its place is ``hand``."""
+    the guns that are put away; those of the gun in hand are ``clip``, ``mags``, ``estimate``, ``racked``,
+    ``fire_mode`` and ``uncocked``, and its place is ``hand``."""
     rows = jnp.asarray(rows, jnp.int32)
     t = agent_tables(catalogue, jnp.maximum(rows, 0))
     return {
@@ -403,6 +409,7 @@ def gun_list(catalogue: GunTables, rows: Any) -> dict[str, Any]:
         "list_estimate": t.start_rounds.astype(jnp.float32),
         "list_racked": jnp.zeros(rows.shape, bool),
         "list_fire_mode": t.start_mode,
+        "list_uncocked": jnp.zeros(rows.shape, bool),
         "hand": jnp.argmax(rows >= 0, axis=-1).astype(jnp.int32),
     }
 
@@ -458,7 +465,7 @@ def _put(values: Any, place: Any, new: Any, who: Any) -> Any:
     return jax.vmap(lambda row, k, v, on: row.at[k].set(jnp.where(on, v, row[k])))(values, place, new, who)
 
 
-STOWED: Final = ("clip", "mags", "estimate", "racked", "fire_mode")
+STOWED: Final = ("clip", "mags", "estimate", "racked", "fire_mode", "uncocked")
 
 
 def put_away(g: dict[str, Any], who: Any) -> dict[str, Any]:
@@ -498,6 +505,7 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
     out = agent_tables(catalogue, g["kit"])
     taken = agent_tables(catalogue, jnp.maximum(row, 0), g.get("deploy"))
     seconds = switch_seconds(out, taken, racked=new["racked"], in_zone=in_zone)
+    seconds = seconds + jnp.where(new["uncocked"], taken.cocking, 0.0)
     pick = request[:, None]
     return {
         **put_away(g, request),
@@ -508,6 +516,7 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
         "estimate": jnp.where(request, new["estimate"], g["estimate"]),
         "racked": jnp.where(request, new["racked"], g["racked"]),
         "fire_mode": jnp.where(request, new["fire_mode"], g["fire_mode"]),
+        "uncocked": jnp.where(request, new["uncocked"], g["uncocked"]),
         "changing": g["changing"] & ~request,
         "burst": jnp.where(request, 0, g["burst"]),
         "kind": jnp.where(request, NONE, g["kind"]),
@@ -605,12 +614,15 @@ def _change_mode(t: GunTables, g: dict[str, Any], asked: Any, can: Any) -> dict[
 
 def _burst_trigger(t: GunTables, g: dict[str, Any], aiming: Any) -> tuple[Any, Any, Any, Any]:
     """Per agent: whether it fires bursts, whether it fires one round per press, whether its trigger works this tick,
-    and the most rounds it may fire. A burst under way goes on without the trigger."""
+    and the most rounds it may fire. A burst under way goes on without the trigger, and so does the round that a gun
+    with a trigger delay has queued."""
     mode, single = g["fire_mode"] == BURST, g["fire_mode"] == SEMI
     under_way = g["queue"] > 0
-    trigger = (mode & under_way) | aiming
+    trigger = under_way | aiming
     left = jnp.where(under_way, g["queue"], t.burst_rounds)
     limit = jnp.where(mode, jnp.minimum(g["clip"], left), g["clip"])
+    # A gun with a delay fires one round of each press.
+    limit = jnp.where(t.trigger_delay > 0, jnp.minimum(g["clip"], 1), limit)
     return mode, single, trigger, limit
 
 
@@ -627,9 +639,11 @@ def _burst_after(
     mode, the most rounds allowed, the rounds fired and the magazine after them."""
     mode, limit, shots, clip = fired
     under_way = g["queue"] > 0
-    remaining = jnp.where(mode & (shots > 0), limit - shots, jnp.where(under_way, g["queue"], 0))
+    remaining = jnp.where(
+        mode & (shots > 0), limit - shots, jnp.where(under_way & ((shots == 0) | mode), g["queue"], 0)
+    )
     finished = mode & (shots > 0) & (remaining <= 0)
-    keep = mode & (clip > 0) & alive & (g["kind"] == NONE)
+    keep = (mode | (t.trigger_delay > 0)) & (clip > 0) & alive & (g["kind"] == NONE)
     state = {
         "queue": jnp.where(keep, jnp.maximum(remaining, 0), 0).astype(jnp.int32),
     }
@@ -654,12 +668,16 @@ def _estimate_after(
     return jnp.maximum(estimate, 0.0)
 
 
-def _load_tick(t: GunTables, g: dict[str, Any], *, aiming: Any, live: Any) -> tuple[dict[str, Any], Any]:
+def _load_tick(
+    t: GunTables, g: dict[str, Any], *, aiming: Any, live: Any, aim_press: Any
+) -> tuple[dict[str, Any], Any]:
     """One tick of the reload under way, and who put rounds in the gun. The gun can fire from a moment inside the tick:
     a gap after the magazine went in, or `Gun.interrupt` after the last round of a round-by-round load."""
     loading, starting = _loads_by_round(g), _start_phase(g)
     # A trigger held since before the load is no press, but with a round in the gun the bot taps the trigger again.
-    stop = g["load_stop"] | (loading & aiming & ((g["clip"] > 0) | ~g["trigger"]) & ~t.no_interrupt)
+    fired = aiming & ((g["clip"] > 0) | ~g["trigger"])
+    # A press of the aim button ends the load too (``CINSWeapon::CheckCancelledReload``); holding it does not.
+    stop = g["load_stop"] | (loading & (fired | aim_press) & ~t.no_interrupt)
     busy = (g["kind"] != NONE) & live
     left = jnp.where(busy, g["reload"] - TICK, g["reload"])
     done = busy & (left <= _SLACK)
@@ -729,6 +747,11 @@ def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any
     }
 
 
+def _cock_time(t: GunTables, g: dict[str, Any]) -> Any:
+    """What the draw of each gun in hand takes more because it has not cocked."""
+    return jnp.where(g["uncocked"], t.cocking, 0.0)
+
+
 def _holster_on_ladder(g: dict[str, Any], draw: Any, up: Any) -> tuple[dict[str, Any], Any]:
     """The guns after a tick in which `up` agents are on a ladder, and who still waits for its draw (`draw` seconds)."""
     left = jnp.where(up, draw, g["redraw"])
@@ -745,6 +768,50 @@ def _holster_on_ladder(g: dict[str, Any], draw: Any, up: Any) -> tuple[dict[str,
         "queue": jnp.where(up, 0, g["queue"]),
         "swing": jnp.where(up, 0.0, g["swing"]),
     }, holding
+
+
+def _draw_time(t: GunTables, g: dict[str, Any]) -> Any:
+    """How long each gun in hand takes to be drawn again, with the cocking of one that has not cocked."""
+    deploy = g.get("deploy")
+    draw = jnp.where(t.draw > 0, t.draw, DRAW_SECONDS / (1.0 if deploy is None else deploy))
+    return draw + _cock_time(t, g)
+
+
+def _hands_away(
+    t: GunTables, g: dict[str, Any], *, fresh: Any, alive: Any, tick: Any, hands_free_at: Any, on_ladder: Any
+) -> tuple[dict[str, Any], Any]:
+    """The guns after a tick of a throw (`hands_free_at`) and of a ladder (`on_ladder`), and who still draws."""
+    f = jnp.float32
+    drawing: Any = jnp.bool_(False)
+    if hands_free_at is not None:
+        free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)
+        drawn_in = free_in + _draw_time(t, g) - _cock_time(t, g)
+        # The cocking goes with that draw: a shot after it must not count the throw again.
+        ready_in = drawn_in + jnp.where(drawn_in > _SLACK, _cock_time(t, g), 0.0)
+        away, drawing = free_in > _SLACK, ready_in > _SLACK
+        g = {
+            **g,
+            "wait": jnp.where(drawing, jnp.maximum(jnp.where(away, 0.0, g["wait"]), ready_in), g["wait"]),
+            "racked": g["racked"] | away,
+            "kind": jnp.where(away, NONE, g["kind"]),
+            "reload": jnp.where(away, 0.0, g["reload"]),
+            "load_stop": g["load_stop"] & ~away,
+            "changing": g["changing"] & ~away,
+            "swing": jnp.where(away, 0.0, g["swing"]),
+        }
+    if on_ladder is not None:
+        g, holding = _holster_on_ladder(g, _draw_time(t, g), jnp.asarray(on_ladder) & alive)
+        drawing = drawing | holding
+    return g, drawing
+
+
+def _queue_delayed(t: GunTables, g: dict[str, Any], *, pressed: Any) -> tuple[dict[str, Any], Any]:
+    """A press (`pressed`) of a gun with a trigger delay queues one round and holds the fire for the delay. Returns the
+    guns and the seconds from the start of the tick at which the next round can leave."""
+    ready = (g["kind"] == NONE) & (g["clip"] > 0) & (g["wait"] < TICK - _SLACK)
+    arms = ready & pressed & (t.trigger_delay > 0) & (g["queue"] <= 0)
+    wait = jnp.where(arms, jnp.maximum(g["wait"], 0.0) + t.trigger_delay, g["wait"])
+    return {**g, "queue": jnp.where(arms, 1, g["queue"]).astype(jnp.int32), "wait": wait}, wait
 
 
 def gun_tick(
@@ -770,6 +837,7 @@ def gun_tick(
     on_ladder: Any = None,
     bipod_down: Any = None,
     bipod_changed: Any = False,
+    aim_held: Any = False,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `respawned`: the agent began a new life since the last tick, also when it died in that
@@ -808,7 +876,16 @@ def gun_tick(
 
     `bipod_down` (per agent; None: no bipods): the agent's bipod is deployed, and its reload takes the times for that
     (`GunTables.bipod`). `bipod_changed`: it goes down or comes up in this tick, which stops a reload (static read of
-    ``CINSWeapon::ToggleBipod``)."""
+    ``CINSWeapon::ToggleBipod``).
+
+    `aim_held` (per agent): the order holds the aim button. A new press ends a round-by-round load after the round under
+    way, as a press of the trigger does.
+
+    A bolt or pump gun that is put away (a switch, a throw, a ladder) before the cycle after its shot has passed cocks
+    after its next draw (``uncocked``, static read of ``CINSWeaponBallistic::OnHolster`` and ``CanAttack``).
+
+    A gun with a trigger delay queues one round on a press and fires it when the delay has passed, with or without the
+    trigger (static read of ``CINSWeaponBallistic::PrimaryAttack``)."""
     f = jnp.float32
     # A press during a reload does nothing, also when that reload ends in this tick.
     reload_request = jnp.asarray(reload_request) & (g["kind"] == NONE)
@@ -841,6 +918,7 @@ def gun_tick(
         "fire_mode": jnp.where(swap, t.start_mode, g["fire_mode"]),
         "changing": g["changing"] & ~fresh,
         "redraw": jnp.where(fresh | ~alive, 0.0, g["redraw"]),
+        "uncocked": g["uncocked"] & ~fresh & alive,
     }
     if t.melee is not None:
         # A knife has no ammunition: it is ready for another swing in every tick.
@@ -851,29 +929,14 @@ def gun_tick(
             "estimate": jnp.where(swings & alive, t.start_rounds.astype(f), g["estimate"]),
             "swing": jnp.where(swings & alive & ~fresh, g["swing"], 0.0),
         }
-    drawing: Any = jnp.bool_(False)
-    if hands_free_at is not None:
-        free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)
-        ready_in = free_in + jnp.where(t.draw > 0, t.draw, DRAW_SECONDS / (1.0 if deploy is None else deploy))
-        away, drawing = free_in > _SLACK, ready_in > _SLACK
-        g = {
-            **g,
-            "wait": jnp.where(drawing, jnp.maximum(jnp.where(away, 0.0, g["wait"]), ready_in), g["wait"]),
-            "racked": g["racked"] | away,
-            "kind": jnp.where(away, NONE, g["kind"]),
-            "reload": jnp.where(away, 0.0, g["reload"]),
-            "load_stop": g["load_stop"] & ~away,
-            "changing": g["changing"] & ~away,
-            "swing": jnp.where(away, 0.0, g["swing"]),
-        }
-    if on_ladder is not None:
-        draw = jnp.where(t.draw > 0, t.draw, DRAW_SECONDS / (1.0 if deploy is None else deploy))
-        g, holding = _holster_on_ladder(g, draw, jnp.asarray(on_ladder) & alive)
-        drawing = drawing | holding
-    g, loaded = _load_tick(t, g, aiming=aiming, live=live)
+    g, drawing = _hands_away(
+        t, g, fresh=fresh, alive=alive, tick=tick, hands_free_at=hands_free_at, on_ladder=on_ladder
+    )
+    aim_held = jnp.broadcast_to(jnp.asarray(aim_held, bool), g["aim_held"].shape)
+    g, loaded = _load_tick(t, g, aiming=aiming, live=live, aim_press=aim_held & ~g["aim_held"])
     g = _change_mode(t, g, ordered_mode(t, burst, semi), alive & live & mode_button)
     # Fire: every cycle that starts inside this tick, while rounds last.
-    wait = g["wait"]
+    g, wait = _queue_delayed(t, g, pressed=aiming & alive & live)
     mode, single, trigger, limit = _burst_trigger(t, g, aiming)
     can = trigger & alive & live & (g["kind"] == NONE) & (g["clip"] > 0) & (wait < TICK - _SLACK)
     cycle = jnp.where(single, jnp.maximum(t.cycle, _PRESS_SECONDS), t.cycle)
@@ -911,6 +974,9 @@ def gun_tick(
         # The first draw has ended.
         "racked": g["racked"] | (shots > 0) | (wait <= _SLACK),
         "trigger": aiming,
+        "aim_held": aim_held,
+        # The shot of a bolt or pump gun leaves it to cock, until the cycle has passed. An empty one does not cock.
+        "uncocked": (g["uncocked"] & (wait > _SLACK)) | ((shots > 0) & (clip > 0) & (t.cocking > 0)),
         # The first round after a change starts the fire cycle's wait: the change is over.
         "changing": g["changing"] & (shots == 0) & (wait > _SLACK),
         **burst_state,
