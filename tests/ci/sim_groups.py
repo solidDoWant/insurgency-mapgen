@@ -12,8 +12,9 @@ daily result belongs to a stage's list of files (tests/ci/sim_due.py). A file wi
 wrong kind (quick or daily), is placed longest first on the group with the least time so far, by the seconds in
 tests/ci/file_seconds.json (from the `test file times` of the master stage logs; `make refresh-stage-tables` brings
 both files up to date). The files with no time there come after those, by the number of test functions times a
-per-test estimate. No group may plan more than MAX_GROUP_SECONDS, under half of the 1,800 s hang guard of its stage in
-ci.yaml.
+per-test estimate. No group may plan more than MAX_GROUP_SECONDS, half of the 1,800 s hang guard of its stage in
+ci.yaml (a file that is longer by itself has a group of its own). Every file of a group needs a time in
+tests/ci/file_seconds.json: tests/ci/test_sim_groups.py fails without it.
 
 The first QUICK_GROUPS groups hold the files of tests/ci/quick_tests.txt and nothing else: every push to master runs
 them. The other groups, the slow and pipeline groups and `perf` run in parts, about once a day each
@@ -34,7 +35,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 73
+GROUPS = 88
 # `sim` to `sim-5`: the groups that every push to master runs. Three stages fit the pod at once, so with `unit` these
 # play in two rounds of about the same length.
 QUICK_GROUPS = 5
@@ -49,10 +50,11 @@ EXTRA_FILES = (
 # Makefile lists that keep their files out of the shards.
 PINNED = re.compile(r"^(SIM_SLOW_\d_TESTS|SIM_PIPELINE_TESTS|UNIT_TESTS_IN_SPLIT_DIRS) (?::=|\+=)[ \t]*(.*)$", re.M)
 STAGE_FIXED_SECONDS = 45  # a stage's container start, venv sync, JAX import and collection
-# A group's planned file seconds plus STAGE_FIXED_SECONDS stay under it. Under half of the hang guard: the same files
+# A group's planned file seconds plus STAGE_FIXED_SECONDS stay under it, except a group of one file that is longer
+# by itself: it has a stage of its own. Half of the hang guard: the same files
 # took 2.06 times as long in one master run as in the run before it (2026-12-22, three stages at once in both), and
 # that run stopped four of its first six stages at the guard, which planned 990 s each.
-MAX_GROUP_SECONDS = 800
+MAX_GROUP_SECONDS = 900
 SECONDS_PER_TEST = 6.5  # the estimate for a file with no measured time (same value as tests/ci/select_tests.py)
 # The model and training tests that no CI stage runs for now (`make test-paused-models` runs them).
 PAUSED_FILE = "tests/paused_model_tests.txt"

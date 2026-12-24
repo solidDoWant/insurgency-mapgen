@@ -153,9 +153,17 @@ def test_every_group_plans_well_under_its_hang_guard_and_its_expected_time_cover
         planned = sg.planned_seconds(files)
         guards = set(re.findall(rf"stage-memory\.sh {stage} timeout -s INT -k 10 (\d+) ", ci))
         assert guards == {"1800"}, stage
-        assert planned <= sg.MAX_GROUP_SECONDS, (stage, planned)
+        # A file that is over the budget by itself cannot share its group with another one.
+        assert planned <= sg.MAX_GROUP_SECONDS or (len(files) == 1 and planned < 1800), (stage, planned)
         expected = _plan(gate, "expected_seconds", stage)
-        assert planned <= expected <= sg.MAX_GROUP_SECONDS, (stage, planned, expected)
+        assert min(planned, sg.MAX_GROUP_SECONDS) <= expected <= sg.MAX_GROUP_SECONDS, (stage, planned, expected)
+
+
+def test_every_file_of_a_group_has_a_measured_time() -> None:
+    # Without one the groups are planned from a guess, and a stage passes its hang guard (sim-25 on 2026-12-24).
+    table = json.loads((sc.ROOT / "tests/ci/file_seconds.json").read_text())
+    missing = sorted(f for files in sg.shard() for f in files if f not in table)
+    assert not missing, f"no time in tests/ci/file_seconds.json (add the measured seconds, 300 if unknown): {missing}"
 
 
 def test_the_numbered_sim_stages_match_the_group_count() -> None:

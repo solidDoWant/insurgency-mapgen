@@ -134,7 +134,7 @@ SIM_PIPELINE_TESTS += tests/sim/test_xlaflags.py
 MASTER_ONLY_TESTS := tests/sim/test_curriculum_full_runs.py
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
-# The other simulator files are sharded over the stages `sim` (group 1) and `sim-2` to `sim-73` by tests/ci/sim_groups.py,
+# The other simulator files are sharded over the stages `sim` (group 1) and `sim-2` to `sim-88` by tests/ci/sim_groups.py,
 # from the seconds in tests/ci/file_seconds.json. Every file under tests/sim lands in exactly one group, so a new file needs no entry here.
 SIM_1_TESTS := $(shell python3 tests/ci/sim_groups.py 1)
 SIM_2_TESTS := $(shell python3 tests/ci/sim_groups.py 2)
@@ -209,6 +209,21 @@ SIM_70_TESTS := $(shell python3 tests/ci/sim_groups.py 70)
 SIM_71_TESTS := $(shell python3 tests/ci/sim_groups.py 71)
 SIM_72_TESTS := $(shell python3 tests/ci/sim_groups.py 72)
 SIM_73_TESTS := $(shell python3 tests/ci/sim_groups.py 73)
+SIM_74_TESTS := $(shell python3 tests/ci/sim_groups.py 74)
+SIM_75_TESTS := $(shell python3 tests/ci/sim_groups.py 75)
+SIM_76_TESTS := $(shell python3 tests/ci/sim_groups.py 76)
+SIM_77_TESTS := $(shell python3 tests/ci/sim_groups.py 77)
+SIM_78_TESTS := $(shell python3 tests/ci/sim_groups.py 78)
+SIM_79_TESTS := $(shell python3 tests/ci/sim_groups.py 79)
+SIM_80_TESTS := $(shell python3 tests/ci/sim_groups.py 80)
+SIM_81_TESTS := $(shell python3 tests/ci/sim_groups.py 81)
+SIM_82_TESTS := $(shell python3 tests/ci/sim_groups.py 82)
+SIM_83_TESTS := $(shell python3 tests/ci/sim_groups.py 83)
+SIM_84_TESTS := $(shell python3 tests/ci/sim_groups.py 84)
+SIM_85_TESTS := $(shell python3 tests/ci/sim_groups.py 85)
+SIM_86_TESTS := $(shell python3 tests/ci/sim_groups.py 86)
+SIM_87_TESTS := $(shell python3 tests/ci/sim_groups.py 87)
+SIM_88_TESTS := $(shell python3 tests/ci/sim_groups.py 88)
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 # The model and training tests that CI does not run for now (tests/paused_model_tests.txt says why). Every stage
 # leaves them out: the shards above through tests/ci/sim_groups.py, the hand-kept lists here through `filter-out`,
@@ -621,9 +636,84 @@ test-sim-72-py: ## Run group 72 of the JAX simulator test files (the CI `sim-72`
 	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_72_TESTS)
 
 .PHONY: test-sim-73-py
-test-sim-73-py: ## Run group 73 of the JAX simulator test files (the CI `sim-73` stage).
+test-sim-73-py: ## Run group 73 of the JAX simulator test files (the CI `sim-88` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_73_TESTS)
+
+.PHONY: test-sim-74-py
+test-sim-74-py: ## Run group 74 of the JAX simulator test files (the CI `sim-74` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_74_TESTS)
+
+.PHONY: test-sim-75-py
+test-sim-75-py: ## Run group 75 of the JAX simulator test files (the CI `sim-75` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_75_TESTS)
+
+.PHONY: test-sim-76-py
+test-sim-76-py: ## Run group 76 of the JAX simulator test files (the CI `sim-76` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_76_TESTS)
+
+.PHONY: test-sim-77-py
+test-sim-77-py: ## Run group 77 of the JAX simulator test files (the CI `sim-77` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_77_TESTS)
+
+.PHONY: test-sim-78-py
+test-sim-78-py: ## Run group 78 of the JAX simulator test files (the CI `sim-78` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_78_TESTS)
+
+.PHONY: test-sim-79-py
+test-sim-79-py: ## Run group 79 of the JAX simulator test files (the CI `sim-79` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_79_TESTS)
+
+.PHONY: test-sim-80-py
+test-sim-80-py: ## Run group 80 of the JAX simulator test files (the CI `sim-80` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_80_TESTS)
+
+.PHONY: test-sim-81-py
+test-sim-81-py: ## Run group 81 of the JAX simulator test files (the CI `sim-81` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_81_TESTS)
+
+.PHONY: test-sim-82-py
+test-sim-82-py: ## Run group 82 of the JAX simulator test files (the CI `sim-82` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_82_TESTS)
+
+.PHONY: test-sim-83-py
+test-sim-83-py: ## Run group 83 of the JAX simulator test files (the CI `sim-83` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_83_TESTS)
+
+.PHONY: test-sim-84-py
+test-sim-84-py: ## Run group 84 of the JAX simulator test files (the CI `sim-84` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_84_TESTS)
+
+.PHONY: test-sim-85-py
+test-sim-85-py: ## Run group 85 of the JAX simulator test files (the CI `sim-85` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_85_TESTS)
+
+.PHONY: test-sim-86-py
+test-sim-86-py: ## Run group 86 of the JAX simulator test files (the CI `sim-86` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_86_TESTS)
+
+.PHONY: test-sim-87-py
+test-sim-87-py: ## Run group 87 of the JAX simulator test files (the CI `sim-87` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_87_TESTS)
+
+.PHONY: test-sim-88-py
+test-sim-88-py: ## Run group 88 of the JAX simulator test files (the CI `sim-88` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(SIM_PYTEST) -- $(SIM_88_TESTS)
 
 .PHONY: test-sim-10-py
 test-sim-10-py: ## Run the level exams split off the pipeline tests (the CI `sim-10` stage).
