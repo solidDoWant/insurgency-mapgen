@@ -1833,8 +1833,8 @@ rows:
   - id: stock_bot.difficulty
     rule: "The difficulty of the game's bots scales their aim error, attack delay and time to recognise."
     source: engine
-    value: "Only 1 (normal). Static read of the server library: `ins_bot_difficulty` is 1 by default, a new bot starts at 1, and the places that apply a factor test for 0 (easy), 2 (hard) and 3 (impossible) only, so at 1 there is none. The checkpoint config of our test server sets 1, and the main one does not set it. The engine runs for the calibration ask for 1, and the policy of training has no setting of another difficulty."
-    implemented_at: []
+    value: "`ins_bot_difficulty` of the settings file, 1 (normal) when unset, as on our servers: the game then applies no factor (static read of the server library: the places that apply one test for 0, 2 and 3 only). At easy, hard and impossible the stock bots' aim error is times 1.5, 0.8 and 0.6 (`bot_attack_aimpenalty_amt_frac_*`, `ApplyAimPenalty`), the time to recognise 2, 0.8 and 0.6 (`bot_vis_recognizetime_frac_*`), the interval of aim tracking 1.25, 0.85 and 0.75 (`bot_aim_aimtracking_frac_*`), the fastest turn of the head 0.8, 1.1 and 1.25 (`bot_aim_angularvelocity_frac_*`) and the attack delay 2, 0.8 and 0.6 (`bot_attackdelay_frac_difficulty_*`); the defaults are those of the library's `ConVar` constructors, and a cfg's value replaces them. Not played: the factor on the aim tolerance, and what else the game does by difficulty. Not measured in the game. The engine runs, the training and comparisons with recordings play 1."
+    implemented_at: [mapgen.sim.jaxstock._owners]
     engine_check: tests/sim/test_jax_stock.py::test_the_stock_bots_play_at_the_normal_difficulty_everywhere
     parity_case: none
     used_by: [level2]
