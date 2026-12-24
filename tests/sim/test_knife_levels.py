@@ -163,6 +163,15 @@ def test_a_bot_with_no_round_left_draws_its_knife_runs_at_the_enemy_and_cuts_it(
 def test_level_1_sees_the_knife_as_a_row_with_its_reach_and_no_ammunition() -> None:
     kits = kits_of(drawn_kit("weapon_m4a1"), drawn_kit("weapon_m4a1"))
     batch = duel(kits)
+    blade = kits.guns[kits.kit_guns[0, KNIFE]]
+    assert blade.melee_range is not None
+    assert blade.melee_damage is not None
+    assert blade.draw is not None
+
+    def on_its_scale(name: str, value: float) -> float:
+        _, low, high = weapon_stats.scaled_bounds(name)
+        return 2.0 * (value - low) / (high - low) - 1.0
+
     place = np.broadcast_to(np.arange(level1guns.ROWS), (1, 2, level1guns.ROWS))
     tables = jaxguns.gun_tables(kits.guns)
     rows, mask = level1guns.gun_rows(batch.hook_state[-1], tables, gun_stats(kits), place)
@@ -170,10 +179,13 @@ def test_level_1_sees_the_knife_as_a_row_with_its_reach_and_no_ammunition() -> N
     assert mask[0].tolist() == [[True, False, False, True]] * 2
     knife = dict(zip(fields, rows[0, 0, KNIFE].tolist(), strict=True))
     assert knife["class_melee"] == 1.0
-    assert knife["melee_range"] > 0
-    assert knife["melee_damage"] > 0
+    assert knife["melee_range"] == pytest.approx(on_its_scale("melee_range", blade.melee_range))
+    assert knife["melee_damage"] == pytest.approx(on_its_scale("melee_damage", blade.melee_damage))
     assert knife["loaded"] == knife["magazines"] == knife["in_hand"] == 0.0
-    assert knife["draw"] > 0
+    assert knife["draw"] == pytest.approx(blade.draw / level1guns.DRAW_SCALE)
+    # A row holds 0 in a column that is not given for its weapon, so a gun's says nothing about a swing.
+    rifle = dict(zip(fields, rows[0, 0, 0].tolist(), strict=True))
+    assert rifle["class_melee"] == rifle["melee_range"] == rifle["melee_damage"] == 0.0
 
 
 def test_a_bot_with_a_knife_alone_has_no_first_gun() -> None:
