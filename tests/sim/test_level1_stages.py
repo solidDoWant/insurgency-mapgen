@@ -13,7 +13,7 @@ _BASE = Features(
     counterattacks=False,
     objectives="none",
     teammates=False,
-    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, fuse_timing=True),
+    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, c4=True, fuse_timing=True),
     flash=True,
     loadout_variety=False,
     # The dead drop what they carry from the first stage on, so that no bot learns that every lying grenade is live.
@@ -57,7 +57,7 @@ def test_fire_stage_is_the_respawn_stage_with_fire_and_launchers_switched_on() -
             "respawns": True,
             "training_waves": True,
             "loadout_variety": True,
-            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True),
+            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, c4=True, fuse_timing=True),
         }
     )
     assert _features("level1-4-many-v-many-fire") == expected
