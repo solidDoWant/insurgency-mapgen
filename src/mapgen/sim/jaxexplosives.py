@@ -198,10 +198,10 @@ _CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[
 # each player's one before it. The game sets no limit; a kit holds one, and a resupply gives another.
 CHARGES: Final = 2
 CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
-# What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, or a blast did.
-NO_CHARGE, LYING, SET_OFF, HIT = range(4)
-PLANT_TICKS, PLANT_READY_TICKS, TAKE_BACK_TICKS = ticks(PLANT_SECONDS), ticks(PLANT_READY), ticks(TAKE_BACK_SECONDS)
-TRIGGER_DRAW_TICKS, TRIGGER_READY_TICKS, HIT_FUSE_TICKS = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY), ticks(HIT_FUSE)
+# What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, a blast did, or its owner is dead.
+NO_CHARGE, LYING, SET_OFF, HIT, OWNERLESS = range(5)
+# The seconds from its owner's death until a charge is gone; it can no longer go off (`OWNERLESS`).
+OWNERLESS_SECONDS: Final = 0.5
 
 # The team whose charge is a C4; that of the other one is an IED, which cannot be planted.
 SECURITY_TEAM: Final = 2
@@ -808,9 +808,13 @@ class JaxExplosives(ExplosiveSettings):
         fuse = self._fuse[of]
         # The fuse runs from the press on, and from then on the owner's death does not matter.
         pressed = (state == SET_OFF) & (tick > when - fuse)
-        gone = lost & ~pressed
+        orphaned = lost & ~pressed & (state != NO_CHARGE) & (state != OWNERLESS)
         # With no charge out, the tick says from when on the next one can be used (`_plant_and_take_back`).
-        state, when = jnp.where(gone, NO_CHARGE, state), jnp.where(gone, tick, when)
+        when = jnp.where(lost & (state == NO_CHARGE), tick, when)
+        # The death was in the tick before this one.
+        when = jnp.where(orphaned, tick - 1 + round(OWNERLESS_SECONDS / TICK), when)
+        state = jnp.where(orphaned, OWNERLESS, state)
+        state = jnp.where((state == OWNERLESS) & (when <= tick), NO_CHARGE, state)
         asked = core.get("detonate_request")
         live = ~core["round_over"]
         pulls = jnp.zeros_like(lost) if asked is None else live & jnp.tile(asked, CHARGES) & alive & (state == LYING)

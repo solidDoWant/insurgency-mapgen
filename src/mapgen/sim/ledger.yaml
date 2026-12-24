@@ -2144,7 +2144,7 @@ rows:
   - id: c4.owner_death
     rule: "The charge of a player who dies is gone, unless its fuse already runs."
     source: measured
-    value: "The charge is gone 0.5 s after the death without a blast (three tries), and at once here. Static read: the death removes the weapon, and `CINSRemoteBase::UpdateOnRemove` removes its charges. That a charge whose fuse runs still goes off, and that one in the hand or in the air is gone too, is read and not measured."
+    value: "The charge is gone 0.5 s after the death without a blast (three tries). Until then it lies there and nothing sets it off. Static read: the death removes the weapon, and `CINSRemoteBase::UpdateOnRemove` removes its charges. That a charge whose fuse runs still goes off, and that one in the hand or in the air is gone too, is read and not measured."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: "tests/sim/test_charge_measured.py::test_the_charge_of_a_dead_owner_never_goes_off"
     parity_case: charge_owner_death

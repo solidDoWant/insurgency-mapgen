@@ -19,7 +19,7 @@ from mapgen.sim.explosive_use import C4, GONE_OFF, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxbatch import peek
-from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, JaxExplosives
+from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, OWNERLESS_SECONDS, JaxExplosives
 from mapgen.sim.jaxstock import COVER_FOR
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, UTILITY_LATE, Level1Env
 from mapgen.sim.level1learned import flat_input
@@ -470,7 +470,8 @@ def test_a_charge_whose_owner_dies_first_is_gone_without_a_blast() -> None:
         state = np.array(env.batch.state[name])
         state[:, learner] = value
         env.batch.state[name] = state
-    env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    for _ in range(round(OWNERLESS_SECONDS / TICK)):
+        env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
     assert (np.asarray(_own(env)["charge_state"])[:, learner] == NO_CHARGE).all()
     assert (np.asarray(_own(env)["charge_blast_tick"])[:, learner] < 0).all()
     assert not np.asarray(env._hear()).any(), "somebody still sees it"
@@ -580,6 +581,8 @@ def test_both_charges_of_a_player_who_dies_are_gone() -> None:
     older = _two_charges(env, learner)
     for name, value in (("health", 0.0), ("alive", False)):
         _set_state(env, name, {learner: value})
-    env.step(IdleLevel1Policy(env)(env.observation()), IdleLevel1Policy(env)(env.observation(OPPONENT_TEAM)))
+    idle, foes = IdleLevel1Policy(env), IdleLevel1Policy(env)
+    for _ in range(round(OWNERLESS_SECONDS / TICK)):
+        env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
     assert (np.asarray(_own(env)["charge_state"])[:, [learner, older]] == NO_CHARGE).all()
     assert (np.asarray(_own(env)["charge_blast_tick"])[:, learner] < 0).all()
