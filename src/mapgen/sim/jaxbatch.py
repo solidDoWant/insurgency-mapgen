@@ -1175,7 +1175,9 @@ class JaxBatch:
             "suicide_order": np.zeros((rounds, count), dtype=bool),
             "suicide_next": np.zeros((rounds, count), dtype=np.int32),
             # The tick from which a trigger that hurts takes health of each agent again (`mapgen.sim.hurt`).
-            "hurt_next": np.zeros((rounds, count), dtype=np.int32),
+            "hurt_pass": np.zeros((rounds, self._hurts[2].shape[0]), dtype=np.int32),
+            "hurt_in": np.zeros((rounds, count, self._hurts[2].shape[0]), dtype=bool),
+            "hurt_done": np.zeros((rounds, count, self._hurts[2].shape[0]), dtype=bool),
             "lives": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
@@ -1821,10 +1823,13 @@ class JaxBatch:
         )
         health = jnp.where(dies, 0.0, health)
         # The triggers that hurt, as drowning where the last tick left each body.
-        health, hurt_next = hurt.step(jnp, self._hurts, s["positions"], health, live & s["alive"], s["hurt_next"], tick)
+        hurting = s["hurt_pass"], s["hurt_in"], s["hurt_done"]
+        health, hurting = hurt.step(jnp, self._hurts, s["positions"], health, live & s["alive"], hurting, tick)
         s = {
             **s,
-            "hurt_next": hurt_next,
+            "hurt_pass": hurting[0],
+            "hurt_in": hurting[1],
+            "hurt_done": hurting[2],
             "under_water": under.astype(jnp.float32),
             "suicide_order": jnp.zeros_like(s["suicide_order"]),
             "suicide_next": again.astype(jnp.int32),
