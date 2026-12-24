@@ -742,7 +742,9 @@ def test_players_that_kill_themselves_before_a_capture_spare_the_team_the_counte
     assert int(np.asarray(batch.state["stage"])[0]) == stage
     assert bool(np.asarray(batch.state["counterattack"])[0]) is counterattack
     assert batch.alive[0, :2].tolist() == alive
-    assert bool(np.asarray(batch.state["round_over"])[0]) is not any(alive)
+    # Only the team that died out ended its round before the capture; the others play on to the end of the test.
+    ended = float(np.asarray(batch.state["ended_tick"])[0]) * TICK
+    assert (ended < taken[0]) is not any(alive)
 
 
 def test_the_command_to_die_works_once_in_five_seconds_and_a_press_is_used_up() -> None:
