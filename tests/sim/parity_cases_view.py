@@ -3,7 +3,8 @@ levels (see `test_parity_guard.py`)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Generator
 from typing import Any
 from unittest import mock
 
@@ -12,7 +13,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0hook, level1env
-from mapgen.sim.jaxbatch import device_tree
+from mapgen.sim.jaxbatch import clear_loop_cache, device_tree
+from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
+from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.settings import DEFAULT_KNOBS
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point
@@ -69,7 +72,33 @@ NEAR = 80.0
 TURN_TICKS = 25
 
 
-def scripted_turn(level: str, skill: float | None = None) -> np.ndarray[Any, Any]:
+@contextlib.contextmanager
+def _eye_heights(enemy: int, height: float) -> Generator[None]:
+    """The eye of agent `enemy` is `height` units over its feet and every other one at a standing bot's, whatever their
+    stance. The view cone counts height, and level 2's enemy is a scripted bot that holds and crouches when it sees,
+    while level 1's is a learner without an order, which stands."""
+    offsets = Level0Hook._eye_offset
+
+    def held(self: Level0Hook, positions: Any, head_from: Any, moved: Any) -> Any:
+        out = offsets(self, positions, head_from, moved)
+        return out.at[:, 2].set(STAND_EYE_HEIGHT).at[enemy, 2].set(height)
+
+    # A step compiled without the patch would play on without it, and one with it in later cases.
+    clear_loop_cache()
+    try:
+        with mock.patch.object(Level0Hook, "_eye_offset", held):
+            yield
+    finally:
+        clear_loop_cache()
+
+
+def scripted_turn(level: str, skill: float | None = None, enemy_eye: float = STAND_EYE_HEIGHT) -> np.ndarray[Any, Any]:
+    """`_scripted_turn` with the eye of the enemy at `enemy_eye`, the same at every level."""
+    with _eye_heights(0 if level == "level1" else 1, enemy_eye):
+        return _scripted_turn(level, skill)
+
+
+def _scripted_turn(level: str, skill: float | None = None) -> np.ndarray[Any, Any]:
     """After how many ticks a scripted bot sees an enemy behind it, -1 for never: an enemy it lost there, one that makes
     no sound, one that fires, one that fires while the bot fights, and one that hits it while it fights. Every bot has
     the `skill`, or the default knobs without one."""

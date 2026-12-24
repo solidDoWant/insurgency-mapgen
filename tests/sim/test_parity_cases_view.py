@@ -7,6 +7,7 @@ import pytest
 
 from mapgen.sim import explosive_use, jaxbatch, level2env
 from mapgen.sim.explosive_use import DUST_ROWS
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT
 from mapgen.sim.settings import DEFAULT_KNOBS
 from tests.sim import parity_cases_view
 from tests.sim import test_parity_guard as guard
@@ -15,6 +16,13 @@ from tests.sim import test_parity_guard as guard
 @pytest.mark.parametrize(("rule", "level"), guard.cases(parity_cases_view.RULES))
 def test_a_level_plays_the_rule_as_the_lowest_level_does(rule: str, level: str) -> None:
     guard.check(rule, level)
+
+
+def test_both_levels_see_a_crouched_enemy_as_late() -> None:
+    """The cone counts height: a crouched enemy is seen a tick later than a standing one, at both levels."""
+    low = [parity_cases_view.scripted_turn(level, enemy_eye=CROUCH_EYE_HEIGHT) for level in ("level1", "level2")]
+    np.testing.assert_array_equal(low[0], low[1])
+    np.testing.assert_array_equal(low[0], [8.0, -1.0, 7.0, -1.0, 7.0])
 
 
 def test_the_turning_case_catches_a_level_whose_bots_do_not_turn(monkeypatch: pytest.MonkeyPatch) -> None:
