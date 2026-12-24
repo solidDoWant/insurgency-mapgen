@@ -38,6 +38,9 @@ tests/sim/test_random_keys.py
 tests/sim/test_ray_words.py
 tests/sim/test_scripted_view.py
 
+# The compiled steps that all batches share. A second level 2 play in a process had no commanders for a day, unseen.
+tests/sim/test_shared_steps.py
+
 # Rule tests that call the function of the rule, without an environment.
 tests/sim/test_batch_view_turn.py
 tests/sim/test_breaks.py

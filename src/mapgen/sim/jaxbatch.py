@@ -277,10 +277,36 @@ _LOOP_CACHE_SIZE: Final = 32
 _loops: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 _traces = collections.Counter[str]()
 # The jitted steps of `JaxBatch.step` (place, sense, each hook, finish) kept for batches with the same trace
-# key and shapes, the most recently used last. Each holds its first batch's objects alive.
+# key and shapes, the most recently used last (`_SharedStep`).
 STEP_ROOM: Final = 64
 _step_room: list[int] = [STEP_ROOM]
-_steps: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
+_steps: collections.OrderedDict[Hashable, _SharedStep] = collections.OrderedDict()
+
+
+class _SharedStep:
+    """A jitted function that the batches of one key share. A call brings `build`, which gives the function over the
+    calling batch's objects.
+
+    JAX traces a function again when its own caches were dropped (`jax.clear_caches`, after the links of a map are
+    built and where a training stage ends). The batch of the first call may have changed by then: a finished level 2
+    play has no commanders any more. So every trace reads the batch that calls, and no batch is held between calls."""
+
+    def __init__(self) -> None:
+        calling = threading.local()
+
+        def traced(*args: Any) -> Any:
+            with _cache_lock:
+                _traces["step"] += 1
+            return calling.build()(*args)
+
+        self._calling, self._jitted = calling, jax.jit(traced)
+
+    def __call__(self, build: Callable[[], Callable[..., Any]], *args: Any) -> Any:
+        self._calling.build = build
+        try:
+            return self._jitted(*args)
+        finally:
+            del self._calling.build
 
 
 def loop_traces() -> int:
@@ -363,23 +389,16 @@ def _kept(key: Hashable) -> Callable[..., Any] | None:
         return loop
 
 
-def _kept_step(key: Hashable) -> Callable[..., Any] | None:
-    """The jitted step kept under `key`, marked as the most recently used, or None."""
+def _shared_step(key: Hashable) -> _SharedStep:
+    """The step kept under `key`, or a new one, marked as the most recently used; the least recently used past the
+    cache's size are dropped."""
     with _cache_lock:
-        fn = _steps.get(key)
-        if fn is not None:
-            _steps.move_to_end(key)
-        return fn
-
-
-def _keep_step(key: Hashable, fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Keep the jitted step `fn` under `key` (the one kept first wins), dropping the least recently used past
-    the cache's size; the step kept under `key`."""
-    with _cache_lock:
-        kept = _steps.setdefault(key, fn)
+        step = _steps.get(key)
+        if step is None:
+            step = _steps[key] = _SharedStep()
         _steps.move_to_end(key)
         _drop_old_steps()
-        return kept
+        return step
 
 
 def keep_steps(count: int) -> None:
@@ -1308,9 +1327,9 @@ class JaxBatch:
 
         When every JAX hook names its trace (`_loop_key`), the jitted function is kept under that key, the step's
         name and the shapes of its inputs, and later batches with an equal key call it with their own device
-        inputs: a batch built for each exam cell traces and compiles each step once, not once per batch. The
-        trace reads this batch's objects with their device arrays bound to the call's inputs, as the whole-batch
-        loop does. Without a key the function is this batch's own."""
+        inputs: a batch built for each exam cell traces and compiles each step once, not once per batch. A
+        trace reads the calling batch's objects with their device arrays bound to the call's inputs, as the
+        whole-batch loop does. Without a key the function is this batch's own."""
         return self._kept_fn(name, lambda: jax.vmap(build(), in_axes=in_axes))
 
     def _kept_fn(self, name: Hashable, build: Callable[[], Callable[..., Any]]) -> Callable[..., Any]:
@@ -1321,21 +1340,14 @@ class JaxBatch:
         owners = self._owners()
 
         def bound(inputs: list[dict[str, Any]], *args: Any) -> Any:
-            with _cache_lock:
-                _traces["step"] += 1
             with _bound(owners, inputs):
                 return build()(*args)
 
-        jitted = jax.jit(bound)
         memo, keys = _InputsMemo(owners), _StepKey("step", name, statics)
 
         def call(*args: Any) -> Any:
             memo.refresh()
-            key = keys(memo.shapes, args)
-            fn = _kept_step(key)
-            if fn is None:
-                fn = _keep_step(key, jitted)
-            return fn(memo.inputs, *args)
+            return _shared_step(keys(memo.shapes, args))(lambda: bound, memo.inputs, *args)
 
         return call
 
@@ -3111,21 +3123,15 @@ class _StepTogether:
         """`build()` (one round) `vmap`ped over the rounds with `in_axes`, as in `step`, then over the games; every
         argument in `args` has the game axis first."""
         key = ("step together", name, self.statics, self.varying, _shapes((self.inputs, args)))
-        fn = _kept_step(key)
-        if fn is None:
-            owners, axes = self.owners, self.axes
 
-            def one(inputs: list[dict[str, Any]], *game: Any) -> Any:
-                with _bound(owners, inputs):
-                    return jax.vmap(build(), in_axes=in_axes)(*game)
+        def one(inputs: list[dict[str, Any]], *game: Any) -> Any:
+            with _bound(self.owners, inputs):
+                return jax.vmap(build(), in_axes=in_axes)(*game)
 
-            def mapped(inputs: list[dict[str, Any]], *games: Any) -> Any:
-                with _cache_lock:
-                    _traces["step"] += 1
-                return jax.vmap(one, in_axes=(axes, *([0] * len(games))))(inputs, *games)
+        def mapped() -> Callable[..., Any]:
+            return jax.vmap(one, in_axes=(self.axes, *([0] * len(args))))
 
-            fn = _keep_step(key, jax.jit(mapped))
-        return fn(self.inputs, *args)
+        return _shared_step(key)(mapped, self.inputs, *args)
 
 
 def _shared_leaves() -> set[int]:
@@ -3198,10 +3204,7 @@ class FramesTogether:
         args = np.stack([b.keys for b in batches]), (ticks, state, owns), live, np.int32(count)
         assert self._key is not None
         key = self._key(self._shapes, args)
-        fn = _kept_step(key)
-        if fn is None:
-            fn = _keep_step(key, jax.jit(self._loop(group)))
-        after, state, owns, rows = fn(group.inputs, *args)
+        after, state, owns, rows = _shared_step(key)(lambda: self._loop(group), group.inputs, *args)
         seen, last = to_host(rows), to_host(after)
         seen.flags.writeable = False
         stacked, stacked_owns = _Stacked(state), [_Stacked(own) for own in owns]
@@ -3235,12 +3238,11 @@ class FramesTogether:
         assert self._key is not None
         key = self._key(self._shapes, args)
         key = _Key((*key.parts, "play"))
-        fn = _kept_step(key)
-        if fn is None:
-            fn = _keep_step(key, jax.jit(self._loop(group, rows=False)))
+        step = _shared_step(key)
 
         def run() -> list[Any]:
-            games = _games(fn(group.inputs, *args), len(self.batches))
+            played = step(lambda: self._loop(group, rows=False), group.inputs, *args)
+            games = _games(played, len(self.batches))
             for b, (_, state, owns) in zip(self.batches, games, strict=True):
                 b.state = DeviceState(state)
                 b.hook_state = list[State](DeviceState(own) for own in owns)
@@ -3258,8 +3260,6 @@ class FramesTogether:
         chooser = None if rows else first._chooser()
 
         def loop(inputs: Any, keys: Any, start: tuple[Any, State, list[State]], live: Any, count: Any) -> Any:
-            with _cache_lock:
-                _traces["step"] += 1
             shape_of = functools.partial(jax.tree.map, lambda v: jax.ShapeDtypeStruct(v.shape[1:], v.dtype))
             layout = first._layout(shape_of(start[1]), shape_of(start[2])) if rows else None
 
