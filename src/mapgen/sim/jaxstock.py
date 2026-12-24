@@ -67,8 +67,10 @@ from mapgen.sim import (
     fireperception,
     level0recoil,
     live_classes,
+    mapkeys,
     server_settings,
     sightfield,
+    silhouettes,
 )
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.constants import TICK
@@ -834,6 +836,8 @@ class StockTables(NamedTuple):
     throws: Any
     spot_counts: Any
     covers: Any
+    # Whether the map turns night lighting on (`mapgen.sim.mapkeys`).
+    night: Any = False
 
     def padded(self, pad: Pad) -> StockTables:
         """The tables with their places, zone rectangles and reach padded by `pad` (`JaxBatch.padded`): no padded
@@ -876,6 +880,7 @@ class StockTables(NamedTuple):
             pad_bits(pad(self.throws, 0, (0,)), 0, (1,)),
             pad(self.spot_counts, 0, (0,)),
             pad(self.covers, 0, (0,)),
+            self.night,
         )
         padded: StockTables = jax.tree_util.tree_map(jnp.asarray, tables)
         return padded
@@ -988,6 +993,8 @@ class StockState(NamedTuple):
     low: Any  # the low posture it keeps in the same way, an index into `STANCES`, 0 for none
     low_until: Any  # until when nothing but a reload or a run to cover replaces that posture
     silhouette_at: Any  # when it next asks what silhouette its enemy has
+    silhouettes: Any  # P x A: the silhouette of each agent at the last scan (`mapgen.sim.silhouettes`)
+    scan_at: Any  # when the next scan is
     places: Any  # P x `PLACES`: the areas it is to look at, the first one first, -1 past the last one
     place_ranks: Any  # how important each of them is
     place_until: Any  # when each of them is out of date
@@ -1096,6 +1103,8 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         low=jnp.zeros(players, jnp.int8),
         low_until=jnp.full(players, -jnp.inf, jnp.float32),
         silhouette_at=jnp.full(players, -jnp.inf, jnp.float32),
+        silhouettes=jnp.full((players, count), silhouettes.UNREAD, jnp.int8),
+        scan_at=jnp.full(players, -jnp.inf, jnp.float32),
         places=jnp.full((players, PLACES), -1, jnp.int32),
         place_ranks=jnp.zeros((players, PLACES), jnp.int8),
         place_until=jnp.zeros((players, PLACES), jnp.float32),
@@ -1315,6 +1324,7 @@ def stock_tables(sim_map: SimMap, throw: Any = None) -> StockTables:
         *_cover_tables(sim_map, reach),
         _by_id(sim_map, np.full_like(np.asarray(sim_map.visibility), 0xFF) if throw is None else throw),
         *_spot_covers(sim_map),
+        night=np.bool_(mapkeys.night_lighting(sim_map)),
     )
     built: StockTables = jax.tree_util.tree_map(jnp.asarray, tables)
     return built
@@ -1835,6 +1845,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     settings: StockSettings,
     target: Any,
     sees: Any,
+    reads: Any,
     seen_for: Any,
     draws: Any,
     scared: Any,
@@ -1844,7 +1855,8 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
 ) -> tuple[Any, Any, tuple[Any, Any], _Aim, Any]:
     """Whether each bot fires at its `target` (-1 for none), whether it has recognised it, how many degrees its aim is
     off (P x 2, yaw and pitch) and how that changes within the step (`TeamOrders.aim_path`), and the point its head is
-    on (P x 3, without the aim error). `view_since`: since when it sees the target, NaN for one it does not see;
+    on (P x 3, without the aim error). `reads`: whether the light lets it fire at its target;
+    `view_since`: since when it sees the target, NaN for one it does not see;
     `attack_at`: when its attack began; `spawned_at` (A): when each agent spawned."""
     now, has, who = obs.time, target >= 0, jnp.maximum(target, 0)
     line = obs.positions[who] - obs.positions[obs.players]
@@ -1902,6 +1914,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     raises = decides & (distance >= ranges[..., 0]) & (~driven | (_cosine(_apart(look, straight)) > SIGHTS_LOOK))
     good = (
         decides
+        & reads
         & (~scared | (distance <= SIGHTS_PART * ranges[..., 2]) | (now < state.aims_until - _SLACK))
         & (steady_for >= steady_seconds(distance) - _SLACK)
         & (wide <= aim_tolerance(distance, seen_for, steady_for, settings.newthreat))
@@ -2889,6 +2902,25 @@ class _Posture(NamedTuple):
     silhouette_at: Any
 
 
+def _scan(obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings) -> tuple[Any, Any]:
+    """The silhouette of each agent for each bot (P x A), and when the next scan is. An agent without a clear line is
+    `UNREAD`: one that the bot does not see and whose nav area its own does not see."""
+    now, passed = obs.time, obs.time - state.time
+    moved = jnp.linalg.norm((obs.positions - state.positions)[:, :2], axis=1)
+    moves = moved > silhouettes.MOVES_OVER * jnp.where(passed > 0, passed, jnp.inf)
+    light = facts.agent_light if facts.agent_shade is None else facts.agent_shade
+    sorting = silhouettes.SETTINGS._replace(
+        low=settings.light_low, medium=settings.light_medium, close=settings.dark_near
+    )
+    kind = silhouettes.kinds(light[obs.players], light, jnp.sqrt(obs.squared_distance), moves, sorting)
+    kind = jnp.where(obs.enemies | facts.agent_open, kind, silhouettes.UNREAD).astype(jnp.int8)
+    due = now >= state.scan_at - _SLACK
+    return (
+        jnp.where(due[:, None], kind, state.silhouettes),
+        jnp.where(due, now + silhouettes.SETTINGS.every, state.scan_at),
+    )
+
+
 def _dark_silhouette(
     obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, who: Any
 ) -> Any:
@@ -3013,6 +3045,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     )
     settings = StockSettings(*(low + (high - low) * d for low, high, d in zip(*params, drawn, strict=True)))
     settings, arousal, aroused_at = _aroused(obs, state, settings, live)
+    scanned, scan_at = _scan(obs, facts, state, settings)
+    # In the dark a bot does not see an enemy with a dark silhouette. Without the map's key it sees them all.
+    obs = obs._replace(enemies=obs.enemies & ~(tables.night & (scanned == silhouettes.DARK)))
 
     # A dead bot forgets everything; so does every bot its task when a new stage begins.
     fresh = ~live | (state.stage != stage)
@@ -3166,6 +3201,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     nearest = jnp.where(sees_foe, foe, nearest)
     spawns = state.spawns if facts.agent_spawns is None else facts.agent_spawns
     spawned_at = jnp.where((spawns != state.spawns) & ~jnp.isnan(state.time), now, state.spawned_at)
+    in_view = know.seen_for[mine, jnp.maximum(target, 0)]
+    reads = ~tables.night | silhouettes.readable(scanned[mine, jnp.maximum(target, 0)], in_view)
     fires, aware, (error, path), aim, head_at = _shoot(
         obs,
         facts,
@@ -3173,7 +3210,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         settings,
         target,
         sees_foe,
-        know.seen_for[mine, jnp.maximum(target, 0)],
+        reads,
+        in_view,
         jnp.concatenate(
             [draws[:, 7:9], *(jax.random.uniform(jax.random.fold_in(key, k), (count, n)) for k, n in ((2, 3), (9, 1)))],
             axis=1,
@@ -3412,6 +3450,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         health=facts.health,
         was_alive=obs.alive,
         saw_mate=facts.sees_teammate,
+        silhouettes=scanned,
+        scan_at=scan_at,
         positions=obs.positions,
         time=now,
         spawned_at=spawned_at,

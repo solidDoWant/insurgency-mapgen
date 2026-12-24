@@ -783,6 +783,8 @@ class StockFacts(NamedTuple):
     # P: the enemy whose shot or knife killed the player, -1 for a living one and one that died of something else;
     # None: not known.
     killed_by: Any = None
+    # A: the nav's light at the very place where each agent is (`mapgen.sim.silhouettes.light_at`); None: `agent_light`.
+    agent_shade: Any = None
 
 
 class TeamObservations(NamedTuple):

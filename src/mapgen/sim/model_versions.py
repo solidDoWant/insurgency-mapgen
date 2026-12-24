@@ -211,6 +211,7 @@ RULE_SOURCES: Final = {
         "jaxscripted",
         "jaxstock",
         "mapkeys",
+        "silhouettes",
         "floorsight",
         "level1areas",
         "level1contract",

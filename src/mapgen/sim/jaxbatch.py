@@ -94,6 +94,7 @@ from mapgen.sim import (
     level0recoil,
     roundfield,
     settings,
+    silhouettes,
     soundevents,
     speedfactors,
     stepperception,
@@ -5851,6 +5852,11 @@ class JaxPolicies:
         weapons = engagement.gun_names if engagement is not None else ()
         light = np.array([np.mean(a.corner_light) for a in self.sim_map.areas], np.float32)
         self._nav_light = jnp.asarray(batch.padded(light, 1.0, (0,)))
+        corners = np.array([a.corners for a in self.sim_map.areas], np.float32).reshape(-1, 4, 3)[:, :, :2]
+        shade = np.array([a.corner_light for a in self.sim_map.areas], np.float32).reshape(-1, 4)
+        self._shade = jnp.asarray(batch.padded(shade, 1.0, (0,)))
+        self._shade_low = jnp.asarray(batch.padded(corners.min(axis=1), 0.0, (0,)))
+        self._shade_high = jnp.asarray(batch.padded(corners.max(axis=1), 1.0, (0,)))
         self._low = jnp.asarray(batch.padded(crouch_only(self.sim_map), False, (0,)))
         self._gun_facts(weapons or [None] * agents)
         # A stock bot asks for the line to an enemy it does not look at.
@@ -5929,6 +5935,12 @@ class JaxPolicies:
             agent_open=core["clear_sight"][players],
             sees_teammate=mates[players][:, players],
             agent_light=self._nav_light[core["area_index"]],
+            agent_shade=silhouettes.light_at(
+                self._shade[core["area_index"]],
+                self._shade_low[core["area_index"]],
+                self._shade_high[core["area_index"]],
+                core["positions"],
+            ),
             agent_stance=jnp.where(
                 core.get("prone", False),
                 STANCES.index("prone"),
