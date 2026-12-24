@@ -218,7 +218,11 @@ def test_level_1_plays_the_factor_of_its_settings_also_where_every_area_is_a_res
 
 def test_level_1_burns_a_teammate_a_quarter_as_much() -> None:
     fire_stage = next(i for i, s in enumerate(LEVEL1) if s.stage.features.explosives.fire)
-    env = Level1Env(_region_map(), _config(fire_stage), 3, explosive_tables=_region_tables())
+    config = _config(fire_stage)
+    episode = replace(
+        level1env.sample_episode(config, 3, config.learners + config.opponents_count), settings=ROUND_SERVER
+    )
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_region_tables(), episode=episode)
     # A molotov first takes 100 health at its centre, inside 240 units.
     mate, enemy = _centre_losses(env, 2, (3, 0), kind=FIRE, radius=240.0)
     assert [mate, enemy] == pytest.approx([100.0 / 4, 100.0], rel=0.01)
