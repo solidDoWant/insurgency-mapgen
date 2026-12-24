@@ -411,7 +411,9 @@ def _take_gun(
         "burst": jnp.where(changed, 0, one["burst"]),
         "kind": jnp.where(changed, NONE, one["kind"]),
         "reload": jnp.where(changed, 0.0, one["reload"]),
-        "wait": jnp.where(changed, jnp.where(has, PICKUP_SECONDS, 0.0) + draw[row], one["wait"]),
+        "wait": jnp.where(
+            changed, jnp.where(has, PICKUP_SECONDS, 0.0) + draw[row] / one.get("deploy", 1.0), one["wait"]
+        ),
     }
     if "fire_mode" in one:
         # The world does not keep the fire mode of a gun that lies there: it starts in its highest.

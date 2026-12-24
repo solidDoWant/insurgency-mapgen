@@ -72,6 +72,7 @@ from mapgen.sim import (
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
+from mapgen.sim.guns import BOT_DRAW_RATE
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam, bodies_beside_lines
 from mapgen.sim.jaxguns import BODY_RADIUS, DRAW_SECONDS
@@ -1701,10 +1702,11 @@ class _Rocket(NamedTuple):
 @functools.cache
 def _rocket_times() -> tuple[float, float]:
     """The seconds from the start of a try until the RPG-7 can fire, and from its shot until the bot has its gun again:
-    the engine's waits, and the measured switches of the launcher where they last longer."""
+    the engine's waits, and the measured switches of the launcher where they last longer. A stock bot is on the bot
+    team, which takes a weapon out `BOT_DRAW_RATE` times as fast and puts it away no faster."""
     values = launcher_values("weapon_rpg7")
-    away = values.get("switch_out_time_after_fire", values["switch_out_time"]) + DRAW_SECONDS
-    return max(ROCKET_AIM, values["switch_time"]), max(ROCKET_AFTER, away)
+    away = values.get("switch_out_time_after_fire", values["switch_out_time"]) + DRAW_SECONDS / BOT_DRAW_RATE
+    return max(ROCKET_AIM, values["switch_time"] / BOT_DRAW_RATE), max(ROCKET_AFTER, away)
 
 
 def _mate_before(obs: TeamObservations, facts: StockFacts, threat: Any) -> Any:

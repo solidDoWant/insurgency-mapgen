@@ -68,7 +68,7 @@ from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
 from mapgen.sim.explosive_use import VIEW_MEMORY, positions_to, remembered_view_point
-from mapgen.sim.guns import GUNS, MELEE_CLASS
+from mapgen.sim.guns import BOT_DRAW_RATE, GUNS, MELEE_CLASS, bot_team
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
     HullField,
@@ -1053,6 +1053,9 @@ class Level0Hook:
         self._players = jnp.asarray(players, jnp.int32)
         self._learners = len(learners)
         self._teams = jnp.asarray(np.asarray(batch.team)[players], jnp.int32)
+        # How many times as fast each learner takes its launcher out (`mapgen.sim.guns.BOT_DRAW_RATE`).
+        bots = bot_team(batch.team, batch.sim_map.attacking_team)[learners]
+        self._learner_deploy = jnp.asarray(np.where(bots, BOT_DRAW_RATE, 1.0), jnp.float32)
         rounds = batch.alive.shape[0]
         # The bots stand where the batch placed them; from now on the motor moves them.
         batch.state["positions"] = batch.start_positions()
@@ -2132,6 +2135,8 @@ class Level0Hook:
         if "kit_launcher" in core:
             # Each bot has the times of the launcher in its kit.
             times = level0launcher.Times(*(cell[core["kit_launcher"][p]] for cell in self._kit_times))
+        # Putting a weapon away takes the bot team as long as anyone; taking one out does not.
+        times = times._replace(take_out=times.take_out / self._learner_deploy)
         hands = level0launcher.step(hands, times, wants=asked, held=held, free=free, now=now, holster=away)
         return hands, level0launcher.carried_out(orders, hands, now), area
 

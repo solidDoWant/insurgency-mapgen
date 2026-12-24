@@ -46,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import breakage, deafness, directhit, sprinklers, turning, viewpunch, water
+from mapgen.sim import breakage, deafness, directhit, sprinklers, turning, viewpunch, water, weapon_timings
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -109,6 +109,7 @@ from mapgen.sim.grenadeenv import (
     PLANT_SECONDS,
     RELEASE,
     REST_HEIGHT,
+    STOCK_PRESS_SECONDS,
     TAKE_BACK_SECONDS,
     TRIGGER_DRAW,
     TRIGGER_READY,
@@ -116,6 +117,7 @@ from mapgen.sim.grenadeenv import (
     throw_speeds,
 )
 from mapgen.sim.grenadetable import no_panes
+from mapgen.sim.guns import BOT_PRIME_RATE, bot_team
 from mapgen.sim.hullfield import STANCE_HEIGHTS, _boxes_solid, blast_lines, players_on_line
 from mapgen.sim.jaxdrops import UseBox, finds_own, ray_box
 from mapgen.sim.jaxmotor import (
@@ -133,7 +135,7 @@ from mapgen.sim.joined import host_table, shape_of
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times, kit_rounds
 from mapgen.sim.mapshare import map_group, shared_arrays
 from mapgen.sim.sightfield import RISE
-from mapgen.sim.thrown import kind_of, thrown_names, values
+from mapgen.sim.thrown import kind_of, thrown_names, usual_items, values
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
 LAUNCH_STREAM = 23
@@ -236,6 +238,30 @@ class ItemValues(NamedTuple):
     contact: Any  # whether it goes off at its first contact
     arm_ticks: Any
     throw_speed: Any  # by a standing and by a prone thrower: 2 x the items
+
+
+def pull_savings(kinds: Sequence[str], cookable: Sequence[bool]) -> np.ndarray[Any, Any]:
+    """The ticks that the bot team saves on the pin pull of each row of the value tables (`JaxExplosives._profile`: the
+    kinds, then one unused row, then `thrown.thrown_names`): overhand, underhand, and up to the event of the pull that
+    starts the fuse. A pull takes its length over `BOT_PRIME_RATE`, in whole ticks. A kind has the pulls of its usual
+    item, and so has an item with no view model; 0 where there are none (a charge, a launcher)."""
+    pulls, usual = weapon_timings.load_throws(), usual_items()
+
+    def saved(seconds: float | None) -> int:
+        if seconds is None:
+            return 0
+        length = math.ceil(seconds / TICK - 1e-6)
+        return length - math.ceil(length / BOT_PRIME_RATE)
+
+    def of(name: str | None, kind: str) -> tuple[int, int, int]:
+        row = pulls.get(name or "") or pulls.get(usual.get(kind, ""))
+        if row is None:
+            return 0, 0, 0
+        cooks = kind in kinds and bool(cookable[list(kinds).index(kind)])
+        return saved(row["bake" if cooks else "high"]), saved(row["low"]), saved(row["pin"])
+
+    rows = [of(None, kind) for kind in kinds] + [(0, 0, 0)]
+    return np.asarray(rows + [of(name, str(kind_of(name))) for name in thrown_names()], np.int32)
 
 
 class JaxExplosives(ExplosiveSettings):
@@ -474,20 +500,43 @@ class JaxExplosives(ExplosiveSettings):
         holds its flight."""
         return (*entry[:3], jnp.where(impact, _CONTACT_COLUMN, entry[3]))
 
+    def _bot_times(self, agent: Any, kind: Any, of: Any, impact: Any, under: Any = False) -> tuple[Any, Any, Any]:
+        """For a throw of `agent`: the ticks by which its fuse starts earlier than an attacker's, its shortest press to
+        release, and an attacker's. `of` is its row of the value tables."""
+        over, low, pin = jnp.moveaxis(self._saved[of] * self._bot[agent][..., None], -1, 0)
+        under = jnp.asarray(under, jnp.bool_)
+        usual = self._release[kind, under.astype(jnp.int32)]
+        shortest = jnp.maximum(usual - jnp.where(under, low, over), jnp.minimum(self._pressed[agent], usual))
+        # A fuse that the pin starts moves with the pull; any other starts at the release.
+        earlier = jnp.where(self._from_pin[kind] & ~impact & ~under, pin, usual - shortest)
+        return earlier, shortest, usual
+
+    @staticmethod
+    def _held(release: Any, times: tuple[Any, Any, Any]) -> Any:
+        """`release`, an attacker's ticks from the press, for a thrower with `times` (`_bot_times`): a cooked grenade
+        leaves as much earlier as its fuse starts, and none sooner than the thrower can release."""
+        earlier, shortest, usual = times
+        cooked = jnp.maximum(release - earlier, shortest)
+        return jnp.where(release > usual, cooked, jnp.where(shortest < usual, shortest, release))
+
     def _entry(
-        self, batch: JaxBatch, core: State, entry: Any, impact: Any = False
+        self, batch: JaxBatch, core: State, entry: Any, times: tuple[Any, Any, Any], impact: Any = False
     ) -> tuple[Any, Any, Any, Any, Any, Any]:
         """The landing table at `entry` as the panes of the round are now: whether there is a throw, its landing point,
         the seconds to the first touch, the ticks to the release and to the blast, and its row of `_through` while it
         meets a whole pane (-1: none). `impact` marks the frags that go off at their first contact, whose `entry` is of
         `_contact_entry`."""
         shift = jnp.where(impact, _CONTACT_SHIFT, 0)
+
+        def timed(release: Any, blast: Any) -> tuple[Any, Any]:
+            release = release - shift
+            return self._held(release, times), blast - shift - times[0]
+
         own = (
             self._land_valid[entry],
             self._land_point[entry],
             self._land_air[entry],
-            self._land_release[entry] - shift,
-            self._land_blast[entry] - shift,
+            *timed(self._land_release[entry], self._land_blast[entry]),
         )
         if self._through is None or self._through_row is None:
             return *own, jnp.full(own[0].shape, -1, jnp.int32)
@@ -496,7 +545,7 @@ class JaxExplosives(ExplosiveSettings):
         gone = breakage.broken(batch._breaking, 0, core["breaking_taken"])
         opened = (row >= 0) & ((panes < 0) | gone[jnp.maximum(panes, 0)]).all(axis=-1)
         free = [self._through[k][jnp.maximum(row, 0)] for k in ("point", "air", "release", "blast")]
-        free[2], free[3] = free[2] - shift, free[3] - shift
+        free[2], free[3] = timed(free[2], free[3])
         point, air, release, blast = (
             jnp.where(opened.reshape(opened.shape + (1,) * (a.ndim - opened.ndim)), a, b)
             for a, b in zip(free, own[1:], strict=True)
@@ -543,7 +592,11 @@ class JaxExplosives(ExplosiveSettings):
         where = core["area_index"][thrower]
         entry = (lying[thrower], where, self._land_target[jnp.maximum(own["command_target"], 0)], self._land_kind[kind])
         impact = self._contact_of(own["land_item"]) if "land_item" in own else jnp.zeros(kind.shape, jnp.bool_)
-        valid, lands, still, release, blast, row = self._entry(batch, core, self._contact_entry(entry, impact), impact)
+        of = self._profile(kind, own["land_item"]) if "land_item" in own else kind
+        times = self._bot_times(thrower, kind, of, impact)
+        valid, lands, still, release, blast, row = self._entry(
+            batch, core, self._contact_entry(entry, impact), times, impact
+        )
         again = leaves & valid
         # On a low arc the time in the air goes with the distance of the point aimed at. A high arc keeps its time.
         way = lands[:, :2] - core["positions"][thrower, :2]
@@ -1145,6 +1198,15 @@ class JaxExplosives(ExplosiveSettings):
             jnp.int32,
         )
         self._fuse_start = jnp.asarray([ticks(s) for s in FUSE_START], jnp.int32)
+        # The bot team pulls a pin faster (`pull_savings`). A stock bot then holds its button longer than the pull.
+        bots = bot_team(batch.team, batch.sim_map.attacking_team)
+        stock = np.zeros(bots.shape, np.bool_)
+        stock[: len(self.uncooked)] = self.uncooked
+        self._bot = jnp.asarray(bots)
+        self._saved = jnp.asarray(pull_savings(self.kinds, self.cookable), jnp.int32)
+        self._pressed = jnp.asarray(
+            np.where(stock & bots, ticks(STOCK_PRESS_SECONDS) + ticks(COOK_RELEASE), 0), jnp.int32
+        )
         self._from_pin = jnp.asarray(self.fuse_from_pin)
         self._cookable = jnp.asarray(self.cookable)
         if self.features.fuse_timing:
@@ -1879,8 +1941,10 @@ class JaxExplosives(ExplosiveSettings):
                 column = self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)]
                 entry = (lying[agent], area[agent], self._land_target[target], column)
                 entry = self._contact_entry(entry, impact)
+                times = self._bot_times(agent, kind, of, impact)
+                earlier, shortest, _ = times
                 reaches, lands_at, lands_after, release_after, blast_after, through = self._entry(
-                    batch, core, entry, impact
+                    batch, core, entry, times, impact
                 )
                 # Panes that are gone open throws that the matrix, made with whole ones, does not have.
                 window = reaches & ~self._land_valid[entry]
@@ -1890,14 +1954,14 @@ class JaxExplosives(ExplosiveSettings):
                 blast_after = blast_after + later
                 cooked = jnp.clip(
                     blast_after - jnp.round(lands_after / TICK).astype(blast_after.dtype),
-                    self._release[kind, 0],
+                    shortest,
                     round((MAX_COOK + COOK_RELEASE) / TICK),
                 )
                 release_after = jnp.where(later == 0, release_after, cooked)
                 if self.uncooked:
                     plain = jnp.asarray(self.uncooked)[agent] & self._from_pin[kind] & ~impact
-                    release_after = jnp.where(plain, self._release[kind, 0], release_after)
-                    blast_after = jnp.where(plain, self._fuse_start[0] + self._fuse[of], blast_after)
+                    release_after = jnp.where(plain, shortest, release_after)
+                    blast_after = jnp.where(plain, self._fuse_start[0] - earlier + self._fuse[of], blast_after)
             used = usable & jnp.where(thrown & (kind != C4) & (kind != BUNDLE), in_throw | window, True)
             if players:
                 used = used & jnp.where(thrown, reaches, True)
@@ -1919,15 +1983,16 @@ class JaxExplosives(ExplosiveSettings):
                 blast_tick = blast_tick.at[i].set(jnp.where(dropped, tick + fuse_left, blast_tick[i]))
             count_used = used
             # The grenade is in the hand from the press until it leaves, or until it is put away again.
-            hold = release_after if players else self._release[kind, 0]
+            hold = release_after if players else self._bot_times(agent, kind, of, impact)[1]
             if timing and local is not None and release is not None:
                 under = own["command_under"][i]
-                hold = jnp.maximum(self._release[kind, under], own["command_cook"][i] + round(COOK_RELEASE / TICK))
+                ordered = self._bot_times(agent, kind, of, impact, under)
+                hold = self._held(jnp.maximum(ordered[2], own["command_cook"][i] + round(COOK_RELEASE / TICK)), ordered)
                 # Nothing times a frag that goes off on contact, so it cannot go off in the hand, and a switch away
                 # leaves the throw as it is.
                 from_pin = self._from_pin[kind] & ~impact
                 cancel = (own["command_cancel"][i] != 0) & ~impact
-                detonation = tick + jnp.where(from_pin, self._fuse_start[under], hold) + self._fuse[of]
+                detonation = tick + jnp.where(from_pin, self._fuse_start[under] - ordered[0], hold) + self._fuse[of]
                 if players:
                     hold = jnp.where(thrown, release_after, hold)
                     detonation = jnp.where(thrown, tick + blast_after, detonation)

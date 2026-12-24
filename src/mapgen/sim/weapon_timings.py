@@ -54,6 +54,7 @@ from mapgen.sim import mdl_sequences
 SCHEMA_VERSION: Final = 6
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
+PIN_EVENT: Final = 3900  # the animation event of a pin pull at which the grenade's fuse starts
 COLUMNS: Final = ("tactical", "empty", "rack", "draw", "holster", "reload_fire_gap", "empty_fire_gap")
 ROUND_COLUMNS: Final = ("first_round", "per_round", "finish", "interrupt")
 TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
@@ -236,6 +237,28 @@ def derive_mode_change(models: list[mdl_sequences.Model]) -> float | None:
     return _length(_first(models, "ACT_VM_FIREMODE"), 1.0)
 
 
+def derive_throw(models: list[mdl_sequences.Model]) -> dict[str, float | None] | None:
+    """The lengths of a grenade's three pin pulls (``high``, ``bake`` of a cookable one, ``low`` underhand), in exact
+    seconds, and the time of the event in the ``bake`` pull that starts the fuse (``pin``); None for a model without
+    all three pulls."""
+    pulls = {
+        name: _first(models, f"ACT_VM_PULLBACK_{activity}")
+        for name, activity in (("high", "HIGH"), ("bake", "HIGH_BAKE"), ("low", "LOW"))
+    }
+    bake = pulls["bake"]
+    if pulls["high"] is None or bake is None or pulls["low"] is None:
+        return None
+    pin = next((cycle for cycle, event in bake.events if event == PIN_EVENT), None)
+    out = {name: _exact_length(seq, 1.0) for name, seq in pulls.items()}
+    return out | {"pin": None if pin is None else round(pin * bake.duration, 4)}
+
+
+def load_throws() -> dict[str, dict[str, float | None]]:
+    """The pin pulls of the thrown items with a view model (`derive_throw`)."""
+    throws: dict[str, dict[str, float | None]] = _document()["throw"]
+    return throws
+
+
 def _document() -> dict[str, Any]:
     doc: dict[str, Any] = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
     if doc.get("schema_version") != SCHEMA_VERSION:
@@ -310,6 +333,8 @@ def table_json(
     by_round: Mapping[str, Mapping[str, float]] | None = None,
     bipod: Mapping[str, Mapping[str, float]] | None = None,
     mode_change: Mapping[str, float] | None = None,
+    *,
+    throw: Mapping[str, Mapping[str, float | None]] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
     doc = {
@@ -319,6 +344,7 @@ def table_json(
         "mode_change": mode_change or {},
         "by_round": by_round or {},
         "underbarrel": underbarrel or {},
+        "throw": throw or {},
         "weapons": timings,
     }
     return dumps(doc)
@@ -355,7 +381,11 @@ def main(argv: list[str] | None = None) -> int:
     for launcher, rows in derive_underbarrel_all(view_models, read, underbarrel_hosts(stats["upgrades"])).items():
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
     by_round, bipod, mode_change = load_rounds(), load_bipod(), load_mode_changes()
+    throw = load_throws()
     for weapon in sorted(view_models):
+        pulls = derive_throw(mdl_sequences.load(read, view_models[weapon]))
+        if pulls is not None:
+            throw[weapon] = pulls
         press = derive_mode_change(mdl_sequences.load(read, view_models[weapon]))
         if press is not None and len(stats["weapons"].get(weapon, {}).get("fire_modes", [])) > 1:
             mode_change[weapon] = press
@@ -367,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
             if rounds is not None:
                 by_round[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change))
+    out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change, throw=throw))
     return 0
 
 

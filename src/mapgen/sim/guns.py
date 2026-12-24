@@ -60,6 +60,8 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import numpy as np
+
 from mapgen.sim import items, theater_values, weapon_timings
 
 Choice = Literal["fullest", "next"]
@@ -69,6 +71,12 @@ TICK_RATE: Final = 64
 
 # The draw time of a weapon with no measured draw time and no stand-in (`Gun.draw`): the m4a1's, the commonest rifle's.
 DRAW_SECONDS: Final = 0.7187
+# The bots of a co-op round's bot team (`bot_team`) deploy a weapon this many times as fast, draw and ready, and not
+# the holster (static read of `CINSWeapon::DefaultDeploy`: `IsCoopBot` multiplies `GetDrawSpeedModifier`), and pull a
+# grenade's pin this many times as fast (static read of `CINSGrenadeBase::StartGrenadePrime`, 0x2e7430: the pull plays
+# at rate 3 and its timer is its length over 3). `IsCoopBot` is a bot, in co-op, on the bot team.
+BOT_DRAW_RATE: Final = 3.0
+BOT_PRIME_RATE: Final = 3.0
 
 
 def tick_count(seconds: Any) -> Any:
@@ -82,6 +90,13 @@ def whole_ticks(seconds: Any) -> Any:
     """`seconds` rounded up to whole server ticks. A round leaves only on a tick, and the next attack time counts from
     the tick that fired, so no remainder carries over to the next round."""
     return tick_count(seconds) / TICK_RATE
+
+
+def bot_team(team: Any, attacking_team: int | None) -> Any:
+    """Which of the agents with the teams `team` are on the bot team, the one that defends; nobody where the map names
+    no attacking team."""
+    team = np.asarray(team)
+    return np.zeros(team.shape, np.bool_) if attacking_team is None else team != attacking_team
 
 
 @dataclass(frozen=True)
