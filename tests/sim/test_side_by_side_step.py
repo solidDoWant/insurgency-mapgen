@@ -42,7 +42,7 @@ def test_the_environments_of_a_training_step_on_one_map_can_all_play_together(
     """Whatever the seed draws (kits, team size, difficulty) it changes no shape, else each seed plays by itself."""
     monkeypatch.setattr(Level2Environment, "_kind", lambda *_: kind)
     monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
-    level2: Any = {"level2_attackers": 6, "level2_defenders": 15, "level2_defender_range": (5, 24), "level2_rounds": 16}
+    level2: Any = {"level2_attackers": 6, "level2_defenders": 15, "level2_defender_range": (5, 25), "level2_rounds": 16}
     stage = Level2Environment(training_config(tmp_path).model_copy(update=level2), tmp_path / "run", len(LEVEL2) - 1)
     state = stage.start(None)
     sim = load_world(BSP)

@@ -802,6 +802,7 @@ class Level2Environment:
             attackers=config.level2_attackers,
             defenders=config.level2_defender_range[1],
             defender_range=config.level2_defender_range,
+            most_defenders_share=config.level2_most_defenders_share,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
             # Environments with tables of one size can play in one loop.

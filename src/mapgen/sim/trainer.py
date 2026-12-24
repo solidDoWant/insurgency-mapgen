@@ -672,12 +672,13 @@ class TrainConfig(BaseModel):
     # of a training or hold-out map stops the run.
     level2_routeless_stages: dict[str, tuple[int, ...]] = Field(default_factory=dict)
     level2_attackers: int = Field(default=6, ge=1)
-    # The defenders of the exam, and the fewest and the most a training round draws. The engine plays 15 stock bots
-    # against six players and 5 against one; the owner's servers go up to 24.
+    # The defenders of the exam, the fewest and the most a training round draws, and the share of the rounds that draw
+    # the most. The engine plays 15 stock bots against six players and 5 against one; the owner's server runs 25.
     level2_defenders: int = Field(default=15, ge=1)
-    level2_defender_range: tuple[int, int] = (5, 24)
+    level2_defender_range: tuple[int, int] = (5, 25)
+    level2_most_defenders_share: float = Field(default=0.5, ge=0, le=1)
     # The most bots a level-2 team may have; measure a larger team with `mapgen sim infer-bench --team-size`.
-    max_team_bots: int = Field(default=24, ge=1, le=25)
+    max_team_bots: int = Field(default=25, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
     # The most environments that play in one loop on the device (`mapgen.sim.sidebyside`), 1: one after the other. It
     # changes the speed and the memory of a run, not what is played.

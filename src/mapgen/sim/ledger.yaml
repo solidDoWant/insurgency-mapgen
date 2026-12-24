@@ -961,9 +961,9 @@ rows:
   - id: round.defender_count
     rule: The number of defending bots depends on the number of players and stays the same for a round. Each capture gives the full number again.
     source: engine
-    value: "`GetDesiredBotCount` of the checkpoint mode (server library sha256 5d7fa541, static read): 5 bots against one player and 15 against six, on a straight line between them. The owner's servers go up to 24. Level 2 trains against 5 to 24, drawn for each round, and its exam plays 15 against 6 attackers. Level 1 has the team sizes of its stages."
+    value: "`GetDesiredBotCount` of the checkpoint mode (server library sha256 5d7fa541, static read): 5 bots against one player and 15 against six, on a straight line between them. The owner's server runs 25. Level 2 trains against 5 to 25, drawn for each round: 25 in half of the rounds (`level2_most_defenders_share`), else evenly 5 to 24. Its exam plays 15 against 6 attackers. Level 1 has the team sizes of its stages."
     implemented_at: [mapgen.sim.level2env.draw_defenders]
-    engine_check: tests/sim/test_team_cap.py::test_training_draws_5_to_24_defenders_and_the_exam_has_what_the_engine_sets_for_six
+    engine_check: tests/sim/test_team_cap.py::test_training_draws_5_to_25_defenders_and_the_exam_has_what_the_engine_sets_for_six
     parity_case: none
     used_by: [level2]
     owner: "#4312, #50"
