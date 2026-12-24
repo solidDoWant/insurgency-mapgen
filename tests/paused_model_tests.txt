@@ -15,10 +15,7 @@
 tests/sim/test_trainer.py
 tests/sim/test_ppo_guards.py
 tests/sim/test_team_critic.py
-tests/sim/test_stage_checkpoint.py
-tests/sim/test_stage_guards.py
 tests/sim/test_stage_handover_widths.py
-tests/sim/test_stage_resume.py
 tests/sim/test_stage_samples.py
 tests/sim/test_rehearsed_hand_over.py
 tests/sim/test_advance_on_fail.py
