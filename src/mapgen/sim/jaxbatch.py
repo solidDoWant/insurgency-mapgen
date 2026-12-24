@@ -2457,9 +2457,11 @@ class JaxBatch:
 
         return loop
 
-    def _frame_fn(self) -> Callable[..., Any]:
+    def _frame_fn(self, mates: bool | None = None) -> Callable[..., Any]:
         """One tick of one round inside a loop on the device, each of its steps `_apart`. The last argument is a number
-        from 0 on that every round and batch of the loop shares."""
+        from 0 on that every round and batch of the loop shares. `mates` says whether it gives the teammate sight too
+        (None: as `read_each_tick` asked)."""
+        mates = self._mates if mates is None else mates
         hooks = [self._hook_fn(i) for i in range(self._playing)]
 
         def one(s: State, own: list[State], key: Any, tick: Any, clock: Any) -> tuple[State, list[State], Any]:
@@ -2473,7 +2475,7 @@ class JaxBatch:
                 s, own[i] = _apart(lambda c, fn=fn: fn(*c, sight, key, tick), (s, own[i]), clock)
             s = _apart(lambda c: self._finish(c, tick), s, clock)
             seen = {"sight": sight}
-            if self._mates:
+            if mates:
                 seen["mates"] = _apart(lambda c: (c[0], self.teammate_sight(c[0], tick)), (s, start[1]), clock)[1]
             if self._playing < len(self.hooks):
                 own = _apart(lambda o: self._after(s, o, seen, tick), own, clock)

@@ -84,7 +84,7 @@ def _imported(module: str) -> set[str]:
 
 def test_every_module_a_level1_or_level2_round_plays_belongs_to_a_model() -> None:
     found: set[str] = set()
-    todo = {"level1env", "level2env"}
+    todo = {"level1env", "level1loop", "level2env"}
     while todo:
         found |= todo
         todo = {name for module in todo for name in _imported(module)} - found

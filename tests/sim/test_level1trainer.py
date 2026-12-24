@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -20,20 +19,17 @@ from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task, play_cell, scripted_benchmark, skill_knobs
+from mapgen.sim.level1learn import advantages
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
-    Demonstrator,
     Level1TrainConfig,
     Level1TrainError,
     Rewards,
-    Step,
-    _flatten,
-    _pad,
+    _joined,
     _ppo_loss,
-    _returns,
     _Trainer,
     _update,
     initial_params,
@@ -46,6 +42,7 @@ from mapgen.sim.level1trainer import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
 from tests.conftest import release_compiled_loops
+from tests.sim.level1_learners import Demonstrator
 from tests.sim.support import load_world
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
@@ -223,13 +220,10 @@ def test_a_fresh_start_empties_the_metrics_of_an_earlier_run(runs: tuple[Path, P
 
 
 def test_a_stream_of_returns_ends_where_the_learner_dies() -> None:
-    def step(valid: list[bool]) -> Step:
-        z = np.zeros((1, 1), np.float32)
-        return Step(z, z, z, z.astype(np.int32), z, z, np.array([[v] for v in valid]))
-
-    steps = [step([True]), step([True]), step([False]), step([False])]
-    reward = np.array([[1.0], [1.0], [5.0], [5.0]], np.float32)
-    got = _returns(steps, reward, 0.5)[:, 0, 0]
+    valid = np.array([True, True, False, False])[:, None, None]
+    reward = np.array([1.0, 1.0, 5.0, 5.0], np.float32)[:, None, None]
+    zero = np.zeros(reward.shape, np.float32)
+    got = np.asarray(advantages(zero, valid, reward, valid & False, 0.5, 1.0)[1])[:, 0, 0]
     np.testing.assert_allclose(got, [1.5, 1.0, 0.0, 0.0])
 
 
@@ -302,14 +296,13 @@ def test_a_write_that_fails_leaves_the_old_file_whole(tmp_path: Path, monkeypatc
 
 def test_padding_rows_change_neither_the_loss_nor_the_gradients() -> None:
     trainer = _Trainer(CONFIG, LEVEL1, None, AreaNet())
-    raw = _flatten(_synthetic_batch(5))
+    raw = _joined([_synthetic_batch(5)], 10)
     params = trainer.net.init(jax.random.PRNGKey(0), raw.areas[:1], raw.mask[:1], raw.flat[:1])
     optimizer = trainer.optimizer
     outs = []
-    for batch in (raw, _pad(raw, 64)):
+    for batch in (raw, _joined([_synthetic_batch(5)], 64)):
         assert batch.valid.shape[0] == (10 if batch is raw else 64)
-        jb = Batch(*(None if x is None else jnp.asarray(x) for x in batch))
-        _, _, logged = _update(trainer.net, _ppo_loss, optimizer, CONFIG, params, optimizer.init(params), jb)
+        _, _, logged = _update(trainer.net, _ppo_loss, optimizer, CONFIG, params, optimizer.init(params), batch)
         outs.append(logged)
     for key in ("loss", "grad_norm", "policy_loss", "value_loss", "entropy"):
         np.testing.assert_allclose(outs[0][key], outs[1][key], rtol=1e-5, atol=1e-6, err_msg=key)
@@ -370,30 +363,11 @@ def test_a_swapped_game_records_the_learner_in_the_second_seat() -> None:
         for swapped in (False, True)
     }
     assert seats == [("learner", tasks[0]), ("other", tasks[1]), ("other", tasks[0]), ("learner", tasks[1])]
-    for score, _kills, _deaths, steps, reward, _ends in out.values():
-        assert np.isin(score, (0.0, 0.5, 1.0)).all()
-        assert any(s.valid.any() for s in steps)
+    for played in out.values():
+        assert np.isin(played.score, (0.0, 0.5, 1.0)).all()
+        assert np.asarray(played.batch.valid).any()
         # The time term is paid to the learner's living bots in either seat.
-        assert (reward[0] != 0.0).all()
-
-
-class _Probe(Demonstrator):
-    """The scripted learner that also checks each observation it is given is its own team's."""
-
-    seat = LEARNER_TEAM
-    mismatches = 0
-    calls = 0
-
-    def __call__(self, obs: Any) -> Any:
-        _Probe.calls += 1
-        theirs = self.env.observation(self.seat)
-        if not np.array_equal(np.asarray(obs.area_features), np.asarray(theirs.area_features)):
-            _Probe.mismatches += 1
-        return super().__call__(obs)
-
-    def __init__(self, env: Level1Env, task: Task) -> None:
-        super().__init__(env, task)
-        self.env = env
+        assert (np.asarray(played.reward[0]) != 0.0).all()
 
 
 def test_a_learner_in_either_seat_is_scored_and_paid_for_its_own_side() -> None:
@@ -411,11 +385,12 @@ def test_a_learner_in_either_seat_is_scored_and_paid_for_its_own_side() -> None:
 
     games = {}
     for swapped in (True, False):
-        _Probe.seat, _Probe.mismatches, _Probe.calls = (OPPONENT_TEAM if swapped else LEARNER_TEAM), 0, 0
-        games[swapped] = play_recorded(sim, config, _Probe, other, tasks, episode, 5, _tables(), kills_only, swapped)
-        assert _Probe.calls > 1
-        assert _Probe.mismatches == 0, "the learner must be shown its own team's view"
-    (score2, kills2, deaths2, _, reward2, _), (score1, kills1, deaths1, _, reward1, _) = games[True], games[False]
+        games[swapped] = play_recorded(
+            sim, config, Demonstrator, other, tasks, episode, 5, _tables(), kills_only, swapped
+        )
+    (score2, kills2, deaths2, reward2), (score1, kills1, deaths1, reward1) = (
+        tuple(np.asarray(x) for x in (g.score, g.kills, g.deaths, g.reward)) for g in (games[True], games[False])
+    )
     # Not a draw: the stronger first seat wins and kills more.
     assert kills1.sum() > kills2.sum()
     assert (score1 != 0.5).any()
@@ -454,8 +429,6 @@ def test_the_learner_traces_its_network_once_across_steps_and_policy_objects(run
 def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_either_seat() -> None:
     from dataclasses import replace  # noqa: PLC0415
 
-    from mapgen.sim.level1concentration import Concentration  # noqa: PLC0415
-
     config = replace(LEVEL1, rounds=4, episode_seconds=3.0)
     sim = _sim()
     area = min(a.id for a in sim.areas)
@@ -463,8 +436,7 @@ def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_
     episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
     totals = {}
     for swapped in (False, True):
-        total = Concentration()
-        play_recorded(
+        played = play_recorded(
             sim,
             config,
             Demonstrator,
@@ -475,9 +447,8 @@ def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_
             _tables(),
             Rewards(),
             swapped,
-            total,
         )
-        totals[swapped] = total.totals
+        totals[swapped] = np.asarray(played.damage)
     assert totals[False].sum() > 0.0
     assert totals[True].sum() > 0.0
 
@@ -494,9 +465,9 @@ def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_a
     kept: list[Any] = []
     original = _Trainer.absorb
 
-    def spy(self: _Trainer, steps: Any, reward: Any, ends: Any) -> None:
-        kept.append((steps, reward, ends))
-        original(self, steps, reward, ends)
+    def spy(self: _Trainer, games: Any, damage: Any) -> Any:
+        kept.append((jax.tree.map(np.asarray, self.pending[-1]), games, damage))
+        return original(self, games, damage)
 
     monkeypatch.setattr(_Trainer, "absorb", spy)
     shipped = Shipped([_sim()], [None], LEVEL1, None, default_net(LEVEL1), True, label="level-1 training")
@@ -527,15 +498,10 @@ def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_a
     assert {e.opponent for e in serial_episodes} - {"latest"}  # a frozen opponent was met
     assert pooled_episodes == serial_episodes
     assert len(pooled_rollouts) == len(serial_rollouts) == 12
-    for (s_steps, s_reward, s_ends), (p_steps, p_reward, p_ends) in zip(serial_rollouts, pooled_rollouts, strict=True):
-        assert np.array_equal(p_reward, s_reward)
-        assert np.array_equal(p_ends, s_ends)
-        assert len(p_steps) == len(s_steps)
-        for p_step, s_step in zip(p_steps, s_steps, strict=True):
-            for p_field, s_field in zip(p_step, s_step, strict=True):
-                assert (p_field is None) == (s_field is None)
-                if p_field is not None:
-                    assert np.array_equal(p_field, s_field)
+    for serial, pooled in zip(serial_rollouts, pooled_rollouts, strict=True):
+        assert jax.tree.structure(pooled) == jax.tree.structure(serial)
+        for p_leaf, s_leaf in zip(jax.tree.leaves(pooled), jax.tree.leaves(serial), strict=True):
+            assert np.array_equal(p_leaf, s_leaf)
     names = sorted(p.relative_to(serial_run).as_posix() for p in serial_run.rglob("*") if p.is_file())
     for name in ("exams/league.json", "checkpoints/level1-00003.msgpack"):
         assert name in names

@@ -7,8 +7,8 @@ files in a private folder; a job names the files, and a worker reads each file o
 reach a worker once per iteration, not once per game, and a worker never holds more than the learner of the
 iteration, the warm start and the checkpoints.
 
-A game is played exactly as the serial trainer plays it (`play_recorded` with a `Sampler` on the game's own key),
-so its rollout, rewards and scores are the serial ones whatever the number of workers; the parent takes the games
+A game is played exactly as the serial trainer plays it (`play_recorded` with the game's own key), so its
+examples, rewards and scores are the serial ones whatever the number of workers; the parent takes the games
 back in the serial order.
 """
 
@@ -28,10 +28,12 @@ import numpy as np
 from mapgen.sim import level1exam
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.league import INITIAL_POLICY_NAME, SELF_PLAY
-from mapgen.sim.level1concentration import Concentration
-from mapgen.sim.level1env import Level1Env, Level1Episode
+from mapgen.sim.level1env import Level1Episode
 from mapgen.sim.level1exam import Task
-from mapgen.sim.level1league import Pair
+from mapgen.sim.level1league import Games, Pair
+from mapgen.sim.level1learn import Batch
+from mapgen.sim.level1players import Network
+from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.level1team import Progress, _worker, collect, start_pool
 
 
@@ -48,19 +50,16 @@ class GameJob(NamedTuple):
     train_seed: int
     rewards: Any
     gamma: float
+    gae_lambda: float
 
 
 class GameResult(NamedTuple):
-    """What one recorded game gives back: the score, kills and deaths of each round, the learner's steps, the rewards
-    and life ends, and the damage tally (None without combat)."""
+    """What one recorded game gives back: the score, kills and deaths of each round, the damage by ratio (None without
+    combat) and the examples."""
 
-    score: np.ndarray[Any, Any]
-    kills: np.ndarray[Any, Any]
-    deaths: np.ndarray[Any, Any]
-    steps: list[Any]
-    reward: np.ndarray[Any, Any]
-    ends: np.ndarray[Any, Any]
+    games: Games
     damage: np.ndarray[Any, Any] | None
+    batch: Batch
 
 
 def _weights(path: str, keep: str | None = None) -> Any:
@@ -78,7 +77,7 @@ def _weights(path: str, keep: str | None = None) -> Any:
 
 
 def _play_game(job: GameJob) -> GameResult:
-    from mapgen.sim.level1trainer import Sampler, play_recorded, policy_factory  # noqa: PLC0415
+    from mapgen.sim.level1trainer import _once_per_play, play_recorded, policy_factory  # noqa: PLC0415
 
     shipped = _worker["shipped"]
     sim_map = shipped.regions[job.region]
@@ -86,15 +85,10 @@ def _play_game(job: GameJob) -> GameResult:
     net = shipped.net
     key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(job.train_seed + 2), job.seed), int(job.swapped))
     other = level1exam.scripted_benchmark if job.other is None else policy_factory(_weights(job.other), net)
-    damage = Concentration() if shipped.config.combat else None
-
-    def make(env: Level1Env, task: Task) -> Any:
-        return Sampler(env, task, net, params, key)
-
-    score, kills, deaths, steps, reward, ends = play_recorded(
+    rollout = play_recorded(
         sim_map,
         shipped.config,
-        make,
+        lambda env, task: Network(ScriptedLevel1Policy(env, task.area), net, params, key),
         other,
         job.tasks,
         job.episode,
@@ -102,19 +96,23 @@ def _play_game(job: GameJob) -> GameResult:
         _worker["tables_for"](sim_map),
         job.rewards,
         job.swapped,
-        damage,
         gamma=job.gamma,
+        gae_lambda=job.gae_lambda,
     )
-    return GameResult(score, kills, deaths, steps, reward, ends, None if damage is None else damage.totals)
+    games, damage = _once_per_play(rollout)
+    return GameResult(games, damage, jax.device_get(rollout.batch))
 
 
 class RolloutPool:
     """A pool of worker processes that plays the games of an iteration. Use it as a context manager: closing it
     stops the workers and removes the weight files."""
 
-    def __init__(self, workers: int, shipped: Any, *, train_seed: int, rewards: Any, gamma: float, warm: Any) -> None:
+    def __init__(
+        self, workers: int, shipped: Any, *, train_seed: int, rewards: Any, gamma: float, gae_lambda: float, warm: Any
+    ) -> None:
         self.workers, self.shipped = workers, shipped
-        self.train_seed, self.rewards, self.gamma = train_seed, rewards, gamma
+        self.train_seed, self.rewards = train_seed, rewards
+        self.gamma, self.gae_lambda = gamma, gae_lambda
         self._folder = Path(tempfile.mkdtemp(prefix="level1-weights-"))
         self._files: dict[str, str] = {}
         self._pool = start_pool(workers, shipped)
@@ -170,6 +168,7 @@ class RolloutPool:
                     self.train_seed,
                     self.rewards,
                     self.gamma,
+                    self.gae_lambda,
                 )
                 for swapped in (False, True)
             ]

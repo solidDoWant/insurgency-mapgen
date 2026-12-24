@@ -56,6 +56,7 @@ from mapgen.sim import (
     kit_table,
     level1areas,
     level1device,
+    level1draws,
     level1guns,
     level1hearing,
     level1held,
@@ -518,12 +519,6 @@ class Level1Episode:
         return np.array([float(getattr(self.waves, n)) for n in SETTING_NAMES], np.float32)
 
 
-def _draws(*parts: int) -> np.random.Generator:
-    """The random stream of `parts` (the seed, the purpose, the tick and what else tells the draws apart). Take one
-    array with the rounds first from each stream: round r then has the same draws in a batch of any size."""
-    return np.random.default_rng(np.random.SeedSequence(parts))
-
-
 # The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
 # of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
 ITEM_LOOK_STREAM: Final = 0x10_0011
@@ -531,22 +526,17 @@ CLOCK_STREAM: Final = 0x10_0014
 LOW_START_STREAM: Final = 13  # who starts a round low
 
 
-def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """Standard normals of `shape` (R x P x E x 3, one for each player and enemy) that turn from one draw into the
-    next over `LOOK_TICKS`, with the same spread at every tick."""
-    look, into = divmod(tick, LOOK_TICKS)
-    angle = 0.5 * np.pi * into / LOOK_TICKS
-    before, after = (_draws(seed, 2, look + k, team).standard_normal(shape) for k in range(2))
-    return np.asarray(np.cos(angle) * before + np.sin(angle) * after)
+def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> Any:
+    """`level1draws.slow_errors` of `shape` (R x P x E x 3), one for each player and enemy."""
+    keys = level1draws.round_keys(seed, shape[0])
+    return level1draws.slow_errors(keys, tick, team=team, shape=shape[1:], look_ticks=LOOK_TICKS)
 
 
 def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """6 x `shape` (rounds first): the draws of the callouts of the sightings that begin at `tick`: two uniform ones,
-    for the chance and the delay, three normal ones, for the error of the called places on each axis, and a uniform one
-    for the chance of a mark."""
-    chances = [_draws(seed, 5, tick, part).random(shape) for part in range(2)]
-    errors = [_draws(seed, 5, tick, part).standard_normal(shape) for part in range(2, 5)]
-    return np.stack([*chances, *errors, _draws(seed, 5, tick, 5).random(shape)])
+    """6 x `shape` (rounds, agents): `level1draws.call_draws` with the draws first."""
+    keys = level1draws.round_keys(seed, shape[0])
+    drawn = np.asarray(level1draws.call_draws(keys, tick, agents=int(np.prod(shape[1:], dtype=int))))
+    return np.moveaxis(drawn, 1, 0).reshape(6, *shape)
 
 
 def knobs_at(skill: float) -> Level0Knobs:
@@ -1265,7 +1255,7 @@ def observe(knowledge: Knowledge) -> Observation:
         alive=own.alive,
         area=own.area,
         position=own.position,
-        sees_enemy=jnp.asarray(np.asarray(seen.enemy_in_sight).any(axis=-1) & np.asarray(own.alive)),
+        sees_enemy=jnp.asarray(seen.enemy_in_sight).any(axis=-1) & jnp.asarray(own.alive),
         goal_kind=own.goal_kind,
         goal_area=own.goal_area,
         ammo=own.ammo,
@@ -3161,7 +3151,7 @@ class Level1Env:
             memory=self.remembers,
             core=self._core_held(),
             sight={k: as_held(sight, k) for k in ("last_tick", "last_position")},
-            errors=_slow_errors(self.seed, now, team, shape).astype(np.float32),
+            errors=_slow_errors(self.seed, now, team, shape),
             worn=self.worn_armour() if self.config.armour_classes else None,
         )
 
@@ -3256,7 +3246,7 @@ class Level1Env:
             saw=sight_before,
             last_tick=as_held(sight, "last_tick"),
             draws=tuple(
-                tracker_draws(self.seed, team, tick, (shape[0], len(w.observers), len(w.targets))).astype(np.float32)
+                tracker_draws(self.seed, team, tick, (shape[0], len(w.observers), len(w.targets)))
                 for team, w in self._watchers.items()
             ),
             happened={

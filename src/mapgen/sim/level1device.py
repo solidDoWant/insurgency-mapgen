@@ -14,8 +14,8 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
+from mapgen.sim import level1draws
 from mapgen.sim.constants import TICK
 from mapgen.sim.enemyevents import (
     BURST_GAP,
@@ -27,7 +27,6 @@ from mapgen.sim.enemyevents import (
     SHOT,
     SHOT_COUNT_CAP,
     SHOT_COUNT_STEP,
-    TRACKER_STREAM,
 )
 from mapgen.sim.teamchannels import CHANNELS
 
@@ -50,10 +49,11 @@ def new_tracker(lead: tuple[int, ...], observers: int, targets: int) -> Tracker:
     )
 
 
-def tracker_draws(seed: int, stream: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """The three uniform draws of each (observer, enemy) pair of one tick, as `EnemyEvents.update` takes them."""
-    rng = np.random.default_rng(np.random.SeedSequence([seed, TRACKER_STREAM, stream, tick]))
-    return rng.random((*shape, 3))
+def tracker_draws(seed: int, stream: int, tick: int, shape: tuple[int, ...]) -> Any:
+    """The three uniform draws of each (observer, enemy) pair of one tick (`level1draws.tracker_draws`), of `shape`
+    rounds x observers x enemies."""
+    keys = level1draws.round_keys(seed, shape[0])
+    return level1draws.tracker_draws(keys, tick, team=stream, shape=shape[1:])
 
 
 def notice_chance(distance: Any, covered: Any, *, shot: bool = False) -> Any:

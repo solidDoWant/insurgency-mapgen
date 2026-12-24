@@ -57,29 +57,29 @@ def row_order(seed: int, rounds: int, agents: int) -> np.ndarray[Any, Any]:
     return rng.random((rounds, agents, _LIVES, ROWS)).argsort(axis=-1).astype(np.int32)
 
 
-def places(order: np.ndarray[Any, Any], respawns: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+def places(order: np.ndarray[Any, Any], respawns: np.ndarray[Any, Any], xp: Any = np) -> np.ndarray[Any, Any]:
     """R x A x `ROWS`: the order of each agent's rows in its life now (`respawns`, R x A)."""
     life = (respawns % order.shape[2])[..., None, None]
-    return np.take_along_axis(order, life.astype(np.int64), axis=2)[:, :, 0]
+    return xp.take_along_axis(order, life.astype(np.int32), axis=2)[:, :, 0]
 
 
-def carried(gun: Mapping[str, Any]) -> dict[str, np.ndarray[Any, Any]]:
+def carried(gun: Mapping[str, Any], xp: Any = np) -> dict[str, np.ndarray[Any, Any]]:
     """The list of each agent (R x A x `ROWS`) in the engagement's state `gun`: the catalogue row (-1 for none), the
     believed rounds, the magazines (R x A x `ROWS` x slots) and whether the gun is in hand."""
-    kit = np.asarray(gun["gun_kit"])
-    estimate, mags = np.asarray(gun["gun_estimate"]), np.asarray(gun["gun_mags"])
+    kit = xp.asarray(gun["gun_kit"])
+    estimate, mags = xp.asarray(gun["gun_estimate"]), xp.asarray(gun["gun_mags"])
     if "gun_list_kit" in gun:
-        rows, hand = np.asarray(gun["gun_list_kit"]), np.asarray(gun["gun_hand"])
-        in_hand = np.arange(rows.shape[-1]) == hand[..., None]
-        loaded = np.where(in_hand, estimate[..., None], np.asarray(gun["gun_list_estimate"]))
-        spare = np.where(in_hand[..., None], mags[..., None, :], np.asarray(gun["gun_list_mags"]))
+        rows, hand = xp.asarray(gun["gun_list_kit"]), xp.asarray(gun["gun_hand"])
+        in_hand = xp.arange(rows.shape[-1]) == hand[..., None]
+        loaded = xp.where(in_hand, estimate[..., None], xp.asarray(gun["gun_list_estimate"]))
+        spare = xp.where(in_hand[..., None], mags[..., None, :], xp.asarray(gun["gun_list_mags"]))
         return {"row": rows, "loaded": loaded, "mags": spare, "in_hand": in_hand & (rows >= 0)}
-    first = np.arange(ROWS) == 0
+    first = xp.arange(ROWS) == 0
     return {
-        "row": np.where(first, kit[..., None], -1),
-        "loaded": np.where(first, estimate[..., None], 0.0),
-        "mags": np.where(first[:, None], mags[..., None, :], 0),
-        "in_hand": np.broadcast_to(first, (*kit.shape, ROWS)),
+        "row": xp.where(first, kit[..., None], -1),
+        "loaded": xp.where(first, estimate[..., None], 0.0),
+        "mags": xp.where(first[:, None], mags[..., None, :], 0),
+        "in_hand": xp.broadcast_to(first, (*kit.shape, ROWS)),
     }
 
 
@@ -92,33 +92,33 @@ def first_gun(gun: Mapping[str, Any]) -> np.ndarray[Any, Any]:
 
 
 def gun_rows(
-    gun: Mapping[str, Any], tables: Any, stats: np.ndarray[Any, Any], place: np.ndarray[Any, Any]
+    gun: Mapping[str, Any], tables: Any, stats: np.ndarray[Any, Any], place: np.ndarray[Any, Any], xp: Any = np
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """The rows (R x A x `ROWS` x `FIELDS`) and their mask. `tables` is the gun catalogue
     (`mapgen.sim.jaxguns.GunTables`), `stats` its `vectors` and `place` the order of the rows (`places`)."""
-    have = carried(gun)
-    row = np.maximum(have["row"], 0)
-    magazine = np.asarray(tables.magazine)[row]
+    have = carried(gun, xp)
+    row = xp.maximum(have["row"], 0)
+    magazine = xp.asarray(tables.magazine)[row]
     # A catalogue may hold an empty hand, which is no gun.
     mask = (have["row"] >= 0) & (magazine > 0)
-    size = np.maximum(magazine, 1)
+    size = xp.maximum(magazine, 1)
     # A gun that loads round by round has loose rounds: they count as full magazines.
-    spare = np.where(
-        np.asarray(tables.by_round)[row], have["mags"].sum(axis=-1) / size, (have["mags"] > 0).sum(axis=-1)
+    spare = xp.where(
+        xp.asarray(tables.by_round)[row], have["mags"].sum(axis=-1) / size, (have["mags"] > 0).sum(axis=-1)
     )
     # A knife has no rounds.
-    swings = np.zeros(row.shape, bool) if tables.melee is None else np.asarray(tables.melee)[row, 0] > 0
-    numbers = np.stack(
+    swings = xp.zeros(row.shape, bool) if tables.melee is None else xp.asarray(tables.melee)[row, 0] > 0
+    numbers = xp.stack(
         [
-            np.where(swings, 0.0, have["loaded"] / size),
+            xp.where(swings, 0.0, have["loaded"] / size),
             spare / MAGAZINE_SCALE,
-            np.asarray(tables.draw)[row] / DRAW_SCALE,
-            have["in_hand"].astype(np.float32),
+            xp.asarray(tables.draw)[row] / DRAW_SCALE,
+            have["in_hand"].astype(xp.float32),
         ],
         axis=-1,
     )
-    full = np.where(mask[..., None], np.concatenate([stats[row], numbers], axis=-1), 0.0).astype(np.float32)
-    return np.take_along_axis(full, place[..., None], axis=2), np.take_along_axis(mask, place, axis=2)
+    full = xp.where(mask[..., None], xp.concatenate([stats[row], numbers], axis=-1), 0.0).astype(xp.float32)
+    return xp.take_along_axis(full, place[..., None], axis=2), xp.take_along_axis(mask, place, axis=2)
 
 
 def tail(rows: Any, mask: Any) -> Any:

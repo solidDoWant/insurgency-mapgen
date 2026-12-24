@@ -23,8 +23,8 @@ from mapgen.sim.skillknobs import TeamSkills
 
 # The players of one squad: the theater gives Security one squad of this many slots (`class_limits.json`).
 SQUAD_SIZE: Final = 8
-# The random streams of this module, after the environment's seed: the error of a seen teammate, the first map look.
-SEEN_STREAM, LOOK_STREAM = 9, 10
+# The random stream of the first map look, after the environment's seed.
+LOOK_STREAM: Final = 10
 NEVER: Final = -1
 
 

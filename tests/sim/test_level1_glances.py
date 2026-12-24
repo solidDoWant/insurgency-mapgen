@@ -11,11 +11,10 @@ import pytest
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.enemyevents import TRACKER_STREAM
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0loadout import glance
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1EnvError
-from mapgen.sim.level1glances import GLANCE_STREAM, other_guns
+from mapgen.sim.level1glances import other_guns
 from tests.sim.host_trackers import EnemyGlances
 from tests.sim.level1_mind import put
 from tests.sim.test_level1_combat import _forget, _look
@@ -148,12 +147,3 @@ def test_the_observation_holds_what_the_bot_read(most: float) -> None:
 def test_a_misread_chance_outside_0_to_1_is_refused() -> None:
     with pytest.raises(Level1EnvError, match="misread"):
         _env(armour_misread=1.5)
-
-
-def test_a_glance_never_draws_the_numbers_of_an_enemy_event() -> None:
-    def draws(*parts: int) -> np.ndarray:
-        return np.random.default_rng(np.random.SeedSequence(parts)).random(4)
-
-    seed, tick = 3, 5
-    # A short seed is filled up with zeros, so a glance has the seed of tick 0 of the tracker with the stream `tick`.
-    assert not np.array_equal(draws(seed, GLANCE_STREAM, tick), draws(seed, TRACKER_STREAM, tick, 0))

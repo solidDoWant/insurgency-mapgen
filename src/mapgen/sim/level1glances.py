@@ -17,8 +17,6 @@ import numpy as np
 from mapgen.sim import guns, kit_values, level1guns, weapon_stats
 from mapgen.sim.kits import kit_guns
 
-# No other stream of the simulator that starts with the seed has this number.
-GLANCE_STREAM: Final = 11
 # The steps of the share of a list that a wrong weapon read keeps.
 WEAPON_STEPS: Final = 1 << 20
 

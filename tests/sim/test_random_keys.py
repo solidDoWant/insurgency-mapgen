@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import mapgen
-from mapgen.sim import jaxbatch, level1env, sight
+from mapgen.sim import jaxbatch, level1draws, level1env, sight
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FRAG, ExplosiveFeatures
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env
@@ -189,6 +189,7 @@ MUST_DRAW = (
     "jaxexplosives.py",
     "jaxguns.py",
     "jaxskills.py",
+    "level1draws.py",
     "level0recoil.py",
     "stepperception.py",
     "seed level1env.py",
@@ -233,14 +234,10 @@ def _stream_numbers(path: Path) -> set[tuple[str, int]]:
             continue
         for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
             name = ast.unparse(call.func)
-            if name == "stream" and path.stem == "level1memory":  # its helper takes the parts after the seed
-                number = call.args[0]
-            elif name.endswith("SeedSequence") and isinstance(call.args[0], ast.List) and len(call.args[0].elts) > 1:
+            if name.endswith("SeedSequence") and isinstance(call.args[0], ast.List) and len(call.args[0].elts) > 1:
                 number = call.args[0].elts[1]
             else:
                 continue
-            if isinstance(number, ast.Starred):
-                continue  # the helper itself: its callers are read
             value = number.value if isinstance(number, ast.Constant) else getattr(module, ast.unparse(number))
             assert isinstance(value, int), f"{path.name} {function.name}: no stream number"
             found.add((function.name, value))
@@ -256,3 +253,9 @@ def test_no_two_numpy_streams_of_a_round_start_with_the_same_number(level: int) 
                 users[number].add(f"{path.name} {function}")
     assert len(users) >= 5, "the streams were not found, so this shows nothing"
     assert not {number: sorted(who) for number, who in users.items() if len(who) > 1}
+
+
+def test_each_draw_from_the_key_of_a_round_has_a_number_of_its_own() -> None:
+    numbers = {n: v for n, v in vars(level1draws).items() if n.isupper() and isinstance(v, int)}
+    assert {"SLOW", "SPOKEN", "CALL", "TRACKER", "SEEN", "GLANCE"} <= numbers.keys()
+    assert len(set(numbers.values())) == len(numbers), numbers

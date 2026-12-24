@@ -21,18 +21,16 @@ from mapgen.sim.level1learned import CUT_HORIZON, LearnedLevel1Policy, critic_in
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
-    Demonstrator,
     Level1TrainConfig,
     Rewards,
-    _forward,
     _ppo_loss,
-    _stack,
     load_params,
     play_recorded,
     policy_factory,
     train,
 )
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.level1_learners import Demonstrator
 from tests.sim.test_alive_counts import _kill
 from tests.sim.test_level1env import _env
 from tests.sim.test_level1trainer import CONFIG, LEVEL1, _sim, _tables
@@ -113,11 +111,18 @@ def test_only_the_value_head_reads_when_the_round_ends() -> None:
     near, far = early._replace(round_left=jnp.full(2, 0.5)), early._replace(round_left=jnp.full(2, 20.0))
     net = AreaNet(critic_width=env.config.critic_width())
     params = net.init(jax.random.PRNGKey(0), near.area_features, near.area_mask, flat_input(near), critic_input(near))
-    flat, scores, value, _ = _forward(net, params, near)
-    other_flat, other_scores, other_value, _ = _forward(net, params, far)
+    flat, scores, value = _forward(net, params, near)
+    other_flat, other_scores, other_value = _forward(net, params, far)
     np.testing.assert_array_equal(np.asarray(flat), np.asarray(other_flat))
     np.testing.assert_array_equal(np.asarray(scores), np.asarray(other_scores))
     assert not np.allclose(np.asarray(value), np.asarray(other_value))
+
+
+def _forward(net: AreaNet, params: Any, obs: Any) -> tuple[Any, Any, Any]:
+    """The network's input of `obs`, its scores and its value."""
+    flat = flat_input(obs)
+    scores, value, *_ = net.apply(params, obs.area_features, obs.area_mask, flat, critic_input(obs))
+    return flat, scores, value
 
 
 def _noise_batch(seed: int, rounds: int = 256) -> tuple[Any, Any, Any, Any, Any]:
@@ -198,8 +203,8 @@ def _truth_batch() -> tuple[Any, Any, Any, Any]:
 
 def test_rollout_values_follow_the_true_team_state_and_the_scores_do_not() -> None:
     net, params, obs, other = _truth_batch()
-    _, scores, value, _ = _forward(net, params, obs)
-    _, other_scores, other_value, _ = _forward(net, params, other)
+    _, scores, value = _forward(net, params, obs)
+    _, other_scores, other_value = _forward(net, params, other)
     np.testing.assert_array_equal(np.asarray(scores), np.asarray(other_scores))
     assert not np.allclose(np.asarray(value), np.asarray(other_value))
 
@@ -244,10 +249,7 @@ def test_a_recorded_game_carries_the_critic_input_at_the_critic_width() -> None:
     def other(env: Any, task: Task) -> Any:
         return ScriptedLevel1Policy(env, task.area)
 
-    steps = play_recorded(sim, level1, Demonstrator, other, tasks, episode, 5, _tables(), Rewards())[3]
-    assert all(s.critic is not None and s.critic.shape[-1] == level1.critic_width() for s in steps)
-    zeros = np.zeros_like(np.stack([s.value for s in steps]))
-    batch = _stack(steps, zeros, zeros)
+    batch = play_recorded(sim, level1, Demonstrator, other, tasks, episode, 5, _tables(), Rewards()).batch
     assert batch.critic is not None
     assert batch.critic.shape[-1] == level1.critic_width()
 

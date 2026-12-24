@@ -18,8 +18,8 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.level1learn import Rewards, advantages, bot_rewards
 from mapgen.sim.level1run import settings_of
-from mapgen.sim.level1trainer import Level1TrainConfig, Rewards, Step, _advantages, _returns, bot_rewards
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_level1env import _region_map, _tables
@@ -69,21 +69,19 @@ def test_the_time_term_is_the_same_for_every_bot_with_the_share_on() -> None:
     np.testing.assert_allclose(got, [[-0.04, -0.04, -0.04]], atol=1e-6)
 
 
-def _steps(valid: list[bool]) -> list[Step]:
-    z = np.zeros((1, 1), np.float32)
-    return [Step(z, z, z, z.astype(np.int32), z, z, np.array([[v]])) for v in valid]
+def _returns(reward: Any, gamma: float, ends: Any = None) -> np.ndarray[Any, Any]:
+    """The return targets of decisions whose value is 0 and whose rewards are looked at to the end."""
+    reward = np.asarray(reward, np.float32)
+    ends = np.zeros(reward.shape, bool) if ends is None else ends
+    return np.asarray(advantages(np.zeros_like(reward), np.ones(reward.shape, bool), reward, ends, gamma, 1.0)[1])
 
 
 def test_a_death_cuts_the_return_between_two_lives() -> None:
-    steps = _steps([True, True, True])
     reward = np.array([[[1.0]], [[2.0]], [[4.0]]], np.float32)
     ends = np.array([[[False]], [[True]], [[False]]])
-    got = _returns(steps, reward, 0.5, ends)[:, 0, 0]
-    np.testing.assert_allclose(got, [1.0 + 0.5 * 2.0, 2.0, 4.0])
-    cfg = Level1TrainConfig(gamma=0.5, gae_lambda=1.0)
-    adv, target = _advantages(steps, reward, cfg, ends)
-    np.testing.assert_allclose(target[:, 0, 0], got)
-    assert adv.shape == (3, 1, 1)
+    got = _returns(reward, 0.5, ends)
+    np.testing.assert_allclose(got[:, 0, 0], [1.0 + 0.5 * 2.0, 2.0, 4.0])
+    assert got.shape == (3, 1, 1)
 
 
 def test_two_shooters_that_hit_a_dying_player_get_the_kill_equally_often() -> None:
@@ -376,11 +374,9 @@ def test_rewards_reject_an_unknown_share_mode_and_a_negative_radius() -> None:
 
 def _targets(mode: str, info: Any) -> np.ndarray[Any, Any]:
     """The return targets the update trains on for two steps in which bot 0 deals damage, under `mode`."""
-    z = np.zeros((1, 3, 1), np.float32)
-    steps = [Step(z, z, z, z.astype(np.int32)[..., 0], z[..., 0], z[..., 0], np.ones((1, 3), bool)) for _ in range(2)]
     step = bot_rewards(info, Rewards(time=0.0, share_mode=mode, share_radius=1500.0), many=True)
     reward = np.stack([step, step])
-    return _returns(steps, reward, 1.0)[:, 0, :]
+    return _returns(reward, 1.0)[:, 0, :]
 
 
 def test_the_three_share_modes_give_the_update_different_targets_when_one_teammate_is_out_of_the_fight() -> None:

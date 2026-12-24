@@ -23,19 +23,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level1device
+from mapgen.sim import level1device, level1draws
 from mapgen.sim.constants import TICK
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, misread_shift
-from mapgen.sim.level1glances import GLANCE_STREAM, WEAPON_STEPS
-from mapgen.sim.level1mates import LOOK_STREAM, NEVER, SEEN_STREAM
+from mapgen.sim.level1draws import Draws
+from mapgen.sim.level1glances import WEAPON_STEPS
+from mapgen.sim.level1mates import LOOK_STREAM, NEVER
 from mapgen.sim.settings import HABITS, PositionNoise
 from mapgen.sim.skillknobs import MARK_AGAIN, MARK_RANGE, MARK_WAIT, TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
 
 Memory = dict[str, Any]
 LONG_AGO: Final = -(10**6)
-# The stream of the errors of the places called out (`host_draws`). No other draw of a round has this number.
-SPOKEN_STREAM: Final = 14
 
 
 class Rules(NamedTuple):
@@ -63,35 +62,9 @@ class World(NamedTuple):
     habits: Any  # A x `HABITS`
 
 
-class Draws(NamedTuple):
-    """The random numbers of one step."""
-
-    call: Any  # 6 x A: `level1env._call_draws`
-    spoken: Any  # A x A x 3, normal: the error of the places called out that arrive now
-    seen: Any  # A x A x 3, normal: the error of a teammate in sight
-    glance: Any  # A x A x 4, uniform
-
-
 def host_draws(seed: int, tick: int, rounds: int, agents: int) -> Draws:
     """The draws of `tick` for every round, rounds first."""
-
-    def stream(*parts: int) -> np.random.Generator:
-        return np.random.default_rng(np.random.SeedSequence([seed, *parts]))
-
-    pair, flat = (rounds, agents, agents), (rounds, agents)
-    call = [
-        stream(5, tick, k).random(flat) if k in {0, 1, 5} else stream(5, tick, k).standard_normal(flat)
-        for k in range(6)
-    ]
-    out = Draws(
-        np.stack(call, axis=1),
-        stream(SPOKEN_STREAM, max(arriving_call(tick), 0)).standard_normal((*pair, 3)),
-        stream(SEEN_STREAM, tick).standard_normal((*pair, 3)),
-        stream(GLANCE_STREAM, tick).random((*pair, 4)),
-    )
-    call, spoken, seen, glance = (np.asarray(x, np.float32) for x in out)
-    # A share just below 1 must not become 1 in 32 bits: it picks a row of a list.
-    return Draws(call, spoken, seen, np.minimum(glance, np.nextafter(np.float32(1.0), np.float32(0.0))))
+    return level1draws.record_draws(level1draws.round_keys(seed, rounds), tick, arriving_call(tick), agents=agents)
 
 
 def _habit(habits: Any, name: str) -> Any:

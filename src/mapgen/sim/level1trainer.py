@@ -30,7 +30,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final
 
 import flax.serialization
 import jax
@@ -41,27 +41,23 @@ import optax
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.sim import fingerprint, level0order, level1handover
-from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hostparts import LEVEL1, host_lines
 from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
 from mapgen.sim.league import League, LeagueConfig
-from mapgen.sim.level1areanet import AreaNet, head_on
-from mapgen.sim.level1cache import attacks_cache, cache_round, is_cache_stage
+from mapgen.sim.level1areanet import AreaNet, critic_width_of, head_on, reads_guns
+from mapgen.sim.level1cache import cache_round, is_cache_stage
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
-    Action,
     Level1Config,
     Level1Env,
     Level1Episode,
-    Observation,
 )
 from mapgen.sim.level1exam import (
     LiveLevel0,
-    Outcome,
     PolicyFactory,
     TablesFor,
     Task,
@@ -72,23 +68,17 @@ from mapgen.sim.level1exam import (
     opponent_policy,
     scripted_benchmark,
     skill_knobs,
-    task_done,
 )
 from mapgen.sim.level1heads import (
-    HEAD_NAMES,
     HEAD_SIZES,
-    choose,
-    head_masks,
     heads_terms,
-    orders_from_choices,
-    pack_choices,
-    pack_masks,
-    scripted_choices,
-    urgency_values,
 )
 from mapgen.sim.level1league import EpisodeResult, Games, Pair, run_league_training
-from mapgen.sim.level1learned import action_for_rows, critic_input, network_input
-from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
+from mapgen.sim.level1learn import Batch, Rewards, Rollout, learning
+from mapgen.sim.level1learned import critic_input, network_input
+from mapgen.sim.level1loop import play_whole
+from mapgen.sim.level1players import Network
+from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.rehearsal import stopped_rising
@@ -145,37 +135,6 @@ def gae_lambda_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) 
 # (the hits it spares for the rest of the fight).
 DISCOUNT_HORIZON_SECONDS: Final = 10.0
 ADVANTAGE_HORIZON_SECONDS: Final = 2.0
-
-
-SHARE_MODES: Final = ("none", "local", "team")
-
-
-@dataclass(frozen=True)
-class Rewards:
-    """The weights of the reward terms (the starting values of the design; a run records them)."""
-
-    dealt: float = 1.0  # per 100 health taken from enemies
-    taken: float = -1.0  # per 100 health lost (a death takes the health the bot had left)
-    teammates: float = -1.0  # per 100 health taken from teammates
-    goal: float = 2.0
-    time: float = -0.01  # per game second until the round ends
-    # With `Level1Config.contract`: the time weight grows with the urgency u of the bot's order, to
-    # `time * (1 + urgency_time * u)` (-0.01 at u = 0, -0.055 at 0.5, -0.1 at 1): urgency is the price of time.
-    urgency_time: float = 9.0
-    # With `Level1Config.contract`: paid once to a bot when an item of its utility order's kind went off in nav area
-    # Y before `ordercontract.UTILITY_DEADLINE` (`Level1Env.utility_done_seconds`). Nothing grades when or from where.
-    utility_done: float = 0.5
-    team_share: float = 0.5  # the fraction of the team's mean terms each bot also gets, with many v many
-    # Whose terms a bot shares in: "none", "local" (a living teammate within `share_radius`, or one that sees or is
-    # seen by the bot, or one that sees an enemy the bot sees) or "team" (every living teammate).
-    share_mode: str = "local"
-    share_radius: float = 1500.0  # units
-
-    def __post_init__(self) -> None:
-        if self.share_mode not in SHARE_MODES:
-            raise ValueError(f"unknown share_mode {self.share_mode!r}; use one of {SHARE_MODES}")
-        if not self.share_radius >= 0.0:
-            raise ValueError(f"share_radius must be 0 or more, got {self.share_radius}")
 
 
 @dataclass(frozen=True)
@@ -235,243 +194,10 @@ class Level1TrainConfig:
             raise Level1InputError("unguarded_share must be in [0, 1]")
 
 
-class Step(NamedTuple):
-    """One decision step of the learners of every round (R x L ...)."""
-
-    areas: np.ndarray[Any, Any]
-    mask: np.ndarray[Any, Any]
-    flat: np.ndarray[Any, Any]
-    row: np.ndarray[Any, Any]
-    log_prob: np.ndarray[Any, Any]
-    value: np.ndarray[Any, Any]
-    valid: np.ndarray[Any, Any]
-    # With the heads: the choice of each head (R x L x heads) and the masks it was made under (R x L x choices).
-    choice: np.ndarray[Any, Any] | None = None
-    head_mask: np.ndarray[Any, Any] | None = None
-    # What only the value head reads (`level1learned.critic_input`, R x L x width).
-    critic: np.ndarray[Any, Any] | None = None
-
-
-class Batch(NamedTuple):
-    """The examples of some groups, steps stacked on the first axis (N x R x L ...)."""
-
-    areas: Any
-    mask: Any
-    flat: Any
-    row: Any
-    log_prob: Any
-    advantage: Any
-    target: Any
-    valid: Any
-    choice: Any = None
-    head_mask: Any = None
-    critic: Any = None
-
-
-@functools.partial(jax.jit, static_argnums=0)
-def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any, Any]:
-    flat = network_input(obs)
-    scores, value, *extra = net.apply(params, obs.area_features, obs.area_mask, flat, critic_input(obs))
-    return flat, scores, value, (extra[0] if net.action_heads else None)
-
-
-def _critic(obs: Observation) -> np.ndarray[Any, Any] | None:
-    """The critic's input of `obs` as numpy, or None when it has none."""
-    seen = critic_input(obs)
-    return None if seen is None else np.asarray(seen)
-
-
-class _Recorder:
-    """A policy that records what its learners saw and chose, one `Step` per call."""
-
-    def __init__(self, env: Level1Env, task: Task) -> None:
-        self.steps: list[Step] = []
-        self._opening = ScriptedLevel1Policy(env, task.area)
-        self._calls = 0
-
-    def __call__(self, obs: Observation) -> Action:
-        raise NotImplementedError
-
-    @staticmethod
-    def _no_heads(obs: Observation) -> tuple[Any, Any]:
-        """The choice and mask fields of a step that holds none (zeros where the heads are on)."""
-        if obs.magazine_capacity is None:
-            return None, None
-        shape = np.asarray(obs.alive).shape
-        return np.zeros((*shape, len(HEAD_NAMES)), np.int32), np.zeros((*shape, sum(HEAD_SIZES.values())), np.bool_)
-
-    def _first(self, obs: Observation) -> Action | None:
-        """The first order is the task's goal; the call is recorded as an invalid step."""
-        if self._calls > 0:
-            return None
-        self._calls = 1
-        shape = np.asarray(obs.alive).shape
-        step = Step(
-            np.asarray(obs.area_features),
-            np.asarray(obs.area_mask),
-            np.asarray(network_input(obs)),
-            np.zeros(shape, np.int32),
-            np.zeros(shape, np.float32),
-            np.zeros(shape, np.float32),
-            np.zeros(shape, np.bool_),
-            *self._no_heads(obs),
-            _critic(obs),
-        )
-        self.steps.append(step)
-        return self._opening(obs)
-
-
-class Sampler(_Recorder):
-    """The learned policy, sampling its rows; the learner of a PPO rollout."""
-
-    def __init__(self, env: Level1Env, task: Task, net: AreaNet, params: Any, key: Any) -> None:
-        super().__init__(env, task)
-        self.net, self.params, self.key = net, params, key
-
-    def __call__(self, obs: Observation) -> Action:
-        opening = self._first(obs)
-        if opening is not None:
-            return opening
-        flat, scores, value, logits = _forward(self.net, self.params, obs)
-        step_key = jax.random.fold_in(self.key, self._calls)
-        row = jax.random.categorical(step_key, scores, axis=-1)
-        self._calls += 1
-        log_prob = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), row[..., None], axis=-1)[..., 0]
-        choice = head_mask = None
-        if logits is None:
-            action = action_for_rows(obs, row)
-        else:
-            choices = choose(obs, logits, jax.random.fold_in(step_key, 1))
-            choice, head_mask = pack_choices(choices), pack_masks(head_masks(obs))
-            log_prob = log_prob + heads_terms(logits, choice, head_mask).log_prob
-            action = action_for_rows(obs, row, urgency_values(choices.urgency) if self.net.urgency else None)
-            action = action._replace(orders=orders_from_choices(obs, choices, row))
-        self.steps.append(
-            Step(
-                np.asarray(obs.area_features),
-                np.asarray(obs.area_mask),
-                np.asarray(flat),
-                np.asarray(row, np.int32),
-                np.asarray(log_prob, np.float32),
-                np.asarray(value, np.float32),
-                np.asarray(obs.alive) & np.asarray(obs.area_mask).any(-1),
-                None if choice is None else np.asarray(choice),
-                None if head_mask is None else np.asarray(head_mask),
-                _critic(obs),
-            )
-        )
-        return action
-
-
-class Demonstrator(_Recorder):
-    """The scripted policy, recording the row of the area it chooses; a fixed opponent for reward and loss checks."""
-
-    def __init__(self, env: Level1Env, task: Task) -> None:
-        super().__init__(env, task)
-        self._script = ScriptedLevel1Policy(env, task.area, attacks_cache=attacks_cache(task))
-
-    def __call__(self, obs: Observation) -> Action:
-        opening = self._first(obs)
-        if opening is not None:
-            return opening
-        action = self._script(obs)
-        self._calls += 1
-        ids = np.asarray(obs.area_ids)
-        hit = (ids == np.asarray(action.area)[..., None]) & np.asarray(obs.area_mask)
-        choice = head_mask = None
-        if obs.magazine_capacity is not None:
-            choice = np.asarray(pack_choices(scripted_choices(obs)))
-            head_mask = np.asarray(pack_masks(head_masks(obs)))
-        self.steps.append(
-            Step(
-                np.asarray(obs.area_features),
-                np.asarray(obs.area_mask),
-                np.asarray(network_input(obs)),
-                hit.argmax(axis=-1).astype(np.int32),
-                np.zeros(hit.shape[:-1], np.float32),
-                np.zeros(hit.shape[:-1], np.float32),
-                np.asarray(obs.alive) & hit.any(axis=-1),
-                choice,
-                head_mask,
-                _critic(obs),
-            )
-        )
-        return action
-
-
-def _same_fight(info: Any, radius: float) -> np.ndarray[Any, Any]:
-    """R x L x L: bot i and teammate j are in one fight when j is within `radius` of i, or either sees the other,
-    or both see a common enemy. Reads only the world (positions and sight), never the round result."""
-    pos = np.asarray(info.positions, np.float64)
-    near = np.linalg.norm(pos[:, :, None, :] - pos[:, None, :, :], axis=-1) <= radius
-    mates = np.asarray(info.sees_mate, bool)
-    foes = np.asarray(info.sees_enemy, bool)
-    common = (foes[:, :, None, :] & foes[:, None, :, :]).any(axis=-1)
-    result: np.ndarray[Any, Any] = near | mates | mates.transpose(0, 2, 1) | common
-    return result
-
-
-def time_weight(rewards: Rewards, urgency: Any) -> np.ndarray[Any, Any]:
-    """The time weight per game second of a bot whose order has `urgency` (any shape): the price of time."""
-    weight: np.ndarray[Any, Any] = rewards.time * (1.0 + rewards.urgency_time * np.asarray(urgency, np.float64))
-    return weight
-
-
-def bot_rewards(info: Any, rewards: Rewards, *, many: bool, urgency: Any = None) -> np.ndarray[Any, Any]:
-    """R x L: each learner's reward terms of one step (without the goal bonus). The damage terms are each bot's own;
-    with `many`, each bot also gets `team_share` of the mean damage terms of its living teammates (not itself).
-    `share_mode` picks which teammates count.
-    The time term is never shared. Without `urgency` it is the same for every bot; with it (R x L, the urgency of
-    each bot's order), each bot pays the time weight of its own urgency (`time_weight`)."""
-    damage = (
-        rewards.dealt * np.asarray(info.dealt)
-        + rewards.taken * np.asarray(info.taken)
-        + rewards.teammates * np.asarray(info.to_teammates)
-    ) / FULL_HEALTH
-    own = damage
-    if many and rewards.share_mode != "none":
-        living = np.asarray(info.alive, bool)
-        others = living[:, None, :] & ~np.eye(damage.shape[1], dtype=bool)[None]
-        if rewards.share_mode == "local":
-            others = others & living[:, :, None] & _same_fight(info, rewards.share_radius)
-        total = (damage[:, None, :] * others).sum(axis=2)
-        count = others.sum(axis=2)
-        own = damage + rewards.team_share * np.where(count > 0, total / np.maximum(count, 1), 0.0)
-    time = rewards.time if urgency is None else time_weight(rewards, urgency)
-    result: np.ndarray[Any, Any] = (own + time * DECISION_STEP).astype(np.float32)
-    return result
-
-
-def death_time_charge(  # noqa: PLR0917
-    died: np.ndarray[Any, Any],
-    alive: np.ndarray[Any, Any],
-    undone: np.ndarray[Any, Any],
-    weight: np.ndarray[Any, Any],
-    gamma: float,
-    cut: int,
-) -> np.ndarray[Any, Any]:
-    """T x R x L: the time charge a death adds, once, at its step, so a death is never cheaper than living on
-    without progress.
-
-    `died` and `alive` (whether a learner was alive when the step began) are T x R x L, `undone` (whether the goal
-    of the learner's side was not done at the step's end) T x R, `weight` the learner's time weight per game second
-    at the step (T x R x L). A death at step t with the goal undone adds `weight * step * sum(gamma^k)` for k = 1 to
-    K, the steps it would have been charged: those before the bot's respawn (the first later step it begins alive;
-    from there its new life pays the time itself), else those to the episode cut, the `cut`-th step."""
-    steps = died.shape[0]
-    charge = np.zeros(died.shape, np.float64)
-    for t, r, i in zip(*np.nonzero(died & undone[:, :, None]), strict=True):
-        back = np.flatnonzero(alive[t + 1 :, r, i])
-        end = t + 1 + int(back[0]) if back.size else max(cut, steps)
-        k = np.arange(1, end - t)
-        charge[t, r, i] = weight[t, r, i] * DECISION_STEP * float((gamma**k).sum())
-    return charge.astype(np.float32)
-
-
 def play_recorded(  # noqa: PLR0917
     sim_map: SimMap,
     config: Level1Config,
-    learner: Callable[[Level1Env, Task], _Recorder],
+    learner: PolicyFactory,
     other: PolicyFactory,
     tasks: tuple[Task, Task],
     episode: Level1Episode,
@@ -479,26 +205,18 @@ def play_recorded(  # noqa: PLR0917
     tables: ExplosiveTables | None,
     rewards: Rewards,
     swapped: bool = False,
-    concentrated: Concentration | None = None,
     *,
     gamma: float = 1.0,
+    gae_lambda: float = 1.0,
     level0: LiveLevel0 | None = None,
-) -> tuple[
-    np.ndarray[Any, Any],
-    np.ndarray[Any, Any],
-    np.ndarray[Any, Any],
-    list[Step],
-    np.ndarray[Any, Any],
-    np.ndarray[Any, Any],
-]:
-    """Play one group as `play_group` does, with the learner recording. Returns the score, kills and deaths of each
-    round, the learner's steps, the reward of each step, round and learner (T x R x L) and where a learner's life
-    ended (T x R x L). With `swapped` the learner and `other` change seats, as in `play_group`: the learner has the
-    second seat's goal and team, and its score, kills and deaths are its own.
+) -> Rollout:
+    """Play one group as `play_group` does, in one call, with what the learner keeps of its decisions. All of it stays
+    on the device (`mapgen.sim.level1learn`). With `swapped` the learner and `other` change seats, as in `play_group`:
+    the learner has the second seat's goal and team, and its score, kills and deaths are its own.
 
     With `Level1Config.contract`, each bot pays the time weight of its order's urgency, a death with the goal
-    undone adds the death time charge (`death_time_charge`, discounted by `gamma`), and a bot gets `utility_done`
-    once, at the step its utility order is done."""
+    undone adds the death time charge (`level1learn.death_time_charge`, discounted by `gamma`), and a bot gets
+    `utility_done` once, at the decision after which its utility order is done."""
     round_map, config = cache_round(sim_map, replace(config, opponents="goals"), tasks)
     env = Level1Env(
         round_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map)
@@ -506,167 +224,32 @@ def play_recorded(  # noqa: PLR0917
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
-        enemy, own = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
+        first, second = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
     else:
-        own, enemy = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
-    outcome = Outcome(env, *tasks)
-    reward: list[np.ndarray[Any, Any]] = []
-    live: list[np.ndarray[Any, Any]] = []
-    lives: list[np.ndarray[Any, Any]] = []
-    ended = np.zeros(config.rounds, np.bool_)
-    last = np.zeros(config.rounds, np.int64)
-    priced = _TimePrice(env, tasks[1] if swapped else tasks[0], seat, rewards) if config.contract else None
-    utility_paid = np.zeros(env.utility_done_seconds(seat).shape, bool)
-    watch = None if concentrated is None else concentrated.watch(env, seat)
-    while not env.done:
-        mine: Action = own(env.observation(seat))
-        theirs: Action = enemy(env.observation(LEARNER_TEAM if swapped else OPPONENT_TEAM))
-        if watch is not None:
-            watch.before()
-        info = env.step(theirs, mine, seat) if swapped else env.step(mine, theirs)
-        if watch is not None:
-            watch.after()
-        outcome.watch()
-        # A round that ended before this step pays and learns nothing more.
-        urgency = None if priced is None else priced.record(info)
-        step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1, urgency=urgency)
-        if priced is not None:
-            done = ~np.isnan(env.utility_done_seconds(seat))
-            step = (step + rewards.utility_done * (done & ~utility_paid)).astype(np.float32)
-            utility_paid |= done
-        reward.append(np.where(ended[:, None], 0.0, step).astype(np.float32))
-        lives.append(np.asarray(info.died) & ~ended[:, None])
-        live.append(~ended)
-        last = np.where(ended, last, len(reward) - 1)
-        ended = ended | np.asarray(info.done)
-    if watch is not None:
-        watch.finish()
-    score, kills, deaths = outcome.scores()
-    if swapped:
-        score, kills, deaths = 1.0 - score, deaths, kills
-    table = np.stack(reward)
-    for r in range(config.rounds):
-        if score[r] == 1.0:
-            table[last[r], r] += rewards.goal
-    deaths_table = np.stack(lives)
-    if priced is not None:
-        table = table + priced.charge(deaths_table, gamma)
-    steps = [s._replace(valid=s.valid & live[t][:, None]) for t, s in enumerate(own.steps)]
-    return score, kills, deaths, steps, table, deaths_table
+        first, second = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
+    keep, finish = learning(env, tasks, seat, rewards, gamma=gamma, gae_lambda=gae_lambda)
+    rollout: Rollout = play_whole(env, {LEARNER_TEAM: first, OPPONENT_TEAM: second}, seat, keep=keep, finish=finish)
+    return rollout
 
 
-class _TimePrice:
-    """What the urgency price reads of a recorded game, step by step: each bot's urgency and time weight, whether
-    it began the step alive, and whether its side's goal was undone at the step's end."""
-
-    def __init__(self, env: Level1Env, task: Task, team: int, rewards: Rewards) -> None:
-        self.env, self.task, self.team, self.rewards = env, task, team, rewards
-        self.weights: list[np.ndarray[Any, Any]] = []
-        self.began: list[np.ndarray[Any, Any]] = []
-        self.undone: list[np.ndarray[Any, Any]] = []
-
-    def record(self, info: Any) -> np.ndarray[Any, Any]:
-        """Record the step just played and return the urgency of each bot's order (R x L)."""
-        urgency = self.env.order_urgency(self.team)
-        self.weights.append(time_weight(self.rewards, urgency))
-        self.began.append(np.asarray(info.alive, bool))
-        self.undone.append(~_goal_done_now(self.env, self.task, self.team))
-        return urgency
-
-    def charge(self, died: np.ndarray[Any, Any], gamma: float) -> np.ndarray[Any, Any]:
-        """The death time charge of the recorded steps (T x R x L)."""
-        cut = math.ceil(self.env.config.episode_seconds / DECISION_STEP - 1e-9)
-        return death_time_charge(died, np.stack(self.began), np.stack(self.undone), np.stack(self.weights), gamma, cut)
+def _once_per_play(rollout: Rollout) -> tuple[Games, np.ndarray[Any, Any] | None]:
+    """What the host gets of a play: the score, kills and deaths of each round and the damage by ratio."""
+    score, kills, deaths, damage = jax.device_get((rollout.score, rollout.kills, rollout.deaths, rollout.damage))
+    return (score.astype(np.float64), kills.astype(np.float64), deaths.astype(np.float64)), damage
 
 
-def _goal_done_now(env: Level1Env, task: Task, team: int) -> np.ndarray[Any, Any]:
-    """R: whether the goal of `task` is done now for `team`. A hold is never done: it lasts while the bot lives."""
-    if task.kind == "hold":
-        return np.zeros(env.config.rounds, np.bool_)
-    return task_done(env, task, env.batch.team == team)
-
-
-def _per_learner(reward: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """The reward as T x R x L (a round's reward T x R is every learner's)."""
-    return reward if reward.ndim == 3 else reward[:, :, None]
-
-
-def _advantages(
-    steps: Sequence[Step],
-    reward: np.ndarray[Any, Any],
-    cfg: Level1TrainConfig,
-    ends: np.ndarray[Any, Any] | None = None,
-) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """Generalised advantage estimates and the return targets (T x R x L). `reward[t]` is paid after step t; a
-    learner's stream ends at its last valid step."""
-    values = np.stack([s.value for s in steps])
-    valid = np.stack([s.valid for s in steps])
-    reward = _per_learner(reward)
-    ends = np.zeros(values.shape, bool) if ends is None else ends
-    adv = np.zeros_like(values)
-    carry = np.zeros(values.shape[1:], np.float32)
-    following = np.zeros(values.shape[1:], np.float32)
-    for t in range(len(steps) - 1, -1, -1):
-        # A death ends the life: the value and the advantage of the next life do not flow back into it.
-        cut = np.where(ends[t], 0.0, 1.0)
-        delta = reward[t] + cfg.gamma * cut * following - values[t]
-        carry = np.where(valid[t], delta + cfg.gamma * cfg.gae_lambda * cut * carry, 0.0)
-        adv[t] = carry
-        following = np.where(valid[t], values[t], 0.0)
-    return adv, adv + values
-
-
-def _returns(
-    steps: Sequence[Step], reward: np.ndarray[Any, Any], gamma: float, ends: np.ndarray[Any, Any] | None = None
-) -> np.ndarray[Any, Any]:
-    """The discounted return after each step (T x R x L); a learner's stream ends at its last valid step, as in
-    `_advantages`."""
-    reward = _per_learner(reward)
-    ends = np.zeros(reward.shape, bool) if ends is None else ends
-    out = np.zeros((len(steps), *steps[0].row.shape), np.float32)
-    total = np.zeros(steps[0].row.shape, np.float32)
-    for t in range(len(steps) - 1, -1, -1):
-        total = np.where(steps[t].valid, reward[t] + gamma * np.where(ends[t], 0.0, total), 0.0).astype(np.float32)
-        out[t] = total
-    return out
-
-
-def _stack(steps: Sequence[Step], adv: np.ndarray[Any, Any], target: np.ndarray[Any, Any]) -> Batch:
-    return Batch(
-        np.stack([s.areas for s in steps]),
-        np.stack([s.mask for s in steps]),
-        np.stack([s.flat for s in steps]),
-        np.stack([s.row for s in steps]),
-        np.stack([s.log_prob for s in steps]),
-        adv,
-        target,
-        np.stack([s.valid for s in steps]),
-        None if steps[0].choice is None else np.stack([s.choice for s in steps if s.choice is not None]),
-        None if steps[0].head_mask is None else np.stack([s.head_mask for s in steps if s.head_mask is not None]),
-        None if steps[0].critic is None else np.stack([s.critic for s in steps if s.critic is not None]),
-    )
-
-
-def _concat(batches: Sequence[Batch]) -> Batch:
-    return Batch(*(None if parts[0] is None else np.concatenate(parts) for parts in zip(*batches, strict=True)))
-
-
-def _pad(batch: Batch, size: int) -> Batch:
-    """Fill the first axis up to `size` rows with copies of the first row, marked invalid so that no loss term reads
-    them. A batch that is already larger is rounded up to a multiple of `size`."""
+@functools.partial(jax.jit, static_argnums=1)
+def _joined(batches: Sequence[Batch], size: int) -> Batch:
+    """The examples of some games as one batch, steps and rounds folded into one axis (N*R x L ...). The first axis is
+    filled up to `size` rows with copies of the first row, marked invalid so that no loss term reads them. A batch
+    that is already larger is rounded up to a multiple of `size`."""
+    batch: Batch = jax.tree.map(lambda *parts: jnp.concatenate([x.reshape(-1, *x.shape[2:]) for x in parts]), *batches)
     n = batch.valid.shape[0]
-    target = size * math.ceil(n / size)
-    if target == n:
+    more = size * math.ceil(n / size) - n
+    if not more:
         return batch
-    padded = Batch(*(None if x is None else np.concatenate([x, np.repeat(x[:1], target - n, axis=0)]) for x in batch))
-    return padded._replace(
-        valid=np.concatenate([batch.valid, np.zeros((target - n, *batch.valid.shape[1:]), np.bool_)])
-    )
-
-
-def _flatten(batch: Batch) -> Batch:
-    """Fold the step and round axes into one, so the network sees N*R x L ..."""
-    return Batch(*(None if x is None else x.reshape(-1, *x.shape[2:]) for x in batch))
+    filled: Batch = jax.tree.map(lambda x: jnp.concatenate([x, jnp.repeat(x[:1], more, axis=0)]), batch)
+    return filled._replace(valid=filled.valid.at[n:].set(False))
 
 
 def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
@@ -748,21 +331,8 @@ def load_params(path: Path) -> Any:
 def policy_factory(params: Any, net: AreaNet | None = None) -> PolicyFactory:
     """The exam's view of a checkpoint: a factory of the greedy learned policy, with the task's goal as its first
     order (what the exam gives every policy as the goal)."""
-    from mapgen.sim.level1learned import LearnedLevel1Policy  # noqa: PLC0415
-
-    def make(env: Level1Env, task: Task) -> Level1Policy:
-        learned = LearnedLevel1Policy(params, net)
-        opening = ScriptedLevel1Policy(env, task.area)
-        calls = 0
-
-        def play(obs: Observation) -> Action:
-            nonlocal calls
-            calls += 1
-            return opening(obs) if calls == 1 else learned(obs)
-
-        return play
-
-    return make
+    net = net or AreaNet(critic_width=critic_width_of(params), guns=reads_guns(params))
+    return lambda env, task: Network(ScriptedLevel1Policy(env, task.area), net, params)
 
 
 def param_bytes(params: Any) -> int:
@@ -840,6 +410,8 @@ class _Trainer:
         self.regions: Sequence[SimMap] = ()
 
     def record(self, line: dict[str, Any]) -> None:
+        """Log `line`; the numbers that are still on the device are read here, all at once."""
+        line = {n: v.item() if isinstance(v, np.ndarray | np.generic) else v for n, v in jax.device_get(line).items()}
         self.log.append(line)
         if self.run_dir is not None:
             with (self.run_dir / METRICS_FILE).open("a", encoding="utf-8") as out:
@@ -1001,14 +573,10 @@ class _Trainer:
         self.setups.add((id(sim_map), seed, *tasks))
         key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 2), seed), int(swapped))
         params = self.params
-
-        def make(env: Level1Env, task: Task) -> _Recorder:
-            return Sampler(env, task, self.net, params, key)
-
-        score, kills, deaths, steps, reward, ends = play_recorded(
+        rollout = play_recorded(
             sim_map,
             config,
-            make,
+            lambda env, task: Network(ScriptedLevel1Policy(env, task.area), self.net, params, key),
             other,
             tasks,
             episode,
@@ -1016,17 +584,18 @@ class _Trainer:
             tables,
             self.cfg.rewards,
             swapped,
-            self.damage if config.combat else None,
             gamma=self.cfg.gamma,
+            gae_lambda=self.cfg.gae_lambda,
             level0=level0,
         )
-        self.absorb(steps, reward, ends)
-        return score, kills, deaths
+        self.pending.append(rollout.batch)
+        games, damage = _once_per_play(rollout)
+        return self.absorb(games, damage)
 
-    def absorb(self, steps: list[Step], reward: np.ndarray[Any, Any], ends: np.ndarray[Any, Any]) -> None:
-        """Keep one game's rollout for the next update."""
-        adv, target = _advantages(steps, reward, self.cfg, ends)
-        self.pending.append(_stack(steps, adv, target))
+    def absorb(self, games: Games, damage: np.ndarray[Any, Any] | None) -> Games:
+        if damage is not None:
+            self.damage.totals += damage
+        return games
 
     def play_pairs(self, iteration: int, params: Any, pairs: Sequence[Pair]) -> list[tuple[Games, Games]]:
         """The games of `pairs` played by the worker processes and kept as `play` keeps them, in the serial order."""
@@ -1036,10 +605,8 @@ class _Trainer:
             self.setups.add((id(self.regions[pair.region]), pair.seed, *pair.tasks))
             scored: list[Games] = []
             for game in games:
-                self.absorb(game.steps, game.reward, game.ends)
-                if game.damage is not None:
-                    self.damage.totals += game.damage
-                scored.append((game.score, game.kills, game.deaths))
+                self.pending.append(jax.tree.map(jnp.asarray, game.batch))
+                scored.append(self.absorb(game.games, game.damage))
             out.append((scored[0], scored[1]))
         return out
 
@@ -1047,17 +614,16 @@ class _Trainer:
         return self.params
 
     def update(self) -> None:
-        data = _pad(_flatten(_concat(self.pending)), self.update_rows)
+        data = _joined(self.pending, self.update_rows)
         self.pending = []
         setups, self.setups = len(self.setups), set()
         concentration, self.damage = self.damage.flat(), Concentration()
-        jb = Batch(*(None if x is None else jnp.asarray(x) for x in data))
         logged: dict[str, Any] = {}
         warms = self.warms_critic()
         unseen: dict[str, Any] = {}
         for _ in range(self.cfg.ppo_epochs):
             self.params, self.state, logged = _update(
-                self.net, _critic_loss if warms else _ppo_loss, self.optimizer, self.cfg, self.params, self.state, jb
+                self.net, _critic_loss if warms else _ppo_loss, self.optimizer, self.cfg, self.params, self.state, data
             )
             if warms:
                 # What it explains of games it has not trained on yet: the first epoch reads it before its step.
@@ -1067,10 +633,10 @@ class _Trainer:
             {
                 "phase": CRITIC if warms else PPO,
                 "step": self.updates,
-                "examples": int(data.valid.sum()),
+                "examples": data.valid.sum(),
                 "setups": setups,
                 **concentration,
-                **{k: float(v) for k, v in logged.items()},
+                **logged,
             }
         )
         self.updates += 1
@@ -1150,7 +716,13 @@ def _start_pool(workers: int, shipped: Shipped | None, config: Level1TrainConfig
     from mapgen.sim.level1rollouts import RolloutPool  # noqa: PLC0415
 
     return RolloutPool(
-        workers, shipped, train_seed=config.seed, rewards=config.rewards, gamma=config.gamma, warm=initial
+        workers,
+        shipped,
+        train_seed=config.seed,
+        rewards=config.rewards,
+        gamma=config.gamma,
+        gae_lambda=config.gae_lambda,
+        warm=initial,
     )
 
 
@@ -1352,15 +924,12 @@ __all__ = [
     "Level1TrainError",
     "Rewards",
     "TrainResult",
-    "bot_rewards",
     "checkpoint_level0",
-    "death_time_charge",
     "level0_difference",
     "level0_identity",
     "load_params",
     "param_bytes",
     "policy_factory",
     "save_params",
-    "time_weight",
     "train",
 ]

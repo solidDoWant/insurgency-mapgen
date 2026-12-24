@@ -31,10 +31,11 @@ from mapgen.sim.level1env import (
 from mapgen.sim.level1exam import UTILITY_KEY, Task, scripted_benchmark, skill_knobs
 from mapgen.sim.level1order import GoalOrder, OrderError
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
-from mapgen.sim.level1trainer import Demonstrator, Rewards, play_recorded
+from mapgen.sim.level1trainer import Rewards, play_recorded
 from mapgen.sim.level1utility import NO_UTILITY, utility_orders
 from mapgen.sim.ordercontract import UTILITY_DEADLINE
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.level1_learners import Demonstrator
 from tests.sim.test_level1env import _config, _region_map, _tables
 from tests.sim.test_level1trainer import LEVEL1, _sim
 from tests.sim.test_level1trainer import _tables as _trainer_tables
@@ -150,7 +151,8 @@ def test_an_item_that_goes_off_after_the_deadline_does_not_do_the_order(
         np.testing.assert_allclose(done, landed * 0.1)
 
 
-def _recorded(rewards: Rewards, utility: str | None) -> tuple[Any, ...]:
+def _recorded(rewards: Rewards, utility: str | None) -> np.ndarray[Any, Any]:
+    """The rewards of a game (T x R x L)."""
     sim = _sim()
     areas = sorted(a.id for a in sim.areas)
     area = areas[0]
@@ -161,19 +163,21 @@ def _recorded(rewards: Rewards, utility: str | None) -> tuple[Any, ...]:
     def other(env: object, task: Task) -> Level1Policy:
         return ScriptedLevel1Policy(env, task.area)  # type: ignore[arg-type]
 
-    return play_recorded(sim, config, Demonstrator, other, tasks, episode, 5, _trainer_tables(), rewards)
+    return np.asarray(
+        play_recorded(sim, config, Demonstrator, other, tasks, episode, 5, _trainer_tables(), rewards).reward
+    )
 
 
 def test_a_done_utility_order_pays_utility_done_once_at_its_step() -> None:
-    *_, reward, _ = _recorded(UTILITY_ONLY, "smoke")
+    reward = _recorded(UTILITY_ONLY, "smoke")
     # A bot killed before its smoke goes off is not paid, so not every round pays; a paying round pays once.
     paid = np.count_nonzero(reward, axis=0)
     assert paid.sum() >= 1
     assert paid.max() == 1
     np.testing.assert_allclose(reward[reward != 0], 0.5)
-    none = _recorded(UTILITY_ONLY, None)[4]
+    none = _recorded(UTILITY_ONLY, None)
     assert not none.any()
-    zero = _recorded(replace(UTILITY_ONLY, utility_done=0.0), "smoke")[4]
+    zero = _recorded(replace(UTILITY_ONLY, utility_done=0.0), "smoke")
     assert not zero.any()
 
 

@@ -210,29 +210,29 @@ class StepRows(NamedTuple):
     distance: Any
 
 
-def rows(buffers: StepBuffers, *, now: float, mates: Any, memory: Any = 1.0) -> StepRows:
+def rows(buffers: StepBuffers, *, now: float, mates: Any, memory: Any = 1.0, xp: Any = np) -> StepRows:
     """The heard steps the network gets, from buffers with a leading axis of rounds, on the host. One row for each
     walker heard in the last `RECENT_SECONDS` times `memory` (one number or P: the players' habit `fire_memory`,
     `mapgen.sim.habits`). With more than `SLOTS`, the nearest enemies go first: a player knows where the teammates are
     (`mates`, P x A) and listens for the others."""
-    time = np.asarray(buffers.time, np.float32)
-    known = np.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS * np.asarray(memory, np.float32)[..., None]
-    away = np.asarray(buffers.distance, np.float32)
-    order = np.where(known, away + np.where(mates, 1e6, 0.0), np.inf)
+    time = xp.asarray(buffers.time, xp.float32)
+    known = xp.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS * xp.asarray(memory, xp.float32)[..., None]
+    away = xp.asarray(buffers.distance, xp.float32)
+    order = xp.where(known, away + np.where(mates, 1e6, 0.0), np.inf)
     # Agents beyond the slots of a small team count as walkers nobody hears.
     pad = max(SLOTS - time.shape[-1], 0)
-    picked = np.argsort(order, axis=-1, kind="stable")[..., :SLOTS]
-    ago = np.where(np.take_along_axis(known, picked, -1), now - np.take_along_axis(time, picked, -1), np.inf)
-    picked = np.take_along_axis(picked, np.argsort(ago, axis=-1, kind="stable"), -1)
+    picked = xp.argsort(order, axis=-1, stable=True)[..., :SLOTS]
+    ago = xp.where(xp.take_along_axis(known, picked, -1), now - xp.take_along_axis(time, picked, -1), np.inf)
+    picked = xp.take_along_axis(picked, xp.argsort(ago, axis=-1, stable=True), -1)
 
     def take(values: Any) -> np.ndarray[Any, Any]:
-        taken = np.where(np.take_along_axis(known, picked, -1), np.take_along_axis(values, picked, -1), 0.0)
-        return np.pad(taken, [(0, 0)] * (taken.ndim - 1) + [(0, pad)]).astype(np.float32)
+        taken = xp.where(xp.take_along_axis(known, picked, -1), xp.take_along_axis(values, picked, -1), 0.0)
+        return xp.pad(taken, [(0, 0)] * (taken.ndim - 1) + [(0, pad)]).astype(xp.float32)
 
     return StepRows(
-        known=take(np.ones_like(time)).astype(bool),
-        ago=take(np.nan_to_num(now - time)),
-        bearing=take(np.asarray(buffers.yaw)),
+        known=take(xp.ones_like(time)).astype(bool),
+        ago=take(xp.nan_to_num(now - time)),
+        bearing=take(xp.asarray(buffers.yaw)),
         distance=take(away),
     )
 
