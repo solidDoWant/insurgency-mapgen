@@ -116,7 +116,7 @@ def test_a_commander_over_the_inference_budget_does_not_pass() -> None:
 def test_the_exam_is_the_same_bytes_for_a_seed_and_carries_its_schema() -> None:
     report = _load(_exam("scripted"))
     assert report["schema"] == "level2_exam"
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     sim = _sim()
 
     def short() -> bytes:
@@ -161,8 +161,12 @@ def test_the_cells_cross_tiers_with_skills_and_sweep_both_ends_of_every_range() 
     )
 
 
-def _results(success: dict[str, float]) -> dict[str, dict[str, float]]:
-    return {n: {"objective_success": v, "win_rate": v} for n, v in success.items()}
+def _results(success: dict[str, float]) -> dict[str, dict[str, Any]]:
+    """The cells with these values, eight equal rounds in each."""
+    return {
+        n: {"objective_success": v, "win_rate": v, "measure": v, "rounds": {"fixture": [[v, 1.0]] * 8}}
+        for n, v in success.items()
+    }
 
 
 def _flat(value: float, centre: float = 0.5) -> dict[str, float]:
@@ -173,10 +177,12 @@ def _flat(value: float, centre: float = 0.5) -> dict[str, float]:
 
 def test_the_numeric_rules_hold_at_their_limits_and_fail_one_step_over() -> None:
     bench = _results(_flat(0.5))
-    margin = level2exam.BENCHMARK_MARGIN
-    rules = level2exam.pass_rules(_results(_flat(0.5 + margin)), bench, 0.5, 2.0)
+    rules = level2exam.pass_rules(_results(_flat(0.55)), bench, 0.5, 2.0)
     assert rules["beats_benchmark"]
-    assert not level2exam.pass_rules(_results(_flat(0.5 + margin - 0.01)), bench, 0.5, 2.0)["beats_benchmark"]
+    assert rules["beats_benchmark_against_stock_bots"]
+    rules = level2exam.pass_rules(_results(_flat(0.54)), bench, 0.5, 2.0)
+    assert not rules["beats_benchmark"]
+    assert not rules["beats_benchmark_against_stock_bots"]
 
     # One cross cell under the benchmark by exactly the slack, then by more.
     flat = _flat(0.8)
@@ -195,6 +201,79 @@ def test_the_numeric_rules_hold_at_their_limits_and_fail_one_step_over() -> None
     # The inference budget: under passes, at the budget fails.
     assert level2exam.pass_rules(_results(_flat(0.8)), bench, 1.99, 2.0)["within_inference_budget"]
     assert not level2exam.pass_rules(_results(_flat(0.8)), bench, 2.0, 2.0)["within_inference_budget"]
+
+
+def _cell(*rounds: tuple[float, float]) -> dict[str, Any]:
+    total = [sum(r[i] for r in rounds) for i in (0, 1)]
+    return {"measure": total[0] / max(total[1], 1.0), "rounds": {"fixture": [list(r) for r in rounds]}}
+
+
+def test_a_lead_that_can_be_chance_is_no_pass() -> None:
+    bench = _cell(*[(0.5, 1.0)] * 20)
+    # A mean of 0.6 both times: from every round, and from one lucky round more than unlucky ones.
+    steady, lucky = _cell(*[(0.6, 1.0)] * 20), _cell(*[(1.0, 1.0)] * 12, *[(0.0, 1.0)] * 8)
+    assert steady["measure"] == pytest.approx(lucky["measure"])
+    assert level2exam.beats(steady, bench)
+    assert not level2exam.beats(lucky, bench)
+    # The same for the defenders, where less is better.
+    assert level2exam.holds(_cell(*[(0.4, 1.0)] * 20), bench)
+    assert not level2exam.holds(_cell(*[(1.0, 1.0)] * 8, *[(0.0, 1.0)] * 12), bench)
+    assert not level2exam.holds(_cell(*[(0.46, 1.0)] * 20), bench)
+
+
+def test_the_same_result_as_the_benchmark_is_no_pass_even_at_zero() -> None:
+    for value in (0.0, 0.5):
+        same = _cell(*[(value, 1.0)] * 4)
+        assert not level2exam.beats(same, same)
+        assert not level2exam.holds(same, same)
+
+
+def test_the_interval_draws_the_same_rounds_of_both_and_weighs_each_map_the_same() -> None:
+    # The rounds differ a lot from each other, and in each the policy is a little better.
+    values = [0.0, 1.0] * 20
+    low, high = level2exam.gain_interval(_cell(*[(v + 0.1, 1.0) for v in values]), _cell(*[(v, 1.0) for v in values]))
+    assert (low, high) == (pytest.approx(0.1), pytest.approx(0.1))
+    two = {"rounds": {"a": [[0.4, 1.0]] * 4, "b": [[0.0, 1.0]] * 12}}
+    none = {"rounds": {"a": [[0.0, 1.0]] * 4, "b": [[0.0, 1.0]] * 12}}
+    assert level2exam.gain_interval(two, none) == (pytest.approx(0.2), pytest.approx(0.2))
+    with pytest.raises(level2exam.ExamError, match="same rounds"):
+        level2exam.gain_interval(_cell((1.0, 1.0)), _cell((1.0, 1.0), (1.0, 1.0)))
+
+
+def test_the_rule_cells_play_until_they_have_the_rounds_of_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    played: list[tuple[str, int]] = []
+
+    def cell(_sim: Any, config: Level2Config, _c: Any, what: Any, seed: int, **_: Any) -> dict[str, Any]:
+        played.append((what[0] + what[1] + str(config.stock_defenders), seed))
+        value = 0.5 + 0.1 * (seed > 7)
+        rounds = [[value, 1.0]] * config.rounds
+        return {"objective_success": value, "win_rate": 0.0, "lives_ratio": 1.0, "measure": value, "rounds": rounds}
+
+    monkeypatch.setattr(level2exam, "play_cell", cell)
+    sim = _sim()
+    report = level2exam.run(
+        scripted_commander(sim), maps={"a": sim}, inference_p99_ms=BUDGET_OK, rounds=4, seed=7, rule_rounds=10
+    )
+    assert len(report["results"]["policy"]["cross/mid/mid"]["rounds"]["a"]) == 12
+    assert report["results"]["policy"]["cross/mid/mid"]["measure"] == pytest.approx((0.5 + 0.6 + 0.6) / 3)
+    assert "rounds" not in report["results"]["policy"]["cross/weak/low"]
+    assert len({seed for _, seed in played}) == 3
+    assert len({seed for what, seed in played if what == "weaklowFalse"}) == 1
+
+
+def test_the_stage_scores_name_the_lead_over_each_bar_and_the_rules_that_hold() -> None:
+    ours, theirs = _results(_flat(0.6)), _results(_flat(0.5))
+    for cells in (ours, theirs):
+        cells["cross/mid/mid"]["lives_ratio"] = 1.0
+    report = {"results": {"policy": ours, "benchmark": theirs}, "rules": {"a": True, "b": True}}
+    defend = {"results": {"policy": ours, "benchmark": theirs}, "rules": {"defends_better_than_benchmark": False}}
+    scores = level2exam.stage_scores(report, defend)
+    assert scores["policy"]["attack_lead"] == pytest.approx(0.05)
+    assert scores["policy"]["attack_lead_stock"] == pytest.approx(0.05)
+    assert scores["policy"]["defend_lead"] == pytest.approx(-0.15)
+    assert scores["policy"]["exam_rules_held"] == pytest.approx(2 / 3, abs=1e-5)
+    assert scores["scripted"]["objective_success"] == 0.5
+    assert "defend_lead" not in level2exam.stage_scores(report)["policy"]
 
 
 def test_results_must_rise_with_skill_and_with_the_commander_tier() -> None:

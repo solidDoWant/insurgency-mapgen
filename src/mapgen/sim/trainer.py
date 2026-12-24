@@ -685,6 +685,9 @@ class TrainConfig(BaseModel):
     level2_group_size: int = Field(default=1, ge=1)
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
+    # The fewest rounds on each map in the exam cells of the learning rule, whose verdict is an interval. The other
+    # cells play `level2_exam_rounds`. 0: the rule cells play no more than those.
+    level2_exam_rule_rounds: int = Field(default=0, ge=0)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
     level2_iterations: int = Field(default=100, ge=1)
     # The level-1 run (`curriculum: level1`): the fields of `Level1Config` and `Level1TrainConfig` that a config may

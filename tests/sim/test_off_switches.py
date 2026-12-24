@@ -31,6 +31,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "the settings of another level": (
             *("level2_train_maps", "level2_holdout_maps", "level2_routeless_stages", "level1", "level2"),
+            "level2_exam_rule_rounds",
         ),
     },
     "level0 stages": {

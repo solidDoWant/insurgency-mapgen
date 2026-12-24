@@ -11,6 +11,10 @@ hidden: 64
 # Long enough for a team to take a point and to meet the counterattack after it.
 level2_seconds: 300
 level2_exam_seconds: 300
+# The design's 200 rounds on each map where the exam compares with the scripted commander: with 16 rounds in all, only a
+# lead of about 0.15 is no chance.
+level2_exam_rounds: 8
+level2_exam_rule_rounds: 200
 level2_iterations: 1000
 # How much a training step plays. To play more in each step, change one number, for example 8 to 16 or 64.
 # The environments of a step. Each draws its own map, weather, kits, team size and difficulty.

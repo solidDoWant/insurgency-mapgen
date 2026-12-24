@@ -11,7 +11,7 @@ The fields that pass between level 2 and level 1 are on [`level-contract.md`](le
 - Doors, and glass that stops a walk, are on in every stage, and so are dropped items. Climbs are off.
 - L2-d, L2-e and L2-f turn the explosives on.
 - The training starts from the initialized network. There is no warm start.
-- The exam plays weak, mid and strong commander tiers against low, mid, high and mixed skill, and a sweep of the server settings. It has no sweep of each commander knob. Its margins are those of `mapgen.sim.level2exam`, not the pass rules below.
+- The exam plays weak, mid and strong commander tiers against low, mid, high and mixed skill, and a sweep of the server settings. It has no sweep of each commander knob. It has rule 1 of the pass rules below; the margins of the other rules are those of `mapgen.sim.level2exam`.
 
 ## The owner rule
 

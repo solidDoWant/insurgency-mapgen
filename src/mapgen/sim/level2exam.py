@@ -20,9 +20,11 @@ pass depends on it.
 
 The stage shows learning when all of these hold (`pass_rules` lists them with the numbers):
 
-- the mean objective success over the cross cells beats the scripted benchmark's by `BENCHMARK_MARGIN`;
-- it beats the scripted benchmark's by the same margin against the game's stock bots with our servers' settings (the
-  same cell with the game's own settings is reported, and is no rule);
+- at the mid tier and mid skill, the measure is at least `ATTACK_FACTOR` times the scripted benchmark's, and the lower
+  end of the interval of the difference is above 0 (`gain_interval`: the same rounds of both, resampled together), so a
+  commander that does as well as the benchmark does not pass, nor does one whose lead can be chance;
+- the same against the game's stock bots with our servers' settings (the same cell with the game's own settings is
+  reported, and is no rule);
 - no cross cell falls more than `CELL_SLACK` under the benchmark's;
 - the results are monotone: higher bot skill and a stronger commander tier do at least as well, each within
   `MONOTONE_SLACK` (rounds are few, so a tie that noise breaks is not a failure);
@@ -33,6 +35,10 @@ The stage shows learning when all of these hold (`pass_rules` lists them with th
 In the stage where the commander chooses kits, the `kits/` cells play its own kits, and the `drawn/` cells play the same
 rounds with drawn kits. The report gives the difference at each number of supply points (`kits`), and how long the team
 played a cache stage with no explosive that destroys a cache. No rule reads them.
+
+The defend exam (`run_defend`) has the same rule the other way round: at the mid tier and mid skill the scripted
+attackers take at most `DEFEND_FACTOR` times the objectives that they take against the scripted defenders, and the upper
+end of the interval of the difference is below 0.
 
 Every seed and map is fixed, so the same commander gives the same bytes.
 """
@@ -81,7 +87,7 @@ from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level2_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "level2_exam.json"
 EXAM_SEED: Final = 20262
 DEFAULT_ROUNDS: Final = 8
@@ -107,7 +113,12 @@ KITS_PREFIX: Final = "kits/"
 # The same cells for a commander that chooses kits, with drawn kits in place of its own.
 DRAWN_PREFIX: Final = "drawn/"
 EXAM_BUDGET: Final = max(EXAM_BUDGETS)
-BENCHMARK_MARGIN: Final = 0.05
+# The learning rule of the design: the policy's measure is at least this many times the scripted commander's.
+ATTACK_FACTOR: Final = 1.10
+# The interval of the difference: how many times the rounds are drawn again, and its ends in percent.
+RESAMPLES: Final = 2000
+INTERVAL: Final = (2.5, 97.5)
+_RESAMPLE_STREAM: Final = 9
 CELL_SLACK: Final = 0.15
 MONOTONE_SLACK: Final = 0.1
 SWEEP_FLOOR: Final = 0.5
@@ -115,6 +126,14 @@ SWEEP_FLOOR: Final = 0.5
 
 # The cells against the stock bots: this and the set of their settings.
 STOCK_CELL: Final = "stock/"
+# The cells of the learning rule (the mid tier at mid skill, against each defender benchmark), which play more rounds.
+MID_CELL: Final = "cross/mid/mid"
+STOCK_RULE_CELL: Final = f"{STOCK_CELL}server"
+RULE_CELLS: Final = (MID_CELL, STOCK_RULE_CELL)
+# How far apart the seeds of the repeats of a rule cell are.
+REPEAT_STEP: Final = 1000
+# The key of a cell's rounds: for each map a pair for each round, whose sums give the measure (`_measure`).
+ROUNDS_KEY: Final = "rounds"
 
 
 class ExamError(ValueError):
@@ -248,6 +267,45 @@ def benchmark_commander(config: Level2Config) -> Callable[[SimMap], CommanderPol
     return _Benchmark(config) if config.stage.features.objectives == "cache" else scripted_commander
 
 
+def _measure(rounds: np.ndarray[Any, Any]) -> float:
+    """The measure of a cell on one map from its rounds (R x 2): the sum of the first column for one of the second."""
+    total = rounds.sum(axis=0)
+    return float(total[0] / max(total[1], 1.0))
+
+
+def gain_interval(policy: Mapping[str, Any], benchmark: Mapping[str, Any]) -> tuple[float, float]:
+    """The bootstrap interval of the policy's measure less the benchmark's in one cell. Both play the same rounds, so a
+    draw takes the same rounds of both, map by map, and the measure is the mean over the maps, as the cell's is."""
+    ours, theirs = policy[ROUNDS_KEY], benchmark[ROUNDS_KEY]
+    if {m: len(r) for m, r in ours.items()} != {m: len(r) for m, r in theirs.items()}:
+        raise ExamError("the policy and the benchmark did not play the same rounds")
+    rng = np.random.default_rng(np.random.SeedSequence([EXAM_SEED, _RESAMPLE_STREAM]))
+    gains = np.zeros(RESAMPLES)
+    for name in sorted(ours):
+        drawn = rng.integers(0, len(ours[name]), (RESAMPLES, len(ours[name])))
+        for sign, rounds in ((1.0, ours[name]), (-1.0, theirs[name])):
+            total = np.asarray(rounds, np.float64)[drawn].sum(axis=1)
+            gains += sign * total[:, 0] / np.maximum(total[:, 1], 1.0) / len(ours)
+    low, high = np.percentile(gains, INTERVAL)
+    return float(low), float(high)
+
+
+def beats(policy: Mapping[str, Any], benchmark: Mapping[str, Any]) -> bool:
+    """The learning rule in one cell: `ATTACK_FACTOR` times the benchmark, and a lead that is no chance."""
+    enough = policy["measure"] >= ATTACK_FACTOR * benchmark["measure"] - 1e-9
+    return bool(enough and gain_interval(policy, benchmark)[0] > 0.0)
+
+
+def _joined(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The repeats of one cell on one map as one cell with all their rounds."""
+    rounds = [r for p in parts for r in p[ROUNDS_KEY]]
+    whole = {k: float(np.mean([p[k] for p in parts])) for k in parts[0] if k != ROUNDS_KEY}
+    whole["measure"] = _measure(np.asarray(rounds, np.float64))
+    if all(p.get("lives_ratio") == p["measure"] for p in parts):  # a stage with no objective: the ratio is the measure
+        whole["lives_ratio"] = whole["measure"]
+    return {**whole, ROUNDS_KEY: rounds}
+
+
 def play_cell(
     sim_map: SimMap,
     config: Level2Config,
@@ -256,9 +314,9 @@ def play_cell(
     seed: int,
     *,
     deaths: DeathLog | None = None,
-) -> dict[str, float]:
-    """One cell on one map: the objective success and the win rate over the rounds. With `deaths`, the cell's
-    own deaths, sighting events and objective times go into that log."""
+) -> dict[str, Any]:
+    """One cell on one map: the objective success and the win rate over the rounds, and what each round gave
+    (`ROUNDS_KEY`). With `deaths`, the cell's own deaths, sighting events and objective times go into that log."""
     tier, skill, settings = cell
     require_walls(sim_map)
     # Over learned lower levels the defenders play those too, led by the scripted defenders' commander.
@@ -267,7 +325,7 @@ def play_cell(
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
     limit = math.inf if config.time_limit is None else config.time_limit
     defenders = _scripted_defenders(env) if led else None
-    taken = lost = 0.0
+    taken, lost = np.zeros(config.rounds), np.zeros(config.rounds)
     cache = _CacheKits(env)
     rounds = deaths.start_cell(config.rounds) if deaths is not None else []
     while not env.done and env.time < limit - 1e-6:
@@ -277,18 +335,20 @@ def play_cell(
         credit = env.member_credit()
         if deaths is not None:
             deaths.observe(env, rounds, credit.lost, before)
-        taken += float(np.sum(credit.kills[:, : config.attackers]))
-        lost += float(np.sum(credit.lost[:, : config.attackers]))
+        taken += np.asarray(credit.kills[:, : config.attackers], np.float64).sum(axis=1)
+        lost += np.asarray(credit.lost[:, : config.attackers], np.float64).sum(axis=1)
     # Expected 0: the defenders of an exam choose places that they can walk to.
     ignored = float(env.ignored_goals["defend"])
+    lives = np.stack([taken, lost], axis=1)
+    ratio = _measure(lives)
     if env._objectives == 0:
         # A stage with no objective is scored on the lives ratio: enemy lives taken per own life lost.
-        ratio = taken / max(lost, 1.0)
         return {
             "objective_success": 0.0,
             "win_rate": 0.0,
             "lives_ratio": ratio,
             "measure": ratio,
+            ROUNDS_KEY: lives.tolist(),
             IGNORED_GOALS: ignored,
             **cache.result(),
         }
@@ -297,8 +357,9 @@ def play_cell(
     return {
         "objective_success": success,
         "win_rate": float(np.mean(done >= env._objectives)),
-        "lives_ratio": taken / max(lost, 1.0),
+        "lives_ratio": ratio,
         "measure": success,
+        ROUNDS_KEY: np.stack([done / env._objectives, np.ones_like(done)], axis=1).tolist(),
         IGNORED_GOALS: ignored,
         **cache.result(),
     }
@@ -325,16 +386,17 @@ def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
     return built[who, sim_name]
 
 
-def _play_cell_job(who: str, cell: str, sim_name: str) -> tuple[dict[str, float], DeathLog | None]:
+def _play_cell_job(who: str, cell: str, sim_name: str, repeat: int = 0) -> tuple[dict[str, Any], DeathLog | None]:
     w = _WORKER
     # The log reads the cells of the pass rules only.
     own = DeathLog() if w["deaths"] and who == "policy" and not cell.startswith((KITS_PREFIX, DRAWN_PREFIX)) else None
     commander = _commander(who, sim_name, who == "benchmark")
     config = cell_config(w["config"], cell)
-    return play_cell(w["maps"][sim_name], config, commander, w["cells"][cell], w["seed"], deaths=own), own
+    seed = w["seed"] + repeat * REPEAT_STEP
+    return play_cell(w["maps"][sim_name], config, commander, w["cells"][cell], seed, deaths=own), own
 
 
-def _play_defend_job(who: str, cell: str, sim_name: str) -> float:
+def _play_defend_job(who: str, cell: str, sim_name: str, repeat: int = 0) -> dict[str, Any]:
     w = _WORKER
     attackers = w["builders"]["attackers"](w["maps"][sim_name])
     return play_defend_cell(
@@ -343,7 +405,7 @@ def _play_defend_job(who: str, cell: str, sim_name: str) -> float:
         _commander(who, sim_name, False),
         attackers,
         w["cells"][cell],
-        w["seed"],
+        w["seed"] + repeat * REPEAT_STEP,
     )
 
 
@@ -423,20 +485,41 @@ def _exam_context(
     }  # fmt: skip
 
 
-def _results(
-    who: str, jobs: _Jobs, maps: Mapping[str, SimMap], config: Level2Config, deaths: DeathLog | None = None
-) -> dict[str, dict[str, float]]:
+def _repeats(cell: str, rounds: int, rule_rounds: int | None) -> int:
+    """How often a cell of `rounds` rounds is played: a rule cell until it has `rule_rounds`, another one once."""
+    return max(1, math.ceil((rule_rounds or 0) / rounds)) if cell in RULE_CELLS else 1
+
+
+def _over_maps(parts: Mapping[str, Sequence[Mapping[str, Any]]], *, rounds: bool) -> dict[str, Any]:
+    """A cell from its repeats on each map: each number is the mean over the maps, and with `rounds` (a rule cell) what
+    each round gave stays beside it."""
+    per_map = {m: _joined(p) for m, p in parts.items()}
+    keys = [k for k in next(iter(per_map.values())) if k != ROUNDS_KEY]
+    return {
+        **{k: float(np.mean([p[k] for p in per_map.values()])) for k in keys},
+        **({ROUNDS_KEY: {m: p[ROUNDS_KEY] for m, p in per_map.items()}} if rounds else {}),
+    }
+
+
+def _results(  # noqa: PLR0917
+    who: str,
+    jobs: _Jobs,
+    maps: Mapping[str, SimMap],
+    config: Level2Config,
+    rule_rounds: int | None = None,
+    deaths: DeathLog | None = None,
+) -> dict[str, dict[str, Any]]:
     table = {n: c for n, c in cells(config).items() if who == "policy" or not n.startswith(DRAWN_PREFIX)}
     order = sorted(maps)
-    played = jobs.play(_play_cell_job, [(who, name, m) for name in table for m in order], f"{who} exam cells played")
-    out: dict[str, dict[str, float]] = {}
-    for i, name in enumerate(table):
-        per_map = []
-        for result, own in played[i * len(order) : (i + 1) * len(order)]:
-            per_map.append(result)
-            if deaths is not None and own is not None:
-                deaths.extend(own)
-        out[name] = {k: float(np.mean([p[k] for p in per_map])) for k in per_map[0]}
+    asked = [(who, n, m, k) for n in table for m in order for k in range(_repeats(n, config.rounds, rule_rounds))]
+    parts: dict[str, dict[str, list[dict[str, Any]]]] = {n: {m: [] for m in order} for n in table}
+    for (_, name, sim_name, _k), (result, own) in zip(
+        asked, jobs.play(_play_cell_job, asked, f"{who} exam cells played"), strict=True
+    ):
+        parts[name][sim_name].append(result)
+        if deaths is not None and own is not None:
+            deaths.extend(own)
+    out = {name: _over_maps(p, rounds=name in RULE_CELLS) for name, p in parts.items()}
     # The scripted commander chooses no kit, so its cells with drawn kits are those it has.
     return {n: out[n.replace(DRAWN_PREFIX, KITS_PREFIX)] for n in cells(config)} if config.choose_kits else out
 
@@ -467,22 +550,20 @@ def _given(policy: Any, _sim: SimMap) -> CommanderPolicy:
     return policy
 
 
-def _success(results: dict[str, dict[str, float]], name: str) -> float:
+def _success(results: Mapping[str, Mapping[str, Any]], name: str) -> float:
     """The cell's measure: the objective success, or the lives ratio on a stage with no objective."""
     cell = results[name]
-    return cell["measure"] if "measure" in cell else cell["objective_success"]
+    return float(cell["measure"] if "measure" in cell else cell["objective_success"])
 
 
 def pass_rules(
-    policy: dict[str, dict[str, float]],
-    benchmark: dict[str, dict[str, float]],
+    policy: Mapping[str, Mapping[str, Any]],
+    benchmark: Mapping[str, Mapping[str, Any]],
     inference_p99_ms: float,
     budget_ms: float,
 ) -> dict[str, bool]:
     """Each numeric pass rule of the exam and whether it holds."""
     cross = [n for n in policy if n.startswith("cross/")]
-    mean_policy = float(np.mean([_success(policy, n) for n in cross]))
-    mean_bench = float(np.mean([_success(benchmark, n) for n in cross]))
     no_cell_worse = all(_success(policy, n) >= _success(benchmark, n) - CELL_SLACK for n in cross)
     by_skill = all(
         _success(policy, f"cross/{t}/{a}") <= _success(policy, f"cross/{t}/{b}") + MONOTONE_SLACK
@@ -505,9 +586,8 @@ def pass_rules(
         reference = _success(policy, group + "/centre") if group + "/centre" in policy else max(ends)
         no_collapse &= _success(policy, n) >= SWEEP_FLOOR * reference
     return {
-        "beats_benchmark": mean_policy >= mean_bench + BENCHMARK_MARGIN - 1e-9,
-        "beats_benchmark_against_stock_bots": _success(policy, f"{STOCK_CELL}server")
-        >= _success(benchmark, f"{STOCK_CELL}server") + BENCHMARK_MARGIN - 1e-9,
+        "beats_benchmark": beats(policy[MID_CELL], benchmark[MID_CELL]),
+        "beats_benchmark_against_stock_bots": beats(policy[STOCK_RULE_CELL], benchmark[STOCK_RULE_CELL]),
         "no_cell_worse_than_benchmark": no_cell_worse,
         "monotone_in_skill": by_skill,
         "monotone_in_commander_tier": by_tier,
@@ -548,7 +628,7 @@ def card_lines(report: dict[str, Any]) -> list[str]:
     ]
 
 
-def mean_cross(results: dict[str, dict[str, float]]) -> float:
+def mean_cross(results: Mapping[str, Mapping[str, Any]]) -> float:
     return float(np.mean([_success(results, n) for n in results if n.startswith("cross/")]))
 
 
@@ -567,6 +647,7 @@ def run(
     benchmark: Callable[[SimMap], CommanderPolicy] | None = None,
     reference: ScriptedReference | None = None,
     workers: int = 1,
+    rule_rounds: int | None = None,
 ) -> dict[str, Any]:
     """Sit `policy` on every cell of the hold-out `maps` and compare it with the benchmark commander.
 
@@ -577,6 +658,9 @@ def run(
 
     With a `reference`, the default scripted benchmark's results are kept on it, keyed by the maps, rounds,
     seconds, seed and config, so a later exam of the same setup plays no benchmark cell.
+
+    `rule_rounds` is the fewest rounds on each map in the cells of the learning rule (`RULE_CELLS`), whose interval
+    needs more of them than the other cells: they are played again with other seeds until they have so many.
 
     `inference_p99_ms` is p99 per tick from the inference benchmark of the checkpoint under test.
     """
@@ -596,14 +680,14 @@ def run(
     deaths = DeathLog()
 
     context = _exam_context(maps, config, seed, {"policy": build, "benchmark": benchmark}, cells(config), deaths=True)
-    key = context_digest(sorted(maps), rounds, seconds, seed, config) if default_benchmark else None
+    key = context_digest(sorted(maps), rounds, rule_rounds, seconds, seed, config) if default_benchmark else None
     with _Jobs(context, workers) as jobs:
 
         def play_benchmark() -> dict[str, Any]:
-            return _results("benchmark", jobs, maps, config)
+            return _results("benchmark", jobs, maps, config, rule_rounds)
 
         scored = play_benchmark() if reference is None or key is None else reference.get(key, play_benchmark)
-        results = {"policy": _results("policy", jobs, maps, config, deaths), "benchmark": scored}
+        results = {"policy": _results("policy", jobs, maps, config, rule_rounds, deaths), "benchmark": scored}
     rules = pass_rules(results["policy"], results["benchmark"], inference_p99_ms, budget_ms)
     report: dict[str, Any] = {
         "schema": SCHEMA_NAME,
@@ -615,6 +699,11 @@ def run(
         "maps": sorted(maps),
         "cells": {n: {"tier": t, "skill": s} for n, (t, s, _g) in cells(config).items()},
         "results": results,
+        "gain": {
+            n: gain_interval(results["policy"][n], results["benchmark"][n])
+            for n in RULE_CELLS
+            if n in results["policy"]
+        },
         "rules": rules,
         "inference": {
             "p99_ms": inference_p99_ms,
@@ -646,8 +735,10 @@ __all__ = [
     "SCHEMA_NAME",
     "SCHEMA_VERSION",
     "ExamError",
+    "beats",
     "card_lines",
     "cells",
+    "gain_interval",
     "kit_effect",
     "mean_cross",
     "pass_rules",
@@ -660,8 +751,15 @@ __all__ = [
 
 DEFEND_SCHEMA_NAME: Final = "level2_defend_exam"
 DEFEND_RESULTS_NAME: Final = "level2_defend_exam.json"
-# The defenders pass when the objectives the attackers take fall to this share of the scripted defenders'.
-DEFEND_MARGIN: Final = 0.9
+# The defenders pass when the objectives the attackers take fall to this share of the scripted defenders', by more than
+# chance.
+DEFEND_FACTOR: Final = 0.9
+
+
+def holds(policy: Mapping[str, Any], benchmark: Mapping[str, Any]) -> bool:
+    """The learning rule of the defenders in one cell (a lower measure is better)."""
+    enough = policy["measure"] <= DEFEND_FACTOR * benchmark["measure"] + 1e-9
+    return bool(enough and gain_interval(policy, benchmark)[1] < 0.0)
 
 
 def play_defend_cell(  # noqa: PLR0917
@@ -671,8 +769,9 @@ def play_defend_cell(  # noqa: PLR0917
     attackers: CommanderPolicy,
     cell: tuple[str, str, GameSettings],
     seed: int,
-) -> float:
-    """One cell on one map: the share of the objectives the scripted attackers take against `defenders`."""
+) -> dict[str, Any]:
+    """One cell on one map: the share of the objectives the scripted attackers take against `defenders` (`measure`),
+    and the share of each round (`ROUNDS_KEY`)."""
     tier, skill, settings = cell
     config = replace(config, learner="defend", opponent_commanded=True)
     require_walls(sim_map)
@@ -682,7 +781,8 @@ def play_defend_cell(  # noqa: PLR0917
         env.step(defenders, attackers)
     if env._objectives == 0:
         raise ExamError(f"stage {config.stage.name!r} has no objective on map {sim_map.map_name!r} to score")
-    return float(np.mean(np.asarray(env.batch.state["stages_done"], np.float64) / env._objectives))
+    done = np.asarray(env.batch.state["stages_done"], np.float64) / env._objectives
+    return {"measure": float(np.mean(done)), ROUNDS_KEY: np.stack([done, np.ones_like(done)], axis=1).tolist()}
 
 
 def run_defend(
@@ -697,9 +797,11 @@ def run_defend(
     seed: int = EXAM_SEED,
     config: Level2Config | None = None,
     workers: int = 1,
+    rule_rounds: int | None = None,
 ) -> dict[str, Any]:
     """The defend exam: the objectives the scripted attackers take per round against the policy's defenders
-    and against the scripted defenders, on the cross cells of the hold-out maps. Lower is better."""
+    and against the scripted defenders, on the cross cells of the hold-out maps. Lower is better. `rule_rounds` as in
+    `run`."""
     if not maps:
         raise ExamError("the exam needs at least one hold-out map")
     config = replace(
@@ -707,9 +809,7 @@ def run_defend(
     )
     # The stock bots are defenders, so this exam has no cell against them.
     cross = {n: c for n, c in cells(config).items() if n.startswith(("cross/", KITS_PREFIX, DRAWN_PREFIX))}
-    results: dict[str, dict[str, float]] = {"policy": {}, "benchmark": {}}
     order = sorted(maps)
-    keys = [(name, who) for name in cross for who in ("policy", "benchmark")]
     context = _exam_context(
         maps,
         config,
@@ -719,16 +819,24 @@ def run_defend(
         deaths=False,
     )
     with _Jobs(context, workers) as jobs:
-        played = jobs.play(
-            _play_defend_job, [(who, name, m) for name, who in keys for m in order], "defend exam cells played"
-        )
-    for i, (name, who) in enumerate(keys):
-        results[who][name] = float(np.mean(played[i * len(order) : (i + 1) * len(order)]))
-    policy, benchmark = (
-        float(np.mean([v for n, v in results[who].items() if n.startswith("cross/")]))
-        for who in ("policy", "benchmark")
-    )
-    passed = policy <= DEFEND_MARGIN * benchmark + 1e-9
+        asked = [
+            (who, name, m, k)
+            for name in cross
+            for who in ("policy", "benchmark")
+            for m in order
+            for k in range(_repeats(name, rounds, rule_rounds))
+        ]
+        played = jobs.play(_play_defend_job, asked, "defend exam cells played")
+    parts: dict[str, dict[str, dict[str, list[dict[str, Any]]]]] = {
+        who: {n: {m: [] for m in order} for n in cross} for who in ("policy", "benchmark")
+    }
+    for (who, name, sim_name, _k), result in zip(asked, played, strict=True):
+        parts[who][name][sim_name].append(result)
+    results = {
+        who: {n: _over_maps(p, rounds=n in RULE_CELLS) for n, p in by_cell.items()} for who, by_cell in parts.items()
+    }
+    policy, benchmark = (results[who][MID_CELL] for who in ("policy", "benchmark"))
+    passed = holds(policy, benchmark)
     return {
         "schema": DEFEND_SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -738,7 +846,8 @@ def run_defend(
         "seconds": seconds,
         "maps": sorted(maps),
         "results": results,
-        "mean": {"policy": policy, "benchmark": benchmark},
+        "mean": {who: mean_cross(cells_) for who, cells_ in results.items()},
+        "gain": {MID_CELL: gain_interval(policy, benchmark)},
         "rules": {"defends_better_than_benchmark": passed},
         "passed": passed,
     }
@@ -749,3 +858,32 @@ def write_defend(report: dict[str, Any], run_dir: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(report_bytes(report))
     return path
+
+
+# The scores of a stage's declaration (`mapgen.sim.level2stage.LEVEL2`): how far each measure is past the bar of its
+# learning rule, and the share of all rules of the exams that hold.
+ATTACK_LEAD: Final = "attack_lead"
+STOCK_LEAD: Final = "attack_lead_stock"
+DEFEND_LEAD: Final = "defend_lead"
+RULES_HELD: Final = "exam_rules_held"
+
+
+def stage_scores(report: Mapping[str, Any], defend: Mapping[str, Any] | None = None) -> dict[str, dict[str, float]]:
+    """What the declaration of the stage reads of its exams: of the `policy` and of the `scripted` commander."""
+    results = report["results"]
+    out: dict[str, dict[str, float]] = {}
+    for who, name in (("policy", "policy"), ("scripted", "benchmark")):
+        cell = results[name][MID_CELL]
+        out[who] = {k: round(float(cell[k]), 6) for k in ("objective_success", "win_rate", "lives_ratio")}
+    leads = {
+        key: results["policy"][cell]["measure"] - ATTACK_FACTOR * results["benchmark"][cell]["measure"]
+        for key, cell in ((ATTACK_LEAD, MID_CELL), (STOCK_LEAD, STOCK_RULE_CELL))
+    }
+    held = dict(report["rules"])
+    if defend is not None:
+        ours, theirs = (defend["results"][who][MID_CELL]["measure"] for who in ("policy", "benchmark"))
+        leads[DEFEND_LEAD] = DEFEND_FACTOR * theirs - ours
+        held |= defend["rules"]
+    out["policy"] |= {k: round(v, 6) for k, v in leads.items()}
+    out["policy"][RULES_HELD] = float(np.mean([bool(v) for v in held.values()]))
+    return out

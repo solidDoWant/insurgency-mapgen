@@ -110,8 +110,9 @@ def test_the_exam_has_a_cell_for_each_budget_and_the_stock_bots_keep_their_kits(
 
 
 def test_no_pass_rule_reads_the_kit_cells() -> None:
-    cells: dict[str, Any] = {n: {"objective_success": 0.5} for n in level2exam.cells(CONFIG)}
-    other = {n: {"objective_success": 0.0 if n.startswith(level2exam.KITS_PREFIX) else 0.5} for n in cells}
+    rounds = {"fixture": [[0.5, 1.0]] * 4}
+    cells: dict[str, Any] = {n: {"measure": 0.5, "rounds": rounds} for n in level2exam.cells(CONFIG)}
+    other = {n: {**c, "measure": 0.0 if n.startswith(level2exam.KITS_PREFIX) else 0.5} for n, c in cells.items()}
     assert level2exam.pass_rules(other, cells, 0.1, 1.0) == level2exam.pass_rules(cells, cells, 0.1, 1.0)
 
 

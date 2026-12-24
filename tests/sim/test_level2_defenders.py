@@ -106,12 +106,19 @@ def test_the_attack_exam_plays_the_stock_bots_with_our_servers_and_the_games_set
 ) -> None:
     played: list[Level2Config] = []
 
-    def cell(_sim: Any, config: Level2Config, commander: Any, *_: Any, **__: Any) -> dict[str, float]:
+    def cell(_sim: Any, config: Level2Config, commander: Any, *_: Any, **__: Any) -> dict[str, Any]:
         played.append(config)
         # The policy beats the benchmark, but not against the stock bots of our servers.
         ours = config.stock_defenders and config.stock_settings == "server"
         value = 0.4 if commander == "policy" and ours else 0.8 if commander == "policy" else 0.5
-        return {"objective_success": value, "win_rate": 0.0, "lives_ratio": 0.0, "measure": value, "ignored_goals": 0.0}
+        return {
+            "objective_success": value,
+            "win_rate": 0.0,
+            "lives_ratio": 0.0,
+            "measure": value,
+            "ignored_goals": 0.0,
+            "rounds": [[value, 1.0]] * config.rounds,
+        }
 
     monkeypatch.setattr(level2exam, "play_cell", cell)
     run: Any = level2exam.run
