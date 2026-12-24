@@ -78,7 +78,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
-from mapgen.sim.flash import FLASH_RADIUS, USUAL_FLASH, facing_side, flash_peaks, flash_stops
+from mapgen.sim.flash import FLASH_DELAY, FLASH_RADIUS, USUAL_FLASH, facing_side, flash_peaks, flash_stops
 from mapgen.sim.jaxsuppression import FLASH_RISE, FLASH_SIDE_SHARES
 from mapgen.sim.launcher_flight import (
     RoundValues,
@@ -371,11 +371,21 @@ def flash_rise(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, radius: 
 
 
 def flash_blinds(
-    xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, blind: Any, flash: Any = USUAL_FLASH
+    xp: Any,
+    eyes: Any,
+    yaw: Any,
+    centre: Any,
+    share: Any,
+    *,
+    tick: Any,
+    blind: Any,
+    flash: Any = USUAL_FLASH,
+    delay: Any = FLASH_DELAY,
 ) -> Any:
     """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
     `eyes` is A x 3, `yaw` A (radians) and `share` A (the part of the flash's time that
-    reaches each agent: `mapgen.sim.flashlines`). A flash on a blinded agent
+    reaches each agent: `mapgen.sim.flashlines`). Blindness starts `delay` seconds after the bang (the theater's
+    `FlashDelay`), so `blind_from` is in ticks and parts of a tick. A flash on a blinded agent starts at once: it
     lasts its own time plus what is left of the first, at the stronger of the two strengths."""
     peak0, start0, length0 = blind
     distance, angle = seen_from(xp, eyes, yaw, centre)
@@ -383,9 +393,10 @@ def flash_blinds(
     length = xp.round(seconds * share / TICK).astype(xp.int32)
     hit = length > 0
     left = xp.maximum(start0 + length0 - tick, 0)
+    start = xp.where(left > 0, tick, tick + delay / TICK)
     return (
         xp.where(hit, xp.where(left > 0, xp.maximum(peak, peak0), peak), peak0).astype(xp.float32),
-        xp.where(hit, tick, start0).astype(xp.int32),
+        xp.where(hit, start, start0).astype(xp.float32),
         xp.where(hit, length + left, length0).astype(xp.int32),
     )
 

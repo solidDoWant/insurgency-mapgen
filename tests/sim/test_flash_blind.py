@@ -12,6 +12,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, keepapart
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, blind_strength, flash_stop_end
 from mapgen.sim.flash import flash_stops
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, JaxTeam, _flash_peak
@@ -59,7 +60,8 @@ def _blind_after(
     for _ in range(ticks):
         batch.step()
     state = batch.state
-    blind = {k: np.asarray(state[k])[0] for k in ("blind_peak", "blind_ticks", "flashed_until") if k in state}
+    keys = ("blind_peak", "blind_from", "blind_ticks", "flashed_until")
+    blind = {k: np.asarray(state[k])[0] for k in keys if k in state}
     own = batch.hook_state[0]
     blind["flashbangs"] = np.asarray(own["count"])[0, :, KINDS.index("flash")]
     return blind, dumps(batch.document())
@@ -97,6 +99,15 @@ def test_an_agent_the_flash_does_not_see_is_not_blinded(backend: str) -> None:
     assert blind["blind_peak"][0] > 0.0
     assert blind["blind_peak"][1] == 0.0
     assert blind["blind_ticks"][1] == 0
+
+
+def test_blindness_starts_after_the_flash_delay_of_the_theater(backend: str) -> None:
+    blind = _line_up(backend)
+    peak, start, length = blind["blind_peak"], blind["blind_from"], blind["blind_ticks"]
+    bang = int(start[2])
+    assert float(start[2]) - bang == pytest.approx(0.05 / TICK)
+    assert blind_strength(np, peak, start, length, bang)[2] == 0.0
+    assert blind_strength(np, peak, start, length, bang + 1)[2] > 0.0
 
 
 def test_the_blind_state_ends_after_the_flash_duration(backend: str) -> None:

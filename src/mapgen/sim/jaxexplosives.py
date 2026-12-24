@@ -99,7 +99,7 @@ from mapgen.sim.fire import (
     flame_places,
 )
 from mapgen.sim.firesight import value_rows
-from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS_SHARE, USUAL_FLASH
+from mapgen.sim.flash import FLASH_DELAY, FLASH_RADIUS, FLASH_SECONDS_SHARE, USUAL_FLASH
 from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.grenadeenv import (
     BLAST_RISE,
@@ -285,6 +285,19 @@ def item_times(kinds: Sequence[str]) -> ItemTimes:
     rows = [row(None, kind) for kind in kinds] + [row(None, None)]
     rows += [row(name, str(kind_of(name))) for name in thrown_names()]
     return ItemTimes(*(np.asarray(column, np.int32) for column in zip(*rows, strict=True)))
+
+
+def _hands(core: State, eyes: Any) -> Any:
+    """A x 3: where each agent's grenade leaves the hand: the eye, or in a lean the eye of the stance moved as the shot
+    start moves (`CINSGrenadeBase::GetGrenadeOrigin`: aside by the lean, and down)."""
+    if "shot_from" not in core:
+        return eyes
+    lean = core["shot_from"] - core["positions"]
+    height = jnp.where(core.get("crouched", False), jnp.float32(CROUCH_EYE_HEIGHT), jnp.float32(STAND_EYE_HEIGHT))
+    if "prone" in core:
+        height = jnp.where(core["prone"], jnp.float32(PRONE_EYE_HEIGHT), height)
+    leaned = core["positions"] + lean + height[:, None] * jnp.asarray([0.0, 0.0, 1.0], jnp.float32)
+    return jnp.where((lean != 0.0).any(axis=-1)[:, None], leaned, eyes)
 
 
 class JaxExplosives(ExplosiveSettings):
@@ -1197,6 +1210,10 @@ class JaxExplosives(ExplosiveSettings):
             for v, k in zip(items, of_kind, strict=True)
         ]
         self._flash = tuple(jnp.asarray(column, jnp.float32) for column in zip(*flashes, strict=True))
+        delays = [FLASH_DELAY] * (len(self.kinds) + 1) + [
+            v.flash_delay if k == "flash" else FLASH_DELAY for v, k in zip(items, of_kind, strict=True)
+        ]
+        self._flash_delay = jnp.asarray(delays, jnp.float32)
         fuses = [*self.fuse, 0.0, *(v.fuse for v in items)]
         self._fuse = jnp.asarray([ticks(s) for s in fuses], jnp.int32)
         # A dropped grenade runs its fuse; one with no fuse breaks when it reaches the ground.
@@ -1345,7 +1362,7 @@ class JaxExplosives(ExplosiveSettings):
             # No position yet: the first tick keeps the yaw.
             batch.state["view_from"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
             batch.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
-            batch.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
+            batch.state["blind_from"] = np.zeros((rounds, agents), dtype=np.float32)
             batch.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
             # Until when a flash stops each agent that is a stock bot (`mapgen.sim.jaxstock`).
             batch.state["flashed_until"] = np.zeros((rounds, agents), dtype=np.int32)
@@ -1813,6 +1830,10 @@ class JaxExplosives(ExplosiveSettings):
             # dead a tick ago has none, so a respawn is not a move.
             steps = positions[:, :2] - own["stood_at"][:, :2]
             velocity = jnp.where(alive[:, None] & jnp.isfinite(steps), steps / TICK, 0.0)
+            # And the vertical one of a thrower in the air (a jump or a fall).
+            rose = positions[:, 2] - own["stood_at"][:, 2]
+            flown = core.get("airborne", jnp.zeros_like(alive)) & alive & jnp.isfinite(rose)
+            rise = jnp.where(flown, rose / TICK, 0.0)
             assert land_release is not None
             assert land_air is not None
             leaves = (
@@ -1827,7 +1848,19 @@ class JaxExplosives(ExplosiveSettings):
                 batch, own, core, there, lying, blast_tick, tick, velocity
             )
             walked = jnp.where((there & ~again)[:, None], positions[thrower, :2] - own["press_at"], 0.0)
-            drift = jnp.where(again[:, None], 0.0, velocity[thrower] * land_air[:, None])
+            # A throw of the press keeps the aim of the press. Its thrower's vertical speed then changes how long it is
+            # in the air (on level ground by twice that speed over the gravity), and so how far it gets.
+            kinds = own["command_kind"]
+            rising = leaves & ~again
+            extra = jnp.where(rising, 2.0 * rise[thrower] / self._land_gravity[self._land_kind[kinds]], 0.0)
+            air = jnp.where(extra != 0.0, jnp.maximum(land_air + extra, TICK), land_air)
+            longer = (air - land_air) / jnp.maximum(land_air, TICK)
+            higher = (land_point[:, :2] - own["press_at"]) * longer[:, None]
+            drift = jnp.where(again[:, None], 0.0, velocity[thrower] * air[:, None] + higher)
+            # A round that goes off on contact does so later or earlier with it. A fuse runs on as it was.
+            moved = jnp.round((air - land_air) / TICK).astype(blast_tick.dtype)
+            blast_tick = jnp.where(self._from_pin[kinds], blast_tick, jnp.maximum(blast_tick + moved, tick + 1))
+            land_air = air.astype(land_air.dtype)
             carried = drift + walked
             chosen = None
             if "command_at" in own:
@@ -1837,7 +1870,7 @@ class JaxExplosives(ExplosiveSettings):
             assert land_from is not None
             assert land_late is not None
             land_late = jnp.where(leaves, 0, land_late)
-            land_from = jnp.where(leaves[:, None], eyes[own["command_agent"]], land_from)
+            land_from = jnp.where(leaves[:, None], _hands(core, eyes)[own["command_agent"]], land_from)
             # A grenade that touches a player hurts an enemy and flies off (`mapgen.sim.directhit`), its fuse running
             # on. A molotov flies through.
             arc_from = land_release + land_late
@@ -2351,7 +2384,8 @@ class JaxExplosives(ExplosiveSettings):
                 ears = jnp.linalg.norm(positions - centre, axis=-1)
                 bang = tuple(column[of] for column in self._flash)
                 deaf = deafness.after_flash(jnp, deaf, ears, flashes & (dazzled > 0.0), tick)
-                after = flash_blinds(jnp, eyes, yaw, centre, dazzled, tick=tick, blind=blind, flash=bang)
+                late = self._flash_delay[of]
+                after = flash_blinds(jnp, eyes, yaw, centre, dazzled, tick=tick, blind=blind, flash=bang, delay=late)
                 stop = flash_stop_end(jnp, eyes, yaw, centre, dazzled, tick=tick, until=stopped, flash=bang)
                 stopped = jnp.where(flashes, stop, stopped)
                 rise = flash_rise(jnp, eyes, yaw, centre, dazzled > 0.0, radius=bang[0])
