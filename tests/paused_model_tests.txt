@@ -13,13 +13,6 @@
 
 # They train a network or test the PPO trainer (losses, critics, checkpoints, resume), and training is frozen.
 tests/sim/test_trainer.py
-tests/sim/test_ppo_guards.py
-tests/sim/test_rehearsed_hand_over.py
-
-# They run a level-0 curriculum or one of its stages through the trainer, and training is frozen.
-tests/sim/test_curriculum_command.py
-tests/sim/test_draw_shares.py
-tests/sim/test_movementstage.py
 
 # Sweeps of training settings: no sweep runs while training is frozen.
 tests/sim/test_sweep.py

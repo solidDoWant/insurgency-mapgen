@@ -95,14 +95,13 @@ SIM_TESTS += tests/sim
 SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
 # `sim-slow` runs the first group of slow files, `sim-slow-2` the second and `sim-slow-3` (below) the third.
 # Two hand-over tests of the level-0 stages run in `sim-slow-2`, which also holds the
-# curriculum command tests (paused), which play their own short runs, so `sim-pipeline`
+# curriculum command tests, which play their own short runs, so `sim-pipeline`
 # (2 workers on push, 12 files) keeps only the whole runs of `test_curriculum_full_runs.py`.
 SIM_SLOW_1_TESTS :=
 SIM_SLOW_1_TESTS += tests/sim/test_calibrate.py
 SIM_SLOW_1_TESTS += tests/sim/test_ppo_guards.py
 SIM_SLOW_2_TESTS :=
 SIM_SLOW_2_TESTS += tests/sim/test_curriculum_command.py
-SIM_SLOW_2_TESTS += tests/sim/test_rehearsed_hand_over.py
 SIM_SLOW_2_TESTS += tests/sim/test_level1blast.py
 SIM_SLOW_2_TESTS += tests/sim/test_order_fire_scores.py
 SIM_SLOW_2_TESTS += tests/sim/test_stage_handover_aim.py
