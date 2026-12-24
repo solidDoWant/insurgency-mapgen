@@ -293,7 +293,7 @@ def _level2_rollout(sim: SimMap, tmp_path: Path) -> object:
         level2_train_maps=("train.bsp",),
         level2_holdout_maps=("hold.bsp",),
         level2_attackers=1,
-        level2_defenders=1,
+        level2_exam_defenders=(1,),
         level2_rounds=1,
     )
     stage = Level2Environment(config, tmp_path, 0)

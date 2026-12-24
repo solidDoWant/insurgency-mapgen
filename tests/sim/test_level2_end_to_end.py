@@ -37,4 +37,4 @@ def test_a_training_step_and_an_exam_run_against_each_opponent(
         return
     env.exam(after)
     report = json.loads((run / "exams" / "level2_exam.json").read_text())
-    assert report["results"]["policy"]
+    assert all(of_count["results"]["policy"] for of_count in report["defenders"].values())

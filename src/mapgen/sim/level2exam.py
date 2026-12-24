@@ -40,6 +40,9 @@ The defend exam (`run_defend`) has the same rule the other way round: at the mid
 attackers take at most `DEFEND_FACTOR` times the objectives that they take against the scripted defenders, and the upper
 end of the interval of the difference is below 0.
 
+The run of a stage plays both exams once for each team size of the defenders (`level2_exam_defenders`), and the stage
+passes only when every one of them passes (`at_defender_counts`).
+
 Every seed and map is fixed, so the same commander gives the same bytes.
 """
 
@@ -87,7 +90,7 @@ from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level2_exam"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 RESULTS_NAME: Final = "level2_exam.json"
 EXAM_SEED: Final = 20262
 DEFAULT_ROUNDS: Final = 8
@@ -610,7 +613,10 @@ def _stock_lines(report: dict[str, Any]) -> list[str]:
 
 
 def card_lines(report: dict[str, Any]) -> list[str]:
-    """The progress card lines for the exam, in plain words."""
+    """The progress card lines for the exam, in plain words; of an exam at several counts of defenders, the lines of
+    each."""
+    if "defenders" in report:
+        return [f"{n} defenders, {line}" for n, r in report["defenders"].items() for line in card_lines(r)]
     mean = mean_cross(report["results"]["policy"])
     before = mean_cross(report["results"]["benchmark"])
     verdict = "passed" if report["passed"] else "not passed"
@@ -716,6 +722,21 @@ def run(
     if config.choose_kits:
         report["kits"] = kit_effect(results["policy"])
     return report
+
+
+def at_defender_counts(counts: Sequence[int], play: Callable[[int], dict[str, Any]]) -> dict[str, Any]:
+    """An exam (`run` or `run_defend`) at each of `counts` defenders, as `play` plays it at one of them: the report of
+    each by its count under `defenders`, each rule once for each count, and a pass only when every count passes."""
+    if not counts:
+        raise ExamError("the exam needs at least one count of defenders")
+    reports = {str(n): play(n) for n in counts}
+    first = next(iter(reports.values()))
+    return {
+        **{key: first[key] for key in ("schema", "schema_version", "stage", "seed", "rounds", "seconds", "maps")},
+        "defenders": reports,
+        "rules": {f"{rule}_at_{n}_defenders": held for n, r in reports.items() for rule, held in r["rules"].items()},
+        "passed": all(r["passed"] for r in reports.values()),
+    }
 
 
 def report_bytes(report: dict[str, Any]) -> bytes:
@@ -886,4 +907,21 @@ def stage_scores(report: Mapping[str, Any], defend: Mapping[str, Any] | None = N
         held |= defend["rules"]
     out["policy"] |= {k: round(v, 6) for k, v in leads.items()}
     out["policy"][RULES_HELD] = float(np.mean([bool(v) for v in held.values()]))
+    return out
+
+
+def scores_over_counts(
+    report: Mapping[str, Any], defend: Mapping[str, Any] | None = None
+) -> dict[str, dict[str, float]]:
+    """`stage_scores` of exams at several counts of defenders (`at_defender_counts`). A lead is the worst of the
+    counts', as each must hold; the share of rules that hold is over those of all counts; the other numbers are the
+    means over the counts."""
+    each = [stage_scores(r, None if defend is None else defend["defenders"][n]) for n, r in report["defenders"].items()]
+    out: dict[str, dict[str, float]] = {}
+    for who in each[0]:
+        out[who] = {}
+        for key in each[0][who]:
+            values = [scores[who][key] for scores in each]
+            worst = min(values) if key in (ATTACK_LEAD, STOCK_LEAD, DEFEND_LEAD) else float(np.mean(values))
+            out[who][key] = round(worst, 6)
     return out

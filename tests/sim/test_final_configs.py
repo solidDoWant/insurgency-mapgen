@@ -91,7 +91,7 @@ def test_the_level2_run_trains_its_last_stage(tmp_path: Path) -> None:
         shutil.copy(BSP.with_suffix(suffix), hold.with_suffix(suffix))
     small = {
         **{"level2_train_maps": (str(BSP),), "level2_holdout_maps": (str(hold),)},
-        **{"level2_attackers": 2, "level2_defenders": 2, "level2_rounds": 1, "level2_seconds": 4.0},
+        **{"level2_attackers": 2, "level2_exam_defenders": (2,), "level2_rounds": 1, "level2_seconds": 4.0},
         **{"rollout_episodes": 2, "ppo_epochs": 1, "hidden": 16},
     }
     stage = Level2Environment(read_config(TRAINER / "level2.yaml").model_copy(update=small), tmp_path, len(LEVEL2) - 1)

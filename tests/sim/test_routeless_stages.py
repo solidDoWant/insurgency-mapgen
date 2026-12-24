@@ -75,7 +75,7 @@ def _run(tmp_path: Path, **extra: Any) -> Level2Environment:
         level2_train_maps=(str(FIXTURE / f"{TRAIN}.bsp"),),
         level2_holdout_maps=(str(hold),),
         level2_attackers=3,
-        level2_defenders=3,
+        level2_exam_defenders=(3,),
         hidden=16,
         **extra,
     )

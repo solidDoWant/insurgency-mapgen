@@ -66,7 +66,7 @@ def _config(tmp_path: Path, **extra: Any) -> TrainConfig:
         level2_train_maps=(str(FIXTURE / "fixture_checkpoint.bsp"),),
         level2_holdout_maps=(str(hold),),
         level2_attackers=3,
-        level2_defenders=3,
+        level2_exam_defenders=(3,),
         level2_defender_range=(3, 3),
         level2_rounds=2,
         level2_seconds=8.0,
@@ -108,7 +108,7 @@ def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_pat
     defend = [(tmp_path / n / "exams" / "level2_defend_exam.json").read_bytes() for n in ("a", "b")]
     assert defend[0] == defend[1]
     assert json.loads(defend[0])["schema"] == "level2_defend_exam"
-    assert "defends_better_than_benchmark" in json.loads(defend[0])["rules"]
+    assert "defends_better_than_benchmark_at_3_defenders" in json.loads(defend[0])["rules"]
     assert (tmp_path / "a" / "metrics.jsonl").read_text().count('"phase": "ppo"') == 2
 
 
@@ -164,15 +164,63 @@ def test_the_stages_chain_and_take_their_caps_from_the_config(tmp_path: Path) ->
     assert [s.starts_from for s in stages][1:] == [s.name for s in stages][:-1]
 
 
-def test_first_stage_exam_scores_the_lives_ratio_through_the_level_exam(tmp_path: Path) -> None:
-    config = _config(tmp_path)
+def test_first_stage_exam_scores_the_lives_ratio_at_each_count_of_defenders(tmp_path: Path) -> None:
+    config = _config(tmp_path).model_copy(update={"level2_exam_defenders": (3, 25)})
     run = tmp_path / "ratio"
     first = environments(config, run)[LEVEL2[0].name]
-    first.exam(first.start(None))
+    exam = first.exam(first.start(None))
     report = json.loads((run / "exams" / "level2_exam.json").read_bytes())
-    cell = report["results"]["policy"]["cross/mid/mid"]
-    assert cell["measure"] == cell["lives_ratio"]
+    assert sorted(report["defenders"], key=int) == ["3", "25"]
+    for count in ("3", "25"):
+        cell = report["defenders"][count]["results"]["policy"]["cross/mid/mid"]
+        assert cell["measure"] == cell["lives_ratio"]
+    assert {r.rpartition("_at_")[2] for r in exam["rules"]} == {"3_defenders", "25_defenders"}
     assert not (run / "exams" / "level2_return_exam.json").exists()
+
+
+@pytest.mark.parametrize("fails_at", [None, 3, 25])
+def test_a_stage_passes_its_exams_only_when_every_count_of_defenders_passes(
+    fails_at: int | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exams are stood in for, so no round is played: what counts is which counts they are asked for and what the
+    stage makes of their verdicts."""
+    played: dict[str, list[int]] = {"attack": [], "defend": []}
+
+    def report(schema: str, defenders: int) -> dict[str, Any]:
+        lead = -0.5 if defenders == fails_at else 0.5
+        cell = {"measure": 1.0 + lead, "objective_success": lead, "win_rate": 0.0, "lives_ratio": 0.0}
+        base = {"measure": 0.5, "objective_success": 0.5, "win_rate": 0.0, "lives_ratio": 0.0}
+        cells = (level2exam.MID_CELL, level2exam.STOCK_RULE_CELL)
+        return {
+            **{"schema": schema, "schema_version": level2exam.SCHEMA_VERSION, "stage": "s", "seed": 1},
+            **{"rounds": 1, "seconds": 1.0, "maps": ["m"]},
+            "results": {"policy": dict.fromkeys(cells, cell), "benchmark": dict.fromkeys(cells, base)},
+            "rules": {"beats" if schema == "level2_exam" else "holds": lead > 0},
+            "passed": lead > 0,
+        }
+
+    def attack(*_: Any, config: Any, **__: Any) -> dict[str, Any]:
+        played["attack"].append(config.defenders)
+        return report("level2_exam", config.defenders)
+
+    def defend(*_: Any, config: Any, **__: Any) -> dict[str, Any]:
+        played["defend"].append(config.defenders)
+        return report("level2_defend_exam", config.defenders)
+
+    monkeypatch.setattr(level2exam, "run", attack)
+    monkeypatch.setattr(level2exam, "run_defend", defend)
+    monkeypatch.setattr(Level2Environment, "_inference_ms", lambda *_: 0.5)
+    config = _config(tmp_path).model_copy(update={"level2_exam_defenders": (3, 25)})
+    index = next(i for i, stage in enumerate(LEVEL2) if stage.stage.features.objectives != "none")
+    env = environments(config, tmp_path / "run")[LEVEL2[index].name]
+    exam = env.exam(env.start(None))
+    assert played == {"attack": [3, 25], "defend": [3, 25]}
+    assert exam["passed_exam"] == (fails_at is None)
+    assert exam["rules"] == {f"{rule}_at_{n}_defenders": n != fails_at for rule in ("beats", "holds") for n in (3, 25)}
+    assert exam["holdout"]["policy"]["exam_rules_held"] == (1.0 if fails_at is None else 0.5)
+    assert (exam["holdout"]["policy"]["attack_lead"] >= 0) == (fails_at is None)
+    written = json.loads((tmp_path / "run" / "exams" / "level2_exam.json").read_bytes())
+    assert [written["defenders"][n]["passed"] for n in ("3", "25")] == [fails_at != 3, fails_at != 25]
 
 
 def test_training_alternates_the_sides_and_logs_both(tmp_path: Path) -> None:
@@ -196,10 +244,10 @@ def test_a_checkpoint_joins_the_hall_of_fame_at_each_interval(tmp_path: Path, mo
 
 
 def test_one_step_trains_both_sides_against_a_drawn_number_of_defenders(tmp_path: Path) -> None:
-    update = {"level2_defenders": 4, "level2_defender_range": (2, 5), "rollout_episodes": 2}
+    update = {"level2_exam_defenders": (4,), "level2_defender_range": (2, 5), "rollout_episodes": 2}
     env = Level2Environment(_config(tmp_path).model_copy(update=update), tmp_path, 1)
     assert (env.env.defenders, env.env.defender_range) == (5, (2, 5))
-    exam = env._exam_config()
+    exam = env._exam_config(4)
     assert (exam.attackers, exam.defenders, exam.defender_range) == (3, 4, None)
     state = env.step(env.start(None), 0)
     row = json.loads((tmp_path / "metrics.jsonl").read_text().splitlines()[-1])
