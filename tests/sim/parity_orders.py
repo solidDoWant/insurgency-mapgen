@@ -92,10 +92,11 @@ def route_links(level: str) -> float:
         mock.patch.object(regions, "_corpus_source", return_value=(sim, mesh)),
         mock.patch("mapgen.sim.screen.load_sim_map", return_value=sim),
         mock.patch.object(SimMap, "collision_mesh", return_value=mesh),
-        # The map has no file to read its breakable brushes, its plants and its spawn points from.
+        # The map has no file to read its breakable brushes, its plants, its spawn points and its block zones from.
         mock.patch.object(breakage, "facts_of_bsp", return_value={}),
         mock.patch.object(foliage, "attach_compiled"),
         mock.patch.object(regions, "points_of_bsp", return_value={}),
+        mock.patch.object(regions, "blocks_of_bsp", return_value={}),
     ):
         if level == "level2":
             played = level2stage._load(("parity_coop.json",))["parity_coop"]
