@@ -1168,6 +1168,8 @@ class JaxBatch:
             "siderail_order": np.zeros((rounds, count), dtype=bool),
             "night_vision_order": np.zeros((rounds, count), dtype=bool),
             "night_vision_gear": np.zeros((rounds, count), dtype=bool),
+            # For how many ticks each bot has had its goggles on.
+            "night_vision_worn": np.zeros((rounds, count), dtype=np.int32),
             # Published by the engagement model: the accessory of each held gun (`mapgen.sim.weaponlights`), and who
             # has it on.
             "siderail_kind": np.zeros((rounds, count), dtype=np.int32),
@@ -1830,6 +1832,9 @@ class JaxBatch:
         if dark is not None:
             most = jnp.minimum(dark.miss_dark * _per_viewer(s, "poor_light"), 1.0)
             seen = seen * (1.0 - s["low_light_strength"] * most * self._dark_share(s, glare, dark))
+            # Goggles that have just gone on take the view from their wearer for a moment.
+            goggles = s["night_vision_order"] & s["night_vision_gear"]
+            seen = seen * (1.0 - weaponlights.glare_share(goggles, s["night_vision_worn"]))[:, None]
         if glare is not None:
             seen = seen * (1.0 - jnp.minimum(self._dazzled(s, glare) * _per_viewer(s, "poor_light"), 1.0))
         return viewers._replace(miss=1.0 - seen)
@@ -6419,6 +6424,8 @@ class JaxPolicies:
         own = {**own, **fire, **hits, **stock}
         if self._lights:
             core = {**core, **self._shine(batch, core, own, sight=sight, tick=tick)}
+        goggles = core["night_vision_order"] & core["night_vision_gear"]
+        core = {**core, "night_vision_worn": jnp.where(goggles, core["night_vision_worn"] + 1, 0)}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
         new_own = {**own, "lives": core["respawns"]}
         moves: list[Any] = []

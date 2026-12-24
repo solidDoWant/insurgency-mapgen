@@ -23,10 +23,14 @@ What gives the user away:
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Final
 
 import jax.numpy as jnp
 import numpy as np
+
+from mapgen.sim.constants import TICK
 
 NONE, FLASHLIGHT, LASER = range(3)
 
@@ -50,6 +54,12 @@ OTHERS_REACH: Final = 200.0
 OTHERS_RADIUS: Final = 100.0
 # Half the width of a player's hull: a beam that passes this close to the middle of a player ends on it.
 BODY_HALF_WIDTH: Final = 16.0
+
+_FADES: Final = json.loads(Path(__file__).with_name("night_vision.json").read_text(encoding="utf-8"))
+# The seconds that the screen of a wearer of goggles is black after they go on, and those that it then takes to clear:
+# the longest of the theater's goggles (`mapgen.sim.weapon_stats` writes the file).
+GLARE_HOLD: Final = max((hold for hold, _ in _FADES["fade"].values()), default=0.0)
+GLARE_FADE: Final = max((fade for _, fade in _FADES["fade"].values()), default=0.0)
 
 # How far off the view, in degrees, the centre of the area where the light falls may lie.
 SPOT_HALF_ANGLE: Final = 10.0
@@ -134,6 +144,13 @@ def dark_share(level: Any, full_light: float, shows: Any, night_vision: Any, xp:
     with `night_vision` (V) misses none. Axes before these are kept; `xp` is `jax.numpy` or numpy."""
     share = xp.clip(1.0 - level / full_light, 0.0, 1.0)
     return xp.where(shows | night_vision[..., None], 0.0, share)
+
+
+def glare_share(goggles: Any, worn: Any) -> Any:
+    """A: the share of the view that goggles which have just gone on still take from their wearer (1 is all of it):
+    `goggles` (A) who has them on, `worn` (A) for how many ticks; 0 is a bot whose ticks nobody counts."""
+    left = (GLARE_HOLD + GLARE_FADE - (worn - 1) * TICK) / max(GLARE_FADE, TICK)
+    return jnp.where(goggles & (worn > 0), jnp.clip(left, 0.0, 1.0), 0.0)
 
 
 def shows_to(eyes: Any, yaw: Any, pitch: Any, kind: Any, on: Any) -> Any:
