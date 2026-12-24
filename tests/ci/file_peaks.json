@@ -259,6 +259,7 @@
   "tests/sim/test_level1_cache_stage.py": 1399,
   "tests/sim/test_level1_combat.py": 2053,
   "tests/sim/test_level1_drawn_kits.py": 1862,
+  "tests/sim/test_level1_handover.py": 4694,
   "tests/sim/test_level1_heads.py": 947,
   "tests/sim/test_level1_heads_training.py": 1110,
   "tests/sim/test_level1_input_fields.py": 1636,
