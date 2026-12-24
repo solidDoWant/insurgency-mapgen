@@ -177,10 +177,13 @@ from mapgen.sim.settings import (
     EXAM_LOW_LIGHT,
     LOW_LIGHT,
     OWNER_SERVER,
+    SETTING_NAMES,
     Darkness,
     GameSettings,
     Level0Knobs,
     sample_settings,
+    setting_inputs,
+    setting_values,
 )
 from mapgen.sim.sidebyside import Playing, play_alone
 from mapgen.sim.simdevice import on_sim_device
@@ -259,13 +262,6 @@ KIT_STAGE: Final = "level2-kits"
 LEVEL2_STAGES: Final = (*_TAUGHT, replace(_TAUGHT[-1], name=KIT_STAGE))
 
 COMPOSITIONS: Final = ("all_low", "all_high", "mixed", "strong_attackers", "strong_defenders")
-SETTING_NAMES: Final = (
-    "capture_time",
-    "cache_destroy_time",
-    "counterattack_delay",
-    "counterattack_duration",
-    "bm2_respawn",
-)
 # Seconds of play between two commander calls at the shortest re-plan interval.
 COMMANDER_STEP: Final = 1.0
 # What a commander's decision reads of the core state.
@@ -517,9 +513,6 @@ class Episode:
         """The skill knobs that each agent plays with."""
         return tuple(knobs_at(s) for s in self.skill) if self.bot_knobs is None else self.bot_knobs
 
-    def settings_vector(self) -> list[float]:
-        return [float(getattr(self.settings, name)) for name in SETTING_NAMES]
-
 
 def sample_episode(config: Level2Config, seed: int) -> Episode:
     """The skills, composition, server settings and commander knobs of an episode: the same for the same seed."""
@@ -535,11 +528,10 @@ def sample_episode(config: Level2Config, seed: int) -> Episode:
         "strong_attackers": np.r_[np.full(config.attackers, high), np.full(config.defenders, low)],
         "strong_defenders": np.r_[np.full(config.attackers, low), np.full(config.defenders, high)],
     }[composition]
-    # The stage's switches decide whether counterattacks happen; the draw covers the rest.
-    settings = replace(
-        sample_settings(int(rng.integers(2**31 - 1)), config.settings),
-        counterattack_disable=config.settings.counterattack_disable,
-    )
+    # A configuration without counterattacks has none in any episode, whatever the draw.
+    settings = sample_settings(int(rng.integers(2**31 - 1)), config.settings)
+    if config.settings.counterattack_disable:
+        settings = replace(settings, counterattack_disable=True)
     drawn: dict[str, float] = {}
     for name in KNOB_NAMES:
         lowest, highest = config.knob_ranges[name]
@@ -1868,6 +1860,10 @@ class Level2Env:
         if not self._sides[side].commanded:
             raise Level2EnvError(f"the {side} side is scripted in this environment")
 
+    def settings_vector(self) -> np.ndarray[Any, Any]:
+        """The played server settings as the commander reads them (`mapgen.sim.settings.SETTING_TABLE`)."""
+        return np.array(setting_inputs(setting_values(self.settings)), np.float32)
+
     def observation(self, side: Side = "attack") -> CommanderObs:
         """What the commander of `side` sees now. The key changes with each decision."""
         self._check_commanded(side)
@@ -1906,7 +1902,7 @@ class Level2Env:
                     time=jnp.full(rounds, self.time, jnp.float32),
                     side=jnp.full(rounds, float(side == "defend"), jnp.float32),
                     settings=jnp.broadcast_to(
-                        jnp.asarray(self.episode.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
+                        jnp.asarray(self.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
                     ),
                     takes_cache=jnp.asarray(self._is_cache[stage]),
                     cache_place=jnp.asarray(self._cache_place[stage]),

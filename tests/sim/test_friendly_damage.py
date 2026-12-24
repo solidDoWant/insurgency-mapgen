@@ -243,5 +243,5 @@ def test_level_2_plays_the_factor_of_its_settings_and_the_spawn_areas_of_the_map
 
 def test_the_level_1_exam_lists_the_teammate_factor_and_not_the_explosives_switch() -> None:
     swept, not_swept = sweep_plan(_config(1))
-    assert not_swept["friendly_fire_damage"] == "no range yet"
+    assert "friendly_fire_damage" in swept
     assert "friendly_fire_explosives" not in {*swept, *not_swept}

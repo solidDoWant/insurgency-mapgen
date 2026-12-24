@@ -71,7 +71,7 @@ def level1_stage(name: str, patch: pytest.MonkeyPatch) -> tuple[Any, ...]:
 def level2_stage(name: str, run_dir: Path, patch: pytest.MonkeyPatch) -> Any:
     """A stage of `trainer/level2.yaml` on the fixture map, for rounds of 2 s."""
     patch.setattr(level2exam, "SWEEP_NUMERIC", ("capture_time",))
-    patch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
+    patch.setattr(level2exam, "SETTING_SWITCHES", ("counterattack_always",))
     patch.setenv("MAPGEN_WARM_WORKERS", "1")
     config: TrainConfig = read_config(TRAINER / "level2.yaml").model_copy(
         update={

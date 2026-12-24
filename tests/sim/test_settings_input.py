@@ -1,0 +1,136 @@
+"""The server settings as inputs of the models of levels 1 and 2: one table, fixed scales, nothing left out."""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.sim import level1env, level2env, server_settings, settings
+from mapgen.sim.features import Features
+from mapgen.sim.settings import (
+    NOT_INPUTS,
+    OWNER_SERVER,
+    SETTING_NAMES,
+    SETTING_TABLE,
+    GameSettings,
+    SettingRange,
+    SettingsError,
+    sample_settings,
+    setting_inputs,
+    setting_values,
+)
+
+# The played cvars that set no field of `GameSettings`: each group with the reason why no model reads it.
+OTHER_CVARS = {
+    "what a stock bot does: the models see it in its play": (
+        *server_settings.BOT_CVARS,
+        *server_settings._HEARING,
+        *server_settings._AIMING,
+        *server_settings._DIFFICULTY,
+    ),
+    "the lives of a plugin's pool": tuple(f"{server_settings._LIVES}{n:02d}" for n in range(1, 21)),
+    "the name of the theater, whose items have inputs of their own": (server_settings._THEATER,),
+    "the supply points of an exam; the kits they buy are inputs": ("mp_supply_token_base",),
+}
+
+
+def _inputs(played: GameSettings) -> dict[str, float]:
+    return dict(zip(SETTING_NAMES, setting_inputs(setting_values(played)), strict=True))
+
+
+def test_every_played_setting_is_a_row_or_has_a_reason() -> None:
+    fields = {f.name for f in dataclasses.fields(GameSettings)}
+    # A map's chance takes two rows: whether the map sets one, and which.
+    rows = set(SETTING_NAMES) - {"counterattack_map_chance"}
+    assert len(SETTING_NAMES) == len(set(SETTING_NAMES))
+    assert not rows & NOT_INPUTS.keys()
+    assert rows | NOT_INPUTS.keys() == fields
+    assert all(NOT_INPUTS.values())
+
+
+def test_every_played_cvar_sets_a_field_or_has_a_reason() -> None:
+    named = {*server_settings.GAME_FIELDS, *server_settings._SWITCHES}
+    others = {name for group in OTHER_CVARS.values() for name in group}
+    assert named | others >= server_settings.PLAYED
+
+
+@pytest.mark.parametrize("row", [r for r in SETTING_TABLE if isinstance(r.trained, SettingRange)], ids=lambda r: r.name)
+def test_a_value_outside_the_training_range_moves_only_its_own_input(row: settings.SettingRow) -> None:
+    before = _inputs(dataclasses.replace(OWNER_SERVER, counterattack_chance=0.0))
+    base = dataclasses.replace(OWNER_SERVER, counterattack_chance=0.0)
+    after = _inputs(dataclasses.replace(base, **{row.name: row.scale}))
+    assert after.pop(row.name) == 1.0
+    before.pop(row.name)
+    assert after == before
+
+
+def test_another_owner_server_leaves_the_scales_and_the_layout_as_they_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout = settings.settings_layout()
+    monkeypatch.setattr(settings, "OWNER_SERVER", dataclasses.replace(OWNER_SERVER, capture_time=100.0))
+    assert settings._around_server("capture_time", 15.0, 60.0, "a", "b").high == 100.0
+    assert settings._number_row("capture_time", 120.0).share(30.0) == _inputs(OWNER_SERVER)["capture_time"] == 0.25
+    assert settings.settings_layout() == layout
+
+
+@pytest.mark.parametrize("value", [120.5, -1.0, float("nan")])
+def test_a_value_without_room_in_its_scale_is_an_error_with_its_name(value: float) -> None:
+    with pytest.raises(SettingsError, match=f"capture_time is {value!r}"):
+        _inputs(dataclasses.replace(OWNER_SERVER, capture_time=value))
+
+
+def test_a_missing_or_unknown_name_is_an_error() -> None:
+    values = setting_values(OWNER_SERVER)
+    with pytest.raises(SettingsError, match="unknown \\['nope'\\]"):
+        setting_inputs({**values, "nope": 1.0})
+    with pytest.raises(SettingsError, match="missing \\['round_time'\\]"):
+        setting_inputs({n: v for n, v in values.items() if n != "round_time"})
+
+
+def test_a_drawn_setting_that_differs_between_two_episodes_differs_in_the_input() -> None:
+    differed = set()
+    drawn = [sample_settings(seed, OWNER_SERVER) for seed in range(30)]
+    for one, two in itertools.pairwise(drawn):
+        fields = {f.name for f in dataclasses.fields(one) if getattr(one, f.name) != getattr(two, f.name)}
+        assert fields <= set(SETTING_NAMES)
+        a, b = _inputs(one), _inputs(two)
+        assert {n for n in SETTING_NAMES if a[n] != b[n]} >= fields
+        differed |= fields
+    # Training draws every row.
+    assert differed == set(SETTING_NAMES) - {"counterattack_map_chance"}
+
+
+def test_a_chance_of_zero_set_by_the_map_is_not_the_games_own_draw() -> None:
+    own, none = (_inputs(dataclasses.replace(OWNER_SERVER, counterattack_chance=c)) for c in (0.0, None))
+    assert own != none
+
+
+def test_a_new_row_leaves_the_draws_of_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = sample_settings(5)
+    monkeypatch.setattr(settings, "SETTING_TABLE", SETTING_TABLE[:-1])
+    after = sample_settings(5)
+    last = SETTING_NAMES[-1]
+    assert dataclasses.replace(after, **{last: getattr(before, last)}) == before
+
+
+def test_both_levels_read_the_settings_that_are_played() -> None:
+    """A stage without counterattacks says so, whatever the episode drew; level 1 inside level 2 reads level 2's."""
+    drawn = dataclasses.replace(sample_settings(3, OWNER_SERVER), counterattack_disable=False)
+    features = Features(respawns=True, counterattacks=False)
+    config = SimpleNamespace(stage=SimpleNamespace(features=features))
+    episode = SimpleNamespace(settings=drawn)
+    played = features.game_settings(drawn)
+    one: Any = SimpleNamespace(config=config, episode=episode, _outer=None)
+    two: Any = SimpleNamespace(settings=played)
+    alone = level1env.Level1Env.settings_vector(one)
+    np.testing.assert_array_equal(alone, level2env.Level2Env.settings_vector(two))
+    assert alone[SETTING_NAMES.index("counterattack_disable")] == 1.0
+    one._outer = object()
+    inside = level1env.Level1Env.settings_vector(one)
+    assert inside[SETTING_NAMES.index("counterattack_disable")] == 0.0

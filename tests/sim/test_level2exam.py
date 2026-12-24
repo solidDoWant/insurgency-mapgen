@@ -50,7 +50,7 @@ def _sim() -> SimMap:
 def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
     """One numeric sweep and one switch keep the exam short; the cross cells stay whole."""
     monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("capture_time",))
-    monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
+    monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("counterattack_always",))
 
 
 def _idle(sim: SimMap) -> Any:
@@ -152,7 +152,7 @@ def test_the_cells_cross_tiers_with_skills_and_sweep_both_ends_of_every_range() 
         "sweep/capture_time/centre",
         "sweep/capture_time/high",
     } <= set(names)
-    assert {"sweep/bm2_respawn/on", "sweep/bm2_respawn/off"} <= set(names)
+    assert {"sweep/counterattack_always/on", "sweep/counterattack_always/off"} <= set(names)
     low = level2exam.cells(CONFIG)["sweep/capture_time/low"][2]
     high = level2exam.cells(CONFIG)["sweep/capture_time/high"][2]
     assert (low.capture_time, high.capture_time) == (

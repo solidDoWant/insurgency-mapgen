@@ -189,13 +189,13 @@ def test_listed_settings_without_a_range_are_reported_not_swept_and_do_not_fail(
     plan, skipped = level1exam.sweep_plan(CONFIG)
     assert plan == ("capture_time",)
     assert skipped == {}
-    listed = {n: (n, False) for n in ("resupply_delay", "respawn_delay")}
+    listed = {n: (n, False) for n in ("lives_per_player", "respawn_delay")}
     listed["respawn_delay"] = ("capture_time", True)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1exam, "LISTED_SETTINGS", listed)
         plan, skipped = level1exam.sweep_plan(CONFIG)
     assert plan == ()
-    assert skipped == {"resupply_delay": "no range yet", "respawn_delay": "off in this stage"}
+    assert skipped == {"lives_per_player": "no range yet", "respawn_delay": "off in this stage"}
     report = _load(_synthetic(1.0))
     report["sweeps"] = {"points": {}, "not_swept": skipped}
     assert level1exam.pass_rules(report, 2.0)["sweeps_stay_sensible"]

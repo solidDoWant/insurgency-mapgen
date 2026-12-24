@@ -109,6 +109,11 @@ SWEEP_NUMERIC: Final = (
     "capture_time",
     "counterattack_delay",
     "counterattack_duration",
+    "counterattack_delay_finale",
+    "counterattack_duration_finale",
+    "counterattack_wave_finale",
+    "counterattack_capture_speedup",
+    "lobby_size",
 )
 # The cells with other kits: one for each budget of `kit_draw.EXAM_BUDGETS`. No pass rule reads them. Every other cell
 # plays the budget that checkpoint gives a player.

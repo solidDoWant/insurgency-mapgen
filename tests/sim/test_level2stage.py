@@ -50,7 +50,7 @@ def _small_exams(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(level2exam, "SKILLS", ("mid",))
     monkeypatch.setattr(level2exam, "CROSS_SKILLS", ("mid",))
     monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ())
-    monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
+    monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("counterattack_always",))
     monkeypatch.setattr(level2exam, "EXAM_BUDGETS", level2exam.EXAM_BUDGETS[:1])
 
 

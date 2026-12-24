@@ -186,6 +186,7 @@ from mapgen.sim.settings import (
     LOW_LIGHT,
     MEASURED_AIM_RANGE,
     OWNER_SERVER,
+    SETTING_NAMES,
     SETTING_RANGES,
     TURN_RATE_RANGE,
     Darkness,
@@ -196,6 +197,8 @@ from mapgen.sim.settings import (
     TrainingWaves,
     sample_settings,
     sample_training_waves,
+    setting_inputs,
+    setting_values,
 )
 from mapgen.sim.sight import (
     DEFAULT_COVER,
@@ -238,14 +241,6 @@ KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
 KNOB_NAMES: Final = tuple(KNOB_RANGES)
 # The random stream of the habits, apart from that of the other draws of an episode.
 _HABIT_STREAM: Final = 0x4AB17
-# The settings the policies see, by `TrainingWaves` field: the respawn waves of the region.
-SETTING_NAMES: Final = (
-    "wave_count_attackers",
-    "wave_count_defenders",
-    "wave_count_defenders_per_obj",
-    "wave_dpr_attackers",
-    "wave_dpr_defenders",
-)
 SCRIPTED_URGENCY: Final = 0.5
 MARK_SECONDS: Final = HealthNoise().mark  # how long the direction mark of a hit shows
 # The damage factor of each armour class for each hit group (`mapgen.sim.armour.group_factor`), as level 0 reads it.
@@ -516,9 +511,6 @@ class Level1Episode:
     def knob_matrix(self, bots: int) -> np.ndarray[Any, Any]:
         """The first `bots` bots' knob values, one row each, in the order of `KNOB_NAMES`."""
         return np.array([[getattr(k, n) for n in KNOB_NAMES] for k in self.knobs[:bots]], np.float32)
-
-    def settings_vector(self) -> np.ndarray[Any, Any]:
-        return np.array([float(getattr(self.waves, n)) for n in SETTING_NAMES], np.float32)
 
 
 # The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
@@ -2271,6 +2263,14 @@ class Level1Env:
     def done(self) -> bool:
         return bool(self.batch.finished)
 
+    def settings_vector(self) -> np.ndarray[Any, Any]:
+        """The played server settings as the policies read them (`mapgen.sim.settings.SETTING_TABLE`). The rounds of a
+        level above come with the settings they play."""
+        played = self.episode.settings
+        if self._outer is None:
+            played = self.config.stage.features.game_settings(played)
+        return np.array(setting_inputs(setting_values(played)), np.float32)
+
     def observation(self, team: int = LEARNER_TEAM) -> Observation:
         """What the learner sees now (with `team` the opponents' team, what the opponents see)."""
         seen = observe(self.knowledge(team))
@@ -2442,7 +2442,7 @@ class Level1Env:
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
                 time_left=jnp.asarray(np.maximum(self.clock - self.time, 0.0), jnp.float32),
-                settings=to_device(self.episode.settings_vector()),
+                settings=to_device(self.settings_vector()),
                 ally_mask=to_device(ally),
                 area_mask=rows["area_mask"],
                 **mapped,

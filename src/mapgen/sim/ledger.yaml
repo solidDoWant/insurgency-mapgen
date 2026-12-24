@@ -1128,8 +1128,8 @@ rows:
   - id: settings.ranges
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
     source: model_choice
-    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves and the chance of a counterattack have no range: the engine sets them (`round.no_waves`, `round.counterattack`)"
-    implemented_at: [mapgen.sim.settings.SETTING_RANGES]
+    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Training also draws the switches of a counterattack and a map's own chance (`SETTING_TABLE`). Reinforcement waves have no range: the engine sets them (`round.no_waves`)"
+    implemented_at: [mapgen.sim.settings.SETTING_RANGES, mapgen.sim.settings.SETTING_TABLE]
     engine_check: none
     parity_case: settings_drawn
     used_by: [level1, level2]
