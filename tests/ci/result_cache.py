@@ -45,9 +45,9 @@ SCRIPT_TESTS_READER = "tests/ci/test_script_tests.py"
 
 
 @functools.cache
-def _forward() -> dict[str, frozenset[str]]:
+def _forward_in(checkout: Path) -> dict[str, frozenset[str]]:
     return {
-        str(p.relative_to(sc.ROOT)): frozenset(str(d.relative_to(sc.ROOT)) for d in sc.dependencies(p))
+        str(p.relative_to(checkout)): frozenset(str(d.relative_to(checkout)) for d in sc.dependencies(p))
         for p in st.nodes()
     }
 
@@ -60,7 +60,7 @@ def _digest(file: str) -> str:
 def inputs(test_file: str) -> set[str]:
     """Every file a test file's result can depend on: its import closure, the data files that closure names,
     and the lock file."""
-    forward = _forward()
+    forward = _forward_in(sc.ROOT)
     seen: set[str] = set()
     todo = [test_file, "tests/conftest.py"]
     while todo:

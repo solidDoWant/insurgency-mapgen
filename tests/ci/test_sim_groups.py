@@ -196,14 +196,14 @@ def test_the_selector_shards_the_sim_files_once_however_many_stages_it_asks_abou
         calls.append(1)
         return real(*args, **kwargs)
 
-    sc._shards.cache_clear()
+    sc._shards_in.cache_clear()
     monkeypatch.setattr(sg, "shard", counting)
     try:
         for _ in range(3):
             for n in range(1, sg.GROUPS + 1):
                 sc.makefile_tests(f"SIM_{n}_TESTS")
     finally:
-        sc._shards.cache_clear()
+        sc._shards_in.cache_clear()
     assert len(calls) == 1
 
 
