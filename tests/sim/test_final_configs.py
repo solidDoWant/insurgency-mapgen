@@ -3,6 +3,7 @@ is listed in `test_off_switches.py`."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import shutil
@@ -16,6 +17,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1run
 from mapgen.sim.curriculum import LEVEL1, LEVEL1_CACHE
 from mapgen.sim.curriculum_run import environments
+from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig, train
 from mapgen.sim.level2pin import Level2PinError
@@ -124,6 +126,30 @@ def test_the_bots_of_every_level1_and_level2_stage_raise_their_sights(tmp_path: 
     level2 = [Level2Environment(config, tmp_path, index).env for index in range(len(LEVEL2))]
     assert len(level1) == sum(d is not LEVEL1_CACHE for d in LEVEL1)
     assert [c.sights for c in (*level1, *level2)] == [True] * (len(level1) + len(LEVEL2))
+
+
+def test_the_bots_of_every_level1_stage_can_order_their_lights() -> None:
+    # The two orders for the flashlight or laser and for the night vision goggles come with `contract`, open for each
+    # bot that carries the item (`level1heads.head_masks`). An exam plays the configuration of its stage.
+    stages = [settings_of(m)[0] for m in stage_mappings(read_config(TRAINER / "level1.yaml").level1)]
+    assert [(c.contract, c.combat) for c in stages] == [(True, True)] * len(stages)
+
+
+def test_no_exam_closes_the_orders_for_lights() -> None:
+    # An exam builds its environments from the configuration that it is given (a stage's, or the defaults) with
+    # `replace`. The orders for lights stay open as long as no exam names one of the two switches that hold them.
+    assert (Level1Config().contract, Level1Config().combat) == (True, True)
+    exams = sorted(Path(level1run.__file__).parent.glob("*exam*.py"))
+    named = {
+        (path.name, keyword.arg)
+        for path in exams
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        for keyword in node.keywords
+        if keyword.arg in ("contract", "combat")
+    }
+    assert {"level1exam.py", "level1cacheexam.py", "level2exam.py"} <= {p.name for p in exams}
+    assert named == set()
 
 
 @pytest.mark.parametrize("level2", [{"kit_stats": "yes"}, {"kit_stats": 1}, {"kit_stat": True}])
