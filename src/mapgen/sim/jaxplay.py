@@ -224,8 +224,9 @@ def prepare(
 
     Every bot moves through the motor under the scripted level 0 (`mapgen.sim.level0hook.Level0Hook`), as in the
     environments of levels 1 and 2, and holds level 0's gun: it waits its measured rack time after a respawn or a
-    resupply (that of the first spawn runs in the freeze before the round), and reloads only on an order. A weapon with no measured rack time plays with its class stand-in's
-    (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses the run (`JaxPlayError`, naming the weapons).
+    resupply (that of the first spawn runs in the freeze before the round), and reloads only on an order. A weapon
+    with no measured rack time plays with its class stand-in's (`mapgen.sim.kits.rack_stand_ins`); a weapon with
+    neither refuses the run (`JaxPlayError`, naming the weapons).
 
     `weapon_spread` (off by default) gives the measured weapons their spread cone and pellets
     (`mapgen.sim.guns.stock_spreads`): the played rounds stand for recordings of the stock
