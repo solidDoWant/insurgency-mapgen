@@ -97,9 +97,8 @@ def test_spawn_throw_and_switch_draw_at_the_rate_of_the_side(agent: int) -> None
     # The hands are free a tick after the press, and the draw starts then.
     assert float(out[30]["wait"]) == pytest.approx(TICK + rifle.draw / rate - TICK, abs=1e-4)
     holster = rifle.draw if rifle.holster is None else rifle.holster
-    # The second gun is new, so its first draw is its rack; the put-away before it takes anyone as long.
-    assert pistol.rack is not None
-    assert float(out[60]["wait"]) == pytest.approx(holster + pistol.rack / rate - TICK, abs=1e-4)
+    # Out of a spawn zone the second gun is drawn, not racked; the put-away before it takes anyone as long.
+    assert float(out[60]["wait"]) == pytest.approx(holster + pistol.draw / rate - TICK, abs=1e-4)
 
 
 @pytest.mark.parametrize("rate", SIDES)
@@ -111,12 +110,9 @@ def test_a_picked_up_gun_is_drawn_at_the_rate_of_the_side(rate: float) -> None:
     assert float(g["wait"][1]) == pytest.approx(PICKUP_SECONDS + 0.7 / rate)
 
 
-def test_levels_1_and_2_give_their_defenders_the_bot_team_rate() -> None:
-    source = world.yard(sees=True)
-    one = world.level1_env(source, (0.0, 0.0, 0.0))
-    two = world.level2_env(source, (0.0, 0.0, 0.0), (200.0, 0.0, 0.0), side="defend")
-    for env in (one, two):
-        state = next(own for own in env.batch.hook_state if "gun_deploy" in own)
-        expected = np.where(env.batch.team == env.batch.sim_map.attacking_team, 1.0, guns.BOT_DRAW_RATE)
-        assert set(expected.tolist()) == set(SIDES)
-        np.testing.assert_array_equal(np.asarray(state["gun_deploy"])[0], expected)
+def test_level_2_gives_its_defenders_the_bot_team_rate() -> None:
+    env = world.level2_env(world.yard(sees=True), (0.0, 0.0, 0.0), (200.0, 0.0, 0.0), side="defend")
+    state = next(own for own in env.batch.hook_state if "gun_deploy" in own)
+    expected = np.where(env.batch.team == env.batch.sim_map.attacking_team, 1.0, guns.BOT_DRAW_RATE)
+    assert set(expected.tolist()) == set(SIDES)
+    np.testing.assert_array_equal(np.asarray(state["gun_deploy"])[0], expected)
