@@ -163,7 +163,13 @@ class _Play:
         weapons = np.empty(len(attacks), dtype=object)
         weapons[attacks] = attacker_weapons(int(attacks.sum()))
         weapons[~attacks] = defender_weapons(int((~attacks).sum()))
-        return JaxEngagement(scenario.weapons, scenario.params, reactions=reactions, guns=kit_guns(list(weapons)))
+        return JaxEngagement(
+            scenario.weapons,
+            scenario.params,
+            reactions=reactions,
+            guns=kit_guns(list(weapons)),
+            waited=scenario.settings.preround_time,
+        )
 
     def results(self) -> Rounds:
         """The finished batch as arrays, one row for each round."""

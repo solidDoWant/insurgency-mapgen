@@ -223,9 +223,10 @@ def prepare(
     takes each agent's weapon and optic from its kit, and the agent observes the kit.
 
     Every bot moves through the motor under the scripted level 0 (`mapgen.sim.level0hook.Level0Hook`), as in the
-    environments of levels 1 and 2, and holds level 0's gun: it waits its measured rack time after a spawn or a
-    resupply, and reloads only on an order. A weapon with no measured rack time plays with its class stand-in's
-    (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses the run (`JaxPlayError`, naming the weapons).
+    environments of levels 1 and 2, and holds level 0's gun: it waits its measured rack time after a respawn or a
+    resupply (that of the first spawn runs in the freeze before the round), and reloads only on an order. A weapon
+    with no measured rack time plays with its class stand-in's (`mapgen.sim.kits.rack_stand_ins`); a weapon with
+    neither refuses the run (`JaxPlayError`, naming the weapons).
 
     `weapon_spread` (off by default) gives the measured weapons their spread cone and pellets
     (`mapgen.sim.guns.stock_spreads`): the played rounds stand for recordings of the stock
@@ -260,6 +261,7 @@ def prepare(
         for weapon, view, magnified in zip(weapons, views, scoped, strict=True)
     ]
     teams = [spec.team for spec in agents]
+    rules = JaxCheckpointRules(sim)
     engage = JaxEngagement(
         ["rifle"] * len(agents),
         engagement,
@@ -275,8 +277,8 @@ def prepare(
         else None,
         # None when no agent has a zoom, so that those rounds keep the step function without the factors.
         aimed_zoom=zoom if aimed_zoom or any(scoped) else None,
+        waited=rules.settings.preround_time,
     )
-    rules = JaxCheckpointRules(sim)
     knobs = [
         DEFAULT_KNOBS if reactions is None or t not in reactions else replace(DEFAULT_KNOBS, reaction_time=reactions[t])
         for t in teams
