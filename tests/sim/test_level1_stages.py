@@ -81,8 +81,9 @@ def test_curriculum_json_lists_level1_stages_after_level0() -> None:
         "level1-3-many-v-many-respawns",
         "level1-4-many-v-many-fire",
         "level1-5-weapon-cache",
+        "level1-6-charges",
     ]
-    assert stages[-5:] == level1
+    assert stages[-6:] == level1
     assert level1[0]["starts_from"] == "level0-5-grenades"
 
 

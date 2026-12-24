@@ -233,6 +233,7 @@ RULE_SOURCES: Final = {
         "level1known",
         "level1order",
         "chargeuse",
+        "level1charges",
         "level1own",
         "level1senses",
         "level1sight",

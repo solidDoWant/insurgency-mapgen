@@ -3,10 +3,11 @@ one round of one team: the scripted level-1 policy (`mapgen.sim.level1policy.Cha
 leads with their scripted level 1 (`mapgen.sim.level2env`) both call it.
 
 The bot goes to the nearest area that the blast does not get to (far from the charge, or behind cover by the map's table
-of blasts) and sets the charge off when neither it nor a living teammate is in the blast. With no such area there is
-nothing to wait for: it presses at once, and `charge_hold` decides whether the trigger is held. The table goes by areas
-and the game by eyes, so the trigger can stay held behind cover (`charge_hold`): after `CHARGE_COVER_WAIT` seconds there
-the bot goes by the distance alone."""
+of blasts), of its team-mates' lying charges too where there is such an area, and sets the charge off when neither it
+nor a living teammate is in the blast. With no area out of its own charge's blast there is nothing to wait for: it
+presses at once, and `charge_hold` decides whether the trigger is held. The table goes by areas and the game by eyes, so
+the trigger can stay held behind cover (`charge_hold`): after `CHARGE_COVER_WAIT` seconds there the bot goes by the
+distance alone."""
 
 from __future__ import annotations
 
@@ -86,7 +87,11 @@ def leave_and_trigger(  # noqa: PLR0917
     asked = jnp.where(laid, asked, jnp.nan)
     asked = jnp.where(sets_off & jnp.isnan(asked), time, asked)
     held = time - asked > CHARGE_COVER_WAIT
-    safe = (clear | (~tables.reached[at] & ~held[:, None])) & tables.goes
+    out = clear | (~tables.reached[at] & ~held[:, None])  # P x N: out of the blast of each bot's charge
+    safe = out & tables.goes
+    # Out of the team-mates' lying charges too, or two bots wait in each other's blast and neither sets its charge off.
+    all_out = jnp.all(out[None, :, :] | ~laid[None, :, None], axis=1) & tables.goes
+    safe = jnp.where((safe & all_out).any(axis=-1, keepdims=True), safe & all_out, safe)
     way = jnp.linalg.norm(tables.centers[None, :, :] - positions[:, None, :], axis=-1)
     best = tables.ids[jnp.argmin(jnp.where(safe, way, jnp.inf), axis=-1)]
     return LeaveAndTrigger(sets_off, jnp.where(laid & safe.any(axis=-1), best, -1), asked)

@@ -440,6 +440,8 @@ def _env_level1(live_grenades: bool = False) -> Level1Env:
             contract=True,
             heads=True,
             live_grenades=live_grenades,
+            # The scenes whose thrower stands in the blast and asks for the trigger at every step.
+            charge_hold=True,
         ),
         3,
         episode=Level1Episode((Level0Knobs(),) * 4, SERVER),

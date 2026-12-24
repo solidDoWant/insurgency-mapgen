@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
-from mapgen.sim.chargeuse import ChargeTables, leave_and_trigger
+from mapgen.sim.chargeuse import ChargeTables, charge_tables, leave_and_trigger
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1, LEVEL1_CACHE
 from mapgen.sim.explosive_use import C4, GONE_OFF, ExplosiveFeatures
@@ -389,6 +389,51 @@ def test_the_scripted_bot_presses_at_once_when_no_area_is_out_of_the_blast() -> 
     assert (bool(out.detonate[0]), int(out.flee[0])) == (True, -1)
 
 
+@pytest.mark.parametrize("owner", [1, 2])
+def test_bots_that_stay_do_stay_beside_a_lying_charge_of_a_mate_or_an_enemy(owner: int) -> None:
+    # Nothing makes a learned bot run: what stands in for it on both sides stays where it stands.
+    env, spot = _seen_env()
+    learner = int(env._players[0])
+    area = int(peek(env.batch.state, "area_index")[0, learner])
+    charged = int(env._players[1]) if owner == 1 else owner
+    _charge(env, charged, spot, area)
+    _facing(env, learner, spot, area=area)
+    before = np.array(peek(env.batch.state, "positions"))
+    idle, foes = IdleLevel1Policy(env), IdleLevel1Policy(env)
+    env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    for _ in range(10):
+        env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    moved = np.linalg.norm(np.asarray(peek(env.batch.state, "positions")) - before, axis=-1)
+    assert (moved < 32.0).all(), moved  # within the width of a player
+    assert (np.asarray(_own(env)["charge_state"])[:, charged] == LYING).all()
+
+
+def test_a_bot_that_sets_off_its_charge_beside_itself_can_and_dies() -> None:
+    env, learner = _ordered_line(1)
+    _charge(env, learner, np.asarray(env.sim_map.areas[0].center), 0)
+    _sets_off(env, learner)
+    assert not np.asarray(peek(env.batch.state, "alive"))[:, learner].any()
+
+
+def test_a_charge_whose_owner_dies_first_is_gone_without_a_blast() -> None:
+    env, learner = _ordered_line(1)
+    _charge(env, learner, np.asarray(env.sim_map.areas[0].center), 0)
+    idle, foes = IdleLevel1Policy(env), IdleLevel1Policy(env)
+    env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    rows = len(env.observation().own_charge)
+    for name, value in (("health", 0.0), ("alive", False)):
+        state = np.array(env.batch.state[name])
+        state[:, learner] = value
+        env.batch.state[name] = state
+    env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    assert (np.asarray(_own(env)["charge_state"])[:, learner] == NO_CHARGE).all()
+    assert (np.asarray(_own(env)["charge_blast_tick"])[:, learner] < 0).all()
+    seen = env.charges_seen()
+    assert seen is None or not np.asarray(seen)[..., learner].any()
+    assert rows
+    assert not np.asarray(env.observation().own_charge)[:, 0].any()
+
+
 def test_the_scripted_bot_waits_with_the_trigger_while_a_mate_is_in_the_blast() -> None:
     env, learner = _ordered_line(2)
     mate = int(env._players[1])
@@ -403,6 +448,20 @@ def test_the_scripted_bot_waits_with_the_trigger_while_a_mate_is_in_the_blast() 
     _stand(env, mate, env.sim_map.areas[8].center, 0.0, 8)
     action = policy(env.observation())
     assert np.asarray(action.orders.detonate)[:, 0].all()
+
+
+def test_the_way_out_of_an_own_blast_leads_out_of_a_mates_too() -> None:
+    # Two bots whose charges lie at the two ends of the middle of a line: each goes where neither blast gets to.
+    sim = _line_map()
+    tables = charge_tables(sim, None, 1200.0)
+    centers = jnp.asarray(tables.centers)
+    charges = centers[jnp.asarray([3, 5])]
+    time, asked = jnp.zeros(2), jnp.full(2, jnp.nan)
+    out = leave_and_trigger(tables, jnp.ones(2, bool), jnp.ones(2, bool), charges, charges, time, asked)
+    assert not np.asarray(out.detonate).any()
+    for way in np.asarray(out.flee):
+        row = list(np.asarray(tables.ids)).index(way)
+        assert (np.linalg.norm(np.asarray(centers[row] - charges), axis=-1) >= 1200.0).all()
 
 
 def test_a_bot_that_level_2_leads_gets_out_of_its_blast_and_sets_its_charge_off() -> None:

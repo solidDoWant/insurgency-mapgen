@@ -2202,9 +2202,9 @@ rows:
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: c4.hold
-    rule: "A bot in training does not set its charge off while the blast would reach it."
+    rule: "A bot that learns can set its charge off while the blast reaches it, as a player can."
     source: model_choice
-    value: "a rule of the training and not of the game, where a player can blow themselves up: `Level1Config.charge_hold`, on by default, and always for the bots that level 2 leads. The blast reaches the bot when it lies within 1200 units of its eye and the line of blast lets a share through. The order is not kept: it has to stand when the bot is out of reach. The explosives have it off by default."
+    value: "`Level1Config.charge_hold` is off by default (owner, 2026-12-23: what bots do with charges is learned, not forced or taught). It is on for the bots that level 2 leads by its scripted level 1, whose trigger is scripted. With it on, the trigger waits while the blast would reach the bot. The blast reaches the bot when it lies within 1200 units of its eye and the line of blast lets a share through. The order is not kept: it has to stand when the bot is out of reach. The explosives have it off by default."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: charge_hold

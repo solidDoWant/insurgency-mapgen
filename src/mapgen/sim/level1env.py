@@ -155,6 +155,7 @@ from mapgen.sim.level0hook import (
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS, MISREAD_CURVE
 from mapgen.sim.level0order import ORDER_LATENCY, sights_wanted
 from mapgen.sim.level0tables import region_world
+from mapgen.sim.level1charges import CHARGE_KIT, charges_only, is_charge_stage
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1glances import wrong_guns
@@ -350,9 +351,9 @@ class Level1Config:
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
     # fields are None and nothing changes.
     live_grenades: bool = False
-    # With charges on (`ExplosiveFeatures.c4`): a bot told to set its charge off waits while the blast would reach it. A
-    # rule of this training, not of the game, where a player can blow themselves up.
-    charge_hold: bool = True
+    # With charges on (`ExplosiveFeatures.c4`): a bot told to set its charge off waits while the blast would reach it.
+    # Off, as in the game, where a player blows themselves up: what a bot does with its charge is learned, not forced.
+    charge_hold: bool = False
     # The voice-lines switch: a player who reloads or throws a grenade shouts it, and the players inside its range
     # hear it as one more heard sound in the `grenade_heard_*` rows (`mapgen.sim.voiceperception`). Needs
     # `live_grenades`. Off: nothing changes.
@@ -611,7 +612,7 @@ class HeadOrders(NamedTuple):
     # at a surface of the right height deploys.
     bipod: Any = None
     # true: set off the bot's own lying charge (`mapgen.sim.jaxexplosives`). While the blast would
-    # reach the bot, `Level1Config.charge_hold` keeps the trigger back.
+    # reach the bot, `Level1Config.charge_hold` (off by default) would keep the trigger back.
     detonate: Any = None
     # true: plant the bot's charge on the surface it stands at; take its own lying charge back.
     plant: Any = None
@@ -1841,6 +1842,8 @@ class Level1Env:
                 stock_sides=[i for i, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)) if team == config.stock_team],
                 least=config.kit_rows,
             )
+            if is_charge_stage(config.stage):
+                self.kits = charges_only(self.kits)
         if self.kits is not None:
             self._kit_armour = kit_table.armour_classes(self.kits)
         seconds = [secondary_of(w) for w in weapons] if config.secondary_gun and self.kits is None else None
@@ -1894,13 +1897,19 @@ class Level1Env:
         # Only a round with a weapon cache or with a supply place has it.
         self._resupply: JaxResupply | None = None
         if throws and explosive_tables is not None:
-            kit = dict(config.kit)
+            charges = is_charge_stage(config.stage)
+            kit = dict(CHARGE_KIT if charges else config.kit)
             fire_commands: list[ExplosiveCommand] = []
-            scripted = SCRIPTED_FIRE if config.scripted_fire else ()
+            scripted = SCRIPTED_FIRE if config.scripted_fire and not charges else ()
             # A fixed kit holds a launcher only when the config gives it one.
-            if self.explosives.launcher and config.scripted_launcher and (self.kits is not None or "launcher" in kit):
+            if (
+                self.explosives.launcher
+                and config.scripted_launcher
+                and not charges
+                and (self.kits is not None or "launcher" in kit)
+            ):
                 scripted = (*scripted, *SCRIPTED_LAUNCH)
-            if self.explosives.fire:
+            if self.explosives.fire and not charges:
                 for _, name in scripted:
                     kit.setdefault(name, 1)
                 opponents = range(self.learners, len(agents))
@@ -1917,7 +1926,9 @@ class Level1Env:
             self._explosives = JaxExplosives(
                 explosive_tables,
                 [
-                    dict(CACHE_KIT) | kit if cache_round and a.team == self.sim_map.attacking_team else kit
+                    dict(CACHE_KIT) | kit
+                    if cache_round and not charges and a.team == self.sim_map.attacking_team
+                    else kit
                     for a in agents
                 ],
                 fire_commands,
@@ -2813,6 +2824,13 @@ class Level1Env:
             items=self._world_items() if self._feeds_items else None,
         )
         return sees
+
+    def charges_used(self, team: int) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """R x players of `team`: whose charge is out of its kit (laid, on its way or used up), and whose went off."""
+        players = self._team_players(team)
+        held = np.asarray(peek(self.batch.state, "explosive_count"))[:, players, C4]
+        went = np.asarray(peek(self._grenade_hook()[1], "charge_blast_tick"))[:, players] >= 0
+        return (held < dict(CHARGE_KIT)["c4"]) | went, went
 
     def _onlookers(self) -> level1sight.Onlookers:
         """Every agent as it looks now, from what the states hold."""

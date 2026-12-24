@@ -84,6 +84,7 @@ There are three stages in the Part 10 table, a fourth that turns fire on, and a 
 | L1 many-v-many with respawns | `level1-3-many-v-many-respawns` | as the stage above | the same | the goal sampler (design: the scripted level-2 commander, frozen) |
 | L1 many-v-many with fire | `level1-4-many-v-many-fire` | as the stage with respawns | as the stage with respawns | as the stage with respawns, and a molotov and an incendiary in the kit, thrown by a scripted opponent |
 | L1 weapon cache | `level1-5-weapon-cache` | as the stage with fire | the same, or until the cache falls | a weapon cache in every round: one team destroys it, the other keeps it |
+| L1 charges | `level1-6-charges` | as the weapon cache stage, but every kit holds one charge (C4) and no other explosive | the same | half of the rounds a weapon cache; the others an order to use the charge at area X, which the other team holds |
 
 The number of bots and the length of an episode are values of `Level1Config`. No stage sets its own. Level 2 is not in the loop yet: the goal sampler of the exam (`level1exam`) gives the goals in every stage.
 
