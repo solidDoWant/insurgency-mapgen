@@ -571,10 +571,15 @@ echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running
 cap_script='
 set -eu
 root=${3:-/sys/fs/cgroup}
-own=$(sed -n "s/^0:://p" "${4:-/proc/self/cgroup}")
+# Shell builtins only: the image of the stages has no sed, and the first push run set no cap for that.
+own=
+while IFS= read -r line; do
+	case $line in "0::"*) own=${line#0::} ;; esac
+done <"${4:-/proc/self/cgroup}"
 parent=${own%/*}
 case $parent in "" | /) echo "no cgroup above the containers"; exit 1 ;; esac
-max=$(cat "$root/memory.max" 2>/dev/null || true)
+max=
+read -r max 2>/dev/null <"$root/memory.max" || true
 case $max in "" | *[!0-9]*) max=$(($2 * 1048576)) ;; esac
 cap=$((max - $1 * 1048576))
 echo "$cap" >"$root$parent/memory.max"
