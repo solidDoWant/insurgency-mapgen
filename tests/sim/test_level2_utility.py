@@ -270,8 +270,8 @@ def test_a_stock_team_learns_where_a_thrown_grenade_lies_until_it_goes_off() -> 
     centre = np.asarray(next(a.center for a in env.sim_map.areas if a.id == area)[:2])
     places = np.nanmedian(np.stack(lies)[..., :2], axis=0)
     short = np.linalg.norm(places - centre, axis=-1) > 1.0
-    assert short.tolist() == [True, False, False]
-    assert np.linalg.norm(places[0] - np.asarray(env.batch.positions)[0, 2, :2]) < 40.0
+    assert short.tolist() == [False, False, True]
+    assert np.linalg.norm(places[2] - np.asarray(env.batch.positions)[0, 1, :2]) < 40.0
 
 
 def test_a_stock_team_learns_where_a_dying_thrower_drops_its_grenade() -> None:

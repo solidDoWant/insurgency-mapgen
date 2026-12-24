@@ -45,9 +45,11 @@ TABLES: Final[dict[str, str]] = {
     "sim/jaxbatch.py _map_tables_owner": REBUILT,
     "sim/jaxbatch.py _stacked_inputs": REBUILT,
     "sim/jaxbatch.py _steps": REBUILT,
+    "sim/jaxbullets.py _SHARED": REBUILT,
     "sim/jaxcache.py _compiled": NO_MAP,
     "sim/jaxplay.py _ray_maps": REBUILT,
     "sim/jaxstock.py _tables_kept": REBUILT,
+    "sim/kit_device.py _shared": REBUILT,
     "sim/level0env.py _RESETS": NO_MAP,
     "sim/level0tables.py _COVERED_SIGHT": REBUILT,
     "sim/level0tables.py _FIELDS": REBUILT,
@@ -74,6 +76,7 @@ TABLES: Final[dict[str, str]] = {
     "sim/sightfield.py _PLATES": REBUILT,
     "sim/skillexam.py _RESETS": NO_MAP,
     "sim/sprinklers.py _LEARNED": SHARED,
+    "sim/weapon_stats.py _CHECKED": REBUILT,
     "spec/sightline.py _CACHE": NO_MAP,
 }
 
