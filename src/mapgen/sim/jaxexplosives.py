@@ -195,6 +195,8 @@ _CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[
 
 # What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, or a blast did.
 NO_CHARGE, LYING, SET_OFF, HIT = range(4)
+PLANT_TICKS, PLANT_READY_TICKS, TAKE_BACK_TICKS = ticks(PLANT_SECONDS), ticks(PLANT_READY), ticks(TAKE_BACK_SECONDS)
+TRIGGER_DRAW_TICKS, TRIGGER_READY_TICKS, HIT_FUSE_TICKS = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY), ticks(HIT_FUSE)
 
 # The team whose charge is a C4; that of the other one is an IED, which cannot be planted.
 SECURITY_TEAM: Final = 2
@@ -773,7 +775,7 @@ class JaxExplosives(ExplosiveSettings):
             near = jnp.linalg.norm(batch._eyes(core) - at - self._rise[C4], axis=-1) < self._radius[of]
             pulls = pulls & ~(reached & near)
         # Until the trigger is ready after the throw the player still has it in hand; later the gun is in hand again.
-        press = jnp.where(tick < when, when, tick + self._trigger_draw)
+        press = jnp.where(tick < when, when, tick + TRIGGER_DRAW_TICKS)
         state, when = jnp.where(pulls, SET_OFF, state), jnp.where(pulls, press + fuse, when).astype(when.dtype)
         due = live & ((state == SET_OFF) | (state == HIT)) & (when <= tick)
         first, slot = jnp.argmax(due), self.charge_slot
@@ -871,7 +873,7 @@ class JaxExplosives(ExplosiveSettings):
         points = eyes[:, None] + lines * jnp.where(meets, far, 0.0)[..., None]
         holds = able & core["plant_request"] & meets[agents, way] & (seen | picks)
         started = jnp.where(holds, jnp.where(own["plant_start"] < 0, tick, own["plant_start"]), -1)
-        sticks = holds & (tick - started >= self._plant_ticks)
+        sticks = holds & (tick - started >= PLANT_TICKS)
         # A blast starts over the point where a grenade lies; this one's origin is on the surface.
         stuck = points[agents, way] - jnp.asarray([0.0, 0.0, REST_HEIGHT])
 
@@ -885,12 +887,12 @@ class JaxExplosives(ExplosiveSettings):
         )
         takes = live & core["take_back_request"] & lies & found
         # With the trigger still in hand it is put away and the charge drawn; with a gun in hand nothing waits.
-        next_use = jnp.where(charge["charge_tick"] > tick, tick + self._take_back_ticks, tick)
+        next_use = jnp.where(charge["charge_tick"] > tick, tick + TAKE_BACK_TICKS, tick)
         count = count.at[:, C4].add(takes.astype(count.dtype) - sticks.astype(count.dtype))
         charge = {
             "charge_state": jnp.where(sticks, LYING, jnp.where(takes, NO_CHARGE, charge["charge_state"])),
             "charge_tick": jnp.where(
-                sticks, tick + self._plant_ready, jnp.where(takes, next_use, charge["charge_tick"])
+                sticks, tick + PLANT_READY_TICKS, jnp.where(takes, next_use, charge["charge_tick"])
             ),
             "charge_at": jnp.where(sticks[:, None], stuck, charge["charge_at"]),
             "charge_area": jnp.where(sticks, area, charge["charge_area"]),
@@ -908,7 +910,7 @@ class JaxExplosives(ExplosiveSettings):
         )
         for name, value in fill.items():
             own[name] = own[name].at[slot].set(jnp.where(sticks, value, own[name][slot]))
-        busy = jnp.where(holds, (started + self._plant_ticks).astype(jnp.float32) * TICK, jnp.nan)
+        busy = jnp.where(holds, (started + PLANT_TICKS).astype(jnp.float32) * TICK, jnp.nan)
         busy = jnp.where((own["plant_start"] >= 0) & ~holds, jnp.asarray(tick, jnp.float32) * TICK, busy)
         own["plant_start"] = jnp.where(sticks, -1, started)
         lies = charge["charge_state"] == LYING
@@ -1250,10 +1252,6 @@ class JaxExplosives(ExplosiveSettings):
                 batch.state[name] = np.zeros((rounds, agents), dtype=bool)
             for name in ("plant_point", "charge_point"):
                 batch.state[name] = np.zeros((rounds, agents, 3), dtype=np.float32)
-            self._plant_ticks, self._plant_ready = ticks(PLANT_SECONDS), ticks(PLANT_READY)
-            self._take_back_ticks = ticks(TAKE_BACK_SECONDS)
-            self._trigger_draw, self._trigger_ready = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY)
-            self._hit_fuse = ticks(HIT_FUSE)
         f = jnp.float32
         self._enabled = jnp.asarray(self.features.enabled())
         # The rows by kind, then that of the cache, then one for each item (`_profile`).
@@ -1296,7 +1294,7 @@ class JaxExplosives(ExplosiveSettings):
         self._centers = jnp.asarray(batch.padded(g.centers, 0, (0,)), f)
         if self.features.c4:
             self._area_boxes = jnp.asarray(batch.padded(area_boxes(g.rects, g.heights), 0, (0,)), f)
-            self._kill_distance = self.kill_distance()
+            self._kill_distance = jnp.asarray(self.kill_distance(), f)
         # With a hull field its walls stop a blast (`_shares`), and the area matrices of a whole map are not built.
         self._blast = None
         if batch._hull_grid is None:
@@ -2368,7 +2366,7 @@ class JaxExplosives(ExplosiveSettings):
                 assert land_release is not None
                 laid = {
                     "charge_state": LYING,
-                    "charge_tick": jnp.maximum(land_release[i] + self._trigger_ready, tick),
+                    "charge_tick": jnp.maximum(land_release[i] + TRIGGER_READY_TICKS, tick),
                     "charge_at": centre,
                     "charge_area": sources[i],
                 }
@@ -2398,7 +2396,7 @@ class JaxExplosives(ExplosiveSettings):
                 foe = (self._team != self._team[agent]) | (jnp.arange(alive.shape[0]) == agent)
                 jolted = blasts & laid_reach[i] & near & foe & lay & (charge["charge_state"] == LYING)
                 charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
-                charge["charge_tick"] = jnp.where(jolted, tick + self._hit_fuse, charge["charge_tick"])
+                charge["charge_tick"] = jnp.where(jolted, tick + HIT_FUSE_TICKS, charge["charge_tick"])
             away = jnp.linalg.norm(eyes - centre - self._rise[kind], axis=-1)
             falloff = away / jnp.maximum(self._radius[of], 1.0)
             # A protected agent takes nothing from another player's explosive, only from its own.
@@ -2590,7 +2588,7 @@ class JaxExplosives(ExplosiveSettings):
                 jolted = goes & (cache_shares[-alive.shape[0] :] > 0.0) & near & foe & lay
                 jolted = jolted & (charge["charge_state"] == LYING)
                 charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
-                charge["charge_tick"] = jnp.where(jolted, tick + self._hit_fuse, charge["charge_tick"])
+                charge["charge_tick"] = jnp.where(jolted, tick + HIT_FUSE_TICKS, charge["charge_tick"])
         if fire["fire_start"] is not None:
             core = self._sprinkle(core, fire, scorched, shaken, live, tick)
         flames = core.get("flame_until")
