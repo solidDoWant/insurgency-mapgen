@@ -14,7 +14,7 @@ from mapgen.sim.level0order import to_intents
 from mapgen.sim.level1env import LEARNER_TEAM, Level0Plug, Level1Env
 from mapgen.sim.level1exam import LiveLevel0, live_arguments
 from tests.sim.test_level1env import _config, _goto
-from tests.sim.test_live_grenades import _own, _throw
+from tests.sim.test_live_grenades import _look, _own, _throw
 from tests.sim.test_world_sight import SIDE, _region, _source, _tables
 
 LEARNER, ENEMY = 0, 2
@@ -56,7 +56,7 @@ def _env(yaw: float) -> Level1Env:
 def test_a_grenade_behind_the_bots_real_back_is_seen_only_after_it_turns(yaw: float, seen: bool) -> None:
     env = _env(yaw)
     _throw(env, thrower=ENEMY, target=2, kind=FRAG, landed_ago=5)
-    assert bool(np.asarray(env.observation().grenade_known)[0, LEARNER].any()) is seen
+    assert bool(np.asarray(_look(env).grenade_known)[0, LEARNER].any()) is seen
 
 
 @pytest.mark.parametrize(("yaw", "side"), [(30.0, 0.0), (-150.0, 180.0), (-60.0, 90.0), (120.0, -90.0)])
