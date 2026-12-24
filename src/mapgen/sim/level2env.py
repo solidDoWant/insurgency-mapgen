@@ -184,6 +184,7 @@ from mapgen.sim.settings import (
     LOW_LIGHT,
     OWNER_SERVER,
     SETTING_NAMES,
+    STOCK_FIELDS,
     Darkness,
     GameSettings,
     Level0Knobs,
@@ -547,6 +548,14 @@ def sample_episode(config: Level2Config, seed: int) -> Episode:
         value = float(rng.uniform(lowest, highest))
         drawn[name] = float(round(value)) if name in _WHOLE_KNOBS else value
     return Episode(composition, tuple(float(s) for s in skill), settings, CommanderKnobs(**drawn), low_light=None)
+
+
+def played_stock_params(choice: SettingsChoice | tuple[tuple[str, float], ...], played: GameSettings) -> Any:
+    """The `StockParams` of an episode: what the server's settings `played` hold of them, which the models read,
+    stands for every round. A recording's own values (a tuple) stay as they are."""
+    if not isinstance(choice, str):
+        return stock_params(choice)
+    return stock_params(choice, **{n.removeprefix("stock_"): getattr(played, n) for n in STOCK_FIELDS})
 
 
 def draw_defenders(config: Level2Config, seed: int) -> tuple[int, ...] | None:
@@ -1851,7 +1860,9 @@ class Level2Env:
             stock_targets = named_areas(stock)
             if places := room(hull_field, "places", 0):
                 stock = stock.filled_up(places, room(hull_field, "areas", len(sim.areas)))
-            scripted = JaxTeam(stock_defenders(stock), stock_state, stock_params(self.config.stock_settings))
+            scripted = JaxTeam(
+                stock_defenders(stock), stock_state, played_stock_params(self.config.stock_settings, self.settings)
+            )
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
         if self.lower.level1 is not None:
             # The learned level 1 walks to every area.

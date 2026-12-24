@@ -10,13 +10,15 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import level1env, level2env, server_settings, settings
+from mapgen.sim import jaxstock, level1env, level2env, server_settings, settings
 from mapgen.sim.features import Features
 from mapgen.sim.settings import (
     NOT_INPUTS,
     OWNER_SERVER,
+    ROUND_SERVER,
     SETTING_NAMES,
     SETTING_TABLE,
+    STOCK_FIELDS,
     GameSettings,
     SettingRange,
     SettingsError,
@@ -31,10 +33,11 @@ OTHER_CVARS = {
         *server_settings.BOT_CVARS,
         *server_settings._HEARING,
         *server_settings._AIMING,
-        *server_settings._SENSES,
         *server_settings._DIFFICULTY,
     ),
-    "played, and no input yet: these get their rows before any training": (*server_settings._HANDLING,),
+    # The row of each gun carries what these give (`gunaim.table_of`: widening, whether it sways), and only level 0
+    # plays it: it reads how far its gun points beside its view (`gun_off`).
+    "where a person's gun points beside the view, which it reads": server_settings._HANDLING,
     "the lives of a plugin's pool": tuple(f"{server_settings._LIVES}{n:02d}" for n in range(1, 21)),
     "the name of the theater, whose items have inputs of their own": (server_settings._THEATER,),
     "the supply points of an exam; the kits they buy are inputs": ("mp_supply_token_base",),
@@ -136,3 +139,27 @@ def test_both_levels_read_the_settings_that_are_played() -> None:
     one._outer = object()
     inside = level1env.Level1Env.settings_vector(one)
     assert inside[SETTING_NAMES.index("counterattack_disable")] == 0.0
+
+
+def test_the_stock_bot_fields_default_to_the_games_values() -> None:
+    game = jaxstock.stock_params("default").low
+    for name in STOCK_FIELDS:
+        assert getattr(ROUND_SERVER, name) == pytest.approx(float(getattr(game, name.removeprefix("stock_"))))
+
+
+def test_half_of_the_episodes_keep_the_games_value() -> None:
+    drawn = [sample_settings(seed, OWNER_SERVER) for seed in range(200)]
+    for name in STOCK_FIELDS:
+        kept = sum(getattr(d, name) == getattr(OWNER_SERVER, name) for d in drawn)
+        assert 70 < kept < 130, name
+
+
+def test_the_stock_bots_of_an_episode_play_the_values_that_the_models_read() -> None:
+    played = sample_settings(3, OWNER_SERVER)
+    params = level2env.played_stock_params("server", played)
+    for name in STOCK_FIELDS:
+        for end in params:
+            assert float(getattr(end, name.removeprefix("stock_"))) == pytest.approx(getattr(played, name))
+    # A recording's own values stay.
+    recorded = tuple((n, float(v)) for n, v in jaxstock.stock_params("default").low._asdict().items())
+    assert float(level2env.played_stock_params(recorded, played).low.dark_near) == 1200.0
