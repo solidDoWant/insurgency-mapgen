@@ -12,6 +12,7 @@ import pytest
 from mapgen.sim import kit_table, level1exam, level1guns, weapon_stats, weaponlights
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import ALL_KINDS, GONE_OFF
+from mapgen.sim.jaxdrops import GRENADE, ITEM
 from mapgen.sim.kit_draw import EXAM_BUDGETS, Pool, kit_cost
 from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import (
@@ -203,18 +204,22 @@ def test_an_opponent_with_a_launcher_in_its_kit_fires_it_and_a_learner_sees_the_
     holds = np.asarray([held[c.round, c.agent] > 0 for c in hook.commands], np.bool_)
     assert holds.any()
     assert not holds.all()
-    seen, fired = np.zeros(8, bool), np.zeros(8, bool)
+    seen, fired, lies = np.zeros(8, bool), np.zeros(8, bool), np.zeros(8, bool)
     for _ in range(20):
         env.play(None, seconds=0.5)
         # A round that ends starts anew, with a command that has not gone off.
         fired |= np.asarray(env.batch.hook_state[env.batch.hooks.index(hook)]["command_state"])[:, 0] == GONE_OFF
+        # A dead bot drops a launcher round as it drops a grenade, and a learner sees that one lie.
+        items = next(state for state in env.batch.hook_state if ITEM + "kind" in state)
+        dropped = (np.asarray(items[ITEM + "kind"]) == GRENADE) & (np.asarray(items[ITEM + "grenade_kind"]) == launcher)
+        lies |= dropped.any(axis=1)
         obs = env.observation()
         rows = np.asarray(obs.grenade_known) & (np.asarray(obs.grenade_kind) == launcher)
         seen |= rows.any(axis=(1, 2))
     assert fired.any()
     assert not (fired & ~holds).any()
     assert seen.any()
-    assert not (seen & ~fired).any()
+    assert not (seen & ~fired & ~lies).any()
 
 
 def test_the_drawn_kits_refuse_what_they_cannot_play() -> None:
