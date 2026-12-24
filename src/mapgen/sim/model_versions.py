@@ -45,6 +45,7 @@ MODEL_SOURCES: Final = {
         "water.py",
         "drowning.py",
         "suicide.py",
+        "hurt.py",
         "kinematics.py",
         "../../../tests/fixtures/engine_golden.json",
     ),

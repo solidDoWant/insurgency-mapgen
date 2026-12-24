@@ -969,6 +969,15 @@ rows:
     parity_case: drowning_health
     used_by: [level0, level1, level2]
     owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: map.trigger-hurt
+    rule: "Barbed wire and fire hurt everybody who touches them: at once, and again every half second."
+    source: engine
+    value: "The engine check stood a player and a bot in the wire of siege: 8 health at the touch and every 0.5 s (the trigger's 15 a second; health is kept in whole points). The amounts and volumes are those of each map's `trigger_hurt` entities, read by the export into the file of spawn points; embassy's fire is 5 a second, so 3 a time. A body is its standing box, also crouched or prone, and the time between two hits is each body's own (the game's trigger has one for all who are in it). No pain sound and no flame is played for it."
+    implemented_at: [mapgen.sim.hurt.step]
+    engine_check: tests/sim/test_hurt.py::test_wire_takes_8_health_at_the_touch_and_every_half_second
+    parity_case: none
+    used_by: [level0, level1, level2]
+    owner: "#5177"
   # Death, objectives and round flow.
   - id: round.cache_destroy
     rule: "Only in a scenario without explosives: an attacker destroys a cache by a stay at it for a fixed time. With no attacker there, the time restarts."

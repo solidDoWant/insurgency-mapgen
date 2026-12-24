@@ -25,11 +25,12 @@ def main(argv: list[str] | None = None) -> int:
         bsp = args.corpus / name / f"{name}.bsp"
         points = spawnpoints.points_of_bsp(bsp)
         blocks = spawnpoints.blocks_of_bsp(bsp)
-        spawnpoints.write_points(points, file_sha256(bsp), args.out / f"{name}{spawnpoints.SUFFIX}", blocks)
+        hurts = spawnpoints.hurts_of_bsp(bsp)
+        spawnpoints.write_points(points, file_sha256(bsp), args.out / f"{name}{spawnpoints.SUFFIX}", blocks, hurts)
         without = sum(not at for at in points.values())
         print(
             f"{name}: {len(points)} zones, {sum(map(len, points.values()))} points, {without} zones without, "
-            f"{len({b.name for found in blocks.values() for b in found})} block zones"
+            f"{len({b.name for found in blocks.values() for b in found})} block zones, {len(hurts)} triggers that hurt"
         )
     return 0
 

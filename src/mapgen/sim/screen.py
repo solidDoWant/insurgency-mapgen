@@ -36,7 +36,7 @@ from mapgen.sim.map import SimMap, SimMapError, build_sim_map
 from mapgen.sim.parallel import play_split
 from mapgen.sim.routes import DEFAULT_PARAMS, stage_routes
 from mapgen.sim.sanity import FLAGS, RoundFlags, flags_block
-from mapgen.sim.spawnpoints import blocks_of_bsp, points_of_bsp, with_points
+from mapgen.sim.spawnpoints import blocks_of_bsp, hurts_of_bsp, points_of_bsp, with_points
 from mapgen_trace.record import RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
@@ -196,7 +196,7 @@ def _where(sanity: Mapping[str, Any]) -> str:
 def load_sim_map(bsp: Path) -> SimMap:
     """The simulator map of the compiled map at `bsp`, with ray visibility."""
     try:
-        sim = with_points(build_sim_map(bsp), points_of_bsp(bsp), blocks_of_bsp(bsp))
+        sim = with_points(build_sim_map(bsp), points_of_bsp(bsp), blocks_of_bsp(bsp), hurts_of_bsp(bsp))
         return sim.with_ray_visibility(sim.collision_mesh())
     except (SimMapError, OSError, ValueError, KeyError) as error:
         raise ScreenError(f"{bsp.name}: {error}") from error

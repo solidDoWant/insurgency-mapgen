@@ -88,6 +88,7 @@ from mapgen.sim import (
     floorsight,
     foliage,
     habits,
+    hurt,
     jaxcache,
     jaxsuppression,
     jumping,
@@ -253,6 +254,7 @@ from mapgen.sim.sight import (
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of, view_grid_of, walled_ahead
 from mapgen.sim.sights import of as sights_of
 from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH, TURN_STEPS, TurnList
+from mapgen.sim.spawnpoints import hurts_of
 from mapgen.sim.weapon_slots import LIST_PLACES
 
 if TYPE_CHECKING:
@@ -1162,6 +1164,8 @@ class JaxBatch:
             # takes the command again (`mapgen.sim.suicide`).
             "suicide_order": np.zeros((rounds, count), dtype=bool),
             "suicide_next": np.zeros((rounds, count), dtype=np.int32),
+            # The tick from which a trigger that hurts takes health of each agent again (`mapgen.sim.hurt`).
+            "hurt_next": np.zeros((rounds, count), dtype=np.int32),
             "lives": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
@@ -1418,6 +1422,12 @@ class JaxBatch:
         n = len(sim_map.areas)
         self.set_fog(master_fog(sim_map))
         self._water = jnp.asarray(water.batch_table(sim_map.water))
+        normals, limits, amounts = hurt.tables(hurts_of(sim_map))
+        self._hurts = (
+            jnp.asarray(self.padded(normals, 0.0, (0, 1, 2))),
+            jnp.asarray(self.padded(limits, -np.inf, (0, 1, 2))),
+            jnp.asarray(self.padded(amounts, 0.0, (0,))),
+        )
         # Edge tables, with one blank edge so a map without edges still indexes. Padded edges are blank too:
         # no route or walk names them.
         f = jnp.float32
@@ -1790,8 +1800,11 @@ class JaxBatch:
             jnp, s["suicide_order"], live & s["alive"], s["suicide_next"], tick, wait=round(suicide.WAIT_SECONDS / TICK)
         )
         health = jnp.where(dies, 0.0, health)
+        # The triggers that hurt, as drowning where the last tick left each body.
+        health, hurt_next = hurt.step(jnp, self._hurts, s["positions"], health, live & s["alive"], s["hurt_next"], tick)
         s = {
             **s,
+            "hurt_next": hurt_next,
             "under_water": under.astype(jnp.float32),
             "suicide_order": jnp.zeros_like(s["suicide_order"]),
             "suicide_next": again.astype(jnp.int32),
