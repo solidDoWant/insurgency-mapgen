@@ -170,7 +170,8 @@ def test_a_bot_that_fires_uses_ammo_and_does_not_reload_by_itself() -> None:
     # In the step in which a gun runs empty nobody has asked for its reload yet. A bot with no enemy in sight may have
     # asked for one before that, at two rounds left.
     assert empty.any()
-    assert (np.asarray(env.observation().ammo) < 2).any()
+    # The bot counts its own shots.
+    assert (np.asarray(env.observation().ammo)[empty] < start[empty]).all()
     np.testing.assert_array_equal(np.asarray(env.observation().magazines)[empty], spares[empty])
 
 
