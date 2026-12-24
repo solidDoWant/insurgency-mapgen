@@ -32,14 +32,16 @@ def test_the_catalogue_has_a_row_for_each_set() -> None:
     for g, name in enumerate(guns.names):
         for s in guns.sets(g, kit_catalogue.ROW_SLOTS):
             for extra in guns.extras(g):
-                _, _, drawn = catalogue.rows[catalogue.at[name, guns.part(s, kit_catalogue.ROW_SLOTS), extra]]
+                _, _, drawn = catalogue.rows[catalogue.at[name, guns.row_part(g, s), extra]]
                 assert drawn.weapon == name
     assert catalogue.theater == kit_catalogue.theater_hash(shop.pool)
 
 
 def test_a_slot_left_out_of_the_row_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
     """Planted fault: without the barrel in the row, a set with a barrel no longer splits."""
-    monkeypatch.setattr(kit_catalogue, "ROW_SLOTS", ("aesthetic", "stock", "magazine", "ammo", "siderail"))
+    monkeypatch.setattr(
+        kit_catalogue, "ROW_SLOTS", ("aesthetic", "stock", "underbarrel", "magazine", "ammo", "siderail")
+    )
     proof = kit_catalogue.Proof(kit_items.live())
     barrels = [(g, s) for g, s in proof.every() if any(proof.guns.slot[u] == "barrel" for u in s)]
     assert any("played" in proof.differences(g, s) for g, s in random.Random(0).sample(barrels, 300))

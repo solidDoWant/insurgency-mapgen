@@ -474,8 +474,9 @@ class Level2Config:
         if self.choose_kits and not (self.drawn_kits and any(self.stage.features.explosives.enabled())):
             raise Level2EnvError("choose_kits needs the drawn kits and a stage with explosives")
         if self.choose_kits and self.learned_below:
-            # A catalogue row has no underbarrel and no optics (`kit_catalogue.ROW_SLOTS`). A learned level reads its
-            # recoil, bipod, holster time and gun inputs off the row, so it would read a gun without them.
+            # A catalogue row stands for every set that plays the same gun: its names have no optics
+            # (`kit_catalogue.ROW_SLOTS`), and their recoil upgrades are those of one such set. A learned level reads
+            # its recoil and gun inputs off the row, so it would read those of another gun.
             raise Level2EnvError(
                 "choose_kits does not play over learned lower levels yet: turn it off. Before this check goes, every "
                 "reader of a gun must take the underbarrel and the optics from the bot's own codes, also of a gun "

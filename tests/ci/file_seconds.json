@@ -603,6 +603,7 @@
   "tests/sim/test_round_perception.py": 16.4,
   "tests/sim/test_round_streams.py": 3.65,
   "tests/sim/test_roundfield.py": 14.75,
+  "tests/sim/test_row_slots.py": 8.0,
   "tests/sim/test_rounds_after_the_move.py": 9.21,
   "tests/sim/test_rounds_behind.py": 300.0,
   "tests/sim/test_rounds_in_a_step.py": 105.76,
