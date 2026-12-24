@@ -128,6 +128,7 @@ from mapgen.sim.level0env import (
     is_prone,
     ladder_face_directions,
     leaned_points,
+    on_the_ladder,
 )
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.level0io import (
@@ -1543,6 +1544,7 @@ class Level0Hook:
             **self._land(core, landed, live),
             "positions": positions.at[p].set(climbed),
             "climbing": core["climbing"].at[p].set(climb_link >= 0),
+            "on_ladder": core["on_ladder"].at[p].set(self._on_ladder(climb_link, climb_time)),
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
             "own_trigger": core["own_trigger"].at[p[count:]].set(at_place[count:]),
@@ -1721,6 +1723,12 @@ class Level0Hook:
             self._ladders, positions, heading, going, ahead, crouched, view, jnp.where(live, link, -1), time
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
+
+    def _on_ladder(self, link: Any, time: Any) -> Any:
+        """`on_the_ladder` for the hook's bots (none on a map with no ladder)."""
+        if self._ladders is None:
+            return jnp.zeros(link.shape, jnp.bool_)
+        return on_the_ladder(self._ladders.ends.reshape(-1, 2, 3), link, time, self._ladders.dt)
 
     def _jump_orders(self, batch: JaxBatch, positions: Any, intents: IntentArrays, motors: MotorState) -> IntentArrays:
         """The intents with the scripted level 0's jumps: a bot whose next area lies behind a jump link walks to the

@@ -3877,6 +3877,14 @@ def _after_bullets(state: Level0State, hits: Any, landing: Any, struck: Any) -> 
     return speedfactors.after_hit(state.slowed, jnp.stack([none if struck is None else struck, given]))
 
 
+def _on_ladder(state: Level0State, bot: int) -> Any:
+    """Whether the move type of `bot` is the ladder's at the start of this step (None: no ladders)."""
+    if state.climb_link is None:
+        return None
+    ends = state.ladder_ends[state.map_id].reshape(-1, 2, 3)
+    return on_the_ladder(ends, state.climb_link[bot], state.climb_time[bot], state.dt)
+
+
 def _target_round(state: Level0State, target: MotorState, key: jax.Array, exposed: Any, distance: Any) -> Any:
     """The target's gun after this step and the rounds it fires (None without `target_fires`). A round that lands takes
     its damage."""
@@ -3889,6 +3897,7 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
         firing=_target_fires(state),
         reload=jnp.bool_(False),
         key=jax.random.fold_in(key, 11),
+        on_ladder=_on_ladder(state, TARGET),
     )
     reach = state.target_gun_table.cutoff[gun["kit"][0]]
     on_target, lost = _landed(target, shots)
@@ -3990,6 +3999,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             semi=semi,
             next_gun=switching,
             count_error=state.habits["ammo_error"],
+            on_ladder=_on_ladder(state, LEARNER),
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state._replace(gun=gun)),
@@ -5409,6 +5419,16 @@ def ladder_seconds(foot: Any, top: Any) -> tuple[Any, Any, Any]:
     mount = jnp.where(up, ladders.MOUNT_UP_SECONDS, ladders.MOUNT_DOWN_SECONDS)
     dismount = jnp.where(up, ladders.DISMOUNT_UP_SECONDS, ladders.DISMOUNT_DOWN_SECONDS)
     return mount, jnp.abs(top[..., 2] - foot[..., 2]) / LADDER_SPEED, dismount
+
+
+def on_the_ladder(ends: Any, link: Any, steps: Any, dt: Any) -> Any:
+    """Whether each bot's move type is the ladder's: from the end of its mount to the end of its climb. `ends` is
+    K x 2 x 3 (foot and top of each slot), `link` and `steps` are `climb_link` and `climb_time`. The dismount seconds
+    are the fall to the floor after the bot has left the ladder."""
+    foot_top = ends[jnp.maximum(link, 0)]
+    mount, climb, _ = ladder_seconds(foot_top[..., 0, :], foot_top[..., 1, :])
+    seconds = steps * dt
+    return (link >= 0) & (seconds >= mount) & (seconds < mount + climb)
 
 
 def ladder_steps(foot: Any, top: Any, dt: Any) -> Any:
