@@ -102,9 +102,10 @@ def round_samples(path: Path) -> tuple[NDArray[np.float64], NDArray[np.int64], i
 
 
 def in_water(feet: NDArray[np.float64], boxes: list[Any]) -> NDArray[np.bool_]:
+    """Which of `feet` lie in one of the map file's water boxes, more than a unit under its surface."""
     wet = np.zeros(len(feet), dtype=np.bool_)
-    for low, high in boxes:
-        wet |= ((feet > low) & (feet < np.array(high) - [0.0, 0.0, 1.0])).all(axis=1)
+    for box in boxes:
+        wet |= ((feet > box["mins"]) & (feet < np.array(box["maxs"]) - [0.0, 0.0, 1.0])).all(axis=1)
     return wet
 
 
