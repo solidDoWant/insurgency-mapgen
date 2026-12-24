@@ -69,6 +69,8 @@ class Play(NamedTuple):
     team_critic: bool = False
     level0: bool = False
     c4: bool = False  # off in every stage of the curriculum
+    # Server settings set on top of the episode's draw: (field of `GameSettings`, value).
+    settings: tuple[tuple[str, float], ...] = ()
 
 
 PLAYS = {
@@ -86,6 +88,10 @@ PLAYS = {
     "supply": Play(2, 4, 40.0, ("move", "hold"), False, ("resupplied", "items"), supply=True),
     "level0": Play(0, 2, 6.0, ("take", "hold"), True, ("level0",), level0=True),
 }
+# A server that runs other values than the default: both ways to play must take them from the same place.
+PLAYS["settings"] = PLAYS["cache"]._replace(
+    settings=(("preround_time", 2.0), ("spawn_protect_time", 4.0), ("friendly_fire_damage", 1.0))
+)
 
 
 @dataclass(frozen=True)
@@ -211,6 +217,10 @@ def game_of(play: Play) -> Game:
     tasks = first, second
     round_map, config = cache_round(sim, small, tasks)
     episode = sample_episode(config, 5, config.learners + config.opponents_count)
+    if play.settings:
+        changed = replace(episode.settings, **dict(play.settings))
+        assert changed != episode.settings
+        episode = replace(episode, settings=changed)
     plug = Level0Plug(scripted_level0) if play.level0 else None
 
     def made() -> Level1Env:
