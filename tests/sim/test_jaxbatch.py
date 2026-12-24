@@ -215,10 +215,10 @@ def test_the_key_of_a_step_stays_one_object_until_a_shape_a_type_or_the_inputs_c
 
 
 def test_a_part_of_a_run_forgets_its_own_programs_and_no_earlier_ones() -> None:
-    jaxbatch._keep_step("before", min)
+    before = jaxbatch._shared_step("before")
     with jaxbatch.own_programs():
-        assert jaxbatch._keep_step("inside", max) is max
-        assert jaxbatch._kept_step("before") is min
-    assert jaxbatch._kept_step("inside") is None
-    assert jaxbatch._kept_step("before") is min
+        assert jaxbatch._shared_step("before") is before
+        jaxbatch._shared_step("inside")
+    assert "inside" not in jaxbatch._steps
+    assert jaxbatch._shared_step("before") is before
     del jaxbatch._steps["before"]
