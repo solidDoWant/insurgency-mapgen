@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable
@@ -158,6 +159,11 @@ def _hold_map(
     return with_rays_like_nav(SimMap("hold_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
 
 
+# The policy with the map's tables as an input, not as constants of the program: every map of this file then shares one
+# compiled program for each set of inputs, so the file traces and loads a few programs instead of some for every case.
+_defend = jax.jit(lambda tables, *call: stock_defenders(tables)(*call))
+
+
 class _Bots:
     """The three stock defenders of one round, called one decision at a time. Each stands in the area of `nav`, the
     attacker (one, far away unless placed) where `attacker` says, and nothing happens unless a call says so."""
@@ -165,7 +171,7 @@ class _Bots:
     def __init__(
         self, sim: SimMap, seed: int = 0, nav: tuple[int, ...] = (2, 3, 4), throw: Any = None, **params: float
     ) -> None:
-        self.fn = jax.jit(stock_defenders(stock_tables(sim, throw)))
+        self.fn = functools.partial(_defend, stock_tables(sim, throw))
         self.params = stock_params("default", **params)
         self.state: StockState = stock_state(3, 4)
         self.key = jax.random.key(seed)
