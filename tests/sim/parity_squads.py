@@ -22,6 +22,7 @@ from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.explosive_use import BUNDLE, C4, FIRE, FRAG, GONE_OFF, INCENDIARY, LAUNCHER, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
+from mapgen.sim.jaxbatch import device_tree, step_traces
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import TACTICAL
 from mapgen.sim.jaxlayered import layered_defenders
@@ -310,6 +311,10 @@ def _order_pickup(env: Any) -> None:
 def _play(env: Any, step: Callable[[int], None]) -> dict[str, Played]:
     """Play every scene in `env`, one `step` at a time, with the bots held where they stand and their guns empty."""
     batch, scenes = env.batch, list(SCENES.values())
+    # An entry of another type than the tick gives back brings a second copy of the program into memory.
+    states = [device_tree(state) for state in (batch.state, *batch.hook_state)]
+    wide = [name for state in states for name, leaf in state.items() if np.asarray(leaf).dtype.itemsize == 8]
+    assert not wide, f"the state starts with 64-bit entries: {wide}"
     places = np.asarray([[AT_THE_CLIFF if t.plants else HERE, *t.others] for t in scenes], np.float32)
     areas = np.asarray(batch.area_at(jnp.asarray(places)))
     kinds: Any = np.asarray([max(t.kind, 0) for t in scenes])
@@ -319,6 +324,7 @@ def _play(env: Any, step: Callable[[int], None]) -> dict[str, Played]:
     began = np.full(len(scenes), -1)
     leaves = np.asarray([STEPS if t.leaves_after is None else t.leaves_after for t in scenes])
     seen: list[Any] = []
+    traced = 0
     batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
     _set_up(env)
 
@@ -355,6 +361,10 @@ def _play(env: Any, step: Callable[[int], None]) -> dict[str, Played]:
         state["alive"] = np.asarray(state["alive"]) | (new[:, None] & (np.arange(4) == THROWER))
         state["respawns"] = np.asarray(state["respawns"]) + (new[:, None] & (np.arange(4) == THROWER))
         step(k)
+        if k == 0:
+            traced = step_traces()
+        elif k == 1:
+            assert step_traces() == traced, "the second tick compiled the step again"
         read()
         began = np.where((began < 0) & (seen[-1]["left"] < seen[-2]["left"]), k, began)
     every = jax.tree.map(lambda *column: np.stack(column), *seen)
