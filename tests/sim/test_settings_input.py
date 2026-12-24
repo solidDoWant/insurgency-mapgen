@@ -31,7 +31,12 @@ OTHER_CVARS = {
         *server_settings.BOT_CVARS,
         *server_settings._HEARING,
         *server_settings._AIMING,
+        *server_settings._SENSES,
         *server_settings._DIFFICULTY,
+    ),
+    "played, and no input yet: these get their rows before any training": (
+        *server_settings.MOTION_FIELDS,
+        *server_settings.DAMAGE_FIELDS,
     ),
     "the lives of a plugin's pool": tuple(f"{server_settings._LIVES}{n:02d}" for n in range(1, 21)),
     "the name of the theater, whose items have inputs of their own": (server_settings._THEATER,),
