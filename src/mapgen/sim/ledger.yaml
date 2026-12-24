@@ -1132,7 +1132,7 @@ rows:
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
     parity_case: settings_drawn
-    used_by: [level1, level2]
+    used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
   # Latency and perception.
   - id: latency.order
