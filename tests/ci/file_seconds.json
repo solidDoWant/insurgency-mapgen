@@ -669,6 +669,7 @@
   "tests/sim/test_step_room.py": 43.37,
   "tests/sim/test_step_together.py": 51.84,
   "tests/sim/test_stock_attack.py": 101.72,
+  "tests/sim/test_stock_decisions.py": 7.16,
   "tests/sim/test_stock_fire.py": 610.5,
   "tests/sim/test_stock_rocket.py": 134.42,
   "tests/sim/test_stuckguard.py": 16.56,

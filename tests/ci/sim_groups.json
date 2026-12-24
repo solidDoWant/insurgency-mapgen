@@ -618,6 +618,7 @@
   "tests/sim/test_step_room.py": 50,
   "tests/sim/test_step_together.py": 45,
   "tests/sim/test_stock_attack.py": 27,
+  "tests/sim/test_stock_decisions.py": 90,
   "tests/sim/test_stock_fire.py": 24,
   "tests/sim/test_stock_rocket.py": 55,
   "tests/sim/test_stuckguard.py": 44,
