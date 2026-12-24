@@ -45,9 +45,11 @@ MAGAZINE = 30
 # units the second of them mostly passes over the target by the punch of the first, so the bot hits still less there.
 # The game's bots do correct their aim during a burst: the angle of
 # their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
-# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 300 units in the light the
-# bot is inside the tolerance by less than 0.002.
-KNOWN_GAPS = {("dark", 300): 1.41, ("bright", 1000): 1.35, ("bright", 2500): 0.24}
+# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. The game's
+# tries at 2,500 units in the light are of two kinds: those that fired 70 to 200 ticks after the head was back on the
+# target hit with 0.0015 of their rounds, as the simulated bot does, and those that fired later with 0.024. What makes
+# the game's bot wait there is not known.
+KNOWN_GAPS = {("dark", 300): 1.25, ("bright", 2500): 0.24}
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -443,7 +445,8 @@ def test_a_stock_bot_turns_to_its_enemy_in_the_step_that_decides_it() -> None:
         aimed = np.asarray(own[f"aim_agent.{env.defend_team}"])[:, 0]
         np.testing.assert_array_equal(motors["motor"].aim_id[:, bot], aimed)
         turned |= aimed >= 0
-    assert turned.sum() > 8
+    assert (turned & motors["early"][:, bot]).any()
+    assert (turned & ~motors["early"][:, bot]).any()
 
 
 @pytest.mark.parametrize(("weapon", "fires"), [("weapon_rpk", True), ("weapon_mosin", False)])
