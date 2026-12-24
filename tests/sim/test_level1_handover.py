@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import threading
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,8 @@ CHAIN = [
     {"stage": FIRST, "iterations": 1},
     {"stage": SECOND, "iterations": 3, "learners": 2, "opponents_count": 2, "critic_warmup_iterations": 1},
 ]
+
+
 def _write(folder: Path, level1: dict[str, Any]) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "config.yaml"
@@ -60,6 +63,15 @@ def _moved(before: Path, after: Path) -> set[str]:
 
 def _checkpoint(run: Path, update: int) -> Path:
     return run / "checkpoints" / f"level1-{update:05d}.msgpack"
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _two_programs() -> Iterator[None]:
+    """Keep the programs of one kind of opponent, one for each seat. A stage meets each kind in one iteration, so none
+    is needed again, and those of all the kinds together don't fit in the memory of a CI stage."""
+    jaxbatch.keep_steps(2)
+    yield
+    jaxbatch.keep_steps(jaxbatch.STEP_ROOM)
 
 
 @pytest.fixture(scope="module")
