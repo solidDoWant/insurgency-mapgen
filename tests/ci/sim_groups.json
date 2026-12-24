@@ -562,6 +562,7 @@
   "tests/sim/test_rounds_in_order.py": 71,
   "tests/sim/test_route_drop_fall.py": 19,
   "tests/sim/test_routeless_stages.py": 24,
+  "tests/sim/test_row_slots.py": 91,
   "tests/sim/test_sanity.py": 59,
   "tests/sim/test_screen.py": 63,
   "tests/sim/test_scripted.py": 76,
