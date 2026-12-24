@@ -10,9 +10,10 @@ utility area.
 The goal area is one of the choices of `jaxscripted.Choices`: the areas of the active objective, the hold positions
 around it, the place for a new kit, the place away from a charge at the cache, and the area the bot stands in (a list
 of places, not plans). The head is a pointer: each choice is scored from its own features, the same for every kind,
-so it works on any map. The utility area and the watched area are slots in the objective's own areas. A choice or
-slot that has no area, and a route the stage lacks, are masked. The
-value head gives one value per attacker. Nothing in the vocabulary names a tactic.
+so it works on any map. The utility area and the watched area are slots in the objective's own areas; the utility area
+can also be the one nearest the cache of the objective (`cacheattack.cache_aim`). A choice or slot that has no area,
+and a route the stage lacks, are masked. The value head gives one value per attacker. Nothing in the vocabulary names a
+tactic.
 
 The level contract's heads are the goal kind (none, move, take, hold, leave), the urgency (0, 0.5 or 1) and the
 watch (none, one of the groups, or one of the area slots). The watch has no default: "none" is a class like the
@@ -51,6 +52,8 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 
 GROUPS: Final = 4
 SLOTS: Final = 8  # utility and watch areas: the objective's own areas, so 0 is "none" and 1..SLOTS are the areas
+# The class of the utility-area head after the slots: where a throw lands nearest the cache (`cacheattack.cache_aim`).
+CACHE_AIM_SLOT: Final = SLOTS + 1
 ROUTES: Final = 8
 DELAY_STEP: Final = 1.0  # seconds per start-delay class
 DELAYS: Final = 8
@@ -80,7 +83,7 @@ HEADS: Final = (
     ("sync", SYNCS),
     ("watch", WATCHES),
     ("utility", UTILITIES),
-    ("utility_area", SLOTS + 1),
+    ("utility_area", SLOTS + 2),
 )
 HEAD_NAMES: Final = tuple(name for name, _ in HEADS)
 HEAD_SIZES: Final = tuple(size for _, size in HEADS)
@@ -129,7 +132,8 @@ class Masks(NamedTuple):
     """Which classes exist, and the features of the choices of the area head: the utility and watch slots
     (R x SLOTS + 1), the routes (R x ROUTES + 1), the choices of the stage (R x PLACES + 2: the places, the new kit,
     away from the charge) with their features (... x CHOICE_FEATURES), and for each bot whether it knows the area it
-    stands in (R x P) with that choice's features."""
+    stands in (R x P) with that choice's features. `cache_aim` (R): whether the objective has a place to throw at its
+    cache."""
 
     area: Any
     route: Any
@@ -137,6 +141,7 @@ class Masks(NamedTuple):
     place_features: Any
     here: Any
     here_features: Any
+    cache_aim: Any
 
     def area_head(self) -> Any:
         """The classes of the area head: R x P x AREA_CHOICES."""
@@ -189,7 +194,8 @@ class Net(nn.Module):
                 continue
             out = nn.Dense(size, name=f"head_{name}")(x)
             if name == "utility_area":
-                out = jnp.where(masks.area[:, None, :], out, _NEG)
+                there = jnp.concatenate([masks.area, masks.cache_aim[:, None]], axis=1)
+                out = jnp.where(there[:, None, :], out, _NEG)
             elif name == "route":
                 out = jnp.where(masks.route[:, None, :], out, _NEG)
             elif name == "watch":
@@ -338,6 +344,13 @@ def _resupply_area(tables: AttackTables, stage: Any, side: Any) -> Any:
     return tables.resupply[stage, jnp.asarray(side, jnp.int32)]
 
 
+def _cache_aim_area(tables: AttackTables, stage: Any) -> Any:
+    """R: where the attackers throw by hand at each round's cache; -1 for nowhere."""
+    if tables.cache_aim is None:
+        return jnp.full(jnp.shape(stage), -1, jnp.int32)
+    return tables.cache_aim[stage]
+
+
 def open_masks(rounds: int, players: int) -> Masks:
     """Masks that allow every class, with features of zeros: what the network's parameters are made with, as their
     shapes depend on no map."""
@@ -348,6 +361,7 @@ def open_masks(rounds: int, players: int) -> Masks:
         jnp.zeros((rounds, PLACES + 2, CHOICE_FEATURES)),
         jnp.ones((rounds, players), bool),
         jnp.zeros((rounds, players, CHOICE_FEATURES)),
+        jnp.ones(rounds, bool),
     )
 
 
@@ -381,7 +395,7 @@ def masks_of(tables: AttackTables, obs: CommanderObs) -> Masks:
     # An unknown area (-1) is not the padding of the objective's areas.
     inside = ((zone == obs.area[..., None]) & (zone >= 0)).any(axis=-1)
     here = choice_features(obs.position, choices.objective[stage][:, None, :], ~inside)
-    return Masks(area, route, place, features_, obs.area >= 0, here)
+    return Masks(area, route, place, features_, obs.area >= 0, here, _cache_aim_area(tables, stage) >= 0)
 
 
 def watch_mask(masks: Masks) -> Any:
@@ -428,6 +442,9 @@ def encode_orders(orders: Orders, tables: AttackTables, obs: CommanderObs) -> An
         "utility": jnp.clip(orders.utility, UTILITY_NONE, UTILITIES - 1),
         "utility_area": _slot_of(tables, stage, orders.utility_area),
     }
+    aim = _cache_aim_area(tables, stage)[:, None]
+    at_cache = (cols["utility_area"] == 0) & (orders.utility_area == aim) & (aim >= 0)
+    cols["utility_area"] = jnp.where(at_cache, CACHE_AIM_SLOT, cols["utility_area"])
     levels = jnp.asarray(URGENCIES, jnp.float32)
     watch_slot = _slot_of(tables, stage, orders.watch_area)
     cols["goal_kind"] = jnp.clip(orders.goal_kind, 0, GOAL_KINDS - 1)
@@ -477,11 +494,14 @@ def decode_orders(actions: Any, tables: AttackTables, obs: CommanderObs) -> Orde
         goal_of(head("area")),
         (head("route") - 1).astype(jnp.int32),
     )
+    named = head("utility_area")
+    aim = _cache_aim_area(tables, stage)[:, None]
+    throw_area = jnp.where(named == CACHE_AIM_SLOT, aim, area_of(jnp.minimum(named, SLOTS))).astype(jnp.int32)
     tail = (
         (head("delay") * DELAY_STEP).astype(jnp.float32),
         (head("sync") - 1).astype(jnp.int32),
         head("utility").astype(jnp.int32),
-        area_of(head("utility_area")),
+        throw_area,
     )
     kind, watch = head("goal_kind"), head("watch")
     return Orders(
@@ -612,6 +632,7 @@ def ppo_loss(
 
 __all__ = [
     "AREA_CHOICES",
+    "CACHE_AIM_SLOT",
     "CHOICE_FEATURES",
     "CHOICE_SCALE",
     "CONTEXT",

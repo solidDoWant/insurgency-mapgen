@@ -207,6 +207,9 @@ class AttackTables(NamedTuple):
     # A areas in ascending order. None: the stages play no explosives.
     cache_reach: Any = None
     area_ids: Any = None
+    # Where the attackers of each stage throw by hand at its cache (S; `cacheattack.cache_aim`; -1: no cache). None: the
+    # stages play no explosives.
+    cache_aim: Any = None
     # What a learned commander can name (`choice_tables`); None where no commander reads these tables.
     choices: Choices | None = None
 

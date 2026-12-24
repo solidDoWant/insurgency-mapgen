@@ -29,7 +29,16 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.cacheattack import cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
+from mapgen.sim.cacheattack import (
+    THROWN_KINDS,
+    cache_aim,
+    cache_plan,
+    cache_reach,
+    goes_on,
+    resupply_areas,
+    shelter_areas,
+    stands_near,
+)
 from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.kitreport import REPORTED_KINDS
@@ -259,18 +268,23 @@ class _DecideScript:
         row = jnp.minimum(jnp.searchsorted(t["ids"], own), t["ids"].shape[0] - 1)
         stands = obs.cache_stands[:, None]
         laid = jnp.zeros_like(alive) if obs.own_charge is None else obs.own_charge
-        plan = cache_plan(held, t["reach"][row], alive & stands, state["free_at"] > time, laid=laid)
+        near = stands_near(obs.position, t["at"])
+        plan = cache_plan(held, t["reach"][row], alive & stands, state["free_at"] > time, laid=laid, near=near)
         throws = plan.throws & stands
         stops = plan.stops & ~goes_on(held, own, cache)
         plants = held[..., C4] & (own == cache) & alive & stands
         free = jnp.where(throws, time + THROW_WAIT, state["free_at"]).astype(jnp.float32)
         goes = jnp.where(plan.leaves, t["shelter"], jnp.where(plan.goes_back, t["home"], area))
         area = jnp.where(stands, jnp.where(stops, own, goes), area).astype(jnp.int32)
-        kind = jnp.where((stops | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind).astype(jnp.int32)
+        off = plan.backs_off & ~stops & stands  # too near to throw: it walks to the middle of its area
+        area = jnp.where(off, own, area).astype(jnp.int32)
+        kind = jnp.where((stops | off | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind).astype(jnp.int32)
         once = jnp.zeros_like(alive) if orders.throw_only is None else orders.throw_only
         orders = orders._replace(
             throw_kind=jnp.where(throws, plan.kind, orders.throw_kind),
-            throw_area=jnp.where(throws, cache, orders.throw_area),
+            throw_area=jnp.where(
+                throws, jnp.where(jnp.isin(plan.kind, jnp.asarray(THROWN_KINDS)), t["aim"], cache), orders.throw_area
+            ),
             detonate=orders.detonate if obs.own_charge is None else laid,
             plant=orders.plant if obs.own_charge is None else plants,
             throw_only=throws | laid | plants | once,
@@ -284,6 +298,8 @@ def _attack_tables(env: Level1Env) -> dict[str, Any]:
         raise Level1EnvError("an attack on a cache needs a stage with a cache and the explosive tables of the map")
     return {
         "cache": np.int32(stage.objective.nav_areas[0]),
+        "aim": np.int32(cache_aim(env.sim_map, tables)[0]),
+        "at": np.asarray(stage.objective.position, np.float32),
         "home": np.int32(resupply_areas(env.sim_map)[0, 0]),
         "shelter": np.int32(shelter_areas(env.sim_map)[0]),
         "reach": np.asarray(cache_reach(env.sim_map, tables, env.explosives.enabled())[0]),

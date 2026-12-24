@@ -55,6 +55,7 @@
   "tests/sim/test_bullet_hits.py": 26.1,
   "tests/sim/test_bullet_pierce.py": 7.53,
   "tests/sim/test_burst_fire.py": 247.86,
+  "tests/sim/test_cache_damage.py": 19.5,
   "tests/sim/test_calibrate.py": 830.51,
   "tests/sim/test_calibrate_emd.py": 1.94,
   "tests/sim/test_calibrate_fit.py": 848.86,

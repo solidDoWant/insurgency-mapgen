@@ -362,20 +362,22 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
     update = stage._epochs
 
     def recording(params: Any, opt_state: Any, batch: Any) -> Any:
-        seen.append(np.asarray(batch["actions"]))
+        seen.append((np.asarray(batch["actions"]), np.asarray(batch["alive"], bool)))
         return update(params, opt_state, batch)
 
     stage._epochs = recording  # ty: ignore[invalid-assignment]
     stage.step(stage.start(None), 0)
-    actions = seen[-1]
+    actions, alive = seen[-1]
     rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
     logged = next(r for r in reversed(rows) if r["phase"] == "ppo")
     tables = _env().tables
     orders = decode_orders(jnp.asarray(actions), tables, _at(actions.shape[0]))
     assert orders.goal_kind is not None
-    sync = float(np.mean(np.asarray(orders.sync_with) >= 0))
-    utility = float(np.mean(np.asarray(orders.utility) != UTILITY_NONE))
-    groups = float(np.mean([len(set(row)) for row in np.asarray(orders.group).tolist()]))
+    # The log counts the orders of living bots only.
+    sync = float(np.mean(np.asarray(orders.sync_with)[alive] >= 0))
+    utility = float(np.mean(np.asarray(orders.utility)[alive] != UTILITY_NONE))
+    lives = zip(np.asarray(orders.group), alive, strict=True)
+    groups = float(np.mean([len(set(row[here].tolist())) for row, here in lives if here.any()]))
     assert logged["sync_share"] == round(sync, 6)
     assert logged["utility_share"] == round(utility, 6)
     assert logged["groups_mean"] == round(groups, 6)

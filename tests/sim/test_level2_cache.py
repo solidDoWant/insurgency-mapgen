@@ -14,9 +14,17 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, grenadetable, level2env
-from mapgen.sim.cacheattack import cache_plan, cache_reach, shelter_areas
+from mapgen.sim.cacheattack import (
+    cache_aim,
+    cache_plan,
+    cache_reach,
+    lethal_distance,
+    shelter_areas,
+    stands_near,
+)
 from mapgen.sim.explosive_use import C4, FIRE, FLASH, FRAG, KINDS, LAUNCHER, SMOKE
-from mapgen.sim.jaxbatch import CACHE_HEALTH, _axes_of, _side_by_side
+from mapgen.sim.jaxbatch import CACHE_HEALTH, JaxEngagement, _axes_of, _side_by_side
+from mapgen.sim.jaxdrops import GRENADE, ITEM
 from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, JaxExplosives
 from mapgen.sim.joined import Joined
 from mapgen.sim.kitreport import REPORTED_KINDS
@@ -322,3 +330,57 @@ def test_only_the_bots_of_a_commander_resupply_and_only_when_they_miss_something
     assert np.asarray(env.batch.state["resupplied"]).tolist() == [[True, False], [False, commanded]]
     env.tick()
     assert not np.asarray(env.batch.state["resupplied"]).any()
+
+
+def test_a_bot_that_a_frag_at_the_cache_would_kill_backs_off_instead_of_throwing() -> None:
+    held = np.zeros((1, 3, len(REPORTED_KINDS)), bool)
+    held[0, :, FRAG] = True
+    held[0, 2, LAUNCHER] = True
+    off = [lethal_distance() - 1.0, lethal_distance() + 1.0, 0.0]
+    near = stands_near(np.asarray([[[x, 0.0, 0.0] for x in off]]), np.zeros(3))
+    plan = cache_plan(held, held.copy(), np.ones((1, 3), bool), np.zeros((1, 3), bool), near=near)
+    assert np.asarray(plan.throws).tolist() == [[False, True, True]]
+    assert np.asarray(plan.backs_off).tolist() == [[True, False, False]]
+    assert np.asarray(plan.kind)[0, 2] == LAUNCHER  # not thrown, so its place does not matter here
+
+
+def test_the_scripted_throw_goes_at_the_area_whose_middle_is_nearest_the_cache() -> None:
+    sim = _sim()
+    stage = sim.stages[0]
+    assert stage.objective is not None
+    assert cache_aim(sim, _tables())[0] == CACHE
+    moved = replace(stage.objective, position=(200.0, 0.0, stage.objective.position[2]))
+    assert cache_aim(replace(sim, stages=(replace(stage, objective=moved),)), _tables())[0] == 5
+
+
+def test_a_lone_scripted_attacker_takes_the_cache_with_frags_and_lives() -> None:
+    # Alone: with teammates, one on the line of a throw stops the grenade at its body.
+    env = _env(seconds=120.0, floor=True, kit=(("frag", 4),))
+    alive = np.array(env.batch.state["alive"])
+    alive[:, 1:PLAYERS] = False
+    env.batch.state["alive"] = alive
+    env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=100.0)
+    assert _won(env), (_health(env), env.time)
+    assert np.asarray(env.batch.alive)[0, 0]
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_a_frag_picked_up_from_the_ground_can_be_thrown_at_the_cache(ordered: bool) -> None:
+    # The pickup is a caller's order (`order_pickups`): neither a commander nor the scripted skills give one.
+    env = _env(floor=True, kit=(("frag", 0),))
+    alive = np.array(env.batch.state["alive"])
+    alive[:, 1:PLAYERS] = False
+    env.batch.state["alive"] = alive
+    hook = next(i for i, h in enumerate(env.batch.hooks) if isinstance(h, JaxEngagement))
+    at = np.asarray(env.observation().position)[0, 0]
+    items = env.batch.hook_state[hook]
+    for name, value in (("kind", GRENADE), ("grenade_kind", FRAG), ("count", 1), ("pos", at)):
+        leaf = np.array(items[ITEM + name])
+        leaf[0, 0] = value
+        items[ITEM + name] = leaf
+    if ordered:
+        env.order_pickups([[True, False, False]], [[at, at, at]], [[GRENADE] * PLAYERS])
+    _play(env, 3.0)
+    _throw(env, FRAG, 1)
+    _play(env, 10.0)
+    assert (_health(env) < CACHE_HEALTH) == ordered, _health(env)

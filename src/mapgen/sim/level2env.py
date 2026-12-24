@@ -49,7 +49,16 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import breakage, habits, kit_device, kit_draw, kit_table, kit_values, level2lower, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.cacheattack import cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
+from mapgen.sim.cacheattack import (
+    THROWN_KINDS,
+    cache_aim,
+    cache_plan,
+    cache_reach,
+    goes_on,
+    resupply_areas,
+    shelter_areas,
+    stands_near,
+)
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
@@ -959,7 +968,9 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
     # Before the first report no bot is known to hold nothing.
     told = (obs.kit_report != 0).any(axis=-1).any(axis=-1, keepdims=True)
     laid = ((obs.thrown >> CHARGE_LIES) & 1).astype(bool)
-    plan = cache_plan(held, reach, obs.alive, obs.utility_status == UTILITY_STATUS_PENDING, told, laid=laid)
+    near = stands_near(obs.position, obs.cache_place[:, None])
+    pending = obs.utility_status == UTILITY_STATUS_PENDING
+    plan = cache_plan(held, reach, obs.alive, pending, told, laid=laid, near=near)
     cache = obs.takes_cache[:, None]
     target = tables.zone[obs.stage, 0][:, None]
     throws, stops = cache & plan.throws, cache & plan.stops & ~goes_on(held, obs.area, target)
@@ -967,15 +978,18 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
     away = tables.shelter[obs.stage][:, None]
     back = jnp.where(plan.leaves, away, back)
     empty = cache & (plan.goes_back | plan.leaves) & (back >= 0)
-    area = jnp.where(stops, obs.area, jnp.where(empty, back, orders.area))
-    goal = jnp.where(stops, GOAL_HOLD, jnp.where(empty, GOAL_MOVE, orders.goal_kind))
+    off = cache & plan.backs_off & ~stops & ~empty
+    by_hand = jnp.isin(plan.kind, jnp.asarray(THROWN_KINDS))
+    aim = jnp.where(by_hand, tables.cache_aim[obs.stage][:, None], target)
+    area = jnp.where(stops | off, obs.area, jnp.where(empty, back, orders.area))
+    goal = jnp.where(stops, GOAL_HOLD, jnp.where(empty | off, GOAL_MOVE, orders.goal_kind))
     return orders._replace(
         area=area.astype(jnp.int32),
         goal_kind=goal.astype(jnp.int32),
-        route=jnp.where(stops | empty, -1, orders.route).astype(jnp.int32),
+        route=jnp.where(stops | empty | off, -1, orders.route).astype(jnp.int32),
         start_delay=jnp.where(stops, 0.0, orders.start_delay),
         utility=jnp.where(throws, plan.kind + 1, orders.utility).astype(jnp.int32),
-        utility_area=jnp.where(throws, target, orders.utility_area).astype(jnp.int32),
+        utility_area=jnp.where(throws, aim, orders.utility_area).astype(jnp.int32),
     )
 
 
@@ -1452,6 +1466,7 @@ class Level2Env:
                 resupply=jnp.asarray(resupply_areas(self.sim_map)),
                 shelter=jnp.asarray(shelter_areas(self.sim_map)),
                 cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
+                cache_aim=jnp.asarray(cache_aim(self.sim_map, explosive_tables)),
                 area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
             )
             # The choices of a learned commander name the places for a new kit and from a charge.
