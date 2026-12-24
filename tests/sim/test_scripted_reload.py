@@ -14,7 +14,7 @@ import pytest
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.jaxmotor import scripted_reload
+from mapgen.sim.jaxmotor import LOW_MAGAZINE, scripted_reload
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.screen import load_sim_map
@@ -68,9 +68,12 @@ def test_a_stock_bot_with_nobody_in_sight_reloads_at_the_games_number_of_rounds(
 LAST_ROUNDS = 2
 
 
-def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple[list[int], list[int]]:
+def _rounds_from_empty(
+    env: Any, seconds: float, commander: Any = None, share: float = LOW_MAGAZINE
+) -> tuple[list[int], list[int]]:
     """Empty every gun and play `seconds`: the most rounds that each gun held at the end of a tick, and how many reloads
-    each bot began, without those of a gun that it had shot down to its last rounds again. Nobody can die."""
+    each bot began, without those of a gun that it had shot down again to its last rounds or to `share` of its magazine,
+    which it reloads with nobody in sight. Nobody can die."""
     batch = env.batch
     engagement = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxEngagement))
     own = batch.hook_state[engagement]
@@ -80,11 +83,12 @@ def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple
     env.play(commander, seconds=TICK)
     most, busy = np.zeros(batch.alive.shape, np.int32), np.zeros(batch.alive.shape, bool)
     began = np.zeros(batch.alive.shape, np.int32)
+    low = np.maximum(LAST_ROUNDS, share * np.asarray(batch.state["magazine_size"]))
     for _ in range(round(seconds / TICK)):
         batch.step()
         now = np.asarray(batch.hook_state[engagement]["gun_kind"]) != 0
         clip = np.asarray(batch.hook_state[engagement]["gun_clip"])
-        began, busy = began + (now & ~busy & ((most == 0) | (clip > LAST_ROUNDS))), now
+        began, busy = began + (now & ~busy & ((most == 0) | (clip > low))), now
         most = np.maximum(most, clip)
     return most[0].tolist(), began[0].tolist()
 
@@ -93,7 +97,7 @@ def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple
 def test_every_dry_gun_of_a_level2_round_is_full_after_one_reload(stock: bool) -> None:
     config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, stock_defenders=stock)
     env = Level2Env(load_sim_map(BSP), config, 5)
-    most, began = _rounds_from_empty(env, 7.0, scripted_commander(env.sim_map))
+    most, began = _rounds_from_empty(env, 7.0, scripted_commander(env.sim_map), 0.0 if stock else LOW_MAGAZINE)
     # The slowest gun here, with a magazine of 75, takes more than 4 s.
     # A bot in a fight may fire a round in the tick in which its reload ends. A second reload would then be a waste.
     size = np.asarray(env.batch.state["magazine_size"])[0]
