@@ -601,11 +601,12 @@ def plan(
     stock_sides: Sequence[int] = (),
     lives: int = LIVES,
     least: tuple[int, int] = (1, 1),
+    supply_most: int | None = None,
 ) -> KitTable:
     """The kits of every life in `rounds` rounds. `sides` is the side (0 or 1) of each bot. `budget` fixes the supply
     points of both sides, as an exam does. The bots of `stock_sides` are the server's: each has the measured kit of a
     class, drawn with the share of our server's bots that have it, and the same one in each life. `least` is that of
-    `padded`."""
+    `padded`. `supply_most` is `most` of `kit_draw.draw_budgets`."""
     settings = settings or DrawSettings()
     drawn = _DrawnKits(pool, seed, settings)
     out = np.zeros((rounds, len(sides), lives), np.int32)
@@ -618,7 +619,7 @@ def plan(
             drawn.kits.append(kit_draw.stock_kit(pool, name))
     for r in range(rounds):
         round_rng, *side_rngs = (np.random.default_rng(s) for s in np.random.SeedSequence([seed, 0, r]).spawn(3))
-        points = kit_draw.draw_budgets(round_rng, settings) if budget is None else (budget, budget)
+        points = kit_draw.draw_budgets(round_rng, settings, supply_most) if budget is None else (budget, budget)
         for side, rng in enumerate(side_rngs):
             if side in stock_sides:
                 share = np.asarray([pool.shares["stock_bots"][name]["share"] for name in stock], float)
