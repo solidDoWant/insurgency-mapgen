@@ -89,8 +89,16 @@ class _DecideIdle:
 
     def __call__(self, inputs: Any, state: Any, obs: Observation, call: Any) -> tuple[Action, Any, Any]:
         shape = obs.alive.shape
-        idle = no_action(shape[1], self.urgency, heads=True)
-        idle = idle._replace(orders=idle.orders._replace(active=jnp.ones(shape[1], jnp.bool_)))
+        bots = shape[1]
+        idle = no_action(bots, self.urgency, heads=True)
+        orders = idle.orders._replace(active=jnp.ones(bots, jnp.bool_))
+        if obs.item_known is not None:  # the pickup head's "none"
+            orders = orders._replace(
+                pickup_slot=jnp.full(bots, -1, jnp.int32),
+                has_pickup=jnp.zeros(bots, jnp.bool_),
+                pickup_point=jnp.zeros((bots, 3), jnp.float32),
+            )
+        idle = idle._replace(orders=orders)
         return jax.tree.map(lambda x: jnp.broadcast_to(x, (*shape, *x.shape[1:])), idle), state, {}
 
 
