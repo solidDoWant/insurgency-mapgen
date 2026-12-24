@@ -190,7 +190,8 @@ def _level2(root: Path, *, kit_choice: bool = True) -> Seen:
     """Two episodes, one for each side, and one PPO step of the last stage of the shipped configuration."""
     small = _config(root).model_dump(include=SMALL)
     config = read_config(TRAINER / "level2.yaml").model_copy(update={**small, "level2_seconds": 4.0})
-    update: dict[str, Any] = {"rollout_episodes": 2}
+    # a place for each episode: the 8 of the file would hold 6 idle copies of a round, which do not fit the stage
+    update: dict[str, Any] = {"rollout_episodes": 2, "level2_group_size": 2}
     if not kit_choice:
         update["level2"] = {**config.level2, "choose_kits": False}
     last = len(level2stage.LEVEL2) - 1
