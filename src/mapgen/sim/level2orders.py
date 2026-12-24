@@ -10,9 +10,11 @@ reads them, in the leaves of `CommandedState`: ``state.TEAM.0`` and on."""
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -252,16 +254,17 @@ def fallen_due(own: State, team: int, now: Any) -> tuple[Any, Orders, Any, State
     return ready.any(), orders, own[f"queue.{team}.decision"][slot], {f"queue.{team}.due": jnp.where(ready, FREE, due)}
 
 
+@functools.partial(jax.jit, static_argnames=("size",))
+def _jitter(seed: Any, side: Any, spread: Any, size: tuple[int, ...]) -> Any:
+    base = jax.random.fold_in(jax.random.fold_in(jax.random.key(seed), JITTER_STREAM), side)
+    return spread * jax.random.uniform(base, size, jnp.float32, -1.0, 1.0)
+
+
 def jitters(who: Orderers, rounds: int, decisions: int, *, seed: int, spread: float) -> State:
     """The jitter of every bot's synced arrival at each decision of the rounds (seconds, at most `spread` each way)."""
     state: State = {}
     for side, (team, players) in enumerate(who.teams):
-        drawn = np.zeros((rounds, decisions, len(players)), np.float32)
-        if spread > 0.0:
-            for n in range(decisions):
-                for r in range(rounds):
-                    rng = np.random.default_rng(np.random.SeedSequence([seed, JITTER_STREAM, n, r, *([1] * side)]))
-                    drawn[r, n] = rng.uniform(-spread, spread, len(players))
+        drawn = _jitter(seed, side, spread, (rounds, decisions, len(players)))
         state[f"draw2.{team}.jitter"] = drawn
     return state
 
