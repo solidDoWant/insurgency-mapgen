@@ -20,7 +20,7 @@ tests/sim/test_charge_measured.py::test_a_charge_thrown_level_comes_to_lie_where
 tests/sim/test_charge_measured.py::test_the_charge_of_a_dead_owner_never_goes_off: "measured: gone 0.5 s after the death, without a blast"
 tests/sim/test_charge_measured.py::test_the_throw_and_the_trigger_take_the_measured_times: "measured: 0.94 s, 1.24 s and 0.52 s"
 tests/sim/test_deafness.py::test_a_flash_deafens_by_the_distance_as_the_game_does: "static read of `CFlashBangGrenade::DoDeafenEffect`: under 600, 800 and 1000 units"
-tests/sim/test_directhit.py::test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_in_front_of_them: "measured in the game: 0.0204 health for each unit a second, 598 to 996 units a second"
+tests/sim/test_directhit.py::test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_beside_them: "measured in the game: 20 health at 996 units a second, and 0.04 to 0.10 of the speed is left after an enemy"
 tests/sim/test_drowning.py::test_the_health_lost_is_that_of_the_player_held_under_water_in_the_game: "one player held under water for 22 s on the game server: the seconds of each hit and its health, stated in the test"
 tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_health_and_does_not_heal_by_itself: "static read of `CINSPlayer::SharedSpawn`: 100"
 tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate: "static read of `CINSPlayer::ShouldCollide` and `CINSPlayer::PlayerSolidMask`"
