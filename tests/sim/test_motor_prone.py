@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import jaxmotor, level0order, theater_values, turning, weightmotion
+from mapgen.sim import jaxmotor, level0order, settings, theater_values, turning, weightmotion
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
     NEVER,
@@ -48,11 +48,11 @@ def _intent(**fields: Any) -> Any:
     return jax.tree.map(lambda a: a[0], idle_intents(1))._replace(**fields)
 
 
-def _step(state: MotorState, now: float, intent: Any) -> MotorState:
+def _step(state: MotorState, now: float, intent: Any, values: settings.PlayValues = settings.GAME_VALUES) -> MotorState:
     nowhere = jnp.zeros((1, 3), jnp.float32)
     return motor_step(
         state, intent, jnp.float32(now), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
-        jax.random.key(0),
+        jax.random.key(0), values=values,
     )  # fmt: skip
 
 

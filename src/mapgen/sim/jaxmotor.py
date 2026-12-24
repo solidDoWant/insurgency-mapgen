@@ -136,21 +136,25 @@ SLIDE_END_SPEED = (SLIDE_DISTANCE - SLIDE_FAST_SPEED * SLIDE_FAST_SECONDS) / SLI
 # `player_slide_speedfrac_max`, and in the last `player_slide_warmup_interval` of the slide straight down to
 # `player_slide_speedfrac_warmup` times it. The course above was measured with the game's values of the three, so a
 # server's value changes it by the ratio of the formula.
-_GAME, _SERVER = settings.MotionRules(), settings.MOTION
 SLIDE_THEATER_SPEED, SLIDE_THEATER_SECONDS = 180.0, 0.5
 
 
-def slide_course(rules: settings.MotionRules) -> tuple[float, float, float]:
-    """(fast speed, end speed, seconds at the end speed) of the measured slide on a server with `rules`."""
-    top = rules.slide_speedfrac_max / _GAME.slide_speedfrac_max
-    low = (rules.slide_speedfrac_max + rules.slide_speedfrac_warmup) / (
-        _GAME.slide_speedfrac_max + _GAME.slide_speedfrac_warmup
+def loop_values(game: settings.GameSettings) -> settings.PlayValues:
+    """`settings.play_values` of `game` as the arrays that a compiled step takes as inputs."""
+    return settings.PlayValues(*(jnp.float32(value) for value in settings.play_values(game)))
+
+
+def slide_course(values: settings.PlayValues = settings.GAME_VALUES) -> tuple[Any, Any, Any]:
+    """(fast speed, end speed, seconds at the end speed) of the measured slide on a server with `values`."""
+    game = settings.GAME_VALUES
+    top = values.slide_speedfrac_max / game.slide_speedfrac_max
+    low = (values.slide_speedfrac_max + values.slide_speedfrac_warmup) / (
+        game.slide_speedfrac_max + game.slide_speedfrac_warmup
     )
-    tail = min(SLIDE_END_SECONDS * (rules.slide_warmup_interval / _GAME.slide_warmup_interval), SLIDE_SECONDS)
+    tail = jnp.minimum(SLIDE_END_SECONDS * (values.slide_warmup_interval / game.slide_warmup_interval), SLIDE_SECONDS)
     return SLIDE_FAST_SPEED * top, SLIDE_END_SPEED * low, tail
 
 
-SLIDE_COURSE: Final = slide_course(_SERVER)
 # The eye height of a sliding player, above the origin; the player ends the slide crouched.
 SLIDE_EYE_HEIGHT = 44.0
 # A slide needs 1.2 s since the sprint began (`slide/min_sprint_time`), on the ground and not uphill
@@ -268,8 +272,8 @@ PRONE_TO_CROUCH_SECONDS: Final = 0.5
 # ticks; the measured ones are 69 and, by presses 2 ticks apart, 56.
 PRONE_THRESHOLD_SECONDS: Final = 0.85
 PRONE_RISE_WAIT_SECONDS: Final = (CROUCH_SECONDS + PRONE_THRESHOLD_SECONDS, PRONE_THRESHOLD_SECONDS)
-# A crawl longer than this lowers the weapon (`sv_crawl_grace_timer`).
-CRAWL_LOWER_SECONDS: Final = settings.MOTION.crawl_grace
+# A crawl longer than this lowers the weapon (`sv_crawl_grace_timer`): the game's value, a server's is in `PlayValues`.
+CRAWL_LOWER_SECONDS: Final = settings.GAME_VALUES.crawl_grace
 # The share of a move that must point along the view for the forward key to be down, as the driving plugin presses it
 # (`mapgen_drive.inc`). The game sprints only with that key.
 FORWARD_KEY_SHARE: Final = 0.1
@@ -923,10 +927,15 @@ def still_slides(state: MotorState, now: Any) -> Any:
     return jnp.isfinite(state.slide_since) & (now - state.slide_since < slide_seconds(slide_curve(state)[1]) - SLACK)
 
 
-def slide_distance(elapsed: Any, speed: Any = SLIDE_THEATER_SPEED, seconds: Any = SLIDE_THEATER_SECONDS) -> jax.Array:
+def slide_distance(
+    elapsed: Any,
+    speed: Any = SLIDE_THEATER_SPEED,
+    seconds: Any = SLIDE_THEATER_SECONDS,
+    values: settings.PlayValues = settings.GAME_VALUES,
+) -> jax.Array:
     """The distance in units a slide has covered `elapsed` seconds after the press (it holds after the end), with the
     kit's `weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS`."""
-    fast_speed, end_speed, end_seconds = SLIDE_COURSE
+    fast_speed, end_speed, end_seconds = slide_course(values)
     length = slide_seconds(seconds)
     t = jnp.clip(elapsed, 0.0, length)
     fast = jnp.minimum(t, length - end_seconds)
@@ -986,7 +995,9 @@ def sighted_speed(speed: Any, crouched: Any, prone: Any = False) -> Any:
     return jnp.minimum(speed, speedfactors.SIGHTS_FACTOR * gait_limit(speed, crouched, prone))
 
 
-def _sights_up(state: MotorState, intent: IntentArrays, now: Any, *, ready: Any, sprints: Any, changing: Any) -> Any:
+def _sights_up(
+    state: MotorState, intent: IntentArrays, now: Any, *, ready: Any, sprints: Any, changing: Any, grace: Any
+) -> Any:
     """Whether a bot's sights are up or on their way up in this step (`CINSWeapon::ShouldBeInIronsight`). It holds the
     aim button (`IntentArrays.sights`) and nothing forces them down: a sprint, a slide, a change into or out of prone
     (`changing`), a longer crawl, or a weapon that is not `ready` for them (it has none, or is reloaded, drawn or put
@@ -994,7 +1005,7 @@ def _sights_up(state: MotorState, intent: IntentArrays, now: Any, *, ready: Any,
     themselves while the button is held."""
     asked = jnp.bool_(False) if intent.sights is None else jnp.asarray(intent.sights, jnp.bool_)
     slides = still_slides(state, now)
-    crawls = jnp.bool_(False) if state.crawl_time is None else state.crawl_time > CRAWL_LOWER_SECONDS + SLACK
+    crawls = jnp.bool_(False) if state.crawl_time is None else state.crawl_time > grace + SLACK
     return asked & jnp.asarray(ready, jnp.bool_) & ~sprints & ~slides & ~changing & ~crawls
 
 
@@ -1476,6 +1487,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     gun_table: Any = None,
     suppression: Any = 0.0,
     gun_queued: Any = False,
+    values: settings.PlayValues = settings.GAME_VALUES,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
@@ -1639,6 +1651,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             ready=jnp.asarray(sights_ready, jnp.bool_) & ~jnp.asarray(climbing, jnp.bool_),
             sprints=~intent.crouch & ~prone & (speed > SPRINT_ABOVE),
             changing=stance_held,
+            grace=values.crawl_grace,
         )
         change = dt / jnp.maximum(jnp.asarray(sights_seconds, jnp.float32), 1e-6)
         sights = jnp.clip(sights + jnp.where(aims, change[0], -change[1]), 0.0, 1.0).astype(jnp.float32)
@@ -1768,7 +1781,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         def by_view(ahead: Any) -> Any:
             return jnp.where(owns_view, view_fractions(ahead, view_yaw), ahead)
 
-        stop = jnp.where(intent.crouch | prone, settings.MOTION.stop_speed_low, weightmotion.STOP_SPEED)
+        stop = jnp.where(intent.crouch | prone, values.stop_speed_low, weightmotion.STOP_SPEED)
         velocity, move = weightmotion.step(walk.velocity, way, wished, top, state.motion, dt, by_view, stop)
         on_goal = has_goal & (left < weightmotion.ON_GOAL)
         velocity, move = jnp.where(on_goal, 0.0, velocity), jnp.where(on_goal, way, move)
@@ -1813,7 +1826,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     sliding = starts | in_slide
     slide_since = jnp.where(starts, now, state.slide_since)
     slide_origin = jnp.where(starts, pos, state.slide_origin)
-    gone = slide_distance(now + dt - slide_since, slide_speed, slide_time)
+    gone = slide_distance(now + dt - slide_since, slide_speed, slide_time, values)
     slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * gone
     new = jnp.where(sliding, slid, new)
     # Whatever would carry it (a walk, a primitive, a slide, its weight), a pinned bot stays.
@@ -1839,7 +1852,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     crawl_time, crawls = state.crawl_time, jnp.bool_(False)
     if crawl_time is not None:
         crawl_time = jnp.where(prone & ~stance_held & (step_length > 0.0), crawl_time + dt, 0.0).astype(jnp.float32)
-        crawls = crawl_time > CRAWL_LOWER_SECONDS + SLACK
+        crawls = crawl_time > values.crawl_grace + SLACK
     # A bot that goes prone lies the way it looked when it started to, and a crawl turns the body with the view. The
     # range holds from the start of the change on, also for a bot that still slides forward.
     prone_yaw, body_held = state.prone_yaw, prone & (stance_held | (step_length <= CRAWL_TURNS_BODY_ABOVE * dt))

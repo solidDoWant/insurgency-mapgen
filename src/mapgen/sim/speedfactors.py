@@ -40,20 +40,18 @@ RELOAD_FACTOR: Final = _factor("speed/frac_speed_reload")
 SIGHTS_FACTOR: Final = _factor("speed/frac_speed_sights")
 
 
-def hit_factors(rules: settings.DamageRules) -> tuple[float, ...]:
-    """The speed factor of a hit in each of `HIT_GROUPS`: the theater's, and the full speed with `sv_SlowOnHit` off."""
-    return tuple(_hit_factor(group) if rules.slow_on_hit else 1.0 for group in HIT_GROUPS)
-
-
-HIT_FACTORS: Final = hit_factors(settings.DAMAGE)
+# The theater's speed factor of a hit in each of `HIT_GROUPS`.
+HIT_FACTORS: Final = tuple(_hit_factor(group) for group in HIT_GROUPS)
 # How much of the full speed comes back in a second (`CINSGameMovement::PlayerMove`).
 RECOVERY: Final = 1.0 / 3.0
 
 
-def after_hit(slowed: Any, group: Any) -> jax.Array:
+def after_hit(slowed: Any, group: Any, values: settings.PlayValues = settings.GAME_VALUES) -> jax.Array:
     """The hit factor of a player after its last bullet hit of the step in `group` (an index in `HIT_GROUPS`; under 0:
-    no hit)."""
+    no hit). With `sv_SlowOnHit` off a hit
+    leaves the full speed."""
     hit = jnp.asarray(HIT_FACTORS, jnp.float32)[jnp.maximum(jnp.asarray(group, jnp.int32), 0)]
+    hit = jnp.where(jnp.asarray(values.slow_on_hit) != 0.0, hit, 1.0)
     return jnp.where(jnp.asarray(group) >= 0, hit, slowed).astype(jnp.float32)
 
 

@@ -75,6 +75,7 @@ from mapgen.sim import (
     level0weapons,
     rays,
     roundfield,
+    settings,
     sightfield,
     speedfactors,
     target_styles,
@@ -111,6 +112,7 @@ from mapgen.sim.jaxmotor import (
     land_rounds,
     limit_speed,
     look_at,
+    loop_values,
     low_stance,
     motor_state,
     motor_step,
@@ -1115,6 +1117,8 @@ class Level0State(NamedTuple):
     breaking: Any = None
     breaking_taken: Any = None
     fall_lost: Any = None
+    # The server's movement and damage values of each episode (`settings.PlayValues`, one array of episodes each).
+    play_values: Any = None
     # With a hit model for the learner's or the target's rounds (else None): the factor a bullet hit leaves on the top
     # speed of each bot (learner, target), 1 for none (`mapgen.sim.speedfactors`).
     slowed: Any = None
@@ -3485,6 +3489,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:  # noqa: 
         water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
         lands_later=True,
         gun_table=aim_table,
+        values=state.play_values,
         **_slows(state, LEARNER),
         **lowering,
         **_lean_room(state, before, applied),
@@ -3532,6 +3537,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:  # noqa: 
         **_slows(state, TARGET),
         water=water.depth(jnp, state.water[state.map_id], agents[TARGET]),
         lands_later=True,
+        values=state.play_values,
     )
     # Where each of the two looks as a ladder reads it (`climb_on_ladders`).
     owned = jnp.stack([view_owned(applied, known_present), view_owned(target_intent, present)])
@@ -3925,7 +3931,9 @@ def _after_bullets(state: Level0State, hits: Any, landing: Any, struck: Any) -> 
     given = none
     if landing is not None and _melee_of(state) is None:
         given = _last_group(jnp.where(hits, jnp.atleast_2d(landing)[:, 0], none))
-    return speedfactors.after_hit(state.slowed, jnp.stack([none if struck is None else struck, given]))
+    return speedfactors.after_hit(
+        state.slowed, jnp.stack([none if struck is None else struck, given]), state.play_values
+    )
 
 
 def _bipod_of_gun(before: MotorState, learner: MotorState, end: Any) -> dict[str, Any]:
@@ -4241,6 +4249,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             landed=landed,
             side=jax.random.uniform(jax.random.fold_in(key, 13), minval=-1.0, maxval=1.0),
             struck=struck,
+            values=state.play_values,
             **_jump_punch(motion),
         ),
         watched=watched,
@@ -4312,7 +4321,7 @@ def _after_shots(state: Level0State, learner: MotorState, target: MotorState, sh
         fires = fires & state.has_hull & ~_over(state)
         sight = (state.sight_solid, state.sight_origin)
         hit = breakage.shot(table, m, taken, fires, start, ahead, jnp.minimum(reach, breakage.FAR), sight)
-        return breakage.hurt(table, m, taken, jnp.where(hit, breakage.ONE_ROUND, 0.0), cause)
+        return breakage.hurt(table, m, taken, jnp.where(hit, breakage.ONE_ROUND, 0.0), cause, values=state.play_values)
 
     melee = _melee_of(state)
     reach = breakage.FAR if state.gun is None else _gun_table(state).cutoff[state.gun["kit"][0]]
@@ -4455,7 +4464,17 @@ def _falls(
     held = jnp.where(grounded, positions[..., 2], height)
     speed = jnp.where(grounded, 0.0, speed)
     landed = jnp.where(grounded, 0.0, landed)
-    return positions.at[..., 2].set(held), (speed, state.fall_lost + jumping.fall_damage(landed)), landed
+    return (
+        positions.at[..., 2].set(held),
+        (speed, state.fall_lost + jumping.fall_damage(landed, _beside_bots(state.play_values))),
+        landed,
+    )
+
+
+def _beside_bots(values: settings.PlayValues) -> settings.PlayValues:
+    """The episodes' `values` with an axis for their bots."""
+    one: settings.PlayValues = jax.tree.map(lambda value: value[:, None], values)
+    return one
 
 
 def _eyes_of(motor: MotorState, at: jax.Array) -> jax.Array:
@@ -4550,7 +4569,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         fall_health = fall[1][:, LEARNER] - state.fall_lost[:, LEARNER]
     else:
         # The bot lands in the tick it leaves the ledge: the health is what a fall from rest over that drop costs.
-        fall_health = jumping.drop_damage(motion.before.position[:, 2] - positions[:, LEARNER, 2])
+        fall_health = jumping.drop_damage(motion.before.position[:, 2] - positions[:, LEARNER, 2], state.play_values)
         if climbs is not None:
             climbing = (state.climb_link[:, LEARNER] >= 0) | (climbs[0][:, LEARNER] >= 0)
             fall_health = jnp.where(climbing, 0.0, fall_health)
@@ -5204,6 +5223,7 @@ def _draw(
         breaking=t.breaking,
         breaking_taken=None if t.breaking is None else jnp.zeros((batch, t.breaking.health.shape[1]), jnp.float32),
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        play_values=jax.tree.map(lambda value: jnp.full(batch, value), loop_values(settings.OWNER_SERVER)),
         under_water=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         view_punch=viewpunch.initial((batch,)) if config.falling else None,
         bot_scale=jnp.full(batch, config.skills.bot_scale, jnp.float32) if config.falling else None,

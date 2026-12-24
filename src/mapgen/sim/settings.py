@@ -19,7 +19,7 @@ import os
 import random
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from mapgen.sim import server_settings
 
@@ -116,6 +116,32 @@ class GameSettings:
     # other quickly, and the same for a player that has not left the spawn zone. Our server cfgs set neither.
     resupply_grace: float = 15.0
     resupply_grace_initial: float = 30.0
+    # What a play reads of the movement and damage rules (`PlayValues`, the same names).
+    # sv_stopspeed_prone: friction takes at least this speed times the friction each second from a player who does not
+    # stand. (`sv_stopspeed`, for one who stands, is set to 75 by the theater at each load, over the server's value.)
+    stop_speed_low: float = 45.0
+    # sv_crawl_grace_timer: a crawl longer than this lowers the weapon.
+    crawl_grace: float = 0.25
+    # player_slide_speedfrac_max: the top speed of a slide, over the slide speed of the kit's weight.
+    slide_speedfrac_max: float = 1.5
+    # player_slide_speedfrac_warmup: the fraction that a slide has come down to when it ends.
+    slide_speedfrac_warmup: float = 1.0
+    # player_slide_warmup_interval: the last part of a slide, as a share of its length, in which it comes down.
+    slide_warmup_interval: float = 0.15
+    # mp_fall_speed_safe, mp_fall_speed_fatal: the health lost on landing at speed v is 100 * (v - safe) /
+    # (fatal - safe), none at or below the safe speed (`FallingDamageForSpeed`).
+    fall_speed_safe: float = 560.0
+    fall_speed_fatal: float = 720.0
+    # mp_fall_damage_threshold: a fall that would cost less than this costs nothing.
+    fall_damage_threshold: float = 0.0
+    # ins_cache_health: the health of a new weapon cache.
+    cache_health: float = 200.0
+    # func_breakdmg_bullet, _club, _explosive: what a breakable loses for each point of damage.
+    breakdmg_bullet: float = 0.5
+    breakdmg_club: float = 1.5
+    breakdmg_explosive: float = 1.25
+    # sv_slowonhit: whether a hit slows the one it hits (0 is off).
+    slow_on_hit: float = 1.0
 
     def __post_init__(self) -> None:
         if self.respawn_mode not in RESPAWN_MODES:
@@ -139,64 +165,35 @@ class GameSettings:
             raise SettingsError(f"reinforce_multiplier must be at least 1, not {self.reinforce_multiplier!r}")
 
 
-@dataclass(frozen=True)
-class MotionRules:
-    """The server's values of the movement rules that are no part of a round's settings. The defaults are the game's."""
-
-    # sv_stopspeed_prone: friction takes at least this speed times the friction each second from a player who does not
-    # stand. (`sv_stopspeed`, for one who stands, is set to 75 by the theater at each load, over the server's value.)
-    stop_speed_low: float = 45.0
-    # sv_crawl_grace_timer: a crawl longer than this lowers the weapon.
-    crawl_grace: float = 0.25
-    # player_slide_speedfrac_max: the top speed of a slide, over the slide speed of the kit's weight.
-    slide_speedfrac_max: float = 1.5
-    # player_slide_speedfrac_warmup: the fraction that a slide has come down to when it ends.
-    slide_speedfrac_warmup: float = 1.0
-    # player_slide_warmup_interval: the last part of a slide, as a share of its length, in which it comes down.
-    slide_warmup_interval: float = 0.15
-
-
-def motion_rules(server: server_settings.ServerSettings) -> MotionRules:
-    """The movement rules of a server with the settings `server`."""
-    game = MotionRules()
-    values = {f: server.number(n, getattr(game, f)) for n, f in server_settings.MOTION_FIELDS.items()}
-    return MotionRules(**values)
-
-
-MOTION: Final = motion_rules(server_settings.load())
-
-
-@dataclass(frozen=True)
-class DamageRules:
-    """The server's values of damage rules that are no part of a round's settings. The defaults are the game's."""
-
-    # mp_fall_speed_safe, mp_fall_speed_fatal: the health lost on landing at speed v is 100 * (v - safe) /
-    # (fatal - safe), none at or below the safe speed (`FallingDamageForSpeed`).
-    fall_speed_safe: float = 560.0
-    fall_speed_fatal: float = 720.0
-    # mp_fall_damage_threshold: a fall that would cost less than this costs nothing.
-    fall_damage_threshold: float = 0.0
-    # ins_cache_health: the health of a new weapon cache.
-    cache_health: float = 200.0
-    # func_breakdmg_bullet, _club, _explosive: what a breakable loses for each point of damage.
-    breakdmg_bullet: float = 0.5
-    breakdmg_club: float = 1.5
-    breakdmg_explosive: float = 1.25
-    # sv_slowonhit: whether a hit slows the one it hits (0 is off).
-    slow_on_hit: float = 1.0
-
-
-def damage_rules(server: server_settings.ServerSettings) -> DamageRules:
-    """The damage rules of a server with the settings `server`."""
-    game = DamageRules()
-    values = {f: server.number(n, getattr(game, f)) for n, f in server_settings.DAMAGE_FIELDS.items()}
-    return DamageRules(**values)
-
-
-DAMAGE: Final = damage_rules(server_settings.load())
-
-
 RESPAWN_MODES: Final = ("game", "lives")
+
+
+class PlayValues(NamedTuple):
+    """The server's values of the movement and damage rules, as a play reads them: numbers, or in a compiled step
+    the loop inputs that hold them, so that environments of other servers share one program. The defaults are the
+    game's (`GameSettings`, which says what each one is)."""
+
+    stop_speed_low: Any = GameSettings.stop_speed_low
+    crawl_grace: Any = GameSettings.crawl_grace
+    slide_speedfrac_max: Any = GameSettings.slide_speedfrac_max
+    slide_speedfrac_warmup: Any = GameSettings.slide_speedfrac_warmup
+    slide_warmup_interval: Any = GameSettings.slide_warmup_interval
+    fall_speed_safe: Any = GameSettings.fall_speed_safe
+    fall_speed_fatal: Any = GameSettings.fall_speed_fatal
+    fall_damage_threshold: Any = GameSettings.fall_damage_threshold
+    cache_health: Any = GameSettings.cache_health
+    breakdmg_bullet: Any = GameSettings.breakdmg_bullet
+    breakdmg_club: Any = GameSettings.breakdmg_club
+    breakdmg_explosive: Any = GameSettings.breakdmg_explosive
+    slow_on_hit: Any = GameSettings.slow_on_hit
+
+
+GAME_VALUES: Final = PlayValues()
+
+
+def play_values(settings: GameSettings) -> PlayValues:
+    """What a play reads of `settings`."""
+    return PlayValues(*(float(getattr(settings, name)) for name in PlayValues._fields))
 
 
 @dataclass(frozen=True)
@@ -779,6 +776,8 @@ NOT_INPUTS: Final[dict[str, str]] = {
     "reinforce_multiplier": _PLUGIN,
     "reinforce_multiplier_base": _PLUGIN,
     "counterattack_infinite_pool": _PLUGIN,
+    # Loop inputs of the play, no inputs of a model yet.
+    **dict.fromkeys(PlayValues._fields, "played at run time; its row comes with the draws, before any training"),
 }
 
 

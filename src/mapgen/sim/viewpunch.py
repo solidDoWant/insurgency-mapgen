@@ -92,23 +92,31 @@ def landing_kick(speed: Any, jumped: Any = False) -> jax.Array:
     return jnp.where(speed >= LAND_LEAST_SPEED, jnp.minimum(pitch, LAND_PITCH_MOST), 0.0)
 
 
-def landing_pitch(speed: Any) -> jax.Array:
+def landing_pitch(speed: Any, values: settings.PlayValues = settings.GAME_VALUES) -> jax.Array:
     """The pitch that a landing at downward `speed` sets the punch to; NaN for one that leaves what
     `landing_kick` adds."""
     speed = jnp.asarray(speed, jnp.float32)
-    left = jnp.where(speed > settings.DAMAGE.fall_speed_safe, speed - settings.DAMAGE.fall_speed_safe, speed)
+    left = jnp.where(speed > values.fall_speed_safe, speed - values.fall_speed_safe, speed)
     return jnp.where(left > LAND_DIP_SPEED, -jnp.maximum(LAND_DIP, LAND_DIP_PER_SPEED * left), jnp.nan)
 
 
 def step(
-    punch: Any, dt: Any, *, landed: Any, side: Any, struck: Any, jumped: Any = False, added: Any = 0.0
+    punch: Any,
+    dt: Any,
+    *,
+    landed: Any,
+    side: Any,
+    struck: Any,
+    jumped: Any = False,
+    added: Any = 0.0,
+    values: settings.PlayValues = settings.GAME_VALUES,
 ) -> jax.Array:
     """The punch (yaw, pitch) of one player after a step of `dt` seconds. It decays. A landing at speed `landed`
     (0: none; `jumped`: after a jump) moves it by `landing_kick` and `landing_pitch`, with `side` (-1 to 1) as the draw
     of the side. A hit whose pitch is `struck` (NaN: none) sets its pitch. `added` (yaw, pitch) is the punch of a
     take-off in the step."""
     left = punch * jnp.exp(-DECAY * dt) + added
-    kick, dip = landing_kick(landed, jumped), landing_pitch(landed)
+    kick, dip = landing_kick(landed, jumped), landing_pitch(landed, values)
     pitch = jnp.where(jnp.isnan(dip), left[1] + kick, dip)
     return jnp.stack([left[0] + side * LAND_YAW_SHARE * kick, jnp.where(jnp.isnan(struck), pitch, struck)])
 
