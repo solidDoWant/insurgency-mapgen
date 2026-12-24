@@ -1,12 +1,14 @@
 """When the game's own bots reload, hold their fire and break off (`mapgen.sim.jaxstock`)."""
 
 import itertools
+import math
 from typing import Any
 
 import jax.numpy as jnp
 import pytest
 
-from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map
+from mapgen.sim import jaxstock
+from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map, _named
 
 
 @pytest.mark.parametrize(("stands", "runs_off"), [(1, False), (2, True)])
@@ -50,8 +52,7 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
     call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "suppresses": 480.0}
     for step in range(16):
         bots.call(QUIET + step / 10, seen_by=(0,), **call)
-    state = bots.state
-    bots.state = state._replace(named=state.named.at[2].set(3), named_until=state.named_until.at[2].set(QUIET + 20.0))
+    bots.state = _named(bots.state, 2, 3, QUIET + 20.0)
     kinds, fires, until = [], [], []
     for step in range(90):
         orders = bots.call(QUIET + 1.6 + step / 10, **call)
@@ -59,9 +60,12 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
         fires.append(not bool(jnp.isnan(orders.suppress_at[0, 0])))
         until.append(float(bots.state.suppress_until[0]))
         if kinds[-1] == FRAG:
-            # The throw takes 2.2 s: the fire that it pauses has to last longer than that.
+            # The fire that the throw pauses has to last longer than the throw.
             bots.state = bots.state._replace(suppress_until=bots.state.suppress_until + 5.0)
     throw = kinds.index(FRAG)
-    assert not any(fires[throw : throw + 22])
+    # It is paused until the frag leaves the hand, and goes on at once.
+    left = throw + math.ceil(10 * jaxstock._throw_seconds()[FRAG] - 1e-3)
+    assert left - throw >= 5
+    assert not any(fires[throw:left])
     assert until[throw + 10] > QUIET + 1.6 + (throw + 10) / 10
-    assert any(fires[throw + 22 :])
+    assert fires[left]

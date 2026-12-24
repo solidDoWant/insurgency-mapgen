@@ -6132,6 +6132,20 @@
       "note": "The stock bots' grenades: seconds after the loss of an enemy at which the place is named at difficulty 1, and for how long and with which radius (0x7073da, 0x707446); the same for the point of a counterattack, for frags and fire in it and for smoke around it (CINSNextBotManager::GenerateCPGrenadeTargets, 0x755df0); seconds between looks in a fight and out of one, and how far away an enemy lately in view must be, who must not aim at the bot, beyond this cosine (CINSBotTacticalMonitor::Update); the range (default of ins_bot_max_grenade_range); the margin around a teammate (CINSNextBotManager::UpdateGrenadeTargets); seconds between two throws of a bot (CINSBotThrowGrenade::OnStart)."
     },
     {
+      "name": "stock_bot.toss",
+      "expected": {
+        "directions": 12,
+        "rise": 12.0,
+        "speed": 1000.0,
+        "gravity": 680.0,
+        "near": 45.0,
+        "cover_looks": 0.5
+      },
+      "source": "server_library",
+      "key": "CINSBotThrowGrenade::CanIThrowGrenade",
+      "note": "How a stock bot looks for a way to throw at a named place (0x725830): the directions round its middle and the units above it; the speed and the gravity (0.85 of sv_gravity 800) of the two arcs (CINSBotThrowGrenade::AimForGrenadeToss, 0x7252e0); how near to the point the first thing on the arc must be, players included, by the mask 0x42006089 (CINSBotThrowGrenade::TraceTrajectory, 0x724e50); the seconds between two looks of a bot that crouches in its attack from cover (CINSBotAttackFromCover::Update, 0x6f9720)."
+    },
+    {
       "name": "stock_bot.low_posture",
       "expected": {
         "crouch_above_arousal": 5,

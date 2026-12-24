@@ -61,6 +61,7 @@ def _tables_holding(area: int) -> StockTables:
         reach=jnp.asarray([area], jnp.int32),
         ids=jnp.asarray([area], jnp.int32),
         centers=jnp.zeros((1, 3), jnp.float32),
+        floors=jnp.zeros((1, 8), jnp.float32),
         cover=jnp.full((1, 1), -1, jnp.int32),
         retreat=jnp.full((1, 1), -1, jnp.int32),
         sees=jnp.full((1, 1), 0x80, jnp.uint8),

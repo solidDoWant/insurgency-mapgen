@@ -785,6 +785,8 @@ class StockFacts(NamedTuple):
     killed_by: Any = None
     # A: the nav's light at the very place where each agent is (`mapgen.sim.silhouettes.light_at`); None: `agent_light`.
     agent_shade: Any = None
+    # What stops a thing that flies (`mapgen.sim.sightfield.solid_grid_of`); None on a map without walls.
+    walls: Any = None
 
 
 class TeamObservations(NamedTuple):
@@ -882,6 +884,9 @@ class TeamOrders(NamedTuple):
     reload: Any = None
     throw_kind: Any = None
     throw_area: Any = None
+    # P x 4: the point that a throw or a launcher round goes at, and the seconds a grenade flies there, NaN for the
+    # middle of `throw_area` with the flight of the landing table. Only a stock-bot policy sets it.
+    throw_at: Any = None
     aim_group: Any = None
     # P x 2: how many degrees (yaw, pitch) the aim is off, where the policy decides that (a stock bot's); `None` leaves
     # it to the motor's own draw.

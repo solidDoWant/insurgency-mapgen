@@ -141,6 +141,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxPolicies._perceive_fire muffled": "sound",
     "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": "view",
     "sim/jaxbatch.py JaxPolicies._shine _vis": "view",
+    "sim/jaxbatch.py JaxPolicies._stock_facts _solid_grid": HANDS_ON,
     "sim/jaxbatch.py JaxPolicies._view_walled _sight_grid": "view",
     "sim/jaxdrops.py finds_own hand_reaches": "thing",
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
@@ -163,6 +164,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxplay.py ray_map with_ray_visibility": HANDS_ON,
     "sim/jumplinks.py _try_line link_passable": "walk",
     "sim/jaxstock.py _spot_covers solid_at": "thing",
+    "sim/jaxstock.py toss solid_at": "thing",
     "sim/jaxstock.py _spot_covers view_grid_of": HANDS_ON,
     "sim/launcher_flight.py _open_share solid_at": "thing",
     "sim/breakage.py _blasted blast_lines": "blast",
@@ -438,6 +440,16 @@ def _rocket(barrier: str) -> bool:
     return float(point[0]) > RIGHT
 
 
+def _toss(barrier: str) -> bool:
+    """Whether a stock bot finds an arc to a place behind the barrier, which is higher than its steepest arc."""
+    triangles = mesh_triangles(_mesh(barrier, 900.0))
+    field = build_field(triangles, np.array([-250.0, -250.0, 450.0, 450.0]), (-40.0, 1000.0))
+    eye, _ = _points(60.0)
+    place = jnp.array([RIGHT, 50.0, 0.0])
+    nobody = jnp.zeros(1, bool), jnp.zeros((1, 3)), jnp.zeros(1)
+    return bool(jaxstock.toss(sightfield.solid_grid_of(field), eye, place, 0.0, *nobody)[0])
+
+
 def _blast_table(barrier: str) -> bool:
     shut = explosives._shut_by_glass(_sim(barrier), _mesh(barrier), 600.0)
     return bool(np.unpackbits(explosives.blast_exposure(_sim(barrier), 600.0, shut), axis=1)[0, 1])
@@ -564,6 +576,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/explosives.py blast_exposure ray_visibility": _blast_table,
     "sim/jaxexplosives.py JaxExplosives._shift blast_lines": _carried,
     "sim/jaxstock.py _spot_covers solid_at": _spot_cover,
+    "sim/jaxstock.py toss solid_at": _toss,
     "sim/launcher_flight.py _open_share solid_at": _rocket,
     "sim/flashlines.py flash_shares.open_lines blast_lines": _flash,
     "walls_on_line": _fixed_glass(_round),
