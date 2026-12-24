@@ -1,0 +1,9 @@
+[
+  {"name": "prone_down", "script": "Player.ProneTo", "state": "prone", "change": "rise", "level_db": 75, "volume": 0.15},
+  {"name": "prone_up", "script": "Player.ProneFrom", "state": "prone", "change": "fall", "level_db": 75, "volume": 0.1},
+  {"name": "sights_up", "script": "Universal.BeginADS", "state": "sights", "change": "rise", "level_db": 75, "volume": 0.1},
+  {"name": "sights_down", "script": "Universal.EndADS", "state": "sights", "change": "fall", "level_db": 75, "volume": 0.1},
+  {"name": "lean_in", "script": "Universal.LeanIn", "state": "lean", "change": "rise", "level_db": 75, "volume": 0.15},
+  {"name": "lean_out", "script": "Universal.LeanOut", "state": "lean", "change": "fall", "level_db": 75, "volume": 0.15},
+  {"name": "slide", "script": "Player.Slide", "state": "slid_at", "change": "new", "level_db": 75, "volume": 0.2}
+]

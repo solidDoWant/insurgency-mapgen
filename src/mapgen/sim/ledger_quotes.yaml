@@ -12,6 +12,7 @@ tests/sim/test_bullet_hits.py::test_a_round_at_the_leg_of_a_prone_target_seen_fr
 tests/sim/test_charge_measured.py::test_a_blast_sets_a_charge_off_after_the_measured_time_and_a_teammates_does_not: "measured: 0.70 to 0.75 s after the blast of an enemy or the owner, two tries each; nothing after a teammate's, two tries"
 tests/sim/test_charge_measured.py::test_a_charge_lies_for_six_seconds_without_a_press_and_then_takes_one: "measured: nothing for 6 s without a press, and a press then works"
 tests/sim/test_scripted_view.py::test_a_scripted_bot_turns_its_head_for_the_times_and_the_distance_of_the_server_library: "static read of `CINSNextBot::UpdateLookingAroundForEnemies` and `CINSBotTacticalMonitor`: how long and how far a bot turns its head"
+tests/sim/test_sound_events.py::test_each_change_of_state_is_heard_as_far_as_its_sound_script_says: "the sound scripts of the game: 75 dB and a volume of 0.15 for lying down, 0.1 for raising the sights (273 and 188 units by the client's gain rule)"
 tests/sim/test_trigger_and_hits.py::test_a_blind_shot_is_heard_and_ends_at_the_first_wall: "static read of `CINSWeaponBallistic::PrimaryAttack`: a shot needs no enemy in sight"
 tests/sim/test_trigger_and_hits.py::test_a_round_through_two_weak_enemies_is_two_kills_for_its_shooter: "static read of `CINSRules::GetDeathScorer`: the attacker of the last damage gets the kill"
 tests/sim/test_charge_measured.py::test_a_charge_takes_the_measured_health_in_the_open_and_behind_a_wall: "measured: 70 free hits and two walls, the health lost stated in the test"
