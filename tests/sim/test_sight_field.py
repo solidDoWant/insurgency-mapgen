@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import sightfield
 from mapgen.sim.hullfield import HullField, blast_lines, build_field, mesh_triangles
 from mapgen.sim.sight import pair_sight
-from mapgen.sim.sightfield import CELL, SightFieldError, grid_of, line_clear, lines_clear
+from mapgen.sim.sightfield import CELL, VIEW_CELL, SightFieldError, grid_of, line_clear, lines_clear
 from tests.sim.test_field_walls import _grid, _walks_across, _with
 from tests.sim.test_hullfield import BOX
 
@@ -237,3 +238,16 @@ def test_a_field_built_for_a_mover_alone_is_refused() -> None:
     with pytest.raises(SightFieldError):
         grid_of(HullField(np.zeros(2, np.float32), empty, empty))
     assert CELL == 8.0
+
+
+def test_the_strips_the_solid_is_built_in_leave_no_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slope, a roof turned against the grid and a thin plate, all across the borders of the strips."""
+    slope = [[[-90.0, -60.0, 40.0], [90.0, -60.0, 60.0], [90.0, 60.0, 90.0], [-90.0, 60.0, 50.0]]]
+    plate = _mesh((-1.5, -150.0, 0.0, 1.5, 150.0, 200.0))
+    for mesh in (_mesh((-70.0, -50.0, 0.0, 70.0, 50.0, 8.0), quads=slope), _joined(_prism(90.0), _placed(plate, 70.0))):
+        built = []
+        for strip in (256, 5):
+            monkeypatch.setattr(sightfield, "_STRIP", strip)
+            built.append(sightfield.build_sight_field(mesh_triangles(mesh), BOX, SPAN, VIEW_CELL).solid)
+        assert built[0].any()
+        np.testing.assert_array_equal(built[0], built[1])

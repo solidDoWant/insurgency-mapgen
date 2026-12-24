@@ -55,6 +55,9 @@ VIEW_CELL: Final = 4.0
 # samples in cells of 4 units open no more of the clear lines (7.3% shut instead of 7.1% on siege_coop).
 SAMPLE_STEP: Final = CELL
 _WORD: Final = 32
+# The columns along x whose hits are held at once, and how many more are looked at on each side of them.
+_STRIP: Final = 256
+_BESIDE: Final = 4
 
 
 # How far a corner of a solid may stand out of the plane of one of its sides, units: the corners are rounded.
@@ -151,6 +154,47 @@ def _marked_triangles(
     return MeshTriangles(tri, low, high, np.zeros(len(tri), np.bool_), mesh=None, clip=False)
 
 
+def _runs_in(
+    view: MeshTriangles,
+    box: npt.NDArray[np.float64],
+    ends: tuple[float, float],
+    cell: float,
+    strip: tuple[int, int],
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.int64]]]:
+    """The boxes that the faces `view` fill in the columns `strip` (first x, end x) of the grid over `box`: the flat
+    index of each column in the strip, its first and its last box. A face reaches into columns beside it, so the hits
+    are looked for in some more columns than these."""
+    corner, nx, ny = hullfield._grid(box, cell)
+    begin, end = max(strip[0] - _BESIDE, 0), min(strip[1] + _BESIDE, nx)
+    part = box.copy()
+    # The middle of the first column is half a unit below a whole one (`hullfield._grid`).
+    if begin > 0:
+        part[0] = corner[0] + 0.5 + begin * cell
+    if end < nx:
+        part[2] = corner[0] + (end - 1) * cell
+    bottom = ends[0]
+    hits = hullfield.field_hits(view, part, ends, cell)
+    assert (hits.nx, hits.ny) == (end - begin, ny)
+    rays, high, low = hullfield.solid_stretches(hits, bottom)
+    first = np.ceil((low - bottom) / RISE - 0.5).astype(np.int64)
+    last = np.ceil((high - bottom) / RISE - 0.5).astype(np.int64) - 1
+    thin = last < first
+    middle = np.floor(((low + high) / 2 - bottom) / RISE).astype(np.int64)
+    first, last = np.where(thin, middle, first), np.where(thin, middle, last)
+    sheets = hullfield.sheet_columns(view, part, cell)
+    found = (
+        (rays, first, last),
+        (
+            sheets.rays,
+            np.floor((sheets.low - bottom) / RISE).astype(np.int64),
+            np.floor((sheets.high - bottom) / RISE).astype(np.int64),
+        ),
+    )
+    skip = (strip[0] - begin) * ny
+    inside = [(ray >= skip) & (ray < skip + (strip[1] - strip[0]) * ny) for ray, _, _ in found]
+    return [(ray[at] - skip, a[at], b[at]) for (ray, a, b), at in zip(found, inside, strict=True)]
+
+
 def _solid_boxes(
     view: MeshTriangles,
     plates: list[_Plate],
@@ -163,25 +207,20 @@ def _solid_boxes(
     words = math.ceil(boxes / _WORD)
     bottom = float(z_span[0])
     ends = (bottom, bottom + words * _WORD * RISE)
-    hits = hullfield.field_hits(view, box, ends, cell)
-    rays, high, low = hullfield.solid_stretches(hits, bottom)
-    first = np.ceil((low - bottom) / RISE - 0.5).astype(np.int64)
-    last = np.ceil((high - bottom) / RISE - 0.5).astype(np.int64) - 1
-    thin = last < first
-    middle = np.floor(((low + high) / 2 - bottom) / RISE).astype(np.int64)
-    first, last = np.where(thin, middle, first), np.where(thin, middle, last)
-    sheets = hullfield.sheet_columns(view, box, cell)
-    rays = np.concatenate([rays, sheets.rays])
-    first = np.concatenate([first, np.floor((sheets.low - bottom) / RISE).astype(np.int64)])
-    last = np.concatenate([last, np.floor((sheets.high - bottom) / RISE).astype(np.int64)])
-    origin = np.array([*hits.origin, bottom, cell], np.float32)
-    shape = (hits.nx, hits.ny, words)
-    runs = [run for plate in plates if (run := _columns(shape, origin, plate)) is not None]
-    if runs:
-        rays, first, last = (
-            np.concatenate([old, *new]) for old, new in zip((rays, first, last), zip(*runs, strict=True), strict=True)
-        )
-    solid = _filled(rays, first, last, hits.nx * hits.ny, words).reshape(shape)
+    corner, nx, ny = hullfield._grid(box, cell)
+    origin = np.array([*corner, bottom, cell], np.float32)
+    shape = (nx, ny, words)
+    plated = [run for plate in plates if (run := _columns(shape, origin, plate)) is not None]
+    solid = np.zeros(shape, np.uint32)
+    # In strips along x, as the hits of a whole map at once take gigabytes.
+    for start in range(0, nx, _STRIP):
+        stop = min(start + _STRIP, nx)
+        runs = _runs_in(view, box, ends, cell, (start, stop))
+        for ray, low, high in plated:
+            own = (ray >= start * ny) & (ray < stop * ny)
+            runs.append((ray[own] - start * ny, low[own], high[own]))
+        rays, first, last = (np.concatenate(part) for part in zip(*runs, strict=True))
+        solid[start:stop] = _filled(rays, first, last, (stop - start) * ny, words).reshape(-1, ny, words)
     for plate in plates:
         if plate.width < cell:
             _fill_plate(solid, origin, plate)
