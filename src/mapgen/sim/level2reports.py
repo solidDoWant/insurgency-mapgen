@@ -18,11 +18,13 @@ rounds start, by the number of the event, tick or decision."""
 
 from __future__ import annotations
 
+import functools
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -61,6 +63,8 @@ _REPORT_STREAM: Final = 4
 _KIT_STREAM: Final = 6
 _EVENT_STREAM: Final = 7
 _SOUND_STREAM: Final = 9
+# Apart from the keys that the rounds of the same seed play with.
+_LOSS_STREAM: Final = 0x1055
 # The sighting events of a round and side that have a draw of their own; the ones after them use the same draws again.
 EVENT_DRAWS: Final = 2048
 _NEVER: Final = -1
@@ -173,29 +177,27 @@ def loss_draws(
     decisions = next_power_of_two(round(ticks * TICK) + 2)
     for side, (team, players) in enumerate(who.teams):
         bots, sends = len(players), next_power_of_two(ticks + 2)
-        lost = {
-            "event": np.zeros((rounds, EVENT_DRAWS), bool),
-            "kit": np.zeros((rounds, sends, bots), bool),
-            "report": np.zeros((rounds, decisions, bots), bool),
-            "sound": np.zeros((rounds, decisions, SOUND_SLOTS), bool),
-        }
-        if drop > 0.0:
-            for r in range(rounds):
-                each = [_draw([seed, _EVENT_STREAM, side, r, i], ()) for i in range(EVENT_DRAWS)]
-                lost["event"][r] = np.asarray(each) < drop
-            for i in range(sends):
-                lost["kit"][:, i] = _draw([seed, _KIT_STREAM, side + 1, i + 1], (rounds, bots)) < drop
-            for i in range(decisions):
-                lost["report"][:, i] = _draw([seed, _REPORT_STREAM, i, *([1] * side)], (rounds, bots)) < drop
-                lost["sound"][:, i] = _draw([seed, i, side, _SOUND_STREAM], (rounds, SOUND_SLOTS)) < drop
+        lost = _lost(seed, side, drop, (rounds, sends, decisions, bots))
         state |= {f"draw2.{team}.{name}": value for name, value in lost.items()}
         state[f"side.{team}.delay"] = np.full(rounds, ticks_back(delay), np.int32)
         state[f"side.{team}.memory"] = np.full(rounds, math.floor((memory + 1e-6) / TICK), np.int32)
     return state
 
 
-def _draw(entropy: Sequence[int], shape: tuple[int, ...]) -> Any:
-    return np.random.default_rng(np.random.SeedSequence(entropy)).random(shape)
+@functools.partial(jax.jit, static_argnames=("size",))
+def _lost(seed: Any, side: Any, drop: Any, size: tuple[int, int, int, int]) -> State:
+    """Which reports of a side are lost, drawn on the device; `size`: rounds, sends of a kit, decisions, bots."""
+    rounds, sends, decisions, bots = size
+    base = jax.random.fold_in(jax.random.fold_in(jax.random.key(seed), _LOSS_STREAM), side)
+    shapes = {
+        "event": (_EVENT_STREAM, (rounds, EVENT_DRAWS)),
+        "kit": (_KIT_STREAM, (rounds, sends, bots)),
+        "report": (_REPORT_STREAM, (rounds, decisions, bots)),
+        "sound": (_SOUND_STREAM, (rounds, decisions, SOUND_SLOTS)),
+    }
+    return {
+        n: jax.random.uniform(jax.random.fold_in(base, stream), shape) < drop for n, (stream, shape) in shapes.items()
+    }
 
 
 def recorded(  # noqa: PLR0917 - one tick of the rounds

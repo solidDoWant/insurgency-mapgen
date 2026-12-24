@@ -526,6 +526,11 @@ def _kit_sides(
     return tuple(found), data, policies
 
 
+# The shapes of what a commander keeps, by the program and the shapes it reads: working them out traces the network.
+_ROW_SHAPES: dict[Any, State] = {}
+_MOST_ROW_SHAPES: Final = 256
+
+
 def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entries: State, core: State) -> State:
     """Room for what the commanders keep of their decisions: the entries ``commander.row.TEAM.*``."""
     batch = env.batch
@@ -550,7 +555,13 @@ def _rows_of(env: Level2Env, leading: Leading, inputs: Mapping[str, Any], entrie
             obs, _ = leading.observed(inputs, at, mine, core, jnp.int32(0))
             return decide(inputs["sides"][at], obs, mine["commander.round"][None], mine["commander.calls"])[1]
 
-        found = jax.eval_shape(kept, shapes, one(core))
+        read = (shapes, one(core), inputs)
+        key = leading, at, str(jax.tree.structure(read)), tuple((x.shape, str(x.dtype)) for x in jax.tree.leaves(read))
+        found = _ROW_SHAPES.get(key)
+        if found is None:
+            if len(_ROW_SHAPES) >= _MOST_ROW_SHAPES:
+                _ROW_SHAPES.clear()
+            found = _ROW_SHAPES[key] = jax.eval_shape(kept, shapes, one(core))
         for name, value in found.items():
             room[f"commander.row.{side.team}.{name}"] = jnp.zeros(
                 (env.config.rounds, seconds, *value.shape[1:]), value.dtype

@@ -434,6 +434,7 @@
   "tests/sim/test_level2_network_inputs.py": 53.32,
   "tests/sim/test_level2_round_rules.py": 117.66,
   "tests/sim/test_level2_scripted_round_trip.py": 18.83,
+  "tests/sim/test_level2_setup.py": 141.8,
   "tests/sim/test_level2_sides.py": 97.91,
   "tests/sim/test_level2_sightings.py": 41.66,
   "tests/sim/test_level2_skill.py": 8.72,

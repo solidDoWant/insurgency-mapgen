@@ -17,6 +17,7 @@ the players stand at the middle of an area each. Whoever finds no place gets one
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, NamedTuple
@@ -70,9 +71,17 @@ def _spread(area: SimArea) -> list[Place]:
     return [Place(area.id, (x + i * SPREAD, y + j * SPREAD, z)) for i, j in steps]
 
 
+# The area under each point that was asked for, for as long as the map is in use: the same few hundred spawn points are
+# asked for by every environment on it, and each answer looks at all of its areas.
+_UNDER: weakref.WeakKeyDictionary[SimMap, dict[Vec3, int]] = weakref.WeakKeyDictionary()
+
+
 def at_points(sim: SimMap, points: Sequence[Vec3], yaws: Sequence[float] | None = None) -> list[Place]:
     faced = [math.nan] * len(points) if yaws is None else yaws
-    return [Place(*place) for place in zip(areas_of(sim.areas, points), points, faced, strict=True)]
+    under = _UNDER.setdefault(sim, {})
+    if new := [p for p in dict.fromkeys(points) if p not in under]:
+        under |= zip(new, areas_of(sim.areas, new), strict=True)
+    return [Place(under[p], p, yaw) for p, yaw in zip(points, faced, strict=True)]
 
 
 def zone_places(sim: SimMap, zone: SimZone | None, players: int) -> tuple[Place, ...]:

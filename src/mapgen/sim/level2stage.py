@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import gc
 import json
 import math
 import multiprocessing
@@ -54,6 +55,7 @@ from mapgen.sim.countedareas import lost_starts
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
+from mapgen.sim.jaxbatch import forget_stacked_inputs
 from mapgen.sim.jaxscripted import AttackTables, DefendTables, defend_tables
 from mapgen.sim.kit_items import Shop
 from mapgen.sim.kit_table import KIT_ROWS
@@ -453,6 +455,8 @@ def lower_levels(config: TrainConfig) -> LowerLevels | None:
     return None if lower == LowerLevels() else lower
 
 
+# The sets of drawn kits that the training rollouts share, about 1,000 kits each (`Level2Config.kit_sets`).
+KIT_SETS: Final = 16
 # The most kit decisions, as a share, that may find no training row (`level2kits.POOL_ROWS`).
 KIT_DROPPED_MOST: Final = 0.001
 PROGRESS_SECONDS = 30.0
@@ -734,6 +738,7 @@ class Level2Environment:
         self._epochs = jax.jit(self._epochs_fn)
         self._exam_p99 = 0.0
         self._pool: Any = None
+        self._settled = False  # whether `_let_go` has run
 
     # -- maps
 
@@ -912,6 +917,7 @@ class Level2Environment:
             opponent_commanded=not alone,
             stock_defenders=kind == "stock",
             stock_settings="drawn",
+            kit_sets=KIT_SETS,
         )
         require_walls(sim)
         env = Level2Env(sim, config, seed)
@@ -994,10 +1000,23 @@ class Level2Environment:
             progress(len(out))
         return out
 
+    def _let_go(self) -> None:
+        """Free the environments of the rollouts that ended, with their arrays on the device. An environment and its
+        hooks refer to each other, so only the collector frees them, and beside the millions of objects of the maps it
+        would run every few hundred steps. What is there after the first step stays, and is not looked at again."""
+        forget_stacked_inputs()
+        if not self._settled:
+            gc.unfreeze()  # what an earlier stage left there
+        gc.collect()
+        if not self._settled:
+            gc.freeze()
+            self._settled = True
+
     def step(self, state: _State, step: int) -> _State:
         fraction = state.step / max(LEVEL2[self.index].step_cap, 1)
         spirit = _spirit(self.index, fraction)
         results = self._rollouts(state, step, spirit)
+        self._let_go()
         flat = [f for f, _ in results if f is not None]
         returns = [r for f, r in results if f is not None]
         if not flat:

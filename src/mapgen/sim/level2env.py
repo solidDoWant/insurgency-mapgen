@@ -86,7 +86,7 @@ from mapgen.sim.jaxbatch import (
     device_tree,
     peek,
 )
-from mapgen.sim.jaxbullets import once
+from mapgen.sim.jaxbullets import once, share
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKitChange, JaxKits
 from mapgen.sim.jaxlayered import (
@@ -458,6 +458,9 @@ class Level2Config:
     # inputs, so tables of one size for every seed let all environments of a kind share their steps. No bot plays a
     # row that only fills a table.
     kit_rows: tuple[int, int] = (1, 1)
+    # How many sets of drawn kits the environments of a process share: the kits, budgets and classes of a round
+    # come from the seed modulo this, all else from the seed. 0: every seed draws its own. The host draws a set once.
+    kit_sets: int = 0
 
     @property
     def learned_below(self) -> bool:
@@ -1145,6 +1148,22 @@ def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
     return found
 
 
+@functools.lru_cache(maxsize=64)
+def _kit_set(  # noqa: PLR0917
+    seed: int,
+    rounds: int,
+    sides: tuple[int, ...],
+    budget: int | None,
+    stock_sides: tuple[int, ...],
+    least: tuple[int, int],
+) -> KitTable:
+    """`kit_table.plan`, kept with what is worked out from its rows, for `Level2Config.kit_sets`."""
+    kits = kit_table.plan(Pool.live(), seed, rounds, sides, budget=budget, stock_sides=stock_sides, least=least)
+    for rows in (kits.names, kits.guns, kits.bullets):
+        share(rows)
+    return kits
+
+
 def _map_explosives(shared: _MapTables) -> ExplosiveTables:
     """The explosive tables of a whole map. Bots throw at the areas a utility order can name (`AttackTables.zone`):
     a table of every pair of areas would take gigabytes."""
@@ -1577,14 +1596,20 @@ class Level2Env:
         # The kits of every life, dealt by the seed alone, so two exams of one seed play the same ones.
         self.kits: KitTable | None = None
         if config.drawn_kits:
-            self.kits = kit_table.plan(
-                Pool.live(),
-                seed,
-                config.rounds,
-                [int(a.team == self.defend_team) for a in agents],
-                budget=config.kit_budget,
-                stock_sides=(1,) if config.stock_defenders else (),
-                least=config.kit_rows,
+            sides = tuple(int(a.team == self.defend_team) for a in agents)
+            stock = (1,) if config.stock_defenders else ()
+            self.kits = (
+                _kit_set(seed % config.kit_sets, config.rounds, sides, config.kit_budget, stock, config.kit_rows)
+                if config.kit_sets
+                else kit_table.plan(
+                    Pool.live(),
+                    seed,
+                    config.rounds,
+                    sides,
+                    budget=config.kit_budget,
+                    stock_sides=stock,
+                    least=config.kit_rows,
+                )
             )
         # What the commander chooses kits from; None in a stage where all kits are drawn.
         self.shop: Shop | None = None

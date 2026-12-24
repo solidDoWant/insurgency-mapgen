@@ -412,6 +412,13 @@ def _shared_step(key: Hashable) -> _SharedStep:
         return step
 
 
+def forget_stacked_inputs() -> None:
+    """Forget the stacked device inputs of the groups that were played, when their batches are done: what is kept holds
+    every table of the last `_STACKED_INPUTS_SIZE` groups on the device."""
+    with _cache_lock:
+        _stacked_inputs.clear()
+
+
 def keep_steps(count: int) -> None:
     """Keep up to `count` jitted steps (at least one) instead of `STEP_ROOM`. A run that builds batches of more kinds
     in turn than there is room for traces the steps of each new batch again. Every kept step costs memory."""
@@ -6873,6 +6880,7 @@ __all__ = [
     "JaxTeam",
     "agent_squared_distances",
     "clear_loop_cache",
+    "forget_stacked_inputs",
     "loop_traces",
     "next_power_of_two",
     "peek",
