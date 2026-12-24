@@ -94,7 +94,7 @@ def test_the_left_out_links_are_kept_beside_the_map_and_read_back(
     with_hull_links(source.sim, source.mesh, again)
     assert hull_links_path(again, "yard_coop").read_bytes() == kept
 
-    def refuse(*_: object) -> frozenset[tuple[int, int]]:
+    def refuse(*_: object, **__: object) -> frozenset[tuple[int, int]]:
         raise AssertionError("the kept links were built again")
 
     with monkeypatch.context() as patch:
@@ -636,7 +636,7 @@ def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_ca
     assert hull_links_path(tmp_path, "yard_coop").is_file()
     assert not hull_links_path(tmp_path, "court_coop").exists()
 
-    def refuse(*_: object) -> frozenset[tuple[int, int]]:
+    def refuse(*_: object, **__: object) -> frozenset[tuple[int, int]]:
         raise AssertionError("a finished map was built again")
 
     monkeypatch.setattr(hullroutes, "blocked_links", refuse)

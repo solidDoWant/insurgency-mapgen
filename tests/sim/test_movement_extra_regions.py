@@ -62,7 +62,14 @@ def _line(name: str, ladder: bool, *, one_way: bool = False, rise: float = 40.0,
 
 
 def _fake_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    def shared(folder: Path, names: Collection[str] = STOCK_MAPS, *, exported: bool = False) -> dict[str, Any]:
+    def shared(
+        folder: Path,
+        names: Collection[str] = STOCK_MAPS,
+        *,
+        exported: bool = False,
+        jumps: bool = False,
+        plants: bool = True,
+    ) -> dict[str, Any]:
         # Only the extra folder's map has a ladder, so a ladder region can only come from it.
         return {n: RegionSource(_line(n, ladder=(n == EXTRA)), None) for n in sorted(names)}
 

@@ -219,9 +219,9 @@ def test_a_stage_without_explosives_builds_no_tables(monkeypatch: pytest.MonkeyP
     built: list[SimMap] = []
     real = explosives.build_tables
 
-    def counting(sim: SimMap, mesh: CollisionMesh) -> explosives.ExplosiveTables:
+    def counting(sim: SimMap, mesh: CollisionMesh, targets: Any = None) -> explosives.ExplosiveTables:
         built.append(sim)
-        return real(sim, mesh)
+        return real(sim, mesh, targets)
 
     monkeypatch.setattr(level1run, "build_tables", counting)
     regions = [(_sim(), _source())]

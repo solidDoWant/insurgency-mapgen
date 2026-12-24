@@ -210,7 +210,8 @@ def test_the_command_keeps_the_links_that_a_run_reads_and_builds_them_once(
 ) -> None:
     sim, mesh = walked(), lanes()[1]
     source = regions.RegionSource(sim, mesh)
-    monkeypatch.setattr(regions, "load_exported_sources", lambda _, names: dict.fromkeys(names, source))
+    jumped()  # built before the build of the links is forbidden below, also when this case runs alone
+    monkeypatch.setattr(regions, "load_exported_sources", lambda _, names, **__: dict.fromkeys(names, source))
     (tmp_path / f"{sim.map_name}.simmesh.npz").touch()
     first = jumplinks.build_jump_links(tmp_path, sim.map_name)
     assert f"now in {tmp_path}" in first
