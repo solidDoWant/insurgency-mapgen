@@ -240,25 +240,40 @@ class ItemValues(NamedTuple):
     throw_speed: Any  # by a standing and by a prone thrower: 2 x the items
 
 
+def _releases(kind: str) -> tuple[float, float]:
+    """An attacker's seconds from the press to the release of a throw of `kind`, overhand and underhand."""
+    return {"fire": (MOLOTOV_RELEASE,) * 2, "c4": (CHARGE_RELEASE,) * 2}.get(kind, RELEASE)
+
+
 def pull_savings(kinds: Sequence[str], cookable: Sequence[bool]) -> np.ndarray[Any, Any]:
     """The ticks that the bot team saves on the pin pull of each row of the value tables (`JaxExplosives._profile`: the
-    kinds, then one unused row, then `thrown.thrown_names`): overhand, underhand, and up to the event of the pull that
-    starts the fuse. A pull takes its length over `BOT_PRIME_RATE`, in whole ticks. A kind has the pulls of its usual
-    item, and so has an item with no view model; 0 where there are none (a charge, a launcher)."""
+    kinds, then one unused row, then `thrown.thrown_names`): on the press to release overhand and underhand, and on the
+    press to the start of a fuse that the pin starts. The engine plays a pull in its length over `BOT_PRIME_RATE`, in
+    whole engine ticks, and the rest of the throw as for anyone, so the seconds saved are taken off an attacker's
+    time. A kind has the pulls of its usual item, and so has an item with no view model; 0 where there are none (a
+    charge, a launcher)."""
     pulls, usual = weapon_timings.load_throws(), usual_items()
 
-    def saved(seconds: float | None) -> int:
+    def saved(seconds: float | None) -> float:
         if seconds is None:
-            return 0
-        length = math.ceil(seconds / TICK - 1e-6)
-        return length - math.ceil(length / BOT_PRIME_RATE)
+            return 0.0
+        length = math.ceil(seconds / weapon_timings.TICK - 1e-6)
+        return (length - math.ceil(length / BOT_PRIME_RATE)) * weapon_timings.TICK
+
+    def fewer(attacker: float, seconds: float) -> int:
+        return ticks(attacker) - ticks(attacker - seconds)
 
     def of(name: str | None, kind: str) -> tuple[int, int, int]:
         row = pulls.get(name or "") or pulls.get(usual.get(kind, ""))
         if row is None:
             return 0, 0, 0
         cooks = kind in kinds and bool(cookable[list(kinds).index(kind)])
-        return saved(row["bake" if cooks else "high"]), saved(row["low"]), saved(row["pin"])
+        over, under = _releases(kind)
+        return (
+            fewer(over, saved(row["bake" if cooks else "high"])),
+            fewer(under, saved(row["low"])),
+            fewer(FUSE_START[0], saved(row["pin"])),
+        )
 
     rows = [of(None, kind) for kind in kinds] + [(0, 0, 0)]
     return np.asarray(rows + [of(name, str(kind_of(name))) for name in thrown_names()], np.int32)
@@ -1190,13 +1205,7 @@ class JaxExplosives(ExplosiveSettings):
         self._friendly = jnp.asarray(self.friendly_factors, f)
         zone, self._spawn_side = spawn_zone_table(batch)
         self._spawn_zone = zone & self.spawn_areas
-        self._release = jnp.asarray(
-            [
-                [ticks(s) for s in {"fire": (MOLOTOV_RELEASE,) * 2, "c4": (CHARGE_RELEASE,) * 2}.get(k, RELEASE)]
-                for k in self.kinds
-            ],
-            jnp.int32,
-        )
+        self._release = jnp.asarray([[ticks(s) for s in _releases(k)] for k in self.kinds], jnp.int32)
         self._fuse_start = jnp.asarray([ticks(s) for s in FUSE_START], jnp.int32)
         # The bot team pulls a pin faster (`pull_savings`). A stock bot then holds its button longer than the pull.
         bots = bot_team(batch.team, batch.sim_map.attacking_team)
@@ -1204,9 +1213,7 @@ class JaxExplosives(ExplosiveSettings):
         stock[: len(self.uncooked)] = self.uncooked
         self._bot = jnp.asarray(bots)
         self._saved = jnp.asarray(pull_savings(self.kinds, self.cookable), jnp.int32)
-        self._pressed = jnp.asarray(
-            np.where(stock & bots, ticks(STOCK_PRESS_SECONDS) + ticks(COOK_RELEASE), 0), jnp.int32
-        )
+        self._pressed = jnp.asarray(np.where(stock & bots, ticks(STOCK_PRESS_SECONDS + COOK_RELEASE), 0), jnp.int32)
         self._from_pin = jnp.asarray(self.fuse_from_pin)
         self._cookable = jnp.asarray(self.cookable)
         if self.features.fuse_timing:
