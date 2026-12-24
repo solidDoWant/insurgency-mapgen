@@ -63,10 +63,18 @@ def test_the_input_of_the_last_level_1_stage_is_that_of_every_level_2_stage() ->
     assert len(widths) == 1, widths
 
 
+def _start(env: Level1Env) -> None:
+    """Half a second of the scripted bots, who shoot, in which nobody dies."""
+    health = np.array(env.batch.state["health"])
+    env.batch.state["health"] = np.full_like(health, 1e6)
+    env.play(None, seconds=0.5)
+    env.batch.state["health"] = health
+
+
 def _seen_env() -> tuple[Level1Env, np.ndarray[Any, Any]]:
     # Without low light: in the dark a bot can miss the charge.
     env = Level1Env(_region_map(), _config(1, low_light=None, **SWITCHES), 3, explosive_tables=_tables())
-    env.play(None, seconds=0.5)
+    _start(env)
     at = np.asarray(peek(env.batch.state, "positions"))[0, int(env._players[0])]
     # The others stand behind the learner: a body on the line to the charge would hide it.
     area = int(peek(env.batch.state, "area_index")[0, int(env._players[0])])
@@ -142,7 +150,7 @@ def test_the_scripted_bot_is_out_of_the_blast_when_the_charge_goes_off() -> None
     tables = explosives.build_tables(sim, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     config = replace(_config(1, **SWITCHES), episode_seconds=20.0, opponents="goals")
     env = Level1Env(sim, config, 3, explosive_tables=tables)
-    env.play(None, seconds=0.5)
+    _start(env)
     learner, enemy = int(env._players[0]), 2
     start = np.asarray(sim.areas[5].center)
     spot = start + np.asarray([100.0, 0.0, 0.0])
@@ -194,7 +202,7 @@ def _cache_env() -> Level1Env:
 
 def test_the_scripted_bot_takes_back_a_charge_that_cannot_take_the_cache() -> None:
     env = _cache_env()
-    env.play(None, seconds=0.5)
+    _start(env)
     learner = int(env._players[0])
     at = np.asarray(peek(env.batch.state, "positions"))[:, learner]
     area = np.asarray(peek(env.batch.state, "area_index"))[:, learner]
@@ -263,7 +271,7 @@ def _ordered_line(y: int, sim: SimMap | None = None) -> tuple[Level1Env, int]:
     env = Level1Env(sim, config, 3, explosive_tables=tables)
     _carry_charge(env, int(env._players[0]))
     env.set_order(GoalOrder("hold", sim.areas[0].id, utility_kind="c4", utility_area=y))
-    env.play(None, seconds=0.5)
+    _start(env)
     learner = int(env._players[0])
     _stand(env, learner, sim.areas[0].center, 0.0, 0)
     return env, learner
@@ -353,7 +361,7 @@ def test_a_charge_that_destroys_the_cache_of_y_does_the_order_however_far_y_lies
     y = there.id if named else _region_map().areas[0].id
     _carry_charge(env, int(env._players[0]))  # an order that finds no charge in the kit has failed
     env.set_order(GoalOrder("hold", there.id, utility_kind="c4", utility_area=y))
-    env.play(None, seconds=0.5)
+    _start(env)
     learner = int(env._players[0])
     _charge(env, learner, np.asarray(above), len(env.sim_map.areas) - 1)
     _sets_off(env, learner)
