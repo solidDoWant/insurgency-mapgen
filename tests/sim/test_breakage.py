@@ -33,6 +33,7 @@ from mapgen.sim.level0env import _pierce_rows, _wall_ahead
 from mapgen.sim.level0hook import Level0Hook, _walls_of
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.map import SimDoor, SimMap, SimObjective, SimStage, SimZone, Vec3
+from mapgen.sim.movement import SPRINT_SPEED
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
@@ -765,19 +766,21 @@ def test_a_door_of_an_objective_slides_up_after_its_delay_and_its_lip_stays_shut
     assert lifts[round(0.5 / TICK)] == pytest.approx(0.0, abs=30.0 * TICK)
     assert lifts[round(1.5 / TICK)] == pytest.approx(30.0, abs=30.0 * TICK)
     assert lifts[-1] == pytest.approx(88.0, abs=1e-3)
-    whole, empty = _packed(field), _packed(_field())
+    whole = _packed(field)
+    # A move of one tick at a sprint: a longer one could end clear behind a board 2 units thick.
     start = jnp.asarray((WALL - 40.0, ROW, 0.0), jnp.float32)
-    end = jnp.asarray((WALL + 20.0, ROW, 0.0), jnp.float32)
+    step = jnp.asarray((SPRINT_SPEED * TICK, 0.0, 0.0), jnp.float32)
 
     def walked(lift: float) -> float:
-        shut = hullfield.hull_move_substeps((whole[0], None, whole[1], 0), start, end, STAND)
-        gone = jnp.where(door, lift, 0.0)
-        return float(breakage.move(table, 0, gone, whole, start, end, STAND, shut)[0])
+        gone, at = jnp.where(door, lift, 0.0), start
+        for _ in range(4):
+            shut = hullfield.hull_move_substeps((whole[0], None, whole[1], 0), at, at + step, STAND)
+            at = breakage.move(table, 0, gone, whole, at, at + step, STAND, shut)
+        return float(at[0])
 
     assert walked(0.0) < WALL
     assert walked(STAND - 8.0) < WALL
-    free = float(hullfield.hull_move_substeps((empty[0], None, empty[1], 0), start, end, STAND)[0])
-    assert walked(88.0) == pytest.approx(free, abs=1e-3)
+    assert walked(88.0) == pytest.approx(float(start[0] + 4 * step[0]), abs=1e-3)
 
     def seen(lift: float, height: float) -> bool:
         line = [jnp.asarray((WALL + side, ROW, height), jnp.float32) for side in (-48.0, 48.0)]
