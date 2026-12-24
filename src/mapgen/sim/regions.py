@@ -77,6 +77,8 @@ from mapgen.sim.map import (
     visibility_path,
     write_sim_map,
 )
+from mapgen.sim.mapkeys import SUFFIX as KEYS_SUFFIX
+from mapgen.sim.mapkeys import KeyedMap, read_night_lighting, script_night_lighting, with_night_lighting, write_keys
 from mapgen.sim.record import write_npz
 from mapgen.sim.spawnpoints import SUFFIX as SPAWNS_SUFFIX
 from mapgen.sim.spawnpoints import points_of_bsp, with_exported_points, with_points, write_points
@@ -999,6 +1001,7 @@ def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tup
     bsp = _map_file(corpus / name, name, ".bsp")
     refuse_own_counterattack_chance(bsp)
     sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
+    sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
     # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
     return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
 
@@ -1009,6 +1012,7 @@ def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tu
     sim, _ = cached_sim_map(
         bsp, sim_cache_dir(), lambda path: build_sim_map(path, models_root=corpus), models_root=corpus
     )
+    sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
     return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
 
 
@@ -1138,7 +1142,9 @@ def _export_one(
     write_bytes_atomic(stamp_path, dumps(source_stamp(bsp)))
     spawns_path = _map_file(out, name, SPAWNS_SUFFIX)
     write_points(points_of_bsp(bsp), file_sha256(bsp), spawns_path)
-    written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path, spawns_path]
+    keys_path = _map_file(out, name, KEYS_SUFFIX)
+    write_keys(sim, keys_path)
+    written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path, spawns_path, keys_path]
     lap("write map files")
     if hull_links:
         with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
@@ -1372,7 +1378,7 @@ def without_player_clip(mesh: CollisionMesh) -> CollisionMesh:
 
 # A class of its own and not a field of `SimMap`: a change to `mapgen.sim.map` makes every export stale.
 @dataclass(frozen=True, eq=False)
-class ExportedMap(SimMap):
+class ExportedMap(KeyedMap):
     """A map read from an export. It has no BSP and takes its collision mesh from the exported mesh file."""
 
     mesh_path: Path | None = None
@@ -1393,7 +1399,9 @@ def _read_exported_files(map_path: Path, mesh_path: Path) -> tuple[SimMap, Colli
     except SimMapError as error:
         raise RegionError(str(error)) from error
     parts = {f.name: getattr(sim, f.name) for f in fields(sim)}
-    return ExportedMap(**parts, mesh_path=mesh_path.resolve()), read_mesh(mesh_path)
+    night = read_night_lighting(map_path.with_name(map_path.name.removesuffix(MAP_SUFFIX) + KEYS_SUFFIX))
+    exported = ExportedMap(**parts, night_lighting=night, mesh_path=mesh_path.resolve())
+    return exported, read_mesh(mesh_path)
 
 
 def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:

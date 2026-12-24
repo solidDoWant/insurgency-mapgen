@@ -703,16 +703,16 @@ rows:
   - id: bot.notices_light
     rule: "A stock bot notices the spot where an enemy's flashlight or laser falls."
     source: engine
-    value: "Static read of `CINSPlayer::PostThink`. Every 1.5 s, the spot must be in the bot's field of view with a clear line, and the user within 500 units (flashlight) or 300 (laser). Darkness does not matter. The bot looks to the user or walks there. A flashlight user in the bot's view within 200 units sends `OnBlinded`, which no stock behaviour acts on, and ends the test of the later bots. The simulator takes the farthest area ahead that the user's area sees as the spot. It publishes who noticed whom. The stock policy does not act on it yet. Not measured in game."
+    value: "Static read of `CINSPlayer::PostThink`. Every 1.5 s, the spot must be in the bot's field of view with a clear line, and the user within 500 units (flashlight) or 300 (laser). Darkness does not matter. The bot adds the place where the user stands to the places it goes to look at, with priority 5 (`CINSBotTacticalMonitor::OnSeeSomethingSuspicious` calls `AddInvestigation` with it), and the stock policy does (`mapgen.sim.jaxstock._alerted`). A flashlight user in the bot's view within 200 units sends `OnBlinded`, which no stock behaviour acts on, and ends the test of the later bots. The simulator takes the farthest area ahead that the user's area sees as the spot. Not measured in game."
     implemented_at: [mapgen.sim.weaponlights.noticed]
     engine_check: tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range
     parity_case: none
     used_by: [level2]
     owner: "#4506"
   - id: bot.switches_light
-    rule: "Stock bots switch their flashlight and laser on only on a night map."
+    rule: "In checkpoint the game's own bots never switch their flashlight or laser, not on a night map either."
     source: engine
-    value: "Off in the simulator, which is what the game does on the 13 maps of the corpus. Static read of the server library: `CINSNextBotManager::OnMapLoaded` takes the switch from the map script key `nightlighting`, and no map of the corpus sets it to 1 (12 do not have the key, verticality sets it to 0), which the check compares. Every place where a bot turns a light on tests that switch first. On a night map a patrolling bot turns the flashlight on for 3 s when it enters an area with a mean light below 0.35 and does not sprint, for 5 s when it sees an enemy, and for 5 s when it hears an enemy's steps in an area with a mean light below 0.5. It turns the light off when it sprints. The live server has 3 night Checkpoint maps in its rotation, and the simulator has none of them. A map with that key needs this rule."
+    value: "Nothing to play: the simulator's stock bots leave their lights off. Static read of the server library: the code that switches a bot's light on sits in four behaviours for a night map (`CINSBotPatrol`, `CINSBotApproach`, `CINSBotEscort` and the start of the modes conquer, hunt, outpost and survival). `CINSBotActionCheckpoint::Update` starts only `CINSBotEscort` of these, and only for a bot that is not on the bots' team, which checkpoint does not have. No other behaviour presses the key. A plugin of the live servers gives bots a lit flashlight; plugins are off by default. Our own bots switch their lights by their own order (row `sight.flashlight`)."
     implemented_at: []
     engine_check: tests/sim/test_perception_reads.py::test_no_stock_map_turns_night_lighting_on
     parity_case: none

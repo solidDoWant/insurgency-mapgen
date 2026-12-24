@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -18,6 +19,7 @@ from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, JaxExplosives
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.level0hook import Level0Hook
+from mapgen.sim.level1heads import head_masks
 from mapgen.sim.level1pin import Level0Spec
 from mapgen.sim.level2env import GOAL_TAKE, Level2Env, Orders, no_orders, scripted_commander
 from mapgen.sim.level2load import load_lower
@@ -212,6 +214,17 @@ def test_a_learned_level_1_reads_the_cache_of_the_stage_its_round_plays(level1: 
     assert [tuple(z) for z in env.level1._resupply_zones(env.attack_team)] == expected
     resupply = next(hook for hook in env.batch.hooks if isinstance(hook, JaxResupply))
     assert resupply.who == tuple(int(t) == env.attack_team for t in env.batch.team)
+
+
+def test_a_learned_level_1_under_level_2_can_order_its_lights(level1: Level0Spec) -> None:
+    env = _env(LowerLevels(level1=level1))
+    level = env.level1
+    assert level is not None
+    obs = level.observation(env.attack_team)
+    assert obs.own_lights is not None
+    masks = head_masks(obs._replace(own_lights=jnp.ones_like(jnp.asarray(obs.own_lights))))
+    assert np.asarray(masks["siderail"])[..., 1].all()
+    assert np.asarray(masks["night_vision"])[..., 1].all()
 
 
 def test_a_learned_level_1_has_the_kinds_and_the_reaches_of_the_stages_throws(level1: Level0Spec) -> None:
