@@ -53,7 +53,7 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
     state = bots.state
     bots.state = state._replace(named=state.named.at[2].set(3), named_until=state.named_until.at[2].set(QUIET + 20.0))
     kinds, fires, until = [], [], []
-    for step in range(60):
+    for step in range(90):
         orders = bots.call(QUIET + 1.6 + step / 10, **call)
         kinds.append(int(orders.throw_kind[0]))
         fires.append(not bool(jnp.isnan(orders.suppress_at[0, 0])))
