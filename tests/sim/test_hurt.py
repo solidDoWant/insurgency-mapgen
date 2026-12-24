@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,10 @@ import pytest
 
 from mapgen.sim import hurt
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.spawnpoints import HurtVolume, SpawnPointError, read_hurts, with_hurts, write_points
+from mapgen.sim.map import SimMap
+from mapgen.sim.mapkeys import hurts_of, night_lighting, with_hurts, with_night_lighting
+from mapgen.sim.regions import ExportedMap
+from mapgen.sim.spawnpoints import HurtVolume, SpawnPointError, read_hurts, write_points
 from tests.sim.jax_support import ATTACK, corridor_map
 from tests.sim.support import new_batch
 
@@ -91,3 +95,14 @@ def test_the_time_between_two_hits_is_the_one_read_from_the_game() -> None:
     golden = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
     read = next(r for r in golden["static_reads"] if r["name"] == "trigger.hurt")
     assert read["expected"]["interval_seconds"] == hurt.HURT_SECONDS
+
+
+def test_what_is_read_beside_an_export_keeps_the_map_that_it_is_added_to(tmp_path: Path) -> None:
+    hurts = (HurtVolume(20.0, (((1.0, 0.0, 0.0, 5.0),),)),)
+    plain = corridor_map()
+    parts = {f.name: getattr(plain, f.name) for f in fields(SimMap) if f.init}
+    exported = with_hurts(ExportedMap(**parts, night_lighting=True, mesh_path=tmp_path / "mesh"), hurts)
+    assert isinstance(exported, ExportedMap)
+    assert (exported.mesh_path, night_lighting(exported), hurts_of(exported)) == (tmp_path / "mesh", True, hurts)
+    assert hurts_of(with_night_lighting(with_hurts(plain, hurts), True)) == hurts
+    assert night_lighting(with_hurts(with_night_lighting(plain, True), hurts))

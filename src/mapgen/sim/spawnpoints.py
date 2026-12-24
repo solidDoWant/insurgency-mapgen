@@ -23,13 +23,14 @@ import functools
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import numpy as np
 
 from mapgen.sim.map import SimArea, SimMap, SimZone, Vec3, source_stamp_path
+from mapgen.sim.mapkeys import hurts_of, with_hurts
 
 if TYPE_CHECKING:
     from mapgen.model.bsp_entities import CheckpointEntity
@@ -171,25 +172,6 @@ def hurts_of_bsp(path: Path) -> tuple[HurtVolume, ...]:
         brushes = tuple(tuple(map(tuple, b.tolist())) for b in volume.brushes)
         found.append((origin, float(ent.get("damage", "0")), brushes))
     return tuple(HurtVolume(damage, brushes) for _, damage, brushes in sorted(found, key=lambda f: f[:2]))
-
-
-@dataclass(frozen=True, eq=False)
-class HurtSimMap(SimMap):
-    """A `SimMap` with the triggers that hurt (`mapgen.sim.hurt`), from the file beside an export. They stand here and
-    not in `SimMap`, whose file is part of the maps' stamp."""
-
-    hurts: tuple[HurtVolume, ...] = ()
-
-
-def with_hurts(sim: SimMap, hurts: tuple[HurtVolume, ...]) -> SimMap:
-    """`sim` with the triggers `hurts`."""
-    held = {f.name: getattr(sim, f.name) for f in fields(SimMap) if f.init}
-    return HurtSimMap(**held, hurts=hurts)
-
-
-def hurts_of(sim: SimMap) -> tuple[HurtVolume, ...]:
-    """The triggers of `sim` that hurt."""
-    return sim.hurts if isinstance(sim, HurtSimMap) else ()
 
 
 def points_of_bsp(path: Path) -> ZonePoints:
@@ -348,7 +330,6 @@ __all__ = [
     "SUFFIX",
     "BlockVolume",
     "FacingZone",
-    "HurtSimMap",
     "HurtVolume",
     "SpawnPointError",
     "ZoneBlock",
