@@ -3534,7 +3534,7 @@ class JaxCheckpointRules:
         )
         self._capture_respawns = jnp.asarray(s.capture_respawns)
         # The chance that a capture starts a counterattack, by the attackers alive.
-        odds = [counterattack_odds(n, int(attacks.sum())) for n in range(len(attacks) + 1)]
+        odds = [counterattack_odds(n, int(attacks.sum()), s.lobby_size) for n in range(len(attacks) + 1)]
         if s.counterattack_always or s.counterattack_chance is not None:
             odds = [1.0 if s.counterattack_always else s.counterattack_chance] * len(odds)
         self._odds = jnp.asarray(odds, jnp.float32)

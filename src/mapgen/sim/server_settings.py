@@ -56,6 +56,7 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "mp_checkpoint_counterattack_delay_finale": "counterattack_delay_finale",
     "mp_checkpoint_counterattack_wave_finale": "counterattack_wave_finale",
     "mp_timer_preround": "preround_time",
+    "mp_coop_lobbysize": "lobby_size",
     "mp_spawnprotectontime": "spawn_protect_time",
     "mp_friendlyfire_damage": "friendly_fire_damage",
     "mp_friendlyfire_damage_spawnarea": "friendly_fire_damage_spawn_area",
@@ -141,6 +142,14 @@ _AIMING: Final = (
     "bot_attack_aimpenalty_amt_frac_dark",
     "bot_attack_aimpenalty_time_frac_dark",
 )
+# The difficulty of the bots and the factors of its levels that `BOT_CVARS` lacks (`mapgen.sim.jaxstock`).
+_DIFFICULTY: Final = (
+    "ins_bot_difficulty",
+    "bot_aim_aimtracking_frac_easy",
+    "bot_aim_aimtracking_frac_hard",
+    "bot_aim_angularvelocity_frac_easy",
+    *(f"bot_attack_aimpenalty_amt_frac_{level}" for level in ("easy", "hard", "impossible")),
+)
 # Settings that the cfgs set and the game's library reads nowhere, or only in a debug print or in a function that
 # nothing calls (static read of `server_srv.so`): they change nothing on the server, so the simulator has no rule for
 # them either.
@@ -159,7 +168,8 @@ UNREAD_BY_THE_GAME: Final = (
 )
 # Of `BOT_CVARS`, those that no rule of the simulator reads yet.
 _BOTS_NOT_PLAYED: Final = (
-    *(n for n in BOT_CVARS if re.search(r"_(easy|hard|impossible)$", n)),
+    # `TOLERANCE` of the stock bots is a constant of the simulator, so its difficulty factor has nothing to scale.
+    "bot_aim_attack_aimtolerance_frac_impossible",
     *UNREAD_BY_THE_GAME,
     "bot_attackdelay_frac_outsidefov",
     "bot_silhouette_range_movement",
@@ -174,6 +184,7 @@ PLAYED: Final = frozenset(
         *BOT_CVARS,
         *_HEARING,
         *_AIMING,
+        *_DIFFICULTY,
         "mp_supply_token_base",  # the exams' supply points (`mapgen.sim.kit_draw.EXAM_BUDGETS`)
     )
 ) - frozenset(_BOTS_NOT_PLAYED)
@@ -201,7 +212,6 @@ NOT_PLAYED: Final = frozenset(
         "mp_timer_postgame",
         "mp_timer_pregame",
         "mp_minteamplayers",
-        "mp_coop_lobbysize",
         "mp_coop_min_bots",
         "mp_coop_max_bots",
         "mp_player_resupply_delay_base",
@@ -429,7 +439,7 @@ class ServerSettings:
         out: dict[str, Any] = {
             field: float(self.settings[name]) for name, field in GAME_FIELDS.items() if name in self.settings
         }
-        for field in ("speedup_max", "reinforce_multiplier", "reinforce_multiplier_base"):
+        for field in ("speedup_max", "lobby_size", "reinforce_multiplier", "reinforce_multiplier_base"):
             if field in out:
                 out[field] = int(out[field])
         if f"{_LIVES}01" in self.settings:  # only with the respawn plugin's layer

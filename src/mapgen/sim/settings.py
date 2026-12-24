@@ -42,6 +42,9 @@ class GameSettings:
     counterattack_disable: bool = True
     # mp_checkpoint_counterattack_always.
     counterattack_always: bool = False
+    # mp_coop_lobbysize: the game's own draw of a counterattack counts no more attackers in the team than this
+    # (`mapgen.sim.checkpoint.counterattack_odds`).
+    lobby_size: int = 6
     # The chance of a counterattack that a map sets for itself, used when `counterattack_always` is off. None: the
     # game's own chance, from the attackers alive (`mapgen.sim.checkpoint.counterattack_odds`).
     counterattack_chance: float | None = None
@@ -124,6 +127,8 @@ class GameSettings:
         ):
             if not getattr(self, name) >= 0.0:
                 raise SettingsError(f"{name} must be at least 0, not {getattr(self, name)!r}")
+        if self.lobby_size < 1:
+            raise SettingsError(f"lobby_size must be at least 1, not {self.lobby_size!r}")
         if self.reinforce_multiplier < 1:
             raise SettingsError(f"reinforce_multiplier must be at least 1, not {self.reinforce_multiplier!r}")
 

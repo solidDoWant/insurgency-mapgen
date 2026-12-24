@@ -3294,6 +3294,7 @@ The simulator reads a profile of `GameSettings`. There are two.
 |---|---|---|---|
 | Counterattacks | off | on | Our round servers turn them off. The owner's server leaves the game's own rule on: its odds, its lengths and nothing special on the last objective. What the respawn plugin makes of them is not played. |
 | `bm2_respawn` placement | off | off | A plugin's behaviour. The stock game is matched first. |
+| Lobby size (`mp_coop_lobbysize`) | 6 | 14 | The draw of a counterattack counts the team no further. The round servers run the game's default. |
 | Revive and heal | off | on, when the simulator models them | Same reason. |
 | Respawns | the game's rule: each capture brings back the dead of both teams | the game's rule for now. `respawn_mode="lives"` gives the respawn cfg values | The owner's servers set lives by player count. The `owner-server` profile does not switch to lives yet. |
 

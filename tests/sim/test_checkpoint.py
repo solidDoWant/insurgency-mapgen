@@ -11,11 +11,13 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim import server_settings
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules, capture_speed, counterattack_odds
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.regions import RegionError, refuse_own_counterattack_chance
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, TrainingWaves, profile
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
 
@@ -467,7 +469,17 @@ def test_the_defenders_can_retake_the_zone_from_the_first_second(backend: str) -
     [*[tuple(row) for row in READS["round.counterattack.chance"]], (2, 6, 2 / 7), (2, 2, 1.0)],
 )
 def test_the_chance_of_a_counterattack_falls_with_the_dead_attackers(alive: int, attackers: int, chance: float) -> None:
-    assert counterattack_odds(alive, attackers) == pytest.approx(chance)
+    assert counterattack_odds(alive, attackers, 6) == pytest.approx(chance)
+    # A lobby as large as the team changes nothing; a smaller team is what the game counts.
+    assert counterattack_odds(alive, attackers, attackers) == counterattack_odds(alive, attackers, 14)
+
+
+def test_the_draw_counts_the_team_up_to_the_lobby_size() -> None:
+    assert [counterattack_odds(n, 8, 14) for n in (2, 6, 8)] == pytest.approx([0.2, 0.6, 0.8])
+    assert [counterattack_odds(n, 8, 6) for n in (2, 6, 8)] == pytest.approx([2 / 7, 6 / 7, 1.0])
+    assert counterattack_odds(3, 4, 1) == counterattack_odds(1, 1, 14)
+    assert ROUND_SERVER.lobby_size == 6
+    assert OWNER_SERVER.lobby_size == int(server_settings.load().number("mp_coop_lobbysize", 6))
 
 
 def _interval(successes: int, tries: int, z: float = 1.96) -> tuple[float, float]:
@@ -491,7 +503,7 @@ def _interval(successes: int, tries: int, z: float = 1.96) -> tuple[float, float
 )
 def test_the_chance_of_a_counterattack_is_the_share_that_the_game_drew(case: str, alive: int, attackers: int) -> None:
     captures, counters = (GOLDEN[f"counterattack.{case}.{key}"] for key in ("captures", "counterattacks"))
-    chance = counterattack_odds(alive, attackers)
+    chance = counterattack_odds(alive, attackers, 6)  # the fixture server ran a lobby of 6
     if chance == 0.0:
         assert counters == 0 < captures
     else:
@@ -650,3 +662,21 @@ def test_rule_results_are_the_same_bytes_on_every_run() -> None:
     first = run()
     assert first == run()
     assert json.loads(first)["schema"] == {"name": "sim_checkpoint", "version": 1}
+
+
+def test_a_map_that_sets_its_own_chance_of_a_counterattack_is_refused(tmp_path: Path) -> None:
+    script = """
+    "cpsetup.txt" { "checkpoint" {
+        "AttackingTeam" "security"
+        "controlpoint" "cp1"
+        "controlpoint" "cachepoint_h"
+        "settings" { "counterattack_chance" { "%s" "1.0" } }
+    } }
+    """
+    bsp = tmp_path / "toy.bsp"
+    bsp.with_suffix(".txt").write_text(script % "CacHepoint_H")
+    with pytest.raises(RegionError, match="counterattack_chance"):
+        refuse_own_counterattack_chance(bsp)
+    # The game looks the chance up under the control point's name: a number finds nothing, as in verticality_coop.
+    bsp.with_suffix(".txt").write_text(script % "7")
+    refuse_own_counterattack_chance(bsp)

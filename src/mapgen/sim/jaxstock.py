@@ -613,11 +613,33 @@ STOCK_CVARS: Final[dict[str, str]] = {
 }
 
 
+# The factor of the bots' difficulty (`ins_bot_difficulty`) on a setting: the cvar of each level, without the level,
+# and the game's defaults for easy (0), hard (2) and impossible (3). At normal (1) the game applies none.
+_DIFFICULTY_FACTORS: Final[dict[str, tuple[str, tuple[float, float, float]]]] = {
+    **dict.fromkeys(("aim_near", "aim_far"), ("bot_attack_aimpenalty_amt_frac", (1.5, 0.8, 0.6))),
+    "recognise": ("bot_vis_recognizetime_frac", (2.0, 0.8, 0.6)),
+    "tracking": ("bot_aim_aimtracking_frac", (1.25, 0.85, 0.75)),
+    **dict.fromkeys(("turn_calm", "turn_middle", "turn_high"), ("bot_aim_angularvelocity_frac", (0.8, 1.1, 1.25))),
+    "attack_delay": ("bot_attackdelay_frac_difficulty", (2.0, 0.8, 0.6)),
+}
+_LEVELS: Final[dict[int, tuple[int, str]]] = {0: (0, "easy"), 2: (1, "hard"), 3: (2, "impossible")}
+
+
+def _difficulty(name: str, server: server_settings.ServerSettings) -> float:
+    """The factor of the server's difficulty on the setting `name`."""
+    level = int(server.number("ins_bot_difficulty", 1))
+    if level not in _LEVELS or name not in _DIFFICULTY_FACTORS:
+        return 1.0
+    cvar, defaults = _DIFFICULTY_FACTORS[name]
+    at, word = _LEVELS[level]
+    return server.number(f"{cvar}_{word}", defaults[at])
+
+
 def _owners(name: str, server: server_settings.ServerSettings) -> float:
     """The value of `name` on the owner's server `server`, the game's default when unset."""
     cvar = STOCK_CVARS[name]
     if name != "share_unseen":
-        return server.number(cvar, _GAME_DEFAULTS[name])
+        return _difficulty(name, server) * server.number(cvar, _GAME_DEFAULTS[name])
     # The same cvar as `share_seen`, of which this is the same part as by default.
     part = _GAME_DEFAULTS["share_unseen"] / _GAME_DEFAULTS["share_seen"]
     return part * server.number(cvar, _GAME_DEFAULTS["share_seen"])

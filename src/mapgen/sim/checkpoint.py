@@ -137,8 +137,10 @@ def capture_speed(capturing: Any, holding: Any, attackers_capture: bool, cvars: 
     return jnp.where(capturing > holding, forward, jnp.where(holding > capturing, -back, 0.0))
 
 
-def counterattack_odds(alive: int, attackers: int) -> float:
-    """The chance that a capture with `alive` of `attackers` attackers alive starts a counterattack."""
+def counterattack_odds(alive: int, attackers: int, lobby: int) -> float:
+    """The chance that a capture with `alive` of `attackers` attackers alive starts a counterattack. The game counts
+    the team up to `mp_coop_lobbysize` (`lobby`)."""
+    attackers = min(attackers, lobby)
     if attackers == 1:
         return COUNTERATTACK_ALONE
     return 0.0 if alive < 2 else min(1.0, alive / math.floor(COUNTERATTACK_DRAW * attackers))

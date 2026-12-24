@@ -27,6 +27,7 @@ from mapgen.sim import (
     ledger,
     level0recoil,
     live_classes,
+    server_settings,
     stepperception,
     weapon_stats,
 )
@@ -814,6 +815,31 @@ def _throws(bots: _Bots, start: float, seconds: float, **call: Any) -> list[tupl
             if kind >= 0
         ]
     return out
+
+
+def test_the_difficulty_of_the_server_scales_the_settings_that_the_game_scales() -> None:
+    def owners(level: str, **cvars: str) -> dict[str, float]:
+        server = server_settings.ServerSettings({"ins_bot_difficulty": level, **cvars}, {}, "", "", {})
+        return {name: jaxstock._owners(name, server) for name in STOCK_CVARS}
+
+    normal, hard = owners("1"), owners("2")
+    scaled = {name: hard[name] / normal[name] for name in normal if hard[name] != normal[name]}
+    assert scaled == pytest.approx(
+        {
+            "aim_near": 0.8,
+            "aim_far": 0.8,
+            "recognise": 0.8,
+            "tracking": 0.85,
+            "attack_delay": 0.8,
+            "turn_calm": 1.1,
+            "turn_middle": 1.1,
+            "turn_high": 1.1,
+        }
+    )
+    assert owners("0")["recognise"] == pytest.approx(2.0 * normal["recognise"])
+    assert owners("3", bot_attackdelay_frac_difficulty_impossible="0.2")["attack_delay"] == pytest.approx(
+        0.2 * normal["attack_delay"]
+    )
 
 
 def test_a_bot_with_an_almost_empty_gun_runs_to_a_hiding_spot_out_of_sight_and_reloads_there() -> None:
