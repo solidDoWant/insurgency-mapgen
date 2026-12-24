@@ -859,9 +859,13 @@ def test_in_a_round_of_25_defenders_all_play_with_a_gun_of_their_own_and_hold_or
     assert np.asarray(env.batch.state["alive"])[:, 6:].tolist() == [[True] * 25] * 2
     assert env.kits is not None
     assert (env.kits.kit_guns[np.asarray(env.batch.state["kit_row"])[:, 6:], 0] >= 0).all()
+    # The attackers get no order and would die at their spawn before the defenders' orders are in force.
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 1e6)
     commander = scripted_commander(env.sim_map)
     for _ in range(5):
         env.step(None, commander)
+    assert not env.done
+    assert np.asarray(env.batch.state["alive"])[:, 6:].all()
     assert env.observation("defend").alive.shape == (2, 25)
     objective = env.sim_map.stages[0].objective
     assert objective is not None
