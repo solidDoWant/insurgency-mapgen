@@ -14,16 +14,10 @@
 # They train a network or test the PPO trainer (losses, critics, checkpoints, resume), and training is frozen.
 tests/sim/test_trainer.py
 tests/sim/test_ppo_guards.py
-tests/sim/test_stage_handover_widths.py
 tests/sim/test_rehearsed_hand_over.py
-tests/sim/test_level0_stages_without_cloning.py
-tests/sim/test_background_replay_writes.py
-tests/sim/test_trainprofile.py
-tests/sim/test_network_shape.py
 
 # They run a level-0 curriculum or one of its stages through the trainer, and training is frozen.
 tests/sim/test_curriculum_command.py
-tests/sim/test_curriculum_launcher_mix.py
 tests/sim/test_draw_shares.py
 tests/sim/test_movementstage.py
 
