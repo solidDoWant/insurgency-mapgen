@@ -2006,8 +2006,9 @@ class Level1Env:
             # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
             spawn_areas=zones_kept or not features.respawns,
             suppression=config.combat,
-            # These rounds start at a spawn, which the game's freeze follows; the others start in the middle of a life.
-            waited=self.episode.settings.preround_time if outer is not None or cache_round else 0.0,
+            # These rounds start at a spawn, which the game's freeze follows; the others start in the middle of a life,
+            # with every gun long drawn.
+            waited=self.episode.settings.preround_time if outer is not None or cache_round else math.inf,
         )
         hooks.append(self._engagement)
         self._areas: AreaFeatures | None = None
