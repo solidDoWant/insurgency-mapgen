@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1trainer
-from mapgen.sim.level1env import Level1Env, Level1Episode
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task, skill_knobs
 from mapgen.sim.level1learn import Rewards, Rollout, bot_rewards, death_time_charge, discounted_steps, time_weight
 from mapgen.sim.level1loop import Finish, Keep, play_whole
@@ -67,10 +67,10 @@ def test_a_death_after_the_goal_is_done_pays_no_charge() -> None:
     assert _charge([False, False], undone=False) == 0.0
 
 
-def _dying(env: Level1Env, policies: Any, seat: int, *, keep: Keep, finish: Finish) -> Any:
+def _dying(env: Level1Env, policies: Any, seat: int, *, keep: Keep, finish: Finish, blasts: int = LEARNER_TEAM) -> Any:
     """`play_whole`, but what the trainer makes of the play is made of one in which every learner dies in the decision
     `DEATH` and never comes back, however the fight went."""
-    played = play_whole(env, policies, seat, keep=keep)
+    played = play_whole(env, policies, seat, keep=keep, blasts=blasts)
     at = np.arange(played.played.shape[0])[:, None, None]
     shape = played.info.died.shape
     info = played.info._replace(
