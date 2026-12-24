@@ -93,6 +93,9 @@ FUSE_START: Final = (1.39, 1.48)
 # Seconds from the end of a cook to the release: 6 engine ticks. A fit to the distances of the m84 and the AN-M14 held
 # for 2.5 s; the m67 and the m18 agree with it.
 COOK_RELEASE: Final = 6.0 / 64.0
+# How long a stock bot holds the button after the press (static read of `CINSBotThrowGrenade`). Only the bot team's
+# pin pull is short enough for this to hold the grenade back (`mapgen.sim.guns.BOT_PRIME_RATE`).
+STOCK_PRESS_SECONDS: Final = 0.85
 # A molotov has one throw: the underhand button throws it overhand too, and it leaves the hand this late.
 MOLOTOV_RELEASE: Final = 2.14
 # A charge, measured in the game: seconds from the press to the release, from the release until its owner can press the

@@ -234,6 +234,56 @@
     "weapon_ump45": 0.8437
   },
   "schema_version": 6,
+  "throw": {
+    "weapon_anm14": {
+      "bake": 1.6666,
+      "high": 1.3333,
+      "low": 1.3333,
+      "pin": 1.3667
+    },
+    "weapon_f1": {
+      "bake": 1.6666,
+      "high": 1.3333,
+      "low": 1.3333,
+      "pin": 1.3667
+    },
+    "weapon_geballteladung": {
+      "bake": 1.7539,
+      "high": 1.5294,
+      "low": 1.4411,
+      "pin": 1.7277
+    },
+    "weapon_m18": {
+      "bake": 1.6666,
+      "high": 1.3333,
+      "low": 1.3333,
+      "pin": 1.3667
+    },
+    "weapon_m26a2": {
+      "bake": 1.6666,
+      "high": 1.3333,
+      "low": 1.3333,
+      "pin": 1.3667
+    },
+    "weapon_m67": {
+      "bake": 1.6666,
+      "high": 1.3333,
+      "low": 1.3333,
+      "pin": 1.3667
+    },
+    "weapon_m84": {
+      "bake": 1.6666,
+      "high": 1.3333,
+      "low": 1.3333,
+      "pin": 1.3667
+    },
+    "weapon_molotov": {
+      "bake": 2.0,
+      "high": 2.0,
+      "low": 2.0,
+      "pin": 1.7333
+    }
+  },
   "tick": 0.015625,
   "underbarrel": {
     "weapon_gp25_he": {

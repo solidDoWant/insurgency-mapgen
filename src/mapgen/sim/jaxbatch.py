@@ -137,7 +137,7 @@ from mapgen.sim.explosive_use import (
 from mapgen.sim.fireperception import open_point
 from mapgen.sim.firesight import fire_extent, value_rows
 from mapgen.sim.fogsight import master_fog
-from mapgen.sim.guns import Gun, max_range
+from mapgen.sim.guns import BOT_DRAW_RATE, Gun, bot_team, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField, drop_damage
 from mapgen.sim.jaxbullets import BulletHits, Hits, once
@@ -4345,6 +4345,12 @@ class JaxEngagement:
         assert self._guns is not None
         state = {_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds).items()}
         state |= self._listed_guns(batch, rounds)
+        bots = bot_team(batch.team, batch.sim_map.attacking_team)
+        if bots.any():
+            # The bot team draws and readies faster, the gun of the spawn too.
+            deploy = np.tile(np.where(bots, BOT_DRAW_RATE, 1.0).astype(np.float32), (rounds, 1))
+            state[_GUN + "deploy"] = deploy
+            state[_GUN + "wait"] = (state[_GUN + "wait"] / deploy).astype(np.float32)
         if self.waited > 0:
             # The first draw began at the spawn and goes on through the freeze.
             wait = np.maximum(state[_GUN + "wait"] - np.float32(self.waited), np.float32(0.0))
@@ -4505,7 +4511,7 @@ class JaxEngagement:
             hull=batch._hull_grid,
             near=self._could_see,
         )
-        tables = agent_tables(self._guns, g["kit"])
+        tables = agent_tables(self._guns, g["kit"], g.get("deploy"))
         core = {
             **core,
             "picked_kind": taken,
@@ -4636,7 +4642,7 @@ class JaxEngagement:
                 cancel_reload=core.get("reload_cancel", False),
                 hands_free_at=core.get("hands_free_at"),
             )
-            tables = agent_tables(self._guns, guns["kit"])
+            tables = agent_tables(self._guns, guns["kit"], guns.get("deploy"))
             core = {
                 **core,
                 "ammo_estimate": guns["estimate"],

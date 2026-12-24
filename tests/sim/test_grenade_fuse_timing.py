@@ -19,6 +19,8 @@ TIMED = ExplosiveFeatures(frag=True, fuse_timing=True)
 # Measured, in ticks of 0.1 s: a frag goes off 5.39 s after the press of an overhand throw, and 4.0 s after a drop.
 FROM_PRESS = 54
 FROM_DROP = 40
+# The defender is on the bot team, which pulls a pin faster: its overhand frag goes off 4.5 s after the press.
+DEFENDER_FROM_PRESS = 45
 
 # The frag that plays where no kit says which one is thrown.
 USUAL_FRAG: Final = thrown.default_definitions()["frag"]
@@ -99,11 +101,11 @@ def test_a_cancel_of_a_grenade_that_is_not_cookable_keeps_it() -> None:
 
 
 def test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_on_its_remaining_fuse() -> None:
-    # The defender's frag kills the attacker at tick 55; the attacker pressed its own throw at the defender's area
-    # at tick 45 and has not released it yet, so it falls where the attacker died (area 1), not on the defender.
-    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), ExplosiveCommand(0, 45, 0, "frag", 10)]
+    # The defender's frag kills the attacker at tick 46; the attacker pressed its own throw at the defender's area
+    # at tick 36 and has not released it yet, so it falls where the attacker died (area 1), not on the defender.
+    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), ExplosiveCommand(0, 36, 0, "frag", 10)]
     gone, alive, _, batch = _run(commands, [{"frag": 1}, {"frag": 1}], defender=10)
-    assert _near(gone[0], 1 + FROM_PRESS)
+    assert _near(gone[0], 1 + DEFENDER_FROM_PRESS)
     assert alive[gone[0] - 1] == [False, True]
     assert _near(gone[1], gone[0] + FROM_DROP)
     # The defender stands 900 units from where the holder died, out of the blast radius (750), and in it at the target.
@@ -111,9 +113,9 @@ def test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_on_its_r
 
 
 def test_a_grenade_released_before_the_death_still_goes_off_at_its_target() -> None:
-    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), ExplosiveCommand(0, 30, 0, "frag", 6)]
+    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), ExplosiveCommand(0, 21, 0, "frag", 6)]
     gone, alive, _, _ = _run(commands, [{"frag": 1}, {"frag": 1}])
-    assert _near(gone[1], 30 + FROM_PRESS)
+    assert _near(gone[1], 21 + FROM_PRESS)
     assert alive[-1] == [False, False]
 
 

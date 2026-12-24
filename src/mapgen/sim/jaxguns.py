@@ -277,9 +277,13 @@ def put_guns(catalogue: GunTables, guns: Sequence[Gun], rows: Sequence[int]) -> 
     return GunTables(**out)
 
 
-def agent_tables(catalogue: GunTables, kit: Any) -> GunTables:
-    """The tables of each agent's gun: the rows of `catalogue` its index in `kit` picks."""
-    return GunTables(*(None if field is None else field[kit] for field in catalogue))
+def agent_tables(catalogue: GunTables, kit: Any, deploy: Any = None) -> GunTables:
+    """The tables of each agent's gun: the rows of `catalogue` its index in `kit` picks. `deploy` is how many times as
+    fast each agent draws and readies a gun (`GunTables.draw` and `rack`, not `holster`); None: as the catalogue."""
+    out = GunTables(*(None if field is None else field[kit] for field in catalogue))
+    if deploy is None:
+        return out
+    return out._replace(draw=out.draw / deploy, rack=out.rack / deploy)
 
 
 def capacity(t: GunTables) -> Any:
@@ -470,7 +474,7 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
     request = (to >= 0) & (row >= 0) & (place != g["hand"])
     new = {name: _at(g[f"list_{name}"], place) for name in STOWED}
     out = agent_tables(catalogue, g["kit"])
-    taken = agent_tables(catalogue, jnp.maximum(row, 0))
+    taken = agent_tables(catalogue, jnp.maximum(row, 0), g.get("deploy"))
     seconds = switch_seconds(out, taken, racked=new["racked"], in_zone=in_zone)
     pick = request[:, None]
     return {
@@ -721,7 +725,8 @@ def gun_tick(
     fresh = alive & (jnp.asarray(respawned) | resupplied)
     swap = fresh & (g["pending"] >= 0)
     kit = jnp.where(swap, g["pending"], g["kit"])
-    t = agent_tables(catalogue, kit)
+    deploy = g.get("deploy")
+    t = agent_tables(catalogue, kit, deploy)
     g = {
         **g,
         "kit": kit,
@@ -756,7 +761,7 @@ def gun_tick(
     drawing: Any = jnp.bool_(False)
     if hands_free_at is not None:
         free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)
-        ready_in = free_in + jnp.where(t.draw > 0, t.draw, DRAW_SECONDS)
+        ready_in = free_in + jnp.where(t.draw > 0, t.draw, DRAW_SECONDS / (1.0 if deploy is None else deploy))
         away, drawing = free_in > _SLACK, ready_in > _SLACK
         g = {
             **g,
