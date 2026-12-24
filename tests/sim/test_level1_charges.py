@@ -351,6 +351,7 @@ def test_a_charge_that_destroys_the_cache_of_y_does_the_order_however_far_y_lies
         replace(_region_map(), attacking_team=LEARNER_TEAM, stages=(stage,)), config, 3, explosive_tables=_tables()
     )
     y = there.id if named else _region_map().areas[0].id
+    _carry_charge(env, int(env._players[0]))  # an order that finds no charge in the kit has failed
     env.set_order(GoalOrder("hold", there.id, utility_kind="c4", utility_area=y))
     env.play(None, seconds=0.5)
     learner = int(env._players[0])
