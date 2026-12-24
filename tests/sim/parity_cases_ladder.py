@@ -96,14 +96,14 @@ def _level(level: str) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], floa
         step = env.tick
     course._put(PLAN, env, walkers)
     batch = env.batch
-    own = next(state for state in batch.hook_state if "gun_wait" in state)
+    engagement = next(k for k, state in enumerate(batch.hook_state) if "gun_wait" in state)
     on, wait = [], []
     for _ in range(PLAN.steps):
         step()
         on.append(bool(np.asarray(batch.state["on_ladder"])[0, 0]))
-        wait.append(float(np.asarray(own["gun_wait"])[0, 0]))
+        wait.append(float(np.asarray(batch.hook_state[engagement]["gun_wait"])[0, 0]))
     hook: Any = next(h for h in batch.hooks if hasattr(h, "_guns"))
-    table = agent_tables(hook._guns, np.asarray(own["gun_kit"])[0])
+    table = agent_tables(hook._guns, np.asarray(batch.hook_state[engagement]["gun_kit"])[0])
     return np.asarray(on), np.asarray(wait), float(np.asarray(table.draw)[0])
 
 
