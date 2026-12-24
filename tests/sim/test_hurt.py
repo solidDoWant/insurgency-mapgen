@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -46,7 +47,7 @@ def test_a_body_beside_or_over_the_wire_is_not_hurt_and_one_at_no_health_dies() 
     assert next_pass[0] == 5 + hurt.HURT_TICKS
 
 
-def _quiet(tables: tuple[np.ndarray, np.ndarray, np.ndarray], bodies: int) -> tuple[np.ndarray, ...]:
+def _quiet(tables: tuple[np.ndarray, np.ndarray, np.ndarray], bodies: int) -> tuple[Any, Any, Any]:
     count = tables[2].shape[0]
     return np.zeros(count, np.int32), np.zeros((bodies, count), bool), np.zeros((bodies, count), bool)
 
