@@ -61,7 +61,7 @@ def test_the_kit_head_waits_untrained_until_its_stage_and_then_learns(
     # The checkpoint sits a cell of the exam with its own kits.
     host = jax.device_get(after.params)
     sim = next(iter(kits.maps()[1].values()))
-    name = f"{level2exam.KITS_PREFIX}35"
+    name = f"{level2exam.KITS_PREFIX}{level2exam.EXAM_BUDGET}"
     commander = _ExamCommanders("learned", kits.env, kits.net, host, 4.0)(sim)
     cell = level2exam.play_cell(
         sim, level2exam.cell_config(kits.env, name), commander, level2exam.cells(kits.env)[name], 1
