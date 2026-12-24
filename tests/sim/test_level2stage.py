@@ -108,7 +108,7 @@ def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_pat
     defend = [(tmp_path / n / "exams" / "level2_defend_exam.json").read_bytes() for n in ("a", "b")]
     assert defend[0] == defend[1]
     assert json.loads(defend[0])["schema"] == "level2_defend_exam"
-    assert "defends_better_than_benchmark" in json.loads(defend[0])["rules"]
+    assert "defends_better_than_benchmark_at_3_defenders" in json.loads(defend[0])["rules"]
     assert (tmp_path / "a" / "metrics.jsonl").read_text().count('"phase": "ppo"') == 2
 
 
@@ -170,7 +170,7 @@ def test_first_stage_exam_scores_the_lives_ratio_at_each_count_of_defenders(tmp_
     first = environments(config, run)[LEVEL2[0].name]
     exam = first.exam(first.start(None))
     report = json.loads((run / "exams" / "level2_exam.json").read_bytes())
-    assert list(report["defenders"]) == ["3", "25"]
+    assert sorted(report["defenders"], key=int) == ["3", "25"]
     for count in ("3", "25"):
         cell = report["defenders"][count]["results"]["policy"]["cross/mid/mid"]
         assert cell["measure"] == cell["lives_ratio"]
