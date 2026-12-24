@@ -26,6 +26,7 @@ from mapgen.sim.spawnpoints import (
     zone_blocks,
 )
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.test_drowning import _env
 
 
 def _entity(classname: str, team: int, name: str, x: tuple[float, float], blocks: str | None = None) -> Any:
@@ -143,3 +144,12 @@ def test_a_weapon_that_is_down_does_not_fire() -> None:
         fired += np.asarray(batch.state["shots_fired"])[0] > 0
     assert fired[1] > 0
     assert fired[0] == 0
+
+
+def test_a_learner_knows_how_long_it_has_been_in_the_enemys_spawn_area() -> None:
+    env = _env()
+    assert (np.asarray(env.observation().own_restricted) == 0.0).all()
+    share = np.zeros(env.batch.alive.shape, np.float32)
+    share[:, int(env._players[0])] = 0.5
+    env.batch.state["restricted"] = share
+    assert np.asarray(env.observation().own_restricted)[:, 0] == pytest.approx([0.5, 0.5])
