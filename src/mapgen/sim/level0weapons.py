@@ -423,4 +423,6 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "changing": jnp.zeros(1, bool),
         "swing": jnp.zeros(1, jnp.float32),
         "redraw": jnp.zeros(1, jnp.float32),
+        "uncocked": jnp.zeros(1, bool),
+        "aim_held": jnp.zeros(1, bool),
     }

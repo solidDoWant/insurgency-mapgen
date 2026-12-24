@@ -150,6 +150,10 @@ class Gun:
     (`played_cycle`, `played_burst_delay`). `cycle_measured`: `cycle` is a time measured in the game, so it already
     holds the wait for the tick and plays as it is.
 
+    `trigger_delay`: the seconds from a press of the trigger until the round leaves (the theater's key; 0 for all but
+    the cobra of the TUG theater). `cocking`: the seconds that a bolt or pump gun takes to cock after a draw, when it
+    was put away before the cycle after its shot had passed (0: it has no such step).
+
     `no_interrupt`: a round-by-round load always runs to its end; a fire press does not stop it.
     """
 
@@ -201,6 +205,8 @@ class Gun:
     has_semi: bool = False
     semi_only: bool = False
     no_auto: bool = False
+    trigger_delay: float = 0.0
+    cocking: float = 0.0
     mode_change: float | None = None  # None: not known, and a change then takes `STAND_IN_MODE_CHANGE`
     cycle_measured: bool = False
     # What this gun's upgrades (a sling) divide the other gun's times by in a switch: the draw of the gun taken
@@ -236,6 +242,11 @@ class Gun:
         if self.cycle is None or self.cycle_measured:
             return self.cycle
         return float(whole_ticks(self.cycle))
+
+    @property
+    def played_trigger_delay(self) -> float:
+        """The seconds from a press of the trigger until the round leaves."""
+        return float(whole_ticks(self.trigger_delay))
 
     @property
     def played_burst_delay(self) -> float:
@@ -893,6 +904,7 @@ def table_row(
         no_auto=bursts and "full" not in modes,
         mode_change=weapon_timings.load_mode_changes().get(weapon),
         drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),
+        trigger_delay=float(values.get("trigger_delay", 0.0)),
     )
     return with_reloads(row, weapon, values)
 
@@ -913,6 +925,9 @@ def with_reloads(
     """`gun`, whose magazine reloads and round-by-round load are those of the bare `weapon`, with the reload sequences
     that its `upgrades` play (`suffixes`, `mapgen.sim.weapon_timings.reload_sequence`) and those of a low magazine, of a
     deployed bipod and of a clip (`abilities`). `values` are the weapon's theater values."""
+    cocks = weapon_timings.load_cocking().get(weapon, {})
+    if cocks:
+        gun = replace(gun, cocking=weapon_timings.with_suffixes(cocks, "", suffixes))
     sequences = weapon_timings.load_reloads().get(weapon, {})
     bare = {dry: weapon_timings.reload_sequence(sequences, dry=dry) for dry in (False, True)}
     has_bipod = bool(_READS.get(weapon, {}).get("built_in_bipod")) or any(

@@ -409,6 +409,8 @@ def _take_gun(
         "estimate": jnp.where(changed, clip.astype(jnp.float32), one["estimate"]),
         "racked": jnp.where(changed, has | away["list_racked"][hand], one["racked"]),
         "burst": jnp.where(changed, 0, one["burst"]),
+        # The world does not keep whether a gun that lies there has cocked.
+        "uncocked": jnp.where(changed, ~has & away["list_uncocked"][hand], one["uncocked"]),
         "kind": jnp.where(changed, NONE, one["kind"]),
         "reload": jnp.where(changed, 0.0, one["reload"]),
         "wait": jnp.where(

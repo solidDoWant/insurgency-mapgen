@@ -223,6 +223,55 @@
       "per_round": 0.8437
     }
   },
+  "cocking": {
+    "weapon_doi2ins_m1897": {
+      "": 0.6875,
+      "_FOREGRIP": 0.5468
+    },
+    "weapon_enfield": {
+      "": 1.6406
+    },
+    "weapon_gol": {
+      "": 1.5468,
+      "_DEPLOYED": 1.6718
+    },
+    "weapon_kar98": {
+      "": 1.5468,
+      "_DEPLOYED": 1.8437
+    },
+    "weapon_m40a1": {
+      "": 1.5468,
+      "_DEPLOYED": 1.6718
+    },
+    "weapon_m500": {
+      "": 0.875,
+      "_FOREGRIP": 0.875
+    },
+    "weapon_m590": {
+      "": 0.6875,
+      "_FOREGRIP": 0.5468
+    },
+    "weapon_mosin": {
+      "": 1.5468,
+      "_DEPLOYED": 1.8437
+    },
+    "weapon_nova": {
+      "": 0.75,
+      "_FOREGRIP": 0.5781
+    },
+    "weapon_remingtonmsr": {
+      "": 1.6093,
+      "_DEPLOYED": 1.6718
+    },
+    "weapon_spas12": {
+      "": 0.6875,
+      "_FOREGRIP": 0.5468
+    },
+    "weapon_toz": {
+      "": 0.6875,
+      "_FOREGRIP": 0.5468
+    }
+  },
   "mode_change": {
     "weapon_acr": 0.8437,
     "weapon_ak12u": 0.8437,

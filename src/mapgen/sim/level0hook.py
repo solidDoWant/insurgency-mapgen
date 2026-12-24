@@ -1079,6 +1079,9 @@ class Level0Hook:
             batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("bipod_down", "bipod_changed")})
         # The order's fire mode, which the engagement's gun reads (`mapgen.sim.jaxguns.gun_tick`).
         batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("fire_burst", "fire_semi")})
+        if self.sights:
+            # Who holds the aim button, as the engagement's gun reads it: a press ends a round-by-round load.
+            batch.state["aim_held"] = np.zeros(batch.alive.shape, bool)
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # Where a bot turns that sees no enemy (`JaxBatch._turns`).
         batch.state["turn_point"] = np.zeros((*batch.alive.shape, 3), np.float32)
@@ -2587,6 +2590,8 @@ class Level0Hook:
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
         }
+        if intents.sights is not None and "aim_held" in core:
+            core["aim_held"] = core["aim_held"].at[p].set(intents.sights & live)
         if intents.use is not None and "use_press" in core:
             # The engagement takes the item in the tick of the press (`mapgen.sim.jaxdrops.play_tick`).
             core["use_press"] = core["use_press"].at[p].set(intents.use & live)

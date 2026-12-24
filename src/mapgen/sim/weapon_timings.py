@@ -206,9 +206,29 @@ def reload_sequence(
     tail = next((name for name in (*wanted, down, "") if name in reloads), None)
     if tail is None:
         return None
+    return with_suffixes(reloads, tail, suffixes)
+
+
+def with_suffixes(sequences: Mapping[str, Any], tail: str, suffixes: Sequence[str]) -> Any:
+    """What `sequences` (by the rest of an activity's name) holds for `tail` with the activity suffixes of a gun's
+    upgrades; a suffix that the model has no sequence for is passed over."""
     for suffix in suffixes:
-        tail = tail + suffix if tail + suffix in reloads else tail
-    return reloads[tail]
+        tail = tail + suffix if tail + suffix in sequences else tail
+    return sequences[tail]
+
+
+def derive_cocking(models: list[mdl_sequences.Model]) -> dict[str, float]:
+    """How long a bolt or pump gun takes to cock, by what follows ``ACT_VM_PRIMARYATTACK_END`` in the activity: the
+    whole sequence (`CINSWeaponBallistic::BeginCocking`; the m40a1 and the m590 took 1.53 and 0.69 s more in the
+    game)."""
+    out: dict[str, float] = {}
+    for model in models:
+        for seq in model.sequences:
+            tail = seq.activity.removeprefix("ACT_VM_PRIMARYATTACK_END")
+            if tail != seq.activity and tail not in out:
+                out[tail] = to_tick(seq.duration)
+    # Without the sequence of the bare gun, no upgrade has one either.
+    return dict(sorted(out.items())) if "" in out else {}
 
 
 def derive_rounds(models: list[mdl_sequences.Model], *, bipod: bool = False) -> dict[str, float] | None:
@@ -363,6 +383,13 @@ def _mode_changes() -> Mapping[str, float]:
     return changes
 
 
+@cache
+def load_cocking() -> Mapping[str, Mapping[str, float]]:
+    """The committed cocking times of the bolt and pump guns (`derive_cocking`), read once."""
+    cocking: Mapping[str, Mapping[str, float]] = _document().get("cocking", {})
+    return cocking
+
+
 def load_mode_changes() -> dict[str, float]:
     """The committed fire mode change times by weapon (`derive_mode_change`), read from the file once: every row of a
     gun asks for them."""
@@ -410,12 +437,14 @@ def table_json(
     throw: Mapping[str, Mapping[str, float | None]] | None = None,
     reloads: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     by_round_bipod: Mapping[str, Mapping[str, float]] | None = None,
+    cocking: Mapping[str, Mapping[str, float]] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
     doc = {
         "schema_version": SCHEMA_VERSION,
         "tick": TICK,
         "bipod": bipod or {},
+        "cocking": cocking or {},
         "mode_change": mode_change or {},
         "by_round": by_round or {},
         "by_round_bipod": by_round_bipod or {},
@@ -459,7 +488,12 @@ def main(argv: list[str] | None = None) -> int:
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
     by_round, bipod, mode_change = load_rounds(), load_bipod(), load_mode_changes()
     throw, by_round_bipod, reloads = load_throws(), load_rounds_bipod(), dict(load_reloads())
+    cocking = dict(load_cocking())
     for weapon in sorted(view_models):
+        if {"bolt", "pump"} & set(stats["weapons"].get(weapon, {}).get("fire_modes", [])):
+            cycles = derive_cocking(mdl_sequences.load(read, view_models[weapon]))
+            if cycles:
+                cocking[weapon] = cycles
         sequences = derive_reloads(mdl_sequences.load(read, view_models[weapon]), rates.get(weapon))
         if weapon in stats["weapons"] and sequences:
             reloads[weapon] = sequences
@@ -480,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
             if rounds is not None:
                 by_round_bipod[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    tables = {"throw": throw, "reloads": reloads, "by_round_bipod": by_round_bipod}
+    tables = {"throw": throw, "reloads": reloads, "by_round_bipod": by_round_bipod, "cocking": cocking}
     out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change, **tables))
     return 0
 
