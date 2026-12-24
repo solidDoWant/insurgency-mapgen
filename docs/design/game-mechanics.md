@@ -2876,16 +2876,21 @@ fire_semi
 fire_full
 chamber
 drop_partial
+low_ammo
 projectile_pellets
 carriage_underbarrel
 cycling_burst
 ```
 
-Status: derived. `reload_tactical` is derived for every weapon with a view model. `reload_empty` and `rack` are derived for the weapons whose model gives a value.
+Status: derived. `reload_tactical` is derived for every weapon with a view model. `reload_empty` and `rack` are derived for the weapons whose model gives a value. The reload of a low magazine and the three reloads with the bipod down come from the model sequences of those states; a gun without one holds its plain reload there, and a gun without a bipod holds 0.
 
 ```text
 reload_tactical
 reload_empty
+reload_low_ammo
+reload_empty_bipod
+reload_tactical_bipod
+reload_low_ammo_bipod
 rack
 ```
 
