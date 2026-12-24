@@ -192,6 +192,7 @@
   "tests/sim/test_human_limits.py": 79,
   "tests/sim/test_human_limits_run.py": 41,
   "tests/sim/test_hurt.py": 92,
+  "tests/sim/test_idle_suicide.py": 94,
   "tests/sim/test_inferbench.py": 67,
   "tests/sim/test_inferlinks.py": 51,
   "tests/sim/test_items.py": 46,
