@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -59,3 +60,9 @@ def test_the_triggers_come_back_from_the_file_and_a_file_without_them_is_refused
     path.write_text(path.read_text().replace('"hurts"', '"other"'))
     with pytest.raises(SpawnPointError, match="triggers that hurt"):
         read_hurts(path)
+
+
+def test_the_time_between_two_hits_is_the_one_read_from_the_game() -> None:
+    golden = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
+    read = next(r for r in golden["static_reads"] if r["name"] == "trigger.hurt")
+    assert read["expected"]["interval_seconds"] == hurt.HURT_SECONDS

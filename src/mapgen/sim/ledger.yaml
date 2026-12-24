@@ -974,7 +974,7 @@ rows:
     source: engine
     value: "The engine check stood a player and a bot in the wire of siege: 8 health at the touch and every 0.5 s (the trigger's 15 a second; health is kept in whole points). The amounts and volumes are those of each map's `trigger_hurt` entities, read by the export into the file of spawn points; embassy's fire is 5 a second, so 3 a time. A body is its standing box, also crouched or prone, and the time between two hits is each body's own (the game's trigger has one for all who are in it). No pain sound and no flame is played for it."
     implemented_at: [mapgen.sim.hurt.step]
-    engine_check: tests/sim/test_hurt.py::test_wire_takes_8_health_at_the_touch_and_every_half_second
+    engine_check: tests/sim/test_hurt.py::test_the_time_between_two_hits_is_the_one_read_from_the_game
     parity_case: none
     used_by: [level0, level1, level2]
     owner: "#5177"
