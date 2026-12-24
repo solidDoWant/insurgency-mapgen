@@ -16,6 +16,7 @@ own, `test_parity_cases_NAME.py`, plays its cases."""
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 import importlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -28,6 +29,7 @@ from mapgen.sim import jaxdrops, jaxguns
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
+from mapgen.sim.spawnpoints import HurtVolume
 from tests.sim import parity_course as course
 from tests.sim import parity_orders as orders
 from tests.sim import parity_puppets as puppets
@@ -144,6 +146,23 @@ def _drowning(level: str) -> float:
     goal = world.center_of(source, (FLAT_START[0], 2 * world.SPACING, 0.0))
     # A map of its own: a walk this long on the map of the other walks would end a round of level 2 by capture.
     return float(_run(level)(source, FLAT_START, goal, 135).lost[-1])
+
+
+def _wire(level: str) -> float:
+    """The health lost in 1.2 seconds by a bot that walks in barbed wire."""
+    source = world.yard()
+    goal = world.center_of(source, (FLAT_START[0], 2 * world.SPACING, 0.0))
+    side = 2.0 * world.SIDE * world.SPACING
+    wire = tuple(
+        (nx, ny, nz, far)
+        for (nx, ny, nz), far in zip(
+            ((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)),
+            (side, side, side, side, 40.0, 20.0),
+            strict=True,
+        )
+    )
+    source = RegionSource(replace(source.sim, hurts=(HurtVolume(15.0, (wire,)),)), source.mesh)
+    return float(_run(level)(source, FLAT_START, goal, 12).lost[-1])
 
 
 def _side_walk(level: str) -> float:
@@ -874,6 +893,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "wade_distance": (functools.partial(_wade, "wade"), 1.0),
     "deep_wade_distance": (functools.partial(_wade, "deep_wade"), 1.0),
     "drowning_health": (_drowning, 0.0),
+    "wire_health": (_wire, 0.0),
     "fired_under_water": (_fired_under_water, 0.0),
     "landing_view": (_landing_view, 0.01),
     "drop_drift": (_drop_drift, 1.0),
@@ -1112,6 +1132,7 @@ MOVE_RULES = (
     "wade_distance",
     "deep_wade_distance",
     "drowning_health",
+    "wire_health",
     "step_height",
     "players_block",
 )
