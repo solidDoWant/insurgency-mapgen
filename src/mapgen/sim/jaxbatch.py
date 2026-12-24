@@ -3340,7 +3340,8 @@ class FramesTogether:
 
         def run() -> list[Any]:
             played = step(lambda: self._loop(group, rows=False), group.inputs, *args)
-            games = _games(played, len(self.batches))
+            # Also the idle places, so that the number of plays is no part of this program either.
+            games = _games(played, self.size)[: len(self.batches)]
             for b, (_, state, owns) in zip(self.batches, games, strict=True):
                 b.state = DeviceState(state)
                 b.hook_state = list[State](DeviceState(own) for own in owns)

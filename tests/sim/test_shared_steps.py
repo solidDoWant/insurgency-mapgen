@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.sim import level2env, level2stage
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.jaxbatch import FramesTogether, JaxBatch, State, clear_loop_cache, step_together, step_traces
+from mapgen.sim.jaxbatch import FramesTogether, JaxBatch, State, _games, clear_loop_cache, step_together, step_traces
 from mapgen.sim.level2commanders import play_whole
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -126,3 +126,14 @@ def test_a_first_tick_with_a_64_bit_state_of_the_host_plays_the_program_of_the_l
     assert np.asarray(batch.state["health"]).dtype == np.float32
     batch.step()
     assert step_traces() == first
+
+
+def test_groups_of_any_number_of_plays_are_cut_apart_by_one_program() -> None:
+    before, ended = _games._cache_size(), []  # ty: ignore[missing-attribute]
+    for plays in (2, 3, 4):
+        batches = [_batch() for _ in range(plays)]
+        ends = FramesTogether(batches, 4).prepare_play([TICKS - k for k in range(plays)])()
+        ended.append([int(end) for end in ends])
+        assert all(int(np.asarray(batch.hook_state[0]["asked"])[0]) == 0 for batch in batches)
+    assert ended == [[TICKS - k for k in range(plays)] for plays in (2, 3, 4)]
+    assert _games._cache_size() == before + 1  # ty: ignore[missing-attribute]
