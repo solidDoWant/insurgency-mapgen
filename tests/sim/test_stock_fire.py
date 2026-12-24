@@ -56,8 +56,8 @@ KNOWN_GAPS = {("dark", 300): 1.245, ("bright", 2500): 0.079}
 QUICK_AT_2500 = (3, 2037)
 # MISSING in the simulator: the tries that fired later, 46 of 140 with 1,362 of the 3,968 rounds and 33 of the 41 hits.
 # A scared bot without cover retreats without a look at its enemy or a round, until it was idle for 5 s
-# (`CINSBotRetreat::Update`): in 109 of the 140 tries the sights went up for the first round at tick 344 or later, and in
-# none between 300 and 343. The simulated one fights where it stands (row `stock_bot.retreat`).
+# (`CINSBotRetreat::Update`): in 109 of the 140 tries the sights went up for the first round at tick 344 or later, and
+# in none between 300 and 343. The simulated one fights where it stands (row `stock_bot.retreat`).
 LATE_AT_2500 = 46 / 140
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
@@ -76,8 +76,8 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
-# The point that the head of the game's bot was on when a try began, in units ahead of the bot and to its left, and in how
-# many of the tries that count. In the dark the head turned to such a point in the first ticks after the sight and
+# The point that the head of the game's bot was on when a try began, in units ahead of the bot and to its left, and in
+# how many of the tries that count. In the dark the head turned to such a point in the first ticks after the sight and
 # rested there until the bot recognised its target: 2.65 degrees to the left at 300 units, 1.9 to the right at 1,000 and
 # 2.4 to the left at 2,500, in most tries of a second set of runs that logged the view in every server tick. How far away
 # the point was follows from how the head left it: the head follows a point that moves to the aim point in a straight
