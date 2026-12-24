@@ -5225,9 +5225,10 @@ class JaxEngagement:
         agent whose level 0 pulls the trigger (``own_trigger``, `mapgen.sim.level0hook.Level0Hook`) fires whenever it
         does, along its view, with or without an enemy there. A teammate in the way holds the fire
         (`_mate_in_line`)."""
-        # A player on a ladder or with the eyes under water cannot fire, and an agent whose level 0 holds its fire fires
-        # no round.
+        # A player on a ladder, with the eyes under water or too long in the enemy's spawn area cannot fire, and an
+        # agent whose level 0 holds its fire fires no round.
         free = ~core["climbing"] & (core["under_water"] == 0.0) & ~core.get("fire_hold", jnp.asarray(False))
+        free = free & ~core.get("weapon_locked", jnp.asarray(False))
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
         has = ready.any(axis=1) & free
         pulls = core.get("own_trigger", jnp.zeros_like(has))
@@ -5287,7 +5288,7 @@ class JaxEngagement:
         if tables.melee is None:
             return jnp.bool_(False)
         aims = ready.any(axis=1) | core.get("own_trigger", jnp.bool_(False))
-        free = ~core["climbing"] & (core["under_water"] == 0.0)
+        free = ~core["climbing"] & (core["under_water"] == 0.0) & ~core.get("weapon_locked", jnp.asarray(False))
         return aims & free & core["alive"] & (tables.melee[:, 0] > 0)
 
     def _kill_counts(self, own: State, killed: Any, before: Any, after: Any) -> tuple[State, Any]:

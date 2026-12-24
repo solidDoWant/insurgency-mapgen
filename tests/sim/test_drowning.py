@@ -114,16 +114,23 @@ def test_level_0_drowns_its_learner_by_the_same_rule_and_shows_it_in_the_health(
     assert _level0(10.0, 125)[0][-1] == 0.0
 
 
-def test_a_learner_knows_how_much_air_it_has_used() -> None:
+def test_a_learner_knows_how_much_air_it_has_used_and_its_time_in_the_enemys_spawn_area() -> None:
     env = _env()
     dry = np.asarray(flat_input(env.observation()))
     assert (np.asarray(env.observation().own_air_used) == 0.0).all()
+    assert (np.asarray(env.observation().own_restricted) == 0.0).all()
     under = np.array(env.batch.state["under_water"])
     under[:, int(env._players[0])] = 6.0
     env.batch.state["under_water"] = under
     obs = env.observation()
     assert np.asarray(obs.own_air_used)[:, 0] == pytest.approx([0.5, 0.5])
     assert (np.asarray(flat_input(obs)) != dry).sum() == 2, "one column changes, in each of the two rounds"
+    share = np.zeros(env.batch.alive.shape, np.float32)
+    share[:, int(env._players[0])] = 0.5
+    env.batch.state["restricted"] = share
+    held = env.observation()
+    assert np.asarray(held.own_restricted)[:, 0] == pytest.approx([0.5, 0.5])
+    assert (np.asarray(flat_input(held)) != np.asarray(flat_input(obs))).sum() == 2, "and one other column"
     assert _env(rows=False).observation().own_air_used is None
 
 

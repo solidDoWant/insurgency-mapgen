@@ -594,6 +594,7 @@
   "tests/sim/test_render.py": 47.27,
   "tests/sim/test_repeated_pickups.py": 238.04,
   "tests/sim/test_resim.py": 99.95,
+  "tests/sim/test_restricted_area.py": 4.2,
   "tests/sim/test_ring_encoder.py": 29.81,
   "tests/sim/test_round_order.py": 2.5,
   "tests/sim/test_round_perception.py": 16.4,

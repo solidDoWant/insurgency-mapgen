@@ -1071,6 +1071,42 @@ rows:
     parity_case: spawn_protection
     used_by: [level1, level2]
     owner: "#4256: the engine check"
+  - id: round.restricted_area
+    rule: "A living player in a block zone of the other team's active spawn is told so at once, and after a time there its weapon goes down: it begins no attack until it is out. This holds for both teams."
+    source: engine
+    value: "3 s (`GameSettings.restricted_area_time`), the default of `mp_restricted_area_wpn_time`. Static read of the server library: `CINSBlockZoneBase::StartTouch` and `EndTouch`, `CINSPlayer::SetRestricted`, `PlayerWeaponPostThink`, `CINSWeapon::GetDesiredIdleState` and `CanAttack`, which guns, knives, grenades and charges all ask. A spawn zone switches the block zones that it names on and off with itself. A counterattack before the last objective also switches those of the stage N - 1 - i on and at its end off (N stages, i the one captured: `CINSRules_Checkpoint::CounterWaveStarted` and `CounterWaveFinished`), so the next stage can be without the defenders' one. The zones come from the map's file of spawn points; a file written before it had them gives none. A player is in a zone when the middle of a body over the centre of its nav area is. The weapon comes up again one tick late. A learned bot has the share of the time that is gone as an input. A grenade with the pin out is not put back. Measured on the game server (siege and contact): told at once, the last shot of a gun that fires all the time 2.9 s after stepping in and the weapon down at 3.0 s (6 of 6). In 7 zones of siege that were not active, and outside, it fired on for 8 s. The zones of the third stage in a counterattack are only read, not measured."
+    implemented_at: [mapgen.sim.jaxrestricted.JaxRestrictedArea]
+    engine_check: tests/sim/test_restricted_area.py::test_a_player_fires_for_three_seconds_in_the_enemys_spawn_area
+    parity_case: none
+    used_by: [level2]
+    owner: "#5177"
+  - id: round.after_end
+    rule: "After the end of a round the players stay for some seconds. They cannot move and cannot attack. The simulator ends the round at once."
+    source: not_modelled
+    value: "19 s, the default of `mp_timer_postround`. Static read: `CINSRules::State_Enter_POSTROUND` freezes every player, and `CINSWeapon::GetDesiredIdleState` keeps every weapon down outside the running round. The winner is set before, so nothing in this time changes a result and a bot has nothing to decide."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#5177"
+  - id: round.spawn_frames
+    rule: "At most 6 players appear in one frame of the server. In the simulator all of a wave appear in one tick."
+    source: not_modelled
+    value: "`mp_spawns_per_frame`. A wave of 25 takes 5 frames, less than one tick of 0.1 s."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#5177"
+  - id: round.suicide
+    rule: "A player can kill itself by a console command, at most once in 5 s. No bot of the simulator can."
+    source: not_modelled
+    value: "Static read of `CINSPlayer::CommitSuicide`; the damage is dealt at once. The game's own bots never ask for it. For a learned bot it would be a new action, which waits for a decision of the owner."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#5177"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
     source: not_modelled
@@ -2478,7 +2514,7 @@ rows:
   - id: kit.supply_points
     rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
     source: theater
-    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. The points of a round stay fixed. In the game kills with assists, captures and regroups can earn more, but only up to `mp_supply_token_max` (30 by default) for all that a player ever got, the first points included (`CPlayerInventory::OnNewGame` and `AwardTokenSupply`, static read). Our servers begin with 120 (`mp_supply_token_base`), so nobody earns any there. A server that begins with less than the maximum would play otherwise. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
     engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: kit_supply_points

@@ -58,6 +58,7 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "mp_timer_preround": "preround_time",
     "mp_coop_lobbysize": "lobby_size",
     "mp_spawnprotectontime": "spawn_protect_time",
+    "mp_restricted_area_wpn_time": "restricted_area_time",
     "mp_friendlyfire_damage": "friendly_fire_damage",
     "mp_friendlyfire_damage_spawnarea": "friendly_fire_damage_spawn_area",
     "mp_player_resupply_coop_delay_base": "resupply_delay",

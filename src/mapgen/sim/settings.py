@@ -71,6 +71,9 @@ class GameSettings:
     # mp_spawnprotectontime: seconds from its spawn that an attacker in its spawn zone cannot be hurt by other players
     # (`mapgen.sim.jaxprotection`); 0 for never.
     spawn_protect_time: float = 30.0
+    # mp_restricted_area_wpn_time: seconds in the enemy's spawn area until the weapon goes down
+    # (`mapgen.sim.jaxrestricted`).
+    restricted_area_time: float = 3.0
     # Model choice: seconds an attacker must stay at a cache to destroy it.
     cache_destroy_time: float = 5.0
     # bm2_respawn placement of the defenders that respawn (the owner's servers). Off: they appear in the stage's spawn
@@ -118,6 +121,8 @@ class GameSettings:
             raise SettingsError(f"respawn_mode must be one of {list(RESPAWN_MODES)}, not {self.respawn_mode!r}")
         if not self.spawn_protect_time >= 0.0:
             raise SettingsError(f"spawn_protect_time must be at least 0, not {self.spawn_protect_time!r}")
+        if not self.restricted_area_time >= 0.0:
+            raise SettingsError(f"restricted_area_time must be at least 0, not {self.restricted_area_time!r}")
         for name in (
             "resupply_delay",
             "resupply_delay_max",

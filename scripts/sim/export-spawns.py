@@ -24,9 +24,13 @@ def main(argv: list[str] | None = None) -> int:
     for name in args.maps or sorted(p.stem for p in args.corpus.glob("*/*.bsp")):
         bsp = args.corpus / name / f"{name}.bsp"
         points = spawnpoints.points_of_bsp(bsp)
-        spawnpoints.write_points(points, file_sha256(bsp), args.out / f"{name}{spawnpoints.SUFFIX}")
+        blocks = spawnpoints.blocks_of_bsp(bsp)
+        spawnpoints.write_points(points, file_sha256(bsp), args.out / f"{name}{spawnpoints.SUFFIX}", blocks)
         without = sum(not at for at in points.values())
-        print(f"{name}: {len(points)} zones, {sum(map(len, points.values()))} points, {without} zones without")
+        print(
+            f"{name}: {len(points)} zones, {sum(map(len, points.values()))} points, {without} zones without, "
+            f"{len({b.name for found in blocks.values() for b in found})} block zones"
+        )
     return 0
 
 
