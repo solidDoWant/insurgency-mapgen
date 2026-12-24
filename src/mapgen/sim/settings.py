@@ -160,6 +160,36 @@ def motion_rules(server: server_settings.ServerSettings) -> MotionRules:
 MOTION: Final = motion_rules(server_settings.load())
 
 
+@dataclass(frozen=True)
+class DamageRules:
+    """The server's values of damage rules that are no part of a round's settings. The defaults are the game's."""
+
+    # mp_fall_speed_safe, mp_fall_speed_fatal: the health lost on landing at speed v is 100 * (v - safe) /
+    # (fatal - safe), none at or below the safe speed (`FallingDamageForSpeed`).
+    fall_speed_safe: float = 560.0
+    fall_speed_fatal: float = 720.0
+    # mp_fall_damage_threshold: a fall that would cost less than this costs nothing.
+    fall_damage_threshold: float = 0.0
+    # ins_cache_health: the health of a new weapon cache.
+    cache_health: float = 200.0
+    # func_breakdmg_bullet, _club, _explosive: what a breakable loses for each point of damage.
+    breakdmg_bullet: float = 0.5
+    breakdmg_club: float = 1.5
+    breakdmg_explosive: float = 1.25
+    # sv_slowonhit: whether a hit slows the one it hits (0 is off).
+    slow_on_hit: float = 1.0
+
+
+def damage_rules(server: server_settings.ServerSettings) -> DamageRules:
+    """The damage rules of a server with the settings `server`."""
+    game = DamageRules()
+    values = {f: server.number(n, getattr(game, f)) for n, f in server_settings.DAMAGE_FIELDS.items()}
+    return DamageRules(**values)
+
+
+DAMAGE: Final = damage_rules(server_settings.load())
+
+
 RESPAWN_MODES: Final = ("game", "lives")
 
 

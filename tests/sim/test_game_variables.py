@@ -26,8 +26,8 @@ _SENSES = (
 
 
 def test_each_variable_is_read_from_the_settings_or_named_as_a_fixed_number() -> None:
-    both = sorted(n for n, v in VARIABLES.items() if "fixed" in v and n in server_settings.PLAYED)
-    neither = sorted(n for n, v in VARIABLES.items() if "fixed" not in v and n not in server_settings.PLAYED)
+    both = sorted(n for n, v in VARIABLES.items() if "fixed" in v and n.lower() in server_settings.PLAYED)
+    neither = sorted(n for n, v in VARIABLES.items() if "fixed" not in v and n.lower() not in server_settings.PLAYED)
     assert (both, neither) == ([], [])
 
 

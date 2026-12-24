@@ -89,8 +89,10 @@ from mapgen.sim import (
     habits,
     jaxcache,
     jaxsuppression,
+    jumping,
     level0recoil,
     roundfield,
+    settings,
     soundevents,
     speedfactors,
     stepperception,
@@ -140,7 +142,7 @@ from mapgen.sim.firesight import fire_extent, value_rows
 from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import BOT_DRAW_RATE, Gun, bot_team, max_range
 from mapgen.sim.healthbit import health_bit
-from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField, drop_damage
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField
 from mapgen.sim.jaxbullets import BulletHits, Hits, once
 from mapgen.sim.jaxdrops import (
     GUN_SLOTS,
@@ -258,8 +260,8 @@ TIME_DIGITS: Final = 3
 
 # A capture counts as done at this progress; float32 sums of a few hundred steps miss 1 by about 1e-5.
 _DONE: Final = 1 - 1e-4
-# The health of a new weapon cache, measured in the game (`cache.attacker.*.health`).
-CACHE_HEALTH: Final = 200.0
+# The health of a new weapon cache (`ins_cache_health`; 200 as measured, `cache.attacker.*.health`).
+CACHE_HEALTH: Final = settings.DAMAGE.cache_health
 # Folded into the tick key of the checkpoint rules (plus the side) to draw who takes which spawn point.
 _SPAWN_STREAM: Final = 0x5A
 # Lines from eyes to things on the floor that are cast in one call (`JaxBatch.eyes_to_floor`).
@@ -1705,7 +1707,7 @@ class JaxBatch:
             edge, duration = self._current({**s, "step_index": step, "walk_from": start})
             over = act & (prog >= duration)
             # An agent that finishes a drop edge lands: the fall costs health like any other damage.
-            lost = lost + jnp.where(over, drop_damage(self._fall[edge]), 0.0)
+            lost = lost + jnp.where(over, jumping.drop_damage(self._fall[edge]), 0.0)
             prog = jnp.where(over, prog - duration, prog)
             step = jnp.where(over, step + 1, step)
             start = jnp.where(over & walking, self._target[edge], start)

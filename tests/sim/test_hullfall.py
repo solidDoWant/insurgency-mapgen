@@ -19,11 +19,11 @@ from mapgen.sim.hullfield import (
     HULL_HALF_WIDTH,
     STANCE_HEIGHTS,
     build_field,
-    fall_damage,
     fall_step,
     hull_move,
 )
 from mapgen.sim.jaxmotor import RUN_SPEED
+from mapgen.sim.jumping import fall_damage
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh

@@ -293,8 +293,8 @@ rows:
   - id: fall.damage.speed
     rule: A player that lands faster than the safe speed loses health in proportion. The fatal speed takes all of it.
     source: engine
-    value: "safe 560 units/s, fatal 720 units/s, gravity 800 units/s^2"
-    implemented_at: [mapgen.sim.hullfield.fall_damage]
+    value: "safe 560 units/s (`mp_fall_speed_safe`), fatal 720 units/s (`mp_fall_speed_fatal`), nothing below `mp_fall_damage_threshold` 0, gravity 800 units/s^2"
+    implemented_at: [mapgen.sim.jumping.fall_damage]
     engine_check: tests/sim/test_hullfall.py::test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed
     parity_case: none
     used_by: [movement, level0]
@@ -303,7 +303,7 @@ rows:
     rule: A drop of a stair step or less costs nothing. A higher drop costs the damage of its contact speed.
     source: derived
     value: "step 18 units, contact speed sqrt(2 * gravity * drop)"
-    implemented_at: [mapgen.sim.hullfield.drop_damage]
+    implemented_at: [mapgen.sim.jumping.drop_damage]
     engine_check: tests/sim/test_hullfall.py::test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health
     parity_case: drop_damage
     used_by: [movement, level0, level1]

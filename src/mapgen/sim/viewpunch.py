@@ -28,8 +28,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import theater_values
-from mapgen.sim.hullfield import SAFE_FALL_SPEED
+from mapgen.sim import settings, theater_values
 
 # The convar `view_punch_decay`: the punch falls by exp(-DECAY * seconds).
 DECAY: Final = 11.0
@@ -97,7 +96,7 @@ def landing_pitch(speed: Any) -> jax.Array:
     """The pitch that a landing at downward `speed` sets the punch to; NaN for one that leaves what
     `landing_kick` adds."""
     speed = jnp.asarray(speed, jnp.float32)
-    left = jnp.where(speed > SAFE_FALL_SPEED, speed - SAFE_FALL_SPEED, speed)
+    left = jnp.where(speed > settings.DAMAGE.fall_speed_safe, speed - settings.DAMAGE.fall_speed_safe, speed)
     return jnp.where(left > LAND_DIP_SPEED, -jnp.maximum(LAND_DIP, LAND_DIP_PER_SPEED * left), jnp.nan)
 
 
