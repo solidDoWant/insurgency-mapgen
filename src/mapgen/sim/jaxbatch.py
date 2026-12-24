@@ -5436,6 +5436,7 @@ IGNORED_GOALS: Final = "ignored_goals"
 # The same for the rounds that passed close to its players and for the enemy steps they heard.
 _AREA_PASS = "area_pass."
 _AREA_STEP = "area_step."
+_AREA_SOUND = "area_sound."  # the class of the last sound of a player heard in an area (`stepperception.SOUND_CLASSES`)
 # What an enemy whose steps were heard adds to its area, once per this many seconds, where a shot adds 1: fire matters
 # more. Both are choices.
 _STEP_AMOUNT = 0.2
@@ -5897,6 +5898,9 @@ class JaxPolicies:
         kinds = [_AREA_FIRE, _AREA_PASS] + ([_AREA_STEP] if self.footsteps else [])
         names = [f"{kind}{team}" for kind in kinds for team in self._players]
         heard = {name: np.broadcast_to(empty, (rounds, *empty.shape)).copy() for name in names}
+        if self.footsteps:
+            blank = np.zeros((rounds, rows), np.int8)
+            heard |= {f"{_AREA_SOUND}{team}": blank.copy() for team in self._players}
         return heard | {
             f"{name}.{team}": np.zeros((rounds, *np.shape(value)), np.float32)
             for team in self._players
@@ -5908,7 +5912,10 @@ class JaxPolicies:
         host reads these few numbers every tick, and not every area of the map."""
         from mapgen.sim import soundreport  # noqa: PLC0415 - it imports this module
 
-        sounds = soundreport.loudest(soundreport.all_kinds(heard, team)[None], self._area_centers)
+        last = heard.get(f"{_AREA_SOUND}{team}")
+        sounds = soundreport.loudest(
+            soundreport.all_kinds(heard, team)[None], self._area_centers, None if last is None else last[None]
+        )
         return {name: value[0] for name, value in zip(soundreport.LOUDEST, sounds, strict=True)}
 
     def _mates_state(self, batch: JaxBatch, rounds: int) -> State:
@@ -6296,10 +6303,12 @@ class JaxPolicies:
         made, volume, quiet = made | jumps, jnp.where(jumps, jump, volume), climbing | jumps
         # Every sound as a share of a step's gain; of two in a tick the louder one is heard.
         volume = volume * jnp.where(quiet, 10.0 ** ((stepperception.LADDER_DB - stepperception.STEP_DB) / 20.0), 1.0)
-        event, was = soundevents.made(
+        event, sound, was = soundevents.made(
             core, {name: own[f"{_STEPS}was.{name}"] for name in soundevents.STATES}, walks & own[f"{_STEPS}walked"]
         )
-        volume = jnp.maximum(jnp.where(made, volume, 0.0), event)
+        volume = jnp.where(made, volume, 0.0)
+        sound = jnp.where(event > volume, sound, stepperception.STEP_CLASS)
+        volume = jnp.maximum(volume, event)
         made = made | (event > 0.0)
         out: State = {f"{_STEPS}left": left, f"{_STEPS}airborne": airborne, f"{_STEPS}walked": walks}
         out.update({f"{_STEPS}was.{name}": value for name, value in was.items()})
@@ -6311,6 +6320,7 @@ class JaxPolicies:
                 ),
                 made=made,
                 volume=volume,
+                sound=sound,
                 climbing=still,
                 now=now,
                 players=p,
@@ -6606,7 +6616,9 @@ class JaxPolicies:
         nearest heard shot (at its noisy bearing and distance from the player), the nearest seen fire (at its
         position) and each seen teammate hit (at the teammate). Nothing reaches it that no player perceived.
         Apart from it, the rounds that passed close (at the player, because the sound has no distance) and the heard
-        steps of enemies (once a second, at their noisy place)."""
+        steps of enemies (once a second, at their noisy place), with the class of the last sound in each area."""
+        from mapgen.sim import soundreport  # noqa: PLC0415 - it imports this module
+
         centers = self._area_centers
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         out: State = {}
@@ -6643,12 +6655,17 @@ class JaxPolicies:
                 )
                 mates = jnp.zeros(core["alive"].shape[0], jnp.bool_).at[p].set(True)
                 # Once per `_STEP_WINDOW`: the search over all areas of a map is too dear for every tick.
-                areas = jax.lax.cond(
+                last = own[f"{_AREA_SOUND}{team}"]
+
+                def place(b: Any = steps, at: Any = at, mates: Any = mates, last: Any = last) -> tuple[Any, Any]:
+                    places, sound = stepperception.heard_places(b, at, now=now, window=_STEP_WINDOW, skip=mates)
+                    found = fireperception.nearest_area(places, centers)
+                    return found, soundreport.last_sound(last, found, sound)
+
+                areas, out[f"{_AREA_SOUND}{team}"] = jax.lax.cond(
                     tick % round(_STEP_WINDOW / TICK) == 0,
-                    lambda b=steps, at=at, mates=mates: fireperception.nearest_area(
-                        stepperception.heard_places(b, at, now=now, window=_STEP_WINDOW, skip=mates), centers
-                    ),
-                    lambda count=mates.shape[0]: jnp.full(count, -1, jnp.int32),
+                    place,
+                    lambda count=mates.shape[0], last=last: (jnp.full(count, -1, jnp.int32), last),
                 )
                 out[name] = fireperception.observe_area_fire(
                     own[name], dt=jnp.float32(TICK), areas=areas, adds=_STEP_AMOUNT

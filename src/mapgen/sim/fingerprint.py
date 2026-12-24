@@ -274,6 +274,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         weapon_stats,
     )
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
+    from mapgen.sim.stepperception import SOUND_CLASSES  # noqa: PLC0415
 
     # Only the heads that are on exist: the urgency head with `urgency`, the pickup, fire-mode, bipod, light and sights
     # heads with `heads` and `contract`, the weapon-switch head with `heads` and more than one gun, the others with
@@ -305,7 +306,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             # The rows of the grenades and of the fires join the flat input with their switches on.
             **({"live_grenades": True} if config.live_grenades else {}),
             **({"fire_rows": True} if config.fire_rows else {}),
-            **({"footsteps": True} if config.footsteps else {}),
+            **({"footsteps": list(SOUND_CLASSES)} if config.footsteps else {}),
             # The bots jump, and the routes use the links that only a jump passes.
             **({"jumping": True} if config.jumping else {}),
             # Only with the switch on, so the layout of a checkpoint without a team critic is unchanged.

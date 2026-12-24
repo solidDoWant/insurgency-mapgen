@@ -88,6 +88,7 @@ from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
     PEEK_HOLD,
     PIE_CORNER,
+    RAISE_SECONDS,
     SLACK,
     STAND_EYE_HEIGHT,
     IntentArrays,
@@ -104,6 +105,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
     stamina_spent,
     standing_on_ladder,
+    still_slides,
     view_owned,
     with_jump,
     with_stamina,
@@ -905,6 +907,15 @@ def _holster_of(gun: str | DrawnGun) -> float:
     return float((played.draw if played.holster is None else played.holster) or 0.0)
 
 
+def gun_down(moved: MotorState, now: Any) -> tuple[Any, Any]:
+    """Whether the gun is down before a wall, and whether it is in a sprint or a slide: the two ways that others hear.
+    A crawl and a change of stance lower it without a sound (`CINSWeapon::ItemPostFrame`)."""
+    # Down now, and not on its way up.
+    down = moved.weapon_ready_at > now + jnp.float32(TICK + RAISE_SECONDS) - SLACK
+    runs = (moved.sprint_time > 0.0) | still_slides(moved, now)
+    return moved.wall_blocked, down & ~moved.wall_blocked & runs
+
+
 class Level0Hook:
     """A JAX hook that wraps `policies` and plays `level0` (a frozen level 0: `(carry, input, order) -> (intents,
     carry)`) for the players of `team` (one team, or several that share the level 0) through the motor, and the
@@ -1128,6 +1139,9 @@ class Level0Hook:
         batch.state.update(self._sights_state(batch.alive.shape))
         # What others hear of the motor (`mapgen.sim.soundevents`): how far each leans, and when its slide began.
         batch.state["slid_at"] = np.full(batch.alive.shape, -1.0, np.float32)
+        # Whether its gun is down before a wall, or in a sprint or a slide.
+        batch.state["gun_walled"] = np.zeros(batch.alive.shape, bool)
+        batch.state["gun_sprint"] = np.zeros(batch.alive.shape, bool)
         if self.switches.lean:
             batch.state["lean"] = np.zeros(batch.alive.shape, np.float32)
         placed_at = jnp.asarray(positions, jnp.float32)
@@ -1539,8 +1553,9 @@ class Level0Hook:
         walk = weightmotion.held_back(moved.walk, positions[p], target, climbed, TICK)
         moved = moved._replace(position=climbed, walk=walk)
         # A lowered weapon fires no round, as in level 0's own environment.
-        lowered = jnp.zeros(p.shape[0], jnp.bool_)
+        lowered = walled = running = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:
+            walled, running = gun_down(moved, now)
             lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
         if moved.bipod_ready_at is not None:
             lowered = lowered | (moved.bipod_ready_at > now + jnp.float32(TICK))
@@ -1565,6 +1580,8 @@ class Level0Hook:
             "shot_error": core["shot_error"].at[p].set(self._shot_error(moved, intents, count)),
             "crouched": core["crouched"].at[p].set(crouched & live),
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
+            "gun_walled": core["gun_walled"].at[p].set(walled & live),
+            "gun_sprint": core["gun_sprint"].at[p].set(running & live),
             "slid_at": core["slid_at"].at[p].set(jnp.where(live, jnp.nan_to_num(moved.slide_since, nan=-1.0), -1.0)),
             **({"lean": core["lean"].at[p].set(jnp.where(live, moved.lean, 0.0))} if self.switches.lean else {}),
             **({"airborne": core["airborne"].at[p].set(fall_speed != 0.0)} if self.jumping else {}),

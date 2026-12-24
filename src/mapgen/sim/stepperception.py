@@ -12,7 +12,8 @@ The rules are static reads of the server library (`CINSPlayer::UpdateStepSound`,
   the volume, less `WALL_DB` behind a wall. Deafness lowers it too. It is heard down to `STEP_GAIN`.
 
 A listener keeps the last step it heard of every other player, friend or foe, at the noisy bearing and distance of heard
-fire. `rows` gives the network `SLOTS` of them, and a row never says whose step it is.
+fire, and which of the `SOUND_CLASSES` it was: other sounds of a player go the same way (`mapgen.sim.soundevents`).
+`rows` gives the network `SLOTS` of them, and a row never says whose sound it is.
 """
 
 from __future__ import annotations
@@ -35,6 +36,10 @@ from mapgen.sim.fireperception import (
 )
 from mapgen.sim.movement import CROUCH_WALK_SPEED, SPRINT_SPEED, WALK_SPEED
 
+# The kinds of sound that a listener tells apart, by their column in the inputs of the models. The set is fixed: a new
+# sound names one of them in its data (`sound_events.json`) and needs no new input. A jump and a landing are steps.
+SOUND_CLASSES: Final = ("step", "gun", "sights", "body", "pain", "voice", "melee", "other")
+STEP_CLASS: Final = SOUND_CLASSES.index("step")
 # The level of a step and of a ladder step, dB (the sound scripts).
 STEP_DB: Final = 90.0
 LADDER_DB: Final = 75.0
@@ -70,11 +75,14 @@ class StepBuffers(NamedTuple):
     time: Any
     yaw: Any  # the noisy bearing, degrees (+x is 0, +y is 90)
     distance: Any  # the noisy distance
+    sound: Any  # which of the `SOUND_CLASSES` it was
 
 
 def empty_buffers(players: int, agents: int) -> StepBuffers:
     zero = jnp.zeros((players, agents), jnp.float32)
-    return StepBuffers(jnp.full((players, agents), jnp.nan, jnp.float32), zero, zero)
+    return StepBuffers(
+        jnp.full((players, agents), jnp.nan, jnp.float32), zero, zero, jnp.zeros((players, agents), jnp.int8)
+    )
 
 
 def step_pause(volume: Any) -> Any:
@@ -152,11 +160,12 @@ def hear_steps(
     key: Any,
     hearing: Any = None,
     place_error: Any = 1.0,
+    sound: Any = STEP_CLASS,
 ) -> StepBuffers:
-    """The buffers after the steps `made` (A) in one tick. `players` is the P agent ids, `alive` (P) who of them lives,
-    `walled` (P x A) where a wall is between the two. `hearing` (P, or None for 1) is the share of a sound's gain that
-    each player hears (`mapgen.sim.deafness`). `place_error` (one number or P x 1) is the players' habit
-    (`mapgen.sim.habits`), a factor on the errors."""
+    """The buffers after the steps `made` (A) in one tick. `sound` (A, or one number) is the class of each. `players`
+    is the P agent ids, `alive` (P) who of them lives, `walled` (P x A) where a wall is between the two. `hearing` (P,
+    or None for 1) is the share of a sound's gain that each player hears (`mapgen.sim.deafness`). `place_error` (one
+    number or P x 1) is the players' habit (`mapgen.sim.habits`), a factor on the errors."""
     gap = positions[None, :, :] - positions[players][:, None, :]
     distance = jnp.linalg.norm(gap, axis=-1)
     share = volume * jnp.where(climbing, 10.0 ** ((LADDER_DB - STEP_DB) / 20.0), 1.0)
@@ -177,6 +186,7 @@ def hear_steps(
         time=jnp.where(heard, jnp.asarray(now, jnp.float32), time),
         yaw=jnp.where(heard, (yaw + 180.0) % 360.0 - 180.0, buffers.yaw),
         distance=jnp.where(heard, jnp.maximum(distance * (1.0 + error), 0.0), buffers.distance),
+        sound=jnp.where(heard, jnp.asarray(sound, jnp.int8), buffers.sound),
     )
 
 
@@ -190,15 +200,16 @@ def told_steps(away_squared: Any, speed: Any, *, due: Any, listens: Any, foes: A
     return steps & (jnp.cumsum(steps, axis=0) == 1)
 
 
-def heard_places(buffers: StepBuffers, positions: Any, *, now: Any, window: float, skip: Any) -> Any:
+def heard_places(buffers: StepBuffers, positions: Any, *, now: Any, window: float, skip: Any) -> tuple[Any, Any]:
     """A x 3: where the team last heard each agent step in the last `window` seconds, as its nearest listener places it;
-    NaN for an agent that nobody heard and for those in `skip` (A). `positions` (P x 3) is where the listeners are."""
+    NaN for an agent that nobody heard and for those in `skip` (A). And A: the class of that sound. `positions` (P x 3)
+    is where the listeners are."""
     fresh = (now - buffers.time < window - TICK / 2) & ~skip[None, :]
     nearest = jnp.argmin(jnp.where(fresh, buffers.distance, jnp.inf), axis=0)
     walker = jnp.arange(skip.shape[0])
     yaw, away = jnp.radians(buffers.yaw[nearest, walker]), buffers.distance[nearest, walker]
     place = positions[nearest] + away[:, None] * jnp.stack([jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1)
-    return jnp.where(fresh.any(axis=0)[:, None], place, jnp.nan)
+    return jnp.where(fresh.any(axis=0)[:, None], place, jnp.nan), buffers.sound[nearest, walker]
 
 
 class StepRows(NamedTuple):
@@ -208,6 +219,7 @@ class StepRows(NamedTuple):
     ago: Any
     bearing: Any
     distance: Any
+    sound: Any  # R x P x `SLOTS` x `SOUND_CLASSES`: one of them, none in an empty row
 
 
 def rows(buffers: StepBuffers, *, now: float, mates: Any, memory: Any = 1.0, xp: Any = np) -> StepRows:
@@ -229,11 +241,14 @@ def rows(buffers: StepBuffers, *, now: float, mates: Any, memory: Any = 1.0, xp:
         taken = xp.where(xp.take_along_axis(known, picked, -1), xp.take_along_axis(values, picked, -1), 0.0)
         return xp.pad(taken, [(0, 0)] * (taken.ndim - 1) + [(0, pad)]).astype(xp.float32)
 
+    known_rows = take(xp.ones_like(time)).astype(bool)
+    kinds = take(xp.asarray(buffers.sound, xp.float32))[..., None] == np.arange(len(SOUND_CLASSES))
     return StepRows(
-        known=take(xp.ones_like(time)).astype(bool),
+        known=known_rows,
         ago=take(xp.nan_to_num(now - time)),
         bearing=take(xp.asarray(buffers.yaw)),
         distance=take(away),
+        sound=kinds & known_rows[..., None],
     )
 
 
@@ -241,6 +256,8 @@ __all__ = [
     "LADDER_DB",
     "LOOK_STEPS",
     "QUIET_VOLUME",
+    "SOUND_CLASSES",
+    "STEP_CLASS",
     "STEP_DB",
     "STEP_EVERY",
     "STEP_GAIN",

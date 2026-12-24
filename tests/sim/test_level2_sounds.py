@@ -12,7 +12,8 @@ import pytest
 from mapgen.sim import fingerprint
 from mapgen.sim.fireperception import nearest_area
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
-from mapgen.sim.soundreport import LOUDEST, SOUND_KINDS, SOUND_SLOTS, all_kinds, loudest
+from mapgen.sim.soundreport import LOUDEST, SOUND_KINDS, SOUND_SLOTS, all_kinds, last_sound, loudest
+from mapgen.sim.stepperception import SOUND_CLASSES
 from tests.sim.test_level2_sightings import CONFIG, _env, _sim
 
 FIRE = SOUND_KINDS.index("fire")
@@ -76,7 +77,21 @@ def test_a_kind_of_sound_counts_as_soon_as_the_hook_keeps_it() -> None:
     fire, steps = np.asarray([[1.0, 0.0]], np.float32), np.asarray([[0.0, 0.2]], np.float32)
     heard = loudest(all_kinds({"area_fire.2": fire, "area_step.2": steps}, 2), jnp.zeros((2, 3)))
     amount = np.asarray(heard.amount)[0]
-    np.testing.assert_allclose(amount[:2], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.2]])
+    step = SOUND_KINDS.index("step")
+    assert amount[0].nonzero()[0].tolist() == [FIRE]
+    assert amount[1].nonzero()[0].tolist() == [step]
+    assert amount[1, step] == np.float32(0.2)
+
+
+def test_the_amount_of_an_area_stands_at_the_class_of_the_last_sound_there() -> None:
+    gun, body = (SOUND_CLASSES.index(name) for name in ("gun", "body"))
+    before, areas = jnp.asarray([0, body, body], jnp.int8), jnp.asarray([0, 0, -1, 1])
+    last = last_sound(before, areas, jnp.asarray([gun, 0, body, gun]))
+    assert last.tolist() == [gun, gun, body]
+    amounts = jnp.asarray([[0.0, 0.5, 0.2]])[..., None] * jnp.asarray([0.0, 0.0, 1.0])
+    amount = np.asarray(loudest(amounts, jnp.zeros((3, 3)), last[None]).amount)[0]
+    assert amount[0].nonzero()[0].tolist() == [SOUND_KINDS.index("gun")]
+    assert amount[1].nonzero()[0].tolist() == [SOUND_KINDS.index("body")]
 
 
 def test_the_state_holds_the_loudest_areas_of_every_tick_and_the_host_reads_nothing_larger() -> None:
@@ -87,7 +102,11 @@ def test_the_state_holds_the_loudest_areas_of_every_tick_and_the_host_reads_noth
         env.tick()
         for team in (env.attack_team, env.defend_team):
             hook = _hook(env)
-            wanted = loudest(all_kinds(hook, team), jnp.asarray(env.batch.geometry.centers, jnp.float32))
+            wanted = loudest(
+                all_kinds(hook, team),
+                jnp.asarray(env.batch.geometry.centers, jnp.float32),
+                None if f"area_sound.{team}" not in hook else jnp.asarray(hook[f"area_sound.{team}"]),
+            )
             assert np.asarray(wanted.amount).any()
             for name, other in zip(LOUDEST, wanted, strict=True):
                 assert np.asarray(hook[f"{name}.{team}"]).tobytes() == np.asarray(other).tobytes()

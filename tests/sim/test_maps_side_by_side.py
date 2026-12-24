@@ -41,7 +41,7 @@ SECONDS = 4
 # Where fog begins and where it is full, and how much it hides there: another one on each map.
 FOGS = ((50.0, 400.0, 0.9), (80.0, 700.0, 0.6), (20.0, 900.0, 0.95), (100.0, 300.0, 0.4))
 # States with a row for each area, or for each waypoint of a route: beside a larger map they have more of them.
-LONGER = ("area_fire.", "area_pass.", "area_step.", "state.", "level0['doors']", "breaking_taken")
+LONGER = ("area_fire.", "area_pass.", "area_step.", "area_sound.", "state.", "level0['doors']", "breaking_taken")
 
 
 def _yard(source: Any) -> SimMap:

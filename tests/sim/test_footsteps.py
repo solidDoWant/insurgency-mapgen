@@ -144,7 +144,7 @@ def test_the_rows_hold_the_newest_steps_and_put_enemies_before_teammates() -> No
     #            mate  mate  enemy  enemy  enemy  old enemy
     time = [9.9, 9.8, 9.7, 9.6, 9.5, 4.9]
     away = [10.0, 20.0, 900.0, 800.0, 700.0, 5.0]
-    buffers = steps.StepBuffers(*(np.asarray([[x]], np.float32) for x in (time, [1, 2, 3, 4, 5, 6], away)))
+    buffers = steps.StepBuffers(*(np.asarray([[x]], np.float32) for x in (time, [1, 2, 3, 4, 5, 6], away, [0] * 6)))
     got = steps.rows(buffers, now=now, mates=np.asarray([[True, True, False, False, False, False]]))
     assert got.known[0, 0].tolist() == [True] * 4
     assert got.bearing[0, 0].tolist() == [1.0, 3.0, 4.0, 5.0]
@@ -160,7 +160,8 @@ def test_a_learner_hears_a_bot_that_runs_in_the_batch_and_the_input_grows_only_w
         Level1Env(_region_map(), _config(1, footsteps=on), 3, explosive_tables=_tables()) for on in (True, False)
     )
     assert off.observation().step_heard_known is None
-    assert flat_input(env.observation()).shape[-1] - flat_input(off.observation()).shape[-1] == 4 * 4
+    row = 4 + len(steps.SOUND_CLASSES)
+    assert flat_input(env.observation()).shape[-1] - flat_input(off.observation()).shape[-1] == 4 * row
     assert not np.asarray(env.observation().step_heard_known).any()
     seen = False
     for _ in range(12):
@@ -211,9 +212,12 @@ def test_the_team_places_a_heard_walker_once_where_its_nearest_listener_heard_it
         time=jnp.asarray([[9.5, 8.0, 9.9, nan], [9.8, nan, nan, nan]]),
         yaw=jnp.asarray([[0.0, 0.0, 0.0, 0.0], [90.0, 0.0, 0.0, 0.0]]),
         distance=jnp.asarray([[500.0, 10.0, 10.0, 0.0], [200.0, 0.0, 0.0, 0.0]]),
+        sound=jnp.asarray([[0, 1, 2, 0], [3, 0, 0, 0]], jnp.int8),
     )
     at = jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 8.0]])
     skip = jnp.asarray([False, False, True, False])
-    places = np.asarray(steps.heard_places(heard, at, now=10.0, window=1.0, skip=skip))
+    found, sound = steps.heard_places(heard, at, now=10.0, window=1.0, skip=skip)
+    places = np.asarray(found)
+    assert int(sound[0]) == 3
     assert np.allclose(places[0], [100.0, 200.0, 8.0], atol=1e-3)
     assert np.isnan(places[1:]).all()

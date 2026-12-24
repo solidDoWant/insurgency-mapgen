@@ -893,11 +893,14 @@ class Observation(NamedTuple):
     # With `Level1Config.footsteps` (else None), R x L x `SLOTS`: the last step the learner heard of each of up to
     # `SLOTS` other players in the last `fireperception.RECENT_SECONDS` times its habit `fire_memory`, newest first:
     # seconds since, a noisy bearing (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood
-    # then. A row never says whose step it is, a teammate's or an enemy's. Empty rows hold 0.
+    # then. A row never says whose step it is, a teammate's or an enemy's. Empty rows hold 0. The other sounds of a
+    # player (`mapgen.sim.soundevents`) come the same way, and `step_heard_sound` (x `stepperception.SOUND_CLASSES`)
+    # tells which.
     step_heard_known: Any = None
     step_heard_ago: Any = None
     step_heard_bearing: Any = None
     step_heard_distance: Any = None
+    step_heard_sound: Any = None
     # With `Level1Config.fire_rows` (else None), R x L x `FIRE_SLOTS`, nearest fire first, an empty slot all 0 and
     # false. The fires the learner sees (its area sees the fire's area, no smoke cloud is on the line from its eye
     # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
@@ -1127,6 +1130,7 @@ class Perception(NamedTuple):
     step_heard_ago: Any = None
     step_heard_bearing: Any = None
     step_heard_distance: Any = None
+    step_heard_sound: Any = None
     flame_seen_position: Any = None
     flame_seen_ago: Any = None
     flame_seen_known: Any = None
@@ -1359,6 +1363,7 @@ def observe(knowledge: Knowledge) -> Observation:
         step_heard_ago=seen.step_heard_ago,
         step_heard_bearing=seen.step_heard_bearing,
         step_heard_distance=seen.step_heard_distance,
+        step_heard_sound=seen.step_heard_sound,
         own_armour=own.own_armour,
         own_protected=own.own_protected,
         own_suppression=own.own_suppression,
