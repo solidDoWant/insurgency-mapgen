@@ -88,6 +88,17 @@ def test_a_scripted_bot_reloads_a_dry_gun_and_not_the_full_gun_it_starts_with(bu
     assert reloads().all()
 
 
+@pytest.mark.parametrize("build", [_play_batch, _jaxplay_batch])
+def test_both_teams_guns_are_ready_when_the_round_starts(build: Callable[..., JaxBatch]) -> None:
+    """The first draw runs in the freeze before the round, so the faster draw of the bot team is no head start."""
+    sim = corridor_map(sight=3)
+    batch = build(lambda _: JaxPolicies(sim, {ATTACK: _still(None), DEFEND: _still(None)}, [1]))
+    index = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxEngagement))
+    batch.step()
+    assert not np.asarray(batch.state["racking"]).any()
+    assert np.asarray(batch.hook_state[index]["gun_racked"]).all()
+
+
 def test_the_bots_of_jaxplay_move_no_faster_than_the_motor_and_reach_the_objective() -> None:
     batch = _jaxplay_batch(lambda _: scripted_policies(corridor_map(sight=3), attackers=ATTACK, defenders=DEFEND))
     assert isinstance(batch.hooks[0], Level0Hook)
