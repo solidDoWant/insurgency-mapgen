@@ -88,10 +88,15 @@ SKILL_SCALES: Final[Mapping[str, float]] = MappingProxyType(
     }
 )
 SKILLS: Final = tuple(SKILL_SCALES)
+# How far the gun points beside the view, yaw and pitch, in units of `GUN_OFF_SCALE` degrees.
+GUN_OFF_FEATURES: Final = 2
+GUN_OFF_SCALE: Final = 10.0
 # The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, prone, reloading, weapon
-# ready, bipod down, sights up, the fire mode (`mapgen.sim.jaxguns.mode_seen`), the ammunition estimate, the skill
-# knobs, the ordered target as seen and the view error of the order's aim point.
-OWN_FEATURES: Final = 3 + 2 + 6 + MODE_FEATURES + 1 + len(SKILLS) + TARGET_FEATURES + VIEW_ERROR_FEATURES
+# ready, bipod down, sights up, the fire mode (`mapgen.sim.jaxguns.mode_seen`), the ammunition estimate, the
+# offset of the gun, the skill knobs, the ordered target as seen and the view error of the order's aim point.
+OWN_FEATURES: Final = (
+    3 + 2 + 6 + MODE_FEATURES + 1 + GUN_OFF_FEATURES + len(SKILLS) + TARGET_FEATURES + VIEW_ERROR_FEATURES
+)
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link (its foot
 # is then the last place on the ground, its top the first after the jump).
@@ -157,6 +162,7 @@ class Level0Input(NamedTuple):
     prone: Any = False  # the bot lies down, or is on its way down or up
     bipod_down: Any = None  # the bot's bipod is down (None: no bipod in play)
     sights: Any = None  # how far the bot's sights are up, from 0 to 1 (None: no sights in play)
+    gun_off: Any = None  # 2: how far its gun points beside its view, degrees (None: along the view)
     fire_mode: Any = None  # the fire mode of the gun in hand, `mapgen.sim.jaxguns.mode_seen` (None: no gun in play)
     skill: Any = None  # the bot's own skill knobs, in the order of `SKILLS` (`skill_input`)
 
@@ -330,6 +336,9 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         if own.fire_mode is None
         else jnp.asarray(own.fire_mode, jnp.float32),
         jnp.asarray(own.ammo_estimate, jnp.float32)[..., None] / AMMO_SCALE,
+        jnp.zeros((*crouched.shape, GUN_OFF_FEATURES), jnp.float32)
+        if own.gun_off is None
+        else jnp.asarray(own.gun_off, jnp.float32) / GUN_OFF_SCALE,
         skill_features(own.skill),
         *_target_columns(own, order),
         ring,
@@ -411,6 +420,8 @@ __all__ = [
     "ARMOUR_SEEN_FEATURES",
     "CHOICES",
     "GAUSSIAN",
+    "GUN_OFF_FEATURES",
+    "GUN_OFF_SCALE",
     "JUMP",
     "LAUNCHER_FEATURES",
     "LEAN_CHOICES",

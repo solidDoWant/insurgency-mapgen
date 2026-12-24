@@ -175,6 +175,8 @@ _SENSES: Final = (
     "ins_bot_arousal_combat_falloff",
     "ins_bot_arousal_default_falloff",
 )
+# Where a person's gun points beside the view (`mapgen.sim.gunaim.SETTINGS`).
+_HANDLING: Final = ("fov_desired", "viewmodel_fov", "sv_simulatebreathing")
 # The difficulty of the bots and the factors of its levels that `BOT_CVARS` lacks (`mapgen.sim.jaxstock`).
 _DIFFICULTY: Final = (
     "ins_bot_difficulty",
@@ -221,6 +223,7 @@ PLAYED: Final = frozenset(
         *_HEARING,
         *_AIMING,
         *_SENSES,
+        *_HANDLING,
         *_DIFFICULTY,
         "mp_supply_token_base",  # the exams' supply points (`mapgen.sim.kit_draw.EXAM_BUDGETS`)
     )

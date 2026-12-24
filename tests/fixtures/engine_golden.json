@@ -7553,6 +7553,27 @@
       "note": "CINSPlayer::Resupply gives the full health only when more than 60 s have passed since the time that CINSPlayer::Spawn wrote."
     },
     {
+      "name": "gun.drawn_aim",
+      "expected": {
+        "drawn_fraction": 0.4,
+        "most_radius": 10.0,
+        "octaves": [
+          1.0,
+          2.0,
+          4.0
+        ],
+        "fov_desired": 90.0,
+        "viewmodel_fov": 56.0
+      },
+      "source": "client_library",
+      "offsets": [
+        "0x5b8e40",
+        "0x2f6630",
+        "0x5a01a0"
+      ],
+      "note": "The view model of the own weapon turns by drawn_fraction of the free-aim angles, less as the sights go up; the direction of its muzzle, corrected for the two fields of view, goes into the user command. most_radius bounds the sway radius (degrees a second); octaves are the parts of the noise that gives the sway its direction. Not confirmed by a client."
+    },
+    {
       "name": "sound.bullet_passes",
       "expected": {
         "head_distance": 200.0,

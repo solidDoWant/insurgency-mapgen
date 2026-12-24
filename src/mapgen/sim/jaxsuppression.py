@@ -16,6 +16,9 @@ measured; the crouched fraction is the theater's, the prone one the design's 0.2
 engine's shots do not follow it. With sights up, the measured shot spread of a standing `weapon_m4a1` stays about
 0.09 degrees at levels 0, 50 and 100 while the sway radius goes from 0.4 to 1.2 degrees (golden values
 `aim_range_suppressed.*`).
+
+That is the server's own angle. A person's rounds follow the sway of their client, which the simulator plays for its
+learners (`mapgen.sim.gunaim`).
 """
 
 from __future__ import annotations

@@ -26,7 +26,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import jaxguns
+from mapgen.sim import gunaim, jaxguns
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun, stat_row
 from mapgen.sim.jaxguns import (
@@ -151,7 +151,9 @@ def launcher_recoil(table: Any, row: str) -> Any:
     """`table` (a weapon's recoil table) for a launcher: no kick and no aim punch, and the launcher's own spread
     cone (the table's ``spread_angle``, degrees) in place of the weapon's."""
     zero = jnp.zeros_like(table.vertical)
+    weapon, *upgrades = row.split("+")
     return table._replace(
+        aim=None if table.aim is None else gunaim.table_of(weapon, upgrades),
         vertical=zero,
         lateral=jnp.zeros_like(table.lateral),
         aim_punch=jnp.zeros_like(table.aim_punch),

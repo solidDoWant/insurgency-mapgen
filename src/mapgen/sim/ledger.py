@@ -110,9 +110,7 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
 
 # A rule whose code is written and that no level plays yet, with the reason. Nothing in `src` reads its
 # `implemented_at`, so its engine check proves the code and not what a bot meets.
-WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {
-    "w58.suppression_sway": "no round reads the sway",
-}
+WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {}
 
 # A rule whose `switch` is off in the final configuration of a level, with the reason. An "open" reason is work that is
 # not done; "decided" is a decision of the owner. An entry whose switch is on is an error, so this list only shrinks.

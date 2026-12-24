@@ -92,9 +92,9 @@ class PinnedLevel0:
     @property
     def switches(self) -> Level0Switches:
         """The switches of level 0's environment the pinned network was trained with that its layout records
-        (`weapon_lowering`, `ladders`, `launcher`, `own_armour`, `own_weight`; none for the scripted level 0). Pass
-        them as the `switches` of the `Level0Plug`. The layout holds the lean columns whatever the run's switches were,
-        so `lean` stays off here and the caller sets it."""
+        (`weapon_lowering`, `ladders`, `launcher`, `own_armour`, `own_weight`, `gun_aim`; none for the scripted level
+        0). Pass them as the `switches` of the `Level0Plug`. The layout holds the lean columns whatever the run's
+        switches were, so `lean` stays off here and the caller sets it."""
         layout = self.record.get("fingerprint", {}).get("layout", {})
         observation = layout.get("observation", {})
         return Level0Switches(
@@ -103,6 +103,7 @@ class PinnedLevel0:
             launcher=bool(observation.get("launcher", False)),
             own_armour=bool(observation.get("own_armour", False)),
             own_weight=bool(observation.get("own_weight", False)),
+            gun_aim=bool(observation.get("gun_aim", False)),
         )
 
 
@@ -150,6 +151,7 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
         # A run with its own armour has a target that shoots, which the layout does not record.
         target_fires=observation.get("own_armour", False),
         own_weight=observation.get("own_weight", False),
+        gun_aim=observation.get("gun_aim", False),
         weapon_draw=observation.get("weapon_draw") == level0weapons.WEAPON_DRAW,
         urgency=observation.get("urgency", False),
         ladder_training=observation.get("ladder_training", False),
@@ -409,13 +411,14 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         launcher=bool(config.launcher_mix),
         own_armour=config.own_armour,
         own_weight=config.own_weight,
+        gun_aim=config.gun_aim,
         loadout_drawn=loadout_guns is not None and drawn,
     )
     # The run's config.yaml gives the lean switch (a different choice builds a network of other shapes, refused
     # above). Crouch is an order field, always on here, so the config's `crouch` switch has no say. The checkpoint's
     # own layout records the other switches, and the config must agree with it.
     recorded = pinned.switches
-    named = ("weapon_lowering", "ladders", "launcher", "own_armour", "own_weight")
+    named = ("weapon_lowering", "ladders", "launcher", "own_armour", "own_weight", "gun_aim")
     ours, theirs = ([getattr(s, n) for n in named] for s in (switches, recorded))
     if ours != theirs:
         raise Level0PinError(

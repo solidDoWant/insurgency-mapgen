@@ -23,6 +23,7 @@
   "bot_silhouette_readtime_clear": {"default": 0.0, "fixed": "a number in the code or not played"},
   "bot_silhouette_readtime_fuzzy": {"default": 1.2, "fixed": "a number in the code or not played"},
   "bot_silhouette_scan_frequency": {"default": 0.5, "fixed": "a number in the code or not played"},
+  "fov_desired": {"default": 90.0},
   "ins_bipod_view_length_forward": {"default": 22.0, "fixed": "not played: the eye of a bipod comes from the theater's template"},
   "ins_bipod_view_length_up": {"default": 28.0, "fixed": "not played: the eye of a bipod comes from the theater's template"},
   "ins_bot_arousal_combat_falloff": {"default": -0.25},
@@ -76,7 +77,9 @@
   "sv_radial_cooldown": {"default": 1.6, "fixed": "skillknobs.MARK_WAIT and the marker rules: a number in the code"},
   "sv_radial_enemy_confirm": {"default": 8.0, "fixed": "skillknobs.MARK_WAIT and the marker rules: a number in the code"},
   "sv_radial_marker_duration_attack": {"default": 10.0, "fixed": "skillknobs.MARK_WAIT and the marker rules: a number in the code"},
+  "sv_simulatebreathing": {"default": 1.0},
   "sv_stopspeed_prone": {"default": 45.0},
   "sv_weapon_manager_cleanup": {"default": 1.0, "fixed": "a number in the code"},
+  "viewmodel_fov": {"default": 56.0},
   "weapon_throw_force": {"default": 2000.0, "fixed": "a dropped weapon has no flight in the simulator"}
 }

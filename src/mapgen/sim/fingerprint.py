@@ -57,7 +57,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 22: the input holds the fire mode of the gun in hand, and a change of the mode takes time.
 # 23: the input has a throw choice for the bundle.
 # 24: the input holds the bot's own skill knobs (`mapgen.sim.level0io.SKILLS`).
-ORDER_INTERFACE_VERSION: Final = 24
+# 25: the input holds how far the gun points beside the view (`mapgen.sim.gunaim`).
+ORDER_INTERFACE_VERSION: Final = 25
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 # 2: a map with a hull field is no longer cast as all zeros. 3: the ring is kept by world direction and turned to the
 # view at each read.
@@ -161,6 +162,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"own_armour": True} if config.own_armour else {}),
             # And the bot's carried weight.
             **({"own_weight": True} if config.own_weight else {}),
+            # And a gun that points beside the view.
+            **({"gun_aim": True} if config.gun_aim else {}),
             # And the health input (an order run reads none, so falling leaves its layout as it was).
             **({"falling": True} if config.falling and not config.orders else {}),
         },

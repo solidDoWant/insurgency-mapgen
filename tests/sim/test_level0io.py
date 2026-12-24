@@ -12,7 +12,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level0env, level0io, level0order, rays, trainer, weapon_stats
+from mapgen.sim import fingerprint, level0env, level0io, level0order, level0recoil, rays, trainer, weapon_stats
+from mapgen.sim.jaxmotor import clamp_view
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Hook, Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import (
@@ -75,6 +76,8 @@ def _hook_input(state: level0env.Level0State, obs: Observation) -> Level0Input:
         throw_point=learner.position,
         draw_seconds=jnp.zeros(obs.time.shape, jnp.float32),
     )._replace(
+        # The hook lifts the view by the aim punch of the bot's own gun.
+        view=jnp.stack(clamp_view(learner.yaw, learner.pitch + level0recoil.screen_punch(state.recoil)), axis=-1),
         target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0),
         target_seen=obs.target_seen,
         # The hook takes the point after the next one from level 1's order (`Level0Hook._lookaheads`), which these
@@ -98,7 +101,8 @@ def test_with_orders_the_trainer_reads_the_input_the_hook_builds_from_the_same_s
     own = _hook_input(state, obs)
     for bot in range(ORDERED.batch):
         hooked = np.asarray(level0_features(_bot(own, bot), _bot(obs.order, bot)))
-        assert trained[bot].tobytes() == hooked.tobytes(), bot
+        # The view above adds the punch by itself, so its last bit may differ from the trainer's.
+        np.testing.assert_array_max_ulp(trained[bot], hooked, maxulp=1)
 
 
 def test_the_order_input_drops_the_route_the_knobs_and_the_targets_velocity() -> None:

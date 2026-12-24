@@ -31,6 +31,8 @@ PARTS: Final = (
     "theater_reads.json",
     # What the thrown and launched items do; `theater_reads` writes it in the same step.
     "theater_items.json",
+    # How a person's gun points beside the view, from the same step.
+    "theater_handling.json",
     "live_classes.json",
     "weapon_timings.json",
     "kit_values.json",
