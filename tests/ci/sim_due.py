@@ -52,8 +52,8 @@ API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
 MUST_FILE = "tests/ci/must_tests.txt"
 # No stage's result is to be older than this.
 MAX_AGE_S = 24 * 3600
-# A stage is due at half of that: a round of all stages takes many daily runs (14 to 20 hours of runs one after another on
-# 2026-12-24), so one that waits until its result is a day old is played hours later than that.
+# A stage is due at half of that: a round of all stages takes many daily runs (14 to 20 hours of them on 2026-12-24),
+# so one that waits until its result is a day old is played hours later than that.
 DUE_AGE_S = MAX_AGE_S // 2
 # What the run tools write in the report of a stage that they stop before the run's time limit (a stage that passes its
 # own hang guard says something else).
