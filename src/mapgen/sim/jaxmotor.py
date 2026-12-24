@@ -132,7 +132,25 @@ SLIDE_FAST_SPEED = 270.0
 SLIDE_FAST_SECONDS = 0.4
 SLIDE_END_SECONDS = SLIDE_SECONDS - SLIDE_FAST_SECONDS
 SLIDE_END_SPEED = (SLIDE_DISTANCE - SLIDE_FAST_SPEED * SLIDE_FAST_SECONDS) / SLIDE_END_SECONDS
+# The game's formula (`CINSGameMovement::CheckParameters`): the slide speed of the weight times
+# `player_slide_speedfrac_max`, and in the last `player_slide_warmup_interval` of the slide straight down to
+# `player_slide_speedfrac_warmup` times it. The course above was measured with the game's values of the three, so a
+# server's value changes it by the ratio of the formula.
+_GAME, _SERVER = settings.MotionRules(), settings.MOTION
 SLIDE_THEATER_SPEED, SLIDE_THEATER_SECONDS = 180.0, 0.5
+
+
+def slide_course(rules: settings.MotionRules) -> tuple[float, float, float]:
+    """(fast speed, end speed, seconds at the end speed) of the measured slide on a server with `rules`."""
+    top = rules.slide_speedfrac_max / _GAME.slide_speedfrac_max
+    low = (rules.slide_speedfrac_max + rules.slide_speedfrac_warmup) / (
+        _GAME.slide_speedfrac_max + _GAME.slide_speedfrac_warmup
+    )
+    tail = min(SLIDE_END_SECONDS * (rules.slide_warmup_interval / _GAME.slide_warmup_interval), SLIDE_SECONDS)
+    return SLIDE_FAST_SPEED * top, SLIDE_END_SPEED * low, tail
+
+
+SLIDE_COURSE: Final = slide_course(_SERVER)
 # The eye height of a sliding player, above the origin; the player ends the slide crouched.
 SLIDE_EYE_HEIGHT = 44.0
 # A slide needs 1.2 s since the sprint began (`slide/min_sprint_time`), on the ground and not uphill
@@ -250,8 +268,8 @@ PRONE_TO_CROUCH_SECONDS: Final = 0.5
 # ticks; the measured ones are 69 and, by presses 2 ticks apart, 56.
 PRONE_THRESHOLD_SECONDS: Final = 0.85
 PRONE_RISE_WAIT_SECONDS: Final = (CROUCH_SECONDS + PRONE_THRESHOLD_SECONDS, PRONE_THRESHOLD_SECONDS)
-# A crawl longer than this lowers the weapon (a static read of the server library).
-CRAWL_LOWER_SECONDS: Final = 0.25
+# A crawl longer than this lowers the weapon (`sv_crawl_grace_timer`).
+CRAWL_LOWER_SECONDS: Final = settings.MOTION.crawl_grace
 # The share of a move that must point along the view for the forward key to be down, as the driving plugin presses it
 # (`mapgen_drive.inc`). The game sprints only with that key.
 FORWARD_KEY_SHARE: Final = 0.1
@@ -901,10 +919,11 @@ def still_slides(state: MotorState, now: Any) -> Any:
 def slide_distance(elapsed: Any, speed: Any = SLIDE_THEATER_SPEED, seconds: Any = SLIDE_THEATER_SECONDS) -> jax.Array:
     """The distance in units a slide has covered `elapsed` seconds after the press (it holds after the end), with the
     kit's `weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS`."""
+    fast_speed, end_speed, end_seconds = SLIDE_COURSE
     length = slide_seconds(seconds)
     t = jnp.clip(elapsed, 0.0, length)
-    fast = jnp.minimum(t, length - SLIDE_END_SECONDS)
-    result: jax.Array = speed / SLIDE_THEATER_SPEED * (SLIDE_FAST_SPEED * fast + SLIDE_END_SPEED * (t - fast))
+    fast = jnp.minimum(t, length - end_seconds)
+    result: jax.Array = speed / SLIDE_THEATER_SPEED * (fast_speed * fast + end_speed * (t - fast))
     return result
 
 
@@ -1714,7 +1733,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         def by_view(ahead: Any) -> Any:
             return jnp.where(owns_view, view_fractions(ahead, view_yaw), ahead)
 
-        velocity, move = weightmotion.step(walk.velocity, way, wished, top, state.motion, dt, by_view)
+        stop = jnp.where(intent.crouch | prone, settings.MOTION.stop_speed_low, weightmotion.STOP_SPEED)
+        velocity, move = weightmotion.step(walk.velocity, way, wished, top, state.motion, dt, by_view, stop)
         on_goal = has_goal & (left < weightmotion.ON_GOAL)
         velocity, move = jnp.where(on_goal, 0.0, velocity), jnp.where(on_goal, way, move)
         # The height follows the part of the way that the step covers.

@@ -9,7 +9,8 @@ The theater's player block gives curves of the carried weight. `CINSPlayer::GetA
 The state is a velocity vector on the ground. Each tick of `h` seconds, with acceleration `A` and friction `F`:
 
 1. A velocity over the present top speed is cut to it (`PlayerMove`). So a slower gait or stance acts at once.
-2. Friction takes `max(speed, STOP_SPEED) * F * h` off the speed.
+2. Friction takes `max(speed, STOP) * F * h` off the speed. `STOP` is `STOP_SPEED` for a bot that stands and
+   `sv_stopspeed_prone` for one that crouches or lies.
 3. The wished velocity is the ordered direction, with the side and back fractions, times the ordered speed `s`. While
    the part of the velocity along it is below `s`, the bot gains up to `A * max(s, ACCELERATE_FLOOR) * h` along it.
 4. The bot moves by the velocity times `h`.
@@ -42,8 +43,8 @@ FRICTION: Final = ((60.0, 4.2), (640.0, 5.0))
 # (`CINSPlayer::SlidePostThink` compares it with the time since the start), so a heavy kit slides slower and shorter.
 SLIDE_SPEED: Final = ((60.0, 240.0), (640.0, 180.0))
 SLIDE_SECONDS: Final = ((60.0, 0.6), (640.0, 0.5))
-# `sv_stopspeed`: friction takes at least this speed times the friction each second. The engine's default is 100, but
-# the game sets 75 from the player settings with each theater it loads
+# `sv_stopspeed`, for a player who stands: friction takes at least this speed times the friction each second. The
+# engine's default is 100, but the game sets 75 from the player settings with each theater it loads
 # (`CTheaterPlayerSettings::UpdateMovementConVars`).
 STOP_SPEED: Final = 75.0
 # The wish speed that the engine's `Accelerate` uses at least.
@@ -114,6 +115,7 @@ def step(  # noqa: PLR0917
     motion: Any,
     dt: Any,
     fractions: Callable[[Any], Any] = lambda direction: direction,
+    stop: Any = STOP_SPEED,
 ) -> tuple[Any, Any]:
     """(new velocity, move), both 2, after `dt` seconds.
 
@@ -121,7 +123,8 @@ def step(  # noqa: PLR0917
     and does not pass it. It keeps its velocity when it gets there, for the next point of its route, and a bot that
     starts the step on its point stands still. `ordered` is the speed it orders, cut to the top speed in each tick
     (infinity asks for the top speed itself). `motion` is (acceleration, friction, ...) of the weight (`curves_at`).
-    `fractions` scales a direction by the side and back fractions of the bot's view."""
+    `fractions` scales a direction by the side and back fractions of the bot's view. `stop` is the stop speed of the
+    bot's stance."""
     accel, friction = motion[0], motion[1]
     h = dt / SUBSTEPS
     heads = (way**2).sum() > 0.0
@@ -138,7 +141,7 @@ def step(  # noqa: PLR0917
 
         speed = jnp.sqrt((velocity**2).sum())
         cut = jnp.minimum(speed, limit)
-        kept = jnp.maximum(cut - jnp.maximum(cut, STOP_SPEED) * friction * h, 0.0)
+        kept = jnp.maximum(cut - jnp.maximum(cut, stop) * friction * h, 0.0)
         slowed = velocity * (kept / jnp.maximum(speed, 1e-9))
         # A bot this near its point asks for no more speed than takes it there in the tick.
         wished = jnp.minimum(share * jnp.minimum(ordered, limit), left / h)
