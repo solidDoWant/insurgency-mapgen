@@ -35,8 +35,9 @@ hears it.
 
 Burst fire. A weapon fires bursts when it is in its burst mode.
 A trigger pull starts a burst: the first round leaves at once, and the burst fires ``burst_rounds`` rounds a fire
-cycle apart, whether or not the trigger stays held. Then the gun waits ``burst_delay`` seconds from the last round
-(not a fire cycle: the delay replaces it). A burst ends early when the magazine runs dry or a reload starts.
+cycle apart, whether or not the trigger stays held. Until the last one the gun cannot be put away or reloaded. Then
+the gun waits ``burst_delay`` seconds from the last round
+(not a fire cycle: the delay replaces it). A burst ends early when the magazine runs dry.
 Semi-automatic fire: one round per press. ``fire`` means "keep firing", and the bot taps the trigger as the gun is
 ready again: a gun in burst mode fires burst after burst, and one in semi fires at its cycle too, which is at least the
 two ticks of a press and a release (`_PRESS_SECONDS`). This is how the server plays it
@@ -119,6 +120,8 @@ _SLACK: Final = 1e-5
 MODE_FEATURES: Final = len(MODES) + 1  # the numbers of `mode_seen`
 # Half the width of a player's hull (32 units in the Source engine): a round this close to an agent hits it.
 BODY_RADIUS: Final = 16.0
+# A reload press with no spare holds the fire for this long (``CINSWeapon::Reload``).
+NO_SPARE_SECONDS: Final = 0.5
 
 
 class GunTables(NamedTuple):
@@ -468,12 +471,13 @@ def kit_used(catalogue: GunTables, g: dict[str, Any], rows: Any) -> Any:
 
 def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: Any = False) -> dict[str, Any]:
     """Each agent puts its gun away and takes the one at place `to` (A) of its list; -1, an empty place and the gun in
-    hand change nothing. The ammunition of each gun stays with it, a reload under way stops (the magazines are
+    hand change nothing, and neither does a switch while rounds of a burst are still to fire. The ammunition of
+    each gun stays with it, a reload under way stops (the magazines are
     untouched until a reload ends), and the new gun waits `switch_seconds` before it fires. The gun put away has had its
     first draw, so it racks no more. `in_zone`: the agent stands in its spawn zone."""
     place = jnp.maximum(to, 0)
     row = _at(g["list_kit"], place)
-    request = (to >= 0) & (row >= 0) & (place != g["hand"])
+    request = (to >= 0) & (row >= 0) & (place != g["hand"]) & (g["queue"] <= 0)
     new = {name: _at(g[f"list_{name}"], place) for name in STOWED}
     out = agent_tables(catalogue, g["kit"])
     taken = agent_tables(catalogue, jnp.maximum(row, 0), g.get("deploy"))
@@ -493,8 +497,6 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
         "kind": jnp.where(request, NONE, g["kind"]),
         "reload": jnp.where(request, 0.0, g["reload"]),
         "wait": jnp.where(request, seconds, g["wait"]),
-        # A burst under way ends with the switch.
-        "queue": jnp.where(request, 0, g["queue"]),
         # A swing under way hits nobody.
         "swing": jnp.where(request, 0.0, g["swing"]),
         "redraw": jnp.where(request, 0.0, g["redraw"]),
@@ -652,12 +654,15 @@ def _load_tick(t: GunTables, g: dict[str, Any], *, aiming: Any, live: Any) -> tu
     }, magazine | round_in
 
 
-def _start_reloads(t: GunTables, g: dict[str, Any], request: Any) -> dict[str, Any]:
+def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any) -> dict[str, Any]:
     """The state after the reloads that start at the end of a tick, for the agents in `request`. A request needs only
     a spare, as in the game: it may top up a chambered gun, or load a magazine with fewer rounds. It does not work on a
-    gun that holds all it can."""
+    gun that holds all it can, or while rounds of a burst are still to fire. A press with no spare starts nothing and
+    holds the fire for `NO_SPARE_SECONDS`, unless the gun holds a round and the trigger is held (`firing`)."""
     has_spare = jnp.where(t.by_round, g["mags"][:, 0] > 0, g["mags"].max(axis=1) > 0)
-    start = request & (g["kind"] == NONE) & has_spare & (g["clip"] < capacity(t))
+    press = request & (g["kind"] == NONE) & (g["clip"] < capacity(t)) & (g["queue"] <= 0)
+    start = press & has_spare
+    refused = press & ~has_spare & ((g["clip"] == 0) | ~firing)
     dry = g["clip"] == 0
     by_round = jnp.where(t.chamber & ~dry, START_UP, START)
     kind = jnp.where(t.by_round, by_round, jnp.where(dry, EMPTY, TACTICAL))
@@ -668,6 +673,7 @@ def _start_reloads(t: GunTables, g: dict[str, Any], request: Any) -> dict[str, A
         "kind": jnp.where(start, kind, g["kind"]),
         "reload": jnp.where(start, seconds, g["reload"]),
         "load_stop": g["load_stop"] & ~start,
+        "wait": jnp.where(refused, jnp.maximum(g["wait"], NO_SPARE_SECONDS), g["wait"]),
     }
 
 
@@ -850,7 +856,7 @@ def gun_tick(
         "changing": g["changing"] & (shots == 0) & (wait > _SLACK),
         **burst_state,
     }
-    return _start_reloads(t, g, reload_request & alive & live & ~drawing)
+    return _start_reloads(t, g, reload_request & alive & live & ~drawing, firing=aiming)
 
 
 def draws_line(tracer: Any, left: Any, shots: Any) -> Any:

@@ -1196,10 +1196,10 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3937"
   - id: w3.burst_fire
-    rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst. The wait replaces the cycle after the last round."
+    rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst. The wait replaces the cycle after the last round. While rounds are still to fire, the gun cannot be put away or reloaded."
     source: engine
-    value: "A bot that keeps firing starts the next burst when the delay ends (measured with a puppet under a standing fire order: the m16a4 starts a burst 15 ticks after the last round of the one before). 2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Measured: the rounds and their interval (m16a4 and mp5: 3 rounds, 5 ticks apart), and the delay of the m16a4 (15 ticks for 0.22 s). Levels 1 and 2 fire bursts through level 0. Burst against single-shot impact spread is not measured."
-    implemented_at: [mapgen.sim.jaxguns._burst_trigger]
+    value: "A bot that keeps firing starts the next burst when the delay ends (measured with a puppet under a standing fire order: the m16a4 starts a burst 15 ticks after the last round of the one before). 2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Measured: the rounds and their interval (m16a4 and mp5: 3 rounds, 5 ticks apart), and the delay of the m16a4 (15 ticks for 0.22 s). Levels 1 and 2 fire bursts through level 0. Burst against single-shot impact spread is not measured. That the gun is neither put away nor reloaded, and that the player cannot sprint, is a static read (`CINSWeaponBallistic::CanHolster`, `CanReload`, `AllowPlayerSprint`). Not played: the sprint block, and a throw or a ladder still ends a burst."
+    implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.jaxguns.switch_guns, mapgen.sim.jaxguns._start_reloads]
     engine_check: tests/sim/test_fire_interval.py::test_a_burst_has_the_rounds_and_the_interval_that_the_engine_gives
     parity_case: burst_fire
     used_by: [level0, level1, level2]
@@ -1314,9 +1314,9 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4024, #3781"
   - id: w14.reload_start
-    rule: "An agent starts a reload by a press of reload. One press is one reload: a press during a reload does nothing. Nothing reloads by itself. A reload starts while the gun holds less than its magazine plus the chambered round, and a spare holds rounds, whatever the agent believes."
+    rule: "An agent starts a reload by a press of reload. One press is one reload: a press during a reload does nothing. Nothing reloads by itself. A reload starts while the gun holds less than its magazine plus the chambered round, and a spare holds rounds, whatever the agent believes. A press with no spare for a gun that could hold more blocks its fire for 0.5 s; with a round in the gun, not while the trigger is held."
     source: engine
-    value: "Measured: an m4a1 fired empty keeps 0 rounds through 3 s of held attack and 3 s without a button. A learner and a puppet in the game reload on an order only: one press for each order. Only a measurement can switch on a reload without an order (`mapgen_puppet_auto_reload`). The scripted bots of levels 1 and 2 order a reload when they believe the gun dry, and at half a magazine or less with no enemy in sight (`scripted_reload`; the half is our choice). The simulated stock bots do so with one round or none, as in the game (`CINSNextBot::ShouldReload`, static read). Scripted play outside the levels (`jaxplay`) still reloads by itself."
+    value: "The block is a static read of `CINSWeapon::Reload` (not measured; there it sets the next attack to 0.5 s from the press, here it does not cut short a longer wait). Measured: an m4a1 fired empty keeps 0 rounds through 3 s of held attack and 3 s without a button. A learner and a puppet in the game reload on an order only: one press for each order. Only a measurement can switch on a reload without an order (`mapgen_puppet_auto_reload`). The scripted bots of levels 1 and 2 order a reload when they believe the gun dry, and at half a magazine or less with no enemy in sight (`scripted_reload`; the half is our choice). The simulated stock bots do so with one round or none, as in the game (`CINSNextBot::ShouldReload`, static read). Scripted play outside the levels (`jaxplay`) still reloads by itself."
     implemented_at: [mapgen.sim.jaxguns._start_reloads, mapgen.sim.level0guns.tick]
     engine_check: tests/sim/test_measured_reload_conflicts.py::test_a_gun_fired_empty_with_the_trigger_held_does_not_reload_by_itself
     parity_case: reload_start

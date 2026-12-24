@@ -342,6 +342,8 @@ def tick(
         g = {k: v for k, v in g.items() if k not in extra}
         was_out = extra["out"][0]
         wanted = was_out if switch is None else jnp.asarray(switch)
+        # Nothing is put away while rounds of a burst are still to fire.
+        wanted = jnp.where(g["queue"][0] > 0, was_out, wanted)
         if "armed" in extra:
             # In a mix of rifle and launcher episodes, only a launcher episode can put its weapon away.
             wanted = jnp.where(extra["armed"][0], wanted, was_out)
