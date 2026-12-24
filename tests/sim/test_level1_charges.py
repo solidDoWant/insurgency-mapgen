@@ -64,7 +64,8 @@ def test_the_input_of_the_last_level_1_stage_is_that_of_every_level_2_stage() ->
 
 
 def _seen_env() -> tuple[Level1Env, np.ndarray[Any, Any]]:
-    env = Level1Env(_region_map(), _config(1, **SWITCHES), 3, explosive_tables=_tables())
+    # Without low light: in the dark a bot can miss the charge.
+    env = Level1Env(_region_map(), _config(1, low_light=None, **SWITCHES), 3, explosive_tables=_tables())
     env.play(None, seconds=0.5)
     at = np.asarray(peek(env.batch.state, "positions"))[0, int(env._players[0])]
     # The others stand behind the learner: a body on the line to the charge would hide it.
