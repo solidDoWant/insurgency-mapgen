@@ -74,6 +74,14 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "sm_respawn_reinforce_multiplier": "reinforce_multiplier",
     "sm_respawn_reinforce_multiplier_base": "reinforce_multiplier_base",
 }
+# ... those of `mapgen.sim.settings.MotionRules` ...
+MOTION_FIELDS: Final[dict[str, str]] = {
+    "sv_stopspeed_prone": "stop_speed_low",
+    "sv_crawl_grace_timer": "crawl_grace",
+    "player_slide_speedfrac_max": "slide_speedfrac_max",
+    "player_slide_speedfrac_warmup": "slide_speedfrac_warmup",
+    "player_slide_warmup_interval": "slide_warmup_interval",
+}
 # ... the game's switches, which hold the game's own value when no cfg sets them ...
 _SWITCHES: Final = {
     "mp_checkpoint_counterattack_disable": "counterattack_disable",
@@ -191,6 +199,7 @@ _BOTS_NOT_PLAYED: Final = (
 PLAYED: Final = frozenset(
     (
         *GAME_FIELDS,
+        *MOTION_FIELDS,
         *_SWITCHES,
         _THEATER,
         *(f"{_LIVES}{n:02d}" for n in range(1, 21)),
