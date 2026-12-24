@@ -795,6 +795,16 @@ rows:
     used_by: [level1, level2]
     switch: {level1: footsteps, level2: recent_fire}
     owner: "#5193"
+  - id: sound.pain
+    rule: A player hears another cry out when a bullet, a knife, a blast or a fall hurts it, also when that kills it.
+    source: engine
+    value: "Static read of the server library (`CINSPlayer::OnTakeDamage`, `CINSPlayer::Pain`, `CMoveHelperServer::PlayerFallingDamage`) and of the sound scripts. A bullet in the head: `Player.Headshot`, which has no sound level and fades out by itself, heard to about 1,300 units (the helmet's sound has the same fade). A bullet elsewhere: `Player.DamageBullet`, 60 dB at 0.8 to 1.0 (0.9 here). A knife or a blast: `Player.DamageMajor`, or `DamageMinor` when no armour took part, both 75 dB at 0.3. A fall that costs health: `Player.FallDamage`, 75 dB at 0.25. Burning makes no sound of pain. A sound of a tick is heard one tick late, and of several the loudest. The 8 s after a kill, of which `CINSPlayer::Event_Killed` starts a timer, is a criterion of the spoken lines and does not hold `Pain` back. The sound of a bullet on a heavy armour plate is not played yet. The game speaks a line in place of the cry at some hits of a teammate, which is not played. The game's own bots do not hear these."
+    implemented_at: [mapgen.sim.soundevents.share_for]
+    engine_check: tests/sim/test_sound_events.py::test_each_change_of_state_is_heard_as_far_as_its_sound_script_says
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5181"
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine

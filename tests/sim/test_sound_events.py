@@ -18,7 +18,7 @@ from tests.sim.test_level1env import _config, _region_map, _tables
 def test_each_change_of_state_is_heard_as_far_as_its_sound_script_says() -> None:
     # A `given` sound has the loudness of the item in hand (`test_gun_sounds`).
     events = [e for e in soundevents.EVENTS if e.change != "given"]
-    ranges = {e.name: stepperception.played_range(e.volume, e.level_db) for e in events}
+    ranges = {e.name: float(stepperception.step_range(soundevents.share(e))) for e in events}
     assert ranges["prone_down"] == pytest.approx(273.0, abs=3.0)
     assert ranges["sights_up"] == pytest.approx(188.0, abs=3.0)
     env = Level1Env(_region_map(), _config(1, footsteps=True), 3, explosive_tables=_tables())
@@ -26,7 +26,7 @@ def test_each_change_of_state_is_heard_as_far_as_its_sound_script_says() -> None
     count = env.batch.team.shape[0]
     mine = {k: jnp.asarray(v)[0] for k, v in env.batch.hook_state[0].items()}
     # The row's state before and after the tick.
-    changes = {"rise": (0.0, 1.0), "fall": (1.0, 0.0), "new": (-1.0, 2.0)}
+    changes = {"rise": (0.0, 1.0), "fall": (1.0, 0.0), "new": (-1.0, 2.0), "flag": (0.0, 1.0)}
     for event in events:
         before, after = changes[event.change]
         for away, heard in ((ranges[event.name] * 0.95, True), (ranges[event.name] * 1.05, False)):
@@ -101,3 +101,19 @@ def test_a_gun_goes_down_at_a_wall_and_in_a_sprint_and_is_silent_on_its_way_up()
     }
     for name, (moved, wanted) in states.items():
         assert tuple(bool(x) for x in gun_down(moved, now)) == wanted, name
+
+
+def test_a_hit_is_heard_also_when_it_kills_and_a_shot_in_the_head_much_farther() -> None:
+    ranges = {e.name: float(stepperception.step_range(soundevents.share(e))) for e in soundevents.EVENTS}
+    assert ranges["pain_head"] == pytest.approx(1299.0, rel=0.01)
+    assert ranges["pain_bullet"] < ranges["pain_blow"] < ranges["pain_head"]
+    before = {name: jnp.full(2, value) for name, value in soundevents.STATES.items()}
+    core = {"pain_bullet": jnp.asarray([True, True])}
+    # The second one died of it: it made the sound, and no other of a living player.
+    core["prone"] = jnp.ones(2, bool)
+    alive, was_alive = jnp.asarray([True, False]), jnp.ones(2, bool)
+    loudest, sound, _ = soundevents.made(core, before, alive, dying=was_alive)
+    pain = stepperception.SOUND_CLASSES.index("pain")
+    assert int(sound[1]) == pain
+    event = next(e for e in soundevents.EVENTS if e.name == "pain_bullet")
+    assert float(loudest[1]) == pytest.approx(soundevents.share(event))

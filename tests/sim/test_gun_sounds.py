@@ -156,3 +156,14 @@ def test_the_engagement_publishes_what_others_hear() -> None:
     )
     assert (np.asarray(after["noise.phase"]) == NOISE_PHASES.index("reload_empty")).any()
     assert float(out["gun_noise"].max()) > 0.0
+
+
+def test_a_fall_that_hurts_is_a_sound_of_the_one_who_fell() -> None:
+    env = Level1Env(_region_map(), _config(1, footsteps=True), 3, explosive_tables=_tables())
+    motor = env._motor_hook
+    core = {k: jnp.asarray(v)[0] for k, v in env.batch.state.items()}
+    count = motor._players.shape[0]
+    landed = jnp.zeros(count, jnp.float32).at[0].set(900.0)
+    out = motor._land(core, landed, jnp.ones(count, bool))
+    who = int(motor._players[0])
+    assert np.flatnonzero(np.asarray(out["pain_fall"])).tolist() == [who]
