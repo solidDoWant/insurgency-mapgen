@@ -26,8 +26,10 @@ class AgentSpec:
     walkable path; it starts where the agent spawns. `spots` are the points of
     the starts, one for each route; without them an agent starts at the middle
     of the first area. `yaws` is the way each of these points faces (degrees,
-    NaN: not known), one for each route or none. `loadout` is the kit the
-    agent observes it carries, None when the round gives it no known kit.
+    NaN: not known), one for each route or none. `in_turn`: it is an attacker
+    at the spawn points of the first stage, which its team takes in turn
+    (`mapgen.sim.spawnplaces.TurnList`). `loadout` is the kit the agent
+    observes it carries, None when the round gives it no known kit.
     """
 
     team: int
@@ -36,6 +38,7 @@ class AgentSpec:
     loadout: LoadoutView | None = None
     spots: tuple[Vec3, ...] = ()
     yaws: tuple[float, ...] = ()
+    in_turn: bool = False
 
 
 def expand_route(

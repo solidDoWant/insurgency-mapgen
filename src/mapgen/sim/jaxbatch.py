@@ -244,7 +244,7 @@ from mapgen.sim.sight import (
 )
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of, view_grid_of, walled_ahead
 from mapgen.sim.sights import of as sights_of
-from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH
+from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH, TURN_STEPS, TurnList
 from mapgen.sim.weapon_slots import LIST_PLACES
 
 if TYPE_CHECKING:
@@ -265,6 +265,8 @@ _SPAWN_STREAM: Final = 0x5A
 # Lines from eyes to things on the floor that are cast in one call (`JaxBatch.eyes_to_floor`).
 FLOOR_LINES: Final = floorsight.BLOCK
 _CAPTURING, _COUNTER = 0, 1
+# The list of the attackers' spawn points is padded to at least this many (`JaxCheckpointRules._set_turns`).
+_LIST_LENGTH: Final = 64
 
 State = dict[str, Any]
 
@@ -1252,7 +1254,16 @@ class JaxBatch:
         # Players that start at spawn points take one each, as in the game.
         if any(spec.spots for spec in self.agents):
             separation = max(separation, PLAYER_WIDTH)
-        return self._apart(options, chosen, separation) if separation > 0.0 else chosen
+        chosen = self._apart(options, chosen, separation) if separation > 0.0 else chosen
+        # The attackers take theirs in turn. `last_point` is the place in their `TurnList` that the last one took.
+        self.last_point = np.zeros(len(self.keys), dtype=np.int32)
+        in_turn = [a for a, spec in enumerate(self.agents) if spec.in_turn]
+        if in_turn:
+            order, chosen = TurnList.of(self.sim_map, len(in_turn)), chosen.copy()
+            for r in range(len(self.keys)):
+                rng = np.random.default_rng(np.random.SeedSequence([*(int(k) for k in self.keys[r]), 9]))
+                chosen[r, in_turn], self.last_point[r] = order.starts(len(in_turn), rng)
+        return chosen
 
     def _drawn_starts(self, options: Any, separation: float) -> tuple[list[list[Any]], np.ndarray[Any, Any]]:
         """The route of each agent of each round, and the point at which it starts with the yaw (degrees) it faces
@@ -3442,6 +3453,25 @@ def lower_together(batches: Sequence[JaxBatch]) -> tuple[Hashable, Any] | None:
     return key, mapped.lower(*args)
 
 
+def _next_bit(words: Sequence[Any], start: Any) -> tuple[Any, Any]:
+    """The number of the first set bit from `start` on, in whole numbers of 32 bits each, going round to the first one
+    after the last, and whether any bit is set."""
+
+    def lowest(masked: list[Any]) -> tuple[Any, Any]:
+        at, found = jnp.int32(0), jnp.asarray(False)
+        for w in reversed(range(len(masked))):
+            bits = masked[w]
+            low = jax.lax.population_count((bits & (~bits + jnp.uint32(1))) - jnp.uint32(1)).astype(jnp.int32)
+            at, found = jnp.where(bits != 0, 32 * w + low, at), found | (bits != 0)
+        return at, found
+
+    # The bits of each number from `start` on.
+    every = [jnp.uint32(0xFFFFFFFF) << jnp.clip(start - 32 * w, 0, 31).astype(jnp.uint32) for w in range(len(words))]
+    late = [jnp.where(start < 32 * (w + 1), bits & every[w], jnp.uint32(0)) for w, bits in enumerate(words)]
+    (after, there), (anywhere, some) = lowest(late), lowest(list(words))
+    return jnp.where(there, after, anywhere), some
+
+
 class JaxCheckpointRules:
     """The checkpoint rules of `mapgen.sim.checkpoint` as a JAX hook; the same rules and documents.
 
@@ -3495,23 +3525,10 @@ class JaxCheckpointRules:
         for i, stage in enumerate(self.stages):
             for area in stage.objective_areas:
                 zone[i, g.index[area]] = True
-        players = int(attacks.sum()), int((~attacks).sum())
-        places = [self._host_rules.respawn_places(i, *players) for i in range(count)]
-        width = self._host_rules.most_places(*players)
-        table = np.zeros((count, 2, width), dtype=np.int32)
-        points = np.zeros((count, 2, width, 4), dtype=np.float32)
-        sizes = np.zeros((count, 2), dtype=np.int32)
-        for i, stage_places in enumerate(places):
-            for j, side in enumerate(stage_places):
-                if side:
-                    table[i, j, : len(side)] = [g.index[p.area] for p in side]
-                    points[i, j, : len(side)] = [(*p.point, p.yaw) for p in side]
-                sizes[i, j] = len(side)
+        self._set_places(batch, attacks)
         self._attacks, self._fallen = jnp.asarray(attacks), batch.falling(self.stages)
-        # Padded areas are in no zone; padded places lie past each stage's count and are never read.
+        # Padded areas are in no zone.
         self._zone = jnp.asarray(batch.padded(zone, False, (1,)))
-        self._places, self._sizes = jnp.asarray(batch.padded(table, 0, (2,))), jnp.asarray(sizes)
-        self._spawn_points = jnp.asarray(batch.padded(points, 0.0, (2,)))
         self._is_cache = jnp.asarray([bool(st.objective and st.objective.kind == "cache") for st in self.stages])
         self._has_objective = jnp.asarray([st.objective is not None for st in self.stages])
         self._can_counter = jnp.asarray(
@@ -3585,6 +3602,51 @@ class JaxCheckpointRules:
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
         }
+
+    def _set_places(self, batch: JaxBatch, attacks: Any) -> None:
+        """The device tables of the places where each side spawns in each stage."""
+        g, count = batch.geometry, len(self.stages)
+        players = int(attacks.sum()), int((~attacks).sum())
+        # The attackers' places stand in the order of their list. The third row of a stage is where the defenders come
+        # back in its counterattack.
+        order = TurnList.of(self.sim_map, players[0])
+        places = []
+        for i in range(count):
+            ours, theirs = self._host_rules.respawn_places(i, *players)
+            ours = [ours[j] for j in np.argsort(order.turns[i], kind="stable")]
+            places.append((ours, theirs, self._host_rules.counterattack_places(i, players[1])))
+        width = self._host_rules.most_places(*players)
+        table = np.zeros((count, 3, width), dtype=np.int32)
+        points = np.zeros((count, 3, width, 4), dtype=np.float32)
+        sizes = np.zeros((count, 3), dtype=np.int32)
+        for i, stage_places in enumerate(places):
+            for j, side in enumerate(stage_places):
+                if side:
+                    table[i, j, : len(side)] = [g.index[p.area] for p in side]
+                    points[i, j, : len(side)] = [(*p.point, p.yaw) for p in side]
+                sizes[i, j] = len(side)
+        # Padded places lie past each stage's count and are never read.
+        self._places, self._sizes = jnp.asarray(batch.padded(table, 0, (2,))), jnp.asarray(sizes)
+        self._spawn_points = jnp.asarray(batch.padded(points, 0.0, (2,)))
+        self._set_turns(order, attacks, width)
+        batch.state["last_point"] = batch.last_point.copy()
+
+    def _set_turns(self, order: TurnList, attacks: Any, width: int) -> None:
+        """The device tables of `_places_in_turn`: the attackers, the list place of each of their places in a stage
+        (S x width), and for each list place the first of a stage's places that is no earlier in the list (S x T)."""
+        # Rounded up, so that maps with lists of about one length share the compiled loop.
+        length = max(_LIST_LENGTH, 1 << (order.listed - 1).bit_length())
+        raw = np.zeros((len(order.turns), width), np.int32)
+        first = np.zeros((len(order.turns), length), np.int32)
+        for i, turns in enumerate(order.turns):
+            ordered = np.sort(np.asarray(turns, np.int32))
+            raw[i, : len(ordered)] = ordered
+            if len(ordered):
+                # Past the last one comes the first.
+                first[i, : order.listed] = np.searchsorted(ordered, np.arange(order.listed)) % len(ordered)
+        self._attackers = jnp.asarray(np.flatnonzero(attacks), jnp.int32)
+        self._listed, self._list_place = jnp.asarray(order.listed, jnp.int32), jnp.asarray(raw)
+        self._first_after = jnp.asarray(first)
 
     def before_setups(self, batch: JaxBatch) -> None:
         """Take the defenders that a round plays without off the map: with `defender_counts`, each round keeps that many
@@ -3741,10 +3803,11 @@ class JaxCheckpointRules:
         return self._eliminated(core, own, tick)
 
     def _wave_size(self, alive: Any, defenders: Any) -> Any:
-        """How many of a team of `defenders` a wave of a counterattack may bring back with `alive` attackers alive."""
+        """How many of a team of `defenders` a wave of a counterattack may bring back with `alive` attackers alive. The
+        game counts after it brought one back, so a wave has at least one."""
         share = WAVE_SHARE[0] + WAVE_SHARE[1] * alive / self._attacks.sum()
         # The small term keeps a whole number whole in single precision.
-        return jnp.floor(defenders * share + 1e-3).astype(jnp.int32)
+        return jnp.maximum(jnp.floor(defenders * share + 1e-3).astype(jnp.int32), 1)
 
     def _heal(self, core: State, captured: Any) -> State:
         """A capture gives each living attacker half of the health it misses, in whole points as the game counts it."""
@@ -3752,16 +3815,50 @@ class JaxCheckpointRules:
         gain = jnp.floor((FULL_HEALTH - health) / 2)
         return {**core, "health": jnp.where(captured & self._attacks & core["alive"], health + gain, health)}
 
-    def _side_places(self, core: State, stage: Any, side: int, dead: Any, key: Any) -> tuple[Any, Any]:
-        """The spawn area and the point (x, y and its yaw) of each agent of `dead` (all of one side): a random one of
-        the stage's places for each, first of those where no living agent stands (`mapgen.sim.spawnplaces`)."""
-        size, points = self._sizes[stage, side], rows_of(self._spawn_points, (stage, side), 0.0)
+    def _open_places(self, core: State, stage: Any, row: Any) -> tuple[Any, Any, Any]:
+        """The number of places in a row of the tables, their points, and which of them a living agent stands on."""
+        size, points = self._sizes[stage, row], rows_of(self._spawn_points, (stage, row), 0.0)
         gap = jnp.abs(points[:, None, :3] - core["positions"][None])
         taken = ((gap[..., :2] < PLAYER_WIDTH).all(axis=-1) & (gap[..., 2] < PLAYER_HEIGHT) & core["alive"]).any(axis=1)
-        draw = jax.random.uniform(jax.random.fold_in(key, _SPAWN_STREAM + side), taken.shape)
+        return size, points, taken
+
+    def _defender_places(self, core: State, stage: Any, dead: Any, key: Any) -> tuple[Any, Any]:
+        """The spawn area and the point (x, y and its yaw) of each defender of `dead`: a random one of the places of the
+        stage, or of its counterattack, for each, first of those where no living agent stands
+        (`mapgen.sim.spawnplaces`)."""
+        row = 1 + core["counterattack"].astype(jnp.int32)
+        size, points, taken = self._open_places(core, stage, row)
+        draw = jax.random.uniform(jax.random.fold_in(key, _SPAWN_STREAM + 1), taken.shape)
         order = jnp.argsort(draw + taken + 2.0 * (jnp.arange(taken.size) >= size))
         slot = order[(jnp.cumsum(dead) - 1) % jnp.maximum(size, 1)]
-        return self._places[stage, side, slot], points[slot][:, jnp.array([0, 1, 3])]
+        return self._places[stage, row, slot], points[slot][:, jnp.array([0, 1, 3])]
+
+    def _places_in_turn(self, core: State, stage: Any, back: Any, key: Any) -> tuple[Any, Any, Any]:
+        """The spawn area and the point of each attacker of `back`, which take the places of the stage in turn
+        (`mapgen.sim.spawnplaces.TurnList`), and the list place of the last one."""
+        size, points, taken = self._open_places(core, stage, 0)
+        width, count = taken.shape[0], self._attackers.shape[0]
+        places = jnp.arange(width)
+        # The free places as the bits of whole numbers, so that all steps are plain arithmetic.
+        bit = jnp.where(~taken & (places < size), jnp.uint32(1) << (places % 32).astype(jnp.uint32), jnp.uint32(0))
+        free = [bit[at : at + 32].sum(dtype=jnp.uint32) for at in range(0, width, 32)]
+        draws = jax.random.uniform(jax.random.fold_in(key, _SPAWN_STREAM), (count, 2))
+        last, slots = core["last_point"], []
+        for k in range(count):
+            comes = back[self._attackers[k]]
+            wanted = last + 1 + jnp.floor(draws[k, 0] * TURN_STEPS).astype(jnp.int32)
+            wanted -= jnp.where(wanted >= self._listed, self._listed, 0)
+            slot, any_free = _next_bit(free, self._first_after[stage, wanted])
+            # With no place free it takes any of them, out of turn.
+            slot = jnp.where(any_free, slot, jnp.floor(draws[k, 1] * size).astype(jnp.int32))
+            last = jnp.where(comes & any_free, self._list_place[stage, slot], last)
+            free = [
+                bits & ~jnp.where(comes & (slot // 32 == w), jnp.uint32(1) << (slot % 32).astype(jnp.uint32), 0)
+                for w, bits in enumerate(free)
+            ]
+            slots.append(slot)
+        slot = jnp.zeros(back.shape, jnp.int32).at[self._attackers].set(jnp.stack(slots))
+        return self._places[stage, 0, slot], points[slot][:, jnp.array([0, 1, 3])], last
 
     def _respawn_dead(  # noqa: PLR0917 - who comes back at which stage
         self, batch: JaxBatch, core: State, stage: Any, attackers: Any, defenders: Any, defending: Any, key: Any
@@ -3778,10 +3875,14 @@ class JaxCheckpointRules:
         for side in (0,) if self._lives else (0, 1):
             who = dead & (self._attacks if side == 0 else defending)
             back = attackers if side == 0 else jnp.cumsum(who) <= defenders
-            mask |= who & back & going_on & (self._sizes[stage, side] > 0)
-            areas, at = self._side_places(core, stage, side, who, key)
+            back = who & back & going_on & (self._sizes[stage, side] > 0)
+            mask |= back
+            if side == 0:
+                areas, at, last = self._places_in_turn(core, stage, back, key)
+            else:
+                areas, at = self._defender_places(core, stage, who, key)
             area, points = jnp.where(who, areas, area), jnp.where(who[:, None], at, points)
-        return batch.place_round(core, mask, area, points)
+        return batch.place_round({**core, "last_point": last}, mask, area, points)
 
     def _lives_tick(  # noqa: PLR0917 - one tick of the pool
         self, batch: JaxBatch, core: State, own: State, tick: Any, refill: Any, key: Any
@@ -3806,7 +3907,7 @@ class JaxCheckpointRules:
         stage = own["stage"]
         places = self._sizes[stage, 1]
         due = dead & (respawn_at <= tick) & (places > 0)
-        area, points = self._side_places(core, stage, 1, due, key)
+        area, points = self._defender_places(core, stage, due, key)
         pool = jnp.maximum(pool - due.sum().astype(jnp.int32), 0)
         respawn_at = jnp.where(due, _NEVER_TICK, respawn_at)
         core = batch.place_round(core, due, area, points)
@@ -3864,7 +3965,11 @@ class JaxCheckpointRules:
             called = ~core["round_over"] & budget & (ratio > 0) & (ratio >= threshold) & (size > 0)
             who = dead & members & called
             mask |= who
-            areas, at = self._side_places(core, stage, side, dead & members, key)
+            if side == 0:
+                areas, at, last = self._places_in_turn(core, stage, who, key)
+                core = {**core, "last_point": last}
+            else:
+                areas, at = self._defender_places(core, stage, dead & members, key)
             area, points = jnp.where(who, areas, area), jnp.where(who[:, None], at, points)
             spent = waves.at[0].add(-1) if side == 0 else waves.at[1].add(-1).at[2].add(-1)
             waves = jnp.where(called, spent, waves)
@@ -4068,7 +4173,7 @@ class JaxEngagement:
         # zones of the map's stages are the game's (`mapgen.sim.jaxexplosives.JaxExplosives`).
         self.friendly_factors = (game_settings.friendly_fire_damage, game_settings.friendly_fire_damage_spawn_area)
         self.spawn_areas = spawn_areas
-        # Seconds that the agents had their first guns in hand before the rounds start: the game's freeze.
+        # Seconds that the attackers had their first guns in hand before the rounds start: the game's freeze.
         self.waited = waited
         # The drawn kits (`mapgen.sim.kit_table`), which the `mapgen.sim.jaxkits.JaxKits` hook before this one deals.
         self.kit_table = kit_table
@@ -4370,9 +4475,12 @@ class JaxEngagement:
             state[_GUN + "deploy"] = deploy
             state[_GUN + "wait"] = (state[_GUN + "wait"] / deploy).astype(np.float32)
         if self.waited > 0:
-            # The first draw began at the spawn and goes on through the freeze.
-            wait = np.maximum(state[_GUN + "wait"] - np.float32(self.waited), np.float32(0.0))
-            state[_GUN + "wait"], state[_GUN + "racked"] = wait, wait <= 0
+            # The attackers' first draw began at the spawn and goes on through the freeze. The whole bot team spawns
+            # again when the freeze ends, puppets on it too, so its first draw begins with the round.
+            waited = np.where(bots, np.float32(0.0), np.float32(self.waited))
+            wait = np.maximum(state[_GUN + "wait"] - waited, np.float32(0.0))
+            state[_GUN + "wait"] = wait
+            state[_GUN + "racked"] = np.where(bots, state[_GUN + "racked"], wait <= 0)
         held = state[_GUN + "kit"]
         batch.state["gun_row"] = np.array(held, np.int32)
         batch.state["kit_used"] = np.zeros(held.shape, bool)

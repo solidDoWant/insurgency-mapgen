@@ -97,7 +97,7 @@ from mapgen.model.nav import Vec3
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
-from mapgen.sim.spawnplaces import Place, at_points, zone_places
+from mapgen.sim.spawnplaces import Place, at_points, counterattack_spawn, zone_places
 
 SCHEMA_NAME: Final = "sim_checkpoint"
 SCHEMA_VERSION: Final = 1
@@ -186,6 +186,12 @@ class CheckpointRules:
         if self.settings.bm2_respawn and stage.objective is not None:
             theirs = at_points(self.sim_map, self._bm2_points(index, stage.objective)) or theirs
         return ours, theirs
+
+    def counterattack_places(self, index: int, defenders: int) -> Sequence[Place]:
+        """The places at which the defenders come back in the counterattack for the objective of stage `index`."""
+        if self.settings.bm2_respawn:
+            return self.respawn_places(index, 0, defenders)[1]
+        return zone_places(self.sim_map, counterattack_spawn(self.stages, index), defenders)
 
     def most_places(self, attackers: int, defenders: int) -> int:
         """The most places that a side has on any stage, with `bm2_respawn` on or off. Tables of this width have one
