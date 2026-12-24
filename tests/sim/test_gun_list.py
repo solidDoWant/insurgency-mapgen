@@ -20,6 +20,8 @@ CLASS = "template_rifleman_security_coop"
 RIFLE, SHOTGUN, PISTOL = DrawnGun("weapon_m4a1"), DrawnGun("weapon_toz"), DrawnGun("weapon_m9")
 # The enemy is in sight from the start, and the shooter fires at it from this time on.
 REACTION, READY = 6.0, 60
+# By this tick each way to get the gun is over, and the shooter has the enemy in view again.
+SAME_START = 5
 GUNS = 1
 
 
@@ -76,11 +78,16 @@ def _burst(batch: JaxBatch) -> tuple[str, list[float]]:
     dealt = batch.hooks[0]
     assert isinstance(dealt, JaxKits)
     full = 1e5
+    # A shooter that looks down for a gun loses the enemy for a tick, so its reaction time starts again: here each one's
+    # starts at the same tick.
+    while int(np.asarray(batch.tick)) < SAME_START:
+        batch.step()
+    batch.hook_state[GUNS]["visible_for"] = np.zeros((1, 2, 2), np.float32)
     health = np.array(batch.state["health"])
     health[0, 1] = full
     batch.state["health"] = health
     lost = []
-    while int(np.asarray(batch.tick)) < READY + 40:
+    while int(np.asarray(batch.tick)) < SAME_START + READY + 40:
         batch.step()
         lost.append(full - float(np.asarray(batch.state["health"])[0, 1]))
     row = int(np.asarray(batch.state["gun_row"])[0, 0])
