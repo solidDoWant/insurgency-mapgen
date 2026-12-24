@@ -87,6 +87,7 @@ from mapgen.sim.explosive_use import (
     ticks,
     turned_view,
 )
+from mapgen.sim.explosives import LAND_HEIGHT
 from mapgen.sim.fire import (
     FIRE_RING,
     FLAME_DAMAGE,
