@@ -15,7 +15,7 @@ from mapgen.sim.level0env import LEARNER, SKILL_RANGES, TARGET, Level0Config, Le
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.settings import DEFAULT_KNOBS, Darkness
 from tests.sim.test_level0_darkness import _looks, _source, _start
-from tests.sim.test_level0io import ORDERED, _bot, _hook_input
+from tests.sim.test_level0io import ORDERED, _hook_input
 
 DRAWN = replace(ORDERED, batch=64, skill_ranges=SKILL_RANGES)
 
@@ -50,8 +50,9 @@ def test_the_network_reads_its_knobs_in_its_own_trainer_as_under_level_1() -> No
     own = _hook_input(state, obs)._replace(
         skill=level0io.skill_input(_learner(state), state.habits), fire_mode=obs.fire_mode
     )
-    hooked = np.asarray(level0io.level0_features(_bot(own, 3), _bot(obs.order, 3)))
-    assert trained[3].tobytes() == hooked.tobytes()
+    hooked = np.asarray(level0io.level0_features(own, obs.order))
+    # The hook's view is wrapped into the game's range, which may round the last bit of an angle.
+    np.testing.assert_array_max_ulp(trained[3], hooked[3], maxulp=1)
     other = obs._replace(skill=obs.skill * 1.5)
     changed = np.flatnonzero((np.asarray(trainer.features(other, False)) != trained).any(axis=0))
     assert len(changed) == len(level0io.SKILLS)
