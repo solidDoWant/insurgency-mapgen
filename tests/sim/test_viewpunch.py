@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_damage, level0env, viewpunch
+from mapgen.sim import bullet_damage, level0env, level0recoil, viewpunch
 from mapgen.sim.explosive_use import ExplosiveCommand
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import idle_intents
@@ -163,6 +163,29 @@ def test_a_hit_in_level_1_reaches_what_the_level_0_of_the_learner_sees(cause: st
     env.step(stay)
     assert world.highest_view(env) == pytest.approx(4.0)
     # The view that aims stays where it was.
+    assert float(np.asarray(env.batch.state["view"])[0, 0, 1]) == 0.0
+
+
+def test_the_view_that_level_0_reads_goes_up_with_the_aim_punch_of_its_own_rounds() -> None:
+    state, _ = level0env.reset(jax.random.key(3), CONFIG)
+    read = jax.jit(jax.vmap(lambda s: level0env.knowledge(s, False).own.pitch, in_axes=(level0env.EPISODE_AXES,)))
+    risen = state._replace(recoil=state.recoil._replace(pitch=jnp.full_like(state.recoil.pitch, 10.0)))
+    lift = np.asarray(read(risen)) - np.asarray(read(state))
+    assert lift == pytest.approx(10.0 * level0recoil.SCREEN_PUNCH, abs=1e-4)
+    # The view that aims stays where it was.
+    np.testing.assert_array_equal(risen.motors.pitch, state.motors.pitch)
+
+
+def test_the_view_that_the_level_0_of_a_level_1_learner_reads_goes_up_with_its_aim_punch() -> None:
+    env = world.level1_env(world.yard(), world.FLOOR_START, world.watch_view, carry=world.NO_VIEW_SEEN)
+    stay = world.move_to_area(env, world.nearest_area(world.yard(), world.FLOOR_START))
+    env.step(stay)
+    assert world.highest_view(env) == 0.0
+    world.set_own_punch(env, 10.0)
+    env.step(stay)
+    left = world.own_punch(env)
+    assert 1.0 < left <= 10.0
+    assert world.highest_view(env) == pytest.approx(level0recoil.SCREEN_PUNCH * left, rel=1e-4)
     assert float(np.asarray(env.batch.state["view"])[0, 0, 1]) == 0.0
 
 

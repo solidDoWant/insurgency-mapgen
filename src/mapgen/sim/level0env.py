@@ -2149,14 +2149,17 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
     `exposed` false the exposure is left 0, for a caller that fills it in for the whole batch at once."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     order, flag, rows = (None, None, None) if state.order is None else resolved_order(state)
-    # A hit or a landing throws the view the bot sees off, not the line of its bullets.
-    punch = jnp.zeros(2, jnp.float32) if state.view_punch is None else state.view_punch
-    yaw, pitch = clamp_view(learner.yaw + punch[0], learner.pitch + punch[1])
+    # A hit, a landing and the aim punch of its own rounds throw the view the bot sees off, not the line of its bullets.
+    yaw, pitch = learner.yaw, learner.pitch
+    if state.view_punch is not None or state.recoil is not None:
+        punch = jnp.zeros(2, jnp.float32) if state.view_punch is None else state.view_punch
+        lift = 0.0 if state.recoil is None else level0recoil.screen_punch(state.recoil)
+        yaw, pitch = clamp_view(yaw + punch[0], pitch + punch[1] + lift)
     return Knowledge(
         own=OwnState(
             position=learner.position,
-            yaw=yaw if state.view_punch is not None else learner.yaw,
-            pitch=pitch if state.view_punch is not None else learner.pitch,
+            yaw=yaw,
+            pitch=pitch,
             knobs=jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise]),
             skill=level0io.skill_input(learner, state.habits),
             view_rate=state.view_rate,

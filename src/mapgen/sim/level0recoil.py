@@ -388,6 +388,11 @@ def spread_offset(table: RecoilTable, key: Any, factor: Any) -> Any:
     return spread_disc(key, table.spread * factor, table.spread_pitch)
 
 
+def screen_punch(st: RecoilState) -> jax.Array:
+    """How many degrees the picture of a player is above their view, from the aim punch of their own rounds."""
+    return jnp.asarray(st.pitch * SCREEN_PUNCH, jnp.float32)
+
+
 def settled(table: RecoilTable, st: RecoilState) -> Any:
     """The aim punch has recovered to at most the weapon's base spread (`RecoilTable.spread`)."""
     return jnp.abs(st.pitch) <= table.spread
