@@ -22,7 +22,8 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
 * ``racked``: the gun has been drawn since it was given (a spawn or a resupply);
 * ``queue``: the rounds left in the burst under way;
 * ``fire_mode`` and ``changing``: the fire mode the gun is in (`mapgen.sim.guns.MODES`), and whether its change still
-  keeps it from firing.
+  keeps it from firing;
+* ``redraw``: seconds until the gun is drawn again after a ladder.
 
 Fire modes (static read of ``CINSWeaponBallistic``). A gun starts in the highest mode it has (`Gun.start_mode`), and
 keeps the mode it is in when it is put away, and in the next life when the same gun is given again. `gun_tick` gets
@@ -342,6 +343,7 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "fire_mode": np.tile(np.asarray(own.start_mode), (rounds, 1)),
         "changing": np.zeros((rounds, count), bool),
         "swing": np.zeros((rounds, count), np.float32),
+        "redraw": np.zeros((rounds, count), np.float32),
     }
 
 
@@ -495,6 +497,7 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
         "queue": jnp.where(request, 0, g["queue"]),
         # A swing under way hits nobody.
         "swing": jnp.where(request, 0.0, g["swing"]),
+        "redraw": jnp.where(request, 0.0, g["redraw"]),
     }
 
 
@@ -668,6 +671,24 @@ def _start_reloads(t: GunTables, g: dict[str, Any], request: Any) -> dict[str, A
     }
 
 
+def _holster_on_ladder(g: dict[str, Any], draw: Any, up: Any) -> tuple[dict[str, Any], Any]:
+    """The guns after a tick in which `up` agents are on a ladder, and who still waits for its draw (`draw` seconds)."""
+    left = jnp.where(up, draw, g["redraw"])
+    holding = left > _SLACK
+    return {
+        **g,
+        "wait": jnp.where(holding, jnp.maximum(jnp.where(up, 0.0, g["wait"]), left), g["wait"]),
+        "redraw": jnp.where(up, left, jnp.maximum(left - TICK, 0.0)),
+        "racked": g["racked"] | up,
+        "kind": jnp.where(up, NONE, g["kind"]),
+        "reload": jnp.where(up, 0.0, g["reload"]),
+        "load_stop": g["load_stop"] & ~up,
+        "changing": g["changing"] & ~up,
+        "queue": jnp.where(up, 0, g["queue"]),
+        "swing": jnp.where(up, 0.0, g["swing"]),
+    }, holding
+
+
 def gun_tick(
     catalogue: GunTables,
     g: dict[str, Any],
@@ -688,6 +709,7 @@ def gun_tick(
     semi: Any = False,
     mode_button: Any = True,
     hands_free_at: Any = None,
+    on_ladder: Any = None,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `respawned`: the agent began a new life since the last tick, also when it died in that
@@ -717,7 +739,12 @@ def gun_tick(
 
     `hands_free_at` (per agent, seconds; None: nobody throws): when the grenade of the agent's last throw leaves its
     hand. Until then the gun is put away, which stops a reload and a first draw. Then the agent draws the gun again: it
-    fires no round and starts no reload before its draw time has passed."""
+    fires no round and starts no reload before its draw time has passed.
+
+    `on_ladder` (per agent; None: no ladders): the agent's move type is the ladder's. The game holsters the gun as the
+    move type becomes that and deploys it again as it ends (static read of ``CINSPlayer::OnLadderMount`` and
+    ``OnLadderDismount``), so a reload and a first draw stop, and the gun fires no round and starts no reload before its
+    draw time has passed since the ladder. ``redraw`` holds what is left of that time."""
     f = jnp.float32
     # A press during a reload does nothing, also when that reload ends in this tick.
     reload_request = jnp.asarray(reload_request) & (g["kind"] == NONE)
@@ -748,6 +775,7 @@ def gun_tick(
         "load_stop": g["load_stop"] & ~(fresh | ~alive | cancel_reload),
         "fire_mode": jnp.where(swap, t.start_mode, g["fire_mode"]),
         "changing": g["changing"] & ~fresh,
+        "redraw": jnp.where(fresh | ~alive, 0.0, g["redraw"]),
     }
     if t.melee is not None:
         # A knife has no ammunition: it is ready for another swing in every tick.
@@ -773,6 +801,10 @@ def gun_tick(
             "changing": g["changing"] & ~away,
             "swing": jnp.where(away, 0.0, g["swing"]),
         }
+    if on_ladder is not None:
+        draw = jnp.where(t.draw > 0, t.draw, DRAW_SECONDS / (1.0 if deploy is None else deploy))
+        g, holding = _holster_on_ladder(g, draw, jnp.asarray(on_ladder) & alive)
+        drawing = drawing | holding
     g, loaded = _load_tick(t, g, aiming=aiming, live=live)
     g = _change_mode(t, g, ordered_mode(t, burst, semi), alive & live & mode_button)
     # Fire: every cycle that starts inside this tick, while rounds last.

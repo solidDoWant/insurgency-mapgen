@@ -1117,6 +1117,8 @@ class JaxBatch:
             # Whether an agent is on a ladder edge, and the z its sight starts from (its eye is the area's
             # eye height above it): the area's surface, or the height on the ladder while it climbs.
             "climbing": np.zeros((rounds, count), dtype=bool),
+            # The move type is the ladder's: the climb itself, not the walk to it and from it.
+            "on_ladder": np.zeros((rounds, count), dtype=bool),
             "eye_z": np.zeros((rounds, count), dtype=np.float32),
             # The key of the round's sight draws (`mapgen.sim.sight.held_draws`).
             "sight_key": np.asarray(self.keys, np.uint32).copy(),
@@ -1622,6 +1624,9 @@ class JaxBatch:
         position = jnp.concatenate([xy, surface[..., None]], axis=-1)
         climbing = moving & self._ladder[edge]
         eye_z = jnp.where(climbing, on_edge[..., 2], surface)
+        # The knots end the walk to the foot, the mount, the climb, the dismount and the walk after it.
+        knots = self._fraction_knots[edge]
+        on_ladder = climbing & (fraction >= knots[..., 2]) & (fraction < knots[..., 3])
         if "motor_driven" in s:
             # An agent its own motor moves (`mapgen.sim.level0hook.Level0Hook`) stays where the motor put it, in
             # the area under it.
@@ -1631,12 +1636,14 @@ class JaxBatch:
             position = jnp.where(free[..., None], s["positions"], position)
             # Its ladder state is the hook's (`mapgen.sim.level0hook.Level0Hook`), kept as it left it.
             climbing = jnp.where(free, s["climbing"], climbing)
+            on_ladder = jnp.where(free, s["on_ladder"], on_ladder)
             eye_z = jnp.where(free, s["positions"][..., 2], eye_z)
         return {
             **s,
             "area_index": area.astype(jnp.int32),
             "positions": position,
             "climbing": climbing,
+            "on_ladder": on_ladder,
             "eye_z": eye_z,
         }
 
@@ -4641,6 +4648,7 @@ class JaxEngagement:
                 semi=core.get("fire_semi", False),
                 cancel_reload=core.get("reload_cancel", False),
                 hands_free_at=core.get("hands_free_at"),
+                on_ladder=core.get("on_ladder"),
             )
             tables = agent_tables(self._guns, guns["kit"], guns.get("deploy"))
             core = {
