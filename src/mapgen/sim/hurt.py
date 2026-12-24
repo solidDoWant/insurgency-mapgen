@@ -1,8 +1,10 @@
 """The triggers of a map that hurt (`trigger_hurt`): barbed wire and fire.
 
-A body that touches one loses health at once and again every half second, `HURT_SECONDS` times the trigger's damage a
-second (`CTriggerHurt`). The game keeps health in whole points and drops the rest, so 15 a second takes 8. It holds for
-the game's own bots and for learned ones. A body is its standing box.
+A trigger has one timer for everybody in it (`CTriggerHurt`). The first touch starts it: all who touch then are hurt
+at once and again every half second for as long as somebody was hurt at the last pass. One who leaves without having been
+hurt at the last pass is hurt as they leave, so a quick pass is not free. Each hit takes `HURT_SECONDS` times the
+trigger's damage a second. The game keeps health in whole points and drops the rest, so 15 a second takes 8. It holds
+for the game's own bots and for learned ones. A body is its standing box.
 """
 
 from __future__ import annotations
@@ -49,17 +51,24 @@ def tables(volumes: Sequence[HurtVolume]) -> tuple[Any, Any, Any]:
 
 
 def step(  # noqa: PLR0917 - the tables and the state of one rule
-    xp: Any, hurts: tuple[Any, Any, Any], feet: Any, health: Any, live: Any, ready: Any, tick: Any
-) -> tuple[Any, Any]:
-    """The health (A) after the triggers of `hurts` (`tables`) and the tick from which each body can be hurt again.
-    `feet` (A x 3) are where the bodies stand, `live` (A) who can be hurt and `ready` (A) that tick."""
+    xp: Any, hurts: tuple[Any, Any, Any], feet: Any, health: Any, live: Any, state: tuple[Any, Any, Any], tick: Any
+) -> tuple[Any, tuple[Any, Any, Any]]:
+    """The health (A) after the triggers of `hurts` (`tables`) and their new state. `feet` (A x 3) are where the
+    bodies stand and `live` (A) who can be hurt. `state` starts as zeros: the tick of each trigger's next pass (V, in the
+    past when its timer is off), who touched it at the last tick (A x V) and whom its last pass hurt (A x V)."""
     normals, limits, amounts = hurts
+    next_pass, touched, passed = state
     along = (normals[None] * feet[:, None, None, None, :]).sum(axis=-1)
-    inside = (along <= limits[None]).all(axis=-1).any(axis=-1)
-    taken = xp.where(inside, amounts, 0.0).sum(axis=-1)
-    hit = live & (taken > 0.0) & (tick >= ready)
-    after = xp.where(hit, xp.maximum(xp.floor(health - taken), 0.0), health)
-    return after, xp.where(hit, tick + HURT_TICKS, ready).astype(xp.int32)
+    inside = live[:, None] & (amounts > 0.0) & (along <= limits[None]).all(axis=-1).any(axis=-1)
+    due = (next_pass == tick) | ((next_pass < tick) & inside.any(axis=0))
+    hits = due[None] & inside
+    passed = xp.where(due[None], hits, passed)
+    left = touched & ~inside & ~passed & live[:, None]
+    # The game drops the fraction of each hit by itself.
+    taken = xp.where(hits | left, xp.ceil(amounts), 0.0).sum(axis=-1)
+    after = xp.where(taken > 0.0, xp.maximum(xp.floor(health - taken), 0.0), health)
+    again = xp.where(hits.any(axis=0), tick + HURT_TICKS, tick)
+    return after, (xp.where(due, again, next_pass).astype(xp.int32), inside, passed)
 
 
 __all__ = ["HURT_SECONDS", "HURT_TICKS", "step", "tables"]

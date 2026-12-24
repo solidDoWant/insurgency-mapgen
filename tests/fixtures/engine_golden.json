@@ -5965,9 +5965,10 @@
       "offsets": [
         "0x5fea40",
         "0x60c930",
-        "0x60c7d0"
+        "0x60c7d0",
+        "0x60c9e0"
       ],
-      "note": "CTriggerHurt::Touch starts the trigger's think if it has none; HurtThink calls HurtAllTouchers(0.5), which hurts each toucher by 0.5 of the damage a second, and runs again 0.5 s later while it hurt somebody."
+      "note": "CTriggerHurt::Touch starts the trigger's think if it has none; HurtThink calls HurtAllTouchers(0.5), which hurts each toucher by 0.5 of the damage a second, and runs again 0.5 s later while it hurt somebody. EndTouch hurts one who leaves and was not hurt at the last pass by the same 0.5 of the damage a second."
     },
     {
       "name": "grenade_m26a2.contact",

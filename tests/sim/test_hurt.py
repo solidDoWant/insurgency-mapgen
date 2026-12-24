@@ -41,9 +41,33 @@ def test_a_body_beside_or_over_the_wire_is_not_hurt_and_one_at_no_health_dies() 
     tables = hurt.tables((_box((0.0, 0.0, 0.0), (10.0, 10.0, 20.0)),))
     feet = np.array([[-17.0, 5.0, 0.0], [5.0, 5.0, 21.0], [5.0, 5.0, -73.0], [-15.0, 5.0, 0.0]])
     health = np.full(4, 8.0)
-    after, ready = hurt.step(np, tables, feet, health, np.ones(4, bool), np.zeros(4, np.int32), 5)
+    after, (next_pass, _, _) = hurt.step(np, tables, feet, health, np.ones(4, bool), _quiet(tables, 4), 5)
     assert after.tolist() == [8.0, 8.0, 8.0, 0.0]
-    assert ready.tolist() == [0, 0, 0, 5 + hurt.HURT_TICKS]
+    assert next_pass[0] == 5 + hurt.HURT_TICKS
+
+
+def _quiet(tables: tuple[np.ndarray, np.ndarray, np.ndarray], bodies: int) -> tuple[np.ndarray, ...]:
+    count = tables[2].shape[0]
+    return np.zeros(count, np.int32), np.zeros((bodies, count), bool), np.zeros((bodies, count), bool)
+
+
+def test_a_trigger_has_one_timer_for_all_who_are_in_it_and_one_who_leaves_early_is_hurt() -> None:
+    tables = hurt.tables((_box((0.0, 0.0, 0.0), (10.0, 10.0, 20.0)),))
+    inside, away = [5.0, 5.0, 0.0], [500.0, 5.0, 0.0]
+    # The first stays; the second comes after the first pass and stays; the third is through between two passes.
+    ways = [
+        [inside] * 8,
+        [away, away] + [inside] * 6,
+        [away, inside, inside, away, away, away, away, away],
+    ]
+    state, health, seen = _quiet(tables, 3), np.full(3, 100.0), []
+    for tick in range(8):
+        feet = np.array([way[tick] for way in ways])
+        health, state = hurt.step(np, tables, feet, health, np.ones(3, bool), state, tick)
+        seen.append(health.tolist())
+    assert [row[0] for row in seen] == [92.0] * 5 + [84.0] * 3
+    assert [row[1] for row in seen] == [100.0] * 5 + [92.0] * 3
+    assert [row[2] for row in seen] == [100.0] * 3 + [92.0] * 5
 
 
 def test_maps_with_and_without_triggers_have_tables_of_one_shape() -> None:
