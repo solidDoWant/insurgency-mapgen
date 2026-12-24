@@ -387,6 +387,8 @@ class Level2Config:
     # the arrays hold and is at least the most. A defender that a round plays without counts as dead for the whole
     # round. None plays all of `defenders`.
     defender_range: tuple[int, int] | None = None
+    # The share of the rounds that draw the most of `defender_range`; the others draw evenly from the counts under it.
+    most_defenders_share: float = 0.5
     rounds: int = 4
     time_limit: float | None = None
     # The settings the stages' switches start from: the round server's, with counterattacks allowed.
@@ -462,6 +464,8 @@ class Level2Config:
             and not 1 <= self.defender_range[0] <= self.defender_range[1] <= self.defenders
         ):
             raise Level2EnvError("defender_range must be (fewest, most), from 1 up to `defenders`")
+        if not 0.0 <= self.most_defenders_share <= 1.0:
+            raise Level2EnvError("most_defenders_share is a share, from 0 to 1")
         if self.choose_kits and not (self.drawn_kits and any(self.stage.features.explosives.enabled())):
             raise Level2EnvError("choose_kits needs the drawn kits and a stage with explosives")
         if self.choose_kits and self.learned_below:
@@ -530,12 +534,16 @@ def sample_episode(config: Level2Config, seed: int) -> Episode:
 
 
 def draw_defenders(config: Level2Config, seed: int) -> tuple[int, ...] | None:
-    """How many defenders each round plays with: drawn from `defender_range`, or None to play them all."""
+    """How many defenders each round plays with, or None to play them all: the most of `defender_range` in
+    `most_defenders_share` of the rounds, else evenly one of the counts under it."""
     if config.defender_range is None:
         return None
     low, high = config.defender_range
     rng = np.random.default_rng(np.random.SeedSequence([seed, 7]))
-    return tuple(int(n) for n in rng.integers(low, high + 1, config.rounds))
+    # Two draws for each round in turn, so that a round's count does not depend on how many rounds follow it.
+    share, under = rng.random((config.rounds, 2)).T
+    counts = np.where(share < config.most_defenders_share, high, low + (under * (high - low)).astype(int))
+    return tuple(int(n) for n in counts)
 
 
 def reaction_of(skill: float) -> float:

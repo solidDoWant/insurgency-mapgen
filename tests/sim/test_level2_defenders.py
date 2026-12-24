@@ -338,7 +338,7 @@ def test_which_defenders_a_round_plays_without_does_not_depend_on_the_rounds_bes
 
 
 def test_how_many_defenders_a_round_plays_does_not_depend_on_the_rounds_beside_it() -> None:
-    config = replace(CONFIG, defenders=24, defender_range=(5, 24), rounds=8)
+    config = replace(CONFIG, defenders=25, defender_range=(5, 25), rounds=8)
     many = draw_defenders(config, 1)
     assert many is not None
     assert draw_defenders(replace(config, rounds=2), 1) == many[:2]

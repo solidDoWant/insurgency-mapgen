@@ -851,11 +851,43 @@ def test_all_21_bots_of_an_exam_round_play() -> None:
     assert env.observation("defend").alive.shape == (2, 15)
 
 
-def test_the_count_of_defenders_is_drawn_for_each_round_over_the_whole_range() -> None:
-    config = replace(CONFIG, defenders=24, defender_range=(5, 24), rounds=400)
+def test_in_a_round_of_25_defenders_all_play_with_a_gun_of_their_own_and_hold_orders() -> None:
+    config = replace(CONFIG, stage=LEVEL2_STAGES[2], attackers=6, defenders=25, defender_range=(5, 25))
+    config = replace(config, most_defenders_share=1.0, opponent_commanded=True, drawn_kits=True)
+    env = Level2Env(_sim(), config, 3)
+    assert draw_defenders(config, 3) == (25, 25)
+    assert np.asarray(env.batch.state["alive"])[:, 6:].tolist() == [[True] * 25] * 2
+    assert env.kits is not None
+    assert (env.kits.kit_guns[np.asarray(env.batch.state["kit_row"])[:, 6:], 0] >= 0).all()
+    # The attackers get no order and would die at their spawn before the defenders' orders are in force.
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 1e6)
+    commander = scripted_commander(env.sim_map)
+    for _ in range(5):
+        env.step(None, commander)
+    assert not env.done
+    assert np.asarray(env.batch.state["alive"])[:, 6:].all()
+    assert env.observation("defend").alive.shape == (2, 25)
+    objective = env.sim_map.stages[0].objective
+    assert objective is not None
+    orders = env.standing_orders("defend")
+    assert np.asarray(orders.area).tolist() == [[objective.nav_areas[0]] * 25] * 2
+
+
+def test_the_count_of_defenders_is_the_most_in_half_of_the_rounds_and_else_any_under_it() -> None:
+    config = replace(CONFIG, defenders=25, defender_range=(5, 25), rounds=400)
     counts = draw_defenders(config, 1)
     assert counts is not None
-    assert set(counts) == set(range(5, 25))
     assert counts != draw_defenders(config, 2)
+    drawn = np.array([n for seed in range(50) for n in draw_defenders(config, seed) or ()])
+    assert set(drawn) == set(range(5, 26))
+    assert 0.48 < (drawn == 25).mean() < 0.52
+    # The other half lies evenly over 5 to 24: a fortieth of all rounds each.
+    under = np.bincount(drawn, minlength=26)[5:25] / len(drawn)
+    assert ((under > 0.02) & (under < 0.03)).all(), under
+    for share, lowest, highest in ((0.0, 0.0, 0.0), (0.2, 0.18, 0.22), (1.0, 1.0, 1.0)):
+        other = np.array(draw_defenders(replace(config, most_defenders_share=share, rounds=4000), 1))
+        assert lowest <= (other == 25).mean() <= highest
+    with pytest.raises(Level2EnvError, match="most_defenders_share"):
+        replace(config, most_defenders_share=1.2)
     with pytest.raises(Level2EnvError, match="defender_range"):
         replace(CONFIG, defenders=3, defender_range=(2, 4))
