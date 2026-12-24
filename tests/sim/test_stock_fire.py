@@ -79,11 +79,11 @@ AROUSAL = 10.0
 # The point that the head of the game's bot was on when a try began, in units ahead of the bot and to its left, and in
 # how many of the tries that count. In the dark the head turned to such a point in the first ticks after the sight and
 # rested there until the bot recognised its target: 2.65 degrees to the left at 300 units, 1.9 to the right at 1,000 and
-# 2.4 to the left at 2,500, in most tries of a second set of runs that logged the view in every server tick. How far away
-# the point was follows from how the head left it: the head follows a point that moves to the aim point in a straight
-# line, and with these distances that gives its first 15 ticks to 0.002 degrees. In the light the head turned away to the
-# other side and came back from behind, so its point is not known: there it is the target of the try before, by the order
-# of the tries and the places in their logs. None of this comes from the hits.
+# 2.4 to the left at 2,500, in most tries of a second set of runs that logged the view in every server tick. How far
+# away the point was follows from how the head left it: the head follows a point that moves to the aim point in a
+# straight line, and with these distances that gives its first 15 ticks to 0.002 degrees. In the light the head turned
+# away to the other side and came back from behind, so its point is not known: there it is the target of the try before,
+# by the order of the tries and the places in their logs. None of this comes from the hits.
 LOOKED_AT = {
     ("bright", 300): {(-4916.0, 0.0): 20, (350.0, 0.0): 2, (5516.0, 0.0): 15},
     ("bright", 1000): {(-4216.0, 0.0): 13, (1000.0, 0.0): 40},

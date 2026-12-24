@@ -2104,8 +2104,8 @@ def test_the_head_turns_as_fast_as_the_games_bot() -> None:
     np.testing.assert_allclose(step(60, 10.0, sighted=True), [23.0, 11.5], atol=0.01)
 
     # A step of the simulator holds six server ticks: it starts slowly, and it does not run past the slow end. The first
-    # turn comes one tick after the order: recorded heads were 1.4 degrees on their way after one tick, 30.2 after six and
-    # 40.3 after seven, and a step lasts 6.4 of those ticks.
+    # turn comes one tick after the order: recorded heads were 1.4 degrees on their way after one tick, 30.2 after six
+    # and 40.3 after seven, and a step lasts 6.4 of those ticks.
     def turn(turns_for: float, off: float) -> float:
         view, wanted = jnp.zeros(2), jnp.asarray([off, 0.0])
         return float(jaxmotor.bot_head_turn(rate, turns_for, view, wanted, sighted=False, dt=0.1)[0])

@@ -1337,7 +1337,8 @@ class Level0Hook:
         if jax.tree.leaves(script_queue):
             asked = intents
             intents, script_queue = jax.vmap(delayed_order)(script_queue, asked, mine["early"][count:])
-            # The delay is one of our own runtime. A bot of the game turns, looks and fires in the update that decides it.
+            # The delay is one of our own runtime. A bot of the game turns, looks and fires in the update that decides
+            # it.
             waits = ~jnp.isin(self._teams[count:], jnp.asarray(self.policies._stock_teams, jnp.int32))
             intents = jax.tree.map(
                 lambda late, new: jnp.where(waits.reshape(-1, *(1,) * (new.ndim - 1)), late, new), intents, asked
