@@ -142,6 +142,22 @@ class GameSettings:
     breakdmg_explosive: float = 1.25
     # sv_slowonhit: whether a hit slows the one it hits (0 is off).
     slow_on_hit: float = 1.0
+    # What a stock bot sees and how it turns and calms down (`mapgen.sim.jaxstock.StockSettings`, the same names
+    # without `stock_`). bot_silhouette_range_close, _light_threshold_low, _medium.
+    stock_dark_near: float = 1200.0
+    stock_light_low: float = 0.4
+    stock_light_medium: float = 0.7
+    # bot_aim_angularvelocity_base, _ooc: degrees a second in a fight, and else.
+    stock_turn_fight: float = 920.0
+    stock_turn_idle: float = 800.0
+    # ins_bot_pathfollower_aimahead, bot_attack_aimtolerance_newthreat_time.
+    stock_look_ahead: float = 240.0
+    stock_newthreat: float = 0.8
+    # ins_bot_arousal_suppression_falloff, _combat_, _default_: the game holds them as steps of one second, below 0
+    # for the two that raise the arousal.
+    stock_falloff_suppressed: float = -0.5
+    stock_falloff_combat: float = -0.25
+    stock_falloff_default: float = 0.25
 
     def __post_init__(self) -> None:
         if self.respawn_mode not in RESPAWN_MODES:
@@ -603,6 +619,8 @@ class SettingRange:
     high: float
     low_from: str
     high_from: str
+    # The share of the drawn episodes that keep the centre; the others draw from low to high.
+    usual: float = 0.0
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.low) and math.isfinite(self.high) and self.low <= self.centre <= self.high):
@@ -618,6 +636,18 @@ def _around_server(name: str, low: float, high: float, low_from: str, high_from:
     centre = getattr(OWNER_SERVER, name)
     return SettingRange(min(low, centre), centre, max(high, centre), low_from, high_from)
 
+
+def _around_game(name: str) -> SettingRange:
+    """The range of a setting that no server has changed: 0.5 to 1.5 times the game's value, half of the episodes at
+    the game's value. A server's value outside it stretches the range."""
+    game = getattr(ROUND_SERVER, name)
+    low, high = sorted((0.5 * game, 1.5 * game))
+    source = "estimate: half and one and a half times the game's value"
+    return replace(_around_server(name, low, high, source, source), usual=0.5)
+
+
+# The fields of the stock bots that `GameSettings` holds (`StockSettings` has them without this prefix).
+STOCK_FIELDS: Final = tuple(f.name for f in fields(GameSettings) if f.name.startswith("stock_"))
 
 _EST = "estimate: no file gives a value other than the centre"
 _NO_LIMIT = "estimate: the server binary registers no limit for the cvar"
@@ -686,6 +716,7 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
     "friendly_fire_damage_spawn_area": _around_server(
         "friendly_fire_damage_spawn_area", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT
     ),
+    **{name: _around_game(name) for name in STOCK_FIELDS},
 }
 # The chance that a map sets for itself; most maps set none.
 MAP_CHANCE_RANGE: Final = SettingRange(0.0, 0.5, 1.0, "a chance", "a chance")
@@ -715,9 +746,10 @@ class SettingRow:
 
     def share(self, value: float) -> float:
         """The input for `value`: from 0 to 1. A value that the scale has no room for is an error."""
-        if not 0.0 <= value <= self.scale:
+        # A scale below 0 is that of a setting whose values are 0 or less.
+        if not 0.0 <= value / self.scale <= 1.0:
             raise SettingsError(f"{self.name} is {value!r}; the models can read 0 to {self.scale:g}")
-        return float(value) / self.scale
+        return abs(float(value) / self.scale)
 
 
 def _number_row(name: str, scale: float) -> SettingRow:
@@ -752,6 +784,16 @@ SETTING_TABLE: Final[tuple[SettingRow, ...]] = (
     _number_row("friendly_fire_damage", 2.0),
     _number_row("friendly_fire_damage_spawn_area", 2.0),
     _number_row("restricted_area_time", 30.0),
+    _number_row("stock_dark_near", 4000.0),
+    _number_row("stock_light_low", 2.0),
+    _number_row("stock_light_medium", 2.0),
+    _number_row("stock_turn_fight", 3000.0),
+    _number_row("stock_turn_idle", 3000.0),
+    _number_row("stock_look_ahead", 1000.0),
+    _number_row("stock_newthreat", 5.0),
+    _number_row("stock_falloff_suppressed", -2.0),
+    _number_row("stock_falloff_combat", -2.0),
+    _number_row("stock_falloff_default", 2.0),
 )
 SETTING_NAMES: Final = tuple(row.name for row in SETTING_TABLE)
 
@@ -825,7 +867,11 @@ def _field_types(of: GameSettings | TrainingWaves = ROUND_SERVER) -> dict[str, t
 def _draw(rng: random.Random, ranges: dict[str, SettingRange], kinds: dict[str, type]) -> dict[str, object]:
     """One value of each range, uniform in it, whole for an integer field, drawn in the order of the names."""
     return {
-        name: rng.randint(int(r.low), int(r.high)) if kinds[name] is int else rng.uniform(r.low, r.high)
+        name: kinds[name](r.centre)
+        if r.usual and rng.random() < r.usual
+        else rng.randint(int(r.low), int(r.high))
+        if kinds[name] is int
+        else rng.uniform(r.low, r.high)
         for name, r in sorted(ranges.items())
     }
 

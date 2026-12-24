@@ -74,6 +74,17 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "sm_respawn_reinforce_time_subsequent": "reinforce_time_subsequent",
     "sm_respawn_reinforce_multiplier": "reinforce_multiplier",
     "sm_respawn_reinforce_multiplier_base": "reinforce_multiplier_base",
+    # The stock bot's dark silhouette, head's turn and look, new enemy and arousal (`mapgen.sim.jaxstock.STOCK_CVARS`).
+    "bot_silhouette_range_close": "stock_dark_near",
+    "bot_silhouette_light_threshold_low": "stock_light_low",
+    "bot_silhouette_light_threshold_medium": "stock_light_medium",
+    "bot_aim_angularvelocity_base": "stock_turn_fight",
+    "bot_aim_angularvelocity_base_ooc": "stock_turn_idle",
+    "ins_bot_pathfollower_aimahead": "stock_look_ahead",
+    "bot_attack_aimtolerance_newthreat_time": "stock_newthreat",
+    "ins_bot_arousal_suppression_falloff": "stock_falloff_suppressed",
+    "ins_bot_arousal_combat_falloff": "stock_falloff_combat",
+    "ins_bot_arousal_default_falloff": "stock_falloff_default",
     # The movement and damage rules, which a play reads as `mapgen.sim.settings.PlayValues`.
     "sv_stopspeed_prone": "stop_speed_low",
     "sv_crawl_grace_timer": "crawl_grace",
@@ -157,19 +168,6 @@ _AIMING: Final = (
     "bot_attack_aimpenalty_amt_frac_dark",
     "bot_attack_aimpenalty_time_frac_dark",
 )
-# The dark silhouette, the head's turn and look, a new enemy and the arousal (`mapgen.sim.jaxstock.STOCK_CVARS`).
-_SENSES: Final = (
-    "bot_silhouette_range_close",
-    "bot_silhouette_light_threshold_low",
-    "bot_silhouette_light_threshold_medium",
-    "bot_aim_angularvelocity_base",
-    "bot_aim_angularvelocity_base_ooc",
-    "ins_bot_pathfollower_aimahead",
-    "bot_attack_aimtolerance_newthreat_time",
-    "ins_bot_arousal_suppression_falloff",
-    "ins_bot_arousal_combat_falloff",
-    "ins_bot_arousal_default_falloff",
-)
 # Where a person's gun points beside the view (`mapgen.sim.gunaim.SETTINGS`).
 _HANDLING: Final = ("fov_desired", "viewmodel_fov", "sv_simulatebreathing")
 # The difficulty of the bots and the factors of its levels that `BOT_CVARS` lacks (`mapgen.sim.jaxstock`).
@@ -215,7 +213,6 @@ PLAYED: Final = frozenset(
         *BOT_CVARS,
         *_HEARING,
         *_AIMING,
-        *_SENSES,
         *_HANDLING,
         *_DIFFICULTY,
         "mp_supply_token_base",  # the exams' supply points (`mapgen.sim.kit_draw.EXAM_BUDGETS`)
