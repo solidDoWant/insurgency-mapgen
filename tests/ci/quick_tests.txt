@@ -97,3 +97,6 @@ tests/sim/test_weapon_stat_audit.py
 tests/sim/test_weapon_stats.py
 tests/sim/test_weapon_timings.py
 tests/sim/test_weighted_pick.py
+
+# Under 20 s by itself: the shared parts and the signal handling of the level-0 curriculum run tests.
+tests/sim/test_curriculum_run.py
