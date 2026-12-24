@@ -607,6 +607,25 @@ def _learned_rows(  # noqa: PLR0917 - what a play left on the device
     return adv.swapaxes(0, 1), target.swapaxes(0, 1), outcomes
 
 
+@functools.partial(jax.jit, static_argnames=("width",))
+def _training_rows(rows: dict[str, Any], kept: Any, width: int) -> dict[str, Any]:
+    """The rows (R x S x P x ...) of every second of a play as one batch of S x R decisions of `width` bots. A second
+    that was no decision (not in `kept`, S) has nobody alive in it, so the network and the loss leave it out as they do
+    the dead. The number of decisions changes from play to play; as a shape it would make every update compile again."""
+
+    def one(name: str, value: Any) -> Any:
+        value = value.swapaxes(0, 1)
+        # What was never written allows no choice, and its log-probabilities would not be finite: there it allows all.
+        blank = jnp.asarray(name.startswith("mask_"), value.dtype)
+        value = jnp.where(kept.reshape(-1, *[1] * (value.ndim - 1)), value, blank)
+        value = value.reshape(value.shape[0] * value.shape[1], *value.shape[2:])
+        if name not in _PER_BOT:
+            return value
+        return jnp.pad(value, [(0, 0), (0, width - value.shape[1]), *[(0, 0)] * (value.ndim - 2)])
+
+    return {name: one(name, value) for name, value in rows.items()}
+
+
 def _once_per_play(whole: Whole, log: PlayLog, outcomes: dict[str, Any]) -> tuple[np.ndarray[Any, Any], Any]:
     """What a rollout tells the host, after its play: which seconds were decisions, and the outcomes."""
     whole.read_back()
@@ -638,15 +657,10 @@ def _play_whole_rollout(
         objectives=env._objectives,
     )
     decisions, found = _once_per_play(whole, log, outcomes)
-    if not len(decisions):
-        return None, found
-
-    def flat(values: Any) -> Any:
-        picked = values[:, decisions].swapaxes(0, 1)
-        return picked.reshape(picked.shape[0] * picked.shape[1], *picked.shape[2:])
-
-    rows = {name: flat(value) for name, value in log.rows.items()}
-    rows |= {"advantage": flat(adv), "target": flat(target)}
+    found["decisions"] = float(len(decisions))
+    rows = _training_rows(
+        {**log.rows, "advantage": adv, "target": target}, log.kept[0], max(env.config.attackers, env.config.defenders)
+    )
     if log.kits:
         credit = _credit(
             log.brought,
@@ -1018,6 +1032,8 @@ class Level2Environment:
         results = self._rollouts(state, step, spirit)
         self._let_go()
         flat = [f for f, _ in results if f is not None]
+        if self._whole and not any(r["decisions"] for _, r in results):
+            flat = []
         returns = [r for f, r in results if f is not None]
         if not flat:
             return _State(state.params, state.opt_state, state.step + 1, state.hall)
