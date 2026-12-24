@@ -124,6 +124,7 @@ from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import FULL_HEALTH, SCHEMA_NAME, SCHEMA_VERSION, TICK
+from mapgen.sim.countedareas import counted_in
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.explosive_use import (
     DEFAULT_SMOKE_LIFE_TICKS,
@@ -964,7 +965,7 @@ def _core_probe(core: State, own: list[State]) -> State:
 # What `JaxBatch._place` reads for agents that no motor moves yet: tables of the batch and entries of its state.
 _START_TABLES: Final = (
     *("_next_edge", "_edge_seconds", "_edge_distance", "_agent_speeds", "_legs", "_points", "_fraction_knots"),
-    *("_distance_knots", "_crossing", "_target", "_source", "_centers", "_rects", "_heights", "_ladder"),
+    *("_distance_knots", "_crossing", "_target", "_source", "_leads", "_centers", "_rects", "_heights", "_ladder"),
 )
 _START_STATE: Final = (
     *("step_index", "route_length", "route_edges", "route_seconds", "progress", "walk", "walk_from", "goal"),
@@ -1447,6 +1448,14 @@ class JaxBatch:
         self._fall = edges(g.fall)
         self._target = edges(g.target, jnp.int32)
         self._source = edges(g.source, jnp.int32)
+        # The areas a bot counts as standing in at the two ends of each edge, and the nav area of each area for the
+        # stock bots: the walk tables lead from one such area to the next (`mapgen.sim.countedareas`).
+        counted = counted_in(sim_map)
+        self._leads = edges(counted[g.target], jnp.int32)
+        self._leaves = edges(counted[g.source], jnp.int32)
+        self._under = shared_table(
+            sim_map, ("nav_under", self.bucket), lambda: self.padded(botpath.nav_areas_under(sim_map), 0, (0,))
+        )
         # Padded areas sit at the origin with an empty rectangle; no edge leads to them.
         self._centers, self._rects, self._heights = (
             jnp.asarray(self.padded(x, 0, (0,)), f) for x in (g.centers, g.rects, g.heights)
@@ -1666,7 +1675,9 @@ class JaxBatch:
         if "path_edges" not in s:
             return hop
         edges = s["path_edges"][players]
-        leaves = (edges >= 0) & (self._source[jnp.maximum(edges, 0)] == here[:, None])
+        # The last one that leaves this area comes first; a stock bot counts as in the nav area under it.
+        path, nav = jnp.maximum(edges, 0), self._under[here][:, None]
+        leaves = (edges >= 0) & ((self._source[path] == nav) | (self._under[self._leaves[path]] == nav))
         chosen = jnp.take_along_axis(edges, jnp.argmax(leaves, axis=-1)[:, None], 1)[:, 0]
         return jnp.where(leaves.any(axis=-1), chosen, hop)
 
@@ -1766,7 +1777,7 @@ class JaxBatch:
             lost = lost + jnp.where(over, jumping.drop_damage(self._fall[edge]), 0.0)
             prog = jnp.where(over, prog - duration, prog)
             step = jnp.where(over, step + 1, step)
-            start = jnp.where(over & walking, self._target[edge], start)
+            start = jnp.where(over & walking, self._leads[edge], start)
             arrived = over & (step >= s["route_length"])
             arrived_tick = jnp.where(arrived, tick, arrived_tick)
             rest = jnp.where(arrived, prog, rest)
@@ -5735,7 +5746,7 @@ class JaxPolicies:
             shared_table(
                 batch.sim_map,
                 ("walk_units", self.targets, self._human_targets, self._by_class, targets, batch.size(len(g.ids))),
-                lambda: walk_units(np.asarray(first)[: hops.shape[0]], g.target, g.distance),
+                lambda: walk_units(np.asarray(first)[: hops.shape[0]], counted_in(batch.sim_map)[g.target], g.distance),
             )
             if stock_teams
             else None

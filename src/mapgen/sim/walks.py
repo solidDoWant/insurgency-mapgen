@@ -11,6 +11,11 @@ The pick depends only on the graph's arrays, which are built in a fixed order (b
 area index), so the same map always gives the same bytes. It may differ from the walk networkx picks, but
 both walks take the same time.
 
+The walks go from area to area as bots are counted in them (`mapgen.sim.countedareas`): a link into an area at whose
+centre a bot counts as standing in another one leads to that other one. So the walk left gets shorter with every link
+that a bot follows, and no walk is a circle. A walk to such an area ends where a bot counts as in it or in that other
+one, and the bot goes to its centre from there.
+
 `cached_walk_table` keeps the tables of every area as a target in the simulator cache, next to the map's
 other files, in a compact form: for each target and area the slot of the first edge among the area's
 outgoing edges (in the order above) and the edge count, each in the smallest unsigned type that holds them
@@ -25,7 +30,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import networkx as nx
 import numpy as np
@@ -35,12 +40,14 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.analyze.output import dumps
 from mapgen.hashing import file_sha256
+from mapgen.sim.countedareas import center_gaps, counted_in, counted_links
+from mapgen.sim.movement import RUN_SPEED
 
 if TYPE_CHECKING:
     from mapgen.sim.map import Movement, SimMap
 
 # Bump when the table's layout or the way it is built changes, so older cache files are built again.
-WALK_FORMAT: Final = 1
+WALK_FORMAT: Final = 2
 _SUFFIX: Final = ".simwalk.npy"
 _STAMP_SUFFIX: Final = ".simwalk.json"
 # Targets searched in one scipy call: bounds the float64 distance and predecessor arrays it returns.
@@ -51,9 +58,21 @@ class WalkError(ValueError):
     """A walk table cannot be built or stored."""
 
 
+class _Links(NamedTuple):
+    """The usable edges of a movement class as the map has them, one per (area, area) pair, and how bots are counted."""
+
+    edge_of: npt.NDArray[np.int64]
+    source: npt.NDArray[np.int64]
+    target: npt.NDArray[np.int64]
+    seconds: npt.NDArray[np.float64]
+    counted: npt.NDArray[np.int64]  # `countedareas.counted_in`
+    gap: npt.NDArray[np.float64]  # by area, the seconds from the centre of the area it counts as to its own
+
+
 @dataclass(frozen=True)
 class WalkGraph:
-    """The edges a movement class walks, one per (area, area) pair, sorted by source then target area index."""
+    """The edges a movement class walks, one per (area, area) pair, sorted by source then target area index. The areas
+    are those that a bot counts as standing in (module docstring), so an edge may leave another area than its own."""
 
     area_count: int
     edge_of: npt.NDArray[np.int64]  # index into `SimMap.edges`
@@ -61,6 +80,8 @@ class WalkGraph:
     target: npt.NDArray[np.int64]  # area index
     seconds: npt.NDArray[np.float64]
     out_start: npt.NDArray[np.int64]  # area i's edges are [out_start[i], out_start[i + 1])
+    goal: npt.NDArray[np.int64]  # by area, the area where a walk to it ends
+    links: _Links
 
 
 def walk_graph(sim: SimMap, movement: Movement) -> WalkGraph:
@@ -77,9 +98,25 @@ def walk_graph(sim: SimMap, movement: Movement) -> WalkGraph:
     _, last = np.unique(key[::-1], return_index=True)
     keep = np.sort(len(key) - 1 - last)
     order = keep[np.argsort(key[keep], kind="stable")]
-    source, target = source[order], target[order]
+    counted = counted_in(sim, movement)
+    gap = center_gaps([a.center for a in sim.areas], counted) / RUN_SPEED
+    return _as_walked(_Links(edge_of[order], source[order], target[order], seconds[order], counted, gap))
+
+
+def _as_walked(links: _Links) -> WalkGraph:
+    count = len(links.counted)
+    number, source, target, seconds = counted_links(links.source, links.target, links.seconds, links.counted, links.gap)
+    # Of several edges between the same two areas the quickest.
+    key = source * count + target
+    order = np.lexsort((number, seconds, key))
+    order = order[np.unique(key[order], return_index=True)[1]]
+    source = source[order]
+    # An area that no edge enters is no goal of a walk from elsewhere.
+    entered = np.zeros(count, dtype=bool)
+    entered[links.target] = True
+    goal = np.where(entered, links.counted, np.arange(count))
     out_start = np.searchsorted(source, np.arange(count + 1)).astype(np.int64)
-    return WalkGraph(count, edge_of[order], source, target, seconds[order], out_start)
+    return WalkGraph(count, links.edge_of[number[order]], source, target[order], seconds[order], out_start, goal, links)
 
 
 def _slot_dtype(limit: int) -> np.dtype[np.unsignedinteger]:
@@ -108,7 +145,7 @@ def shortest_slots(
     columns = np.arange(count, dtype=np.int64)
     for begin in range(0, len(targets), _CHUNK):
         chunk = targets[begin : begin + _CHUNK]
-        distance, predecessor = dijkstra(backwards, directed=True, indices=chunk, return_predecessors=True)
+        distance, predecessor = dijkstra(backwards, directed=True, indices=graph.goal[chunk], return_predecessors=True)
         reached = np.isfinite(distance)
         step = predecessor >= 0
         before = np.where(step, predecessor, columns[None, :]).astype(np.int64)
@@ -125,6 +162,9 @@ def shortest_slots(
             depth = depth + np.take_along_axis(depth, ahead, axis=1)
             ahead = further
         hops[begin : begin + len(chunk)] = np.where(reached, depth, -1)
+        # Whoever still counts as in the target is there.
+        rows = np.arange(begin, begin + len(chunk))
+        positions[rows, chunk], hops[rows, chunk] = -1, 0
     return positions, hops
 
 
@@ -150,10 +190,20 @@ def shortest_walks(
 def without_entries(graph: WalkGraph, removed: npt.NDArray[np.int64]) -> WalkGraph:
     """The graph without the edges that enter a `removed` area (by index): a walk never steps onto one, but an
     agent that stands on one can still walk off it."""
-    keep = ~np.isin(graph.target, removed)
-    source = graph.source[keep]
-    out_start = np.searchsorted(source, np.arange(graph.area_count + 1)).astype(np.int64)
-    return WalkGraph(graph.area_count, graph.edge_of[keep], source, graph.target[keep], graph.seconds[keep], out_start)
+    links = graph.links
+    keep = ~np.isin(links.target, removed)
+    return _as_walked(
+        _Links(links.edge_of[keep], links.source[keep], links.target[keep], links.seconds[keep], *links[4:])
+    )
+
+
+def seconds_to(graph: WalkGraph, target: int) -> npt.NDArray[np.float64]:
+    """The seconds of the walk from each area (by index) to the area `target`, inf with none."""
+    count = graph.area_count
+    backwards = csr_matrix((graph.seconds, (graph.target, graph.source)), shape=(count, count))
+    seconds = np.asarray(dijkstra(backwards, directed=True, indices=int(graph.goal[target])))
+    seconds[target] = 0.0
+    return seconds
 
 
 def nearest_reachable(graph: WalkGraph, rank: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
@@ -166,10 +216,15 @@ def nearest_reachable(graph: WalkGraph, rank: npt.NDArray[np.int64]) -> npt.NDAr
     digraph.add_nodes_from(range(count))
     digraph.add_edges_from(zip(graph.source.tolist(), graph.target.tolist(), strict=True))
     condensed = nx.condensation(digraph)
+    # Of the areas whose walks end in an area, the one with the lowest rank.
+    here = np.arange(count)
+    for area in np.flatnonzero(graph.goal != here).tolist():
+        end = graph.goal[area]
+        here[end] = min(int(here[end]), area, key=lambda a: int(rank[a]))
     members: dict[int, set[int]] = nx.get_node_attributes(condensed, "members")
     best: dict[int, int] = {}
     for component in reversed(list(nx.lexicographical_topological_sort(condensed))):
-        candidates = [min(members[component], key=lambda a: int(rank[a]))]
+        candidates = [min((int(here[a]) for a in members[component]), key=lambda a: int(rank[a]))]
         candidates += [best[s] for s in condensed.successors(component)]
         best[component] = min(candidates, key=lambda a: int(rank[a]))
     mapping: dict[int, int] = condensed.graph["mapping"]

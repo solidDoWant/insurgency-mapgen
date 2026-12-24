@@ -214,6 +214,7 @@ RULE_SOURCES: Final = {
         "botpath",
         "checkpoint",
         "commander",
+        "countedareas",
         "intent",
         "jaxprotection",
         "jaxscripted",

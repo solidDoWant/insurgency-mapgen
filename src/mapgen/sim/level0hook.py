@@ -1907,13 +1907,13 @@ class Level0Hook:
         here = batch.area_at(core["positions"][s])
         walk = core["walk"][s]
         hop = batch.walk_edge(core, s, here)
-        # On a route: the first edge of it that leaves the area the bot stands in.
+        # On a route: the last edge of it that leaves the area the bot stands in, or an area at whose centre the bot
+        # counts as in this one (`mapgen.sim.countedareas`).
         edges = core["route_edges"][s]
         on_route = jnp.arange(edges.shape[-1])[None, :] < core["route_length"][s][:, None]
-        leaves = (batch._source[edges] == here[:, None]) & on_route
-        route_hop = jnp.where(
-            leaves.any(axis=-1), jnp.take_along_axis(edges, jnp.argmax(leaves, -1)[:, None], 1)[:, 0], -1
-        )
+        leaves = ((batch._source[edges] == here[:, None]) | (batch._leaves[edges] == here[:, None])) & on_route
+        last = jnp.max(jnp.where(leaves, jnp.arange(edges.shape[-1]), 0), axis=-1)
+        route_hop = jnp.where(leaves.any(axis=-1), jnp.take_along_axis(edges, last[:, None], 1)[:, 0], -1)
         hop = jnp.where(walk >= 0, hop, route_hop)
         area = jnp.where(hop >= 0, batch._target[jnp.maximum(hop, 0)], core["goal"][s])
         # A bot with no walk and no route has nowhere to go: it stays where it stands, not at the centre of its area.
