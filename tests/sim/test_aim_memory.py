@@ -20,8 +20,13 @@ from mapgen.sim.settings import Level0Knobs
 DT = 0.1
 KNOBS = Level0Knobs(reaction_time=0.3, aim_spread=0.0, tracking_lag=0.0, turn_rate=1e5)
 ENEMY, OTHER = 1, 2
-# The enemy stands to the left of the view (yaw 90), the other one behind it (yaw 180).
-PLACES = np.asarray([[0.0, 0.0, 0.0], [0.0, 300.0, 0.0], [-300.0, 0.0, 0.0]], np.float32)
+# The first view is along x. Both are within the turn of one tick (58 degrees for a standing player) from there and from
+# each other.
+ENEMY_YAW, OTHER_YAW = 40.0, -10.0
+PLACES = np.asarray(
+    [[0.0, 0.0, 0.0], *([300 * np.cos(yaw), 300 * np.sin(yaw), 0.0] for yaw in np.radians([ENEMY_YAW, OTHER_YAW]))],
+    np.float32,
+)
 # For each tick: at whom the bot aims (-1 nobody), and whether the enemy lives.
 Script = list[tuple[int, bool]]
 
@@ -57,21 +62,21 @@ def test_a_bot_turns_to_an_enemy_that_it_sees_every_other_tick(play: Play) -> No
     yaws = play([(ENEMY if k % 2 == 0 else -1, True) for k in range(8)], 5.0)
     # Its reaction time runs from the first sight on.
     assert yaws[:3] == [0.0] * 3
-    assert yaws[4] == pytest.approx(90.0, abs=0.5)
+    assert yaws[4] == pytest.approx(ENEMY_YAW, abs=0.5)
 
 
 @MOTORS
 def test_another_enemy_is_a_new_target(play: Play) -> None:
     yaws = play([(ENEMY, True)] * 5 + [(-1, True)] + [(OTHER, True)] * 4, 5.0)
-    assert yaws[4:8] == pytest.approx([90.0] * 4, abs=0.5)
-    assert abs(yaws[9]) == pytest.approx(180.0, abs=0.5)
+    assert yaws[4:8] == pytest.approx([ENEMY_YAW] * 4, abs=0.5)
+    assert yaws[9] == pytest.approx(OTHER_YAW, abs=0.5)
 
 
 @MOTORS
 def test_an_enemy_that_died_is_a_new_target_in_its_next_life(play: Play) -> None:
     yaws = play([(ENEMY, True), (-1, False), (ENEMY, True), (ENEMY, True), (ENEMY, True), (ENEMY, True)], 5.0)
     assert yaws[4] == 0.0
-    assert yaws[5] == pytest.approx(90.0, abs=0.5)
+    assert yaws[5] == pytest.approx(ENEMY_YAW, abs=0.5)
 
 
 @MOTORS
@@ -79,7 +84,7 @@ def test_a_bot_forgets_an_enemy_after_the_time_of_the_game(play: Play) -> None:
     def turns_at_once(seconds: float) -> bool:
         gap = round(seconds / DT)
         script = [(ENEMY, True)] + [(-1, True)] * (gap - 1) + [(ENEMY, True)]
-        return abs(play(script, 0.0)[-1] - 90.0) < 0.5
+        return abs(play(script, 0.0)[-1] - ENEMY_YAW) < 0.5
 
     assert turns_at_once(KNOWN_SECONDS - 1.0)
     assert not turns_at_once(KNOWN_SECONDS + 1.0)
