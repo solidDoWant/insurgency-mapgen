@@ -686,6 +686,7 @@ def _expected_host(table: dict[str, Any], gun: Any) -> dict[str, float]:
         "spare_magazines": spares,
         "reload_empty": _played_scaled(scales["reload_empty"], empty),
         "reload_tactical": _played_scaled(scales["reload_tactical"], tactical),
+        **{name: _played_scaled(scales[name], value) for name, value in weapon_stats._other_reloads(gun).items()},
         "chamber": 1.0 if gun.chamber else -1.0,
         "drop_partial": 1.0 if gun.drop_partial else -1.0,
     }

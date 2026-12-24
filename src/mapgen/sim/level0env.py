@@ -3880,6 +3880,14 @@ def _after_bullets(state: Level0State, hits: Any, landing: Any, struck: Any) -> 
     return speedfactors.after_hit(state.slowed, jnp.stack([none if struck is None else struck, given]))
 
 
+def _bipod_of_gun(before: MotorState, learner: MotorState) -> dict[str, Any]:
+    """What `level0guns.tick` reads of the learner's bipod: whether it is down, and whether it changed in this step."""
+    if learner.bipod_stance is None:
+        return {}
+    down = learner.bipod_stance >= 0
+    return {"bipod_down": down, "bipod_changed": down != (before.bipod_stance >= 0)}
+
+
 def _on_ladder(state: Level0State, bot: int) -> Any:
     """Whether the move type of `bot` is the ladder's at the start of this step (None: no ladders)."""
     if state.climb_link is None:
@@ -4003,6 +4011,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             next_gun=switching,
             count_error=state.habits["ammo_error"],
             on_ladder=_on_ladder(state, LEARNER),
+            **_bipod_of_gun(before, learner),
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state._replace(gun=gun)),

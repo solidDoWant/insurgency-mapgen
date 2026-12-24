@@ -18,6 +18,11 @@ A gun that loads round by round (``by_round`` in the table) plays a start sequen
 round and an end sequence (`derive_rounds`). The rule gives the measured ``first_round`` and ``per_round`` of 13 of the
 14 measured guns. The ksg has no fill event.
 
+The other reload sequences of a gun (`derive_reloads`, ``reloads`` in the table) are kept by the rest of their
+activity's name: with the bipod down (``_DEPLOYED``), at a low magazine (``NEAREMPTY``) and with an upgrade that names
+an activity suffix of its own (``ActSuffix`` in the theater: a drum's ``_MAG1``). `reload_sequence` picks one as the
+game does. The five bolt rifles with a bipod have other lengths of a round-by-round load too (``by_round_bipod``).
+
 A bipod plays ``ACT_VM_DEPLOYED_IN`` as it goes down and ``ACT_VM_DEPLOYED_OUT`` as it comes up (``bipod`` in
 the table), and the gun fires no round before the sequence ends (`CINSWeapon::ToggleBipod`).
 
@@ -43,7 +48,7 @@ from __future__ import annotations
 import json
 import math
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import cache
 from pathlib import Path
 from typing import Any, Final
@@ -51,12 +56,16 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.sim import mdl_sequences
 
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
+READY_EVENT: Final = "AE_WPN_READY"  # the gun can fire from here on, before its sequence ends
 PIN_EVENT: Final = 3900  # the animation event of a pin pull at which the grenade's fuse starts
 COLUMNS: Final = ("tactical", "empty", "rack", "draw", "holster", "reload_fire_gap", "empty_fire_gap")
 ROUND_COLUMNS: Final = ("first_round", "per_round", "finish", "interrupt")
+_RELOAD: Final = "ACT_VM_RELOAD"
+# The phases of a round-by-round load, which `derive_rounds` reads.
+_ROUND_PHASES: Final = ("_START", "_INSERT", "_END")
 TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 
 # The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
@@ -108,17 +117,23 @@ def _fill_time(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
     return to_tick(cycles[0] * seq.duration / rate) if cycles else None
 
 
+def _ready_cycle(seq: mdl_sequences.Sequence) -> float:
+    """The part of `seq` after which the gun can fire: up to its ready event, or all of it."""
+    return min((c for c, name in seq.named if name == READY_EVENT and 0.0 <= c <= 1.0), default=1.0)
+
+
 def _gap_time(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
     """The seconds from the fill event to the first tick at which the gun fires. The server sets the next attack to the
-    end of the sequence, which it acts on at the next tick, and the round leaves one tick after the gun is ready: the
-    eight measured gaps are the model's, rounded up, plus that tick (two of them one tick more)."""
+    end of the sequence, or to the time of its ready event, which it acts on at the next tick, and the round leaves one
+    tick after the gun is ready: the eight measured gaps are the model's, rounded up, plus that tick (two of them one
+    tick more)."""
     if seq is None:
         return None
     cycles = [c for c, event in seq.events if event == FILL_EVENT and 0.0 <= c <= 1.0]
     if not cycles:
         return None
     # The event times are 32-bit numbers: without this, a gap of 1 s plus 1e-7 s takes a tick more.
-    left = round((1.0 - cycles[0]) * seq.duration / rate, 4)
+    left = round((_ready_cycle(seq) - cycles[0]) * seq.duration / rate, 4)
     return to_tick(to_tick(left) + TICK - 1e-4)
 
 
@@ -154,15 +169,60 @@ def derive(models: list[mdl_sequences.Model], rates: Mapping[str, Any] | None = 
     }
 
 
-def derive_rounds(models: list[mdl_sequences.Model]) -> dict[str, float] | None:
-    """The loading times of a gun that loads round by round, or `None` when its models do not hold them all.
+def derive_reloads(
+    models: list[mdl_sequences.Model], rates: Mapping[str, Any] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Every magazine or clip reload sequence of a gun, by what follows ``ACT_VM_RELOAD`` in its activity: ``in``, the
+    times at which rounds go in (none for a sequence without the event), and ``gap``, the time from the first of them
+    until the gun can fire."""
+    rate = _rate(rates or {}, "reload_speed")
+    out: dict[str, dict[str, Any]] = {}
+    for model in models:
+        for seq in model.sequences:
+            tail = seq.activity.removeprefix(_RELOAD)
+            if tail == seq.activity or tail in out or tail.startswith(_ROUND_PHASES):
+                continue
+            cycles = [c for c, event in seq.events if event == FILL_EVENT and 0.0 <= c <= 1.0]
+            out[tail] = {"in": [to_tick(c * seq.duration / rate) for c in cycles], "gap": _gap_time(seq, rate)}
+    return dict(sorted(out.items()))
+
+
+def reload_sequence(
+    reloads: Mapping[str, Mapping[str, Any]],
+    *,
+    dry: bool = False,
+    low: bool = False,
+    bipod: bool = False,
+    suffixes: Sequence[str] = (),
+) -> Mapping[str, Any] | None:
+    """The sequence of `reloads` (`derive_reloads`) that a gun plays: `dry` with no round in it, `low` with no more than
+    the theater's ``LowAmmoCount`` in its magazine, `bipod` with the bipod down. `suffixes` are the activity suffixes
+    of its underbarrel and then of its magazine upgrade. Static read of ``CINSWeapon::GetReloadActivity``,
+    ``TranslateActivity`` and ``Reload``: a sequence that the model lacks is passed over, and so is its suffix. A bipod
+    gun without a sequence for the bipod plays the other one here."""
+    down = "_DEPLOYED" if bipod else ""
+    wanted = [f"EMPTY{down}"] if dry else []
+    wanted += [f"NEAR{down or 'EMPTY'}"] if low else []
+    tail = next((name for name in (*wanted, down, "") if name in reloads), None)
+    if tail is None:
+        return None
+    for suffix in suffixes:
+        tail = tail + suffix if tail + suffix in reloads else tail
+    return reloads[tail]
+
+
+def derive_rounds(models: list[mdl_sequences.Model], *, bipod: bool = False) -> dict[str, float] | None:
+    """The loading times of a gun that loads round by round, or `None` when its models do not hold them all. With
+    `bipod`, those with the bipod down, or `None` without sequences for it.
 
     ``first_round`` is the start plus the fill event of the insert, ``per_round`` the insert, ``finish`` the rest of the
-    last insert. ``interrupt`` is that rest, the end sequence and the tick after it at which the round leaves. The last
-    two are within a tick of the measured guns. A gun with its own start sequence has it in ``ACT_VM_RELOAD_START``.
+    last insert. ``interrupt`` is that rest, the end sequence up to where the gun is ready and the tick after it at
+    which the round leaves. The last two are within a tick of the measured guns. A gun with its own start
+    sequence has it in ``ACT_VM_RELOAD_START``.
     """
-    start = _first(models, "ACT_VM_RELOAD_START") or _first(models, "ACT_VM_RELOAD")
-    insert, end = _first(models, "ACT_VM_RELOAD_INSERT"), _first(models, "ACT_VM_RELOAD_END")
+    down = "_DEPLOYED" if bipod else ""
+    start = _first(models, "ACT_VM_RELOAD_START") or _first(models, f"ACT_VM_RELOAD{down}")
+    insert, end = _first(models, f"ACT_VM_RELOAD_INSERT{down}"), _first(models, f"ACT_VM_RELOAD_END{down}")
     if start is None or insert is None or end is None:
         return None
     fills = [c * insert.duration for c, event in insert.events if event == FILL_EVENT and 0.0 <= c <= 1.0]
@@ -174,7 +234,7 @@ def derive_rounds(models: list[mdl_sequences.Model]) -> dict[str, float] | None:
         "first_round": to_tick(round(to_tick(start.duration) + fills[0], 4)),
         "per_round": per_round,
         "finish": to_tick(rest),
-        "interrupt": to_tick(round(rest + to_tick(end.duration), 4) + TICK - 1e-4),
+        "interrupt": to_tick(round(rest + to_tick(_ready_cycle(end) * end.duration), 4) + TICK - 1e-4),
     }
 
 
@@ -278,6 +338,19 @@ def load_rounds() -> dict[str, dict[str, float]]:
     return by_round
 
 
+def load_rounds_bipod() -> dict[str, dict[str, float]]:
+    """`load_rounds` with the bipod down, for the guns with sequences of their own for it."""
+    by_round: dict[str, dict[str, float]] = _document()["by_round_bipod"]
+    return by_round
+
+
+@cache
+def load_reloads() -> Mapping[str, Mapping[str, Mapping[str, Any]]]:
+    """The committed table's reload sequences by weapon (`derive_reloads`), read once."""
+    reloads: Mapping[str, Mapping[str, Mapping[str, Any]]] = _document()["reloads"]
+    return reloads
+
+
 def load_bipod() -> dict[str, dict[str, float]]:
     """The committed table's bipod times: weapon, then ``down`` and ``up``."""
     bipod: dict[str, dict[str, float]] = _document()["bipod"]
@@ -335,6 +408,8 @@ def table_json(
     mode_change: Mapping[str, float] | None = None,
     *,
     throw: Mapping[str, Mapping[str, float | None]] | None = None,
+    reloads: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    by_round_bipod: Mapping[str, Mapping[str, float]] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
     doc = {
@@ -343,6 +418,8 @@ def table_json(
         "bipod": bipod or {},
         "mode_change": mode_change or {},
         "by_round": by_round or {},
+        "by_round_bipod": by_round_bipod or {},
+        "reloads": reloads or {},
         "underbarrel": underbarrel or {},
         "throw": throw or {},
         "weapons": timings,
@@ -381,8 +458,11 @@ def main(argv: list[str] | None = None) -> int:
     for launcher, rows in derive_underbarrel_all(view_models, read, underbarrel_hosts(stats["upgrades"])).items():
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
     by_round, bipod, mode_change = load_rounds(), load_bipod(), load_mode_changes()
-    throw = load_throws()
+    throw, by_round_bipod, reloads = load_throws(), load_rounds_bipod(), dict(load_reloads())
     for weapon in sorted(view_models):
+        sequences = derive_reloads(mdl_sequences.load(read, view_models[weapon]), rates.get(weapon))
+        if weapon in stats["weapons"] and sequences:
+            reloads[weapon] = sequences
         pulls = derive_throw(mdl_sequences.load(read, view_models[weapon]))
         if pulls is not None:
             throw[weapon] = pulls
@@ -396,8 +476,12 @@ def main(argv: list[str] | None = None) -> int:
             rounds = derive_rounds(mdl_sequences.load(read, view_models[weapon]))
             if rounds is not None:
                 by_round[weapon] = rounds
+            rounds = derive_rounds(mdl_sequences.load(read, view_models[weapon]), bipod=True)
+            if rounds is not None:
+                by_round_bipod[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change, throw=throw))
+    tables = {"throw": throw, "reloads": reloads, "by_round_bipod": by_round_bipod}
+    out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change, **tables))
     return 0
 
 

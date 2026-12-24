@@ -55,7 +55,7 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -133,6 +133,14 @@ class Gun:
     `drop_partial`: a magazine reload throws the old magazine away with its rounds instead of keeping it
     (the theater ``lose_rounds_reload``, which the ``weapon_mod_speed_reload`` upgrade sets).
 
+    `near_empty` and `near_fire_gap` are `tactical` and `reload_fire_gap` of a gun with at most `low_ammo` rounds in its
+    magazine (the theater's ``LowAmmoCount``; -1: no such reload). `bipod_times` are the times of `BIPOD_TIMES` with
+    the bipod down (empty: the gun has no bipod).
+
+    `clip_load`: a clip or speedloader puts that many loose rounds into a gun that else loads round by round (0: it has
+    none), in the times of a magazine reload. With `clip_whole` it does so only when they fit and are there (a stripper
+    clip); a load of a dry gun then brings a second clip `clip_next` seconds after the first.
+
     `burst_rounds`: the rounds one trigger pull fires in burst mode (0: the weapon has no burst mode), and
     `burst_delay` the seconds from its last round until the next burst may start. `burst_only`: burst is the
     weapon's only fire mode. See `mapgen.sim.jaxguns` for how a burst plays. `no_auto`: the weapon has no automatic
@@ -170,6 +178,13 @@ class Gun:
     holster: float | None = None
     reload_fire_gap: float | None = None
     empty_fire_gap: float | None = None
+    near_empty: float | None = None
+    near_fire_gap: float | None = None
+    low_ammo: int = -1
+    bipod_times: tuple[float, ...] = ()
+    clip_load: int = 0
+    clip_whole: bool = False
+    clip_next: float = 0.0
     drop_partial: bool = False
     burst_rounds: int = 0
     burst_delay: float = 0.0
@@ -247,6 +262,13 @@ class Gun:
         return tuple(f.name for f in fields(self) if f.name in needed and getattr(self, f.name) is None)
 
 
+# The times of `Gun.bipod_times`, in order: the fields of a `Gun` that a deployed bipod changes.
+BIPOD_TIMES: Final = (
+    *("tactical", "reload_fire_gap", "empty", "empty_fire_gap", "near_empty", "near_fire_gap"),
+    *("first_round", "per_round", "finish", "interrupt"),
+)
+
+
 def _divided(seconds: float | None, rate: float) -> float | None:
     return None if seconds is None else seconds / rate
 
@@ -283,6 +305,10 @@ def with_rates(
         finish=_divided(gun.finish, reload),
         reload_fire_gap=_divided(gun.reload_fire_gap, reload),
         empty_fire_gap=_divided(gun.empty_fire_gap, reload),
+        near_empty=_divided(gun.near_empty, reload),
+        near_fire_gap=_divided(gun.near_fire_gap, reload),
+        bipod_times=tuple(seconds / reload for seconds in gun.bipod_times),
+        clip_next=gun.clip_next / reload,
         draw=_divided(gun.draw, draw),
         rack=_divided(gun.rack, draw),
         holster=gun.holster if holster == draw == 1.0 else _divided(away, holster),
@@ -479,7 +505,7 @@ MEASURED: Final[dict[str, Gun]] = {
     # Measured under the TUG theater (ops-logs 3141, check-1 and check-2): the bolt rifles and the other pump
     # shotguns. `weapon_enfield` and `weapon_ksg` fire at about the semi-auto rate, not at a bolt or pump
     # animation's pace. A fire press never stops the `weapon_enfield` load, so no interrupt was measured: its
-    # ``interrupt`` is the rest of its insert sequence and its end sequence.
+    # ``interrupt`` is the time from its last round to the shot (6.84 s from the press to a ready gun with five rounds).
     "weapon_mosin": _rounds(
         1.7677,
         first_round=1.312,
@@ -521,7 +547,7 @@ MEASURED: Final[dict[str, Gun]] = {
         first_round=1.687,
         per_round=0.9218,
         chamber_time=0.0,
-        interrupt=2.156,
+        interrupt=1.484,
         finish=0.375,
         rack=2.9531,
         no_interrupt=True,
@@ -567,13 +593,13 @@ MEASURED: Final[dict[str, Gun]] = {
         start_loads=True,
     ),
     # The ksg's round goes in at the end of its insert sequence, so the measured 1.359 s from the press to the shot
-    # holds one more round (0.7343 s). Its dry start is as short as the other one, but its end sequence after a dry
-    # load is 0.914 s longer: that wait is in ``chamber_time``, so the time to the first shot is right.
+    # holds one more round (0.7343 s). A dry start is as short as the other one: it chambers the first shell after
+    # 0.72 s, and with the 14 shells of the tube the gun fires again 11.63 s after the press, 0.62 s after the last.
     "weapon_ksg": _rounds(
         0.1875,
         first_round=1.453,
         per_round=0.7343,
-        chamber_time=0.914,
+        chamber_time=0.0,
         interrupt=0.625,
         finish=0.0156,
         rack=0.7187,
@@ -732,6 +758,7 @@ MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in ME
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 _TIMINGS: Final = weapon_timings.load()
 _ROUND_TIMES: Final = weapon_timings.load_rounds()
+_ROUND_TIMES_BIPOD: Final = weapon_timings.load_rounds_bipod()
 _SLOTS: Final = json.loads(Path(__file__).with_name("weapon_slots.json").read_text(encoding="utf-8"))["weapons"]
 
 
@@ -830,7 +857,7 @@ def table_row(
     yaw, pitch = spread_angles(values.get("ballistics/spread"))
     ammo_type = str(doc["weapons"][weapon].get("ammo") or "")
     ammo = doc.get("ammo", {}).get(ammo_type, {})
-    return replace(
+    row = replace(
         own,
         spread=math.radians(yaw),
         spread_pitch=pitch,
@@ -867,6 +894,71 @@ def table_row(
         mode_change=weapon_timings.load_mode_changes().get(weapon),
         drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),
     )
+    return with_reloads(row, weapon, values)
+
+
+# The abilities of an upgrade that loads a round-by-round gun by the clip (``CINSWeapon::IsSingleReload``).
+SPEED_LOADER, STRIPPER_CLIP = "speedreload", "stripperclip"
+
+
+def with_reloads(
+    gun: Gun,
+    weapon: str,
+    values: Mapping[str, Any],
+    *,
+    upgrades: Sequence[str] = (),
+    suffixes: Sequence[str] = (),
+    abilities: Collection[str] = (),
+) -> Gun:
+    """`gun`, whose magazine reloads and round-by-round load are those of the bare `weapon`, with the reload sequences
+    that its `upgrades` play (`suffixes`, `mapgen.sim.weapon_timings.reload_sequence`) and those of a low magazine, of a
+    deployed bipod and of a clip (`abilities`). `values` are the weapon's theater values."""
+    sequences = weapon_timings.load_reloads().get(weapon, {})
+    bare = {dry: weapon_timings.reload_sequence(sequences, dry=dry) for dry in (False, True)}
+    has_bipod = bool(_READS.get(weapon, {}).get("built_in_bipod")) or any(
+        weapon in _THEATER["bipod"]["upgrades"].get(name, {}).get("allowed", ()) for name in upgrades
+    )
+
+    def seconds(dry: bool, low: bool = False, bipod: bool = False) -> tuple[float | None, float | None]:
+        """The time until the rounds are in, and from there until the gun fires."""
+        plays = weapon_timings.reload_sequence(sequences, dry=dry, low=low, bipod=bipod, suffixes=suffixes)
+        own = (gun.empty, gun.empty_fire_gap) if dry else (gun.tactical, gun.reload_fire_gap)
+        if own[0] is None and not gun.round_by_round:
+            return own  # a single-shot gun, which is never loaded with a round in it
+        # A sequence as long as the bare gun's keeps that one's time, which may be a measured one.
+        if plays is None or not plays["in"] or (own[0] is not None and plays == bare[dry]):
+            return own
+        return plays["in"][0], plays["gap"]
+
+    if gun.round_by_round:
+        clip = SPEED_LOADER in abilities or STRIPPER_CLIP in abilities
+        folded, down = _ROUND_TIMES.get(weapon), _ROUND_TIMES_BIPOD.get(weapon)
+        if has_bipod and folded and down:
+            # The measured times of the folded gun, longer or shorter by what the models say.
+            rounds = [max(float(getattr(gun, n) or 0.0) + down[n] - folded[n], 0.0) for n in BIPOD_TIMES[6:]]
+            gun = replace(gun, bipod_times=(*(0.0 for _ in BIPOD_TIMES[:6]), *rounds))
+        if not clip:
+            return gun
+        whole = SPEED_LOADER not in abilities
+        dry = weapon_timings.reload_sequence(sequences, dry=True, suffixes=suffixes)
+        entries = [] if dry is None else dry["in"]
+        halves = 2 if any(bool(values.get(key)) for key in ("dual_magazines", "ballistics/dual_magazines")) else 1
+        gun = replace(
+            gun,
+            clip_load=int(gun.magazine or 0) // (halves if whole else 1),
+            clip_whole=whole,
+            clip_next=entries[1] - entries[0] if whole and len(entries) > 1 else 0.0,
+        )
+    tactical, empty = seconds(False), seconds(True)
+    low = int(values.get("ballistics/lowammocount", -1))
+    near = seconds(False, low=True)
+    out = replace(gun, tactical=tactical[0], reload_fire_gap=tactical[1], empty=empty[0], empty_fire_gap=empty[1])
+    if low >= 0 and near != tactical:
+        out = replace(out, low_ammo=low, near_empty=near[0], near_fire_gap=near[1])
+    if has_bipod and not gun.round_by_round:
+        times = [t for state in ((False, False), (True, False), (False, low >= 0)) for t in seconds(*state, bipod=True)]
+        out = replace(out, bipod_times=(*(float(t or 0.0) for t in times), 0.0, 0.0, 0.0, 0.0))
+    return out
 
 
 def takes_magazines_of(gun: Gun, other: Gun) -> bool:

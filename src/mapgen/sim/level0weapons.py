@@ -30,7 +30,7 @@ import numpy as np
 from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, kit_values, level0draw, level0recoil, weapon_stats
 from mapgen.sim.bullet_hits import interp
-from mapgen.sim.guns import whole_ticks
+from mapgen.sim.guns import BIPOD_TIMES, whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_list, gun_tables
 
 # What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun, which starts
@@ -207,26 +207,42 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     # less with a round in the chamber than from empty.
     ahead = row.start_loads[0].astype(jnp.float32)
     unscaled = row.first_round[0] + row.per_round[0] * (magazine - 1 - ahead) + row.finish[0]
+    raw = jnp.asarray(cat.raw)[index]
+    # How much longer than the gun's own the two reloads are. A clip takes the times of a magazine.
+    longer = tactical / jnp.maximum(_raw(raw, "reload_tactical"), 1e-6)
+    dry_longer = empty / jnp.maximum(_raw(raw, "reload_empty"), 1e-6)
+    by_clip = row.clip_load[0] > 0
     scale = jnp.where(by_round, tactical / jnp.maximum(unscaled, 1e-6), 1.0)
+    scale = jnp.where(by_clip, longer, scale)
     chamber = jnp.maximum(empty - tactical - ahead * row.per_round[0] * scale, 0.0)
     chamber = jnp.where(row.chamber_time[0] > 0, chamber, 0.0)
     # The rest of a magazine reload's animation is as much faster as the reload.
     gap = tactical / jnp.maximum(row.tactical[0], 1e-6)
     empty_gap = empty / jnp.maximum(row.empty[0], 1e-6)
     cycle = _raw(values, "fire_cycle")
+    by_name = {"empty": dry_longer, "empty_fire_gap": dry_longer}
+    bipod = jnp.stack([by_name.get(name, longer) for name in BIPOD_TIMES])
     return row._replace(
         cycle=jnp.where(jnp.asarray(cat.cycle_measured)[index], cycle, whole_ticks(cycle))[None],
         magazine=magazine[None],
         start_rounds=(row.start_rounds - row.magazine) + magazine,
-        empty=empty[None],
-        tactical=tactical[None],
+        empty=jnp.where(by_clip, row.empty[0] * dry_longer, empty)[None],
+        tactical=jnp.where(by_clip, row.tactical[0] * longer, tactical)[None],
+        near_empty=(row.near_empty[0] * longer)[None],
+        near_fire_gap=(row.near_fire_gap[0] * longer)[None],
+        low_ammo=jnp.where(row.low_ammo[0] >= 0, _raw(values, "low_ammo").astype(jnp.int32), -1)[None],
+        clip_load=jnp.where(row.clip_whole[0], row.clip_load[0], jnp.where(by_clip, magazine, 0))[None],
+        clip_next=(row.clip_next[0] * dry_longer)[None],
+        bipod=row.bipod * bipod,
         first_round=(row.first_round[0] * scale)[None],
         per_round=(row.per_round[0] * scale)[None],
         chamber_time=jnp.where(by_round, chamber, row.chamber_time[0])[None],
         interrupt=(row.interrupt[0] * scale)[None],
         finish=(row.finish[0] * scale)[None],
-        reload_fire_gap=jnp.where(by_round, 0.0, row.reload_fire_gap[0] * gap)[None],
-        empty_fire_gap=jnp.where(by_round, 0.0, row.empty_fire_gap[0] * empty_gap)[None],
+        reload_fire_gap=(row.reload_fire_gap[0] * jnp.where(by_clip, longer, jnp.where(by_round, 0.0, gap)))[None],
+        empty_fire_gap=(row.empty_fire_gap[0] * jnp.where(by_clip, dry_longer, jnp.where(by_round, 0.0, empty_gap)))[
+            None
+        ],
         rack=_raw(values, "rack")[None],
         burst_rounds=_raw(values, "cycling_burst_count").astype(jnp.int32)[None],
         burst_delay=whole_ticks(_raw(values, "cycling_burst_delay"))[None],

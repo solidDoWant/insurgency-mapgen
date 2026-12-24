@@ -63,6 +63,7 @@ from mapgen.sim import (
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import (
+    BIPOD_TIMES,
     GUNS,
     MEASURED,
     MELEE_CLASS,
@@ -76,13 +77,14 @@ from mapgen.sim.guns import (
     table_row,
     tracer_rounds,
     with_rates,
+    with_reloads,
 )
 
 SCHEMA_VERSION: Final = 4
 # The key of the weapon slots (`mapgen.sim.weapon_slots`) in the table in memory; they are written to their own file.
 SLOTS_KEY: Final = "slots"
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
-LAYOUT_VERSION: Final = 6
+LAYOUT_VERSION: Final = 7
 
 # The weapon classes: the table holds only weapons of these classes (grenades, explosives, the healthkit and
 # the defibrillator are not weapons the simulator plays), and the class one-hot names each.
@@ -154,6 +156,10 @@ _WEAPON_KEYS: Final = (
     "burst_delay",
     "closed_bolt",
     "ballistics/singlereload",
+    # At most this many rounds in the magazine: the gun has a reload sequence of its own for them.
+    "ballistics/lowammocount",
+    # The gun holds two clips: a stripper clip fills half of it.
+    "dual_magazines",
     # A magazine reload throws the old magazine away.
     "ammo_clip/lose_rounds_reload",
     "ammo_clip/clip_max_rounds",
@@ -244,6 +250,13 @@ SCALES: Final[Mapping[str, tuple[str, float, float]]] = {
     # Seconds; a long tube loaded round by round takes 12 today, a belt-fed gun about 10.
     "reload_empty": ("log1p", 0.0, 30.0),
     "reload_tactical": ("log1p", 0.0, 30.0),
+    # The tactical reload with at most ``low_ammo`` rounds in the magazine (a belt gun has one of its own for the last
+    # rounds; 0 and the tactical time for any other gun), and the three reloads with the bipod down (0: no bipod).
+    "low_ammo": ("log1p", 0.0, 250.0),
+    "reload_low_ammo": ("log1p", 0.0, 30.0),
+    "reload_empty_bipod": ("log1p", 0.0, 30.0),
+    "reload_tactical_bipod": ("log1p", 0.0, 30.0),
+    "reload_low_ammo_bipod": ("log1p", 0.0, 30.0),
     # Degrees of the cone; a wide shotgun is 5.
     "spread": ("log1p", 0.0, 15.0),
     # The kick of one shot in degrees. Vertical climbs; a lateral or aim-punch value may pull to either side.
@@ -425,6 +438,14 @@ def _mods(definition: theater_files.Node) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _act_suffix(definition: theater_files.Node) -> str | None:
+    """What the upgrade adds to the activity names of the gun's sequences (``ActSuffix`` of its view model parts; the
+    parts of one upgrade that set it agree)."""
+    parts = definition.child("viewmodel_attachments")
+    found = [_name(part, "actsuffix") for part in (parts.children if parts is not None else ()) if part.value is None]
+    return next((suffix.upper() for suffix in found if suffix), None)
+
+
 def _upgrade(definition: theater_files.Node) -> dict[str, Any]:
     scopes: dict[str, float] = {}
     override = definition.child("optics_fov_override")
@@ -442,6 +463,7 @@ def _upgrade(definition: theater_files.Node) -> dict[str, Any]:
         "abilities": _abilities(definition),
         "mods": _mods(definition),
         "scope_by_weapon": scopes,
+        "act_suffix": _act_suffix(definition),
         "values": _keep(_flat(definition), _UPGRADE_KEYS),
     }
 
@@ -808,6 +830,17 @@ def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True
         played = replace(played, magazine=fed, carry=_count(ammo, "carry"))
     if configured.magazine is not None:
         played = replace(played, magazine=configured.magazine)
+    if configured.upgrades:
+        fitted = [doc["upgrades"][name] for name in configured.upgrades]
+        suffix_of = {str(upgrade["upgrade_slot"]): str(upgrade["act_suffix"] or "") for upgrade in fitted}
+        played = with_reloads(
+            played,
+            weapon,
+            doc["weapons"][weapon]["values"],
+            upgrades=configured.upgrades,
+            suffixes=[s for s in (suffix_of.get("underbarrel"), suffix_of.get("magazine")) if s],
+            abilities=configured.abilities,
+        )
     rates = configured.rates
     played = with_rates(
         played,
@@ -837,11 +870,32 @@ def _reloads(played: Gun) -> tuple[float, float]:
     """The (empty, tactical) reload seconds: a magazine weapon's two reloads, or the time a round-by-round
     weapon takes to load its whole tube or clip, from the press to the end of the reload: from an empty gun, and from
     an empty tube with a round in the chamber (`mapgen.sim.guns.Gun`)."""
+    if played.clip_load:
+        # By the clip: as many as a dry gun takes, and one into a gun with rounds.
+        return float(played.empty or 0.0) + played.clip_next, float(played.tactical or 0.0)
     if played.round_by_round:
         first, step = played.first_round or 0.0, played.per_round or 0.0
         loads = first + step * max((played.magazine or 0) - 1, 0) + (played.finish or 0.0)
         return loads + (played.chamber_time or 0.0), loads - (step if played.start_loads else 0.0)
     return float(played.empty or 0.0), float(played.tactical or 0.0)
+
+
+def _other_reloads(played: Gun) -> dict[str, float]:
+    """The values of the vector for a low magazine and for a deployed bipod."""
+    low = played.low_ammo >= 0
+    _, tactical = _reloads(played)
+    out = {
+        "low_ammo": float(max(played.low_ammo, 0)),
+        "reload_low_ammo": float(played.near_empty or 0.0) if low else tactical,
+        **dict.fromkeys(("reload_empty_bipod", "reload_tactical_bipod", "reload_low_ammo_bipod"), 0.0),
+    }
+    if played.bipod_times:
+        times = dict(zip(BIPOD_TIMES, played.bipod_times, strict=True))
+        down = replace(played, **times)
+        empty, tactical = _reloads(down)
+        out |= {"reload_empty_bipod": empty, "reload_tactical_bipod": tactical}
+        out["reload_low_ammo_bipod"] = times["near_empty"] if low else tactical
+    return out
 
 
 def _kit_values(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -919,6 +973,7 @@ def _gun_values(played: Gun) -> dict[str, float]:
         "spare_magazines": 0.0 if played.round_by_round else float(played.spares or 0),
         "reload_empty": empty,
         "reload_tactical": tactical,
+        **_other_reloads(played),
         "rack": float(played.rack or 0.0),
         "cycling_burst_count": float(played.burst_rounds),
         "cycling_burst_delay": float(played.burst_delay),
@@ -1120,7 +1175,7 @@ def _underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.
     out = vector(doc, launcher)
     seconds = _UNDERBARREL.get(launcher, {}).get(host, {}).get("empty")
     if seconds is not None:
-        for name in ("reload_empty", "reload_tactical"):
+        for name in ("reload_empty", "reload_tactical", "reload_low_ammo"):
             out[LAYOUT.index(name)] = _scaled(name, seconds, f"{launcher} under {host}")
     return out
 
@@ -1143,6 +1198,11 @@ PLAYED_ALWAYS: Final = (
     "spare_magazines",
     "reload_empty",
     "reload_tactical",
+    "low_ammo",
+    "reload_low_ammo",
+    "reload_empty_bipod",
+    "reload_tactical_bipod",
+    "reload_low_ammo_bipod",
     "chamber",
     "drop_partial",
     "ability_silencer",
@@ -1199,6 +1259,7 @@ def played_vector(
         "magazine": float(played.magazine or 0),
         "reload_empty": empty,
         "reload_tactical": tactical,
+        **_other_reloads(played),
     }
     if not played.round_by_round:
         raw["spare_magazines"] = float(played.spares or 0)

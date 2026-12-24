@@ -4768,6 +4768,8 @@ class JaxEngagement:
                 cancel_reload=core.get("reload_cancel", False),
                 hands_free_at=core.get("hands_free_at"),
                 on_ladder=core.get("on_ladder"),
+                bipod_down=core.get("bipod_down"),
+                bipod_changed=core.get("bipod_changed", False),
             )
             tables = agent_tables(self._guns, guns["kit"], guns.get("deploy"))
             core = {
