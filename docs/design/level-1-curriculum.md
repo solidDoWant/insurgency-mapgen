@@ -115,7 +115,7 @@ The later stages add teammates, respawns and kit choices.
 | explosives: smoke | on | on | on |
 | explosives: flash | on | on | on |
 | explosives: launcher | off | off | off, on in the fire stage |
-| explosives: C4 and IED | off | off | off |
+| explosives: C4 and IED | on | on | on |
 | explosives: fire (molotov) | off | off | off, on in the fire stage |
 | suppression | on | on | on |
 | teammates (and friendly fire) | off | on | on |
@@ -128,7 +128,7 @@ The later stages add teammates, respawns and kit choices.
 | dropped items | on | on | on |
 | doors, glass that stops a walk (sight goes through), ladders and climb surfaces | on | on | on |
 
-Dropped items are on from the first stage, so that a bot also meets grenades that lie and never go off; a stage without combat plays none. C4 and IEDs belong with caches at level 2. Launchers (the RPG-7's rocket) are on in the fire stage: in each round the first opponent whose kit holds one fires it once (`Level1Config.scripted_launcher`), so the learners see, hear and avoid rockets. The learners order shots too, and their level 0 carries them out. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per tick and tick spacing are the server theater's `areadamage*` values; the sound level is 75 dB. The distance a player sees a fire from is still an interim value. Counterattacks are a level-2 stage of the table. Objectives stay `none` in the stage because a level-1 goal is an area, and the rules of captures belong to level 2.
+Dropped items are on from the first stage, so that a bot also meets grenades that lie and never go off; a stage without combat plays none. C4 is on in every level-1 stage, also where nothing calls for it: the network has one input width, so a learned level 1 fits every level-2 stage. An IED cannot be planted. Launchers (the RPG-7's rocket) are on in the fire stage: in each round the first opponent whose kit holds one fires it once (`Level1Config.scripted_launcher`), so the learners see, hear and avoid rockets. The learners order shots too, and their level 0 carries them out. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per tick and tick spacing are the server theater's `areadamage*` values; the sound level is 75 dB. The distance a player sees a fire from is still an interim value. Counterattacks are a level-2 stage of the table. Objectives stay `none` in the stage because a level-1 goal is an area, and the rules of captures belong to level 2.
 
 **Rounds with a weapon cache.** A quarter of the training setups (`cache_share` of the trainer) have a weapon cache as the goal in every stage, so that a bot learns to destroy one before level 2 orders it (`mapgen.sim.level1cache`). The goal "take" then means to destroy the cache, and "hold" to keep it. The cache stands in an area that an attacker sees from a throwing distance; a region without one plays an ordinary goal. The attackers start in the third of the region furthest from it, the defenders in the nearest third. Each attacker also carries a launcher round. The attackers have the game's spawn protection there. A bot that comes back to its starting third gets a new kit, at most every 15 seconds. The round ends when the cache falls, and the attackers lose when it still stands at the end. The scripted opponent attacks as in level 2: it throws from a distance, the launcher first.
 
@@ -308,7 +308,7 @@ Each bot gets a reward at each decision step. Every term is an outcome.
 | Damage taken | -1.0 per 100 health | A death counts the health the bot had left, so a bot hit for 60 and then killed loses 100 in all. |
 | Goal done | +2.0, once | The goal table above. A hold pays at the episode end. |
 | Time | -0.01 per game second. With `Level1Config.contract` on: -0.01 * (1 + 9u), with u the urgency of the order (0, 0.5 or 1) | Until the goal is done. With the contract on, a death with the goal undone adds the discounted time cost once, up to the respawn in the respawn stage and up to the episode cut otherwise. |
-| Utility done (only with `Level1Config.contract` on) | +0.5, once | The ordered item lands in nav area Y before the 10 s deadline. |
+| Utility done (only with `Level1Config.contract` on) | +0.5, once | The ordered item lands in nav area Y before the 10 s deadline. A charge: its blast kills in Y, before 30 s. |
 | Damage to teammates | -1.0 per 100 health | The same as damage taken by the own team. |
 
 The weights are values in the run configuration. A change of weight is logged with the run. Friendly fire is a cost in the reward, the same as other damage. It is not a zero target, and no exam sets a limit on it.

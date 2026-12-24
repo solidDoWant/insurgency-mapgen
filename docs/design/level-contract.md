@@ -86,6 +86,7 @@ Level 1 reports these fields for each bot.
 - Blocked means only "no nav path from the area of the bot to X on the map that the bot knows". It stays until level 2 gives another order.
 - `alive` already reports a death.
 - For a utility order, done means that the ordered item lands in nav area Y. Failed means that the bot holds no such item, or that `UTILITY_DEADLINE` (10 s, a starting value) passes.
+- An order for a charge (`c4`) is done by its blast alone. A charge of the bot must explode where it would kill a standing player at the nearest point of Y or at its middle: within the killing distance of the theater's damage and with a line that the blast gets through. A charge that destroys the cache of Y does the order too. Laying or throwing a charge counts for nothing. The deadline is `CHARGE_DEADLINE` (30 s, a starting value), because the bot lays the charge, gets out of its blast and only then sets it off.
 
 How the code applies these rules (planner decisions on the issue, which can change):
 
@@ -194,7 +195,7 @@ The distribution is not measured yet. The switch stays off until it is, and no p
 ## 5. Rewards and urgency
 
 - Level 1 gets its goal reward, its team share (today the share in `level-1-curriculum.md`; the local share is pending) and `utility_done`. The round result is for level 2 only. The reward of level 2 does not change.
-- `utility_done` is +0.5, paid once, when the ordered kind lands in nav area Y before `UTILITY_DEADLINE`. There is no radius. No term grades when or from where the bot throws.
+- `utility_done` is +0.5, paid once, when the utility order is done (the status rules above) within its deadline. No term grades when or from where the bot throws.
 - Urgency is the price of time. The time term is `w_time(u) = -0.01 * (1 + 9u)` per game second: -0.01 at u = 0, -0.055 at 0.5 and -0.1 at 1. At u = 1, 10 s saved is worth 100 health. The damage and goal weights do not change with urgency. These are starting values.
 - Death does not stop the clock. A death with the goal undone adds, once, the discounted time cost from the death to the end of the time that the bot would have paid for. The cost is `w_time(u)` times the sum of `gamma^k` over those steps. Without respawns, the end is the episode cut. In the respawn stage, the end is the respawn of the bot, because the new life pays the time itself and a charge to the cut would count that time twice. So a death is never cheaper than living without progress.
 - The two tables use different units. Level 2 values an objective as 20 lives (+1 against 0.05). Level 1 values a goal as 2 lives of health. Goals are smaller than objectives, so the tables do not conflict. Urgency is the link, and no weight of one table reads the other.

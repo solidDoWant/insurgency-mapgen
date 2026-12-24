@@ -280,7 +280,8 @@ def test_a_policy_that_never_throws_does_none_of_its_utility_orders() -> None:
 def test_a_stage_without_utility_explosives_reports_not_measured() -> None:
     stage = CONTRACT.stage
     features = stage.features
-    off = replace(features, explosives=replace(features.explosives, frag=False, smoke=False, flash=False), flash=False)
+    none = replace(features.explosives, frag=False, smoke=False, flash=False, c4=False)
+    off = replace(features, explosives=none, flash=False)
     assert _report(replace(CONTRACT, stage=replace(stage, features=off))) == {"not_measured": NO_UTILITY}
 
 

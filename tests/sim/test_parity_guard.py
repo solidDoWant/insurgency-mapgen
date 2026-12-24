@@ -15,6 +15,7 @@ own, `test_parity_cases_NAME.py`, plays its cases."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import importlib
 from collections.abc import Callable, Iterable
@@ -35,6 +36,7 @@ from tests.sim import parity_orders as orders
 from tests.sim import parity_puppets as puppets
 from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
+from tests.sim import test_live_grenades as live
 from tests.sim.parity_world import Point, Trace
 
 Level = Literal["level1", "level2"]
@@ -830,6 +832,38 @@ def _charge_plant(level: str) -> float:
     return scene.went_off()
 
 
+def _charge_ordered(level: str) -> np.ndarray[Any, Any]:
+    """What an order for the charge leads to, thrown at a nav area and planted: the steps from the start to the blast
+    and where it goes off."""
+    played = [squads.of(level)[name] for name in ("charge", "planted")]
+    return np.concatenate([[scene.went_off(), *scene.blast_from[-1][squads.FOE]] for scene in played])
+
+
+def _charge_seen(level: str) -> np.ndarray[Any, Any]:
+    """Which agents see a charge of the thrower that lies 100 units ahead of its teammate, then with the teammate
+    turned away from it. Level 2 sees only over a learned level 1."""
+    with world.learned_level_1() if level == "level2" else contextlib.nullcontext():
+        env = squads._env_level1.__wrapped__() if level == "level1" else squads._env_level2.__wrapped__().level1
+    spot = np.asarray(squads.HERE, np.float32) + np.asarray([100.0, 0.0, 0.0], np.float32)
+    live._charge(env, squads.THROWER, spot, squads._area(squads.HERE))
+    seen = []
+    for yaw in (0.0, 180.0):
+        places = np.asarray(env.batch.state["positions"]).copy()
+        areas = np.asarray(env.batch.state["area_index"]).copy()
+        places[:, squads.MATE], areas[:, squads.MATE] = squads.HERE, squads._area(squads.HERE)
+        env.batch.state["positions"], env.batch.state["area_index"] = places, areas
+        memory = next(s for s in env.batch.hook_state if "perceived.view_yaw" in s)
+        view = np.array(memory["perceived.view_yaw"])
+        view[:, squads.MATE] = np.radians(yaw)
+        memory["perceived.view_yaw"] = view
+        charges = env.charges_seen()
+        assert charges is not None
+        seen.append(np.asarray(charges)[:, squads.MATE, squads.THROWER])
+    assert seen[0].all(), "the teammate does not see the charge ahead of it"
+    assert not seen[1].any(), "it sees a charge behind it"
+    return np.stack(seen).astype(np.float64)
+
+
 def _charge_hold(level: str) -> float:
     """The health lost to a charge whose owner stands in its reach and asks for the blast at every step: none, and the
     charge still lies."""
@@ -1003,6 +1037,8 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "charge_set_off_by_blast": (_charge_set_off_by_blast, 0.0),
     "charge_hold": (_charge_hold, 0.0),
     "charge_plant": (_charge_plant, 0.0),
+    "charge_ordered": (_charge_ordered, 0.01),
+    "charge_seen": (_charge_seen, 0.0),
 }
 # Rules that level 0 does not play: level 2 is compared with level 1.
 NO_LEVEL_0: tuple[str, ...] = (
@@ -1027,6 +1063,8 @@ NO_LEVEL_0: tuple[str, ...] = (
     "one_charge",
     "charge_set_off_by_blast",
     "charge_hold",
+    "charge_ordered",
+    "charge_seen",
     "no_waves",
     "draw_after_throw",
     "fire_area",
@@ -1201,6 +1239,8 @@ SQUAD_RULES = (
     "one_charge",
     "charge_set_off_by_blast",
     "charge_hold",
+    "charge_ordered",
+    "charge_seen",
     "frag_damage",
     "frag_damage_armoured",
     "no_waves",

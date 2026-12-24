@@ -87,6 +87,31 @@ def test_the_charge_of_a_dead_owner_never_goes_off() -> None:
     assert world.lost(FOE) == 0.0
 
 
+def test_a_blast_finds_no_charge_of_a_dead_owner_to_set_off() -> None:
+    world = World()
+    world.lay()
+    world.lay(100.0, FOE)
+    world.step()
+    world.kill(OWNER)
+    world.step()
+    world.blow(FOE)
+    before = world.last_blast()
+    world.step(ticks(2.0))
+    assert (world.charge(), world.last_blast()) == (NO_CHARGE, before)
+
+
+def test_a_dead_owner_who_is_back_within_a_step_has_no_charge_out() -> None:
+    world = World({FOE: 300.0})
+    world.lay()
+    world.step()
+    # It died and respawned between two steps: the game removed the charge with the weapon of the old life.
+    world.set("respawns", int(np.asarray(world.batch.state["respawns"])[0, OWNER]) + 1)
+    world.step()
+    assert world.charge() == NO_CHARGE
+    world.blow()
+    assert world.lost(FOE) == 0.0
+
+
 def test_a_charge_lies_for_six_seconds_without_a_press_and_then_takes_one() -> None:
     world = World({FOE: 300.0})
     world.lay()

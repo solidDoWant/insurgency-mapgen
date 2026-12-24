@@ -3701,6 +3701,14 @@ class Level1Env:
         dark = self.config.low_light or Darkness()
         return weaponlights.own_fields(self.batch.state, light, dark.full_light)
 
+    @property
+    def charge_blast(self) -> tuple[float, float]:
+        """The damage and the damage radius of a charge's blast; 0 and 0 with charges off."""
+        if not self.explosives.c4:
+            return 0.0, 0.0
+        hook = self._grenade_hook()[0]
+        return float(hook.damage[C4]), float(hook.radius[C4])
+
     def charge_choices(self, team: int, area_ids: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `own_charge`, `own_plant`, their positions and the `charge_reach` of `OwnState` for the players of
         `team`, whose area rows are `area_ids` (R x L x rows, -1 for none)."""

@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import TICK
+from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxbatch import JaxCheckpointRules, JaxEngagement, device_tree, next_power_of_two
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
@@ -106,6 +107,7 @@ class Commanded:
     report_drop: float
     history: float  # seconds after which a commander forgets where an enemy was seen
     utility_deadline: float
+    charge_deadline: float
     throws: bool  # whether the stage has a kind of explosive
     sounds: bool
     kits: KitClasses
@@ -156,6 +158,7 @@ class Level2Memory:
         told = self.commanded
         explosives = next((i for i, h in enumerate(hooks) if isinstance(h, JaxExplosives)), None)
         in_time, late = deadline_ticks(told.utility_deadline)
+        charge_in_time, charge_late = deadline_ticks(told.charge_deadline)
         self._who = Reporters(
             teams=tuple((t, tuple(np.flatnonzero(batch.team == t).tolist())) for t in told.teams),
             agents=tuple(np.asarray(batch.team).tolist()),
@@ -166,6 +169,8 @@ class Level2Memory:
             sounds=told.sounds,
             utility_in_time=in_time,
             utility_late=late,
+            charge_in_time=charge_in_time,
+            charge_late=charge_late,
         )
         ids = np.asarray(batch.geometry.ids)
         # Beside a larger map this one has room for areas that it lacks, where no bot ever is.
@@ -248,6 +253,14 @@ class Level2Memory:
         for side in range(len(self._orderers.teams)):
             changes = due_given(self._orderers, self.tables, side, at, owns, core, tick - 1)
             owns = [{**own, **changes.get(i, {})} for i, own in enumerate(owns)]
+        thrower = self._who.explosives
+        if thrower is not None and "charge_order" in owns[thrower]:
+            # The explosives judge a charge's blast by the order that its owner has at that moment.
+            wanted = owns[thrower]["charge_order"]
+            for team, players in self._who.teams:
+                kind, area = (owns[at][f"side.{team}.utility_{name}"] for name in ("kind", "area"))
+                wanted = wanted.at[np.asarray(players)].set(jnp.where(kind - 1 == C4, area, -1))
+            owns = [{**own, "charge_order": wanted} if i == thrower else own for i, own in enumerate(owns)]
         return core, owns
 
     def give(self, batch: JaxBatch, side: int, orders: Orders | None = None, decision: int = 0) -> None:

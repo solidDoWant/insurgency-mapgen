@@ -145,6 +145,7 @@ from mapgen.sim.explosive_use import (
 from mapgen.sim.fireperception import open_point
 from mapgen.sim.firesight import fire_extent, value_rows
 from mapgen.sim.fogsight import master_fog
+from mapgen.sim.grenadeenv import REST_HEIGHT as CHARGE_REST_HEIGHT
 from mapgen.sim.guns import BOT_DRAW_RATE, Gun, bot_team, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField
@@ -6297,6 +6298,10 @@ class JaxPolicies:
             loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
             explosives=core["explosive_count"][players] if "explosive_count" in core else None,
             respawned=None if lives is None else (core["respawns"] != lives)[players],
+            own_charge=core["charge_lies"][players] if "charge_lies" in core else None,
+            own_charge_at=core["charge_point"][players] - jnp.asarray([0.0, 0.0, CHARGE_REST_HEIGHT])
+            if "charge_lies" in core
+            else None,
             **(fire or {}),
             **under_fire,
         )

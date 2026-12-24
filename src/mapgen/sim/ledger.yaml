@@ -2154,7 +2154,7 @@ rows:
   - id: c4.one_charge
     rule: "A player has one charge out at a time."
     source: model_choice
-    value: "the game keeps a list of a player's charges without a limit that is known here; the theater lets a player carry 1. Taking it back is `c4.take_back`."
+    value: "1 in the simulator, taking it back is `c4.take_back`. The game has no such limit (static read of the server, `CINSRemoteBase`): each throw adds the charge to a list of the weapon with no size check, a press of the trigger sets off every charge of the list that is in range, and the weapon changes back from the detonator to a charge in the hand. So a player who gets a second charge, as at a resupply, can have two lying. The theater lets a player carry 1."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: one_charge
@@ -2164,10 +2164,10 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
+    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. What a bot does about a charge it sees is not a rule of the simulator: a learned bot decides it. The scripted bot of level 1 runs from a charge of another player. The owner signed the seeing and the teammate's warning on 2026-12-23."
     implemented_at: [mapgen.sim.level1hearing.charge_world]
     engine_check: none
-    parity_case: unguarded
+    parity_case: charge_seen
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"
@@ -2194,10 +2194,10 @@ rows:
   - id: c4.orders
     rule: "An order lays a charge at a nav area or plants it, and others set it off or take it back."
     source: model_choice
-    value: "level 1 has a throw choice for the charge, open where a charge gets from the bot (its own reach), and one more head for the charge: set it off, plant it, take it back. Setting it off and taking it back are open while the charge lies, and planting while the bot carries one and stands at a surface. Level 1 sees whether its charge lies and where, and the surface. Level 0 gets the surface or the charge as an aim point and the way to the charge as a move point; it has no input or output of its own for them. An order of level 2 for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the blast does not reach the bot. The order counts as done when the charge lies. The scripted attackers of a cache throw a charge when nothing else that they carry reaches it, from any area that the throw reaches, and in the area of the cache they plant it at the first surface that they come near to. Then they go to their spawn zone or, where the blast gets there, to the nearest area to it that does not see the cache or is over 1400 units from it; the charge goes off on the way."
+    value: "level 1 has a throw choice for the charge, open where a charge gets from the bot (its own reach), and one more head for the charge: set it off, plant it, take it back. Setting it off and taking it back are open while the charge lies, and planting while the bot carries one and stands at a surface. Level 1 sees whether its charge lies and where, and the surface. Level 0 gets the surface or the charge as an aim point and the way to the charge as a move point; it has no input or output of its own for them. An order of level 2 for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the blast does not reach the bot. The order counts as done within 30 s when a charge of the bot explodes where it would kill a standing player at the nearest point of area Y or at its middle (within the killing distance of the theater's damage, about 884 units, and with a line that the blast gets through), or destroys the cache of Y. A charge that is laid or thrown and has not exploded counts for nothing (owner decision). The scripted attackers of a cache throw a charge when nothing else that they carry reaches it, from any area that the throw reaches, and in the area of the cache they plant it at the first surface that they come near to. Then they go to their spawn zone or, where the blast gets there, to the nearest area to it that does not see the cache or is over 1400 units from it; the charge goes off on the way."
     implemented_at: [mapgen.sim.level1env.Level1Env.charge_choices]
     engine_check: none
-    parity_case: unguarded
+    parity_case: charge_ordered
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
@@ -2224,7 +2224,7 @@ rows:
   - id: c4.take_back
     rule: "A player can take a lying charge back with the use key."
     source: engine
-    value: "static read of `CGrenadeRemoteBase::Use` and `CINSRemoteBase::OwnerRetrievedRemoteGrenade`: only the owner, and not once the trigger was pressed or a blast set it off. The charge is gone at once and the player has it again (measured once: within 0.1 s of the order). The use key finds it by the search of a pickup (96 units, `drops.use_search`), with the box of a charge. With the trigger in hand the next charge waits 1.28 s (the trigger is put away and the charge drawn, from the lengths of the animations, not measured). While the order stands, the bot goes to its charge and looks at it. Within reach of it the motor adds no aim error to the view (our choice, as for `c4.plant`). An item that lies nearer to the view does not get in the way here. Level 1 can order it, but no level-1 stage has the C4, and level 2 has no order for it: no shipped configuration plays it."
+    value: "static read of `CGrenadeRemoteBase::Use` and `CINSRemoteBase::OwnerRetrievedRemoteGrenade`: only the owner, and not once the trigger was pressed or a blast set it off. The charge is gone at once and the player has it again (measured once: within 0.1 s of the order). The use key finds it by the search of a pickup (96 units, `drops.use_search`), with the box of a charge. With the trigger in hand the next charge waits 1.28 s (the trigger is put away and the charge drawn, from the lengths of the animations, not measured). While the order stands, the bot goes to its charge and looks at it. Within reach of it the motor adds no aim error to the view (our choice, as for `c4.plant`). An item that lies nearer to the view does not get in the way here. Every level-1 stage has the C4; level 2 has no order for it. The scripted level-1 bot orders it in an attack on a cache, for its charge that lies too far from the cache to destroy it (our choice)."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: "tests/sim/test_charge.py::test_only_those_whom_the_library_lets_take_a_charge_back"
     parity_case: none
