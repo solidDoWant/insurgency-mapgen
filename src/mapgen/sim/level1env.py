@@ -426,6 +426,9 @@ class Level1Config:
     drawn_kits: bool = False
     # The supply points of both teams in every round, as an exam fixes them. None: each round draws its own.
     kit_budget: int | None = None
+    # The fewest guns and kits of the kit tables (`kit_table.padded`), so that every seed can share the compiled play.
+    # No bot plays a row that only fills a table.
+    kit_rows: tuple[int, int] = (1, 1)
     # The team whose bots are the server's own: each has the measured kit of a stock class. None: no team.
     stock_team: int | None = None
     # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
@@ -1829,6 +1832,7 @@ class Level1Env:
                 [int(a.team == OPPONENT_TEAM) for a in agents],
                 budget=config.kit_budget,
                 stock_sides=[i for i, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)) if team == config.stock_team],
+                least=config.kit_rows,
             )
         if self.kits is not None:
             self._kit_armour = kit_table.armour_classes(self.kits)

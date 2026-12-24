@@ -165,6 +165,10 @@ def padded(t: KitTable, pellets: int, least: tuple[int, int] = (1, 1)) -> KitTab
     )
 
 
+# The guns and kits of an environment's kit tables, at least. With 16 rounds, 6 attackers and 24 defenders, 12 seeds
+# drew up to 2677 guns and 1312 kits.
+KIT_ROWS: Final = (4096, 2048)
+
 # The fields of `KitTable` by what one row of them is. A field that is in none of the three stops `write`.
 _GUN_FIELDS: Final = ("guns", "names", "ammo", "bullets", "slots")
 _KIT_FIELDS: Final = (
@@ -632,6 +636,7 @@ def plan(
 
 __all__ = [
     "CELL_KITS",
+    "KIT_ROWS",
     "LIVES",
     "KitTable",
     "Wardrobe",

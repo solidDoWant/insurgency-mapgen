@@ -66,6 +66,7 @@ from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.jaxbatch import own_programs
 from mapgen.sim.kit_draw import EXAM_BUDGETS
+from mapgen.sim.kit_table import KIT_ROWS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1cache import area_rounds, attacks_cache, cache_round, cache_sites, is_cache_stage, with_sites
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
@@ -1173,7 +1174,7 @@ def run(
     earlier = {name: in_one_program(past, benchmark).policy for name, past in earlier.items()}
     policy, benchmark, _ = in_one_program(policy, benchmark)
     if config.drawn_kits:
-        config = replace(config, kit_budget=EXAM_BUDGET)
+        config = replace(config, kit_budget=EXAM_BUDGET, kit_rows=KIT_ROWS)
     swept, not_swept = sweep_plan(config)
     centre = centre_settings(config.settings, swept)
     counted = {s: Counts() for s in SETTINGS_SKILLS}

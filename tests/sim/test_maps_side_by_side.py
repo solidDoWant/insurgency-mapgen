@@ -19,11 +19,12 @@ from mapgen.sim import hullfield, jaxbatch, level2env, level2stage
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.jaxbatch import FramesTogether, play_together
 from mapgen.sim.joined import Joined, host_table, hull_sight, join_tables, rows_of, whole
+from mapgen.sim.kit_table import KIT_ROWS
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level2env import Level2Config, Level2Env, level2_rooms, scripted_commander
 from mapgen.sim.level2kits import KitCommander
-from mapgen.sim.level2stage import KIT_ROWS, LEVEL2, Level2Environment, LoadedMaps, scripted_defend_commander
+from mapgen.sim.level2stage import LEVEL2, Level2Environment, LoadedMaps, scripted_defend_commander
 from mapgen.sim.map import SimMap, SimObjective, SimStage, SimZone
 from mapgen.sim.mapshare import MapGroup, join_maps
 from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
