@@ -228,6 +228,7 @@ def test_a_grenade_pickup_sends_a_kit_report_and_a_throw_does_not() -> None:
         "reload": jnp.zeros(1, jnp.float32),
         "wait": jnp.zeros(1, jnp.float32),
         "racked": jnp.ones(1, bool),
+        "uncocked": jnp.zeros(1, bool),
     }
     held = jnp.zeros((1, len(KINDS)), jnp.int32)
     here = jnp.asarray([[-32.0, 0.0, 0.0]], jnp.float32)
