@@ -20,6 +20,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import DROP_SECONDS, JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
+from mapgen.sim.settings import GameSettings
 from mapgen.sim.thrown import thrown_names, values
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.parity_cases_life import contact_frag
@@ -54,6 +55,7 @@ def _throw(kit: DrawnKit, defender: int = 10, *, friend: bool = False) -> JaxBat
             [{}, {}],
             features=ExplosiveFeatures(frag=True, smoke=True, fuse_timing=True),
             policy_throws=True,
+            game_settings=GameSettings(friendly_fire_damage=1.0, friendly_fire_damage_spawn_area=1.0),
         ),
     )
     return JaxBatch(sim, agents, seed=3, rounds=1, time_limit=12.0, hooks=hooks, ends_on_arrival=False)

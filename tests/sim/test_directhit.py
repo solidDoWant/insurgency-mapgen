@@ -158,12 +158,14 @@ def test_a_thrower_with_a_teammate_on_the_same_place_still_reaches_the_target() 
 def _lost(batch: Any, ticks: int, *, uncooked: bool = False) -> float:
     """The health that agent 1 loses in `ticks`. The throws are cooked to go off as they land; one that is not
     (`uncooked`) goes off 4 seconds later, so what it does after a touch can be seen."""
-    own = batch.hook_state[1]
     for _ in range(ticks):
         batch.step()
-        if uncooked and (np.asarray(own["land_release"]) == batch.tick).any():
-            own["blast_tick"] = np.asarray(own["blast_tick"]) + 40 * (np.asarray(own["land_release"]) == batch.tick)
+        own = batch.hook_state[1]
+        thrown = np.asarray(own["land_release"]) >= 0
+        if uncooked and thrown.any():
+            own["blast_tick"] = np.asarray(own["blast_tick"]) + np.where(thrown, 40, 0).astype(np.int32)
             uncooked = False
+    assert not uncooked, "nobody threw"
     return 100.0 - float(np.asarray(batch.state["health"])[0, 1])
 
 
@@ -175,6 +177,18 @@ def _place(batch: Any) -> tuple[float, bool]:
     return float(np.linalg.norm(gap[:2])), bool(np.asarray(own["land_late"])[0, slot] > 0)
 
 
+def _speed_off(batch: Any) -> float:
+    """At least the speed that the grenade left the body with, from its drop and its time in the air. The way along the
+    ground has the slide in it, so only the part up or down is exact."""
+    own = batch.hook_state[1]
+    (slot,) = np.flatnonzero(np.asarray(own["land_release"])[0] >= 0)
+    start, end = (np.asarray(own[k])[0, slot] for k in ("land_from", "land_point"))
+    air = float(np.asarray(own["land_air"])[0, slot])
+    assert air > 0.0, "it went off on the body"
+    up = (end[2] - start[2]) / air + 0.5 * 680.0 * air
+    return float(np.hypot(np.linalg.norm((end - start)[:2]) / air, up))
+
+
 def test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_beside_them() -> None:
     batch = _throw(SMOKE, "smoke", there=True)
     lost = _lost(batch, 70, uncooked=True)
@@ -184,6 +198,7 @@ def test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_beside_them() -> 
     assert flew_off
     # With 0.06 of its speed it gets no further than this in its fall.
     assert away < 60.0
+    assert 20.0 < _speed_off(batch) < 90.0
 
 
 def test_a_smoke_past_nobody_hurts_nobody() -> None:
@@ -196,14 +211,7 @@ def test_a_smoke_that_touches_a_teammate_takes_no_health_and_flies_off_with_more
     batch = _throw(SMOKE, "smoke", there=True, team=ATTACK)
     assert _lost(batch, 70, uncooked=True) == 0.0
     assert _place(batch)[1]
-    own = batch.hook_state[1]
-    (slot,) = np.flatnonzero(np.asarray(own["land_release"])[0] >= 0)
-    start, end = (np.asarray(own[k])[0, slot] for k in ("land_from", "land_point"))
-    air = float(np.asarray(own["land_air"])[0, slot])
-    # The speed it left the body with, from the drop, the time and the way (with the slide).
-    up = (end[2] - start[2]) / air + 0.5 * 680.0 * air
-    along = float(np.linalg.norm((end - start)[:2])) / air
-    assert float(np.hypot(along, up)) > 250.0, "off an enemy it has 60"
+    assert _speed_off(batch) > 250.0, "off an enemy it has 60"
 
 
 def test_no_throw_slides_so_its_arc_ends_where_the_table_says_it_lands() -> None:
