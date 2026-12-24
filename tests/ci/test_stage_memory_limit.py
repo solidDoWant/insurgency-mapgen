@@ -56,6 +56,12 @@ def test_a_stage_killed_at_its_own_limit_is_an_infrastructure_failure() -> None:
     assert verdict["kind"] == "infra"
 
 
+def test_a_stage_killed_at_the_cap_of_all_stages_is_an_infrastructure_failure() -> None:
+    line = re.search(r'echo "(::: memory limit of .*cap of all stages.*)" >&2', _gate())
+    assert line is not None
+    assert _guard().classify(_runs(FAILED_WORKER + line.group(1)))["kind"] == "infra"
+
+
 def test_a_failed_test_beside_a_killed_stage_still_counts() -> None:
     verdict = _guard().classify(_runs(FAILED_WORKER + _own_limit_line(), "FAILED tests/sim/test_b.py::test_b\n"))
     assert verdict["kind"] == "test"
