@@ -198,7 +198,8 @@ _CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[
 # each player's one before it. The game sets no limit; a kit holds one, and a resupply gives another.
 CHARGES: Final = 2
 CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
-# What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, a blast did, or its owner is dead.
+# What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, a blast did, or its owner
+# is dead.
 NO_CHARGE, LYING, SET_OFF, HIT, OWNERLESS = range(5)
 # The seconds from its owner's death until a charge is gone; it can no longer go off (`OWNERLESS`).
 OWNERLESS_SECONDS: Final = 0.5
