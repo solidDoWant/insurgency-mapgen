@@ -384,7 +384,7 @@
   "tests/sim/test_level1items.py": 9.25,
   "tests/sim/test_level1items_device.py": 209.38,
   "tests/sim/test_level1known.py": 77.13,
-  "tests/sim/test_level1league.py": 177.36,
+  "tests/sim/test_level1league.py": 85.0,
   "tests/sim/test_level1learned.py": 73.43,
   "tests/sim/test_level1live.py": 888.76,
   "tests/sim/test_level1loop.py": 1048.56,
