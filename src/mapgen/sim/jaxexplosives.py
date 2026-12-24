@@ -1457,7 +1457,9 @@ class JaxExplosives(ExplosiveSettings):
             self._cache_at = jnp.asarray([(0.0, 0.0, 0.0) if o is None else o.position for o in caches], f)
             self._cache_area = jnp.asarray([0 if o is None else g.index[o.nav_areas[0]] for o in caches], jnp.int32)
             batch.state["cache_lost"] = np.zeros((rounds, len(caches)), dtype=np.float32)
-            # The stage of the cache that was destroyed in the last tick (-1: none), from the hook of its health.
+            # The health of the cache of the active stage (infinite: it cannot fall now), from the hook of its health.
+            batch.state["cache_left"] = np.full((rounds, len(caches)), np.inf, dtype=np.float32)
+            # The stage of the cache that was destroyed in the last tick (-1: none), from the same hook.
             batch.state["cache_blast"] = np.full(rounds, -1, dtype=np.int32)
             # Whose explosive took health from the cache of each stage last, and the command slot of it.
             table["cache_by"] = np.zeros((rounds, len(caches)), dtype=np.int32)
@@ -2156,12 +2158,13 @@ class JaxExplosives(ExplosiveSettings):
             hit = cache_lost > 0.0
             cache_by, cache_slot = own["cache_by"][core["cache_blast"]], own["cache_slot"][core["cache_blast"]]
             if charges:
-                # A charge that destroyed the cache of the ordered area did its order, however far it lay.
-                there = self._area_index[jnp.clip(own["charge_order"][cache_by], 0, self._area_index.shape[0] - 1)]
-                there = jnp.where(own["charge_order"][cache_by] >= 0, there, -1)
-                fell = (core["cache_blast"] >= 0) & (cache_slot == self.charge_slot)
-                fell = fell & (there == self._cache_area[core["cache_blast"]])
-                own = {**own, "charge_near": own["charge_near"].at[cache_by].set(own["charge_near"][cache_by] | fell)}
+                # A charge that destroys the cache of the ordered area did its order, however far it lay. That is said
+                # in the tick of the blast: the round can end with the cache, and then no further tick is played.
+                sender, wanted = throwers[self.charge_slot], own["charge_order"]
+                there = self._area_index[jnp.clip(wanted[sender], 0, self._area_index.shape[0] - 1)]
+                falls = hit & (cache_lost >= core["cache_left"]) & (most == self.charge_slot)
+                fell = (falls & (self._cache_area == there)).any() & (wanted[sender] >= 0)
+                own = {**own, "charge_near": own["charge_near"].at[sender].set(own["charge_near"][sender] | fell)}
             own = {
                 **own,
                 "cache_by": jnp.where(hit, throwers[most], own["cache_by"]).astype(jnp.int32),

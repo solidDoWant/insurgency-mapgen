@@ -1181,6 +1181,8 @@ class CacheHealth:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         left = jnp.maximum(own["left"] - core["cache_lost"][0], 0.0)
         core = {**core, "cache_blast": jnp.where((own["left"] > 0.0) & (left <= 0.0), 0, -1).astype(jnp.int32)}
+        health = jnp.where(left > 0.0, left, jnp.inf).astype(jnp.float32)
+        core["cache_left"] = jnp.full(core["cache_lost"].shape, jnp.inf, jnp.float32).at[0].set(health)
         return core, {"left": left}
 
 

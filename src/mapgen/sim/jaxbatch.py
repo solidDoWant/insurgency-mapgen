@@ -3816,6 +3816,15 @@ class JaxCheckpointRules:
         gone = self._fallen[stage, (own["stage_done"][stage] >= 0).astype(jnp.int32)]
         return {"breaking_taken": breakage.slid(table, 0, core["breaking_taken"], gone, TICK)}
 
+    def _cache_left(self, core: State, own: State, ends: Any) -> State:
+        """The health of the cache of each stage that explosives can damage in the next tick, infinite for the others;
+        empty where they damage none."""
+        if "cache_lost" not in core:
+            return {}
+        open_to = self._is_cache & (jnp.arange(self._is_cache.shape[0]) == own["stage"]) & (own["phase"] == _CAPTURING)
+        open_to = open_to & ~(core["round_over"] | ends)
+        return {"cache_left": jnp.where(open_to, own["cache_health"], jnp.inf).astype(jnp.float32)}
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - the rules of one tick in the game's order
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
@@ -3888,6 +3897,7 @@ class JaxCheckpointRules:
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
             **self._walls_fall(batch, core, own),
+            **self._cache_left(core, own, ends),
         }
         # A stage that moves on brings back all the dead, a wave of a counterattack a part of the dead defenders.
         wave = countering & ~held & ~retaken & (elapsed == self._wave_ticks[at]).any()
