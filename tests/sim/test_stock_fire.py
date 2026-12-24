@@ -45,11 +45,20 @@ MAGAZINE = 30
 # units the second of them mostly passes over the target by the punch of the first, so the bot hits still less there.
 # The game's bots do correct their aim during a burst: the angle of
 # their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
-# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. The game's
-# tries at 2,500 units in the light are of two kinds: those that fired 70 to 200 ticks after the head was back on the
-# target hit with 0.0015 of their rounds, as the simulated bot does, and those that fired later with 0.024. What makes
-# the game's bot wait there is not known.
-KNOWN_GAPS = {("dark", 300): 1.25, ("bright", 2500): 0.24}
+# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 2,500
+# units in the light only part of the game's tries are like the simulated ones (`QUICK_AT_2500`).
+KNOWN_GAPS = {("dark", 300): 1.245, ("bright", 2500): 0.079}
+# The game's tries at 2,500 units in the light, by how many server ticks passed between the head's return to the target
+# and the first round: 140 tries of the two runs that logged the view in every tick. Those that fired within 200 ticks
+# (94 tries, 2,606 rounds, 8 hits) are of the simulated kind; in 75 of them it took at least 70 ticks (2,037 rounds,
+# 3 hits). The simulated bot is held against those 75: a weak check, as two standard errors of 3 hits are more than
+# their rate.
+QUICK_AT_2500 = (3, 2037)
+# MISSING in the simulator: the tries that fired later, 46 of 140 with 1,362 of the 3,968 rounds and 33 of the 41 hits.
+# A scared bot without cover retreats without a look at its enemy or a round, until it was idle for 5 s
+# (`CINSBotRetreat::Update`): in 109 of the 140 tries the sights went up for the first round at tick 344 or later, and in
+# none between 300 and 343. The simulated one fights where it stands (row `stock_bot.retreat`).
+LATE_AT_2500 = 46 / 140
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -192,8 +201,9 @@ def _start_as_in_the_game(
 
 def _fire(env: Level2Env, looked_at: dict[tuple[float, float], int]) -> tuple[Any, ...]:
     """The tries of `env`: the number of its engagement hook, and for each try the rounds fired, the rounds of the
-    first magazine and how many of them hit, and those rounds by stance; with them the highest aim punch and the
-    fastest turn of a head."""
+    first magazine and how many of them hit, and those rounds by stance; with them the highest aim punch, the fastest
+    turn of a head, and for each try the server ticks from the head's arrival within 30 degrees of the target to the
+    first round (NaN without one)."""
     batch = env.batch
     engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
     # The game counts each bullet that hurts, and two rounds can leave in one tick: count rounds, not ticks.
@@ -216,7 +226,8 @@ def _fire(env: Level2Env, looked_at: dict[tuple[float, float], int]) -> tuple[An
     stance = f"stance.{env.defend_team}"
     punch, first = np.zeros(2), np.ones(ROUNDS, bool)
     clip, yaw, fastest = magazine, np.asarray(batch.state["view"])[:, 1, 0], 0.0
-    for _ in range(round(WATCH / TICK)):
+    back, shot_at = np.full(ROUNDS, np.nan), np.full(ROUNDS, np.nan)
+    for step in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
         for name in ("gun_clip", "gun_estimate"):
             rounds = np.array(guns[name])
@@ -234,6 +245,9 @@ def _fire(env: Level2Env, looked_at: dict[tuple[float, float], int]) -> tuple[An
         counts = first & (fired < MAGAZINE)
         leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
         fired += leave
+        near = np.abs((yaw + 180.0) % 360.0 - 180.0) <= 30.0
+        back[near & np.isnan(back)] = step
+        shot_at[(leave > 0) & np.isnan(shot_at)] = step
         total = np.asarray(batch.hook_state[engagement]["rounds_hit"])[:, 1]
         assert (total - landed <= leave).all(), "more hits than rounds"
         hits += np.where(counts, total - landed, 0)
@@ -241,7 +255,7 @@ def _fire(env: Level2Env, looked_at: dict[tuple[float, float], int]) -> tuple[An
         shots += np.where(counts, leave, 0)
         held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
-    return engagement, fired, shots, hits, held, punch, fastest
+    return engagement, fired, shots, hits, held, punch, fastest, (shot_at - back) * TICK * 64
 
 
 def _agrees_outside_the_known_gap(
@@ -253,8 +267,7 @@ def _agrees_outside_the_known_gap(
     else:
         assert not agrees, f"the gap is closed ({rate} against {game}): take it off the list"
         assert (rate > game) == (known > 1.0), (rate, game)
-        worse = (rate / game - known) * (1.0 if known > 1.0 else -1.0)
-        assert worse <= error / game, (rate / game, known)
+        assert abs(rate / game - known) <= error / game, f"the gap changed from {known} to {rate / game}"
 
 
 @pytest.mark.usefixtures("target_stands_sideways")
@@ -278,7 +291,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     )
     env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch
-    engagement, _, shots, hits, held, punch, fastest = _fire(env, LOOKED_AT[light, distance])
+    engagement, _, shots, hits, held, punch, fastest, waited = _fire(env, LOOKED_AT[light, distance])
     assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
     assert shots.sum() > 25 * ROUNDS
     assert held[STANCES.index("prone")].sum() == 0
@@ -289,6 +302,11 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
+    if (light, distance) == ("bright", 2500):
+        late = float((waited > 200).mean())
+        assert late < LATE_AT_2500 / 10, f"{late} of the bots wait now: hold them against the game's late tries"
+        quick, rounds = QUICK_AT_2500
+        assert abs(rate - quick / rounds) <= math.hypot(error, 2.0 * math.sqrt(quick) / rounds)
     # A head that comes from behind has the full speed of the game's: 23.0 degrees a server tick in the same runs.
     if min(LOOKED_AT[light, distance])[0] < 0:
         assert fastest / (23.0 * 64 * TICK) == pytest.approx(1.0, rel=0.01)
