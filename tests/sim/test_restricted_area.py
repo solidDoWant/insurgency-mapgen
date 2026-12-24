@@ -186,7 +186,7 @@ def test_maps_with_other_block_zones_share_the_compiled_loop() -> None:
     # No block zone, one of two areas, and three that overlap, on maps padded to one size.
     for zones in ((), ((9, 10),), ((2,), (2, 3, 4), (9,))):
         batch = _batch(9, 10, 3.0, zones, bucket=next_power_of_two)
-        assert batch.hooks[-1]._closed.shape[-1] == 16  # type: ignore[attr-defined]
+        assert batch.size(10) == 16
         batch.run()
         shares.append(np.asarray(batch.state["restricted"])[0, 0] > 0)
     assert loop_traces() == before + 1
