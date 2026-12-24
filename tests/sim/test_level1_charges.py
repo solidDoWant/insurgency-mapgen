@@ -405,18 +405,18 @@ def test_a_bot_that_level_2_leads_gets_out_of_its_blast_and_sets_its_charge_off(
     env = Level2Env(sim, config, 4, explosive_tables=tables)
     env.tick()
     own = next(o for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if isinstance(h, JaxExplosives))
-    at = np.asarray(sim.areas[4].center, np.float32)
+    at = np.asarray(sim.areas[5].center, np.float32)
     # On the defender's side, so that the way out leads to the team and not to the defender, who would shoot the bot.
     charge = at - np.asarray([200.0, 0.0, 0.0], np.float32)
     for state, key, value in (
         (env.batch.state, "positions", at),
-        (env.batch.state, "area_index", 4),
-        (env.batch.state, "goal", 4),
+        (env.batch.state, "area_index", 5),
+        (env.batch.state, "goal", 5),
         (env.batch.state, "walk", -1),
         (env.batch.state, "route_length", 0),
         (own, "charge_state", LYING),
         (own, "charge_at", charge),
-        (own, "charge_area", 4),
+        (own, "charge_area", 5),
     ):
         leaf = np.array(state[key])
         leaf[:, 0] = value
