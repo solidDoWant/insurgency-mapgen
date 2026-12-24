@@ -74,7 +74,7 @@ import itertools
 import struct
 import weakref
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
@@ -82,6 +82,7 @@ from typing import Any, Final, Literal, NamedTuple
 import numpy as np
 import trimesh
 from numpy.typing import ArrayLike, NDArray
+from scipy.spatial import ConvexHull, QhullError
 from srctools import Entity
 from srctools.bsp import BSP, BSP_LUMPS, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
@@ -1141,6 +1142,226 @@ class Hits(NamedTuple):
     inside: NDArray[np.bool_]  # whether the segment meets the face from inside the solid
 
 
+# Openings are kept by square world cells of this side (units), each of 8 x 8 columns at half units, where every
+# grid of a height field has its points.
+OPENING_CELL: Final = 8
+# A gap between two solids lower than this (units) is not kept.
+_OPENING_GAP: Final = 1.0
+# Kept interval ends are multiples of this (units), rounded into the gap.
+OPENING_STEP: Final = 1.0 / 32.0
+
+
+def _cell_keys(cells: NDArray[np.int64]) -> NDArray[np.int64]:
+    keys: NDArray[np.int64] = cells[:, 0] * (1 << 32) + cells[:, 1]
+    return keys
+
+
+@dataclass(frozen=True)
+class Openings:
+    """The vertical intervals that are empty of every solid, in the columns where a height field of a mesh holds a
+    solid that is not there (a brush with a side that the export left out, a prop that a line grazes). A row says that
+    the columns of its cell that `mask` marks are empty from `low` to `high`: bit 8a + b is the column at
+    (8i + a + 0.5, 8j + b + 0.5) of cell (i, j). `clip` rows are for a mover, to whom player clip is solid, the others
+    for a view. The rows are sorted by `keys`, `clip` rows apart."""
+
+    keys: NDArray[np.int64]
+    low: NDArray[np.float32]
+    high: NDArray[np.float32]
+    mask: NDArray[np.uint64]
+    clip: NDArray[np.bool_]
+
+    @functools.cached_property
+    def _cells(self) -> NDArray[np.int64]:
+        """The key of each cell with intervals, once."""
+        cells: NDArray[np.int64] = np.unique(self.keys)
+        return cells
+
+    @functools.cached_property
+    def _rows(self) -> dict[bool, tuple[NDArray[np.int64], NDArray[np.int64]]]:
+        """The rows for a mover (True) and for a view, and their keys."""
+        return {clip: (rows := np.flatnonzero(self.clip == clip), self.keys[rows]) for clip in (False, True)}
+
+    def over(self, xy: NDArray[np.float64]) -> NDArray[np.bool_]:
+        """Which of N places lie in a cell with intervals."""
+        keys, wanted = self._cells, _cell_keys(np.floor(xy / OPENING_CELL).astype(np.int64))
+        if not len(keys):
+            return np.zeros(len(xy), np.bool_)
+        found: NDArray[np.bool_] = keys[np.minimum(np.searchsorted(keys, wanted), len(keys) - 1)] == wanted
+        return found
+
+    def of(
+        self, xy: NDArray[np.float64], *, clip: bool
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]:
+        """The intervals at each of N places: the place, the bottom and the top of each. A place off the half units has
+        none."""
+        rows, keys = self._rows[clip]
+        cell = np.floor(xy / OPENING_CELL).astype(np.int64)
+        inner = xy - cell * OPENING_CELL - 0.5
+        wanted = _cell_keys(cell)
+        first = np.searchsorted(keys, wanted, side="left")
+        count = np.searchsorted(keys, wanted, side="right") - first
+        count[(inner != np.round(inner)).any(axis=1)] = 0
+        place = np.repeat(np.arange(len(xy)), count)
+        row = rows[first[place] + np.arange(len(place)) - np.repeat(np.cumsum(count) - count, count)]
+        bit = (inner[place, 0] * OPENING_CELL + inner[place, 1]).astype(np.uint64)
+        here = (self.mask[row] >> bit) & np.uint64(1) != 0
+        place, row = place[here], row[here]
+        return place, self.low[row].astype(np.float64), self.high[row].astype(np.float64)
+
+
+class Solid(NamedTuple):
+    """A convex solid: the normals and the distances of its planes, and its bounds."""
+
+    normals: NDArray[np.float64]
+    dists: NDArray[np.float64]
+    low: NDArray[np.float64]
+    high: NDArray[np.float64]
+
+
+def brush_solid(brush: BrushPlanes) -> Solid | None:
+    """The solid of a brush, or None when its planes do not close a volume."""
+    box = _brush_box(brush)
+    return None if box is None else Solid(brush.normals, brush.dists, *box)
+
+
+type Spans = tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
+
+
+def solid_spans(solids: Sequence[Solid], cells: NDArray[np.int64], offsets: NDArray[np.float64]) -> Spans:
+    """Where columns of `cells` (N x 2, world cells of `OPENING_CELL`) meet the convex `solids`: the column, the bottom
+    and the top of each meeting. Each cell has a column at each of `offsets` (K x 2) from its low corner."""
+    base = cells.min(axis=0)
+    at = np.full(cells.max(axis=0) - base + 1, -1, np.int64)
+    at[tuple((cells - base).T)] = np.arange(len(cells))
+    columns: list[NDArray[np.int64]] = []
+    lows: list[NDArray[np.float64]] = []
+    highs: list[NDArray[np.float64]] = []
+    for normals, dists, low, high in solids:
+        first = np.maximum(np.floor(low[:2] / OPENING_CELL).astype(np.int64) - base, 0)
+        last = np.minimum(np.floor(high[:2] / OPENING_CELL).astype(np.int64) - base, np.array(at.shape) - 1)
+        if (last < first).any():
+            continue
+        near = at[first[0] : last[0] + 1, first[1] : last[1] + 1].ravel()
+        near = near[near >= 0]
+        if not len(near):
+            continue
+        column = (near[:, None] * len(offsets) + np.arange(len(offsets))).ravel()
+        xy = (cells[near][:, None] * OPENING_CELL + offsets[None]).reshape(-1, 2)
+        keep = ((xy >= low[:2]) & (xy <= high[:2])).all(axis=1)
+        column, xy = column[keep], xy[keep]
+        bottom, top = np.full(len(xy), low[2]), np.full(len(xy), high[2])
+        for row, dist in zip(list(normals), dists.tolist(), strict=True):
+            normal = np.asarray(row, np.float64)
+            left = dist + _PLANE_EPSILON - xy @ normal[:2]
+            if normal[2] > 1e-9:
+                top = np.minimum(top, left / normal[2])
+            elif normal[2] < -1e-9:
+                bottom = np.maximum(bottom, left / normal[2])
+            else:
+                top = np.where(left >= 0, top, -np.inf)
+        full = top > bottom
+        columns.append(column[full])
+        lows.append(bottom[full])
+        highs.append(top[full])
+    return (
+        np.concatenate([np.zeros(0, np.int64), *columns]),
+        np.concatenate([np.zeros(0), *lows]),
+        np.concatenate([np.zeros(0), *highs]),
+    )
+
+
+def _empty_rows(
+    spans: Spans, count: int
+) -> tuple[NDArray[np.int64], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint64]]:
+    """The empty intervals that `spans` leave in the 64 columns of each of `count` cells: rows of cell, low, high and
+    mask."""
+    column, low, high = spans
+    order = np.lexsort((low, column))
+    column, low, high = column[order], low[order], high[order]
+    # The highest top so far in the same column: each column's heights are lifted over those of the column before it.
+    lift = column * 1e6
+    top = np.maximum.accumulate(high + lift) - lift
+    start = np.ones(len(column), np.bool_)
+    start[1:] = column[1:] != column[:-1]
+    end = np.ones(len(column), np.bool_)
+    end[:-1] = start[1:]
+    total = count * OPENING_CELL**2
+    bare = np.ones(total, np.bool_)
+    bare[column] = False
+    between = np.flatnonzero(~start)
+    gap_column = np.concatenate([column[start], column[between], column[end], np.flatnonzero(bare)])
+    gap_low = np.concatenate([np.full(start.sum(), -np.inf), top[between - 1], top[end], np.full(bare.sum(), -np.inf)])
+    gap_high = np.concatenate([low[start], low[between], np.full(end.sum() + bare.sum(), np.inf)])
+    gap_low = np.ceil(gap_low / OPENING_STEP) * OPENING_STEP
+    gap_high = np.floor(gap_high / OPENING_STEP) * OPENING_STEP
+    keep = gap_high - gap_low >= _OPENING_GAP
+    cell, inner = np.divmod(gap_column[keep], OPENING_CELL**2)
+    gap_low, gap_high = gap_low[keep].astype(np.float32), gap_high[keep].astype(np.float32)
+    if not len(cell):
+        return cell, gap_low, gap_high, np.zeros(0, np.uint64)
+    order = np.lexsort((gap_high, gap_low, cell))
+    cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]
+    new = np.ones(len(cell), np.bool_)
+    new[1:] = (cell[1:] != cell[:-1]) | (gap_low[1:] != gap_low[:-1]) | (gap_high[1:] != gap_high[:-1])
+    first = np.flatnonzero(new)
+    mask = np.bitwise_or.reduceat(np.left_shift(np.uint64(1), inner.astype(np.uint64)), first)
+    return cell[first], gap_low[first], gap_high[first], mask
+
+
+def both_spans(one: Spans, other: Spans) -> Spans:
+    """The spans of two sets of solids in the same columns."""
+    return np.concatenate([one[0], other[0]]), np.concatenate([one[1], other[1]]), np.concatenate([one[2], other[2]])
+
+
+# The cells whose openings are found at a time: each has 64 columns, and every solid over a column takes a row there.
+_OPENING_PART: Final = 16384
+
+
+def _over(solids: Sequence[Solid], cells: NDArray[np.int64]) -> list[Solid]:
+    """Those of `solids` whose bounds reach the ground that `cells` lie in."""
+    low, high = cells.min(axis=0) * OPENING_CELL, (cells.max(axis=0) + 1) * OPENING_CELL
+    return [solid for solid in solids if (solid.high[:2] >= low).all() and (solid.low[:2] <= high).all()]
+
+
+def openings_among(view: Sequence[Solid], clips: Sequence[Solid], cells: NDArray[np.int64]) -> Openings:
+    """The `Openings` of `cells` (N x 2, world cells of `OPENING_CELL`) among the convex solids that stop a view
+    (`view`) and, for a mover, also those of player clip (`clips`). A column is a vertical line: a hull is stopped by a
+    solid beside an open column through the columns of that solid, which its footprint also covers."""
+    cells = np.asarray(cells, np.int64).reshape(-1, 2)
+    cells = cells[np.argsort(_cell_keys(cells))]
+    if not len(cells):
+        empty = np.zeros(0, np.float32)
+        return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
+    side = np.arange(OPENING_CELL)
+    offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
+    rows: dict[bool, list[tuple[NDArray[Any], ...]]] = {False: [], True: []}
+    for first in range(0, len(cells), _OPENING_PART):
+        part = cells[first : first + _OPENING_PART]
+        seen, clipped = (solid_spans(_over(solids, part), part, offsets) for solids in (view, clips))
+        for clip, spans in ((False, seen), (True, both_spans(seen, clipped))):
+            cell, low, high, mask = _empty_rows(spans, len(part))
+            rows[clip].append((_cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)))
+    return Openings(*(np.concatenate(column) for column in zip(*rows[False], *rows[True], strict=True)))
+
+
+def map_solids(bsp: BSP, models_root: Path | None) -> tuple[list[Solid], list[Solid]]:
+    """The convex solids of a map, as `load_collision_mesh` takes them: the brushes and prop pieces that stop a view,
+    and what stops only a mover."""
+    view = [brush_solid(planes) for planes in collision_brushes(bsp)]
+    if models_root is not None or _packs_models(bsp):
+        for shared, triangles in static_prop_pieces(bsp, models_root):
+            # The pieces of a model can share their points, so only those of its own triangles are the piece's.
+            points = shared[np.unique(triangles)]
+            try:
+                faces = np.unique(ConvexHull(points).equations.round(9), axis=0)
+            except QhullError:
+                continue  # a flat piece holds no point
+            view.append(Solid(faces[:, :3], -faces[:, 3], points.min(axis=0), points.max(axis=0)))
+    clips = [brush_solid(p) for p in collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS)]
+    clips += [brush_solid(p) for _, p in labelled_collision_brushes(bsp, floor_only=True)]
+    return [s for s in view if s is not None], [s for s in clips if s is not None]
+
+
 class CollisionMesh:
     """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests.
 
@@ -1148,6 +1369,11 @@ class CollisionMesh:
     entity, `displacement`, `displacement_no_ray`, `static_prop` or `player_clip`)."""
 
     face_sources: NDArray[np.str_] | None = None
+    # What a height field may open of a solid that it holds (`mapgen.sim.hullfield`); None: nothing.
+    openings: Openings | None = None
+    # The corners (area x 4 x 3, in the order of the nav file) of the areas that a player walks: where a height field
+    # has more floors than places, those under an area stay. None: not known.
+    walked: NDArray[np.float64] | None = None
 
     def __init__(
         self,

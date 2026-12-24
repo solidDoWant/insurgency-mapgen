@@ -689,10 +689,12 @@ def build_sim_map(
     # Light is cast without the props (see `mapgen.sim.lighting`).
     lit = with_lighting(sim, BSP(bsp_path), load_collision_mesh(bsp_path))
     lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
+    from mapgen.sim.hullroutes import with_openings  # noqa: PLC0415 - builds on this module
     from mapgen.sim.inferlinks import with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
-    linked = with_inferred_walk_links(lit, clip_mesh)
+    opened = with_openings(lit, clip_mesh, bsp_path, models_folder(bsp_path, models_root))
+    linked = with_inferred_walk_links(lit, opened)
     world = BSP(bsp_path)
     surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
     built = with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)

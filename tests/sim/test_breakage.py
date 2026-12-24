@@ -568,7 +568,8 @@ def test_the_routes_lead_through_a_door_from_the_stage_after_its_objective_on() 
 
 
 def test_doors_that_are_not_in_the_mesh_are_no_silent_result() -> None:
-    """The five shop doors of siege once stood at the origin of the map: their boxes were empty and the way open."""
+    """The five shop doors of siege once stood at the origin of the map: their boxes were empty and the way open. The
+    route is shut by the door's box now, so its links still open with the objective, and the lost faces are told."""
     source = _source(DOOR)
     assert source.mesh is not None
     link = _door_link(source.sim)
@@ -579,7 +580,11 @@ def test_doors_that_are_not_in_the_mesh_are_no_silent_result() -> None:
     assert len(breakage.faults(shut, source.mesh, waits)) == 1, "the doors open no link"
     empty = with_faces(source.mesh, ~breakage._faces_of(source.mesh, DOOR))
     bare = with_hull_links(replace(source.sim, doors=(crossed,)), empty)
-    assert len(breakage.faults(bare, empty, breakage.with_door_links(bare, empty, waits))) == 2
+    facts = breakage.with_door_links(bare, empty, waits)
+    assert link in facts[DOOR.entity].links
+    (reason,) = breakage.faults(bare, empty, facts)
+    assert "no face of the door" in reason
+    assert len(breakage.faults(bare, empty, waits)) == 2, "no face, and no link either"
 
 
 def test_the_links_of_a_door_come_back_from_its_file(tmp_path: Path) -> None:

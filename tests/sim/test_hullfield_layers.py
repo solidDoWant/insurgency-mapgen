@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield
 from mapgen.sim.hullfield import _HITS_BLOCK, _MIN_ROWS, LAYERS, OPEN, _fill_layers, _scan_layers
+from mapgen.sim.hullroutes import with_faces
+from tests.sim.test_hullfield import BOX, GROUND, _boxes
 
 
 def test_the_steps_to_fill_a_field_follow_the_hits_on_one_ray_not_the_number_of_rays() -> None:
@@ -153,7 +158,7 @@ def test_the_fill_matches_the_fill_by_row_and_rank_pairs_on_ties_gaps_and_full_l
 ) -> None:
     # Zero and one queued scan read results back inside the loop; eight leaves every one for the final drain.
     monkeypatch.setattr(hullfield, "_SCANS_IN_FLIGHT", in_flight)
-    scene = _scene(7)
+    scene: Any = _scene(7)
     nx, ny = 40, 50
     results = []
     for fill in (_fill_layers_by_pairs, _fill_layers):
@@ -169,3 +174,66 @@ def test_the_fill_matches_the_fill_by_row_and_rank_pairs_on_ties_gaps_and_full_l
     assert np.isneginf(f1[0, 7]).all()
     assert np.isfinite(f1[..., LAYERS - 1]).any()
     assert np.isneginf(f1[..., LAYERS - 1]).any()
+
+
+def _stack(*bottoms: float) -> CollisionMesh:
+    """The ground at 0 and a slab, 10 thick, over all of it at each of `bottoms`: a column of one solid more."""
+    return _boxes(GROUND, *((-300.0, -300.0, z, 300.0, 300.0, z + 10.0) for z in bottoms))
+
+
+def _floors(mesh: CollisionMesh) -> tuple[list[float], list[float]]:
+    """The floors and the free heights of the middle column of `mesh`, equal in all columns."""
+    field = hullfield.build_field(mesh, BOX, (-100.0, 900.0))
+    assert (field.floors == field.floors[0, 0]).all()
+    assert (field.free == field.free[0, 0]).all()
+    return field.floors[25, 25].tolist(), field.free[25, 25].tolist()
+
+
+def test_the_walked_floor_stays_in_a_column_of_six_solids_although_it_is_the_lowest() -> None:
+    mesh = _stack(100.0, 200.0, 300.0, 400.0, 500.0)
+    assert _floors(mesh)[0] == [210.0, 310.0, 410.0, 510.0]
+    # An area on the ground, which the mesh keeps when faces are taken out of it.
+    mesh.walked = np.array([[[-300, -300, 0], [300, -300, 0], [300, 300, 0], [-300, 300, 0]]], np.float64)
+    floors, free = _floors(with_faces(mesh, np.ones(len(mesh.faces), np.bool_)))
+    assert floors == [0.0, 310.0, 410.0, 510.0]
+    assert free == [100.0, 90.0, 90.0, OPEN]
+
+
+def test_a_floor_too_low_to_crouch_on_takes_no_place_from_one_that_a_hull_fits_on() -> None:
+    # The ground and the topmost slab are the floors with room; those between have 30.
+    assert _floors(_stack(100.0, 140.0, 180.0, 220.0, 260.0)) == ([0.0, 190.0, 230.0, 270.0], [100.0, 30.0, 30.0, OPEN])
+    # With places left, a floor for a prone hull stays a floor.
+    assert _floors(_stack(100.0, 140.0, 180.0))[0] == [0.0, 110.0, 150.0, 190.0]
+
+
+def test_an_area_counts_only_near_its_own_height_and_the_nearer_floor_goes_first() -> None:
+    mesh = _stack(100.0, 200.0, 300.0, 400.0, 500.0)
+    # A slope from 0 up to 200 along x.
+    mesh.walked = np.array([[[-200, -300, 0], [0, -300, 200], [0, 300, 200], [-200, 300, 0]]], np.float64)
+    field = hullfield.build_field(mesh, BOX, (-100.0, 900.0))
+    x = field.origin[0] + np.arange(len(field.floors)) * hullfield.CELL
+    slope = np.clip(x + 200.0, 0.0, 200.0)
+    # Its reach is half a hull and `PAD` past its edge; there and between two floors the four highest stay.
+    lowest = np.where(slope <= 18, 0.0, np.where(np.abs(slope - 110) <= 18, 110.0, 210.0))
+    assert field.floors[:, 25, 0].tolist() == lowest.tolist()
+    # Off the edge of the ground's area the ground stays too, beside an area one floor up.
+    flat = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * [40.0, 300.0]
+    mesh.walked = np.array([np.c_[flat, np.full(4, z)] for z in (0.0, 110.0)])
+    mesh.walked[1, :, 0] += 60.0
+    low = hullfield.build_field(mesh, BOX, (-100.0, 900.0)).floors[:, 25]
+    assert (low[np.abs(x) <= 40 + 17 + 60][:, 0] == 0.0).all()
+    assert (low[np.abs(x + 60) > 40 + 17 + 64 + 60][:, 0] > 0.0).all()
+    assert (low[np.abs(x - 60) <= 40 + 17] == 110.0).any(axis=1).all()
+
+
+def test_with_more_near_floors_than_places_the_floor_under_the_area_beats_one_beside_it() -> None:
+    mesh = _stack(100.0, 200.0, 300.0, 400.0)
+    flat = np.array([[-300.0, -300.0], [300.0, -300.0], [300.0, 300.0], [-300.0, 300.0]])
+    # All five floors are within `PAD` of an area, but only the lowest is under one.
+    beside = flat * [0.1, 1.0] + [180.0, 0.0]
+    under = flat * [0.4, 1.0]
+    mesh.walked = np.array([np.c_[under, np.zeros(4)], *(np.c_[beside, np.full(4, z)] for z in (110, 210, 310, 410))])
+    field = hullfield.build_field(mesh, BOX, (-100.0, 900.0))
+    x = field.origin[0] + np.arange(len(field.floors)) * hullfield.CELL
+    column = field.floors[np.argmin(np.abs(x - 100)), 25]
+    assert column.tolist() == [0.0, 210.0, 310.0, 410.0]

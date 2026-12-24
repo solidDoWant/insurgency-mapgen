@@ -14,7 +14,7 @@ from mapgen.sim import sightfield
 from mapgen.sim.hullfield import HullField, blast_lines, build_field, mesh_triangles
 from mapgen.sim.sight import pair_sight
 from mapgen.sim.sightfield import CELL, VIEW_CELL, SightFieldError, grid_of, line_clear, lines_clear
-from tests.sim.test_field_walls import _grid, _walks_across, _with
+from tests.sim.test_field_walls import _grid, _openings, _walks_across, _with
 from tests.sim.test_hullfield import BOX
 
 SPAN = (-100.0, 300.0)
@@ -124,7 +124,9 @@ def _turn(points: Any, degrees: float) -> Any:
 def _open_share(mesh: CollisionMesh, places: Any, degrees: float, by: Any, skew: float = 0.0) -> float:
     """The share of the lines through the wall at x = 0 that are open. They cross the places y of the wall, `skew` units
     to the side of straight on, before all is turned and moved as `_placed` does."""
-    field = _field(_joined(_mesh(), _placed(mesh, degrees, by)))
+    whole = _joined(_mesh(), _placed(mesh, degrees, by))
+    whole.openings = mesh.openings
+    field = _field(whole)
     ends = [
         np.column_stack([_turn([(x, y + side) for y in places], degrees) + np.asarray(by), np.full(len(places), 64.0)])
         for x, side in ((-60.0, 0.0), (60.0, skew))
@@ -170,13 +172,15 @@ def test_a_wall_with_one_wrong_side_stops_a_view(fault: str) -> None:
 
 
 def test_two_sides_that_meet_are_no_solid() -> None:
-    """Nobody knows how far a solid with only two sides reaches, so the space behind them stays open."""
+    """Two sides without a solid of the map behind them: the export knows that only the ground is there, so the space
+    behind them stays open."""
     wall = _mesh((-20.0, -150.0, 0.0, 20.0, 150.0, 200.0))
     tri = np.asarray(wall.vertices)[np.asarray(wall.faces)]
     kept = (np.abs(tri[:, :, 0]) <= 20.0).all(axis=1) & (tri[:, :, 2] >= 0.0).all(axis=1)
     kept &= (tri[:, :, 1] < -149.0).all(axis=1) | (tri[:, :, 2] > 199.0).all(axis=1)
     assert kept.sum() == 4
     corner = CollisionMesh(np.asarray(wall.vertices), np.asarray(wall.faces)[kept])
+    corner.openings = _openings()
     assert _open_share(corner, np.arange(-60.0, 60.0, 1.5), 0.0, (0.0, 0.0)) == 1.0
 
 
