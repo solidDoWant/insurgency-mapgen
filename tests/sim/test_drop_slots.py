@@ -61,6 +61,7 @@ def _guns(rows: list[int], hand: int, clips: list[int]) -> dict[str, Any]:
         "mags": g["list_mags"][:, hand],
         "estimate": g["list_clip"][:, hand].astype(jnp.float32),
         "racked": jnp.asarray([True]),
+        "uncocked": jnp.zeros(1, bool),
         "burst": jnp.zeros(1, jnp.int32),
         "kind": jnp.zeros(1, jnp.int32),
         "reload": jnp.zeros(1, jnp.float32),
