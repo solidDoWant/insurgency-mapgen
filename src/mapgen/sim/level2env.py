@@ -108,7 +108,7 @@ from mapgen.sim.jaxstock import (
     stock_state,
     stock_tables,
 )
-from mapgen.sim.joined import whole
+from mapgen.sim.joined import rows_of, whole
 from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import Pool
 from mapgen.sim.kit_items import Shop, live
@@ -889,9 +889,10 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
     names = {name: i for i, name in enumerate(KNOB_NAMES)}
 
     def one(key: jax.Array, stage: jax.Array, knobs: jax.Array, players: int) -> Orders:
-        routes_total = (tables.lengths[stage] > 0).sum()
+        lengths = rows_of(tables.lengths, stage, 0)
+        routes_total = (lengths > 0).sum()
         routes = jnp.minimum(routes_total, knobs[names["routes_considered"]].astype(jnp.int32))
-        k = jnp.arange(tables.lengths.shape[1])
+        k = jnp.arange(lengths.shape[0])
         weights = jnp.where(k < routes, params.spread / jnp.maximum(routes, 1), 0.0) + jnp.where(
             k == 0, 1.0 - params.spread, 0.0
         )
@@ -926,7 +927,8 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
     """`orders` with the scripted way to destroy a cache (`cacheattack.cache_plan`), from what the bots reported."""
     held = obs.kit_report[..., : len(REPORTED_KINDS)] > 0
     held = held & ~((obs.thrown[..., None] >> jnp.arange(len(REPORTED_KINDS))) & 1).astype(bool)
-    row = jnp.clip(jnp.searchsorted(tables.area_ids, obs.area), 0, tables.area_ids.shape[0] - 1)
+    ids = whole(tables.area_ids, np.iinfo(np.int32).max)
+    row = jnp.clip(jnp.searchsorted(ids, obs.area), 0, ids.shape[0] - 1)
     reach = tables.cache_reach[obs.stage[:, None], row] & (tables.area_ids[row] == obs.area)[..., None]
     # Before the first report no bot is known to hold nothing.
     told = (obs.kit_report != 0).any(axis=-1).any(axis=-1, keepdims=True)
