@@ -16,7 +16,7 @@ from tests.ci import stage_closure as sc
 @pytest.fixture
 def nothing_paused(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The selector with nothing in tests/paused_model_tests.txt, for rules shown on a file that is paused now."""
-    caches = (st._paused_in, st._stage_tests_in, sc._shards)
+    caches = (st._paused_in, st._stage_tests_in, sc._shards_in)
     monkeypatch.setattr(sg, "paused", lambda root=sc.ROOT: frozenset())
     for cache in caches:
         cache.cache_clear()
@@ -303,6 +303,17 @@ def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_th
     assert skipped == []
     assert set(run) == {f for f in direct if any(st._in_stage(f, s) for s in st.SPLIT_STAGES)}
     assert len(st.reached_tests(changed)) > len(direct)
+
+
+def test_a_small_checkout_leaves_no_import_graph_to_the_next_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = ["src/mapgen/sim/rehearsal.py"]
+    st._dependents_in.cache_clear()
+    with monkeypatch.context() as small:
+        small.setattr(sc, "ROOT", tmp_path)
+        assert st.reached_tests(["tests/test_a.py"]) == set()
+    assert "tests/sim/test_rehearsal.py" in st.reached_tests(changed)
 
 
 def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_master_over_the_time(

@@ -23,9 +23,9 @@ PACKAGE_ROOTS = {"mapgen": "src", "mapgen_trace": "packages/mapgen-trace/src"}
 
 
 @functools.cache
-def _shards() -> tuple[tuple[str, ...], ...]:
+def _shards_in(checkout: Path) -> tuple[tuple[str, ...], ...]:
     """The sim shards, worked out once: the selector asks for them once per test file and stage."""
-    return tuple(tuple(files) for files in sim_groups.shard(ROOT))
+    return tuple(tuple(files) for files in sim_groups.shard(checkout))
 
 
 def makefile_tests(variable: str) -> list[str]:
@@ -35,7 +35,7 @@ def makefile_tests(variable: str) -> list[str]:
         number = int(sharded.group(1))
         if not 1 <= number <= sim_groups.GROUPS:
             raise ValueError(f"sim group {number} is not between 1 and {sim_groups.GROUPS}")
-        return list(_shards()[number - 1])
+        return list(_shards_in(ROOT)[number - 1])
     return list(_makefile_list(ROOT, variable))
 
 

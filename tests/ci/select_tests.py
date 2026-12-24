@@ -315,13 +315,14 @@ def _referencing(file: str, sources: dict[str, str]) -> set[str]:
     return {f for f in sources if Path(f).parent == path.parent}
 
 
+# By checkout like the lists above: a test with a small checkout of its own must not leave its graph to the next test.
 @functools.cache
-def _dependents() -> dict[str, set[str]]:
+def _dependents_in(checkout: Path) -> dict[str, set[str]]:
     dependents: dict[str, set[str]] = defaultdict(set)
-    for path in nodes():
-        name = str(path.relative_to(sc.ROOT))
+    for path in _nodes_in(checkout):
+        name = str(path.relative_to(checkout))
         for dependency in sc.dependencies(path):
-            dependents[str(dependency.relative_to(sc.ROOT))].add(name)
+            dependents[str(dependency.relative_to(checkout))].add(name)
     return dependents
 
 
@@ -342,7 +343,7 @@ def reached_tests(changed: list[str]) -> set[str]:
         relevant |= _referencing(file, sources)
         if not file.endswith(".py"):
             relevant |= _sources_naming(file, sources)
-    dependents = _dependents()
+    dependents = _dependents_in(sc.ROOT)
     reached = set(relevant)
     todo = deque(relevant)
     while todo:
