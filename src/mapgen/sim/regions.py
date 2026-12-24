@@ -1475,9 +1475,8 @@ def load_exported_sources(
         foliage.attach_exported({name: mesh for name, (_, mesh) in loaded.items()}, folder)
     with setuptiming.timed("hull_links"):
         swept = _without_ledges(with_hull_links_many(loaded, folder, files=files, load=_read_exported), loaded, folder)
-    return {
-        name: RegionSource(with_exported_points(swept[name], folder, name), loaded[name][1]) for name in sorted(loaded)
-    }
+    pointed = {n: with_exported_points(swept[n], folder, n, allow_missing=allow_stale) for n in sorted(loaded)}
+    return {name: RegionSource(sim, loaded[name][1]) for name, sim in pointed.items()}
 
 
 def with_checked_links(
