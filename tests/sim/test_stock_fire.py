@@ -64,16 +64,21 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
-# Where the head of the game's bot was when a try began: units along its line to the attacker, negative behind it, and
-# in how many of the tries that count. The bot was moved between two tries, and its head was still on the target of the
-# try before. So this follows from the order of the tries and the places in their logs, not from the hits.
+# The point that the head of the game's bot was on when a try began, in units ahead of the bot and to its left, and in how
+# many of the tries that count. In the dark the head turned to such a point in the first ticks after the sight and
+# rested there until the bot recognised its target: 2.65 degrees to the left at 300 units, 1.9 to the right at 1,000 and
+# 2.4 to the left at 2,500, in most tries of a second set of runs that logged the view in every server tick. How far away
+# the point was follows from how the head left it: the head follows a point that moves to the aim point in a straight
+# line, and with these distances that gives its first 15 ticks to 0.002 degrees. In the light the head turned away to the
+# other side and came back from behind, so its point is not known: there it is the target of the try before, by the order
+# of the tries and the places in their logs. None of this comes from the hits.
 LOOKED_AT = {
-    ("bright", 300): {-4916.0: 20, 350.0: 2, 5516.0: 15},
-    ("bright", 1000): {-4216.0: 13, 1000.0: 40},
-    ("bright", 2500): {-2716.0: 25, -2766.0: 5},
-    ("dark", 300): {5516.0: 39, 5566.0: 17, -4916.0: 5},
-    ("dark", 1000): {6216.0: 23},
-    ("dark", 2500): {7666.0: 24, 7716.0: 5},
+    ("bright", 300): {(-4916.0, 0.0): 20, (350.0, 0.0): 2, (5516.0, 0.0): 15},
+    ("bright", 1000): {(-4216.0, 0.0): 13, (1000.0, 0.0): 40},
+    ("bright", 2500): {(-2716.0, 0.0): 25, (-2766.0, 0.0): 5},
+    ("dark", 300): {(4900.0, 227.0): 1},
+    ("dark", 1000): {(4800.0, -159.0): 1},
+    ("dark", 2500): {(5400.0, 226.0): 1},
 }
 # What a bot does not have when a try begins.
 FORGOTTEN = {
@@ -150,10 +155,10 @@ def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _start_as_in_the_game(
-    env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[float, int]
+    env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[tuple[float, float], int]
 ) -> None:
     """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on a point as
-    many units ahead as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
+    many units ahead and to the left as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
     full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
@@ -164,9 +169,9 @@ def _start_as_in_the_game(
             team[key] = np.broadcast_to(np.asarray(getattr(fresh, name)), np.shape(team[key])).copy()
         elif name == "look_at":
             # Both postures get the same shares: which one a round holds is drawn.
-            ahead = np.repeat(list(looked_at), list(looked_at.values()))
+            ahead = np.repeat(np.asarray(list(looked_at)), list(looked_at.values()), axis=0)
             points = np.zeros_like(np.asarray(team[f"state.{env.defend_team}.{index}"]))
-            points[:, 0, 0] = ahead[np.arange(len(points)) * len(ahead) // len(points)]
+            points[:, 0, :2] = ahead[np.arange(len(points)) * len(ahead) // len(points)]
             team[f"state.{env.defend_team}.{index}"] = points
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
@@ -182,7 +187,7 @@ def _start_as_in_the_game(
         env.batch.state[name] = np.zeros_like(np.asarray(env.batch.state[name]))
 
 
-def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
+def _fire(env: Level2Env, looked_at: dict[tuple[float, float], int]) -> tuple[Any, ...]:
     """The tries of `env`: the number of its engagement hook, and for each try the rounds fired, the rounds of the
     first magazine and how many of them hit, and those rounds by stance; with them the highest aim punch and the
     fastest turn of a head."""
@@ -282,7 +287,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
     # A head that comes from behind has the full speed of the game's: 23.0 degrees a server tick in the same runs.
-    if min(LOOKED_AT[light, distance]) < 0:
+    if min(LOOKED_AT[light, distance])[0] < 0:
         assert fastest / (23.0 * 64 * TICK) == pytest.approx(1.0, rel=0.01)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
