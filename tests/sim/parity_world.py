@@ -743,11 +743,14 @@ class CarriesOutOrders:
 
 
 @contextlib.contextmanager
-def learned_level_1() -> Generator[None]:
-    """Inside it `level2_env` builds worlds over a learned level 1, which carries out its orders."""
+def learned_level_1(live_grenades: bool = False) -> Generator[None]:
+    """Inside it `level2_env` builds worlds over a learned level 1, which carries out its orders and, with
+    `live_grenades`, remembers the grenades and charges that it sees."""
     from mapgen.sim import level2lower  # noqa: PLC0415
 
-    config = Level1Config(stage=LEVEL1[0].stage, area_rows=6, heads=True, contract=True)
+    config = Level1Config(
+        stage=LEVEL1[0].stage, area_rows=6, heads=True, contract=True, live_grenades=live_grenades
+    )
     built = level2lower.level1_env
     policies: dict[int, CarriesOutOrders] = {}  # by the lower levels of a world, which live as long as it does
 
