@@ -1,11 +1,13 @@
 """When the game's own bots reload, hold their fire and break off (`mapgen.sim.jaxstock`)."""
 
 import itertools
+import math
 from typing import Any
 
 import jax.numpy as jnp
 import pytest
 
+from mapgen.sim import jaxstock
 from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map
 
 
@@ -59,9 +61,12 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
         fires.append(not bool(jnp.isnan(orders.suppress_at[0, 0])))
         until.append(float(bots.state.suppress_until[0]))
         if kinds[-1] == FRAG:
-            # The throw takes 2.2 s: the fire that it pauses has to last longer than that.
+            # The fire that the throw pauses has to last longer than the throw.
             bots.state = bots.state._replace(suppress_until=bots.state.suppress_until + 5.0)
     throw = kinds.index(FRAG)
-    assert not any(fires[throw : throw + 22])
+    # It is paused until the frag leaves the hand, and goes on at once.
+    left = throw + math.ceil(10 * jaxstock._throw_seconds()[FRAG] - 1e-3)
+    assert left - throw >= 5
+    assert not any(fires[throw:left])
     assert until[throw + 10] > QUIET + 1.6 + (throw + 10) / 10
-    assert any(fires[throw + 22 :])
+    assert fires[left]

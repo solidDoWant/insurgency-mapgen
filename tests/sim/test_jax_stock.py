@@ -970,9 +970,12 @@ def test_a_throw_comes_before_the_fire_at_a_lost_enemys_place() -> None:
         fires.append(not bool(jnp.isnan(orders.suppress_at[0, 0])))
     throw = kinds.index(FRAG)
     # From the decision in which it throws until the grenade has left its hand.
-    assert not any(fires[throw : throw + 22])
+    left = throw + int(10 * jaxstock._throw_seconds()[FRAG])
+    assert not any(fires[throw:left])
     without = _Bots(_hold_map(zone=(6,)), nav=(2, 1, 1), suppress_for=5.0)
-    assert any(_suppresses(without, 1.5, 480.0)[throw : throw + 22])
+    assert any(_suppresses(without, 1.5, 480.0)[throw:left])
+    # The throw only holds the fire up.
+    assert any(fires[left:])
 
 
 def test_the_stock_bots_play_at_the_normal_difficulty_everywhere() -> None:
@@ -1563,7 +1566,7 @@ def test_a_bot_that_throws_stands_still_and_holds_its_fire_and_no_other_bot_thro
     bots = _late(_hold_map(zone=(6,)))
     bots.call(QUIET, attacker=3, seen_by=(0,), grenades=(5, 0, 0, 0))
     start = _throws(bots, QUIET, 4.0, attacker=3, grenades=(5, 0, 0, 0))[0][0]
-    after = [bots.call(QUIET + start + t, attacker=3, seen_by=(0,), grenades=(5, 0, 0, 0)) for t in (1.0, 2.0)]
+    after = [bots.call(QUIET + start + t, attacker=3, seen_by=(0,), grenades=(5, 0, 0, 0)) for t in (0.3, 0.8)]
     assert [int(o.move_area[0]) for o in after] == [2, 2]
     assert not any(bool(o.fire[0]) for o in after)
     assert _throws(bots, QUIET + start + 2.0, 5.0, attacker=3, grenades=(5, 0, 0, 0)) == []
@@ -1579,7 +1582,7 @@ def test_a_bot_that_throws_goes_on_with_its_walk_and_one_that_reloads_without_co
     )
     start = _throws(bots, QUIET, 4.0, **call)[0][0]
     assert int(bots.state.walk_to[0]) == walk
-    assert int(bots.call(QUIET + start + 1.0, **call).move_area[0]) == walk
+    assert int(bots.call(QUIET + start + 0.5, **call).move_area[0]) == walk
     # With an area as its goal a walking bot would go on to the middle of that area.
     orders = _Bots(_hold_map(zone=(5,))).call(QUIET, attacker=4, seen_by=(0,), rounds=2.0, halt=-1)
     assert (int(orders.move_area[0]), bool(orders.reload[0])) == (-1, True)
@@ -1593,12 +1596,30 @@ def test_a_bot_that_a_flash_stops_goes_on_with_its_walk_and_stands_without_one()
         assert int(walks.call(QUIET + 0.1, flashed=(0,), halt=-1).move_area[0]) == goes
 
 
-@pytest.mark.parametrize(("rounds", "throwers"), [(30.0, [0]), (2.0, [])])
-def test_a_bot_that_left_the_fight_to_reload_begins_no_throw(rounds: float, throwers: list[int]) -> None:
+def test_a_bot_that_left_the_fight_to_reload_throws_and_reloads_only_when_the_grenade_has_left() -> None:
     bots = _late(_hold_map(zone=(6,)))
-    bots.call(QUIET, attacker=3, seen_by=(0,), grenades=FRAGS, rounds=rounds)
-    thrown = _throws(bots, QUIET, 4.9, attacker=3, grenades=FRAGS, rounds=rounds)
-    assert [t[1] for t in thrown] == throwers
+    call: dict[str, Any] = {"attacker": 3, "grenades": FRAGS, "rounds": 2.0}
+    bots.call(QUIET, seen_by=(0,), **call)
+    # The third one named the place, and only the first is near enough to throw at it.
+    state = bots.state
+    bots.state = state._replace(named=state.named.at[2].set(3), named_until=state.named_until.at[2].set(QUIET + 20.0))
+    kinds, reloads, retreats = [], [], []
+    for step in range(1, 60):
+        retreats.append(bool(jnp.isfinite(bots.state.cover_until[0])))
+        orders = bots.call(QUIET + step / 10, **call)
+        kinds.append(int(orders.throw_kind[0]))
+        reloads.append(bool(orders.reload[0]))
+    throw = kinds.index(FRAG)
+    assert retreats[throw]
+    left = throw + int(10 * jaxstock._throw_seconds()[FRAG])
+    assert not any(reloads[throw:left])
+    assert any(reloads[left:])
+
+
+def test_a_throw_ends_when_a_stock_bot_lets_go_of_that_kind_of_grenade() -> None:
+    seconds = jaxstock._throw_seconds()
+    assert all(0.85 <= seconds[kind] < 2.2 for kind in (FRAG, SMOKE, FLASH, jaxstock.FIRE, jaxstock.INCENDIARY))
+    assert len(set(seconds)) > 2
 
 
 @pytest.mark.parametrize(

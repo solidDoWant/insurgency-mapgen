@@ -71,11 +71,13 @@ from mapgen.sim import (
     server_settings,
     sightfield,
     silhouettes,
+    throwtimes,
 )
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
-from mapgen.sim.guns import BOT_DRAW_RATE
+from mapgen.sim.explosive_use import ALL_KINDS, FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
+from mapgen.sim.grenadeenv import STOCK_PRESS_SECONDS
+from mapgen.sim.guns import BOT_DRAW_RATE, BOT_PRIME_RATE
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam
 from mapgen.sim.jaxguns import DRAW_SECONDS
 from mapgen.sim.jaxmotor import (
@@ -217,11 +219,10 @@ THROW_FROM: Final = 240.0
 AIMS_AT: Final = 0.8
 THROW_RANGE: Final = 900.0
 MATE_MARGIN: Final = 32.0
-# After it began a throw or a rocket a bot begins no other of the two for `THROW_AGAIN` seconds. It begins no walk and
-# holds its fire until the grenade left: the longest time from the press to the release
-# (`mapgen.sim.grenadeenv.RELEASES`). It presses the button for 0.85 s, so it never cooks a grenade.
+# After it began a throw or a rocket a bot begins no other of the two for `THROW_AGAIN` seconds. It begins no walk or
+# retreat, does not reload and holds its fire until the grenade left (`_throw_seconds`); then it goes on with what it
+# did. It presses the button for 0.85 s, so it never cooks a grenade.
 THROW_AGAIN: Final = 3.0
-THROW_SECONDS: Final = 2.2
 # With less than `LOW_ROUNDS` of its magazine left a fighting bot goes to reload in cover, for at most `COVER_FOR` s
 # (`CINSBotAttack::Update`, `CINSBotCombat::Update`, `CINSBotRetreatToCover`). The game lists the hiding spots within
 # `COVER_SEARCH` units, area by area from the bot on until it holds more than `COVER_LISTED`, and sorts them with the
@@ -962,7 +963,8 @@ class StockState(NamedTuple):
     death_load: Any  # ... the number of the deaths there right after ...
     death_at: Any  # ... and when that was
     think_at: Any  # when it looks for a place to throw at again
-    throw_at: Any  # when its last throw began
+    throw_at: Any  # when its last throw began ...
+    throw_until: Any  # ... and when that grenade leaves its hand
     cover: Any  # the area it goes to for a reload or because it is scared, -1 for none
     cover_until: Any  # when it reloads wherever it is, -inf outside a retreat
     attacks: Any  # whether it attacks: a fight that found it calm enough
@@ -1075,6 +1077,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         death_at=jnp.full(players, -jnp.inf, jnp.float32),
         think_at=jnp.full(players, -jnp.inf, jnp.float32),
         throw_at=jnp.full(players, -jnp.inf, jnp.float32),
+        throw_until=jnp.full(players, -jnp.inf, jnp.float32),
         cover=jnp.full(players, -1, jnp.int32),
         cover_until=jnp.full(players, -jnp.inf, jnp.float32),
         attacks=jnp.zeros(players, jnp.bool_),
@@ -2260,7 +2263,7 @@ def _chase_from(state: StockState, now: Any, *, begins: Any, new: Any, line: Any
     (`recent`)."""
     ran = state.attacks | (state.chased >= 0) | jnp.isfinite(state.suppress_until) | jnp.isfinite(state.cover_until)
     ran |= jnp.isfinite(state.flee_until)
-    for over in (state.throw_at + THROW_SECONDS, state.rocket_busy):
+    for over in (state.throw_until, state.rocket_busy):
         ran |= (state.time < over - _SLACK) & (over - _SLACK <= now)
     waits = jnp.where(new & ~line, now + CHASE_AFTER, jnp.where(begins, -jnp.inf, state.chase_at))
     return jnp.where(recent & ran, -jnp.inf, waits)
@@ -2488,7 +2491,8 @@ def _take_cover(  # noqa: PLR0917 - the pieces of one call
     low = some & (rounds < LOW_ROUNDS * obs.magazine_size)
     soon = some & (rounds < UNSEEN_LOW_ROUNDS * obs.magazine_size)
     going = soon & (state.cover_until > -jnp.inf)
-    starts = (low | (soon & unseen)) & ~going & fights & ~obs.reloading
+    # A throw under way ends first.
+    starts = (low | (soon & unseen)) & ~going & fights & ~obs.reloading & (now >= state.throw_until - _SLACK)
     # Above the lower limit a bot reloads where it stands if that is its cover, and else retreats without one.
     early = starts & ~low
     stays = early & (spot == obs.nav_area)
@@ -2730,6 +2734,15 @@ class _Throws(NamedTuple):
     death_at: Any
     think_at: Any
     throw_at: Any
+    throw_until: Any
+
+
+@functools.cache
+def _throw_seconds() -> tuple[float, ...]:
+    """The seconds from the press until a grenade of each kind leaves the hand of a stock bot
+    (`mapgen.sim.throwtimes`)."""
+    times = [throwtimes.of(None, kind) for kind in ALL_KINDS]
+    return tuple(0.0 if of is None else float(of.release(0, BOT_PRIME_RATE, STOCK_PRESS_SECONDS)) for of in times)
 
 
 def _killers_places(obs: TeamObservations, facts: StockFacts, state: StockState) -> tuple[Any, Any, tuple[Any, ...]]:
@@ -2831,6 +2844,11 @@ def _throw(  # noqa: PLR0917 - the pieces of one call
             *deaths,
             state.think_at,
             jnp.where(throws, now, jnp.where(live, state.throw_at, -jnp.inf)),
+            jnp.where(
+                throws,
+                now + jnp.asarray(_throw_seconds(), jnp.float32)[jnp.maximum(kind, 0)],
+                jnp.where(live, state.throw_until, -jnp.inf),
+            ),
         ),
     )
 
@@ -3237,7 +3255,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     first_look = jax.random.uniform(jax.random.fold_in(key, 8), (count,)) * THINK_EVERY[0]
     think_at = jnp.where(live & jnp.isneginf(state.think_at), now + first_look, state.think_at)
     think_at = jnp.where(live, think_at, -jnp.inf)
-    acts = flees | state.rocket_up | (now < jnp.maximum(state.rocket_busy, state.throw_at + THROW_SECONDS))
+    acts = flees | state.rocket_up | (now < jnp.maximum(state.rocket_busy, state.throw_until))
     acts = acts if facts.flashed is None else acts | facts.flashed
     due = live & ~acts & (now >= think_at - _SLACK)
     free = now >= jnp.maximum(state.throw_at, state.rocket_since) + THROW_AGAIN - _SLACK
@@ -3250,25 +3268,24 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         names &= now - engaged.foe_seen >= NAME_AFTER - _SLACK
         names &= True if facts.agent_sprints is None else ~facts.agent_sprints[foe]
         lost_at = jnp.where(names, know.where[mine, foe], -1)
-        # Its worst enemy keeps it from a throw while they are near or aim at it. Nor does one begin a throw on its way
-        # to cover.
+        # Its worst enemy keeps it from a throw while they are near or aim at it. A throw comes before the
+        # way to cover.
         apart = jnp.linalg.norm(obs.positions[main] - obs.positions[obs.players], axis=1)
         may = ~recent | ((apart > THROW_FROM) & ~_aims_at_it(obs, facts, main))
-        may &= jnp.isneginf(state.cover_until)
         throw_kind, throw_area, nades = _throw(tables, obs, facts, state, stage, lost_at, due & free & may, key)
         begun = throw_kind >= 0
         # The head goes to that place, and stays there until the grenade left.
         look = look._replace(
             look_at=jnp.where(begun[:, None], tables.centers[_row(tables, throw_area)], look.look_at),
-            look_until=jnp.where(begun, now + THROW_SECONDS, look.look_until),
+            look_until=jnp.where(begun, nades.throw_until, look.look_until),
             look_first=look.look_first | begun,
         )
         # A bot that throws asks for no walk.
-        throws = live & (now < nades.throw_at + THROW_SECONDS)
+        throws = live & (now < nades.throw_until - _SLACK)
         held_look = throws & ~begun
         look = look._replace(
             look_at=jnp.where(held_look[:, None], state.look_at, look.look_at),
-            look_until=jnp.where(held_look, state.throw_at + THROW_SECONDS, look.look_until),
+            look_until=jnp.where(held_look, state.throw_until, look.look_until),
         )
     looks = due & free & recent & ~begun
     rockets, tries, busy, rocket = _fire_rocket(tables, obs, facts, state, settings, foes, main, looks)
@@ -3304,9 +3321,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     if reload is not None:
         # A bot on its way to cover runs all the way, and one without cover stands. In a retreat only it decides about
         # the reload.
-        area, sprints = jnp.where(away, cover, area), jnp.where(away, cover >= 0, sprints)
-        stands = jnp.where(away, (cover < 0) | busy, stands)
-        reload = jnp.where(away, now_reloads, reload)
+        area, sprints = jnp.where(away, cover, area), jnp.where(away, (cover >= 0) & ~throws, sprints)
+        stands = jnp.where(away, (cover < 0) | busy | throws, stands)
+        reload = jnp.where(away, now_reloads, reload) & ~throws
     # One that is scared goes there too, and fires on the way. One that can go nowhere stands.
     stands |= scared & scared_off & (scared_to < 0) & ~away
     retreats = scared & (scared_to >= 0) & ~away
@@ -3315,7 +3332,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     away |= retreats
     sprints = sprints if reload is None else sprints & ~reload
     # A bot that fires at a lost enemy's place begins no walk, and fires on there when an enemy shows up for a moment. A
-    # throw, the way to cover and the run from a grenade come first, and so does fear, with or without a way to go.
+    # throw, a rocket and the run from a grenade come first and only hold it up. The way to cover and fear, with or
+    # without a way to go, end it.
     suppress_at, swing, lost_enemy = _suppress(
         obs, facts, state, know, suppressed, breaks, engaged.foe, busy | throws | flees, away | scared, key
     )
