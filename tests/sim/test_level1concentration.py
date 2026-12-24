@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pytest
 
 from mapgen.sim import level1exam
 from mapgen.sim.curriculum import LEVEL1_1V1
@@ -14,6 +15,8 @@ from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import Level1Config, Level1Episode
 from tests.sim.film_by_steps import FilmSteps
 from tests.sim.test_level1exam import _sim, _tables
+
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
 
