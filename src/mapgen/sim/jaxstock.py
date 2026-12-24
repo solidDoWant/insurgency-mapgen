@@ -161,6 +161,18 @@ CHASE_RECENT: Final = 15.0
 CALM: Final = 3.0
 # With less than this share of its magazine left a bot leaves the fight to reload (`CINSBotAttack::Update`).
 LOW_ROUNDS: Final = 0.1
+# With no enemy in sight a fighting bot with less than this share leaves to reload already, in cover where it stands or
+# after a retreat that goes to no hiding spot (`CINSBotCombat::Update`).
+UNSEEN_LOW_ROUNDS: Final = 0.15
+# A bot suppressed above `DROPS_FIRE_FROM` of 100 lets go of a decision to fire at random
+# (`CINSNextBot::FireWeaponAtEnemy`). It keeps it with a chance between two ends, at the difficulties 0 and 3: the low
+# one is `DROP_LOW[0]` less the suppression as a share of 1, the high one `DROP_HIGH[0]` less it, and above the
+# suppression `DROP_LOW[1]` and `DROP_HIGH[1]` the two are `DROP_LOW[2]` and `DROP_HIGH[2]`. The factor of the
+# difficulty 0 to 3 (`DROP_FACTORS`) scales both.
+DROPS_FIRE_FROM: Final = 15.0
+DROP_LOW: Final = (0.5, 0.3, 0.2)
+DROP_HIGH: Final = (1.6, 0.9, 0.7)
+DROP_FACTORS: Final = (0.75, 1.0, 1.25, 1.5)
 # A bot that lost the enemy of its fight fires at the place where it last knew them for a time drawn from
 # `SUPPRESS_SECONDS`, unless the worst enemy in its sight (`_menace`) has been there for longer than `SUPPRESS_BREAK`
 # (`CINSBotCombat::Update`, `CINSNextBot::ShouldSuppressThreat`,
@@ -582,6 +594,7 @@ class StockSettings(NamedTuple):
     falloff_suppressed: Any  # while it is suppressed, and while it fired lately
     falloff_combat: Any  # in a fight
     falloff_default: Any  # without a cause
+    difficulty: Any  # 0 easy, 1 normal, 2 hard, 3 impossible
 
 
 # The game's default of each setting (server library).
@@ -631,6 +644,7 @@ _GAME_DEFAULTS: Final[dict[str, float]] = {
     "falloff_suppressed": -AROUSAL_SUPPRESSED,
     "falloff_combat": -AROUSAL_COMBAT,
     "falloff_default": AROUSAL_FALLS,
+    "difficulty": 1.0,
 }
 # The game's name of each setting.
 STOCK_CVARS: Final[dict[str, str]] = {
@@ -680,6 +694,7 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "falloff_suppressed": "ins_bot_arousal_suppression_falloff",
     "falloff_combat": "ins_bot_arousal_combat_falloff",
     "falloff_default": "ins_bot_arousal_default_falloff",
+    "difficulty": "ins_bot_difficulty",
 }
 
 
@@ -1760,6 +1775,17 @@ def _turn_head(  # noqa: PLR0917 - the pieces of one call
     return head, (error, path), ahead, (tracks_until, sighted), asks
 
 
+def _keeps_fire(settings: StockSettings, suppression: Any, draw: Any) -> Any:
+    """Whether each decision to fire stands under `suppression` (0 to 100), by a `draw` from 0 to 1."""
+    share = suppression / 100.0
+    low = jnp.where(share <= DROP_LOW[1], DROP_LOW[0] - share, DROP_LOW[2])
+    high = jnp.where(share <= DROP_HIGH[1], DROP_HIGH[0] - share, DROP_HIGH[2])
+    level = jnp.clip(settings.difficulty, 0.0, len(DROP_FACTORS) - 1.0)
+    factor = jnp.interp(level, jnp.arange(len(DROP_FACTORS), dtype=jnp.float32), jnp.asarray(DROP_FACTORS))
+    chance = factor * (low + (high - low) * level / (len(DROP_FACTORS) - 1.0))
+    return (suppression <= DROPS_FIRE_FROM) | (draw <= chance)
+
+
 def _shoot(  # noqa: PLR0917 - the pieces of one call
     obs: TeamObservations,
     facts: StockFacts,
@@ -1838,6 +1864,8 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
         & (steady_for >= steady_seconds(distance) - _SLACK)
         & (wide <= aim_tolerance(distance, seen_for, steady_for, settings.newthreat))
     )
+    if obs.suppression is not None:
+        good &= _keeps_fire(settings, obs.suppression, draws[:, 5])
     length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
     burst_end = jnp.where(good, now + length, state.burst_end)
     fires = aware & (now < burst_end - _SLACK)
@@ -2297,28 +2325,29 @@ def _suppress(  # noqa: PLR0917 - the pieces of one call
     begins: Any,
     breaks: Any,
     foe: Any,
-    busy: Any,
+    paused: Any,
+    ends: Any,
     key: Any,
 ) -> tuple[Any, Any, _Lost]:
     """The place each bot fires at without its enemy in sight (P x 3, NaN for none) and how many degrees its aim swings
     off it (P x 2, yaw and pitch). `begins`: its fight asks for it now, about the enemy `foe`; `breaks`: it has seen
-    another one for long enough (both of `_engage`)."""
+    another one for long enough (both of `_engage`). `paused`: a throw, a rocket or the run from a grenade has it, after
+    which the fire goes on until its time is over. `ends`: something ends that fire."""
     now, count = obs.time, obs.alive.shape[0]
     seen = obs.enemies & facts.agent_alive[None, :] & obs.alive[:, None]
     nearest = jnp.where(seen, obs.squared_distance, jnp.inf).argmin(axis=1)
     who = jnp.where(seen.any(axis=1), nearest, state.lost_who).astype(jnp.int32)
     unknown = jnp.isneginf(know.known_at)
     known_since = jnp.where(unknown, jnp.nan, jnp.where(jnp.isnan(state.known_since), now, state.known_since))
-    # A bot that is busy with its launcher has no gun in its hands.
-    loaded = _loaded(obs)[1] & ~busy
-    wants = begins & loaded
+    loaded = _loaded(obs)[1]
+    wants = begins & loaded & ~paused & ~ends
     draws = jax.random.uniform(jax.random.fold_in(key, 3), (3, count))
     going = (now < state.suppress_until - _SLACK) & obs.alive & obs.active & loaded
-    going &= ~breaks
+    going &= ~breaks & ~ends
     until = jnp.where(
         going, state.suppress_until, jnp.where(wants, now + _between(SUPPRESS_SECONDS, draws[0]), -jnp.inf)
     )
-    fires = going | wants
+    fires = (going | wants) & ~paused
     # While it fires the place stays the one it began with.
     lost_at = know.where_at[jnp.arange(count), jnp.maximum(foe, 0)]
     at = jnp.where(going[:, None], state.suppress_from, lost_at)
@@ -2391,17 +2420,23 @@ def _flee(
     return since, to.astype(jnp.int32), jnp.where(to >= 0, until, -jnp.inf)
 
 
-def _take_cover(
-    obs: TeamObservations, state: StockState, fights: Any, spot: Any, way_off: Any
+def _take_cover(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations, state: StockState, fights: Any, spot: Any, way_off: Any, unseen: Any
 ) -> tuple[Any, Any, Any, Any]:
     """Where each bot goes to reload (P, -1 for nowhere), until when, who reloads now, and who runs off for want of
-    cover. `spot` and `way_off` (P): its cover now, and where it runs without one."""
+    cover. `spot` and `way_off` (P): its cover now, and where it runs without one. `unseen`: its fight sees no enemy and
+    nothing of it is under way."""
     now = obs.time
     rounds = jnp.round(obs.ammo_estimate)
-    low = obs.alive & obs.active & (rounds < LOW_ROUNDS * obs.magazine_size) & (obs.magazines > 0)
-    going = low & (state.cover_until > -jnp.inf)
-    starts = low & ~going & fights & ~obs.reloading
-    runs_off = jnp.where(starts, spot < 0, going & state.runs_off)
+    some = obs.alive & obs.active & (obs.magazines > 0)
+    low = some & (rounds < LOW_ROUNDS * obs.magazine_size)
+    soon = some & (rounds < UNSEEN_LOW_ROUNDS * obs.magazine_size)
+    going = soon & (state.cover_until > -jnp.inf)
+    starts = (low | (soon & unseen)) & ~going & fights & ~obs.reloading
+    # Above the lower limit a bot reloads where it stands if that is its cover, and else retreats without one.
+    early = starts & ~low
+    stays = early & (spot == obs.nav_area)
+    runs_off = jnp.where(starts, jnp.where(early, ~stays, spot < 0), going & state.runs_off)
     cover = jnp.where(starts, jnp.where(runs_off, way_off, spot), jnp.where(going, state.cover, -1)).astype(jnp.int32)
     lasts = jnp.where(runs_off, RETREAT_FOR, COVER_FOR)
     until = jnp.where(starts, now + lasts, jnp.where(going, state.cover_until, -jnp.inf))
@@ -3028,7 +3063,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     cover, until = jnp.full(count, -1, jnp.int32), jnp.full(count, -jnp.inf, jnp.float32)
     away = low_off = jnp.zeros(count, jnp.bool_)
     if reload is not None:
-        cover, until, now_reloads, low_off = _take_cover(obs, state, fights, spot, way_off)
+        unseen = ~sees & ~attacks & ~chases & (now >= state.suppress_until - _SLACK)
+        cover, until, now_reloads, low_off = _take_cover(obs, state, fights, spot, way_off, unseen)
         away = until > -jnp.inf
     # One that runs off for want of cover looks at nobody and fires no round.
     runs_off = jnp.where(away, low_off, scared_off)
@@ -3047,7 +3083,10 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         target,
         sees_foe,
         know.seen_for[mine, jnp.maximum(target, 0)],
-        jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 3))], axis=1),
+        jnp.concatenate(
+            [draws[:, 7:9], *(jax.random.uniform(jax.random.fold_in(key, k), (count, n)) for k, n in ((2, 3), (9, 1)))],
+            axis=1,
+        ),
         scared,
         engaged.view_since[mine, foe],
         engaged.attack_at,
@@ -3148,7 +3187,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     # A bot that fires at a lost enemy's place begins no walk, and fires on there when an enemy shows up for a moment. A
     # throw, the way to cover and the run from a grenade come first, and so does fear, with or without a way to go.
     suppress_at, swing, lost_enemy = _suppress(
-        obs, facts, state, know, suppressed, breaks, engaged.foe, busy | throws | away | flees | scared, key
+        obs, facts, state, know, suppressed, breaks, engaged.foe, busy | throws | flees, away | scared, key
     )
     suppresses = ~jnp.isnan(suppress_at[:, 0])
     # That place is where its head is on, too.
