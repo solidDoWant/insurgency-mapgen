@@ -190,7 +190,7 @@ def test_a_flash_ends_the_walk_of_a_bot_in_the_last_area_of_its_way(backend: str
     the centre where its walk ends."""
     sim, goal = wide_corridor_map(600.0), 2
     # The other bot starts far behind: a teammate that is near pushes a stopped bot too (`mapgen.sim.keepapart`).
-    agents = [AgentSpec(DEFEND, ((6,),)), AgentSpec(DEFEND, ((3,),))]
+    agents = [AgentSpec(DEFEND, ((10,),)), AgentSpec(DEFEND, ((3,),))]
     stock = JaxTeam(stock_defenders(_tables_holding(goal)), stock_state, stock_params())
     hooks = [_FlashAt(goal), on_motor(JaxPolicies(sim, {DEFEND: stock}, [goal]), (DEFEND,))]
     batch = new_batch(backend, sim, agents, seed=5, rounds=1, time_limit=30.0, ends_on_arrival=False, hooks=hooks)
