@@ -9,9 +9,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
-from mapgen.sim import explosives
+from mapgen.sim import explosives, suicide
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveCommand
@@ -81,3 +82,13 @@ def test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after(backend: s
     seen: list[Any] = log.seen
     assert not any(seen[off : off + ticks]), "the cloud blocks sight for its whole life"
     assert seen[off + ticks], "sight is back once the life has passed"
+
+
+def test_the_command_to_die_refuses_only_the_dead_and_the_wait_that_was_read() -> None:
+    wait = READS["player.command_to_die"]["expected"]["wait_seconds"]
+    assert wait == suicide.WAIT_SECONDS
+    ticks = round(wait / TICK)
+    alive, not_before = np.array([True, False, True, True]), np.array([0, 0, 100, 101])
+    dies, again = suicide.step(np, np.full(4, True), alive, not_before, 100, wait=ticks)
+    assert dies.tolist() == [True, False, True, False]
+    assert again.tolist() == [100 + ticks, 0, 100 + ticks, 101]

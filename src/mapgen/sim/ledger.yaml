@@ -1103,7 +1103,7 @@ rows:
     source: engine
     value: "Static read of the server library (sha256 5d7fa541). `kill` (0x3ef990) calls `CINSPlayer::CommitSuicide` (0x6848c0) and `CBasePlayer::CommitSuicide` (0x543130). They refuse a dead player and a command within 5 s of the last one, nothing else: the freeze time stops nobody, and `CINSRules::CanPlayerSuicide` (0x22e0f0) always says yes. Then `CINSPlayer::Event_Killed` (0x69dcd0) runs as at every death: the gear falls and the body stays. `CINSRules::PlayerKilled` (0x2354d0) counts one death and no kill for the player, and one for whoever hurt it in the last 10 s (`GetDeathScorer`, 0x234e10). It asks whether the round is lost. The dead come back as after any death. What it does to a counterattack follows from `round.counterattack`: a capture with one of several attackers alive never starts one. So all but one can die just before the capture. The last living attacker cannot: its death before the capture loses the round. The simulator has no kill feed. The game itself gives this death to a stock bot that was idle for 60 s (`CINSBotMainAction::Update`), which is not played (`bot.idle-suicide` of the list of open work). A choice of level 1 (`suicide` of `mapgen.sim.level1heads`): no reward and no mask. A new net starts with it at about once in 3,000 decisions, since an even start would kill every bot at once. Level 2 has no order for it, and the plugin that drives bots on a server does not send the command."
     implemented_at: [mapgen.sim.suicide.step]
-    engine_check: none
+    engine_check: tests/sim/test_engine_static_reads.py::test_the_command_to_die_refuses_only_the_dead_and_the_wait_that_was_read
     parity_case: none
     used_by: [level1]
     owner: "#5177: the owner wants it possible as a strategy"
