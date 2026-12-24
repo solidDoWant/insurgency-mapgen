@@ -73,7 +73,8 @@ def _start(env: Level1Env) -> None:
 
 def _seen_env() -> tuple[Level1Env, np.ndarray[Any, Any]]:
     # Without low light: in the dark a bot can miss the charge.
-    env = Level1Env(_region_map(), _config(1, low_light=None, **SWITCHES), 3, explosive_tables=_tables())
+    config = _config(1, low_light=None, opponents="goals", **SWITCHES)
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     _start(env)
     at = np.asarray(peek(env.batch.state, "positions"))[0, int(env._players[0])]
     # The others stand behind the learner: a body on the line to the charge would hide it.
