@@ -47,6 +47,16 @@ def reads_guns(params: Any) -> bool:
     return "gun_row" in params.get("params", params)
 
 
+def _rare(_key: Any, shape: Any, dtype: Any = jnp.float32) -> Any:
+    """The bias of a yes/no head whose "yes" comes about once in 3,000 decisions in a new net."""
+    return jnp.asarray([0.0, -8.0], dtype).reshape(shape)
+
+
+# The bias a new net starts with; 0 for the other heads. An even start would end every bot's life in its first
+# decisions, so nothing else could be learned. It is a start and no rule: training moves it like any other weight.
+_START: Final = {"suicide": _rare}
+
+
 def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun_orders: bool = False) -> bool:
     """Whether a net with action heads has the head `name`: the urgency head only with `urgency`, the pickup head
     only with `pickup`, the weapon-switch head only with `switch`, the fire-mode, bipod, light, charge and
@@ -57,7 +67,7 @@ def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun
         return pickup
     if name == "switch":
         return switch
-    if name in {"fire_mode", "bipod", "siderail", "night_vision", "charge", "sights"}:
+    if name in {"fire_mode", "bipod", "siderail", "night_vision", "charge", "sights", "suicide"}:
         return gun_orders
     return True
 
@@ -119,7 +129,10 @@ class AreaNet(nn.Module):
             on = {"urgency": self.urgency, "pickup": self.pickup, "switch": self.switch, "gun_orders": self.gun_orders}
             names = [n for n in HEAD_SIZES if head_on(n, **on)]
             sizes = {n: 1 if n == "switch" else HEAD_SIZES[n] for n in names}
-            logits = {n: nn.Dense(size, name=f"head_{n}")(h) for n, size in sizes.items()}
+            logits = {
+                n: nn.Dense(size, name=f"head_{n}", bias_init=_START.get(n, nn.initializers.zeros))(h)
+                for n, size in sizes.items()
+            }
             if self.switch:
                 if carried is None:
                     raise ValueError("the switch head points at the gun rows: turn AreaNet.guns on")

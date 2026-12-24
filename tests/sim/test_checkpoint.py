@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import server_settings
+from mapgen.sim import server_settings, suicide
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules, capture_speed, counterattack_odds
 from mapgen.sim.constants import TICK
@@ -706,3 +706,50 @@ def test_a_map_that_sets_its_own_chance_of_a_counterattack_is_refused(tmp_path: 
     # The game looks the chance up under the control point's name: a number finds nothing, as in verticality_coop.
     bsp.with_suffix(".txt").write_text(script % "7")
     refuse_own_counterattack_chance(bsp)
+
+
+def _press(at: dict[int, float]) -> Callable[..., None]:
+    """Each agent of `at` gives the command to kill itself at that time."""
+
+    def hook(batch: Any, sight: object) -> None:
+        for agent, time in at.items():
+            if abs(batch.time - time) < TICK / 2:
+                asks = np.array(batch.state["suicide_order"])
+                asks[:, agent] = True
+                batch.state["suicide_order"] = asks
+
+    return hook
+
+
+@pytest.mark.parametrize(
+    ("before", "stage", "counterattack", "alive"),
+    [
+        ({}, 0, True, [True, True]),  # both live: the game always starts the counterattack for two of two
+        # One is left at the capture: never a counterattack. The next stage begins and the dead player is back.
+        ({0: 1.0}, 1, False, [True, True]),
+        ({0: 1.0, 1: 0.5}, 0, False, [False, False]),  # nobody is left before the capture: the round is lost
+    ],
+)
+def test_players_that_kill_themselves_before_a_capture_spare_the_team_the_counterattack(
+    before: dict[int, float], stage: int, counterattack: bool, alive: list[bool]
+) -> None:
+    settings = replace(ROUND_SERVER, counterattack_disable=False, counterattack_always=False)
+    sim, agents = _map(), _agents(2, 1)
+    taken: Any = _outcome(*_play(sim, agents, settings, limit=40.0))["stages_done"]
+    assert taken  # the capture comes, with or without one player for its last second
+    press = _press({agent: taken[0] - early for agent, early in before.items()})
+    batch, _ = _play(sim, agents, settings, hooks=(press,), limit=taken[0] + 2.0)
+    assert int(np.asarray(batch.state["stage"])[0]) == stage
+    assert bool(np.asarray(batch.state["counterattack"])[0]) is counterattack
+    assert batch.alive[0, :2].tolist() == alive
+    assert bool(np.asarray(batch.state["round_over"])[0]) is not any(alive)
+
+
+def test_the_command_to_die_works_once_in_five_seconds_and_a_press_is_used_up() -> None:
+    alive, not_before = np.array([True, True, True, False]), np.array([0, 50, 51, 0])
+    dies, again = suicide.step(np, np.full(4, True), alive, not_before, 50, wait=50)
+    assert dies.tolist() == [True, True, False, False]
+    assert again.tolist() == [100, 100, 51, 0]
+    batch, _ = _play(_map(), _agents(2, 1), hooks=(_press({0: 1.0}),), limit=3.0)
+    assert not batch.alive[0, 0]
+    assert not np.asarray(batch.state["suicide_order"]).any()

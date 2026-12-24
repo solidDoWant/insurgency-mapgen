@@ -80,6 +80,7 @@ CHOICE_ORDER: Final = (
     "night_vision",
     "charge",
     "sights",
+    "suicide",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE, AIM_CACHE = 0, 1 + SLOTS, 2 + SLOTS, 3 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
@@ -109,6 +110,9 @@ HEAD_SIZES: Final = {
     "charge": 4,
     # keep the sights down, or raise them and keep them up; only with `Level1Config.contract`
     "sights": 2,
+    # live, or press the console command that kills the bot itself (`mapgen.sim.suicide`); only with
+    # `Level1Config.contract`
+    "suicide": 2,
 }
 IN_HAND: Final = GUN_FIELDS.index("in_hand")
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
@@ -144,6 +148,7 @@ class Choices(NamedTuple):
     night_vision: Any = None  # as `siderail`
     charge: Any = None  # with the charge head (`Level1Config.contract`), else None
     sights: Any = None  # with the sights head (`Level1Config.contract`), else None
+    suicide: Any = None  # with the suicide head (`Level1Config.contract`), else None
 
 
 def _slots(x: Any) -> Any:
@@ -362,6 +367,8 @@ def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
         "night_vision": _has_mask(none if lights is None else lights[..., 3]),
         "sights": _has_mask(none if obs.has_sights is None else obs.has_sights),
         "charge": _charge_mask(obs, none),
+        # Always open: the game takes the command of every living player.
+        "suicide": _has_mask(~none),
     }
 
 
@@ -478,6 +485,7 @@ def scripted_choices(obs: Observation) -> Choices:
         siderail=zero,
         night_vision=zero,
         charge=zero,
+        suicide=zero,
         sights=zero if obs.has_sights is None else (sights_wanted(intent) & obs.has_sights).astype(jnp.int32),
     )
 
@@ -556,6 +564,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         bipod=jnp.zeros(aim.shape, jnp.bool_) if choices.bipod is None else jnp.asarray(choices.bipod) == 1,
         siderail=None if choices.siderail is None else jnp.asarray(choices.siderail) == 1,
         night_vision=None if choices.night_vision is None else jnp.asarray(choices.night_vision) == 1,
+        suicide=None if choices.suicide is None else jnp.asarray(choices.suicide) == 1,
         # A bot that has no such choice follows the rule.
         sights=jnp.full(aim.shape, SIGHTS_BY_RULE, jnp.int32)
         if choices.sights is None or obs.has_sights is None
@@ -639,7 +648,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
-    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "charge", "sights"):
+    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "charge", "sights", "suicide"):
         picked.setdefault(name, jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 

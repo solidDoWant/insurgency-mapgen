@@ -259,7 +259,11 @@ class _Loop:
         pickup, orders = None, action.orders
         if orders is not None:
             pickup = orders.pickup_slot, orders.has_pickup, orders.pickup_point
-            for name, asked in (("siderail_order", orders.siderail), ("night_vision_order", orders.night_vision)):
+            for name, asked in (
+                ("siderail_order", orders.siderail),
+                ("night_vision_order", orders.night_vision),
+                ("suicide_order", orders.suicide),
+            ):
                 if asked is not None:
                     core[name] = core[name].at[:, players].set(orders.active & asked)
             orders = _resolved(orders, jnp.asarray(fixed.opponents), *seen)
@@ -622,6 +626,7 @@ def _resolved(orders: Any, opponents: Any, slots: Any, known: Any) -> Any:
         pickup_point=None,
         siderail=None,
         night_vision=None,
+        suicide=None,
         aim_agent=jnp.where((slot >= 0) & sure, picked, -1).astype(jnp.int32),
         **fill,
     )

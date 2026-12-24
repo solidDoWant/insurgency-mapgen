@@ -630,6 +630,9 @@ class HeadOrders(NamedTuple):
     # batch's `siderail_order` and `night_vision_order`: they never enter the skills' state.
     siderail: Any = None
     night_vision: Any = None
+    # true: the bot kills itself (`mapgen.sim.suicide`): one press of the console command, which the host writes into
+    # the batch's `suicide_order`.
+    suicide: Any = None
     prone: Any = None  # true: lie down (it overrides `crouch`)
     # 1: raise the sights, and keep them up; 0: keep them down; `SIGHTS_BY_RULE`: as `level0order.sights_wanted` says.
     sights: Any = None
@@ -3261,7 +3264,7 @@ class Level1Env:
                 raise Level1EnvError("a pickup order needs the contract switch")
             self._switch_lights(action.orders, team)
             orders = action.orders._replace(
-                pickup_slot=None, has_pickup=None, pickup_point=None, siderail=None, night_vision=None
+                pickup_slot=None, has_pickup=None, pickup_point=None, siderail=None, night_vision=None, suicide=None
             )
             action = action._replace(orders=self._resolve_slots(orders, team))
             self._orders[team] = action.orders
@@ -3283,11 +3286,16 @@ class Level1Env:
             self._hold_pickups(team, *pickup)
 
     def _switch_lights(self, orders: HeadOrders, team: int) -> None:
-        """Switch each bot's flashlight or laser and its night vision as ordered, from the next tick: the game switches
-        them in the tick of the key press (static read of `CINSWeapon::ToggleSiderailAccessory` and
-        `CINSGearNVG::OnBeginUse`). A bot whose orders are not active has them off."""
+        """Switch each bot's flashlight or laser and its night vision as ordered, from the next tick, and press its
+        command to kill itself (`mapgen.sim.suicide`), which lasts one tick. The game switches the lights in the tick of
+        the key press (static read of `CINSWeapon::ToggleSiderailAccessory` and `CINSGearNVG::OnBeginUse`). A bot whose
+        orders are not active has them off."""
         players = self._team_players(team)
-        for name, asked in (("siderail_order", orders.siderail), ("night_vision_order", orders.night_vision)):
+        for name, asked in (
+            ("siderail_order", orders.siderail),
+            ("night_vision_order", orders.night_vision),
+            ("suicide_order", orders.suicide),
+        ):
             if asked is not None:
                 held = np.array(self.batch.state[name])
                 held[:, players] = np.asarray(orders.active) & np.asarray(asked)

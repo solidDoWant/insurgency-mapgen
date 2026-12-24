@@ -44,6 +44,7 @@ MODEL_SOURCES: Final = {
         "speedfactors.py",
         "water.py",
         "drowning.py",
+        "suicide.py",
         "kinematics.py",
         "../../../tests/fixtures/engine_golden.json",
     ),

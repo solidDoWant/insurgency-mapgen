@@ -74,6 +74,7 @@ MISSING: Final[dict[str, str]] = {}
 ELSEWHERE: Final[dict[str, str]] = {
     "weapon light and laser": "`siderail_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
     "night vision goggles": "`night_vision_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
+    "suicide": "`suicide_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
     "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
     "a throw order for a grenade launcher": "a puppet fires only rockets so; `switch` and `fire` work for all",
 }
