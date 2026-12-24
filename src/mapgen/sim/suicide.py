@@ -7,8 +7,10 @@ The player dies by itself (`CINSPlayer::Event_Killed` with the player as attacke
 kill, the gear falls as at any other death, and the round is asked whether it is lost
 (`CINSRules::PlayerKilled`). Static read of the server library.
 
-An agent presses the command by ``suicide_order`` in the batch's state. The press is used up in the next tick. Nobody
-presses it for an agent: the game's own bots never use the command.
+An agent presses the command by ``suicide_order`` in the batch's state. The press is used up in the next tick. The
+game's own bots die the same way by one rule only: idle for 60 s where no living enemy can potentially see their area
+(`CINSBotMainAction::Update`, 0x743aa0). The stock policy presses for them, and the checkpoint rules bring them back at
+once (`mapgen.sim.jaxstock`, ``IDLE_KILL``).
 """
 
 from __future__ import annotations

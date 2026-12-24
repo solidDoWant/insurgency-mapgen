@@ -915,6 +915,9 @@ class TeamOrders(NamedTuple):
     suppress_at: Any = None
     plant: Any = None
     take_back: Any = None
+    # P: the game kills this bot of its own and brings it back at once (`mapgen.sim.jaxstock`, the idle time). Only a
+    # stock-bot policy sets it.
+    suicide: Any = None
 
 
 def team_observations(step: TeamStep) -> TeamObservations:
