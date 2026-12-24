@@ -83,7 +83,7 @@ def head_columns() -> dict[str, int]:
     return {name: k for k, name in enumerate(HEAD_NAMES)}
 
 
-TOKEN: Final = 7
+TOKEN: Final = 11
 # The widths of the one-hot status inputs (`ordercontract.GOAL_STATUS_*` and `UTILITY_STATUS_*`).
 GOAL_STATUSES: Final = 4
 UTILITY_STATUSES: Final = 4
@@ -109,9 +109,11 @@ def token_width(*, kit_stats: bool) -> int:
     )
 
 
-CONTEXT: Final = 7 + len(KNOB_NAMES) + len(SETTING_NAMES)
+CONTEXT: Final = 12 + len(KNOB_NAMES) + len(SETTING_NAMES)
 # The units that one unit of a place input stands for.
 PLACE_SCALE: Final = 4096.0
+# The health of a weapon cache that one unit of its input stands for.
+CACHE_HEALTH_SCALE: Final = 1000.0
 _NEG: Final = -1e9
 
 
@@ -223,6 +225,27 @@ def _sound_tokens(obs: CommanderObs) -> Any:
 HOST_FIELDS: Final = ("key",)
 
 
+def _to_cache(obs: CommanderObs) -> Any:
+    """R x P x 4: the way from each bot to the objective's cache and its length, on the scale of the places; zeros
+    without a cache and before a bot's first report."""
+    if obs.cache_place is None:
+        return jnp.zeros((*obs.alive.shape, 4), jnp.float32)
+    way = (obs.cache_place[:, None] - obs.position) / PLACE_SCALE
+    row = jnp.concatenate([way, jnp.linalg.norm(way, axis=-1, keepdims=True)], axis=-1)
+    return jnp.where((obs.takes_cache[:, None] & (obs.area >= 0))[..., None], row, 0.0).astype(jnp.float32)
+
+
+def _cache_context(obs: CommanderObs) -> Any:
+    """R x 5: the cache's place, the health that the setting gives a new one, and the share of it that the team saw or
+    did. Without a cache the observation holds zeros in all of them."""
+    if obs.cache_place is None:
+        return jnp.zeros((obs.alive.shape[0], 5), jnp.float32)
+    share = obs.cache_seen / jnp.where(obs.cache_health > 0.0, obs.cache_health, 1.0)
+    rest = jnp.stack([obs.cache_health / CACHE_HEALTH_SCALE, share], axis=-1)
+    row = jnp.concatenate([obs.cache_place / PLACE_SCALE, rest], axis=-1)
+    return row.astype(jnp.float32)
+
+
 def features(obs: CommanderObs, limit: float) -> Inputs:
     """The network inputs of an observation. It reads every field but `HOST_FIELDS`."""
     parts = [
@@ -231,6 +254,7 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
         obs.position / PLACE_SCALE,
         obs.skill[..., None],
         (obs.area[..., None] >= 0).astype(jnp.float32),
+        _to_cache(obs),
     ]
     # The kit block of each bot (the played columns only), after the other token fields.
     if obs.kit is not None:
@@ -253,6 +277,7 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
             obs.counterattack[:, None].astype(jnp.float32),
             obs.side[:, None].astype(jnp.float32),
             obs.takes_cache[:, None].astype(jnp.float32),
+            _cache_context(obs),
             obs.knobs / _KNOB_SCALES,
             obs.settings / _SETTING_SCALES,
         ],

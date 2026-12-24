@@ -33,7 +33,7 @@ import numpy as np
 
 from mapgen.sim import kit_device, level2kits
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxbatch import DeviceState, FramesTogether, device_tree
+from mapgen.sim.jaxbatch import CACHE_HEALTH, DeviceState, FramesTogether, device_tree
 from mapgen.sim.jaxkits import CHOSEN, ENTRIES, where
 from mapgen.sim.level2env import (
     COMMANDER_STEP,
@@ -372,6 +372,8 @@ class Leading:
                     side=jnp.float32(side.defends),
                     settings=own["commander.settings"],
                     takes_cache=inputs["is_cache"][stage],
+                    cache_place=inputs["cache_place"][stage],
+                    cache_health=jnp.where(inputs["is_cache"][stage], CACHE_HEALTH, 0.0).astype(jnp.float32),
                 ),
                 key=key,
             )
@@ -686,6 +688,7 @@ def prepare_whole(
         "kits": None if env._kits is None or env.kits is None else jnp.asarray(env._kits),
         "seconds": jnp.asarray((ticks * TICK).astype(np.float32)),
         "is_cache": jnp.asarray(env._is_cache),
+        "cache_place": jnp.asarray(env._cache_place),
     }
     entries |= _rows_of(env, leading, given_inputs, entries, device_tree(batch.state))
     batch.hook_state[at] = DeviceState({**before, **entries})
