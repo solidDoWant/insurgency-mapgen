@@ -549,7 +549,10 @@ _type_name = functools.lru_cache(maxsize=None)(lambda dtype: str(np.dtype(dtype)
 
 
 def _dtype_name(value: Any) -> str:
-    name: str = _type_name(value.dtype if hasattr(value, "dtype") else np.result_type(value))
+    """The type that a compiled function reads `value` as. An array of 64 bits on the host is read as one of 32, so a
+    first call with such an array and the calls after it, which get the outputs of the first, share one program."""
+    dtype = value.dtype if hasattr(value, "dtype") else np.result_type(value)
+    name: str = _type_name(dtype if isinstance(value, jax.Array) else jax.dtypes.canonicalize_dtype(dtype))
     return name
 
 
