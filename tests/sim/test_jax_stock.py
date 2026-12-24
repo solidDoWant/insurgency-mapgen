@@ -23,11 +23,11 @@ from mapgen.sim import (
     bullet_hits,
     jaxmotor,
     jaxstock,
-    server_settings,
     kit_draw,
     ledger,
     level0recoil,
     live_classes,
+    server_settings,
     stepperception,
     weapon_stats,
 )
