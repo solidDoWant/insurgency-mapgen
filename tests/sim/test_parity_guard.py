@@ -843,7 +843,7 @@ def _charge_seen(level: str) -> np.ndarray[Any, Any]:
     """Which agents see a charge of the thrower that lies 100 units ahead of its teammate, then with the teammate
     turned away from it. Level 2 sees only over a learned level 1."""
     with world.learned_level_1() if level == "level2" else contextlib.nullcontext():
-        env = squads._env_level1.__wrapped__() if level == "level1" else squads._env_level2.__wrapped__().level1
+        env = squads._env_level1.__wrapped__(True) if level == "level1" else squads._env_level2.__wrapped__().level1
     spot = np.asarray(squads.HERE, np.float32) + np.asarray([100.0, 0.0, 0.0], np.float32)
     live._charge(env, squads.THROWER, spot, squads._area(squads.HERE))
     seen = []

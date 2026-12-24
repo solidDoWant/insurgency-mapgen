@@ -422,7 +422,8 @@ def _plant_orders() -> Action:
 
 
 @functools.cache
-def _env_level1() -> Level1Env:
+def _env_level1(live_grenades: bool = False) -> Level1Env:
+    """`live_grenades`: the bots see and remember what lies there, as a learned level 1 does under level 2."""
     source, asked = _squad_yard(), _asked()
     features = Features(respawns=True, counterattacks=False, objectives="none", drops=True, explosives=SWITCHES)
     # The opponents are the passive ones: they have no orders and stand upright, but throw a molotov that they hold.
@@ -438,6 +439,7 @@ def _env_level1() -> Level1Env:
             armour_classes=True,
             contract=True,
             heads=True,
+            live_grenades=live_grenades,
         ),
         3,
         episode=Level1Episode((Level0Knobs(),) * 4, SERVER),
