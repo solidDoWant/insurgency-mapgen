@@ -565,6 +565,7 @@
   "tests/sim/test_second_gun_bullets.py": 18,
   "tests/sim/test_server_settings.py": 82,
   "tests/sim/test_settings_ranges.py": 41,
+  "tests/sim/test_shared_steps.py": 1,
   "tests/sim/test_shootexam.py": 81,
   "tests/sim/test_side_by_side.py": 43,
   "tests/sim/test_side_by_side_kits.py": 64,
