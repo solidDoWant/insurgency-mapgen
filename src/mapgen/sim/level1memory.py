@@ -25,6 +25,7 @@ import numpy as np
 
 from mapgen.sim import level1device, level1draws
 from mapgen.sim.constants import TICK
+from mapgen.sim.habits import RANGES
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, misread_shift
 from mapgen.sim.level1draws import Draws
 from mapgen.sim.level1glances import WEAPON_STEPS
@@ -83,7 +84,8 @@ def call_tick(call: int) -> int:
 
 def setup(rounds: int, agents: int, *, skills: TeamSkills, seed: int, step: int, habits: Any) -> Memory:
     """The memory of `rounds` rounds before the first record, which comes every `step` ticks. `habits` (A x `HABITS`)
-    are those of the agents: the slowest teller sets how long the rings are."""
+    are those of the agents: the slowest teller sets how long the ring of the places is. The ring of the callouts always
+    has room for the slowest teller of the range, so plays of other skills are one program."""
     flat, pair = (rounds, agents), (rounds, agents, agents)
     habits = np.asarray(habits, np.float32)
     slowest = float(np.max(_habit(habits, "callout_delay")))
@@ -93,7 +95,9 @@ def setup(rounds: int, agents: int, *, skills: TeamSkills, seed: int, step: int,
         CHANNELS.kill_feed_delay,
     )
     kept = round((reach + 1.0) / TICK) // step + 2
-    longest = round(slowest * (skills.callout_delay + skills.callout_jitter) / TICK) + 1
+    longest = (
+        round(max(slowest, RANGES["callout_delay"][1]) * (skills.callout_delay + skills.callout_jitter) / TICK) + 1
+    )
     past, late = (rounds, kept), (rounds, longest)
     phase = np.random.default_rng(np.random.SeedSequence([seed, LOOK_STREAM])).random(flat)
     return {

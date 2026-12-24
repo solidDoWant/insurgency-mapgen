@@ -16,7 +16,9 @@ import numpy as np
 import pytest
 from jax._src import pjit
 
+from mapgen.sim import level1film
 from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.level1loop import Played
 
 # Programs with more equations than this are traced only. Smaller ones build inputs (keys, tables), so they run.
 LARGE = 150
@@ -59,7 +61,8 @@ def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
     batch ends its rounds after a call of `frames` that was traced only (or whose tick is one program): the zeros
     would hold its tick and its rounds where they are, so that a play until the rounds end never stops. A play that
     goes on all the same (a batch that steps on the host, or games stepped together) fails after `CALLS` calls of one
-    program."""
+    program. The log of a level-1 play that was traced only counts as one of a play whose rounds end at the last
+    decision: its zeros say that no decision was played, which no real play does."""
     run = pjit._pjit_call_impl_python
     sizes: dict[int, tuple[Any, int]] = {}
     calls: collections.Counter[int] = collections.Counter()
@@ -90,7 +93,16 @@ def trace_only(log: list[tuple[str, int]] | None = None) -> Generator[None]:
         if batch.one_program or not played:
             batch.state["round_over"] = np.ones(batch.state["round_over"].shape, np.bool_)
 
+    read = level1film._once_per_play
+
+    def read_whole(played: Played, first: int, step: int) -> level1film.Film:
+        ran = np.asarray(played.played)
+        if not ran.any():
+            played = played._replace(played=np.ones_like(ran), tick=first + step * len(ran))
+        return read(played, first, step)
+
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level1film, "_once_per_play", read_whole)
         patch.setattr(pjit, "_pjit_call_impl_python", call)
         patch.setattr(JaxBatch, "frames", ending)
         yield

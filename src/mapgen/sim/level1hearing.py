@@ -519,23 +519,6 @@ def reading(
     }
 
 
-@functools.partial(jax.jit, static_argnames=("rules", "stream"))
-def sight_now(
-    rules: Rules,
-    tables: Tables,
-    stream: int,
-    *,
-    core: Mapping[str, Any],
-    own: Mapping[str, Any],
-    who: level1sight.Onlookers,
-    tick: Any,
-) -> tuple[dict[str, Any], Any]:
-    """The thrown grenades (`stream` `GRENADE_LOOK_STREAM`) or the lying charges (`CHARGE_LOOK_STREAM`) and R x A x C:
-    which agent sees which of them now. For what is told after a play (`mapgen.sim.level1blast`)."""
-    world = charge_world(own, tick) if stream == CHARGE_LOOK_STREAM else grenade_world(own, tick)
-    return world, seen_in(rules, tables, world, core=core, who=who, stream=stream, tick=tick)
-
-
 __all__ = [
     "CHARGE_LOOK_STREAM",
     "CORE_KEYS",
@@ -553,5 +536,4 @@ __all__ = [
     "round_events",
     "seen_in",
     "setup",
-    "sight_now",
 ]

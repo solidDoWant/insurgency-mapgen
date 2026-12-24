@@ -16,6 +16,7 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task
+from mapgen.sim.level1learn import goals_of
 from mapgen.sim.level1observations import observations
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
@@ -90,7 +91,8 @@ def _synthetic_games(  # noqa: PLR0917
 ) -> Any:
     """Games that the stronger side wins 80% of the time, so the pass rules see a stronger policy."""
     rng = np.random.default_rng(seed)
-    edge = np.sign(learner.strength - other.strength)
+    ours, theirs = (getattr(factory, "player", factory).strength for factory in (learner, other))
+    edge = np.sign(ours - theirs)
     win = rng.random(config.rounds) < 0.5 + 0.3 * edge
     return win.astype(np.float64), win.astype(np.float64) * 2, (~win).astype(np.float64)
 
@@ -167,9 +169,8 @@ def test_skill_settings_run_from_worst_to_best_knobs() -> None:
 
 
 def test_a_policy_of_unknown_goal_kind_is_refused() -> None:
-    env_ids = np.zeros((1, 2), np.int64)
-    with pytest.raises(level1exam.ExamError):
-        level1exam.goal_done("dance", 0, env_ids, np.ones((1, 2), bool), np.array([True, False]))
+    with pytest.raises(ValueError, match="not in"):
+        goals_of([level1exam.Task("dance", 0)])
 
 
 def test_a_policy_no_stronger_than_the_warm_start_does_not_pass() -> None:
@@ -240,7 +241,8 @@ def test_the_exam_reports_each_sides_win_share_per_region_and_goal_pair() -> Non
         goals = pair.split(" vs ")
         assert sorted(cell) == sorted([*goals, "draw", "rounds"])
         assert cell["rounds"] == 12
-        assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 1e-9
+        # The report has six digits of each share.
+        assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 2e-6
 
 
 def test_the_setup_balance_simulates_each_setup_once_and_credits_the_goal_that_won(

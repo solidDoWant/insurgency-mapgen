@@ -33,8 +33,9 @@ from mapgen.sim.curriculum import LEVEL1_1V1, LEVEL1_MANY_V_MANY
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level0tables import map_world, region_world
 from mapgen.sim.level1cache import cache_round
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import PolicyFactory
+from mapgen.sim.level1film import film
 from mapgen.sim.level1observations import Recorder, Recording
 from mapgen.sim.map import SimMap
 from mapgen.sim.regions import STOCK_MAPS, sample_regions, shared_sources
@@ -120,10 +121,7 @@ def measure(
         level1exam.give_orders(env, tasks, group_seed)
         own, enemy = scripted(env, tasks[0]), scripted(env, tasks[1])
         recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area)
-        while not env.done:
-            env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-            recorder.step()
-        for rec in recorder.recordings():
+        for rec in recorder.recordings(film(env, (own, enemy), recorder.entries)):
             rounds += 1
             seconds = fight_seconds(rec)
             if seconds is None:

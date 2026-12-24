@@ -16,7 +16,6 @@ from mapgen.sim.level1cacheexam import CASES, cache_attack, rules
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import (
     ExamError,
-    Outcome,
     Task,
     give_orders,
     group_inputs,
@@ -94,10 +93,8 @@ def test_the_team_of_an_unguarded_cache_stands_still_and_holds_its_fire(frags: L
         theirs = env.batch.team == OPPONENT_TEAM
         start = np.asarray(env.batch.positions)[:, theirs].copy()
         first_life, ammo = np.ones(start.shape[:2], bool), None
-        outcome = Outcome(env, *tasks)
         while not env.done and env.time < 6.0:
             env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-            outcome.watch()
             first_life &= np.asarray(env.batch.state["alive"])[:, theirs] & (env.death_counts[:, theirs] == 0)
             if env.time < 1.05:
                 assert first_life.any()

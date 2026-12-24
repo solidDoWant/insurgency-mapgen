@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import mapgen
-from mapgen.sim import jaxbatch, level1draws, level1env, sight
+from mapgen.sim import jaxbatch, level1draws, level1env, level1hearing, sight
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FRAG, ExplosiveFeatures
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env
@@ -210,7 +210,7 @@ def test_no_two_purposes_or_rounds_share_a_key_and_another_seed_gives_other_keys
 
 def test_each_kind_of_thing_that_a_bot_looks_at_has_a_stream_of_its_own() -> None:
     """The recorder takes all readers of a held look for one purpose, so it can't tell two kinds of things apart."""
-    streams = {name: value for name, value in vars(level1env).items() if name.endswith("_LOOK_STREAM")}
+    streams = {name: value for name, value in vars(level1hearing).items() if name.endswith("_LOOK_STREAM")}
     streams |= {name: value for name, value in vars(sight).items() if name.endswith("_SEED")}
     assert {"CHARGE_LOOK_STREAM", "GRENADE_LOOK_STREAM", "LOOK_SEED", "POINT_SEED"} <= streams.keys()
     assert len(set(streams.values())) == len(streams), streams

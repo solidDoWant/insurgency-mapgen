@@ -13,8 +13,8 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FRAG, GONE_OFF, PENDING, WAITING
 from mapgen.sim.fireperception import RECENT_SECONDS
-from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, Observation
+from tests.sim.blasts_by_steps import BlastSteps
 from tests.sim.test_level1env import _config, _goto, _no_habits, _region_map, _tables
 from tests.sim.test_live_grenades import _facing, _offset, _own, _set_state, _stand, _throw
 from tests.sim.test_round_perception import LAUNCHER, _round
@@ -244,9 +244,9 @@ def test_the_blast_diagnostics_do_not_count_a_landing_the_bot_was_out_of_range_o
         # Before the blast the bot has come close, with its back to the grenade.
         _facing(env, WALKER, spot, area=0, back=-30.0)
         _tick(env, 10)
-        watch = BlastTally().watch(env, LEARNER_TEAM)
-        watch.decide()
-        return (watch._first[:, WALKER] <= int(env.batch.tick)).any(axis=-1).tolist()
+        blasts = BlastSteps(env, LEARNER_TEAM)
+        blasts.decide()
+        return (np.asarray(blasts.watch.first)[:, WALKER] <= int(env.batch.tick)).any(axis=-1).tolist()
 
     assert perceived(4500.0) == [False, False]
     assert perceived(3900.0) == [True, True]

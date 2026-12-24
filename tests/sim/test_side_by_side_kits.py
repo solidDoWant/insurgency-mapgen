@@ -13,9 +13,9 @@ import pytest
 
 from mapgen.sim import jaxbatch
 from mapgen.sim.jaxbatch import FramesTogether
+from mapgen.sim.kit_table import KIT_ROWS
 from mapgen.sim.level2env import Level2Env, scripted_commander
 from mapgen.sim.level2kits import KitCommander
-from mapgen.sim.level2stage import KIT_ROWS
 from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
 from tests.sim import test_level2_kit_choice as kit_choice
 from tests.sim.test_level2_cache import _tables

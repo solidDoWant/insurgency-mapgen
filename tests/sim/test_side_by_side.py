@@ -14,8 +14,9 @@ import pytest
 from mapgen.sim import jaxbatch, mapshare
 from mapgen.sim.jaxbatch import FramesTogether, play_together
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.kit_table import KIT_ROWS
 from mapgen.sim.level2env import KNOB_RANGES, Level2Config, Level2Env, scripted_commander
-from mapgen.sim.level2stage import KIT_ROWS, scripted_defend_commander
+from mapgen.sim.level2stage import scripted_defend_commander
 from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side
 from tests.sim.test_level2_cache import _tables
 from tests.sim.test_level2_frames import CONFIG as ONE

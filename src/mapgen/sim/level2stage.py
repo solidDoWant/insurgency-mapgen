@@ -55,6 +55,7 @@ from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables, DefendTables, defend_tables
 from mapgen.sim.kit_items import Shop
+from mapgen.sim.kit_table import KIT_ROWS
 from mapgen.sim.level2commanders import SECOND_TICKS, Either, PlayLog, Whole, prepare_whole
 from mapgen.sim.level2env import (
     GOAL_HOLD,
@@ -485,9 +486,6 @@ def lower_levels(config: TrainConfig) -> LowerLevels | None:
     return None if lower == LowerLevels() else lower
 
 
-# The guns and kits of an environment's kit tables, at least. With 16 rounds, 6 attackers and 24 defenders, 12 seeds
-# drew up to 2677 guns and 1312 kits.
-KIT_ROWS: Final = (4096, 2048)
 # The most kit decisions, as a share, that may find no training row (`level2kits.POOL_ROWS`).
 KIT_DROPPED_MOST: Final = 0.001
 PROGRESS_SECONDS = 30.0

@@ -8,14 +8,15 @@ or count a player that is only a row.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import jax.numpy as jnp
 
 from mapgen.sim.level1env import Level1Config, Observation
-from mapgen.sim.level1exam import PolicyFactory, Task
+from mapgen.sim.level1exam import PolicyFactory
 from mapgen.sim.level1learned import ENEMY_ROWS, MATE_ROWS
-from mapgen.sim.level1policy import Level1Policy
+from mapgen.sim.level1policy import CompiledPolicy
 
 
 def _filled(name: str, value: Any, rows: int) -> Any:
@@ -38,6 +39,27 @@ def filled_places(obs: Observation, team: int, enemies: int) -> Observation:
     )
 
 
+@dataclass(frozen=True)
+class _DecideFilled:
+    decide: Any
+    team: int
+    enemies: int
+
+    def __call__(self, inputs: Any, state: Any, obs: Observation, call: Any) -> tuple[Any, Any, Any]:
+        return self.decide(inputs, state, filled_places(obs, self.team, self.enemies), call)
+
+
+class _Filled(CompiledPolicy):
+    def __init__(self, policy: Any, players: int, team: int, enemies: int) -> None:
+        self.policy, self.players, self.team, self.enemies = policy, players, team, enemies
+
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        decide, inputs, state = self.policy.compiled(bots)
+        if bots >= self.team and self.players - bots >= self.enemies:  # nothing to fill up: the same program
+            return decide, inputs, state
+        return _DecideFilled(decide, self.team, self.enemies), inputs, state
+
+
 def at_trained_size(policy: PolicyFactory, config: Level1Config) -> PolicyFactory:
     """`policy` for a world with fewer players than `config`: it reads the rows of the teams of `config`.
 
@@ -48,11 +70,7 @@ def at_trained_size(policy: PolicyFactory, config: Level1Config) -> PolicyFactor
         return policy
     team, enemies = config.team_sizes()
 
-    def build(env: Any, task: Task) -> Level1Policy:
-        play = policy(env, task)
-        return lambda obs: play(filled_places(obs, team, enemies))
-
-    return build
+    return lambda env, task: _Filled(policy(env, task), len(env.batch.team), team, enemies)
 
 
 __all__ = ["at_trained_size", "filled_places"]

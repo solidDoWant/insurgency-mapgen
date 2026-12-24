@@ -14,6 +14,7 @@ from mapgen.sim import glare as glare_module
 from mapgen.sim import weaponlights
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
+from mapgen.sim.habits import RANGES
 from mapgen.sim.jaxbatch import peek
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level1env import (
@@ -55,7 +56,9 @@ class MemoryByHand:
         # reaches its team at tick `t`. Any other value in a slot is an old one.
         skills = config.team_skills
         slowest = float(np.max(self._habit("callout_delay")))
-        longest = round(slowest * (skills.callout_delay + skills.callout_jitter) / TICK)
+        longest = round(
+            max(slowest, RANGES["callout_delay"][1]) * (skills.callout_delay + skills.callout_jitter) / TICK
+        )
         shape = peek(self.batch.state, "alive").shape
         self._callouts = np.full((longest + 1, *shape), -1, np.int64)
         # The same ring, for what a callout tells: the tick of the look it tells of (D x R x P). For each of the last D

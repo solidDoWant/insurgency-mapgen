@@ -24,8 +24,9 @@ from typing import Any, Final
 
 import numpy as np
 
+from mapgen.sim.constants import TICK
 from mapgen.sim.level1cache import cache_round, with_sites
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import (
     LiveLevel0,
     PolicyFactory,
@@ -34,11 +35,13 @@ from mapgen.sim.level1exam import (
     _no_tables,
     give_orders,
     group_inputs,
+    in_one_program,
     live_arguments,
     opponent_policy,
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1film import film
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import GameSettings
 
@@ -61,6 +64,7 @@ def seconds_to_fall(  # noqa: PLR0917
     settings: GameSettings,
     tables_for: TablesFor = _no_tables,
     level0: LiveLevel0 | None = None,
+    other: PolicyFactory = scripted_benchmark,
 ) -> list[float]:
     """The game second in which the cache of each round of one group fell (NaN: it stood to the end)."""
     tasks = (tasks[0], replace(tasks[1], guarded=case != ATTACK_UNGUARDED))
@@ -73,18 +77,19 @@ def seconds_to_fall(  # noqa: PLR0917
         seed,
         episode=Level1Episode(knobs, settings),
         explosive_tables=tables_for(sim_map),
+        record_blast_damage=config.live_grenades,
         **live_arguments(level0, sim_map),
     )
     give_orders(env, tasks, seed)
     if case == DEFENCE:
-        own, enemy = opponent_policy(env, tasks[0], scripted_benchmark), policy(env, tasks[1])
+        own, enemy = opponent_policy(env, tasks[0], other), policy(env, tasks[1])
     else:
-        own, enemy = policy(env, tasks[0]), opponent_policy(env, tasks[1], scripted_benchmark)
-    fell = np.full(config.rounds, math.nan)
-    while not env.done:
-        env.step(own(env.observation(LEARNER_TEAM)), enemy(env.observation(OPPONENT_TEAM)))
-        fell = np.where(np.isnan(fell) & ~env.cache_stands(), env.time, fell)
-    return [float(x) for x in fell]
+        own, enemy = policy(env, tasks[0]), opponent_policy(env, tasks[1], other)
+    assert env._cache_health is not None
+    played = film(env, (own, enemy), [(env.batch.hooks.index(env._cache_health), "left")])
+    fallen = played.frames["left"][1:] <= 0.0  # T x R
+    seconds = played.ticks[1:] * TICK
+    return [float(seconds[r.argmax()]) if r.any() else math.nan for r in fallen.T]
 
 
 def _summary(fell: Sequence[float]) -> dict[str, float | None]:
@@ -109,6 +114,7 @@ def cache_attack(
     level0: LiveLevel0 | None = None,
 ) -> dict[str, Any]:
     """The cell's report: each case of the policy and of the benchmark over at least `games` rounds, and the rules."""
+    policy, benchmark, holder = in_one_program(policy, benchmark)
     regions = with_sites(regions)
     setups = [group_inputs(regions, config, g, seed + SETUP_STREAM) for g in range(math.ceil(games / config.rounds))]
 
@@ -127,6 +133,7 @@ def cache_attack(
                     settings=settings,
                     tables_for=tables_for,
                     level0=level0,
+                    other=holder,
                 )
             report[case] = _summary(fell)
         return report

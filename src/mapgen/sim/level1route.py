@@ -27,14 +27,16 @@ from numpy.typing import NDArray
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.hullfield import CELL, PAD, HullField, build_field
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError, Level1Episode
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1EnvError, Level1Episode
 from mapgen.sim.level1exam import (
+    InOneProgram,
     PolicyFactory,
     Task,
     give_orders,
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1film import film
 from mapgen.sim.level1places import at_trained_size
 from mapgen.sim.lowcover import mesh_with_cover
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
@@ -151,6 +153,7 @@ def play_case(
     seed: int,
     *,
     settings: GameSettings,
+    holder: PolicyFactory = scripted_benchmark,
 ) -> dict[str, float]:
     """The rounds of `policy` on `task` on a ledge of `height`: the share that took the drop, the share that
     walked round, and the mean health lost to the fall."""
@@ -166,7 +169,7 @@ def play_case(
     )
     tasks = (task, Task("hold", ASIDE, 0.0))
     give_orders(env, tasks, seed)
-    own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
+    own, enemy = policy(env, tasks[0]), holder(env, tasks[1])
     members = np.asarray(env.batch.team) == LEARNER_TEAM
     # The opponent starts where it holds, so its order crosses neither way and it never meets the learner.
     env.batch.place(
@@ -175,14 +178,10 @@ def play_case(
     start = np.asarray(env.batch.state["health"])[:, members].sum(axis=1)
     # Bots start in areas the seed draws; only the rounds where the learner starts on the ledge are a choice.
     on_ledge = (np.asarray(env.batch.area_ids)[:, members] == START).any(axis=1)
-    walked = np.zeros(config.rounds, np.bool_)
-    arrived = np.zeros(config.rounds, np.bool_)
-    while not env.done:
-        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-        ids = np.asarray(env.batch.area_ids)[:, members]
-        walked |= np.isin(ids, DETOUR).any(axis=1)
-        arrived |= (ids == GOAL).any(axis=1)
-    lost = start - np.asarray(env.batch.state["health"])[:, members].sum(axis=1)
+    frames = film(env, (own, enemy), [("core", "area_index"), ("core", "health")]).frames
+    ids = env.batch.geometry.ids[frames["area_index"][1:]][..., members]  # T x R x L
+    walked, arrived = np.isin(ids, DETOUR).any(axis=(0, 2)), (ids == GOAL).any(axis=(0, 2))
+    lost = start - frames["health"][-1][:, members].sum(axis=1)
     if not on_ledge.any():
         raise Level1EnvError(f"no round of {config.rounds} started the learner on the ledge")
     return {
@@ -202,7 +201,9 @@ def route_choice(
     seed: int,
 ) -> dict[str, Any]:
     """The cell's report: the three cases and the three rules."""
-    policy = at_trained_size(policy, config)
+    # The map of this cell is a program of its own in any case, so it holds nobody who does not play.
+    policy = policy.player if isinstance(policy, InOneProgram) else policy
+    policy, holder = (at_trained_size(p, config) for p in (policy, scripted_benchmark))
     config = _config(config, min(max(games, MIN_ROUNDS), MAX_ROUNDS))
     cases = {
         "safe_drop": (SAFE_HEIGHT, Task("move", GOAL, 0.5)),
@@ -210,7 +211,8 @@ def route_choice(
         "ordered_drop": (DAMAGING_HEIGHT, Task("take", GOAL, 0.5, (START, GOAL))),
     }
     played = {
-        name: play_case(config, policy, height, task, seed, settings=settings) for name, (height, task) in cases.items()
+        name: play_case(config, policy, height, task, seed, settings=settings, holder=holder)
+        for name, (height, task) in cases.items()
     }
     return {"cases": played, "rules": rules(played)}
 

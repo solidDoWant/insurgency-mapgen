@@ -209,7 +209,7 @@ def task_done(goals: Goals, side: int, now: Sides, mine: Any) -> Any:
     return jnp.where(goals.cache[side], jnp.where(goals.attacks[side], ~now.stands, now.stands), area)
 
 
-def score(goals: Goals, each: Sides, end: Sides, played: Any, team: Any) -> Any:
+def score_of(goals: Goals, each: Sides, end: Sides, played: Any, team: Any) -> Any:
     """R: the score of the first team (1, 0.5, 0). `each` has the state after every decision, `end` the last one,
     `team` is each agent's team. A side holds its area when the other one never took it and it has a living bot."""
     done = []
@@ -288,7 +288,7 @@ class Learning:
 
         mine = t["team"] == self.learner
         each, end = (sides_of(frame, t["ids"], t["has_cache"]) for frame in (p.frames, p.end))
-        first = score(t["goals"], each, end, p.played, t["team"])
+        first = score_of(t["goals"], each, end, p.played, t["team"])
         points = first if seat == 0 else 1.0 - first
         last = jnp.arange(reward.shape[0])[:, None] == (~ended[..., 0]).sum(axis=0) - 1
         reward = reward + rewards.goal * (last & (points == 1.0))[..., None]
@@ -378,7 +378,8 @@ __all__ = [
     "goal_done",
     "goals_of",
     "learning",
-    "score",
+    "score_of",
+    "sides_of",
     "task_done",
     "time_weight",
 ]

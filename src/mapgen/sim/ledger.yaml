@@ -2099,7 +2099,7 @@ rows:
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
     value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
-    implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
+    implemented_at: [mapgen.sim.level1hearing.charge_world]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]

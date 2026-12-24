@@ -39,7 +39,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode, Observation
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode, Observation
 from mapgen.sim.level1exam import (
     EXAM_SEED,
     GOALS,
@@ -110,18 +110,14 @@ def step_zero_value(net: AreaNet, params: Any, obs: Observation) -> float:
     return float(values[alive].mean()) if alive.any() else 0.0
 
 
-def _watching(factory: PolicyFactory, seen: list[float], net: AreaNet, params: Any) -> PolicyFactory:
-    """`factory`, but its policy writes the critic's value of its first observation to `seen`."""
+def _watching(factory: PolicyFactory, seen: list[float], net: AreaNet, params: Any, team: int) -> PolicyFactory:
+    """`factory`, but the critic's value of the first observation of its team goes to `seen`."""
 
     def make(env: Level1Env, task: Task) -> Level1Policy:
-        inner = factory(env, task)
-
-        def play(obs: Observation) -> Any:
-            if not seen:
-                seen.append(step_zero_value(net, params, obs))
-            return inner(obs)
-
-        return play
+        held = env.remembers  # the play makes the observation again
+        seen.append(step_zero_value(net, params, env.observation(team)))
+        env.remembers = held
+        return factory(env, task)
 
     return make
 
@@ -174,7 +170,7 @@ def play_pairs(  # noqa: PLR0917
                 outcome = _simulate(
                     sim_map,
                     config,
-                    _watching(learner, seen, net, params),
+                    _watching(learner, seen, net, params, OPPONENT_TEAM if swapped else LEARNER_TEAM),
                     other,
                     tasks,
                     Level1Episode(knobs, config.settings),
@@ -186,8 +182,6 @@ def play_pairs(  # noqa: PLR0917
                 )
                 score = outcome.scores()[0]
                 score = 1.0 - score if swapped else score
-                if not seen:
-                    raise ExamError("the learner's policy was never asked for a decision")
                 values[swapped].append(seen[0])
                 scores[swapped].append(float(np.mean(score)))
         pairs.append(

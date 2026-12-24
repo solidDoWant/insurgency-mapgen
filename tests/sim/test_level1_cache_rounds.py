@@ -14,9 +14,10 @@ from mapgen.sim.cacheattack import NEAREST_CACHE_THROW
 from mapgen.sim.explosives import build_tables
 from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError
-from mapgen.sim.level1exam import Outcome, Task, give_orders, group_inputs, scripted_benchmark
+from mapgen.sim.level1exam import Outcome, Task, give_orders, group_inputs, outcome_entries, scripted_benchmark
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
+from tests.sim.film_by_steps import FilmSteps
 from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_level1env import _config, _region_map, _tables
 
@@ -52,7 +53,7 @@ def _game(env: Level1Env, tasks: tuple[Task, Task], *, attack: bool = True) -> t
     attackers came to the cache in each round while it stood."""
     give_orders(env, tasks, 5)
     own = scripted_benchmark(env, tasks[0]) if attack else ScriptedLevel1Policy(env, tasks[0].area)
-    outcome = Outcome(env, *tasks)
+    steps = FilmSteps(env, outcome_entries(env))
     objective = env.sim_map.stages[0].objective
     assert objective is not None
     nearest = np.full(env.config.rounds, np.inf)
@@ -62,8 +63,8 @@ def _game(env: Level1Env, tasks: tuple[Task, Task], *, attack: bool = True) -> t
         env.step(own(env.observation()))
         away = np.linalg.norm(env.batch.positions[:, mine] - np.asarray(objective.position), axis=-1).min(axis=1)
         nearest = np.where(standing, np.minimum(nearest, away), nearest)
-        outcome.watch()
-    return outcome, nearest
+        steps.step()
+    return Outcome(env, tasks, steps.film()), nearest
 
 
 def _hand_kit_game(kit: tuple[tuple[str, int], ...], *, attack: bool = True) -> tuple[Outcome, np.ndarray[Any, Any]]:

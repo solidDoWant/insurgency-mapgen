@@ -56,6 +56,16 @@ def _shake(env: Level1Env, rng: np.random.Generator) -> dict[str, Any]:
     }
 
 
+def test_the_slowness_of_the_callers_changes_no_shape() -> None:
+    def shapes(slowness: float) -> dict[str, Any]:
+        habits = np.ones((4, len(HABITS)), np.float32)
+        habits[:, HABITS.index("callout_delay")] = slowness
+        kept = memory.setup(ROUNDS, 4, skills=SKILLS, seed=3, step=1, habits=habits)
+        return {name: np.shape(value) for name, value in kept.items() if name.startswith("call.")}
+
+    assert shapes(0.4) == shapes(1.0) == shapes(1.6)
+
+
 def _unequal(seconds: float = 3.0, **kw: Any) -> Level1Env:
     """`_env` with habits that differ from bot to bot."""
     config = replace(_config(1, **kw), episode_seconds=seconds)

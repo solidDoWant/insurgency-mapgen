@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,10 +16,12 @@ from mapgen.sim.fingerprint import level0_fingerprint
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level1Config, Level1Env, Observation, no_action
 from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
+from mapgen.sim.level1policy import CompiledPolicy
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
 from mapgen.sim.level1trainer import LEVEL0_CHECKPOINT_KEY, checkpoint_level0
 from mapgen.sim.trainer import TrainConfig
 from tests.conftest import release_compiled_loops
+from tests.sim.film_by_steps import FilmSteps
 from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -177,21 +179,26 @@ def test_the_environment_names_an_enemy_as_the_killer_of_each_death(stage: Stage
     assert named > 0
 
 
-def _stands_still(env: Level1Env, task: Task) -> Callable[[Observation], Action]:
+def _no_goal(inputs: Any, state: Any, observation: Observation, call: Any) -> tuple[Action, Any, Any]:
+    rounds, players = observation.alive.shape
+    base = no_action(players)
+    return Action(*(None if x is None else jnp.broadcast_to(x, (rounds, *x.shape)) for x in base)), state, {}
+
+
+class _StandsStill(CompiledPolicy):
     """A policy with no goal: its bots stay where they start."""
 
-    def act(observation: Observation) -> Action:
-        rounds, players = np.asarray(observation.alive).shape
-        base = no_action(players)
-        return Action(*(jnp.broadcast_to(x, (rounds, *x.shape)) if x is not None else None for x in base))
+    def __init__(self, env: Level1Env, task: Task) -> None:
+        pass
 
-    return act
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        return _no_goal, {}, {}
 
 
 def test_a_policy_that_stands_still_loses_and_its_own_team_is_measured() -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
     sim = load_world(BSP)
-    report = level1team.run([sim], config, _stands_still, share_mode="none", games=8, tables_for=level1fights._tables)
+    report = level1team.run([sim], config, _StandsStill, share_mode="none", games=8, tables_for=level1fights._tables)
     measures = report["measures"]
     assert measures["win_rate"] < 0.5
     assert measures["deaths"] > 0
@@ -219,19 +226,20 @@ def test_the_recorder_sight_is_the_sight_the_environment_reports() -> None:
     env = Level1Env(sim, replace(config, opponents="goals"), 5, explosive_tables=level1fights._tables(sim))
     task = Task("take", int(sorted(a.id for a in sim.areas)[0]))
     own, enemy = scripted_benchmark(env, task), scripted_benchmark(env, task)
-    recorder = level1team.TeamRecorder(env, LEARNER_TEAM)
+    recorder = level1team.TeamRecorder(env)
+    steps, expected = FilmSteps(env, recorder.entries), []
     team = np.asarray(env.batch.team)
     players, foes = np.flatnonzero(team == LEARNER_TEAM), np.flatnonzero(team != LEARNER_TEAM)
     seen = 0
     while not env.done:
         info = env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-        recorder.step()
+        steps.step()
         alive = np.asarray(env.batch.state["alive"])
-        expected = np.asarray(info.sees_enemy) & alive[:, players][:, :, None] & alive[:, foes][:, None, :]
-        recorded = recorder.frames[-1][2][:, players][:, :, foes]
-        assert (recorded == expected).all()
-        seen += int(expected.sum())
+        expected.append(np.asarray(info.sees_enemy) & alive[:, players][:, :, None] & alive[:, foes][:, None, :])
+        seen += int(expected[-1].sum())
     assert seen > 0
+    for r, played in enumerate(recorder.rounds(steps.film(), LEARNER_TEAM)):
+        assert (played.sight[1:][:, players][:, :, foes] == np.stack(expected)[:, r]).all()
 
 
 def test_sight_hidden_from_the_environment_is_not_contact_even_when_the_areas_see_each_other() -> None:
@@ -251,11 +259,12 @@ def test_sight_hidden_from_the_environment_is_not_contact_even_when_the_areas_se
         hook_state=[{"last_tick": last_tick}],
         tick=7,
     )
-    env: Any = SimpleNamespace(batch=batch, _memory=memory, killers=np.full((1, 4), -1, np.int32))
-    sight = level1team.TeamRecorder(env, 0).frames[-1][2]
+    env: Any = SimpleNamespace(batch=batch, _memory=memory, remembers={"step.killers": np.full((1, 4), -1, np.int32)})
+    recorder = level1team.TeamRecorder(env)
+    (played,) = recorder.rounds(FilmSteps(env, recorder.entries).film(), 0)
     expected = np.zeros((1, 4, 4), bool)
     expected[0, 0, 2] = True
-    assert (sight == expected).all()
+    assert (played.sight == expected).all()
 
 
 def _level0_file(root: Path, gun: int) -> Path:

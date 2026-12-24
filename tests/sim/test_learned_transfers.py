@@ -14,8 +14,21 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import explosives, jaxbatch, level1loop, level1trainer, level2commanders, level2stage
-from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL2, LEVEL2_LEARNED, LEVEL2_SCRIPTED
+from mapgen.sim import (
+    explosives,
+    jaxbatch,
+    level1exam,
+    level1film,
+    level1loop,
+    level1trainer,
+    level2commanders,
+    level2stage,
+)
+from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL1_EXAM, LEVEL2, LEVEL2_LEARNED, LEVEL2_SCRIPTED
+from mapgen.sim.level1blast import BlastTally
+from mapgen.sim.level1concentration import Concentration
+from mapgen.sim.level1env import sample_episode
+from mapgen.sim.level1observations import Counts
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig
 from mapgen.sim.trainer import TrainConfig, read_config
@@ -126,6 +139,22 @@ def _level1(_root: Path) -> Seen:
     )
 
 
+def _level1_exam(_root: Path) -> Seen:
+    """A game of the exam of the same stage, with all that the report counts, by the scripted policy."""
+    level1, _ = settings_of(stage_mappings(read_config(TRAINER / "level1.yaml").level1)[-1])
+    small = replace(level1, learners=2, opponents_count=2, rounds=1, episode_seconds=1.0)
+    sim, scripted = load_world(BSP), level1exam.scripted_benchmark
+    tables, episode = explosives.build_tables(sim, MESH), sample_episode(small, 5, 4)
+    _, tasks, seed = level1exam.group_inputs([sim], small, 0, 1)
+    counts: dict[str, Any] = {"observed": Counts(), "concentrated": Concentration(), "blasts": BlastTally()}
+    return _watched(
+        lambda: level1exam.play_group(sim, small, scripted, scripted, tasks, episode, seed, tables, **counts),
+        # What the report counts is read from the log of the play, once, after it.
+        [(level1loop, "run")],
+        [(level1film, "_once_per_play")],
+    )
+
+
 def _level2_run(config: TrainConfig, root: Path, index: int, *, whole: bool = False) -> Seen:
     stage = level2stage.Level2Environment(config, root / "run", index)
     start = stage.start(None)
@@ -173,6 +202,7 @@ def _level2_learned(root: Path) -> Seen:
 
 PLAYS = {
     LEVEL1: _level1,
+    LEVEL1_EXAM: _level1_exam,
     LEVEL2: _level2,
     LEVEL2_SCRIPTED: _level2_scripted,
     LEVEL2_LEARNED: _level2_learned,
