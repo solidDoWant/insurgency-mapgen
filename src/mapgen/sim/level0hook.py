@@ -1363,9 +1363,11 @@ class Level0Hook:
             throw_point = jnp.where(
                 thrown.any(axis=-1)[:, None], centers[jnp.argmax(thrown, axis=-1)], positions[learners]
             )
-            # A hit, a blast or a landing throws the view the bot sees off, not the line of its bullets.
+            # A hit, a blast, a landing and the aim punch of its own rounds throw the view the bot sees off, not the
+            # line of its bullets.
             punch = mine["view_punch"]
-            seen_yaw, seen_pitch = clamp_view(mine_motors.yaw + punch[:, 0], mine_motors.pitch + punch[:, 1])
+            lift = level0recoil.screen_punch(mine["recoil"]) if "recoil" in mine else 0.0
+            seen_yaw, seen_pitch = clamp_view(mine_motors.yaw + punch[:, 0], mine_motors.pitch + punch[:, 1] + lift)
             rings = own_rays(
                 self._walls,
                 rings,
@@ -1568,8 +1570,8 @@ class Level0Hook:
         }
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
         if "recoil" in mine:
-            punch = jnp.where(live[:count], mine["recoil"].pitch, 0.0) * level0recoil.SCREEN_PUNCH
-            core |= {"screen_punch": core["screen_punch"].at[learners].set(punch.astype(jnp.float32))}
+            punch = jnp.where(live[:count], level0recoil.screen_punch(mine["recoil"]), 0.0)
+            core |= {"screen_punch": core["screen_punch"].at[learners].set(punch)}
         if count:
             learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
             core, rest = self._requests(core, rest, learned_part, live[:count], tick)

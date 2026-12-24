@@ -2026,6 +2026,21 @@ def _hook_tree(env: Level1Env, hook: Any, slot: int) -> Any:
     return jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])
 
 
+def own_punch(env: Level1Env) -> float:
+    """The aim punch (degrees up) of the gun of the first learner of `env`."""
+    hook: Any = env._level0_hook
+    return float(np.asarray(_hook_tree(env, hook, env.batch.hooks.index(hook))["recoil"].pitch)[0, 0])
+
+
+def set_own_punch(env: Level1Env, degrees: float) -> None:
+    """Give the learners of `env` this aim punch, as if their last rounds had left it."""
+    hook: Any = env._level0_hook
+    slot = env.batch.hooks.index(hook)
+    tree = _hook_tree(env, hook, slot)
+    tree["recoil"] = tree["recoil"]._replace(pitch=np.full_like(np.asarray(tree["recoil"].pitch), degrees))
+    env.batch.hook_state[slot].update(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True))
+
+
 def face_the_enemy(env: Level1Env, hook: Any, slot: int) -> None:
     """Turn the view of the first learner of each round of `env` onto its enemy."""
     state, tree = env.batch.state, _hook_tree(env, hook, slot)
