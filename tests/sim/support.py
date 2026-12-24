@@ -10,6 +10,7 @@ from typing import Any
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import spawnpoints
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
@@ -33,9 +34,12 @@ BACKENDS = ("jax",)
 
 
 def stamp_export(folder: Path, name: str, builder: str | None = None) -> None:
-    """Mark the hand-made export of map `name` in `folder` as written by this code (or by the code `builder`)."""
-    stamp = {"builder": running_builder() if builder is None else builder}
+    """Mark the hand-made export of map `name` in `folder` as written by this code (or by the code `builder`), and give
+    it the spawn file that an export must have. That file is empty: the zones keep the points of the map file."""
+    digest = "0" * 64  # there is no BSP
+    stamp = {"builder": running_builder() if builder is None else builder, "bsp_sha256": digest}
     source_stamp_path(folder / f"{name}.simmap.json").write_bytes(dumps(stamp))
+    spawnpoints.write_points({}, digest, folder / f"{name}{spawnpoints.SUFFIX}")
 
 
 def new_batch(backend: str, sim: SimMap, agents: Sequence[AgentSpec], **settings: Any) -> Any:
