@@ -847,7 +847,9 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, dr
 def _aim_of_launcher(row: str) -> gunaim.GunAimTable:
     """Where the launcher of table `row` points beside the view: one under the barrel is a weapon of its own too."""
     weapon, *upgrades = row.split("+")
-    return gunaim.table_of(weapon, upgrades)
+    # As device arrays: an input of the loop. Its values come from the server's settings.
+    table: gunaim.GunAimTable = jax.tree.map(jnp.asarray, gunaim.table_of(weapon, upgrades))
+    return table
 
 
 def _launcher_vector(row: str, guns: str, bursts: bool) -> jax.Array:
@@ -1346,6 +1348,7 @@ class Level0Hook:
             self.latency,
             self.rays,
             self.switches,
+            self._gun_aim,
             self.slides,
             self.jumping,
             self.jump_orders,
