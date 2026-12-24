@@ -206,8 +206,10 @@ def progress_under_fire(
 ) -> dict[str, Any]:
     """The cell's report: the measures at each urgency and of the benchmark, the paired progress gain with its
     bootstrap lower end, and the two rules."""
-    # Each of them, so that the parts are one program for each seating.
-    policy, benchmark, holder = (at_trained_size(p, config) for p in in_one_program(policy, benchmark))
+    players = in_one_program(policy, benchmark)
+    if config.team_sizes()[0] > 1:  # the seatings are two programs, and a holder that is also the network enlarges both
+        players = players._replace(holder=scripted_benchmark)
+    policy, benchmark, holder = (at_trained_size(p, config) for p in players)
     setups = _setups(regions, games, config.rounds, seed)
     low = _rounds(setups, config, policy, LOW, settings, tables_for, holder)
     high = _rounds(setups, config, policy, HIGH, settings, tables_for, holder)

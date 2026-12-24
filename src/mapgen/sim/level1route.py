@@ -29,10 +29,10 @@ from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.hullfield import CELL, PAD, HullField, build_field
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env, Level1EnvError, Level1Episode
 from mapgen.sim.level1exam import (
+    InOneProgram,
     PolicyFactory,
     Task,
     give_orders,
-    in_one_program,
     scripted_benchmark,
     skill_knobs,
 )
@@ -201,7 +201,9 @@ def route_choice(
     seed: int,
 ) -> dict[str, Any]:
     """The cell's report: the three cases and the three rules."""
-    policy, _, holder = (at_trained_size(p, config) for p in in_one_program(policy))
+    # The map of this cell is a program of its own in any case, so it holds nobody who does not play.
+    policy = policy.player if isinstance(policy, InOneProgram) else policy
+    policy, holder = (at_trained_size(p, config) for p in (policy, scripted_benchmark))
     config = _config(config, min(max(games, MIN_ROUNDS), MAX_ROUNDS))
     cases = {
         "safe_drop": (SAFE_HEIGHT, Task("move", GOAL, 0.5)),

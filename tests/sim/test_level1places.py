@@ -201,5 +201,4 @@ def test_a_network_with_player_slots_gets_no_added_row_and_plays_the_progress_pa
         counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
     )
     assert report["urgency"]["1"]["rounds"] == 4
-    # Its own places, and those of the holder, whose program also holds the network.
-    assert rows == {(2, 1), (1, 2)}
+    assert rows == {(2, 1)}
