@@ -58,6 +58,7 @@ _EXPLOSIVE_KEYS: Final = (
     "DetonateDamageRadius",
     "DetonatePenetrationRadius",
     "DetonateFlashDuration",
+    "FlashDelay",
     "FuseTime",
     "ArmDelay",
     "ImpactDetonation",

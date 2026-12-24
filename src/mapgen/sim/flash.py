@@ -37,6 +37,8 @@ FLASH_RADIUS: Final = _USUAL.radius
 FLASH_SECONDS: Final = _USUAL.flash_seconds / FLASH_SECONDS_SHARE
 # Seconds it holds before it fades: the theater's damage of the grenade.
 FLASH_HOLD: Final = _USUAL.damage
+# Seconds from the bang to the blindness.
+FLASH_DELAY: Final = _USUAL.flash_delay
 # The distance at which the duration would reach 0.
 FLASH_FADE_DISTANCE: Final = 2.0 * FLASH_RADIUS
 # The radius, the seconds and the hold of a flash: the arguments of `flash_peaks` and `flash_stops`.

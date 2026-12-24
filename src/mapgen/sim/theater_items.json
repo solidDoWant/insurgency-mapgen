@@ -917,6 +917,10 @@
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m84/detonatepenetrationradius",
         "value": 64.0
       },
+      "FlashDelay": {
+        "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m84/flashdelay",
+        "value": 0.05
+      },
       "FuseTime": {
         "source": "theater_tug_39_default_weapon.theater:explosives/grenade_m84/fusetime",
         "value": 1.8

@@ -66,6 +66,7 @@ class Values(NamedTuple):
     # and the damage of a hit. All 0 for no fire.
     area: tuple[float, float, float, float, float, float]
     touch: Touch
+    flash_delay: float = 0.0  # `FlashDelay`: seconds from the bang to the blindness
 
 
 def grenade_source(key: str, speed: float) -> tuple[str, str]:
@@ -174,6 +175,7 @@ def values(name: str) -> Values:
         _number(cells, "DetonateFlashDuration"),
         (area[0], area[1], area[2], area[3], area[4], area[5]),
         touch_of(row["entity"]),
+        _number(cells, "FlashDelay"),
     )
 
 

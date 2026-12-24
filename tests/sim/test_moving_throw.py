@@ -16,7 +16,7 @@ from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveFeatures
-from mapgen.sim.grenadeenv import ENTITIES, EYE_HEIGHT, OPEN, Episode, aimed, landing_time
+from mapgen.sim.grenadeenv import ENTITIES, EYE_HEIGHT, GRAVITIES, OPEN, Episode, aimed, landing_time
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, JaxTeam, next_power_of_two
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -224,6 +224,52 @@ def test_the_fuse_of_a_runners_frag_runs_from_the_pin() -> None:
             batch.step()
         ends.append(int(np.asarray(batch.hook_state[1]["blast_tick"])[0, SLOT]))
     assert ends[0] == ends[1] > 0
+
+
+def _released(change: Any, goal: int = -1, steps: int = 40) -> dict[str, np.ndarray[Any, Any]]:
+    """The thrower's molotov after it left the hand, with an arc from the area of the press alone. The thrower goes to
+    `goal` (-1: stands still). `change` changes the batch before each step."""
+    batch, _ = _batch(goal, stuck=True)
+    for _ in range(steps):
+        change(batch)
+        batch.step()
+    own = batch.hook_state[1]
+    return {k: np.asarray(own[k])[0, SLOT] for k in ("land_point", "land_air", "land_from", "press_at")}
+
+
+def test_a_grenade_leaves_the_hand_where_a_leaning_thrower_holds_it() -> None:
+    lean = np.array([0.0, -27.0, -11.0], np.float32)
+
+    def leaning(batch: JaxBatch) -> None:
+        shot = np.array(batch.state["positions"])
+        shot[:, 0] += lean
+        batch.state["shot_from"] = shot
+
+    upright = _released(lambda batch: None)["land_from"]
+    np.testing.assert_allclose(_released(leaning)["land_from"] - upright, lean, atol=1e-3)
+
+
+def test_a_falling_throwers_grenade_of_the_press_lands_shorter() -> None:
+    fall = 100.0  # units a second
+
+    def thrower(flies: bool) -> Any:
+        def change(batch: JaxBatch) -> None:
+            batch.state["airborne"] = np.full(np.shape(batch.state["positions"])[:2], flies)
+            # Where it stood a tick ago, as much higher as it fell since.
+            own = batch.hook_state[1]
+            stood = np.array(own["stood_at"])
+            stood[:, 0, 2] = np.asarray(batch.state["positions"])[:, 0, 2] + (fall * TICK if flies else 0.0)
+            own["stood_at"] = stood
+
+        return change
+
+    still, falls = _released(thrower(False), END), _released(thrower(True), END)
+    shorter = 2.0 * fall / GRAVITIES[COLUMN]
+    assert float(still["land_air"] - falls["land_air"]) == pytest.approx(shorter, abs=1e-3)
+    # The runner runs along +y, so along x the way is that of the throw alone.
+    share = 1.0 - shorter / float(still["land_air"])
+    way = still["land_point"][0] - still["press_at"][0]
+    assert float(falls["land_point"][0] - falls["press_at"][0]) == pytest.approx(float(way * share), abs=2.0)
 
 
 def test_a_grenade_with_no_arc_from_the_release_moves_with_its_thrower() -> None:

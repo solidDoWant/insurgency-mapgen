@@ -197,6 +197,7 @@ INPUT_OR_NONE = frozenset(
         "JaxBatch._breaking",
         "JaxBatch._hull_grid",
         "JaxBatch._sight_grid",
+        "JaxBatch._solid_grid",
         "JaxBatch._veils",
         "JaxBatch._wall_grid",
         "JaxBatch._wall_materials",
