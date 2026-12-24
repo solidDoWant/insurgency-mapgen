@@ -20,7 +20,7 @@ def test_a_level_plays_the_rule_as_the_lowest_level_does(rule: str, level: str) 
 
 def test_it_goes_off_later_than_a_frag_and_hurts_more() -> None:
     frag, bundle = (squads.of("level1")[name] for name in ("frag", "bundle"))
-    # Measured in the game, from the press: the fuse starts at 1.562 s and burns 5.203 s, a frag's at 1.375 s and 4.203 s.
+    # Measured in the game, from the press: the fuse starts at 1.562 s and burns 5.203 s, a frag's 1.375 s and 4.203 s.
     # So the bundle goes off 1.19 s later, which is 12 steps of 0.1 s.
     assert bundle.went_off() == frag.went_off() + 12.0
     assert (bundle.lost()[[squads.MATE, squads.FOE]] > frag.lost()[[squads.MATE, squads.FOE]]).all()
