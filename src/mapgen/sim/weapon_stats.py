@@ -765,6 +765,16 @@ def row(doc: Mapping[str, Any], weapon: str) -> Gun:
         raise WeaponStatsError(str(error)) from error
 
 
+@cache
+def _timed_stand_ins() -> Mapping[str, Gun]:
+    """The rows of `MEASURED`, which fill in what another weapon lacks. A stand-in gives the times that it plays itself:
+    its table row's, which come from its models. Built once: every gun reads them, and no caller writes them."""
+    return {
+        name: replace(row_, **{column: getattr(GUNS[name], column) for column in weapon_timings.COLUMNS})
+        for name, row_ in MEASURED.items()
+    }
+
+
 def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True) -> Gun:
     """The `Gun` the simulator plays for the configured weapon: its `row`, with the reloads and rack time it lacks
     filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine, rates
@@ -786,12 +796,7 @@ def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True
             if source_rpm > 0
             else replace(base, cycle=MEASURED[source].cycle, cycle_measured=True)
         )
-    # A stand-in gives the times that it plays itself: its table row's, which come from its models.
-    measured = {
-        name: replace(row_, **{column: getattr(GUNS[name], column) for column in weapon_timings.COLUMNS})
-        for name, row_ in MEASURED.items()
-    }
-    (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)
+    (played,) = kits.kit_guns([weapon], {**_timed_stand_ins(), weapon: base}, sources=sources)
     if configured.ammo != doc["weapons"][weapon]["ammo"]:
         # An ammunition upgrade brings the magazine and the carry limit of its own ammunition.
         ammo = doc["ammo"].get(str(configured.ammo).lower(), {})
