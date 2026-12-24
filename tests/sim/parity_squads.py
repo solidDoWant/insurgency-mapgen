@@ -51,7 +51,9 @@ SAFE = 290.0
 # In the first hit of a molotov and in its fire from the first moment.
 BURNS = 150.0
 NEAR_HERE: Point = (HERE[0] + SAFE, 0.0, 0.0)
-LETS_GO = round(RELEASE[0] / world.TICK) - 1
+# The step after the throw began from which a running thrower moves: some steps before the grenade leaves the hand, so
+# that it has its speed then.
+LETS_GO = round(RELEASE[0] / world.TICK) - 4
 FAR_AWAY: Point = (0.0, 3 * SPACING, world.PLATEAU)
 NOTHING = -1
 # The rounds in the gun of each bot that dies before the first step, and in the gun that the teammate picks up.
@@ -75,7 +77,7 @@ TOUGH = 1000.0
 class Scene(NamedTuple):
     """One round. `kind` and `target`: what the thrower asks for, at every step. `carries`: how many of the kind it
     has. `others`: where its teammate and its two enemies stand. `dies_after`: the steps after the throw began at which
-    the thrower dies. `runs`: from the step before the grenade leaves its hand, the thrower runs along +x. `dead`: the
+    the thrower dies. `runs`: from a few steps before the grenade leaves its hand, the thrower runs along +x. `dead`: the
     bots that die before the first step. `crowded`: as many items as the world holds lie there from the start. `uses`:
     the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at
     which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry.
