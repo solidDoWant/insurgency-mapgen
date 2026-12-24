@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +16,7 @@ from mapgen.sim.fingerprint import level0_fingerprint
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level1Config, Level1Env, Observation, no_action
 from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
+from mapgen.sim.level1policy import CompiledPolicy
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
 from mapgen.sim.level1trainer import LEVEL0_CHECKPOINT_KEY, checkpoint_level0
 from mapgen.sim.trainer import TrainConfig
@@ -178,21 +179,26 @@ def test_the_environment_names_an_enemy_as_the_killer_of_each_death(stage: Stage
     assert named > 0
 
 
-def _stands_still(env: Level1Env, task: Task) -> Callable[[Observation], Action]:
+def _no_goal(inputs: Any, state: Any, observation: Observation, call: Any) -> tuple[Action, Any, Any]:
+    rounds, players = observation.alive.shape
+    base = no_action(players)
+    return Action(*(None if x is None else jnp.broadcast_to(x, (rounds, *x.shape)) for x in base)), state, {}
+
+
+class _StandsStill(CompiledPolicy):
     """A policy with no goal: its bots stay where they start."""
 
-    def act(observation: Observation) -> Action:
-        rounds, players = np.asarray(observation.alive).shape
-        base = no_action(players)
-        return Action(*(jnp.broadcast_to(x, (rounds, *x.shape)) if x is not None else None for x in base))
+    def __init__(self, env: Level1Env, task: Task) -> None:
+        pass
 
-    return act
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        return _no_goal, {}, {}
 
 
 def test_a_policy_that_stands_still_loses_and_its_own_team_is_measured() -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
     sim = load_world(BSP)
-    report = level1team.run([sim], config, _stands_still, share_mode="none", games=8, tables_for=level1fights._tables)
+    report = level1team.run([sim], config, _StandsStill, share_mode="none", games=8, tables_for=level1fights._tables)
     measures = report["measures"]
     assert measures["win_rate"] < 0.5
     assert measures["deaths"] > 0
