@@ -61,18 +61,21 @@ def test_the_fuse_of_a_bot_team_throw_starts_sooner(underhand: bool, attacker: i
         assert _near(gone[0], 1 + expected), (agent, gone)
 
 
-def _engagement(orders: dict[int, str], ticks: int, agent: int) -> list[dict[str, Any]]:
-    """The gun of `agent` (0 attacks, 1 defends) in the engagement, after each tick."""
+def _engagement(orders: dict[int, str], ticks: int, agent: int, *, stock: bool = False) -> list[dict[str, Any]]:
+    """The gun of `agent` (0 attacks, 1 defends) in the engagement, after each tick. `stock`: the defender is one of the
+    game's own bots."""
     doc = weapon_stats.load()
     rifle, pistol = (weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in (CARBINE, PISTOL))
     hook = JaxEngagement(["rifle"] * 2, reactions=[0.1] * 2, guns=[rifle] * 2, secondaries=[pistol] * 2)
+    if stock:
+        setattr(hook, "movements", {DEFEND: "stock_bot"})  # noqa: B010 - only a policy has the field
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     batch = JaxBatch(corridor_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(hook,), ends_on_arrival=False)
     batch.state["fire_hold"] = np.ones((1, 2), bool)
     out = []
     for tick in range(ticks):
-        for name, order in (("switch_weapon", "switch"), ("hands_free_at", "throw")):
-            if order == "switch":
+        for name, order in (("switch_weapon", "switch"), ("resupplied", "kit"), ("hands_free_at", "throw")):
+            if order != "throw":
                 asked = np.zeros((1, 2), bool)
                 asked[0, agent] = orders.get(tick) == order
                 batch.state[name] = asked
@@ -101,6 +104,16 @@ def test_spawn_throw_and_switch_draw_at_the_rate_of_the_side(agent: int) -> None
     holster = rifle.draw if rifle.holster is None else rifle.holster
     # Out of a spawn zone the second gun is drawn, not racked; the put-away before it takes anyone as long.
     assert float(out[60]["wait"]) == pytest.approx(holster + pistol.draw / rate - TICK, abs=1e-4)
+
+
+def test_a_stock_bot_draws_the_gun_of_a_new_kit_without_the_rack() -> None:
+    doc = weapon_stats.load()
+    rifle = weapon_stats.gun(doc, weapon_stats.configure(doc, CARBINE))
+    assert rifle.draw is not None
+    assert rifle.draw != rifle.rack
+    out = _engagement({30: "kit"}, 31, 1, stock=True)
+    for tick in (0, 30):
+        assert float(out[tick]["wait"]) == pytest.approx(rifle.draw / guns.BOT_DRAW_RATE - TICK, abs=1e-4)
 
 
 @pytest.mark.parametrize("rate", SIDES)

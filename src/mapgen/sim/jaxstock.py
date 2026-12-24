@@ -352,6 +352,10 @@ SPAWN_GRACE: Final = 10.0
 STILL_UNDER: Final = 1.0
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
 IDLE_SLOT: Final = 4.0
+# A round begins at any time in the first hour after the server loaded the map (`server_clock`). The length is a choice
+# of ours: every span of many slots gives the same shares. `CLOCK_SEED` keeps the draw apart from others of the key.
+CLOCK_SPAN: Final = 3600.0
+CLOCK_SEED: Final = 0x434C4B
 
 # Rockets (`CINSBotTacticalMonitor::Update`, `CINSBotFireRPG`, with the game's settings `ins_bot_rpg_*`).
 # Once in this many seconds a bot that sees an enemy and holds a rocket launcher looks whether the enemy is farther
@@ -1251,9 +1255,19 @@ def _holder_class() -> int:
     return live_classes.names(live_classes.load()).index(HOLDER)
 
 
+def server_clock(key: Any) -> Any:
+    """The time on the server's clock, seconds since it loaded the map, when the round with this key begins: any moment
+    of `CLOCK_SPAN`. All bots of a round share it, as in the game, so in each round other bots draw a low number.
+    0 without a key."""
+    if key is None:
+        return 0.0
+    return jax.random.uniform(jax.random.fold_in(key, CLOCK_SEED), maxval=CLOCK_SPAN)
+
+
 def idle_draw(agent: Any, now: Any, seconds: float = IDLE_SLOT) -> Any:
     """The number from 0 to 1 the game draws for a bot in each slot of `seconds`; under 0.5, which is a third of
-    the slots, an idle bot guards a spawn point (`CINSNextBot::TransientlyConsistentRandomValue`)."""
+    the slots, an idle bot guards a spawn point (`CINSNextBot::TransientlyConsistentRandomValue`). `now` is the time on
+    the server's clock, which runs on from round to round."""
     slot = jnp.floor(now / seconds + _SLACK) + 1.0
     return jnp.abs(jnp.cos((agent + 1) * slot))
 
@@ -2734,7 +2748,7 @@ def _postures(  # noqa: PLR0917 - the pieces of one call
     dark = (
         due & ~fought & stands & ~state.sprints & _dark_silhouette(obs, facts, state, settings, jnp.maximum(target, 0))
     )
-    prone = idle_draw(obs.players, now, 1.0) > DARK_PRONE_OVER
+    prone = idle_draw(obs.players, server_clock(facts.round_key) + now, 1.0) > DARK_PRONE_OVER
     draw = jax.random.uniform(jax.random.fold_in(key, 3), dark.shape)
     seconds = jnp.where(prone, _between(DARK_PRONE, draw), _between(DARK_CROUCH, draw))
     held = (now < state.low_until - _SLACK) & ~reloads
@@ -2838,7 +2852,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     call = (mode == GUARD) & capturing & ~called
     leave_at = jnp.where(call, jnp.minimum(leave_at, now + _between(LEAVE_GUARD, draws[:, 4])), leave_at)
     called = called | call
-    thinks = holding & capturing & (idle_draw(obs.players, now, HOLD_SLOT) < HOLD_LEAVES)
+    clock = server_clock(facts.round_key) + now
+    thinks = holding & capturing & (idle_draw(obs.players, clock, HOLD_SLOT) < HOLD_LEAVES)
     leaves = thinks & (draws[:, 4] * LEAVE_GUARD[1] < jnp.nan_to_num(now - state.time))
     leaves |= guards & (now >= leave_at - _SLACK)
     over = leaves | (mode == IDLE) | ((mode == COMBAT) & ~fights) | ((mode == LOOK) & (kept.places[:, 0] < 0))
@@ -2857,7 +2872,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     retakes = obs.counterattack & ~contested
     quiet = ~obs.counterattack & ~contested
     holds = quiet & (facts.kit_class == _holder_class()) & (tables.holds.total[stage] > 0)
-    guarding = quiet & ~holds & (idle_draw(obs.players, now) < 0.5)
+    guarding = quiet & ~holds & (idle_draw(obs.players, clock) < 0.5)
     pick = _pick(tables.zone_areas, stage, draws[:, 6])
     goal = jnp.where(
         hunts,

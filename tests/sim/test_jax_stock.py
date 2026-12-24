@@ -96,6 +96,7 @@ from mapgen.sim.jaxstock import (
     idle_draw,
     named_areas,
     reached_areas,
+    server_clock,
     steady_seconds,
     stock_defenders,
     stock_params,
@@ -182,6 +183,8 @@ class _Bots:
         self.nav = list(nav)
         self.shot = (-np.inf, -1)
         self.own_shot = -np.inf
+        # The key of the round, for the server's clock; None: the clock starts with the round.
+        self.round_key: Any = None
 
     def begins(self, start: float, **call: Any) -> tuple[float, Any]:
         """Calls ten times a second from `start` on until the first bot attacks: the time of that call, and its orders.
@@ -254,6 +257,7 @@ class _Bots:
             self.shot = (time, fires_at)
         facts = StockFacts(
             agent_alive=jnp.asarray([True, *alive]),
+            round_key=self.round_key,
             agent_eyes=jnp.asarray(positions + np.array([0.0, 0.0, 64.0], np.float32)),
             agent_area=jnp.asarray([attacker, *self.nav], jnp.int32),
             health=jnp.asarray(health, jnp.float32),
@@ -537,6 +541,20 @@ def test_a_round_begins_with_new_bots_that_did_not_choose_a_place_in_the_freeze_
     slots = float(np.mean([idle_draw(jnp.int32(p), jnp.float32(0.1)) < 0.5 for p in DEFENDERS]))
     assert leave(0.1) == pytest.approx(slots)
     assert leave(QUIET) == 0.0
+
+
+def test_in_each_round_other_bots_go_on_guard_first() -> None:
+    first = []
+    for seed in range(40):
+        bots = _Bots(_hold_map(), 0, nav=(3, 3, 3))
+        bots.round_key = jax.random.PRNGKey(seed)
+        bots.call(0.1)
+        first.append([m == GUARD for m in bots.mode])
+        at = server_clock(bots.round_key) + 0.1
+        assert first[-1] == [bool(idle_draw(jnp.int32(p), at) < 0.5) for p in DEFENDERS]
+    # Each of the bots guards in some rounds and stands in others, and not all of them together.
+    assert ((np.sum(first, axis=0) > 0) & (np.sum(first, axis=0) < 40)).all()
+    assert len({tuple(f) for f in first}) > 2
 
 
 def test_a_bot_with_nothing_to_do_stands_still_and_then_guards_a_spawn_point_for_5_to_15_seconds() -> None:
