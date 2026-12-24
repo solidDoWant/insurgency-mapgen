@@ -400,6 +400,7 @@
   "tests/sim/test_level2_network_inputs.py": 76,
   "tests/sim/test_level2_round_rules.py": 82,
   "tests/sim/test_level2_scripted_round_trip.py": 38,
+  "tests/sim/test_level2_setup.py": 91,
   "tests/sim/test_level2_sides.py": 36,
   "tests/sim/test_level2_sightings.py": 52,
   "tests/sim/test_level2_skill.py": 2,
