@@ -7,17 +7,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
-import pytest
 
 from mapgen.sim import level1exam
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import Level1Config, Level1Episode
 from tests.sim.film_by_steps import FilmSteps
-from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_level1exam import _sim, _tables
-
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
 
@@ -137,8 +133,7 @@ def _exam(config: Level1Config) -> dict[str, Any]:
 
 
 def test_the_exam_reports_the_damage_of_each_skill_setting_with_combat_on() -> None:
-    with quick_compiles():
-        on = _exam(CONFIG)["damage_concentration"]
+    on = _exam(CONFIG)["damage_concentration"]
     assert sorted(on) == sorted(level1exam.SETTINGS_SKILLS)
     assert all(v["schema_version"] == 1 for v in on.values())
     assert sum(c["into_dead"] for v in on.values() for s in v["sides"].values() for c in s.values()) > 0.0

@@ -42,6 +42,7 @@ from mapgen.sim.level1exam import (
     Task,
     _no_tables,
     give_orders,
+    in_one_program,
     scripted_benchmark,
     skill_knobs,
 )
@@ -102,8 +103,9 @@ def play_round_set(
     settings: GameSettings,
     swapped: bool,
     tables_for: TablesFor = _no_tables,
+    holder: PolicyFactory = scripted_benchmark,
 ) -> list[dict[str, float]]:
-    """One group of rounds of `policy` on `task` against one scripted holder of X: each round's progress, done and
+    """One group of rounds of `policy` on `task` against one `holder` of X: each round's progress, done and
     damage. With `swapped` the learner's team takes the second seat."""
     team, _ = config.team_sizes()
     seats = (1, team) if swapped else (team, 1)
@@ -111,17 +113,25 @@ def play_round_set(
     mine, theirs = skill_knobs("mid", team, seed), skill_knobs("mid", 1, seed + 1)
     knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
     require_walls(sim_map)
-    env = Level1Env(sim_map, config, seed, episode=Level1Episode(knobs, settings), explosive_tables=tables_for(sim_map))
+    env = Level1Env(
+        sim_map,
+        config,
+        seed,
+        episode=Level1Episode(knobs, settings),
+        explosive_tables=tables_for(sim_map),
+        record_blast_damage=config.live_grenades,
+    )
     hold = Task("hold", task.area, LOW)
     tasks = (hold, task) if swapped else (task, hold)
     give_orders(env, tasks, seed)
     side = OPPONENT_TEAM if swapped else LEARNER_TEAM
     members = np.asarray(env.batch.team) == side
-    first, second = (scripted_benchmark, policy) if swapped else (policy, scripted_benchmark)
+    first, second = (holder, policy) if swapped else (policy, holder)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
-    played = film(env, (own, enemy), [("core", "area_index"), ("core", "alive")], report=side)
+    played = film(env, (own, enemy), [("core", "area_index"), ("core", "alive")])
+    assert played.taken is not None
     ids, alive = env.batch.geometry.ids[played.frames["area_index"]], played.frames["alive"]
-    damage = played.info.taken.astype(np.float64).sum(axis=(0, 2))
+    damage = played.taken[..., members].astype(np.float64).sum(axis=(0, 2))
     start = ids[0][:, members]
     at_mark = start
     for frame, tick in enumerate(played.ticks[1:], 1):
@@ -154,6 +164,7 @@ def _rounds(  # noqa: PLR0917
     urgency: float,
     settings: GameSettings,
     tables_for: TablesFor,
+    holder: PolicyFactory,
 ) -> list[dict[str, float]]:
     rounds: list[dict[str, float]] = []
     for sim_map, kind, area, group_seed in setups:
@@ -167,6 +178,7 @@ def _rounds(  # noqa: PLR0917
                 settings=settings,
                 swapped=swapped,
                 tables_for=tables_for,
+                holder=holder,
             )
     return rounds
 
@@ -194,11 +206,12 @@ def progress_under_fire(
 ) -> dict[str, Any]:
     """The cell's report: the measures at each urgency and of the benchmark, the paired progress gain with its
     bootstrap lower end, and the two rules."""
-    policy = at_trained_size(policy, config)
+    # Each of them, so that the parts are one program for each seating.
+    policy, benchmark, holder = (at_trained_size(p, config) for p in in_one_program(policy, benchmark))
     setups = _setups(regions, games, config.rounds, seed)
-    low = _rounds(setups, config, policy, LOW, settings, tables_for)
-    high = _rounds(setups, config, policy, HIGH, settings, tables_for)
-    bench = _rounds(setups, config, benchmark, HIGH, settings, tables_for)
+    low = _rounds(setups, config, policy, LOW, settings, tables_for, holder)
+    high = _rounds(setups, config, policy, HIGH, settings, tables_for, holder)
+    bench = _rounds(setups, config, benchmark, HIGH, settings, tables_for, holder)
     gains = [
         h["progress"] - lo["progress"]
         for lo, h in zip(low, high, strict=True)

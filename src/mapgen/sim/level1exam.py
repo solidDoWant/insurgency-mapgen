@@ -64,6 +64,7 @@ from mapgen.sim.elo import BENCHMARK_NAME, EloPool, MatchResult
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.jaxbatch import own_programs
 from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1cache import area_rounds, attacks_cache, cache_round, cache_sites, is_cache_stage, with_sites
@@ -83,7 +84,7 @@ from mapgen.sim.level1film import Film, film
 from mapgen.sim.level1learn import goals_of, score_of, sides_of
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
 from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
-from mapgen.sim.level1policy import IdleLevel1Policy, Level1Policy, ScriptedLevel1Policy
+from mapgen.sim.level1policy import Either, IdleLevel1Policy, Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 from mapgen.sim.sight import require_walls
@@ -192,6 +193,41 @@ def scripted_benchmark(env: Level1Env, task: Task) -> Level1Policy:
     """The frozen benchmark: the scripted policy moves to the goal's area, whatever the goal. It attacks a cache with
     its explosives (`mapgen.sim.cacheattack`)."""
     return ScriptedLevel1Policy(env, task.area, attacks_cache=attacks_cache(task))
+
+
+@dataclass(frozen=True)
+class InOneProgram:
+    """The factory of one of two policies as a program that holds both (`level1policy.Either`)."""
+
+    benchmark: PolicyFactory
+    policy: PolicyFactory
+    which: int  # 0: the benchmark plays, 1: the policy
+
+    @property
+    def player(self) -> PolicyFactory:
+        return (self.benchmark, self.policy)[self.which]
+
+    def __call__(self, env: Level1Env, task: Task) -> Level1Policy:
+        return Either((self.benchmark(env, task), self.policy(env, task)), self.which)
+
+
+class Players(NamedTuple):
+    policy: PolicyFactory
+    benchmark: PolicyFactory
+    holder: PolicyFactory  # the scripted player, against whom the policy plays in the cells that name no benchmark
+
+
+def in_one_program(policy: PolicyFactory, benchmark: PolicyFactory = scripted_benchmark) -> Players:
+    """The players of a cell, each as a program that holds the policy and the benchmark: so who plays, and in which
+    seat, compiles nothing again. Players that are in one program already stay it."""
+    benchmark = benchmark.player if isinstance(benchmark, InOneProgram) else benchmark
+    base, learned = (policy.benchmark, policy.policy) if isinstance(policy, InOneProgram) else (benchmark, policy)
+    first = learned if learned is base else InOneProgram(base, learned, 1)
+
+    def seated(player: PolicyFactory) -> PolicyFactory:
+        return first if player is learned else InOneProgram(player, learned, 0)
+
+    return Players(first, seated(benchmark), seated(scripted_benchmark))
 
 
 def wilson_lower(wins: float, games: int, z: float = WILSON_Z) -> float:
@@ -417,7 +453,8 @@ def _simulate(  # noqa: PLR0917
         episode=episode,
         explosive_tables=tables,
         play_seed=play_seed,
-        record_blast_damage=blasts is not None,
+        # Also where nobody counts it: the plays of the exam are one program.
+        record_blast_damage=config.live_grenades,
         **live_arguments(level0, sim_map),
     )
     give_orders(env, tasks, seed)
@@ -435,7 +472,7 @@ def _simulate(  # noqa: PLR0917
         entries += recorder.entries
     if concentrated is not None:
         entries += [("core", n) for n in ("health", "respawns")]
-    played = film(env, (own, enemy), entries, blasts=None if blasts is None else seat)
+    played = film(env, (own, enemy), entries, blasts=seat)
     if concentrated is not None:
         concentrated.add(played, env.batch.team, seat)
     if blasts is not None:
@@ -659,19 +696,20 @@ def stage_exam(
 ) -> dict[str, Any]:
     """The numbers that the pass rules of a stage's declaration read: `learner` against the scripted benchmark, and the
     benchmark against itself on the same setups. `skill` is the learner's skill setting; its opponent stays at mid."""
+    learner, scripted, _ = in_one_program(learner)
     cells = {
         who: play_cell(
             regions,
             config,
             policy,
-            scripted_benchmark,
+            scripted,
             skill=level,
             settings=config.settings,
             games=games,
             seed=seed,
             tables_for=tables_for,
         )
-        for who, policy, level in (("policy", learner, skill), ("scripted", scripted_benchmark, "mid"))
+        for who, policy, level in (("policy", learner, skill), ("scripted", scripted, "mid"))
     }
     return {"holdout": cells}
 
@@ -875,8 +913,12 @@ def _start_elo_worker(  # noqa: PLR0917
     tables: Sequence[ExplosiveTables | None],
     seed: int,
 ) -> None:
+    factories: dict[str, PolicyFactory] = {n: MadeFactory(m) for n, m in makers.items()}
+    if (benchmark := factories.get(BENCHMARK_NAME)) and (checkpoint := factories.get(CHECKPOINT_NAME)):
+        factories = {n: in_one_program(f, benchmark).policy for n, f in factories.items()}
+        factories[BENCHMARK_NAME] = in_one_program(checkpoint, benchmark).benchmark
     _WORKER.update(
-        regions=regions, config=config, settings=settings, factories={n: MadeFactory(m) for n, m in makers.items()},
+        regions=regions, config=config, settings=settings, factories=factories,
         tables=tables, seed=seed,
     )  # fmt: skip
 
@@ -1002,6 +1044,38 @@ def elo_ratings(
     return elo.ratings()
 
 
+def order_cells(
+    policy: PolicyFactory,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    *,
+    settings: GameSettings,
+    games: int,
+    seed: int,
+    benchmark: PolicyFactory,
+    tables_for: TablesFor,
+) -> dict[str, Any]:
+    """The cells of a stage with the contract switch on, by their report keys. No pass rule reads the last two."""
+    from mapgen.sim.level1pickup import repeated_pickups  # noqa: PLC0415 (it imports this module)
+    from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
+    from mapgen.sim.level1route import route_choice  # noqa: PLC0415 (it imports this module)
+    from mapgen.sim.level1utility import utility_orders  # noqa: PLC0415 (it imports this module)
+
+    # The goals of these cells are areas, in every stage.
+    config = area_rounds(config)
+    same: dict[str, Any] = {"settings": settings, "games": games, "seed": seed}
+    with own_programs():  # its teams have other sizes
+        progress = progress_under_fire(policy, regions, config, benchmark=benchmark, tables_for=tables_for, **same)
+    with own_programs():
+        route = route_choice(policy, config, **same)
+    return {
+        PROGRESS_KEY: progress,
+        ROUTE_KEY: route,
+        UTILITY_KEY: utility_orders(policy, regions, config, tables_for=tables_for, **same),
+        PICKUP_KEY: repeated_pickups(policy, regions, config, tables_for=tables_for, **same),
+    }
+
+
 def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
     """Each numeric pass rule and whether it holds, from the cells of `report`."""
     policy, warm, bench = (report["cells"][k] for k in ("policy", INITIAL_POLICY_NAME, "benchmark"))
@@ -1095,6 +1169,9 @@ def run(
     if reserved & earlier.keys():
         raise ExamError(f"earlier checkpoints cannot be named {sorted(reserved)}")
     config = config or Level1Config(stage=LEVEL1_1V1.stage, episode_seconds=DEFAULT_SECONDS)
+    warm_start = in_one_program(warm_start, benchmark).policy
+    earlier = {name: in_one_program(past, benchmark).policy for name, past in earlier.items()}
+    policy, benchmark, _ = in_one_program(policy, benchmark)
     if config.drawn_kits:
         config = replace(config, kit_budget=EXAM_BUDGET)
     swept, not_swept = sweep_plan(config)
@@ -1146,17 +1223,18 @@ def run(
             **earlier,
             CHECKPOINT_NAME: policy,
         }
-        ratings = elo_ratings(
-            pool,
-            regions,
-            config,
-            games=elo_games,
-            settings=centre,
-            seed=seed,
-            tables_for=tables_for,
-            workers=elo_workers,
-            makers=elo_makers,
-        )
+        with own_programs():  # only these games have one round
+            ratings = elo_ratings(
+                pool,
+                regions,
+                config,
+                games=elo_games,
+                settings=centre,
+                seed=seed,
+                tables_for=tables_for,
+                workers=elo_workers,
+                makers=elo_makers,
+            )
         balance = setup_balance(
             benchmark,
             regions,
@@ -1185,7 +1263,21 @@ def run(
         if is_cache_stage(config):
             from mapgen.sim.level1cacheexam import cache_attack  # noqa: PLC0415 (it imports this module)
 
-            cache = cache_attack(
+            with own_programs():
+                cache = cache_attack(
+                    policy,
+                    regions,
+                    config,
+                    settings=centre,
+                    games=episodes,
+                    seed=seed,
+                    benchmark=benchmark,
+                    tables_for=tables_for,
+                    level0=level0,
+                )
+        ordered: dict[str, Any] = {}
+        if config.contract:
+            ordered = order_cells(
                 policy,
                 regions,
                 config,
@@ -1194,36 +1286,6 @@ def run(
                 seed=seed,
                 benchmark=benchmark,
                 tables_for=tables_for,
-                level0=level0,
-            )
-        progress = route = utility = pickups = None
-        if config.contract:
-            # The goals of these cells are areas, in every stage.
-            areas = area_rounds(config)
-            from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
-
-            progress = progress_under_fire(
-                policy,
-                regions,
-                areas,
-                settings=centre,
-                games=episodes,
-                seed=seed,
-                benchmark=benchmark,
-                tables_for=tables_for,
-            )
-            from mapgen.sim.level1route import route_choice  # noqa: PLC0415 (it imports this module)
-
-            route = route_choice(policy, areas, settings=centre, games=episodes, seed=seed)
-            from mapgen.sim.level1utility import utility_orders  # noqa: PLC0415 (it imports this module)
-
-            utility = utility_orders(
-                policy, regions, areas, settings=centre, games=episodes, seed=seed, tables_for=tables_for
-            )
-            from mapgen.sim.level1pickup import repeated_pickups  # noqa: PLC0415 (it imports this module)
-
-            pickups = repeated_pickups(
-                policy, regions, areas, settings=centre, games=episodes, seed=seed, tables_for=tables_for
             )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error
@@ -1262,12 +1324,7 @@ def run(
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
         **({KITS_KEY: kits} if kits is not None else {}),
         **({CACHE_KEY: cache} if cache is not None else {}),
-        **({PROGRESS_KEY: progress} if progress is not None else {}),
-        **({ROUTE_KEY: route} if route is not None else {}),
-        # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1utility`).
-        **({UTILITY_KEY: utility} if utility is not None else {}),
-        # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1pickup`).
-        **({PICKUP_KEY: pickups} if pickups is not None else {}),
+        **ordered,
     }
     report["rules"] = pass_rules(report, budget_ms)
     report["passed"] = all(report["rules"].values())

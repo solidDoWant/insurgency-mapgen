@@ -107,6 +107,58 @@ class IdleLevel1Policy(CompiledPolicy):
         return _DecideIdle(self._urgency), {}, {}
 
 
+def _whole(action: Any, shapes: Any) -> Any:
+    """`action` with every field that one of `shapes` has. An ask that it leaves out is off."""
+    some = next((s for s in shapes if s is not None), None)
+    if some is None:
+        return None
+    if hasattr(some, "_fields"):
+        parts = ((getattr(action, n, None), [getattr(s, n, None) for s in shapes]) for n in some._fields)
+        return type(some)(*(_whole(value, own) for value, own in parts))
+    if action is None:
+        if some.dtype != jnp.bool_:
+            raise ValueError(f"one of the policies gives no value of a field with numbers ({some.dtype})")
+        return jnp.zeros(some.shape, jnp.bool_)
+    return jnp.asarray(action).astype(some.dtype)
+
+
+@dataclass(frozen=True)
+class _DecideEither:
+    """`Either` as the part of a program, over (which of them plays, the inputs of each)."""
+
+    decides: tuple[Any, ...]
+
+    def __call__(self, inputs: Any, state: tuple[Any, ...], obs: Observation, call: Any) -> tuple[Any, Any, Any]:
+        which, given = inputs
+        parts = list(zip(self.decides, given, state, strict=True))
+        shapes = [jax.eval_shape(decide, own, kept, obs, call)[0] for decide, own, kept in parts]
+
+        def branch(at: int) -> Callable[[], tuple[Any, Any]]:
+            def played() -> tuple[Any, Any]:
+                decide, own, kept = parts[at]
+                action, kept, _ = decide(own, kept, obs, call)
+                return _whole(action, shapes), (*state[:at], kept, *state[at + 1 :])
+
+            return played
+
+        return (*jax.lax.switch(which, [branch(at) for at in range(len(parts))]), {})
+
+
+class Either(CompiledPolicy):
+    """Several compiled policies, of which `which` plays: one program, whoever it is. Policies that are one program
+    already stay it."""
+
+    def __init__(self, policies: tuple[Any, ...], which: int) -> None:
+        self.policies, self.which = policies, which
+
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        parts = [policy.compiled(bots) for policy in self.policies]
+        decides, given, state = zip(*parts, strict=True)
+        if all(decide == decides[0] for decide in decides):
+            return parts[self.which]
+        return _DecideEither(decides), (np.int32(self.which), given), state
+
+
 def middle_area(env: Level1Env) -> int:
     """The id of the area whose center is nearest the mean of the area centers (the lowest id on a tie)."""
     areas = sorted(env.sim_map.areas, key=lambda a: a.id)
@@ -270,4 +322,4 @@ class ScriptedLevel1Policy(CompiledPolicy):
         return int(self._ids[int(np.argmin(gap))]) if np.isfinite(gap).any() else x
 
 
-__all__ = ["CompiledPolicy", "IdleLevel1Policy", "Level1Policy", "ScriptedLevel1Policy", "middle_area"]
+__all__ = ["CompiledPolicy", "Either", "IdleLevel1Policy", "Level1Policy", "ScriptedLevel1Policy", "middle_area"]

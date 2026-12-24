@@ -11,6 +11,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.cli import build_parser
+from mapgen.sim import jaxbatch
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_PARAMS
 from mapgen.sim.jaxbatch import (
@@ -211,3 +212,13 @@ def test_the_key_of_a_step_stays_one_object_until_a_shape_a_type_or_the_inputs_c
     assert hash(again) == hash(first)
     assert keys(("other",), ({"a": zeros, "b": np.zeros(2, np.int32)}, 1.0)) != first
     assert _StepKey("step", "finish")(inputs, ({"a": zeros, "b": np.zeros(2, np.int32)}, 1.0)) != first
+
+
+def test_a_part_of_a_run_forgets_its_own_programs_and_no_earlier_ones() -> None:
+    jaxbatch._keep_step("before", min)
+    with jaxbatch.own_programs():
+        assert jaxbatch._keep_step("inside", max) is max
+        assert jaxbatch._kept_step("before") is min
+    assert jaxbatch._kept_step("inside") is None
+    assert jaxbatch._kept_step("before") is min
+    del jaxbatch._steps["before"]

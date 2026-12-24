@@ -9,17 +9,18 @@ from typing import Any, NamedTuple
 import jax
 import numpy as np
 
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env, StepInfo
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env
 from mapgen.sim.level1loop import Keep, Played, play_whole
 
 
 class Film(NamedTuple):
     """A play, read to the host. `frames` (T+1 x R x ...) are the entries before the first decision and after each of
-    the T decisions, `ticks` (T+1) their ticks and `info` (T x R x ...) what each decision did to the reported team."""
+    the T decisions, `ticks` (T+1) their ticks and `taken` (T x R x A) the health that each agent lost
+    in each decision."""
 
     frames: dict[str, np.ndarray[Any, Any]]
     ticks: np.ndarray[Any, Any]
-    info: StepInfo
+    taken: np.ndarray[Any, Any] | None
     blasts: Any  # `level1blast.Did`, T x R, of a play that followed them
 
 
@@ -44,27 +45,26 @@ def film(
     policies: Sequence[Any],
     entries: Sequence[tuple[str | int, str]] = (),
     *,
-    report: int = LEARNER_TEAM,
-    blasts: int | None = None,
+    blasts: int = LEARNER_TEAM,
 ) -> Film:
     """Play `env` to its end, the learners' team by the first of `policies` and the other one by the second, and read
-    the log. `entries` is what it has to hold beside the common ones and who sees whom, and `blasts` the team whose
-    blasts are followed."""
+    the log. `entries` is what it has to hold beside the common ones and who sees whom. The blasts to and by the team
+    `blasts` are followed when the environment records their damage."""
     first = env.batch.tick
-    keep = Keep(tuple(dict.fromkeys((*_common(env), *entries))), True, blasts)
-    played = play_whole(env, dict(zip((LEARNER_TEAM, OPPONENT_TEAM), policies, strict=True)), report, keep=keep)
+    keep = Keep(tuple(dict.fromkeys((*_common(env), *entries))), True, env.records_blasts, taken=True)
+    played = play_whole(env, dict(zip((LEARNER_TEAM, OPPONENT_TEAM), policies, strict=True)), keep=keep, blasts=blasts)
     return _once_per_play(played, first, env.ticks_per_step)
 
 
 def _once_per_play(played: Played, first: int, step: int) -> Film:
-    frames, start, info, ran, last, blasts = jax.device_get(
-        (played.frames, played.start, played.info, played.played, played.tick, played.blasts)
+    frames, start, taken, ran, last, blasts = jax.device_get(
+        (played.frames, played.start, played.taken, played.played, played.tick, played.blasts)
     )
     count = int(ran.sum())
     return Film(
         {name: np.concatenate([start[name][None], x[:count]]) for name, x in frames.items()},
         np.minimum(first + step * np.arange(count + 1), int(last)),
-        jax.tree.map(lambda x: x[:count], info),
+        taken[:count],
         jax.tree.map(lambda x: x[:count], blasts),
     )
 

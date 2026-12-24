@@ -32,6 +32,7 @@ from mapgen.sim.level1exam import (
     PolicyFactory,
     Task,
     give_orders,
+    in_one_program,
     scripted_benchmark,
     skill_knobs,
 )
@@ -152,6 +153,7 @@ def play_case(
     seed: int,
     *,
     settings: GameSettings,
+    holder: PolicyFactory = scripted_benchmark,
 ) -> dict[str, float]:
     """The rounds of `policy` on `task` on a ledge of `height`: the share that took the drop, the share that
     walked round, and the mean health lost to the fall."""
@@ -167,7 +169,7 @@ def play_case(
     )
     tasks = (task, Task("hold", ASIDE, 0.0))
     give_orders(env, tasks, seed)
-    own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
+    own, enemy = policy(env, tasks[0]), holder(env, tasks[1])
     members = np.asarray(env.batch.team) == LEARNER_TEAM
     # The opponent starts where it holds, so its order crosses neither way and it never meets the learner.
     env.batch.place(
@@ -199,7 +201,7 @@ def route_choice(
     seed: int,
 ) -> dict[str, Any]:
     """The cell's report: the three cases and the three rules."""
-    policy = at_trained_size(policy, config)
+    policy, _, holder = (at_trained_size(p, config) for p in in_one_program(policy))
     config = _config(config, min(max(games, MIN_ROUNDS), MAX_ROUNDS))
     cases = {
         "safe_drop": (SAFE_HEIGHT, Task("move", GOAL, 0.5)),
@@ -207,7 +209,8 @@ def route_choice(
         "ordered_drop": (DAMAGING_HEIGHT, Task("take", GOAL, 0.5, (START, GOAL))),
     }
     played = {
-        name: play_case(config, policy, height, task, seed, settings=settings) for name, (height, task) in cases.items()
+        name: play_case(config, policy, height, task, seed, settings=settings, holder=holder)
+        for name, (height, task) in cases.items()
     }
     return {"cases": played, "rules": rules(played)}
 

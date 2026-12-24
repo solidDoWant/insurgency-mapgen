@@ -18,7 +18,7 @@ class BlastSteps:
 
     def __init__(self, env: Level1Env, team: int, *, calls: bool = True) -> None:
         self.env, self.calls = env, calls
-        self.rules, self.tables = level1blast.rules_of(env, team), level1blast.tables_of(env)
+        self.rules, self.tables = level1blast.rules_of(env), level1blast.tables_of(env, team)
         rounds, agents = np.shape(as_held(env.batch.state, "alive"))
         self.watch = level1blast.started(rounds, agents, env._grenade_hook()[1]["command_kind"].shape[1])
         self._did: list[Any] = []

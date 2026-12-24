@@ -91,7 +91,8 @@ def _synthetic_games(  # noqa: PLR0917
 ) -> Any:
     """Games that the stronger side wins 80% of the time, so the pass rules see a stronger policy."""
     rng = np.random.default_rng(seed)
-    edge = np.sign(learner.strength - other.strength)
+    ours, theirs = (getattr(factory, "player", factory).strength for factory in (learner, other))
+    edge = np.sign(ours - theirs)
     win = rng.random(config.rounds) < 0.5 + 0.3 * edge
     return win.astype(np.float64), win.astype(np.float64) * 2, (~win).astype(np.float64)
 

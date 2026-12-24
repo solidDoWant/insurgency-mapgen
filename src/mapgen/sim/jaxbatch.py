@@ -59,6 +59,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import functools
+import gc
 import itertools
 import math
 import threading
@@ -409,6 +410,22 @@ def keep_steps(count: int) -> None:
     with _cache_lock:
         _step_room[0] = max(1, count)
         _drop_old_steps()
+
+
+@contextlib.contextmanager
+def own_programs() -> Generator[None]:
+    """Forget the steps that were first kept inside as it ends, and free them: for a part of a long run whose programs
+    no later part plays. The steps from before stay."""
+    with _cache_lock:
+        before = set(_steps)
+    try:
+        yield
+    finally:
+        with _cache_lock:
+            for key in [key for key in _steps if key not in before]:
+                del _steps[key]
+        # A batch and its hooks hold each other, and the batch its steps.
+        gc.collect()
 
 
 def _drop_old_steps() -> None:

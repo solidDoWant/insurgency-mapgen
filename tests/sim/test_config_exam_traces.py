@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from mapgen.sim import level0exam, level1exam, level1trainer
+from mapgen.sim import level0exam, level1exam, level1loop, level1trainer
 from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.level2stage import LEVEL2
 from tests.sim.run_configs import STAGES1, level0_stages, level1_stage, level2_stage
@@ -21,7 +22,18 @@ def test_a_level0_exam_traces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         env.exam(env.start(None))
 
 
-def test_the_exam_of_the_last_level1_stage_traces(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_exam_of_the_last_level1_stage_traces_five_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The games of the cells, the Elo games of one round, the two seatings against one holder, and the ledge. The Elo
+    games and the cells do not need one for each pair of policies, nor for each seating. A program takes minutes to
+    compile."""
+    made: list[Any] = []
+    program = level1loop._Loop.program
+
+    def noted(self: Any, *args: Any) -> Any:
+        made.append(args)
+        return program(self, *args)
+
+    monkeypatch.setattr(level1loop._Loop, "program", noted)
     sim, small, one, tables_for = level1_stage(list(STAGES1)[-1], monkeypatch)
     with trace_only():
         net = level1trainer.default_net(small)
@@ -37,6 +49,7 @@ def test_the_exam_of_the_last_level1_stage_traces(monkeypatch: pytest.MonkeyPatc
             elo_games=1,
             tables_for=tables_for,
         )
+    assert len(made) == 5
 
 
 def test_the_exam_of_the_last_level2_stage_traces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

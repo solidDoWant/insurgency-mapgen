@@ -50,7 +50,6 @@ _NO_SLOT: Final = np.iinfo(np.int32).min
 class Rules(NamedTuple):
     """What is compiled in."""
 
-    team: int  # whose bots and whose throws are counted
     hearing: level1hearing.Rules
     charge_slot: int | None  # the command that plays the charges; None without charges
 
@@ -58,6 +57,7 @@ class Rules(NamedTuple):
 class Tables(NamedTuple):
     """The arrays that no tick changes."""
 
+    side: Any  # the team whose bots and whose throws are counted
     team: Any  # A
     habits: Any  # A x `HABITS`
     radius: Any  # of the blast of each kind
@@ -85,13 +85,15 @@ class Watch(NamedTuple):
     did: Did  # since the start of the decision
 
 
-def rules_of(env: Level1Env, team: int) -> Rules:
+def rules_of(env: Level1Env) -> Rules:
     hook = env._grenade_hook()[0]
-    return Rules(team, env._hearing_rules, hook.charge_slot if hook.features.c4 else None)
+    return Rules(env._hearing_rules, hook.charge_slot if hook.features.c4 else None)
 
 
-def tables_of(env: Level1Env) -> Tables:
+def tables_of(env: Level1Env, team: int) -> Tables:
+    """The tables to count for the bots and the throws of `team`."""
     return Tables(
+        jnp.asarray(team, jnp.int32),
         jnp.asarray(env.batch.team),
         jnp.asarray(env._habits, jnp.float32),
         jnp.asarray(env._grenade_hook()[0]._radius),
@@ -142,7 +144,7 @@ def decide(rules: Rules, t: Tables, watch: Watch, *, memory: Any, core: Any, own
     fresh = world["landed"] & (world["landed_tick"] != watch.landed_tick)
     first = jnp.where(fresh[:, None, :], _NEVER, watch.first)
     first = jnp.where(told & (first == _NEVER), tick, first)
-    mine = t.team[world["thrower"]] == rules.team
+    mine = t.team[world["thrower"]] == t.side
     counted = fresh & (blasting(jnp, world["kind"], t.radius) | (world["kind"] == C4)) & mine
     charge_first = watch.charge_first
     if rules.charge_slot is not None:
@@ -174,11 +176,11 @@ def after_tick(rules: Rules, t: Tables, watch: Watch, own: Mapping[str, Any]) ->
         owner = thrower[:, slot]
         first = jnp.take_along_axis(watch.charge_first, owner[:, None, None], axis=2)[..., 0]
         perceived = perceived.at[:, slot].set(first < watch.step_tick)
-        counted = counted.at[:, slot].set(t.team[owner] == rules.team)
+        counted = counted.at[:, slot].set(t.team[owner] == t.side)
     others = thrower[:, :, None] != jnp.arange(t.team.shape[0])
     # A bot is never told of its own grenade in time: what it does to itself is unperceived.
     perceived = perceived & others
-    ours = t.team == rules.team
+    ours = t.team == t.side
     friendly = (t.team[thrower][:, :, None] == t.team) & others & counted[:, :, None]
 
     def of(which: Any) -> Any:

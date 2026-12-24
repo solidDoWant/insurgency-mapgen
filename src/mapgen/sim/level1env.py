@@ -1878,6 +1878,8 @@ class Level1Env:
             # them. Level 0's hook stays the first one.
             hooks.append(JaxKits(self.kits))
         self._explosives: JaxExplosives | None = None
+        # The explosives keep what the exam's blast tally counts.
+        self.records_blasts = False
         # Only a round with a weapon cache or with a supply place has it.
         self._resupply: JaxResupply | None = None
         if throws and explosive_tables is not None:
@@ -1900,6 +1902,7 @@ class Level1Env:
                         else kit_table.holders(self.kits, name, opponents)
                     )
                 ]
+            self.records_blasts = record_blast_damage and config.live_grenades
             self._explosives = JaxExplosives(
                 explosive_tables,
                 [

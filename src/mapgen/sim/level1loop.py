@@ -94,12 +94,14 @@ class Carry(NamedTuple):
 
 class Keep(NamedTuple):
     """The entries of the state that a play keeps after each decision (`Played.frames`): each is where it is ("core",
-    "memory" or the place of a hook) and its name. With `sight` also who sees whom (`JaxBatch.pair_sight`), and with
-    `blasts` what the blasts of each decision did to and by that team (`level1blast.Did`)."""
+    "memory" or the place of a hook) and its name. With `sight` also who sees whom (`JaxBatch.pair_sight`), with
+    `blasts` what the blasts of each decision did to and by one team (`level1blast.Did`), and with `taken` the health
+    that each agent lost in it."""
 
     entries: tuple[tuple[str | int, str], ...] = ()
     sight: bool = False
-    blasts: int | None = None
+    blasts: bool = False
+    taken: bool = False
 
 
 class Played(NamedTuple):
@@ -116,6 +118,7 @@ class Played(NamedTuple):
     end: dict[str, Any]
     played: Any
     blasts: Any = None
+    taken: Any = None  # R x A
 
 
 class Finish(NamedTuple):
@@ -139,10 +142,10 @@ class _Loop:
     the batch's programs (`JaxBatch._kept_fn`)."""
 
     def __init__(
-        self, env: Level1Env, fixed: dict[int, level1observe.Fixed], decides: dict[int, Any], blasts: int | None
+        self, env: Level1Env, fixed: dict[int, level1observe.Fixed], decides: dict[int, Any], blasts: bool
     ) -> None:
         self.env, self.fixed, self.decides = env, fixed, decides
-        self.blast = None if blasts is None else level1blast.rules_of(env, blasts)
+        self.blast = level1blast.rules_of(env) if blasts else None
         hooks = env.batch.hooks
         self.sight = hooks.index(env._memory)
         self.gun = hooks.index(env._engagement) if env.config.combat else None
@@ -570,7 +573,8 @@ class _Loop:
 
             _, c, died = jax.lax.while_loop(going, play, (jnp.int32(0), c, jnp.zeros(c.deaths.shape, bool)))
             c, info = self.end(t, start, c, died, orders, report)
-            return c, (row, info, self._frame(keep, c), None if c.blast is None else c.blast.did)
+            taken = _taken(start, c, died) if keep.taken else None
+            return c, (row, info, self._frame(keep, c), None if c.blast is None else c.blast.did, taken)
 
         def loop(t: Tables, keys: Any, inputs: dict[int, Any], given: Any, first: Carry) -> Any:
             shapes = jax.eval_shape(decide, t, keys, inputs, first)[1]
@@ -581,15 +585,22 @@ class _Loop:
                 c, out = jax.lax.cond(over, lambda c: (c, still), lambda c: decide(t, keys, inputs, c), c)
                 return c, (*out, ~over)
 
-            c, (rows, info, frames, blasts, played) = jax.lax.scan(turn, first, None, length=decisions)
+            c, (rows, info, frames, blasts, taken, played) = jax.lax.scan(turn, first, None, length=decisions)
             start, end = self._frame(keep, first), self._frame(keep, c)
-            return c, rule(given, Played(c.tick, c.deaths, rows, info, frames, start, end, played, blasts))
+            return c, rule(given, Played(c.tick, c.deaths, rows, info, frames, start, end, played, blasts, taken))
 
         return loop
 
     def _order(self, report: int) -> list[int]:
         """The learning side sees first, as in `level1trainer.play_recorded`."""
         return sorted(self.fixed, key=lambda team: team != report)
+
+
+def _taken(start: Carry, c: Carry, died: Any) -> Any:
+    """R x A: the health that each agent lost in a decision, as `StepInfo.taken` has it for one team."""
+    health = start.core["health"]
+    drop = jnp.maximum(health - c.core["health"], 0.0)
+    return jnp.where(died, health, drop).astype(jnp.float32)
 
 
 def _resolved(orders: Any, opponents: Any, slots: Any, known: Any) -> Any:
@@ -639,9 +650,11 @@ def play_whole(
     *,
     keep: Keep | None = None,
     finish: Finish | None = None,
+    blasts: int = LEARNER_TEAM,
 ) -> Any:
     """Play `env` to its end in one call. `policies` holds the compiled policy of each team; the orders of the play
-    are given before it (`Level1Env.set_order`). `report` is the learning side. Gives what `finish` makes of the play,
+    are given before it (`Level1Env.set_order`). `report` is the learning side, and `blasts` the team whose blasts are
+    followed (`Keep.blasts`). Gives what `finish` makes of the play,
     without one the `Played`. The state at the end is in `env`, without the number of the tick (`Played.tick`)."""
     batch, config = env.batch, env.config
     if env._outer is not None:
@@ -674,7 +687,7 @@ def play_whole(
         jnp.asarray(np.asarray(batch.geometry.ids), jnp.int32),
         env._hearing_tables() if config.live_grenades else None,
         None if env._miss_dark is None else jnp.asarray(env._miss_dark),
-        None if keep.blasts is None else level1blast.tables_of(env),
+        level1blast.tables_of(env, blasts) if keep.blasts else None,
     )
     first = Carry(
         jnp.asarray(batch.tick, jnp.int32),
@@ -685,9 +698,9 @@ def play_whole(
         jnp.asarray(as_held(batch.state, "respawns") if env._before is None else env._before),
         {team: state for team, (_, _, state) in parts.items()},
         jnp.asarray(0, jnp.int32),
-        None
-        if keep.blasts is None
-        else level1blast.started(*env.death_counts.shape, env._grenade_hook()[1]["command_kind"].shape[1]),
+        level1blast.started(*env.death_counts.shape, env._grenade_hook()[1]["command_kind"].shape[1])
+        if keep.blasts
+        else None,
     )
     decisions = math.ceil((batch.limit_ticks + 1 - batch.tick) / env.ticks_per_step)
     decides = {team: decide for team, (decide, _, _) in parts.items()}

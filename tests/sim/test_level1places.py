@@ -7,15 +7,16 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
-from mapgen.sim.level1exam import PolicyFactory, Task, scripted_benchmark
+from mapgen.sim.level1exam import PolicyFactory, Task, in_one_program, scripted_benchmark
 from mapgen.sim.level1learned import ENEMY_ROWS, MATE_ROWS, network_input
 from mapgen.sim.level1places import at_trained_size, filled_places
-from mapgen.sim.level1policy import Level1Policy
+from mapgen.sim.level1policy import Either, Level1Policy
 from mapgen.sim.level1progress import play_round_set, progress_under_fire
 from mapgen.sim.level1route import GOAL, SAFE_HEIGHT, play_case, route_choice
 from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
@@ -129,6 +130,42 @@ def _network(config: Level1Config = CONFIG) -> PolicyFactory:
     return policy_factory(initial_params([_sim()], config, net, 1, None, _tables_for), net)
 
 
+def _by_name(action: Any) -> dict[str, Any]:
+    leaves = jax.tree_util.tree_flatten_with_path(jax.device_get(action))[0]
+    return {jax.tree_util.keystr(path): value for path, value in leaves}
+
+
+def test_a_program_of_two_policies_decides_as_the_one_that_plays() -> None:
+    env = Level1Env(_sim(), CONFIG, 3, explosive_tables=_tables())
+    task, network = Task("take", env.sim_map.areas[0].id, 1.0), _network()
+    obs = env.observation(LEARNER_TEAM)
+    policy, benchmark, holder = in_one_program(network)
+    assert benchmark == holder
+    for both, alone in ((benchmark(env, task), scripted_benchmark(env, task)), (policy(env, task), network(env, task))):
+        for _ in range(2):  # the first decision of a network is the scripted one
+            got, want = (_by_name(player(obs)) for player in (both, alone))
+            for name, value in want.items():
+                np.testing.assert_array_equal(got[name], value, err_msg=name)
+            assert not any(value.any() for name, value in got.items() if name not in want)
+    assert _decide(policy(env, task)) == _decide(benchmark(env, task))
+    assert in_one_program(policy, benchmark) == (policy, benchmark, holder)
+    assert in_one_program(scripted_benchmark) == (scripted_benchmark,) * 3
+
+
+def _decide(policy: Any) -> Any:
+    return policy.compiled(2)[0]
+
+
+def test_two_policies_of_one_program_stay_it_and_full_teams_get_no_row() -> None:
+    env = Level1Env(_sim(), CONFIG, 3, explosive_tables=_tables())
+    task = Task("take", env.sim_map.areas[0].id, 1.0)
+    script = scripted_benchmark(env, task)
+    larger = replace(CONFIG, learners=3)
+    assert _decide(Either((script, scripted_benchmark(env, task)), 1)) == _decide(script)
+    assert _decide(at_trained_size(scripted_benchmark, CONFIG)(env, task)) == _decide(script)
+    assert _decide(at_trained_size(scripted_benchmark, larger)(env, task)) != _decide(script)
+
+
 def test_a_network_of_larger_teams_plays_the_progress_part() -> None:
     report = progress_under_fire(
         _network(), [_sim()], CONFIG, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
@@ -164,4 +201,5 @@ def test_a_network_with_player_slots_gets_no_added_row_and_plays_the_progress_pa
         counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
     )
     assert report["urgency"]["1"]["rounds"] == 4
-    assert rows == {(2, 1)}
+    # Its own places, and those of the holder, whose program also holds the network.
+    assert rows == {(2, 1), (1, 2)}

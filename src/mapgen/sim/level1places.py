@@ -50,11 +50,13 @@ class _DecideFilled:
 
 
 class _Filled(CompiledPolicy):
-    def __init__(self, policy: Any, team: int, enemies: int) -> None:
-        self.policy, self.team, self.enemies = policy, team, enemies
+    def __init__(self, policy: Any, players: int, team: int, enemies: int) -> None:
+        self.policy, self.players, self.team, self.enemies = policy, players, team, enemies
 
     def compiled(self, bots: int) -> tuple[Any, Any, Any]:
         decide, inputs, state = self.policy.compiled(bots)
+        if bots >= self.team and self.players - bots >= self.enemies:  # nothing to fill up: the same program
+            return decide, inputs, state
         return _DecideFilled(decide, self.team, self.enemies), inputs, state
 
 
@@ -68,7 +70,7 @@ def at_trained_size(policy: PolicyFactory, config: Level1Config) -> PolicyFactor
         return policy
     team, enemies = config.team_sizes()
 
-    return lambda env, task: _Filled(policy(env, task), team, enemies)
+    return lambda env, task: _Filled(policy(env, task), len(env.batch.team), team, enemies)
 
 
 __all__ = ["at_trained_size", "filled_places"]
