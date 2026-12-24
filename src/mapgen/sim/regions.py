@@ -52,6 +52,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.hashing import file_sha256
 from mapgen.model.mapscript import read_map_script
 from mapgen.sim import foliage, setuptiming
+from mapgen.sim.borderledges import without_border_ledges
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import (
@@ -1016,6 +1017,12 @@ def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tu
     return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
 
 
+def _without_ledges(
+    swept: Mapping[str, SimMap], loaded: Mapping[str, tuple[SimMap, CollisionMesh]], cache: Path
+) -> dict[str, SimMap]:
+    return {name: without_border_ledges(sim, loaded[name][1], cache) for name, sim in swept.items()}
+
+
 def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
     """The region sources of the corpus maps in `names`: the simulator map and the collision mesh with the
     collision models of the static props from the corpus's `models/` folder."""
@@ -1025,7 +1032,7 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
             sim, mesh = _corpus_source(corpus, name)
         loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
     with setuptiming.timed("hull_links"):
-        swept = with_hull_links_many(loaded, sim_cache_dir())
+        swept = _without_ledges(with_hull_links_many(loaded, sim_cache_dir()), loaded, sim_cache_dir())
     bsps = {name: _map_file(corpus / name, name, ".bsp") for name in loaded}
     facing = {name: with_points(swept[name], points_of_bsp(bsp), blocks_of_bsp(bsp)) for name, bsp in bsps.items()}
     return {name: RegionSource(facing[name], loaded[name][1]) for name in sorted(loaded)}
@@ -1467,7 +1474,7 @@ def load_exported_sources(
     if plants:
         foliage.attach_exported({name: mesh for name, (_, mesh) in loaded.items()}, folder)
     with setuptiming.timed("hull_links"):
-        swept = with_hull_links_many(loaded, folder, files=files, load=_read_exported)
+        swept = _without_ledges(with_hull_links_many(loaded, folder, files=files, load=_read_exported), loaded, folder)
     return {
         name: RegionSource(with_exported_points(swept[name], folder, name), loaded[name][1]) for name in sorted(loaded)
     }
@@ -1482,7 +1489,7 @@ def with_checked_links(
     the stage to add. The links of the climbs are checked too, so a map shares its stored links with its regions."""
     climbs = ClimbFeatures(ladders=True, surfaces=True)
     climbed = {name: (apply_climbs(sim, climbs), mesh) for name, (sim, mesh) in maps.items()}
-    swept = with_hull_links_many(climbed, cache, files=files, load=_read_exported)
+    swept = _without_ledges(with_hull_links_many(climbed, cache, files=files, load=_read_exported), climbed, cache)
     return {name: replace(maps[name][0], blocked_links=swept[name].blocked_links) for name in sorted(maps)}
 
 

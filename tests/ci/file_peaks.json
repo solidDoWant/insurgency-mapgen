@@ -22,6 +22,7 @@
   "tests/sim/test_blast_hit_record.py": 700,
   "tests/sim/test_blast_suppression.py": 666,
   "tests/sim/test_bolt_pump.py": 378,
+  "tests/sim/test_borderledges.py": 400,
   "tests/sim/test_bot_team_times.py": 681,
   "tests/sim/test_botpath.py": 442,
   "tests/sim/test_boxwalk.py": 1880,
