@@ -2514,7 +2514,7 @@ rows:
   - id: kit.supply_points
     rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
     source: theater
-    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. The points of a round stay fixed. In the game kills with assists, captures and regroups can earn more, but only up to `mp_supply_token_max` (30 by default) for all that a player ever got, the first points included (`CPlayerInventory::OnNewGame` and `AwardTokenSupply`, static read). Our servers begin with 120 (`mp_supply_token_base`), so nobody earns any there. A server that begins with less than the maximum would play otherwise. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
     engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: kit_supply_points
