@@ -61,17 +61,20 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Final, cast
 
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import sprinklers, startup
 from mapgen.sim.cacheattack import CACHE_KINDS
+from mapgen.sim.constants import TICK
 from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.jaxbatch import IGNORED_GOALS
 from mapgen.sim.jaxstock import SettingsChoice
 from mapgen.sim.kit_draw import EXAM_BUDGETS
+from mapgen.sim.level2commanders import SECOND_TICKS, Either, Look, prepare_whole
 from mapgen.sim.level2deaths import DeathLog
 from mapgen.sim.level2env import (
     KNOB_NAMES,
@@ -86,6 +89,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, SETTING_SWITCHES, GameSettings
+from mapgen.sim.sidebyside import Playing, play_alone, play_wholes_side_by_side
 from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
@@ -218,37 +222,55 @@ def _episode(config: Level2Config, tier: str, skill: str, settings: GameSettings
     return Episode(f"{skill}_attackers", _skills(skill, config, seed), settings, tier_knobs(tier, config.knob_ranges))
 
 
-class _CacheKits:
-    """How long the attackers played a stage with a cache while no living bot of theirs wore a kit with an explosive
-    that destroys one. The kit counts, not what is left of it: a resupply fills it."""
+@dataclass(frozen=True)
+class _Seen:
+    """What the exam wants to know of the attackers at the end of each second (`level2commanders.Look`).
 
-    def __init__(self, env: Level2Env) -> None:
-        self.env, self.seconds, self.without = env, 0, 0
-        on = [i in CACHE_KINDS and kind in env.explosives.kinds() for i, kind in enumerate(ALL_KINDS)]
-        self.kinds = np.flatnonzero(on)
+    ``cache`` and ``armed``: whether the round plays a stage with a cache, and whether a living attacker wears a kit
+    with an explosive that destroys one. The kit counts, not what is left of it: a resupply fills it. ``sent``: the last
+    tick of the second in which each attacker sent a sighting that was not lost, -1 for none."""
 
-    def look(self) -> None:
-        env, state = self.env, self.env.batch.state
-        if env.kits is None:
-            return
-        stage = np.clip(np.asarray(state["stage"]), 0, len(env._is_cache) - 1)
-        plays = env._is_cache[stage] & ~np.asarray(state["round_over"])
-        p = slice(None, env.config.attackers)
-        carried = (
-            np.asarray(state["kit_explosives"])[:, p]
-            if env.config.choose_kits  # a chosen kit is no row of the table
-            else env.kits.explosives[np.asarray(state["kit_row"])[:, p]]
-        )
-        worn = carried[..., self.kinds].sum(-1) > 0
-        has = (worn & np.asarray(state["alive"])[:, p]).any(1)
-        self.seconds += int(plays.sum())
-        self.without += int((plays & ~has).sum())
+    team: int
+    attackers: int
+    chosen: bool | None  # whether the bots' kits are chosen ones; None with fixed kits, which are not counted
+    sightings: bool
 
-    def result(self) -> dict[str, float]:
-        """The two counts; nothing with fixed kits."""
-        if self.env.kits is None:
-            return {}
-        return {"cache_seconds": float(self.seconds), "cache_seconds_without_explosive": float(self.without)}
+    def __call__(
+        self, given: Mapping[str, Any], own: Mapping[str, Any], core: Mapping[str, Any], began: Any
+    ) -> dict[str, Any]:
+        out = {}
+        if self.chosen is not None:
+            stage = jnp.clip(core["stage"], 0, given["is_cache"].shape[0] - 1)
+            mine = slice(None, self.attackers)
+            # A chosen kit is no row of the table.
+            carried = core["kit_explosives"][mine] if self.chosen else given["explosives"][core["kit_row"][mine]]
+            worn = (carried * given["kinds"]).sum(-1) > 0
+            out["cache"] = given["is_cache"][stage] & ~core["round_over"]
+            out["armed"] = (worn & core["alive"][mine]).any()
+        if self.sightings:
+            ring = own[f"report.{self.team}.event_tick"]
+            ticks = began + 1 + jnp.arange(SECOND_TICKS)
+            there = ring[ticks % ring.shape[0]] == ticks[:, None]
+            out["sent"] = jnp.where(there, ticks[:, None], -1).max(axis=0).astype(jnp.int32)
+        return out
+
+
+def _look(env: Level2Env, *, sightings: bool = False) -> Look:
+    on = [i in CACHE_KINDS and kind in env.explosives.kinds() for i, kind in enumerate(ALL_KINDS)]
+    given: dict[str, Any] = {"is_cache": env._is_cache, "kinds": np.asarray(on, np.int32)}
+    chosen = None if env.kits is None else env.config.choose_kits
+    if env.kits is not None and not chosen:
+        given["explosives"] = np.asarray(env.kits.explosives)
+    return Look(_Seen(env.attack_team, env.config.attackers, chosen, sightings), given)
+
+
+def _cache_seconds(looks: Mapping[str, Any]) -> dict[str, float]:
+    """How long the attackers played a stage with a cache, and how long of it while none of them had an explosive that
+    destroys one; nothing with fixed kits."""
+    if "cache" not in looks:
+        return {}
+    plays, armed = np.asarray(looks["cache"]), np.asarray(looks["armed"])
+    return {"cache_seconds": float(plays.sum()), "cache_seconds_without_explosive": float((plays & ~armed).sum())}
 
 
 def _scripted_defenders(env: Level2Env) -> CommanderPolicy:
@@ -325,26 +347,40 @@ def play_cell(
 ) -> dict[str, Any]:
     """One cell on one map: the objective success and the win rate over the rounds, and what each round gave
     (`ROUNDS_KEY`). With `deaths`, the cell's own deaths, sighting events and objective times go into that log."""
+    return play_alone(playing_cell(sim_map, config, commander, cell, seed, deaths=deaths))
+
+
+def playing_cell(
+    sim_map: SimMap,
+    config: Level2Config,
+    commander: CommanderPolicy,
+    cell: tuple[str, str, GameSettings],
+    seed: int,
+    *,
+    deaths: DeathLog | None = None,
+) -> Playing[dict[str, Any]]:
+    """`play_cell` as a play that can go side by side with those of other cells."""
     tier, skill, settings = cell
     require_walls(sim_map)
     # Over learned lower levels the defenders play those too, led by the scripted defenders' commander.
     led = config.learned_below and not config.stock_defenders
     config = replace(config, opponent_commanded=led)
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
-    limit = math.inf if config.time_limit is None else config.time_limit
-    defenders = _scripted_defenders(env) if led else None
-    taken, lost = np.zeros(config.rounds), np.zeros(config.rounds)
-    cache = _CacheKits(env)
-    rounds = deaths.start_cell(config.rounds) if deaths is not None else []
-    while not env.done and env.time < limit - 1e-6:
-        before = np.asarray(env.batch.state["stages_done"]).copy()
-        env.step(commander, defenders)
-        cache.look()
-        credit = env.member_credit()
-        if deaths is not None:
-            deaths.observe(env, rounds, credit.lost, before)
-        taken += np.asarray(credit.kills[:, : config.attackers], np.float64).sum(axis=1)
-        lost += np.asarray(credit.lost[:, : config.attackers], np.float64).sum(axis=1)
+    first = env.batch.tick
+    look = _look(env, sightings=True)  # also where no log takes them: the cells are one program
+    whole = prepare_whole(env, commander, _scripted_defenders(env) if led else None, look=look)
+    played = yield whole
+    whole.read_back()
+    seconds = int(np.asarray(played.seconds).max())
+    own = {n: np.asarray(played.brought[n])[:, :seconds] for n in ("member_kills", "member_lost", "objectives")}
+    kills, died = (own[n][..., : config.attackers] for n in ("member_kills", "member_lost"))
+    taken, lost = (np.asarray(x, np.float64).sum(axis=(1, 2)) for x in (kills, died))
+    if deaths is not None:
+        ends = np.minimum(first + SECOND_TICKS * np.arange(1, seconds + 1), env.batch.tick) * TICK
+        sent = np.asarray(played.looks["sent"])[:, :seconds]
+        delay = env.episode.knobs.report_delay
+        deaths.add_play(deaths.start_cell(config.rounds), ends.tolist(), delay, died, own["objectives"], sent)
+    cache = _cache_seconds(played.looks)
     # Expected 0: the defenders of an exam choose places that they can walk to.
     ignored = float(env.ignored_goals["defend"])
     lives = np.stack([taken, lost], axis=1)
@@ -358,7 +394,7 @@ def play_cell(
             "measure": ratio,
             ROUNDS_KEY: lives.tolist(),
             IGNORED_GOALS: ignored,
-            **cache.result(),
+            **cache,
         }
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     success = float(np.mean(done / env._objectives))
@@ -369,7 +405,7 @@ def play_cell(
         "measure": success,
         ROUNDS_KEY: np.stack([done / env._objectives, np.ones_like(done)], axis=1).tolist(),
         IGNORED_GOALS: ignored,
-        **cache.result(),
+        **cache,
     }
 
 
@@ -384,7 +420,24 @@ def _start_worker(context: dict[str, Any]) -> None:
     _WORKER.update(context, built={})
 
 
-def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
+def in_one_program(benchmark: Any, policy: Any, who: str) -> CommanderPolicy:
+    """The one of them that `who` names, as a program that holds both (`Either`), so that the cells of the policy and of
+    the benchmark compile it once. The benchmark chooses no kit."""
+    orders = tuple(getattr(commander, "orders", commander) for commander in (benchmark, policy))
+    if policy is benchmark or not all(hasattr(commander, "compiled") for commander in orders):
+        return cast("CommanderPolicy", policy if who == "policy" else benchmark)
+    both = Either(orders, ("benchmark", "policy").index(who))
+    if orders[1] is policy:
+        return both
+    return cast("CommanderPolicy", replace(policy, orders=both, choosing=who == "policy"))
+
+
+def _commander(who: str, sim_name: str) -> CommanderPolicy:
+    """The policy or the benchmark on a map, in one program."""
+    return in_one_program(_built("benchmark", sim_name, True), _built("policy", sim_name, False), who)
+
+
+def _built(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
     sim = _WORKER["maps"][sim_name]
     if not cache:
         return _WORKER["builders"][who](sim)
@@ -394,27 +447,48 @@ def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
     return built[who, sim_name]
 
 
-def _play_cell_job(who: str, cell: str, sim_name: str, repeat: int = 0) -> tuple[dict[str, Any], DeathLog | None]:
+def _cell_of(who: str, cell: str, sim_name: str, repeat: int) -> tuple[Any, ...]:
+    """The arguments of `play_cell`, and the log of its deaths."""
     w = _WORKER
     # The log reads the cells of the pass rules only.
     own = DeathLog() if w["deaths"] and who == "policy" and not cell.startswith((KITS_PREFIX, DRAWN_PREFIX)) else None
-    commander = _commander(who, sim_name, who == "benchmark")
-    config = cell_config(w["config"], cell)
-    seed = w["seed"] + repeat * REPEAT_STEP
-    return play_cell(w["maps"][sim_name], config, commander, w["cells"][cell], seed, deaths=own), own
+    commander, config = _commander(who, sim_name), cell_config(w["config"], cell)
+    return (w["maps"][sim_name], config, commander, w["cells"][cell], w["seed"] + repeat * REPEAT_STEP), own
+
+
+def _play_cell_job(who: str, cell: str, sim_name: str, repeat: int = 0) -> tuple[dict[str, Any], DeathLog | None]:
+    given, own = _cell_of(who, cell, sim_name, repeat)
+    return play_cell(*given, deaths=own), own
+
+
+def _playing_cell_job(
+    who: str, cell: str, sim_name: str, repeat: int = 0
+) -> Playing[tuple[dict[str, Any], DeathLog | None]]:
+    given, own = _cell_of(who, cell, sim_name, repeat)
+    result = yield from playing_cell(*given, deaths=own)
+    return result, own
+
+
+def _defend_cell_of(who: str, cell: str, sim_name: str, repeat: int) -> tuple[Any, ...]:
+    w = _WORKER
+    sim = w["maps"][sim_name]
+    config, attackers = cell_config(w["config"], cell), w["builders"]["attackers"](sim)
+    return sim, config, _commander(who, sim_name), attackers, w["cells"][cell], w["seed"] + repeat * REPEAT_STEP
 
 
 def _play_defend_job(who: str, cell: str, sim_name: str, repeat: int = 0) -> dict[str, Any]:
-    w = _WORKER
-    attackers = w["builders"]["attackers"](w["maps"][sim_name])
-    return play_defend_cell(
-        w["maps"][sim_name],
-        cell_config(w["config"], cell),
-        _commander(who, sim_name, False),
-        attackers,
-        w["cells"][cell],
-        w["seed"] + repeat * REPEAT_STEP,
-    )
+    return play_defend_cell(*_defend_cell_of(who, cell, sim_name, repeat))
+
+
+def _playing_defend_job(who: str, cell: str, sim_name: str, repeat: int = 0) -> Playing[dict[str, Any]]:
+    return (yield from playing_defend_cell(*_defend_cell_of(who, cell, sim_name, repeat)))
+
+
+# The form of each job that plays side by side with others.
+_SIDE_BY_SIDE: Final[dict[Callable[..., Any], Callable[..., Playing[Any]]]] = {
+    _play_cell_job: _playing_cell_job,
+    _play_defend_job: _playing_defend_job,
+}
 
 
 class _Jobs:
@@ -423,10 +497,11 @@ class _Jobs:
     `context` is what the jobs read from `_WORKER`. With `workers` of 2 or more one pool serves every batch of
     the exam, so the processes start (and warm up) once. The workers are pinned to the CPU: a worker that
     imported JAX on a GPU host would take GPU memory and compete with this process. The order of the results never
-    depends on which job finishes first. A progress line goes to stderr every 30 seconds."""
+    depends on which job finishes first. Without workers, up to `group` cells of a map play in one loop on the device
+    of this process (`mapgen.sim.sidebyside`). A progress line goes to stderr every 30 seconds."""
 
-    def __init__(self, context: dict[str, Any], workers: int) -> None:
-        self._context, self._workers = context, workers
+    def __init__(self, context: dict[str, Any], workers: int, group: int = 1) -> None:
+        self._context, self._workers, self._group = context, workers, group
         self._stack = contextlib.ExitStack()
         self._executor: ProcessPoolExecutor | None = None
 
@@ -459,6 +534,17 @@ class _Jobs:
         """The result of `job(*args)` for each of `arguments`, in that order."""
         ticker = startup.Ticker(what)
         results: list[Any] = []
+        if self._executor is None and self._group > 1:
+            results = [None] * len(arguments)
+            # A job is (who, cell, map, repeat): cells of one map can share a loop.
+            order = sorted(range(len(arguments)), key=lambda i: arguments[i][2])
+            for at in range(0, len(order), self._group):
+                ticker(at, len(order))
+                members = order[at : at + self._group]
+                plays = [_SIDE_BY_SIDE[job](*arguments[i]) for i in members]
+                for i, result in zip(members, play_wholes_side_by_side(plays, self._group), strict=True):
+                    results[i] = result
+            return results
         if self._executor is None:
             for i, args in enumerate(arguments):
                 ticker(i, len(arguments))
@@ -659,6 +745,7 @@ def run(
     reference: ScriptedReference | None = None,
     workers: int = 1,
     rule_rounds: int | None = None,
+    group: int = 1,
 ) -> dict[str, Any]:
     """Sit `policy` on every cell of the hold-out `maps` and compare it with the benchmark commander.
 
@@ -692,7 +779,7 @@ def run(
 
     context = _exam_context(maps, config, seed, {"policy": build, "benchmark": benchmark}, cells(config), deaths=True)
     key = context_digest(sorted(maps), rounds, rule_rounds, seconds, seed, config) if default_benchmark else None
-    with _Jobs(context, workers) as jobs:
+    with _Jobs(context, workers, group) as jobs:
 
         def play_benchmark() -> dict[str, Any]:
             return _results("benchmark", jobs, maps, config, rule_rounds)
@@ -798,13 +885,25 @@ def play_defend_cell(  # noqa: PLR0917
 ) -> dict[str, Any]:
     """One cell on one map: the share of the objectives the scripted attackers take against `defenders` (`measure`),
     and the share of each round (`ROUNDS_KEY`)."""
+    return play_alone(playing_defend_cell(sim_map, config, defenders, attackers, cell, seed))
+
+
+def playing_defend_cell(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level2Config,
+    defenders: CommanderPolicy,
+    attackers: CommanderPolicy,
+    cell: tuple[str, str, GameSettings],
+    seed: int,
+) -> Playing[dict[str, Any]]:
+    """`play_defend_cell` as a play that can go side by side with those of other cells."""
     tier, skill, settings = cell
     config = replace(config, learner="defend", opponent_commanded=True)
     require_walls(sim_map)
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
-    limit = math.inf if config.time_limit is None else config.time_limit
-    while not env.done and env.time < limit - 1e-6:
-        env.step(defenders, attackers)
+    whole = prepare_whole(env, defenders, attackers)
+    yield whole
+    whole.read_back()
     if env._objectives == 0:
         raise ExamError(f"stage {config.stage.name!r} has no objective on map {sim_map.map_name!r} to score")
     done = np.asarray(env.batch.state["stages_done"], np.float64) / env._objectives
@@ -824,6 +923,7 @@ def run_defend(
     config: Level2Config | None = None,
     workers: int = 1,
     rule_rounds: int | None = None,
+    group: int = 1,
 ) -> dict[str, Any]:
     """The defend exam: the objectives the scripted attackers take per round against the policy's defenders
     and against the scripted defenders, on the cross cells of the hold-out maps. Lower is better. `rule_rounds` as in
@@ -844,7 +944,7 @@ def run_defend(
         cross,
         deaths=False,
     )
-    with _Jobs(context, workers) as jobs:
+    with _Jobs(context, workers, group) as jobs:
         asked = [
             (who, name, m, k)
             for name in cross

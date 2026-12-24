@@ -86,7 +86,6 @@ from mapgen.sim.level2policy import (
     Inputs,
     Masks,
     Net,
-    advantages,
     decode_orders,
     features,
     greedy,
@@ -102,7 +101,7 @@ from mapgen.sim.map import MOVEMENT_CLASSES, SimMap
 from mapgen.sim.mapshare import MapGroup
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
-from mapgen.sim.sidebyside import Playing, play_alone, play_side_by_side, play_wholes_side_by_side
+from mapgen.sim.sidebyside import Playing, play_alone, play_wholes_side_by_side
 from mapgen.sim.sight import require_walls
 from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
 from mapgen.sim.soundreport import SOUND_SLOTS
@@ -154,28 +153,6 @@ class _State:
     opt_state: Any
     step: int
     hall: tuple[Any, ...] = ()
-
-
-@dataclass
-class _Rollout:
-    """The decisions of one environment: T x R x P arrays (R x P for the per-round ones are stacked in time)."""
-
-    tokens: Any
-    context: Any
-    enemies: Any
-    sounds: Any
-    alive: Any
-    masks: dict[str, Any]  # `Masks` by field
-    actions: Any
-    logp: Any
-    value: Any
-    stage: Any
-    reward: Any  # T x R x P, the team-spirit blend
-    seconds: Any  # T
-    final: Any  # R x P: the value after the last decision
-    outcomes: dict[str, float]
-    # Kit choices: none, a learned lower level takes no chosen kit.
-    kits: dict[str, Any] | None = None
 
 
 @jax.jit
@@ -378,7 +355,7 @@ def kit_net_of(net: Net) -> level2kits.KitNet:
 class _DecideNet:
     """A network commander as the part of a program (`mapgen.sim.level2commanders`), over (parameters, map tables, the
     key of its draws, whether it draws: else it is greedy). `rounds_drawn` is the number of rounds of the environment:
-    the draws of one round are its row of what `sample` draws for all of them."""
+    the draws of one round are its row of what `sample` draws for all of them. 0: it never draws, like in an exam."""
 
     net: Net
     limit: float
@@ -393,12 +370,14 @@ class _DecideNet:
         logits, value = self.net.apply(params, x, obs.alive, masks)
         key = jax.random.fold_in(jax.random.wrap_key_data(base), call)
         keys = jax.random.split(key, len(logits))
-        drawn = []
-        for k, head in zip(keys, logits, strict=True):
-            noise = jax.random.gumbel(k, (self.rounds_drawn, *head.shape[1:]), head.dtype)
-            drawn.append(jnp.argmax(noise[rounds] + head, axis=-1))
-        # Greedy and drawn are one program.
-        actions = jnp.where(draws, jnp.stack(drawn, axis=-1), greedy(logits))
+        actions = greedy(logits)
+        if self.rounds_drawn:
+            drawn = []
+            for k, head in zip(keys, logits, strict=True):
+                noise = jax.random.gumbel(k, (self.rounds_drawn, *head.shape[1:]), head.dtype)
+                drawn.append(jnp.argmax(noise[rounds] + head, axis=-1))
+            # Greedy and drawn are one program.
+            actions = jnp.where(draws, jnp.stack(drawn, axis=-1), actions)
         orders = decode_orders(actions, tables, obs)
         row = {
             **x._asdict(),
@@ -464,34 +443,6 @@ class _ExamCommanders:
         return scripted_commander(sim, tables=tables)
 
 
-class _Recorder:
-    """A commander that remembers what it saw and chose, for the update."""
-
-    def __init__(  # noqa: PLR0917
-        self,
-        net: Net,
-        params: Any,
-        tables: AttackTables,
-        limit: float,
-        key: Any,
-        explore: bool,
-    ) -> None:
-        self.args = (net, params, tables, limit)
-        self.key, self.explore = key, explore
-        self.calls: list[tuple[Any, ...]] = []
-        self.stages: list[Any] = []
-        self.alive: list[Any] = []
-
-    def __call__(self, obs: CommanderObs) -> Orders:
-        key = jax.random.fold_in(self.key, len(self.calls))
-        orders: Orders
-        orders, actions, logp, value, inputs, masks = _decide_jit(*self.args, obs, key, self.explore)
-        self.calls.append((*inputs, *masks, actions, logp, value))
-        self.stages.append(obs.stage)
-        self.alive.append(obs.alive)
-        return orders
-
-
 # The random stream of the kit head beside those of the commander's calls, which count from 0.
 _KIT_STREAM: Final = 2**31 - 1
 
@@ -511,8 +462,8 @@ _WORKER: Level2Environment | None = None
 def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
     """A rollout worker holds its own copy of the stage."""
     global _WORKER  # noqa: PLW0603 - one stage per worker process
-    # The workers run on the CPU, whatever the host has: the parent keeps the GPU for the update, and the envs
-    # copy the game state to the host every tick. Set before this process starts a backend.
+    # The workers run on the CPU, whatever the host has: the parent keeps the GPU. Set before this process starts a
+    # backend.
     jax.config.update("jax_platforms", "cpu")
     _WORKER = Level2Environment(config, run_dir, index)
 
@@ -712,72 +663,6 @@ def _spirit(stage: int, fraction: float) -> float:
     return float(SPIRIT_START + (1.0 - SPIRIT_START) * (stage + min(max(fraction, 0.0), 1.0)) / 2.0)
 
 
-def _play(  # noqa: PLR0917
-    env: Level2Env,
-    recorder: _Recorder,
-    opponent: Any,
-    spirit: float,
-    limit: float,
-    lam: float = 0.95,
-) -> Playing[_Rollout]:
-    """One rollout of the learner's side of `env` against `opponent` (a commander policy of the other side)."""
-    side = env.config.learner
-    team: list[np.ndarray[Any, Any]] = []
-    seconds: list[float] = []
-    each_second: list[np.ndarray[Any, Any]] = []
-    began = env.time
-    while not env.done and env.time < limit - 1e-6:
-        calls = len(recorder.calls)
-        start = env.time  # when a decision of this second is made
-        yield from env.playing(recorder, opponent)
-        credit = env.spirit_credit(spirit, side)
-        each_second.append(credit)
-        if len(recorder.calls) > calls:
-            if seconds:
-                seconds[-1] = start - began
-            team.append(np.zeros((env.config.rounds, len(env._players(side)))))
-            seconds.append(0.0)
-            began = start
-        if team:
-            team[-1] += credit
-    if seconds:
-        seconds[-1] = max(env.time - began, 1.0)
-    count = len(recorder.calls)
-    players = len(env._players(side))
-    final = np.zeros((env.config.rounds, players))
-    if not env.done and count:
-        # The cut is not the end of the round: the last state is valued by the network.
-        final = np.asarray(_decide_jit(*recorder.args, env.observation(side), recorder.key, False)[3])
-    done = np.asarray(env.batch.state["stages_done"], np.float64)
-    objectives = max(env._objectives, 1)
-    won = float(np.mean(done >= objectives)) if env._objectives else 0.0
-    if not count:
-        # A saved round that was over before the learner's first decision: it has outcomes and no rows.
-        outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won}
-        empty: list[Any] = [np.zeros(0)] * 13
-        return _Rollout(*empty, outcomes)
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(len(recorder.calls[0]))]
-    tokens, context, enemies, sounds, *masks, actions, logp, value = stack
-    blend = np.stack(team)
-    return _Rollout(
-        tokens,
-        context,
-        enemies,
-        sounds,
-        np.stack([np.asarray(a) for a in recorder.alive]),
-        dict(zip(Masks._fields, masks, strict=True)),
-        actions,
-        logp,
-        value,
-        np.stack([np.asarray(s) for s in recorder.stages]),
-        blend,
-        np.asarray(seconds[:count], np.float64),
-        final,
-        {"return": float(blend.sum(axis=0).mean()), "objectives": float(done.mean()), "win_rate": won},
-        None,
-    )
-
-
 class LoadedMaps:
     """The maps of a run, each list of names loaded once, for all of its stages. The compiled programs belong to the
     objects of a map (`Level0Hook.trace_key`), so a stage that loaded its own copy would compile every one again."""
@@ -890,16 +775,11 @@ class Level2Environment:
         head = level2kits.initial(self.kit_net, self._shop.items, key, kit_stats=self.env.kit_stats)
         return {**params, "params": {**params["params"], level2kits.KIT_HEAD: head}}
 
-    @property
-    def _whole(self) -> bool:
-        """Whether a rollout is one call to the device: over the scripted skills."""
-        return self.env.lower is None
-
     # -- the StageEnvironment protocol
 
     def start(self, checkpoint: bytes | None) -> _State:
         play = hostparts.LEVEL2 if self.env.choose_kits else hostparts.LEVEL2_SCRIPTED
-        play = play if self._whole else hostparts.LEVEL2_LEARNED
+        play = hostparts.LEVEL2_LEARNED if self.env.learned_below else play
         print(*hostparts.host_lines(play), sep="\n", flush=True)
         params = self._init()
         if checkpoint is not None:
@@ -1037,35 +917,22 @@ class Level2Environment:
         env = Level2Env(sim, config, seed)
         limit = float(self.env.time_limit or 0.0)
         if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
-            scripted = scripted_of(side, env.sim_map, env.tables)
-            foe = None if alone else scripted_of(other, env.sim_map, env.tables)
             began = min(start_time(seed, limit), limit) - 1e-6
-            if self._whole:
-                seconds = math.ceil((began - env.time) / (SECOND_TICKS * TICK))
-                if seconds > 0:
-                    whole = prepare_whole(
-                        env,
-                        self._either(env, side, state.params, 0),
-                        None if foe is None else self._either(env, other, state.params, 0),
-                        count=seconds * SECOND_TICKS,
-                    )
-                    yield whole
-                    whole.read_back()
-            while not self._whole and env.time < began and not env.done:
-                yield from env.playing(scripted, foe)
+            seconds = math.ceil((began - env.time) / (SECOND_TICKS * TICK))
+            if seconds > 0:
+                whole = prepare_whole(
+                    env,
+                    self._either(env, side, state.params, 0),
+                    None if alone else self._either(env, other, state.params, 0),
+                    count=seconds * SECOND_TICKS,
+                )
+                yield whole
+                whole.read_back()
         if alone:
             return env, None
-        if self._whole:
-            if kind == "hall":
-                params = state.hall[self._pick(state, step, i)]
-                return env, self._either(env, other, params, 1)
-            return env, self._either(env, other, state.params, int(kind == "model"))
-        if kind == "model":
-            return env, commander_of(self.net, state.params, env.tables, limit, env.shop)
         if kind == "hall":
-            pick = self._pick(state, step, i)
-            return env, commander_of(self.net, state.hall[pick], env.tables, limit, env.shop)
-        return env, scripted_of(other, env.sim_map, env.tables)
+            return env, self._either(env, other, state.hall[self._pick(state, step, i)], 1)
+        return env, self._either(env, other, state.params, int(kind == "model"))
 
     def _rollout(
         self, state: _State, step: int, i: int, spirit: float
@@ -1075,42 +942,15 @@ class Level2Environment:
         c = self.config
         train, _ = self.maps()
         names = sorted(train)
-        limit = float(self.env.time_limit or 0.0)
         key = jax.random.fold_in(self.base, step)
         sim = train[names[(step * c.rollout_episodes + i) % len(names)]]
         side: Side = SIDES[i % 2]
         seed = c.seed * 100_003 + step * 997 + i
         env, opponent = yield from self._episode(sim, side, seed, state, step, i)
-        if self._whole:
-            learner = self._either(env, side, state.params, 1, jax.random.fold_in(key, i))
-            found = yield from _play_whole_rollout(env, learner, opponent, spirit, c.gae_lambda)
-            found[1]["side"] = float(side == "defend")
-            return found
-        recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True)
-        roll = yield from _play(env, recorder, opponent, spirit, limit, c.gae_lambda)
-        roll.outcomes["side"] = float(side == "defend")
-        if not len(roll.seconds):
-            return None, roll.outcomes
-        discount = DISCOUNT_PER_SECOND ** np.repeat(roll.seconds[:, None], self.env.rounds, axis=1)
-        adv, target = advantages(roll.reward, roll.value, roll.final, discount, c.gae_lambda)
-        t, r = roll.alive.shape[:2]
-        rows = t * r
-        rows_of = {
-            "tokens": roll.tokens.reshape(rows, *roll.tokens.shape[2:]),
-            "context": roll.context.reshape(rows, -1),
-            "enemies": roll.enemies.reshape(rows, *roll.enemies.shape[2:]),
-            "sounds": roll.sounds.reshape(rows, *roll.sounds.shape[2:]),
-            "alive": roll.alive.reshape(rows, -1),
-            **{f"mask_{name}": x.reshape(rows, *x.shape[2:]) for name, x in roll.masks.items()},
-            "actions": roll.actions.reshape(rows, roll.actions.shape[2], -1),
-            "logp": roll.logp.reshape(rows, -1),
-            "value": roll.value.reshape(rows, -1),
-            "advantage": adv.reshape(rows, -1),
-            "target": target.reshape(rows, -1),
-        }
-        # Plain arrays, so a worker can send them to the parent.
-        out: dict[str, Any] = {k: np.asarray(v) for k, v in rows_of.items()}
-        return out if roll.kits is None else {**out, "kits": roll.kits}, roll.outcomes
+        learner = self._either(env, side, state.params, 1, jax.random.fold_in(key, i))
+        found = yield from _play_whole_rollout(env, learner, opponent, spirit, c.gae_lambda)
+        found[1]["side"] = float(side == "defend")
+        return found
 
     def close(self) -> None:
         """Stop the rollout workers, if any started."""
@@ -1138,14 +978,7 @@ class Level2Environment:
 
         if min(self.config.rollout_workers, count) <= 1:
             plays = [self._rollout(state, step, i, spirit) for i in range(count)]
-            if self._whole:
-                return play_wholes_side_by_side(plays, self.config.level2_group_size, progress)
-            if self.config.level2_group_size > 1:
-                return play_side_by_side(plays, self.config.level2_group_size, progress)
-            for playing in plays:
-                out.append(play_alone(playing))
-                progress(len(out))
-            return out
+            return play_wholes_side_by_side(plays, self.config.level2_group_size, progress)
         if self._pool is None:
             # Not forked: a process forked after JAX has run can hang in its thread pool.
             self._pool = multiprocessing.get_context("spawn").Pool(
@@ -1256,11 +1089,19 @@ class Level2Environment:
         """The environment of an exam: the training one, with `defenders` defenders in every round."""
         return replace(self.env, defenders=defenders, defender_range=None)
 
+    def _exam_places(self) -> tuple[int, int]:
+        """Where the cells of an exam play, as (worker processes, cells in one loop): on a GPU in this process,
+        `level2_group_size` in one loop, as the training plays do. A host without one spreads them over its
+        processors."""
+        if jax.default_backend() == "cpu":
+            return startup.auto_workers(), 1
+        return 1, self.config.level2_group_size
+
     def _defend_exam(self, params: Any, hold: dict[str, SimMap]) -> dict[str, Any]:
         """The policy's defenders against the scripted attackers, next to the scripted defenders."""
         c = self.config
         limit = float(c.level2_exam_seconds)
-
+        workers, group = self._exam_places()
         host = jax.device_get(params)
 
         def play(defenders: int) -> dict[str, Any]:
@@ -1274,7 +1115,8 @@ class Level2Environment:
                 seconds=c.level2_exam_seconds,
                 seed=c.exam_seed,
                 config=self._exam_config(defenders),
-                workers=startup.auto_workers(),
+                workers=workers,
+                group=group,
                 rule_rounds=c.level2_exam_rule_rounds,
             )
 
@@ -1287,6 +1129,7 @@ class Level2Environment:
         c = self.config
         p99 = self._inference_ms(state.params, hold[sorted(hold)[0]])
         limit = float(self.env.time_limit or 0.0)
+        workers, group = self._exam_places()
         learned = _ExamCommanders("learned", self.env, self.net, jax.device_get(state.params), limit)
 
         def play(defenders: int) -> dict[str, Any]:
@@ -1301,7 +1144,8 @@ class Level2Environment:
                 seed=c.exam_seed,
                 config=self._exam_config(defenders),
                 reference=self._scripted,
-                workers=startup.auto_workers(),
+                workers=workers,
+                group=group,
                 rule_rounds=c.level2_exam_rule_rounds,
             )
 

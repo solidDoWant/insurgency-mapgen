@@ -11,6 +11,7 @@ policy trains elsewhere; this reads given weights.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Final
 
 import jax
@@ -406,6 +407,19 @@ class LearnedLevel1Policy:
     def __call__(self, obs: Observation) -> Action:
         action: Action = _act(self.net, self.params, obs)
         return action
+
+    def compiled(self, bots: int) -> tuple[_Greedy, Any, Any]:
+        """The policy inside a play in one call (`mapgen.sim.level1loop`)."""
+        return _Greedy(self.net), self.params, ()
+
+
+@dataclass(frozen=True)
+class _Greedy:
+    net: AreaNet
+
+    def __call__(self, inputs: Any, state: Any, obs: Observation, call: Any) -> tuple[Action, Any, Any]:
+        # The network's input is not fused with what made the observation, so it is the same in every program.
+        return _act_eagerly(self.net, inputs, jax.lax.optimization_barrier(obs)), state, ()
 
 
 def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:

@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any
-
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim import level2stage
 from mapgen.sim.constants import TICK
@@ -43,40 +39,3 @@ def test_the_rows_of_a_play_in_one_call_are_discounted_by_the_time_between_decis
     middle = 1.0 + D ** (2 * SECOND) * last
     first = 1.0 + D ** (2 * SECOND) * middle
     np.testing.assert_allclose(np.asarray(target)[0, [0, 2, 4], 0], [first, middle, last], rtol=1e-6)
-
-
-class _Env:
-    """What `_play` reads of an environment: two bots, one round, five seconds of play."""
-
-    def __init__(self) -> None:
-        self.time = 0.0
-        self.config = SimpleNamespace(learner="attack", rounds=1)
-        self.batch = SimpleNamespace(state={"stages_done": np.zeros(1)})
-        self._objectives = 1
-
-    @property
-    def done(self) -> bool:
-        return self.time >= 5.0
-
-    def playing(self, recorder: Any, opponent: Any) -> Any:
-        if self.time in (0.0, 2.0, 4.0):
-            row = [np.zeros((1, 2)) for _ in range(10)]
-            recorder.calls.append(row)
-            recorder.alive.append(np.ones((1, 2), bool))
-            recorder.stages.append(np.zeros(1))
-        self.time += 1.0
-        yield from ()
-
-    def spirit_credit(self, spirit: float, side: str) -> np.ndarray[Any, Any]:
-        return np.zeros((1, 2))
-
-    def _players(self, side: str) -> np.ndarray[Any, Any]:
-        return np.arange(2)
-
-
-def test_the_rows_of_a_play_through_the_host_hold_the_time_between_decisions() -> None:
-    recorder = SimpleNamespace(calls=[], alive=[], stages=[])
-    playing = level2stage._play(_Env(), recorder, None, 0.0, 60.0)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(StopIteration) as end:
-        next(playing)
-    np.testing.assert_array_equal(end.value.value.seconds, [2.0, 2.0, 1.0])

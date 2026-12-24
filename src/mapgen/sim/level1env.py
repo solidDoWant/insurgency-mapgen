@@ -70,6 +70,7 @@ from mapgen.sim import (
     level1senses,
     level1sight,
     level1watch,
+    level2held,
     stepperception,
     theater_values,
     thrown,
@@ -2576,6 +2577,8 @@ class Level1Env:
 
     def _held_now(self, team: int) -> level1held.HeldRows:
         """The orders `team`'s bots hold."""
+        if f"held.{team}.kind" in self.remembers:  # a level above gives them (`level2held`)
+            return level2held.held_in(self.remembers, team)
         log = self._order_log.get(team)
         if log:
             return log[-1][1]
@@ -2585,6 +2588,8 @@ class Level1Env:
     def _told_orders(self, team: int) -> level1held.HeldRows | None:
         """The orders `team`'s bots hold as their teammates know them: the newest order given at least `SHARE_DELAY`
         ago; None before the first such order."""
+        if f"told.{team}.kind" in self.remembers:
+            return level2held.told_in(self.remembers, team)
         log = self._order_log.get(team, [])
         told = [k for k, (given, _) in enumerate(log) if given + SHARE_DELAY <= self.time + 1e-6]
         if not told:

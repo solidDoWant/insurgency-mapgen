@@ -22,6 +22,7 @@ from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level1heads import head_masks
 from mapgen.sim.level1pin import Level0Spec
 from mapgen.sim.level2env import GOAL_TAKE, Level2Env, Orders, no_orders, scripted_commander
+from mapgen.sim.level2held import ORDER_FIELDS
 from mapgen.sim.level2load import load_lower
 from mapgen.sim.level2lower import LowerLevelError
 from mapgen.sim.level2pin import LowerLevels
@@ -250,19 +251,10 @@ def test_a_learned_level_1_has_the_kinds_and_the_reaches_of_the_stages_throws(le
         assert not some[..., others].any()
     # Level 2 names a throw by its number, and level 1 holds an order of the same kind.
     kinds = np.asarray([[C4, FIRE, INCENDIARY]] * CONFIG.rounds)
-    nowhere = np.full(kinds.shape, -1)
-    orders = level2lower.goal_orders(
-        kind=np.zeros(kinds.shape, np.int32),
-        area=nowhere,
-        urgency=np.zeros(kinds.shape),
-        routes=nowhere[..., None],
-        watch=np.zeros((*kinds.shape, 3)),
-        has_watch=np.zeros(kinds.shape, bool),
-        throw=kinds + 1,
-        throw_area=np.full(kinds.shape, CACHE),
-        known=set(ids),
-    )
-    level.set_order(orders, env.attack_team)
+    own, team = env.batch.hook_state[env._memory], env.attack_team
+    own[f"state.{team}.{ORDER_FIELDS.index('utility')}"] = (kinds + 1).astype(np.int32)
+    own[f"state.{team}.{ORDER_FIELDS.index('utility_area')}"] = np.full(kinds.shape, CACHE, np.int32)
+    env._start_due_orders(level, env._sides["attack"])
     np.testing.assert_array_equal(np.asarray(level.remembers[f"utility.{env.attack_team}.kind"]), kinds)
 
 

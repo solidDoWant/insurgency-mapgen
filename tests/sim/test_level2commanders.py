@@ -14,26 +14,42 @@ import pytest
 from mapgen.sim import level2env, level2stage
 from mapgen.sim.level2commanders import PlayLog, Whole, play_whole, prepare_whole
 from mapgen.sim.level2memory import MEMBER_SCORES, ROUND_SCORES
+from mapgen.sim.level2pin import LowerLevels
 from mapgen.sim.map import SimObjective
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.sidebyside import play_alone
+from tests.sim.lower_levels import level0_checkpoint, level1_checkpoint
+from tests.sim.rollout_by_steps import rollout_by_steps
+from tests.sim.support import load_world
+from tests.sim.test_level0hook import _fixture_field
+from tests.sim.test_level2lowerrun import _named
 from tests.sim.test_level2stage import _config
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ROUNDS = 2
 
 
-def _env(sim: Any, seed: int = 3, latency: float = 1.25, replan: float = 2.5) -> Any:
+def _without_c4(stage: Any) -> Any:
+    """The stages of level 1 have every throw but C4, so a learned level 1 plays no stage of level 2 with it."""
+    return replace(stage, features=replace(stage.features, explosives=replace(stage.features.explosives, c4=False)))
+
+
+def _env(
+    sim: Any, seed: int = 3, latency: float = 1.25, replan: float = 2.5, lower: Any = None, *, led: bool = True
+) -> Any:
+    stage = level2env.LEVEL2_STAGES[-1]
     config = level2env.Level2Config(
-        stage=level2env.LEVEL2_STAGES[-1],
+        stage=stage if lower is None else _without_c4(stage),
         attackers=6,
         defenders=4,
         rounds=ROUNDS,
-        opponent_commanded=True,
+        opponent_commanded=led,
+        stock_defenders=not led,
         time_limit=12.0,
+        lower=lower,
         knob_ranges={**level2env.KNOB_RANGES, "latency": (latency, latency), "replan_interval": (replan, replan)},
     )
-    env = level2env.Level2Env(sim, config, seed)
+    env = level2env.Level2Env(sim, config, seed, hull_field=None if lower is None else _fixture_field())
     attack = level2env.scripted_commander(env.sim_map, tables=env.tables)
     return env, attack, level2stage.scripted_defend_commander(env.sim_map)
 
@@ -105,6 +121,39 @@ def test_a_play_in_one_call_is_the_play_by_seconds(cache: bool, latency: float) 
     assert not differ, {name: int((old[name] != new[name]).sum()) for name in differ}
 
 
+def _learned(root: Path) -> LowerLevels:
+    level0 = level0_checkpoint(root)
+    return LowerLevels(level1=level1_checkpoint(root, level0=level0, player_slots=8), level0=level0)
+
+
+@pytest.mark.parametrize("led", [True, False], ids=["both sides led", "against stock bots"])
+def test_a_play_over_learned_levels_in_one_call_is_the_play_by_seconds(tmp_path: Path, led: bool) -> None:
+    lower = _learned(tmp_path)
+    old: dict[str, np.ndarray[Any, Any]] = {}
+    ends, seconds = [], 0
+    for whole in (False, True):
+        env, attack, defend = _env(_with_cache(load_world(BSP)), lower=lower, led=led)
+        assert env.level1 is not None
+        defend = defend if led else None
+        if whole:
+            log = play_whole(env, attack, defend)
+            assert np.asarray(log.seconds).tolist() == [seconds] * ROUNDS
+        else:
+            while not env.done:
+                env.step(attack, defend)
+                seconds += 1
+        found = _states(env) | {f"level1.{name}": np.asarray(v) for name, v in env.level1.remembers.items()}
+        ends.append((env.batch.tick, env._decisions, env.outcomes()))
+        old = old or found
+    assert ends[0] == ends[1]
+    assert sorted(old) == sorted(found)
+    differ = {n: int((old[n] != found[n]).sum()) for n in old if old[n].tobytes() != found[n].tobytes()}
+    print("DIFFER", differ)
+    # The bots had orders, and both sides walked.
+    assert (found[f"level1.held.{env.attack_team}.kind"] >= 0).any()
+    assert not differ
+
+
 def _bytes(log: PlayLog) -> dict[str, tuple[Any, bytes]]:
     leaves = jax.tree_util.tree_flatten_with_path(log)[0]
     return {jax.tree_util.keystr(path): (np.shape(leaf), np.asarray(leaf).tobytes()) for path, leaf in leaves}
@@ -138,20 +187,25 @@ def test_plays_in_one_loop_are_the_plays_alone() -> None:
 ROUNDED = {"advantage": 1e-5, "target": 1e-5, "logp": 1e-4, "value": 1e-5}
 
 
+@pytest.mark.parametrize("over", ["scripted", "learned"])
 @pytest.mark.parametrize("mid_round", [False, True], ids=["from the start", "from the middle"])
 def test_a_rollout_in_one_call_gives_the_rows_of_the_rollout_through_the_host(
-    mid_round: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    mid_round: bool, over: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(level2stage, "MID_SHARE", 1.0 if mid_round else 0.0)
-    config = _config(tmp_path, level2={"choose_kits": False}).model_copy(update={"level2_seconds": 12.0})
+    level2: dict[str, Any] = {"choose_kits": False}
+    if over == "learned":
+        lower = _learned(tmp_path)
+        level2 |= {"level0": _named(lower.level0), "level1": _named(lower.level1)}
+        *earlier, last = level2stage.LEVEL2_STAGES
+        monkeypatch.setattr(level2stage, "LEVEL2_STAGES", (*earlier, _without_c4(last)))
+    config = _config(tmp_path, level2=level2).model_copy(update={"level2_seconds": 12.0})
     stage = level2stage.Level2Environment(config, tmp_path / "run", len(level2stage.LEVEL2) - 1)
     state = stage.start(None)
     differ: dict[str, float] = {}
     for episode in range(2):  # the learner attacks in the first and defends in the second
         new, outcomes = play_alone(stage._rollout(state, 0, episode, 0.4))
-        with monkeypatch.context() as patch:
-            patch.setattr(level2stage.Level2Environment, "_whole", False)
-            old, expected = play_alone(stage._rollout(state, 0, episode, 0.4))
+        old, expected = rollout_by_steps(stage, state, 0, episode, 0.4)
         assert new is not None
         assert old is not None
         assert sorted(new) == sorted(old)
@@ -213,13 +267,10 @@ def test_a_round_that_is_over_first_cuts_no_row_of_the_other(tmp_path: Path, mon
         batch.state["round_over"] = np.array([True, False])
         return env
 
-    play, prepare = level2stage._play, level2stage.prepare_whole
-    monkeypatch.setattr(level2stage, "_play", lambda env, *a, **k: play(ended(env), *a, **k))
+    prepare = level2stage.prepare_whole
     monkeypatch.setattr(level2stage, "prepare_whole", lambda env, *a, **k: prepare(ended(env), *a, **k))
     new, _ = play_alone(stage._rollout(state, 0, 0, 0.4))
-    with monkeypatch.context() as patch:
-        patch.setattr(level2stage.Level2Environment, "_whole", False)
-        old, _ = play_alone(stage._rollout(state, 0, 0, 0.4))
+    old, _ = rollout_by_steps(stage, state, 0, 0, 0.4, first=ended)
     assert new is not None
     assert old is not None
     print("ROWS new", len(new["logp"]), "old", len(old["logp"]))

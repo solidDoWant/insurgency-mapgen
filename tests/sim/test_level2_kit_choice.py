@@ -355,13 +355,10 @@ def test_a_good_kit_beats_a_bad_one_where_the_team_must_destroy_a_cache() -> Non
         alive = np.array(env.batch.state["alive"])
         alive[:, PLAYERS:] = False
         env.batch.state["alive"] = alive
-        look = level2exam._CacheKits(env)
-        commander = _commander(env, *kit)
-        while not env.done and env.time < 60.0:
-            env.step(commander)
-            look.look()
+        played = play_whole(env, _commander(env, *kit), count=60 * SECOND_TICKS, look=level2exam._look(env))
+        cache = level2exam._cache_seconds(played.looks)
         taken[kit] = float(np.mean(np.asarray(env.batch.state["stages_done"])))
-        without[kit] = look.result()["cache_seconds_without_explosive"] / look.result()["cache_seconds"]
+        without[kit] = cache["cache_seconds_without_explosive"] / cache["cache_seconds"]
     assert taken == {(gun, launcher): 1.0, (gun,): 0.0}
     assert without == {(gun, launcher): 0.0, (gun,): 1.0}
 

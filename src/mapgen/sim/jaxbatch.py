@@ -2492,6 +2492,15 @@ class JaxBatch:
         """The memory that has sides choose kits ahead of ticks (`mapgen.sim.level2memory`), or None."""
         return next((h for h in self.hooks[self._playing :] if getattr(h, "choosing", False)), None)
 
+    def with_kits(self, chooser: Any, core: State, owns: list[State], tick: Any) -> tuple[State, list[State]]:
+        """The states of all rounds after the sides chose kits ahead of `tick`. One call of a policy sees every round,
+        so the choice is ahead of the rounds of the tick."""
+        asks, some, owns = chooser.kit_due(self, core, owns, tick)
+        chosen: tuple[State, list[State]] = jax.lax.cond(
+            some, lambda x: chooser.kit_choose(self, *x, asks, tick), lambda x: x, (core, owns)
+        )
+        return chosen
+
     def _play_fn(self) -> Callable[..., Any]:
         """The loop of `play` over (round keys, (tick, core state, hook states), who saw whom, number of ticks): the
         last tick, the states after it and who saw whom in it."""
@@ -2504,11 +2513,7 @@ class JaxBatch:
                 tick = c[0] + 1
                 states = c[1], c[2]
                 if chooser is not None:
-                    # One call of a policy sees every round, so the choice of kits is ahead of the rounds of the tick.
-                    asks, some, own = chooser.kit_due(self, c[1], c[2], tick)
-                    states = jax.lax.cond(
-                        some, lambda x: chooser.kit_choose(self, *x, asks, tick), lambda x: x, (c[1], own)
-                    )
+                    states = self.with_kits(chooser, *states, tick)
                 s, own, seen = jax.vmap(one, in_axes=(0, 0, 0, None, None))(*states, keys, tick, tick)
                 return tick, s, own, seen["sight"]
 

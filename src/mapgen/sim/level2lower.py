@@ -6,7 +6,7 @@ worker needs only the names. The rounds stay level 2's own: its bots, guns, rule
 (`level1env.OuterRounds`). Only who decides for a commanded bot changes:
 
 - With a learned level 1, each decision step the network reads what its own environment lets a bot know
-  (`Level1Env.observation`) and gives its goals and heads. Level 2's orders reach it as `GoalOrder`s.
+  (`Level1Env.observation`) and gives its goals and heads. Level 2's orders reach it by `mapgen.sim.level2held`.
 - With a learned level 0, that network turns, moves and fires the bot (`Level0Hook`), under a learned or the scripted
   level 1.
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 import numpy as np
 from flax.errors import FlaxError
@@ -26,13 +26,14 @@ from mapgen.sim.explosives import ExplosiveTables, no_throws
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level1env import Action, Level1Config, Level1Env, Level1Episode, Observation, OuterRounds
-from mapgen.sim.level1order import NO_ORDER, UTILITY_KINDS, GoalOrder
-from mapgen.sim.ordercontract import GOAL_NAMES, GOAL_NONE
 from mapgen.sim.settings import Level0Knobs
 
 
 class LowerLevelError(ValueError):
     """A lower-level checkpoint that level 2 cannot play."""
+
+
+MISFIT: Final = "the level-1 checkpoint does not fit what level 2 gives it to read: {}"
 
 
 @dataclass(frozen=True)
@@ -49,9 +50,7 @@ class PlayedLower:
         try:
             return self.policy(obs)
         except FlaxError as error:
-            raise LowerLevelError(
-                f"the level-1 checkpoint does not fit what level 2 gives it to read: {error}"
-            ) from error
+            raise LowerLevelError(MISFIT.format(error)) from error
 
 
 class Lower(Protocol):
@@ -123,42 +122,4 @@ def level1_env(
     )
 
 
-def goal_orders(
-    *,
-    kind: Any,
-    area: Any,
-    urgency: Any,
-    routes: Any,
-    watch: Any,
-    has_watch: Any,
-    throw: Any,
-    throw_area: Any,
-    known: frozenset[int] | set[int],
-) -> list[list[GoalOrder]]:
-    """Level 2's orders as level 1 takes them: `routes` holds the waypoints of each bot's route (R x P x W, padded with
-    -1; none for the shortest path) and `throw` the kind of an utility order (0: none). An order to an area that is not
-    in `known` is none, as for the scripted skills."""
-    out = []
-    for r, row in enumerate(np.asarray(kind)):
-        orders = []
-        for b, goal in enumerate(row):
-            order = NO_ORDER
-            if goal != GOAL_NONE and int(area[r, b]) in known:
-                x, y, z = (float(v) for v in watch[r, b])
-                order = GoalOrder(
-                    GOAL_NAMES[int(goal)],
-                    int(area[r, b]),
-                    float(urgency[r, b]),
-                    tuple(int(a) for a in routes[r, b] if a >= 0),
-                    (x, y, z) if has_watch[r, b] else None,
-                )
-            if throw[r, b] > 0:
-                order = replace(
-                    order, utility_kind=UTILITY_KINDS[int(throw[r, b]) - 1], utility_area=int(throw_area[r, b])
-                )
-            orders.append(order)
-        out.append(orders)
-    return out
-
-
-__all__ = ["Lower", "LowerLevelError", "PlayedLower", "goal_orders", "level1_env", "played"]
+__all__ = ["Lower", "LowerLevelError", "PlayedLower", "level1_env", "played"]

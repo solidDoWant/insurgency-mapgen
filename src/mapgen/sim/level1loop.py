@@ -35,6 +35,7 @@ from mapgen.sim import (
     level1senses,
     level1sight,
     level1watch,
+    level2held,
 )
 from mapgen.sim import level1env as env_
 from mapgen.sim.constants import TICK
@@ -58,15 +59,16 @@ class Side(NamedTuple):
 
     maps: level1observe.Maps
     held: Any  # its orders (`HeldRows`), given before the play; None without the contract switch
-    told: Any  # the tick from which its teammates know them
+    told: Any  # the tick from which its teammates know them; None: a level above gives orders during the play
     players: Any
-    watchers: Any
 
 
 class Tables(NamedTuple):
     """The arrays of a play that no tick changes."""
 
     sides: dict[int, Side]
+    watchers: dict[int, Any]  # of both teams, also of one that nobody commands
+    idle: dict[int, Any]  # the orders of the teams that nobody commands, which no tick changes
     clock: Clock
     keys: Any  # the keys of the draws, one for each round
     record_seats: Any
@@ -76,6 +78,7 @@ class Tables(NamedTuple):
     hearing: Any
     miss_dark: Any
     blast: Any  # `level1blast.Tables` of a play that follows the blasts
+    above: Any = None  # what `Above.rule` reads
 
 
 class Carry(NamedTuple):
@@ -126,6 +129,15 @@ class Finish(NamedTuple):
     program, `inputs` are arrays."""
 
     rule: Callable[[Any, Played], Any]
+    inputs: Any
+
+
+class Above(NamedTuple):
+    """A level that leads the bots from above. `rule(inputs, core, owns, memory, tick)` works ahead of every decision,
+    after `tick`: it gives the states with the orders that have come into force (`mapgen.sim.level2held`). `rule` is
+    hashable and part of the program, `inputs` are arrays."""
+
+    rule: Callable[..., tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]]
     inputs: Any
 
 
@@ -215,8 +227,10 @@ class _Loop:
         """The observation of `team`, the memory after it and who is in its enemy slots."""
         fixed, side, tick = self.fixed[team], t.sides[team], c.tick
         shape = (len(fixed.players), len(fixed.opponents), 3)
-        told, call = side.held, t.clock.call[tick]
-        if told is not None:
+        held, told, call = side.held, side.held, t.clock.call[tick]
+        if side.told is None:
+            held, told = level2held.held_in(c.memory, team), level2held.told_in(c.memory, team)
+        elif told is not None:
             known = tick >= side.told
             told = told._replace(kind=jnp.where(known, told.kind, env_.NEVER))
             call = jnp.where(known, call, -1)
@@ -229,7 +243,7 @@ class _Loop:
             resupply_next=c.owns[self.resupply]["next_tick"] if self.resupply is not None and fixed.contract else None,
             cache_left=None if self.cache is None else c.owns[self.cache]["left"],
             memory=c.memory,
-            held=side.held,
+            held=held,
             told=told,
             waypoints=call >= 0,
             errors=level1draws.slow_errors(t.keys, tick, team=team, shape=shape, look_ticks=env_.LOOK_TICKS),
@@ -380,13 +394,11 @@ class _Loop:
             gun = c.owns[self.gun]
             shots, reloading, reached = gun["gun_shots"], gun["gun_kind"] != 0, c.core["reached"]
         teams = tuple(self.env._watchers)
-        sizes = {
-            team: (len(w.observers), len(w.targets)) for team, w in ((team, t.sides[team].watchers) for team in teams)
-        }
+        sizes = {team: (len(w.observers), len(w.targets)) for team, w in t.watchers.items()}
         return level1recall.take_in(
             self.env._recall_rules,
             teams,
-            tuple(t.sides[team].watchers for team in teams),
+            tuple(t.watchers[team] for team in teams),
             c.memory,
             _some(c.core, level1recall.CORE_KEYS),
             tick=c.tick,
@@ -440,9 +452,9 @@ class _Loop:
                 memory = level1own.advance(
                     memory,
                     team=team,
-                    orders=level1own.last_orders(orders[team]),
+                    orders=level1own.last_orders(orders[team]) if team in orders else t.idle[team],
                     moved=moved,
-                    players=t.sides[team].players,
+                    players=t.watchers[team].observers,
                     died=died,
                     now=t.clock.time[tick],
                     dt=t.clock.step,
@@ -549,14 +561,20 @@ class _Loop:
             frame["pair_sight"] = jax.vmap(self.env.batch.pair_sight, in_axes=(0, None))(c.core, c.tick)
         return frame
 
-    def program(self, report: int, decisions: int, keep: Keep, rule: Callable[..., Any]) -> Callable[..., Any]:
+    def program(
+        self, report: int, decisions: int, keep: Keep, rule: Callable[..., Any] | None, above: Any = None
+    ) -> Callable[..., Any]:
         """The loop over (tables, round keys, the inputs of the policies and of `rule`, `Carry`): the last `Carry` and
-        what `rule` makes of the play."""
+        what `rule` makes of the play. Without a `rule` nothing is kept of the decisions, and the inputs of `rule` are
+        how many are played at most."""
         one = self.env.batch._frame_fn(mates=False)
         ticks = self.env.ticks_per_step
 
         def decide(t: Tables, keys: Any, inputs: dict[int, Any], c: Carry) -> tuple[Carry, tuple[Any, ...]]:
             zero = level1device.step_setup(*c.deaths.shape)
+            if above is not None:
+                core, owns, memory = above(t.above, c.core, c.owns, c.memory, c.tick)
+                c = c._replace(core=core, owns=owns, memory=memory)
             start = c
             seen, actions, orders, states, row = {}, {}, {}, {}, {}
             for team in self._order(report):
@@ -579,6 +597,18 @@ class _Loop:
             c, info = self.end(t, start, c, died, orders, report)
             taken = _taken(start, c, died) if keep.taken else None
             return c, (row, info, self._frame(keep, c), None if c.blast is None else c.blast.did, taken)
+
+        def bare(t: Tables, keys: Any, inputs: dict[int, Any], most: Any, first: Carry) -> Any:
+            def going(x: tuple[Any, Carry]) -> Any:
+                return (x[0] < most) & ~jnp.all(x[1].core["round_over"])
+
+            def turn(x: tuple[Any, Carry]) -> tuple[Any, Carry]:
+                return x[0] + 1, decide(t, keys, inputs, x[1])[0]
+
+            return jax.lax.while_loop(going, turn, (jnp.int32(0), first))[1], None
+
+        if rule is None:
+            return bare
 
         def loop(t: Tables, keys: Any, inputs: dict[int, Any], given: Any, first: Carry) -> Any:
             shapes = jax.eval_shape(decide, t, keys, inputs, first)[1]
@@ -661,29 +691,58 @@ def play_whole(
     are given before it (`Level1Env.set_order`). `report` is the learning side, and `blasts` the team whose blasts are
     followed (`Keep.blasts`). Gives what `finish` makes of the play,
     without one the `Played`. The state at the end is in `env`, without the number of the tick (`Played.tick`)."""
-    batch, config = env.batch, env.config
     if env._outer is not None:
-        raise env_.Level1EnvError("a play in one call has no outer rounds")
-    parts = {team: policy.compiled(len(env._team_players(team))) for team, policy in policies.items()}
+        raise env_.Level1EnvError("the level above plays its rounds itself")
     keep, finish = keep or Keep(), finish or Finish(_all_of, None)
+    return _prepared(env, policies, report, keep, finish, blasts=blasts)()[1]
+
+
+def prepare_led(env: Level1Env, policies: Mapping[int, Any], above: Above, count: int) -> Callable[[], Any]:
+    """The rounds of a level above, which gives the orders during the play: up to `count` ticks of them in one call,
+    ready to run. The call leaves the states and gives the last tick, on the device."""
+    if env.ticks_per_step != 1:
+        raise env_.Level1EnvError("a level above gives its orders at every tick")
+    run_ = _prepared(env, policies, LEARNER_TEAM, Keep(), None, above, count)
+    return lambda: run_()[0]
+
+
+def _prepared(  # noqa: PLR0917 - what a play is made of
+    env: Level1Env,
+    policies: Mapping[int, Any],
+    report: int,
+    keep: Keep,
+    finish: Finish | None,
+    above: Above | None = None,
+    count: int | None = None,
+    *,
+    blasts: int = LEARNER_TEAM,
+) -> Callable[[], tuple[Any, Any]]:
+    """A play, ready to run: the last tick, and what `finish` makes of the play."""
+    batch, config = env.batch, env.config
+    parts = {team: policy.compiled(len(env._team_players(team))) for team, policy in policies.items()}
     fixed = {team: level1observe.fixed_of(env, team) for team in policies}
     last = batch.limit_ticks + 1
     share = 0
     sides = {}
     for team in policies:
-        if config.contract:
+        if config.contract and above is None:
             given = env._order_log.get(team)
             due = math.inf if not given else given[-1][0] + env_.SHARE_DELAY
             share = next((k for k in range(last + 1) if due <= k * TICK + 1e-6), last + 1)
         sides[team] = Side(
             level1observe.maps_of(env, fixed[team]),
-            env._held_now(team) if config.contract else None,
-            jnp.asarray(share, jnp.int32),
+            env._held_now(team) if config.contract and above is None else None,
+            jnp.asarray(share, jnp.int32) if above is None else None,
             jnp.asarray(fixed[team].players),
-            env._watchers[team],
         )
     tables = Tables(
         sides,
+        env._watchers,
+        {
+            team: jax.tree.map(jnp.asarray, level1own.last_orders(env._orders[team]))
+            for team in env._tracks
+            if team not in policies
+        },
         _clock(env, last),
         level1draws.round_keys(env.seed, config.rounds),
         env._record_seats,
@@ -693,6 +752,7 @@ def play_whole(
         env._hearing_tables() if config.live_grenades else None,
         None if env._miss_dark is None else jnp.asarray(env._miss_dark),
         level1blast.tables_of(env, blasts) if keep.blasts else None,
+        None if above is None else above.inputs,
     )
     first = Carry(
         jnp.asarray(batch.tick, jnp.int32),
@@ -707,19 +767,28 @@ def play_whole(
         if keep.blasts
         else None,
     )
-    decisions = math.ceil((batch.limit_ticks + 1 - batch.tick) / env.ticks_per_step)
+    most = batch.limit_ticks + 1 - batch.tick
+    decisions = math.ceil((most if count is None else min(count, most)) / env.ticks_per_step)
+    # The number of the decisions is no part of a program that keeps nothing of them.
+    bound = decisions if finish is not None else None
+    rule, leads = None if finish is None else finish.rule, None if above is None else above.rule
     decides = {team: decide for team, (decide, _, _) in parts.items()}
-    key = ("level1", tuple(fixed.items()), tuple(decides.items()), report, decisions, keep, finish.rule)
+    key = ("level1", tuple(fixed.items()), tuple(decides.items()), report, bound, keep, rule, leads)
     loop = batch._kept_fn(
-        key, lambda: _Loop(env, fixed, decides, keep.blasts).program(report, decisions, keep, finish.rule)
+        key, lambda: _Loop(env, fixed, decides, keep.blasts).program(report, decisions, keep, rule, leads)
     )
     inputs = {team: jax.tree.map(jnp.asarray, given) for team, (_, given, _) in parts.items()}
-    args = jax.tree.map(jnp.asarray, (tables, jnp.asarray(batch.keys), inputs, finish.inputs, first))
-    carry, result = run(loop, args)
-    batch.state = DeviceState(carry.core)
-    batch.hook_state = [DeviceState(own) for own in carry.owns]
-    env.remembers, env.death_counts, env._before = carry.memory, carry.deaths, carry.before
-    return result
+    given = jnp.asarray(decisions, jnp.int32) if finish is None else finish.inputs
+    args = jax.tree.map(jnp.asarray, (tables, jnp.asarray(batch.keys), inputs, given, first))
+
+    def play() -> tuple[Any, Any]:
+        carry, result = run(loop, args)
+        batch.state = DeviceState(carry.core)
+        batch.hook_state = [DeviceState(own) for own in carry.owns]
+        env.remembers, env.death_counts, env._before = carry.memory, carry.deaths, carry.before
+        return carry.tick, result
+
+    return play
 
 
 def run(loop: Callable[..., Any], args: tuple[Any, ...]) -> Any:
@@ -727,4 +796,4 @@ def run(loop: Callable[..., Any], args: tuple[Any, ...]) -> Any:
     return loop(*args)
 
 
-__all__ = ["Finish", "Keep", "Played", "play_whole"]
+__all__ = ["Above", "Finish", "Keep", "Played", "play_whole", "prepare_led"]

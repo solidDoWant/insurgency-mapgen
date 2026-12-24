@@ -236,6 +236,7 @@ RULE_SOURCES: Final = {
         "level1sight",
         "level1watch",
         "level2commanders",
+        "level2held",
         "level2env",
         "level2kits",
         "level2lower",

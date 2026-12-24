@@ -105,14 +105,14 @@ def play_wholes_side_by_side[Result](
     while wants:
         alike: dict[Hashable, list[int]] = {}
         for k, whole in wants.items():
-            shape = play_together(whole.batch) if most > 1 else None
+            shape = play_together(whole.batch) if most > 1 and whole.joins else None
             alike.setdefault(("alone", k) if shape is None else (shape,), []).append(k)
         asked, wants = wants, {}
         for same in alike.values():
             for i in range(0, len(same), max(most, 1)):
                 members = same[i : i + max(most, 1)]
                 wholes = [asked[k] for k in members]
-                shared = most > 1 and play_together(wholes[0].batch) is not None
+                shared = most > 1 and wholes[0].joins and play_together(wholes[0].batch) is not None
                 logs = type(wholes[0]).together(wholes, most) if shared else [wholes[0].alone()]
                 for k, log in zip(members, logs, strict=True):
                     go_on(k, lambda k=k, log=log: plays[k].send(log))
