@@ -1061,19 +1061,28 @@ def _held_guns(env: Level1Env) -> dict[str, Any]:
     return next(s for s in env.batch.hook_state if "gun_clip" in s)
 
 
+def with_silence(tables: Any, like: Any) -> Any:
+    """`tables` with columns of silence where they have no sounds and the guns `like` do: a gun made for a test has no
+    sounds, and the program of a world reads the columns of them."""
+    guns = tables.magazine.shape[0]
+    return tables._replace(
+        **{
+            name: jnp.zeros((guns, *column.shape[1:]), column.dtype)
+            for name in ("noise", "dry_noise", "hit_noise")
+            if (column := getattr(like, name)) is not None and getattr(tables, name) is None
+        }
+    )
+
+
 def _hold(env: Level1Env, gun: Gun) -> Any:
     """Make `gun` the gun of both bots of a level-1 world, and give its tables. They have a place for as many spare
     magazines as those of the world's own guns, so worlds with other guns share one program."""
     engagement, tables = level1_engagement(env), gun_tables([gun, gun])
     spare = engagement._guns.start_mags.shape[1] - tables.start_mags.shape[1]
     assert spare >= 0, "the gun has more spare magazines than the world has places"
-    # A gun made here has no sounds; the world's program reads the columns of them.
-    quiet = {
-        name: jnp.zeros_like(getattr(engagement._guns, name)[:2])
-        for name in ("noise", "dry_noise", "hit_noise")
-        if getattr(engagement._guns, name) is not None and getattr(tables, name) is None
-    }
-    engagement._guns = tables._replace(start_mags=jnp.pad(tables.start_mags, ((0, 0), (0, spare))), **quiet)
+    engagement._guns = with_silence(
+        tables._replace(start_mags=jnp.pad(tables.start_mags, ((0, 0), (0, spare)))), engagement._guns
+    )
     return engagement._guns
 
 

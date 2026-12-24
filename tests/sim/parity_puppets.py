@@ -352,6 +352,7 @@ def level1(water: float = 0.0) -> Puppets:
     rows, custom = _custom()
     # The guns of the learner and the enemy keep their rows; the puppets' own guns follow.
     first: Any = engagement._guns
+    custom = world.with_silence(custom, first)
     slots = max(first.start_mags.shape[1], custom.start_mags.shape[1])
     padded = [
         t._replace(start_mags=jnp.pad(t.start_mags, ((0, 0), (0, slots - t.start_mags.shape[1]))))
