@@ -16,9 +16,9 @@ own, `test_parity_cases_NAME.py`, plays its cases."""
 from __future__ import annotations
 
 import functools
-from dataclasses import replace
 import importlib
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
