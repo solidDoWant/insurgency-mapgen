@@ -1237,9 +1237,9 @@ class Level2Environment:
             samples.append((time.perf_counter() - start) * 1000.0)
         return float(np.percentile(samples, 99)) * LEVEL_RATES["L2"] / TICK_RATE
 
-    def _exam_config(self) -> Level2Config:
-        """The environment of the exams: the training one, with the exam's number of defenders in every round."""
-        return replace(self.env, defenders=self.config.level2_defenders, defender_range=None)
+    def _exam_config(self, defenders: int) -> Level2Config:
+        """The environment of an exam: the training one, with `defenders` defenders in every round."""
+        return replace(self.env, defenders=defenders, defender_range=None)
 
     def _defend_exam(self, params: Any, hold: dict[str, SimMap]) -> dict[str, Any]:
         """The policy's defenders against the scripted attackers, next to the scripted defenders."""
@@ -1247,19 +1247,23 @@ class Level2Environment:
         limit = float(c.level2_exam_seconds)
 
         host = jax.device_get(params)
-        report = level2exam.run_defend(
-            _ExamCommanders("learned", self.env, self.net, host, limit),
-            _ExamCommanders("scripted_defend", self.env),
-            _ExamCommanders("scripted_attack", self.env),
-            maps=hold,
-            stage_index=self.index,
-            rounds=c.level2_exam_rounds,
-            seconds=c.level2_exam_seconds,
-            seed=c.exam_seed,
-            config=self._exam_config(),
-            workers=startup.auto_workers(),
-            rule_rounds=c.level2_exam_rule_rounds,
-        )
+
+        def play(defenders: int) -> dict[str, Any]:
+            return level2exam.run_defend(
+                _ExamCommanders("learned", self.env, self.net, host, limit),
+                _ExamCommanders("scripted_defend", self.env),
+                _ExamCommanders("scripted_attack", self.env),
+                maps=hold,
+                stage_index=self.index,
+                rounds=c.level2_exam_rounds,
+                seconds=c.level2_exam_seconds,
+                seed=c.exam_seed,
+                config=self._exam_config(defenders),
+                workers=startup.auto_workers(),
+                rule_rounds=c.level2_exam_rule_rounds,
+            )
+
+        report = level2exam.at_defender_counts(c.level2_exam_defenders, play)
         level2exam.write_defend(report, self.run_dir)
         return report
 
@@ -1268,24 +1272,29 @@ class Level2Environment:
         c = self.config
         p99 = self._inference_ms(state.params, hold[sorted(hold)[0]])
         limit = float(self.env.time_limit or 0.0)
-        report = level2exam.run(
-            None,
-            policy_for=_ExamCommanders("learned", self.env, self.net, jax.device_get(state.params), limit),
-            maps=hold,
-            inference_p99_ms=p99,
-            stage_index=self.index,
-            rounds=c.level2_exam_rounds,
-            seconds=c.level2_exam_seconds,
-            seed=c.exam_seed,
-            config=self._exam_config(),
-            reference=self._scripted,
-            workers=startup.auto_workers(),
-            rule_rounds=c.level2_exam_rule_rounds,
-        )
+        learned = _ExamCommanders("learned", self.env, self.net, jax.device_get(state.params), limit)
+
+        def play(defenders: int) -> dict[str, Any]:
+            return level2exam.run(
+                None,
+                policy_for=learned,
+                maps=hold,
+                inference_p99_ms=p99,
+                stage_index=self.index,
+                rounds=c.level2_exam_rounds,
+                seconds=c.level2_exam_seconds,
+                seed=c.exam_seed,
+                config=self._exam_config(defenders),
+                reference=self._scripted,
+                workers=startup.auto_workers(),
+                rule_rounds=c.level2_exam_rule_rounds,
+            )
+
+        report = level2exam.at_defender_counts(c.level2_exam_defenders, play)
         level2exam.write(report, self.run_dir)
         defend = self._defend_exam(state.params, hold) if self.stage.features.objectives != "none" else None
         return {
-            "holdout": level2exam.stage_scores(report, defend),
+            "holdout": level2exam.scores_over_counts(report, defend),
             "rules": report["rules"] | (defend["rules"] if defend else {}),
             "passed_exam": report["passed"] and (defend is None or defend["passed"]),
         }

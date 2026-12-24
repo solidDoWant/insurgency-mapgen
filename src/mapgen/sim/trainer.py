@@ -672,9 +672,10 @@ class TrainConfig(BaseModel):
     # of a training or hold-out map stops the run.
     level2_routeless_stages: dict[str, tuple[int, ...]] = Field(default_factory=dict)
     level2_attackers: int = Field(default=6, ge=1)
-    # The defenders of the exam, the fewest and the most a training round draws, and the share of the rounds that draw
-    # the most. The engine plays 15 stock bots against six players and 5 against one; the owner's server runs 25.
-    level2_defenders: int = Field(default=15, ge=1)
+    # The defenders of the exams, which play each of these counts and pass only when every one passes; the fewest
+    # and the most a training round draws; and the share of the rounds that draw the most. The engine plays 15 stock
+    # bots against six players and 5 against one; the owner's server runs 25.
+    level2_exam_defenders: tuple[int, ...] = Field(default=(15, 25), min_length=1)
     level2_defender_range: tuple[int, int] = (5, 25)
     level2_most_defenders_share: float = Field(default=0.5, ge=0, le=1)
     # The most bots a level-2 team may have; measure a larger team with `mapgen sim infer-bench --team-size`.
@@ -727,6 +728,21 @@ class TrainConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _level2_teams(self) -> TrainConfig:
+        fewest, most = self.level2_defender_range
+        if not 1 <= fewest <= most:
+            raise ValueError("level2_defender_range must be (fewest, most), with at least 1 defender")
+        exams = self.level2_exam_defenders
+        if min(exams) < 1 or len(set(exams)) < len(exams):
+            raise ValueError("level2_exam_defenders must be different counts of at least 1 defender")
+        if max(self.level2_attackers, *exams, most) > self.max_team_bots:
+            raise ValueError(
+                f"level2_attackers, level2_exam_defenders and level2_defender_range are at most max_team_bots "
+                f"({self.max_team_bots})"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
         if self.corpus is not None and self.region_files is not None:
             raise ValueError("set corpus or region_files, not both")
@@ -740,14 +756,6 @@ class TrainConfig(BaseModel):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
         refuse_generated_maps(self.region_maps, "region_maps")
         refuse_generated_maps(self.extra_region_maps, "extra_region_maps")
-        fewest, most = self.level2_defender_range
-        if not 1 <= fewest <= most:
-            raise ValueError("level2_defender_range must be (fewest, most), with at least 1 defender")
-        if max(self.level2_attackers, self.level2_defenders, most) > self.max_team_bots:
-            raise ValueError(
-                f"level2_attackers, level2_defenders and level2_defender_range are at most max_team_bots "
-                f"({self.max_team_bots})"
-            )
         if self.level2 and self.curriculum != "level2":
             raise ValueError("the level2 settings need curriculum: level2")
         if self.level2:

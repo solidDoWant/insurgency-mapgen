@@ -295,7 +295,7 @@ def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_
     cached = replace(sim, stages=(replace(first, objective=replace(first.objective, kind="cache")), *sim.stages[1:]))
     sides: list[dict[str, Any]] = [{}, {"learner": "defend"}, {"opponent_commanded": True}]
     for index in range(len(LEVEL2_STAGES)):
-        config = replace(Level2Environment(_config(tmp_path), tmp_path, index)._exam_config(), rounds=1)
+        config = replace(Level2Environment(_config(tmp_path), tmp_path, index)._exam_config(3), rounds=1)
         cells = [level2exam.cell_config(config, name) for name in level2exam.cells(config)]
         assert any(cell.stock_defenders for cell in cells)
         # The supply points of a cell change no place.

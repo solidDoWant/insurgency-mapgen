@@ -348,7 +348,7 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
         level2_train_maps=(str(BSP),),
         level2_holdout_maps=(str(hold),),
         level2_attackers=3,
-        level2_defenders=3,
+        level2_exam_defenders=(3,),
         level2_rounds=2,
         level2_seconds=8.0,
         rollout_episodes=1,

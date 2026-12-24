@@ -31,7 +31,7 @@ from tests.sim.test_level2stage import _config
 Seen = frozenset[tuple[str, str]]
 # What makes a run of level 2 small.
 SMALL = {
-    *("level2_train_maps", "level2_holdout_maps", "level2_attackers", "level2_defenders", "level2_defender_range"),
+    *("level2_train_maps", "level2_holdout_maps", "level2_attackers", "level2_exam_defenders", "level2_defender_range"),
     *("level2_rounds", "ppo_epochs", "hidden"),
 }
 

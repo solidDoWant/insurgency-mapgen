@@ -90,7 +90,7 @@ def test_a_map_from_the_export_is_the_map_from_the_game_files(folders: tuple[Pat
 def test_a_run_trains_and_sits_its_exam_from_the_export_alone(folders: tuple[Path, Path], tmp_path: Path) -> None:
     small = {
         **{"region_files": str(folders[1]), "level2_train_maps": (NAME,), "level2_holdout_maps": (OTHER,)},
-        **{"level2_attackers": 2, "level2_defenders": 2, "level2_rounds": 1, "level2_seconds": 4.0},
+        **{"level2_attackers": 2, "level2_exam_defenders": (2,), "level2_rounds": 1, "level2_seconds": 4.0},
         **{"level2_exam_rounds": 1, "level2_exam_seconds": 4.0},
         **{"rollout_episodes": 2, "ppo_epochs": 1, "hidden": 16},
     }
