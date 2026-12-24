@@ -23,7 +23,7 @@ def test_a_level0_exam_traces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_the_exam_of_the_last_level1_stage_traces_five_programs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The games of the cells, the Elo games of one round, the two seatings against one holder, and the ledge. The Elo
+    """The games of the cells, those of the kit cells, the two seatings against one holder, and the ledge. The Elo
     games and the cells do not need one for each pair of policies, nor for each seating. A program takes minutes to
     compile."""
     made: list[Any] = []
