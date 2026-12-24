@@ -538,8 +538,21 @@ class MemoryGate(unittest.TestCase):
     ) -> tuple[subprocess.CompletedProcess[str], str]:
         """Run `sim-3` (planned 1,000 MiB) as ci-stages does, with a fake docker; also return the docker calls."""
         fake = self.dir / "bin" / "docker"
-        fake.parent.mkdir()
-        fake.write_text(f'#!/bin/sh\necho "$@" >>"{self.dir}/docker-calls"\nexit {docker_status}\n')
+        fake.parent.mkdir(exist_ok=True)
+        # `docker run` plays the script it was given, on a cgroup tree of files: the containers are under `docker`.
+        (self.dir / "tree" / "docker").mkdir(parents=True, exist_ok=True)
+        (self.dir / "tree" / "docker" / "memory.max").write_text("max\n")
+        (self.dir / "proc-cgroup").write_text("0::/docker/abc\n")
+        fake.write_text(
+            f'''#!/bin/sh
+[ "$1" = run ] || echo "$@" >>"{self.dir}/docker-calls"
+[ {docker_status} -eq 0 ] || exit {docker_status}
+if [ "$1" = run ]; then
+    while [ "$1" != -c ]; do shift; done
+    exec sh -c "$2" "$3" "$4" "$5" "{self.dir}/tree" "{self.dir}/proc-cgroup"
+fi
+'''
+        )
         fake.chmod(0o755)
         (self.dir / "memory.events").write_text(f"low 0\noom {kills}\noom_kill {kills}\n")
         env = {
@@ -560,7 +573,7 @@ class MemoryGate(unittest.TestCase):
 
     def test_a_push_stage_gets_its_own_memory_limit(self) -> None:
         result, calls = self.limited("true")
-        self.assertEqual(calls, "update --memory 2024m --memory-swap 2024m stage-sim-3\n")
+        self.assertEqual(calls.splitlines()[0], "update --memory 2024m --memory-swap 2024m stage-sim-3")
         self.assertIn("memory limit of sim-3: 2024 MiB", result.stderr)
 
     def test_only_a_push_run_of_ci_stages_limits_a_container(self) -> None:
@@ -594,6 +607,32 @@ class MemoryGate(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("not set, docker update failed", result.stderr)
         self.assertNotIn("own limit of", result.stderr)
+
+    def cap(self) -> str:
+        return (self.dir / "tree" / "docker" / "memory.max").read_text().strip()
+
+    def test_the_stages_together_are_capped_below_the_pod(self) -> None:
+        # Whatever the gate admits and however far the stages grow to their limits, their parent holds them to this.
+        (self.dir / "tree").mkdir()
+        (self.dir / "tree" / "memory.max").write_text(f"{8192 << 20}\n")
+        result, _ = self.limited("true")
+        self.assertEqual(self.cap(), str((8192 - 640) << 20))
+        self.assertIn("memory cap of all stages together: 7552 MiB on /docker", result.stderr)
+
+    def test_the_cap_takes_the_pod_limit_when_the_sidecar_names_none(self) -> None:
+        self.limited("true", MEMORY_POD_LIMIT_MIB="4096", MEMORY_RESERVE_MIB="96")
+        self.assertEqual(self.cap(), str(4000 << 20))
+
+    def test_the_cap_is_written_once_a_run(self) -> None:
+        self.limited("true")
+        (self.dir / "tree" / "docker" / "memory.max").write_text("max\n")
+        result, _ = self.limited("true")
+        self.assertNotIn("memory cap of all stages", result.stderr)
+
+    def test_a_kill_below_the_stages_own_limit_names_the_cap_of_all_stages(self) -> None:
+        command = f"printf 'oom 0\\noom_kill 1\\n' >'{self.dir}/memory.events'; exit 1"
+        result, _ = self.limited(command)
+        self.assertIn("out of memory at the cap of all stages together", result.stderr)
 
     def test_one_stage_at_its_own_limit_still_fits_the_pod(self) -> None:
         # The budget is the most the plans add up to. dockerd, the ci-tools container and the waiting stages took up to

@@ -29,6 +29,12 @@
 # the dind sidecar with every stage. It says so in its log ("killed or crashed"), which the red-master guard reads
 # as an infrastructure failure, not as a failed test.
 #
+# The limits of the running stages can add up to more than the pod (two stages: up to the budget plus twice the
+# headroom), and the plans can be under the real peaks. So the first stage with a limit of its own also caps the
+# cgroup that holds every stage container, at the dind sidecar's limit minus MEMORY_RESERVE_MIB (default 640, for
+# dockerd and its helpers). When the stages together reach it, the kernel kills a process inside one of them, never
+# dockerd with every stage, and that stage says so.
+#
 # The budget is MEMORY_BUDGET_PERCENT (default 80) of the pod limit:
 # MEMORY_POD_LIMIT_MIB (default 8192, the push pod's dind limit in .tekton/push.yaml), or the cgroup's memory.max
 # when that is lower.
@@ -546,6 +552,36 @@ done
 [ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
 echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running ${running:-0} MiB, waited $((SECONDS - started)) s, planned run $planned s" >&2
 
+# Writes the cap of all stage containers together, from a privileged container of the stage's own image: the
+# parent of its cgroup is the one that holds them all. $1 is the reserve and $2 the limit to take when the sidecar's
+# cgroup names none, both in MiB.
+# shellcheck disable=SC2016  # expanded by the container's shell
+cap_script='
+set -eu
+root=${3:-/sys/fs/cgroup}
+own=$(sed -n "s/^0:://p" "${4:-/proc/self/cgroup}")
+parent=${own%/*}
+case $parent in "" | /) echo "no cgroup above the containers"; exit 1 ;; esac
+max=$(cat "$root/memory.max" 2>/dev/null || true)
+case $max in "" | *[!0-9]*) max=$(($2 * 1048576)) ;; esac
+cap=$((max - $1 * 1048576))
+echo "$cap" >"$root$parent/memory.max"
+echo "$((cap / 1048576)) MiB on $parent"
+'
+# Once per run. A failure is logged and the stage runs: the next stage tries again.
+cap_stages() {
+	local image out
+	[ ! -e "$dir/capped" ] || return 0
+	if image=$(timeout 20 docker inspect -f '{{.Image}}' "stage-$label" 2>&1) &&
+		out=$(timeout 60 docker run --rm --privileged --cgroupns=host --network=none --entrypoint sh "$image" \
+			-c "$cap_script" sh "${MEMORY_RESERVE_MIB:-640}" "${MEMORY_POD_LIMIT_MIB:-8192}" 2>&1); then
+		touch "$dir/capped"
+		echo "::: memory cap of all stages together: $out" >&2
+	else
+		echo "::: memory cap of all stages together: not set: ${out:-$image}" >&2
+	fi
+}
+
 # The stage's own limit. ci-stages names the container `stage-LABEL` and sets STAGE_TABLE_FILE to a file `LABEL.table`,
 # so a gate that runs anywhere else touches no container. The name must match: every stage reaches the same dockerd, and
 # the gate's own tests start fake stages called `sim` or `unit`, which would limit the real containers of those names. A pull request keeps its budget check in stage-memory.sh.
@@ -555,6 +591,7 @@ if [ "${stage_table##*/}" = "$label.table" ] && [ "${MEMORY_GATE_PLAN:-}" != pul
 	own_limit=$((mine + ${MEMORY_STAGE_HEADROOM_MIB:-1024}))
 	if timeout 20 docker update --memory "${own_limit}m" --memory-swap "${own_limit}m" "stage-$label" >/dev/null 2>&1; then
 		echo "::: memory limit of $label: $own_limit MiB" >&2
+		cap_stages
 	else
 		echo "::: memory limit of $label: not set, docker update failed" >&2
 		own_limit=
@@ -578,9 +615,16 @@ release() {
 trap release EXIT
 "$@"
 status=$?
-killed=$(awk '$1 == "oom_kill" { print $2 }' "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.events" 2>/dev/null)
+events=${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.events
+killed=$(awk '$1 == "oom_kill" { print $2 }' "$events" 2>/dev/null)
+# How often the stage's own limit ran out: a kill without that came from the cap of all stages together.
+own_oom=$(awk '$1 == "oom" { print $2 }' "$events" 2>/dev/null)
 if [ "$status" -ne 0 ] && [ -n "$own_limit" ] && [ "${killed:-0}" -gt 0 ]; then
-	echo "::: memory limit of $label: a process was killed or crashed, out of memory at the stage's own limit of $own_limit MiB" >&2
+	if [ "${own_oom:-1}" -ne 0 ]; then
+		echo "::: memory limit of $label: a process was killed or crashed, out of memory at the stage's own limit of $own_limit MiB" >&2
+	else
+		echo "::: memory limit of $label: a process was killed or crashed, out of memory at the cap of all stages together, below the stage's own limit of $own_limit MiB" >&2
+	fi
 	limit_now=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null)
 	case $limit_now in
 	'' | *[!0-9]*) ;;

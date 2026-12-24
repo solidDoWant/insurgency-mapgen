@@ -81,9 +81,10 @@ TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:han
 # The line a stage prints when the stage, its container or the docker client was killed or crashed (a signal such
 # as 9 or 11, exit 137 or 139). Such a stage did not stop at a time limit, even in a stopped run.
 CRASH_RE = re.compile(r"ended with status 1[3-9]\d\b|killed or crashed")
-# The line of a stage whose container reached its own memory limit (scripts/ci/memory-gate.sh). The kill ends a pytest
+# The line of a stage whose container reached its own memory limit, or lost a process at the cap of all stage
+# containers together (scripts/ci/memory-gate.sh). The kill ends a pytest
 # worker, and pytest then reports the test it ran as failed.
-OWN_LIMIT_RE = re.compile(r"out of memory at the stage's own limit")
+OWN_LIMIT_RE = re.compile(r"out of memory at (?:the stage's own limit|the cap of all stages together)")
 # A report that ends inside a `FAILED` or `ERROR` line, before the test ID is complete.
 CUT_FAILURE_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S*)\Z")
 # A failed stage check run whose whole report is its title, e.g. "sim-5 failed in 1248s": the report task did not

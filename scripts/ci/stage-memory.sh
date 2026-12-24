@@ -66,10 +66,11 @@ if [ "${MEMORY_SAMPLE_EVERY:-10}" != 0 ] && command -v docker >/dev/null 2>&1; t
 		sleep "${MEMORY_SAMPLE_AFTER:-20}"
 		best=0
 		while true; do
-			out=$(timeout 20 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>&1 | head -n 20)
-			line=$(printf '%s\n' "$out" | awk '
+			# Every container is counted: a run has more than 80. The line names those over 32 MiB and this stage.
+			out=$(timeout 20 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>&1 | head -n 200)
+			line=$(printf '%s\n' "$out" | awk -v own="stage-$label" '
 				function mib(v) { n = v + 0; if (v ~ /GiB/) n *= 1024; else if (v ~ /KiB/) n /= 1024; else if (v ~ /MiB/) ; else n /= 1048576; return n }
-				NF >= 2 { m = mib($2); sum += m; list = list sprintf(" %s=%d", $1, m) }
+				NF >= 2 { m = mib($2); sum += m; if (m >= 32 || $1 == own) list = list sprintf(" %s=%d", $1, m) }
 				END { printf "%d%s", sum, list }')
 			total=${line%% *}
 			if [ "${total:-0}" -gt "$best" ] 2>/dev/null; then best=$total; fi
