@@ -7,11 +7,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import soundevents, stepperception
+from mapgen.sim import soundevents, stepperception, weightmotion
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxmotor import RAISE_SECONDS, motor_state
+from mapgen.sim.jaxmotor import RAISE_SECONDS, SLIDE_SECONDS, SLIDE_THEATER_SECONDS, motor_state
 from mapgen.sim.level0hook import gun_down
 from mapgen.sim.level1env import Level1Env
+from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_level1env import _config, _region_map, _tables
 
 
@@ -101,6 +102,21 @@ def test_a_gun_goes_down_at_a_wall_and_in_a_sprint_and_is_silent_on_its_way_up()
     }
     for name, (moved, wanted) in states.items():
         assert tuple(bool(x) for x in gun_down(moved, now)) == wanted, name
+
+
+def test_the_gun_of_each_bot_of_many_is_down_as_long_as_the_slide_of_its_weight_goes_on() -> None:
+    bots, now = 4, jnp.float32(5.0)
+    one = motor_state((0.0, 0.0, 0.0))
+    one = one._replace(weapon_ready_at=jnp.float32(5.0 + TICK + RAISE_SECONDS), wall_blocked=jnp.asarray(False))
+    many = jax.tree.map(lambda x: jnp.broadcast_to(x, (bots, *jnp.shape(x))), one)
+    # A row of curves for each bot; the fifth is the seconds of its slide, shorter or longer than the time gone.
+    motion = jnp.zeros((bots, 5)).at[:, 4].set(SLIDE_THEATER_SECONDS + jnp.asarray([-0.5, 0.5, -0.5, 0.5]))
+    many = many._replace(
+        walk=weightmotion.at_rest(RUN_SPEED, bots),
+        motion=motion,
+        slide_since=jnp.full(bots, now - SLIDE_SECONDS, jnp.float32),
+    )
+    assert gun_down(many, now)[1].tolist() == [False, True, False, True]
 
 
 def test_a_hit_is_heard_also_when_it_kills_and_a_shot_in_the_head_much_farther() -> None:
