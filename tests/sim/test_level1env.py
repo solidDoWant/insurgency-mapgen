@@ -261,7 +261,7 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
 
 
 def test_both_sides_of_a_region_round_can_fire_from_the_first_tick() -> None:
-    """A region round starts in the middle of a life: the faster draw of the bot team is no head start."""
+    """A region round starts in the middle of a life: nobody has just spawned, the bot team neither."""
     env = _env(1, combat=True)
     env.batch.step()
     own = next(own for own in env.batch.hook_state if "gun_racked" in own)
