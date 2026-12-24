@@ -547,6 +547,7 @@
   "tests/sim/test_render.py": 69,
   "tests/sim/test_repeated_pickups.py": 70,
   "tests/sim/test_resim.py": 38,
+  "tests/sim/test_restricted_area.py": 38,
   "tests/sim/test_round_order.py": 63,
   "tests/sim/test_round_perception.py": 53,
   "tests/sim/test_round_streams.py": 50,
