@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, jaxbatch
+from mapgen.sim import explosives, jaxbatch, level0hook
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
@@ -89,6 +89,11 @@ def test_a_batch_with_teammates_has_a_loop_of_its_own() -> None:
         return engage.trace_key()
 
     assert key((ATTACK, DEFEND)) != key((ATTACK, ATTACK))
+
+
+def test_the_aim_of_a_launcher_is_an_input_of_the_loop() -> None:
+    """Its values come from the server's settings, and batches with other ones share the loop."""
+    assert jaxbatch._is_input(level0hook._aim_of_launcher("weapon_m4a1"))
 
 
 # -- all that a loop closes over -------------------------------------------
