@@ -21,6 +21,7 @@ from mapgen.sim.explosives import ExplosiveTables, explosive_facts
 from mapgen.sim.grenadeenv import ENTITIES
 from mapgen.sim.kitreport import REPORTED_KINDS
 from mapgen.sim.map import SimMap
+from mapgen.sim.thrown import default_definitions
 
 # The kinds that destroy a cache, in the order they are used, and the nearest they are thrown from: half the blast
 # radius of a frag, so the thrower and the bots with it live. Both are model choices. A charge has no
@@ -35,8 +36,8 @@ THROWN_KINDS: Final = (FRAG, INCENDIARY, FIRE)
 
 
 def lethal_distance() -> float:
-    """How near to the middle of an M67's blast a player with full health dies: damage x (1 - distance / radius)."""
-    frag = explosive_facts()["grenade_m67"]
+    """How near to the middle of a frag's blast a player with full health dies: damage x (1 - distance / radius)."""
+    frag = explosive_facts()[default_definitions()["frag"]]
     return frag["radius"].value * (1.0 - FULL_HEALTH / frag["damage"].value)
 
 

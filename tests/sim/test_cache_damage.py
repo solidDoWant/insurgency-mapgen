@@ -19,7 +19,7 @@ from mapgen.sim.jaxexplosives import CACHE_MIDDLE
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.launchers import load_table
 from tests.sim.support import BACKENDS
-from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_loss, _cache_map
+from tests.sim.test_explosive_use import ALL_ON, USUAL_FRAG, _batch, _cache_loss, _cache_map
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -56,10 +56,10 @@ def _blast(row: str) -> tuple[float, float] | None:
 def _lost(backend: str, damage: float, radius: float) -> float:
     """What a cache `DISTANCE` units away loses to a blast of `damage` and `radius`."""
     facts = explosives.explosive_facts()
-    frag = facts["grenade_m67"]
+    frag = facts[USUAL_FRAG]  # the entry that a frag plays where no kit names its item
     values = {
         **facts,
-        "grenade_m67": {
+        USUAL_FRAG: {
             **frag,
             "damage": replace(frag["damage"], value=damage),
             "radius": replace(frag["radius"], value=radius),
