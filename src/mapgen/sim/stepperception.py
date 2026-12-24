@@ -25,7 +25,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.bullet_hits import interp
-from mapgen.sim.constants import TICK
+from mapgen.sim.constants import STEP_DB, TICK
 from mapgen.sim.fireperception import (
     BEARING_NOISE,
     DISTANCE_NOISE,
@@ -40,8 +40,7 @@ from mapgen.sim.movement import CROUCH_WALK_SPEED, SPRINT_SPEED, WALK_SPEED
 # sound names one of them in its data (`sound_events.json`) and needs no new input. A jump and a landing are steps.
 SOUND_CLASSES: Final = ("step", "gun", "sights", "body", "pain", "voice", "melee", "other")
 STEP_CLASS: Final = SOUND_CLASSES.index("step")
-# The level of a step and of a ladder step, dB (the sound scripts).
-STEP_DB: Final = 90.0
+# The level of a ladder step, dB (the sound scripts); that of a step is `constants.STEP_DB`.
 LADDER_DB: Final = 75.0
 # The volume below which a step makes no sound.
 QUIET_VOLUME: Final = 0.1

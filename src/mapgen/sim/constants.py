@@ -11,3 +11,6 @@ SCHEMA_VERSION: Final = 1
 TICK: Final = 0.1
 # A player's full health: every spawn sets it.
 FULL_HEALTH: Final = 100.0
+
+# The level of a footstep, dB (the sound scripts). A sound told as a share of a step's gain is measured from it.
+STEP_DB: Final = 90.0

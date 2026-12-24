@@ -1,6 +1,7 @@
 """The sounds that a change of a player's state makes, as a table (`sound_events.json`): a row names the sound script's
 entry, the entry of the batch's state that makes it, the change (`rise`: from 0, `fall`: back to 0, `new`: another value
-of 0 or more), the script's level and volume (no level in the script: the engine's default of 75 dB), and the class of
+of 0 or more, `given`: the entry's value is the loudness itself, as the share of a step's gain, because the item in
+hand sets it), the script's level and volume (no level in the script: the engine's default of 75 dB), and the class of
 the sound, one of `stepperception.SOUND_CLASSES`: what a listener takes it for. A new sound is a new row.
 
 A player hears such a sound by the rule of a footstep (`mapgen.sim.stepperception`): as far as the client plays it, and
@@ -25,9 +26,10 @@ class Event(NamedTuple):
     script: str
     state: str
     change: str
-    level_db: float
-    volume: float
     sound: str
+    # None for a `given` sound.
+    level_db: float = 0.0
+    volume: float = 0.0
 
     @property
     def number(self) -> int:
@@ -58,13 +60,16 @@ def made(core: Mapping[str, Any], before: Mapping[str, Any], heard: Any) -> tupl
         if event.state not in now:
             continue
         value, last = now[event.state], before[event.state]
-        if event.change == "rise":
+        if event.change == "given":
+            happens = value > 0.0
+        elif event.change == "rise":
             happens = (value != 0.0) & (last == 0.0)
         elif event.change == "fall":
             happens = (value == 0.0) & (last != 0.0)
         else:
             happens = (value >= 0.0) & (value != last)
-        loud = jnp.where(happens & heard, jnp.float32(share(event)), 0.0)
+        loud = value if event.change == "given" else jnp.float32(share(event))
+        loud = jnp.where(happens & heard, loud, 0.0)
         sound = jnp.where(loud > loudest, jnp.int8(event.number), sound)
         loudest = jnp.maximum(loudest, loud)
     return loudest, sound, {name: now.get(name, before[name]) for name in STATES}
