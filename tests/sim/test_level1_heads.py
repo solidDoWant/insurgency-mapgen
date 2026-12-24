@@ -179,6 +179,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "night_vision": 2,
         "charge": 4,
         "sights": 2,
+        "suicide": 2,
     }
 
 
@@ -810,6 +811,24 @@ def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_o
     assert on(siderail=1, night_vision=1) == (True, True, 1.0, 1.0)
     assert on(siderail=1) == (True, False, 1.0, 0.0)
     assert on() == (False, False, 0.0, 0.0)
+
+
+def test_a_choice_of_level_1_kills_the_bot_itself() -> None:
+    env = _env(contract=True, combat=True)
+    env.play(None, seconds=0.3)
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    assert np.asarray(head_masks(obs)["suicide"]).all()
+    assert not np.asarray(scripted_choices(obs).suicide).any()
+    still = no_action(env.learners)
+    action = Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in still if x is not None))
+    first = np.zeros(shape, np.int32)
+    first[:, 0] = 1
+    choices = _choices(shape)._replace(suicide=jnp.asarray(first))
+    env.step(action._replace(orders=orders_from_choices(obs, choices, jnp.zeros(shape, jnp.int32))))
+    mine = np.flatnonzero(env.batch.team == LEARNER_TEAM)
+    assert not np.asarray(env.batch.state["alive"])[:, mine[0]].any()
+    assert np.asarray(env.batch.state["alive"])[:, mine[1:]].all()
 
 
 def test_a_charge_is_thrown_where_its_own_reach_goes_and_set_off_only_while_it_lies() -> None:

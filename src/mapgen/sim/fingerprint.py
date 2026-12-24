@@ -289,6 +289,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         "night_vision": config.heads and config.contract,
         "charge": config.heads and config.contract,
         "sights": config.heads and config.contract,
+        "suicide": config.heads and config.contract,
     }
     heads = {name: size for name, size in level1heads.HEAD_SIZES.items() if on.get(name, config.heads)}
     layout = {

@@ -7636,6 +7636,18 @@
         "0x758ef7"
       ],
       "note": "The same function: both masks of the look, nearer than the threshold and from it on, hold the contents bit 0x40. They differ only in the bit 0x200 of the plants. No round in the game has shown it."
+    },
+    {
+      "name": "player.command_to_die",
+      "expected": {
+        "wait_seconds": 5.0
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x6848c0",
+        "0x543130"
+      ],
+      "note": "CINSPlayer::CommitSuicide and CBasePlayer::CommitSuicide: nothing happens to a player who is not alive or within 5 s of its last command; the next one is 5 s later. Nothing else is asked."
     }
   ],
   "static_sources": {

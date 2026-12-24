@@ -737,6 +737,7 @@ class CarriesOutOrders:
         goal = np.asarray(obs.order_kind).any(axis=-1)
         # It has no say about pickups, lights and lasers: the order that a situation gives stands.
         orders = orders._replace(pickup_slot=None, has_pickup=None, pickup_point=None, siderail=None, night_vision=None)
+        orders = orders._replace(suicide=None)
         return action._replace(kind=jnp.where(goal, action.kind, NO_GOAL), orders=orders)
 
 

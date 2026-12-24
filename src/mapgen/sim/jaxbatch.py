@@ -97,6 +97,7 @@ from mapgen.sim import (
     soundevents,
     speedfactors,
     stepperception,
+    suicide,
     turning,
     water,
     weapon_slots,
@@ -1156,6 +1157,10 @@ class JaxBatch:
             "spawn_yaw": self._start_points[..., 2],
             # The seconds since each agent's eyes went under water, 0 out of it (`mapgen.sim.drowning`).
             "under_water": np.zeros((rounds, count), dtype=np.float32),
+            # Who presses the command to kill itself, until the next tick uses it, and the first tick in which the game
+            # takes the command again (`mapgen.sim.suicide`).
+            "suicide_order": np.zeros((rounds, count), dtype=bool),
+            "suicide_next": np.zeros((rounds, count), dtype=np.int32),
             "lives": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
@@ -1780,9 +1785,15 @@ class JaxBatch:
         below = live & s["alive"] & drowning.submerged(jnp, self._water, self._eyes(s))
         under, drowned = drowning.step(jnp, s["under_water"], below, TICK)
         health = jnp.maximum(s["health"] - fall_lost - drowned, 0.0)
+        dies, again = suicide.step(
+            jnp, s["suicide_order"], live & s["alive"], s["suicide_next"], tick, wait=round(suicide.WAIT_SECONDS / TICK)
+        )
+        health = jnp.where(dies, 0.0, health)
         s = {
             **s,
             "under_water": under.astype(jnp.float32),
+            "suicide_order": jnp.zeros_like(s["suicide_order"]),
+            "suicide_next": again.astype(jnp.int32),
             "health": health,
             # Of a motor-driven agent the hook of level 0 says it.
             "pain_fall": jnp.where(s["motor_driven"], s["pain_fall"], fall_lost > 0.0)

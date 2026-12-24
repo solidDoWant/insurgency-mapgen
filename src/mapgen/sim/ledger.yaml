@@ -1074,7 +1074,7 @@ rows:
   - id: round.restricted_area
     rule: "A living player in a block zone of the other team's active spawn is told so at once, and after a time there its weapon goes down: it begins no attack until it is out. This holds for both teams."
     source: engine
-    value: "3 s (`GameSettings.restricted_area_time`), the default of `mp_restricted_area_wpn_time`. Static read of the server library: `CINSBlockZoneBase::StartTouch` and `EndTouch`, `CINSPlayer::SetRestricted`, `PlayerWeaponPostThink`, `CINSWeapon::GetDesiredIdleState` and `CanAttack`, which guns, knives, grenades and charges all ask. A spawn zone switches the block zones that it names on and off with itself. A counterattack before the last objective also switches those of the stage N - 1 - i on and at its end off (N stages, i the one captured: `CINSRules_Checkpoint::CounterWaveStarted` and `CounterWaveFinished`), so the next stage can be without the defenders' one. The zones come from the map's file of spawn points; a file written before it had them gives none. A player is in a zone when the middle of a body over the centre of its nav area is. The weapon comes up again one tick late. A learned bot has the share of the time that is gone as an input. A grenade with the pin out is not put back. Measured on the game server (siege and contact): told at once, the last shot of a gun that fires all the time 2.9 s after stepping in and the weapon down at 3.0 s (6 of 6). In 7 zones of siege that were not active, and outside, it fired on for 8 s. The zones of the third stage in a counterattack are only read, not measured."
+    value: "3 s (`GameSettings.restricted_area_time`), the default of `mp_restricted_area_wpn_time`. Static read of the server library: `CINSBlockZoneBase::StartTouch` and `EndTouch`, `CINSPlayer::SetRestricted`, `PlayerWeaponPostThink`, `CINSWeapon::GetDesiredIdleState` and `CanAttack`, which guns, knives, grenades and charges all ask. A spawn zone switches the block zones that it names on and off with itself. A counterattack before the last objective also switches those of the stage N - 1 - i on and at its end off (N stages, i the one captured: `CINSRules_Checkpoint::CounterWaveStarted` and `CounterWaveFinished`), so the next stage can be without the defenders' one. The zones come from the map's file of spawn points; a file written before it had them is refused. A player is in a zone when the middle of a body over the centre of its nav area is. The weapon comes up again one tick late. A learned bot has the share of the time that is gone as an input. A grenade with the pin out is not put back. Measured on the game server (siege and contact): told at once, the last shot of a gun that fires all the time 2.9 s after stepping in and the weapon down at 3.0 s (6 of 6). In 7 zones of siege that were not active, and outside, it fired on for 8 s. The zones of the third stage in a counterattack are only read, not measured."
     implemented_at: [mapgen.sim.jaxrestricted.JaxRestrictedArea]
     engine_check: tests/sim/test_restricted_area.py::test_a_player_fires_for_three_seconds_in_the_enemys_spawn_area
     parity_case: none
@@ -1099,14 +1099,14 @@ rows:
     used_by: []
     owner: "#5177"
   - id: round.suicide
-    rule: "A player can kill itself by a console command, at most once in 5 s. No bot of the simulator can."
-    source: not_modelled
-    value: "Static read of `CINSPlayer::CommitSuicide`; the damage is dealt at once. The game's own bots never ask for it. For a learned bot it would be a new action, which waits for a decision of the owner."
-    implemented_at: []
-    engine_check: none
+    rule: "A living player can kill itself by a console command, once in 5 s. It dies like any other. A learned bot chooses this by itself."
+    source: engine
+    value: "Static read of the server library (sha256 5d7fa541). `kill` (0x3ef990) calls `CINSPlayer::CommitSuicide` (0x6848c0) and `CBasePlayer::CommitSuicide` (0x543130). They refuse a dead player and a command within 5 s of the last one, nothing else: the freeze time stops nobody, and `CINSRules::CanPlayerSuicide` (0x22e0f0) always says yes. Then `CINSPlayer::Event_Killed` (0x69dcd0) runs as at every death: the gear falls and the body stays. `CINSRules::PlayerKilled` (0x2354d0) counts one death and no kill for the player, and one for whoever hurt it in the last 10 s (`GetDeathScorer`, 0x234e10). It asks whether the round is lost. The dead come back as after any death. What it does to a counterattack follows from `round.counterattack`: a capture with one of several attackers alive never starts one. So all but one can die just before the capture. The last living attacker cannot: its death before the capture loses the round. The simulator has no kill feed. The game itself gives this death to a stock bot that was idle for 60 s (`CINSBotMainAction::Update`), which is not played (`bot.idle-suicide` of the list of open work). A choice of level 1 (`suicide` of `mapgen.sim.level1heads`): no reward and no mask. A new net starts with it at about once in 3,000 decisions, since an even start would kill every bot at once. Level 2 has no order for it, and the plugin that drives bots on a server does not send the command."
+    implemented_at: [mapgen.sim.suicide.step]
+    engine_check: tests/sim/test_engine_static_reads.py::test_the_command_to_die_refuses_only_the_dead_and_the_wait_that_was_read
     parity_case: none
-    used_by: []
-    owner: "#5177"
+    used_by: [level1]
+    owner: "#5177: the owner wants it possible as a strategy"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
     source: not_modelled
