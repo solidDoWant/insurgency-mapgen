@@ -104,13 +104,6 @@ def cache_reach(sim: SimMap, tables: ExplosiveTables, on: Sequence[bool]) -> np.
     return out[:, order]
 
 
-def cache_needs(sim: SimMap, on: Sequence[bool]) -> frozenset[str]:
-    """The kinds of explosives of which the attackers of `sim` must have one in every round: those that destroy a cache
-    and are switched on (`ExplosiveFeatures.enabled`). Empty on a map with no cache."""
-    cache = any(s.objective is not None and s.objective.kind == "cache" for s in sim.stages)
-    return frozenset(REPORTED_KINDS[k] for k in CACHE_KINDS if cache and k < len(on) and on[k])
-
-
 def _charge_reaches(tables: ExplosiveTables, target: int) -> np.ndarray[Any, Any]:
     """Per area whether a standing player there can throw a charge at the area with index `target`."""
     assert tables.landing is not None
@@ -149,7 +142,6 @@ __all__ = [
     "CACHE_KINDS",
     "NEAREST_CACHE_THROW",
     "CachePlan",
-    "cache_needs",
     "cache_plan",
     "cache_reach",
     "goes_on",
