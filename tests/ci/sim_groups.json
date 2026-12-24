@@ -142,6 +142,7 @@
   "tests/sim/test_flash_blind.py": 16,
   "tests/sim/test_flash_effects.py": 47,
   "tests/sim/test_floor_sight.py": 47,
+  "tests/sim/test_floorcheck.py": 91,
   "tests/sim/test_fog.py": 4,
   "tests/sim/test_fog_sight.py": 52,
   "tests/sim/test_foliage.py": 49,
