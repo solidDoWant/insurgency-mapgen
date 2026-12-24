@@ -6,12 +6,15 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 
-from mapgen.sim import botpath
+from mapgen.sim import botpath, level2stage
 from mapgen.sim.areafeatures import area_features
 from mapgen.sim.countedareas import counted_in, lost_starts
 from mapgen.sim.level1areas import path_lengths
+from mapgen.sim.level2stage import refuse_circles
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.trainer import TrainConfig, TrainerError
 from mapgen.sim.walks import seconds_to, walk_graph
 
 START, UNDER, LAST, GOAL, OVER, SIDE = 1, 2, 3, 4, 5, 6
@@ -110,6 +113,25 @@ def test_the_check_finds_circles_and_spawn_areas_that_are_cut_off(monkeypatch) -
     monkeypatch.setattr(SimMap, "stage_next_hops", lambda *_: (old[None], old[None]))
     (ring,) = lost_starts(sim)
     assert (ring.circles, ring.cut) == ((START,), ())
+
+
+def test_level2_refuses_a_map_with_a_circle(monkeypatch) -> None:  # noqa: ANN001
+    cut = _map(blocked=frozenset({(LAST, GOAL)}))
+    refuse_circles({"code_map": _map(), "cut_map": cut})
+    old = np.array([0, 1, 2, -1, 3, 5], np.int32)
+    monkeypatch.setattr(SimMap, "stage_next_hops", lambda *_: (old[None], old[None]))
+    with pytest.raises(TrainerError, match=rf"code_map stage 0 \(human\): 1 of 1 spawn areas, such as {START}"):
+        refuse_circles({"code_map": _map()})
+
+
+def test_a_level2_run_checks_the_maps_it_loads(monkeypatch, tmp_path) -> None:  # noqa: ANN001
+    monkeypatch.setattr(level2stage, "_load", lambda names, *_, **__: {name: _map() for name in names})
+    monkeypatch.setattr(level2stage, "refuse_routeless_stages", lambda *_: None)
+    checked: list[str] = []
+    monkeypatch.setattr(level2stage, "refuse_circles", checked.extend)
+    config = TrainConfig(curriculum="level2", level2_train_maps=("one",), level2_holdout_maps=("two",))
+    level2stage.Level2Environment(config, tmp_path, 0).maps()
+    assert checked == ["one", "two"]
 
 
 def test_the_lengths_the_learned_bots_read_are_those_of_the_same_walks() -> None:
