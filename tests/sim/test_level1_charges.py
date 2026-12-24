@@ -104,6 +104,28 @@ def test_the_scripted_bot_runs_from_a_seen_charge_of_a_mate_or_an_enemy(owner: i
     assert np.asarray(policy(blind).area)[:, 0].tolist() == ways.tolist()
 
 
+def test_the_scripted_bot_with_a_charge_order_does_not_run_from_the_charge_of_an_enemy() -> None:
+    """Most charges that lie fell from the dead, and it cannot tell them from live ones: it would never do its order."""
+    env, spot = _seen_env()
+    learner = int(env._players[0])
+    area = int(peek(env.batch.state, "area_index")[0, learner])
+    _charge(env, 2, spot, area)
+    _facing(env, learner, spot, area=area)
+    goal = int(env.sim_map.areas[area].id)
+    obs = _look(env)
+    assert np.asarray(obs.grenade_in_view)[:, 0, 0].all()
+    assert obs.utility_kind is not None
+    assert obs.explosives_held is not None
+    ordered = obs._replace(
+        utility_kind=jnp.zeros_like(obs.utility_kind).at[..., C4].set(1),
+        utility_center=jnp.zeros_like(obs.utility_center),
+        explosives_held=obs.explosives_held.at[..., C4].set(1),
+    )
+    assert (np.asarray(ScriptedLevel1Policy(env, goal)(ordered).area)[:, 0] == goal).all()
+    unarmed = ordered._replace(explosives_held=obs.explosives_held.at[..., C4].set(0))
+    assert (np.asarray(ScriptedLevel1Policy(env, goal)(unarmed).area)[:, 0] != goal).all()
+
+
 def test_the_scripted_bot_stays_by_its_own_charge() -> None:
     env, spot = _seen_env()
     learner = int(env._players[0])
