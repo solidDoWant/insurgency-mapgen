@@ -458,8 +458,8 @@ class Level2Config:
     # inputs, so tables of one size for every seed let all environments of a kind share their steps. No bot plays a
     # row that only fills a table.
     kit_rows: tuple[int, int] = (1, 1)
-    # How many sets of drawn kits the environments of a process share: the kits, budgets and classes of a round come from
-    # the seed modulo this, everything else from the seed. 0: every seed draws its own. A set is drawn on the host, once.
+    # How many sets of drawn kits the environments of a process share: the kits, budgets and classes of a round
+    # come from the seed modulo this, all else from the seed. 0: every seed draws its own. The host draws a set once.
     kit_sets: int = 0
 
     @property

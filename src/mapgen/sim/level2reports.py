@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -195,7 +195,9 @@ def _lost(seed: Any, side: Any, drop: Any, size: tuple[int, int, int, int]) -> S
         "report": (_REPORT_STREAM, (rounds, decisions, bots)),
         "sound": (_SOUND_STREAM, (rounds, decisions, SOUND_SLOTS)),
     }
-    return {n: jax.random.uniform(jax.random.fold_in(base, stream), shape) < drop for n, (stream, shape) in shapes.items()}
+    return {
+        n: jax.random.uniform(jax.random.fold_in(base, stream), shape) < drop for n, (stream, shape) in shapes.items()
+    }
 
 
 def recorded(  # noqa: PLR0917 - one tick of the rounds
