@@ -628,6 +628,7 @@
   "tests/sim/test_second_gun.py": 14.66,
   "tests/sim/test_second_gun_bullets.py": 2.34,
   "tests/sim/test_server_settings.py": 300.0,
+  "tests/sim/test_settings_input.py": 5.2,
   "tests/sim/test_settings_ranges.py": 0.36,
   "tests/sim/test_shared_steps.py": 67.87,
   "tests/sim/test_shootexam.py": 114.58,
