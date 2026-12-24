@@ -45,7 +45,6 @@ from mapgen.sim.level2env import (
     Orders,
 )
 from mapgen.sim.ordercontract import GOAL_KINDS, GOAL_NONE, URGENCIES
-from mapgen.sim.settings import SETTING_RANGES
 from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS
 from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS
 from mapgen.sim.weapon_stats import KIT_WIDTH
@@ -226,12 +225,6 @@ class Net(nn.Module):
         )
 
 
-def _settings_scale(name: str) -> float:
-    r = SETTING_RANGES.get(name)
-    return 1.0 if r is None else float(max(abs(r.high), 1.0))
-
-
-_SETTING_SCALES: Final = np.array([_settings_scale(n) for n in SETTING_NAMES], np.float32)
 _KNOB_SCALES: Final = np.array([max(abs(KNOB_RANGES[n][1]), 1.0) for n in KNOB_NAMES], np.float32)
 
 
@@ -323,7 +316,7 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
             obs.takes_cache[:, None].astype(jnp.float32),
             _cache_context(obs),
             obs.knobs / _KNOB_SCALES,
-            obs.settings / _SETTING_SCALES,
+            obs.settings,  # shares of the fixed scales of `mapgen.sim.settings.SETTING_TABLE`
         ],
         axis=-1,
     )

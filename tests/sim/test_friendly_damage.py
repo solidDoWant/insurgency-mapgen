@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import level1env, level2env
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FIRE, FRAG, ExplosiveCommand, ExplosiveFeatures
@@ -206,14 +207,22 @@ def test_level_1_plays_the_factor_of_its_settings_also_where_every_area_is_a_res
     index: int, factor: float
 ) -> None:
     config = replace(_config(index), settings=replace(ROUND_SERVER, friendly_fire_damage=factor))
-    env = Level1Env(_region_map(), config, 3, explosive_tables=_region_tables())
+    # The settings of an episode are drawn: this one plays the factor under test.
+    episode = replace(
+        level1env.sample_episode(config, 3, config.learners + config.opponents_count), settings=config.settings
+    )
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_region_tables(), episode=episode)
     # Opponent 2 throws; opponent 3 is its teammate and learner 0 its enemy.
     assert _centre_losses(env, 2, (3, 0)) == pytest.approx([factor * DAMAGE, DAMAGE], abs=0.05)
 
 
 def test_level_1_burns_a_teammate_a_quarter_as_much() -> None:
     fire_stage = next(i for i, s in enumerate(LEVEL1) if s.stage.features.explosives.fire)
-    env = Level1Env(_region_map(), _config(fire_stage), 3, explosive_tables=_region_tables())
+    config = _config(fire_stage)
+    episode = replace(
+        level1env.sample_episode(config, 3, config.learners + config.opponents_count), settings=ROUND_SERVER
+    )
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_region_tables(), episode=episode)
     # A molotov first takes 100 health at its centre, inside 240 units.
     mate, enemy = _centre_losses(env, 2, (3, 0), kind=FIRE, radius=240.0)
     assert [mate, enemy] == pytest.approx([100.0 / 4, 100.0], rel=0.01)
@@ -226,6 +235,8 @@ def test_level_2_plays_the_factor_of_its_settings_and_the_spawn_areas_of_the_map
     stage = replace(LEVEL2_STAGES[1], features=features)
     config = Level2Config(stage=stage, attackers=2, defenders=1, rounds=1, settings=settings)
 
+    episode = replace(level2env.sample_episode(config, 3), settings=settings)
+
     first = _source().stages[0]
     assert first.attacker_spawn is not None
     assert first.defender_spawn is not None
@@ -233,9 +244,9 @@ def test_level_2_plays_the_factor_of_its_settings_and_the_spawn_areas_of_the_map
     spawn = {*first.attacker_spawn.nav_areas, *first.defender_spawn.nav_areas}
     outside = next(i for i, a in enumerate(ids) if a not in spawn)
     inside = ids.index(first.attacker_spawn.nav_areas[0])
-    env = Level2Env(_source(), config, 3, explosive_tables=_region_tables())
+    env = Level2Env(_source(), config, 3, explosive_tables=_region_tables(), episode=episode)
     assert _centre_losses(env, 0, (1, 2), area=inside) == pytest.approx([0.0, DAMAGE], abs=0.05)
-    env = Level2Env(_source(), config, 3, explosive_tables=_region_tables())
+    env = Level2Env(_source(), config, 3, explosive_tables=_region_tables(), episode=episode)
     # The teammate stood in its spawn area a tick ago, and that protection would last for the tick of the blast.
     env.batch.state["protected"] = np.zeros_like(np.asarray(env.batch.state["protected"]))
     assert _centre_losses(env, 0, (1, 2), area=outside) == pytest.approx([factor * DAMAGE, DAMAGE], abs=0.05)
@@ -243,5 +254,5 @@ def test_level_2_plays_the_factor_of_its_settings_and_the_spawn_areas_of_the_map
 
 def test_the_level_1_exam_lists_the_teammate_factor_and_not_the_explosives_switch() -> None:
     swept, not_swept = sweep_plan(_config(1))
-    assert not_swept["friendly_fire_damage"] == "no range yet"
+    assert "friendly_fire_damage" in swept
     assert "friendly_fire_explosives" not in {*swept, *not_swept}

@@ -7,6 +7,7 @@ import dataclasses
 import pytest
 
 from mapgen.sim.settings import (
+    OWNER_SERVER,
     ROUND_SERVER,
     SETTING_RANGES,
     SETTING_SWITCHES,
@@ -55,7 +56,15 @@ def test_draws_cover_both_halves_of_a_range() -> None:
     values = [sample_settings(s).capture_time for s in range(200)]
     r = SETTING_RANGES["capture_time"]
     assert min(values) < r.centre < max(values)
-    assert {sample_settings(s).bm2_respawn for s in range(50)} == {True, False}
+    for name in SETTING_SWITCHES:
+        assert {getattr(sample_settings(s), name) for s in range(50)} == {True, False}
+    chances = [sample_settings(s).counterattack_chance for s in range(50)]
+    assert None in chances
+    assert any(c is not None and 0.0 <= c <= 1.0 for c in chances)
+
+
+def test_training_draws_no_setting_of_a_plugin() -> None:
+    assert not any(sample_settings(s).bm2_respawn for s in range(50))
 
 
 def test_unmodelled_settings_keep_the_base_value() -> None:
@@ -65,11 +74,11 @@ def test_unmodelled_settings_keep_the_base_value() -> None:
 
 @pytest.mark.parametrize("name", sorted(SETTING_RANGES))
 def test_sweep_points_are_the_ends_and_the_centre(name: str) -> None:
-    low, centre, high = sweep_settings(name)
+    low, centre, high = sweep_settings(name, OWNER_SERVER)
     r = SETTING_RANGES[name]
     assert (getattr(low, name), getattr(centre, name), getattr(high, name)) == (r.low, r.centre, r.high)
     assert setting_points(name) == (r.low, r.centre, r.high)
-    assert centre == ROUND_SERVER
+    assert centre == OWNER_SERVER
 
 
 def test_unknown_setting_is_refused() -> None:

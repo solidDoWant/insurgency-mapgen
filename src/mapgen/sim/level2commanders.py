@@ -439,7 +439,7 @@ def _entries(env: Level2Env, sides: tuple[Led, ...], every: int) -> State:
         "commander.round": np.arange(rounds, dtype=np.int32),
         "commander.key": np.asarray(jax.random.key_data(env._keys)),
         "commander.knobs": rounds_of(knobs.vector(), np.float32),
-        "commander.settings": rounds_of(env.episode.settings_vector(), np.float32),
+        "commander.settings": rounds_of(env.settings_vector(), np.float32),
         "commander.log.asked": np.zeros((rounds, seconds), bool),
         "commander.log.kept": np.zeros((rounds, seconds), bool),
         "commander.calls": rounds_of(0, np.int32),

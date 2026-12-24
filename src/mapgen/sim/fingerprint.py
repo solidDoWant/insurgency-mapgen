@@ -276,7 +276,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         perceptionsettings,
         weapon_stats,
     )
-    from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
+    from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, URGENCIES  # noqa: PLC0415
+    from mapgen.sim.settings import settings_layout  # noqa: PLC0415
     from mapgen.sim.stepperception import SOUND_CLASSES  # noqa: PLC0415
 
     # Only the heads that are on exist: the urgency head with `urgency`, the pickup, fire-mode, bipod, light and sights
@@ -367,7 +368,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
                 "knob_names": list(KNOB_NAMES),
                 "route_width": ROUTE_WIDTH,
                 "urgencies": list(URGENCIES),
-                "settings": list(SETTING_NAMES),
+                "settings": settings_layout(),
                 # The order of the parts is the order of the function's body.
                 "parts_sha256": hashlib.sha256(inspect.getsource(level1learned.flat_input).encode()).hexdigest(),
             },
@@ -418,7 +419,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     `kit_stats`, the kit layout and the columns the simulator plays, so a checkpoint without them reads `retrain`.
     With the saved `params`, it also records the token width the network really has."""
     from mapgen.sim import kit_items, level2policy, weapon_stats  # noqa: PLC0415
-    from mapgen.sim.level2env import SETTING_NAMES  # noqa: PLC0415
+    from mapgen.sim.settings import settings_layout  # noqa: PLC0415
     from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS  # noqa: PLC0415
     from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS  # noqa: PLC0415
 
@@ -438,7 +439,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
             "sounds": [SOUND_SLOTS, level2policy.SOUND_TOKEN, list(SOUND_KINDS)] if config.recent_fire else None,
             "kit_stats": kit,
             # The server settings the commander reads, so a checkpoint with other ones reads `retrain`.
-            "settings": list(SETTING_NAMES),
+            "settings": settings_layout(),
         },
     }
     # The names of the heads: a checkpoint of another encoding reads `retrain`.

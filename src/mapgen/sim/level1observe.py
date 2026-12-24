@@ -723,7 +723,7 @@ def maps_of(env: Level1Env, fixed: Fixed) -> Maps:
         light=jax_(np.array([a.light for a in batch.sim_map.areas], np.float32)),
         full_light=jax_(dark.full_light, jnp.float32),
         knobs=jax_(env.episode.knob_matrix(len(batch.team))[np.asarray(fixed.players)]),
-        settings=jax_(env.episode.settings_vector()),
+        settings=jax_(env.settings_vector()),
         zones=None if zones is None else jax_(zones),
         cache_middle=jax_(middles),
         cache_area=jax_(areas),

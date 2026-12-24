@@ -139,7 +139,6 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
     high = jnp.asarray([KNOB_RANGES[n][1] for n in KNOB_NAMES], f)
     knobs = (jnp.asarray(obs.knobs, f) - low) / jnp.maximum(high - low, 1e-6)
     settings = jnp.asarray(obs.settings, f)
-    settings = jnp.sign(settings) * jnp.log1p(jnp.abs(settings))
     mate = jnp.asarray(obs.ally_mask, f)
     parts = [
         per_round(obs.time_left / 300.0),

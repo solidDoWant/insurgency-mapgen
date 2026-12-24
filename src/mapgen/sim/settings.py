@@ -17,8 +17,9 @@ from __future__ import annotations
 import math
 import os
 import random
+from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
-from typing import Final
+from typing import Any, Final
 
 from mapgen.sim import server_settings
 
@@ -629,7 +630,7 @@ _STOCK_PVP = "stock playlist pvp_sustained.playlist"
 _OWNER_RESPAWN = "owner cfg sourcemod/plugin.respawn.cfg"
 _BINARY = "server_srv.so cvar default"
 
-# The numeric settings the simulator models as inputs, by `GameSettings` field. Each end is the lowest or
+# The range of each numeric setting that training draws, by `GameSettings` field. Each end is the lowest or
 # highest value among the owner's server cfgs, the stock playlists and the cvar's registered default, as its
 # source says. Where those files give only the centre, the end stays an estimate (marked as such): the server
 # binary registers a minimum and maximum only for mp_roundtime (0 to 3600) and a minimum for mp_cp_capture_time
@@ -673,7 +674,133 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
         f"{_BINARY} 210 (mp_roundtime registered 0 to 3600)",
         f"estimate: {_OWNER_CHECKPOINT} runs 900; the round clock resets at each capture",
     ),
+    "counterattack_wave_finale": _around_server(
+        "counterattack_wave_finale", 30.0, 90.0, f"{_EST} ({_BINARY} 60)", f"{_EST} ({_BINARY} 60)"
+    ),
+    "lobby_size": _around_server("lobby_size", 6, 32, f"{_BINARY} 6", "estimate: the most players a server holds"),
+    "spawn_protect_time": _around_server("spawn_protect_time", 0.0, 60.0, _NO_LIMIT, _NO_LIMIT),
+    "resupply_delay": _around_server("resupply_delay", 5.0, 60.0, _NO_LIMIT, _NO_LIMIT),
+    "resupply_delay_max": _around_server("resupply_delay_max", 15.0, 120.0, _NO_LIMIT, _NO_LIMIT),
+    "resupply_penalty": _around_server("resupply_penalty", 0.0, 15.0, _NO_LIMIT, _NO_LIMIT),
+    "restricted_area_time": _around_server("restricted_area_time", 1.5, 4.5, _EST, _EST),
+    "resupply_grace": _around_server("resupply_grace", 0.0, 30.0, _NO_LIMIT, _NO_LIMIT),
+    "resupply_grace_initial": _around_server("resupply_grace_initial", 0.0, 60.0, _NO_LIMIT, _NO_LIMIT),
+    "friendly_fire_damage": _around_server("friendly_fire_damage", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT),
+    "friendly_fire_damage_spawn_area": _around_server(
+        "friendly_fire_damage_spawn_area", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT
+    ),
 }
+# The chance that a map sets for itself; most maps set none.
+MAP_CHANCE_RANGE: Final = SettingRange(0.0, 0.5, 1.0, "a chance", "a chance")
+
+
+@dataclass(frozen=True)
+class SettingRow:
+    """One server setting as an input of the models of levels 1 and 2.
+
+    A flag is read as 0 or 1, a number as its share of `scale`. The scale is a constant with room above every value a
+    server would have, and never follows a server's value or the training range: a trained model must read a value as
+    it did in training. `trained` is the range training draws a number from, or the share of the episodes with the
+    flag on.
+    """
+
+    name: str
+    kind: str  # "flag" or "number"
+    scale: float
+    trained: SettingRange | float
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("flag", "number") or isinstance(self.trained, SettingRange) != (self.kind == "number"):
+            raise SettingsError(f"{self.name}: a number has a training range, a flag the share of episodes with it on")
+        if isinstance(self.trained, SettingRange):
+            self.share(self.trained.low)
+            self.share(self.trained.high)
+
+    def share(self, value: float) -> float:
+        """The input for `value`: from 0 to 1. A value that the scale has no room for is an error."""
+        if not 0.0 <= value <= self.scale:
+            raise SettingsError(f"{self.name} is {value!r}; the models can read 0 to {self.scale:g}")
+        return float(value) / self.scale
+
+
+def _number_row(name: str, scale: float) -> SettingRow:
+    return SettingRow(name, "number", scale, SETTING_RANGES[name])
+
+
+# The settings that the models read, in the order of their input. A new setting is a new row at the end; a row more, or
+# another scale, is another layout of the input (`mapgen.sim.fingerprint`), another value or range is not.
+SETTING_TABLE: Final[tuple[SettingRow, ...]] = (
+    SettingRow("counterattack_disable", "flag", 1.0, 0.25),
+    SettingRow("counterattack_always", "flag", 1.0, 0.25),
+    # Whether the map sets a chance (off: the game's own draw), and that chance, 0 without one.
+    SettingRow("counterattack_map_chance", "flag", 1.0, 0.25),
+    SettingRow("counterattack_chance", "number", 1.0, MAP_CHANCE_RANGE),
+    _number_row("lobby_size", 64.0),
+    _number_row("counterattack_delay", 120.0),
+    _number_row("counterattack_delay_finale", 120.0),
+    _number_row("counterattack_wave_finale", 300.0),
+    _number_row("counterattack_duration", 600.0),
+    _number_row("counterattack_duration_finale", 600.0),
+    _number_row("counterattack_capture_speedup", 10.0),
+    _number_row("capture_time", 120.0),
+    _number_row("speedup_rate", 2.0),
+    _number_row("speedup_max", 32.0),
+    _number_row("round_time", 3600.0),
+    _number_row("spawn_protect_time", 120.0),
+    _number_row("resupply_delay", 300.0),
+    _number_row("resupply_delay_max", 300.0),
+    _number_row("resupply_penalty", 120.0),
+    _number_row("resupply_grace", 120.0),
+    _number_row("resupply_grace_initial", 120.0),
+    _number_row("friendly_fire_damage", 2.0),
+    _number_row("friendly_fire_damage_spawn_area", 2.0),
+    _number_row("restricted_area_time", 30.0),
+)
+SETTING_NAMES: Final = tuple(row.name for row in SETTING_TABLE)
+
+_PLUGIN: Final = "a plugin's setting; the simulator matches the stock game first, and training never draws it"
+_MODEL: Final = "a choice of the simulator, no setting of a server"
+# The fields of `GameSettings` that the simulator plays and no model reads, each with the reason.
+NOT_INPUTS: Final[dict[str, str]] = {
+    "preround_time": "over before the first decision of a round",
+    "counterattack_clock_extra": _MODEL,
+    "cache_destroy_time": _MODEL,
+    "capture_respawns": "a switch of the curriculum, no setting of a server",
+    "bm2_respawn": _PLUGIN,
+    "bm2_objmax": _PLUGIN,
+    "bm2_retry_step": _PLUGIN,
+    "bm2_retry_extra": _PLUGIN,
+    "bm2_capped": _PLUGIN,
+    "respawn_mode": _PLUGIN,
+    "lives_per_player": _PLUGIN,
+    "respawn_delay": _PLUGIN,
+    "reinforce_time": _PLUGIN,
+    "reinforce_time_subsequent": _PLUGIN,
+    "reinforce_multiplier": _PLUGIN,
+    "reinforce_multiplier_base": _PLUGIN,
+    "counterattack_infinite_pool": _PLUGIN,
+}
+
+
+def setting_values(settings: GameSettings) -> dict[str, float]:
+    """What `settings` gives each row of `SETTING_TABLE`, by name and in the setting's own unit."""
+    chance = settings.counterattack_chance
+    own = {"counterattack_map_chance": chance is not None, "counterattack_chance": chance or 0.0}
+    return {row.name: float(own[row.name] if row.name in own else getattr(settings, row.name)) for row in SETTING_TABLE}
+
+
+def setting_inputs(values: Mapping[str, float]) -> tuple[float, ...]:
+    """The input of the models for the settings `values`, by name: one share for each row, in the table's order."""
+    if values.keys() != set(SETTING_NAMES):
+        missing, unknown = sorted(set(SETTING_NAMES) - set(values)), sorted(set(values) - set(SETTING_NAMES))
+        raise SettingsError(f"the settings of the models: missing {missing}, unknown {unknown}")
+    return tuple(row.share(values[row.name]) for row in SETTING_TABLE)
+
+
+def settings_layout() -> list[list[object]]:
+    """What a checkpoint must agree on: the name, the kind and the scale of each row, no value and no range."""
+    return [[row.name, row.kind, row.scale] for row in SETTING_TABLE]
+
 
 _TRAINING: Final = "estimate: a training choice, not a game setting"
 
@@ -689,7 +816,7 @@ TRAINING_WAVE_RANGES: Final[dict[str, SettingRange]] = {
 }
 
 # The on/off settings: each takes both values.
-SETTING_SWITCHES: Final[tuple[str, ...]] = ("counterattack_disable", "counterattack_always", "bm2_respawn")
+SETTING_SWITCHES: Final[tuple[str, ...]] = ("counterattack_disable", "counterattack_always")
 
 
 def _field_types(of: GameSettings | TrainingWaves = ROUND_SERVER) -> dict[str, type]:
@@ -720,14 +847,21 @@ def sweep_settings(name: str, base: GameSettings = ROUND_SERVER) -> tuple[GameSe
 
 
 def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSettings:
-    """Draw the modelled settings for one episode: each numeric one uniform in its range, each switch a coin.
+    """Draw the settings of `SETTING_TABLE` for one episode: a number uniform in its range, a flag by its share.
 
-    The same seed gives the same draw. Settings not in the tables keep their value from `base`.
+    The same seed gives the same draw, and a new row leaves the draws of the others as they were. Settings not in the
+    table keep their value from `base`.
     """
-    rng = random.Random(seed)
-    values = _draw(rng, SETTING_RANGES, _field_types())
-    for name in SETTING_SWITCHES:
-        values[name] = rng.random() < 0.5
+    kinds = _field_types()
+    values: dict[str, Any] = {}
+    for row in SETTING_TABLE:
+        rng = random.Random(f"{seed}/{row.name}")
+        if isinstance(row.trained, SettingRange):
+            values |= _draw(rng, {row.name: row.trained}, {row.name: kinds[row.name]})
+        else:
+            values[row.name] = rng.random() < row.trained
+    if not values.pop("counterattack_map_chance"):
+        values["counterattack_chance"] = None
     return replace(base, **values)
 
 
