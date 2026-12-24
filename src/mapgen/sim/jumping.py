@@ -21,7 +21,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import guns
+from mapgen.sim import guns, settings
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import CELL, CLEARANCE, GRAVITY, HULL_HALF_WIDTH, STEP_HEIGHT, _extent, _heights
 from mapgen.sim.stamina import JUMP_TAKE as STAMINA_TAKE
@@ -51,6 +51,26 @@ class Flight(NamedTuple):
     speed: Any
     landed: Any
     floor: Any
+
+
+# The health of a player, all of which a landing at the fatal speed costs.
+FALL_FULL_HEALTH: Final = 100.0
+
+
+def fall_damage(speed: Any) -> jax.Array:
+    """The health a player loses landing at downward `speed` (units a second), by the engine's rule with the server's
+    speeds (`settings.DamageRules`)."""
+    rules = settings.DAMAGE
+    safe, fatal = rules.fall_speed_safe, rules.fall_speed_fatal
+    lost = jnp.maximum(speed - safe, 0.0) * (FALL_FULL_HEALTH / (fatal - safe))
+    return jnp.where(lost < rules.fall_damage_threshold, 0.0, lost)
+
+
+def drop_damage(drop: Any) -> jax.Array:
+    """The health a player loses falling `drop` units from rest and landing at once: none for a drop of a stair step or
+    less, else `fall_damage` at the speed of contact, `sqrt(2 * GRAVITY * drop)`."""
+    height = jnp.maximum(drop, 0.0)
+    return jnp.where(height > STEP_HEIGHT, fall_damage(jnp.sqrt(2.0 * GRAVITY * height)), 0.0)
 
 
 def take_off(  # noqa: PLR0917 - one argument for each condition of the game

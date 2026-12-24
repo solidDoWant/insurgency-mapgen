@@ -556,7 +556,7 @@ class Level0Config:
     # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
     bot_collision: bool = False
     # Let a bot that walks off a ledge fall over time (`hullfield.fall_step`): it drops at gravity's pace and lands
-    # some ticks later, and the health the landing costs (the engine's rule, `hullfield.fall_damage`) adds to
+    # some ticks later, and the health the landing costs (the engine's rule, `jumping.fall_damage`) adds to
     # `fall_lost`. Off: it lands in the tick it leaves the ledge, and the state, the steps and the output are as before.
     falling: bool = False
     # Let the learner jump (`mapgen.sim.jumping`; needs `falling`): its intent asks for it, the game's rules decide, and
@@ -4399,7 +4399,7 @@ def _falls(
     held = jnp.where(grounded, positions[..., 2], height)
     speed = jnp.where(grounded, 0.0, speed)
     landed = jnp.where(grounded, 0.0, landed)
-    return positions.at[..., 2].set(held), (speed, state.fall_lost + hullfield.fall_damage(landed)), landed
+    return positions.at[..., 2].set(held), (speed, state.fall_lost + jumping.fall_damage(landed)), landed
 
 
 def _eyes_of(motor: MotorState, at: jax.Array) -> jax.Array:
@@ -4494,7 +4494,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         fall_health = fall[1][:, LEARNER] - state.fall_lost[:, LEARNER]
     else:
         # The bot lands in the tick it leaves the ledge: the health is what a fall from rest over that drop costs.
-        fall_health = hullfield.drop_damage(motion.before.position[:, 2] - positions[:, LEARNER, 2])
+        fall_health = jumping.drop_damage(motion.before.position[:, 2] - positions[:, LEARNER, 2])
         if climbs is not None:
             climbing = (state.climb_link[:, LEARNER] >= 0) | (climbs[0][:, LEARNER] >= 0)
             fall_health = jnp.where(climbing, 0.0, fall_health)

@@ -15,7 +15,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import theater_values
+from mapgen.sim import settings, theater_values
 from mapgen.sim.bullet_damage import HIT_GROUPS
 
 _VALUES: Final = theater_values.load()
@@ -38,7 +38,14 @@ def _hit_factor(group: str) -> float:
 
 RELOAD_FACTOR: Final = _factor("speed/frac_speed_reload")
 SIGHTS_FACTOR: Final = _factor("speed/frac_speed_sights")
-HIT_FACTORS: Final = tuple(_hit_factor(group) for group in HIT_GROUPS)
+
+
+def hit_factors(rules: settings.DamageRules) -> tuple[float, ...]:
+    """The speed factor of a hit in each of `HIT_GROUPS`: the theater's, and the full speed with `sv_SlowOnHit` off."""
+    return tuple(_hit_factor(group) if rules.slow_on_hit else 1.0 for group in HIT_GROUPS)
+
+
+HIT_FACTORS: Final = hit_factors(settings.DAMAGE)
 # How much of the full speed comes back in a second (`CINSGameMovement::PlayerMove`).
 RECOVERY: Final = 1.0 / 3.0
 

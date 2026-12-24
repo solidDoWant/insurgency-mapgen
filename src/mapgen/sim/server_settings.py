@@ -82,6 +82,17 @@ MOTION_FIELDS: Final[dict[str, str]] = {
     "player_slide_speedfrac_warmup": "slide_speedfrac_warmup",
     "player_slide_warmup_interval": "slide_warmup_interval",
 }
+# ... those of `mapgen.sim.settings.DamageRules` ...
+DAMAGE_FIELDS: Final[dict[str, str]] = {
+    "mp_fall_speed_safe": "fall_speed_safe",
+    "mp_fall_speed_fatal": "fall_speed_fatal",
+    "mp_fall_damage_threshold": "fall_damage_threshold",
+    "ins_cache_health": "cache_health",
+    "func_breakdmg_bullet": "breakdmg_bullet",
+    "func_breakdmg_club": "breakdmg_club",
+    "func_breakdmg_explosive": "breakdmg_explosive",
+    "sv_slowonhit": "slow_on_hit",
+}
 # ... the game's switches, which hold the game's own value when no cfg sets them ...
 _SWITCHES: Final = {
     "mp_checkpoint_counterattack_disable": "counterattack_disable",
@@ -200,6 +211,7 @@ PLAYED: Final = frozenset(
     (
         *GAME_FIELDS,
         *MOTION_FIELDS,
+        *DAMAGE_FIELDS,
         *_SWITCHES,
         _THEATER,
         *(f"{_LIVES}{n:02d}" for n in range(1, 21)),

@@ -73,7 +73,6 @@ from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
     HullField,
     body_fits,
-    fall_damage,
     fall_step,
     hull_move_substeps,
     players_fall,
@@ -2056,8 +2055,9 @@ class Level0Hook:
 
     def _land(self, core: State, landed: Any, live: Any) -> State:
         """`core` with each live learner's landing (at speed `landed`, 0: none) paid for: the health it costs like
-        any other damage (`hullfield.fall_damage`), and a death when none is left."""
-        health = jnp.maximum(core["health"].at[self._players].add(-jnp.where(live, fall_damage(landed), 0.0)), 0.0)
+        any other damage (`jumping.fall_damage`), and a death when none is left."""
+        lost = jnp.where(live, jumping.fall_damage(landed), 0.0)
+        health = jnp.maximum(core["health"].at[self._players].add(-lost), 0.0)
         return {**core, "health": health, "alive": core["alive"] & (health > 0.0)}
 
     def _punched(  # noqa: PLR0917 - the pieces of one bot's step

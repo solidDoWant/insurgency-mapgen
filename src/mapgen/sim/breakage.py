@@ -47,7 +47,7 @@ from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import read_nav
 from mapgen.model.objectives import build_objective_graph
-from mapgen.sim import foliage, hullfield, jumping
+from mapgen.sim import foliage, hullfield, jumping, settings
 from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
 from mapgen.sim.joined import join_tables
@@ -64,11 +64,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# What a breakable loses for each point of damage: the defaults of `func_breakdmg_bullet` and `func_breakdmg_club` (a
+
+def factors(rules: settings.DamageRules) -> dict[str, float]:
+    """The factor of each kind of damage on a server with `rules`."""
+    blast = rules.breakdmg_explosive / settings.DamageRules().breakdmg_explosive
+    return {"bullet": rules.breakdmg_bullet, "club": rules.breakdmg_club, "blast": blast}
+
+
+# What a breakable loses for each point of damage: `func_breakdmg_bullet` and `func_breakdmg_club` (a
 # melee hit and a thrown grenade). The engine check agrees for bullets: a breakable of health 50 stands after one round
 # of the m4a1 (98 damage) and breaks at the second. `func_breakdmg_explosive` is 1.25, but the same breakable broke at
-# 50 points of blast damage and not at 40, so the measured 1 is played.
-FACTORS: Final[Mapping[str, float]] = {"bullet": 0.5, "club": 1.5, "blast": 1.0}
+# 50 points of blast damage and not at 40, so the measured 1 is played, times a server's value over 1.25.
+FACTORS: Final[Mapping[str, float]] = factors(settings.DAMAGE)
+
 # How loud the breaking of a window is: level (dB) and volume of the sound script `Glass.Break`. A `func_breakable` of
 # glass plays `Breakable.Glass`, whose volume is 0. What a board plays is not known, so it makes no sound here.
 BREAK_DB: Final = 75.0
