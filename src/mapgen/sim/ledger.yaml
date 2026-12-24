@@ -768,7 +768,7 @@ rows:
   - id: sound.state_changes
     rule: A player hears another lie down, get up, raise and lower the sights, lean and come back, start a slide, and lower and raise the gun.
     source: engine
-    value: "Static read of the server library (`CINSPlayer::DoNextStance`, `CINSWeapon::SetIronsights`, the lean code, `PlaySlideSound`) and of the game's sound scripts. All have 75 dB (the engine's default where a script names no level) and volumes of 0.15 (lying down), 0.1 (getting up, sights up, sights down), 0.15 (lean, both ways) 0.2 (slide), 0.1 (the gun lowered at a wall or for a sprint) and 0.08 (raised), so a footstep's rule hears them to about 190 to 340 units in the open. The table is `sound_events.json`: a further sound of a change of state is a row of it. Wading and the start of drowning are silent in the game (their scripts name a null recording at volume 0), so nothing is played for them. **A choice, not measured:** the same gain threshold as a step (`STEP_GAIN`). The sights sound ends here when the sights are all the way down, in the game when they start down. Each sound has a class (step, gun, sights, body, pain, voice, melee, other), a column of the table, and a listener is told it: the heard rows of level 1 have a column for each, and the amount that a commander hears in an area stands in the column of the last sound there. **Lost by the few rows:** a listener keeps the last sound alone of each player, of two in one tick the louder, and a commander the last class of an area in a second. The game's own bots do not hear these. A crawl, a jump and a change to or from prone lower the gun without a sound (`CINSWeapon::GetDesiredIdleState`, `ItemPostFrame`)."
+    value: "Static read of the server library (`CINSPlayer::DoNextStance`, `CINSWeapon::SetIronsights`, the lean code, `PlaySlideSound`) and of the game's sound scripts. All have 75 dB (the engine's default where a script names no level) and volumes of 0.15 (lying down), 0.1 (getting up, sights up, sights down), 0.15 (lean, both ways) 0.2 (slide), 0.1 (the gun lowered at a wall or for a sprint) and 0.08 (raised), so a footstep's rule hears them to about 190 to 340 units in the open. The table is `sound_events.json`: a further sound of a change of state is a row of it. A person who holds their breath is heard at the start (`Player.Inhale`) and the end (`Player.Exhale`), 75 dB at 0.35; the server's other script for the end (`Player.Gasp`) is out of reach of its own code. Wading and the start of drowning are silent in the game (their scripts name a null recording at volume 0), so nothing is played for them. **A choice, not measured:** the same gain threshold as a step (`STEP_GAIN`). The sights sound ends here when the sights are all the way down, in the game when they start down. Each sound has a class (step, gun, sights, body, pain, voice, melee, other), a column of the table, and a listener is told it: the heard rows of level 1 have a column for each, and the amount that a commander hears in an area stands in the column of the last sound there. **Lost by the few rows:** a listener keeps the last sound alone of each player, of two in one tick the louder, and a commander the last class of an area in a second. The game's own bots do not hear these. A crawl, a jump and a change to or from prone lower the gun without a sound (`CINSWeapon::GetDesiredIdleState`, `ItemPostFrame`)."
     implemented_at: [mapgen.sim.soundevents.made]
     engine_check: tests/sim/test_sound_events.py::test_each_change_of_state_is_heard_as_far_as_its_sound_script_says
     parity_case: step_heard
@@ -1320,7 +1320,7 @@ rows:
   - id: w6.client_sway
     rule: "The gun of a person sways: it turns the view with the sights up and the free aim of the gun from the hip, and the rounds follow. The game's own bots have no sway in their rounds."
     source: engine
-    value: "Static read of the client library, not confirmed by a client. The turning speed is the theater's radius (m4a1: 0.8 degrees a second standing and rested, half of it in the sights) times the factors of stamina, speed, suppression, stance, lean, sights, bipod and upgrades; its direction follows the engine's smoothed noise. Level 0 plays no suppression. `sv_simulatebreathing` 0 turns it off. Open: a client that stood still showed no wider rounds from the hip, though by the read the sway moves its gun there too. With the sights up it measured 0.3 to 0.5 degrees more at about 10.4 m, which fits. Holding the breath is not played (row `gun.hold_breath`)."
+    value: "Static read of the client library, not confirmed by a client. The turning speed is the theater's radius (m4a1: 0.8 degrees a second standing and rested, half of it in the sights) times the factors of stamina, speed, suppression, stance, lean, sights, bipod and upgrades; its direction follows the engine's smoothed noise. Level 0 plays no suppression. `sv_simulatebreathing` 0 turns it off. Open: a client that stood still showed no wider rounds from the hip, though by the read the sway moves its gun there too. With the sights up it measured 0.3 to 0.5 degrees more at about 10.4 m, which fits. A held breath lowers it (row `gun.hold_breath`)."
     implemented_at: [mapgen.sim.gunaim.sway]
     engine_check: tests/sim/test_gunaim.py::test_the_numbers_of_the_rule_are_those_that_the_client_library_gives
     parity_case: gun_sway
@@ -1530,14 +1530,15 @@ rows:
     used_by: [level1]
     owner: "#4211. #50: the owner decided on 2026-12-21 for the zoom of magnified optics only and parked the full model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"
   - id: gun.hold_breath
-    rule: "A player holds breath to lower the sway of the aimed view for a short time."
-    source: not_modelled
-    value: "not an action yet: a learner sways (row `w6.client_sway`) as a person who never holds their breath. `theater_reads.json` holds the theater time, cooldown and effectiveness by stamina."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
-    owner: "#50: signed as not modelled, with the full model on #4211"
+    rule: "A person can hold their breath with the sights up and no movement key down. The sway and the kick are smaller while they do, for a time set by stamina, and a cooldown follows."
+    source: engine
+    value: "Static read of the server library (`CINSPlayer::PlayerWeaponPostThink`, `CINSPlayerShared::SetFocusMode`, `CINSWeapon::CreateRecoil`) and of the client's sway, not confirmed by a client. A hold starts on a new press. Its longest time (2 to 5 s), how well it works and the cooldown of a whole hold (2.5 to 1.5 s) are the theater's curves over stamina, and a shorter hold cools down for its share. The sway's radius and speed go by the weapon's `sway_amount_focus_frac` and `sway_speed_focus_frac` (0.5 and 0.3), fading in the last fifth of the time, and the kick by `recoil_focus_frac` (0.88). After the hold the sway goes from `sway_amount_focus_penalty` and `sway_speed_focus_penalty` (0.5 and 0.1) back to 1 over the cooldown: as read these lower the sway, whatever their name says. The bot reads the seconds held, the cooldown left and whether its key is down. **A choice:** the simulator has no keys, so a bot that holds its breath stops walking, and a peek or a strafe ends the hold. The game's own bots do not hold their breath."
+    implemented_at: [mapgen.sim.gunaim.breathed]
+    engine_check: tests/sim/test_gunaim.py::test_a_breath_is_held_for_a_time_and_then_cools_down
+    parity_case: gun_breath
+    used_by: [level0, level1]
+    switch: {level0: gun_aim}
+    owner: "#4211"
   - id: w26.bullet_origin
     rule: "A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter."
     source: measured

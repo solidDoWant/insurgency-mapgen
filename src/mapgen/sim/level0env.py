@@ -861,6 +861,9 @@ class Observation(NamedTuple):
     sights: Any = None
     # With the gun aim in play (else None): how far the learner's gun points beside its view, yaw and pitch in degrees.
     gun_off: Any = None
+    # 3: the seconds it has held its breath, the seconds of cooldown left and whether the key was down
+    # (`gunaim.breath_seen`)
+    breath: Any = None
     fire_mode: Any = None  # `mapgen.sim.jaxguns.mode_seen` of its gun
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
@@ -944,6 +947,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         bipod_down=obs.bipod_down,
         sights=obs.sights,
         gun_off=obs.gun_off,
+        breath=obs.breath,
         fire_mode=obs.fire_mode,
         skill=obs.skill,
     )
@@ -2356,6 +2360,9 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "bipod_down": None if state.motors.bipod_stance is None else state.motors.bipod_stance[LEARNER] >= 0,
         "sights": None if state.motors.sights is None else state.motors.sights[LEARNER],
         "gun_off": None if state.motors.gun is None else state.motors.gun.off[LEARNER],
+        "breath": None
+        if state.motors.gun is None
+        else gunaim.breath_seen(jax.tree.map(lambda a: a[LEARNER], state.motors.gun)),
     }
 
 
@@ -2993,8 +3000,10 @@ def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
 
 
 def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
-    """The intent history with a switch column (launcher out) when the stage plays a launcher and a jump column with
-    the jump on, else without."""
+    """The intent history with a switch column (launcher out) when the stage plays a launcher, a jump column with
+    the jump on and a breath column with guns that point beside the view, else without."""
+    if _gun_aim_in_play(config):
+        past = past._replace(breath=jnp.zeros(past.fire.shape, jnp.bool_))
     if config.jumping:
         past = past._replace(jump=jnp.zeros(past.fire.shape, jnp.bool_))
     return past if not config.has_launcher_inputs else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
@@ -3030,6 +3039,10 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(switch=None)
     elif action.switch is None:
         action = action._replace(switch=jnp.ones(state.history.switch.shape[1:], jnp.bool_))
+    if state.history.breath is None:
+        action = action._replace(breath=None)
+    elif action.breath is None:
+        action = action._replace(breath=jnp.zeros(state.history.breath.shape[1:], jnp.bool_))
     if state.history.jump is None:
         action = action._replace(jump=None)
     elif action.jump is None:
@@ -3448,6 +3461,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:  # noqa: 
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
             aimed=learner.sights,
             spent=stamina_spent(learner),
+            holds=None if learner.gun is None else learner.gun.held,
         )
         turns = replace(turns, turn=turns.turn + between[np.asarray(turns.round)])
         held = held._replace(punch=turns.turn[0])
@@ -4064,6 +4078,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
             aimed=learner.sights,
             spent=stamina_spent(learner),
+            holds=None if learner.gun is None else learner.gun.held,
             # The gun counts this step's time from its start.
             first=jnp.maximum(gun["shot_at"][0], 0.0),
         )

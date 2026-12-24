@@ -454,10 +454,22 @@ def rounds_off(  # noqa: PLR0917
 
 
 def _kick_scale(
-    table: RecoilTable, *, crouched: Any, prone: Any, speed: Any, lean: Any, deployed: Any, aimed: Any, spent: Any
+    table: RecoilTable,
+    *,
+    crouched: Any,
+    prone: Any,
+    speed: Any,
+    lean: Any,
+    deployed: Any,
+    aimed: Any,
+    spent: Any,
+    holds: Any = None,
 ) -> Any:
-    """What the shooter's stance, movement, stamina, bipod and sights multiply a kick by (None: nothing does)."""
+    """What the shooter's stance, movement, stamina, bipod, sights and held breath multiply a kick by (None: nothing
+    does)."""
     factor = None if deployed is None else jnp.where(deployed, table.bipod, 1.0)
+    if holds is not None and table.aim is not None:
+        factor = (1.0 if factor is None else factor) * jnp.where(holds, table.aim.breath_kick, 1.0)
     if aimed is not None:
         factor = (1.0 if factor is None else factor) * (1.0 + (table.sights - 1.0) * aimed)
     if table.by_weight is None:
@@ -524,11 +536,12 @@ def kick_between(
     deployed: Any = None,
     aimed: Any = None,
     spent: Any = 0.0,
+    holds: Any = None,
 ) -> Any:
     """`rounds` x 2: how far the kicks of the rounds before it in the same step have turned the view when each round
     leaves (nothing for the first). `key` is that of `after_shots`, so these are the kicks that it applies."""
     how = {"crouched": crouched, "prone": prone, "speed": speed, "lean": lean, "deployed": deployed, "aimed": aimed}
-    scale = _kick_scale(table, **how, spent=spent)
+    scale = _kick_scale(table, **how, spent=spent, holds=holds)
     kicks = [_round_kick(table, key, j, scale)[0] for j in range(rounds - 1)]
     return jnp.cumsum(jnp.stack([jnp.zeros(2, jnp.float32), *kicks]), axis=0) * replaced_turn(table.cycle)
 
@@ -547,6 +560,7 @@ def after_shots(
     deployed: Any = None,
     aimed: Any = None,
     spent: Any = 0.0,
+    holds: Any = None,
     first: Any = 0.0,
 ) -> tuple[RecoilState, Any]:
     """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view in it:
@@ -555,10 +569,11 @@ def after_shots(
     table's fire cycle.
     `crouched`, `prone`, `speed` (units a second), `lean` and `spent` (the missing share of the stamina bar) are the
     shooter's in that step; they count only with `table.by_weight`. `deployed` is whether the shooter's bipod is
-    down (None: it has none) and `aimed` how far its sights are up, from 0 to 1 (None: no sights in play)."""
+    down (None: it has none) and `aimed` how far its sights are up, from 0 to 1 (None: no sights in play). `holds` is
+    whether the shooter holds its breath (None: no bot can)."""
     pitch, count = st.pitch, st.shots
     how = {"crouched": crouched, "prone": prone, "speed": speed, "lean": lean, "deployed": deployed, "aimed": aimed}
-    scale = _kick_scale(table, **how, spent=spent)
+    scale = _kick_scale(table, **how, spent=spent, holds=holds)
     shots = jnp.minimum(shots, MAX_SHOTS)
     fresh = shots > 0
     # What is left of the earlier round's kick plays until the first round of this step replaces it.

@@ -178,7 +178,8 @@ def test_a_reference_answers_in_the_learners_own_actions(name: str) -> None:
     decoded = to_intent(obs, jnp.concatenate([move, view, positional_bits(intents)], axis=-1))
     for field, wanted in decoded._asdict().items():
         got = getattr(intents, field)
-        if field == "jump" and got is None:  # a reference never jumps, and the decoded action must say so
+        # A reference never jumps or holds its breath, and the decoded action must say so.
+        if field in ("jump", "breath") and got is None:
             assert not np.asarray(wanted).any()
             continue
         assert (got is None) == (wanted is None), field

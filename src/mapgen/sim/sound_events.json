@@ -5,6 +5,8 @@
   {"name": "sights_down", "script": "Universal.EndADS", "state": "sights", "change": "fall", "level_db": 75, "volume": 0.1, "sound": "sights"},
   {"name": "lean_in", "script": "Universal.LeanIn", "state": "lean", "change": "rise", "level_db": 75, "volume": 0.15, "sound": "body"},
   {"name": "lean_out", "script": "Universal.LeanOut", "state": "lean", "change": "fall", "level_db": 75, "volume": 0.15, "sound": "body"},
+  {"name": "breath_held", "script": "Player.Inhale", "state": "breath", "change": "rise", "level_db": 75, "volume": 0.35, "sound": "body"},
+  {"name": "breath_let_go", "script": "Player.Exhale", "state": "breath", "change": "fall", "level_db": 75, "volume": 0.35, "sound": "body"},
   {"name": "slide", "script": "Player.Slide", "state": "slid_at", "change": "new", "level_db": 75, "volume": 0.2, "sound": "body"},
   {"name": "gun_lowered_wall", "script": "Universal.WeaponLower", "state": "gun_walled", "change": "rise", "level_db": 75, "volume": 0.1, "sound": "gun"},
   {"name": "gun_raised_wall", "script": "Universal.WeaponRaise", "state": "gun_walled", "change": "fall", "level_db": 75, "volume": 0.08, "sound": "gun"},

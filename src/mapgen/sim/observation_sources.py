@@ -63,6 +63,8 @@ LEVEL0: Final[dict[str, Source]] = {
     # detection chance added to level-0 sight must apply to it too.
     "exposure": P,
     "last_choices": OWN,
+    # How long it has held its breath, the cooldown left and whether its key is down: its own.
+    "breath": OWN,
     "ray_dist": P,
     "ray_floor": P,
     "ray_low": P,

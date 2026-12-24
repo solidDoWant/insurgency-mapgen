@@ -22,6 +22,9 @@ TICKS_BETWEEN_ROUNDS = 6
 TURN = (1.2, 0.4)
 STILL = (0.0, 0.0)
 PHASE = 3.0
+# The step from which a learner that holds its breath has the key down: the sights are up by then. A key that is down
+# before they are starts nothing.
+PRESS = 5
 LEARNER = 0
 OPPONENT = 1
 # What the hook of level 0 tells the rest of the tick of each bot's place and rounds.
@@ -35,9 +38,10 @@ def _played(steps: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> dict[str,
 
 
 @functools.cache
-def level0(gun_aim: bool = True, moves: bool = True) -> dict[str, np.ndarray]:
+def level0(gun_aim: bool = True, moves: bool = True, holds: bool = False) -> dict[str, np.ndarray]:
     """Of a learner that holds the trigger and turns by `TURN` a step, or with `moves` off does neither: the view and
-    the offset of the gun that it read before each step, and the line of the first round of the step."""
+    the offset of the gun that it read before each step, and the line of the first round of the step. With `holds` it
+    has its sights up and holds its breath."""
     config = level0env.Level0Config(
         batch=1,
         episode_seconds=STEPS * TICK + 2.0,
@@ -48,6 +52,7 @@ def level0(gun_aim: bool = True, moves: bool = True) -> dict[str, np.ndarray]:
         orders=True,
         map_seeds=1,
         gun_aim=gun_aim,
+        sights=holds,
     )
     state, obs = level0env.reset(jax.random.key(3), config)
     state = state._replace(
@@ -69,9 +74,11 @@ def level0(gun_aim: bool = True, moves: bool = True) -> dict[str, np.ndarray]:
         has_move_point=jnp.zeros(1, jnp.bool_),
         aim_at=jnp.full(1, -1, jnp.int32),
         has_aim_point=jnp.zeros(1, jnp.bool_),
+        **({"sights": jnp.ones(1, jnp.bool_)} if holds else {}),
     )
     action = idle_intents(1)._replace(
-        fire=jnp.full(1, moves), view_change=jnp.asarray([TURN if moves else STILL], jnp.float32)
+        fire=jnp.full(1, moves),
+        view_change=jnp.asarray([TURN if moves else STILL], jnp.float32),
     )
     stepper = jax.jit(level0env.step)
 
@@ -81,8 +88,10 @@ def level0(gun_aim: bool = True, moves: bool = True) -> dict[str, np.ndarray]:
         return phase.learner.landing.directions[0, 0]
 
     steps = []
-    for _ in range(STEPS):
+    for at in range(STEPS):
         state = level0env.with_order(state, order)
+        if holds:
+            action = action._replace(breath=jnp.full(1, at >= PRESS))
         off = np.zeros(2) if obs.gun_off is None else np.asarray(obs.gun_off)[0]
         view = np.asarray([obs.yaw[0], obs.pitch[0]])
         leaves = np.asarray(line(state))
@@ -101,17 +110,27 @@ def _turns(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
     return intents._replace(view_change=turn), (does, turn, jnp.concatenate([own.view, read]))
 
 
+def _holds(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """`_turns` with the sights up and, from step `PRESS` on, the breath held."""
+    intents, carry = _turns(params, carry, own, order)
+    # The clock reads one step at the first intent.
+    return intents._replace(sights=jnp.bool_(True), breath=own.now > (PRESS + 0.5) * TICK), carry
+
+
 @functools.cache
-def level1(gun_aim: bool = True, moves: bool = True) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+def level1(
+    gun_aim: bool = True, moves: bool = True, holds: bool = False
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """`level0` in level 1's world, and what the opponent, one of the game's own bots, did in it."""
     source = world.yard(sees=True)
     does = world.habits(trigger=world.HELD if moves else 0, stance=0, blind=True)
     env = world.level1_env(
         source,
         world.FLOOR_START,
-        _turns,
+        _holds if holds else _turns,
         carry=(does, np.asarray(TURN if moves else STILL, np.float32), np.zeros(4, np.float32)),
         switches=Level0Switches(gun_aim=gun_aim),
+        sights=holds,
         ahead=True,
     )
     hook = world._even_recoil(env)
@@ -125,6 +144,11 @@ def level1(gun_aim: bool = True, moves: bool = True) -> tuple[dict[str, np.ndarr
         if "gun_" + name in held:
             held["gun_" + name] = jnp.asarray(value)
     slot = env.batch.hooks.index(hook)
+    if holds:
+        # How long the gun's sights take is written by a tick for the next one. Level 0 knows it from the first tick on,
+        # so without this the sights of level 1 start up one tick later, and the sway differs by that tick.
+        seconds = np.asarray(env._engagement._sights_seconds)[np.asarray(held["gun_kit"])]
+        env.batch.state["sights_seconds"] = seconds.astype(np.float32)
     if gun_aim:
         tree = world._hook_tree(env, hook, slot)
         fresh: Any = jax.tree.map(np.asarray, gunaim.initial(tree["motor"].gun.phase.shape))
@@ -150,8 +174,8 @@ def level1(gun_aim: bool = True, moves: bool = True) -> tuple[dict[str, np.ndarr
     return _played(steps), {k: np.stack([o[k] for o in others]) for k in others[0]}
 
 
-def _of(level: str, moves: bool) -> np.ndarray[Any, Any]:
-    played = level0(moves=moves) if level == "level0" else level1(moves=moves)[0]
+def _of(level: str, moves: bool, holds: bool = False) -> np.ndarray[Any, Any]:
+    played = level0(moves=moves, holds=holds) if level == "level0" else level1(moves=moves, holds=holds)[0]
     # The rounds of a gun that fires nothing have no line to compare.
     return np.concatenate([played[what].ravel() for what in ("view", "read", "line")[: 3 if moves else 2]])
 
@@ -166,9 +190,15 @@ def sway(level: str) -> np.ndarray[Any, Any]:
     return _of(level, moves=False)
 
 
+def breath(level: str) -> np.ndarray[Any, Any]:
+    """The view and the offset of its gun that a learner reads who holds its breath with its sights up."""
+    return _of(level, moves=False, holds=True)
+
+
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "gun_free_aim": (free_aim, 2e-3),
     "gun_sway": (sway, 1e-3),
+    "gun_breath": (breath, 1e-3),
 }
 NO_LEVEL_0: tuple[str, ...] = ()
 NO_LEVEL_2: dict[str, str] = dict.fromkeys(

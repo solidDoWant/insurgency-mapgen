@@ -70,3 +70,12 @@ def test_a_scripted_reference_and_the_teacher_turn_the_gun_to_the_target_and_not
     turn = teacher_view_change(motor, intent, 0.0, TICK, agents, present, nowhere, jnp.bool_(False), jax.random.key(0))
     assert turn[0] < -0.5
     assert turn[1] > 0.2
+
+
+@pytest.mark.parametrize("level", ["level0", "level1"])
+def test_a_learner_that_holds_its_breath_sways_half_as_fast(level: str) -> None:
+    played = cases.level0(moves=False, holds=True) if level == "level0" else cases.level1(moves=False, holds=True)[0]
+    # The m4a1 with the sights up sways at up to 0.4 degrees a second, held at 0.2.
+    step = np.linalg.norm(np.diff(played["view"], axis=0), axis=1) / TICK
+    assert step[2 : cases.PRESS] == pytest.approx(np.full(cases.PRESS - 2, 0.4), abs=0.02)
+    assert step[cases.PRESS + 2 :] == pytest.approx(np.full(len(step) - cases.PRESS - 2, 0.2), abs=0.02)

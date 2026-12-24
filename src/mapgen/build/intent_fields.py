@@ -68,7 +68,9 @@ NOT_NEEDED: Final[dict[str, str]] = {
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
-MISSING: Final[dict[str, str]] = {}
+MISSING: Final[dict[str, str]] = {
+    "breath": "the plugin neither holds the breath nor sends the gun's offset of a learned level 0 (`gunaim`) yet",
+}
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {

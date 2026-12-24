@@ -7580,6 +7580,28 @@
       "note": "CINSPlayer::Resupply gives the full health only when more than 60 s have passed since the time that CINSPlayer::Spawn wrote."
     },
     {
+      "name": "gun.breath",
+      "expected": {
+        "fading_share": 0.2,
+        "fade": 4.0,
+        "sprint_keys": "0x4008000",
+        "movement_keys": "0x630",
+        "sounds": [
+          "Player.Inhale",
+          "Player.Exhale"
+        ]
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x2935e0",
+        "0x292ff0",
+        "0x292f70",
+        "0x301cd0",
+        "client 0x2a4824"
+      ],
+      "note": "CINSPlayer::PlayerWeaponPostThink starts a hold on a press of a sprint key with the sights up, no movement key down and the last cooldown over, and ends it when the key, the sights or the time do. SetFocusMode plays the sounds and sets the times from the curves over stamina; CreateRecoil multiplies the kick by recoil_focus_frac. The client's sway multiplies by the focus factors, fading in the last fifth of the time (the share left times 4), and after the hold goes from the penalty factors back to 1. Not confirmed by a client."
+    },
+    {
       "name": "gun.drawn_aim",
       "expected": {
         "drawn_fraction": 0.4,
