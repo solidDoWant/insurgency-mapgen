@@ -23,6 +23,8 @@ from tests.sim.blasts_by_steps import follow
 from tests.sim.test_level1env import _config, _no_habits, _region_map, _region_world, _tables
 from tests.sim.test_live_grenades import _facing, _listen, _stand, _throw
 
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
 OLD = int(RECENT_SECONDS / TICK) + 20
 CALLOUT_TICKS = round(CHANNELS.sighting_delay / TICK)
 
