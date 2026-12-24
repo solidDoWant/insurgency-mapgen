@@ -143,10 +143,16 @@ def test_a_chosen_kit_is_worn_from_the_start_then_after_a_death_and_at_a_resuppl
     env.tick()
     assert _worn(env, 1) == ([gun], {})
     own = env.batch.hook_state[next(i for i, h in enumerate(env.batch.hooks) if type(h).__name__ == "JaxResupply")]
-    own["last_tick"] = np.full_like(own["last_tick"], -(10**6))
+    # No resupply is due until the bot has the enemy in view: the head of a bot that was just placed takes a tick to
+    # take in the enemies there.
+    own["last_tick"] = np.full_like(own["last_tick"], 10**8)
     env.batch.place(
         np.array([[False, True, False, *[False] * FOES]] * ROUNDS), np.full((ROUNDS, PLAYERS + FOES), SPAWN)
     )
+    env.tick()
+    env.tick()
+    own = env.batch.hook_state[next(i for i, h in enumerate(env.batch.hooks) if type(h).__name__ == "JaxResupply")]
+    own["last_tick"] = np.full_like(own["last_tick"], -(10**6))
     env.tick()
     env.tick()
     # Nobody changes its kit in front of an enemy.
