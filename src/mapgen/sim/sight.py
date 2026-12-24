@@ -308,16 +308,18 @@ ATTACK_CONE: Final = 90.0
 IDLE_CONE: Final = 150.0
 
 
-def in_cone(yaw: Any, cone: Any, eyes: Any) -> jax.Array:
-    """A x A: whether the row looks toward the column's eye: within half of its `cone` (A, degrees) to each side of its
-    `yaw` (A, degrees), at any height. A cone is at most 180 degrees wide. A bot without a view (a NaN yaw) looks to
-    all sides."""
-    gap = eyes[None, :, :2] - eyes[:, None, :2]
-    turned = jnp.radians(yaw)
-    ahead = gap[..., 0] * jnp.cos(turned)[:, None] + gap[..., 1] * jnp.sin(turned)[:, None]
+def in_cone(view: Any, cone: Any, eyes: Any) -> jax.Array:
+    """A x A: whether the row looks toward the column's eye: at most half of its `cone` (A, degrees) off its `view` (A x
+    2, the yaw and the pitch in degrees, up positive) in any direction. A cone is at most 180 degrees wide. A bot
+    without a view (a NaN yaw) looks to all sides."""
+    gap = eyes[None] - eyes[:, None]
+    yaw, pitch = jnp.radians(view[:, 0]), jnp.radians(view[:, 1])
+    level = jnp.cos(pitch)
+    looks = jnp.stack([level * jnp.cos(yaw), level * jnp.sin(yaw), jnp.sin(pitch)], axis=-1)
+    ahead = (gap * looks[:, None]).sum(-1)
     # Squares, because the play loop takes no root of every pair.
     edge = (gap**2).sum(-1) * (jnp.cos(jnp.radians(cone) / 2) ** 2)[:, None]
-    return ((ahead >= 0.0) & (ahead**2 >= edge)) | ~jnp.isfinite(yaw)[:, None]
+    return ((ahead >= 0.0) & (ahead**2 >= edge)) | ~jnp.isfinite(view[:, 0])[:, None]
 
 
 def pair_sight(  # noqa: PLR0917
@@ -336,7 +338,7 @@ def pair_sight(  # noqa: PLR0917
     point it stands on (`points`, A x 3) and its eye (`eyes`, A x 3). `grid` is the world's
     sight field, and `table` the coarse step's (`sight`, `bounds`), read only without one. With `obscurants`, only the
     pairs they let through at `tick`, for bots standing at `feet` (A x 3, `points` when None) on `points`. With
-    `views` (each bot's yaw and cone, A and A), only the pairs `in_cone`."""
+    `views` (each bot's view and cone, A x 2 and A), only the pairs `in_cone`."""
     count = areas.shape[0]
     result: jax.Array
     if grid is not None:

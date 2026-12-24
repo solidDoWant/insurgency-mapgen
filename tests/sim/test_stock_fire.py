@@ -24,6 +24,7 @@ from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import agent_tables
 from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
+from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import STANCES
@@ -44,14 +45,20 @@ MAGAZINE = 30
 # units the second of them mostly passes over the target by the punch of the first, so the bot hits still less there.
 # The game's bots do correct their aim during a burst: the angle of
 # their rounds off the chest falls. Their view between two lines of the recording is not known, as the recorder writes
-# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 300 units in the light the
-# bot is inside the tolerance by less than 0.002.
-KNOWN_GAPS = {("dark", 300): 1.41, ("bright", 1000): 1.35, ("bright", 2500): 0.24}
-# (light, units): the fastest turn of a head that comes from behind over the game's 23.0 degrees a server tick. Bots of
-# the game reached it in 2 of 5 and 6 of 10 tries of these two cells. The point that such a head follows passes the bot
-# on its way to the enemy, and here the head turns back before it is up to speed. Why is not known: the motor gets the
-# place of the point in each server tick, and that made the head at 2,500 units only a little faster (0.167 before).
-KNOWN_SLOW_HEADS = {("bright", 1000): 0.725, ("bright", 2500): 0.238}
+# one only when keys, stance or eye height change or the yaw moved by more than 8 degrees. At 2,500
+# units in the light only part of the game's tries are like the simulated ones (`QUICK_AT_2500`).
+KNOWN_GAPS = {("dark", 300): 1.245, ("bright", 2500): 0.079}
+# The game's tries at 2,500 units in the light, by how many server ticks passed between the head's return to the target
+# and the first round: 140 tries of the two runs that logged the view in every tick. Those that fired within 200 ticks
+# (94 tries, 2,606 rounds, 8 hits) are of the simulated kind; in 75 of them it took at least 70 ticks (2,037 rounds,
+# 3 hits). The simulated bot is held against those 75: a weak check, as two standard errors of 3 hits are more than
+# their rate.
+QUICK_AT_2500 = (3, 2037)
+# MISSING in the simulator: the tries that fired later, 46 of 140 with 1,362 of the 3,968 rounds and 33 of the 41 hits.
+# A scared bot without cover retreats without a look at its enemy or a round, until it was idle for 5 s
+# (`CINSBotRetreat::Update`): in 109 of the 140 tries the sights went up for the first round at tick 344 or later, and
+# in none between 300 and 343. The simulated one fights where it stands (row `stock_bot.retreat`).
+LATE_AT_2500 = 46 / 140
 # The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
 # 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
 # what decides the posture, so the simulated bots count with these shares and not with their own.
@@ -69,22 +76,28 @@ BESIDE = 400.0
 # One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
 # highest level, which is 10 with our server's settings, by the fourth try and kept it.
 AROUSAL = 10.0
-# Where the head of the game's bot was when a try began: units along its line to the attacker, negative behind it, and
-# in how many of the tries that count. The bot was moved between two tries, and its head was still on the target of the
-# try before. So this follows from the order of the tries and the places in their logs, not from the hits.
+# The point that the head of the game's bot was on when a try began, in units ahead of the bot and to its left, and in
+# how many of the tries that count. In the dark the head turned to such a point in the first ticks after the sight and
+# rested there until the bot recognised its target: 2.65 degrees to the left at 300 units, 1.9 to the right at 1,000 and
+# 2.4 to the left at 2,500, in most tries of a second set of runs that logged the view in every server tick. How far
+# away the point was follows from how the head left it: the head follows a point that moves to the aim point in a
+# straight line, and with these distances that gives its first 15 ticks to 0.002 degrees. In the light the head turned
+# away to the other side and came back from behind, so its point is not known: there it is the target of the try before,
+# by the order of the tries and the places in their logs. None of this comes from the hits.
 LOOKED_AT = {
-    ("bright", 300): {-4916.0: 20, 350.0: 2, 5516.0: 15},
-    ("bright", 1000): {-4216.0: 13, 1000.0: 40},
-    ("bright", 2500): {-2716.0: 25, -2766.0: 5},
-    ("dark", 300): {5516.0: 39, 5566.0: 17, -4916.0: 5},
-    ("dark", 1000): {6216.0: 23},
-    ("dark", 2500): {7666.0: 24, 7716.0: 5},
+    ("bright", 300): {(-4916.0, 0.0): 20, (350.0, 0.0): 2, (5516.0, 0.0): 15},
+    ("bright", 1000): {(-4216.0, 0.0): 13, (1000.0, 0.0): 40},
+    ("bright", 2500): {(-2716.0, 0.0): 25, (-2766.0, 0.0): 5},
+    ("dark", 300): {(4900.0, 227.0): 1},
+    ("dark", 1000): {(4800.0, -159.0): 1},
+    ("dark", 2500): {(5400.0, 226.0): 1},
 }
 # What a bot does not have when a try begins.
 FORGOTTEN = {
     *("arousal", "target", "since", "burst_end", "still", "off", "drift", "renew_at", "glide_rate", "aware"),
     *("tracks_until", "sighted", "aims_until", "attacks", "scared", "cover", "cover_until"),
     *("seen_for", "known_at", "where", "last_seen", "known_since", "sees_since", "lost_who"),
+    *("primary", "foe", "foe_at", "foe_line", "foe_seen", "chased", "ask_at", "turn_until", "attack_at", "view_since"),
 }
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
@@ -154,11 +167,11 @@ def target_stands_sideways(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _start_as_in_the_game(
-    env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[float, int]
+    env: Level2Env, engagement: int, magazine: np.ndarray[Any, Any], looked_at: dict[tuple[float, float], int]
 ) -> None:
     """Let the try begin now: the bots know of nobody, are excited like the game's one, have their head on a point as
-    many units ahead as `looked_at` says (with how often), and have their gun in hand with `magazine` rounds in it, a
-    full one."""
+    many units ahead and to the left as `looked_at` says (with how often), and have their gun in hand with
+    `magazine` rounds in it, a full one."""
     team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
     # The first step of the commander lasted a second, in which the bots saw the attacker.
     fresh = stock_state(1, 2)._replace(arousal=np.full(1, AROUSAL, np.float32))
@@ -168,9 +181,9 @@ def _start_as_in_the_game(
             team[key] = np.broadcast_to(np.asarray(getattr(fresh, name)), np.shape(team[key])).copy()
         elif name == "look_at":
             # Both postures get the same shares: which one a round holds is drawn.
-            ahead = np.repeat(list(looked_at), list(looked_at.values()))
+            ahead = np.repeat(np.asarray(list(looked_at)), list(looked_at.values()), axis=0)
             points = np.zeros_like(np.asarray(team[f"state.{env.defend_team}.{index}"]))
-            points[:, 0, 0] = ahead[np.arange(len(points)) * len(ahead) // len(points)]
+            points[:, 0, :2] = ahead[np.arange(len(points)) * len(ahead) // len(points)]
             team[f"state.{env.defend_team}.{index}"] = points
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
@@ -186,10 +199,11 @@ def _start_as_in_the_game(
         env.batch.state[name] = np.zeros_like(np.asarray(env.batch.state[name]))
 
 
-def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
+def _fire(env: Level2Env, looked_at: dict[tuple[float, float], int]) -> tuple[Any, ...]:
     """The tries of `env`: the number of its engagement hook, and for each try the rounds fired, the rounds of the
-    first magazine and how many of them hit, and those rounds by stance; with them the highest aim punch and the
-    fastest turn of a head."""
+    first magazine and how many of them hit, and those rounds by stance; with them the highest aim punch, the fastest
+    turn of a head, and for each try the server ticks from the head's arrival within 30 degrees of the target to the
+    first round (NaN without one)."""
     batch = env.batch
     engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
     # The game counts each bullet that hurts, and two rounds can leave in one tick: count rounds, not ticks.
@@ -212,7 +226,8 @@ def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
     stance = f"stance.{env.defend_team}"
     punch, first = np.zeros(2), np.ones(ROUNDS, bool)
     clip, yaw, fastest = magazine, np.asarray(batch.state["view"])[:, 1, 0], 0.0
-    for _ in range(round(WATCH / TICK)):
+    back, shot_at = np.full(ROUNDS, np.nan), np.full(ROUNDS, np.nan)
+    for step in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
         for name in ("gun_clip", "gun_estimate"):
             rounds = np.array(guns[name])
@@ -230,6 +245,9 @@ def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
         counts = first & (fired < MAGAZINE)
         leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
         fired += leave
+        near = np.abs((yaw + 180.0) % 360.0 - 180.0) <= 30.0
+        back[near & np.isnan(back)] = step
+        shot_at[(leave > 0) & np.isnan(shot_at)] = step
         total = np.asarray(batch.hook_state[engagement]["rounds_hit"])[:, 1]
         assert (total - landed <= leave).all(), "more hits than rounds"
         hits += np.where(counts, total - landed, 0)
@@ -237,7 +255,7 @@ def _fire(env: Level2Env, looked_at: dict[float, int]) -> tuple[Any, ...]:
         shots += np.where(counts, leave, 0)
         held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
-    return engagement, fired, shots, hits, held, punch, fastest
+    return engagement, fired, shots, hits, held, punch, fastest, (shot_at - back) * TICK * 64
 
 
 def _agrees_outside_the_known_gap(
@@ -249,8 +267,7 @@ def _agrees_outside_the_known_gap(
     else:
         assert not agrees, f"the gap is closed ({rate} against {game}): take it off the list"
         assert (rate > game) == (known > 1.0), (rate, game)
-        worse = (rate / game - known) * (1.0 if known > 1.0 else -1.0)
-        assert worse <= error / game, (rate / game, known)
+        assert abs(rate / game - known) <= error / game, f"the gap changed from {known} to {rate / game}"
 
 
 @pytest.mark.usefixtures("target_stands_sideways")
@@ -274,7 +291,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     )
     env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch
-    engagement, _, shots, hits, held, punch, fastest = _fire(env, LOOKED_AT[light, distance])
+    engagement, _, shots, hits, held, punch, fastest, waited = _fire(env, LOOKED_AT[light, distance])
     assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
     assert shots.sum() > 25 * ROUNDS
     assert held[STANCES.index("prone")].sum() == 0
@@ -285,9 +302,14 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
+    if (light, distance) == ("bright", 2500):
+        late = float((waited > 200).mean())
+        assert late < LATE_AT_2500 / 10, f"{late} of the bots wait now: hold them against the game's late tries"
+        quick, rounds = QUICK_AT_2500
+        assert abs(rate - quick / rounds) <= math.hypot(error, 2.0 * math.sqrt(quick) / rounds)
     # A head that comes from behind has the full speed of the game's: 23.0 degrees a server tick in the same runs.
-    if min(LOOKED_AT[light, distance]) < 0:
-        assert fastest / (23.0 * 64 * TICK) == pytest.approx(KNOWN_SLOW_HEADS.get((light, distance), 1.0), rel=0.01)
+    if min(LOOKED_AT[light, distance])[0] < 0:
+        assert fastest / (23.0 * 64 * TICK) == pytest.approx(1.0, rel=0.01)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0
@@ -424,6 +446,25 @@ def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick
     climb = np.asarray(out["view_climb"])
     assert climb[0] > ahead[0, 1]
     assert list(climb[1:]) == [0.0, 0.0]
+
+
+def test_a_stock_bot_turns_to_its_enemy_in_the_step_that_decides_it() -> None:
+    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=16, stock_defenders=True)
+    env = Level2Env(_line(600.0, 1.0), config, 5)
+    batch, hook = env.batch, env.batch.hooks[0]
+    assert isinstance(hook, Level0Hook)
+    bot, turned = int(np.flatnonzero(np.asarray(hook._players) == 1)[0]), np.zeros(16, bool)
+    for _ in range(30):
+        batch.step()
+        own = batch.hook_state[0]
+        motors = jax.tree_util.tree_unflatten(hook._tree, [np.asarray(own[name]) for name in hook._names])
+        # The orders of our own bots wait for a step in some rounds and not in the others.
+        assert 0 < motors["early"][:, bot].sum() < 16
+        aimed = np.asarray(own[f"aim_agent.{env.defend_team}"])[:, 0]
+        np.testing.assert_array_equal(motors["motor"].aim_id[:, bot], aimed)
+        turned |= aimed >= 0
+    assert (turned & motors["early"][:, bot]).any()
+    assert (turned & ~motors["early"][:, bot]).any()
 
 
 @pytest.mark.parametrize(("weapon", "fires"), [("weapon_rpk", True), ("weapon_mosin", False)])

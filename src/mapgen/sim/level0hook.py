@@ -1335,7 +1335,14 @@ class Level0Hook:
         ordered = (mine["ordered_to"], mine["stays"])
         script_queue, hands, launches = mine["script_queue"], mine.get("hands"), None
         if jax.tree.leaves(script_queue):
-            intents, script_queue = jax.vmap(delayed_order)(script_queue, intents, mine["early"][count:])
+            asked = intents
+            intents, script_queue = jax.vmap(delayed_order)(script_queue, asked, mine["early"][count:])
+            # The delay is one of our own runtime. A bot of the game turns, looks and fires in the update that decides
+            # it.
+            waits = ~jnp.isin(self._teams[count:], jnp.asarray(self.policies._stock_teams, jnp.int32))
+            intents = jax.tree.map(
+                lambda late, new: jnp.where(waits.reshape(-1, *(1,) * (new.ndim - 1)), late, new), intents, asked
+            )
         if count:
             orders, ordered = self._with_move_points(batch, self._orders(rest, own), positions[learners], ordered)
             orders, queue = jax.vmap(delayed_order)(mine["queue"], orders, mine["early"][:count])

@@ -1266,13 +1266,14 @@ def bot_head_turn(
 ) -> jax.Array:
     """How far the head of a stock bot turns in a step of `dt` seconds, yaw and pitch in degrees: server tick by server
     tick, because its speed changes on the way (`bot_head_limit`), and so does the point it turns to: that lies `path`
-    (`IntentArrays.aim_path`) from `wanted`."""
+    (`IntentArrays.aim_path`) from `wanted`. The game turns every head at the start of a server tick, before its bot
+    thinks (`NextBotManager::Update`), so the first turn comes one tick after the order."""
     ticks = max(1, round(dt * SERVER_TICKS))
     part, change = dt / ticks, jnp.zeros(2, jnp.float32)
     for i in range(ticks):
         now = view + change
         goal = wanted if path is None else wanted + path[i]
-        most = bot_head_limit(rate, turns_for + i * part, now, goal, sighted) * part
+        most = bot_head_limit(rate, turns_for + (i + 1) * part, now, goal, sighted) * part
         left = goal - now
         change = change + jnp.clip(left.at[0].set(_wrap(left[0])), -most, most)
     return change
