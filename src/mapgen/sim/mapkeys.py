@@ -10,13 +10,16 @@ without the key has 0.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from srctools import Keyvalues
 
 from mapgen.sim.map import SimMap
+
+if TYPE_CHECKING:
+    from mapgen.sim.spawnpoints import HurtVolume
 
 SUFFIX: Final = ".simkeys.json"
 _NIGHT: Final = "nightlighting"
@@ -24,9 +27,11 @@ _NIGHT: Final = "nightlighting"
 
 @dataclass(frozen=True, eq=False)
 class KeyedMap(SimMap):
-    """A map with the keys of its text file."""
+    """A map with the keys of its text file and with what else is read beside an export."""
 
     night_lighting: bool = False
+    # The triggers that hurt (`mapgen.sim.hurt`), from the file of the spawn points beside an export.
+    hurts: tuple[HurtVolume, ...] = ()
 
 
 def night_lighting(sim_map: SimMap) -> bool:
@@ -52,9 +57,25 @@ def _number(text: str) -> int:
 
 
 def with_night_lighting(sim_map: SimMap, night: bool) -> KeyedMap:
-    """`sim_map` with the key set to `night`."""
-    parts = {f.name: getattr(sim_map, f.name) for f in fields(SimMap)}
-    return KeyedMap(**parts, night_lighting=night)
+    """`sim_map` with the key set to `night`. All else that it holds stays."""
+    return replace(_keyed(sim_map), night_lighting=night)
+
+
+def with_hurts(sim_map: SimMap, hurts: tuple[HurtVolume, ...]) -> KeyedMap:
+    """`sim_map` with the triggers `hurts`. All else that it holds stays."""
+    return replace(_keyed(sim_map), hurts=hurts)
+
+
+def hurts_of(sim_map: SimMap) -> tuple[HurtVolume, ...]:
+    """The triggers of `sim_map` that hurt."""
+    return sim_map.hurts if isinstance(sim_map, KeyedMap) else ()
+
+
+def _keyed(sim_map: SimMap) -> KeyedMap:
+    # A map of this class keeps its class: an exported one holds the way to its mesh.
+    if isinstance(sim_map, KeyedMap):
+        return sim_map
+    return KeyedMap(**{f.name: getattr(sim_map, f.name) for f in fields(SimMap) if f.init})
 
 
 def write_keys(sim_map: SimMap, path: Path) -> None:
@@ -70,9 +91,11 @@ def read_night_lighting(path: Path) -> bool:
 __all__ = [
     "SUFFIX",
     "KeyedMap",
+    "hurts_of",
     "night_lighting",
     "read_night_lighting",
     "script_night_lighting",
+    "with_hurts",
     "with_night_lighting",
     "write_keys",
 ]
