@@ -97,6 +97,7 @@ def route_links(level: str) -> float:
         mock.patch.object(foliage, "attach_compiled"),
         mock.patch.object(regions, "points_of_bsp", return_value={}),
         mock.patch.object(regions, "blocks_of_bsp", return_value={}),
+        mock.patch.object(regions, "hurts_of_bsp", return_value=()),
     ):
         if level == "level2":
             played = level2stage._load(("parity_coop.json",))["parity_coop"]
