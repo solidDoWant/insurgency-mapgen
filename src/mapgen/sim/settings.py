@@ -682,6 +682,7 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
     "resupply_delay": _around_server("resupply_delay", 5.0, 60.0, _NO_LIMIT, _NO_LIMIT),
     "resupply_delay_max": _around_server("resupply_delay_max", 15.0, 120.0, _NO_LIMIT, _NO_LIMIT),
     "resupply_penalty": _around_server("resupply_penalty", 0.0, 15.0, _NO_LIMIT, _NO_LIMIT),
+    "restricted_area_time": _around_server("restricted_area_time", 1.5, 4.5, _EST, _EST),
     "resupply_grace": _around_server("resupply_grace", 0.0, 30.0, _NO_LIMIT, _NO_LIMIT),
     "resupply_grace_initial": _around_server("resupply_grace_initial", 0.0, 60.0, _NO_LIMIT, _NO_LIMIT),
     "friendly_fire_damage": _around_server("friendly_fire_damage", 0.0, 1.0, _NO_LIMIT, _NO_LIMIT),
@@ -753,6 +754,7 @@ SETTING_TABLE: Final[tuple[SettingRow, ...]] = (
     _number_row("resupply_grace_initial", 120.0),
     _number_row("friendly_fire_damage", 2.0),
     _number_row("friendly_fire_damage_spawn_area", 2.0),
+    _number_row("restricted_area_time", 30.0),
 )
 SETTING_NAMES: Final = tuple(row.name for row in SETTING_TABLE)
 
