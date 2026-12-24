@@ -41,10 +41,16 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
-from mapgen.sim import theater_values
+from mapgen.sim import theater_reads
 from mapgen.sim.map import SimMap, SimMapError, eye_height, eye_points
-from mapgen.sim.thrown import DEFAULT_GRAVITY_FACTOR, frag_names, grenade_source, throw_speeds
-from mapgen.sim.thrown import values as frag_values
+from mapgen.sim.thrown import (
+    BUNDLE_THROW_SPEED,
+    DEFAULT_GRAVITY_FACTOR,
+    charge_speeds,
+    default_definitions,
+    grenade_source,
+    throw_speeds,
+)
 
 if TYPE_CHECKING:
     from mapgen.sim.grenadetable import LandingTable
@@ -52,21 +58,6 @@ if TYPE_CHECKING:
 Floats = npt.NDArray[np.float64]
 
 SCHEMA_VERSION: Final = 4
-EXPLOSIVE_DEFINITIONS: Final = (
-    "grenade_anm14",
-    "grenade_c4",
-    "grenade_f1",
-    "grenade_geballteladung",
-    "grenade_gp25_he",
-    "grenade_m18",
-    "grenade_m203_he",
-    "grenade_m67",
-    "grenade_m84",
-    "grenade_molotov",
-    "rocket_rpg7",
-)
-# The stock theater has none of these.
-TUG_ONLY: Final = frozenset({"grenade_geballteladung"})
 FACT_KEYS: Final = {
     "radius": "detonatedamageradius",
     "damage": "detonatedamage",
@@ -93,16 +84,9 @@ PRONE_ROLL_UP_SPEED: Final = _THROWS["GrenadeRollUpSpeedProne"]
 PRONE_EYE_HEIGHT: Final = 16.0
 # The halvings of a flight time in `launch_pitch`: a few seconds halved this often is far below a millionth of one.
 _HALVINGS: Final = 44
-# The throw speeds of a charge, standing and prone: `GrenadeThrowSpeed` and `GrenadeThrowSpeedProne` of
-# `weapon_c4_clicker` and `weapon_c4_ied` in the server's theater.
-CHARGE_THROW_SPEED: Final = 400.0
-# The bundle (`weapon_geballteladung`) imports a base that no theater file defines, so its throw speeds stay at what the
-# engine sets before it reads a weapon: 750 standing and prone (static read of `weaponDefinition_t::InitFromKV`,
-# 0x2d519a). Its own files do not set the key. Not measured.
-BUNDLE_THROW_SPEED: Final = 750.0
-PRONE_CHARGE_THROW_SPEED: Final = 350.0
-# The grenades thrown by hand. The throw matrix is one for all of them; a charge has its own reach.
-THROWN: Final = ("grenade_anm14", "grenade_f1", "grenade_m18", "grenade_m67", "grenade_m84", "grenade_molotov")
+# The throw speeds of a charge, standing and prone, of the theater's charges (`thrown.charge_speeds`).
+CHARGE_THROW_SPEED: Final = charge_speeds()["GrenadeThrowSpeed"]
+PRONE_CHARGE_THROW_SPEED: Final = charge_speeds()["GrenadeThrowSpeedProne"]
 # A grenade lands on the floor; the aim point is this high above the centre of the target area.
 LAND_HEIGHT: Final = 8.0
 _SUFFIX: Final = ".simexp.npy"
@@ -131,18 +115,18 @@ def read_fact(
     return None
 
 
-def explosive_facts(values: Mapping[str, object] | None = None) -> dict[str, dict[str, Fact]]:
-    """For each explosive of the kits, its facts by name (`FACT_KEYS`); a value the theater leaves unset is absent."""
-    document = theater_values.load() if values is None else values
+def explosive_facts(items: Mapping[str, Any] | None = None) -> dict[str, dict[str, Fact]]:
+    """For each explosive of the server's theater (`theater_reads.load_items`), its facts by name (`FACT_KEYS`); a
+    value the theater leaves unset is absent."""
+    document = theater_reads.load_items() if items is None else items
     result: dict[str, dict[str, Fact]] = {}
-    for definition in EXPLOSIVE_DEFINITIONS:
-        theater = "tug" if definition in TUG_ONLY else "stock"
-        found = {
-            name: fact
+    for definition, cells in document["explosives"].items():
+        by_key = {key.lower(): cell for key, cell in cells.items() if isinstance(cell, Mapping)}
+        result[definition] = {
+            name: Fact(float(by_key[key]["value"]), *str(by_key[key]["source"]).split(":", 1))
             for name, key in FACT_KEYS.items()
-            if (fact := read_fact(document, "explosives", definition, key, theater)) is not None
+            if key in by_key
         }
-        result[definition] = found
     return result
 
 
@@ -160,14 +144,10 @@ def blast_radii(facts: Mapping[str, Mapping[str, Fact]]) -> tuple[float, ...]:
     return tuple(sorted({f["radius"].value for f in facts.values() if "radius" in f}))
 
 
-def fire_radii(values: Mapping[str, object]) -> tuple[float, ...]:
-    """The distinct full-size radii of the fires of the TUG theater (`areadamagemaxradius`), sorted."""
-    found = {
-        fact.value
-        for definition in theater_values.AREA_DAMAGE_DEFINITIONS
-        if (fact := read_fact(values, "explosives", definition, "areadamagemaxradius", "tug")) is not None
-    }
-    return tuple(sorted(found))
+def fire_radii() -> tuple[float, ...]:
+    """The distinct full-size radii of the theater's fires, sorted."""
+    cells = theater_reads.load_items()["explosives"].values()
+    return tuple(sorted({float(c["AreaDamageMaxRadius"]["value"]) for c in cells if "AreaDamageMaxRadius" in c}))
 
 
 # The areas whose distances to all others are measured at once.
@@ -225,7 +205,8 @@ def fall_gravity(facts: Mapping[str, Fact]) -> float:
 def thrown_gravity(facts: Mapping[str, Mapping[str, Fact]]) -> float:
     """The one gravity all explosives thrown by hand fall at. The throw matrix does not know what is thrown, so a
     theater that gives them different factors raises."""
-    found = {fall_gravity(facts[name]) for name in THROWN if name in facts}
+    thrown = default_definitions().values()
+    found = {fall_gravity(facts[name]) for name in thrown if name in facts}
     if len(found) != 1:
         raise SimMapError(f"the throw matrix needs one gravity for every thrown explosive, the theater gives {found}")
     return found.pop()
@@ -323,27 +304,24 @@ def _throw_matrix(landing: LandingTable, targets: npt.NDArray[np.int64] | None) 
     return np.packbits(reaches, axis=1)
 
 
-def _radii(document: Mapping[str, object]) -> tuple[float, ...]:
-    """The radii that the blast matrices hold: of the explosives' facts, of the fires and of the server's frags."""
-    frags = (frag_values(name).radius for name in frag_names())
-    return tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document), *(r for r in frags if r > 0)}))
+def _radii() -> tuple[float, ...]:
+    """The radii that the blast matrices hold: of the theater's explosives and of its fires."""
+    return tuple(sorted({*(r for r in blast_radii(explosive_facts()) if r > 0), *fire_radii()}))
 
 
 def build_tables(
     sim: SimMap,
     mesh: CollisionMesh,
-    values: Mapping[str, object] | None = None,
     targets: npt.NDArray[np.int64] | None = None,
 ) -> ExplosiveTables:
-    """The tables of `sim`: one blast matrix for each radius of the stock facts and each full fire radius, and the
+    """The tables of `sim`: one blast matrix for each radius of the theater's explosives and fires, and the
     throw matrix, and the landing table of the players' throws, flown against `mesh`. With `targets` (area indexes)
     players throw only at these areas, so the landing tables of a whole map stay small."""
     from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
 
-    document = theater_values.load() if values is None else values
-    radii = _radii(document)
-    # The landing table flies every kind at the stock gravity: one matrix serves all of them.
-    thrown_gravity(explosive_facts(document))
+    radii = _radii()
+    # The landing table flies every kind at one gravity: one matrix serves all of them.
+    thrown_gravity(explosive_facts())
     shut = _shut_by_glass(sim, mesh, max(radii))
     centers = [a.center for a in sim.areas]
     landing = grenadetable.build(centers, mesh, eye_heights=[eye_height(a) for a in sim.areas], targets=targets)
@@ -366,8 +344,7 @@ def no_throws(sim: SimMap) -> ExplosiveTables:
     landing table has one row, which an index past it reads too, so it stays small on a whole map."""
     from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
 
-    document = theater_values.load()
-    radii = _radii(document)
+    radii = _radii()
     nothing = np.zeros((len(sim.areas), (len(sim.areas) + 7) // 8), np.uint8)
     return ExplosiveTables(
         sim.nav_sha256,

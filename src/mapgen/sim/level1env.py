@@ -86,10 +86,10 @@ from mapgen.sim.explosive_use import (
     ALL_KINDS,
     BUNDLE,
     C4,
-    DEFAULT_DEFINITIONS,
     FIRE,
     FIRE_KINDS,
     INCENDIARY,
+    LAUNCHER_DEFINITION,
     NEAREST_ENEMY,
     ExplosiveCommand,
     ticks,
@@ -1581,7 +1581,7 @@ def learned_hook(
         jumps=jumps,
         jump_orders=plug.level0 is scripted_level0,
         # Level 0 plays the launcher itself (`mapgen.sim.level0launcher`): the one round of the explosives.
-        launcher=row_of(DEFAULT_DEFINITIONS["launcher"]) if launcher else None,
+        launcher=row_of(LAUNCHER_DEFINITION) if launcher else None,
         gun_catalogue=gun_catalogue,
     )
 
@@ -1720,7 +1720,7 @@ CORE_READS: Final = (
     *("mode_seen", "night_vision_gear", "night_vision_order", "pair_sight", "plant_point", "positions", "prone"),
     *("protected", "reached", "reloading", "respawns", "resupplied", "round_over", "siderail_kind", "siderail_on"),
     *("sight_key", "sights", "smoke_center", "smoke_until", "stage", "suppression", "under_water", "view"),
-    *("fire_area", "fire_center", "fire_kind", "fire_start", "blind_peak", "blind_from", "blind_ticks"),
+    *("fire_area", "fire_center", "fire_kind", "fire_row", "fire_start", "blind_peak", "blind_from", "blind_ticks"),
     *("eye_offset", "eye_z", *deafness.KEYS),
 )
 GUN_READS: Final = (
@@ -1728,7 +1728,8 @@ GUN_READS: Final = (
     *("gun_reload", "gun_shots", "health_age"),
 )
 GRENADE_READS: Final = (
-    *("blast_tick", "charge_area", "charge_at", "charge_state", "command_agent", "command_kind", "command_state"),
+    *("blast_tick", "charge_area", "charge_at", "charge_item", "charge_state", "command_agent", "command_kind"),
+    "command_state",
     *("command_target", "command_tick", "drop_area", "drop_at", "drop_tick", "land_air"),
     *("land_point", "land_release", "launch_armed", "launch_origin", "launch_point", "local"),
 )
@@ -2756,9 +2757,10 @@ class Level1Env:
         windows = None
         if table is not None:
             windows = (table.centre[0], table.window[0] & table.glass[0], table.health[0])
-        count = len(thrown.frag_names())
+        names = thrown.thrown_names()
         # The values of an item do not depend on the kind asked with it (`JaxExplosives.item_values`).
-        frags = hook.item_values(np.zeros(count, np.int32), np.arange(count))
+        items = hook.item_values(np.zeros(len(names), np.int32), np.arange(len(names)))
+        item_kinds = tuple(str(thrown.kind_of(name)) for name in names)
         stays = np.rint(RECENT_SECONDS * np.broadcast_to(self._habit("fire_memory"), (agents,)) / TICK)
         return level1hearing.Tables(
             hook._sight,
@@ -2769,7 +2771,9 @@ class Level1Env:
             windows,
             jnp.asarray(np.broadcast_to(self._habit("place_error"), (agents,)), jnp.float32),
             jnp.asarray(stays, jnp.int32),
-            jnp.asarray(level1known.explosive_values(hook.kinds, hook.fuse, hook.radius, hook.damage, frags)),
+            jnp.asarray(
+                level1known.explosive_values(hook.kinds, hook.fuse, hook.radius, hook.damage, items, item_kinds)
+            ),
         )
 
     def _hear(self) -> Any:
@@ -2921,7 +2925,6 @@ class Level1Env:
             flash=None if noise is None else float(noise.flash),
             mark_seconds=MARK_SECONDS,
             quarter=HIT_QUARTER,
-            lifetimes=tuple(ticks(fires[k].lifetime) for k in FIRE_KINDS) if fires else (),
             ranges=tuple(float(hearing_range(fires[k].sound_db)) for k in FIRE_KINDS) if fires else (),
             share_ticks=SHARE_DELAY / TICK,
             slots=FIRE_SLOTS,

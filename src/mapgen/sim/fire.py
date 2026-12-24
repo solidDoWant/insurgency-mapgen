@@ -16,8 +16,8 @@ the player has left the fire; going prone puts every flame out at once; and ever
 player sets every other living player within `SPREAD_RADIUS` that is not prone alight (another flame each).
 Armour has no effect. Who gets a flame kill is not in the plugin, so it is credited to nobody.
 
-The values come from the TUG theater the server runs, through the committed values of
-`mapgen.sim.theater_values` (`area_damage_facts`: each value with its theater file and key). The rules come
+The values come from the server's theater (`theater_reads.load_items`; `area_damage_facts`: each value with its
+theater file and key). The rules come
 from the operator's reading of the server (the issue comment on the fire mechanics of the explosives: spread,
 damage, armour and hearing). The sound level is not from the theater: `SOURCES` says what each one is.
 """
@@ -29,8 +29,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from mapgen.sim import theater_values
-from mapgen.sim.explosives import Fact, read_fact
+from mapgen.sim import theater_reads
+from mapgen.sim.explosives import Fact
 
 # The fires one throw slot keeps burning at once; a new fire from a full slot replaces its oldest.
 FIRE_RING: Final = 4
@@ -43,14 +43,7 @@ AREA_DAMAGE_KEYS: Final = {
     "spread_seconds": "areadamagegrowspeed",
     "damage": "areadamageamount",
 }
-# The server's entry theater, theater_tug_nvg_default.theater (#base theater_tug_39_medicbomber_12p_default.theater),
-# sets AreaDamage* only for its white-phosphorus artillery rounds (grenade_m18_wp_us, grenade_m777_wp_us) and leaves
-# the molotov and the AN-M14 alone, so the values of theater_tug_39_default_weapon.theater are the ones the server
-# plays.
-THEATER: Final = (
-    "theater_tug_39_default_weapon.theater; the server's entry theater_tug_nvg_default.theater sets "
-    "AreaDamage* only for grenade_m18_wp_us and grenade_m777_wp_us"
-)
+THEATER: Final = "the server's theater (`theater_reads.load_items`)"
 OPERATOR: Final = "the operator's reading of the server (the fire mechanics comment on the explosives issue)"
 SOURCES: Final = {
     **{name: f"{THEATER}: explosives/<definition>/{key}" for name, key in AREA_DAMAGE_KEYS.items()},
@@ -116,17 +109,19 @@ class FireValues:
         return max(0.0, self.damage * (1.0 - distance / radius)) if radius > 0 else 0.0
 
 
-def area_damage_facts(values: Mapping[str, object] | None = None) -> dict[str, dict[str, Fact]]:
-    """For each explosive that leaves a burning area, its area-damage facts by `AREA_DAMAGE_KEYS` name, read from
-    the TUG theater cell of the committed values; a key the theater leaves unset is absent."""
-    document = theater_values.load() if values is None else values
+def area_damage_facts() -> dict[str, dict[str, Fact]]:
+    """For each explosive of the server's theater that leaves a burning area, its area-damage facts by
+    `AREA_DAMAGE_KEYS` name; a key the theater leaves unset is absent."""
     result: dict[str, dict[str, Fact]] = {}
-    for definition in theater_values.AREA_DAMAGE_DEFINITIONS:
-        result[definition] = {
-            name: fact
+    for definition, cells in theater_reads.load_items()["explosives"].items():
+        by_key = {key.lower(): cell for key, cell in cells.items() if isinstance(cell, Mapping)}
+        found = {
+            name: Fact(float(by_key[key]["value"]), *str(by_key[key]["source"]).split(":", 1))
             for name, key in AREA_DAMAGE_KEYS.items()
-            if (fact := read_fact(document, "explosives", definition, key, "tug")) is not None
+            if key in by_key
         }
+        if found:
+            result[definition] = found
     return result
 
 

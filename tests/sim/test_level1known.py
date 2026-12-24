@@ -180,7 +180,7 @@ def test_the_values_of_a_recognised_thing_tell_two_apart_and_an_unrecognised_one
 
 def test_two_frags_of_one_kind_with_other_theater_entries_are_remembered_differently() -> None:
     env = _env()
-    names = thrown.frag_names()
+    names = thrown.thrown_names()
     _own(env)["land_item"] = np.full(_own(env)["command_agent"].shape, -1, np.int32)
     slots = _own(env)["command_agent"].shape[1] - env.batch.team.shape[0]
     spots = []
@@ -197,7 +197,7 @@ def test_two_frags_of_one_kind_with_other_theater_entries_are_remembered_differe
         read.append(dict(zip(level1known.VALUES, rows[0]["values"], strict=True)))
     m67, m26a2 = read
     assert (m67["contact"], m26a2["contact"]) == (0.0, 1.0)
-    assert m67["fuse"] == pytest.approx(thrown.frag("weapon_m67").fuse / 5.0, abs=1e-3)
+    assert m67["fuse"] == pytest.approx(thrown.check("weapon_m67").fuse / 5.0, abs=1e-3)
     assert m26a2["fuse"] == 0.0
     assert m67["radius"] == m26a2["radius"] == pytest.approx(0.75)
 

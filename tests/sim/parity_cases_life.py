@@ -21,7 +21,7 @@ from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Env
-from mapgen.sim.thrown import frag_names
+from mapgen.sim.thrown import thrown_names
 from tests.sim import test_level1_drawn_kits as level1
 from tests.sim import test_level2_drawn_kits as level2
 
@@ -88,8 +88,10 @@ def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
 
     def kits(batch: JaxBatch) -> None:
         hook = next(h for h in batch.hooks if isinstance(h, JaxKits))
-        item = frag_names().index("weapon_m26a2" if contact else "weapon_m67")
-        hook.refill(replace(hook.table, frags=np.full_like(hook.table.frags, item)))
+        item = thrown_names().index("weapon_m26a2" if contact else "weapon_m67")
+        listed = hook.table.items.copy()
+        listed[:, FRAG] = item
+        hook.refill(replace(hook.table, items=listed))
 
     jaxbatch.clear_loop_cache()
     batch = _batch(level, kits)

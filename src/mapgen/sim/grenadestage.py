@@ -40,8 +40,8 @@ from mapgen.sim import episodetable, fingerprint, grenadeenv, grenadeexam, level
 from mapgen.sim.curriculum import LEVEL0_GRENADES
 from mapgen.sim.episodetable import Table
 from mapgen.sim.examcache import ScriptedReference, stage_context
-from mapgen.sim.explosive_use import ALL_KINDS, DEFAULT_DEFINITIONS
-from mapgen.sim.grenadeenv import ENTITIES, GEOMETRIES, GRENADES, Action, Episode, scripted_policy
+from mapgen.sim.explosive_use import ALL_KINDS
+from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 from mapgen.sim.settings import EXAM_LIGHT
@@ -57,8 +57,7 @@ from mapgen.sim.trainer import (
 
 ACTIONS = 4
 # The kind of the order (`explosive_use.ALL_KINDS`) for each of `GRENADES`: the one with the same explosive.
-_KIND_OF = {entity: ALL_KINDS.index(kind) for kind, entity in DEFAULT_DEFINITIONS.items()}
-ORDER_KINDS = tuple(_KIND_OF[ENTITIES[name]] for name in GRENADES)
+ORDER_KINDS = tuple(ALL_KINDS.index("fire" if name == "molotov" else name) for name in GRENADES)
 THROW_FEATURES = 3 + len(GRENADES) + len(GEOMETRIES)
 YAW_SCALE, PITCH_SCALE, PITCH_OFFSET = 0.5, 0.5, 0.3
 COOK_SCALE, COOK_OFFSET = 2.5, 2.5

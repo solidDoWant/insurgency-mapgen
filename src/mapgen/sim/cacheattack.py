@@ -59,7 +59,7 @@ def shelter_areas(sim: SimMap) -> np.ndarray[Any, Any]:
     or does not see it. With no such area it is the place for the kit; -1 in a stage with no cache or no zone."""
     ids = [a.id for a in sim.areas]
     centers = np.asarray([a.center for a in sim.areas], np.float64)
-    radius = float(explosive_facts()["grenade_c4"]["radius"].value) + SHELTER_MARGIN
+    radius = float(explosive_facts()[ENTITIES["c4"]]["radius"].value) + SHELTER_MARGIN
     homes = resupply_areas(sim)[:, 0]
     out = np.full(len(sim.stages), -1, np.int32)
     assert sim.ray_visibility is not None

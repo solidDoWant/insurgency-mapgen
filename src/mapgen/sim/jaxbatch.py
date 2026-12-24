@@ -1770,7 +1770,7 @@ class JaxBatch:
         if self.fire_sight is not None and "fire_start" in s:
             fires = s["fire_start"].size
             live, radius = fire_extent(
-                jnp, tick, s["fire_start"].reshape(-1), s["fire_kind"].reshape(-1), *self.fire_sight
+                jnp, tick, s["fire_start"].reshape(-1), s["fire_row"].reshape(-1), *self.fire_sight
             )
             burning = (s["flame_until"] > tick).any(-1)
             fire = Fire(s["fire_center"].reshape(fires, 3), radius, live, burning)

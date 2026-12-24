@@ -78,7 +78,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
-from mapgen.sim.flash import FLASH_RADIUS, facing_side, flash_peaks, flash_stops
+from mapgen.sim.flash import FLASH_RADIUS, USUAL_FLASH, facing_side, flash_peaks, flash_stops
 from mapgen.sim.jaxsuppression import FLASH_RISE, FLASH_SIDE_SHARES
 from mapgen.sim.launcher_flight import (
     RoundValues,
@@ -91,6 +91,7 @@ from mapgen.sim.launcher_flight import (
 )
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
+from mapgen.sim.thrown import default_definitions
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4", "bundle")
 FRAG, SMOKE, LAUNCHER, FLASH, C4, BUNDLE = range(6)
@@ -100,16 +101,8 @@ FIRE_KINDS: Final = ("fire", "incendiary")
 FIRE, INCENDIARY = len(KINDS), len(KINDS) + 1
 # Every kind a kit can hold, in the order of the counts.
 ALL_KINDS: Final = (*KINDS, *FIRE_KINDS)
-DEFAULT_DEFINITIONS: Final = {
-    "frag": "grenade_m67",
-    "smoke": "grenade_m18",
-    "launcher": "rocket_rpg7",
-    "flash": "grenade_m84",
-    "c4": "grenade_c4",
-    "bundle": "grenade_geballteladung",
-    "fire": "grenade_molotov",
-    "incendiary": "grenade_anm14",
-}
+# The round of a launcher where no kit says which launcher a player carries (`mapgen.sim.launcher_flight`).
+LAUNCHER_DEFINITION: Final = "rocket_rpg7"
 DEFAULT_SMOKE_RADIUS: Final = 270.0
 # The engine's blocker is a sphere that grows from this radius to the peak, and shrinks back, over this long.
 SMOKE_START_RADIUS: Final = 67.5
@@ -369,22 +362,24 @@ def seen_from(xp: Any, eyes: Any, yaw: Any, centre: Any) -> tuple[Any, Any]:
     return xp.sqrt((line**2).sum(-1)), angle
 
 
-def flash_rise(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any) -> Any:
+def flash_rise(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, radius: Any = FLASH_RADIUS) -> Any:
     """A: the suppression a flash at `centre` adds to each player it `sees`: `FLASH_RISE`, less with the distance, times
     the share of the side the player sees it from."""
     distance, angle = seen_from(xp, eyes, yaw, centre)
     share = xp.asarray(FLASH_SIDE_SHARES, xp.float32)[facing_side(xp, angle)]
-    return xp.where(sees, FLASH_RISE * xp.maximum(1.0 - distance / FLASH_RADIUS, 0.0) * share, 0.0)
+    return xp.where(sees, FLASH_RISE * xp.maximum(1.0 - distance / radius, 0.0) * share, 0.0)
 
 
-def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, blind: Any) -> Any:
+def flash_blinds(
+    xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, blind: Any, flash: Any = USUAL_FLASH
+) -> Any:
     """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
     `eyes` is A x 3, `yaw` A (radians) and `share` A (the part of the flash's time that
     reaches each agent: `mapgen.sim.flashlines`). A flash on a blinded agent
     lasts its own time plus what is left of the first, at the stronger of the two strengths."""
     peak0, start0, length0 = blind
     distance, angle = seen_from(xp, eyes, yaw, centre)
-    peak, seconds = flash_peaks(xp, distance, angle, share > 0.0)
+    peak, seconds = flash_peaks(xp, distance, angle, share > 0.0, flash)
     length = xp.round(seconds * share / TICK).astype(xp.int32)
     hit = length > 0
     left = xp.maximum(start0 + length0 - tick, 0)
@@ -395,12 +390,14 @@ def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick:
     )
 
 
-def flash_stop_end(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, until: Any) -> Any:
+def flash_stop_end(
+    xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, until: Any, flash: Any = USUAL_FLASH
+) -> Any:
     """A: the tick until which a stock bot does nothing (`mapgen.sim.flash.flash_stops`) after a flash at `centre` this
     tick, times the `share` (A) of the flash that reaches the bot. A second flash adds its time to what is left of the
     first (`until`)."""
     distance, angle = seen_from(xp, eyes, yaw, centre)
-    length = xp.round(flash_stops(xp, distance, angle, share > 0.0) * share / TICK).astype(xp.int32)
+    length = xp.round(flash_stops(xp, distance, angle, share > 0.0, flash) * share / TICK).astype(xp.int32)
     return xp.where(length > 0, xp.maximum(until, tick) + length, until).astype(xp.int32)
 
 
@@ -456,7 +453,7 @@ class ExplosiveSettings:
         commands: Sequence[ExplosiveCommand] = (),
         *,
         features: ExplosiveFeatures | None = None,
-        definitions: Mapping[str, str] = DEFAULT_DEFINITIONS,
+        definitions: Mapping[str, str] | None = None,
         facts: Mapping[str, Mapping[str, Fact]] | None = None,
         smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
@@ -485,7 +482,8 @@ class ExplosiveSettings:
         self.counts = tuple(dict(c) for c in counts)
         self.commands = tuple(commands)
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
-        definitions = {**DEFAULT_DEFINITIONS, **definitions}
+        # Where no kit says which item a player carries, a kind plays the theater's usual one.
+        definitions = {**default_definitions(), "launcher": LAUNCHER_DEFINITION, **(definitions or {})}
         fact = [known[definitions[kind]] for kind in self.kinds]
         self.dust = tuple(dust_of(kind, definitions[kind]) for kind in self.kinds)
         # A launcher round flies (`mapgen.sim.launcher_flight`): its values come from the launcher table, and the
