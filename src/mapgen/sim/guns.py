@@ -63,6 +63,7 @@ from typing import Any, Final, Literal
 import numpy as np
 
 from mapgen.sim import items, theater_values, weapon_timings
+from mapgen.sim.constants import STEP_DB
 
 Choice = Literal["fullest", "next"]
 
@@ -190,6 +191,11 @@ class Gun:
     clip_whole: bool = False
     clip_next: float = 0.0
     drop_partial: bool = False
+    # What others hear of this gun (`item_measurements.json`, ``gun_sounds``; `gun_noises`): the sounds of each of
+    # `NOISE_PHASES` as (phase, share of the phase's length, share of a step's gain), the dry click and the melee hit.
+    noises: tuple[tuple[int, float, float], ...] = ()
+    dry_noise: float = 0.0
+    hit_noise: float = 0.0
     burst_rounds: int = 0
     burst_delay: float = 0.0
     ammo: str = ""  # the theater's ammunition type: two guns of one type share their magazines (`takes_magazines_of`)
@@ -336,6 +342,49 @@ if not os.environ.get(items.MAKING):
 # What is measured and in no theater, one row an item (see the file's ``about``).
 MEASUREMENTS_FILE: Final = Path(__file__).with_name("item_measurements.json")
 _MEASUREMENTS: Final = json.loads(MEASUREMENTS_FILE.read_text(encoding="utf-8"))
+
+
+# The parts of a gun's handling that others hear, as the third-person gestures of the game name them; 0 is none.
+NOISE_PHASES: Final = (
+    "",
+    "reload",
+    "reload_empty",
+    "reload_start_empty",
+    "reload_start",
+    "reload_insert",
+    "reload_end",
+    "attack_end",
+)
+# The most sounds of one phase in the data: the width of `mapgen.sim.jaxguns.GunTables.noise`.
+NOISE_EVENTS: Final = max(
+    (len(v) for row in _MEASUREMENTS["gun_sounds"].values() for k, v in row.items() if k in NOISE_PHASES), default=1
+)
+
+
+def gun_noises(weapon: str, *, cocks: bool = False) -> dict[str, Any]:
+    """The fields of `Gun` that say what others hear of `weapon`. Loudness is the share of a step's gain
+    (`mapgen.sim.stepperception.step_range`): the sound script's volume at its level. `cocks`: the gun is a bolt or a
+    pump, the only ones that work their action after a shot. An empty gun whose act table has no start of its own for it
+    starts a round-by-round reload as any other."""
+    row = _MEASUREMENTS["gun_sounds"].get(weapon, {})
+
+    def loud(level_db: float, volume: float) -> float:
+        return float(volume * 10.0 ** ((level_db - STEP_DB) / 20.0))
+
+    phases = {k: row[k] for k in NOISE_PHASES if k in row}
+    if "reload_start" in phases:
+        phases.setdefault("reload_start_empty", phases["reload_start"])
+    if not cocks:
+        phases.pop("attack_end", None)
+    return {
+        "noises": tuple(
+            (NOISE_PHASES.index(name), float(share), loud(db, volume))
+            for name, events in phases.items()
+            for share, db, volume in events
+        ),
+        "dry_noise": loud(*row["dry"]) if "dry" in row else 0.0,
+        "hit_noise": loud(*row["hit"]) if "hit" in row else 0.0,
+    }
 
 
 def shot_db(sounds: Mapping[str, str], *, silenced: bool = False) -> float | None:
@@ -828,6 +877,7 @@ def table_row(
             melee_range=float(values["melee/meleerange"]),
             melee_damage=float(values["melee/meleedamage"]),
             melee_behind=float(values["melee/meleedamagebehindbonus"]),
+            **gun_noises(weapon),
         )
     rpm = float(values.get("rounds_per_minute", 0.0))
     entry = doc["weapons"][weapon]
@@ -883,6 +933,7 @@ def table_row(
         draw=timings["draw"],
         holster=timings["holster"],
         cutoff=max_range(weapon),
+        **gun_noises(weapon, cocks=rpm <= 0),
         cycle=60.0 / rpm if rpm > 0 and not measured else own.cycle,
         cycle_measured=measured,
         magazine=magazine_of(

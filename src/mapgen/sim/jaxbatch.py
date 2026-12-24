@@ -165,6 +165,7 @@ from mapgen.sim.jaxguns import (
     deal_guns,
     draws_line,
     gun_list,
+    gun_noise,
     gun_state,
     gun_tables,
     gun_tick,
@@ -172,6 +173,7 @@ from mapgen.sim.jaxguns import (
     magazines_carried,
     mode_seen,
     next_gun,
+    noise_state,
     put_guns,
     racking_now,
     stray_chances,
@@ -4029,6 +4031,8 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 
 # The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
 _GUN: Final = "gun_"
+# The prefix of the clock of the handling that others hear (`mapgen.sim.jaxguns.gun_noise`).
+_NOISE: Final = "noise."
 # The random stream (`jax.random.fold_in` of the engagement's key) of who gets a kill that several shooters share.
 CREDIT_STREAM: Final = 6
 # How near a teammate comes to the line of fire of one of our bots before the bot holds its fire, in units
@@ -4369,6 +4373,12 @@ class JaxEngagement:
             own["rounds_hit"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
             own.update(self._spawned_guns(batch, rounds))
+        if self.guns is not None and self._guns is not None and self._guns.noise is not None:
+            own.update({f"{_NOISE}{k}": v for k, v in noise_state((rounds, count)).items()})
+            # What others hear of each agent's gun this tick (`mapgen.sim.soundevents`): its handling, and what its
+            # swing hit.
+            batch.state["gun_noise"] = np.zeros((rounds, count), np.float32)
+            batch.state["melee_noise"] = np.zeros((rounds, count), np.float32)
         if self._bullets is not None:
             own.update(self._bullet_state(batch, self._bullets))
         if self.drops:
@@ -4796,6 +4806,18 @@ class JaxEngagement:
                 **self._arms(guns, tables),
             }
             core |= {"sights_seconds": self._sights_seconds[guns["kit"]]} if "sights_seconds" in core else {}
+            if f"{_NOISE}phase" in own:
+                core["gun_noise"], clock = gun_noise(
+                    tables,
+                    held,
+                    guns,
+                    {k[len(_NOISE) :]: v for k, v in own.items() if k.startswith(_NOISE)},
+                    alive=core["alive"],
+                    fresh=reborn | jnp.asarray(core.get("resupplied", False)),
+                    aiming=has & ~core["round_over"],
+                    bipod_down=core.get("bipod_down"),
+                )
+                after.update({_NOISE + k: v for k, v in clock.items()})
             on = core["siderail_order"] & (core["siderail_kind"] != weaponlights.NONE)
             core["siderail_on"] = on & core["alive"] & ~core["round_over"]
             after.update({_GUN + k: v for k, v in guns.items()})
@@ -5100,7 +5122,10 @@ class JaxEngagement:
         mates = self._team[:, None] == self._team[None, :]
         cuts = None
         if tables.melee is not None:
-            cuts = self._swings(core, fired=fired, tables=tables, target=target, lines=lines) * friendly
+            cuts = self._swings(core, fired=fired, tables=tables, target=target, lines=lines)
+            if "melee_noise" in core:
+                core = {**core, "melee_noise": jnp.where((cuts > 0.0).any(axis=1), tables.hit_noise, 0.0)}
+            cuts = cuts * friendly
             if "armour_groups" in own:
                 cuts = cuts * own["armour_groups"][None, :, bullet_damage.HIT_GROUPS.index("chest")]
         between = self._kicks_between(core, own, key)

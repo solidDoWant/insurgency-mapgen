@@ -775,6 +775,26 @@ rows:
     used_by: [level1, level2]
     switch: {level1: footsteps, level2: recent_fire}
     owner: "#5185"
+  - id: sound.gun_handling
+    rule: A player hears the magazine, the bolt, the belt and the shells of another's reload, the bolt that is worked after a shot, and the click of a dry gun.
+    source: engine
+    value: "Static read of the client library (the animation event `AE_WEAPON_SOUND`, client.so 5a5650) and the server library (`CINSWeaponBallistic::HandleFireOnEmpty`), the third-person player models and the sound scripts. The server sends nothing for a magazine or a bolt: each client plays them itself from the third-person reload gesture of the other player, at the event's share of the gesture, with the script entry `<thirdperson_prefix, else the weapon's name>.<event>`; a name without an entry is silent, so most weapons of the mod are not heard reloading. The dry click is sent by the server once, until the hammer is up again. Shares, levels and volumes are one row a weapon in `item_measurements.json` (`gun_sounds`): most are 65 dB at 0.2 to 0.35, heard to about 100 to 200 units. A phase of the gesture lasts the time that the gun's own reload then has left, so an upgrade or a new reload time moves its sounds. A bolt or pump gun (no `rounds_per_minute`) is heard working its action over the cycle after each shot. An empty gun whose gesture table has no empty start of its own plays the start. The fire mode and the bipod are events of the view model, which the owner alone hears. The game reads none of the theater's keys `clipin`, `boltback` and `bipodin`. One sound a tick is kept, the loudest, and it is heard one tick late. The game's own bots do not hear these. The sound of night vision goggles is not read yet."
+    implemented_at: [mapgen.sim.jaxguns.gun_noise]
+    engine_check: tests/sim/test_gun_sounds.py::test_a_reload_is_heard_at_the_times_of_its_gesture
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5181"
+  - id: sound.melee_hit
+    rule: A player hears a swing hit another; a swing that hits nothing is silent.
+    source: engine
+    value: "Theater and sound scripts: no melee weapon of the theater sets `melee_miss`, so a swing through the air is silent in the game. `melee_hit` of the knives is 65 dB at 0.5, of the bayonet of the m1garand 0.4 and of the enfield 0.15, one row a weapon in `item_measurements.json`. A swing that hits the world (`melee_hit_world`) is not heard yet: the swing has no test against walls."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement._swings]
+    engine_check: tests/sim/test_gun_sounds.py::test_each_knife_has_the_sound_of_a_hit
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5193"
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine

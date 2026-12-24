@@ -16,7 +16,9 @@ from tests.sim.test_level1env import _config, _region_map, _tables
 
 
 def test_each_change_of_state_is_heard_as_far_as_its_sound_script_says() -> None:
-    ranges = {e.name: stepperception.played_range(e.volume, e.level_db) for e in soundevents.EVENTS}
+    # A `given` sound has the loudness of the item in hand (`test_gun_sounds`).
+    events = [e for e in soundevents.EVENTS if e.change != "given"]
+    ranges = {e.name: stepperception.played_range(e.volume, e.level_db) for e in events}
     assert ranges["prone_down"] == pytest.approx(273.0, abs=3.0)
     assert ranges["sights_up"] == pytest.approx(188.0, abs=3.0)
     env = Level1Env(_region_map(), _config(1, footsteps=True), 3, explosive_tables=_tables())
@@ -25,7 +27,7 @@ def test_each_change_of_state_is_heard_as_far_as_its_sound_script_says() -> None
     mine = {k: jnp.asarray(v)[0] for k, v in env.batch.hook_state[0].items()}
     # The row's state before and after the tick.
     changes = {"rise": (0.0, 1.0), "fall": (1.0, 0.0), "new": (-1.0, 2.0)}
-    for event in soundevents.EVENTS:
+    for event in events:
         before, after = changes[event.change]
         for away, heard in ((ranges[event.name] * 0.95, True), (ranges[event.name] * 1.05, False)):
             places = np.zeros((count, 3), np.float32)

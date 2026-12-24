@@ -99,7 +99,18 @@ import numpy as np
 
 from mapgen.sim import fireperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import AUTO, BIPOD_TIMES, BURST, DRAW_SECONDS, MODES, SEMI, TICK_RATE, Gun
+from mapgen.sim.guns import (
+    AUTO,
+    BIPOD_TIMES,
+    BURST,
+    DRAW_SECONDS,
+    MODES,
+    NOISE_EVENTS,
+    NOISE_PHASES,
+    SEMI,
+    TICK_RATE,
+    Gun,
+)
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
@@ -182,6 +193,28 @@ class GunTables(NamedTuple):
     # G x 3: what `takes_spares` compares of two guns: the ammunition type (0: none), whether it loads round by round,
     # and the magazine. A table of every pair would not fit the catalogue of chosen kits.
     fits: Any = None
+    # G x P x E x 2: for each of the P `mapgen.sim.guns.NOISE_PHASES` the sounds that others hear (share of the phase's
+    # length, share of a step's gain; 0 gain for none), G: the dry click and G: the melee hit. None where no gun of the
+    # catalogue has any.
+    noise: Any = None
+    dry_noise: Any = None
+    hit_noise: Any = None
+
+
+def _noise_tables(guns: Sequence[Gun]) -> dict[str, Any]:
+    if not any(g.noises or g.dry_noise or g.hit_noise for g in guns):
+        return {}
+    table = np.zeros((len(guns), len(NOISE_PHASES), NOISE_EVENTS, 2), np.float32)
+    for row, gun in enumerate(guns):
+        used = [0] * len(NOISE_PHASES)
+        for phase, share, loud in gun.noises:
+            table[row, phase, used[phase]] = share, loud
+            used[phase] += 1
+    return {
+        "noise": jnp.asarray(table),
+        "dry_noise": jnp.asarray([g.dry_noise for g in guns], jnp.float32),
+        "hit_noise": jnp.asarray([g.hit_noise for g in guns], jnp.float32),
+    }
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -259,6 +292,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         )
         if any(g.melee_range is not None for g in guns)
         else None,
+        **_noise_tables(guns),
     )
 
 
@@ -558,6 +592,13 @@ def _low(t: GunTables, g: dict[str, Any]) -> Any:
     return g["clip"] - t.chamber <= t.low_ammo
 
 
+def _fire_gap(t: GunTables, g: dict[str, Any]) -> Any:
+    """The seconds from the magazine or clip of the load under way in the gun until the gun can fire."""
+    gap = jnp.where(_low(t, g), t.near_fire_gap, t.reload_fire_gap)
+    gap = jnp.where(g["kind"] == SECOND_CLIP, t.empty_fire_gap - t.clip_next, gap)
+    return jnp.where(g["kind"] == EMPTY, t.empty_fire_gap, gap)
+
+
 def _with_bipod(t: GunTables, down: Any) -> GunTables:
     """`t` with the reload times of a deployed bipod for the guns whose bipod is `down` (None: nobody has one)."""
     if down is None:
@@ -683,8 +724,7 @@ def _load_tick(
     done = busy & (left <= _SLACK)
     second = done & (g["kind"] == SECOND_CLIP)
     magazine = done & ((g["kind"] == TACTICAL) | (g["kind"] == EMPTY))
-    gap = jnp.where(_low(t, g), t.near_fire_gap, t.reload_fire_gap)
-    gap = jnp.where(g["kind"] == EMPTY, t.empty_fire_gap, jnp.where(second, t.empty_fire_gap - t.clip_next, gap))
+    gap = _fire_gap(t, g)
     wait = jnp.where(magazine | second, jnp.maximum(g["wait"], TICK + left + gap), g["wait"])
     # The loose rounds after the first clip of a dry gun: a second clip, or fewer than one, which go in one by one once
     # the sequence of the clips has ended.
@@ -982,6 +1022,82 @@ def gun_tick(
         **burst_state,
     }
     return _start_reloads(t, g, reload_request & alive & live & ~drawing, firing=aiming)
+
+
+# The `NOISE_PHASES` of each kind of reload: none, tactical, empty, rounds, top up, the two starts, the end and the
+# second clip (no gesture of a clip load has a sound).
+_KIND_PHASE: Final = tuple(
+    NOISE_PHASES.index(name)
+    for name in (
+        "",
+        "reload",
+        "reload_empty",
+        "reload_insert",
+        "reload_insert",
+        "reload_start_empty",
+        "reload_start",
+        "reload_end",
+        "",
+    )
+)
+if len(_KIND_PHASE) != SECOND_CLIP + 1:
+    raise AssertionError("each kind of reload needs its phase: an index past the end would play the last one")
+_ATTACK_END: Final = NOISE_PHASES.index("attack_end")
+
+
+def noise_state(shape: tuple[int, ...]) -> dict[str, np.ndarray[Any, Any]]:
+    """The state of `gun_noise` before the first tick: the phase of each gun's handling that others hear, the seconds
+    since it began, its length, and whether the hammer is down after a dry click."""
+    return {
+        "phase": np.zeros(shape, np.int32),
+        "at": np.zeros(shape, np.float32),
+        "length": np.zeros(shape, np.float32),
+        "down": np.zeros(shape, bool),
+    }
+
+
+def gun_noise(
+    t: GunTables,
+    held: dict[str, Any],
+    g: dict[str, Any],
+    clock: dict[str, Any],
+    *,
+    alive: Any,
+    fresh: Any,
+    aiming: Any,
+    bipod_down: Any = None,
+) -> tuple[Any, dict[str, Any]]:
+    """The loudest sound each agent's gun makes in this tick that others hear (A, a share of a step's gain; 0 for none),
+    and the new `noise_state`. `held` is the gun state of the last tick and `g` that of `gun_tick` after this one, `t`
+    the tables of the guns in hand. A reload's sounds follow the reload that the gun plays: a phase begins when the kind
+    of the load changes or its time is set again, and lasts the time it then has left, with the gap after a magazine,
+    so the bolt that comes after the magazine is heard at its time. A reload that is broken off, a switch and a death
+    end it. A bolt or a pump is worked over the cycle after each shot. A dry gun clicks once, until it is loaded or put
+    away."""
+    t = _with_bipod(t, bipod_down)
+    kind = g["kind"]
+    begun = alive & (kind != NONE) & ((kind != held["kind"]) | (g["reload"] > held["reload"] + TICK / 2))
+    same = g["kit"] == held["kit"]
+    shot = (g["shots"] > 0) & (kind == NONE) & (t.noise[:, _ATTACK_END, 0, 1] > 0.0)
+    broken = ~alive | fresh | ~same | ((kind == NONE) & (held["kind"] != NONE) & (held["reload"] > TICK + _SLACK))
+    gap = jnp.where((kind == EMPTY) | (kind == TACTICAL), _fire_gap(t, g), 0.0)
+    anew = begun | shot
+    phase = jnp.where(
+        begun,
+        jnp.asarray(_KIND_PHASE, jnp.int32)[kind],
+        jnp.where(shot, _ATTACK_END, jnp.where(broken, 0, clock["phase"])),
+    )
+    length = jnp.where(begun, g["reload"] + gap, jnp.where(shot, t.cycle, clock["length"]))
+    at = jnp.where(anew, 0.0, clock["at"] + TICK)
+    last = jnp.where(anew, -1.0, clock["at"])
+    events = jnp.take_along_axis(t.noise, phase[:, None, None, None], axis=1)[:, 0]
+    times = events[..., 0] * length[:, None]
+    now = (times > last[:, None]) & (times <= at[:, None])
+    loud = jnp.where(now, events[..., 1], 0.0).max(axis=1)
+    click = aiming & alive & (kind == NONE) & (g["clip"] == 0) & (g["wait"] < TICK) & ~(clock["down"] & same)
+    loud = jnp.maximum(loud, jnp.where(click, t.dry_noise, 0.0))
+    down = ((clock["down"] & same & ~fresh) | click) & (g["clip"] == 0)
+    return jnp.where(alive, loud, 0.0), {"phase": phase, "at": at, "length": length, "down": down}
 
 
 def draws_line(tracer: Any, left: Any, shots: Any) -> Any:
