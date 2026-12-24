@@ -1755,6 +1755,7 @@ def pickup_level1(offset: Point) -> float:
         "reload": jnp.zeros(1, jnp.float32),
         "wait": jnp.zeros(1, jnp.float32),
         "racked": jnp.ones(1, bool),
+        "uncocked": jnp.zeros(1, bool),
     }
     *_, taken = jaxdrops.play_tick(
         own,
