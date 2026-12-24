@@ -141,13 +141,18 @@ def _read_one_by_one(state: Any, name: str) -> np.ndarray[Any, Any]:
     return np.asarray(state[name])
 
 
+def _plain(obs: Any) -> Any:
+    """`obs` with its random keys as numbers."""
+    return obs._replace(key=jax.random.key_data(obs.key), round_key=jax.random.key_data(obs.round_key))
+
+
 def _all_that_a_round_gives(config: Level2Config) -> list[Any]:
     """Every observation and reward of a round, its state in the middle, and those of the round that goes on from it."""
     env, out = Level2Env(_sim(), config, 7), []
     commander = scripted_commander(env.sim_map, tables=env.tables)
 
     def watch(obs: Any) -> Any:
-        out.extend(np.asarray(x) for x in jax.tree.leaves(obs._replace(key=jax.random.key_data(obs.key))))
+        out.extend(np.asarray(x) for x in jax.tree.leaves(_plain(obs)))
         return commander(obs)
 
     def play(world: Level2Env, seconds: int) -> None:

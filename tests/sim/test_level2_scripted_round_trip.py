@@ -62,6 +62,7 @@ def _many(env: Level2Env, side: int, seed: int = 0) -> CommanderObs:
         knobs=jnp.asarray(knobs, jnp.float32),
         settings=jnp.asarray(rng.random((ROUNDS, base.settings.shape[-1])), jnp.float32),
         key=jax.random.split(jax.random.key(seed), ROUNDS),
+        round_key=jax.random.split(jax.random.key(seed), ROUNDS),
         kit_report=jnp.asarray(report, base.kit_report.dtype),
         thrown=jnp.asarray(rng.integers(0, 64, shape) * (rng.random(shape) < 0.5), jnp.int32),
         utility_status=jnp.asarray(rng.integers(0, 4, shape) * (rng.random(shape) < 0.1), jnp.int32),
@@ -153,7 +154,8 @@ def test_joined_tables_of_maps_of_other_sizes_give_each_map_its_own_choices() ->
     base = _many(env, 0)
     rng = np.random.default_rng(3)
     seen = [
-        base._replace(stage=jnp.asarray(rng.integers(0, len(sim.stages), ROUNDS), jnp.int32), key=None) for sim in sims
+        base._replace(stage=jnp.asarray(rng.integers(0, len(sim.stages), ROUNDS), jnp.int32), key=None, round_key=None)
+        for sim in sims
     ]
     drawn = [rng.integers(0, AREA_CHOICES if name == "area" else size, (2, ROUNDS, BOTS)) for name, size in HEADS]
     actions = jnp.asarray(np.stack(drawn, axis=-1), jnp.int32)

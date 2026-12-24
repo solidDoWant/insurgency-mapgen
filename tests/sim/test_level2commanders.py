@@ -51,6 +51,32 @@ def _states(env: Any) -> dict[str, np.ndarray[Any, Any]]:
     return {f"{at}.{name}": np.asarray(own[name]) for at, own in states.items() for name in own}
 
 
+def test_a_scripted_group_keeps_its_route_for_the_whole_stage() -> None:
+    env, attack, defend = _env(load_sim_map(BSP), replan=1.0)
+    given: list[tuple[Any, Any]] = []
+
+    def watch(obs: Any) -> Any:
+        orders = attack(obs)
+        given.append((np.asarray(obs.stage), np.asarray(orders.route)))
+        return orders
+
+    seen = env.observation("attack")
+    while not env.done:
+        env.step(watch, defend)
+    assert len(given) > 5
+    routes: dict[tuple[int, int], set[tuple[int, ...]]] = {}
+    for stages, drawn in given:
+        for r, stage in enumerate(stages.tolist()):
+            routes.setdefault((r, stage), set()).add(tuple(drawn[r].tolist()))
+    assert {key: len(drawn) for key, drawn in routes.items()} == dict.fromkeys(routes, 1)
+    # The rounds draw apart: over many keys each route of the stage is taken.
+    drawn = [
+        np.asarray(attack(seen._replace(round_key=jax.random.split(jax.random.key(k), ROUNDS))).route)
+        for k in range(20)
+    ]
+    assert len(np.unique(drawn)) > 1
+
+
 @pytest.mark.parametrize(("cache", "latency"), [(False, 1.25), (True, 0.0)], ids=["capture", "cache, no delay"])
 def test_a_play_in_one_call_is_the_play_by_seconds(cache: bool, latency: float) -> None:
     sim = load_sim_map(BSP)

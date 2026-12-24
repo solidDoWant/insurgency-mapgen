@@ -376,6 +376,7 @@ class Leading:
                     cache_health=jnp.where(inputs["is_cache"][stage], CACHE_HEALTH, 0.0).astype(jnp.float32),
                 ),
                 key=key,
+                round_key=jax.random.wrap_key_data(own["commander.key"]),
             )
         )
         return jax.tree.map(lambda value: value[None], obs), kept
