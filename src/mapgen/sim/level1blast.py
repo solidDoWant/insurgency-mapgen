@@ -37,7 +37,7 @@ import numpy as np
 
 from mapgen.sim import level1hearing, level1recall
 from mapgen.sim.explosive_use import C4
-from mapgen.sim.jaxexplosives import NO_CHARGE, blasting
+from mapgen.sim.jaxexplosives import CHARGES, NO_CHARGE, blasting
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Env
@@ -80,7 +80,7 @@ class Watch(NamedTuple):
     landed_tick: Any  # R x C
     # R x C: the grenade of the slot is a counted throw of this team (so its friendly damage counts too).
     counted: Any
-    charge_first: Any  # R x A x A: the decision step at which each bot first saw the charge of each player
+    charge_first: Any  # R x A x 2A: the decision step at which each bot first saw each charge (`CHARGES` a player)
     step_tick: Any
     did: Did  # since the start of the decision
 
@@ -111,7 +111,7 @@ def started(rounds: int, agents: int, commands: int) -> Watch:
         jnp.full((rounds, agents, commands), _NEVER, jnp.int32),
         jnp.full((rounds, commands), _NO_SLOT, jnp.int32),
         jnp.zeros((rounds, commands), bool),
-        jnp.full((rounds, agents, agents), _NEVER, jnp.int32),
+        jnp.full((rounds, agents, CHARGES * agents), _NEVER, jnp.int32),
         jnp.int32(0),
         _nothing(rounds),
     )
@@ -174,7 +174,9 @@ def after_tick(rules: Rules, t: Tables, watch: Watch, own: Mapping[str, Any]) ->
     if (slot := rules.charge_slot) is not None:
         # The slot of the charges plays the charge of its agent.
         owner = thrower[:, slot]
-        first = jnp.take_along_axis(watch.charge_first, owner[:, None, None], axis=2)[..., 0]
+        # Of an owner with two charges, the one that was seen first counts.
+        of_owner = watch.charge_first.reshape(*watch.charge_first.shape[:2], CHARGES, -1).min(axis=2)
+        first = jnp.take_along_axis(of_owner, owner[:, None, None], axis=2)[..., 0]
         perceived = perceived.at[:, slot].set(first < watch.step_tick)
         counted = counted.at[:, slot].set(t.team[owner] == t.side)
     others = thrower[:, :, None] != jnp.arange(t.team.shape[0])

@@ -2151,13 +2151,13 @@ rows:
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"
-  - id: c4.one_charge
-    rule: "A player has one charge out at a time."
+  - id: c4.charges_out
+    rule: "A player can have more than one charge out, and one press sets off all of them."
     source: model_choice
-    value: "1 in the simulator, taking it back is `c4.take_back`. The game has no such limit (static read of the server, `CINSRemoteBase`): each throw adds the charge to a list of the weapon with no size check, a press of the trigger sets off every charge of the list that is in range, and the weapon changes back from the detonator to a charge in the hand. So a player who gets a second charge, as at a resupply, can have two lying. The theater lets a player carry 1."
+    value: "At most 2 in the simulator, taking one back is `c4.take_back`. The game has no limit (static read of the server, `CINSRemoteBase`): each throw adds the charge to a list of the weapon with no size check, a press of the trigger sets off every charge of the list that is in range, and the weapon changes back from the detonator to a charge in the hand. The theater lets a player carry 1, so a second one comes from a resupply or from the ground, and a third would take two of these while both others lie. The next charge can be thrown or planted as soon as the trigger of the last one is ready. Level 1 is told of the last charge that the bot laid and sees the other like any charge that lies."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: one_charge
+    parity_case: charges_out
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"

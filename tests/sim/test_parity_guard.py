@@ -806,12 +806,12 @@ def _charge_owner_death(level: str) -> float:
     return after.went_off() + 1000.0 * before.went_off()
 
 
-def _one_charge(level: str) -> float:
-    """The charges that a thrower who has two and asks at every step throws while the first one lies (tens), and when
-    the first one goes off (units)."""
+def _charges_out(level: str) -> float:
+    """The charges that a thrower who asks at every step throws while none of them can go off, of three (tens), and
+    when the first one goes off, of two (units)."""
     lies, goes = squads.of(level)["near_charge"], squads.of(level)["two_charges"]
     thrown = 10.0 * (lies.left[0] - lies.left[-1]) + float(goes.left[0] - goes.left[-1])
-    assert thrown == 12.0
+    assert thrown == 22.0
     return thrown
 
 
@@ -1032,7 +1032,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "charge_times": (_charge_times, 0.0),
     "charge_trigger": (_charge_trigger, 0.0),
     "charge_owner_death": (_charge_owner_death, 0.0),
-    "one_charge": (_one_charge, 0.0),
+    "charges_out": (_charges_out, 0.0),
     "charge_set_off_by_blast": (_charge_set_off_by_blast, 0.0),
     "charge_hold": (_charge_hold, 0.0),
     "charge_plant": (_charge_plant, 0.0),
@@ -1059,7 +1059,7 @@ NO_LEVEL_0: tuple[str, ...] = (
     "charge_times",
     "charge_trigger",
     "charge_owner_death",
-    "one_charge",
+    "charges_out",
     "charge_set_off_by_blast",
     "charge_hold",
     "charge_ordered",
@@ -1235,7 +1235,7 @@ SQUAD_RULES = (
     "charge_times",
     "charge_trigger",
     "charge_owner_death",
-    "one_charge",
+    "charges_out",
     "charge_set_off_by_blast",
     "charge_hold",
     "charge_ordered",
