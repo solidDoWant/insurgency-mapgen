@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from flax import linen
 
-from mapgen.sim import level0env, trainer
+from mapgen.sim import level0env, level0io, trainer
 from mapgen.sim.grenadestage import THROW_FEATURES, GrenadeEnvironment
 from mapgen.sim.sweep import checkpoint_shape
 
@@ -45,7 +45,8 @@ def _config(**extra: Any) -> trainer.TrainConfig:
 
 
 def test_the_default_network_has_the_parameters_and_outputs_of_the_original() -> None:
-    """Apart from the value layer, which has one output per reward term and starts at zero."""
+    """Apart from the value layer, which has one output per reward term and starts at zero, and the jump choice,
+    which a network without jumping never chooses."""
     x = jax.random.normal(jax.random.key(1), (4, trainer.FEATURES))
     new = trainer.Level0Net(hidden=8)
     old = _OriginalNet(hidden=8)
@@ -61,7 +62,9 @@ def test_the_default_network_has_the_parameters_and_outputs_of_the_original() ->
         for got, want in zip(jax.tree.leaves(layer), jax.tree.leaves(old_params["params"][name]), strict=True):
             assert np.array_equal(np.asarray(got), np.asarray(want))
     *outputs, values = new.apply(new_params, x)
-    for got, want in zip(outputs, old.apply(old_params, x)[:3], strict=True):
+    original: Any = old.apply(old_params, x)
+    wanted = (original[0], level0io.with_reserved_off(original[1]), original[2])
+    for got, want in zip(outputs, wanted, strict=True):
         assert np.array_equal(np.asarray(got), np.asarray(want))
     assert not np.asarray(values).any()
 
