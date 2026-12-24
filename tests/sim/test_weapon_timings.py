@@ -240,6 +240,37 @@ def test_loading_times_need_a_start_a_fill_event_and_an_end() -> None:
     assert rounds(start, ("i", "ACT_VM_RELOAD_INSERT", 30.0, 16, []), end) is None
 
 
+def test_a_reload_plays_the_sequence_of_its_state_and_upgrade_when_the_model_has_it() -> None:
+    tails = ("", "EMPTY", "_DEPLOYED", "EMPTY_DEPLOYED", "NEAREMPTY", "_MAG1", "EMPTY_MAG1", "_DEPLOYED_MAG1")
+    model = build_mdl([(f"s{i}", f"ACT_VM_RELOAD{t}", 30.0, 31 + 30 * i, [(0.5, 46)]) for i, t in enumerate(tails)])
+    ends = [("i", "ACT_VM_RELOAD_INSERT", 30.0, 16, [(0.5, 46)]), ("e", "ACT_VM_RELOAD_END", 30.0, 16, [])]
+    files = {"v.mdl": model, "w.mdl": build_mdl(ends, ["v.mdl"])}
+    table = T.derive_reloads(M.load(reader(files), "w.mdl"))
+    assert set(table) == set(tails)
+
+    def tail(**state: Any) -> str:
+        found = T.reload_sequence(table, **state)
+        return next(name for name, row in table.items() if row is found)
+
+    assert tail() == ""
+    assert tail(dry=True) == "EMPTY"
+    assert tail(low=True) == "NEAREMPTY"
+    # No sequence for a low magazine on the bipod here: the one of the bipod plays.
+    assert tail(low=True, bipod=True) == "_DEPLOYED"
+    assert tail(bipod=True, suffixes=("_FOREGRIP", "_MAG1")) == "_DEPLOYED_MAG1"
+    assert tail(dry=True, suffixes=("_MAG1",)) == "EMPTY_MAG1"
+    # The model has no drum sequence for a dry gun on the bipod.
+    assert tail(dry=True, bipod=True, suffixes=("_MAG1",)) == "EMPTY_DEPLOYED"
+    assert T.reload_sequence({}) is None
+
+
+def test_a_ready_event_ends_the_wait_before_the_sequence_ends() -> None:
+    reload = ("r", "ACT_VM_RELOAD", 30.0, 121, [(0.25, 46), (0.75, "AE_WPN_READY")])
+    models = M.load(reader({"v.mdl": build_mdl([reload])}), "v.mdl")
+    # Rounds in at 1 s of 4 s, ready at 3 s, and the tick at which the round leaves.
+    assert T.derive_reloads(models)[""] == {"in": [1.0], "gap": 2.0156}
+
+
 @pytest.mark.corpus
 def test_the_committed_table_is_what_the_game_models_give(corpus_dir: Path, tmp_path: Path) -> None:
     views = json.loads((corpus_dir / "MANIFEST.json").read_text())["weapon_models_by_weapon"]

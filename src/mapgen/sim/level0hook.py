@@ -1075,6 +1075,9 @@ class Level0Hook:
         batch.state["shot_error"] = np.zeros((*batch.alive.shape, 2), np.float32)
         # A throw cancels the reload under way (`mapgen.sim.jaxguns.gun_tick`).
         batch.state["reload_cancel"] = np.zeros(batch.alive.shape, bool)
+        if self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod))):
+            # Whose bipod is down, and whose changes in this tick: the gun reads both.
+            batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("bipod_down", "bipod_changed")})
         # The order's fire mode, which the engagement's gun reads (`mapgen.sim.jaxguns.gun_tick`).
         batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("fire_burst", "fire_semi")})
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
@@ -1568,6 +1571,9 @@ class Level0Hook:
             .at[p]
             .set(speedfactors.recovered(slowed, live & (climb_link < 0) & (fall_speed == 0.0), TICK)),
         }
+        if "bipod_down" in core and moved.bipod_stance is not None:
+            down = core["bipod_down"].at[p].set((moved.bipod_stance >= 0) & live)
+            core |= {"bipod_down": down, "bipod_changed": down != core["bipod_down"]}
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
         if "recoil" in mine:
             punch = jnp.where(live[:count], level0recoil.screen_punch(mine["recoil"]), 0.0)

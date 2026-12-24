@@ -303,6 +303,8 @@ def tick(
     next_gun: Any = None,
     count_error: Any = 1.0,
     on_ladder: Any = None,
+    bipod_down: Any = None,
+    bipod_changed: Any = False,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
@@ -317,6 +319,7 @@ def tick(
     As in the engagement of levels 1 and 2, the switch comes before the rest of the step: the gun put away keeps its
     rounds, its reload stops, and the new one waits the holster and draw times.
     `on_ladder` (a scalar; None: no ladders): the bot's move type is the ladder's (`mapgen.sim.jaxguns.gun_tick`).
+    `bipod_down`, `bipod_changed` (scalars; None: no bipod): the bot's bipod is down, and it changes in this step.
     `count_error` is a factor on the error of the bot's own count of its rounds (the habit `ammo_error`).
     Returns the new state and the rounds fired (a scalar)."""
     if next_gun is not None:
@@ -367,6 +370,8 @@ def tick(
         semi=jnp.asarray(semi)[None],
         mode_button=in_hand,
         on_ladder=None if on_ladder is None else jnp.asarray(on_ladder)[None],
+        bipod_down=None if bipod_down is None else jnp.asarray(bipod_down)[None],
+        bipod_changed=jnp.asarray(bipod_changed)[None],
     )
     full = tables.start_rounds[g["kit"]]
     kept = {

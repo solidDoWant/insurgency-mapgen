@@ -59,6 +59,11 @@ _FULL_COLUMNS: Final = (
     "spare_magazines",
     "reload_empty",
     "reload_tactical",
+    "low_ammo",
+    "reload_low_ammo",
+    "reload_empty_bipod",
+    "reload_tactical_bipod",
+    "reload_low_ammo_bipod",
     "chamber",
     "drop_partial",
 )

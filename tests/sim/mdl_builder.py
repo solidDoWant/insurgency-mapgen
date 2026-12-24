@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 HEADER = 344
 ANIM = 100
@@ -12,11 +12,11 @@ EVENT = 80
 
 
 def build_mdl(
-    seqs: list[tuple[str, str, float, int, list[tuple[float, int]]]],
+    seqs: Sequence[tuple[str, str, float, int, Sequence[tuple[float, int | str]]]],
     includes: list[str] | None = None,
     version: int = 49,
 ) -> bytes:
-    """A model of sequences `(label, activity, fps, frames, [(cycle, event id)])`, one animation each."""
+    """A model of sequences `(label, activity, fps, frames, [(cycle, event id or name)])`, one animation each."""
     includes = includes or []
     strings = bytearray()
 
@@ -55,7 +55,9 @@ def build_mdl(
         struct.pack_into("<h", d, 150, i)
         for cycle, ident in evs:
             e = bytearray(EVENT)
-            struct.pack_into("<fi", e, 0, cycle, ident)
+            struct.pack_into("<fi", e, 0, cycle, 0 if isinstance(ident, str) else ident)
+            if isinstance(ident, str):
+                struct.pack_into("<i", e, 76, str_at + add(ident) - (ev_at + len(events)))
             events += e
         descs += d
     for i, (lab_at, act_at) in enumerate(names):  # label and activity offsets

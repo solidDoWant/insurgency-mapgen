@@ -99,7 +99,7 @@ import numpy as np
 
 from mapgen.sim import fireperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import AUTO, BURST, DRAW_SECONDS, MODES, SEMI, TICK_RATE, Gun
+from mapgen.sim.guns import AUTO, BIPOD_TIMES, BURST, DRAW_SECONDS, MODES, SEMI, TICK_RATE, Gun
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
@@ -112,6 +112,8 @@ TOP_UP: Final = 4
 START: Final = 5
 START_UP: Final = 6
 FINISH: Final = 7
+# The second stripper clip of a load of a dry gun (`Gun.clip_next`).
+SECOND_CLIP: Final = 8
 # A press and a release of the trigger take a server tick each.
 _PRESS_SECONDS: Final = 2 / TICK_RATE
 
@@ -150,6 +152,13 @@ class GunTables(NamedTuple):
     holster: Any  # the draw time where not measured
     reload_fire_gap: Any  # from the magazine in the gun until it can fire, after a tactical reload
     empty_fire_gap: Any  # and after an empty one
+    near_empty: Any  # the tactical reload with at most `low_ammo` rounds in the magazine
+    near_fire_gap: Any
+    low_ammo: Any
+    clip_load: Any  # the loose rounds that a clip puts in (`mapgen.sim.guns.Gun.clip_load`)
+    clip_whole: Any
+    clip_next: Any
+    bipod: Any  # G x the times of `mapgen.sim.guns.BIPOD_TIMES` with the bipod down; all 0 for a gun with no bipod
     drop_partial: Any
     burst_rounds: Any  # rounds of a burst; 0 without a burst mode
     burst_delay: Any
@@ -218,6 +227,13 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         holster=jnp.asarray([float((g.draw if g.holster is None else g.holster) or 0.0) for g in guns], jnp.float32),
         reload_fire_gap=floats("reload_fire_gap"),
         empty_fire_gap=floats("empty_fire_gap"),
+        near_empty=jnp.asarray([float(g.near_empty or g.tactical or 0.0) for g in guns], jnp.float32),
+        near_fire_gap=jnp.asarray([float(g.near_fire_gap or g.reload_fire_gap or 0.0) for g in guns], jnp.float32),
+        low_ammo=jnp.asarray([g.low_ammo for g in guns], jnp.int32),
+        clip_load=jnp.asarray([g.clip_load for g in guns], jnp.int32),
+        clip_whole=jnp.asarray([g.clip_whole for g in guns]),
+        clip_next=floats("clip_next"),
+        bipod=jnp.asarray([g.bipod_times or (0.0,) * len(BIPOD_TIMES) for g in guns], jnp.float32),
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
         burst_delay=floats("played_burst_delay"),
@@ -504,7 +520,8 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
 
 
 def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]:
-    """Finish the magazine reloads in `done`: the chosen magazine goes in, the old one to the end of the list."""
+    """Finish the magazine reloads in `done`: the chosen magazine goes in, the old one to the end of the list. A clip
+    puts loose rounds in instead, as many as fit."""
     mags, clip = g["mags"], g["clip"]
     slots = mags.shape[1]
     first = jnp.argmax(mags > 0, axis=1)
@@ -516,12 +533,29 @@ def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]
     rest = jnp.take_along_axis(mags, jnp.minimum(j + (j >= chosen[:, None]), slots - 1), axis=1)
     returned = jnp.where(t.drop_partial, 0, clip - kept)
     shifted = jnp.where(j == slots - 1, returned[:, None], rest)
+    left = jnp.where(t.drop_partial, 0, clip)
+    fits = jnp.where(g["kind"] == TACTICAL, capacity(t), t.magazine) - left
+    loose = jnp.where(t.by_round, jnp.minimum(jnp.minimum(t.clip_load, fits), mags[:, 0]), 0)
     return {
         **g,
-        "clip": jnp.where(done, taken + kept, clip),
-        "mags": jnp.where(done[:, None], shifted, mags),
+        "clip": jnp.where(done, jnp.where(t.by_round, left + loose, taken + kept), clip),
+        "mags": jnp.where(done[:, None], jnp.where(t.by_round[:, None], mags.at[:, 0].add(-loose), shifted), mags),
         "kind": jnp.where(done, NONE, g["kind"]),
     }
+
+
+def _low(t: GunTables, g: dict[str, Any]) -> Any:
+    """Whose magazine holds few enough rounds for the reload of a low magazine; the chambered round does not count."""
+    return g["clip"] - t.chamber <= t.low_ammo
+
+
+def _with_bipod(t: GunTables, down: Any) -> GunTables:
+    """`t` with the reload times of a deployed bipod for the guns whose bipod is `down` (None: nobody has one)."""
+    if down is None:
+        return t
+    # A gun without times of its own for it keeps the others.
+    of = jnp.asarray(down) & (t.bipod.max(axis=1) > 0)
+    return t._replace(**{name: jnp.where(of, t.bipod[:, i], getattr(t, name)) for i, name in enumerate(BIPOD_TIMES)})
 
 
 def _loads_by_round(g: dict[str, Any]) -> Any:
@@ -629,15 +663,24 @@ def _load_tick(t: GunTables, g: dict[str, Any], *, aiming: Any, live: Any) -> tu
     busy = (g["kind"] != NONE) & live
     left = jnp.where(busy, g["reload"] - TICK, g["reload"])
     done = busy & (left <= _SLACK)
+    second = done & (g["kind"] == SECOND_CLIP)
     magazine = done & ((g["kind"] == TACTICAL) | (g["kind"] == EMPTY))
-    gap = jnp.where(g["kind"] == EMPTY, t.empty_fire_gap, t.reload_fire_gap)
-    wait = jnp.where(magazine, jnp.maximum(g["wait"], TICK + left + gap), g["wait"])
+    gap = jnp.where(_low(t, g), t.near_fire_gap, t.reload_fire_gap)
+    gap = jnp.where(g["kind"] == EMPTY, t.empty_fire_gap, jnp.where(second, t.empty_fire_gap - t.clip_next, gap))
+    wait = jnp.where(magazine | second, jnp.maximum(g["wait"], TICK + left + gap), g["wait"])
+    # The loose rounds after the first clip of a dry gun: a second clip, or fewer than one, which go in one by one once
+    # the sequence of the clips has ended.
+    more_clips = magazine & t.by_round & (g["kind"] == EMPTY) & (t.clip_next > 0) & (g["mags"][:, 0] > t.clip_load)
+    singles = second & (g["mags"][:, 0] < t.clip_load)
     from_dry = (g["kind"] == START) | (g["kind"] == ROUNDS)
     full = jnp.where(from_dry & ~t.start_loads, t.magazine, capacity(t))
     # The tube of a chambered gun is empty at one round.
     first = t.start_loads & (g["clip"] <= t.chamber) & (g["mags"][:, 0] > 0)
     round_in = done & loading & (~starting | first)
-    g = _take_magazine(t, g, magazine)
+    # A gun that loses its rounds in a reload drops them at the end of the start.
+    g = {**g, "clip": jnp.where(done & starting & t.drop_partial, 0, g["clip"])}
+    g = _take_magazine(t, g, magazine | (second & ~singles))
+    g["kind"] = jnp.where(more_clips, SECOND_CLIP, jnp.where(singles, ROUNDS, g["kind"]))
     clip = g["clip"] + round_in
     mags = g["mags"].at[:, 0].add(-round_in.astype(jnp.int32))
     more = done & loading & (clip < full) & (mags[:, 0] > 0) & ~stop
@@ -648,10 +691,14 @@ def _load_tick(t: GunTables, g: dict[str, Any], *, aiming: Any, live: Any) -> tu
         "clip": clip,
         "mags": mags,
         "kind": jnp.where(done & (g["kind"] == FINISH), NONE, kind),
-        "reload": left + jnp.where(more, t.per_round, 0.0) + jnp.where(last, t.finish, 0.0),
+        "reload": left
+        + jnp.where(more, t.per_round, 0.0)
+        + jnp.where(last, t.finish, 0.0)
+        + jnp.where(more_clips, t.clip_next, 0.0)
+        + jnp.where(singles, gap + t.per_round - t.finish, 0.0),
         "wait": jnp.where(last, jnp.maximum(wait, TICK + left + t.interrupt), wait),
         "load_stop": stop & ~last,
-    }, magazine | round_in
+    }, magazine | second | round_in
 
 
 def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any) -> dict[str, Any]:
@@ -665,9 +712,14 @@ def _start_reloads(t: GunTables, g: dict[str, Any], request: Any, *, firing: Any
     refused = press & ~has_spare & ((g["clip"] == 0) | ~firing)
     dry = g["clip"] == 0
     by_round = jnp.where(t.chamber & ~dry, START_UP, START)
-    kind = jnp.where(t.by_round, by_round, jnp.where(dry, EMPTY, TACTICAL))
+    # A stripper clip goes in only when all of it fits and is there.
+    room = t.magazine - jnp.where(dry, 0, g["clip"] - t.chamber)
+    clip = (t.clip_load > 0) & (~t.clip_whole | ((room >= t.clip_load) & (g["mags"][:, 0] >= t.clip_load)))
+    single = t.by_round & ~clip
+    kind = jnp.where(single, by_round, jnp.where(dry, EMPTY, TACTICAL))
     begin = t.first_round - t.per_round + jnp.where(dry, t.chamber_time, 0.0)
-    seconds = jnp.where(t.by_round, begin, jnp.where(dry, t.empty, t.tactical))
+    filled = jnp.where(_low(t, g), t.near_empty, t.tactical)
+    seconds = jnp.where(single, begin, jnp.where(dry, t.empty, filled))
     return {
         **g,
         "kind": jnp.where(start, kind, g["kind"]),
@@ -716,6 +768,8 @@ def gun_tick(
     mode_button: Any = True,
     hands_free_at: Any = None,
     on_ladder: Any = None,
+    bipod_down: Any = None,
+    bipod_changed: Any = False,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `respawned`: the agent began a new life since the last tick, also when it died in that
@@ -750,7 +804,11 @@ def gun_tick(
     `on_ladder` (per agent; None: no ladders): the agent's move type is the ladder's. The game holsters the gun as the
     move type becomes that and deploys it again as it ends (static read of ``CINSPlayer::OnLadderMount`` and
     ``OnLadderDismount``), so a reload and a first draw stop, and the gun fires no round and starts no reload before its
-    draw time has passed since the ladder. ``redraw`` holds what is left of that time."""
+    draw time has passed since the ladder. ``redraw`` holds what is left of that time.
+
+    `bipod_down` (per agent; None: no bipods): the agent's bipod is deployed, and its reload takes the times for that
+    (`GunTables.bipod`). `bipod_changed`: it goes down or comes up in this tick, which stops a reload (static read of
+    ``CINSWeapon::ToggleBipod``)."""
     f = jnp.float32
     # A press during a reload does nothing, also when that reload ends in this tick.
     reload_request = jnp.asarray(reload_request) & (g["kind"] == NONE)
@@ -759,7 +817,8 @@ def gun_tick(
     swap = fresh & (g["pending"] >= 0)
     kit = jnp.where(swap, g["pending"], g["kit"])
     deploy = g.get("deploy")
-    t = agent_tables(catalogue, kit, deploy)
+    t = _with_bipod(agent_tables(catalogue, kit, deploy), bipod_down)
+    cancel_reload = jnp.asarray(cancel_reload) | bipod_changed
     g = {
         **g,
         "kit": kit,

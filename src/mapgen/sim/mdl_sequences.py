@@ -25,6 +25,7 @@ _HEADER_MIN = 344
 _ANIMDESC_SIZE = 100
 _SEQDESC_SIZE = 212
 _EVENT_SIZE = 80
+_EVENT_NAME = 76  # the place of the name inside an event
 _INCLUDE_SIZE = 8
 _MAX_STRING = 256
 
@@ -43,6 +44,7 @@ class Sequence:
     fps: float
     frames: int
     events: tuple[tuple[float, int], ...]  # (cycle, event id), in file order
+    named: tuple[tuple[float, str], ...] = ()  # (cycle, name) of the events that the file names, not numbers
 
 
 @dataclass(frozen=True)
@@ -119,11 +121,15 @@ def parse(data: bytes, path: str = "") -> Model:
             raise MdlError(f"{path}: sequence {label!r} has {frames} frames at {fps} fps")
         duration = (frames - 1) / fps if frames > 1 and fps > 0 else 0.0
         _count(data, base + event_at, event_count, _EVENT_SIZE, "events")
-        events = []
+        events, named = [], []
         for j in range(event_count):
-            cycle, event_id = _unpack(data, "<fi", base + event_at + j * _EVENT_SIZE, "event")
+            at = base + event_at + j * _EVENT_SIZE
+            cycle, event_id = _unpack(data, "<fi", at, "event")
             events.append((float(cycle), int(event_id)))
-        sequences.append(Sequence(label, activity, duration, fps, frames, tuple(events)))
+            name_at = _int(data, at + _EVENT_NAME, "event")
+            if name_at and not event_id:
+                named.append((float(cycle), _string(data, at + name_at, "event name")))
+        sequences.append(Sequence(label, activity, duration, fps, frames, tuple(events), tuple(named)))
 
     includes = []
     for i in range(include_count):

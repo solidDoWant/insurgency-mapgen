@@ -43,15 +43,23 @@ from mapgen.sim.guns import MEASURED
 from mapgen.sim.weapon_stats import CONTINUOUS
 
 # Whole-number values of the gun: the game plays a whole count, so the perturbed value is rounded.
-COUNTS: Final = frozenset({"magazine", "spare_magazines", "cycling_burst_count"})
+COUNTS: Final = frozenset({"magazine", "spare_magazines", "low_ammo", "cycling_burst_count"})
+# The reloads of one gun in other states share the factor of its tactical or empty reload.
+_SHARED: Final = {
+    "low_ammo": "magazine",
+    "reload_low_ammo": "reload_tactical",
+    "reload_empty_bipod": "reload_empty",
+    "reload_tactical_bipod": "reload_tactical",
+    "reload_low_ammo_bipod": "reload_tactical",
+}
 
 
 def factor_name(value: str) -> str:
     """The factor that scales the `CONTINUOUS` value `value`: the two ends of a recoil range share one factor, so a
-    perturbed range keeps its centre and its order."""
+    perturbed range keeps its centre and its order, and so do the reloads of one gun."""
     if value.startswith("recoil_") and value.endswith(("_lo", "_hi")):
         return value[:-3]
-    return value
+    return _SHARED.get(value, value)
 
 
 FACTOR_NAMES: Final[tuple[str, ...]] = (

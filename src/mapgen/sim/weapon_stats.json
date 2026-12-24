@@ -2928,7 +2928,7 @@
       "armour_stomach",
       "armour_head"
     ],
-    "version": 6,
+    "version": 7,
     "weapon": [
       "class_rifle_automatic_fire",
       "class_rifle_controlled_fire",
@@ -2964,6 +2964,11 @@
       "spare_magazines",
       "reload_empty",
       "reload_tactical",
+      "low_ammo",
+      "reload_low_ammo",
+      "reload_empty_bipod",
+      "reload_tactical_bipod",
+      "reload_low_ammo_bipod",
       "spread",
       "recoil_vertical_lo",
       "recoil_vertical_hi",
@@ -3043,6 +3048,7 @@
   "upgrades": {
     "9mmsidearm_2": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -3057,6 +3063,7 @@
     },
     "9mmsidearm_3": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -3071,6 +3078,7 @@
     },
     "9mmsidearm_4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -3085,6 +3093,7 @@
     },
     "9mmsidearm_5": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -3099,6 +3108,7 @@
     },
     "ammo_00buckshot": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ksg",
         "weapon_m1014",
@@ -3121,6 +3131,7 @@
     },
     "ammo_ap_357": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_cobra"
       ],
@@ -3135,6 +3146,7 @@
     },
     "ammo_ap_357mag": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -3149,6 +3161,7 @@
     },
     "ammo_ap_ak74": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74"
@@ -3164,6 +3177,7 @@
     },
     "ammo_ap_akm": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_akm"
       ],
@@ -3178,6 +3192,7 @@
     },
     "ammo_ap_aks74u": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_aks74u"
       ],
@@ -3192,6 +3207,7 @@
     },
     "ammo_ap_asval": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_asval"
       ],
@@ -3206,6 +3222,7 @@
     },
     "ammo_ap_bar": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -3220,6 +3237,7 @@
     },
     "ammo_ap_blackout": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sandstorm_sig_mcx"
       ],
@@ -3234,6 +3252,7 @@
     },
     "ammo_ap_deagle": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_deagle"
       ],
@@ -3248,6 +3267,7 @@
     },
     "ammo_ap_dragunovsvu": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -3262,6 +3282,7 @@
     },
     "ammo_ap_enfield": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -3276,6 +3297,7 @@
     },
     "ammo_ap_fal": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_bar",
         "weapon_fal",
@@ -3294,6 +3316,7 @@
     },
     "ammo_ap_famas": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_famas"
       ],
@@ -3308,6 +3331,7 @@
     },
     "ammo_ap_fiveseven": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_fiveseven"
       ],
@@ -3322,6 +3346,7 @@
     },
     "ammo_ap_galil": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_galil_sar"
       ],
@@ -3336,6 +3361,7 @@
     },
     "ammo_ap_m107": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m107"
       ],
@@ -3350,6 +3376,7 @@
     },
     "ammo_ap_m14": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m14",
@@ -3368,6 +3395,7 @@
     },
     "ammo_ap_m16a1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_car15",
         "weapon_m16a1"
@@ -3383,6 +3411,7 @@
     },
     "ammo_ap_m16a4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_l85a2",
         "weapon_m16a4",
@@ -3399,6 +3428,7 @@
     },
     "ammo_ap_m1911": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_combatcommander",
         "weapon_m1911seriespistol"
@@ -3414,6 +3444,7 @@
     },
     "ammo_ap_m1a1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -3428,6 +3459,7 @@
     },
     "ammo_ap_m1asocom16": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1asocom16"
       ],
@@ -3442,6 +3474,7 @@
     },
     "ammo_ap_m1garand": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -3456,6 +3489,7 @@
     },
     "ammo_ap_m240": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m240",
         "weapon_m60"
@@ -3471,6 +3505,7 @@
     },
     "ammo_ap_m249": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m249",
         "weapon_mk46",
@@ -3487,6 +3522,7 @@
     },
     "ammo_ap_m4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -3510,6 +3546,7 @@
     },
     "ammo_ap_m40a1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_gol",
         "weapon_m40a1",
@@ -3526,6 +3563,7 @@
     },
     "ammo_ap_m45": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_hkusp",
         "weapon_m45seriespistol",
@@ -3542,6 +3580,7 @@
     },
     "ammo_ap_m9": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_beretta93r",
@@ -3562,6 +3601,7 @@
     },
     "ammo_ap_makarov": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_makarov",
         "weapon_ots33"
@@ -3577,6 +3617,7 @@
     },
     "ammo_ap_mg42": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mg42"
       ],
@@ -3591,6 +3632,7 @@
     },
     "ammo_ap_mini14": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mini14"
       ],
@@ -3605,6 +3647,7 @@
     },
     "ammo_ap_mk18mod0": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -3619,6 +3662,7 @@
     },
     "ammo_ap_model10": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": "38special_ap",
       "attach_weapon": null,
@@ -3631,6 +3675,7 @@
     },
     "ammo_ap_mosin": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_kar98",
         "weapon_mosin"
@@ -3646,6 +3691,7 @@
     },
     "ammo_ap_mp40": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mac10",
         "weapon_mp40",
@@ -3662,6 +3708,7 @@
     },
     "ammo_ap_mp5": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_c96carbine",
         "weapon_colt9mm",
@@ -3683,6 +3730,7 @@
     },
     "ammo_ap_p90": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_p90"
       ],
@@ -3697,6 +3745,7 @@
     },
     "ammo_ap_ppsh": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -3711,6 +3760,7 @@
     },
     "ammo_ap_rpk": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_rpk"
       ],
@@ -3725,6 +3775,7 @@
     },
     "ammo_ap_sks": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sks"
       ],
@@ -3739,6 +3790,7 @@
     },
     "ammo_ap_svd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -3753,6 +3805,7 @@
     },
     "ammo_ap_thompson": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -3767,6 +3820,7 @@
     },
     "ammo_ap_ump45": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_krissvector",
         "weapon_ump45"
@@ -3782,6 +3836,7 @@
     },
     "ammo_hp_357": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_cobra"
       ],
@@ -3796,6 +3851,7 @@
     },
     "ammo_hp_357mag": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -3810,6 +3866,7 @@
     },
     "ammo_hp_ak74": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74"
@@ -3825,6 +3882,7 @@
     },
     "ammo_hp_akm": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_akm"
       ],
@@ -3839,6 +3897,7 @@
     },
     "ammo_hp_aks74u": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_aks74u"
       ],
@@ -3853,6 +3912,7 @@
     },
     "ammo_hp_asval": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_asval"
       ],
@@ -3867,6 +3927,7 @@
     },
     "ammo_hp_bar": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -3881,6 +3942,7 @@
     },
     "ammo_hp_blackout": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sandstorm_sig_mcx"
       ],
@@ -3895,6 +3957,7 @@
     },
     "ammo_hp_deagle": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_deagle"
       ],
@@ -3909,6 +3972,7 @@
     },
     "ammo_hp_dragunovsvu": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -3923,6 +3987,7 @@
     },
     "ammo_hp_enfield": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -3937,6 +4002,7 @@
     },
     "ammo_hp_fal": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_bar",
         "weapon_fal",
@@ -3955,6 +4021,7 @@
     },
     "ammo_hp_famas": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_famas"
       ],
@@ -3969,6 +4036,7 @@
     },
     "ammo_hp_fiveseven": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_fiveseven"
       ],
@@ -3983,6 +4051,7 @@
     },
     "ammo_hp_galil": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_galil_sar"
       ],
@@ -3997,6 +4066,7 @@
     },
     "ammo_hp_m107": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m107"
       ],
@@ -4013,6 +4083,7 @@
     },
     "ammo_hp_m14": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m14",
@@ -4031,6 +4102,7 @@
     },
     "ammo_hp_m16a1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_car15",
         "weapon_m16a1"
@@ -4046,6 +4118,7 @@
     },
     "ammo_hp_m16a4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_l85a2",
         "weapon_m16a4",
@@ -4062,6 +4135,7 @@
     },
     "ammo_hp_m1911": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_combatcommander",
         "weapon_m1911seriespistol"
@@ -4077,6 +4151,7 @@
     },
     "ammo_hp_m1a1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -4091,6 +4166,7 @@
     },
     "ammo_hp_m1asocom16": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1asocom16"
       ],
@@ -4105,6 +4181,7 @@
     },
     "ammo_hp_m1garand": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -4119,6 +4196,7 @@
     },
     "ammo_hp_m240": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m240",
         "weapon_m60"
@@ -4134,6 +4212,7 @@
     },
     "ammo_hp_m249": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m249",
         "weapon_mk46",
@@ -4150,6 +4229,7 @@
     },
     "ammo_hp_m4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -4173,6 +4253,7 @@
     },
     "ammo_hp_m45": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_hkusp",
         "weapon_m45seriespistol",
@@ -4189,6 +4270,7 @@
     },
     "ammo_hp_m9": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_beretta93r",
@@ -4209,6 +4291,7 @@
     },
     "ammo_hp_makarov": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_makarov",
         "weapon_ots33"
@@ -4224,6 +4307,7 @@
     },
     "ammo_hp_mini14": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mini14"
       ],
@@ -4238,6 +4322,7 @@
     },
     "ammo_hp_mk18mod0": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -4252,6 +4337,7 @@
     },
     "ammo_hp_model10": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": "38special_hp",
       "attach_weapon": null,
@@ -4264,6 +4350,7 @@
     },
     "ammo_hp_mp40": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mac10",
         "weapon_mp40",
@@ -4280,6 +4367,7 @@
     },
     "ammo_hp_mp5": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_c96carbine",
         "weapon_colt9mm",
@@ -4301,6 +4389,7 @@
     },
     "ammo_hp_p90": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_p90"
       ],
@@ -4315,6 +4404,7 @@
     },
     "ammo_hp_ppsh": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -4329,6 +4419,7 @@
     },
     "ammo_hp_rpk": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_rpk"
       ],
@@ -4343,6 +4434,7 @@
     },
     "ammo_hp_sks": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sks"
       ],
@@ -4357,6 +4449,7 @@
     },
     "ammo_hp_svd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -4371,6 +4464,7 @@
     },
     "ammo_hp_thompson": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -4385,6 +4479,7 @@
     },
     "ammo_hp_ump45": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_krissvector",
         "weapon_ump45"
@@ -4400,6 +4495,7 @@
     },
     "ammo_rifledslug": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -4423,6 +4519,7 @@
     },
     "ammo_saiga_00buckshot": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -4439,6 +4536,7 @@
     },
     "ammo_saiga_rifledslug": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -4455,6 +4553,7 @@
     },
     "ammo_tracer_akm": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_akm"
       ],
@@ -4469,6 +4568,7 @@
     },
     "ammo_tracer_aks74u": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_aks74u"
       ],
@@ -4483,6 +4583,7 @@
     },
     "ammo_tracer_bar": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -4497,6 +4598,7 @@
     },
     "ammo_tracer_dragunovsvu": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -4511,6 +4613,7 @@
     },
     "ammo_tracer_famas": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_famas"
       ],
@@ -4525,6 +4628,7 @@
     },
     "ammo_tracer_fiveseven": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_fiveseven"
       ],
@@ -4539,6 +4643,7 @@
     },
     "ammo_tracer_m16a4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_l85a2",
         "weapon_m16a4",
@@ -4555,6 +4660,7 @@
     },
     "ammo_tracer_m1a1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -4569,6 +4675,7 @@
     },
     "ammo_tracer_m249": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m249",
         "weapon_mk46",
@@ -4585,6 +4692,7 @@
     },
     "ammo_tracer_m4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -4608,6 +4716,7 @@
     },
     "ammo_tracer_mini14": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mini14"
       ],
@@ -4622,6 +4731,7 @@
     },
     "ammo_tracer_mk18mod0": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -4636,6 +4746,7 @@
     },
     "ammo_tracer_mp40": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mac10",
         "weapon_mp40",
@@ -4652,6 +4763,7 @@
     },
     "ammo_tracer_mp5": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_c96carbine",
         "weapon_colt9mm",
@@ -4673,6 +4785,7 @@
     },
     "ammo_tracer_p90": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_p90"
       ],
@@ -4687,6 +4800,7 @@
     },
     "ammo_tracer_sks": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sks"
       ],
@@ -4701,6 +4815,7 @@
     },
     "ammo_tracer_svd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -4715,6 +4830,7 @@
     },
     "ammo_tracer_ump45": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_krissvector",
         "weapon_ump45"
@@ -4730,6 +4846,7 @@
     },
     "bar_sling": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -4751,6 +4868,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_hkusp"
       ],
@@ -4769,6 +4887,7 @@
     },
     "barrel_heavybarrel": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -4863,6 +4982,7 @@
     },
     "barrel_saiga_fa": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -4883,6 +5003,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ksg",
         "weapon_m1014",
@@ -4913,6 +5034,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -4950,6 +5072,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_beretta93r",
         "weapon_ots33",
@@ -4970,6 +5093,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m4a1sopmod"
       ],
@@ -4988,6 +5112,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -5007,6 +5132,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mp5a4"
       ],
@@ -5025,6 +5151,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_combatcommander",
@@ -5057,6 +5184,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -5113,6 +5241,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -5140,6 +5269,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sten"
       ],
@@ -5156,6 +5286,7 @@
     },
     "barrett_black": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m107"
       ],
@@ -5172,6 +5303,7 @@
     },
     "base_ammo_slugs": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": "slugs",
       "attach_weapon": null,
@@ -5188,6 +5320,7 @@
       "abilities": [
         "bipod"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5200,6 +5333,7 @@
     },
     "base_brake_1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5217,6 +5351,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5231,6 +5366,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5243,6 +5379,7 @@
     },
     "base_heavybarrel": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5260,6 +5397,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5274,6 +5412,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5288,6 +5427,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5300,6 +5440,7 @@
     },
     "base_recoilstock": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5317,6 +5458,7 @@
       "abilities": [
         "silencer"
       ],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5329,6 +5471,7 @@
     },
     "base_standard": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
@@ -5341,6 +5484,7 @@
     },
     "c96_sling": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_c96carbine"
       ],
@@ -5360,6 +5504,7 @@
     },
     "clothwrap_enfield": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -5376,6 +5521,7 @@
     },
     "clothwrap_garand": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -5392,6 +5538,7 @@
     },
     "deserteagle_od": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_deagle"
       ],
@@ -5408,6 +5555,7 @@
     },
     "dragunovsvu_wood": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -5424,6 +5572,7 @@
     },
     "enfield_sling": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_enfield",
         "weapon_m1garand",
@@ -5445,6 +5594,7 @@
     },
     "glock33_black": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -5461,6 +5611,7 @@
     },
     "krissvector_1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_krissvector"
       ],
@@ -5477,6 +5628,7 @@
     },
     "m1911seriespistol_1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1911seriespistol"
       ],
@@ -5493,6 +5645,7 @@
     },
     "m45seriespistol_1": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m45seriespistol"
       ],
@@ -5509,6 +5662,7 @@
     },
     "magazine_drum_50rd": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_car15",
         "weapon_m16a1"
@@ -5527,6 +5681,7 @@
     },
     "magazine_drum_75rd": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_galil_sar"
       ],
@@ -5544,6 +5699,7 @@
     },
     "magazine_drum_saiga": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -5561,6 +5717,7 @@
     },
     "magazine_extended_akseries_45rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -5580,6 +5737,7 @@
     },
     "magazine_extended_c96": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_c96carbine"
       ],
@@ -5596,6 +5754,7 @@
     },
     "magazine_extended_carbine_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -5612,6 +5771,7 @@
     },
     "magazine_extended_colt9mm_45rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_colt9mm"
       ],
@@ -5628,6 +5788,7 @@
     },
     "magazine_extended_colt_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_car15"
       ],
@@ -5644,6 +5805,7 @@
     },
     "magazine_extended_dragunovsvu_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -5660,6 +5822,7 @@
     },
     "magazine_extended_glock": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_glock17",
         "weapon_glock18"
@@ -5677,6 +5840,7 @@
     },
     "magazine_extended_hk417_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_hk417"
       ],
@@ -5693,6 +5857,7 @@
     },
     "magazine_extended_krissvector_37rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_krissvector"
       ],
@@ -5709,6 +5874,7 @@
     },
     "magazine_extended_m16a1_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m16a1"
       ],
@@ -5725,6 +5891,7 @@
     },
     "magazine_extended_mp7_40rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mp7"
       ],
@@ -5741,6 +5908,7 @@
     },
     "magazine_extended_pistol": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_deagle",
         "weapon_m1911seriespistol",
@@ -5761,6 +5929,7 @@
     },
     "magazine_extended_pistol_16rnd": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_combatcommander"
       ],
@@ -5777,6 +5946,7 @@
     },
     "magazine_extended_ppsh41": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -5793,6 +5963,7 @@
     },
     "magazine_extended_rifle_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_fal",
         "weapon_g33",
@@ -5813,6 +5984,7 @@
     },
     "magazine_extended_shotgun": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_m1014"
       ],
@@ -5829,6 +6001,7 @@
     },
     "magazine_extended_stanag": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_g36c",
@@ -5854,6 +6027,7 @@
     },
     "magazine_extended_svd_20rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -5870,6 +6044,7 @@
     },
     "magazine_extended_thompson_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -5886,6 +6061,7 @@
     },
     "magazine_extended_thompson_50rd": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -5902,6 +6078,7 @@
     },
     "magazine_extended_usp": {
       "abilities": [],
+      "act_suffix": "_MAG1",
       "allowed_weapons": [
         "weapon_hkusp"
       ],
@@ -5918,6 +6095,7 @@
     },
     "magazine_sandstorm_extended_20rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sandstorm_m110"
       ],
@@ -5934,6 +6112,7 @@
     },
     "magazine_sandstorm_extended_30rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sandstorm_m110"
       ],
@@ -5950,6 +6129,7 @@
     },
     "magazine_sandstorm_extended_rifle_40rd": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_sandstorm_sig_mcx"
       ],
@@ -5968,6 +6148,7 @@
       "abilities": [
         "speedreload"
       ],
+      "act_suffix": "_SPEED",
       "allowed_weapons": [
         "weapon_cobra"
       ],
@@ -5984,6 +6165,7 @@
       "abilities": [
         "stripperclip"
       ],
+      "act_suffix": "_CLIP",
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -5998,6 +6180,7 @@
     },
     "optic_2xaimpoint": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6084,6 +6267,7 @@
     },
     "optic_acog": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6142,6 +6326,7 @@
     },
     "optic_aimpoint": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6225,6 +6410,7 @@
     },
     "optic_elcan": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6305,6 +6491,7 @@
     },
     "optic_eotech": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6389,6 +6576,7 @@
     },
     "optic_hcog": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_colt9mm"
       ],
@@ -6403,6 +6591,7 @@
     },
     "optic_kobra": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6487,6 +6676,7 @@
     },
     "optic_pistoldot": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_glock17",
         "weapon_glock18",
@@ -6504,6 +6694,7 @@
     },
     "optic_pks07": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -6522,6 +6713,7 @@
     },
     "optic_po4x24": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -6584,6 +6776,7 @@
     },
     "optic_scope_4x": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_enfield",
         "weapon_m1garand"
@@ -6606,6 +6799,7 @@
     },
     "optic_scope_7x": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_fal",
         "weapon_g33",
@@ -6636,6 +6830,7 @@
     },
     "optic_scope_mk4": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_gol",
         "weapon_hk417",
@@ -6680,6 +6875,7 @@
     },
     "optic_susat": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -6696,6 +6892,7 @@
     },
     "optic_xps": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_aks74u",
@@ -6739,6 +6936,7 @@
     },
     "perk_fast_bolt_action": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_enfield",
         "weapon_gol",
@@ -6760,6 +6958,7 @@
     },
     "perk_fast_pump_action": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -6782,6 +6981,7 @@
     },
     "perk_quick_reload": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6894,6 +7094,7 @@
     },
     "perk_speed_holster": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_cobra",
@@ -6926,6 +7127,7 @@
     },
     "perk_tactical_sling": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -7020,6 +7222,7 @@
     },
     "ppsh41_sling": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -7039,6 +7242,7 @@
     },
     "shotgun_choke_full": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -7064,6 +7268,7 @@
     },
     "shotgun_choke_full_nofpa": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1014",
         "weapon_saiga12auto"
@@ -7083,6 +7288,7 @@
     },
     "shotgun_choke_improved": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -7108,6 +7314,7 @@
     },
     "shotgun_choke_improved_nofpa": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1014",
         "weapon_saiga12auto"
@@ -7127,6 +7334,7 @@
     },
     "shotgun_choke_modified": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -7152,6 +7360,7 @@
     },
     "shotgun_choke_modified_nofpa": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1014",
         "weapon_saiga12auto"
@@ -7173,6 +7382,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -7225,6 +7435,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_combatcommander",
@@ -7255,6 +7466,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -7271,6 +7483,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -7310,6 +7523,7 @@
       "abilities": [
         "flashlight"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_gol",
         "weapon_ksg",
@@ -7335,6 +7549,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -7387,6 +7602,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_combatcommander",
@@ -7417,6 +7633,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -7433,6 +7650,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -7472,6 +7690,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_kar98",
         "weapon_mosin",
@@ -7491,6 +7710,7 @@
       "abilities": [
         "lasersights"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_gol",
         "weapon_ksg",
@@ -7512,6 +7732,7 @@
     },
     "stock_aftermarketstock": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_car15",
@@ -7553,6 +7774,7 @@
     },
     "stock_akstock": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -7577,6 +7799,7 @@
     },
     "tactical_spring": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_beretta93r",
@@ -7610,6 +7833,7 @@
     },
     "trijicon_optics": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m590"
       ],
@@ -7626,6 +7850,7 @@
       "abilities": [
         "bipod"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_fal",
         "weapon_g33",
@@ -7659,6 +7884,7 @@
       "abilities": [
         "bipod"
       ],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -7675,6 +7901,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -7706,6 +7933,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_asval",
         "weapon_famas",
@@ -7738,6 +7966,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_car15",
         "weapon_dragunovsvu",
@@ -7765,6 +7994,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_toz"
       ],
@@ -7784,6 +8014,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -7804,6 +8035,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_m1014"
       ],
@@ -7823,6 +8055,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_scarl"
       ],
@@ -7842,6 +8075,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -7874,6 +8108,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_asval",
         "weapon_famas",
@@ -7907,6 +8142,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -7924,6 +8160,7 @@
     },
     "underbarrel_gp25_he": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm"
@@ -7939,6 +8176,7 @@
     },
     "underbarrel_gp25_smoke": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm"
@@ -7956,6 +8194,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -7973,6 +8212,7 @@
     },
     "underbarrel_m203_he": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m16a4",
@@ -7991,6 +8231,7 @@
     },
     "underbarrel_m203_incid": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m16a4",
@@ -8009,6 +8250,7 @@
     },
     "underbarrel_m203_smoke": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m16a4",
@@ -8027,6 +8269,7 @@
     },
     "underbarrel_rifle_grenade": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -8041,6 +8284,7 @@
     },
     "underbarrel_ugl_he": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -8055,6 +8299,7 @@
     },
     "underbarrel_ugl_smoke": {
       "abilities": [],
+      "act_suffix": "_GL",
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -8071,6 +8316,7 @@
       "abilities": [
         "foregrip"
       ],
+      "act_suffix": "_FOREGRIP",
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -8092,6 +8338,7 @@
     },
     "weapon_mod_m18_impact": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m18"
       ],
@@ -8106,6 +8353,7 @@
     },
     "weapon_mod_mp5sd6": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_mp5a4"
       ],
@@ -8137,6 +8385,7 @@
     },
     "weapon_mod_rof_250": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_deltasrifle",
         "weapon_glock18",
@@ -8191,6 +8440,7 @@
     },
     "weapon_mod_speed_reload": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -9183,6 +9433,7 @@
     },
     "worn_m1garand": {
       "abilities": [],
+      "act_suffix": null,
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -10164,6 +10415,7 @@
           0.04
         ],
         "closed_bolt": 0.0,
+        "dual_magazines": 1.0,
         "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -20.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
@@ -11994,6 +12246,7 @@
       "values": {
         "ammo_clip/clip_default": 3.0,
         "ammo_clip/clip_max_rounds": 200.0,
+        "ballistics/lowammocount": 15.0,
         "ballistics/spread": [
           0.18,
           0.18,
@@ -12046,6 +12299,7 @@
       "values": {
         "ammo_clip/clip_default": 3.0,
         "ammo_clip/clip_max_rounds": 200.0,
+        "ballistics/lowammocount": 15.0,
         "ballistics/spread": [
           0.24,
           0.24,
@@ -12409,6 +12663,7 @@
       "values": {
         "ammo_clip/clip_default": 3.0,
         "ammo_clip/clip_max_rounds": 200.0,
+        "ballistics/lowammocount": 15.0,
         "ballistics/spread": [
           0.2,
           0.2,
@@ -12960,6 +13215,7 @@
       "values": {
         "ammo_clip/clip_default": 3.0,
         "ammo_clip/clip_max_rounds": 200.0,
+        "ballistics/lowammocount": 15.0,
         "ballistics/spread": [
           0.3,
           0.3,
@@ -13485,6 +13741,7 @@
       "values": {
         "ammo_clip/clip_default": 4.0,
         "ammo_clip/clip_max_rounds": 200.0,
+        "ballistics/lowammocount": 15.0,
         "ballistics/spread": [
           0.24,
           0.24,
