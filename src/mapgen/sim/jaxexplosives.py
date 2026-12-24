@@ -215,6 +215,16 @@ def _both_stances(batch: JaxBatch, tables: Any, read: Any, dtype: Any) -> np.nda
     return np.stack([batch.padded(t, 0, (0, 1)) for t in parts]).astype(dtype)
 
 
+def held_items(listed: Any, count: Any) -> Any:
+    """The item that a player uses next (`thrown.thrown_names`, -1: none, the values of the kind): `listed` is a row or
+    rows of ``kit_items`` (the places of one kind last), and `count` how many are left, of the same shape without the
+    places. A player's charge is not counted down here: it is place 0 of the kind `c4`."""
+    places = listed.shape[-1]
+    at = jnp.clip(count - 1, 0, places - 1)
+    item = jnp.take_along_axis(listed, at[..., None], axis=-1)[..., 0]
+    return jnp.where((count >= 1) & (count <= places), item, -1)
+
+
 class ItemValues(NamedTuple):
     """What thrown items do (`JaxExplosives.item_values`), each with the shape of the items asked for."""
 
@@ -1861,9 +1871,7 @@ class JaxExplosives(ExplosiveSettings):
             # The item of this throw, when the kit lists one, and the row of its values.
             item, impact, of = jnp.int32(-1), jnp.bool_(False), kind
             if land_item is not None:
-                listed, left = core["kit_items"][agent, kind], count[agent, kind]
-                has = (left >= 1) & (left <= listed.shape[0])
-                item = jnp.where(has, listed[jnp.clip(left - 1, 0, listed.shape[0] - 1)], -1)
+                item = held_items(core["kit_items"][agent, kind], count[agent, kind])
                 impact, of = self._contact_of(item), self._profile(kind, item)
             if players:
                 column = self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)]
