@@ -268,12 +268,11 @@ def test_the_observation_has_no_fire_mode_inputs() -> None:
     assert trainer.features(obs).shape[-1] == trainer.feature_count(orders=True) + obs.ray_dist.shape[-1] * 3
 
 
-def test_a_reload_in_the_middle_of_a_burst_drops_the_rounds_left() -> None:
+def test_a_reload_asked_in_the_middle_of_a_burst_is_refused_and_the_burst_fires_out() -> None:
     tables, state = level0guns.initial(_gun(), 1)
     g = {k: v[0] for k, v in state.items()}
     fired = 0
-    # The trigger is held for the first tick only, the reload is asked in the second, and the gun then idles for 8 s,
-    # long enough for the reload to end: the two queued rounds must not leave afterwards.
+    # The trigger is held for the first tick only and the reload is asked in the second.
     for i in range(80):
         g, shots = level0guns.tick(
             tables,
@@ -285,10 +284,10 @@ def test_a_reload_in_the_middle_of_a_burst_drops_the_rounds_left() -> None:
             burst=jnp.bool_(True),
         )
         fired += int(shots)
-        if i == 0:
-            assert int(g["queue"][0]) == ROUNDS - 1
-    assert fired == 1
-    assert int(g["queue"][0]) == 0
+        if i == 1:
+            assert int(g["kind"][0]) == 0
+    assert fired == ROUNDS
+    assert int(g["clip"][0]) == int(tables.start_rounds[0]) - ROUNDS
 
 
 def test_the_drawn_gun_table_holds_the_perturbed_burst_values() -> None:
@@ -366,3 +365,26 @@ def test_the_behaviour_cloning_labels_are_as_wide_as_the_choices() -> None:
     state, obs = reset(jax.random.key(3), config)
     label = trainer.teacher_actions(state, obs, scripted_policy(obs, jax.random.key(0)))
     assert label.shape[-1] == trainer.ACTION
+
+
+def test_a_reload_press_with_no_spare_blocks_the_fire_for_half_a_second() -> None:
+    tables, state = level0guns.initial(_gun(), 1)
+    g = {k: v[0] for k, v in state.items()}
+    # One round short of full, no spare magazine, and ready to fire.
+    g = {**g, "clip": g["clip"] - 1, "mags": jnp.zeros_like(g["mags"]), "wait": jnp.zeros_like(g["wait"])}
+
+    def press(firing: bool) -> float:
+        after, _ = level0guns.tick(
+            tables,
+            g,
+            unlimited=jnp.bool_(False),
+            firing=jnp.bool_(firing),
+            reload=jnp.bool_(True),
+            key=jax.random.key(0),
+        )
+        assert int(after["kind"][0]) == 0
+        return float(after["wait"][0])
+
+    assert press(False) == pytest.approx(0.5)
+    # With the trigger held and a round in the gun the game takes no press.
+    assert press(True) < 0.5

@@ -81,7 +81,7 @@ def test_the_count_error_has_no_under_fire_term() -> None:
     assert on.ammo_noise.shot == DEFAULT_AMMO_NOISE.shot
 
 
-def test_a_weapon_switch_ends_a_burst_under_way() -> None:
+def test_no_weapon_switch_while_rounds_of_a_burst_are_to_fire() -> None:
     import jax.numpy as jnp  # noqa: PLC0415
 
     from mapgen.sim.jaxguns import gun_list, gun_state, gun_tables, switch_guns  # noqa: PLC0415
@@ -96,8 +96,10 @@ def test_a_weapon_switch_ends_a_burst_under_way() -> None:
     }
     kept = switch_guns(catalogue, state, jnp.asarray([-1]))
     assert int(kept["queue"][0]) == 2
-    after = switch_guns(catalogue, state, jnp.asarray([1]))
-    assert int(after["queue"][0]) == 0
+    refused = switch_guns(catalogue, state, jnp.asarray([1]))
+    assert (int(refused["hand"][0]), int(refused["queue"][0])) == (0, 2)
+    done = switch_guns(catalogue, {**state, "queue": jnp.asarray([0], jnp.int32)}, jnp.asarray([1]))
+    assert int(done["hand"][0]) == 1
 
 
 def _fired_with(gun: Gun, **asks: bool) -> int:
