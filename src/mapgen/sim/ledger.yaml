@@ -1952,10 +1952,10 @@ rows:
     used_by: [level2]
     owner: "#4377"
   - id: stock_bot.night_lighting
-    rule: "On a map with the key `nightlighting` a stock bot is slower to notice a dark target."
+    rule: "On a map with the key `nightlighting` a stock bot does not see an enemy with a dark silhouette, and fires late at one with a vague silhouette."
     source: engine
-    value: "Not played, because no stock map turns it on. The server library reads the key from the text file of the map, 0 by default (static read). Of the 13 stock maps 12 do not have the key, and verticality sets it to 0. Without it the light does not change when a bot notices a target. The live server has 3 night Checkpoint maps in its rotation, which the simulator does not have. A map that turns it on needs the rule."
-    implemented_at: []
+    value: "Static read of `CINSBotVision::UpdateSilhouettes`, `GetSilhouetteType`, `IsVisibleEntityNoticed`, `CanReadSilhouette` and `CINSNextBot::FireWeaponAtEnemy`. Every 0.5 s the bot sorts each enemy with a clear line by the nav's light at both places (dark below 0.4, bright above 0.7), the distance (1,200 and 3,000 units) and whether the enemy moves faster than 50 units a second. It does not see a dark one. It fires at a vague one after 1.2 s in view (0.9 s at difficulty hard, 0.6 s at impossible), and at one that had no clear line at the last scan only after the next scan. The dark and bright limits, the near range and the far range come from the server's settings, and so do the scan's interval and the reading times. A flashlight does not change that light. The key is read from the map's text file (0 without it) and exported with the map. Off on the 13 stock maps, which the check compares. The clear line to an enemy that the bot does not look at is taken from area to area. Not measured in game."
+    implemented_at: [mapgen.sim.silhouettes.kinds]
     engine_check: tests/sim/test_perception_reads.py::test_no_stock_map_turns_night_lighting_on
     parity_case: none
     used_by: [level2]

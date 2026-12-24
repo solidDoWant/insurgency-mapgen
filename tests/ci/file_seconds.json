@@ -633,6 +633,7 @@
   "tests/sim/test_sight_memory_walls.py": 59.82,
   "tests/sim/test_sights.py": 4.32,
   "tests/sim/test_sights_hook.py": 98.94,
+  "tests/sim/test_silhouettes.py": 15.63,
   "tests/sim/test_simdevice.py": 0.37,
   "tests/sim/test_skill_knobs.py": 59.96,
   "tests/sim/test_skillsources.py": 4.2,
