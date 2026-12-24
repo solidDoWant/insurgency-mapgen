@@ -2116,8 +2116,9 @@ class JaxBatch:
         return jnp.asarray(breakage.fallen_at(np.asarray(self._breaking.falls[0]), self._places_of_map, stages))
 
     def broken(self, s: State) -> Any:
-        """D: which breakables of the map are broken in the round; None when nothing on it breaks."""
-        return None if self._breaking is None else breakage.broken(self._breaking, 0, s["breaking_taken"])
+        """D: how far each breakable of the map is out of the way in the round (`breakage.opening`), for the moves of
+        the bots; None when nothing on it breaks."""
+        return None if self._breaking is None else breakage.opening(self._breaking, 0, s["breaking_taken"])
 
     def _shots_break(self, s: State, targets: Any, reach: Any) -> State:
         """The state after the rounds of each agent that fires at `targets` (A, -1: it does not) met what breaks on
@@ -3803,14 +3804,16 @@ class JaxCheckpointRules:
             "log_count": np.zeros(rounds, dtype=np.int32),
         }
 
-    def _walls_fall(self, core: State, own: State) -> State:
+    def _walls_fall(self, batch: JaxBatch, core: State, own: State) -> State:
         """The damage of what breaks on the map (`breaking_taken`) once the walls are gone that the map itself breaks
-        when an objective is taken (`breakage.fallen_at`). Empty when nothing on it breaks."""
-        if "breaking_taken" not in core:
+        when an objective is taken (`breakage.fallen_at`), and the doors that it opens a tick further up
+        (`breakage.slid`). Empty when nothing on it breaks."""
+        table = batch.breaking
+        if table is None:
             return {}
         stage = own["stage"]
         gone = self._fallen[stage, (own["stage_done"][stage] >= 0).astype(jnp.int32)]
-        return {"breaking_taken": jnp.where(gone, jnp.inf, core["breaking_taken"])}
+        return {"breaking_taken": breakage.slid(table, 0, core["breaking_taken"], gone, TICK)}
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - the rules of one tick in the game's order
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
@@ -3883,7 +3886,7 @@ class JaxCheckpointRules:
             "counterattack": own["phase"] == _COUNTER,
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
-            **self._walls_fall(core, own),
+            **self._walls_fall(batch, core, own),
         }
         # A stage that moves on brings back all the dead, a wave of a counterattack a part of the dead defenders.
         wave = countering & ~held & ~retaken & (elapsed == self._wave_ticks[at]).any()

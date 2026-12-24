@@ -397,7 +397,9 @@ def test_an_exported_map_without_its_file_plays_with_whole_windows_and_says_so_o
             glass_faces=source.mesh.glass_faces,
             pane_faces=source.mesh.pane_faces,
         )
-        read = breakage.with_exported_facts(source.sim, mesh, tmp_path, "yard")
+        with pytest.raises(breakage.BreakageError, match="missing"):
+            breakage.with_exported_facts(source.sim, mesh, tmp_path, "yard")
+        read = breakage.with_exported_facts(source.sim, mesh, tmp_path, "yard", allow_stale=True)
         assert read.pane_faces.any()
         field = map_world(source.sim, read).hull_field
         assert field is not None
@@ -435,6 +437,11 @@ def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
     breakage.write_facts(facts, mesh, out)
     assert breakage.read_facts(out, mesh) == facts
     assert json.loads(out.read_text())["mesh_sha256"] == breakage.mesh_digest(mesh)
+    older = tmp_path / "older"
+    older.write_text(json.dumps(json.loads(out.read_text()) | {"version": 3}))
+    with pytest.raises(breakage.BreakageError, match="version 3"):
+        breakage.read_facts(older, mesh)
+    assert breakage.read_facts(older, mesh, allow_stale=True) == facts
     mesh.write_bytes(b"two")
     with pytest.raises(breakage.BreakageError):
         breakage.read_facts(out, mesh)
@@ -446,12 +453,14 @@ def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
 
 
 @functools.cache
-def _objective_wall(door: SimDoor = BOARD) -> tuple[RegionSource, HullField]:
+def _objective_wall(
+    door: SimDoor = BOARD, slide: tuple[float, float, float] | None = None
+) -> tuple[RegionSource, HullField]:
     """The yard with a board or a door in its doorway that the first objective takes away, and nothing else does."""
     source = _source(door)
     assert source.mesh is not None
     mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
-    mesh = breakage.with_facts(source.sim, mesh, {door.entity: Fact(None, False, 0)})
+    mesh = breakage.with_facts(source.sim, mesh, {door.entity: Fact(None, False, 0, slide=slide)})
     field = map_world(source.sim, mesh).hull_field
     assert field is not None
     return RegionSource(source.sim, mesh), field
@@ -736,3 +745,46 @@ def test_a_thing_on_the_floor_is_seen_through_the_opening() -> None:
         seen = env.batch.eyes_to_floor(thing)
         assert seen is not None
         assert bool(seen[0, 0, 0]) is gone
+
+
+def test_a_door_of_an_objective_slides_up_after_its_delay_and_its_lip_stays_shut() -> None:
+    """A door 112 high with a lip of 24 starts 0.5 s after the capture and rises 30 units a second, 88 in all. A body
+    passes under it once its stance fits, a line under its bottom edge, and nothing through the lip."""
+    source, field = _objective_wall(DOOR, slide=(0.5, 30.0, 24.0))
+    rows = breakage.breakables_in(field)
+    assert rows is not None
+    stacked = breakage.stacked([rows], field.floors.shape[:2], breakage.table_size([source.sim]))
+    assert stacked is not None
+    table = jax.tree.map(jnp.asarray, stacked)
+    door = jnp.arange(table.health.shape[1]) == 0
+    taken = jnp.zeros(door.shape)
+    lifts = []
+    for _ in range(round(5.0 / TICK)):
+        taken = breakage.slid(table, 0, taken, door, TICK)
+        lifts.append(float(breakage.opening(table, 0, taken)[0]))
+    assert lifts[round(0.5 / TICK)] == pytest.approx(0.0, abs=30.0 * TICK)
+    assert lifts[round(1.5 / TICK)] == pytest.approx(30.0, abs=30.0 * TICK)
+    assert lifts[-1] == pytest.approx(88.0, abs=1e-3)
+    whole, empty = _packed(field), _packed(_field())
+    start = jnp.asarray((WALL - 40.0, ROW, 0.0), jnp.float32)
+    end = jnp.asarray((WALL + 20.0, ROW, 0.0), jnp.float32)
+
+    def walked(lift: float) -> float:
+        shut = hullfield.hull_move_substeps((whole[0], None, whole[1], 0), start, end, STAND)
+        gone = jnp.where(door, lift, 0.0)
+        return float(breakage.move(table, 0, gone, whole, start, end, STAND, shut)[0])
+
+    assert walked(0.0) < WALL
+    assert walked(STAND - 8.0) < WALL
+    free = float(hullfield.hull_move_substeps((empty[0], None, empty[1], 0), start, end, STAND)[0])
+    assert walked(88.0) == pytest.approx(free, abs=1e-3)
+
+    def seen(lift: float, height: float) -> bool:
+        line = [jnp.asarray((WALL + side, ROW, height), jnp.float32) for side in (-48.0, 48.0)]
+        state = jnp.where(door, table.health[0] + lift, 0.0)
+        return bool(breakage.past_boards(table, 0, state, line[0], line[1], grid_of(field)))
+
+    assert not seen(0.0, 40.0)
+    assert not seen(30.0, 60.0)
+    assert seen(60.0, 40.0)
+    assert not seen(88.0, 100.0)
