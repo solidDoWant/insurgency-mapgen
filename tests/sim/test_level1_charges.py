@@ -71,9 +71,9 @@ def _start(env: Level1Env) -> None:
     env.batch.state["health"] = health
 
 
-def _seen_env() -> tuple[Level1Env, np.ndarray[Any, Any]]:
+def _seen_env(**fields: Any) -> tuple[Level1Env, np.ndarray[Any, Any]]:
     # Without low light: in the dark a bot can miss the charge.
-    config = _config(1, low_light=None, opponents="goals", **SWITCHES)
+    config = _config(1, low_light=None, opponents="goals", **SWITCHES, **fields)
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     _start(env)
     at = np.asarray(peek(env.batch.state, "positions"))[0, int(env._players[0])]
@@ -106,7 +106,7 @@ def test_the_scripted_bot_runs_from_a_seen_charge_of_a_mate_or_an_enemy(owner: i
 
 def test_the_scripted_bot_with_a_charge_order_does_not_run_from_the_charge_of_an_enemy() -> None:
     """Most charges that lie fell from the dead, and it cannot tell them from live ones: it would never do its order."""
-    env, spot = _seen_env()
+    env, spot = _seen_env(contract=True)
     learner = int(env._players[0])
     area = int(peek(env.batch.state, "area_index")[0, learner])
     _charge(env, 2, spot, area)
