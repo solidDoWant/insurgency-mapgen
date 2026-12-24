@@ -33,6 +33,20 @@ def test_a_bot_sees_the_enemy_that_its_level_0_turned_it_to(yaw: float, attacks:
     assert bool(np.asarray(sight)[0, LEARNER, ENEMY]) is seen
 
 
+@pytest.mark.parametrize("name", ["aim_punch", "screen_punch"])
+@pytest.mark.parametrize(("punch", "seen"), [(40.0, True), (50.0, False)])
+def test_the_aim_punch_moves_the_cone_of_a_bot_that_fires(name: str, punch: float, seen: bool) -> None:
+    """The enemy is level with the view, and the narrow cone reaches 45 degrees to each side."""
+    env = _env(0.0)
+    state = env.batch.state
+    state["fired_at"] = np.full_like(np.asarray(state["fired_at"]), ENEMY)
+    lifted = np.zeros_like(np.asarray(state[name]))
+    lifted[:, LEARNER] = punch
+    state[name] = lifted
+    _, sight, _ = env.batch._jit_sense(state, env.batch.tick + 1)
+    assert bool(np.asarray(sight)[0, LEARNER, ENEMY]) is seen
+
+
 def test_a_bot_that_sees_an_enemy_remembers_the_tick() -> None:
     env = _env(0.0)
     env.step(_goto(env, int(env.batch.sim_map.areas[AREA].id)))

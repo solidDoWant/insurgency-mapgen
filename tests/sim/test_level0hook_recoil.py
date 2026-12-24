@@ -8,6 +8,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from tests.sim.test_perception_reads import VALUE
+
 
 def test_an_aim_punch_in_the_batch_state_lifts_a_stock_bots_rounds_above_its_view() -> None:
     from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
@@ -38,7 +40,10 @@ def test_a_learners_aim_punch_builds_up_and_clears_on_respawn_but_never_reaches_
     held = parity_world.hold_level1()
     assert held.own_punch > 0.0
     assert held.bullet_punch == 0.0
-    assert parity_world.hold_level1(respawn=True).own_punch == 0.0
+    # A player's picture goes up with the punch that their rounds do not follow.
+    assert held.screen_punch == pytest.approx(VALUE["view_recoil_tracking"] * held.own_punch, rel=1e-4)
+    back = parity_world.hold_level1(respawn=True)
+    assert back.own_punch == back.screen_punch == 0.0
 
 
 def test_the_rounds_of_a_burst_held_in_level_1_land_as_without_recoil_when_the_view_holds_still() -> None:
