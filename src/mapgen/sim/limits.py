@@ -66,6 +66,9 @@ AIM_MAX_ERROR_DEG: Final = 30.0
 # them and the value of the end outside.
 AIM_HOLD_DISTANCES: Final = (108.0, 230.0, 400.0, 644.0, 989.0, 1565.0)
 AIM_HOLD_SECONDS: Final = (0.33, 0.33, 0.44, 0.63, 0.8, 1.39)
+# A bot of the game knows an enemy until it has had no news of it for longer than this many seconds
+# (`CKnownEntity::IsObsolete`). An enemy that comes back into view before that is no new target.
+KNOWN_SECONDS: Final = 30.0
 # Degrees per game second; the same as the puppet plugin's default.
 TURN_RATE: Final = DEFAULT_KNOBS.turn_rate
 # Seconds before the team learns of a sighting.

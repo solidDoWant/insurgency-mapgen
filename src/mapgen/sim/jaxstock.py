@@ -94,7 +94,7 @@ from mapgen.sim.jaxscripted import (
     scripted_attackers,
 )
 from mapgen.sim.level0guns import launcher_values
-from mapgen.sim.limits import MIN_REACTION
+from mapgen.sim.limits import KNOWN_SECONDS, MIN_REACTION
 from mapgen.sim.map import SimArea, SimMap, SimZone
 from mapgen.sim.mapshare import filled_up
 from mapgen.sim.policy import (
@@ -151,7 +151,7 @@ DARK_CROUCH: Final = (5.0, 8.0)
 # Units (x-y) from the objective within which a stock bot follows an attacker or a sound.
 REACH: Final = 4000.0
 # Seconds without news after which a bot forgets an enemy.
-FORGET: Final = 30.0
+FORGET: Final = KNOWN_SECONDS
 # Seconds after a bot lost sight of its enemy at which it goes after them, at the difficulties 0 and 1 (3 s at 2 and
 # 2 s at 3; `CINSBotCombat::OnStart`).
 CHASE_AFTER: Final = 5.0
