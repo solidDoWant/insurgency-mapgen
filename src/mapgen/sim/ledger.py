@@ -53,8 +53,6 @@ UNGUARDED: Final = "unguarded"
 OPEN_CASES: Final = frozenset(
     {
         # Lane gear: level 2 reads both since it plays over a learned level 1. The cases follow.
-        "c4.orders",
-        "c4.seen",
         "door.bullets",
         "kill.credit",
         "w12.ammo_count_noise",
@@ -116,18 +114,6 @@ WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {}
 # not done; "decided" is a decision of the owner. An entry whose switch is on is an error, so this list only shrinks.
 SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
     ("w24.aimed_zoom", "level1"): "decided: it zooms with every sight, and only magnified optics zoom",
-    **dict.fromkeys(
-        [
-            (f"c4.{r}", "level1")
-            for r in (
-                *("blast", "throw", "trigger", "times", "owner_death", "one_charge", "set_off_by_blast", "hold"),
-                *("plant", "take_back"),
-            )
-        ],
-        "open: no level-1 stage plays the C4 and the IED yet",
-    ),
-    ("c4.seen", "level1"): "open: no level-1 stage plays the C4 and the IED yet",
-    ("c4.orders", "level1"): "open: no level-1 stage plays the C4 and the IED yet",
     **dict.fromkeys(
         [
             ("move.jump", "level0"),

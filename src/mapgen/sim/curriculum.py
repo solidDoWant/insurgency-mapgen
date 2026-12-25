@@ -1261,15 +1261,16 @@ LEVEL0: Final[tuple[StageDeclaration, ...]] = (
 )
 
 # Level 1 teaches engaging, taking cover, clearing a room and holding an angle on regions of the stock maps, so
-# every level-1 stage has doors, glass, ladders, surfaces, frags, smoke and flash. Counterattacks
-# belong to level 2, so they stay off, and so do objectives but the weapon cache: training turns one on in a share of
-# the rounds, and the last stage in all of them (`mapgen.sim.level1cache`). Doors use the measured opening times.
+# every level-1 stage has doors, glass, ladders, surfaces, frags, smoke, flash and C4: one input width for all.
+# Counterattacks belong to level 2, so they stay off, and so do objectives but the weapon cache: training turns one on
+# in a share of the rounds, and the last stage in all of them (`mapgen.sim.level1cache`). Doors use the measured opening
+# times.
 _LEVEL1_FEATURES: Final = Features(
     respawns=False,
     counterattacks=False,
     objectives="none",
     teammates=False,
-    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, fuse_timing=True),
+    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, fuse_timing=True, c4=True),
     flash=True,
     doors=DoorFeatures(doors=True, glass_blocks=True),
     climbs=ClimbFeatures(ladders=True, surfaces=True),

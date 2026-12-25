@@ -29,17 +29,11 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 ROUNDS = 2
 
 
-def _without_c4(stage: Any) -> Any:
-    """The stages of level 1 have every throw but C4, so a learned level 1 plays no stage of level 2 with it."""
-    return replace(stage, features=replace(stage.features, explosives=replace(stage.features.explosives, c4=False)))
-
-
 def _env(
     sim: Any, seed: int = 3, latency: float = 1.25, replan: float = 2.5, lower: Any = None, *, led: bool = True
 ) -> Any:
-    stage = level2env.LEVEL2_STAGES[-1]
     config = level2env.Level2Config(
-        stage=stage if lower is None else _without_c4(stage),
+        stage=level2env.LEVEL2_STAGES[-1],
         attackers=6,
         defenders=4,
         rounds=ROUNDS,
@@ -197,8 +191,6 @@ def test_a_rollout_in_one_call_gives_the_rows_of_the_rollout_through_the_host(
     if over == "learned":
         lower = _learned(tmp_path)
         level2 |= {"level0": _named(lower.level0), "level1": _named(lower.level1)}
-        *earlier, last = level2stage.LEVEL2_STAGES
-        monkeypatch.setattr(level2stage, "LEVEL2_STAGES", (*earlier, _without_c4(last)))
     config = _config(tmp_path, level2=level2).model_copy(update={"level2_seconds": 12.0})
     stage = level2stage.Level2Environment(config, tmp_path / "run", len(level2stage.LEVEL2) - 1)
     state = stage.start(None)

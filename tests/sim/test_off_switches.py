@@ -79,7 +79,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "off means that each round draws its supply points from the range": ("kit_budget",),
         "the exam sets it for its games against the server's own bots": ("stock_team",),
         "players whose flashlight is always on; a bot switches its own on by order": ("position_noise.glare.lit",),
-        "open: the C4 and the IED": ("stage.features.explosives.c4",),
     },
     "level2": {
         "open: it names the trained level 1 and level 0, and neither is trained yet": ("lower",),

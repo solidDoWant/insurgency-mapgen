@@ -356,6 +356,7 @@
   "tests/sim/test_level1_cache_rounds.py": 121.26,
   "tests/sim/test_level1_cache_stage.py": 308.43,
   "tests/sim/test_level1_cache_training.py": 654.98,
+  "tests/sim/test_level1_charges.py": 695.17,
   "tests/sim/test_level1_combat.py": 398.01,
   "tests/sim/test_level1_drawn_kits.py": 148.3,
   "tests/sim/test_level1_glances.py": 38.34,

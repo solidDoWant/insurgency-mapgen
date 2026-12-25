@@ -33,12 +33,7 @@ def lower(tmp_path_factory: pytest.TempPathFactory) -> LowerLevels:
 def _env(lower: LowerLevels) -> Level2Env:
     """Both sides commanded over the learned levels, on a map with its walls."""
     sim = map_world(_sim(), _sim().collision_mesh(player_clip=True))
-    # The stages of level 1 have every throw but C4.
-    stage = LEVEL2_STAGES[-1]
-    throws = replace(stage.features.explosives, c4=False)
-    stage = replace(stage, features=replace(stage.features, explosives=throws))
-    kit = tuple((kind, count) for kind, count in CONFIG.kit if kind != "c4")
-    config = replace(CONFIG, stage=stage, kit=kit, opponent_commanded=True, lower=lower, rounds=2)
+    config = replace(CONFIG, stage=LEVEL2_STAGES[-1], opponent_commanded=True, lower=lower, rounds=2)
     env = Level2Env(sim, config, 4, explosive_tables=_tables(), hull_field=sim.hull_field)
     assert env.batch._sight_grid is not None
     return env

@@ -1181,6 +1181,8 @@ class CacheHealth:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         left = jnp.maximum(own["left"] - core["cache_lost"][0], 0.0)
         core = {**core, "cache_blast": jnp.where((own["left"] > 0.0) & (left <= 0.0), 0, -1).astype(jnp.int32)}
+        health = jnp.where(left > 0.0, left, jnp.inf).astype(jnp.float32)
+        core["cache_left"] = jnp.full(core["cache_lost"].shape, jnp.inf, jnp.float32).at[0].set(health)
         return core, {"left": left}
 
 
@@ -3700,6 +3702,14 @@ class Level1Env:
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
         dark = self.config.low_light or Darkness()
         return weaponlights.own_fields(self.batch.state, light, dark.full_light)
+
+    @property
+    def charge_blast(self) -> tuple[float, float]:
+        """The damage and the damage radius of a charge's blast; 0 and 0 with charges off."""
+        if not self.explosives.c4:
+            return 0.0, 0.0
+        hook = self._grenade_hook()[0]
+        return float(hook.damage[C4]), float(hook.radius[C4])
 
     def charge_choices(self, team: int, area_ids: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `own_charge`, `own_plant`, their positions and the `charge_reach` of `OwnState` for the players of

@@ -855,6 +855,9 @@ class TeamObservations(NamedTuple):
     respawned: Any = None
     # What the engine tells its own bots; None for every other team.
     stock: StockFacts | None = None
+    # P: the player's charge (C4, IED) lies and is not set off, and P x 3: where. None without charges.
+    own_charge: Any = None
+    own_charge_at: Any = None
 
 
 def new_lives(observations: TeamObservations) -> Any:

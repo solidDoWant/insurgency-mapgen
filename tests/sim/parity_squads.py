@@ -28,7 +28,7 @@ from mapgen.sim.jaxguns import TACTICAL
 from mapgen.sim.jaxlayered import layered_defenders
 from mapgen.sim.jaxsuppression import HOLD_SECONDS
 from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT
-from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Level1Episode, no_action
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.settings import GameSettings, Level0Knobs
 from tests.sim import parity_world as world
@@ -376,7 +376,7 @@ class Asked(NamedTuple):
 
     kind: Any
     area: Any
-    plants: Any = None  # its charge, on the side of the plateau; None: nobody plants
+    plants: Any = None  # its charge, as level 1's order says (`_plant_orders`); None: nobody plants
 
 
 def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
@@ -389,11 +389,10 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
         throw_area=asked.area,
         fire=jnp.bool_(False),
         detonate=jnp.bool_(True),
-        plant=plants,
+        # The order names the surface (`level0order.with_charge`), at both levels.
+        plant=plants & order.plant,
         take_back=jnp.bool_(False),
-        has_aim_point=plants,
-        # Straight ahead: the motor turns the view as seen from the feet.
-        aim_point=jnp.asarray([world.EDGE, 0.0, 0.0], jnp.float32),
+        has_aim_point=plants & order.has_aim_point,
         crouch=jnp.bool_(False),
         move_to=jnp.int32(-1),
         has_move_point=jnp.bool_(False),
@@ -414,8 +413,17 @@ def _asked(step: int = 0) -> Asked:
     return Asked(kinds, areas, plants)
 
 
+def _plant_orders() -> Action:
+    """Level 1's orders: the thrower of a scene that `plants` plants its charge. Nobody else has an order."""
+    base = no_action(2, heads=True)
+    whole = jax.tree.map(lambda leaf: np.broadcast_to(np.asarray(leaf), (len(NAMES), *np.shape(leaf))).copy(), base)
+    plants = np.asarray([[t.plants, False] for t in SCENES.values()])
+    return whole._replace(orders=whole.orders._replace(plant=plants, throw_only=plants))
+
+
 @functools.cache
-def _env_level1() -> Level1Env:
+def _env_level1(live_grenades: bool = False) -> Level1Env:
+    """`live_grenades`: the bots see and remember what lies there, as a learned level 1 does under level 2."""
     source, asked = _squad_yard(), _asked()
     features = Features(respawns=True, counterattacks=False, objectives="none", drops=True, explosives=SWITCHES)
     # The opponents are the passive ones: they have no orders and stand upright, but throw a molotov that they hold.
@@ -430,6 +438,8 @@ def _env_level1() -> Level1Env:
             kit=KIT,
             armour_classes=True,
             contract=True,
+            heads=True,
+            live_grenades=live_grenades,
         ),
         3,
         episode=Level1Episode((Level0Knobs(),) * 4, SERVER),
@@ -446,12 +456,12 @@ def _env_level1() -> Level1Env:
 @functools.cache
 def level1() -> dict[str, Played]:
     """What level 1's squads do."""
-    env = _env_level1()
+    env, orders = _env_level1(), _plant_orders()
 
     def step(k: int) -> None:
         if any(t.then_frag == k for t in SCENES.values()):
             world.set_carry(env, _asked(k))
-        env.step()
+        env.step(orders if k == 0 else None)
 
     return _play(env, step)
 

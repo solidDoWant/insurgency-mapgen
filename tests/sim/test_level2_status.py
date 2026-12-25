@@ -15,7 +15,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level2env
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import GONE_OFF, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, GONE_OFF, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.level0tables import map_world
@@ -315,6 +315,21 @@ def test_a_utility_order_is_pending_then_done_when_the_item_lands_in_the_ordered
     for _ in range(int(UTILITY_DEADLINE / TICK) - 2):
         env.tick()
     assert (_utility_status(env) == UTILITY_STATUS_DONE).all()
+
+
+@pytest.mark.parametrize("kind", [C4, SMOKE])
+def test_the_explosives_learn_which_area_a_charge_order_names(kind: int) -> None:
+    """What the blast of a charge is judged by (`JaxExplosives._order_near`): the ordered area of the owner's side."""
+    stage = CurriculumStage(
+        "test", replace(LEVEL2_STAGES[1].features, explosives=ExplosiveFeatures(smoke=True, c4=True))
+    )
+    env = _env(replace(CONTRACT, stage=stage, kit=(("c4", 1), ("smoke", 1))))
+    here = int(env.batch.area_ids[0, 0])
+    area = _throwable(env, reach=False)
+    env.set_orders(_orders([[GOAL_HOLD] * 3] * 2, [[here] * 3] * 2, kind + 1, area))
+    env.tick()
+    (wanted,) = [np.asarray(o["charge_order"]) for o in env.batch.hook_state if "charge_order" in o]
+    assert wanted.tolist() == [[area if kind == C4 else -1] * 3 + [-1]] * 2
 
 
 def test_a_utility_order_fails_when_the_bot_holds_no_such_item() -> None:

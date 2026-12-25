@@ -16,7 +16,7 @@ import pytest
 from mapgen.sim import explosives, level1trainer
 from mapgen.sim.enemyevents import DEATH, HIT
 from mapgen.sim.explosive_use import C4
-from mapgen.sim.jaxexplosives import NO_CHARGE
+from mapgen.sim.jaxexplosives import LYING, NO_CHARGE
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level1cache import cache_sites
 from mapgen.sim.level1env import CUT_COLUMNS, LEARNER_TEAM, OPPONENT_TEAM, Level0Plug, Level1Env, sample_episode
@@ -81,7 +81,7 @@ PLAYS = {
         60.0,
         ("take", "hold"),
         False,
-        ("deaths", "hits", "sounds", "items", "lying", "charges"),
+        ("deaths", "hits", "sounds", "items", "lying", "charges", "flight"),
         cache=True,
         c4=True,
     ),
@@ -102,7 +102,7 @@ class _DecideCharge:
     inner: Any
 
     def __call__(self, inputs: Any, state: Any, obs: Any, call: Any) -> tuple[Any, Any, Any]:
-        action, state, row = self.inner(inputs, state, obs, call)
+        action, state, _row = self.inner(inputs, state, obs, call)
         reach = obs.charge_reach[..., :-1] & obs.area_mask
         carries = (obs.explosives_held[..., C4] > 0) & obs.alive
         throws = carries & reach.any(axis=-1)
@@ -114,7 +114,15 @@ class _DecideCharge:
             detonate=obs.own_charge & (call > FUSE),
             throw_only=jnp.ones_like(carries),
         )
-        return action._replace(orders=orders), state, row
+        # Whom the script's run from a lying charge moves (`chargeuse.charge_flight`), so that both plays show it.
+        return action._replace(orders=orders), state, _Flees(state["to"])
+
+
+class _Flees(NamedTuple):
+    """What the script's decisions keep of each: `critic` is None, as of every script."""
+
+    flees: Any
+    critic: Any = None
 
 
 FUSE = 25
@@ -136,6 +144,24 @@ def _only_charges(env: Level1Env) -> None:
         held = np.array(state[name])
         held[:, env._team_players(LEARNER_TEAM)] = np.arange(held.shape[-1]) == C4
         state[name] = held
+
+
+def _lay_ahead(env: Level1Env) -> None:
+    """A charge of the first opponent lies ahead of the first learner, for the script to run from."""
+    learner, enemy = (env._team_players(team)[0] for team in (LEARNER_TEAM, OPPONENT_TEAM))
+    core = env.batch.state
+    yaw = np.asarray(core["view_yaw"])[:, learner]
+    ahead = np.stack([np.cos(yaw), np.sin(yaw), np.zeros_like(yaw)], axis=-1)
+    own = env.batch.hook_state[env.batch.hooks.index(env._explosives)]
+    values = (
+        ("charge_state", LYING),
+        ("charge_at", np.asarray(core["positions"])[:, learner] + 100.0 * ahead),
+        ("charge_area", np.asarray(core["area_index"])[:, learner]),
+    )
+    for name, value in values:
+        held = np.array(own[name])
+        held[:, enemy] = value
+        own[name] = held
 
 
 class Game(NamedTuple):
@@ -228,6 +254,7 @@ def game_of(play: Play) -> Game:
         give_orders(env, tasks, 5)
         if play.c4:
             _only_charges(env)
+            _lay_ahead(env)
         return env
 
     key = jax.random.key(11)
@@ -256,6 +283,8 @@ def step_by_step(game: Game) -> Steps:
         steps.infos.append(env.step(mine, theirs))
         steps.frames.append(_frame(env))
         _happened(env, before, steps.frames[-1], steps.seen)
+        if isinstance(learner.row, _Flees) and (np.asarray(learner.row.flees) >= 0).any():
+            steps.seen.add("flight")
         before = steps.frames[-1]
         if (row := learner.row) and row.critic is not None and row.critic.shape[-1] > CUT_COLUMNS:
             steps.seen.add("critic")

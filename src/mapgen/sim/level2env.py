@@ -67,11 +67,12 @@ from mapgen.sim.cacheattack import (
     shelter_areas,
     stands_near,
 )
+from mapgen.sim.chargeuse import ChargeTables, charge_tables, leave_and_trigger
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
-from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.explosives import ExplosiveTables, explosive_facts
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
@@ -165,6 +166,7 @@ from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, sim_cache_dir
 from mapgen.sim.mapshare import MapGroup, filled_up, join_maps, room
 from mapgen.sim.ordercontract import (
+    CHARGE_DEADLINE,
     GOAL_HOLD,
     GOAL_KINDS,
     GOAL_LEAVE,
@@ -197,6 +199,7 @@ from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.throwcache import saved_tables
+from mapgen.sim.thrown import default_definitions
 from mapgen.sim.walks import WalkGraph, seconds_to, walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
@@ -700,6 +703,8 @@ class CommandedState(NamedTuple):
     skills: SkillState
     # The bots' intents, where a learned level 0 reads its orders; None under the scripted one.
     order: Any = None
+    # P: since when each bot has pressed the trigger of its charge that still lies (`chargeuse`); None without throws.
+    charge_asked: Any = None
 
 
 def _first_order(players: int, throws: bool) -> IntentArrays:
@@ -714,13 +719,13 @@ def _first_order(players: int, throws: bool) -> IntentArrays:
 
 
 def _commanded_attack(
-    bound: tuple[AttackTables, Any, AreaCenters, bool],
+    bound: tuple[AttackTables, Any, AreaCenters, ChargeTables | None, bool],
     obs: TeamObservations,
     state: CommandedState,
     params: LayeredParams,
     key: jax.Array,
 ) -> tuple[Any, CommandedState]:
-    tables, looks, where, throws = bound
+    tables, looks, where, charges, throws = bound
     width = tables.waypoints.shape[2]
     due = obs.time >= state.depart_at - SLACK
     playing = jax.tree.map(lambda new, old: jnp.where(due, new, old), state.orders, state.playing)
@@ -728,6 +733,24 @@ def _commanded_attack(
     goals = contract_goals_of(playing, tables, looks, where, stage, width, team=state.orders)
     live = obs.alive & obs.active
     goals = goals._replace(kind=jnp.where(live, goals.kind, NO_GOAL).astype(jnp.int32))
+    detonate, asked_since = live, state.charge_asked
+    if charges is not None and obs.own_charge is not None:
+        # A bot whose charge lies gets out of its blast and sets it off, whatever its order says.
+        leaving = leave_and_trigger(
+            charges,
+            obs.own_charge & live,
+            obs.alive,
+            obs.positions[obs.players],
+            obs.own_charge_at,
+            obs.time,
+            state.charge_asked,
+        )
+        goes = leaving.flee >= 0
+        goals = goals._replace(
+            kind=jnp.where(goes, MOVE_TO, goals.kind).astype(jnp.int32),
+            area=jnp.where(goes, leaving.flee, goals.area).astype(jnp.int32),
+        )
+        detonate, asked_since = leaving.detonate & live, leaving.asked
     intents, skill = skills(obs, goals, state.skills, params.skills, key)
     if not throws:
         state = state._replace(playing=playing, playing_stage=stage, skills=skill)
@@ -739,15 +762,15 @@ def _commanded_attack(
     asked = live & due & (state.orders.utility > UTILITY_NONE) & (state.orders.utility_area >= 0)
     intents = carry_out_throw(intents, state.orders.utility - 1, state.orders.utility_area, asked)
     orders = scripted_command(intents, obs)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
-    # An order for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the
-    # blast does not reach the bot itself (`charge_hold` of the explosives). With no charge lying the ask does nothing.
+    # An order for a charge is an order to use it: the bot lays it, gets out of its blast and sets it off
+    # (`chargeuse.leave_and_trigger`). With no charge lying the ask does nothing.
     # In the area of the order the bot plants it instead, where a surface is near (`level0order.with_charge`). That
     # takes a few decisions, so this order stands; the bot has one charge.
     here = asked & (state.orders.utility == UTILITY_C4) & (state.orders.utility_area == obs.nav_area)
-    orders = orders._replace(detonate=live, plant=here)
+    orders = orders._replace(detonate=detonate, plant=here)
     if state.order is not None:
         # The learned level 0 reads them in its order.
-        intents = intents._replace(detonate=live, plant=here, take_back=jnp.zeros_like(here))
+        intents = intents._replace(detonate=detonate, plant=here, take_back=jnp.zeros_like(here))
     asked = asked & ~here
     spent = state.orders._replace(
         utility=jnp.where(asked, UTILITY_NONE, state.orders.utility).astype(jnp.int32),
@@ -756,11 +779,15 @@ def _commanded_attack(
     if state.order is not None:
         orders = left_to_level0(intents)
     order = None if state.order is None else intents
-    return orders, CommandedState(spent, state.depart_at, state.stage, playing, stage, skill, order)
+    return orders, CommandedState(spent, state.depart_at, state.stage, playing, stage, skill, order, asked_since)
 
 
 def _commanded_attack_throwing(
-    bound: tuple[AttackTables, Any, AreaCenters], obs: TeamObservations, state: CommandedState, params: Any, key: Any
+    bound: tuple[AttackTables, Any, AreaCenters, ChargeTables | None],
+    obs: TeamObservations,
+    state: CommandedState,
+    params: Any,
+    key: Any,
 ) -> tuple[Any, CommandedState]:
     """`_commanded_attack` with throws. Whether the bots throw is the function, not a bound value, so the policy
     hook can pass every bound value as a device input and batches on any map share the compiled steps."""
@@ -768,7 +795,11 @@ def _commanded_attack_throwing(
 
 
 def _commanded_attack_plain(
-    bound: tuple[AttackTables, Any, AreaCenters], obs: TeamObservations, state: CommandedState, params: Any, key: Any
+    bound: tuple[AttackTables, Any, AreaCenters, ChargeTables | None],
+    obs: TeamObservations,
+    state: CommandedState,
+    params: Any,
+    key: Any,
 ) -> tuple[Any, CommandedState]:
     """`_commanded_attack` without throws."""
     return _commanded_attack((*bound, False), obs, state, params, key)
@@ -1496,6 +1527,7 @@ class Level2Env:
             self.tables = self.tables._replace(choices=choice_tables(self.sim_map, self.config.scripted, self.tables))
         # From which area a throw lands in which other one; None: without explosives.
         self._throw_matrix = None if explosive_tables is None else explosive_tables.throw
+        self._blast_tables = explosive_tables
         return explosive_tables
 
     def _commanded(self, teams: Mapping[int, JaxTeam], agents: int) -> Commanded:
@@ -1518,6 +1550,7 @@ class Level2Env:
             report_drop=knobs.report_drop,
             history=knobs.history,
             utility_deadline=UTILITY_DEADLINE,
+            charge_deadline=CHARGE_DEADLINE,
             throws=self._throws,
             sounds=config.recent_fire,
             kits=self._kit_classes(),
@@ -1825,6 +1858,11 @@ class Level2Env:
             defend = defend.padded(functools.partial(filled_up, size))
         width = attack.waypoints.shape[2]
 
+        charges = None
+        if self._throws and self.explosives.c4 and self._blast_tables is not None:
+            radius = explosive_facts()[default_definitions()["c4"]]["radius"].value
+            charges = charge_tables(sim, self._blast_tables, radius, self._walkable)
+
         def attack_init(players: int) -> CommandedState:
             return CommandedState(
                 no_orders(players),
@@ -1837,6 +1875,7 @@ class Level2Env:
                 None
                 if self.lower.level0 is None or self.lower.level1 is not None
                 else _first_order(players, self._throws),
+                None if charges is None else jnp.full(players, jnp.nan, jnp.float32),
             )
 
         def defend_init(players: int) -> LayeredState:
@@ -1845,7 +1884,7 @@ class Level2Env:
         commanded = JaxTeam(
             functools.partial(
                 _commanded_attack_throwing if self._throws else _commanded_attack_plain,
-                jax.tree_util.tree_map(jnp.asarray, (attack, looks, orderable)),
+                jax.tree_util.tree_map(jnp.asarray, (attack, looks, orderable, charges)),
             ),
             attack_init,
             layered_params(config.scripted, SkillParams()),

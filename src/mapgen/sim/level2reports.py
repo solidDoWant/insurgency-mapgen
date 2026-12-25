@@ -29,7 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import GONE_OFF, PENDING
+from mapgen.sim.explosive_use import C4, GONE_OFF, PENDING
 from mapgen.sim.jaxbatch import next_power_of_two
 from mapgen.sim.jaxexplosives import NO_CHARGE
 from mapgen.sim.kitreport import KIT_REPORT_WIDTH, REPORTED_KINDS, kit_stats_of
@@ -98,6 +98,8 @@ class Reporters:
     sounds: bool
     utility_in_time: int  # the most ticks from a utility order to the blast that does it
     utility_late: int  # the ticks after which a utility order has failed
+    charge_in_time: int  # the same two for an order to use a charge
+    charge_late: int
 
 
 class KitClasses(NamedTuple):
@@ -318,18 +320,25 @@ def _goal_status(old: State, known: Any, here: Any) -> Any:
 
 
 def _utility_status(  # noqa: PLR0917 - the pieces of one side
-    who: Reporters, ids: Any, throws: Mapping[str, Any], old: State, me: Any, here: Any, tick: Any
+    who: Reporters,
+    ids: Any,
+    throws: Mapping[str, Any],
+    old: State,
+    me: Any,
+    here: Any,
+    tick: Any,
 ) -> Any:
     """Each bot's utility status now. A pending order is done when an item of the ordered kind that the bot threw after
-    the order went off in nav area Y in time, and failed once the deadline passes without it. The item's own blast tick
-    decides."""
+    the order went off in nav area Y (a charge: exploded near Y) in time, and failed once the deadline
+    passes without it. The item's own blast tick decides."""
     status, since = old["utility_status"], old["utility_since"]
     if throws:
         kind = old["utility_kind"] - 1
         went_off, blast = item_went_off(throws, ids, len(who.agents), me, here, since, kind, old["utility_area"])
-        done = went_off & (blast - since <= who.utility_in_time)
+        in_time = jnp.where(kind == C4, who.charge_in_time, who.utility_in_time)
+        done = went_off & (blast - since <= in_time)
         status = jnp.where((status == UTILITY_STATUS_PENDING) & done, UTILITY_STATUS_DONE, status)
-    late = tick - since >= who.utility_late
+    late = tick - since >= jnp.where(old["utility_kind"] - 1 == C4, who.charge_late, who.utility_late)
     status = jnp.where((status == UTILITY_STATUS_PENDING) & late, UTILITY_STATUS_FAILED, status)
     return status.astype(jnp.int32)
 
