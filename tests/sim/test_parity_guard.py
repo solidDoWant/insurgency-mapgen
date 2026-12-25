@@ -19,7 +19,6 @@ import contextlib
 import functools
 import importlib
 from collections.abc import Callable, Iterable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,6 +27,7 @@ import pytest
 
 from mapgen.sim import jaxdrops, jaxguns
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
+from mapgen.sim.mapkeys import with_hurts
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.spawnpoints import HurtVolume
@@ -163,7 +163,7 @@ def _wire(level: str) -> float:
             strict=True,
         )
     )
-    source = RegionSource(replace(source.sim, hurts=(HurtVolume(15.0, (wire,)),)), source.mesh)
+    source = RegionSource(with_hurts(source.sim, (HurtVolume(15.0, (wire,)),)), source.mesh)
     return float(_run(level)(source, FLAT_START, goal, 12).lost[-1])
 
 

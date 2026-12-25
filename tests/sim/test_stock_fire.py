@@ -27,11 +27,11 @@ from mapgen.sim.jaxguns import agent_tables
 from mapgen.sim.jaxstock import StockState, stock_state
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level0hook import Level0Hook
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, sample_episode
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.policy import STANCES
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
-from tests.sim.support import with_rays_like_nav
+from tests.sim.support import on_the_games_server, with_rays_like_nav
 
 # As many tries as the measured sizes of the gaps come from: at 1,000 units the rate of 128 tries scatters by a quarter.
 ROUNDS = 512
@@ -155,6 +155,11 @@ def _line(distance: float, light: float, *, corner: bool = False, cover: bool = 
         return with_rays_like_nav(SimMap("cover", 2, (area(1, 0.0), area(2, distance), spot), edges, sees, (stage,)))
     sees = visibility_matrix([1, 2], {1: [2], 2: [1]})
     return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
+
+
+def _world(sim: SimMap, config: Level2Config) -> Level2Env:
+    """Level 2's world on `sim`, with the numbers of the game's own bots and not a draw of training."""
+    return Level2Env(sim, config, 5, episode=on_the_games_server(sample_episode(config, 5)))
 
 
 def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -340,7 +345,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         # They had the bot settings of the server's respawn plugin (``mapgen.build.bot_settings``).
         stock_settings="plugin",
     )
-    env = Level2Env(_line(float(distance), float(light == "bright"), cover=True), config, 5)
+    env = _world(_line(float(distance), float(light == "bright"), cover=True), config)
     batch = env.batch
     engagement, _, shots, hits, held, punch, fastest, waited = _fire(env, LOOKED_AT[light, distance])
     assert np.asarray(batch.hook_state[engagement]["facing"])[:, 0] == pytest.approx(SIDEWAYS)
@@ -501,7 +506,7 @@ def test_a_round_of_a_stock_bot_leaves_off_its_view_by_the_last_tick_of_its_kick
 
 def test_a_stock_bot_turns_to_its_enemy_in_the_step_that_decides_it() -> None:
     config = Level2Config(stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=16, stock_defenders=True)
-    env = Level2Env(_line(600.0, 1.0), config, 5)
+    env = _world(_line(600.0, 1.0), config)
     batch, hook = env.batch, env.batch.hooks[0]
     assert isinstance(hook, Level0Hook)
     bot, turned = int(np.flatnonzero(np.asarray(hook._players) == 1)[0]), np.zeros(16, bool)
@@ -532,7 +537,7 @@ def test_a_stock_bot_fires_at_the_place_where_it_lost_its_enemy(
         time_limit=60.0,
         stock_settings="plugin",
     )
-    batch = Level2Env(_line(600.0, 1.0, corner=True), config, 5).batch
+    batch = _world(_line(600.0, 1.0, corner=True), config).batch
     engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
     shots, off = 0, []
