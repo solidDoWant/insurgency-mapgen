@@ -94,8 +94,8 @@ STOCK_PRESS_SECONDS: Final = 0.85
 # The kinds with one throw: a molotov's two buttons throw it alike (measured), and a charge has one.
 _ONE_HANDED: Final = frozenset({"molotov", "c4"})
 # A charge, measured in the game: seconds from the press to the release, from the release until its owner can press the
-# trigger (the IED needs 1.36), and from the order to set it off with a gun in hand until the press. The last is 1.14
-# after a pistol; a rifle takes 0.10 longer to put away.
+# trigger of a C4, and from the order to set it off with a gun in hand until the press. The last is 1.14 after a pistol;
+# a rifle takes 0.10 longer to put away. The items' own times are in `mapgen.sim.throwtimes.charge_times`.
 CHARGE_RELEASE: Final = 0.94
 TRIGGER_READY: Final = 1.24
 TRIGGER_DRAW: Final = 1.24
@@ -104,8 +104,6 @@ TRIGGER_DRAW: Final = 1.24
 PLANT_REACH: Final = 48.0
 PLANT_SECONDS: Final = 0.57
 PLANT_READY: Final = 1.03
-# Taking a lying charge back with the trigger in hand: the trigger is put away and the charge drawn before the next use.
-TAKE_BACK_SECONDS: Final = 1.28
 # Seconds from a blast that reaches a lying charge until the charge goes off (measured: 0.72 to 0.75).
 HIT_FUSE: Final = 0.73
 # How each of `ENTITIES` slides after it lands (`mapgen.sim.grenadebounce`).

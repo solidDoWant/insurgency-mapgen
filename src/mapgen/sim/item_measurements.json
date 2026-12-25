@@ -1,11 +1,15 @@
 {
   "schema_version": 1,
-  "about": "Values of items that the theater does not hold, measured in the game or read from the game's files. `throw`: for a thrown item, the seconds from the press to the release for a player who lets go at once, overhand and underhand; the pin pull of its view model (`weapon_timings.json` `throw`) that each of the two plays; and the seconds from the press to the start of the fuse of an overhand throw, for a timed item. An item without a row, or a value, takes it from the usual item of its kind.",
+  "about": "Values of items that the theater does not hold, measured in the game or read from the game's files. `throw`: for a thrown item, the seconds from the press to the release for a player who lets go at once, overhand and underhand; the pin pull of its view model (`weapon_timings.json` `throw`) that each of the two plays; and the seconds from the press to the start of the fuse of an overhand throw, for a timed item. `charge`: for a charge with a trigger, the seconds from its release until the trigger takes a press (measured), to put the trigger away, and to put it away and draw the next charge (both from the lengths of the view model's animations). An item without a row, or a value, takes it from the usual item of its kind.",
   "magazine": {
     "weapon_enfield": 10
   },
   "shot_sound_db": {
     "weapon_welrod.single": 60.0
+  },
+  "charge": {
+    "weapon_c4_clicker": {"away": 0.54, "back": 1.28, "ready": 1.24},
+    "weapon_c4_ied": {"away": 0.63, "back": 1.36, "ready": 1.36}
   },
   "throw": {
     "weapon_anm14": {

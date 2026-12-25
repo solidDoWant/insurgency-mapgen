@@ -53,9 +53,10 @@ def _width(explosives: Any, flash: bool) -> int:
     return int(flat_input(env.observation()).shape[-1])
 
 
-def test_the_input_of_the_last_level_1_stage_is_that_of_every_level_2_stage() -> None:
+def test_the_input_of_the_last_level_1_stages_is_that_of_every_level_2_stage() -> None:
     own = LEVEL1[LAST].stage.features
-    widths = {_width(own.explosives, own.flash)}
+    # The cache stage and those after it.
+    widths = {_width(d.stage.features.explosives, d.stage.features.flash) for d in LEVEL1[LAST:]}
     for stage in LEVEL2_STAGES:
         features = stage.features
         # A level-2 stage without explosives gives its level 1 the switches that level learned with (`level2lower`).

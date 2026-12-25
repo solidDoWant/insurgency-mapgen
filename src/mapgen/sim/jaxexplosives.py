@@ -125,9 +125,7 @@ from mapgen.sim.grenadeenv import (
     REST_HEIGHT,
     SHAPES,
     STOCK_PRESS_SECONDS,
-    TAKE_BACK_SECONDS,
     TRIGGER_DRAW,
-    TRIGGER_READY,
     press_seconds,
     throw_speeds,
 )
@@ -208,8 +206,8 @@ CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
 NO_CHARGE, LYING, SET_OFF, HIT, OWNERLESS = range(5)
 # The seconds from its owner's death until a charge is gone; it can no longer go off (`OWNERLESS`).
 OWNERLESS_SECONDS: Final = 0.5
-PLANT_TICKS, PLANT_READY_TICKS, TAKE_BACK_TICKS = ticks(PLANT_SECONDS), ticks(PLANT_READY), ticks(TAKE_BACK_SECONDS)
-TRIGGER_DRAW_TICKS, TRIGGER_READY_TICKS, HIT_FUSE_TICKS = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY), ticks(HIT_FUSE)
+PLANT_TICKS, PLANT_READY_TICKS = ticks(PLANT_SECONDS), ticks(PLANT_READY)
+TRIGGER_DRAW_TICKS, HIT_FUSE_TICKS = ticks(TRIGGER_DRAW), ticks(HIT_FUSE)
 
 # The team whose charge is a C4; that of the other one is an IED, which cannot be planted.
 SECURITY_TEAM: Final = 2
@@ -279,24 +277,26 @@ class ItemTimes(NamedTuple):
     release: np.ndarray[Any, Any]  # rows x bot team x stock bot x (overhand, underhand): press to release
     delay: np.ndarray[Any, Any]  # rows x (overhand, underhand): from the end of a longer hold to the release
     fuse: np.ndarray[Any, Any]  # rows x bot team: press to the start of the fuse of an overhand throw
+    charge: np.ndarray[Any, Any]  # rows x 3: `throwtimes.ChargeTimes`; those of the usual charge where the row is none
 
 
 def item_times(kinds: Sequence[str]) -> ItemTimes:
     """Each item's own times (`mapgen.sim.throwtimes`); a kind has those of its usual item. An explosive without them (a
     charge, a launcher) takes its theater kind's place in the tables, the same for every thrower."""
 
-    def row(name: str | None, kind: str | None) -> tuple[Any, Any, Any]:
+    def row(name: str | None, kind: str | None) -> tuple[Any, Any, Any, Any]:
+        charge = [ticks(s) for s in throwtimes.charge_times(name if kind == "c4" else None)]
         times = None if kind is None else throwtimes.of(name, kind)
         if times is None:
             plain = (CHARGE_RELEASE,) * 2 if kind == "c4" else RELEASE
-            return [[[ticks(s) for s in plain]] * 2] * 2, [0, 0], [ticks(FUSE_START[0])] * 2
+            return [[[ticks(s) for s in plain]] * 2] * 2, [0, 0], [ticks(FUSE_START[0])] * 2, charge
         rates = (1.0, BOT_PRIME_RATE)
         release = [
             [[ticks(times.release(u, rate, hold)) for u in (0, 1)] for hold in (0.0, STOCK_PRESS_SECONDS)]
             for rate in rates
         ]
         delay = [ticks(d * weapon_timings.TICK) for d in times.delay]
-        return release, delay, [ticks(times.fuse_start(rate)) for rate in rates]
+        return release, delay, [ticks(times.fuse_start(rate)) for rate in rates], charge
 
     rows = [row(None, kind) for kind in kinds] + [row(None, None)]
     rows += [row(name, str(kind_of(name))) for name in thrown_names()]
@@ -954,7 +954,8 @@ class JaxExplosives(ExplosiveSettings):
         takes = takes.at[agents.shape[0] :].set(takes[agents.shape[0] :] & ~takes[: agents.shape[0]])
         taken = takes.reshape(CHARGES, -1).any(axis=0)
         # With the trigger still in hand it is put away and the charge drawn; with a gun in hand nothing waits.
-        next_use = jnp.where(charge["charge_tick"] > tick, tick + TAKE_BACK_TICKS, tick)
+        of = self._profile(C4, own["charge_item"]) if "charge_item" in own else C4
+        next_use = jnp.where(charge["charge_tick"] > tick, tick + self._charge_times[of, 2], tick)
         count = count.at[:, C4].add(taken.astype(count.dtype) - sticks.astype(count.dtype))
         charge = {
             **charge,
@@ -1452,7 +1453,7 @@ class JaxExplosives(ExplosiveSettings):
         self._bot = jnp.asarray(bots)
         self._stock = jnp.asarray(stock)
         times = item_times(self.kinds)
-        self._item_release, self._item_delay, self._item_fuse = (jnp.asarray(t) for t in times)
+        self._item_release, self._item_delay, self._item_fuse, self._charge_times = (jnp.asarray(t) for t in times)
         self._from_pin = jnp.asarray(self.fuse_from_pin)
         self._cookable = jnp.asarray(self.cookable)
         if self.features.fuse_timing:
@@ -1949,8 +1950,9 @@ class JaxExplosives(ExplosiveSettings):
         hands_free_at = jnp.where(alive, core["hands_free_at"], NEVER_THREW)
         if charges:
             charged = self._profile(C4, own["charge_item"]) if "charge_item" in own else C4
-            press = ((charge["charge_tick"] - self._fuse[charged]).astype(jnp.float32) * TICK)[: alive.shape[0]]
-            hands_free_at = jnp.where(pulls, press, hands_free_at)
+            # The trigger is pressed and then put away.
+            away = charge["charge_tick"] - self._fuse[charged] + self._charge_times[charged, 1]
+            hands_free_at = jnp.where(pulls, (away.astype(jnp.float32) * TICK)[: alive.shape[0]], hands_free_at)
             hands_free_at = jnp.where(jnp.isfinite(busy), busy, hands_free_at)
         blast_rise = jnp.zeros(alive.shape, jnp.float32)
         eyes = batch._eyes(core)
@@ -2518,7 +2520,7 @@ class JaxExplosives(ExplosiveSettings):
                 assert land_release is not None
                 laid = {
                     "charge_state": LYING,
-                    "charge_tick": jnp.maximum(land_release[i] + TRIGGER_READY_TICKS, tick),
+                    "charge_tick": jnp.maximum(land_release[i] + self._charge_times[of, 0], tick),
                     "charge_at": centre,
                     "charge_area": sources[i],
                 }

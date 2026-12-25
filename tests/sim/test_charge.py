@@ -18,10 +18,12 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, DUST, DUST_ROWS, FRAG, NOTHING, PENDING, SMOKE, ExplosiveFeatures, ticks
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
-from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
+from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives, item_times
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.thrown import thrown_names
+from mapgen.sim.throwtimes import charge_times
 from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.support import checkpoint_rules
 from tests.sim.test_blast_cover import ENEMY, EYES, FULL, STAND, THROWER
@@ -553,10 +555,28 @@ def test_a_charge_taken_back_with_the_trigger_in_hand_waits_for_the_hands() -> N
     assert (world.charge(), world.held()) == (NO_CHARGE, 1)
     world.set("take_back_request", False)
     world.set("plant_request", True)
-    world.step(ticks(grenadeenv.TAKE_BACK_SECONDS))
+    world.step(ticks(charge_times(None).back))
     assert world.charge() == NO_CHARGE
     world.step(PLANT_TICKS + 1)
     assert world.charge() == LYING
+
+
+def test_the_trigger_is_put_away_before_the_gun_is_drawn() -> None:
+    world = World()
+    world.lay()
+    pressed = world.batch.tick + 1 + DRAW_TICKS
+    world.trigger()
+    world.step()
+    free_at = float(np.asarray(world.batch.state["hands_free_at"])[0, OWNER])
+    assert free_at == pytest.approx((pressed + ticks(0.54)) * TICK, abs=0.01)
+
+
+def test_the_ied_has_its_own_times() -> None:
+    kinds = ("frag", "c4")
+    rows = item_times(kinds).charge
+    ied = rows[len(kinds) + 1 + thrown_names().index("weapon_c4_ied")]
+    assert tuple(rows[1]) == (ticks(1.24), ticks(0.54), ticks(1.28))
+    assert tuple(ied) == (ticks(1.36), ticks(0.63), ticks(1.36))
 
 
 def test_the_ticks_are_those_of_the_simulator() -> None:
