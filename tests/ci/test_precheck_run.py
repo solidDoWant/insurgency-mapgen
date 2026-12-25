@@ -254,7 +254,7 @@ def test_a_test_that_looks_at_the_repository_runs_again_after_any_change_or_comm
 
 def test_all_fast_failures_show_in_one_run_and_the_tests_do_not_start(repo: Repo) -> None:
     repo.write("src/mapgen/sim/step.py", "")
-    repo.write("src/mapgen/sim/ledger.yaml", "")
+    repo.write("src/mapgen/sim/ledger/01_movement.yaml", "")
     repo.write("body.txt", f"Refs {'#'}12\n\n## Not done\n\nNothing\n")
     repo.write("docs/page.md", "one\n\nYou shouldn't simply leverage it, etc.\n")
     Path(f"{repo.ran_log}.uv-fails").touch()

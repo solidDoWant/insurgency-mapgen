@@ -1,0 +1,182 @@
+# Mechanics ledger shard: bullets, hit accounting, damage, armour and friendly fire.
+rows:
+  - id: w26.bullet_origin
+    rule: "A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter."
+    source: measured
+    value: "measured in the engine."
+    implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
+    engine_check: tests/sim/test_lean.py::test_a_full_lean_moves_the_shot_start_and_head_by_the_measured_offsets
+    parity_case: lean_shot_start_standing
+    used_by: [level0, level1]
+    owner: "#3921"
+  - id: w27.hit_silhouette
+    rule: "View, aim error and spread must land on a cell of the target's hit-group silhouette for a hit, also where no damage is asked for. The same cell sets the damage. A shooter within 45 degrees of the front or the back of the target's body meets the measured front view. Any other shooter meets the side view."
+    source: measured
+    value: "The map is measured shot by shot on the player model, for each stance. Level 0 and levels 1 and 2 (same disc spread and pellets). Every round of a step lands, not one for each step. No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). The bullets of a simulated stock bot follow it. The left and the right side share one map. The body faces the view, or the way a prone bot lies. A scripted bot that walks without an aim turns its view, and so its body, along its way (row `view.along_way`)."
+    implemented_at: [mapgen.sim.bullet_hits.seen_view, mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
+    engine_check: tests/sim/test_bullet_hits.py::test_a_round_at_the_leg_of_a_prone_target_seen_from_its_side_takes_what_the_engine_measured
+    parity_case: shot_damage_from_the_side
+    used_by: [level0, level1, level2]
+    owner: "#3928"
+  - id: w29.hit_accounting
+    rule: "A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100."
+    source: model_choice
+    value: "level 0 only."
+    implemented_at: [mapgen.sim.level0env.step]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: w30.kill_rate
+    rule: "A shot of a scripted round, or of level 1 with `combat` off, kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. A shot past the range of the weapon kills nobody. Level 1 with `combat` on and level 2 always fire bullets."
+    source: model_choice
+    value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
+    implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#3928, #50: signed as a model choice"
+  - id: w31.bullet_damage_model
+    rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
+    source: theater
+    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0. The aim error has a row of its own (`w32.aim_error`). A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`). The rounds of a tick play in the order of their server ticks, as at level 0 (`mapgen.sim.round_order`): a player that dies first fires no more, and the shooter whose round takes the last health gets the kill. Nobody hears or sees the shot of a player that died before it, but a window on its line can still break. A bot whose level 0 holds its trigger fires along its view, with or without an enemy in sight. A round can hit every player with an open line from the eye of its shooter. Smoke, fog and a flash do not stop it."
+    implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
+    engine_check: tests/sim/test_trigger_and_hits.py::test_the_bullets_of_the_levels_take_the_health_the_engine_measured
+    parity_case: shot_damage_no_armour
+    used_by: [level1, level2]
+    owner: "#3928"
+  - id: w32.aim_error
+    rule: "A shot has an aim error whose size grows with distance, in yaw and pitch."
+    source: human_trace
+    value: "one set of functions shared by level 0 and the bullet model. The curve is the measured aim error of people (row `aim.error.human`)."
+    implemented_at: [mapgen.sim.jaxmotor.aim_spread_at]
+    engine_check: tests/sim/test_human_first_aim.py::test_a_bot_misses_a_new_enemy_by_what_people_miss
+    parity_case: aim_error
+    used_by: [level0, level1]
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: w33.damage_by_hit_group
+    rule: "A round's damage is the weapon's damage curve at the distance times the factor of the hit group. Level 0 rounds it."
+    source: theater
+    value: "the TUG theater's damage curves and hit-group factors, and the TUG hit shapes, at every level. A drawn weapon of level 0 reads them from `weapon_stats.json`. The rest reads `theater_values.json`, and the ammo of a pistol from `weapon_stats.json`."
+    implemented_at: [mapgen.sim.bullet_hits.jax_round_damage]
+    engine_check: tests/sim/test_trigger_and_hits.py::test_the_bullets_of_the_levels_take_the_health_the_engine_measured
+    parity_case: shot_damage_off_chest
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w34.shotgun_pellets
+    rule: "A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land."
+    source: theater
+    value: "the `bulletcount` of the TUG ammo at every level: 25 for 4 buckshot, 10 for 00 buckshot. A pellet that misses the target can land on another player. The pellets are those of the gun in hand, also after a switch or a pickup. There is no other rule for the players near the target. `tests/sim/test_level_bullets.py` fires a shell through the whole tick of levels 1 and 2. At level 0 the gun of the target fires its pellets too."
+    implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxbullets.BulletHits]
+    engine_check: tests/sim/test_pellets.py::test_an_episode_fires_the_pellets_of_its_drawn_weapon
+    parity_case: shotgun_pellets
+    used_by: [level0, level1, level2]
+    owner: "#4266"
+  - id: w35.health
+    rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It does not come back by itself. A resupply restores it, and a capture gives part of it back (row `round.capture_heal`)."
+    source: engine
+    value: "100. Three constants of the same value. `CINSPlayer::SharedSpawn()` sets health and full health to 100 at each spawn. Health comes back only on a map with the global state `player_regenerates_health`. The bonus for an outnumbered team (`sv_health_bonus_enable`) is off by default (static read of the server library)."
+    implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_health_and_does_not_heal_by_itself
+    parity_case: shot_kills_from_full_health
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w36.armour
+    rule: "Armour multiplies a bullet's damage by its factor of the hit group, before the cap at full health and the one rounding."
+    source: theater
+    value: "light: chest 0.4, stomach 0.4, other groups 1. Heavy: chest 0.1, stomach 0.1. Order from the server library (`TraceBullet`, `CINSPlayer::TraceAttack`, `CINSPlayer::OnTakeDamage`). The seven armoured hits measured in the game agree at every level. Bullets only: a blast ignores armour. The calibration path uses the mean (light 0.8286, heavy 0.7429)."
+    implemented_at: [mapgen.sim.bullet_hits.jax_health_taken, mapgen.sim.bullet_damage.health_taken]
+    engine_check: tests/sim/test_armoured_rounds.py::test_level_0_takes_the_measured_health_in_armour
+    parity_case: shot_damage_with_armour
+    used_by: [level0, level1, level2]
+    owner: "#3928"
+  - id: w37.penetration
+    rule: "A round goes through thin walls and bodies and loses damage."
+    source: engine
+    value: "levels 1 and 2: a round along a line hits every living player on it, teammates too, nearest first (at most 4), and loses power in every wall between. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body takes no power and leaves a fixed share of the damage to what is behind it: 0.13 when the round enters through the front or the back, 0.7 through a side and 0.9 through an arm. A head or a leg counts as the chest. The front value is a mean over 30 rounds each of an AK-74 and an M9 up the chest: 9 and 14 of them came through, with 0.42 and 0.26 of the damage, and the others stopped in the body. In the game each round stops or passes by the thickness it meets, and here every round keeps the mean. A round of more power (7.62x51) may keep more: not measured. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Every level plays the wall rule on a field of its own (`mapgen.sim.roundfield`): a cell of 8 units holds each solid with the share of the cell that it fills, so a thin wall has its true thickness. A cell keeps its 5 lowest solids, and solids that lie on each other count as one. Known deviation: on `contact_coop` 3.9% of 231 random lines through 0.5 to 12 units of solid read as empty (19% with room for 4 and no joining), and the wall then stops the round. 21% read as more than twice as thick. The median error of these lines is 2.2 units. Two kinds of solid are still missed: a pole that gets thinner towards its top, and a post with its foot in the ground and a roof on its top. Levels 1 and 2 read at most 2 lines through walls in one tick, those of the players nearest to a line of fire, and on a map with glass that does not break 2 lines that are open to sight. `mapgen sim play` still reads its walls without their material, so every wall stops a round there. A closed door costs its thickness (`door.bullets`), and so does glass that does not break (`collision.glass`). Fences, grates and player clip cost nothing. A pane that breaks takes its share from the rounds of the step that breaks it, and nothing once it is broken (`collision.glass`). A wall of unknown material stops the round, and so does a wall that only the sight field holds (a sheet with no thickness, or a wall over a drop). A teammate behind a wall loses nothing. The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs. `mapgen.sim.bullet_pierce.solid_on_line` adds up the solid on the line of a round times the cost of its material, and the share of the damage follows from the sum. A wall of unknown material or a too thick one stops the round, and so does every wall for a launcher's round. At level 0 the rounds of one step share one line."
+    implemented_at: [mapgen.sim.bullet_pierce.line_use]
+    engine_check: "tests/sim/test_wall_penetration.py::test_a_target_behind_a_brush_wall_loses_what_the_engine_measured"
+    parity_case: shot_damage_through_wall
+    used_by: [level0, level1, level2]
+    owner: "#4045. Open: a round of high power through a body"
+  - id: w38.damage_falloff
+    rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
+    source: theater
+    value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). Past the weapon's `maxrange` a bullet does no damage at every level. The engine check of the cutoff used one shotgun (`weapon_toz`)."
+    implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.guns.max_range, mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: tests/sim/test_weapon_range_and_throw_wait.py::test_the_toz_range_cutoff_matches_the_engine
+    parity_case: shot_damage_far
+    used_by: [level0, level1, level2]
+    owner: "#4024, #3928"
+  - id: w39.bullet_friendly_fire
+    rule: "A round that hits a teammate hurts it."
+    source: engine
+    value: "the damage factor of `friendly_fire.damage_factor`: 0.25, and 0 when either player stands in the spawn area of its team. It multiplies the damage before the cap and the rounding. The teammate takes penetration power from the round as an enemy does. A round passes a teammate whose hull overlaps the shooter's: in the game two players never overlap, but bots without a motor stand on one point. Level 0 has no teammate."
+    implemented_at: [mapgen.sim.jaxresupply.friendly_factor]
+    engine_check: "tests/sim/test_trigger_and_hits.py::test_a_teammate_loses_the_share_of_a_bullet_that_the_game_measured"
+    parity_case: friendly_round
+    used_by: [level1, level2]
+    owner: "#4255"
+  - id: bullet.leaves_at_the_trigger
+    rule: "A round leaves when its shooter pulls the trigger. The game does not ask if the shooter sees an enemy."
+    source: engine
+    value: "Static read of `CINSWeaponBallistic::PrimaryAttack` and `CINSWeapon::CanAttack`: a shot asks for the state of the weapon and the button, never for an enemy. A learner's bot fires at each trigger pull of its level 0, along its view and with its aim error, at all levels. Its muzzle event has the place where the round ends. `tests/sim/test_trigger_and_hits.py` checks it at levels 1 and 2. The scripted opponents pull their trigger by a rule: an enemy in sight for the reaction time, and an open line after the move."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: tests/sim/test_trigger_and_hits.py::test_a_blind_shot_is_heard_and_ends_at_the_first_wall
+    parity_case: blind_fire
+    used_by: [level0, level1, level2]
+    owner: "#4272"
+  - id: tick.order_of_a_shot
+    rule: "In one tick all players move first. Then the simulator looks for open lines at the new places, and then the rounds land."
+    source: model_choice
+    value: "the same order at all levels. The game handles the players one after the other. So a player that is handled later can still be at its old place when a round lands."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: none
+    parity_case: round_after_the_move
+    used_by: [level0, level1, level2]
+    owner: "#4310; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: kill.credit
+    rule: "The player whose round takes the last health of a player gets the kill."
+    source: engine
+    value: "Static read of `CINSRules::GetDeathScorer`: the kill goes to the attacker of the last damage. Only when a player ends their own life with the console command of the game (attacker and inflictor are both the player) does the kill go to the one who hurt them in the 10 s before. No bot does that here. A death by the own grenade or by a fall should be no such case (the explosive is the inflictor, and the player is not the attacker of a fall), but neither path is read to the end. Rounds of one tick have no order. When more than one player hit the dead player in that tick, one of them gets the kill at random. So a death is never counted twice. A kill of a teammate is no kill of an enemy, and it has its own count."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: tests/sim/test_trigger_and_hits.py::test_a_round_through_two_weak_enemies_is_two_kills_for_its_shooter
+    parity_case: kill_credit
+    used_by: [level1, level2]
+    owner: "#4299"
+  - id: friendly_fire.damage_factor
+    rule: "A teammate takes a quarter of the damage of a blast or a fire. If it or the attacker is in a spawn zone of their team, it takes none. The attacker itself takes all of it."
+    source: engine
+    value: "`mp_friendlyfire_damage` 0.25 and `mp_friendlyfire_damage_spawnarea` 0, the defaults of the server library. The server cfg sets neither. The game applies them to every damage type. The simulator has them as `GameSettings` fields. Bullets are in `w39.bullet_friendly_fire`."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
+    parity_case: frag_damage_own_side
+    used_by: [level1, level2]
+    owner: "#4255: bullets"
+  - id: friendly_fire.bots_hold
+    rule: "One of our bots does not fire while a teammate is near the line to its target or the way its rounds leave."
+    source: engine
+    value: "the check of the plugin that drives our bots in the game (`docs/dev/puppet-protocol.md`, Line of fire), for scripted and learned bots: 32 units, or 64 with a shotgun, from the feet, the eyes and the point between to the line, as far as the target. A bot that aims at no enemy is not checked, as in the plugin. Unlike there, a teammate behind a wall does not count, nor does one that overlaps the shooter, which no round hits here. Throws and launchers, which fire by a throw order, are not checked, and the plugin does not check them either. The check runs in every world of `Level1Env` and `Level2Env`, whose bots all move by a level 0, the scripted one when none is named. It does not run in the rounds of `mapgen sim play` and of the calibration, where a shot hits only its target at a fitted rate, nor in a bare `JaxBatch` without a level 0."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: tests/sim/test_teammate_in_line.py::test_our_bots_hold_exactly_where_the_plugin_does
+    parity_case: teammate_in_line
+    used_by: [level1, level2]
+    owner: "#4255"
+  - id: friendly_fire.bots_step_aside
+    rule: "One of our bots that a teammate blocks walks sideways out of the line. It fires again only when every teammate is 32 units further from the line than the radius that held it."
+    source: not_modelled
+    value: "neither is played, by decision: stepping aside is movement, a bot that a model plays moves as the model decides, and no behaviour is forced on it. A blocked bot goes on with its order, and fires as soon as the teammate is outside the radius. In the game the plugin's step aside is the setting `mapgen_puppet_movement_helpers`, off by default and for bots that a model plays; only the held fire stays. The build worker turns it on for its scripted puppets. The same setting turns on the plugin's stuck recovery (row `move.stuck_recovery`) and the brain's spacing of 64 units beside a teammate ahead, for the same bots. The simulator plays neither the step aside nor the spacing for its scripted bots, a difference from the game."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level1, level2]
+    owner: "#4255"
+  - id: w40.target_shoots_back
+    rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Each of its rounds lands on an exposed learner, with the spread and the pellets of its weapon."
+    source: model_choice
+    value: "damage capped by the learner's health. The rounds of a step go in the order of the server ticks in which they leave, and a round whose shooter an earlier one killed does not leave (`mapgen.sim.round_order`). Two rounds of one tick go in a drawn order."
+    implemented_at: [mapgen.sim.level0env.step]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"

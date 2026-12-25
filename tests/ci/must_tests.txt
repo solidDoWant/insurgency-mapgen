@@ -32,7 +32,16 @@ src/mapgen/sim/jaxstock.py tests/sim/test_flash_blind.py tests/sim/test_stock_fi
 src/mapgen/sim/keepapart.py tests/sim/test_flash_blind.py
 src/mapgen/sim/kit_draw.py tests/sim/test_kit_draw.py
 src/mapgen/sim/kit_shares.json tests/sim/test_kit_draw.py
-src/mapgen/sim/ledger.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/01_movement.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/02_sight_sound.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/03_doors_collision.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/04_round_flow.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/05_perception.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/06_weapons_handling.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/07_bullets_damage.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/08_stock_bot.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/09_explosives.yaml tests/sim/test_ledger.py
+src/mapgen/sim/ledger/10_suppression_gear.yaml tests/sim/test_ledger.py
 src/mapgen/sim/level0env.py tests/sim/test_degenerate_movement.py
 src/mapgen/sim/level0env.py tests/sim/test_hullfall.py
 src/mapgen/sim/level0env.py tests/sim/test_level0_order_time.py

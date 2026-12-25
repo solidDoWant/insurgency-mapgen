@@ -1,0 +1,164 @@
+# Mechanics ledger shard: doors, collision and glass.
+rows:
+  - id: door.blocks
+    rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
+    source: measured
+    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). A door that opens on touch does not open for a player who only comes near. At every level a bot that walks into a closed door opens it, waits in front of it and walks through (`walk_through`). A door that is locked, or that no player opens, stays a wall. Level 0 has no doors on open-ground maps. A door hides what is behind it at every level, also while it stands open. The curriculum door rules of the level-1 and level-2 stages also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others."
+    implemented_at: [mapgen.sim.doors.walk_through, mapgen.geometry.collision.DOOR_BRUSH_ENTITIES, mapgen.sim.doors.apply_doors]
+    engine_check: tests/sim/test_door_walk.py::test_a_door_opens_for_a_player_who_walks_into_it_and_not_for_one_who_comes_near
+    parity_case: door
+    used_by: [level0, level1, level2]
+    owner: "#4314, #3925"
+  - id: door.opens_on_capture
+    rule: "A door that a captured point opens is shut until the capture and open after it."
+    source: engine
+    value: "Static read of the entity lists of the 13 checkpoint maps. Siege has five such doors (`func_door`), a shop front that the outputs of `cp_5` open when security takes it (`OnCapturedBySecurity`). Sinjar has one, opened by `cachepoint_f`, and no nav link crosses it. No door of these maps opens when a player only comes near. Until the capture it is a wall (`collision.breakable`): nobody walks, sees or shoots through. A door that the game slides up (`movedir` -90) starts after the delay of the output that opens it and rises at its `speed` until its `lip` of units is left in the doorway: a body passes under its bottom edge where the stance fits, a line or a round below the edge, nothing through the lip. A thrown grenade whose flight was worked out with the door gone passes only once it is fully up. A door with another `movedir` goes at once and whole, although the game slides it too (sinjar's one, sideways at 100 units a second with no lip, at once after the capture), and so do the doors of a breakables file written before version 4. The new round starts with it shut. The walks of a stage know the doors and walls that earlier objectives took away: the file of breakables holds, for each door, the links that a hull walks only without it, and from the stage after the capture on the routes, the way to the objective and the scripted waypoints take them (`SimStage.opened_links`). On siege the five doors stop 18 links. With them shut the way from the middle of `cp_5` to the cache is 4,756 units by the distances that the routes use, with them open 2,615. In straight lines between the centres of the areas, with the last 24 units to the cache, it is 4,681 and 2,582. An earlier version of this row had 4,688 and 2,583 and did not say how they were measured; the second measure is the likely one. On every other stage of siege the way is the same with and without them. A map export needs its file of breakables written again for it; with an older file the doors stay shut. Levels 0 and 1 play no objectives, so there the doors stay shut."
+    implemented_at: [mapgen.sim.breakage.walls_of_objectives]
+    engine_check: tests/sim/test_breakage.py::test_the_outputs_of_an_objective_name_the_doors_that_it_opens
+    parity_case: none
+    used_by: [level2]
+    owner: "#4824"
+  - id: door.times
+    rule: A door opens and closes in a time. A player opens it by touch, by use or by coming near.
+    source: engine
+    value: "Sliding door (`func_door`): on touch, open 1.20 s, pass 1.46 s. When near, open 0.64 s, pass 1.47 s. Both close after 3.63 s. Rotating door (`func_door_rotating`): on touch, open 1.48 s, pass 1.21 s. On use, open 0.92 s, pass 1.31 s. Both close after 3.91 s. The simulator has three of the four. The door that opens when near has a trigger that opens it, so the simulator reads it as a door that no player opens. A bot uses a door by walking into it. It waits against the door until it is open. The times are of the doors of the test map: a door with another speed or size takes another time in the game. Each crossing of a route costs open plus pass, because the door closes again."
+    implemented_at: [mapgen.sim.doors.DOOR_TIMES]
+    engine_check: tests/sim/test_door_walk.py::test_a_door_opens_and_closes_in_the_measured_times
+    parity_case: door_opens
+    used_by: [level0, level1, level2]
+    owner: "#4314, #4025, #3925"
+  - id: door.bullets
+    rule: A bullet goes through a closed door and loses the damage of its thickness.
+    source: measured
+    value: "all 10 shots at each of the four measured doors hit the target behind it. Behind a closed brush door 8 units thick (`func_door_rotating`) a round of the m4a1 keeps 0.107 of its damage, and nothing of the m9 comes through; the wall rule gives 0.10 and 0. Every level charges a closed door by the material and thickness of its faces, like a wall (`w37.penetration`). A door that stands open is still charged there, because the field of a bullet is made once for a round; the sight line to a target behind it is shut too."
+    implemented_at: [mapgen.sim.roundfield.round_field]
+    engine_check: "tests/sim/test_roundfield.py::test_a_pane_or_a_door_leaves_a_round_what_the_game_measured"
+    parity_case: shot_damage_through_door
+    used_by: [level0, level1, level2]
+    owner: "#4314, #4058"
+  - id: collision.breakable
+    rule: A `func_breakable` and a `func_breakable_surf` block players until they break. From then on the place is open, until the round starts again.
+    source: engine
+    value: "Static read of the server library (`CBreakable`, `CBreakableSurface`, `CGrenadeThrownBase`, `CINSRules::CleanUpMap`) and of the entity lists of the 13 stock maps. A window (`func_breakable_surf`, 581) goes as a whole at the first bullet, melee hit, thrown grenade or blast, whatever its health. A `func_breakable` (64) loses the damage times 0.5 (bullet), 1.5 (melee, and a thrown grenade of 10 damage) or 1 (blast), and breaks at 0: 43 of them break, all with a health of 10 or less, so at the first bullet. 13 have health 0 and never break. 8 take no damage at all, and an output of an objective breaks them when the attackers take it (`OnCapturedBySecurity` or `OnDestroyed`): buhriz 1, revolt 5, sinjar 2. They are gone for the rest of the round, for bodies, sight, rounds and blasts. The walks are the same for the whole round, so a link across such a wall is only in the graph where an objective has no other way: on the three maps that is the wall before the fifth objective of sinjar, a room that no other way crosses. Counted from every area of the three maps (`breakage.ways_into_walls`), nobody who has another way meets a standing wall; on sinjar the 15 areas of the closed room have no other. With all links in it, 39% of revolt's areas would have had their shortest way to the third objective through a wall that still stands. A bot that is sent into the room too early stops at the wall, and goes on when it falls, because its walk stays the same. So bots do not take the new openings of revolt and buhriz as a short way. Levels 0 and 1 play no objectives, so there these walls stand for the whole round. The 0.1 s that the roof on sinjar waits is left out. A sliding player breaks what it runs into (`stance.slide.ends`); a running one breaks nothing here. The game also lets a jumping or sprinting player break some, and its own bots any they touch (static read, not tried in the game). Measured in the game: a crate of health 50 takes two m4a1 rounds or 50 blast damage, and a window of health 5 one round or 1. The library has a factor of 1.25 for a blast, which the crate does not show, so the measured 1 is played. Levels 0, 1 and 2 play it by one rule: rounds, melee hits, blasts and thrown grenades break, a body then passes where the hull fits, and a new round starts whole. Approximations: the rounds of a step break what is on the line of the view or to the target, without their spread, four breakables at most; a grenade goes along the arc to its first contact. A rocket and a blast pass where something broke, and a broken board (34) hides nobody, no flash and nothing on the floor, and a gun stays up before it. Still closed there: the bipod rests on it, it stops a lean and a hand that reaches for an item, and the ring of rays shows a wall where the way is free, which includes the entrance of the fifth objective of sinjar. A window that breaks is heard as far as a footstep of its loudness (sound script `Glass.Break`: 75 dB, volume 0.70; about 975 units, down to a gain of 0.1, which is a choice and not measured); a `func_breakable` of glass is silent (volume 0), and the sound of a board is not known, so it makes none. A grenade goes through a window, whole or broken, as `w45.grenade_bounce` says. Not played: a grenade still bounces off the place of a broken board and of a wall that an objective broke (#4811); no route leads through a broken window (#4839), so a bot passes one only when its path or a push leads it there. Left out: loose pots, jugs and bottles, and dropped guns that break glass, because they are small, block nobody and no order goes at them."
+    implemented_at: [mapgen.sim.breakage.hurt]
+    engine_check: tests/sim/test_breakage.py::test_the_crate_and_the_window_of_the_game_break_at_the_measured_damage
+    parity_case: window_walk
+    used_by: [level0, level1, level2]
+    owner: "#3921, #4811, #4839"
+  - id: collision.wall_toggle
+    rule: "A `func_wall_toggle` or a `func_wall` stays where it was compiled, whatever its angles say."
+    source: measured
+    value: "Measured in the game for a `func_wall_toggle`: a bar compiled along x with angles that would turn it stayed along x. Static read of the server library for both: `CFuncWall::Spawn` sets the angles to zero, and `CFuncWallToggle::Spawn` calls it. So the mesh leaves out the angles of both. The 13 stock maps have neither with angles, and no `func_wall_toggle` at all."
+    implemented_at: [mapgen.geometry.collision.UNTURNED_BRUSH_ENTITIES]
+    engine_check: tests/geometry/test_collision_classes.py::test_a_wall_toggle_stands_as_compiled_whatever_its_angles_say
+    parity_case: wall_toggle
+    used_by: [level0, level1, level2]
+    owner: "#50"
+  - id: collision.walls
+    rule: A wall stops players, bullets and sight, however tall it is, and whether it is a brush, a prop or terrain.
+    source: model_choice
+    value: "The hull field marks a cell as solid when the line down through it starts inside a solid (a wall taller than the field), and over the height of each terrain face too steep to stand on that crosses the cell (terrain is an open sheet, so nothing else marks it). In a walk straight at each upright terrain wall of five stock maps, the mover went through 1 of 198. Props that are entities (`prop_dynamic`) count too, in the shape of their physics model: 377 on the 13 stock maps, read from the maps and the models of the server install. The contents of every such model are solid, so they stop a body, a round, a blast, a grenade and a view alike, with one exception. The windows of cars are props of their own, 192 of them, and people see through them (their materials are translucent), so a view passes them. The sight ray of a stock bot stops at their solid contents by a static read of its mask; here it passes too. Not played: the fifth hit, or one explosion, takes a car window away in the game, and here it stays. 10 props (6 lamps and 4 rugs) have no physics model and stop nothing here; whether the game gives them a box was not measured. A prop that starts with its collision off (4 on sinjar) stops nothing for the whole round. The export drops some sides of brushes, and a prop whose narrow side a line grazes counts twice, so a column could stay solid where nothing is. The map build stores, for each such column, the heights that are empty among the map's brushes and prop pieces, and the fields open those alone. A cell keeps four floors. Where a column has more, a floor with room for a crouched player stays before one without, then the one nearer to a nav area at its height, then the higher one: on none of the 13 stock maps does a floor with that room under an area or a spawn point get lost. A gap between two solids that both lie within 1 unit of a column, on opposite sides of it, is no opening: pieces of one wall rarely touch. Known gap: a wider crack stays open in the 8 unit cells. On contact_coop two leaning pieces of a wall 15.7 thick stand 1.6 units apart, and 4 of 30,000 lines through walls at 300 to 800 units pass there, so a blast and a thrown item do too. Known gap: the same rule fills one inside corner on tell_coop where a player's body fits, one of 5.3 million places. Where the export kept only pieces of a wall's sides, the view field fills each upright piece by itself, back to where the solid ends when that is less than 8 units behind it. A plank that tapers is filled where it is thinner than a cell. Glass and fences that are a single loose face, as many props have them, stop a thrown item where they lie."
+    implemented_at: [mapgen.sim.hullfield.build_field]
+    engine_check: none
+    parity_case: tall_wall
+    used_by: [level0, level1, level2]
+    owner: "#4420; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: collision.clip
+    rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
+    source: measured
+    value: "found in the game. Player clip stops the hull at every level and never a view. Terrain flagged \"no hull collision\" (9088 faces on tell, 32 on embassy, none on the other 11 stock maps) stops a view and never the hull. At every level a round passes player clip and loses nothing (`mapgen.sim.roundfield.round_triangles`), and such terrain stops or weakens it like a wall one cell (8 units) thick. The clip mark of the mesh also covers moving floors such as lifts, so a round passes those too: nobody measured that in the game. No measurement of a round against such terrain either."
+    implemented_at: [mapgen.sim.hullfield.mesh_triangles]
+    engine_check: tests/sim/test_roundfield.py::test_player_clip_stops_a_hull_and_neither_a_round_nor_sight
+    parity_case: clip
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: collision.nav_ground
+    rule: A player walks over a floor with gaps, such as a stair with open steps. A nav area is walkable if enough of it has a floor.
+    source: model_choice
+    value: "A 5 x 5 grid of rays in each area. The area loses its links if fewer than a third of the rays find a floor within 128 units below the area (within 40 units if the ray of the centre finds none). The centre takes the height of the floor the grid finds if its own ray finds none, or one more than 18 units lower. The game has no such test: it moves the hull over the map."
+    implemented_at: [mapgen.sim.ground.snap_to_ground]
+    engine_check: none
+    parity_case: floor_with_gaps
+    used_by: [level0, level1, level2]
+    owner: "#4419; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: collision.inferred_links
+    rule: A player walks between two nav areas that touch, even if the nav mesh has no connection there. The game's own bots walk only the connections of the nav mesh.
+    source: model_choice
+    value: "Operator decision: on for every map. Two areas get a walk link each way if their edges are at most 32 units apart, their heights differ by at most 18 units at the shared edge, and a standing hull passes on the mesh with props and player clip. Stock-bot opponents never take such a link."
+    implemented_at: [mapgen.sim.inferlinks.with_inferred_walk_links]
+    engine_check: none
+    parity_case: inferred_link
+    used_by: [level0, level1, level2]
+    owner: "#4417; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: collision.route_links
+    rule: A bot's route takes only the links between nav areas that a standing player walks.
+    source: model_choice
+    value: "The map build walks each link on the 8-unit hull field. It walks a link that fails there again with the player's exact box on the mesh, and the link stays in the routes if that box and the bot's mover both get over. The mover plays on the 8-unit field, so a link that only the exact box walks stays out. The mover must arrive within 16 units from the centre and from near each corner of the first area, on all four placements of the cells and on the field of the whole map. Where no player fits at the centre of an area, the nearest point of it where one does counts, at most 48 units away. A link through a closed door that no player opens stays out. A link that leads up a ledge at the border of its two areas is walked again when the map is loaded (`mapgen.sim.borderledges`), from the foot of the ledge, and is left out if the hull does not get up; the build walked the two sides apart and passed such links. On verticality the objective of the fifth stage (stage 4 from 0) is an island in the game's own nav file: 26 areas lead to it, among them 20792 and 20793 at the foot of the way up, and no area outside them has a link in. So the game's own bots have no way there from outside, as here. The link from 199 to these two, which our bots and players take, is one of ours for the other movement class. Links that lead into areas from which no walk leads back are shut too, unless an objective lies there (`dead_end_links`, 65 links on 12 of the 13 stock maps): a player walks into these places and out of them, and our bots do not. On these maps 8,287 links are shut, 8,692 were before. Known gap: from the areas behind 44 of the 65 links the exact box gets out, but the mover sticks on the 8-unit field, a fault of the mover and not a property of the game (#5189); from the areas behind 16 the box finds no way back on foot either, and 5 on sinjar are not decided. Known gap: one area on sinjar and single links stay shut though the box walks there (#5189). Known gap: 5 spawn points of the defenders of sinjar's second objective lie over 18 areas from which no route leads on, though a player walks out of them (#5190)."
+    implemented_at: [mapgen.sim.hullroutes.with_hull_links]
+    engine_check: tests/sim/test_boxwalk.py::test_a_ledge_is_walked_up_only_if_it_is_a_step
+    parity_case: route_links
+    used_by: [level0, level1, level2]
+    owner: "#4421"
+  - id: collision.glass
+    rule: People see and shoot through intact glass, and it blocks movement. The first bullet breaks it, and then a player can walk through it.
+    source: measured
+    value: "One bullet breaks a pane (health 5 in the engine check and on almost all of the 13 stock maps, which have 590 panes that break and 13 with health 0 that never do). In the simulator bots see through each pane and hit what they see behind it. A whole pane blocks movement, and a broken one does not (`collision.breakable`). Routes avoid both (`glass_blocks` at levels 1 and 2). Not played: a broken pane is hard to see through until its pieces fall. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. Measured in the game with glass 4 units thick: one round of any gun breaks a pane. That round keeps 0.10 of its damage from the m4a1 and does not come through from the m9; later rounds pass in full. Glass that never breaks takes the same from every round. Every level charges glass that never breaks by its thickness, with the material of every brush: at 4 units that gives 0.10 for the m4a1 and 0 for the m9. A pane that breaks takes the same from the round that breaks it (`breakage.pane_use`), and nothing once it is broken. An approximation: all the rounds that a gun fires in the step of 0.1 s that breaks it pay. `CollisionMesh.pane_faces` tells the two apart. The game's sight ray passed both kinds."
+    implemented_at: [mapgen.geometry.collision.is_glass]
+    engine_check: "tests/sim/test_roundfield.py::test_a_pane_or_a_door_leaves_a_round_what_the_game_measured"
+    parity_case: shot_damage_through_glass
+    used_by: [level0, level1, level2]
+    owner: "#4314, #3921"
+  - id: collision.grate
+    rule: Sight and bullets pass a fence or a grate, and a player does not.
+    source: engine
+    value: "a brush whose contents are grate and neither solid nor opaque: 241 on 11 of the 13 stock maps. The stock bots' sight ray (`CINSBotVision::IsLineOfSightClear`, static read) passes them, and people see through them. The bullet trace (`TraceBullet`, static read) has no grate bit, so a round never touches a grate and loses nothing, as in the simulator. No brush of grate contents was measured in the game. A solid brush with a grate texture stops sight and costs a round as glass does; the simulator keeps it solid for sight. A blast passes a grate too (static read of the mask of its line)."
+    implemented_at: [mapgen.geometry.collision.brush_planes]
+    engine_check: tests/geometry/test_collision.py::test_sight_passes_glass_and_a_fence_and_a_walk_does_not
+    parity_case: fence
+    used_by: [level0, level1, level2]
+    owner: "#4280"
+  - id: collision.team_blockers
+    rule: Team blocker brushes stop the players of one team only.
+    source: engine
+    value: "Not played, because no stock map has one. Counted in the files of the 13 checkpoint maps: no entity `func_teamblocker`, and no brush with the contents that stop a single team. Static read of `CFuncTeamBlocker::ShouldCollide`: such a brush stops only the movement of players, not bullets or sight. A map that has one needs the rule."
+    implemented_at: []
+    engine_check: tests/sim/test_perception_reads.py::test_no_stock_map_has_a_brush_that_stops_one_team
+    parity_case: none
+    used_by: [level0]
+    owner: "#4045: the collision of the maps"
+  - id: collision.destructible_cover
+    rule: Cover that the map marks as breakable is gone once it breaks, by the rule of `collision.breakable`. Loose props do not break.
+    source: engine
+    value: "Static read of the server library (`CBreakable::Die` makes it not solid) and of the entity lists of the 13 stock maps: 34 boards, 590 panes that break and 8 walls that an objective breaks. When a board breaks, everybody behind it is in view, and rounds, blasts and bodies pass. When it breaks was measured in the game (a crate of health 50 takes two m4a1 rounds or 50 blast damage). That a view and a round pass afterwards was not measured by itself; it follows from the static read. Not played: loose props (pots, jugs, bottles) stay as they are. They are small, block nobody, and no order goes at them."
+    implemented_at: [mapgen.sim.breakage.past_boards]
+    engine_check: tests/sim/test_breakage.py::test_the_crate_and_the_window_of_the_game_break_at_the_measured_damage
+    parity_case: sight_board
+    used_by: [level0, level1, level2]
+    owner: "#3921; loose props: #50"
+  - id: move.water
+    rule: "Water slows a player by its depth over the feet, and keeps them from going prone."
+    source: engine
+    value: "Static read of `CINSGameMovement::CheckWater`, `GetStanceMaxSpeed` and `CanChangeStance`. From 12 units of water over the feet a standing player runs and sprints at 0.72 of the speed (the game's default, no theater in use sets it) and nobody goes prone. From 42 units on nobody goes faster than a walk (80 units a second, 46 crouched). A prone player is not slowed. Three of the 13 checkpoint maps have such water: buhriz (16.4% of the floor is wet, deepest 48 units), heights (5.1%, 80) and market (5.3%, 60). The water is the bounding box of each brush. The walk times of routes and level 2 read the depth at 8 places on each half of a link. A bot notices water by its own speed. No input tells it of water ahead."
+    implemented_at: [mapgen.sim.water.slowed]
+    engine_check: tests/sim/test_water.py::test_water_slows_a_player_by_its_depth_and_the_stance
+    parity_case: wade_distance
+    used_by: [movement, level0, level1, level2]
+    owner: "#4505"
+  - id: move.drowning
+    rule: "A player with the eyes under water cannot fire, throw or plant, and drowns when the air runs out."
+    source: engine
+    value: "Static read of `CBasePlayer::WaterMove`, and the engine check held one player under water for 22 s: the first hit came after 12.0 s with the eyes under water without a break, then one every 65 engine ticks. The hits are 3, 4 and then always 5 health (10 hits, 47 health in all), so a full health lasts about 32 s. Out of the water the air and the first hit are back at once. No health comes back (23 s watched). On the 13 checkpoint maps a standing player's eyes are under water in 2 nav areas, both on heights. A crouched player's are in 46 areas of buhriz, heights and market. The learner of level 1 knows how much of its air it has used (`own_air_used`, with the fire rows). Level 0 only sees that it is hurt. No attack: a static read of `CINSWeapon::ItemPostFrame`, which grenades and charges call too. It skips the attack of a weapon without the flag to fire under water, and `CINSWeapon::Spawn` clears that flag of every weapon. The trigger of a charge that lies already works under water: `CINSRemoteBase::ItemPostFrame` reads its button before that check. The rounds fired under water are compared between level 0 and level 1 (`fired_under_water`)."
+    implemented_at: [mapgen.sim.drowning.step]
+    engine_check: tests/sim/test_drowning.py::test_the_health_lost_is_that_of_the_player_held_under_water_in_the_game
+    parity_case: drowning_health
+    used_by: [level0, level1, level2]
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: map.trigger-hurt
+    rule: "Barbed wire and fire hurt everybody who touches them: at once, and again every half second, on one timer for each trigger."
+    source: engine
+    value: "The engine check stood a player and a bot in the wire of siege: 8 health at the touch and every 0.5 s (the trigger's 15 a second; health is kept in whole points). The amounts and volumes are those of each map's `trigger_hurt` entities, read by the export into the file of spawn points; embassy's fire is 5 a second, so 3 a time. A trigger has one timer: the first touch starts it, each pass hurts all who touch, and it runs while the last pass hurt somebody; one who leaves without having been hurt at the last pass is hurt once on leaving (static read of `EndTouch`). A body is its standing box, also crouched or prone. No pain sound and no flame is played for it. Level 0 plays it with `falling`, for the learner and its target, on the regions of a map: the health goes where that of a fall and of drowning goes. Until this change level 0 had no such trigger, and the regions of level 1 lost those of their map."
+    implemented_at: [mapgen.sim.hurt.step]
+    engine_check: tests/sim/test_hurt.py::test_the_time_between_two_hits_is_the_one_read_from_the_game
+    parity_case: wire_health
+    used_by: [level0, level1, level2]
+    owner: "#5177"

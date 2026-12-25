@@ -13,7 +13,7 @@ The fast checks come first. When one fails, all of them still report, and the te
 - `docs`: when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
   (`scripts/docs/style_report.sh origin/master`, the check CI's `docs` stage runs): no page may gain violations;
 - `ruff`: `ruff check` and `ruff format --check` on the changed Python files;
-- `ledger`: when the branch changes `src/mapgen/sim/ledger.yaml`, each `not_modelled` row has an owner issue that is open
+- `ledger`: when the branch changes a file under `src/mapgen/sim/ledger/`, each `not_modelled` row has an owner issue that is open
   on GitHub, or cites a decision (`python -m mapgen.sim.ledger --owners`). CI cannot check this: closing an issue would
   turn `master` red.
 
@@ -53,7 +53,7 @@ from tests.ci import (  # noqa: E402
 )
 
 SIM_SOURCE = "src/mapgen/sim/"
-LEDGER = "src/mapgen/sim/ledger.yaml"
+LEDGER_DIR = "src/mapgen/sim/ledger/"
 TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
 NEXT_HEADING = re.compile(r"^#{1,2}[ \t]+\S", re.M)
 MEASURED = re.compile(
@@ -214,7 +214,7 @@ def docs_style_check(changed: list[str], root: Path = ROOT) -> tuple[bool, str]:
 
 def ledger_owners_check(changed: list[str]) -> tuple[bool, str]:
     """(ok, detail) of the ledger's owner check when the branch changes the ledger; ok with a skip reason when not."""
-    if LEDGER not in changed:
+    if not any(path.startswith(LEDGER_DIR) for path in changed):
         return True, "skipped: the ledger did not change"
     ok, out = run(["uv", "run", "--locked", "python", "-m", "mapgen.sim.ledger", "--owners"])
     return ok, "" if ok else out[-1500:]

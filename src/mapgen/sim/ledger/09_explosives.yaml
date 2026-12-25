@@ -1,0 +1,481 @@
+# Mechanics ledger shard: explosives, C4, launchers, smoke, fire and flashbangs.
+rows:
+  - id: w41.weapon_draw_noise
+    rule: "Each drawn weapon's damage curve and continuous values scale by a factor between 0.9 and 1.1. This is training noise, not a game rule."
+    source: model_choice
+    value: "uniform 0.9 to 1.1."
+    implemented_at: [mapgen.sim.level0weapons.perturbed_raw]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: w42.armour_misread
+    rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
+    source: placeholder
+    value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears. The knob `misread` of a bot is a factor (0.4 to 1.6) on the chance. The range is not measured."
+    implemented_at: [mapgen.sim.level0loadout.misread_shift]
+    engine_check: none
+    parity_case: armour_misread
+    used_by: [level0, level1]
+    switch: {level0: armour_seen, level1: armour_classes}
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: w42.weapon_misread
+    rule: "A player reads an enemy's weapon wrongly with a chance that grows with range."
+    source: model_choice
+    value: "skill knob `w42.weapon_misread`: the curve of `w42.armour_misread`, because no measurement exists. A wrong read is a primary of the stock class kits of another weapon class, each with the same chance. The read is drawn once for each sighting and stays while the enemy stays in sight. Level 0 reads no enemy weapon. The knob `misread` is a factor on it too."
+    implemented_at: [mapgen.sim.level1memory._glance]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: kit_stats}
+    owner: "#4029; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: w43.explosive_counts
+    rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
+    source: theater
+    value: "level 2 kit: frag 1, smoke 1, launcher 1. A drawn kit brings its own counts (`mapgen.sim.kit_table`): one for each place that it fills, up to the theater `carry`. Levels 1 and 2 play the drawn kits."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
+    parity_case: explosives_used
+    used_by: [level1, level2]
+    owner: "#4354, #4355"
+  - id: w44.throw_area_level
+    rule: "A throw at an area leaves the hand when an arc without a wall in it reaches that area. The grenade goes off where its flight ends."
+    source: engine
+    value: "One table answers both which throws exist and where they land. The mask, the throw feature and the throw read it. Its flight is that of level 0 (`w45.throw_flight`). The low arc is used when it is clear, else the high arc. There is no smallest distance, as in the game: a player can throw at the area it stands in. A player's throw and a scripted throw read the same table. The table is read again when the grenade leaves the hand, from the area where the thrower is then, and the aim leads for the thrower's velocity, so the grenade lands at the target. When no arc goes from there to the target, the landing point of the press moves by the thrower's way and velocity, and stops at a wall. A throw needs an arc at the press. The thrower stands at the centre of its area in the table, which is an approximation."
+    implemented_at: [mapgen.sim.grenadetable.build]
+    engine_check: tests/sim/test_throw_flight.py::test_the_recorded_molotov_throw_touches_the_floor_at_the_recorded_tick_and_distance
+    parity_case: throw_reaches_area
+    used_by: [level1, level2]
+    owner: "#4393"
+  - id: w45.throw_flight
+    rule: "A thrown grenade flies a ballistic arc to its first contact."
+    source: engine
+    value: "theater throw speed, roll speeds and fuse. The grenade falls at `sv_gravity` 800 times its own `Gravity` factor, which is 0.85 unless the theater sets it, so 680. It leaves from 18 units ahead of the eye, and an underhand throw also 8 units to the right. A wall stops that start point. The grenade adds the whole velocity of the thrower to the throw, on all three axes and in every stance and mode. These come from a static read of `CINSGrenadeBase::ThrowGrenade` and `GetGrenadeOrigin`. The aim of the scripted throws leads for that velocity (this project's own choice, as a player does). A logged molotov fits 680: it touches the floor on tick 28 after 443.85 units. Throws of a thrower that was told to run sideways at 150 units per second touch the floor on the tick and at the distance ahead of a standing throw, and 58 to 61 units to the side. That is about 140 units per second. A later run logged the velocity in the tick of the throw: 1000 ahead for a standing thrower, 1170 for one who runs ahead at 170, 889.5 for one who walks back, and 101.9 to the side for one who moves right. A level throw has no upward part, and the vertical speed of a thrower in a jump or a fall is added in full. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. The engine re-run on four stock floor materials shows the same first touch on every pad (m67 tick 27, m18 tick 26). So the flight to the first contact does not depend on the pad. The pad changes only the roll after it (see `w45.grenade_bounce`). At levels 1 and 2 a player's throw is aimed again from the place of the release and leads for the thrower's speed, so it still lands at its target. The pitch that takes the vertical speed out leaves the time in the air nearly as it is, so it stays. A throw that no arc goes from that place for flies as aimed at the press: in a jump or a fall it is in the air longer or shorter by twice the vertical speed over the gravity, as on level ground, and lands that much farther or shorter. In a lean the grenade leaves the hand where the shot of a leaning player starts, up to 27 units aside and lower (`GetGrenadeOrigin`, `GetMaxLeanSideOffset`, `GetMaxLeanDownOffset`): only the start of the arc moves, so a body it meets on the way. Whether a throw can be made and where it lands come from the landing table of the area, upright (`tests/sim/test_moving_throw.py`)."
+    implemented_at: [mapgen.sim.grenadeenv.fly]
+    engine_check: tests/sim/test_throw_flight.py::test_the_recorded_molotov_throw_touches_the_floor_at_the_recorded_tick_and_distance
+    parity_case: throw_flight
+    used_by: [level0, level1, level2]
+    owner: "#4362"
+  - id: w45.impact_explosives
+    rule: "If the theater gives an explosive a fuse, the fuse sets it off. If the theater gives it no fuse, it goes off at its first contact."
+    source: engine
+    value: "the theater fuse is 0 for the molotov and the two launcher grenades, and 1.8 to 4 s for the others. The throw model reads the fuse and sets off a fuseless explosive where it first touches. The landing table holds that point for the throws of levels 1 and 2. A dropped molotov breaks 0.47 s after the death of its holder (measured)."
+    implemented_at: [mapgen.sim.grenadeenv.IMPACT]
+    engine_check: tests/sim/test_grenade_impact.py::test_a_molotov_thrown_at_a_wall_goes_off_where_it_hits
+    parity_case: impact_fuse
+    used_by: [level0, level1, level2]
+    owner: "#4240"
+  - id: w45.contact_frag
+    rule: "The M26A2 is a frag without a fuse: it goes off at its first contact, a player too, but not at glass."
+    source: engine
+    value: "Static read of the server library (`CBaseGrenade::VPhysicsUpdate` for players, `VPhysicsCollision` for the rest, `HandleGrenadeImpact`) and the checkpoint theater of the server: `grenade_m26a2` has `ImpactDetonation`, no `FuseTime`, no `ArmDelay`, the damage and radius of the M67 and a penetration radius of 50 (M67: 40). Triggers and glass do not set it off, anything else does, so it has the arc of the molotov and leaves the hand when a frag does. At a player, teammate or enemy, it goes off on the body in the next tick of the game; an enemy also takes the touch (`explosives.direct_hit`). The engine check agrees: 7 of 7 throws that touched an enemy did 20 and then 155 to 157, and 7 of 7 that touched a teammate 155 to 157. It breaks a pane, flies on with half its speed and goes off at its next contact (the engine check: never at a pane). The table of the throws holds that end for each throw that meets a whole pane. A thrower who dies with it in the hand drops it, and it goes off where it lands (the molotov's measured 0.47 s). It cannot be cooked. Levels 1 and 2 play it for a drawn kit: a kit with M67 and M26A2 throws its M67 first, and a grenade picked up is of the kind of the picker's kit. Scripted and learned bots choose and aim it as any frag, and do not see which of the two they hold."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_contact_frag.py::test_it_reaches_an_eye_behind_a_wall_up_to_its_own_penetration_radius
+    parity_case: contact_frag
+    used_by: [level1, level2]
+    owner: "#3962"
+  - id: w45.grenade_bounce
+    rule: "After its first contact a grenade loses speed, slides along the floor and stops."
+    source: measured
+    value: "Fitted to the `grenade_bounce.*` rows. A contact takes all of the speed into the surface. Friction takes 0.56 (m67) or 0.45 (m18) of that speed off the speed along the surface. The grenade then slows down by a constant for each shape and floor, 303 to 439 units per second squared. No grenade rises more than 7 units off a floor, so the model has no rebound. A wall drops a grenade at its foot. A fence and glass that does not break stop it as a wall does. A pane takes half of its speed and breaks, and it flies on (static read of `CBaseGrenade::VPhysicsCollision`; the hit itself, as one of two solid objects, breaks the pane). The engine check, with panes of 64 x 64 x 4 units: each throw at a whole pane broke it; behind a window (`func_breakable_surf`) a frag and a smoke kept 0.46 to 0.48. Behind glass of the class `func_breakable` a grenade often falls down at once, because it meets the pane a second time before that is gone (7 of 10 with a frag, 2 of 10 with a smoke): that is not played. A pane that is broken takes nothing. The landing table of levels 1 and 2 holds both landings of each throw that meets a pane, and the state of the panes at the release picks one: all of them gone, or as if all were whole. A bot may throw through a window: always when it is broken, and when it is whole if the grenade still ends within 281 units of its target (this project's own choice; the game forbids no throw). A thrower that runs or stands off the middle of its area is taken to meet the same panes. The grenade stage of level 0 trains no throw through a window: it draws only throws with an arc that is clear of glass, and its network has no input for a pane or for its state, so it could not tell such a throw from an open one. A molotov goes off at a whole pane. A grenade that broke a pane touches nobody on the rest of its way. The measured share 0.36 to 0.38 of the speed after the wall is the part of one tick before the contact: the same throws end 6 units from it. The product of the friction of the grenade (0.8) and of the floor (0.8) gives 435 at the fall of 680, and the m67 on metal needs 439. So the engine multiplies the two values. The throw distances `grenade.*.overhand.0.0.distance` are not in the fit, and the model gives them within 3%. A single stop is an example: on two maps with the same pads it moved by up to 6%. Not measured: the slide of the f1, flash and incendiary (as the m67), a slope, and a contact at an angle to a wall. A cooked throw goes off as it lands, so the scripted throws do not slide."
+    implemented_at: [mapgen.sim.grenadebounce.settle]
+    engine_check: tests/sim/test_grenade_bounce.py::test_a_grenade_travels_as_far_as_measured_on_each_floor
+    parity_case: window_throw
+    used_by: [level0, level1, level2]
+    owner: "#4362"
+  - id: w46.release_and_fuse
+    rule: "A thrown item leaves the hand the delay of its throw animation after its pin pull, or after the button comes up if that is later, and its fuse starts at a measured time. Both are the item's own."
+    source: measured
+    value: "data per item (`item_measurements.json` `throw`, with the pulls of `weapon_timings.json` `throw`; `mapgen.sim.throwtimes`). Release = max(pull / rate, hold) + delay, in engine ticks; rate 1 for a player, and the delay is never shortened. Measured in the game for a player who lets go at once, overhand / underhand: a frag, smoke, flash or incendiary grenade 1.80 / 1.47 s (delay 0.13 s), the molotov 2.13 s both ways, the bundle charge 1.97 / 2.45 s (delay 0.20 and 0.92 s; its underhand throw plays `PULLBACK_HIGH`). Fuse start of an overhand throw: 1.375 s after the press, the bundle 1.56 s, the m84 1.44 s; underhand it starts at the release. The m84's is from the earlier check (`grenade_fuse.weapon_m84.overhand.fuse_seconds`): the latest run read it equal to a frag's, but with that the m84 goes off 0.06 s before that check's time and, held for 2.5 s, lands 9 % off the measured distance. A cooked grenade leaves the delay after the end of the hold. An item without a row takes the values of the usual item of its kind: in the server's theater, every item with no view model of its own (such as `weapon_m18_us`). A charge keeps its measured 0.94 s and has no fuse. The landing table holds the cook, the release and the blast of each kind's usual item, and levels 1 and 2 play each kit item's own release and fuse start on it. The simulator plays these in steps of 0.1 s."
+    implemented_at: [mapgen.sim.grenadeenv.press_seconds]
+    engine_check: tests/sim/test_grenade_bounce.py::test_a_grenade_goes_off_as_far_away_as_measured
+    parity_case: throw_fuse_steps
+    used_by: [level0, level1, level2]
+    owner: "#4240"
+  - id: w46.bot_team_pin
+    rule: "A bot of a co-op round's bot team pulls a grenade's pin three times as fast as a player, so it releases sooner and a fuse that the pin starts starts sooner."
+    source: engine
+    value: "Static read of `CINSGrenadeBase::StartGrenadePrime`: for `IsCoopBot` the pull plays at rate 3, the delay of the throw after it does not. So a bot's release is max(pull / 3, hold) + delay (`mapgen.sim.throwtimes`), and the game measured just that for the server's bots, both ways, tapped and with the button held 0.85 s: a frag 0.69 / 0.58 s tapped and 0.98 s held, the molotov 0.80 and 0.98 s, the bundle charge 0.80 / 1.44 s and 1.06 / 1.78 s. A stock bot holds 0.85 s. The fuse start of a bot's overhand throw is an open difference: the simulator takes the player's measured start less what the faster pull saves before the event of the model that starts the fuse (a frag 0.47 s, the bundle 0.41 s), while the game measured 0.36 s and 0.39 s. No formula from the event, the rate and the sequence lengths gives the two measured values, so they are not used; the player's bundle (1.56 s) also starts before the event of its model (1.73 s). A cooked defender's grenade leaves as much earlier as its fuse starts. The landing point of the throw tables stays, so a bot's overhand frag flies longer before its fuse ends."
+    implemented_at: [mapgen.sim.jaxexplosives.item_times]
+    engine_check: tests/sim/test_bot_team_times.py::test_the_bot_team_rates_are_the_ones_read_in_the_server_library
+    parity_case: throw_fuse_steps
+    used_by: [level1, level2]
+    owner: "#4240"
+  - id: w47.armed_grenade_at_death
+    rule: "A player who dies with an armed grenade drops it, and it goes off on the rest of its fuse. A cancelled cookable grenade stays in the hand."
+    source: measured
+    value: "measured rules, behind `fuse_timing`. It is on in every stage of level 1, and level 2 plays the features of the last one. A dropped molotov breaks as it reaches the ground, 0.47 s after the death. The switch away from an armed grenade is checked too (`test_a_switch_away_from_an_armed_grenade_does_what_the_game_measured`): the smoke and the flash go off in the hand, and the molotov is kept."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time
+    parity_case: armed_grenade_at_death
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.fuse_timing, level2: stage.features.explosives.fuse_timing}
+    owner: "#4240"
+  - id: c4.blast
+    rule: "A C4 or an IED goes off with the blast of the other explosives."
+    source: measured
+    value: "380 damage times one minus distance over 1200, with the distance to the eye. 70 free hits between 246 and 725 units lie within 0.03 of it, for the C4 and the IED. A player on the line takes a quarter off, once. Behind a wall of 4 or 12 units an eye at 229 and 234 units takes three quarters, and one at 420 units nothing, so the penetration radius is between these; the theater says 240. The owner takes full damage. Line of blast, cover, armour, the factor for teammates and the loss of a cache are the code of a frag. A cache loses 348.2 at 100 units, 190.1 at 600 and 126.8 at 800 (two tries each), which is the distance to its middle (`w56.cache_by_explosive`), so at 600 units it stands with 10 health left."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge_measured.py::test_a_charge_takes_the_measured_health_in_the_open_and_behind_a_wall"
+    parity_case: charge_blast
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.throw
+    rule: "A C4 or an IED is thrown a short way and stays where it lands."
+    source: theater
+    value: "throw speed 400 standing and 350 prone. The theater sets no `Gravity`, so it falls as a grenade does. Measured with a level view: the first contact is 186 to 193 units ahead after 0.42 to 0.44 s, and a C4 rests at 238 to 259 units. An IED rolls on to 294 and 371 units. Here both slide by the model of a round grenade: the first contact is at 198 units after 0.45 s, because the charge is a point and not a body, and it rests at 262. It has its own column in the landing table, so its reach is its own. The roll is not used. The grenade stage of level 0 practises the throw. Planting on a wall is `c4.plant`."
+    implemented_at: [mapgen.sim.grenadeenv.throw_speeds]
+    engine_check: "tests/sim/test_charge_measured.py::test_a_charge_thrown_level_comes_to_lie_where_it_does_in_the_game"
+    parity_case: charge_throw
+    used_by: [level0, level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.trigger
+    rule: "The owner sets the charge off with the trigger, at any distance, and it goes off its fuse after the press."
+    source: engine
+    value: "static read of `CINSRemoteBase` (server library sha256 5d7fa541): a press sets off all charges of the player, and no distance limit is set. Measured: without a press nothing happens for 6 s, and a press then works. The fuse is the theater's. Two charges that are due in one tick go off one tick apart, which is this project's own limit."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge_measured.py::test_a_charge_lies_for_six_seconds_without_a_press_and_then_takes_one"
+    parity_case: charge_trigger
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.times
+    rule: "A charge leaves the hand a set time after the press, and its trigger needs time to be taken in hand."
+    source: measured
+    value: "Release 0.94 s after the press. The trigger takes a press 1.24 s after the release (C4), and 1.36 s for the IED. The charge goes off 0.52 s after the press. From a pistol the press comes 1.14 s after the switch starts. A rifle takes 0.10 s longer to put away (from the view models), so 1.24 s is played for every gun. An order that comes before the trigger is ready after the throw is carried out when it is ready. After the press the trigger is put away (0.54 s for the C4 and 0.63 s for the IED, from the lengths of the view models) and then the gun takes its draw time."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge_measured.py::test_the_throw_and_the_trigger_take_the_measured_times"
+    parity_case: charge_times
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.owner_death
+    rule: "The charge of a player who dies is gone, unless its fuse already runs."
+    source: measured
+    value: "The charge is gone 0.5 s after the death without a blast (three tries). Until then it lies there and nothing sets it off. Static read: the death removes the weapon, and `CINSRemoteBase::UpdateOnRemove` removes its charges. That a charge whose fuse runs still goes off, and that one in the hand or in the air is gone too, is read and not measured."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge_measured.py::test_the_charge_of_a_dead_owner_never_goes_off"
+    parity_case: charge_owner_death
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.charges_out
+    rule: "A player can have more than one charge out, and one press sets off all of them."
+    source: model_choice
+    value: "At most 2 in the simulator, taking one back is `c4.take_back`. The game has no limit (static read of the server, `CINSRemoteBase`): each throw adds the charge to a list of the weapon with no size check, a press of the trigger sets off every charge of the list that is in range, and the weapon changes back from the detonator to a charge in the hand. The theater lets a player carry 1, so a second one comes from a resupply or from the ground, and a third would take two of these while both others lie. The next charge can be thrown or planted as soon as the trigger of the last one is ready. Level 1 is told of the last charge that the bot laid and sees the other like any charge that lies."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: charges_out
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.seen
+    rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
+    source: model_choice
+    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. Static read for the game's own bots: `CBaseGrenade::CreateBaseGrenade` puts every grenade on the list of thrown grenades of `CINSNextBotManager`, the C4 and the IED too, and a bot's vision looks at that list as at grenades, so they notice a charge as they notice a grenade. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. What a bot does about a charge it sees is not a rule of the simulator: a learned bot decides it. The scripted bot of level 1 runs from a charge of another player, unless it has a charge order to do or its own charge lies. The owner signed the seeing and the teammate's warning on 2026-12-23."
+    implemented_at: [mapgen.sim.level1hearing.charge_world]
+    engine_check: none
+    parity_case: charge_seen
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: explosive.memory
+    rule: "A bot remembers every grenade and charge it has seen lying, thrown, dropped at a death, dud or laid, as one kind of row: nothing in it says which of these it is."
+    source: model_choice
+    value: "level 1, also under level 2, with `live_grenades`: up to 16 kept rows of a bot, the nearest 8 observed: last seen place, kind (the network reads the values of the kind: contact or owner's trigger, fuse, blast radius and damage, smoke, flash, fire), seconds since this bot first saw it and since it last saw it, in sight now. A row ends when the bot hears a blast of its kind at that place, sees the place with nothing of that kind there, or has not seen it for 60 s (longer than every fuse). The owner's words: a player cannot tell a safe grenade from a live one at a look, safe ones are dropped at a death and are most of those seen, and a charge does not show whether it is set off. Keeping away is left to training: no rule, mask or reward. Dropped grenades are on no item row."
+    implemented_at: [mapgen.sim.level1known]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: live_grenades}
+    owner: "#3916"
+  - id: c4.set_off_by_blast
+    rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."
+    source: measured
+    value: "it goes off 0.72 s after an enemy's blast and 0.70 to 0.75 s after the owner's, 0.73 s here; two tries each, with 200 damage given straight to the charge. A teammate's does nothing (two tries). A real frag that reaches the charge sets it off after 0.50 to 0.80 s, down to a damage of 22 (five tries); behind a wall at 300 units it does not. Static read of `CGrenadeRemoteBase::OnTakeDamage`: any damage above 0 is enough, and the charge stays on its owner's list, so it goes with an owner who dies first. The blast must reach the charge by the line of blast and the penetration radius of a player. A fire does nothing to it: its damage reaches the charge, but burn damage goes by the theater key `ReactOther`, which no theater sets (static read of `CBaseDetonator::OnTakeDamage`). A flash does nothing to it here; what it does in the game is not known."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge_measured.py::test_a_blast_sets_a_charge_off_after_the_measured_time_and_a_teammates_does_not"
+    parity_case: charge_set_off_by_blast
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: explosives.set_off_by_blast
+    rule: "A blast sets off the grenades that lie near it, and they are then those of the player whose blast it was."
+    source: engine
+    value: "static read of `CBaseDetonator::OnTakeDamage` and `Event_Killed` (server library sha256 5d7fa541) and of the theater. A grenade with `ReactExplosions` holds its `Health` (50) of blast damage, and the damage of several blasts adds up: frags, the Geballte Ladung, the molotov and the AN-M14, but no smoke and no flash. It goes off `ReactionDelay` after the last of it (0.25 s in the library, set by no theater file), times a factor drawn from 0.8 to 1.2. A blast of another player makes that player its owner, for the damage to teammates and for the kills. The blast of a teammate counts only with `mp_friendlyfire_explosives` (0 in the library, 1 on our server). Burn damage does nothing (`ReactOther`). The blast must reach it by the line of blast and the penetration radius of a player. The game does the same to a grenade in the air, and here only one that lies is set off."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge.py::test_a_blast_sets_a_lying_grenade_off_and_that_of_a_mate_only_where_the_server_says_so"
+    parity_case: bundle_set_off
+    used_by: [level1, level2]
+    owner: "#3916"
+
+  - id: c4.orders
+    rule: "An order lays a charge at a nav area or plants it, and others set it off or take it back."
+    source: model_choice
+    value: "level 1 has a throw choice for the charge, open where a charge gets from the bot (its own reach), and one more head for the charge: set it off, plant it, take it back. Setting it off and taking it back are open while the charge lies, and planting while the bot carries one and stands at a surface. Level 1 sees whether its charge lies and where, and the surface. Level 0 gets the surface or the charge as an aim point and the way to the charge as a move point; it has no input or output of its own for them. An order of level 2 for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the blast does not reach the bot. The order counts as done within 30 s when a charge of the bot explodes where it would kill a standing player at the nearest point of area Y or at its middle (within the killing distance of the theater's damage, about 884 units, and with a line that the blast gets through), or destroys the cache of Y. A charge that is laid or thrown and has not exploded counts for nothing (owner decision). The scripted attackers of a cache throw a charge when nothing else that they carry reaches it, from any area that the throw reaches, and in the area of the cache they plant it at the first surface that they come near to. Then they go to their spawn zone or, where the blast gets there, to the nearest area to it that does not see the cache or is over 1400 units from it; the charge goes off on the way."
+    implemented_at: [mapgen.sim.level1env.Level1Env.charge_choices]
+    engine_check: none
+    parity_case: charge_ordered
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: c4.hold
+    rule: "A bot that learns can set its charge off while the blast reaches it, as a player can."
+    source: model_choice
+    value: "`Level1Config.charge_hold` is off by default (owner, 2026-12-23: what bots do with charges is learned, not forced or taught). It is on for the bots that level 2 leads by its scripted level 1, whose trigger is scripted. With it on, the trigger waits while the blast would reach the bot. The blast reaches the bot when it lies within 1200 units of its eye and the line of blast lets a share through. The order is not kept: it has to stand when the bot is out of reach. The explosives have it off by default."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: charge_hold
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: c4.scripted_stays
+    rule: "Some scripted bots stay beside a charge that they have just seen."
+    source: model_choice
+    value: "each scripted bot of level 1 has a chance of its own to stay, drawn once from 0 to 0.6, and draws against it each time a charge of another player comes into its view; 0.3 stay (`team.charge_stays`). Picked, not measured (approved by the operator, 2026-12-23). It gives a learned bot team-mates and enemies who do not all run."
+    implemented_at: [mapgen.sim.chargeuse.charge_flight]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#3916"
+  - id: c4.plant
+    rule: "An attacker can plant a C4 on a surface close in front of the eye."
+    source: engine
+    value: "static read of `CINSRemoteBase` (server library sha256 5d7fa541): a C4 (`AllowPlant` 1), but not an IED, sticks where the view meets a surface within 48 units of the eye, at any slope, a door too, and not on a player. No check of the stance was found, so a crouched and a prone player can plant. The button has to stay down and the surface in view until the charge is out, else the player keeps it. That is 0.57 s after the press, and the trigger is ready 1.03 s later: both from the lengths of the view model's animations. Measured (one server, one standing bot): the charge is out 0.58 s after the start of the plant; a wall 35 units ahead takes it, and a floor 67 or 79 units from the eye does not. The time until the trigger is ready is not measured; the gun was in the hand again 1.25 s after the charge was out. The charge lies on the surface, and its blast is that of a thrown one from there. Here a surface is a solid box of the sight field (walls, floors, ceilings, solid props) or the box of a weapon cache (104.8 x 69.0 x 36.1 units, from the hull in the header of its model `wcache_sec_01`; the middle of that hull is the one that the game reported for a placed cache, 5.0 and 0.7 units beside its origin and 17.3 above it; the box is not turned, as the export holds no angles: 4 of the 5 caches of the stock maps have none, one has 270 degrees; the other model, `wcache_ins_01`, reaches from (-56.3, -38.5, -2.3) to (67.4, 38.5, 32.0) in the game's log, and which caches use it is not known). Whatever breaks is a surface while it is whole (the 6 nearest ones), a pane of glass too, and none once it is broken. Glass that never breaks is no surface, and the leaf of an open door is none, as no door's leaf is played. While the order stands, the bot stays where it is and looks at the surface: the cache first, else the one nearest to its view. While it plants, the motor adds no aim error to the view (our choice: the error is our model of a person who shoots, not a rule of the engine; at this distance it turned the view by up to 30 degrees, and the bot could not plant). An order of level 2 for a charge in the area where the bot stands plants it, where a surface is near, and else throws it. The time to put a gun away first is left out, as for a throw. When a breakable pane breaks in the game, a charge on it is gone without a blast (`func_breakable`: the removal of the pane removes what is attached to it) or stays in the air (`func_breakable_surf`): static read, played."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge.py::test_a_charge_sticks_as_far_as_the_library_lets_it"
+    parity_case: charge_plant
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: c4.take_back
+    rule: "A player can take a lying charge back with the use key."
+    source: engine
+    value: "static read of `CGrenadeRemoteBase::Use` and `CINSRemoteBase::OwnerRetrievedRemoteGrenade`: only the owner, and not once the trigger was pressed or a blast set it off. The charge is gone at once and the player has it again (measured once: within 0.1 s of the order). The use key finds it by the search of a pickup (96 units, `drops.use_search`), with the box of a charge. With the trigger in hand the next charge waits 1.28 s, an IED 1.36 s (the trigger is put away and the charge drawn, from the lengths of the animations, not measured). While the order stands, the bot goes to its charge and looks at it. Within reach of it the motor adds no aim error to the view (our choice, as for `c4.plant`). An item that lies nearer to the view does not get in the way here. Every level-1 stage has the C4; level 2 has no order for it. The scripted level-1 bot orders it in an attack on a cache, for its charge that lies too far from the cache to destroy it (our choice)."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge.py::test_only_those_whom_the_library_lets_take_a_charge_back"
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: stage.features.explosives.c4}
+    owner: "#3916"
+  - id: explosives.artillery
+    rule: "A player can call artillery: explosive and white-phosphorus rounds that fall on a place of the map."
+    source: not_modelled
+    value: "nothing plays it. The rounds of the server's entry theater are `grenade_m18_wp_us` and `grenade_m777_wp_us`. Nothing of the call, the flight or the blast is read or measured. #4753 has the work."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4753, #50: signed as out of the simulator phase by the owner on 2026-12-22"
+  - id: explosives.set_off
+    rule: "A bullet can set off a grenade that lies in the world."
+    source: not_modelled
+    value: "nothing plays it. A bullet does nothing to a C4 or an IED in the game either (measured, `ReactBullets` 0). Blasts are `c4.set_off_by_blast` and `explosives.set_off_by_blast`. Static read."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: left out by the owner (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: explosives.screen_shake
+    rule: "A blast shakes the screen of the players near it."
+    source: not_modelled
+    value: "no shake. Static read of `UTIL_ScreenShake`: the server sends each player in the shake radius an amplitude (at most 16, falling to 0 at the edge). The player's game moves the eye point by at most that many units, back and forth, and rolls the view. It turns neither the pitch nor the yaw, and the server's bullets do not follow it. No model input has a roll, and the average of the movement is 0, so there is nothing for a bot to correct."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level0]
+    owner: "#4505; signed as left out by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: explosives.deafness
+    rule: "A blast or a flash deafens a player for a time."
+    source: engine
+    value: "Static read of `CINSRules::RadiusDamage`, `CFlashBangGrenade::DoDeafenEffect` and `CINSPlayer::Deafen`, with the numbers of the sound presets they start. A blast deafens everyone it does damage to, 0.3 s later, for 3 s. The two fire grenades deafen nobody (theater key `Deafen`). A flash does so 0.25 s later by distance: under 600 units for 1.6 s with only a ringing, under 800 for 1 s, under 1000 for 1.5 s. The gain of the other presets is 0.5. A shot is heard where half its gain is still above the least gain. Of every other sound it halves the hearing range (the amplitude falls with one over the distance). A bot also knows how deaf it is (`own_deaf`). Not played: the low-pass filter (1000 Hz after a blast), the fade-out, and a flash through a thin wall. The call of a teammate that saw a grenade still comes through. The server reads the theater key `explosion_deafen_radius_factor` but nothing in it uses the value."
+    implemented_at: [mapgen.sim.deafness.hearing]
+    engine_check: tests/sim/test_deafness.py::test_a_flash_deafens_by_the_distance_as_the_game_does
+    parity_case: deafened
+    used_by: [level1, level2]
+    owner: "#4505"
+  - id: w48.blast_damage
+    rule: "A blast does its damage times one minus distance over radius to each living player that its line reaches."
+    source: engine
+    value: "The distance goes from 1 unit above the origin of the explosive to the eye of the player's stance (static read of `CINSRules::RadiusDamage`). A grenade on the floor has its origin 2 units up. m67: damage 160, radius 750 units, which five measured distances match within 0.1. RPG-7: 230 and 1000. One line goes to each eye. With a wall on the line, an eye farther from the blast than the penetration radius (m67 and rifle grenades 40, RPG-7 200, flash and fire 0) takes nothing. A nearer eye takes three quarters. This is measured: an RPG-7 leaves 0.75 of its damage at 22 to 172 units behind a wall and nothing at 304. An m67 leaves 0.75 at 27 and 35 units and nothing at 81 and more. A wall 12 units thick counts as one of 4. Another player on the line takes a quarter off. The game takes off the share of the body's mass, or a quarter for a body without a physics object. The simulator takes one quarter at most. A teammate takes the factor of `friendly_fire.damage_factor`. A wall is what the hull field and the sight field both hold as solid, so a player clip is no cover. Glass stops a blast and a grate does not (static read of the mask of the line). A pane that breaks stops a blast as long as it is whole, the one that breaks it too, and the next blast goes through (`collision.breakable`). Glass that never breaks stops every blast. A world without these fields has walls only between areas. Level 0's grenade stage scores a frag by the same rule on the mesh."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
+    parity_case: frag_damage
+    used_by: [level0, level1, level2]
+    switch: {level1: stage.features.explosives.frag, level2: stage.features.explosives.frag}
+    owner: "#4344"
+  - id: w49.smoke_grenade
+    rule: "A smoke grenade makes a cloud around the point where it goes off, for a fixed time. It is solid to stock bots. Our bots see into it by depth (`perception.smoke_concealment`)."
+    source: engine
+    value: "The blocker is a hard sphere on the line, centred on the detonation point. Its radius grows in a straight line from 67.5 units to 270 units over the first 5 s. It holds 270 until 20 s after the detonation. Then the grenade expires, and the sphere shrinks back to 67.5 over 5 s. Life is 25 s. The sight check and the line-of-fire check of bots both use it. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. The 60 s in the library is only the life of a blocker whose grenade never expires. Timed captures from a real client agree: they show no smoke 30 s after the throw. See `static_reads` in `tests/fixtures/engine_golden.json`."
+    implemented_at: [mapgen.sim.explosive_use.smoke_radii]
+    engine_check: tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after
+    parity_case: sight_through_smoke_of_a_stock_bot
+    used_by: [level1]
+    switch: {level1: stage.features.explosives.smoke}
+    owner: "#4025"
+  - id: w49.explosion_dust
+    rule: "An explosion raises dust that hides players for a few seconds, by the rules of smoke: stock bots see nothing through it, our bots see less the deeper it is."
+    source: engine
+    value: "A sphere around the blast, gone at the end of its life. Rocket: 90 units, 4 s, over the last 3.5 s down to 22.5. Frag and 40 mm grenade: 135 units, 5 s, over the last 4 s down to 33.75. C4 and IED: 270 units, 4 s, over the last 3 s down to 67.5. Molotov and incendiary: 135 units, 25 s, over the last 3 s down to 90. Static read of the list of sight blockers (`CVisibilityBlockers`). Between two standing players with the blast on the floor halfway, a rocket hides for 1.6 s here. In the game a stock bot saw again 1.70 to 1.97 s after an AT4 (8 tries), and it never lost sight with the blast 200 units beside the line (4 tries). The game moves the radius only every 0.25 s. A frag hides for 3.6 s here. In the game the bot saw again after a median of 3.79 s (8 tries): 6 of them 0.06 to 0.28 s later than this rule, 2 of them 0.63 and 1.11 s later. The other rows are a prediction, not measured: on the same line a C4 hides for 4 s. How deep a person sees into this dust is not measured, so our bots use the value of smoke. A round holds at least 8 dust clouds at once, and a new one takes the place of the oldest. In play wherever the smoke switch is on."
+    implemented_at: [mapgen.sim.explosive_use.dust_of]
+    engine_check: tests/sim/test_dust.py::test_an_at4_hides_a_standing_target_for_as_long_as_in_the_game
+    parity_case: sight_through_dust
+    used_by: [level1, level2]
+    owner: "#4345"
+  - id: perception.smoke_concealment
+    rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker has the same life, and it is hard for stock bots only."
+    source: human_trace
+    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere of the blocker, with the same 25 s life. The cloud that a person sees ends at about the same time: it is gone about 27 to 30 s after the throw. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default stays 1: the sizes of the row `sight.concealment` are measured from recorded rounds with this cloud at density 1."
+    implemented_at: [mapgen.sim.sight.cover_chance]
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do
+    parity_case: sight_through_smoke
+    used_by: [level1]
+    switch: {level1: position_noise.concealment}
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: perception.kill_feed
+    rule: "A kill shows on the kill feed in the tick of the death."
+    source: engine
+    value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms (`CHANNELS.kill_feed_delay` is 0). A bot reads which teammates live and how many enemies live. It does not read who killed whom, or with what."
+    implemented_at: [mapgen.sim.teamchannels.CHANNELS]
+    engine_check: tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: team_counts}
+    owner: "#4054"
+  - id: perception.kill_feed_time
+    rule: "A line of the kill feed stays for 6 s."
+    source: engine
+    value: "6 s, the default of `hud_deathnotice_time` in the client library (static read; a line with a mark of its own stays twice as long). Not played, because a bot needs no feed: it reads the live teammates and the number of live enemies at every step, and these hold for good what a line shows for a few seconds. It lacks who killed whom, and with what (`perception.kill_feed`). Nothing reads `CHANNELS.kill_feed_show`."
+    implemented_at: []
+    engine_check: tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay
+    parity_case: none
+    used_by: []
+    owner: "#3916"
+  - id: w50.flashbang
+    rule: "A flashbang blinds each living player that its line reaches, by distance and side of the view. It does no damage."
+    source: engine
+    value: "The flash grenade's theater duration over 1.4, times one minus the distance over twice its theater radius, up to that radius (M84: 12 s over 1.4 = 8.57 s, and 1500 units), each grenade by its own entry, as every thrown item plays the values of its own. In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. The line to the eye is stopped by the world, props and other players, and not by glass or a grate. When it is stopped, the game tries three points beside the flash: 50 units above it, and 75 to each side and 10 up. Each point that sees the eye gives 0.167 of the time at full strength (`mapgen.sim.flashlines`, static read of `CFlashBangGrenade::PercentageOfFlashForPlayer`; not measured). A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The grenade stage of level 0 follows the same rule on the mesh, and its throw succeeds only when the target's eye sees the flash. The angle is off the view that the bot's motor turns. Only a bot without a motor has a stand-in view. Blindness starts the theater's `FlashDelay` after the bang (M84: 0.05 s, half a step, so `blind_from` counts parts of a tick; static read of `CFlashBangGrenade::DoFlashEffect`). A flash on a player who is still blind starts at once. The stop of a stock bot is not delayed (`tests/sim/test_flash_blind.py`)."
+    implemented_at: [mapgen.sim.explosive_use.flash_blinds]
+    engine_check: tests/sim/test_blast_cover.py::test_a_flash_blinds_as_measured_in_the_game
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: stage.features.flash}
+    owner: "#4242"
+  - id: w51.fire_area
+    rule: "A fire grenade hits once when it goes off, and its fire then burns for its lifetime. Each hit takes damage times one minus distance over radius."
+    source: engine
+    value: "The first hit has damage 100 and radius 240 (theater). It is burn damage, so it suppresses nobody. The fire hits one period later for the first time, then each period (molotov 18 health each 0.44 s, AN-M14 76 each 0.38 s). It burns for 15 s, and its radius grows to a full radius (molotov 240 to 260 in 9 s, AN-M14 120 to 160 in 20 s). A watch of both fires to their end agrees with all of these, and the first hit agrees at two eye heights. Distance and cover are those of `w48.blast_damage`, as the game uses one function for both (static read of `CAOEGrenade::DoAreaDamage`), with a penetration radius of 0. At most 4 fires per throw slot. A teammate takes the factor of `friendly_fire.damage_factor`."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_blast_cover.py::test_a_fire_burns_as_long_and_grows_as_far_as_measured
+    parity_case: fire_area
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.fire, level2: stage.features.explosives.fire}
+    owner: "#4241"
+  - id: w52.burning_players
+    rule: "A server plugin lets a player that a fire hurt go on burning, and spreads the flames to players near it."
+    source: not_modelled
+    value: "The rule is that of the plugin `gg2_burn`, not of the game. The simulator plays the game only, so no level plays it. The code stays behind `ExplosiveFeatures.player_burn`."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: []
+    owner: "#4036: later, with the server plugins"
+  - id: explosives.direct_hit
+    rule: "A thrown grenade that touches an enemy hurts them by its speed. It flies off an enemy slowly and off a teammate, whom it does not hurt, with 0.4 of its speed, its fuse running on. A molotov flies through players. A round of a grenade launcher that is not armed yet hurts an enemy by its speed too, and lies there as a dud."
+    source: engine
+    value: "Static read of `CBaseGrenade::VPhysicsUpdate` and `GetDamageForProjectileSpeed`. The health is the theater's `ImpactDamage` of the item at its speed: 0 at 0, 20 at 1000, 200 at 4000 units a second, straight between. Measured: 12 at 598 and 20 at 996 with an m18, and as much with an m67. The grenade is mirrored at the body and keeps the item's `Elasticity` (0.4 where the theater sets none) off a teammate, and 0.3 x 0.5 of that off an enemy. Measured with an m67 and an m18 in 12 throws at each: 0.34 to 0.43 and 0.04 to 0.10. The game mirrors it at the face of the part of the body that it meets. The simulator has no such faces and takes the body as round and hit at any place of it, which throws a grenade evenly in every direction; the 12 different contacts of the check went forward, back and to both sides. It then flies until a wall or a floor (`directhit.fly_on`), slides as on concrete, and goes off where its fuse ends. A molotov touched nobody in 9 throws. A dud of the M79 took 139 to 140 from an enemy at 300 units and nothing from a teammate (`launcher_table.json`, `impact_damage_by_speed`). An armed round of a launcher goes off on the first player on its way, a teammate too (in the game armed rounds hurt both); the way there is the arc of the gravity of the round, without its wobble, and the touch adds no damage of its own to the blast (`tests/sim/test_launcher_flight.py`). The path to where the grenade lands is an arc from the eyes of the thrower to that place, so a contact after a bounce is not played. The scripted grenade commands have no arc and hit nobody. A grenade does not touch a teammate whose hull overlaps the thrower's, as with rounds. This was not measured, it is a choice: otherwise a squad that waits on one point would drop its grenades at its own feet. Open: level 0 does not play the rule, and the owner has not decided whether it may stay so. Its grenade stage throws at a point and counts what the blast does there, with no body that stops the grenade. A body at the target would throw the grenade off by some units and add about 20 health."
+    implemented_at: [mapgen.sim.directhit.contact]
+    engine_check: tests/sim/test_directhit.py::test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_beside_them
+    parity_case: direct_hit
+    used_by: [level1, level2]
+    owner: "#4505"
+  - id: explosives.fire_out
+    rule: "Water puts out a burning player, and a molotov or an incendiary grenade does nothing in it."
+    source: engine
+    value: "Static read of `CINSPlayer::FlameThink`, `CAOEGrenade::DoAreaDamage` and the `DetonateUnderwater` key: a burning player with 1 unit of water or more over the feet is put out. The key is 0 only for the molotov and the anm14, so in water they are removed with no effect. Players burn only with the switch for a server plugin (`ExplosiveFeatures.player_burn`), so without it only the second half plays. The fire on the ground beside the water still hurts a player who stands in it. No grenade puts out the fire of another. A sprinkler does (`explosives.sprinkler`). On dry ground a fire takes the same health at levels 1 and 2 from an enemy in the same posture. A crouched one loses more than a standing one, because its eye is nearer to the fire: level 2's scripted defender crouches when it sees an enemy, level 1's opponent stands."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_the_fire_lights_no_one_in_it
+    parity_case: fire_in_water
+    used_by: [level1, level2]
+    owner: "#4505"
+  - id: explosives.sprinkler
+    rule: "A sprinkler on the ceiling that takes damage runs for a time and puts out the fires under it."
+    source: engine
+    value: "Static read of `CINSSprinkler`: any damage starts it, and it runs for 30 s. The second hit that is not fire breaks it. While it runs it looks once a second, first after 1 s, for a molotov or incendiary fire within 112 units to each side (a square) and down to the floor. It puts that fire out 2 s later (4 s for a grenade that can be cooked). Two of the 13 checkpoint maps have them: embassy 41, ministry 42. Most hang 160 to 190 units over the floor, and the first hit of a fire grenade reaches 240 units. So a fire right under one starts it and is out after about 3 s of its 15. The points are read from a file beside the map export (`python -m mapgen.sim.sprinklers`); without the file a run warns and has none. Simplified: a blast or fire reaches a sprinkler on its own storey by distance alone, also around a wall. Not played: a bullet that hits one. The library also has a map trigger that puts out fires. No checkpoint map has one."
+    implemented_at: [mapgen.sim.sprinklers.looks_at]
+    engine_check: tests/sim/test_sprinklers.py::test_a_fire_under_a_sprinkler_goes_out_three_seconds_after_it_starts
+    parity_case: sprinkler
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.fire, level2: stage.features.explosives.fire}
+    owner: "#4505"
+  - id: w53.grenade_reaction
+    rule: "A target runs straight away from a grenade that has lain for the reaction time."
+    source: human_trace
+    value: "1.02 s: the median of the people within 700 units who moved off, in 752 recorded rounds. People who never moved off are not in it. A trace has no map, so it does not know if a person saw the grenade. Level 0 grenade stage only."
+    implemented_at: [mapgen.sim.grenadeenv.throw]
+    engine_check: tests/sim/test_grenade_reaction.py::test_a_target_leaves_a_grenade_after_the_reaction_time_of_people
+    parity_case: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w54.launcher_flight
+    rule: "A launcher round leaves the eye toward the aim point with an aim error. A rocket accelerates along its nose with no gravity, and its nose wobbles. A grenade round falls."
+    source: engine
+    value: "13 measured rows for flight and timing. The wobble is a static read of `CBaseRocketMissile::AccelerateThink`: at the launch and then every `rocketwobblefrequency` seconds the nose turns by an even draw of up to `rocketwobble` degrees each way in yaw and in pitch, and the turns add up. Its first turn gives the measured first motion of the RPG-7 (0.5 degrees on each axis), so the launchers have no other spread. The turn later in the flight is not checked against the game. A wall, a pane, a fence and the floor of the hull field stop the round (static read of the trace mask). The last stage of level 1 and the rounds with a weapon cache play rockets: a learned level 0 aims them with its own view, and the opponents fire them with an aim error."
+    implemented_at: [mapgen.sim.launcher_flight.fly, mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_launcher_flight.py::test_a_rocket_leaves_as_wide_as_measured
+    parity_case: launcher_flight
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
+    owner: "#3962, #50"
+  - id: w55.launcher_level0
+    rule: "In level 0 a launcher is a one-round gun with a cycle of its reload or 1 s and spread from the table. A shot is scored by the hit test."
+    source: placeholder
+    value: "launcher table. The spread of a rocket is the disc with the root mean square of its first wobble turn, which is the measured one. Level 0 leaves out the later turns, which start after about 500 units. The spread of the grenade launchers is 0, as measured from the hip. In `trainer/config.yaml` a launcher (M203 HE or RPG-7) is played in 0.25 of the aim and move-and-shoot episodes, by an owner decision (#50)."
+    implemented_at: [mapgen.sim.level0guns.launcher_gun, mapgen.sim.launcher_flight.fly]
+    engine_check: tests/sim/test_level0_launcher.py::test_a_rocket_leaves_as_wide_as_measured
+    parity_case: none
+    used_by: [level0]
+    switch: {level0: launcher_mix}
+    owner: "#3962"
+  - id: w55.launcher_order
+    rule: "A player takes the launcher out, waits until it is up, aims it, fires, and reloads it or puts it away."
+    source: placeholder
+    value: "Under level 1 a learned level 0 does it, with the measured times of the launcher table (`mapgen.sim.level0launcher`). The network aims and presses fire, and the round leaves along its view. Not so for the scripted bots, the opponents and level 2's own bots: the explosives code fires their round at the middle of a nav area with an aim error, at once and out of any hand. So level 2 does not play this rule, which is a gap (#3962). Two more parts are simpler than the game: the network's own choice to switch is not read under level 1, because the order says it, and level 1 does not see that a launcher is on its way out."
+    implemented_at: [mapgen.sim.level0launcher.step, mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: stage.features.explosives.launcher}
+    owner: "#3962"
+  - id: w55.launcher_rounds
+    rule: "Each launcher fires its own round: with the speed, the arming, the damage and the radius that the theater gives it."
+    source: placeholder
+    value: "Levels 1 and 2 play every launcher of the theater, those of their own and those under a gun (`launcher_flight.kit_launchers`). A round blows up, or leaves a cloud or a burning area where it stops, by its values (`launcher_flight.acts_as`): the napalm of the M79 hurts within 550 units, then burns 15 s with 17 damage every 0.44 s, and deafens, because the theater does not turn that off for it. Each round flies, arms, wobbles, hurts, breaks, raises dust and is heard with the values of its own row of the launcher table, and the bot handles it in its own times. The table is made from the theater of the server with the other item tables (`mapgen.sim.items`); what the theater lacks (flight, hand times, the level of the shot) comes from `launcher_measurements.json`. A launcher without a measured value, with several rounds in a clip or with a fuse is an error that names it. A player holds the loaded round and the given clips up to the `carry` of the ammunition, so 6 for the M79 (static read of `CPlayerWeaponPurchase::GiveWeapon`: the clip count and the ammunition of the vest; `CINSWeaponMagazines::AddMags` stops at the carry), and reloads after each shot, also when the launcher was away in between. A launcher under a gun (M203, GP-25, rifle grenade) comes with its upgrade, takes rounds from the vest as a primary weapon does, comes out only with its own gun in the hands and without a holster of that gun. A kit holds at most one launcher of its own and one under a gun; more are an error, and the shop and the draw do not offer them. A player with both cannot choose between them: it uses up the rounds of the first one before those of the one under its gun."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: launcher_round
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
+    owner: "#3962"
+  - id: w56.cache_by_explosive
+    rule: "The explosives and fires of the attackers take health from the active cache, which is destroyed when it has none left."
+    source: measured
+    value: "200 health for each new cache (`ins_cache_health`). A blast takes its damage times one minus distance over radius, with the distance to the middle of the cache's box, 17.3 units above its origin: six losses to an m67 and an RPG-7, logged with the place of the explosion, fit without a remainder (run `ar`, build-01MAF7NHMBREZ19J32R76N2BEY). A fire counts to a point 24.7 units on the near side, and the first hit of a fire grenade takes nothing. This is a fit to the four fire losses. A static read of the server library (`DoAreaDamage`, `RadiusDamage`, `CObjWeaponCache::OnTakeDamage`) finds the same formula for blasts and for fire, but no source for the 24.7 units or for the first hit that takes nothing: the formula alone gives a molotov about 135 damage at 200 units, and the game was measured to take 185.4, so the measured fit stays. The M203, GP-25 and rifle grenade rounds are not playable yet. Cover counts as for a player. Bullets and the defenders do nothing to it, and no damage counts in a counterattack. That is the game's own rule (static read, not measured): `CObjWeaponCache::OnTakeDamage` takes no damage from a player whose team the cache's control point is locked for, and `CINSRules_Checkpoint::Advance`, which unlocks the next point, runs when the counterattack is over. Our servers' plugin `gg2_cache_protect` sets the damage to 0 in a counterattack as well."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_explosive_use.py::test_a_blast_is_measured_to_the_middle_of_the_cache
+    parity_case: cache_health
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.frag, level2: stage.features.explosives.frag}
+    owner: "#4025"
+  - id: w56.cache_blast
+    rule: "A weapon cache that is destroyed goes off: 1000 damage that falls to 0 over 256 units, by whoever destroyed it."
+    source: engine
+    value: "Static read of `CObjWeaponCache::Killed`: the game's radius damage from the origin of the cache, with no penetration of walls and the destroyer as the attacker. The numbers are the defaults of `ins_cache_explosion_damage` and `ins_cache_explosion_radius`, and the owner's server sets neither. It follows the rules of every other blast: walls and bodies, the factor for teammates, suppression, deafness and the charges of c4 that lie there. It goes off one tick (0.1 s) after the cache is gone, and it takes nothing from another cache. The blast that ends the round is not played. It was not watched in a running game."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_explosive_use.py::test_a_cache_that_is_destroyed_goes_off_with_1000_damage_over_256_units
+    parity_case: cache_blast
+    used_by: [level1, level2]
+    owner: "#4025"
