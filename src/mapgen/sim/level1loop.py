@@ -40,7 +40,7 @@ from mapgen.sim import (
 from mapgen.sim import level1env as env_
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import _EYE_KEYS, DeviceState, _every_eye, as_held, device_tree
-from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, StepInfo
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env, StepInfo
 
 
 class Clock(NamedTuple):
@@ -79,6 +79,7 @@ class Tables(NamedTuple):
     miss_dark: Any
     blast: Any  # `level1blast.Tables` of a play that follows the blasts
     above: Any = None  # what `Above.rule` reads
+    report: Any = None  # the learning side of a play that takes it as an input (`play_whole`)
 
 
 class Carry(NamedTuple):
@@ -416,7 +417,7 @@ class _Loop:
 
     # -- after the ticks --
     def end(  # noqa: PLR0917 - what a step leaves
-        self, t: Tables, start: Carry, c: Carry, died: Any, orders: dict[int, Any], report: int
+        self, t: Tables, start: Carry, c: Carry, died: Any, orders: dict[int, Any], report: int | None
     ) -> tuple[Carry, StepInfo]:
         """`Level1Env.end_step`: the state after the record, and the `StepInfo` of the team `report`."""
         env, config = self.env, self.env.config
@@ -462,7 +463,7 @@ class _Loop:
         mates = jax.vmap(env.batch.teammate_sight, in_axes=(0, None))(core, tick)
         c = c._replace(owns=owns, memory=memory, deaths=c.deaths + died)
         c = c._replace(memory=self._record(t, c, mates), before=core["respawns"], decisions=c.decisions + 1)
-        return c, self._info(start, c, died, mates, report)
+        return c, self._info(t, start, c, died, mates, report)
 
     def _record(self, t: Tables, c: Carry, mates: Any) -> dict[str, Any]:
         """`Level1Env._record`."""
@@ -530,9 +531,19 @@ class _Loop:
             feed_deaths=self._feed_deaths(c._replace(memory=memory)),
         )
 
-    def _info(self, start: Carry, c: Carry, died: Any, mates: Any, report: int) -> StepInfo:
-        mine = np.asarray(self.env.batch.team) == report
-        players, foes = np.flatnonzero(mine), np.flatnonzero(~mine)
+    def _sides(self, t: Tables, report: int | None) -> tuple[Any, Any]:
+        """The agents of the learning side and those of the other one."""
+        first = np.asarray(self.env.batch.team) == (LEARNER_TEAM if report is None else report)
+        players, foes = np.flatnonzero(first), np.flatnonzero(~first)
+        if report is not None:
+            return players, foes
+        mine = t.report == LEARNER_TEAM
+        return jnp.where(mine, players, foes), jnp.where(mine, foes, players)
+
+    def _info(  # noqa: PLR0917 - what a step leaves
+        self, t: Tables, start: Carry, c: Carry, died: Any, mates: Any, report: int | None
+    ) -> StepInfo:
+        players, foes = self._sides(t, report)
         health, core = start.core["health"][:, players], c.core
         drop = jnp.maximum(health - core["health"][:, players], 0.0)
         living, gone = core["alive"], died[:, players]
@@ -562,7 +573,7 @@ class _Loop:
         return frame
 
     def program(
-        self, report: int, decisions: int, keep: Keep, rule: Callable[..., Any] | None, above: Any = None
+        self, report: int | None, decisions: int, keep: Keep, rule: Callable[..., Any] | None, above: Any = None
     ) -> Callable[..., Any]:
         """The loop over (tables, round keys, the inputs of the policies and of `rule`, `Carry`): the last `Carry` and
         what `rule` makes of the play. Without a `rule` nothing is kept of the decisions, and the inputs of `rule` are
@@ -576,13 +587,15 @@ class _Loop:
                 core, owns, memory = above(t.above, c.core, c.owns, c.memory, c.tick)
                 c = c._replace(core=core, owns=owns, memory=memory)
             start = c
-            seen, actions, orders, states, row = {}, {}, {}, {}, {}
+            seen, actions, orders, states, rows = {}, {}, {}, {}, {}
             for team in self._order(report):
                 obs, memory, slots = self.observe(t, c, team)
                 c = c._replace(memory=memory)
                 seen[team] = slots, obs.enemy_known
-                actions[team], states[team], kept = self.decides[team](inputs[team], c.policies[team], obs, c.decisions)
-                row = kept if team == report else row
+                actions[team], states[team], rows[team] = self.decides[team](
+                    inputs[team], c.policies[team], obs, c.decisions
+                )
+            row = _of_side(rows, report, t.report)
             for team in sorted(self.fixed, key=lambda team: team != LEARNER_TEAM):
                 c, orders[team] = self.act(t, c, team, actions[team], seen[team])
             c = self._watch_blasts(t, c._replace(policies=states, memory={**c.memory, **zero}))
@@ -625,9 +638,19 @@ class _Loop:
 
         return loop
 
-    def _order(self, report: int) -> list[int]:
-        """The learning side sees first, as in `level1trainer.play_recorded`."""
-        return sorted(self.fixed, key=lambda team: team != report)
+    def _order(self, report: int | None) -> list[int]:
+        """The learning side sees first. Where it is an input the learners' team does: what one side sees changes
+        nothing that the other one sees."""
+        first = LEARNER_TEAM if report is None else report
+        return sorted(self.fixed, key=lambda team: team != first)
+
+
+def _of_side(values: Mapping[int, Any], report: int | None, given: Any) -> Any:
+    """The entry of the learning side: that of `report`, or with None that of the team in `given`, an input."""
+    if report is not None:
+        return values.get(report, {})
+    ours, theirs = values[LEARNER_TEAM], values[OPPONENT_TEAM]
+    return jax.tree.map(lambda a, b: jnp.where(given == LEARNER_TEAM, a, b), ours, theirs)
 
 
 def _taken(start: Carry, c: Carry, died: Any) -> Any:
@@ -686,15 +709,17 @@ def play_whole(
     keep: Keep | None = None,
     finish: Finish | None = None,
     blasts: int = LEARNER_TEAM,
+    either: bool = False,
 ) -> Any:
     """Play `env` to its end in one call. `policies` holds the compiled policy of each team; the orders of the play
     are given before it (`Level1Env.set_order`). `report` is the learning side, and `blasts` the team whose blasts are
-    followed (`Keep.blasts`). Gives what `finish` makes of the play,
-    without one the `Played`. The state at the end is in `env`, without the number of the tick (`Played.tick`)."""
+    followed (`Keep.blasts`). With `either` the learning side is an input, so both seatings of a game share a program;
+    the two teams need equal numbers of bots and policies that keep the same rows. Gives what `finish` makes of the
+    play, without one the `Played`. The state at the end is in `env`, without the number of the tick (`Played.tick`)."""
     if env._outer is not None:
         raise env_.Level1EnvError("the level above plays its rounds itself")
     keep, finish = keep or Keep(), finish or Finish(_all_of, None)
-    return _prepared(env, policies, report, keep, finish, blasts=blasts)()[1]
+    return _prepared(env, policies, report, keep, finish, blasts=blasts, either=either)()[1]
 
 
 def prepare_led(env: Level1Env, policies: Mapping[int, Any], above: Above, count: int) -> Callable[[], Any]:
@@ -716,6 +741,7 @@ def _prepared(  # noqa: PLR0917 - what a play is made of
     count: int | None = None,
     *,
     blasts: int = LEARNER_TEAM,
+    either: bool = False,
 ) -> Callable[[], tuple[Any, Any]]:
     """A play, ready to run: the last tick, and what `finish` makes of the play."""
     batch, config = env.batch, env.config
@@ -753,6 +779,7 @@ def _prepared(  # noqa: PLR0917 - what a play is made of
         None if env._miss_dark is None else jnp.asarray(env._miss_dark),
         level1blast.tables_of(env, blasts) if keep.blasts else None,
         None if above is None else above.inputs,
+        jnp.asarray(report, jnp.int32) if either else None,
     )
     first = Carry(
         jnp.asarray(batch.tick, jnp.int32),
@@ -773,9 +800,10 @@ def _prepared(  # noqa: PLR0917 - what a play is made of
     bound = decisions if finish is not None else None
     rule, leads = None if finish is None else finish.rule, None if above is None else above.rule
     decides = {team: decide for team, (decide, _, _) in parts.items()}
-    key = ("level1", tuple(fixed.items()), tuple(decides.items()), report, bound, keep, rule, leads)
+    side = None if either else report
+    key = ("level1", tuple(fixed.items()), tuple(decides.items()), side, bound, keep, rule, leads)
     loop = batch._kept_fn(
-        key, lambda: _Loop(env, fixed, decides, keep.blasts).program(report, decisions, keep, rule, leads)
+        key, lambda: _Loop(env, fixed, decides, keep.blasts).program(side, decisions, keep, rule, leads)
     )
     inputs = {team: jax.tree.map(jnp.asarray, given) for team, (_, given, _) in parts.items()}
     given = jnp.asarray(decisions, jnp.int32) if finish is None else finish.inputs

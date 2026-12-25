@@ -378,6 +378,7 @@
   "tests/sim/test_level1_pickup_head.py": 84.82,
   "tests/sim/test_level1_pickup_report.py": 88.67,
   "tests/sim/test_level1_play_pool.py": 404.0,
+  "tests/sim/test_level1_programs.py": 350.0,
   "tests/sim/test_level1_stages.py": 5.93,
   "tests/sim/test_level1_supply.py": 46.81,
   "tests/sim/test_level1_time_price.py": 197.9,

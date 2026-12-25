@@ -67,10 +67,19 @@ def test_a_death_after_the_goal_is_done_pays_no_charge() -> None:
     assert _charge([False, False], undone=False) == 0.0
 
 
-def _dying(env: Level1Env, policies: Any, seat: int, *, keep: Keep, finish: Finish, blasts: int = LEARNER_TEAM) -> Any:
+def _dying(
+    env: Level1Env,
+    policies: Any,
+    seat: int,
+    *,
+    keep: Keep,
+    finish: Finish,
+    blasts: int = LEARNER_TEAM,
+    either: bool = False,
+) -> Any:
     """`play_whole`, but what the trainer makes of the play is made of one in which every learner dies in the decision
     `DEATH` and never comes back, however the fight went."""
-    played = play_whole(env, policies, seat, keep=keep, blasts=blasts)
+    played = play_whole(env, policies, seat, keep=keep, blasts=blasts, either=either)
     at = np.arange(played.played.shape[0])[:, None, None]
     shape = played.info.died.shape
     info = played.info._replace(

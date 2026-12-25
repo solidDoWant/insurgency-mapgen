@@ -79,7 +79,7 @@ from mapgen.sim.level1learn import Batch, Rewards, Rollout, learning
 from mapgen.sim.level1learned import critic_input, network_input
 from mapgen.sim.level1loop import play_whole
 from mapgen.sim.level1players import Network
-from mapgen.sim.level1policy import ScriptedLevel1Policy
+from mapgen.sim.level1policy import IdleLevel1Policy, Level1Policy, ScriptedLevel1Policy, Seat
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.rehearsal import stopped_rising
@@ -195,6 +195,48 @@ class Level1TrainConfig:
             raise Level1InputError("unguarded_share must be in [0, 1]")
 
 
+# Who can sit in a seat of a game, by their places in its `Seat`.
+_LEARNER, _LEARNED, _SCRIPTED, _IDLE = range(4)
+
+
+def _seated(
+    env: Level1Env, tasks: tuple[Task, Task], learner: PolicyFactory, other: PolicyFactory, swapped: bool
+) -> tuple[tuple[Level1Policy, Level1Policy], bool]:
+    """The policies of the two teams, and whether each is a seat in a program that holds everybody who can sit there:
+    the learner, a frozen network, the scripted benchmark and, in a stage with a cache, nobody. So neither the seating
+    nor the opponent compiles anything. Where a policy is none of these, or the teams differ in size, they are just the
+    two that play."""
+    if swapped:
+        plays = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
+    else:
+        plays = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
+    if len(env._team_players(LEARNER_TEAM)) != len(env._team_players(OPPONENT_TEAM)):
+        return plays, False
+    learns = plays[int(swapped)]
+    if not isinstance(learns, Network) or learns.key is None:
+        return plays, False
+    seats: list[Level1Policy] = []
+    for at, task in enumerate(tasks):
+        mine = learns if (at == 1) == swapped else learner(env, task)
+        assert isinstance(mine, Network)
+        rival = plays[at] if (at == 1) != swapped and task.guarded else other(env, task)
+        if isinstance(rival, Network) and rival.key is None and rival.net == mine.net:
+            frozen, which = rival, _LEARNED
+        elif type(rival) is ScriptedLevel1Policy:
+            frozen, which = Network(mine.opening, mine.net, mine.params), _SCRIPTED
+        else:
+            return plays, False
+        people: tuple[Any, ...] = (mine, frozen, scripted_benchmark(env, task))
+        if is_cache_stage(env.config) and env.config.heads:
+            people = (*people, IdleLevel1Policy(env))
+        if (at == 1) == swapped:
+            which = _LEARNER
+        elif not task.guarded:
+            which = _IDLE
+        seats.append(Seat(people, which))
+    return (seats[0], seats[1]), True
+
+
 def play_recorded(  # noqa: PLR0917
     sim_map: SimMap,
     config: Level1Config,
@@ -226,12 +268,10 @@ def play_recorded(  # noqa: PLR0917
         raise Level1TrainError(f"these hooks have no trace_key, so every play would compile again: {unkeyed}")
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
-    if swapped:
-        first, second = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
-    else:
-        first, second = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
-    keep, finish = learning(env, tasks, seat, rewards, gamma=gamma, gae_lambda=gae_lambda)
-    rollout: Rollout = play_whole(env, {LEARNER_TEAM: first, OPPONENT_TEAM: second}, seat, keep=keep, finish=finish)
+    (first, second), either = _seated(env, tasks, learner, other, swapped)
+    keep, finish = learning(env, tasks, seat, rewards, gamma=gamma, gae_lambda=gae_lambda, either=either)
+    policies = {LEARNER_TEAM: first, OPPONENT_TEAM: second}
+    rollout: Rollout = play_whole(env, policies, seat, keep=keep, finish=finish, either=either)
     return rollout
 
 
