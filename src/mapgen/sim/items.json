@@ -2,6 +2,7 @@
   "measurements_sha256": "faca1bf51fb7a44c38a8e137b5e2004e7fab84752706fb9725ff0f8acaa4ef74",
   "parts": {
     "kit_values.json": "3e32bed098efd4d60ec39737e83536ce91c1de3e332ac1d81ed6553ac9de02f3",
+    "launcher_table.json": "4b2bba303d3ca887da59cbe185f3210029d9218617fcf94d92fc2e73146cfc5d",
     "live_classes.json": "9de9d4e574e5b46771474c8607321a0856479fd465f40f348dc25eb1c89f649d",
     "theater_handling.json": "f54412ce8c01931534c8eca7254ed40e63acccdae33267bb978b81fda2ef763c",
     "theater_items.json": "4089518f8dc061fd5e60b4a1980355bc57c9cb0da33fa0ed7135b64416a5c5e6",

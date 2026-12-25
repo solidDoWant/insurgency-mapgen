@@ -486,6 +486,7 @@ def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
         batch.step()
     speeds = np.asarray(batch.hook_state[1]["launch_speed"])[:, 0]
     # The LAW fires the AT4's rocket (theater: ``rocket_at4``), not the RPG-7's.
-    tops = [2600, 3500, 3500]
-    assert [load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in KIT_LAUNCHERS[:2]] == tops[:2]
+    top = {"weapon_rpg7": 2600, "weapon_at4": 3500, "weapon_law": 3500}
+    tops = [top[name] for name in KIT_LAUNCHERS]
+    assert [load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in KIT_LAUNCHERS] == tops
     np.testing.assert_allclose(speeds, tops, rtol=1e-3)

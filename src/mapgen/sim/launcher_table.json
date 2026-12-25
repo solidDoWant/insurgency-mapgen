@@ -120,6 +120,13 @@
         },
         "used_up": true
       },
+      "sound": {
+        "shot": "weapon_at4.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        }
+      },
       "timing": {
         "reload_time": {
           "note": "single use: the launcher is not reloaded",
@@ -149,7 +156,7 @@
       },
       "weapon": "weapon_at4"
     },
-    "weapon_m203_he+underbarrel_gp25_he": {
+    "weapon_gp25_he+underbarrel_gp25_he": {
       "arming": {
         "arm_after_launch": {
           "note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
@@ -228,7 +235,7 @@
         "slot": "primary",
         "upgrade": "underbarrel_gp25_he"
       },
-      "entity": "grenade_m203_he",
+      "entity": "grenade_gp25_he",
       "entity_class": "grenade_frag",
       "gaps": {
         "spread_angle": {
@@ -301,6 +308,13 @@
         },
         "used_up": false
       },
+      "sound": {
+        "shot": "weapon_gp30.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
+      },
       "timing": {
         "reload_time": {
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -319,7 +333,327 @@
           "value": 0.636
         }
       },
-      "weapon": "weapon_m203_he"
+      "weapon": "weapon_gp25_he"
+    },
+    "weapon_gp25_smoke+underbarrel_gp25_smoke": {
+      "arming": {
+        "arm_after_launch": {
+          "note": "0.09-0.11 s, 275-340 units",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.1
+        },
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+          "value": 0.06
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 180.0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_ak74",
+          "weapon_akm"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_gp25_smoke"
+      },
+      "entity": "grenade_gp25_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        }
+      },
+      "interim": {
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        }
+      },
+      "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_gp30.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 2.806
+        },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.788
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.636
+        }
+      },
+      "weapon": "weapon_gp25_smoke"
+    },
+    "weapon_law": {
+      "arming": {
+        "on_touch": {
+          "note": "a rocket explodes on any touch and has no arming delay",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": true
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/detonatedamage",
+          "value": 230
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/detonatedamageradius",
+          "value": 1000
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/detonatepenetrationradius",
+          "value": 200
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [],
+        "kind": "separate",
+        "slot": "explosive",
+        "upgrade": null
+      },
+      "entity": "rocket_at4",
+      "entity_class": "rocket",
+      "gaps": {
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        }
+      },
+      "interim": {
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        }
+      },
+      "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.34
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "gravity": {
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "impact_seen": {
+          "clear_seconds": 6.0,
+          "faint_seconds": 16.0,
+          "filmed": true,
+          "source": "operator measurement: a rocket filmed in the client from about 500 units; the 40 mm round and the rifle grenade use the same effect names in the theater but were not filmed"
+        },
+        "rocketacceleration": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketacceleration",
+          "value": 400
+        },
+        "rocketacceleration_per_second": {
+          "note": "RocketAcceleration is added once a game tick, not once a second: per second it is the theater value times 64 game ticks a second (computed, about 25,600 as the operator measured)",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 25600
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketstartspeed",
+          "value": 200
+        },
+        "rockettopspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rockettopspeed",
+          "value": 3500
+        },
+        "rocketwobble": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketwobble",
+          "value": 1
+        },
+        "rocketwobblefrequency": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketwobblefrequency",
+          "value": 0.25
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_law/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_law/ammo_clip/clip_default",
+          "value": 1
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/no_carry/carry",
+          "value": 0
+        },
+        "used_up": true
+      },
+      "sound": {
+        "shot": "weapon_bazooka.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        }
+      },
+      "timing": {
+        "reload_time": {
+          "note": "single use: the launcher is not reloaded",
+          "single_use": true,
+          "source": "the lengths of the sequences of its own view model (v_law): draw, holster and, right after it fired, the empty holster (41 frames at 31 a second)"
+        },
+        "switch_out_time": {
+          "excludes_draw": true,
+          "note": "the holster alone: the played weapon's own draw is added on top",
+          "source": "the lengths of the sequences of its own view model (v_law): draw, holster and, right after it fired, the empty holster (41 frames at 31 a second)",
+          "unit": "seconds",
+          "value": 1.0
+        },
+        "switch_out_time_after_fire": {
+          "excludes_draw": true,
+          "note": "the holster right after the launcher fired",
+          "source": "the lengths of the sequences of its own view model (v_law): draw, holster and, right after it fired, the empty holster (41 frames at 31 a second)",
+          "unit": "seconds",
+          "value": 1.2903
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the holster, 1.0 s, and then the played weapon's draw",
+          "source": "the lengths of the sequences of its own view model (v_law): draw, holster and, right after it fired, the empty holster (41 frames at 31 a second)",
+          "unit": "seconds",
+          "value": 1.0468
+        }
+      },
+      "weapon": "weapon_law"
     },
     "weapon_m203_he+underbarrel_m203_he": {
       "arming": {
@@ -475,6 +809,13 @@
           "value": 5
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -646,6 +987,13 @@
           "value": 5
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -852,6 +1200,13 @@
         },
         "used_up": false
       },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
+      },
       "timing": {
         "reload_time": {
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -872,163 +1227,6 @@
       },
       "weapon": "weapon_m203_incid"
     },
-    "weapon_m203_smoke+underbarrel_gp25_smoke": {
-      "arming": {
-        "arm_after_launch": {
-          "note": "0.09-0.11 s, 275-340 units",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": 0.1
-        },
-        "delay": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/armdelay",
-          "value": 0
-        },
-        "distance": {
-          "from": [
-            "arming/delay",
-            "projectile/rocketstartspeed"
-          ],
-          "value": 0
-        },
-        "dud_damage": {
-          "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": 0
-        },
-        "dud_explodes": {
-          "note": "no detonation event, no blast sound",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": false
-        },
-        "dud_seen_seconds": {
-          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": 2.0
-        }
-      },
-      "blast": {
-        "impact_damage_by_speed": {
-          "0": {
-            "file": "theater_tug_39_base_explosives.theater",
-            "key": "theater/explosives/basegrenade/impactdamage/0",
-            "value": 0
-          },
-          "1000": {
-            "file": "theater_tug_39_base_explosives.theater",
-            "key": "theater/explosives/basegrenade/impactdamage/1000",
-            "value": 20
-          },
-          "4000": {
-            "file": "theater_tug_39_base_explosives.theater",
-            "key": "theater/explosives/basegrenade/impactdamage/4000",
-            "value": 200
-          }
-        }
-      },
-      "carry": {
-        "allowed_on": [],
-        "hosts": [
-          "weapon_ak74",
-          "weapon_akm"
-        ],
-        "kind": "underbarrel",
-        "slot": "primary",
-        "upgrade": "underbarrel_gp25_smoke"
-      },
-      "entity": "grenade_m203_smoke",
-      "entity_class": "grenade_smoke",
-      "gaps": {
-        "spread_angle": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        }
-      },
-      "interim": {
-        "spread_angle": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
-          "unit": "degrees",
-          "value": 0.0
-        }
-      },
-      "projectile": {
-        "appear_delay": {
-          "note": "seconds from the trigger until the round exists",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": 0.0
-        },
-        "drag": {
-          "note": "units per second squared along the flight",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": 92
-        },
-        "fusetime": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/fusetime",
-          "value": 0
-        },
-        "gravity": {
-          "note": "units per second squared",
-          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
-          "value": 675
-        },
-        "impact_seen": {
-          "clear_seconds": 8.0,
-          "faint_seconds": 16.0,
-          "filmed": false,
-          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
-        },
-        "impactdetonation": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
-          "value": 1
-        },
-        "rocketstartspeed": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
-          "value": 3000
-        }
-      },
-      "rounds": {
-        "clip_rounds": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
-          "value": 1
-        },
-        "clips_at_spawn": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
-          "value": 0
-        },
-        "clips_carried": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m203_smoke/carry",
-          "value": 5
-        },
-        "used_up": false
-      },
-      "timing": {
-        "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "unit": "seconds",
-          "value": 2.806
-        },
-        "switch_out_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "unit": "seconds",
-          "value": 0.788
-        },
-        "switch_time": {
-          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "unit": "seconds",
-          "value": 0.636
-        }
-      },
-      "weapon": "weapon_m203_smoke"
-    },
     "weapon_m203_smoke+underbarrel_m203_smoke": {
       "arming": {
         "arm_after_launch": {
@@ -1037,16 +1235,16 @@
           "value": 0.1
         },
         "delay": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/armdelay",
-          "value": 0
+          "value": 0.06
         },
         "distance": {
           "from": [
             "arming/delay",
             "projectile/rocketstartspeed"
           ],
-          "value": 0
+          "value": 180.0
         },
         "dud_damage": {
           "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
@@ -1125,7 +1323,7 @@
           "value": 92
         },
         "fusetime": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/fusetime",
           "value": 0
         },
@@ -1141,12 +1339,12 @@
           "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
           "value": 1
         },
         "rocketstartspeed": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
           "value": 3000
         }
@@ -1168,6 +1366,13 @@
           "value": 5
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -1197,16 +1402,16 @@
           "value": 0.1
         },
         "delay": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/armdelay",
-          "value": 0
+          "value": 0.06
         },
         "distance": {
           "from": [
             "arming/delay",
             "projectile/rocketstartspeed"
           ],
-          "value": 0
+          "value": 180.0
         },
         "dud_damage": {
           "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
@@ -1281,7 +1486,7 @@
           "value": 92
         },
         "fusetime": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/fusetime",
           "value": 0
         },
@@ -1297,12 +1502,12 @@
           "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
           "value": 1
         },
         "rocketstartspeed": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
           "value": 3000
         }
@@ -1324,6 +1529,13 @@
           "value": 5
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -1478,12 +1690,12 @@
       },
       "rounds": {
         "clip_rounds": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_custom_weapon.theater",
           "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
           "value": 1
         },
         "clips_at_spawn": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_custom_weapon.theater",
           "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
           "value": 6
         },
@@ -1493,11 +1705,18 @@
           "value": 5
         },
         "clips_max": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_custom_weapon.theater",
           "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
           "value": 9
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -1521,7 +1740,7 @@
       },
       "weapon": "weapon_m79"
     },
-    "weapon_m79+magazine_m79_napalm": {
+    "weapon_m79_napalm": {
       "arming": {
         "arm_after_launch": {
           "note": "arms at once",
@@ -1621,13 +1840,11 @@
         }
       },
       "carry": {
-        "allowed_on": [
-          "weapon_m79"
-        ],
+        "allowed_on": [],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrade": "magazine_m79_napalm"
+        "upgrade": null
       },
       "entity": "grenade_m79_napalm",
       "entity_class": "grenade_aoe",
@@ -1686,26 +1903,33 @@
       },
       "rounds": {
         "clip_rounds": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_m79_napalm/ammo_clip/clip_max_rounds",
           "value": 1
         },
         "clips_at_spawn": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_m79_napalm/ammo_clip/clip_default",
           "value": 6
         },
         "clips_carried": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapon_upgrades/magazine_m79_napalm/maxcarry_override",
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m79_napalm/carry",
           "value": 2
         },
         "clips_max": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_m79_napalm/ammo_clip/clip_max",
           "value": 9
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -1727,9 +1951,9 @@
           "value": 1.0
         }
       },
-      "weapon": "weapon_m79"
+      "weapon": "weapon_m79_napalm"
     },
-    "weapon_m79+magazine_m79_smoke": {
+    "weapon_m79_smoke": {
       "arming": {
         "arm_after_launch": {
           "note": "0.09-0.11 s, 275-340 units",
@@ -1737,16 +1961,16 @@
           "value": 0.1
         },
         "delay": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79_smoke/armdelay",
-          "value": 0
+          "value": 0.06
         },
         "distance": {
           "from": [
             "arming/delay",
             "projectile/rocketstartspeed"
           ],
-          "value": 0
+          "value": 180.0
         },
         "dud_damage": {
           "note": "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
@@ -1784,13 +2008,11 @@
         }
       },
       "carry": {
-        "allowed_on": [
-          "weapon_m79"
-        ],
+        "allowed_on": [],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrade": "magazine_m79_smoke"
+        "upgrade": null
       },
       "entity": "grenade_m79_smoke",
       "entity_class": "grenade_smoke",
@@ -1821,7 +2043,7 @@
           "value": 92
         },
         "fusetime": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79_smoke/fusetime",
           "value": 0
         },
@@ -1837,38 +2059,45 @@
           "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79_smoke/impactdetonation",
           "value": 1
         },
         "rocketstartspeed": {
-          "file": "theater_tug_nvg_default.theater",
+          "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79_smoke/rocketstartspeed",
           "value": 3000
         }
       },
       "rounds": {
         "clip_rounds": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_m79_smoke/ammo_clip/clip_max_rounds",
           "value": 1
         },
         "clips_at_spawn": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_m79_smoke/ammo_clip/clip_default",
           "value": 6
         },
         "clips_carried": {
           "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m79/carry",
+          "key": "theater/ammo/grenade_m79_smoke/carry",
           "value": 5
         },
         "clips_max": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
-          "value": 9
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/weapons/weapon_m79_smoke/ammo_clip/clip_max",
+          "value": 8
         },
         "used_up": false
+      },
+      "sound": {
+        "shot": "weapon_m203.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
       },
       "timing": {
         "reload_time": {
@@ -1890,7 +2119,7 @@
           "value": 1.0
         }
       },
-      "weapon": "weapon_m79"
+      "weapon": "weapon_m79_smoke"
     },
     "weapon_rifle_grenade+underbarrel_rifle_grenade": {
       "arming": {
@@ -2043,6 +2272,13 @@
         },
         "used_up": false
       },
+      "sound": {
+        "shot": "weapon_enfieldgl.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 90.0
+        }
+      },
       "timing": {
         "reload_time": {
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -2183,6 +2419,13 @@
         },
         "used_up": true
       },
+      "sound": {
+        "shot": "weapon_rpg7.single",
+        "shot_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        }
+      },
       "timing": {
         "reload_time": {
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -2207,9 +2450,9 @@
     }
   },
   "method": "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read from the merged server theater at the file and key beside it. The arming distance is ArmDelay times RocketStartSpeed. A fact with a source is the operator's static read of the server library. An interim fact is a static read that a live run on the operator issue must still confirm. A gap is not known yet and names its operator issue.",
-  "schema_version": 1,
+  "schema_version": 2,
   "theater": {
-    "entry": "theater_tug_nvg_default.theater",
-    "merged_sha256": "73bef4475a2356dd0188195f292f8767a469f3cbfcea5f8e38d304cf99027950"
+    "entry": "theater_tug_39_medicbomber_12p_default_checkpoint.theater",
+    "merged_sha256": "5833182cb7d03e3c2106a2ece2672134813f0e7f3e9b00f1b62488c7200ab6d8"
   }
 }

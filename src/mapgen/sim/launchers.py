@@ -24,12 +24,16 @@ a live run on that issue must still confirm. The table holds no sway or free aim
 them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
-``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time),
-``switch_out_time`` (seconds to put it away: the measured "out" time; the AT4, RPG-7 and M79 have the holster alone,
-marked ``excludes_draw``, and the AT4's holster after a shot is ``switch_out_time_after_fire``) and
-``reload_time`` (seconds from a shot to the next possible shot) of the rows in
-`MEASURED_TIMING`, each with its source (`TIMING_SOURCE`). A single-use launcher has ``reload_time`` with
-``single_use`` and no value. A measured value is no gap and no interim.
+What the theater does not hold is measured, and comes from `MEASUREMENTS_FILE`: the flight, arming and sight of each
+round by its explosive definition (``rounds``; a definition that is not in it takes the values of the one that it
+imports), the hand times of each launcher by its weapon (``weapons``), and how loud each shot sound is (``shot_db``).
+An entry with ``like`` has the values of another one. A new launcher needs a line there, and no code.
+
+``timing``: the measured ``switch_time`` (seconds to bring the launcher out, the "in" time), ``switch_out_time``
+(seconds to put it away: the measured "out" time; some have the holster alone, marked ``excludes_draw``, and some a
+holster of its own after a shot, ``switch_out_time_after_fire``) and ``reload_time`` (seconds from a shot to the next
+possible shot), each with its source. A single-use launcher has ``reload_time`` with ``single_use`` and no value. A
+measured value is no gap and no interim. ``sound``: the shot's sound event in the theater and its level, dB.
 
 ``interim``: stand-in ``switch_time``, ``reload_time`` and ``spread_angle`` (`INTERIM_TIMING`, each with its
 source and the operator issue) for what is not measured yet, which level 0 plays a launcher with until the live
@@ -50,10 +54,11 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.build.theater import Node, Reader, Theater, load, resolve_imports
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 TABLE_FILE: Final = Path(__file__).with_name("launcher_table.json")
+MEASUREMENTS_FILE: Final = Path(__file__).with_name("launcher_measurements.json")
 OPS_ISSUE: Final = 3114
-ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "timing", "gaps", "interim")
+ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "timing", "sound", "gaps", "interim")
 PROJECTILE_KEYS: Final = (
     "rocketstartspeed",
     "rockettopspeed",
@@ -92,9 +97,6 @@ GAPS: Final = {
 }
 
 
-MEASURED_SOURCE: Final = (
-    "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater"
-)
 FILMED_SOURCE: Final = (
     "operator measurement: a rocket filmed in the client from about 500 units; the 40 mm round and the rifle "
     "grenade use the same effect names in the theater but were not filmed"
@@ -104,25 +106,6 @@ PARTICLE_SOURCE: Final = (
     "up to 20 s)"
 )
 GAME_TICKS_PER_SECOND: Final = 64
-# Round entity -> (gravity u/s^2, horizontal drag u/s^2, seconds from the trigger until the round appears,
-# seconds from the launch until it is armed with the measured range as a note, how long its impact is clearly
-# seen and faintly seen, seconds, and whether that was filmed).
-# Only the clear time is used by the sim; the faint time is kept as data and no fade is modelled.
-_HE = (675, 92, 0.0, (0.165, "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured"))
-_SMOKE = (675, 92, 0.0, (0.10, "0.09-0.11 s, 275-340 units"))
-_FORTY = (8.0, 16.0, False)
-_ROCKET = (6.0, 16.0, True)
-MEASURED_ROUNDS: Final[dict[str, tuple[Any, ...]]] = {
-    "grenade_m203_he": (*_HE, *_FORTY),
-    "grenade_m203_incid": (*_HE, *_FORTY),
-    "grenade_m79": (*_HE, *_FORTY),
-    "grenade_m203_smoke": (*_SMOKE, *_FORTY),
-    "grenade_m79_smoke": (*_SMOKE, *_FORTY),
-    "grenade_m79_napalm": (680, 0, 0.0, (0.0, "arms at once"), *_FORTY),
-    "grenade_rifle_enfield": (800, 0, 0.0, (0.0, "arms at once"), *_FORTY),
-    "rocket_rpg7": (0, 0, 0.31, None, *_ROCKET),
-    "rocket_at4": (0, 0, 0.34, None, *_ROCKET),
-}
 # A dud (a round that stops before it is armed) in 105 tries: no detonation, no damage, removed 2.0-2.16 s after
 # the shot.
 DUD_SEEN_SECONDS: Final = 2.0
@@ -132,6 +115,22 @@ ROCKET_ACCELERATION_NOTE: Final = (
 )
 
 
+def measurements() -> dict[str, Any]:
+    """What was measured of the launchers (`MEASUREMENTS_FILE`)."""
+    loaded: dict[str, Any] = json.loads(MEASUREMENTS_FILE.read_text(encoding="ascii"))
+    return loaded
+
+
+def _entry(section: str, *names: str | None) -> dict[str, Any] | None:
+    """The first measured entry of `section` for one of `names`; one with ``like`` has the values of another."""
+    entries = measurements()[section]
+    for name in names:
+        if name in entries:
+            found: dict[str, Any] = entries[name]
+            return dict(entries[found["like"]]) if "like" in found else found
+    return None
+
+
 def _measured(value: float | int | bool | None, source: str, note: str | None = None) -> dict[str, object]:
     cell: dict[str, object] = {"value": value, "source": source}
     if note:
@@ -139,125 +138,93 @@ def _measured(value: float | int | bool | None, source: str, note: str | None = 
     return dict(sorted(cell.items()))
 
 
-def _apply_measured(entity: str, projectile: dict[str, Any], arming: dict[str, Any], gaps: dict[str, Any]) -> None:
-    """Put the measured flight, arming, dud and sight values of round `entity` in its sections; a round that is
-    not measured keeps the static read."""
-    if entity not in MEASURED_ROUNDS:
+def _apply_measured(
+    entity: str, parent: str, projectile: dict[str, Any], arming: dict[str, Any], gaps: dict[str, Any]
+) -> None:
+    """Put the measured flight, arming, dud and sight values of the round `entity` (or of `parent`, the definition that
+    it imports) in its sections; a round that is not measured keeps the static read."""
+    found = _entry("rounds", entity, parent)
+    if found is None:
         return
-    gravity, drag, appear, arm, clear, faint, filmed = MEASURED_ROUNDS[entity]
-    projectile["gravity"] = _measured(gravity, MEASURED_SOURCE, "units per second squared")
-    projectile["drag"] = _measured(drag, MEASURED_SOURCE, "units per second squared along the flight")
-    projectile["appear_delay"] = _measured(appear, MEASURED_SOURCE, "seconds from the trigger until the round exists")
+    source, look = measurements()["round_source"], measurements()["looks"][found["look"]]
+    projectile["gravity"] = _measured(found["gravity"], source, "units per second squared")
+    projectile["drag"] = _measured(found["drag"], source, "units per second squared along the flight")
+    projectile["appear_delay"] = _measured(found["appear_delay"], source, "seconds from the trigger until the round exists")
     accel = projectile.get("rocketacceleration")
-    if entity.startswith("rocket_") and isinstance(accel, dict):
+    if isinstance(accel, dict):
         projectile["rocketacceleration_per_second"] = {
             "value": accel["value"] * GAME_TICKS_PER_SECOND,
-            "source": MEASURED_SOURCE,
+            "source": source,
             "note": ROCKET_ACCELERATION_NOTE,
         }
-    projectile["impact_seen"] = {
-        "clear_seconds": clear,
-        "faint_seconds": faint,
-        "filmed": filmed,
-        "source": FILMED_SOURCE if filmed else PARTICLE_SOURCE,
-    }
-    if arm is not None:
-        arming["arm_after_launch"] = _measured(arm[0], MEASURED_SOURCE, arm[1])
+    projectile["impact_seen"] = {**look, "source": FILMED_SOURCE if look["filmed"] else PARTICLE_SOURCE}
+    if "arm_after_launch" in found:
+        arming["arm_after_launch"] = _measured(found["arm_after_launch"], source, found["arm_note"])
         arming["dud_damage"] = _measured(
             0,
-            MEASURED_SOURCE,
+            source,
             "0 damage in 105 dud tries, 79 of them on a teammate; an enemy takes `impact_damage_by_speed`",
         )
         arming["dud_seen_seconds"] = _measured(
-            DUD_SEEN_SECONDS, MEASURED_SOURCE, "the round lies there and the game removes it 2.0-2.16 s after the shot"
+            DUD_SEEN_SECONDS, source, "the round lies there and the game removes it 2.0-2.16 s after the shot"
         )
-        arming["dud_explodes"] = _measured(False, MEASURED_SOURCE, "no detonation event, no blast sound")
+        arming["dud_explodes"] = _measured(False, source, "no detonation event, no blast sound")
     for name in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
         gaps.pop(name, None)
 
 
-TIMING_SOURCE: Final = (
-    "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s "
-    "where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater"
-)
-_M203: Final = (0.794, 0.889, 3.867)
-_GP25: Final = (0.636, 0.788, 2.806)
-_M79: Final = (1.000, 1.000, 4.600)
-# The holster of the launchers with no put-away animation of their own, as the operator measured it: the time from the
-# switch command to the next attack is this holster plus the played weapon's own draw, so level 0 adds that draw.
-HOLSTER_SOURCE: Final = (
-    "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played "
-    "weapon's draw comes on top)"
-)
-HOLSTER_ONLY: Final = frozenset(
-    {"weapon_at4", "weapon_m79", "weapon_m79+magazine_m79_napalm", "weapon_m79+magazine_m79_smoke", "weapon_rpg7"}
-)
-# The AT4's holster right after it fired.
-AFTER_FIRE_HOLSTER: Final = {"weapon_at4": 1.290}
-# Row name -> (switch in, switch out, reload) in seconds. A row of `HOLSTER_ONLY` has its holster as out; the others
-# have the measured out time with the next weapon's draw in it. `None` for reload: the launcher is single use.
-MEASURED_TIMING: Final[dict[str, tuple[float, float, float | None]]] = {
-    "weapon_at4": (0.967, 1.000, None),
-    "weapon_m203_he+underbarrel_gp25_he": _GP25,
-    "weapon_m203_he+underbarrel_m203_he": _M203,
-    "weapon_m203_he+underbarrel_ugl_he": _M203,
-    "weapon_m203_incid+underbarrel_m203_incid": _M203,
-    "weapon_m203_smoke+underbarrel_gp25_smoke": _GP25,
-    "weapon_m203_smoke+underbarrel_m203_smoke": _M203,
-    "weapon_m203_smoke+underbarrel_ugl_smoke": _M203,
-    "weapon_m79": _M79,
-    "weapon_m79+magazine_m79_napalm": _M79,
-    "weapon_m79+magazine_m79_smoke": _M79,
-    "weapon_rifle_grenade+underbarrel_rifle_grenade": (4.507, 4.328, 6.060),
-    "weapon_rpg7": (1.143, 0.909, 4.800),
-}
-
-
-def _measured_timing(name: str) -> dict[str, Any]:
-    """The `timing` section of row `name`: empty for a row that is not measured."""
-    if name not in MEASURED_TIMING:
+def _measured_timing(weapon: str) -> dict[str, Any]:
+    """The `timing` section of a launcher `weapon`: empty for one that is not measured."""
+    found = _entry("weapons", weapon)
+    if found is None:
         return {}
-    switch_in, switch_out, reload = MEASURED_TIMING[name]
-    if name in HOLSTER_ONLY:
-        out_note = f"out (launcher back to the rifle): the holster, {switch_out} s, and then the played weapon's draw"
-        out_cell: dict[str, Any] = {
-            "value": switch_out,
-            "unit": "seconds",
-            "source": HOLSTER_SOURCE,
+    source, out = found["source"], found["switch_out"]
+    out_cell: dict[str, Any] = {"value": out, "unit": "seconds", "source": found.get("out_source", source)}
+    out_note = f"out (launcher back to the rifle): {out} s"
+    if found.get("out_excludes_draw"):
+        out_note = f"out (launcher back to the rifle): the holster, {out} s, and then the played weapon's draw"
+        out_cell |= {
             "note": "the holster alone: the played weapon's own draw is added on top",
             "excludes_draw": True,
         }
-    else:
-        out_note = f"out (launcher back to the rifle): {switch_out} s"
-        out_cell = {"value": switch_out, "unit": "seconds", "source": TIMING_SOURCE}
-    if name.startswith("weapon_rifle_grenade"):
-        out_note += " (2.361 s when the launcher is empty)"
+    if "out_when_empty" in found:
+        out_note += f" ({found['out_when_empty']} s when the launcher is empty)"
     timing: dict[str, Any] = {
         "switch_out_time": out_cell,
         "switch_time": {
-            "value": switch_in,
+            "value": found["switch_in"],
             "unit": "seconds",
-            "source": TIMING_SOURCE,
+            "source": source,
             "note": f"in (rifle to the launcher); {out_note}",
         },
+        "reload_time": {"value": found["reload"], "unit": "seconds", "source": source},
     }
-    if name in AFTER_FIRE_HOLSTER:
+    if "out_after_fire" in found:
         timing["switch_out_time_after_fire"] = {
-            "value": AFTER_FIRE_HOLSTER[name],
-            "unit": "seconds",
-            "source": HOLSTER_SOURCE,
+            **out_cell,
+            "value": found["out_after_fire"],
             "note": "the holster right after the launcher fired",
-            "excludes_draw": True,
         }
-    if reload is None:
+    if found["reload"] is None:
         timing["reload_time"] = {
             "single_use": True,
-            "source": TIMING_SOURCE,
+            "source": source,
             "note": "single use: the launcher is not reloaded",
         }
-    else:
-        timing["reload_time"] = {"value": reload, "unit": "seconds", "source": TIMING_SOURCE}
     return timing
+
+
+def _shot_sound(weapon: Node) -> dict[str, Any]:
+    """The sound event of the launcher's shot and its level; no level for an event that was not read."""
+    sounds = weapon.child("sounds")
+    event = _lower(sounds.leaf("shot_single") if sounds is not None else None)
+    if not event:
+        return {}
+    found: dict[str, Any] = {"shot": event}
+    level = measurements()["shot_db"].get(event)
+    if level is not None:
+        found["shot_db"] = {"value": level, "source": measurements()["shot_source"]}
+    return found
 
 
 # Stand-in values for the three gaps that level 0 needs to play a launcher, each with where it comes from. They
@@ -389,7 +356,6 @@ def _arming(entity: Node | None, projectile: dict[str, object], gaps: dict[str, 
 
 
 def _row(
-    row_name: str,
     weapon: Node,
     upgrade: Node | None,
     explosives: Mapping[str, Node],
@@ -431,8 +397,9 @@ def _row(
     projectile = _numbers(entity, PROJECTILE_KEYS)
     gaps = {name: {"reason": reason, "ops_issue": OPS_ISSUE} for name, reason in GAPS.items()}
     arming = _arming(entity, projectile, gaps)
-    _apply_measured(entity_name, projectile, arming, gaps)
-    timing = _measured_timing(row_name)
+    parent = _lower(entity.leaf("import")) if entity is not None else ""
+    _apply_measured(entity_name, parent, projectile, arming, gaps)
+    timing = _measured_timing(_lower(weapon.name))
     for measured in timing.keys() & gaps.keys():
         del gaps[measured]
     blast = _numbers(entity, BLAST_KEYS)
@@ -449,6 +416,7 @@ def _row(
         "blast": dict(sorted(blast.items())),
         "arming": dict(sorted(arming.items())),
         "timing": timing,
+        "sound": _shot_sound(weapon),
         "gaps": dict(sorted(gaps.items())),
         "interim": _interim_timing(timing),
     }
@@ -468,14 +436,14 @@ def document(theater: Theater) -> dict[str, Any]:
         target = _lower(upgrade.leaf("attach_weapon"))
         if target in launchers:
             attached.add(target)
-            rows[f"{target}+{uname}"] = _row(f"{target}+{uname}", launchers[target], upgrade, explosives, ammo)
+            rows[f"{target}+{uname}"] = _row(launchers[target], upgrade, explosives, ammo)
         elif any(upgrade.child(k) is not None for k in OVERRIDE_KEYS):
             for name in _allowed(upgrade):
                 if name in launchers:
-                    rows[f"{name}+{uname}"] = _row(f"{name}+{uname}", launchers[name], upgrade, explosives, ammo)
+                    rows[f"{name}+{uname}"] = _row(launchers[name], upgrade, explosives, ammo)
     for name, weapon in launchers.items():
         if name not in attached:
-            rows[name] = _row(name, weapon, None, explosives, ammo)
+            rows[name] = _row(weapon, None, explosives, ammo)
     if not rows:
         raise LauncherTableError("the theater defines no launcher")
     return {

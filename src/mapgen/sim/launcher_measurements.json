@@ -1,0 +1,156 @@
+{
+ "looks": {
+  "forty": {
+   "clear_seconds": 8.0,
+   "faint_seconds": 16.0,
+   "filmed": false
+  },
+  "rocket": {
+   "clear_seconds": 6.0,
+   "faint_seconds": 16.0,
+   "filmed": true
+  }
+ },
+ "round_source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+ "rounds": {
+  "grenade_gp25_he": {
+   "like": "grenade_m203_he"
+  },
+  "grenade_gp25_smoke": {
+   "like": "grenade_m203_smoke"
+  },
+  "grenade_m203_he": {
+   "appear_delay": 0.0,
+   "arm_after_launch": 0.165,
+   "arm_note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
+   "drag": 92,
+   "gravity": 675,
+   "look": "forty"
+  },
+  "grenade_m203_incid": {
+   "like": "grenade_m203_he"
+  },
+  "grenade_m203_smoke": {
+   "appear_delay": 0.0,
+   "arm_after_launch": 0.1,
+   "arm_note": "0.09-0.11 s, 275-340 units",
+   "drag": 92,
+   "gravity": 675,
+   "look": "forty"
+  },
+  "grenade_m79": {
+   "like": "grenade_m203_he"
+  },
+  "grenade_m79_napalm": {
+   "appear_delay": 0.0,
+   "arm_after_launch": 0.0,
+   "arm_note": "arms at once",
+   "drag": 0,
+   "gravity": 680,
+   "look": "forty"
+  },
+  "grenade_m79_smoke": {
+   "like": "grenade_m203_smoke"
+  },
+  "grenade_rifle_enfield": {
+   "appear_delay": 0.0,
+   "arm_after_launch": 0.0,
+   "arm_note": "arms at once",
+   "drag": 0,
+   "gravity": 800,
+   "look": "forty"
+  },
+  "rocket_at4": {
+   "appear_delay": 0.34,
+   "drag": 0,
+   "gravity": 0,
+   "look": "rocket"
+  },
+  "rocket_rpg7": {
+   "appear_delay": 0.31,
+   "drag": 0,
+   "gravity": 0,
+   "look": "rocket"
+  }
+ },
+ "schema_version": 1,
+ "shot_db": {
+  "weapon_at4.single": 140.0,
+  "weapon_bazooka.single": 140.0,
+  "weapon_enfieldgl.single": 90.0,
+  "weapon_gp30.single": 90.0,
+  "weapon_m203.single": 90.0,
+  "weapon_rpg7.single": 140.0
+ },
+ "shot_source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+ "weapons": {
+  "weapon_at4": {
+   "out_after_fire": 1.29,
+   "out_excludes_draw": true,
+   "out_source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
+   "reload": null,
+   "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+   "switch_in": 0.967,
+   "switch_out": 1.0
+  },
+  "weapon_gp25_he": {
+   "reload": 2.806,
+   "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+   "switch_in": 0.636,
+   "switch_out": 0.788
+  },
+  "weapon_gp25_smoke": {
+   "like": "weapon_gp25_he"
+  },
+  "weapon_law": {
+   "out_after_fire": 1.2903,
+   "out_excludes_draw": true,
+   "out_source": "the lengths of the sequences of its own view model (v_law): draw, holster and, right after it fired, the empty holster (41 frames at 31 a second)",
+   "reload": null,
+   "source": "the lengths of the sequences of its own view model (v_law): draw, holster and, right after it fired, the empty holster (41 frames at 31 a second)",
+   "switch_in": 1.0468,
+   "switch_out": 1.0
+  },
+  "weapon_m203_he": {
+   "reload": 3.867,
+   "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+   "switch_in": 0.794,
+   "switch_out": 0.889
+  },
+  "weapon_m203_incid": {
+   "like": "weapon_m203_he"
+  },
+  "weapon_m203_smoke": {
+   "like": "weapon_m203_he"
+  },
+  "weapon_m79": {
+   "out_excludes_draw": true,
+   "out_source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
+   "reload": 4.6,
+   "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+   "switch_in": 1.0,
+   "switch_out": 1.0
+  },
+  "weapon_m79_napalm": {
+   "like": "weapon_m79"
+  },
+  "weapon_m79_smoke": {
+   "like": "weapon_m79"
+  },
+  "weapon_rifle_grenade": {
+   "out_when_empty": 2.361,
+   "reload": 6.06,
+   "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+   "switch_in": 4.507,
+   "switch_out": 4.328
+  },
+  "weapon_rpg7": {
+   "out_excludes_draw": true,
+   "out_source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
+   "reload": 4.8,
+   "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+   "switch_in": 1.143,
+   "switch_out": 0.909
+  }
+ }
+}

@@ -23,8 +23,7 @@ SCHEMA_VERSION: Final = 1
 _HERE: Final = Path(__file__).parent
 ITEMS_FILE: Final = _HERE / "items.json"
 MEASUREMENTS: Final = "item_measurements.json"
-# The tables made from the theater (and, for the timings, from the game's models). The launcher table is not one of
-# them yet: its measured values are keyed by row names of another theater (`mapgen.sim.launchers`).
+# The tables made from the theater (and, for the timings, from the game's models).
 PARTS: Final = (
     "weapon_stats.json",
     "weapon_slots.json",
@@ -36,6 +35,8 @@ PARTS: Final = (
     "live_classes.json",
     "weapon_timings.json",
     "kit_values.json",
+    # The launchers, with what was measured of them (`mapgen.sim.launchers`).
+    "launcher_table.json",
 )
 
 
@@ -121,6 +122,7 @@ def make(theater: Path, game: Path | None) -> None:
     steps += [
         ["-m", "mapgen.sim.theater_reads", str(theater)],
         ["-m", "mapgen.sim.live_classes", str(theater)],
+        ["-m", "mapgen.sim.launchers", str(theater)],
         # The rows of the stock class kits that come from the stat table.
         ["-m", "mapgen.sim.weapon_stats", "--kit-values"],
         # A gun with no time of its own stops here, so the item file is not written.
