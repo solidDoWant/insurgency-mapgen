@@ -260,3 +260,49 @@ def test_a_rebalance_moves_one_file_out_of_the_group_that_plans_too_much(tmp_pat
     a, b, c, d = seconds
     sg.write_groups([[a, b, c], [d], []], root)
     assert sg.rebalanced(root, 3) == [[b, c], [d], [a]]
+
+
+def test_list_stage_files_disjoint_and_excludes_slow_and_paused() -> None:
+    def _read_list(path: Path) -> set[str]:
+        return {
+            Path(line.split("#", 1)[0].strip()).as_posix()
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.split("#", 1)[0].strip()
+        }
+
+    root = sc.ROOT
+    script = root / "scripts" / "ci" / "list_stage_files.py"
+    extras = sc.makefile_tests("NON_SIM_JAX_UNIT_TESTS")
+
+    jit_run = subprocess.run(
+        [sys.executable, str(script), "jit-smoke"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+    sim_run = subprocess.run(
+        [sys.executable, str(script), "sim-unit", "--extra", *extras],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+    jit_files = jit_run.stdout.splitlines()
+    sim_files = sim_run.stdout.splitlines()
+    jit_set = set(jit_files)
+    sim_set = set(sim_files)
+    slow_set = _read_list(root / "tests" / "ci" / "slow_bench_files.txt")
+    paused_set = _read_list(root / "tests" / "paused_model_tests.txt")
+
+    assert jit_files == sorted(jit_set)
+    assert sim_files == sorted(sim_set)
+    assert jit_set
+    assert sim_set
+    assert jit_set.isdisjoint(sim_set)
+    assert jit_set.isdisjoint(slow_set)
+    assert sim_set.isdisjoint(slow_set)
+    assert jit_set.isdisjoint(paused_set)
+    assert sim_set.isdisjoint(paused_set)
+    for rel in (*jit_files, *sim_files):
+        assert (root / rel).is_file(), rel

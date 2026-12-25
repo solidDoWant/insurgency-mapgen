@@ -125,8 +125,7 @@ def _synthetic_hull_and_sight(
 ) -> tuple[HullField, SightField]:
     floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
     free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
-    # Border walls (3 cells thick so they stay solid after HULL_HALF_WIDTH C-space dilation);
-    # walkable interior with a 6x6 pillar whose core stays solid after dilation.
+    # Border walls and walkable interior with a 6x6 pillar.
     floors[3 : nx - 3, 3 : ny - 3, 0] = 0.0
     free[3 : nx - 3, 3 : ny - 3, 0] = 128.0
     # Pillar wall: non-walkable.
@@ -807,7 +806,7 @@ def test_portal_midpoint_steering_narrow_doorway_and_ray_edge_cases() -> None:
     assert float(act_wall.move.move_xy[0, 0, 0]) < float(act_clear.move.move_xy[0, 0, 0])
 
 
-def test_narrow_nav_corridor_traversed_and_hull_grids_dilated() -> None:
+def test_narrow_nav_corridor_traversed_and_hull_grids_raw() -> None:
     # A 25u-wide nav corridor (typical Source nav tile width) must be traversable under +/-HULL_HALF_WIDTH checks.
     corridor = SimArea(
         id=1,
@@ -855,7 +854,7 @@ def test_narrow_nav_corridor_traversed_and_hull_grids_dilated() -> None:
     assert float(cur.pos[0, 0, 0]) + ox > 200.0
     assert np.isfinite(float(cur.pos[0, 0, 2]))
 
-    # _extract_hull_grids dilates a 1-cell (24u) walkable corridor outward without NaNs or lost floor Z.
+    # _extract_hull_grids preserves raw obstacle-space cells without dilation.
     floors = np.full((7, 5, LAYERS), -np.inf, dtype=np.float32)
     free = np.zeros((7, 5, LAYERS), dtype=np.float32)
     floors[:, 2, 0] = np.float32(12.0)
@@ -867,15 +866,17 @@ def test_narrow_nav_corridor_traversed_and_hull_grids_dilated() -> None:
         sight=None,
     )
     walk_stand, walk_crouch, floor_grid, _ = _extract_hull_grids(hull_narrow, cell_size=24.0)
-    assert bool(np.all(walk_stand[:, 1:4]))
-    assert bool(np.all(walk_crouch[:, 1:4]))
-    assert not bool(np.any(walk_stand[:, 0]))
-    assert not bool(np.any(walk_stand[:, 4]))
+    assert bool(np.all(walk_stand[:, 2]))
+    assert bool(np.all(walk_crouch[:, 2]))
+    assert not bool(np.any(walk_stand[:, :2]))
+    assert not bool(np.any(walk_stand[:, 3:]))
+    assert not bool(np.any(walk_crouch[:, :2]))
+    assert not bool(np.any(walk_crouch[:, 3:]))
     assert bool(np.all(np.isfinite(floor_grid[walk_stand])))
     assert np.allclose(floor_grid[walk_stand], 12.0)
     assert bool(np.all(np.isnan(floor_grid[~walk_stand])))
 
-    # Empty (all-False) and full (all-True) HullFields skip EDT cleanly.
+    # Empty (all-False) and full (all-True) HullFields preserve raw masks cleanly.
     empty_hull = HullField(
         origin=np.asarray([0.0, 0.0], dtype=np.float32),
         floors=np.full((4, 4, LAYERS), -np.inf, dtype=np.float32),

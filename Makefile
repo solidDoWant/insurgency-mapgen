@@ -167,9 +167,9 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py tests/report/test_player_in_browser.py tests/report/test_site.py tests/report/test_sweep_site.py
 
 .PHONY: test-unit-core
-test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests in a single process without JAX.
+test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests across 2 workers without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 2 --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 
 .PHONY: test-build-unit
 test-build-unit: ## Run build-service unit tests in a single process without JAX.
@@ -184,7 +184,12 @@ test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 .PHONY: test-sim-unit-fast
 test-sim-unit-fast: ## Run fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/sim $(NON_SIM_JAX_UNIT_TESTS)
+	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --extra $(NON_SIM_JAX_UNIT_TESTS)); \
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-unit-fast: no files selected"; \
+	else \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
+	fi
 
 .PHONY: test-unit-fast
 test-unit-fast: test-unit-core test-build-unit test-ci-unit test-sim-unit-fast ## Run core unit, build-unit, ci-tests, and fast simulator rule tests (local convenience target).
@@ -197,7 +202,12 @@ test-unit-eager: ## Opt-in eager run (`MAPGEN_TEST_EAGER=1`) of unit and non-jit
 .PHONY: test-sim-jit-smoke
 test-sim-jit-smoke: ## Run fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding slow_bench).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "jit and not corpus and not service and not real_run and not slow_bench" --durations=40 $(PAUSED_IGNORE) || [ $$? -eq 5 ]
+	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py jit-smoke); \
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-jit-smoke: no files selected"; \
+	else \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "jit and not corpus and not service and not real_run and not slow_bench" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}" || [ $$? -eq 5 ]; \
+	fi
 
 .PHONY: test-slow-bench
 test-slow-bench: ## Run multi-minute slow_bench integration, training, exam, calibration, learnability, and degenerate suites (manual/scheduled).
