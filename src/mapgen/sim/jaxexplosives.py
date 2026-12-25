@@ -200,7 +200,7 @@ DROP_SECONDS = 0.4687
 _CONTACT_COLUMN: Final = list(ENTITIES).index("molotov")
 _CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[0] / TICK))
 
-CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
+CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area", "charge_pane")
 # What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, a blast did, or its owner
 # is dead.
 NO_CHARGE, LYING, SET_OFF, HIT, OWNERLESS = range(5)
@@ -870,26 +870,36 @@ class JaxExplosives(ExplosiveSettings):
             out[name] = own[name].at[slot].set(jnp.where(goes, value, own[name][slot]))
         return out, pulls[:agents]
 
-    def _surfaces(self, batch: JaxBatch, eyes: Any, ways: Any) -> tuple[Any, Any, Any]:
+    def _surfaces(self, batch: JaxBatch, core: State, eyes: Any, ways: Any) -> tuple[Any, Any, Any, Any]:
         """Where the ray from each eye (A x 3) along each of its `ways` (A x W x 3, unit) meets a surface that a charge
-        sticks to, within `PLANT_REACH`: whether it does and how far away the last open place before it is (A x W), and
-        whether the surface is a weapon cache.
+        sticks to, within `PLANT_REACH`: whether it does and how far away the last open place before it is (A x W),
+        whether the surface is a weapon cache, and the row of the breakable that it is (-1: none).
 
-        A surface is a solid box of the sight field (walls, floors, ceilings, solid props), at any slope."""
+        A surface is a solid box of the sight field (walls, floors, ceilings, solid props), at any slope, and whatever
+        breaks and is still whole, a pane too."""
         steps = jnp.arange(1, round(PLANT_REACH / PLANT_STEP) + 1, dtype=jnp.float32) * PLANT_STEP
-        far = jnp.full(ways.shape[:-1], jnp.inf, jnp.float32)
+        far, pane = jnp.full(ways.shape[:-1], jnp.inf, jnp.float32), jnp.full(ways.shape[:-1], -1, jnp.int32)
+        points = eyes[:, None, None] + ways[:, :, None] * steps[:, None]
+        table, broken = batch._breaking, jnp.zeros(points.shape[:-1], jnp.bool_)
+        if table is not None:
+            whole, which, broken = jax.vmap(
+                lambda eye, own, at: breakage.surfaces(table, 0, core["breaking_taken"], eye, own, at, PLANT_REACH)
+            )(eyes, ways, points)
         if batch._sight_grid is not None:
-            points = eyes[:, None, None] + ways[:, :, None] * steps[:, None]
-            solid = _boxes_solid(batch._sight_grid, points)
+            solid = _boxes_solid(batch._sight_grid, points) & ~broken
             far = jnp.where(solid.any(axis=-1), steps[jnp.argmax(solid, axis=-1)] - PLANT_STEP, jnp.inf)
+        if table is not None:
+            # A board fills the boxes of the sight field that it touches, so it can begin a box before its own face.
+            on = whole <= far + 2.0 * breakage.CELL
+            pane, far = jnp.where(jnp.isfinite(whole) & on, which, -1), jnp.minimum(far, whole)
         box = jnp.zeros(far.shape, jnp.bool_)
         if self.has_cache:
             low, high = (self._cache_at + jnp.asarray(corner) for corner in CACHE_BOX)
             met, enter = jax.vmap(lambda eye, own: jax.vmap(lambda way: ray_box(low, high, eye, way))(own))(eyes, ways)
             cache = jnp.where(met & self._is_cache & (enter <= PLANT_REACH), enter, jnp.inf).min(axis=-1)
             box = cache < far
-            far = jnp.minimum(far, cache)
-        return jnp.isfinite(far), far, box
+            pane, far = jnp.where(box, -1, pane), jnp.minimum(far, cache)
+        return jnp.isfinite(far), far, box, pane
 
     def _plant_and_take_back(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, charge: State, *, count: Any, tick: Any
@@ -903,6 +913,10 @@ class JaxExplosives(ExplosiveSettings):
         off back into the kit at once."""
         eyes, area, agents = batch._eyes(core), core["area_index"], jnp.arange(count.shape[0])
         live = core["alive"] & ~core["round_over"]
+        if batch._breaking is not None:
+            gone = breakage.drops(batch._breaking, 0, core["breaking_taken"], charge["charge_pane"])
+            charge = {**charge, "charge_state": jnp.where(gone, NO_CHARGE, charge["charge_state"])}
+            charge["charge_pane"] = jnp.where(gone, -1, charge["charge_pane"])
         slot = self._static_slots + agents
         idle = (own["command_state"][slot] != PENDING) & (own["command_state"][slot] != WAITING)
         idle = idle | (own["command_tick"][slot] < 0)
@@ -924,7 +938,7 @@ class JaxExplosives(ExplosiveSettings):
             nearest = near[agents, jnp.argmin(gaps, axis=-1)]
             straight = nearest / jnp.maximum(jnp.linalg.norm(nearest, axis=-1, keepdims=True), 1e-6)
             ways = jnp.concatenate([ways, straight[:, None]], axis=1)
-        meets, far, box = self._surfaces(batch, eyes, jnp.concatenate([looks[:, None], ways], axis=1))
+        meets, far, box, panes = self._surfaces(batch, core, eyes, jnp.concatenate([looks[:, None], ways], axis=1))
         # The surface that the player picks: the cache before all others, else the one nearest to its view.
         turn = (ways * looks[:, None]).sum(axis=-1) + 4.0 * box[:, 1:]
         turn = jnp.where(meets[:, 1:] & (far[:, 1:] <= PLANT_PICK), turn, -jnp.inf)
@@ -963,6 +977,7 @@ class JaxExplosives(ExplosiveSettings):
             "charge_tick": jnp.where(takes, next_use, charge["charge_tick"]),
         }
         laid = {"charge_state": LYING, "charge_tick": tick + PLANT_READY_TICKS, "charge_at": stuck, "charge_area": area}
+        laid["charge_pane"] = panes[agents, way]
         charge = _lay(charge, sticks, laid)
         # The player's own command slot says what it laid last, where and when, as after a throw (`utilityorder`).
         own, fill = (
@@ -1345,6 +1360,8 @@ class JaxExplosives(ExplosiveSettings):
             table["charge_tick"] = np.zeros((rounds, CHARGES * agents), dtype=np.int32)
             table["charge_at"] = np.zeros((rounds, CHARGES * agents, 3), dtype=np.float32)
             table["charge_area"] = np.zeros((rounds, CHARGES * agents), dtype=np.int32)
+            # The breakable that it is planted on (its row in `breakage.Breakables`; -1: none).
+            table["charge_pane"] = np.full((rounds, CHARGES * agents), -1, dtype=np.int32)
             if "kit_items" in batch.state:
                 table["charge_item"] = np.full((rounds, CHARGES * agents), -1, dtype=np.int32)
             # The nav area that the player's order names for a charge (its id, -1: none), and of the player's last
@@ -2523,6 +2540,7 @@ class JaxExplosives(ExplosiveSettings):
                     "charge_tick": jnp.maximum(land_release[i] + self._charge_times[of, 0], tick),
                     "charge_at": centre,
                     "charge_area": sources[i],
+                    "charge_pane": -1,
                 }
                 charge |= _lay(charge, lands_now & (jnp.arange(alive.shape[0]) == agent), laid)
             if launcher:

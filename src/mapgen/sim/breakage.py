@@ -904,7 +904,12 @@ def with_objective_walls(sim: SimMap, mesh: CollisionMesh) -> SimMap:
 def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
     """For each breakable (D) of map `m` how far the line from `start` to `end` (3) goes through its box, and how far
     from `start` it enters. The way is 0 where the line misses it."""
-    axes, half, centre = table.axes[m], table.half[m], table.centre[m]
+    way, enter = _through(table.axes[m], table.half[m], table.centre[m], start, end)
+    return jnp.where(jnp.isfinite(table.health[m]), way, 0.0), enter
+
+
+def _through(axes: Any, half: Any, centre: Any, start: Any, end: Any) -> tuple[Any, Any]:
+    """`on_line` for boxes (D) given by their `axes`, `half` size and `centre`."""
     along = end - start
     size = jnp.linalg.norm(along)
     here = jnp.einsum("dij,dj->di", axes, start - centre)
@@ -914,7 +919,7 @@ def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
     one, two = (-half - here) / safe, (half - here) / safe
     enter = jnp.where(flat, -jnp.inf, jnp.minimum(one, two)).max(axis=-1)
     leave = jnp.where(flat, jnp.inf, jnp.maximum(one, two)).min(axis=-1)
-    misses = (flat & (jnp.abs(here) > half)).any(axis=-1) | ~jnp.isfinite(table.health[m])
+    misses = (flat & (jnp.abs(here) > half)).any(axis=-1)
     enter, leave = jnp.maximum(enter, 0.0), jnp.minimum(leave, 1.0)
     way = jnp.where(misses | (leave <= enter), 0.0, (leave - enter) * size)
     return way, enter * size
@@ -1046,6 +1051,38 @@ def crossed(table: Breakables, m: Any, taken: Any, start: Any, ends: Any) -> tup
     whole = _breakable(table, m, taken)
     through = jax.vmap(lambda end: on_line(table, m, start, end)[0] > 0.0)(ends) & whole
     return (through & table.window[m]).any(axis=-1), through.any(axis=-1)
+
+
+# The most breakables that a player can plant a charge on from one place: the nearest ones.
+IN_REACH: Final = 6
+
+
+def surfaces(  # noqa: PLR0917
+    table: Breakables, m: Any, taken: Any, start: Any, ways: Any, points: Any, reach: float
+) -> tuple[Any, Any, Any]:
+    """What breaks on map `m`, as a surface within `reach` of `start` along each of `ways` (W x 3, unit): how far away
+    the nearest whole one is (inf: none), which one it is (-1), and which of `points` (..., 3) lie where a broken one
+    stood in the sight field. Only the `IN_REACH` nearest ones are looked at."""
+    axes, half, centre, gone = _left(table, m, taken)
+    real = jnp.isfinite(table.health[m])
+    whole = _breakable(table, m, taken) & real
+    box, middle = table.half[m], jnp.where(real[:, None], table.centre[m], 0.0)
+    away = jnp.maximum(jnp.abs(jnp.einsum("dij,dj->di", table.axes[m], start - middle)) - box, 0.0)
+    _, near = jax.lax.top_k(jnp.where(real, -jnp.linalg.norm(away, axis=-1), -jnp.inf), min(IN_REACH, len(real)))
+    through, enters = jax.vmap(
+        lambda way: _through(table.axes[m][near], box[near], middle[near], start, start + way * reach)
+    )(ways)
+    far = jnp.where((through > 0.0) & whole[near], enters, jnp.inf)
+    which = jnp.where(jnp.isfinite(far).any(axis=-1), near[jnp.argmin(far, axis=-1)], -1)
+    boards = (axes[near], half[near], centre[near], gone[near] & real[near])
+    return far.min(axis=-1), which, _in_boards(boards, points, CELL)
+
+
+def drops(table: Breakables, m: Any, taken: Any, on: Any) -> Any:
+    """Whether what is attached to each breakable of `on` (its row, -1: none) is gone with it: the game removes a
+    broken `func_breakable` and all that is attached to it, but the pane of a `func_breakable_surf` stays, broken."""
+    lost = broken(table, m, taken) & ~table.window[m] & (table.slide[m, :, 2] <= 0.0)
+    return (on >= 0) & lost[jnp.maximum(on, 0)]
 
 
 # The most breakables that one blast reaches: the nearest ones.
