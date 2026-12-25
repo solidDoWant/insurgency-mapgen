@@ -22,6 +22,11 @@ from scipy.ndimage import distance_transform_edt
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.constants import TICK
+from mapgen.sim.core.rays_pallas import (
+    cast_ray_ring_pallas,
+    is_valid_pallas_ray_count,
+    pallas_triton_available,
+)
 from mapgen.sim.core.state import (
     AgentState,
     PerceptionState,
@@ -207,15 +212,50 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
     eps: float = DEFAULT_SDF_EPS,
     sdf_crouch: jax.Array | None = None,
     slots: jax.Array | None = None,
+    use_pallas: bool | None = None,
 ) -> jax.Array:
     """Cast a yaw-relative ring of rays via fixed-step 2D SDF sphere tracing.
 
     Returns a ``float32`` array of shape ``(len(slots), 3)`` (or ``(num_rays, 3)`` when
     ``slots`` is ``None``) with channels ``(norm_dist, norm_floor_delta, low_cover)``.
-    Uses a fixed-length ``jax.lax.scan`` with branchless early wall stopping.
+    When ``use_pallas`` is ``None``, automatically dispatches to the fused Pallas-Triton
+    kernel on GPU for power-of-two ``num_rays >= 16`` when casting a full ring; ``False``
+    forces the pure-JAX reference and ``True`` forces Pallas-Triton (raising ``ValueError``
+    for invalid ``num_rays``).
     """
+    if use_pallas is True:
+        if num_rays == 0:
+            return jnp.zeros((0, 3), dtype=jnp.float32)
+        if not is_valid_pallas_ray_count(num_rays):
+            raise ValueError(f"num_rays must be 0 or a power of 2 >= 16 when use_pallas=True, got {num_rays}")
+        should_use_pallas = True
+    elif use_pallas is False:
+        should_use_pallas = False
+    else:
+        should_use_pallas = slots is None and pallas_triton_available() and is_valid_pallas_ray_count(num_rays)
+
     if num_rays <= 0:
         return jnp.zeros((0, 3), dtype=jnp.float32)
+
+    if should_use_pallas:
+        ring = cast_ray_ring_pallas(
+            sdf_grid,
+            floor_grid,
+            origin_xy,
+            cell_size,
+            pos[None, None, :],
+            jnp.reshape(yaw.astype(jnp.float32), (1, 1)),
+            num_rays,
+            max_range=max_range,
+            steps=steps,
+            min_step=min_step,
+            eps=eps,
+            sdf_crouch=sdf_crouch,
+        )[0, 0]
+        if slots is not None:
+            return ring[slots.astype(jnp.int32)]
+        return ring
+
     sdf_2d = (sdf_grid[0] if sdf_grid.ndim == 3 else sdf_grid).astype(jnp.float32)
     floor_2d = (
         None if floor_grid is None else (floor_grid[0] if floor_grid.ndim == 3 else floor_grid).astype(jnp.float32)
@@ -437,6 +477,19 @@ def _refresh_ray_rings(
         orig = origin_xy.astype(jnp.float32)
 
     stride = max(1, int(ray_refresh_stride))
+    if stride == 1 and pallas_triton_available() and is_valid_pallas_ray_count(num_rays):
+        yaw = jnp.zeros((batch, agents.pos.shape[1]), dtype=jnp.float32)
+        return cast_ray_ring_pallas(
+            sdf_stand,
+            floor_grid,
+            orig,
+            cell_size,
+            agents.pos.astype(jnp.float32),
+            yaw,
+            num_rays,
+            sdf_crouch=sdf_crouch,
+        ).astype(jnp.float32)
+
     offsets = jnp.arange(0, num_rays, stride, dtype=jnp.int32)
     phase = jnp.remainder(cur_tick.astype(jnp.int32), jnp.int32(stride))
     slots = (offsets[None, :] + phase[:, None]) % jnp.int32(num_rays)  # [B, S]
