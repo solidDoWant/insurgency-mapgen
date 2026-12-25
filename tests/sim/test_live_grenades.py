@@ -438,7 +438,9 @@ def test_a_lying_charge_of_either_team_is_seen_like_a_grenade_with_no_age(owner:
 
 
 def test_a_teammate_calls_out_a_lying_charge() -> None:
-    env = _charge_env()
+    env = _env(low_light=None)  # in the dark a bot can miss the charge
+    # The learners shoot its owner, whose death would take the charge away.
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 1e6)
     spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[3]
     _charge(env, 2, spot, 3)  # in front of both learners
     assert any(heard for _, heard in _callouts(env, 12))

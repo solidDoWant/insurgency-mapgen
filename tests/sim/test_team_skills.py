@@ -187,6 +187,10 @@ def test_the_team_knobs_are_registered_with_sourced_ledger_rows() -> None:
 @pytest.mark.parametrize("noise", [None, HealthNoise()])
 def test_a_bots_own_health_reads_only_unhurt_or_hurt(noise: HealthNoise | None) -> None:
     env = _env(MANY, habits=False, health_noise=noise)
+    # The two teams see each other and their guns are ready: with empty ones nobody is hurt before the test says so.
+    guns = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    for name in ("gun_clip", "gun_mags"):
+        guns[name] = np.zeros_like(np.asarray(guns[name]))
     env.play(None, seconds=1.0)
     seen = {float(v) for v in np.asarray(env.observation().health)[:, 0]}
     assert seen == {UNHURT}
