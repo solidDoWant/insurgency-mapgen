@@ -46,7 +46,8 @@ from mapgen.sim.jaxbullets import BulletRows, once
 from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, DrawSettings, Pool
 from mapgen.sim.kits import with_extra
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS, rounds_held
+from mapgen.sim.launchers import load_table
 from mapgen.sim.level0loadout import ARMOUR_ITEMS
 
 # The most thrown items of one kind in a kit that play the values of their own entries (`KitTable.items`).
@@ -477,6 +478,11 @@ def kit_weight(kit: DrawnKit) -> float:
     return kit_values.WEAPON_WEIGHT_COUNT * weapons + upgrades + sum(of(reads["gear_weights"], g) for g in kit.gear)
 
 
+def rounds_of(name: str) -> int:
+    """The rounds that a player starts with for the launcher `name` of the kit's explosive place."""
+    return rounds_held(load_table()[name])
+
+
 def _held(name: str, kind: str, count: int, items: tuple[str, ...]) -> list[tuple[bool, int]]:
     """For each of `count` of the thrown item `name`, whether it goes off on contact and its row of `items`; none for a
     launcher. A thrown item that cannot be played is an error that names it."""
@@ -524,8 +530,10 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         held: dict[int, list[tuple[bool, int]]] = {}  # of each kind: whether each goes off on contact, and its item
         for name, count in kit.explosives:
             kind = thrown.kind_of(name)
-            if kind is not None:
-                explosives[k, ALL_KINDS.index(kind)] += count
+            if kind is not None and name not in kit_draw.NOT_PLAYED:
+                if kind == "launcher" and (count > 1 or explosives[k, ALL_KINDS.index(kind)]):
+                    raise kit_draw.KitDrawError(f"a kit holds {name!r} with another launcher, which is not modelled")
+                explosives[k, ALL_KINDS.index(kind)] += rounds_of(name) if kind == "launcher" else count
                 held.setdefault(ALL_KINDS.index(kind), []).extend(_held(name, kind, count, items))
                 if kind == "launcher":
                     # A launcher that is not listed is an error: index 0 would fly it as an RPG-7.

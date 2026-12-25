@@ -39,6 +39,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.sim import live_classes, server_settings, thrown, weapon_slots, weapon_stats
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 
 SHARES_FILE: Final = Path(__file__).with_name("kit_shares.json")
 TEAMS: Final = live_classes.TEAMS
@@ -66,11 +67,11 @@ _TYPES: Final = {
     "pistol": "pistol",
 }
 LAUNCHERS: Final = thrown.launchers()
-# What no bot can use yet, because levels 1 and 2 have no rule for it: the M79, and the launchers under a gun (every
-# upgrade with ``attach_weapon``, `_legal_items`).
+# What no bot can use yet, because levels 1 and 2 have no rule for it (`launcher_flight.not_built`): a launcher whose
+# round burns or smokes, and the launchers under a gun (every upgrade with ``attach_weapon``, `_legal_items`).
 # The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when
 # its rule is built. The measured kits of the server's bots keep them: they pay nothing.
-NOT_PLAYED: Final = frozenset(f"weapon_{n}" for n in ("m79", "m79_smoke", "m79_napalm"))
+NOT_PLAYED: Final = frozenset(LAUNCHERS) - frozenset(KIT_LAUNCHERS)
 _TOOLS: Final = ("weapon_healthkit", "weapon_defib")
 _ACCESSORY: Final = "accessory"
 _ARMOUR: Final = "armor"

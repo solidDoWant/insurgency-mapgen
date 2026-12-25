@@ -19,3 +19,12 @@ def test_the_case_sees_a_level_that_does_not_give_the_kit_again(level: str) -> N
     missed = parity_cases_life.next_life(parity_cases_life._batch(level), noticed=False)
     # Rounds and explosives: what the bot used up stays used up.
     assert (again[:5] > missed[:5]).all()
+
+
+@pytest.mark.parametrize("level", ["level1", "level2"])
+def test_the_case_sees_the_round_of_another_launcher(level: str) -> None:
+    held, left, speed, damage, radius = parity_cases_life.launcher_round(level)
+    assert (held, left, damage, radius) == (6, 5, 170, 600)
+    assert speed == pytest.approx(3000.0, abs=30.0)
+    other = parity_cases_life.launcher_round(level, name="weapon_law")
+    assert tuple(other[[0, 1, 3, 4]]) == (1, 0, 230, 1000)

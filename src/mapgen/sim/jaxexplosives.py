@@ -82,6 +82,7 @@ from mapgen.sim.explosive_use import (
     ExplosiveSettings,
     defer_launches,
     driven_yaw,
+    dust_of,
     flash_blinds,
     flash_rise,
     flash_stop_end,
@@ -145,7 +146,14 @@ from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.joined import host_table, shape_of
-from mapgen.sim.launcher_flight import area_grid, area_under, flight_times, kit_rounds
+from mapgen.sim.launcher_flight import (
+    KIT_LAUNCHERS,
+    area_grid,
+    area_under,
+    flight_times,
+    kit_rounds,
+)
+from mapgen.sim.launchers import load_table
 from mapgen.sim.mapshare import map_group, shared_arrays
 from mapgen.sim.sightfield import RISE
 from mapgen.sim.thrown import Touch, kind_of, thrown_names, values
@@ -300,6 +308,7 @@ def item_times(kinds: Sequence[str]) -> ItemTimes:
 
     rows = [row(None, kind) for kind in kinds] + [row(None, None)]
     rows += [row(name, str(kind_of(name))) for name in thrown_names()]
+    rows += [row(None, None)] * len(KIT_LAUNCHERS)
     return ItemTimes(*(np.asarray(column, np.int32) for column in zip(*rows, strict=True)))
 
 
@@ -381,8 +390,11 @@ class JaxExplosives(ExplosiveSettings):
         if record_victims and not policy_throws:
             raise ValueError("recording blast victims needs policy throws")
         self.record_victims = record_victims
-        self._items = tuple(values(name) for name in thrown_names())
-        self._item_kinds = tuple(str(kind_of(name)) for name in thrown_names())
+        # The thrown items and, after them, the round of each launcher that a kit can hold (``land_item``).
+        table = load_table()
+        self._items = tuple(values(name) for name in (*thrown_names(), *(table[n]["weapon"] for n in KIT_LAUNCHERS)))
+        self._item_kinds = (*(str(kind_of(name)) for name in thrown_names()), *("launcher" for _ in KIT_LAUNCHERS))
+        self._first_round = len(thrown_names())
         # A `fire_values` that the caller gives holds for the fires of the items too.
         given = kwargs.get("fire_values")
         self._fire_given = None
@@ -1346,13 +1358,13 @@ class JaxExplosives(ExplosiveSettings):
             # game takes that player for its owner from then on.
             table["loose_left"] = np.zeros((rounds, agents), dtype=np.float32)
             table["loose_by"] = np.full((rounds, agents), -1, dtype=np.int32)
-            if "kit_items" in batch.state:
-                # The item of the slot's throw (`thrown.thrown_names`); -1 for the kind's own values.
-                table["land_item"] = np.full(shape, -1, dtype=np.int32)
             # Where each living agent stood a tick ago (NaN: dead, or no tick yet), for its velocity.
             table["stood_at"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
             table["stood_in"] = np.zeros((rounds, agents), dtype=np.int32)
             batch.state.update(self._no_dangers(rounds, agents))
+        if self._with_items:
+            # The item of the slot's throw or shot (`_items`); -1 for the kind's own values.
+            table["land_item"] = np.full(table["command_tick"].shape, -1, dtype=np.int32)
         if self.features.c4:
             # Each player's charge: what it does, from when on the trigger can be pressed (`LYING`) or when it goes off
             # (`SET_OFF`), and where it lies.
@@ -1410,7 +1422,7 @@ class JaxExplosives(ExplosiveSettings):
         lying = [0.0 if kind == "launcher" else REST_HEIGHT for kind in self.kinds]
         # The row of the two after the kinds is the blast of a cache.
         self._cache_kind = jnp.asarray(len(lying), jnp.int32)
-        rises = (*lying, 0.0, *(REST_HEIGHT for _ in items))
+        rises = (*lying, 0.0, *(0.0 if k == "launcher" else REST_HEIGHT for k in of_kind))
         self._rise = jnp.asarray([[0.0, 0.0, BLAST_RISE + r] for r in rises], f)
         # A wall stops the blast for an eye farther away than this (0 for the fire kinds: every wall stops them).
         self._penetration = jnp.asarray([*self.penetration, 0.0, *(v.penetration for v in items)], f)
@@ -1431,7 +1443,8 @@ class JaxExplosives(ExplosiveSettings):
                 kind = self.kinds.index(k) if k in self.kinds else FRAG
                 radius = max(v.radius, v.area[3]) if k in FIRE_KINDS else v.radius
                 own = matrices[kind]
-                if radius <= 0.0 or radius == self.radius[kind] or k not in self.kinds:
+                unused = k == "launcher" and not self.features.launcher
+                if radius <= 0.0 or radius == self.radius[kind] or k not in self.kinds or unused:
                     rows.append(kind)
                     continue
                 if radius not in self.tables.radii:
@@ -1482,8 +1495,12 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["smoke_center"] = np.zeros((rounds, places, 3), dtype=np.float32)
             batch.state["smoke_until"] = np.full((rounds, places), -1, dtype=np.int32)
             batch.state["dust"] = np.zeros((rounds, places), dtype=np.int32)
-            self._dust = jnp.asarray(self.dust, jnp.int32)
-            self._dust_ticks = jnp.asarray([ticks(DUST_ROWS[row].seconds) for row in self.dust], jnp.int32)
+            by_kind = dict(zip(self.kinds, self.dust, strict=True))
+            rounds_dust = [dust_of("launcher", load_table()[n]["entity"]) for n in KIT_LAUNCHERS]
+            of_items = [by_kind.get(k, 0) for k in of_kind[: self._first_round]]
+            dust_rows = (*self.dust, 0, *of_items, *rounds_dust)
+            self._dust = jnp.asarray(dust_rows, jnp.int32)
+            self._dust_ticks = jnp.asarray([ticks(DUST_ROWS[row].seconds) for row in dust_rows], jnp.int32)
             batch.smoke_radius = self.smoke_radius
             batch.smoke_life_ticks = ticks(self.smoke_seconds)
         if self.features.fire:
@@ -2387,6 +2404,8 @@ class JaxExplosives(ExplosiveSettings):
             item, impact, of = jnp.int32(-1), jnp.bool_(False), kind
             if land_item is not None:
                 item = held_items(core["kit_items"][agent, kind], count[agent, kind])
+                if launcher and "kit_launcher" in core:
+                    item = jnp.where(thrown, item, self._first_round + core["kit_launcher"][agent])
                 impact, of = self._contact_of(item), self._profile(kind, item)
             if players:
                 column = self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)]
@@ -2550,7 +2569,7 @@ class JaxExplosives(ExplosiveSettings):
                 # It hurts the enemy that it hit, by its speed, and no teammate.
                 met = dud & (jnp.arange(alive.shape[0]) == launch_body[i]) & alive & hurtable
                 met = met & (self._team != self._team[agent])
-                hurts = directhit.taken(self._touch_curve[kind], launch_speed[i])
+                hurts = directhit.taken(self._touch_curve[of], launch_speed[i])
                 dud_taken = jnp.where(met, jnp.minimum(hurts, health), 0.0)
                 health = health - dud_taken
                 dud_killed = met & (health <= 0.0)
@@ -2662,11 +2681,11 @@ class JaxExplosives(ExplosiveSettings):
                 smoke_until = smoke_until.at[at].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[at]))
                 assert dust is not None
                 # A charge raises its dust when it goes off, not when it lands.
-                dusty = off & (self._dust[kind] > 0) & (goes_off | (kind != C4))
+                dusty = off & (self._dust[of] > 0) & (goes_off | (kind != C4))
                 j = self._dust_first + jnp.argmin(smoke_until[self._dust_first :])
                 smoke_center = smoke_center.at[j].set(jnp.where(dusty, centre, smoke_center[j]))
-                smoke_until = smoke_until.at[j].set(jnp.where(dusty, tick + self._dust_ticks[kind] + 1, smoke_until[j]))
-                dust = dust.at[j].set(jnp.where(dusty, self._dust[kind], dust[j]))
+                smoke_until = smoke_until.at[j].set(jnp.where(dusty, tick + self._dust_ticks[of] + 1, smoke_until[j]))
+                dust = dust.at[j].set(jnp.where(dusty, self._dust[of], dust[j]))
             return (
                 (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
                 (land_point, land_release, land_air, press_at, land_row, land_item),

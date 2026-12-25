@@ -61,16 +61,17 @@ class Rules(NamedTuple):
 
     looks: level1sight.Looks
     landing: float  # the range of a landing
-    launcher: float | None  # the range of a firing; None: no launchers
+    launcher: tuple[float, ...] | None  # the range of a firing (`_round_row`); None: no launchers
     impact: float  # of an armed round's explosion
     dud: float
-    impact_seen: int  # ticks an impact is seen for
-    dud_seen: int
+    impact_seen: tuple[int, ...]  # ticks an impact is seen for (`_round_row`)
+    dud_seen: tuple[int, ...]
     charges: bool  # lying charges are played
     voice: float | None  # the range of a shout; None: no voice lines
     death: float
     broken: float | None  # the range of a window that breaks; None: nothing breaks
     charge_slot: int = -1  # the command column that says where a charge went off
+    first_round: int = 0  # the item (``land_item``) of the first launcher of a kit
 
 
 class Tables(NamedTuple):
@@ -144,6 +145,14 @@ def grenade_world(own: Mapping[str, Any], tick: Any) -> dict[str, Any]:
     }
 
 
+def _round_row(rules: Rules, own: Mapping[str, Any]) -> Any:
+    """R x C: the row of each command's launcher round in the values of `rules`: 0 for the round that all launchers fire
+    where no kit is drawn, then one for each of `launcher_flight.KIT_LAUNCHERS`."""
+    if "land_item" not in own:
+        return jnp.zeros(own["command_kind"].shape, jnp.int32)
+    return jnp.maximum(own["land_item"] - rules.first_round + 1, 0)
+
+
 def round_events(rules: Rules, own: Mapping[str, Any], tick: Any) -> dict[str, Any]:
     """The three things a launcher round gives a bot to perceive, R x C each: the round in flight, its firing sound
     and its impact.
@@ -154,14 +163,16 @@ def round_events(rules: Rules, own: Mapping[str, Any], tick: Any) -> dict[str, A
     is seen lying there, and an armed impact is seen, for the times of the launcher table."""
     state, fired_tick, impact_tick = own["command_state"], own["command_tick"], own["blast_tick"]
     origin, stop = own["launch_origin"].astype(jnp.float32), own["launch_point"].astype(jnp.float32)
-    armed = own["launch_armed"]
+    armed, row = own["launch_armed"], _round_row(rules, own)
     is_round = own["command_kind"] == EXPLOSIVE_KINDS.index("launcher")
     started = is_round & ((state == PENDING) | (state == GONE_OFF)) & (fired_tick <= tick)
     flying = started & (state == PENDING)
     span = jnp.maximum(impact_tick - fired_tick, 1)
     along = jnp.clip((tick - fired_tick) / span, 0.0, 1.0).astype(jnp.float32)[..., None]
     landed = started & (impact_tick <= tick)
-    recent = tick - impact_tick < jnp.where(armed, rules.impact_seen, rules.dud_seen)
+    recent = tick - impact_tick < jnp.where(
+        armed, jnp.asarray(rules.impact_seen)[row], jnp.asarray(rules.dud_seen)[row]
+    )
     return {
         "flight_where": origin + along * (stop - origin),
         "flight_live": flying,
@@ -304,7 +315,8 @@ def _sounds(
         events = round_events(rules, own, tick)
         fired = events["fired"] & (events["fired_tick"] == tick)
         impact = events["impact"] & (events["impact_tick"] == tick)
-        blocks.append(block(fired, events["fired_where"], world["thrower"], rules.launcher))
+        loud = jnp.asarray(rules.launcher, jnp.float32)[_round_row(rules, own)]
+        blocks.append(block(fired, events["fired_where"], world["thrower"], loud))
         blocks.append(block(impact, events["impact_where"], -1, events["impact_reach"]))
     if rules.voice is not None:
         everyone = jnp.arange(agents)[None, :]

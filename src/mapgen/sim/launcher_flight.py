@@ -56,14 +56,50 @@ GRID_CELL: Final = 256.0
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 
 
-def kit_launchers() -> tuple[str, ...]:
-    """The launchers of the launcher table that a kit can bring, in name order: a weapon of its own that fires rockets.
-    They have the same damage, radius, arming and wobble; each flies with its own speeds."""
-    return tuple(
-        name
-        for name, row in sorted(load_table().items())
-        if row["carry"]["kind"] == "separate" and row["entity_class"] == "rocket"
-    )
+def _number(cells: Mapping[str, Any], key: str, default: float = 0.0) -> float:
+    cell = cells.get(key)
+    return float(cell["value"]) if isinstance(cell, dict) and "value" in cell else default
+
+
+def not_built(row: Mapping[str, Any]) -> str | None:
+    """What the launcher `row` does that levels 1 and 2 have no rule for yet; None for one that they play."""
+    if row["carry"]["kind"] != "separate":
+        return "a launcher under a gun"
+    if _number(row["blast"], "areadamageamount") > 0.0:
+        return "a round that burns"
+    if _number(row["blast"], "detonatedamage") <= 0.0 or _number(row["blast"], "detonatedamageradius") <= 0.0:
+        return "a round without a blast"
+    return None
+
+
+def kit_launchers(rows: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """The launchers of the launcher table that a kit can bring, in name order. Each round flies, wobbles and goes off
+    with the values of its own row. A row with a value that no rule plays, or without a measured one, is an error."""
+    table = load_table() if rows is None else rows
+    names = tuple(name for name, row in sorted(table.items()) if not_built(row) is None)
+    for name in names:
+        row = table[name]
+        lacks = [k for k in ("switch_time", "switch_out_time", "reload_time") if k not in row["timing"]]
+        lacks += [k for k in ("impact_seen", "rocketstartspeed", "gravity") if k not in row["projectile"]]
+        lacks += [k for k in ("shot_db",) if k not in row["sound"]]
+        if lacks:
+            raise LauncherTableError(f"{name}: no {', '.join(lacks)}; add it to launcher_measurements.json")
+        if _number(row["rounds"], "clip_rounds", 1.0) != 1.0:
+            raise LauncherTableError(f"{name}: not modelled: more than one round in a clip")
+        if _number(row["projectile"], "fusetime") > 0.0:
+            raise LauncherTableError(f"{name}: not modelled: a round with a fuse")
+        if row["entity_class"] != "rocket" and _number(row["projectile"], "impactdetonation") == 0.0:
+            raise LauncherTableError(f"{name}: not modelled: a round that does not go off where it hits")
+    return names
+
+
+def rounds_held(row: Mapping[str, Any], extra: int = 0) -> int:
+    """How many rounds a player starts with for the launcher `row`: the loaded one, and the clips that the weapon and
+    the worn vest (`extra`) give, up to the ``carry`` of the ammunition (static read of
+    `CPlayerWeaponPurchase::GiveWeapon` and `CINSWeaponMagazines::AddMags`)."""
+    rounds = row["rounds"]
+    given = int(_number(rounds, "clips_at_spawn")) + extra
+    return 1 + min(given, int(_number(rounds, "clips_carried")))
 
 
 # In the order of ``kit_launcher`` in the core state.
@@ -151,21 +187,19 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
 
 
 def kit_rounds() -> tuple[RoundValues, ...]:
-    """The round of each of `KIT_LAUNCHERS`. One damage, one radius and one wobble serve them all, so a table in which
-    they differ is refused."""
+    """The round of each of `KIT_LAUNCHERS`."""
     table = load_table()
     rows = [table[name] for name in KIT_LAUNCHERS]
     rounds = tuple(round_values(row["entity"]) for row in rows)
-    shared = {
-        (
-            *(row["blast"][key]["value"] for key in ("detonatedamage", "detonatedamageradius")),
-            *(getattr(r, key) for key in ("wobble", "wobble_interval", "impact_seen_seconds", "dud_seen_seconds")),
-        )
-        for row, r in zip(rows, rounds, strict=True)
-    }
-    if len(shared) != 1:
-        raise LauncherTableError(f"{', '.join(KIT_LAUNCHERS)} share one damage and one wobble, and the table differs")
+    check_wobble(rounds)
     return rounds
+
+
+def check_wobble(rounds: Sequence[RoundValues]) -> None:
+    """Refuse rockets that turn at different times: one row of draws serves every round of a hook. A round that does not
+    wobble fits any of them."""
+    if len({r.wobble_interval for r in rounds if r.wobble > 0}) > 1:
+        raise LauncherTableError("the rockets of one hook wobble at one interval, and the table differs")
 
 
 def spread_degrees(spread: Mapping[str, float]) -> tuple[float, float, float]:
@@ -217,7 +251,7 @@ def wobble_count(interval: float) -> int:
 
 
 def wobble_turns(  # noqa: PLR0917
-    xp: Any, times: Any, values: Any, wobble: float, interval: float, draws: Any
+    xp: Any, times: Any, values: Any, wobble: Any, interval: float, draws: Any
 ) -> Any:
     """N x 2: how far (radians, yaw and pitch) the flight of a rocket has turned off its first line at each of the N
     `times` after the trigger. `values` are those of `fly`, and `draws` (`wobble_count` x 2) are even draws in -1..1.
@@ -227,6 +261,8 @@ def wobble_turns(  # noqa: PLR0917
     back to it each tick, so what is left of an older line fades with the time constant top speed / acceleration."""
     start, accel, top, appear = values[0], values[1], values[2], values[6]
     flown = xp.maximum(times - appear, 0.0)
+    # A round without a motor has no wobble: any acceleration keeps its turns at 0.
+    accel = xp.where(accel > 0, accel, 1.0)
     fade = top / accel
     to_top = (top - start) / accel
     left = start / (start + accel * xp.minimum(flown, to_top)) * xp.exp(-xp.maximum(flown - to_top, 0.0) / fade)
@@ -366,11 +402,15 @@ __all__ = [
     "RoundValues",
     "area_grid",
     "area_under",
+    "check_wobble",
     "flight_times",
     "fly",
+    "kit_launchers",
     "kit_rounds",
+    "not_built",
     "open_share",
     "round_values",
+    "rounds_held",
     "row_of",
     "spread_degrees",
     "turned",

@@ -115,6 +115,7 @@ from mapgen.sim.jaxstock import SUPPRESS_WIDE
 from mapgen.sim.joined import whole
 from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
@@ -994,7 +995,9 @@ class Level0Hook:
                 lambda: jnp.asarray([_holster_of(gun) for gun in gun_catalogue] or [0.0], jnp.float32),
             )
             if switches.loadout_guns is not None:
-                self.launcher_vector = _launcher_vector(launcher, switches.loadout_guns, switches.loadout_bursts)
+                columns = switches.loadout_guns, switches.loadout_bursts
+                self.launcher_vector = _launcher_vector(launcher, *columns)
+                self._kit_vectors = jnp.stack([_launcher_vector(row, *columns) for row in KIT_LAUNCHERS])
         self._launcher_row = launcher
         self.pickups = pickups
         self.sights = sights
@@ -1019,6 +1022,9 @@ class Level0Hook:
         # Whether the guns of the learners point beside their views.
         self._gun_aim = level0 is not None and bool(gun_catalogue) and switches is not None and switches.gun_aim
         self._launcher_aim = None if launcher is None or not self._gun_aim else _aim_of_launcher(launcher)
+        if self._launcher_aim is not None:
+            of_kits = map(_aim_of_launcher, KIT_LAUNCHERS)
+            self._kit_launcher_aim = jax.tree.map(lambda *rows: jnp.stack(rows), *of_kits)
         self._stock_mates: Any = None
         if level0 is not None and gun_catalogue:
             self.recoil_tables = once(
@@ -1453,7 +1459,7 @@ class Level0Hook:
                 view=jnp.stack([seen_yaw, seen_pitch], axis=-1),
                 server=server_input(batch.play_values, jnp.shape(seen_yaw)),
             )
-            inputs = self._launcher_inputs(inputs, hands, now)
+            inputs = self._launcher_inputs(inputs, hands, now, core)
             inputs = self._route_inputs(inputs, batch, positions[learners], orders)
             inputs, sightings = self._sightings(inputs, sightings, core, sight, orders.aim_at, mine_motors.tracking_lag)
             assert self.level0 is not None
@@ -1705,9 +1711,13 @@ class Level0Hook:
             return mine
         table = self._recoil_in_hand(core).aim
         if hands is not None and self._launcher_aim is not None:
+            held = self._launcher_aim
+            if "kit_launcher" in core:
+                row = core["kit_launcher"][self._players[:count]]
+                held = jax.tree.map(lambda rows: rows[row], self._kit_launcher_aim)
             table = jax.tree.map(
                 lambda own, gun: jnp.where(jnp.reshape(hands.out, (-1,) + (1,) * (gun.ndim - 1)), own, gun),
-                self._launcher_aim,
+                held,
                 table,
             )
         level = core["suppression"][self._players[:count]] if "suppression" in core else jnp.zeros(count, jnp.float32)
@@ -2316,7 +2326,7 @@ class Level0Hook:
         names = [name for name in level0io.SKILLS if name in habits.HABITS]
         return {name: jnp.broadcast_to(habits.of(core, name), core["alive"].shape)[learners] for name in names}
 
-    def _launcher_inputs(self, inputs: Level0Input, hands: Any, now: Any) -> Level0Input:
+    def _launcher_inputs(self, inputs: Level0Input, hands: Any, now: Any, core: State) -> Level0Input:
         """`inputs` with what the bot knows of its launcher, for a network that reads it: whether it is out and whether
         a switch is under way, and with it out its round, its reload and its stat vector in place of the gun's. A bot
         with no launcher in play reads the zeros of a gun episode of level 0's launcher mix."""
@@ -2325,10 +2335,13 @@ class Level0Hook:
         if hands is None:
             away = jnp.zeros(jnp.shape(inputs.reloading), jnp.bool_)
             return inputs._replace(launcher_out=away, launcher_switching=away)
-        loaded = jnp.where(hands.reloading, 0.0, 1.0)
+        loaded = jnp.where(hands.reloading | hands.empty, 0.0, 1.0)
         vector = inputs.own_weapon
         if vector is not None and self.launcher_vector is not None:
-            vector = jnp.where(hands.out[:, None], self.launcher_vector, vector)
+            held = self.launcher_vector
+            if "kit_launcher" in core:
+                held = self._kit_vectors[core["kit_launcher"][self._players[: self._learners]]]
+            vector = jnp.where(hands.out[:, None], held, vector)
         return inputs._replace(
             launcher_out=hands.out,
             launcher_switching=(hands.until > now) & ~hands.reloading,
