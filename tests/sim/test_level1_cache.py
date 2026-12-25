@@ -10,7 +10,7 @@ import numpy as np
 from mapgen.sim import level1env
 from mapgen.sim.explosive_use import ALL_KINDS, KINDS
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE
-from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, sample_episode
 from mapgen.sim.level1heads import (
     AIM_CACHE,
     LAUNCHER_KIND_INDEX,
@@ -38,6 +38,11 @@ def _env(cache: bool = True, health: float | None = None) -> Level1Env:
         config = replace(config, settings=replace(config.settings, cache_health=health))
     if not cache:
         return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    # An episode draws the health of a cache for its server: a test that names it gives the episode its own.
+    episode = None
+    if health is not None:
+        players = config.learners + config.opponents_count
+        episode = replace(sample_episode(config, 3, players), settings=config.settings)
     features = replace(config.stage.features, objectives="cache")
     config = replace(config, stage=replace(config.stage, features=features))
     plain = _env(cache=False)
@@ -48,7 +53,7 @@ def _env(cache: bool = True, health: float | None = None) -> Level1Env:
     stage = SimStage(0, SimObjective("cache", area.center, (area.id,)), None, None)
     # Only the attackers' explosives damage a cache.
     sim = replace(_region_map(), attacking_team=LEARNER_TEAM, stages=(stage,))
-    return Level1Env(sim, config, 3, explosive_tables=_tables())
+    return Level1Env(sim, config, 3, explosive_tables=_tables(), episode=episode)
 
 
 def test_the_cache_is_a_target_only_while_it_stands() -> None:
