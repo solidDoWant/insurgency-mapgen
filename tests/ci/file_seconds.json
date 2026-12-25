@@ -251,6 +251,7 @@
   "tests/sim/test_kit_head.py": 5.45,
   "tests/sim/test_kit_items.py": 27.48,
   "tests/sim/test_kit_reports.py": 73.0,
+  "tests/sim/test_kit_sampler.py": 127.29,
   "tests/sim/test_kit_table.py": 37.36,
   "tests/sim/test_kit_weight.py": 0.14,
   "tests/sim/test_kits.py": 1.06,
