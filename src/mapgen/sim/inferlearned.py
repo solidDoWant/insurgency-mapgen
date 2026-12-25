@@ -19,6 +19,7 @@ is the engine's traces per ray refresh (10 Hz), on the game thread and outside t
 from __future__ import annotations
 
 import cProfile
+import functools
 import math
 import pstats
 import threading
@@ -26,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
+import jax
 import numpy as np
 
 from mapgen.sim.inferbench import DEFAULT_LOOP_SECONDS, InferBenchError
@@ -145,6 +147,47 @@ def _design_level1_net(stop: str = "all") -> Any:
     return DesignLevel1Net(stop=stop)
 
 
+class _BoundJit:
+    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_apply(apply_fn: Any, params: Any, *args: Any) -> Any:
+    return apply_fn(params, *args)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 4))
+def _jit_cast_batch(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
+    cast_fn: Any,
+    grid: Any,
+    position: Any,
+    yaw: Any,
+    ray_count: int,
+    slots: Any,
+    reach: Any,
+    heights: Any,
+) -> Any:
+    return jax.vmap(
+        lambda p, y: cast_fn(grid, p, y, ray_count, slots=slots, reach=reach, heights=heights),
+        in_axes=(0, 0),
+    )(position, yaw)
+
+
 class _Level0:
     def __init__(self, team_size: int) -> None:
         import jax  # noqa: PLC0415
@@ -158,7 +201,7 @@ class _Level0:
         x = jnp.zeros((team_size, width), jnp.float32)
         self.params = net.init(jax.random.key(0), x)
         self.parameters = _param_count(self.params)
-        forward = jax.jit(net.apply)
+        forward = _BoundJit(_jit_apply, net.apply)
         shape = (1, 64, 64, hullfield.LAYERS)
         floors = np.full(shape, -np.inf, np.float32)
         floors[..., 0] = 0.0
@@ -172,12 +215,8 @@ class _Level0:
         slots = rays.due(rays.stride(L0_RAYS, L0_RAY_REFRESH), L0_RAY_REFRESH, 0)
         reach = rays.reach_samples(DEFAULT_RAY_STEP)
         heights = rays.stance_heights(crouch=False)
-        cast = jax.jit(
-            jax.vmap(
-                lambda p, y: rays.cast(grid, p, y, L0_RAYS, slots=slots, reach=reach, heights=heights), in_axes=(0, 0)
-            )
-        )
-        self.inputs: Any = lambda: cast(position, yaw)
+        cast_fn = rays.cast
+        self.inputs: Any = lambda: _jit_cast_batch(cast_fn, grid, position, yaw, L0_RAYS, slots, reach, heights)
         self.network: Any = lambda: forward(self.params, x)
         self.forward = forward
         self.x = x
@@ -236,7 +275,7 @@ class _Level1:
         obs = self.env.observation()
         self.params = self.net.init(jax.random.key(0), obs.area_features, obs.area_mask, network_input(obs))
         self.parameters = _param_count(self.params)
-        self.forward = jax.jit(self.net.apply)
+        self.forward = _BoundJit(_jit_apply, self.net.apply)
         self.arrays = (obs.area_features, obs.area_mask, network_input(obs))
         self.network_input = network_input
         design = _design_level1_net()
@@ -246,11 +285,11 @@ class _Level1:
         self.design_arrays = (obs.area_features, obs.area_mask, entities, entity_mask, network_input(obs))
         self.design_params = design.init(jax.random.key(0), *self.design_arrays)
         self.design_parameters = _param_count(self.design_params)
-        self.design_forward = jax.jit(design.apply)
+        self.design_forward = _BoundJit(_jit_apply, design.apply)
         self.stops = {}
         for stop in ("encode", "attend"):
             part = _design_level1_net(stop)
-            self.stops[stop] = (jax.jit(part.apply), part.init(jax.random.key(0), *self.design_arrays))
+            self.stops[stop] = (_BoundJit(_jit_apply, part.apply), part.init(jax.random.key(0), *self.design_arrays))
         self.team_size = team_size
 
     def inputs(self) -> Any:
@@ -285,7 +324,7 @@ class _Level2:
         net = Net(width=width, heads=heads)
         self.params = net.init(jax.random.key(0), inputs, self.alive, self.masks)
         self.parameters = _param_count(self.params)
-        self.forward = jax.jit(net.apply)
+        self.forward = _BoundJit(_jit_apply, net.apply)
         self.held = inputs
 
     def inputs(self) -> Any:

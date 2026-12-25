@@ -11,6 +11,7 @@ exam's own run-to-run spread.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,70 @@ from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.trainer import TrainConfig, Trainer, _State, add_counts, level0_checkpoint, stage_start
 
 
+class _ConfigArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` functions."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: Level0Config) -> None:
+        self.config = config
+        self.key = level0env.draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ConfigArg) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static prefix to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 3, 4, 5, 6), static_argnames=("guns", "cells"))
+def _jit_draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
+    cfg: _ConfigArg,
+    key: jax.Array,
+    tables: level0env.MapTables,
+    count: int,
+    points: int | None,
+    areas: int | None,
+    degree: int | None,
+    *,
+    guns: str,
+    cells: tuple[int, int] | None,
+) -> tuple[Level0State, Observation]:
+    state, obs = level0env.reset(
+        key,
+        replace(
+            cfg.config,
+            batch=count,
+            min_route_points=points,
+            min_areas=areas,
+            min_degree=degree,
+            min_hull_cells=cells,
+            guns=guns,
+        ),
+        tables,
+    )
+    return level0env.without_tables(state), obs
+
+
 class MovementEnvironment(Rehearsing):
     """One movement stage of a curriculum run. A step is a PPO iteration."""
 
@@ -40,39 +105,12 @@ class MovementEnvironment(Rehearsing):
         )
         self.base = jax.random.key(self.trainer.config.seed + 1)
         self._played: level0env.Rollout | None = None
-        self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
+        self._reset = _BoundReset(_jit_draw, _ConfigArg(self.trainer.env))
 
     @property
     def config(self) -> TrainConfig:
         """The level-0 configuration of the stage, which the checkpoint's fingerprint records."""
         return self.trainer.config
-
-    def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
-        self,
-        key: jax.Array,
-        tables: level0env.MapTables,
-        count: int,
-        points: int | None,
-        areas: int | None,
-        degree: int | None,
-        *,
-        guns: str,
-        cells: tuple[int, int] | None,
-    ) -> tuple[Level0State, Observation]:
-        state, obs = level0env.reset(
-            key,
-            replace(
-                self.trainer.env,
-                batch=count,
-                min_route_points=points,
-                min_areas=areas,
-                min_degree=degree,
-                min_hull_cells=cells,
-                guns=guns,
-            ),
-            tables,
-        )
-        return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
         """The configuration of the stage's PPO episodes, which a later stage rehearses."""

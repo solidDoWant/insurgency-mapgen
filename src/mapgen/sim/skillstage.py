@@ -9,6 +9,7 @@ exam has no easy episode.
 
 from __future__ import annotations
 
+import functools
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +25,70 @@ from mapgen.sim.level0skills import SKILLS
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.skillsources import source_named
 from mapgen.sim.trainer import TrainConfig, Trainer, _State, level0_checkpoint, stage_checkpoint, stage_start
+
+
+class _ConfigArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` functions."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: Level0Config) -> None:
+        self.config = config
+        self.key = level0env.draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ConfigArg) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static prefix to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 1, 4, 5, 6, 7), static_argnames=("guns", "cells"))
+def _jit_draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
+    cfg: _ConfigArg,
+    skill_name: str,
+    key: jax.Array,
+    tables: level0env.MapTables,
+    count: int,
+    points: int | None,
+    areas: int | None,
+    degree: int | None,
+    *,
+    guns: str,
+    cells: tuple[int, int] | None,
+    shares: jax.Array | None = None,
+) -> tuple[Level0State, Observation]:
+    skill = SKILLS[skill_name]
+    config = replace(
+        cfg.config,
+        batch=count,
+        min_route_points=points,
+        min_areas=areas,
+        min_degree=degree,
+        min_hull_cells=cells,
+        guns=guns,
+    )
+    state, obs, _ = level0env.reset_counted(key, config, skill.setup, skill.valid, tables, draw_shares=shares)
+    return level0env.without_tables(state), obs
 
 
 class SkillEnvironment(Rehearsing):
@@ -46,40 +111,13 @@ class SkillEnvironment(Rehearsing):
             self.trainer = Trainer(Path(folder), stage_name=source_named(name).stage)
         self.train_config = self.skill.stage_environment(self.trainer.env)
         # One compiled reset per batch shape: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
+        self._reset = _BoundReset(_jit_draw, _ConfigArg(self.train_config), self.skill.name)
         self.base = jax.random.key(config.seed + 1)
 
     def _drawn_config(self, config: Level0Config) -> Level0Config:
         """The stage's training configuration with the sizes and the gun mode the mix asks for."""
         names = ("batch", "min_route_points", "min_areas", "min_degree", "min_hull_cells", "guns")
         return replace(self.train_config, **{name: getattr(config, name) for name in names})
-
-    def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
-        self,
-        key: jax.Array,
-        tables: level0env.MapTables,
-        count: int,
-        points: int | None,
-        areas: int | None,
-        degree: int | None,
-        *,
-        guns: str,
-        cells: tuple[int, int] | None,
-        shares: jax.Array | None = None,
-    ) -> tuple[Level0State, Observation]:
-        config = replace(
-            self.train_config,
-            batch=count,
-            min_route_points=points,
-            min_areas=areas,
-            min_degree=degree,
-            min_hull_cells=cells,
-            guns=guns,
-        )
-        state, obs, _ = level0env.reset_counted(
-            key, config, self.skill.setup, self.skill.valid, tables, draw_shares=shares
-        )
-        return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
         return self.train_config
