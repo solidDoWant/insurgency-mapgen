@@ -245,13 +245,13 @@ def test_glass_that_does_not_break_and_a_fence_stop_a_grenade_as_a_wall_does(mar
     assert other == pytest.approx(wall)
 
 
-def test_a_grenade_breaks_a_pane_and_flies_on_with_two_fifths_of_its_speed() -> None:
-    # Nothing but the pane: the grenade falls until its fuse ends.
+def test_a_grenade_breaks_a_pane_and_flies_on_with_half_of_its_speed() -> None:
+    # The share is the engine check's, see `grenadebounce`. Nothing but the pane: the grenade falls until its fuse ends.
     free, slowed = _fly(NOTHING), _fly(_with_wall("pane"))
     seconds = float(free.flight[0])
     speed = float(free.blast[0][0] - 18.0) / seconds
     to_pane = (300.0 - 18.0) / speed
-    assert slowed.blast[0][0] == pytest.approx(300.0 + 0.4 * speed * (seconds - to_pane), rel=0.01)
+    assert slowed.blast[0][0] == pytest.approx(300.0 + 0.5 * speed * (seconds - to_pane), rel=0.01)
 
 
 def test_the_floor_behind_a_pane_in_the_list_of_faces_keeps_its_own_material() -> None:
