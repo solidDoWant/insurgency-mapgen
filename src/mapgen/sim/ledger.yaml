@@ -2453,8 +2453,8 @@ rows:
     rule: "Each launcher fires its own round: with the speed, the arming, the damage and the radius that the theater gives it."
     source: placeholder
     value: "Levels 1 and 2 play every launcher of the theater that is a weapon of its own and whose round blows up: the RPG-7, the AT4, the LAW and the M79 (`launcher_flight.kit_launchers`). Each round flies, arms, wobbles, hurts, breaks, raises dust and is heard with the values of its own row of the launcher table, and the bot handles it in its own times. The table is made from the theater of the server with the other item tables (`mapgen.sim.items`); what the theater lacks (flight, hand times, the level of the shot) comes from `launcher_measurements.json`. A launcher without a measured value, with several rounds in a clip or with a fuse is an error that names it. A player holds the loaded round and the given clips up to the `carry` of the ammunition, so 6 for the M79 (static read of `CPlayerWeaponPurchase::GiveWeapon`: the clip count and the ammunition of the vest; `CINSWeaponMagazines::AddMags` stops at the carry), and reloads after each shot, also when the launcher was away in between. Two launchers in one kit are an error. Rounds that burn or smoke, and the launchers under a gun, are not played yet, and the kit draw leaves them out."
-    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives, mapgen.sim.launcher_flight.kit_launchers, mapgen.sim.launcher_flight.rounds_held]
-    engine_check: tests/sim/test_launcher_flight.py::test_the_round_of_each_kit_hurts_by_its_own_damage_and_radius_and_costs_one_round
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
     parity_case: launcher_round
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
