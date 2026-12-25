@@ -17,7 +17,7 @@ from mapgen.sim.explosive_use import WAITING
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.kits import attacker_weapons, kit_guns
-from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.level1env import Level1Config, Level1Env, sample_episode
 from mapgen.sim.level1learn import Rewards, advantages, bot_rewards
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.settings import ROUND_SERVER
@@ -108,7 +108,11 @@ def test_only_with_the_credit_the_engagement_state_counts_teammates(credit: bool
 def _env(**kw: Any) -> Level1Env:
     kw = {"opponents": "shooting", **kw}
     config = Level1Config(stage=LEVEL1[1].stage, learners=4, opponents_count=2, rounds=3, episode_seconds=20.0, **kw)
-    return Level1Env(_region_map(), config, 5, explosive_tables=_tables())
+    # An episode draws the settings of its server: a test that names them gives the episode its own.
+    episode = None
+    if "settings" in kw:
+        episode = replace(sample_episode(config, 5, config.learners + config.opponents_count), settings=config.settings)
+    return Level1Env(_region_map(), config, 5, explosive_tables=_tables(), episode=episode)
 
 
 def test_the_per_bot_terms_of_a_scripted_round_add_up_to_the_round_totals() -> None:
@@ -134,8 +138,13 @@ def test_the_per_bot_terms_of_a_scripted_round_add_up_to_the_round_totals() -> N
         assert (info.to_teammates % 100.0 == 0).all()
         assert (info.to_teammates.sum(axis=1) <= 100.0 * info.died.sum(axis=1)).all()
     assert info.dealt.shape == (3, 4)
-    np.testing.assert_allclose(dealt, 100.0 * kills)
-    np.testing.assert_allclose(taken, 100.0 * deaths)
+    # A round's totals are the health that was lost: all of a dead bot's, and of a living one what its wounds took (a
+    # shot need not kill).
+    health, alive = np.asarray(env.batch.state["health"]), np.asarray(env.batch.state["alive"])
+    wounds = np.where(alive, 100.0 - health, 0.0)
+    learners = np.arange(wounds.shape[1]) < env.config.learners
+    np.testing.assert_allclose(dealt, 100.0 * kills + wounds[:, ~learners].sum(axis=1), rtol=1e-6)
+    np.testing.assert_allclose(taken, 100.0 * deaths + wounds[:, learners].sum(axis=1), rtol=1e-6)
     np.testing.assert_array_equal(lost, deaths)
     # A learner's teammate kills are among the learners' deaths and never more.
     assert (mates <= 100.0 * deaths).all()
@@ -224,7 +233,7 @@ def _blast_round(
     index = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxExplosives))
     own = dict(batch.hook_state[index])
     for agent, kind, target in throws:
-        slot = 1 + agent  # the static slot comes first, then one slot per agent
+        slot = own["command_state"].shape[1] - len(batch.team) + agent  # the players' slots come last
         for key, value in (
             ("command_tick", batch.tick + 1),
             ("command_kind", kind),
