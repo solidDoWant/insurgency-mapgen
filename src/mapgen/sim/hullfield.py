@@ -755,7 +755,13 @@ def _with_solids(
         for k, face in enumerate(inside):
             # A solid whose faces are not in this field (glass, for a view) is none that a line starts in: nothing would
             # end it but the underside of the next solid down.
-            of_field = np.ones(count, np.bool_) if triangles.own is None else triangles.own[face]
+            of_field = (
+                np.ones(count, np.bool_)
+                if triangles.own is None
+                else np.zeros(count, np.bool_)
+                if triangles.own.size == 0
+                else np.where(face >= 0, triangles.own[np.maximum(face, 0)], False)
+            )
             at = np.flatnonzero((face >= 0) & (entered <= k) & of_field)
             rays.append(at)
             heights.append(np.full(len(at), top + (2 - k) * 2 * _WALL_EDGE))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,10 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
 )
+from mapgen.sim.core.map_bridge import _compute_walk_matrices, _zone_center
 from mapgen.sim.core.state import (
     NO_INDEX,
+    OUTCOME_ATTACK_WIN,
     STANCE_CROUCH,
     TEAM_INSURGENT,
     TEAM_SECURITY,
@@ -329,3 +332,254 @@ def test_new_core_modules_have_no_control_flow_primitives_or_host_callbacks() ->
             node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr in forbidden_attrs
         ]
         assert found == [], f"Unexpected forbidden JAX primitives in {rel}: {found}"
+
+
+def test_directed_asymmetric_walk_matrices_and_duplicate_edges() -> None:
+    # Directed chain 0 -> 1 -> 2 with no reverse edges, plus a slower parallel edge 0 -> 1.
+    edge_src = np.asarray([0, 0, 1], dtype=np.int32)
+    edge_dst = np.asarray([1, 1, 2], dtype=np.int32)
+    edge_dist = np.asarray([50.0, 10.0, 20.0], dtype=np.float32)
+
+    walk_next, walk_dist = _compute_walk_matrices(
+        num_areas=3,
+        edge_src=edge_src,
+        edge_dst=edge_dst,
+        edge_dist=edge_dist,
+        area_cap=4,
+        max_all_pairs_areas=16,
+    )
+    assert int(walk_next[0, 2]) == 1
+    assert int(walk_next[1, 2]) == 2
+    assert int(walk_next[2, 2]) == 2
+    assert np.isclose(float(walk_dist[0, 2]), 30.0, atol=1e-3)
+    assert np.isclose(float(walk_dist[0, 1]), 10.0, atol=1e-3)
+    # Reverse direction does not exist.
+    assert int(walk_next[2, 0]) == NO_INDEX
+    assert int(walk_next[1, 0]) == NO_INDEX
+    assert np.isinf(float(walk_dist[2, 0]))
+
+
+def test_large_map_multihop_walk_routing_targets_objectives_and_spawns() -> None:
+    num_areas = 300
+    areas = []
+    for i in range(num_areas):
+        x0 = i * 100.0
+        x1 = x0 + 100.0
+        corners = ((x0, 0.0, 0.0), (x1, 0.0, 0.0), (x1, 100.0, 0.0), (x0, 100.0, 0.0))
+        areas.append(
+            SimArea(
+                id=i,
+                center=(x0 + 50.0, 50.0, 0.0),
+                attributes=0,
+                corners=corners,
+                place=f"cell_{i}",
+            )
+        )
+    # One-way forward edges 0 -> 1 -> ... -> 299 plus a reverse branch 200 -> 199 -> ... -> 100.
+    edges = [SimEdge(source=i, target=i + 1, distance=100.0, seconds=1.0, kind="walk") for i in range(num_areas - 1)]
+    edges.extend(SimEdge(source=i, target=i - 1, distance=100.0, seconds=1.0, kind="walk") for i in range(200, 100, -1))
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=areas[150].center, nav_areas=(150,)),
+            attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=(areas[0].center,), nav_areas=(0,)),
+            defender_spawn=SimZone(
+                name="def", team=TEAM_INSURGENT, spawn_points=(areas[290].center,), nav_areas=(290,)
+            ),
+        ),
+        SimStage(
+            index=1,
+            objective=SimObjective(kind="cache", position=areas[280].center, nav_areas=(280,)),
+            attacker_spawn=SimZone(
+                name="att2", team=TEAM_SECURITY, spawn_points=(areas[100].center,), nav_areas=(100,)
+            ),
+            defender_spawn=SimZone(
+                name="def2", team=TEAM_INSURGENT, spawn_points=(areas[295].center,), nav_areas=(295,)
+            ),
+        ),
+    )
+    sim_map = SimMap(
+        map_name="test_large_chain",
+        attacking_team=TEAM_SECURITY,
+        areas=tuple(areas),
+        edges=tuple(edges),
+        visibility=np.zeros((num_areas, (num_areas + 7) // 8), dtype=np.uint8),
+        stages=stages,
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, max_all_pairs_areas=256)
+    wn = np.asarray(spec.tables.walk_next)
+    wd = np.asarray(spec.tables.walk_dist)
+    # Multi-hop route from spawn 0 to stage-0 objective 150 and stage-1 cache 280.
+    assert int(wn[0, 150]) == 1
+    assert np.isclose(float(wd[0, 150]), 15000.0, atol=1e-1)
+    assert int(wn[0, 280]) == 1
+    assert np.isclose(float(wd[0, 280]), 28000.0, atol=1e-1)
+    # Asymmetric reverse route exists from 200 back to spawn 100, but not from 250 back to 0.
+    assert int(wn[200, 100]) == 199
+    assert np.isclose(float(wd[200, 100]), 10000.0, atol=1e-1)
+    assert int(wn[250, 0]) == NO_INDEX
+    assert np.isinf(float(wd[250, 0]))
+    # Diagonal entries remain self-routed with zero distance.
+    assert int(wn[150, 150]) == 150
+    assert float(wd[150, 150]) == 0.0
+    _assert_no_64bit_leaves(spec.tables)
+
+
+def test_zone_center_snaps_to_walkable_spawn_and_fallbacks() -> None:
+    # 30x10 grid with a solid wall band at x in [10, 20) separating two rooms.
+    cell_size = 10.0
+    floor_grid = np.full((30, 10), np.float32(np.nan), dtype=np.float32)
+    floor_grid[0:10, :] = np.float32(0.0)
+    floor_grid[20:30, :] = np.float32(0.0)
+    origin_xy = np.asarray([100.0, 200.0], dtype=np.float32)
+    origin_shift = origin_xy.copy()
+    centers_shifted = np.asarray([[50.0, 50.0, 0.0], [250.0, 50.0, 0.0]], dtype=np.float32)
+    area_map = {1: 0, 2: 1}
+    fallback = np.asarray([50.0, 50.0, 0.0], dtype=np.float32)
+
+    # Mean of (150, 250) and (350, 250) is (250, 250), inside the solid wall band.
+    pts = [(150.0, 250.0, 0.0), (350.0, 250.0, 0.0)]
+    snapped = _zone_center(
+        pts,
+        (1, 2),
+        area_map,
+        centers_shifted,
+        origin_shift=origin_shift,
+        fallback=fallback,
+        floor_grid=floor_grid,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+    )
+    # Must pick one of the actual walkable shifted spawn points rather than the wall midpoint (150, 50).
+    assert np.allclose(snapped, [50.0, 50.0, 0.0]) or np.allclose(snapped, [250.0, 50.0, 0.0])
+
+    # If all raw spawn points are inside the wall, fall back to nearest walkable nav area center.
+    wall_pts = [(240.0, 250.0, 0.0), (260.0, 250.0, 0.0)]
+    snapped_nav = _zone_center(
+        wall_pts,
+        (1, 2),
+        area_map,
+        centers_shifted,
+        origin_shift=origin_shift,
+        fallback=fallback,
+        floor_grid=floor_grid,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+    )
+    assert np.allclose(snapped_nav, [50.0, 50.0, 0.0]) or np.allclose(snapped_nav, [250.0, 50.0, 0.0])
+
+    # Without a floor grid, pure-point mean fallback is preserved.
+    no_grid = _zone_center(
+        pts,
+        (1, 2),
+        area_map,
+        centers_shifted,
+        origin_shift=origin_shift,
+        fallback=fallback,
+        floor_grid=None,
+    )
+    assert np.allclose(no_grid, [150.0, 50.0, 0.0])
+
+
+def test_scripted_sim_action_destroys_cache_and_wins_two_stage_map() -> None:
+    # Build a 2-stage map: stage 0 capture zone -> stage 1 weapon cache 300 units further.
+    areas = []
+    for i in range(8):
+        x0 = i * 150.0
+        x1 = x0 + 150.0
+        corners = ((x0, 0.0, 0.0), (x1, 0.0, 0.0), (x1, 150.0, 0.0), (x0, 150.0, 0.0))
+        areas.append(
+            SimArea(
+                id=10 + i,
+                center=(x0 + 75.0, 75.0, 0.0),
+                attributes=0,
+                corners=corners,
+                place=f"stage_hall_{i}",
+            )
+        )
+    edges = []
+    for i in range(7):
+        edges.append(SimEdge(source=10 + i, target=11 + i, distance=150.0, seconds=1.0, kind="walk"))
+        edges.append(SimEdge(source=11 + i, target=10 + i, distance=150.0, seconds=1.0, kind="walk"))
+    # Keep defender in a blocked back room so only the objective/cache mechanics decide the round.
+    sees = {a.id: [a.id] for a in areas}
+    vis = visibility_matrix([a.id for a in areas], sees)
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=areas[1].center, nav_areas=(11,)),
+            attacker_spawn=SimZone(name="att0", team=TEAM_SECURITY, spawn_points=(areas[1].center,), nav_areas=(11,)),
+            defender_spawn=SimZone(name="def0", team=TEAM_INSURGENT, spawn_points=(areas[7].center,), nav_areas=(17,)),
+        ),
+        SimStage(
+            index=1,
+            objective=SimObjective(kind="cache", position=areas[3].center, nav_areas=(13,)),
+            attacker_spawn=SimZone(name="att1", team=TEAM_SECURITY, spawn_points=(areas[1].center,), nav_areas=(11,)),
+            defender_spawn=SimZone(name="def1", team=TEAM_INSURGENT, spawn_points=(areas[7].center,), nav_areas=(17,)),
+        ),
+    )
+    sim_map = SimMap(
+        map_name="test_two_stage_cache",
+        attacking_team=TEAM_SECURITY,
+        areas=tuple(areas),
+        edges=tuple(edges),
+        visibility=vis,
+        stages=stages,
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0)
+    # Use a fast capture time so the test completes both stages quickly.
+    fast_rules = replace(spec.rules, capture_time=0.3)
+    state, _ = sim_reset(jax.random.key(11), spec.tables, spec.config, batch_size=1, rules=fast_rules)
+
+    key = jax.random.key(12)
+    saw_stage_1 = False
+    for _ in range(40):
+        key, k_act, k_step = jax.random.split(key, 3)
+        action = scripted_sim_action(k_act, state, spec.tables, spec.config, rules=fast_rules)
+        state, _ = sim_step(k_step, state, action, spec.tables, spec.config, rules=fast_rules, max_ticks=60)
+        if int(state.objectives.stage[0]) == 1:
+            saw_stage_1 = True
+        if int(state.objectives.outcome[0]) != 0:
+            break
+
+    assert saw_stage_1
+    assert int(state.objectives.outcome[0]) == OUTCOME_ATTACK_WIN
+    assert float(state.objectives.cache_health[0]) == 0.0
+    assert bool(state.agents.alive[0, 0])
+
+
+def test_scripted_sim_action_handles_batched_and_missing_cache_flag_zones() -> None:
+    sim_map = _corridor_simmap()
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0)
+    state, _ = sim_reset(jax.random.key(20), spec.tables, spec.config, batch_size=2, rules=spec.rules)
+    # Batched [B, S, 5] objective zones where only lane 1 is on a cache stage.
+    base_zones = spec.tables.objective_zones
+    assert base_zones is not None
+    batched_zones = jnp.broadcast_to(base_zones[None, :, :], (2, *base_zones.shape))
+    tables_batched = spec.tables._replace(objective_zones=batched_zones)
+    state_mixed = state._replace(
+        objectives=state.objectives._replace(stage=jnp.asarray([0, 1], dtype=jnp.int16)),
+        agents=state.agents._replace(
+            pos=jnp.asarray(
+                [
+                    [[400.0, 80.0, 0.0], [100.0, 80.0, 0.0]],
+                    [[320.0, 80.0, 0.0], [100.0, 80.0, 0.0]],
+                ],
+                dtype=jnp.float32,
+            )
+        ),
+    )
+    act_mixed = scripted_sim_action(jax.random.key(21), state_mixed, tables_batched, spec.config, rules=spec.rules)
+    assert int(act_mixed.ordnance.throw_kind[0, 0]) == 0
+    assert int(act_mixed.ordnance.throw_kind[1, 0]) > 0
+
+    # Zones with < 5 columns default is_cache to False safely.
+    tables_short = spec.tables._replace(objective_zones=base_zones[:, :4])
+    act_short = scripted_sim_action(jax.random.key(22), state_mixed, tables_short, spec.config, rules=spec.rules)
+    assert bool(jnp.all(act_short.ordnance.throw_kind == 0))
+
+    # objective_zones=None defaults safely to no ordnance throws.
+    tables_none = spec.tables._replace(objective_zones=None)
+    act_none = scripted_sim_action(jax.random.key(23), state_mixed, tables_none, spec.config, rules=spec.rules)
+    assert bool(jnp.all(act_none.ordnance.throw_kind == 0))
