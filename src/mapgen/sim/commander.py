@@ -108,7 +108,7 @@ class AttackCommander:
                 self.group_route[key] = pick_route(self.rng, len(routes), self.params.spread)
             index = self.group_route[key]
             self.chosen[(o.player, stage)] = index
-            goal = FollowRoute(stage, index, tuple(waypoints(routes[index])), depart)
+            goal = FollowRoute(stage, index, tuple(waypoints(self.sim_map, routes[index])), depart)
         self._orders[o.player] = Order("assault", goal)
         return self._orders[o.player]
 
@@ -238,7 +238,9 @@ class BatchAttackCommander:
 
     def _table(self, stage: int) -> tuple[Ints, Ints]:
         if stage not in self._tables:
-            self._tables[stage] = _pad([waypoints(route) for route in self.book.routes(self.sim_map, stage)])
+            self._tables[stage] = _pad(
+                [waypoints(self.sim_map, route) for route in self.book.routes(self.sim_map, stage)]
+            )
         return self._tables[stage]
 
     def orders(self, live: Bools) -> RouteOrders:
