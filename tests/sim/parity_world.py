@@ -36,6 +36,7 @@ from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import _field_with_doors, region_world
 from mapgen.sim.level1env import LEARNER_TEAM, Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
+from mapgen.sim.level1env import sample_episode as sample_level1
 from mapgen.sim.level1order import UTILITY_KINDS
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.movement import RUN_SPEED
@@ -44,6 +45,7 @@ from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.settings import DEFAULT_KNOBS, OWNER_SERVER, Concealment, Darkness, GameSettings, PositionNoise
 from mapgen.sim.speedfactors import after_hit
+from tests.sim.support import on_the_games_server
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -480,6 +482,7 @@ def level1_env(
         sim_map,
         config,
         3,
+        episode=on_the_games_server(sample_level1(config, 3, learners + 1)),
         explosive_tables=tables,
         level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches)
         if combat
@@ -657,7 +660,8 @@ def level2_env(
     )
     settings = Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config)  # ty: ignore[invalid-argument-type]
     # The commander hears every report at once: no order is late or refused by chance.
-    drawn = replace(sample_episode(settings, 3), knobs=CommanderKnobs())
+    # The world plays the same server as level 0.
+    drawn = on_the_games_server(replace(sample_episode(settings, 3), knobs=CommanderKnobs()))
     if skill is None:
         fixed = mock.patch.multiple(
             level2env, knobs_at=lambda _skill: DEFAULT_KNOBS, reaction_of=lambda skill: knobs_at(skill).reaction_time
