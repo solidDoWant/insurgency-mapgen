@@ -1274,7 +1274,7 @@ class JaxExplosives(ExplosiveSettings):
         return (
             ((stage >= 0) & ~core["round_over"])[None],
             self._cache_at[stage][None],
-            jnp.full(1, self._cache_kind, jnp.int32),
+            self._cache_kind[None],
             self._cache_area[stage][None],
         )
 
@@ -1391,7 +1391,7 @@ class JaxExplosives(ExplosiveSettings):
         # so its origin is higher than the point where it lies.
         lying = [0.0 if kind == "launcher" else REST_HEIGHT for kind in self.kinds]
         # The row of the two after the kinds is the blast of a cache.
-        self._cache_kind = len(lying)
+        self._cache_kind = jnp.asarray(len(lying), jnp.int32)
         rises = (*lying, 0.0, *(REST_HEIGHT for _ in items))
         self._rise = jnp.asarray([[0.0, 0.0, BLAST_RISE + r] for r in rises], f)
         # A wall stops the blast for an eye farther away than this (0 for the fire kinds: every wall stops them).

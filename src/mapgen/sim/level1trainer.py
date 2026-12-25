@@ -44,6 +44,7 @@ from mapgen.sim import fingerprint, level0order, level1handover
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hostparts import LEVEL1, host_lines
+from mapgen.sim.jaxbatch import unkeyed_hooks
 from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
 from mapgen.sim.league import League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet, critic_width_of, head_on, reads_guns
@@ -221,6 +222,8 @@ def play_recorded(  # noqa: PLR0917
     env = Level1Env(
         round_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map)
     )
+    if unkeyed := unkeyed_hooks(env.batch):
+        raise Level1TrainError(f"these hooks have no trace_key, so every play would compile again: {unkeyed}")
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
