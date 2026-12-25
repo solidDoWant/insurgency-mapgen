@@ -732,6 +732,7 @@
   "tests/sim/test_trainer.py": 441.35,
   "tests/sim/test_trainer_falling.py": 22.24,
   "tests/sim/test_trainprofile.py": 257.0,
+  "tests/sim/test_trigger_after_reaction.py": 4.18,
   "tests/sim/test_trigger_and_hits.py": 301.38,
   "tests/sim/test_tug_only_weapons.py": 1.66,
   "tests/sim/test_turning.py": 8.34,
