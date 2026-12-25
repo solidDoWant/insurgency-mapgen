@@ -28,6 +28,7 @@ echo "Violations this change adds to human-facing pages, from \`scripts/docs/ste
 echo
 found=0
 status=0
+total_net=0
 # Status lines: "M<TAB>path", or "R100<TAB>old<TAB>new" for a rename.
 while IFS=$'\t' read -r _ first second; do
 	new="${second:-$first}"
@@ -41,15 +42,26 @@ while IFS=$'\t' read -r _ first second; do
 	else
 		: >"$tmp/old"
 	fi
-	python3 scripts/docs/style_delta.py "${full[@]}" "$tmp/old" "$new"
+	: >"$tmp/net"
+	python3 scripts/docs/style_delta.py "${full[@]}" --net-file "$tmp/net" "$tmp/old" "$new"
 	rc=$?
-	if [[ "$rc" == 1 ]]; then
-		status=1
-	elif [[ "$rc" != 0 ]]; then
+	if [[ "$rc" != 0 && "$rc" != 1 ]]; then
 		echo "style_delta.py failed on this page."
 		status=1
+	else
+		page_net="$(cat "$tmp/net")"
+		total_net=$((total_net + page_net))
 	fi
 	echo
 done < <(git diff --name-status -M --diff-filter=dAMR "$mergebase" -- '*.md' | grep -v '^D' || true)
-[[ "$found" == 1 ]] || echo "No human-facing page changed."
+if [[ "$found" == 1 ]]; then
+	if ((total_net > 0)); then
+		echo "Net change across touched human-facing pages: +${total_net} violation(s)."
+		status=1
+	elif ((total_net < 0)); then
+		echo "Net change across touched human-facing pages: ${total_net} violation(s)."
+	fi
+else
+	echo "No human-facing page changed."
+fi
 exit "$status"

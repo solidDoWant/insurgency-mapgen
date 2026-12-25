@@ -28,6 +28,7 @@ def delta(old: dict[str, int], new: dict[str, int]) -> dict[str, int]:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--net-file", help="Write the signed net violation delta to this file.")
     parser.add_argument("old")
     parser.add_argument("new")
     args = parser.parse_args(argv)
@@ -35,6 +36,8 @@ def main(argv: list[str]) -> int:
     old, new = counts(args.old), counts(args.new)
     diff = delta(old, new)
     net = sum(diff.values())
+    if args.net_file:
+        pathlib.Path(args.net_file).write_text(f"{net}\n", encoding="utf-8")
     added = sum(v for v in diff.values() if v > 0)
     if net > 0:
         print(f"This change adds {net} violation{'s' if net != 1 else ''}:")

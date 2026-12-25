@@ -71,6 +71,11 @@ docs/dev/
   sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
   sim-scripted.md          The scripted attacker and defender policies and the driver that runs them.
   sim-trainer.md           The trainer: run folder, resume and exam files of `mapgen sim train`.
+  sim-trainer-level0.md    Level-0 training environment, guns, loadouts, target health, urgency, and scripted shooter.
+  sim-trainer-stages.md    Level-0 exam, skill stages, movement, aim, move-and-shoot, positional primitives, and grenades.
+  sim-trainer-level1.md    Level-1 league, trainer, configuration, exam, and learned aim on the bullet-damage path.
+  sim-trainer-level2.md    Level-2 training environment, exam, and stages.
+  sim-trainer-regions.md   Stock map region export checks, light replay records, and watching a run live.
   sim-sweep.md             The sweep space file and the trial runner for per-stage tuning.
   sim-stock-defenders.md   The policy that models the game's stock defender bots for calibration.
   sim-calibrate.md        Calibrating the simulator against engine telemetry and the rank-agreement report.
