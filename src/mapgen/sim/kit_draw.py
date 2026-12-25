@@ -39,7 +39,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.sim import live_classes, server_settings, thrown, weapon_slots, weapon_stats
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS
+from mapgen.sim.launcher_flight import under_launchers
 
 SHARES_FILE: Final = Path(__file__).with_name("kit_shares.json")
 TEAMS: Final = live_classes.TEAMS
@@ -67,11 +67,8 @@ _TYPES: Final = {
     "pistol": "pistol",
 }
 LAUNCHERS: Final = thrown.launchers()
-# What no bot can use yet, because levels 1 and 2 have no rule for it (`launcher_flight.not_built`): a launcher whose
-# round burns or smokes, and the launchers under a gun (every upgrade with ``attach_weapon``, `_legal_items`).
-# The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when
-# its rule is built. The measured kits of the server's bots keep them: they pay nothing.
-NOT_PLAYED: Final = frozenset(LAUNCHERS) - frozenset(KIT_LAUNCHERS)
+# The upgrades that put a launcher under a gun. A kit holds at most one of them.
+UNDER_LAUNCHERS: Final = frozenset(upgrade for _, upgrade in under_launchers())
 _TOOLS: Final = ("weapon_healthkit", "weapon_defib")
 _ACCESSORY: Final = "accessory"
 _ARMOUR: Final = "armor"
@@ -171,7 +168,7 @@ class Pool:
         return {}
 
     def legal(self, team: str, template: str) -> _Legal:
-        """What a drawn kit of the class may hold, by place: what the class may buy, without `NOT_PLAYED`."""
+        """What a drawn kit of the class may hold, by place: what the class may buy."""
         key = (team, template)
         if key not in self._legal:
             self._legal[key] = _legal_items(self, team, template)
@@ -201,9 +198,13 @@ def _legal_items(pool: Pool, team: str, template: str) -> _Legal:
     doc = pool.classes
 
     def may(kind: str, name: str) -> bool:
-        if kind == "weapon_upgrade" and pool.stats["upgrades"].get(name, {}).get("attach_weapon"):
-            return False
-        return name not in NOT_PLAYED and live_classes.may_buy(doc, team, template, kind, name)
+        if (
+            kind == "weapon_upgrade"
+            and name not in UNDER_LAUNCHERS
+            and pool.stats["upgrades"].get(name, {}).get("attach_weapon")
+        ):
+            raise KitDrawError(f"no rule for {name!r}: the launcher table has no launcher for it")
+        return live_classes.may_buy(doc, team, template, kind, name)
 
     guns: dict[str, list[str]] = {"primary": [], "secondary": []}
     explosives = []
@@ -480,6 +481,8 @@ class _Cart:
             slots = self.legal.upgrades[gun.weapon]
             for slot in self.rng.permutation(sorted(slots)):
                 options = [NONE, *self.affordable("weapon_upgrade", slots[slot])]
+                if any(u in UNDER_LAUNCHERS for g in self.guns for u in g.upgrades):
+                    options = [o for o in options if o not in UNDER_LAUNCHERS]
                 shares = self.pool.shares["upgrades"].get(slot) if self.measured else None
                 choice = self.pick(options, _weights(options, shares))
                 if choice == NONE:
@@ -622,7 +625,7 @@ def stock_classes(pool: Pool) -> list[str]:
 __all__ = [
     "BUDGET_RANGE",
     "EXAM_BUDGETS",
-    "NOT_PLAYED",
+    "UNDER_LAUNCHERS",
     "DrawSettings",
     "DrawnGun",
     "DrawnKit",

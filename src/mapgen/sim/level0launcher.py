@@ -17,7 +17,8 @@ import numpy as np
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS, under_gun
+from mapgen.sim.launchers import load_table
 from mapgen.sim.level0guns import launcher_values
 from mapgen.sim.level0order import Order
 
@@ -27,68 +28,99 @@ LAUNCHER: Final = KINDS.index("launcher")
 class Hands(NamedTuple):
     """`out`: the launcher is in the hands (or on its way there). `until`: when the switch or the reload under way ends.
     `reloading`: what is under way is a reload. `held`: the rounds the bot held at the last step. `empty`: the launcher
-    was fired and not reloaded; it stays so when it is put away."""
+    was fired and not reloaded; it stays so when it is put away. `launcher`: which launcher it is, for a bot whose kit
+    has two (a row of `launcher_flight.KIT_LAUNCHERS`)."""
 
     out: Any
     until: Any
     reloading: Any
     held: Any
     empty: Any
+    launcher: Any
 
 
 class Times(NamedTuple):
     """The seconds of one launcher (`level0guns.launcher_values`). The put-away times end when the hands are free: the
     gun's own draw comes after them (`mapgen.sim.jaxguns.tick`). In the same way `take_out` starts when the gun is put
-    away, which takes the gun's holster time. Numbers, or arrays with one value for each bot."""
+    away, which takes the gun's holster time. A launcher under the gun (`separate` false) leaves the gun in the hands:
+    there is no holster, and its measured put-away times hold the gun's draw. Numbers, or arrays with one value for each
+    bot."""
 
     take_out: Any
     put_away: Any
     put_away_after_fire: Any
     reload: Any
+    separate: Any = True
 
 
 def times_of(row: str) -> Times:
-    """The times of the launcher table's `row`. A row whose put-away time already holds the gun's draw is refused,
-    because the draw would count twice."""
+    """The times of the launcher table's `row`. A launcher of its own whose put-away time already holds the gun's draw
+    is refused, because the draw would count twice."""
     values = launcher_values(row)
-    if not values["adds_draw"]:
-        raise ValueError(f"the put-away time of {row} includes the draw of the gun, which the engagement adds itself")
+    separate = not under_gun(load_table()[row])
+    if separate != bool(values["adds_draw"]):
+        raise ValueError(f"the put-away time of {row} and its place, under the gun or not, do not fit together")
     away = values["switch_out_time"]
-    return Times(values["switch_time"], away, values.get("switch_out_time_after_fire", away), values["reload_time"])
+    after_fire = values.get("switch_out_time_after_fire", away)
+    return Times(values["switch_time"], away, after_fire, values["reload_time"], separate)
 
 
 def kit_times() -> Times:
     """The times of each of `launcher_flight.KIT_LAUNCHERS`, as arrays."""
-    return Times(*(jnp.asarray(cell, jnp.float32) for cell in zip(*map(times_of, KIT_LAUNCHERS), strict=True)))
+    *seconds, separate = zip(*map(times_of, KIT_LAUNCHERS), strict=True)
+    return Times(*(jnp.asarray(cell, jnp.float32) for cell in seconds), jnp.asarray(separate, jnp.bool_))
 
 
 def fresh(shape: tuple[int, ...]) -> Hands:
     """The hands of learners that have taken no launcher out, on the host."""
     no = np.zeros(shape, bool)
-    return Hands(no, np.zeros(shape, np.float32), no.copy(), np.zeros(shape, np.int32), no.copy())
+    none = np.zeros(shape, np.int32)
+    return Hands(no, np.zeros(shape, np.float32), no.copy(), none, no.copy(), none.copy())
 
 
-def step(hands: Hands, times: Times, *, wants: Any, held: Any, free: Any, now: Any, holster: Any) -> Hands:
+def step(  # noqa: PLR0917
+    hands: Hands,
+    times: Times,
+    *,
+    wants: Any,
+    held: Any,
+    free: Any,
+    now: Any,
+    holster: Any,
+    launcher: Any = None,
+) -> Hands:
     """The hands at `now`. `wants`: the order asks for the launcher; `held`: the rounds the bot holds now; `free`: no
     grenade is in its hands; `holster`: the seconds that putting its gun away takes. A round less than at the last step
-    is the one it fired."""
+    is the one it fired. `launcher`: which launcher its next round is for; another one than that in its hands is put away
+    first, and `times` are those of `hands_on`."""
+    launcher = hands.launcher if launcher is None else launcher
+    same = launcher == hands.launcher
     wants = wants & (held > 0)
     busy = hands.until > now
     fired = hands.out & (held < hands.held)
     # The first round of a bot that held none is loaded (a new launcher, or a resupply).
-    empty = fired | (hands.empty & (hands.held > 0))
+    empty = same & (fired | (hands.empty & (hands.held > 0)))
     reloads = hands.out & empty & (fired | ~busy) & wants & (times.reload > 0)
-    drops = hands.out & ((fired & ~reloads) | (~fired & ~busy & ~wants))
+    drops = hands.out & ((fired & ~reloads) | (~fired & ~busy & ~(wants & same)))
     takes = ~hands.out & ~busy & wants & free
     wait = jnp.where(
         reloads,
         times.reload,
-        jnp.where(takes, holster + times.take_out, jnp.where(fired, times.put_away_after_fire, times.put_away)),
+        jnp.where(
+            takes,
+            jnp.where(times.separate, holster, 0.0) + times.take_out,
+            jnp.where(fired, times.put_away_after_fire, times.put_away),
+        ),
     )
     until = jnp.where(reloads | drops | takes, now + wait, hands.until).astype(jnp.float32)
-    return Hands(
-        (hands.out | takes) & ~drops, until, reloads | (hands.reloading & (until > now)), held, empty & ~reloads
-    )
+    reloading = reloads | (hands.reloading & (until > now))
+    kept = jnp.where(takes, launcher, hands.launcher)
+    return Hands((hands.out | takes) & ~drops, until, reloading, held, empty & ~reloads, kept)
+
+
+def hands_on(hands: Hands, launcher: Any) -> Any:
+    """The launcher that a switch or a reload is about: the one in the hands, else the next one (`launcher`)."""
+    return jnp.where(hands.out, hands.launcher, launcher)
 
 
 def ready(hands: Hands, now: Any) -> Any:
@@ -115,9 +147,10 @@ def carried_out(order: Order, hands: Hands, now: Any) -> Order:
     )
 
 
-def hands_free_at(hands: Hands, before: Any, now: Any) -> Any:
-    """When the hands are free for the gun (`before`: by the grenades alone). With the launcher out they are not."""
-    until = jnp.where(hands.out, now + jnp.float32(2 * TICK), jnp.where(hands.until > now, hands.until, before))
+def hands_free_at(hands: Hands, before: Any, now: Any, draw: Any = 0.0) -> Any:
+    """When the hands are free for the gun (`before`: by the grenades alone). With the launcher out they are not. The
+    gun's draw comes after this moment, so what of it is already in the put-away time (`draw`, seconds) goes off."""
+    until = jnp.where(hands.out, now + jnp.float32(2 * TICK), jnp.where(hands.until > now, hands.until - draw, before))
     return jnp.maximum(before, until).astype(jnp.float32)
 
 

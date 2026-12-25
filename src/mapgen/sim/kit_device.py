@@ -37,7 +37,7 @@ from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun
 from mapgen.sim.kit_items import Cart, Items, Shop
 from mapgen.sim.kit_table import KitTable
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS, under_launchers
 from mapgen.sim.weapon_slots import LIST_PLACES, MAX_GUNS, MELEE_PLACE
 
 _HELD_SLOTS: Final = (*GUN_SLOTS, "explosive")
@@ -50,6 +50,7 @@ class Worn(NamedTuple):
     guns: Any  # LIST_PLACES catalogue rows, -1 for none
     explosives: Any  # len(ALL_KINDS)
     launcher: Any
+    under: Any  # 3: `kit_table.KitTable.under`
     items: Any  # len(ALL_KINDS) x ITEM_PLACES: `kit_table.KitTable.items`
     armour: Any  # G damage factors
     armour_class: Any
@@ -89,6 +90,8 @@ class KitTables(NamedTuple):
     thrown_of: Any  # F: the shop's items that are thrown, in the order in which a kit lists those of one kind
     thrown_item: Any  # F: the row of each in `thrown.thrown_names`; -1 in the one entry of a shop without any
     thrown_kind: Any  # F: the kind of each, an index into `ALL_KINDS`
+    under_row: Any  # G x U: the row of `KIT_LAUNCHERS` that an upgrade puts under a gun, -1 for none
+    under_rounds: Any  # V x len(KIT_LAUNCHERS): its rounds with each vest
     launcher_rank: Any  # N: of two launchers the one with the higher rank counts; 0 for no launcher
     armour_of: Any  # N: 1 and up for the items that have damage factors
     armour: Any  # A x G, float32
@@ -128,6 +131,7 @@ def _empty_table(pool: Any) -> KitTable:
         kit_guns=np.zeros((0, LIST_PLACES), np.int32),
         explosives=np.zeros((0, len(ALL_KINDS)), np.int32),
         launchers=none,
+        under=np.zeros((0, 3), np.int32),
         items=np.zeros((0, len(ALL_KINDS), kit_table.ITEM_PLACES), np.int32),
         armour=np.zeros((0, len(bullet_damage.HIT_GROUPS)), np.float32),
         weights=np.zeros(0, np.float32),
@@ -434,6 +438,18 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     most = _most_places(shop, "explosive")
     if listed and most > kit_table.ITEM_PLACES:
         raise kit_draw.KitDrawError(f"a kit can hold {most} thrown items, more than {kit_table.ITEM_PLACES}")
+    under_row = np.full((len(guns), u_count), -1, np.int32)
+    for (gun, upgrade), row in under_launchers().items():
+        if gun in guns and upgrade in shop.upgrades:
+            under_row[list(guns).index(gun), shop.upgrades.index(upgrade)] = row
+    vests = [i for i in gear if pool.slots["gear"][shop.names[i]]["gear_slot"] == weapon_slots.VEST_SLOT]
+    under_rounds = np.asarray(
+        [
+            [kit_table.under_rounds(pool, row, worn) for row in KIT_LAUNCHERS]
+            for worn in [(), *((shop.names[i],) for i in vests)]
+        ],
+        np.int32,
+    )
     upgrade_weight = np.asarray([read("upgrade_weights", u) for u in shop.upgrades], np.int32)
     # Armour: the items that change a damage factor share one place on the body, so a kit wears one of them.
     plated = [i for i in gear if any(f != 1.0 for f in kit_table.armour_factors(pool, [shop.names[i]]))]
@@ -460,6 +476,8 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
         "thrown_item": np.asarray([f[3] for f in listed] or [-1], np.int32),
         "thrown_kind": np.asarray([f[4] for f in listed] or [0], np.int32),
         "launcher_rank": rank,
+        "under_row": under_row,
+        "under_rounds": under_rounds,
         "armour_of": armour_of,
         "armour": armour,
         "armour_class": armour_class,
@@ -528,6 +546,11 @@ def kit_of(t: KitTables, cart: Cart) -> Worn:
     )
     plate = (t.armour_of * bought).sum()
     rank = jnp.where(bought, t.launcher_rank, 0)
+    # At most one gun has a launcher under it (`kit_items.mask`).
+    under_of = jnp.where(held[:, None] & fitted, t.under_row[g], -1).max(1)
+    under_at, under_row = under_of.argmax(), under_of.max()
+    rounds = jnp.where(under_row >= 0, t.under_rounds[(t.vest * bought).sum(), jnp.maximum(under_row, 0)], 0)
+    under = jnp.stack([under_row, rounds, jnp.where(under_row >= 0, under_at, 0)]).astype(jnp.int32)
     of_item = cart.counts[t.thrown_of] * (t.thrown_item >= 0)
     places = jnp.arange(kit_table.ITEM_PLACES)
 
@@ -538,8 +561,9 @@ def kit_of(t: KitTables, cart: Cart) -> Worn:
 
     return Worn(
         guns=guns,
-        explosives=cart.counts @ t.explosive,
+        explosives=(cart.counts @ t.explosive).at[ALL_KINDS.index("launcher")].add(rounds),
         launcher=jnp.where(rank.max() > 0, t.launcher[rank.argmax()], 0),
+        under=under,
         items=jax.vmap(of_kind)(jnp.arange(len(ALL_KINDS))),
         armour=t.armour[plate],
         armour_class=t.armour_class[plate],
