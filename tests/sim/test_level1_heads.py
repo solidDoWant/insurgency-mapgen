@@ -837,9 +837,12 @@ def test_a_charge_is_thrown_where_its_own_reach_goes_and_set_off_only_while_it_l
     features = np.array(obs.area_features)
     features[..., FEATURES.index("throw_reach")] = 0.0  # no grenade gets anywhere
     held = np.ones(np.asarray(obs.explosives_held).shape, np.int32)
-    # Frags are on, so the observation has the reach of a bundle: taken out here, and put back below.
+    # Frags and charges are on, so the observation has the reach of a bundle and what belongs to a charge: taken out
+    # here, and put back below.
     assert obs.bundle_reach is not None
+    assert obs.charge_reach is not None
     obs = obs._replace(area_features=jnp.asarray(features), explosives_held=jnp.asarray(held), bundle_reach=None)
+    obs = obs._replace(charge_reach=None, own_charge=None, own_plant=None)
     first = 1 + CHARGE_KIND_INDEX * THROW_TARGETS
     nearby = slice(first + SLOTS, first + SLOTS + NEARBY)
     reach = np.zeros((*shape, ROWS + 1), bool)  # the last column is the weapon cache
