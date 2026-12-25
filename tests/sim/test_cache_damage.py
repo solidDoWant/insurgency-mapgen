@@ -27,27 +27,10 @@ from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 from tests.sim.test_explosive_use import ALL_ON, USUAL_FRAG, _batch, _cache_loss, _cache_map, _hook, _tables
 from tests.sim.test_kit_table import POOL, RIFLEMAN
+from tests.sim.test_launcher_flight import holding
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
-NOT_PLAYABLE = None
-# Each row of the launcher table: the kit's weapon that fires it, or NOT_PLAYABLE (not playable yet).
-LAUNCHERS = {
-    "weapon_rpg7": "weapon_rpg7",
-    "weapon_at4": "weapon_at4",
-    "weapon_law": "weapon_law",
-    "weapon_m79": "weapon_m79",
-    "weapon_m79_napalm": "weapon_m79_napalm",
-    "weapon_m79_smoke": "weapon_m79_smoke",
-    "weapon_m203_he+underbarrel_m203_he": NOT_PLAYABLE,
-    "weapon_gp25_he+underbarrel_gp25_he": NOT_PLAYABLE,
-    "weapon_m203_he+underbarrel_ugl_he": NOT_PLAYABLE,
-    "weapon_m203_incid+underbarrel_m203_incid": NOT_PLAYABLE,
-    "weapon_m203_smoke+underbarrel_m203_smoke": NOT_PLAYABLE,
-    "weapon_gp25_smoke+underbarrel_gp25_smoke": NOT_PLAYABLE,
-    "weapon_m203_smoke+underbarrel_ugl_smoke": NOT_PLAYABLE,
-    "weapon_rifle_grenade+underbarrel_rifle_grenade": NOT_PLAYABLE,
-}
 # The thrown items and the charge that blow up, by their theater entry. The IED is the C4's entry.
 THROWN = ("grenade_m67", "grenade_f1", "grenade_geballteladung", "grenade_c4")
 DISTANCE = 250.0
@@ -93,16 +76,12 @@ def _expected(damage: float, radius: float) -> float:
     return min(200.0, damage * max(0.0, 1.0 - away / radius))
 
 
-def test_every_row_of_the_launcher_table_has_its_line(backend: str) -> None:
-    assert set(LAUNCHERS) == set(load_table())
-    for row, kit in LAUNCHERS.items():
-        assert kit is NOT_PLAYABLE or kit in KIT_LAUNCHERS, row
-    assert set(KIT_LAUNCHERS) == set(LAUNCHERS.values()) - {NOT_PLAYABLE}
+def test_kits_hold_every_row_of_the_launcher_table(backend: str) -> None:
+    assert set(KIT_LAUNCHERS) == set(load_table())
 
 
-@pytest.mark.parametrize("row", [r for r in LAUNCHERS if _blast(r) is not None])
+@pytest.mark.parametrize("row", [r for r in KIT_LAUNCHERS if _blast(r) is not None])
 def test_a_cache_loses_the_damage_of_a_launcher_round_by_its_distance(backend: str, row: str) -> None:
-    # For a row that is not playable yet this plays its values alone.
     blast = _blast(row)
     assert blast is not None
     assert _lost(backend, *blast) == pytest.approx(_expected(*blast), abs=0.5)
@@ -117,7 +96,7 @@ def test_a_cache_loses_the_damage_of_a_thrown_item_or_a_charge_by_its_distance(b
 
 def test_a_round_of_each_playable_launcher_takes_health_from_a_cache_by_its_own_values(backend: str) -> None:
     sim = _cache_map()
-    held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
+    held = [holding(name) for name in KIT_LAUNCHERS]
     count = len(held)
     lives = np.array([[[k], [count]] for k in range(count)])
     kits = table(POOL, [*held, DrawnKit(RIFLEMAN, "security")], lives, np.zeros((count, 2)))

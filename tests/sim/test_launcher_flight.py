@@ -20,7 +20,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
 from mapgen.sim.grenadeenv import BLAST_RISE
 from mapgen.sim.jaxkits import JaxKits
-from mapgen.sim.kit_draw import DrawnKit
+from mapgen.sim.kit_draw import DrawnGun, DrawnKit
 from mapgen.sim.kit_table import table
 from mapgen.sim.launcher_flight import (
     KIT_LAUNCHERS,
@@ -30,8 +30,11 @@ from mapgen.sim.launcher_flight import (
     flight_times,
     fly,
     kit_launchers,
+    launcher_in_use,
     round_values,
     rounds_held,
+    under_gun,
+    under_launchers,
     wobble_count,
     wobble_turns,
 )
@@ -467,9 +470,8 @@ def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
 
 def test_every_launcher_that_a_kit_can_hold_is_listed() -> None:
     of_kind = {name for name, kind in thrown.kinds().items() if kind == "launcher"}
-    assert of_kind == set(KIT_LAUNCHERS)
-    assert not kit_draw.NOT_PLAYED
-    acts = {name: acts_as(load_table()[name]) for name in KIT_LAUNCHERS}
+    assert of_kind == {name for name in KIT_LAUNCHERS if not under_gun(load_table()[name])}
+    acts = {name: acts_as(load_table()[name]) for name in sorted(of_kind)}
     assert acts == {
         "weapon_at4": "launcher",
         "weapon_law": "launcher",
@@ -506,10 +508,40 @@ def test_a_player_holds_the_loaded_round_and_the_clips_up_to_the_carry_of_the_am
         table(POOL, [two], np.zeros((1, 1, 1), int), np.zeros((1, 1)))
 
 
+GUN_OF = {row: (gun, upgrade) for (gun, upgrade), row in under_launchers().items()}
+
+
+def holding(name: str) -> DrawnKit:
+    """A kit whose only explosive is the launcher `name`, on a gun where it is under one."""
+    row = KIT_LAUNCHERS.index(name)
+    if row not in GUN_OF:
+        return DrawnKit(RIFLEMAN, "security", explosives=((name, 1),))
+    gun, upgrade = GUN_OF[row]
+    return DrawnKit(RIFLEMAN, "security", guns=(DrawnGun(gun, (upgrade,)),))
+
+
+def test_a_kit_uses_its_own_launcher_first_and_then_the_one_under_its_gun() -> None:
+    m203 = KIT_LAUNCHERS.index("weapon_m203_he+underbarrel_m203_he")
+    gun = DrawnGun("weapon_m4a1", ("underbarrel_m203_he",))
+    both = DrawnKit(RIFLEMAN, "security", guns=(gun,), explosives=(("weapon_rpg7", 1),), gear=("sec_chest_rig",))
+    kits = table(POOL, [both, holding("weapon_rpg7")], np.zeros((1, 1, 1), int), np.zeros((1, 1)))
+    # The vest gives 2 rounds for a primary weapon, beside the loaded one.
+    assert kits.under.tolist() == [[m203, 3, 0], [-1, 0, 0]]
+    assert kits.explosives[:, 2].tolist() == [4, 1]
+    core = {"kit_under": jnp.asarray(kits.under), "kit_launcher": jnp.asarray(kits.launchers)}
+    rpg = KIT_LAUNCHERS.index("weapon_rpg7")
+    used = [int(launcher_in_use(core, 0, count)[0]) for count in (4, 3, 2, 1)]
+    assert used == [rpg, m203, m203, m203]
+    assert int(launcher_in_use(core, 1, 1)[0]) == rpg
+    two = dataclasses.replace(both, guns=(gun, DrawnGun("weapon_scar", ("underbarrel_m203_smoke",))))
+    with pytest.raises(kit_draw.KitDrawError, match="2 launchers under guns"):
+        table(POOL, [two], np.zeros((1, 1, 1), int), np.zeros((1, 1)))
+
+
 def _of_kits(target: int, places: tuple[int, int], health: float, ticks: int) -> tuple[Any, list[int]]:
     """A round for each of `KIT_LAUNCHERS`, whose attacker holds it and fires it at `target` in tick 2; after `ticks`.
     And the rounds that each held at the start."""
-    held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
+    held = [holding(name) for name in KIT_LAUNCHERS]
     count = len(held)
     lives = np.array([[[k], [count]] for k in range(count)])
     kits = table(POOL, [*held, DrawnKit(RIFLEMAN, "security")], lives, np.zeros((count, 2)))
@@ -549,13 +581,14 @@ def test_a_smoke_round_makes_a_cloud_and_a_napalm_round_burns_where_they_stop() 
     smokes, burns = KIT_LAUNCHERS.index("weapon_m79_smoke"), KIT_LAUNCHERS.index("weapon_m79_napalm")
     stops = np.asarray(own["launch_point"])[:, 0]
     # Any other explosion raises dust.
+    acts = [acts_as(load_table()[name]) for name in KIT_LAUNCHERS]
     clouds = (np.asarray(state["smoke_until"]) >= 0) & (np.asarray(state["dust"]) == 0)
-    assert clouds.sum(axis=1).tolist() == [int(r == smokes) for r in range(len(KIT_LAUNCHERS))]
-    np.testing.assert_allclose(np.asarray(state["smoke_center"])[clouds][0], stops[smokes], atol=1e-3)
+    assert clouds.sum(axis=1).tolist() == [int(a == "smoke") for a in acts]
+    assert np.asarray(state["smoke_center"])[smokes][clouds[smokes]][0] == pytest.approx(stops[smokes], abs=1e-3)
     assert float(state["health"][smokes, 1]) == 1000.0
     fires = np.asarray(state["fire_start"]) >= 0
-    assert fires.any(axis=(1, 2)).tolist() == [r == burns for r in range(len(KIT_LAUNCHERS))]
-    np.testing.assert_allclose(np.asarray(state["fire_center"])[fires][0], stops[burns], atol=1e-3)
+    assert fires.any(axis=(1, 2)).tolist() == [a == "fire" for a in acts]
+    np.testing.assert_allclose(np.asarray(state["fire_center"])[burns][fires[burns]][0], stops[burns], atol=1e-3)
     # The defender stands outside the fire and in the first hit, which has the values of the round.
     eye = np.asarray(state["positions"])[burns, 1] + [0.0, 0.0, EYE_HEIGHT]
     away = np.linalg.norm(eye - stops[burns] - [0.0, 0.0, BLAST_RISE])
@@ -565,12 +598,14 @@ def test_a_smoke_round_makes_a_cloud_and_a_napalm_round_burns_where_they_stop() 
 
 def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
     # One round each for the RPG-7, the AT4 and the LAW: the same shot, at the same area.
-    held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
+    held = [holding(name) for name in KIT_LAUNCHERS]
     bare = DrawnKit(RIFLEMAN, "security")
     kits = table(
         POOL, [*held, bare], np.array([[[k], [len(held)]] for k in range(len(held))]), np.zeros((len(held), 2))
     )
-    assert kits.launchers.tolist() == [*range(len(held)), 0]
+    drawn = {"kit_under": kits.under, "kit_launcher": kits.launchers}
+    rows = [int(launcher_in_use(drawn, k, 1)[0]) for k in range(len(held))]
+    assert rows == [*range(len(held))]
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     hook = _hook(

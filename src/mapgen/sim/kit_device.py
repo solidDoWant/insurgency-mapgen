@@ -91,6 +91,7 @@ class KitTables(NamedTuple):
     thrown_item: Any  # F: the row of each in `thrown.thrown_names`; -1 in the one entry of a shop without any
     thrown_kind: Any  # F: the kind of each, an index into `ALL_KINDS`
     under_row: Any  # G x U: the row of `KIT_LAUNCHERS` that an upgrade puts under a gun, -1 for none
+    under_stats: Any  # G x U x len(LAYOUT): the launcher under the gun, 0 for none
     under_rounds: Any  # V x len(KIT_LAUNCHERS): its rounds with each vest
     launcher_rank: Any  # N: of two launchers the one with the higher rank counts; 0 for no launcher
     armour_of: Any  # N: 1 and up for the items that have damage factors
@@ -245,7 +246,7 @@ def _build_shared(shop: Shop, catalogue: kit_catalogue.Catalogue, *, live: bool)
     guns = kit_catalogue.Guns(shop)
     table, knives = _catalogue_table(shop, catalogue)
     by_gun = _kept_gun_tables(guns, catalogue) if live else _gun_tables(guns, catalogue, 1)
-    fields = by_gun | _item_tables(shop, guns.names)
+    fields = by_gun | _item_tables(shop, guns.names) | _under_tables(shop, guns.names)
     order = live_classes.names(pool.classes)
     knife = np.full(len(shop.classes), -1, np.int32)
     for c, (team, template) in enumerate(shop.classes):
@@ -391,6 +392,29 @@ def _gun_tables(
     }
 
 
+def _under_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, Any]]:
+    """The fields of `KitTables` for the launchers under the `guns` of the shop."""
+    pool, u_count = shop.pool, len(shop.upgrades)
+    gear = [i for i, kind in enumerate(shop.kinds) if kind == "gear"]
+    under_row = np.full((len(guns), u_count), -1, np.int32)
+    under_stats = np.zeros((len(guns), u_count, len(weapon_stats.LAYOUT)), np.float32)
+    for (gun, upgrade), row in under_launchers().items():
+        if gun in guns and upgrade in shop.upgrades:
+            at = list(guns).index(gun), shop.upgrades.index(upgrade)
+            under_row[at] = row
+            under_stats[at] = kit_table.launcher_stats(gun, row)
+            under_stats[at][weapon_stats.LAYOUT.index("carriage_underbarrel")] = 1.0
+    vests = [i for i in gear if pool.slots["gear"][shop.names[i]]["gear_slot"] == weapon_slots.VEST_SLOT]
+    under_rounds = np.asarray(
+        [
+            [kit_table.under_rounds(pool, row, worn) for row in KIT_LAUNCHERS]
+            for worn in [(), *((shop.names[i],) for i in vests)]
+        ],
+        np.int32,
+    )
+    return {"under_row": under_row, "under_stats": under_stats, "under_rounds": under_rounds}
+
+
 def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, Any]]:
     """The fields of `KitTables` that are by fixed item, and the weights. `guns` names the guns of the shop."""
     pool = shop.pool
@@ -438,18 +462,6 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     most = _most_places(shop, "explosive")
     if listed and most > kit_table.ITEM_PLACES:
         raise kit_draw.KitDrawError(f"a kit can hold {most} thrown items, more than {kit_table.ITEM_PLACES}")
-    under_row = np.full((len(guns), u_count), -1, np.int32)
-    for (gun, upgrade), row in under_launchers().items():
-        if gun in guns and upgrade in shop.upgrades:
-            under_row[list(guns).index(gun), shop.upgrades.index(upgrade)] = row
-    vests = [i for i in gear if pool.slots["gear"][shop.names[i]]["gear_slot"] == weapon_slots.VEST_SLOT]
-    under_rounds = np.asarray(
-        [
-            [kit_table.under_rounds(pool, row, worn) for row in KIT_LAUNCHERS]
-            for worn in [(), *((shop.names[i],) for i in vests)]
-        ],
-        np.int32,
-    )
     upgrade_weight = np.asarray([read("upgrade_weights", u) for u in shop.upgrades], np.int32)
     # Armour: the items that change a damage factor share one place on the body, so a kit wears one of them.
     plated = [i for i in gear if any(f != 1.0 for f in kit_table.armour_factors(pool, [shop.names[i]]))]
@@ -476,8 +488,6 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
         "thrown_item": np.asarray([f[3] for f in listed] or [-1], np.int32),
         "thrown_kind": np.asarray([f[4] for f in listed] or [0], np.int32),
         "launcher_rank": rank,
-        "under_row": under_row,
-        "under_rounds": under_rounds,
         "armour_of": armour_of,
         "armour": armour,
         "armour_class": armour_class,
@@ -507,11 +517,12 @@ def cart_of(items: Items, klass: Any, budget: Any, choices: Any) -> Cart:
     return jax.lax.scan(step, kit_items.start(items, klass, budget), choices)[0]
 
 
-def _block(t: KitTables, host: Any, second: Any, has_second: Any) -> Any:
-    """`weapon_stats.kit_block` without an underbarrel weapon."""
+def _block(host: Any, under: Any, has_under: Any, second: Any, has_second: Any) -> Any:
+    """`weapon_stats.kit_block`; `under` is 0 without a launcher under the gun."""
     one = jnp.ones(1, jnp.float32)
+    alone = jnp.where(has_under, -1.0, 1.0).astype(jnp.float32)[None]
     none = jnp.where(has_second, -1.0, 1.0).astype(jnp.float32)[None]
-    return jnp.concatenate([one, host, one, jnp.zeros_like(host), none, jnp.where(has_second, second, 0.0)])
+    return jnp.concatenate([one, host, alone, under, none, jnp.where(has_second, second, 0.0)])
 
 
 def kit_of(t: KitTables, cart: Cart) -> Worn:
@@ -572,7 +583,13 @@ def kit_of(t: KitTables, cart: Cart) -> Worn:
         night_vision=(bought & t.night).any(),
         klass=t.class_index[cart.klass],
         capacity=weapon_slots.BASE_CAPACITY + cart.counts @ t.change,
-        block=_block(t, stats(0), stats(1), held[1]),
+        block=_block(
+            stats(0),
+            (fitted[0][:, None] * t.under_stats[g[0]]).sum(0) * held[0],
+            (under_row >= 0) & (under_at == 0),
+            stats(1),
+            held[1],
+        ),
     )
 
 

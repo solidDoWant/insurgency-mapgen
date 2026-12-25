@@ -357,11 +357,22 @@ def kit_blocks(t: KitTable) -> np.ndarray[Any, Any]:
     """K x `weapon_stats.KIT_WIDTH`: the kit block of each kit, with its first gun as the host weapon and its second one
     in the last part. An empty hand is a known kit with no stats."""
     stats = gun_stats(t)
-    known: dict[tuple[int, int], np.ndarray[Any, Any]] = {}
-    pairs, at = np.unique(t.kit_guns[:, :2], axis=0, return_inverse=True)
-    for first, second in pairs.tolist():
-        known[first, second] = weapon_stats.kit_block(stats[first], None, stats[second] if second >= 0 else None)
-    return np.stack(list(known.values()))[at.reshape(-1)]
+    # The launcher under the host weapon, -1 without one there.
+    under = np.where(t.under[:, 2] == 0, t.under[:, 0], -1)
+    known: list[np.ndarray[Any, Any]] = []
+    sets, at = np.unique(np.column_stack([t.kit_guns[:, :2], under]), axis=0, return_inverse=True)
+    for first, second, row in sets.tolist():
+        launcher = None if row < 0 else launcher_stats(t.names[first].weapon, row)
+        known.append(weapon_stats.kit_block(stats[first], launcher, stats[second] if second >= 0 else None))
+    return np.stack(known)[at.reshape(-1)]
+
+
+@cache
+def launcher_stats(host: str, row: int) -> np.ndarray[Any, Any]:
+    """The played stats of the launcher `row` of `KIT_LAUNCHERS` under the gun `host`."""
+    values = weapon_stats.underbarrel_vector(_stat_table(), host, load_table()[KIT_LAUNCHERS[row]]["weapon"])
+    played = np.isin(np.asarray(weapon_stats.LAYOUT), weapon_stats.played_columns(bullet_damage=True))
+    return np.where(played, values, 0.0).astype(np.float32)
 
 
 def armour_classes(t: KitTable) -> np.ndarray[Any, Any]:
@@ -497,6 +508,18 @@ def under_rounds(pool: Pool, row: str, gear: Sequence[str]) -> int:
     return rounds_held(launcher, weapon_slots.extra_ammo(pool.slots, gear, launcher["weapon"]))
 
 
+def under_of(pool: Pool, kit: DrawnKit) -> tuple[int, int, int]:
+    """The launcher under a gun of `kit`, as `KitTable.under` has it."""
+    fitted = [(i, g.weapon, u) for i, g in enumerate(kit.guns) for u in g.upgrades if u in kit_draw.UNDER_LAUNCHERS]
+    if not fitted:
+        return NO_UNDER
+    if len(fitted) > 1:
+        raise kit_draw.KitDrawError(f"a kit holds {len(fitted)} launchers under guns, which is not modelled")
+    place, gun, upgrade = fitted[0]
+    row = under_launchers()[gun, upgrade]
+    return row, under_rounds(pool, KIT_LAUNCHERS[row], kit.gear), place
+
+
 def _held(name: str, kind: str, count: int, items: tuple[str, ...]) -> list[tuple[bool, int]]:
     """For each of `count` of the thrown item `name`, whether it goes off on contact and its row of `items`; none for a
     launcher. A thrown item that cannot be played is an error that names it."""
@@ -537,14 +560,8 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
             position = places.get(slot, 0)
             places[slot] = position + 1
             kit_guns[k, i] = row_of(gun, weapon_slots.extra_ammo(pool.slots, kit.gear, gun.weapon, position))
-            for upgrade in gun.upgrades:
-                if upgrade not in kit_draw.UNDER_LAUNCHERS:
-                    continue
-                if under[k, 0] >= 0:
-                    raise kit_draw.KitDrawError(f"a kit holds {upgrade!r} with another one, which is not modelled")
-                row = under_launchers()[gun.weapon, upgrade]
-                under[k] = row, under_rounds(pool, KIT_LAUNCHERS[row], kit.gear), i
-                explosives[k, ALL_KINDS.index("launcher")] += under[k, 1]
+        under[k] = under_of(pool, kit)
+        explosives[k, ALL_KINDS.index("launcher")] = under[k, 1]
         knife = _knife(pool, kit)
         if knife is not None:
             kit_guns[k, weapon_slots.MELEE_PLACE] = row_of(DrawnGun(knife), 0)
@@ -554,7 +571,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         for name, count in kit.explosives:
             kind = thrown.kind_of(name)
             if kind is not None:
-                if kind == "launcher" and (count > 1 or explosives[k, ALL_KINDS.index(kind)] > max(under[k, 1], 0)):
+                if kind == "launcher" and (count > 1 or explosives[k, ALL_KINDS.index(kind)] > under[k, 1]):
                     raise kit_draw.KitDrawError(f"a kit holds {name!r} with another launcher, which is not modelled")
                 explosives[k, ALL_KINDS.index(kind)] += rounds_of(name) if kind == "launcher" else count
                 held.setdefault(ALL_KINDS.index(kind), []).extend(_held(name, kind, count, items))

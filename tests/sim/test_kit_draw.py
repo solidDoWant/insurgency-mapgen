@@ -13,7 +13,7 @@ from mapgen.build.theater import load
 from mapgen.sim import live_classes, weapon_stats
 from mapgen.sim.kit_draw import (
     BUDGET_RANGE,
-    NOT_PLAYED,
+    UNDER_LAUNCHERS,
     DrawnGun,
     DrawnKit,
     DrawSettings,
@@ -119,17 +119,16 @@ def test_the_even_half_reaches_every_legal_primary() -> None:
 
 
 @pytest.mark.parametrize("measured", [True, False])
-def test_no_drawn_kit_pays_for_a_thing_that_no_bot_can_use(measured: bool) -> None:
+def test_drawn_kits_hold_launchers_under_a_gun_and_at_most_one_each(measured: bool) -> None:
     rng = np.random.default_rng(0)
-    # Each name is one of the theater, so a wrong one cannot hide an item that is still drawn.
-    assert set(POOL.slots["weapons"]) | set(POOL.stats["upgrades"]) >= NOT_PLAYED
+    assert set(POOL.stats["upgrades"]) >= UNDER_LAUNCHERS
     # The measured shares of a Rifleman hold no bundle, because too few people carried one. A class without shares of
     # its own takes those of all classes, and they hold it.
     classes = (("security", RIFLEMAN), ("insurgents", FIGHTER))
     kits = [draw_kit(POOL, *who, 120, rng, measured=measured) for who in classes for _ in range(800)]
-    held = {name for k in kits for name in (*k.weapons(), *(u for g in k.guns for u in g.upgrades))}
-    assert not held & NOT_PLAYED
-    assert {"weapon_rpg7", "weapon_geballteladung"} <= held
+    under = [[u for g in k.guns for u in g.upgrades if u in UNDER_LAUNCHERS] for k in kits]
+    assert {len(u) for u in under} == {0, 1}
+    assert {"weapon_rpg7", "weapon_geballteladung"} <= {name for k in kits for name in k.weapons()}
 
 
 def test_the_measured_half_has_the_measured_types_and_keeps_out_what_nobody_carried() -> None:

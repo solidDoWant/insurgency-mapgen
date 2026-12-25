@@ -115,6 +115,8 @@ def launcher_in_use(core: Mapping[str, Any], agents: Any, count: Any) -> tuple[A
     """The row of `KIT_LAUNCHERS` that `agents` use next with `count` rounds left, and whether it is under a gun. A
     player with a launcher of its own (``kit_launcher``) and one under a gun (``kit_under``: its row or -1, its rounds
     and the place of its gun in ``kit_guns``) uses up the rounds of the first one first."""
+    import jax.numpy as jnp  # noqa: PLC0415
+
     under = core["kit_under"][agents]
     is_under = (under[..., 0] >= 0) & (count <= under[..., 1])
     return jnp.where(is_under, under[..., 0], core["kit_launcher"][agents]), is_under
@@ -440,11 +442,11 @@ __all__ = [
     "open_share",
     "round_values",
     "rounds_held",
-    "under_gun",
-    "under_launchers",
     "row_of",
     "spread_degrees",
     "turned",
+    "under_gun",
+    "under_launchers",
     "wobble_count",
     "wobble_turns",
 ]

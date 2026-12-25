@@ -21,7 +21,7 @@ from mapgen.sim.grenadeenv import ENTITIES
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
-from mapgen.sim.kit_table import rounds_of
+from mapgen.sim.kit_table import NO_UNDER, rounds_of
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Env
 from mapgen.sim.thrown import thrown_names
@@ -136,8 +136,9 @@ def launcher_round(level: str, *, name: str = "weapon_m79") -> np.ndarray[Any, A
         hook = next(h for h in batch.hooks if isinstance(h, JaxKits))
         explosives = hook.table.explosives.copy()
         explosives[:, LAUNCHER] = rounds_of(name)
-        launchers = np.full_like(hook.table.launchers, KIT_LAUNCHERS.index(name))
-        hook.refill(replace(hook.table, explosives=explosives, launchers=launchers))
+        row = KIT_LAUNCHERS.index(name)
+        launchers, under = np.full_like(hook.table.launchers, row), np.full_like(hook.table.under, NO_UNDER)
+        hook.refill(replace(hook.table, explosives=explosives, launchers=launchers, under=under))
 
     jaxbatch.clear_loop_cache()
     batch = _batch(level, kits)

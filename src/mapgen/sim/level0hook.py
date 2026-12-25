@@ -118,7 +118,7 @@ from mapgen.sim.jaxstock import SUPPRESS_WIDE
 from mapgen.sim.joined import whole
 from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS, acts_as
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS, acts_as, launcher_in_use
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
@@ -925,17 +925,18 @@ def armour_class_of(factors: Any) -> jax.Array:
 
 
 @cache
-def _holster_of(gun: str | DrawnGun) -> float:
-    """The seconds that putting one gun of a catalogue away takes; the draw time where it is not measured, as in
-    `mapgen.sim.jaxguns.switch_seconds`. An empty hand takes none."""
+def _switch_of(gun: str | DrawnGun) -> tuple[float, float]:
+    """The seconds that putting one gun of a catalogue away takes, and those of its draw. The first is the draw time
+    where it is not measured, as in `mapgen.sim.jaxguns.switch_seconds`. An empty hand takes none."""
     from mapgen.sim import weapon_stats  # noqa: PLC0415
 
     doc = weapon_stats.load()
     name, upgrades = (gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades)
     if name not in doc["weapons"]:
-        return 0.0
+        return 0.0, 0.0
     played = weapon_stats.gun(doc, weapon_stats.configure(doc, name, upgrades))
-    return float((played.draw if played.holster is None else played.holster) or 0.0)
+    holster = played.draw if played.holster is None else played.holster
+    return float(holster or 0.0), float(played.draw or DRAW_SECONDS)
 
 
 def gun_down(moved: MotorState, now: Any) -> tuple[Any, Any]:
@@ -995,10 +996,13 @@ class Level0Hook:
         if launcher is not None and level0 is not None and switches is not None and switches.launcher:
             self.launcher = level0launcher.times_of(launcher)
             self._kit_times = level0launcher.kit_times()
-            self._holsters = once(
+            self._holsters, self._draws = once(
                 gun_catalogue,
                 "holsters",
-                lambda: jnp.asarray([_holster_of(gun) for gun in gun_catalogue] or [0.0], jnp.float32),
+                lambda: tuple(
+                    jnp.asarray(column, jnp.float32)
+                    for column in zip(*([_switch_of(gun) for gun in gun_catalogue] or [(0.0, 0.0)]), strict=True)
+                ),
             )
             if switches.loadout_guns is not None:
                 columns = switches.loadout_guns, switches.loadout_bursts
@@ -1725,8 +1729,7 @@ class Level0Hook:
         if hands is not None and self._launcher_aim is not None:
             held = self._launcher_aim
             if "kit_launcher" in core:
-                row = core["kit_launcher"][self._players[:count]]
-                held = jax.tree.map(lambda rows: rows[row], self._kit_launcher_aim)
+                held = jax.tree.map(lambda rows: rows[hands.launcher], self._kit_launcher_aim)
             table = jax.tree.map(
                 lambda own, gun: jnp.where(jnp.reshape(hands.out, (-1,) + (1,) * (gun.ndim - 1)), own, gun),
                 held,
@@ -2297,15 +2300,29 @@ class Level0Hook:
         area = jnp.where(asked, orders.throw_area, -1)
         held = core["explosive_count"][p, level0launcher.LAUNCHER]
         free = core["hands_free_at"][p] <= now
-        away = self._holsters[self._guns_in_hand(core)] if self.gun_catalogue else jnp.float32(0.0)
-        times = self.launcher
+        gun = self._guns_in_hand(core)
+        away = self._holsters[gun] if self.gun_catalogue else jnp.float32(0.0)
+        times, launcher = self.launcher, None
         if "kit_launcher" in core:
             # Each bot has the times of the launcher in its kit.
-            times = level0launcher.Times(*(cell[core["kit_launcher"][p]] for cell in self._kit_times))
+            launcher, under = launcher_in_use(core, p, held)
+            row = level0launcher.hands_on(hands, launcher)
+            times = level0launcher.Times(*(cell[row] for cell in self._kit_times))
+            # One under a gun comes out only with that gun in the hands.
+            host = jnp.take_along_axis(core["kit_guns"][p], core["kit_under"][p, 2:], axis=1)[:, 0]
+            asked = asked & (~under | (gun == host))
         # Putting a weapon away takes the bot team as long as anyone; taking one out does not.
         times = times._replace(take_out=times.take_out / self._learner_deploy)
-        hands = level0launcher.step(hands, times, wants=asked, held=held, free=free, now=now, holster=away)
+        hands = level0launcher.step(
+            hands, times, wants=asked, held=held, free=free, now=now, holster=away, launcher=launcher
+        )
         return hands, level0launcher.carried_out(orders, hands, now), area
+
+    def _draw_included(self, core: State, hands: Any) -> Any:
+        """The seconds of each learner's gun draw that the put-away time of its launcher already holds."""
+        if "kit_launcher" not in core or not self.gun_catalogue:
+            return jnp.float32(0.0)
+        return jnp.where(self._kit_times.separate[hands.launcher], 0.0, self._draws[self._guns_in_hand(core)])
 
     def _launch(  # noqa: PLR0917 - what a shot of the launcher needs
         self, core: State, hands: Any, area: Any, pressed: Any, now: Any, beside: Any = None
@@ -2328,7 +2345,7 @@ class Level0Hook:
             "launch_direction": core["launch_direction"].at[p].set(line.astype(jnp.float32)),
             "hands_free_at": core["hands_free_at"]
             .at[p]
-            .set(level0launcher.hands_free_at(hands, core["hands_free_at"][p], now)),
+            .set(level0launcher.hands_free_at(hands, core["hands_free_at"][p], now, self._draw_included(core, hands))),
             "fire_hold": core["fire_hold"].at[p].set(core["fire_hold"][p] | busy),
         }
 
@@ -2352,7 +2369,7 @@ class Level0Hook:
         if vector is not None and self.launcher_vector is not None:
             held = self.launcher_vector
             if "kit_launcher" in core:
-                held = self._kit_vectors[core["kit_launcher"][self._players[: self._learners]]]
+                held = self._kit_vectors[hands.launcher]
             vector = jnp.where(hands.out[:, None], held, vector)
         return inputs._replace(
             launcher_out=hands.out,

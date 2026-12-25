@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from mapgen.sim.launchers import load_table
 from tests.sim import parity_cases_life
 from tests.sim import test_parity_guard as guard
 
@@ -28,3 +29,6 @@ def test_the_case_sees_the_round_of_another_launcher(level: str) -> None:
     assert speed == pytest.approx(3000.0, abs=30.0)
     other = parity_cases_life.launcher_round(level, name="weapon_law")
     assert tuple(other[[0, 1, 3, 4]]) == (1, 0, 230, 1000)
+    under = parity_cases_life.launcher_round(level, name="weapon_m203_he+underbarrel_m203_he")
+    row = load_table()["weapon_m203_he+underbarrel_m203_he"]
+    assert tuple(under[3:]) == tuple(row["blast"][k]["value"] for k in ("detonatedamage", "detonatedamageradius"))

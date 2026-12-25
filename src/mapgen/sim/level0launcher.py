@@ -78,7 +78,7 @@ def fresh(shape: tuple[int, ...]) -> Hands:
     return Hands(no, np.zeros(shape, np.float32), no.copy(), none, no.copy(), none.copy())
 
 
-def step(  # noqa: PLR0917
+def step(
     hands: Hands,
     times: Times,
     *,
@@ -91,8 +91,8 @@ def step(  # noqa: PLR0917
 ) -> Hands:
     """The hands at `now`. `wants`: the order asks for the launcher; `held`: the rounds the bot holds now; `free`: no
     grenade is in its hands; `holster`: the seconds that putting its gun away takes. A round less than at the last step
-    is the one it fired. `launcher`: which launcher its next round is for; another one than that in its hands is put away
-    first, and `times` are those of `hands_on`."""
+    is the one it fired. `launcher`: which launcher its next round is for. Another one in its hands is put away first,
+    and `times` are those of `hands_on`."""
     launcher = hands.launcher if launcher is None else launcher
     same = launcher == hands.launcher
     wants = wants & (held > 0)

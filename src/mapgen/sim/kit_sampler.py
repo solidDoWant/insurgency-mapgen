@@ -306,6 +306,8 @@ def _upgrade(items: Items, s: Shares, size: Sizes, cart: Cart, key: Any, measure
         gun = cart.guns[place]
         there = (gun >= 0) & items.upgrade_fits[jnp.maximum(gun, 0)] & items.upgrade_legal[cart.klass]
         there &= (s.upgrade_slot == slot) & (items.upgrade_cost <= kit_items.points_left(items, cart))
+        # A kit has one launcher under a gun at most.
+        there &= ~(items.upgrade_launcher & (cart.upgrades & items.upgrade_launcher).any())
         options = _with_none(there)
         usual = _weights(options, jnp.concatenate([s.upgrade_none[slot][None], s.upgrade]), s.upgrade_sum[slot])
         even = options.astype(jnp.float32)
@@ -487,6 +489,7 @@ def plan(
         kit_guns=field(worn.guns, t.kit_guns),
         explosives=field(worn.explosives, t.explosives),
         launchers=field(worn.launcher, t.launchers),
+        under=field(worn.under, t.under),
         items=field(worn.items, t.items),
         armour=field(worn.armour, t.armour),
         weights=field(worn.weight, t.weights),
