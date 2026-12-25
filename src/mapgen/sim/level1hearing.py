@@ -62,7 +62,8 @@ class Rules(NamedTuple):
     looks: level1sight.Looks
     landing: float  # the range of a landing
     launcher: tuple[float, ...] | None  # the range of a firing (`_round_row`); None: no launchers
-    impact: float  # of an armed round's explosion
+    impact: float  # of an explosion
+    round_ends: tuple[float, ...]  # of the end of an armed round (`_round_row`)
     dud: float
     impact_seen: tuple[int, ...]  # ticks an impact is seen for (`_round_row`)
     dud_seen: tuple[int, ...]
@@ -182,7 +183,7 @@ def round_events(rules: Rules, own: Mapping[str, Any], tick: Any) -> dict[str, A
         "impact_where": stop,
         "impact": landed,
         "impact_live": landed & recent,
-        "impact_reach": jnp.where(armed, rules.impact, rules.dud).astype(jnp.float32),
+        "impact_reach": jnp.where(armed, jnp.asarray(rules.round_ends, jnp.float32)[row], rules.dud),
         "impact_tick": impact_tick,
     }
 

@@ -37,8 +37,8 @@ LAUNCHERS = {
     "weapon_at4": "weapon_at4",
     "weapon_law": "weapon_law",
     "weapon_m79": "weapon_m79",
-    "weapon_m79_napalm": NOT_PLAYABLE,
-    "weapon_m79_smoke": NOT_PLAYABLE,
+    "weapon_m79_napalm": "weapon_m79_napalm",
+    "weapon_m79_smoke": "weapon_m79_smoke",
     "weapon_m203_he+underbarrel_m203_he": NOT_PLAYABLE,
     "weapon_gp25_he+underbarrel_gp25_he": NOT_PLAYABLE,
     "weapon_m203_he+underbarrel_ugl_he": NOT_PLAYABLE,
@@ -51,6 +51,7 @@ LAUNCHERS = {
 # The thrown items and the charge that blow up, by their theater entry. The IED is the C4's entry.
 THROWN = ("grenade_m67", "grenade_f1", "grenade_geballteladung", "grenade_c4")
 DISTANCE = 250.0
+TICKS = 25
 
 
 def _blast(row: str) -> tuple[float, float] | None:
@@ -107,13 +108,6 @@ def test_a_cache_loses_the_damage_of_a_launcher_round_by_its_distance(backend: s
     assert _lost(backend, *blast) == pytest.approx(_expected(*blast), abs=0.5)
 
 
-def test_the_incendiary_rounds_of_the_table_are_not_playable_yet(backend: str) -> None:
-    # They burn (`areadamageamount`), so a blast's formula is not theirs. What they take from a cache is not tested.
-    burning = [r for r, row in load_table().items() if "areadamageamount" in row["blast"]]
-    assert burning
-    assert all(LAUNCHERS[r] is NOT_PLAYABLE for r in burning)
-
-
 @pytest.mark.parametrize("definition", THROWN)
 def test_a_cache_loses_the_damage_of_a_thrown_item_or_a_charge_by_its_distance(backend: str, definition: str) -> None:
     facts = explosives.explosive_facts()[definition]
@@ -128,7 +122,8 @@ def test_a_round_of_each_playable_launcher_takes_health_from_a_cache_by_its_own_
     lives = np.array([[[k], [count]] for k in range(count)])
     kits = table(POOL, [*held, DrawnKit(RIFLEMAN, "security")], lives, np.zeros((count, 2)))
     commands = [ExplosiveCommand(r, 1, 0, "launcher", 7) for r in range(count)]
-    hook = _hook(backend, _tables(sim), [{}, {}], commands, features=ALL_ON, definitions={"launcher": "rocket_rpg7"})
+    on = replace(ALL_ON, fire=True)
+    hook = _hook(backend, _tables(sim), [{}, {}], commands, features=on, definitions={"launcher": "rocket_rpg7"})
     batch = new_batch(
         backend,
         sim,
@@ -139,13 +134,22 @@ def test_a_round_of_each_playable_launcher_takes_health_from_a_cache_by_its_own_
         hooks=(JaxKits(kits), hook, checkpoint_rules(backend, sim, ROUND_SERVER)),
         ends_on_arrival=False,
     )
-    for _ in range(12):
+    for _ in range(TICKS):
         batch.step()
     rules = batch.hook_state[2]
     gone = np.asarray(rules["stage"]) > 0
     lost = np.where(gone, 200.0, 200.0 - np.asarray(rules["cache_health"]))
     middle = [550.0, 50.0, CACHE_MIDDLE - BLAST_RISE]
     for r, name in enumerate(KIT_LAUNCHERS):
+        if "areadamageamount" in load_table()[name]["blast"]:
+            continue
         damage, radius = _blast(name) or (0.0, 1.0)
         away = float(np.linalg.norm(np.asarray(batch.hook_state[1]["launch_point"])[r, 0] - middle))
         assert lost[r] == pytest.approx(min(200.0, damage * (1.0 - away / radius)), abs=1.0), name
+    # The napalm burns: 17 damage every 0.44 s, less by the distance to a point up to 24.7 units on the near side.
+    r = KIT_LAUNCHERS.index("weapon_m79_napalm")
+    at = np.asarray(batch.hook_state[1]["launch_point"])[r, 0] - [550.0, 50.0, CACHE_MIDDLE - BLAST_RISE]
+    burns = int(TICKS - np.asarray(batch.state["fire_start"])[r].max()) * 100 // 440
+    assert burns > 0
+    least, most = (17.0 * burns * (1.0 - away / 245.0) for away in (np.linalg.norm(at), np.linalg.norm(at) - 26.0))
+    assert least - 2.0 < lost[r] < most + 2.0

@@ -74,6 +74,13 @@
   }
  },
  "schema_version": 1,
+ "impact_db": {
+  "basegrenade.explode": 140.0,
+  "anm14incendiary.burn": 75.0,
+  "napalm.burn": 85.0,
+  "weapon_m203.smokeexplode": 140.0,
+  "weapon_rpg7.hit": 140.0
+ },
  "shot_db": {
   "weapon_at4.single": 140.0,
   "weapon_bazooka.single": 140.0,

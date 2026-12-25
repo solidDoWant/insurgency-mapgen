@@ -2763,6 +2763,7 @@ class Level1Env:
         impact_seen: tuple[int, ...] = ()
         dud_seen: tuple[int, ...] = ()
         shots: tuple[float, ...] = ()
+        ends: tuple[float, ...] = ()
         if launcher:
             assert hook.round is not None
             fired = (hook.round, *kit_rounds())
@@ -2772,11 +2773,14 @@ class Level1Env:
             levels = [grenades.LAUNCHER_DB[hook.launcher_entity]]
             levels += [float(table[name]["sound"]["shot_db"]["value"]) for name in KIT_LAUNCHERS]
             shots = tuple(reach(level) for level in levels)
+            impacts = [float(table[name]["sound"]["impact_db"]["value"]) for name in KIT_LAUNCHERS]
+            ends = tuple(reach(level) for level in (grenades.IMPACT_DB, *impacts))
         return level1hearing.Rules(
             looks=self._look_rules,
             landing=reach(grenades.LANDING_DB),
             launcher=shots if launcher else None,
             impact=reach(grenades.IMPACT_DB),
+            round_ends=ends,
             dud=reach(grenades.DUD_DB),
             impact_seen=impact_seen,
             dud_seen=dud_seen,
@@ -2943,10 +2947,23 @@ class Level1Env:
             flash=None if noise is None else float(noise.flash),
             mark_seconds=MARK_SECONDS,
             quarter=HIT_QUARTER,
-            ranges=tuple(float(hearing_range(fires[k].sound_db)) for k in FIRE_KINDS) if fires else (),
+            ranges=self._fire_ranges() if fires else (),
             share_ticks=SHARE_DELAY / TICK,
             slots=FIRE_SLOTS,
         )
+
+    def _fire_ranges(self) -> tuple[float, ...]:
+        """How far the fire of each row of the explosives' value tables is heard: as its kind, and the fire of a
+        launcher round by the sound of its end."""
+        hook = self._explosives
+        assert hook is not None
+        table, first = load_table(), len(thrown.thrown_names())
+        acts = [*hook.kinds, "", *hook._item_acts]
+        levels = [hook.fire_values[k].sound_db if k in FIRE_KINDS else 0.0 for k in acts]
+        for n, name in enumerate(KIT_LAUNCHERS):
+            if hook._item_acts[first + n] in FIRE_KINDS:
+                levels[len(hook.kinds) + 1 + first + n] = float(table[name]["sound"]["impact_db"]["value"])
+        return tuple(float(hearing_range(level)) if level > 0.0 else 0.0 for level in levels)
 
     @functools.cached_property
     def _sense_tables(self) -> level1senses.Tables:

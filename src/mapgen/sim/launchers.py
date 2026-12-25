@@ -26,14 +26,16 @@ them. The document holds numbers, names and key paths, never theater text
 
 What the theater does not hold is measured, and comes from `MEASUREMENTS_FILE`: the flight, arming and sight of each
 round by its explosive definition (``rounds``; a definition that is not in it takes the values of the one that it
-imports), the hand times of each launcher by its weapon (``weapons``), and how loud each shot sound is (``shot_db``).
+imports), the hand times of each launcher by its weapon (``weapons``), and how loud each sound of a shot and
+of the end of a round is (``shot_db``, ``impact_db``).
 An entry with ``like`` has the values of another one. A new launcher needs a line there, and no code.
 
 ``timing``: the measured ``switch_time`` (seconds to bring the launcher out, the "in" time), ``switch_out_time``
 (seconds to put it away: the measured "out" time; some have the holster alone, marked ``excludes_draw``, and some a
 holster of its own after a shot, ``switch_out_time_after_fire``) and ``reload_time`` (seconds from a shot to the next
 possible shot), each with its source. A single-use launcher has ``reload_time`` with ``single_use`` and no value. A
-measured value is no gap and no interim. ``sound``: the shot's sound event in the theater and its level, dB.
+measured value is no gap and no interim. ``sound``: the sound events of the shot and of the
+end of the round in the theater and their levels, dB.
 
 ``interim``: stand-in ``switch_time``, ``reload_time`` and ``spread_angle`` (`INTERIM_TIMING`, each with its
 source and the operator issue) for what is not measured yet, which level 0 plays a launcher with until the live
@@ -73,6 +75,7 @@ BLAST_KEYS: Final = (
     "detonatedamage",
     "detonatedamageradius",
     "detonatepenetrationradius",
+    "deafen",
     "areadamagetime",
     "areadamagefrequency",
     "areadamageminradius",
@@ -217,16 +220,18 @@ def _measured_timing(weapon: str) -> dict[str, Any]:
     return timing
 
 
-def _shot_sound(weapon: Node) -> dict[str, Any]:
-    """The sound event of the launcher's shot and its level; no level for an event that was not read."""
-    sounds = weapon.child("sounds")
-    event = _lower(sounds.leaf("shot_single") if sounds is not None else None)
-    if not event:
-        return {}
-    found: dict[str, Any] = {"shot": event}
-    level = measurements()["shot_db"].get(event)
-    if level is not None:
-        found["shot_db"] = {"value": level, "source": measurements()["shot_source"]}
+def _sounds(weapon: Node, entity: Node | None) -> dict[str, Any]:
+    """The sound events of the launcher's shot and of the end of its round, each with its level; no level for an event
+    that was not read."""
+    found: dict[str, Any] = {}
+    for name, node, key in (("shot", weapon, "shot_single"), ("impact", entity, "detonatesound")):
+        sounds = node.child("sounds") if node is not None else None
+        event = _lower(sounds.leaf(key) if sounds is not None else None)
+        if event:
+            found[name] = event
+            level = measurements()[f"{name}_db"].get(event)
+            if level is not None:
+                found[f"{name}_db"] = {"value": level, "source": measurements()["shot_source"]}
     return found
 
 
@@ -419,7 +424,7 @@ def _row(
         "blast": dict(sorted(blast.items())),
         "arming": dict(sorted(arming.items())),
         "timing": timing,
-        "sound": _shot_sound(weapon),
+        "sound": _sounds(weapon, entity),
         "gaps": dict(sorted(gaps.items())),
         "interim": _interim_timing(timing),
     }

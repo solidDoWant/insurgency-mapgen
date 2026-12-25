@@ -24,7 +24,9 @@ from mapgen.sim.kit_draw import DrawnKit
 from mapgen.sim.kit_table import table
 from mapgen.sim.launcher_flight import (
     KIT_LAUNCHERS,
+    acts_as,
     area_grid,
+    deafens,
     flight_times,
     fly,
     kit_launchers,
@@ -465,8 +467,20 @@ def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
 
 def test_every_launcher_that_a_kit_can_hold_is_listed() -> None:
     of_kind = {name for name, kind in thrown.kinds().items() if kind == "launcher"}
-    assert of_kind == {*KIT_LAUNCHERS, *kit_draw.NOT_PLAYED}
-    assert {"weapon_rpg7", "weapon_at4", "weapon_law", "weapon_m79"} == set(KIT_LAUNCHERS)
+    assert of_kind == set(KIT_LAUNCHERS)
+    assert not kit_draw.NOT_PLAYED
+    acts = {name: acts_as(load_table()[name]) for name in KIT_LAUNCHERS}
+    assert acts == {
+        "weapon_at4": "launcher",
+        "weapon_law": "launcher",
+        "weapon_m79": "launcher",
+        "weapon_m79_napalm": "fire",
+        "weapon_m79_smoke": "smoke",
+        "weapon_rpg7": "launcher",
+    }
+    # The theater turns the deafening off for the incendiary round, and not for the napalm.
+    assert deafens(load_table()["weapon_m79_napalm"])
+    assert not deafens(load_table()["weapon_m203_incid+underbarrel_m203_incid"])
 
 
 def test_a_launcher_that_lacks_a_measurement_or_has_a_clip_of_several_rounds_is_an_error() -> None:
@@ -502,7 +516,9 @@ def _of_kits(target: int, places: tuple[int, int], health: float, ticks: int) ->
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((places[0],),)), AgentSpec(DEFEND, ((places[1],),))]
     commands = [ExplosiveCommand(r, 2, 0, "launcher", target) for r in range(count)]
-    hook = _hook("jax", _tables(sim), [{}, {}], commands, features=ALL_ON, definitions=ROCKET)
+    hook = _hook(
+        "jax", _tables(sim), [{}, {}], commands, features=dataclasses.replace(ALL_ON, fire=True), definitions=ROCKET
+    )
     batch = new_batch(
         "jax", sim, agents, seed=1, rounds=count, time_limit=30.0, hooks=(JaxKits(kits), hook), ends_on_arrival=False
     )
@@ -516,13 +532,35 @@ def test_the_round_of_each_kit_hurts_by_its_own_damage_and_radius_and_costs_one_
     batch, held = _of_kits(8, (1, 10), 1000.0, 25)
     own = batch.hook_state[1]
     assert np.asarray(own["count"])[:, 0, 2].tolist() == [n - 1 for n in held]
+    explodes = [acts_as(load_table()[name]) == "launcher" for name in KIT_LAUNCHERS]
     lost = 1000.0 - np.asarray(batch.state["health"])[:, 1]
     eye = np.asarray(batch.state["positions"])[:, 1] + [0.0, 0.0, EYE_HEIGHT]
     away = np.linalg.norm(eye - np.asarray(own["launch_point"])[:, 0] - [0.0, 0.0, BLAST_RISE], axis=-1)
-    rows = [load_table()[name]["blast"] for name in KIT_LAUNCHERS]
+    rows = [load_table()[name]["blast"] for name, blows in zip(KIT_LAUNCHERS, explodes, strict=True) if blows]
+    lost, away = lost[explodes], away[explodes]
     damage, radius = (np.array([r[k]["value"] for r in rows]) for k in ("detonatedamage", "detonatedamageradius"))
     np.testing.assert_allclose(lost, damage * (1 - away / radius), rtol=0.02)
     assert (lost > 0).all()
+
+
+def test_a_smoke_round_makes_a_cloud_and_a_napalm_round_burns_where_they_stop() -> None:
+    batch, _ = _of_kits(8, (1, 10), 1000.0, 25)
+    own, state = batch.hook_state[1], batch.state
+    smokes, burns = KIT_LAUNCHERS.index("weapon_m79_smoke"), KIT_LAUNCHERS.index("weapon_m79_napalm")
+    stops = np.asarray(own["launch_point"])[:, 0]
+    # Any other explosion raises dust.
+    clouds = (np.asarray(state["smoke_until"]) >= 0) & (np.asarray(state["dust"]) == 0)
+    assert clouds.sum(axis=1).tolist() == [int(r == smokes) for r in range(len(KIT_LAUNCHERS))]
+    np.testing.assert_allclose(np.asarray(state["smoke_center"])[clouds][0], stops[smokes], atol=1e-3)
+    assert float(state["health"][smokes, 1]) == 1000.0
+    fires = np.asarray(state["fire_start"]) >= 0
+    assert fires.any(axis=(1, 2)).tolist() == [r == burns for r in range(len(KIT_LAUNCHERS))]
+    np.testing.assert_allclose(np.asarray(state["fire_center"])[fires][0], stops[burns], atol=1e-3)
+    # The defender stands outside the fire and in the first hit, which has the values of the round.
+    eye = np.asarray(state["positions"])[burns, 1] + [0.0, 0.0, EYE_HEIGHT]
+    away = np.linalg.norm(eye - stops[burns] - [0.0, 0.0, BLAST_RISE])
+    assert away > 260
+    assert 1000.0 - float(state["health"][burns, 1]) == pytest.approx(200.0 * (1 - away / 550.0), rel=0.02)
 
 
 def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:

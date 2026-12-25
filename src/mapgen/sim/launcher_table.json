@@ -121,6 +121,11 @@
         "used_up": true
       },
       "sound": {
+        "impact": "weapon_rpg7.hit",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_at4.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -309,6 +314,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "basegrenade.explode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_gp30.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -473,6 +483,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "weapon_m203.smokeexplode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_gp30.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -620,6 +635,11 @@
         "used_up": true
       },
       "sound": {
+        "impact": "weapon_rpg7.hit",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_bazooka.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -811,6 +831,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "basegrenade.explode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -989,6 +1014,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "basegrenade.explode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -1080,6 +1110,11 @@
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_incid/areadamagetime",
           "value": 15
+        },
+        "deafen": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/deafen",
+          "value": 0
         },
         "detonatedamage": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1201,6 +1236,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "anm14incendiary.burn",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 75.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -1368,6 +1408,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "weapon_m203.smokeexplode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -1531,6 +1576,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "weapon_m203.smokeexplode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -1712,6 +1762,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "basegrenade.explode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -1925,6 +1980,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "napalm.burn",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 85.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -2093,6 +2153,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "weapon_m203.smokeexplode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_m203.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -2273,6 +2338,11 @@
         "used_up": false
       },
       "sound": {
+        "impact": "basegrenade.explode",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_enfieldgl.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
@@ -2420,6 +2490,11 @@
         "used_up": true
       },
       "sound": {
+        "impact": "weapon_rpg7.hit",
+        "impact_db": {
+          "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
+          "value": 140.0
+        },
         "shot": "weapon_rpg7.single",
         "shot_db": {
           "source": "operator read of the server's sound scripts (TUG 3.9 with the server's overrides)",
