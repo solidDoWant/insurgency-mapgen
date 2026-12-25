@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ import pytest
 from mapgen.sim import explosives, grenadeenv
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import C4, DUST, DUST_ROWS, NOTHING, ExplosiveFeatures, ticks
+from mapgen.sim.explosive_use import C4, DUST, DUST_ROWS, FRAG, NOTHING, PENDING, SMOKE, ExplosiveFeatures, ticks
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
@@ -38,7 +39,7 @@ READS = {r["name"]: r["expected"] for r in _GOLDEN["static_reads"]}
 
 @functools.cache
 def _started(
-    boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False, smoke: bool = False
+    boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False, smoke: bool = False, mates: bool = False
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick."""
     sim: SimMap = _strip()
@@ -50,6 +51,7 @@ def _started(
         features=ExplosiveFeatures(frag=True, c4=True, fuse_timing=True, smoke=smoke),
         policy_throws=True,
         charge_hold=hold,
+        game_settings=replace(ROUND_SERVER, friendly_fire_explosives=mates),
     )
     field: HullField = _field(list(boxes))
     batch = JaxBatch(
@@ -74,8 +76,9 @@ class World:
         boxes: tuple[tuple[float, ...], ...] = (),
         hold: bool = False,
         smoke: bool = False,
+        mates: bool = False,
     ) -> None:
-        self.batch, began, own = _started(boxes, hold, smoke)
+        self.batch, began, own = _started(boxes, hold, smoke, mates)
         self.batch.tick, self.batch.state, self.batch.hook_state[0] = (
             1,
             DeviceState(dict(began)),
@@ -109,6 +112,20 @@ class World:
             column = np.array(self.own[name])
             column[0, who] = value
             self.own[name] = jnp.asarray(column)
+
+    def drop(self, x: float = 0.0, who: int = OWNER, kind: int = FRAG) -> None:
+        """A thrown grenade of player `who` that lies at `x` with a long fuse."""
+        hold: dict[str, Any] = {"command_kind": kind, "command_target": 0, "command_state": PENDING}
+        hold |= {"local": False, "loose_by": -1}
+        hold |= {"blast_tick": self.batch.tick + 500, "land_release": 0, "land_air": 0.0, "land_late": 0}
+        for name, value in {**hold, "land_point": (x, 0.0, 0.0), "loose_left": self.hook._holds[kind]}.items():
+            column = np.array(self.own[name])
+            column[0, who - 3] = value
+            self.own[name] = jnp.asarray(column)
+
+    def lies(self, who: int = OWNER) -> bool:
+        """Whether the grenade of `drop` has still to go off."""
+        return int(np.asarray(self.own["command_state"])[0, who - 3]) == PENDING
 
     def trigger(self, who: int = OWNER) -> None:
         self.batch.state["detonate_request"] = jnp.asarray([[k == who for k in range(3)]])
@@ -544,3 +561,60 @@ def test_a_charge_taken_back_with_the_trigger_in_hand_waits_for_the_hands() -> N
 
 def test_the_ticks_are_those_of_the_simulator() -> None:
     assert pytest.approx(round(FUSE / TICK)) == FUSE_TICKS
+
+
+# The longest time from a blast to that of the grenade it sets off (`jaxexplosives.SET_OFF_SECONDS`).
+SET_OFF_TICKS = ticks(0.3)
+
+
+@pytest.mark.parametrize(
+    ("who", "mates", "goes"), [(FOE, False, True), (OWNER, False, True), (MATE, False, False), (MATE, True, True)]
+)
+def test_a_blast_sets_a_lying_grenade_off_and_that_of_a_mate_only_where_the_server_says_so(
+    who: int, mates: bool, goes: bool
+) -> None:
+    world = World(mates=mates)
+    world.drop()
+    world.lay(500.0, who)
+    world.blow(who)
+    assert world.lies()  # it goes off 0.2 to 0.3 s after the blast
+    world.step(SET_OFF_TICKS)
+    assert world.lies() is not goes
+
+
+@pytest.mark.parametrize(("kind", "boxes"), [(SMOKE, ()), (FRAG, (WALL,))])
+def test_a_blast_does_nothing_to_a_lying_smoke_grenade_or_behind_a_wall(
+    kind: int, boxes: tuple[tuple[float, ...], ...]
+) -> None:
+    world = World(boxes=boxes, smoke=True)
+    world.drop(kind=kind)
+    world.lay(500.0, FOE)
+    world.blow(FOE)
+    world.step(SET_OFF_TICKS)
+    assert world.lies()
+
+
+def test_the_damage_of_two_blasts_to_a_lying_grenade_adds_up() -> None:
+    # 1074 units away a charge does 40 of the 50 that the grenade holds.
+    world = World()
+    world.drop()
+    for blast in range(2):
+        world.lay(1074.0, FOE)
+        world.blow(FOE)
+        world.step(SET_OFF_TICKS)
+        assert world.lies() is (blast == 0)
+
+
+def test_a_grenade_that_an_enemy_set_off_hurts_as_the_enemys() -> None:
+    # The charge is 1000 units from the grenade and does not reach the teammate of the thrower, 300 units behind it.
+    lost = {}
+    for who in (OWNER, FOE):
+        world = World({MATE: -300.0})
+        world.drop()
+        world.lay(1000.0, who)
+        world.blow(who)
+        assert world.lost(MATE) == 0.0
+        world.step(SET_OFF_TICKS)
+        lost[who] = world.lost(MATE)
+    assert lost[FOE] > 0.0
+    assert lost[OWNER] == pytest.approx(ROUND_SERVER.friendly_fire_damage * lost[FOE], abs=0.1)

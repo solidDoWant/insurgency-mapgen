@@ -2184,13 +2184,23 @@ rows:
   - id: c4.set_off_by_blast
     rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."
     source: measured
-    value: "it goes off 0.72 s after an enemy's blast and 0.70 to 0.75 s after the owner's, 0.73 s here; two tries each, with 200 damage given straight to the charge. A teammate's does nothing (two tries). A real frag that reaches the charge sets it off after 0.50 to 0.80 s, down to a damage of 22 (five tries); behind a wall at 300 units it does not. Static read of `CGrenadeRemoteBase::OnTakeDamage`: any damage above 0 is enough, and the charge stays on its owner's list, so it goes with an owner who dies first. The blast must reach the charge by the line of blast and the penetration radius of a player. A fire does nothing to it: its damage reaches the charge, but burn damage goes by the theater key `ReactOther`, which no theater sets (static read of `CBaseDetonator::OnTakeDamage`). A flash does nothing to it here; what it does in the game is not known. A grenade that lies is not set off."
+    value: "it goes off 0.72 s after an enemy's blast and 0.70 to 0.75 s after the owner's, 0.73 s here; two tries each, with 200 damage given straight to the charge. A teammate's does nothing (two tries). A real frag that reaches the charge sets it off after 0.50 to 0.80 s, down to a damage of 22 (five tries); behind a wall at 300 units it does not. Static read of `CGrenadeRemoteBase::OnTakeDamage`: any damage above 0 is enough, and the charge stays on its owner's list, so it goes with an owner who dies first. The blast must reach the charge by the line of blast and the penetration radius of a player. A fire does nothing to it: its damage reaches the charge, but burn damage goes by the theater key `ReactOther`, which no theater sets (static read of `CBaseDetonator::OnTakeDamage`). A flash does nothing to it here; what it does in the game is not known."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: "tests/sim/test_charge_measured.py::test_a_blast_sets_a_charge_off_after_the_measured_time_and_a_teammates_does_not"
     parity_case: charge_set_off_by_blast
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916"
+  - id: explosives.set_off_by_blast
+    rule: "A blast sets off the grenades that lie near it, and they are then those of the player whose blast it was."
+    source: engine
+    value: "static read of `CBaseDetonator::OnTakeDamage` and `Event_Killed` (server library sha256 5d7fa541) and of the theater. A grenade with `ReactExplosions` holds its `Health` (50) of blast damage, and the damage of several blasts adds up: frags, the Geballte Ladung, the molotov and the AN-M14, but no smoke and no flash. It goes off `ReactionDelay` after the last of it (0.25 s in the library, set by no theater file), times a factor drawn from 0.8 to 1.2. A blast of another player makes that player its owner, for the damage to teammates and for the kills. The blast of a teammate counts only with `mp_friendlyfire_explosives` (0 in the library, 1 on our server). Burn damage does nothing (`ReactOther`). The blast must reach it by the line of blast and the penetration radius of a player. The game does the same to a grenade in the air, and here only one that lies is set off."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge.py::test_a_blast_sets_a_lying_grenade_off_and_that_of_a_mate_only_where_the_server_says_so"
+    parity_case: bundle_set_off
+    used_by: [level1, level2]
+    owner: "#3916"
+
   - id: c4.orders
     rule: "An order lays a charge at a nav area or plants it, and others set it off or take it back."
     source: model_choice
@@ -2252,7 +2262,7 @@ rows:
   - id: explosives.set_off
     rule: "A bullet can set off a grenade that lies in the world."
     source: not_modelled
-    value: "nothing plays it. A bullet does nothing to a C4 or an IED in the game either (measured, `ReactBullets` 0). The blast that sets off a charge is `c4.set_off_by_blast`. A teammate can set a grenade off in the game only with `mp_friendlyfire_explosives` 1, which our servers set. Static read."
+    value: "nothing plays it. A bullet does nothing to a C4 or an IED in the game either (measured, `ReactBullets` 0). Blasts are `c4.set_off_by_blast` and `explosives.set_off_by_blast`. Static read."
     implemented_at: []
     engine_check: none
     parity_case: none
@@ -2598,7 +2608,7 @@ rows:
   - id: kit.bundle
     rule: "A player can carry one Geballte Ladung, in the first explosive place. It is thrown like a frag grenade and goes off 5 s after the pin with 240 damage that falls to 0 over 1200 units."
     source: theater
-    value: "Damage, radius, penetration radius (60), fuse, carry (1), cost (4) and place come from the server's theater. It is a frag grenade of the game (`grenade_frag`), so the rules of the frags play it: cook, bounce, walls and bodies. It kills a player in the open up to 700 units away. Its throw speed is not in the theater, because it imports a base that no theater file defines. So it keeps the 750 units per second that the engine sets first (static read of `weaponDefinition_t::InitFromKV`), standing and prone, against 1000 for the frags. The times from the press to the release and to the start of the fuse are its own, measured in the game (`w46.release_and_fuse`): with the longer fuse it goes off 1.19 s later after the press than a frag. The speed is not measured. The theater lets explosions and bullets set it off where it lies, and the simulator does not. The scripted attack on a cache does not use it, because a thrower near enough would die of it."
+    value: "Damage, radius, penetration radius (60), fuse, carry (1), cost (4) and place come from the server's theater. It is a frag grenade of the game (`grenade_frag`), so the rules of the frags play it: cook, bounce, walls and bodies. It kills a player in the open up to 700 units away. Its throw speed is not in the theater, because it imports a base that no theater file defines. So it keeps the 750 units per second that the engine sets first (static read of `weaponDefinition_t::InitFromKV`), standing and prone, against 1000 for the frags. The times from the press to the release and to the start of the fuse are its own, measured in the game (`w46.release_and_fuse`): with the longer fuse it goes off 1.19 s later after the press than a frag. The speed is not measured. A blast sets it off where it lies (`explosives.set_off_by_blast`). The theater lets bullets do so too, and the simulator does not. The scripted attack on a cache does not use it, because a thrower near enough would die of it."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_explosive_use.py::test_a_bundle_goes_off_a_second_later_than_a_frag_and_hurts_farther_than_a_frag_reaches
     parity_case: bundle

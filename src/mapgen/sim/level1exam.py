@@ -259,7 +259,7 @@ def skill_knobs(skill: str, count: int, seed: int) -> tuple[Level0Knobs, ...]:
 # its field and the stage turns on what it needs; otherwise the report lists it as not swept, with the reason.
 LISTED_SETTINGS: Final[dict[str, tuple[str, bool]]] = {
     # The factor on the damage to a teammate. `mp_friendlyfire_explosives` is not it: that variable only lets
-    # teammates set off each other's explosives by shooting them.
+    # teammates set off each other's lying explosives.
     "friendly_fire_damage": ("friendly_fire_damage", False),
     "respawn_delay": ("respawn_delay", True),
     "resupply_delay": ("resupply_delay", True),

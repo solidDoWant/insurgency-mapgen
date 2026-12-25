@@ -23,7 +23,7 @@ SCHEMA_VERSION: Final = 5
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 # The thrown and launched items. A file of their own: `READS_FILE` is a source of the gun and recoil models.
 ITEMS_FILE: Final = Path(__file__).with_name("theater_items.json")
-ITEMS_SCHEMA_VERSION: Final = 2
+ITEMS_SCHEMA_VERSION: Final = 3
 # How a person's gun points: free aim, sway and what holding the breath does to them. A file of their own, as the items.
 HANDLING_FILE: Final = Path(__file__).with_name("theater_handling.json")
 HANDLING_SCHEMA_VERSION: Final = 1
@@ -61,6 +61,8 @@ _EXPLOSIVE_KEYS: Final = (
     "FlashDelay",
     "FuseTime",
     "ArmDelay",
+    "Health",
+    "ReactExplosions",
     "ImpactDetonation",
     "Cookable",
     "Gravity",

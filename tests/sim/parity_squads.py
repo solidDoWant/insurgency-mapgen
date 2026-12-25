@@ -19,7 +19,17 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosives, jaxdrops
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.explosive_use import BUNDLE, C4, FIRE, FRAG, GONE_OFF, INCENDIARY, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.explosive_use import (
+    BUNDLE,
+    C4,
+    FIRE,
+    FRAG,
+    GONE_OFF,
+    INCENDIARY,
+    LAUNCHER,
+    PENDING,
+    ExplosiveFeatures,
+)
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxbatch import device_tree, step_traces
@@ -103,6 +113,7 @@ class Scene(NamedTuple):
     health: float = 100.0
     suppressed: float = 0.0
     plants: bool = False
+    loose: bool = False
 
 
 def _around(distance: float, middle: Point = THERE) -> tuple[Point, Point, Point]:
@@ -149,6 +160,8 @@ SCENES: Final[dict[str, Scene]] = {
     **{f"launcher_{k}": Scene(kind=LAUNCHER, others=_around(SAFE)) for k in range(LAUNCHES)},
     # It goes off 6.4 s after its press. The thrower stands in its blast too, and nobody dies.
     "bundle": Scene(kind=BUNDLE, others=_around(SAFE), health=TOUGH),
+    # A frag goes off where a Geballte Ladung of the enemy lies, whose own fuse is longer than the round.
+    "frag_at_bundle": Scene(others=_around(SAFE), health=TOUGH, loose=True),
 }
 NAMES: Final = tuple(SCENES)
 LAUNCHER_ROUNDS: Final = tuple(name for name in NAMES if name.startswith("launcher_"))
@@ -247,6 +260,16 @@ def _hook(env: Any) -> dict[str, Any]:
 GUN_FIELDS = ("clip", "mags", "wait", "kit", "racked", "kind")
 
 
+def _lay_bundle(env: Any, own: dict[str, Any], scene: int) -> None:
+    """A thrown Geballte Ladung of the enemy lies at `THERE` in one scene."""
+    lying = {"command_kind": BUNDLE, "command_target": env.batch.geometry.index[_area(THERE)], "land_point": THERE}
+    lying |= {"command_state": PENDING, "blast_tick": 10_000, "land_release": 0, "land_air": 0.0, "land_late": 0}
+    for name, value in {**lying, "local": False, "loose_left": 50.0, "loose_by": -1}.items():
+        column = np.asarray(own[name]).copy()
+        column[scene, FOE - 4] = value
+        own[name] = column
+
+
 def _set_up(env: Any) -> None:
     """The kits, the guns and the items at the start of every scene."""
     scenes, rows = list(SCENES.values()), np.arange(len(SCENES))
@@ -264,6 +287,8 @@ def _set_up(env: Any) -> None:
     for r, scene in enumerate(scenes):
         for bot in scene.dead:
             clip[r, bot], health[r, bot], alive[r, bot] = LOADED, 0.0, False
+        if scene.loose:
+            _lay_bundle(env, own, r)
         if scene.crowded:
             kind[r], held[r], places[r] = jaxdrops.GRENADE, 1, HERE
         health[r] = np.where(health[r] > 0.0, scene.health, 0.0)

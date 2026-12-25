@@ -75,6 +75,7 @@ def test_check_names_each_difference_and_a_hand_edit_is_refused(
     assert SECRET not in printed
     document = json.loads(out.read_text())
     switches = {"counterattack_disable": False, "counterattack_always": False, "supply_gain": True}
+    switches["friendly_fire_explosives"] = False
     assert ss.read(out).game_fields() == {"capture_time": 45.0, **switches}
     document["settings"]["mp_cp_capture_time"] = "46"
     out.write_text(json.dumps(document))

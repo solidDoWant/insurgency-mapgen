@@ -31,7 +31,21 @@ def bundle(level: str) -> np.ndarray[Any, Any]:
     return np.asarray([played.went_off(), thrower, mate])
 
 
-RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {"bundle": (bundle, 0.01)}
+def bundle_set_off(level: str) -> np.ndarray[Any, Any]:
+    """The step of a frag's blast beside a lying Geballte Ladung of the enemy, then the health that the two blasts take
+    from the thrower and its teammate. The time between them is drawn (0.2 to 0.3 s), so here it only has to fit."""
+    played = squads.of(level)["frag_at_bundle"]
+    blasts = np.flatnonzero(np.diff(played.health[:, squads.FOE]) < 0.0)
+    assert len(blasts) == 2, f"{level}: {len(blasts)} blasts"
+    assert blasts[1] - blasts[0] in {2, 3}
+    thrower, mate, *_ = played.lost()
+    return np.asarray([blasts[0], thrower, mate])
+
+
+RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
+    "bundle": (bundle, 0.01),
+    "bundle_set_off": (bundle_set_off, 0.01),
+}
 # Level 0's grenade stage throws it at a point, and nobody stands there to be hurt.
-NO_LEVEL_0: tuple[str, ...] = ("bundle",)
+NO_LEVEL_0: tuple[str, ...] = ("bundle", "bundle_set_off")
 NO_LEVEL_2: dict[str, str] = {}

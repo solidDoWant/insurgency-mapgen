@@ -91,7 +91,7 @@ from mapgen.sim.launcher_flight import (
 )
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
-from mapgen.sim.thrown import default_definitions, touch_of
+from mapgen.sim.thrown import default_definitions, holds_of, touch_of
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4", "bundle")
 FRAG, SMOKE, LAUNCHER, FLASH, C4, BUNDLE = range(6)
@@ -485,6 +485,8 @@ class ExplosiveSettings:
             game_settings.friendly_fire_damage,
             game_settings.friendly_fire_damage_spawn_area,
         )
+        # Whether the blast of a teammate sets a lying grenade off too.
+        self.set_off_by_mates = game_settings.friendly_fire_explosives
         self.features = ExplosiveFeatures() if features is None else features
         self.kinds = self.features.kinds()
         for command in commands:
@@ -513,6 +515,7 @@ class ExplosiveSettings:
         self.launcher_entity = definitions["launcher"]
         # What each kind does to a player that it touches in flight.
         self.touches = tuple(touch_of(definitions[kind]) for kind in self.kinds)
+        self.holds = tuple(holds_of(definitions[kind]) for kind in self.kinds)
         self.round = round_values(definitions["launcher"]) if self.features.launcher else None
         if self.features.launcher:
             if launcher_spread is None:
