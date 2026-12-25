@@ -21,6 +21,7 @@ from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.level1env import (
+    OPPONENT_TEAM,
     UTILITY_LATE,
     UTILITY_NO_KIT,
     UTILITY_NOT_FAILED,
@@ -193,8 +194,18 @@ def _outlast(env: Level1Env) -> None:
     env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 1e6)
 
 
+def _clear_the_throws(env: Level1Env) -> None:
+    """The holders of X are ordered to hold the area that the items go to, and one that stands there is in the way of a
+    throw, which would fly off them (`mapgen.sim.directhit`) and go off elsewhere. They start beside the lines."""
+    foe = np.asarray(env.batch.team) == OPPONENT_TEAM
+    places = np.asarray(env.batch.state["positions"]).copy()
+    places[:, foe, :2] = (-512.0, 200.0)
+    env.batch.state["positions"] = places
+
+
 def _benchmark(env: Level1Env, task: Task) -> Level1Policy:
     _outlast(env)
+    _clear_the_throws(env)
     return scripted_benchmark(env, task)
 
 
@@ -261,6 +272,7 @@ def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done(
 def test_every_utility_order_is_done_when_the_throwers_stand_still() -> None:
     def standing(env: Level1Env, task: Task) -> Level1Policy:
         _outlast(env)
+        _clear_the_throws(env)
         return Changed(ScriptedLevel1Policy(env, task.area), after=_stay)
 
     report = _report(policy=standing)
