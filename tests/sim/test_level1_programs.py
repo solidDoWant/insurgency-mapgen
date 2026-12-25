@@ -47,6 +47,15 @@ def _game(config: Level1Config, opponent: str, *, swapped: bool) -> Rollout:
     return play_recorded(sim, config, learner, other, tasks, episode, 5, _tables(), Rewards(), swapped, gamma=0.99)
 
 
+def _just_the_two(
+    env: Level1Env, tasks: tuple[Task, Task], learner: PolicyFactory, other: PolicyFactory, swapped: bool
+) -> tuple[tuple[Any, Any], bool]:
+    """Stands in for `_seated`: a program for just the two policies that play."""
+    ours, theirs = tasks[::-1] if swapped else tasks
+    pair = learner(env, ours), level1trainer.opponent_policy(env, theirs, other)
+    return (pair[::-1] if swapped else pair), False
+
+
 def _params(config: Level1Config, seed: int) -> Any:
     return level1trainer.initial_params([_sim()], config, default_net(config), seed, None, lambda _: _tables())
 
@@ -64,7 +73,7 @@ def test_who_plays_and_in_which_seat_compiles_nothing_and_changes_nothing(monkey
             traces.append(jaxbatch.step_traces() - before)
         assert traces[0] > 0
         assert traces[1:] == [0, 0, 0]
-        monkeypatch.setattr(level1trainer, "_seated", lambda *_: None)
+        monkeypatch.setattr(level1trainer, "_seated", _just_the_two)
         alone = {key: _game(CONFIG, key[0], swapped=key[1]) for key in games[:2]}
     for key, game in alone.items():
         assert np.asarray(game.batch.valid).any()
