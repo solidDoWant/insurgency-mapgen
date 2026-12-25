@@ -231,12 +231,14 @@ def without_panes(mesh: CollisionMesh) -> CollisionMesh:
     """`mesh` with every pane that breaks gone."""
     keep = ~mesh.pane_faces
     marks = ("prop_faces", "clip_faces", "sheet_faces", "no_floor_faces", "glass_faces", "grate_faces")
-    return CollisionMesh(
+    out = CollisionMesh(
         mesh.vertices,
         mesh.faces[keep],
         **{name: getattr(mesh, name)[keep] for name in marks},
         face_materials=mesh.face_materials[keep],
     )
+    out.openings, out.walked = mesh.openings, mesh.walked
+    return out
 
 
 def _through(  # noqa: PLR0917

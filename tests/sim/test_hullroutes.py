@@ -20,7 +20,14 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder
 from mapgen.model.objectives import ObjectiveGraph
 from mapgen.sim import boxwalk, hullfield, hullroutes
-from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
+from mapgen.sim.hullroutes import (
+    _through_shut_doors,
+    blocked_links,
+    cut_off_stages,
+    dead_end_links,
+    hull_links_path,
+    with_hull_links,
+)
 from mapgen.sim.map import (
     BUILD_REVISION,
     SimArea,
@@ -59,6 +66,25 @@ def _walk(sim: SimMap, start: int, target: int) -> list[tuple[int, int]]:
         links.append((edge.source, edge.target))
         here = edge.target
     return links
+
+
+def test_no_link_leads_into_a_dead_end_unless_an_objective_is_there() -> None:
+    """Areas 23 and 24 of the yard (ids x * 5 + y) lead to each other and to no other area; area 0 can only be left."""
+    sim = replace(_yard("yard_coop").sim, stages=())
+    links = {(e.source, e.target) for e in sim.edges}
+    dead, start = {23, 24}, 0
+    into = {(a, b) for a, b in links if a not in dead and b in dead}
+    assert into
+    assert (23, 24) in links
+    blocked = frozenset((a, b) for a, b in links if (a in dead and b not in dead) or b == start)
+    assert dead_end_links(sim, blocked) == into
+    assert dead_end_links(sim, frozenset()) == frozenset()
+    goal = SimObjective("cache", sim.areas[24].center, (24,))
+    assert dead_end_links(replace(sim, stages=(SimStage(0, goal, None, None),)), blocked) == frozenset()
+    # A spawn zone is nowhere to go, and a goal in the main part opens no dead end beside it.
+    goal = SimObjective("cache", sim.areas[12].center, (12,))
+    spawn = SimZone("defend", 3, (sim.areas[24].center,), (24,))
+    assert dead_end_links(replace(sim, stages=(SimStage(0, goal, None, spawn),)), blocked) == into
 
 
 def test_a_link_through_a_crate_is_in_no_route_and_a_clear_link_is() -> None:
@@ -130,18 +156,26 @@ def test_exported_region_sources_route_only_over_links_the_hull_passes(tmp_path:
     assert hull_links_path(tmp_path, "yard_coop").is_file()
 
 
-def test_a_stage_whose_objective_only_crates_lead_to_is_reported_cut_off() -> None:
+def _yard_with_area_5_filled() -> tuple[SimMap, CollisionMesh]:
+    """The yard with a block over the whole of area 5 and a little more: no hull stands within reach of its centre."""
     source = _yard("yard_coop")
-    assert source.mesh is not None
+    corners = np.array(next(a.corners for a in source.sim.areas if a.id == 5), np.float64)
+    low, high = corners.min(axis=0) - 8.0, corners.max(axis=0) + 8.0
+    block = (float(low[0]), float(low[1]), 0.0, float(high[0]), float(high[1]), 100.0)
+    return source.sim, _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), block])
+
+
+def test_a_stage_whose_objective_only_crates_lead_to_is_reported_cut_off() -> None:
+    yard, mesh = _yard_with_area_5_filled()
     spawn = SimZone("spawn", 2, (), (0,))
 
     def stage(index: int, objective: int) -> SimStage:
         return SimStage(index, SimObjective("cache", (0.0, 0.0, 0.0), (objective,)), spawn, None)
 
-    # Area 5 stands inside the first crate, so the hull passes no link into it; area 20 is in the open.
-    sim = replace(source.sim, stages=(stage(0, 20), stage(1, 5)))
+    # A block fills area 5, so the hull passes no link into it; area 20 is in the open.
+    sim = replace(yard, stages=(stage(0, 20), stage(1, 5)))
     assert cut_off_stages(sim) == []
-    assert cut_off_stages(with_hull_links(sim, source.mesh)) == [1]
+    assert cut_off_stages(with_hull_links(sim, mesh)) == [1]
 
 
 def test_an_objective_down_a_drop_the_hull_cannot_climb_back_stays_reachable() -> None:
@@ -208,17 +242,16 @@ def test_a_link_whose_walk_slides_around_a_pillar_is_passable() -> None:
 
 
 def test_only_stages_the_hull_cuts_off_are_warned_about(caplog: pytest.LogCaptureFixture) -> None:
-    source = _yard("yard_coop")
-    assert source.mesh is not None
+    yard, mesh = _yard_with_area_5_filled()
     spawn = SimZone("spawn", 2, (), (0,))
 
     def stage(index: int, objective: int) -> SimStage:
         return SimStage(index, SimObjective("cache", (0.0, 0.0, 0.0), (objective,)), spawn, None)
 
-    # Area 5 stands inside the first crate; no nav link at all leads to area 999.
-    sim = replace(source.sim, stages=(stage(0, 5), stage(1, 999)))
+    # A block fills area 5; no nav link at all leads to area 999.
+    sim = replace(yard, stages=(stage(0, 5), stage(1, 999)))
     with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
-        with_hull_links(sim, source.mesh)
+        with_hull_links(sim, mesh)
     warned = [r.getMessage() for r in caplog.records if "no walk" in r.getMessage()]
     assert warned == ["yard_coop stage 0: no walk the hull passes leads from the attacker spawn to the objective"]
 
@@ -277,7 +310,23 @@ def _pair_of_areas(*boxes: tuple[float, float, float, float, float, float]) -> t
 def test_a_link_from_a_centre_without_room_to_an_area_it_does_not_touch_is_used_when_a_player_walks_it() -> None:
     # The crate leaves no room at the centre of area 0, and the areas share no border to walk from.
     sim, mesh = _pair_of_areas((-60.0, -40.0, 0.0, -8.0, 40.0, 60.0))
-    assert (0, 1) not in with_hull_links(sim, mesh).blocked_links
+    # Both ways: the area is the near end of one link and the far end of the other.
+    assert with_hull_links(sim, mesh).blocked_links == frozenset()
+
+
+def test_a_link_the_mover_does_not_walk_on_the_field_of_the_whole_map_stays_blocked() -> None:
+    # Five floors far above the areas, and an area on top: the field of the map keeps only the top floors of a column.
+    # The small fields of the exact walk don't reach that high, so they still hold the ground.
+    crate = (-60.0, -40.0, 0.0, -8.0, 40.0, 60.0)
+    heights = (300.0, 420.0, 540.0, 660.0, 780.0)
+    floors = [(-300.0, -300.0, z - 10.0, 480.0, 300.0, z) for z in heights]
+    sim, mesh = _pair_of_areas(crate, *floors)
+    assert with_hull_links(sim, mesh).blocked_links == frozenset()
+    tall = replace(
+        sim, areas=(*sim.areas, _area(2, 0.0, 0.0, heights[-1])), visibility=visibility_matrix([0, 1, 2], {})
+    )
+    # The way back ends 64 units short of the centre, which the first walk over the tiles already finds open.
+    assert with_hull_links(tall, mesh).blocked_links == {(0, 1)}
 
 
 def test_a_link_only_a_detour_leads_over_stays_blocked_because_the_mover_goes_straight() -> None:
@@ -881,6 +930,17 @@ def test_a_locked_door_or_one_a_script_opens_stays_a_wall_to_the_hull_walk() -> 
     assert cut_off_stages(with_hull_links(sim, mesh)) == [0]
 
 
+def test_a_link_out_of_an_area_under_a_shut_door_does_not_lead_through_it() -> None:
+    """The first area's centre is under the door, so the walk starts inside it; the link away from the door stays."""
+    areas = (_area(0, 78.0, 0.0, 0.0), _area(1, 160.0, 0.0, 0.0), _area(2, 0.0, 0.0, 0.0))
+    for door, shut in ((_door_box("door", locked=True), {(0, 1), (1, 0)}), (_door_box("door"), set())):
+        sim, mesh = _walled_pair(replace(door, mins=(80.0, -200.0, 0.0), maxs=(88.0, 200.0, 120.0)))
+        edges = tuple(SimEdge(a, b, 80.0, 1.0, "walk") for a, b in ((0, 1), (1, 0), (0, 2)))
+        sim = replace(sim, areas=areas, edges=edges)
+        assert _through_shut_doors(sim, sorted((e.source, e.target) for e in edges)) == shut
+        assert shut <= blocked_links(sim, mesh)
+
+
 def test_a_link_across_an_openable_door_stays_blocked_when_it_also_climbs_too_high() -> None:
     # Beyond the door the floor is 40 units higher: more than a stair step, with or without the door.
     sim, _ = _walled_pair(_door_box("door"))
@@ -948,13 +1008,12 @@ def test_a_kept_simulator_map_from_an_older_build_does_not_match_the_stamp(tmp_p
 
 
 def test_a_cut_off_stage_names_the_blocked_links_its_shortest_walk_needs(caplog: pytest.LogCaptureFixture) -> None:
-    source = _yard("yard_coop")
-    assert source.mesh is not None
+    yard, mesh = _yard_with_area_5_filled()
     spawn = SimZone("spawn", 2, (), (0,))
     objective = SimObjective("cache", (0.0, 0.0, 0.0), (5,))
-    sim = replace(source.sim, stages=(SimStage(0, objective, spawn, None),))
+    sim = replace(yard, stages=(SimStage(0, objective, spawn, None),))
     with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
-        checked = with_hull_links(sim, source.mesh)
+        checked = with_hull_links(sim, mesh)
     gaps = hullroutes.cut_off_gaps(checked, 0)
     assert gaps
     assert all(link in checked.blocked_links for link in gaps)
@@ -968,13 +1027,12 @@ def test_a_cut_off_stage_names_the_blocked_links_its_shortest_walk_needs(caplog:
 def test_stored_links_name_the_blocked_links_of_a_cut_off_stage_without_a_rebuild(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = _yard("yard_coop")
-    assert source.mesh is not None
+    yard, mesh = _yard_with_area_5_filled()
     spawn = SimZone("spawn", 2, (), (0,))
     objective = SimObjective("cache", (0.0, 0.0, 0.0), (5,))
-    sim = replace(source.sim, stages=(SimStage(0, objective, spawn, None),))
+    sim = replace(yard, stages=(SimStage(0, objective, spawn, None),))
     with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
-        with_hull_links(sim, source.mesh, tmp_path)
+        with_hull_links(sim, mesh, tmp_path)
     built = [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()]
     assert built
     caplog.clear()
@@ -984,7 +1042,7 @@ def test_stored_links_name_the_blocked_links_of_a_cut_off_stage_without_a_rebuil
 
     monkeypatch.setattr(hullroutes, "blocked_links", refuse)
     with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
-        with_hull_links(sim, source.mesh, tmp_path)
+        with_hull_links(sim, mesh, tmp_path)
     assert [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()] == built
 
 

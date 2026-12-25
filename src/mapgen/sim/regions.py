@@ -38,7 +38,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import networkx as nx
 import numpy as np
@@ -48,10 +48,10 @@ from srctools import Keyvalues
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import CollisionMesh, Openings
 from mapgen.hashing import file_sha256
 from mapgen.model.mapscript import read_map_script
-from mapgen.sim import foliage, setuptiming
+from mapgen.sim import foliage, hullroutes, setuptiming
 from mapgen.sim.borderledges import without_border_ledges
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
@@ -116,7 +116,9 @@ MIN_AREAS: Final = 4
 TRIES: Final = 64
 # The collision mesh file of an exported map, beside its simulator map files.
 MESH_SCHEMA: Final = "sim_region_mesh"
-MESH_VERSION: Final = 3
+MESH_VERSION: Final = 4
+# Version 3 has no openings: its fields open nothing.
+_OLDER_MESH: Final = 3
 MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The export check's report of a map (`mapgen.sim.export_check`), beside its simulator map files.
@@ -1011,7 +1013,9 @@ def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tup
     sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
     sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
     # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
-    return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
+    return sim, hullroutes.with_openings(
+        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, corpus
+    )
 
 
 def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tuple[SimMap, CollisionMesh]:
@@ -1021,7 +1025,9 @@ def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tu
         bsp, sim_cache_dir(), lambda path: build_sim_map(path, models_root=corpus), models_root=corpus
     )
     sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
-    return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
+    return sim, hullroutes.with_openings(
+        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, corpus
+    )
 
 
 def _without_ledges(
@@ -1108,6 +1114,11 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "grate_faces": mesh.grate_faces,
             "pane_faces": mesh.pane_faces,
             "face_materials": mesh.face_materials,
+            **(
+                {}
+                if mesh.openings is None
+                else {f"opening_{name}": getattr(mesh.openings, name) for name in _OPENING_ARRAYS}
+            ),
         },
     )
 
@@ -1332,7 +1343,11 @@ def read_mesh(path: Path) -> CollisionMesh:
         raise RegionError(f"{path}: cannot read the collision mesh ({error})") from error
     if "schema" not in arrays or str(arrays["schema"]) != MESH_SCHEMA:
         raise RegionError(f"{path} is not a {MESH_SCHEMA} file")
-    if "version" not in arrays or arrays["version"].shape != () or int(arrays["version"]) != MESH_VERSION:
+    if (
+        "version" not in arrays
+        or arrays["version"].shape != ()
+        or int(arrays["version"]) not in {_OLDER_MESH, MESH_VERSION}
+    ):
         raise RegionError(f"{path} is not version {MESH_VERSION} of {MESH_SCHEMA}")
     vertices, faces = arrays.get("vertices"), arrays.get("faces")
     if (
@@ -1358,8 +1373,9 @@ def read_mesh(path: Path) -> CollisionMesh:
     materials = arrays.get("face_materials")  # absent: every face is unknown
     if materials is not None and (materials.dtype != np.uint8 or materials.shape != (len(faces),)):
         raise RegionError(f"{path}: the face materials have the wrong shape or type")
+    openings = _read_openings(path, arrays)
     try:
-        return CollisionMesh(
+        mesh = CollisionMesh(
             vertices,
             faces,
             arrays.get("prop_faces"),
@@ -1373,6 +1389,30 @@ def read_mesh(path: Path) -> CollisionMesh:
         )
     except ValueError as error:
         raise RegionError(f"{path}: {error}") from error
+    mesh.openings = openings
+    return mesh
+
+
+# The arrays of a mesh's `Openings` in its file and their types.
+_OPENING_ARRAYS: Final = {
+    "keys": np.int64,
+    "low": np.float32,
+    "high": np.float32,
+    "mask": np.uint64,
+    "clip": np.bool_,
+}
+
+
+def _read_openings(path: Path, arrays: Mapping[str, npt.NDArray[Any]]) -> Openings | None:
+    found = {name: arrays.get(f"opening_{name}") for name in _OPENING_ARRAYS}
+    if all(array is None for array in found.values()):
+        return None
+    rows = None if found["keys"] is None else found["keys"].shape
+    for name, kind in _OPENING_ARRAYS.items():
+        array = found[name]
+        if array is None or array.dtype != kind or array.ndim != 1 or array.shape != rows:
+            raise RegionError(f"{path}: the openings have the wrong shape or type")
+    return Openings(**cast("dict[str, Any]", found))
 
 
 def without_player_clip(mesh: CollisionMesh) -> CollisionMesh:
@@ -1380,7 +1420,7 @@ def without_player_clip(mesh: CollisionMesh) -> CollisionMesh:
     if not mesh.clip_faces.any():
         return mesh
     kept = ~mesh.clip_faces
-    return CollisionMesh(
+    out = CollisionMesh(
         mesh.vertices,
         mesh.faces[kept],
         mesh.prop_faces[kept],
@@ -1392,6 +1432,8 @@ def without_player_clip(mesh: CollisionMesh) -> CollisionMesh:
         pane_faces=mesh.pane_faces[kept],
         face_materials=mesh.face_materials[kept],
     )
+    out.openings, out.walked = mesh.openings, mesh.walked
+    return out
 
 
 # A class of its own and not a field of `SimMap`: a change to `mapgen.sim.map` makes every export stale.
@@ -1419,7 +1461,9 @@ def _read_exported_files(map_path: Path, mesh_path: Path) -> tuple[SimMap, Colli
     parts = {f.name: getattr(sim, f.name) for f in fields(sim)}
     night = read_night_lighting(map_path.with_name(map_path.name.removesuffix(MAP_SUFFIX) + KEYS_SUFFIX))
     exported = ExportedMap(**parts, night_lighting=night, mesh_path=mesh_path.resolve())
-    return exported, read_mesh(mesh_path)
+    mesh = read_mesh(mesh_path)
+    mesh.walked = hullroutes.walked_areas(exported)
+    return exported, mesh
 
 
 def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:

@@ -9,13 +9,15 @@ part of the passed links, so its route walks never enter a part they cannot leav
 every link of a whole map, on fields over tiles of the map, each over the heights of its links only, and
 gives the map the links that fail (`mapgen.sim.map.SimMap.blocked_links`), so the level-1 and level-2
 batches and the puppets' routes walk only the links the hull passes. Those routes are shortest walks to a
-target, so the strongly connected rule is not applied there. The result is kept beside the map files
+target, so the strongly connected rule is not applied there; only a dead end without an objective is shut
+(`dead_end_links`). The result is kept beside the map files
 (`hull_links_path`), stamped with the hashes of the nav, the edges and the mesh, so it is built once per map.
 """
 
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import hashlib
 import json
@@ -38,7 +40,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, map_solids, openings_among
 from mapgen.sim import boxwalk, hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.limits import RUN_SPEED
@@ -49,7 +51,7 @@ from mapgen.workerpool import trim_heap, worker_pool
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 12
+SCHEMA_VERSION: Final = 13
 _SUFFIX: Final = ".simhull.json"
 # How far outside a door's box a face may reach and still count as the door's own (units).
 _DOOR_BOX_SLACK: Final = 0.5
@@ -139,7 +141,7 @@ def _mover_walk_links(  # noqa: PLR0917
     *,
     ticks: int,
 ) -> jax.Array:
-    def one(start: jax.Array, end: jax.Array) -> jax.Array:
+    def one(start: jax.Array, end: jax.Array, reach: jax.Array) -> jax.Array:
         grid = (floors, free, origin)
 
         def tick(here: jax.Array, _: None) -> tuple[jax.Array, None]:
@@ -152,7 +154,7 @@ def _mover_walk_links(  # noqa: PLR0917
         close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach) & (jnp.abs(there[2] - end[2]) < reach)
         return close
 
-    result: jax.Array = jax.vmap(one)(starts, ends)
+    result: jax.Array = jax.vmap(one)(starts, ends, reach)
     return result
 
 
@@ -162,21 +164,24 @@ def mover_passes(
     ends: npt.NDArray[np.float32],
     *,
     step: float,
-    reach: float,
+    reach: float | npt.NDArray[np.float32],
+    least: int = _MIN_BATCH,
 ) -> npt.NDArray[np.bool_]:
     """Whether the step mover (`hullfield.hull_move_substeps`, moving `step` units a tick straight at the end,
     as a bot does) gets from each of `starts` to within `reach` of `ends` on the field `grid`. The walk of
-    `hullfield.link_passable` takes moves of `hullfield.STRIDE`, so it can pass a corner the mover cannot."""
+    `hullfield.link_passable` takes moves of `hullfield.STRIDE`, so it can pass a corner the mover cannot. A call
+    walks at least `least` rows, empty ones included."""
     if len(starts) == 0:
         return np.zeros(0, np.bool_)
     floors, free, origin = _bucketed(grid)
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
     ticks = _SLACK * math.ceil(longest / step) + 2
     ticks = 1 << (ticks - 1).bit_length()
+    reaches = np.broadcast_to(np.asarray(reach, np.float32), len(starts))
     out = np.zeros(len(starts), np.bool_)
     for first in range(0, len(starts), _CHUNK):
         count = min(_CHUNK, len(starts) - first)
-        size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
+        size = max(least, 1 << max(count - 1, 0).bit_length())
         pad = ((0, size - count), (0, 0))
         part = slice(first, first + count)
         result = _mover_walk_links(
@@ -186,7 +191,7 @@ def mover_passes(
             jax.device_put(np.pad(starts[part], pad)),
             jax.device_put(np.pad(ends[part], pad)),
             jnp.float32(step),
-            jnp.float32(reach),
+            jax.device_put(np.pad(reaches[part], (0, size - count))),
             ticks=ticks,
         )
         out[part] = np.asarray(result)[:count]
@@ -195,7 +200,10 @@ def mover_passes(
 
 def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
     """The field `grid` with its sides padded up to a multiple of `_GRID_BUCKET` cells. Padding cells hold no
-    floor, which a hull cannot stand on, as it cannot beyond the field's edge."""
+    floor, which a hull cannot stand on, as it cannot beyond the field's edge. A field that was padded here before
+    is given back as it is."""
+    if isinstance(grid[0], jax.Array) and not any(side % _GRID_BUCKET for side in grid[0].shape[:2]):
+        return cast(tuple[jax.Array, jax.Array, jax.Array], grid[:3])
     floors, free, origin = (np.asarray(g) for g in grid)
     nx, ny = floors.shape[:2]
     pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
@@ -766,16 +774,139 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
         _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
     # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
-    # strongly connected rule here.
+    # strongly connected rule here; `dead_end_links` shuts only the parts without an objective.
     blocked = frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
     if exact:
-        blocked -= _walked_exactly(triangles, areas, sorted(blocked))
-    return _passable_through_doors(sim, mesh, blocked, exact=exact)
+        blocked -= _walked_on_map(triangles, sim, _walked_exactly(triangles, areas, sorted(blocked)))
+    blocked = _passable_through_doors(sim, mesh, blocked, exact=exact)
+    return blocked | _through_shut_doors(sim, pairs) if exact else blocked
 
 
 # How near (units) the mover must come to the centre of the far area on the second try of a blocked link. A bot turns
 # to its next waypoint from `MOVER_REACH` away, but many areas are smaller than that.
 _EXACT_REACH: Final = 16.0
+
+
+# The points of an area tried for a place to stand when no hull fits at its centre: this far apart, units.
+_STAND_STEP: Final = 4.0
+# The most walks of one link: from the centre and from each corner, at the centre and at a point beside it (10),
+# rounded up to a power of two.
+_LINK_ROWS: Final = 16
+
+
+def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.float32] | None:
+    """The point of `area` nearest its centre where a standing hull fits on the field `grid`, at the centre's height, or
+    None. It is at most `MOVER_REACH - _EXACT_REACH` from the centre, so a bot that comes within `_EXACT_REACH` of it
+    has reached the area's waypoint."""
+    centre = np.asarray(area.center, np.float64)
+    corners = np.asarray(area.corners, np.float64)[:, :2]
+    most = MOVER_REACH - _EXACT_REACH
+    steps = np.arange(-most, most + 1.0, _STAND_STEP)
+    offset = np.stack(np.meshgrid(steps, steps, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64)
+    away = np.linalg.norm(offset, axis=1)
+    at = centre[:2] + offset
+    inside = ((at >= corners.min(axis=0)) & (at <= corners.max(axis=0))).all(axis=1) & (away > 0) & (away <= most)
+    order = np.flatnonzero(inside)[np.argsort(away[inside], kind="stable")]
+    if len(order) == 0:
+        return None
+    points = np.column_stack([at[order], np.full(len(order), centre[2])]).astype(np.float32)
+    # One shape for every area, so the test is compiled once.
+    size = len(offset)
+    stands = _standing(grid, np.pad(points, ((0, size - len(points)), (0, 0)), mode="edge"))[: len(points)]
+    return points[np.argmax(stands)] if stands.any() else None
+
+
+def _leg_starts(area: SimArea) -> npt.NDArray[np.float32]:
+    """Where a bot begins a leg out of `area`: its centre and `START_SHARE` of the way from there to each corner."""
+    centre = np.array([area.center], np.float32)
+    return np.concatenate([centre, centre + START_SHARE * (np.array(area.corners, np.float32) - centre)])
+
+
+def _arrive(grid: tuple[Any, ...], links: Sequence[tuple[SimArea, SimArea]]) -> npt.NDArray[np.bool_]:
+    """For each of `links`, whether the step mover gets from each start in its first area where a hull stands to the
+    centre of the second on the field `grid` (`_walked_exactly` says how a centre without room counts). An area of
+    several links is looked at once, and all walks are one batch."""
+    grid = _bucketed(grid)
+    known = {area.id: area for link in links for area in link}
+    stood = _standing(grid, np.concatenate([_leg_starts(area) for area in known.values()])).reshape(len(known), -1)
+    stands = dict(zip(known, stood, strict=True))
+    room = {name: _standing_points(grid, area) for name, area in known.items() if not stands[name][0]}
+    starts, ends, reach, of = [], [], [], []
+    good = np.zeros(len(links), np.bool_)
+    for k, (near, far) in enumerate(links):
+        own, on = _leg_starts(near), stands[near.id].copy()
+        if (point := room.get(near.id)) is not None:
+            own[0], on[0] = point, True
+        good[k] = on.any()
+        beside = room.get(far.id)
+        goals = [(far.center, _EXACT_REACH)] if beside is None else [(beside, _EXACT_REACH), (far.center, MOVER_REACH)]
+        for goal, close in goals:
+            starts.append(own[on])
+            ends.append(np.tile(np.asarray(goal, np.float32), (int(on.sum()), 1)))
+            reach.append(np.full(int(on.sum()), close, np.float32))
+            of.append(np.full(int(on.sum()), k))
+    moved = mover_passes(
+        grid,
+        np.concatenate(starts),
+        np.concatenate(ends),
+        step=RUN_SPEED * MOVER_DT,
+        reach=np.concatenate(reach),
+        least=_LINK_ROWS,
+    )
+    good[np.concatenate(of)[~moved]] = False
+    return good
+
+
+class HullLinksError(ValueError):
+    """A map whose fields hold solids that the map does not have."""
+
+
+def map_extent(sim: SimMap) -> tuple[npt.NDArray[np.float64], tuple[float, float]]:
+    """The box (min x, min y, max x, max y) and the heights that a field of the whole map `sim` covers."""
+    corners = np.array([a.corners for a in (*sim.areas, *sim.climb_areas)], np.float64).reshape(-1, 3)
+    pad = hullfield.PAD
+    box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
+    return box, (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
+
+
+def walked_areas(sim: SimMap) -> npt.NDArray[np.float64]:
+    """`CollisionMesh.walked` of the mesh of `sim`: the corners of its areas, those that only a jump reaches too."""
+    return np.array([a.corners for a in (*sim.areas, *sim.climb_areas)], np.float64).reshape(-1, 4, 3)
+
+
+def with_openings(sim: SimMap, mesh: CollisionMesh, bsp: Path, models_root: Path | None) -> CollisionMesh:
+    """`mesh` of the map at `bsp` with the empty intervals that its fields may open, from the map's brushes and prop
+    pieces (`collision.Openings`). A field that still holds a solid that nothing ends is a fault of the build."""
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - only the export reads the BSP
+    from mapgen.sim.sightfield import top_of  # noqa: PLC0415 - builds on the hull field
+
+    box, heights = map_extent(sim)
+    box += np.array([-1, -1, 1, 1]) * OPENING_CELL
+    windows = heights, (heights[0], top_of(heights))
+    solids = map_solids(open_bsp(bsp), models_root)
+    opened = copy.copy(mesh)
+    opened.walked = walked_areas(sim)
+    opened.openings = openings_among(*solids, hullfield.opening_cells(mesh, box, windows, solids))
+    left = hullfield.unended_columns(opened, box, windows, solids)
+    if len(left):
+        raise HullLinksError(
+            f"{sim.map_name}: nothing ends a solid of a field in {len(left)} columns, the first {left[:3].tolist()}"
+        )
+    return opened
+
+
+def _walked_on_map(
+    triangles: hullfield.MeshTriangles, sim: SimMap, links: frozenset[tuple[int, int]]
+) -> frozenset[tuple[int, int]]:
+    """The `links` that the step mover also walks on the field of the whole map, which level 2 plays. Its cells lie
+    otherwise than those of the small fields of `_walked_exactly`, and it keeps fewer of the floors in a tall column."""
+    if not links:
+        return links
+    areas = {area.id: area for area in sim.areas}
+    field = hullfield.build_field(triangles, *map_extent(sim))
+    pairs = sorted(links)
+    good = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b]) for a, b in pairs])
+    return frozenset(pair for pair, walked in zip(pairs, good, strict=True) if walked)
 
 
 def _walked_exactly(
@@ -784,13 +915,14 @@ def _walked_exactly(
     """The links of `blocked` that a player walks after all: the player's exact box does (`boxwalk.box_walks`), and so
     does the step mover, straight at the far centre, on the field at each place of its grid. The mover starts from the
     near centre and from `START_SHARE` of the way to each corner of the area, and must get there from each of them
-    where a hull stands, for a bot begins a leg at any of them. A link that only the box walks stays blocked: a bot
-    sent over it would stand still."""
+    where a hull stands, for a bot begins a leg at any of them. Where no hull fits at a centre, the point of its area
+    nearest it where one does (`_standing_points`) is a start too, or the goal; a bot still walks at the centre, so
+    that walk must come within `MOVER_REACH` of it. A link that only the box walks stays blocked: a bot sent over it
+    would stand still."""
     if not blocked:
         return frozenset()
     centers = np.array([[areas[a].center, areas[b].center] for a, b in blocked], np.float32)
-    corners = np.array([areas[a].corners for a, _ in blocked], np.float32)
-    starts = np.concatenate([centers[:, :1], centers[:, :1] + START_SHARE * (corners - centers[:, :1])], axis=1)
+    starts = np.stack([_leg_starts(areas[a]) for a, _ in blocked])
     good = np.ones(len(blocked), np.bool_)
     for shift in ((0.0, 0.0), *_GRID_SHIFTS):
         left = np.flatnonzero(good)
@@ -802,11 +934,8 @@ def _walked_exactly(
         spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
         requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
         for k, field in zip(left, _fields(hullfield.field_hits_many(triangles, requests)), strict=True):
-            grid = (field.floors, field.free, field.origin)
-            stands = _standing(grid, starts[k])
-            end = np.repeat(centers[k, 1:], len(starts[k]), axis=0)
-            moved = mover_passes(grid, starts[k], end, step=RUN_SPEED * MOVER_DT, reach=_EXACT_REACH)
-            good[k] = stands.any() and bool((moved | ~stands).all())
+            a, b = blocked[int(k)]
+            good[k] = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b])])[0]
     return frozenset(
         (a, b)
         for (a, b), moved in zip(blocked, good, strict=True)
@@ -868,6 +997,34 @@ def _door_links(sim: SimMap) -> frozenset[tuple[int, int]]:
     )
 
 
+def _through_shut_doors(sim: SimMap, pairs: Sequence[tuple[int, int]]) -> frozenset[tuple[int, int]]:
+    """The links of `pairs` whose straight way leads a standing player into a closed door that no player opens. The
+    walk of the hull misses one whose first area lies under the door: it starts inside the door and is let out."""
+    areas = {area.id: area.center for area in sim.areas}
+    ways = np.array([[areas[a], areas[b]] for a, b in pairs], np.float64)
+    start, run = ways[:, 0], ways[:, 1] - ways[:, 0]
+    out: set[tuple[int, int]] = set()
+    for door in sim.doors:
+        if door.kind != "door" or not door.closed or player_can_open(door):
+            continue
+        # The share of the way at which it enters the door's box along x and y, and the one at which it leaves it.
+        first, last = np.zeros(len(pairs)), np.ones(len(pairs))
+        for axis in (0, 1):
+            level = np.abs(run[:, axis]) < 1e-9
+            step = np.where(level, 1.0, run[:, axis])
+            ends = np.stack([(side[axis] - start[:, axis]) / step for side in (door.mins, door.maxs)])
+            inside = (start[:, axis] >= door.mins[axis]) & (start[:, axis] <= door.maxs[axis])
+            first = np.maximum(first, np.where(level, np.where(inside, 0.0, np.inf), ends.min(axis=0)))
+            last = np.minimum(last, np.where(level, np.where(inside, 1.0, -np.inf), ends.max(axis=0)))
+        meets = np.flatnonzero(first <= last)
+        feet = start[meets, 2] + run[meets, 2] * (first[meets] + last[meets]) / 2
+        meets = meets[
+            (feet < door.maxs[2]) & (feet + hullfield.STANCE_HEIGHTS[0] > door.mins[2] + hullfield.STEP_HEIGHT)
+        ]
+        out |= {pairs[k] for k in meets.tolist()}
+    return frozenset(out)
+
+
 def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False) -> CollisionMesh:
     """`mesh` without the faces that lie wholly inside the box of a door a player opens or, with `breakables`, of a
     breakable."""
@@ -888,7 +1045,7 @@ def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False)
 
 def with_faces(mesh: CollisionMesh, keep: npt.NDArray[np.bool_]) -> CollisionMesh:
     """`mesh` with the faces of `keep` only."""
-    return CollisionMesh(
+    out = CollisionMesh(
         mesh.vertices,
         mesh.faces[keep],
         mesh.prop_faces[keep],
@@ -900,6 +1057,8 @@ def with_faces(mesh: CollisionMesh, keep: npt.NDArray[np.bool_]) -> CollisionMes
         pane_faces=mesh.pane_faces[keep],
         face_materials=mesh.face_materials[keep],
     )
+    out.openings, out.walked = mesh.openings, mesh.walked
+    return out
 
 
 def _passable_through_doors(
@@ -914,6 +1073,33 @@ def _passable_through_doors(
     open_mesh = without_doors(sim, mesh, breakables=True)
     still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact)
     return (blocked - doored) | still
+
+
+def dead_end_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> frozenset[tuple[int, int]]:
+    """The links outside `blocked` that lead into a dead end of `sim`: areas that a walk from the main part of the map
+    (the largest one whose areas all lead to each other) enters and never leaves. A bot sent there stays for the rest
+    of the round. A dead end from which a walk leads to an objective stays open: it is somewhere to go."""
+    graph: nx.DiGraph[int] = nx.DiGraph()
+    graph.add_nodes_from(area.id for area in sim.areas)
+    graph.add_edges_from(
+        (e.source, e.target) for e in sim.edges if e.kind == "ladder" or (e.source, e.target) not in blocked
+    )
+    main = max(nx.strongly_connected_components(graph), key=lambda part: (len(part), -min(part)), default=set())
+    if len(main) < 2:
+        return frozenset()
+    dead = set(nx.descendants(graph, min(main))) - main
+    inside = graph.subgraph(dead)
+    for area in sorted(dead.intersection(a for stage in sim.stages for a in stage.objective_areas)):
+        dead -= {area, *nx.ancestors(inside, area)}
+    climbed = {(e.source, e.target) for e in sim.edges if e.kind == "ladder"}
+    return frozenset((a, b) for a, b in graph.edges if b in dead and a not in dead and (a, b) not in climbed)
+
+
+def route_blocks(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+    """The links of the whole map `sim` that no route takes: those its hull cannot pass (`blocked_links`) and those into
+    a dead end (`dead_end_links`)."""
+    blocked = blocked_links(sim, mesh)
+    return blocked | dead_end_links(sim, blocked)
 
 
 def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
@@ -949,7 +1135,7 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
     path = None if cache is None else hull_links_path(cache, sim.map_name)
     blocked = _stored_links(sim, mesh, path, stamp)
     if blocked is None:
-        blocked = blocked_links(sim, mesh)
+        blocked = route_blocks(sim, mesh)
         _store_links(sim, path, stamp, blocked)
     return _apply_links(sim, blocked)
 
@@ -958,7 +1144,7 @@ def _build_links(
     sim: SimMap | tuple[Callable[..., tuple[SimMap, CollisionMesh]], Path, Path],
     mesh: CollisionMesh | None = None,
 ) -> tuple[frozenset[tuple[int, int]], float]:
-    """`blocked_links` in a worker process, and the seconds it took there. A worker given a loader and two file
+    """`route_blocks` in a worker process, and the seconds it took there. A worker given a loader and two file
     paths reads its own map and mesh, so no parsed map is pickled across."""
     began = time.monotonic()
     if isinstance(sim, tuple):
@@ -969,10 +1155,10 @@ def _build_links(
 
 
 def _blocked_links_and_clear(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
-    """`blocked_links`, then JAX's compiled functions dropped: each map's tiles give new block shapes, and the
+    """`route_blocks`, then JAX's compiled functions dropped: each map's tiles give new block shapes, and the
     programs compiled for one map would otherwise stay in memory while the next map is built."""
     try:
-        return blocked_links(sim, mesh)
+        return route_blocks(sim, mesh)
     finally:
         jax.clear_caches()
 
@@ -1305,6 +1491,7 @@ __all__ = [
     "build_bytes",
     "cut_off_gaps",
     "cut_off_stages",
+    "dead_end_links",
     "hull_links_path",
     "passable_links",
     "with_hull_links",

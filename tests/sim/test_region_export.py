@@ -66,6 +66,10 @@ def test_an_export_with_plants_loads_with_them_unless_the_caller_says_not(tmp_pa
         # The mesh that the breakables give in its place keeps them.
         other = breakage._marked(mesh, np.zeros(len(mesh.faces), dtype=bool))
         assert foliage.key_of(other) == foliage.key_of(mesh)
+        # So with the areas, on which the hull field's floors stay.
+        assert mesh.walked is not None
+        assert len(mesh.walked) > 0
+        assert other.walked is mesh.walked
     without = load_exported_sources(out, [NAME], plants=False)[NAME].mesh
     assert without is not None
     assert foliage.key_of(without) is None

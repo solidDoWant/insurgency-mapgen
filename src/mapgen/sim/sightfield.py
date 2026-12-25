@@ -151,7 +151,13 @@ def _marked_triangles(
     low, high = tri.min(axis=1), tri.max(axis=1)
     if not ((high >= [*box[:2], z_span[0]]) & (low <= [*box[2:], z_span[1]])).all(axis=1).any():
         return None
-    return MeshTriangles(tri, low, high, np.zeros(len(tri), np.bool_), mesh=None, clip=False)
+    # With its mesh, a line that starts inside one of these solids at the top of the window counts as in it.
+    return MeshTriangles(tri, low, high, np.zeros(len(tri), np.bool_), mesh=mesh, clip=False, own=marked)
+
+
+def top_of(z_span: tuple[float, float]) -> float:
+    """The height that a field over `z_span` reaches: its boxes fill whole words."""
+    return float(z_span[0]) + math.ceil(math.ceil((z_span[1] - z_span[0]) / RISE) / _WORD) * _WORD * RISE
 
 
 def _runs_in(
@@ -203,10 +209,8 @@ def _solid_boxes(
     cell: float,
 ) -> tuple[npt.NDArray[np.uint32], npt.NDArray[np.float32]]:
     """The `solid` and `origin` of the field of the faces `view`, which bound the solids `plates`."""
-    boxes = math.ceil((z_span[1] - z_span[0]) / RISE)
-    words = math.ceil(boxes / _WORD)
-    bottom = float(z_span[0])
-    ends = (bottom, bottom + words * _WORD * RISE)
+    bottom, top = ends = (float(z_span[0]), top_of(z_span))
+    words = round((top - bottom) / (_WORD * RISE))
     corner, nx, ny = hullfield._grid(box, cell)
     origin = np.array([*corner, bottom, cell], np.float32)
     shape = (nx, ny, words)

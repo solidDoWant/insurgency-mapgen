@@ -482,6 +482,7 @@ def _marked(mesh: CollisionMesh, pane: npt.NDArray[np.bool_]) -> CollisionMesh:
         pane_faces=pane,
         face_materials=mesh.face_materials,
     )
+    marked.openings, marked.walked = mesh.openings, mesh.walked
     foliage.carry(mesh, marked)
     return marked
 

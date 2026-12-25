@@ -291,6 +291,7 @@ def round_triangles(mesh: CollisionMesh) -> MeshTriangles:
         mesh,
         clip=False,
         width=hullfield._side_widths(faces, tri),
+        own=keep,
     )
 
 

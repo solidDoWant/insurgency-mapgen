@@ -244,11 +244,7 @@ def region_world(region: Region, source: RegionSource) -> SimMap:
 def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     """The whole map `sim` as level 2 plays it: with the hull field of `mesh` over all its areas, the ones outside
     the nav included, and its doors as the bots open them."""
-    areas = (*sim.areas, *sim.climb_areas)
-    corners = np.array([a.corners for a in areas], np.float64).reshape(-1, 3)
-    pad = hullfield.PAD
-    box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
-    span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
+    box, span = hullroutes.map_extent(sim)
     triangles = hullfield.mesh_triangles(mesh, materials=mesh.face_materials)
     field = _field_with_doors(sim, mesh, triangles, box=box, span=span, view=True)
     planted = foliage.in_field(field, mesh, box)
