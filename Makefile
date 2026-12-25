@@ -167,9 +167,9 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py tests/report/test_player_in_browser.py tests/report/test_site.py tests/report/test_sweep_site.py
 
 .PHONY: test-unit-core
-test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests across 2 workers without JAX.
+test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 2 --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 
 .PHONY: test-build-unit
 test-build-unit: ## Run build-service unit tests in a single process without JAX.
