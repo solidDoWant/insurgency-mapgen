@@ -1,0 +1,587 @@
+"""Pure-JAX contract-compliant recurrent PPO training core.
+
+Wires the environment contract and RL building blocks into a single ``jax.jit``
+rollout-and-update step with donated ``TrainState`` buffers, zero host
+synchronization, and zero aliased leaves.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal, NamedTuple, cast
+
+import jax
+import jax.numpy as jnp
+import optax
+
+from mapgen.sim.env_contract import (
+    ArraySpec,
+    EnvSpec,
+    PRNGKey,
+    ResetFn,
+    RolloutBatch,
+    RolloutCarry,
+    StepFn,
+    auto_reset_step,
+    make_jitted_rollout,
+    rollout_scan,
+)
+from mapgen.sim.rl_dist import (
+    beta_log_prob,
+    beta_sample,
+    tanh_gaussian_entropy_proxy,
+    tanh_gaussian_log_prob,
+    tanh_gaussian_sample,
+)
+from mapgen.sim.rl_league import HERStrategy, PFSPMode, her_relabel, pfsp_sample, pfsp_weights
+from mapgen.sim.rl_norm import (
+    PopArtState,
+    RunningStats,
+    init_popart,
+    init_running_stats,
+    normalize_obs,
+    popart_denormalize,
+    popart_normalize,
+    popart_update,
+    twohot_decode,
+    twohot_encode,
+    update_running_stats,
+)
+from mapgen.sim.rl_ppo import PPOHyperParams, cast_bf16, cast_fp32, compute_gae, make_donated_update
+from mapgen.sim.rl_rnn import GRUCellBlock, gru_scan, init_gru_carry, shuffle_trajectory_chunks
+
+type ValueMode = Literal["popart", "symlog"]
+type ActionDistMode = Literal["tanh_gaussian", "beta"]
+type LossAux = tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
+type PolicyBundle = tuple[ActorCriticParams, RunningStats, PopArtState]
+type EpochCarry = tuple[PRNGKey, ActorCriticParams, optax.OptState, jax.Array, jax.Array, LossAux]
+
+
+@dataclass(frozen=True)
+class TrainerConfig:
+    """Static hyperparameter configuration for the recurrent PPO training core."""
+
+    horizon: int = 32
+    hidden_dim: int = 64
+    value_mode: ValueMode = "popart"
+    action_dist: ActionDistMode = "tanh_gaussian"
+    use_bf16: bool = False
+    num_minibatches: int = 4
+    num_epochs: int = 4
+    target_kl: float | None = 0.015
+    clip_eps: float = 0.2
+    vf_clip_eps: float = 0.2
+    vf_coef: float = 0.5
+    ent_coef: float = 0.01
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    max_grad_norm: float = 0.5
+    learning_rate: float = 3e-4
+    use_obs_norm: bool = True
+    chunk_len: int | None = None
+    popart_beta: float | None = None
+    twohot_bins: int = 255
+    twohot_low: float = -20.0
+    twohot_high: float = 20.0
+    obs_clip: float = 10.0
+    normalize_advantages: bool = True
+
+    def __post_init__(self) -> None:
+        if self.horizon < 1 or self.hidden_dim < 1:
+            raise ValueError("horizon and hidden_dim must be >= 1")
+        if self.value_mode not in ("popart", "symlog"):
+            raise ValueError(f"Unsupported value_mode {self.value_mode!r}")
+        if self.action_dist not in ("tanh_gaussian", "beta"):
+            raise ValueError(f"Unsupported action_dist {self.action_dist!r}")
+        if self.num_minibatches < 1 or self.num_epochs < 1:
+            raise ValueError("num_minibatches and num_epochs must be >= 1")
+        if self.twohot_bins < 2 or self.twohot_high <= self.twohot_low:
+            raise ValueError("Invalid twohot bin configuration")
+        if self.chunk_len is not None and (self.chunk_len < 1 or self.horizon % self.chunk_len != 0):
+            raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
+
+    # fmt: off
+    def ppo_hyperparams(self) -> PPOHyperParams:
+        """Build the matching :class:`PPOHyperParams` bundle."""
+        return PPOHyperParams(
+            self.clip_eps, self.vf_clip_eps, self.vf_coef, self.ent_coef, self.target_kl,
+            self.num_minibatches, self.num_epochs, self.max_grad_norm, self.use_bf16,
+        )
+    # fmt: on
+
+
+class RecurrentPolicyState(NamedTuple):
+    """Per-lane recurrent state carried across rollout steps."""
+
+    hidden: jax.Array
+    prev_done: jax.Array
+
+
+class ActorCriticParams(NamedTuple):
+    """Explicit pure-JAX parameter PyTree for :class:`RecurrentActorCritic`."""
+
+    enc_w1: jax.Array
+    enc_b1: jax.Array
+    enc_w2: jax.Array
+    enc_b2: jax.Array
+    gru: Any
+    pi_w: jax.Array
+    pi_b: jax.Array
+    pi_log_std: jax.Array | None
+    v_w: jax.Array
+    v_b: jax.Array
+
+
+class TrainState(NamedTuple):
+    """Complete on-device trainer state donated across consecutive training steps."""
+
+    params: ActorCriticParams
+    opt_state: optax.OptState
+    obs_stats: RunningStats
+    popart_state: PopArtState
+    carry: RolloutCarry
+    step: jax.Array
+
+
+class _TrajectoryChunks(NamedTuple):
+    obs: jax.Array
+    action: jax.Array
+    old_log_prob: jax.Array
+    old_value: jax.Array
+    advantage: jax.Array
+    returns: jax.Array
+    hidden_in: jax.Array
+    prev_done: jax.Array
+
+
+def _clone_distinct_buffers[T](tree: T) -> T:
+    """Copy every JAX array leaf so no two PyTree leaves share a buffer."""
+    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
+
+
+def _init_linear(key: PRNGKey, in_dim: int, out_dim: int, gain: float) -> tuple[jax.Array, jax.Array]:
+    w = jax.nn.initializers.orthogonal(scale=gain)(key, (in_dim, out_dim), jnp.float32)
+    return w, jnp.zeros((out_dim,), jnp.float32)
+
+
+def _resolve_chunk_len(horizon: int, batch_size: int, num_minibatches: int, requested: int | None) -> int:
+    if requested is not None:
+        if ((horizon // requested) * batch_size) % num_minibatches != 0:
+            raise ValueError(f"Cannot divide chunked batch into {num_minibatches} minibatches")
+        return requested
+    for candidate in range(horizon, 0, -1):
+        if horizon % candidate == 0 and ((horizon // candidate) * batch_size) % num_minibatches == 0:
+            return candidate
+    raise ValueError(f"Cannot divide horizon={horizon} * batch_size={batch_size} into {num_minibatches} minibatches")
+
+
+def _beta_entropy(alpha: jax.Array, beta: jax.Array, min_c: float = 1.0, max_c: float = 1e4) -> jax.Array:
+    a, b = jnp.clip(alpha.astype(jnp.float32), min_c, max_c), jnp.clip(beta.astype(jnp.float32), min_c, max_c)
+    lb = jax.lax.lgamma(a) + jax.lax.lgamma(b) - jax.lax.lgamma(a + b)
+    ent = lb - (a - 1.0) * jax.lax.digamma(a) - (b - 1.0) * jax.lax.digamma(b) + (a + b - 2.0) * jax.lax.digamma(a + b)
+    return jnp.sum(ent, axis=-1)
+
+
+def _explained_variance(targets: jax.Array, preds: jax.Array) -> jax.Array:
+    y, p = targets.astype(jnp.float32), preds.astype(jnp.float32)
+    vy = jnp.var(y)
+    return jnp.where(vy > 1e-8, 1.0 - jnp.var(y - p) / jnp.maximum(vy, 1e-8), 0.0)
+
+
+@dataclass(frozen=True)
+class RecurrentActorCritic:
+    """Pure-JAX MLP encoder, ``GRUCellBlock``, bounded/discrete actor, and PopArt/symlog critic."""
+
+    config: TrainerConfig
+    obs_shape: tuple[int, ...]
+    obs_dim: int
+    action_dim: int
+    action_shape: tuple[int, ...]
+    action_dtype: Any
+    is_discrete: bool
+    action_low: int = 0
+
+    @classmethod
+    def from_spec(cls, spec: EnvSpec, config: TrainerConfig) -> RecurrentActorCritic:
+        """Construct network geometry from a static :class:`EnvSpec` and :class:`TrainerConfig`."""
+        if not isinstance(spec.obs_spec, ArraySpec) or not isinstance(spec.action_spec, ArraySpec):
+            raise TypeError("obs_spec and action_spec must be ArraySpec instances")
+        obs_shape, act = spec.obs_spec.shape, spec.action_spec
+        is_disc = bool(jnp.issubdtype(act.dtype, jnp.integer))
+        if is_disc:
+            if act.low is None or act.high is None:
+                raise ValueError("Discrete action_spec must specify finite low and high bounds")
+            low, dim = int(act.low), int(act.high) - int(act.low) + 1
+            if dim < 2:
+                raise ValueError(f"Discrete action count must be >= 2, got {dim}")
+        else:
+            low, dim = 0, max(1, math.prod(act.shape))
+        return cls(config, obs_shape, max(1, math.prod(obs_shape)), dim, act.shape, act.dtype, is_disc, low)
+
+    @property
+    def _gru(self) -> GRUCellBlock:
+        return GRUCellBlock(hidden_size=self.config.hidden_dim)
+
+    def gru_step(
+        self, gru_params: Any, hidden: jax.Array, encoded: jax.Array, prev_done: jax.Array
+    ) -> tuple[jax.Array, jax.Array]:
+        """Run one reset-masked ``GRUCellBlock`` step with typed array outputs."""
+        return cast(tuple[jax.Array, jax.Array], self._gru.apply(gru_params, hidden, encoded, prev_done))
+
+    def init_params(self, key: PRNGKey) -> ActorCriticParams:
+        """Initialize all actor-critic parameters in float32."""
+        k_e1, k_e2, k_gru, k_pi, k_v = jax.random.split(key, 5)
+        h = self.config.hidden_dim
+        pi_d = 2 * self.action_dim if (not self.is_discrete and self.config.action_dist == "beta") else self.action_dim
+        v_d = 1 if self.config.value_mode == "popart" else self.config.twohot_bins
+        gru_init = self._gru.init(
+            k_gru, init_gru_carry(1, h, jnp.float32), jnp.zeros((1, h), jnp.float32), jnp.zeros((1,), jnp.bool_)
+        )
+        gru_params = jax.tree.map(lambda x: jnp.asarray(x, dtype=jnp.float32), gru_init)
+        is_tg = not self.is_discrete and self.config.action_dist == "tanh_gaussian"
+        log_std = jnp.zeros((self.action_dim,), jnp.float32) if is_tg else None
+        ew1, eb1 = _init_linear(k_e1, self.obs_dim, h, math.sqrt(2.0))
+        ew2, eb2 = _init_linear(k_e2, h, h, math.sqrt(2.0))
+        pw, pb = _init_linear(k_pi, h, pi_d, 0.01)
+        vw, vb = _init_linear(k_v, h, v_d, 1.0)
+        return ActorCriticParams(ew1, eb1, ew2, eb2, gru_params, pw, pb, log_std, vw, vb)
+
+    def _norm_obs(self, obs: jax.Array, obs_stats: RunningStats) -> jax.Array:
+        return (
+            normalize_obs(obs, obs_stats, clip=self.config.obs_clip)
+            if self.config.use_obs_norm
+            else obs.astype(jnp.float32)
+        )
+
+    def encode(self, params: ActorCriticParams, obs: jax.Array) -> jax.Array:
+        """Flatten trailing observation axes and apply the two-layer tanh MLP encoder."""
+        flat = obs.reshape((*obs.shape[: obs.ndim - len(self.obs_shape)], self.obs_dim))
+        return jnp.tanh(jnp.tanh(flat @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+
+    def _raw_value(self, params: ActorCriticParams, feat: jax.Array) -> jax.Array:
+        raw = feat @ params.v_w + params.v_b
+        return raw.squeeze(-1) if self.config.value_mode == "popart" else raw
+
+    def decode_value(self, raw_value: jax.Array, popart_state: PopArtState) -> jax.Array:
+        """Convert raw critic head output into unnormalized float32 scalar values."""
+        if self.config.value_mode == "popart":
+            return popart_denormalize(raw_value, popart_state)
+        c = self.config
+        return twohot_decode(raw_value, low=c.twohot_low, high=c.twohot_high, from_logits=True, use_symlog=True)
+
+    def _beta_params(self, raw: jax.Array) -> tuple[jax.Array, jax.Array]:
+        a_raw, b_raw = jnp.split(raw.astype(jnp.float32), 2, axis=-1)
+        return jax.nn.softplus(a_raw) + 1.0, jax.nn.softplus(b_raw) + 1.0
+
+    def _sample_action(self, key: PRNGKey, params: ActorCriticParams, feat: jax.Array) -> tuple[jax.Array, jax.Array]:
+        pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
+        if self.is_discrete:
+            logits = pi_raw.astype(jnp.float32)
+            idx = jax.random.categorical(key, logits, axis=-1)
+            lp = jnp.take_along_axis(jax.nn.log_softmax(logits, axis=-1), idx[..., None], axis=-1).squeeze(-1)
+            return (idx + jnp.int32(self.action_low)).astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp
+        if self.config.action_dist == "tanh_gaussian":
+            assert params.pi_log_std is not None
+            mean = pi_raw.astype(jnp.float32)
+            flat_act, lp = tanh_gaussian_sample(
+                key, mean, jnp.broadcast_to(params.pi_log_std.astype(jnp.float32), mean.shape)
+            )
+        else:
+            alpha, beta = self._beta_params(pi_raw)
+            flat_act = beta_sample(key, alpha, beta)
+            lp = beta_log_prob(alpha, beta, flat_act)
+        return flat_act.astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp
+
+    def _action_stats(
+        self, params: ActorCriticParams, feat: jax.Array, action: jax.Array
+    ) -> tuple[jax.Array, jax.Array]:
+        pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
+        if self.is_discrete:
+            log_probs = jax.nn.log_softmax(pi_raw.astype(jnp.float32), axis=-1)
+            idx = jnp.clip(action.astype(jnp.int32) - jnp.int32(self.action_low), 0, self.action_dim - 1).reshape(lead)
+            return jnp.take_along_axis(log_probs, idx[..., None], axis=-1).squeeze(-1), -jnp.sum(
+                jnp.exp(log_probs) * log_probs, axis=-1
+            )
+        flat_act = action.astype(jnp.float32).reshape((*lead, self.action_dim))
+        if self.config.action_dist == "tanh_gaussian":
+            assert params.pi_log_std is not None
+            mean = pi_raw.astype(jnp.float32)
+            ls = jnp.broadcast_to(params.pi_log_std.astype(jnp.float32), mean.shape)
+            return tanh_gaussian_log_prob(mean, ls, flat_act), tanh_gaussian_entropy_proxy(mean, ls)
+        alpha, beta = self._beta_params(pi_raw)
+        return beta_log_prob(alpha, beta, flat_act), _beta_entropy(alpha, beta)
+
+    def step(
+        self, key: PRNGKey, policy_params: PolicyBundle, policy_state: RecurrentPolicyState, obs: jax.Array
+    ) -> tuple[jax.Array, RecurrentPolicyState, dict[str, jax.Array]]:
+        """Run one batched rollout step matching :class:`env_contract.PolicyFn`."""
+        params, obs_stats, popart_state = policy_params
+        next_hidden, feat = self.gru_step(
+            params.gru, policy_state.hidden, self.encode(params, self._norm_obs(obs, obs_stats)), policy_state.prev_done
+        )
+        action, log_prob = self._sample_action(key, params, feat)
+        aux = {
+            "log_prob": log_prob,
+            "value": self.decode_value(self._raw_value(params, feat), popart_state),
+            "hidden_in": policy_state.hidden,
+            "hidden_out": next_hidden,
+            "prev_done": policy_state.prev_done,
+        }
+        return action, RecurrentPolicyState(next_hidden, jnp.zeros_like(policy_state.prev_done)), aux
+
+    def predict_value(self, policy_params: PolicyBundle, hidden: jax.Array, obs: jax.Array) -> jax.Array:
+        """Predict unnormalized scalar values for bootstrap observations."""
+        params, obs_stats, popart_state = policy_params
+        no_done = jnp.zeros(obs.shape[: -len(self.obs_shape)], dtype=jnp.bool_)
+        _, feat = self.gru_step(params.gru, hidden, self.encode(params, self._norm_obs(obs, obs_stats)), no_done)
+        return self.decode_value(self._raw_value(params, feat), popart_state)
+
+    def eval_sequence(
+        self,
+        params: ActorCriticParams,
+        hidden_init: jax.Array,
+        obs_seq: jax.Array,
+        action_seq: jax.Array,
+        prev_done_seq: jax.Array,
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """Evaluate a ``(T, B, ...)`` sequence chunk with exact GRU reset masking."""
+        _, feats = gru_scan(self._gru.apply, params.gru, hidden_init, self.encode(params, obs_seq), prev_done_seq)
+        lp, ent = self._action_stats(params, feats, action_seq)
+        return lp, self._raw_value(params, feats), ent
+
+
+def _reset_recurrent_state(ps: RecurrentPolicyState, reset_mask: jax.Array) -> RecurrentPolicyState:
+    mask = reset_mask.astype(jnp.bool_)
+    return RecurrentPolicyState(jnp.where(mask[..., None], jnp.zeros_like(ps.hidden), ps.hidden), mask)
+
+
+def _make_optimizer(config: TrainerConfig) -> optax.GradientTransformation:
+    return optax.chain(optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.learning_rate, eps=1e-5))
+
+
+def _ppo_chunk_loss(
+    p_fp32: ActorCriticParams, chunk: _TrajectoryChunks, model: RecurrentActorCritic, hp: PPOHyperParams
+) -> tuple[jax.Array, LossAux]:
+    cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0])
+    if hp.use_bf16:
+        lp_raw, v_raw, ent_raw = model.eval_sequence(
+            cast_bf16(p_fp32), cast_bf16(h_init), cast_bf16(chunk.obs), chunk.action, chunk.prev_done
+        )
+    else:
+        lp_raw, v_raw, ent_raw = model.eval_sequence(p_fp32, h_init, chunk.obs, chunk.action, chunk.prev_done)
+    log_ratio = lp_raw.astype(jnp.float32) - chunk.old_log_prob
+    ratio = jnp.exp(jnp.clip(log_ratio, -20.0, 20.0))
+    pg_loss = jnp.mean(
+        jnp.maximum(-chunk.advantage * ratio, -chunk.advantage * jnp.clip(ratio, 1.0 - hp.clip_eps, 1.0 + hp.clip_eps))
+    )
+    if cfg.value_mode == "popart":
+        v = v_raw.astype(jnp.float32)
+        v_clip = chunk.old_value + jnp.clip(v - chunk.old_value, -hp.value_clip_eps, hp.value_clip_eps)
+        v_loss = 0.5 * jnp.mean(jnp.maximum(jnp.square(v - chunk.returns), jnp.square(v_clip - chunk.returns)))
+    else:
+        t_probs = twohot_encode(
+            chunk.returns, num_bins=cfg.twohot_bins, low=cfg.twohot_low, high=cfg.twohot_high, use_symlog=True
+        )
+        v_loss = -jnp.mean(jnp.sum(t_probs * jax.nn.log_softmax(v_raw.astype(jnp.float32), axis=-1), axis=-1))
+    ent_mean = jnp.mean(ent_raw.astype(jnp.float32))
+    approx_kl = jnp.mean((ratio - 1.0) - log_ratio)
+    clip_frac = jnp.mean((jnp.abs(ratio - 1.0) > hp.clip_eps).astype(jnp.float32))
+    aux: LossAux = (pg_loss, v_loss, ent_mean, approx_kl, clip_frac)
+    return pg_loss + hp.value_coef * v_loss - hp.entropy_coef * ent_mean, aux
+
+
+def _run_ppo_epochs(
+    key: PRNGKey,
+    params: ActorCriticParams,
+    opt_state: optax.OptState,
+    full_traj: _TrajectoryChunks,
+    *,
+    model: RecurrentActorCritic,
+    optimizer: optax.GradientTransformation,
+    chunk_len: int,
+) -> tuple[ActorCriticParams, optax.OptState, LossAux, jax.Array]:
+    cfg, hp = model.config, model.config.ppo_hyperparams()
+    loss_and_grad = jax.value_and_grad(lambda p, mb: _ppo_chunk_loss(p, mb, model, hp), has_aux=True)
+    target_kl = float(hp.target_kl) if (hp.target_kl is not None and hp.target_kl > 0.0) else 0.0
+    use_kl_stop = jnp.asarray(hp.target_kl is not None and hp.target_kl > 0.0, dtype=jnp.bool_)
+    target_kl_arr = jnp.asarray(target_kl, dtype=jnp.float32)
+
+    def _mb_step(
+        carry: tuple[ActorCriticParams, optax.OptState], mb: _TrajectoryChunks
+    ) -> tuple[tuple[ActorCriticParams, optax.OptState], LossAux]:
+        p, opt_s = carry
+        (_, aux), grads = loss_and_grad(p, mb)
+        updates, new_opt_s = optimizer.update(cast_fp32(grads), opt_s, cast(optax.Params, p))
+        return (cast(ActorCriticParams, optax.apply_updates(cast(optax.Params, p), updates)), new_opt_s), aux
+
+    def _run_epoch(ec: EpochCarry) -> EpochCarry:
+        rng, p, opt_s, _, epochs_run, sums = ec
+        rng, perm_key = jax.random.split(rng)
+        mb_tree = shuffle_trajectory_chunks(
+            perm_key, full_traj, chunk_len=chunk_len, num_minibatches=cfg.num_minibatches
+        )
+        (new_p, new_opt_s), mb_aux = jax.lax.scan(_mb_step, (p, opt_s), mb_tree)
+        pg_l, v_l, ent_m, kl_m, clip_f = (jnp.mean(x) for x in mb_aux)
+        new_sums = (sums[0] + pg_l, sums[1] + v_l, sums[2] + ent_m, sums[3] + kl_m, sums[4] + clip_f)
+        return (rng, new_p, new_opt_s, use_kl_stop & (kl_m > target_kl_arr), epochs_run + 1.0, new_sums)
+
+    z = jnp.asarray(0.0, jnp.float32)
+    init_ec: EpochCarry = (key, params, opt_state, jnp.asarray(False), z, (z, z, z, z, z))
+    (_, new_p, new_opt, _, epochs_run, sums), _ = jax.lax.scan(
+        lambda ec, _: (jax.lax.cond(ec[3], lambda c: c, _run_epoch, ec), None), init_ec, xs=None, length=cfg.num_epochs
+    )
+    return new_p, new_opt, sums, epochs_run
+
+
+def init_train_state[StateT, EnvParamsT](
+    key: PRNGKey,
+    spec: EnvSpec,
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    env_params: EnvParamsT,
+    config: TrainerConfig,
+) -> TrainState:
+    """Initialize a :class:`TrainState` with distinct allocated buffers per leaf."""
+    if not isinstance(spec.obs_spec, ArraySpec):
+        raise TypeError(f"Expected ArraySpec obs_spec, got {type(spec.obs_spec).__name__}")
+    k_params, k_env = jax.random.split(key)
+    params = RecurrentActorCritic.from_spec(spec, config).init_params(k_params)
+    opt_state = _make_optimizer(config).init(cast(optax.Params, params))
+    env_state, obs = reset_fn(k_env, env_params)
+    ps = RecurrentPolicyState(
+        init_gru_carry(spec.batch_size, config.hidden_dim, jnp.float32), jnp.zeros((spec.batch_size,), jnp.bool_)
+    )
+    obs_s, pa_s = init_running_stats(spec.obs_spec.shape), init_popart(())
+    carry = RolloutCarry(env_state, obs, ps)
+    return _clone_distinct_buffers(TrainState(params, opt_state, obs_s, pa_s, carry, jnp.int32(0)))
+
+
+def make_rollout_fn[StateT, EnvParamsT](
+    spec: EnvSpec,
+    step_fn: StepFn[StateT, jax.Array, EnvParamsT],
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    config: TrainerConfig,
+    *,
+    auto_reset: bool = False,
+) -> Callable[[PRNGKey, RolloutCarry, PolicyBundle, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
+    """Build a standalone donated ``jax.jit`` rollout function."""
+    model = RecurrentActorCritic.from_spec(spec, config)
+    wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
+    return make_jitted_rollout(
+        wrapped, model.step, horizon=config.horizon, donate_carry=True, reset_policy_state_fn=_reset_recurrent_state
+    )
+
+
+def make_train_step[StateT, EnvParamsT](
+    spec: EnvSpec,
+    step_fn: StepFn[StateT, jax.Array, EnvParamsT],
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    env_params: EnvParamsT,
+    config: TrainerConfig,
+    *,
+    auto_reset: bool = False,
+) -> Callable[[PRNGKey, TrainState], tuple[TrainState, dict[str, jax.Array]]]:
+    """Build a single ``jax.jit`` rollout+update step donating ``TrainState`` buffers."""
+    model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
+    chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
+    wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
+
+    def _train_step(key: PRNGKey, state: TrainState) -> tuple[TrainState, dict[str, jax.Array]]:
+        k_roll, k_upd = jax.random.split(key)
+        bundle: PolicyBundle = (state.params, state.obs_stats, state.popart_state)
+        final_carry, traj = rollout_scan(
+            k_roll,
+            state.carry,
+            bundle,
+            env_params,
+            step_fn=wrapped,
+            policy_fn=model.step,
+            horizon=config.horizon,
+            reset_policy_state_fn=_reset_recurrent_state,
+        )
+        old_lp, old_v = traj.policy_aux["log_prob"].astype(jnp.float32), traj.policy_aux["value"].astype(jnp.float32)
+        h_out = traj.policy_aux["hidden_out"].astype(jnp.float32)
+        boot_v = jax.vmap(lambda h_t, o_t: model.predict_value(bundle, h_t, o_t))(
+            h_out, traj.info.get("final_obs", traj.obs)
+        )
+        adv, returns = compute_gae(
+            traj.reward,
+            old_v,
+            boot_v,
+            traj.terminated,
+            traj.truncated,
+            gamma=config.gamma,
+            gae_lambda=config.gae_lambda,
+        )
+        adv_used = (adv - jnp.mean(adv)) / jnp.sqrt(jnp.var(adv) + 1e-8) if config.normalize_advantages else adv
+        if config.value_mode == "popart":
+            new_pa, new_vw, new_vb = popart_update(
+                state.popart_state, state.params.v_w, state.params.v_b, returns, beta=config.popart_beta
+            )
+            p_ppo = state.params._replace(v_w=new_vw, v_b=new_vb)
+            old_v_ppo, ret_ppo = popart_normalize(old_v, new_pa), popart_normalize(returns, new_pa)
+        else:
+            new_pa, p_ppo, old_v_ppo, ret_ppo = state.popart_state, state.params, old_v, returns
+        h_in, p_done = traj.policy_aux["hidden_in"].astype(jnp.float32), traj.policy_aux["prev_done"].astype(jnp.bool_)
+        full_traj = _TrajectoryChunks(
+            model._norm_obs(traj.obs, state.obs_stats),
+            traj.action,
+            old_lp,
+            old_v_ppo,
+            adv_used.astype(jnp.float32),
+            ret_ppo.astype(jnp.float32),
+            h_in,
+            p_done,
+        )
+        new_p, new_opt, sums, epochs_run = _run_ppo_epochs(
+            k_upd, p_ppo, state.opt_state, full_traj, model=model, optimizer=optimizer, chunk_len=chunk_len
+        )
+        new_obs_stats = update_running_stats(state.obs_stats, traj.obs) if config.use_obs_norm else state.obs_stats
+        d = jnp.maximum(epochs_run, 1.0)
+        names = ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_fraction")
+        metrics: dict[str, jax.Array] = {k: v / d for k, v in zip(names, sums, strict=True)}
+        metrics |= {
+            "explained_variance": _explained_variance(returns, old_v),
+            "epochs_run": epochs_run,
+            "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
+        }
+        return TrainState(new_p, new_opt, new_obs_stats, new_pa, final_carry, state.step + jnp.int32(1)), metrics
+
+    return make_donated_update(_train_step, donate_argnums=(1,))
+
+
+def pfsp_select_opponent(
+    key: PRNGKey, win_rates: jax.Array, *, mode: PFSPMode = "hard", exponent: float = 2.0, min_prob: float = 0.01
+) -> tuple[jax.Array, jax.Array]:
+    """Select an opponent index via PFSP and return ``(opponent_idx, weights)``."""
+    return (
+        pfsp_sample(key, win_rates, mode=mode, exponent=exponent, min_prob=min_prob),
+        pfsp_weights(win_rates, mode=mode, exponent=exponent, min_prob=min_prob),
+    )
+
+
+def apply_her_outcome_relabel(
+    key: PRNGKey,
+    achieved_goals: jax.Array,
+    desired_goals: jax.Array,
+    rewards: jax.Array,
+    reset_mask: jax.Array,
+    *,
+    strategy: HERStrategy = "future",
+    relabel_prob: float = 0.8,
+    goal_tolerance: float = 1e-3,
+    achieved_fn: Callable[[jax.Array, jax.Array], jax.Array] | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Apply sparse outcome-only HER relabeling aligned with rollout ``reset_mask`` boundaries."""
+    return her_relabel(
+        key,
+        achieved_goals,
+        desired_goals,
+        rewards,
+        reset_mask,
+        strategy=strategy,
+        relabel_prob=relabel_prob,
+        goal_tolerance=goal_tolerance,
+        achieved_fn=achieved_fn,
+    )
