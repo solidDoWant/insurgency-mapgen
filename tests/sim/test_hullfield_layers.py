@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-import jax
 import numpy as np
-import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield
-from mapgen.sim.hullfield import _HITS_BLOCK, _MIN_ROWS, LAYERS, OPEN, _fill_layers, _scan_layers
+from mapgen.sim.hullfield import _HITS_BLOCK, LAYERS, OPEN, _fill_layers, _scan_layers_np
 from mapgen.sim.hullroutes import with_faces
 from tests.sim.test_hullfield import BOX, GROUND, _boxes
 
@@ -88,35 +86,29 @@ def _fill_layers_by_pairs(
         repeat[k] = rays[k] == rays[k - 1] and rounded[k] == rounded[k - 1] and steps[k] == steps[k - 1] != 0
     walk = walkable[faces]
     bucket = np.ceil(np.log2(sizes)).astype(np.int64)
-    with jax.enable_x64(True):
-        for level in np.unique(bucket):
-            width = 1 << int(level)
-            members = np.flatnonzero(bucket == level)
-            rows = max(1, _HITS_BLOCK // width)
-            for start in range(0, len(members), rows):
-                part = members[start : start + rows]
-                height = min(rows, max(_MIN_ROWS, 1 << max(len(part) - 1, 0).bit_length()))
-                row = np.repeat(np.arange(len(part)), sizes[part])
-                rank = np.arange(len(row)) - np.repeat(np.cumsum(sizes[part]) - sizes[part], sizes[part])
-                at = first[part][row] + rank
-                block_step = np.zeros((width, height), np.int64)
-                block_z = np.zeros((width, height), np.float64)
-                block_repeat = np.zeros((width, height), np.bool_)
-                block_walk = np.zeros((width, height), np.bool_)
-                block_valid = np.zeros((width, height), np.bool_)
-                block_step[rank, row] = steps[at]
-                block_z[rank, row] = heights[at]
-                block_repeat[rank, row] = repeat[at]
-                block_walk[rank, row] = walk[at]
-                block_valid[rank, row] = True
-                out = _scan_layers(
-                    jax.device_put(block_step),
-                    jax.device_put(block_z),
-                    jax.device_put(block_repeat),
-                    jax.device_put(block_walk),
-                    jax.device_put(block_valid),
-                )
-                found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
+    for level in np.unique(bucket):
+        width = 1 << int(level)
+        members = np.flatnonzero(bucket == level)
+        rows = max(1, _HITS_BLOCK // width)
+        for start in range(0, len(members), rows):
+            part = members[start : start + rows]
+            height = len(part)
+            row = np.repeat(np.arange(height), sizes[part])
+            rank = np.arange(len(row)) - np.repeat(np.cumsum(sizes[part]) - sizes[part], sizes[part])
+            at = first[part][row] + rank
+            block_step = np.zeros((width, height), np.int64)
+            block_z = np.zeros((width, height), np.float64)
+            block_repeat = np.zeros((width, height), np.bool_)
+            block_walk = np.zeros((width, height), np.bool_)
+            block_valid = np.zeros((width, height), np.bool_)
+            block_step[rank, row] = steps[at]
+            block_z[rank, row] = heights[at]
+            block_repeat[rank, row] = repeat[at]
+            block_walk[rank, row] = walk[at]
+            block_valid[rank, row] = True
+            found[part], kept_z[part], kept_room[part] = _scan_layers_np(
+                block_step, block_z, block_repeat, block_walk, block_valid
+            )
     kept = np.minimum(found, LAYERS)
     for slot in range(LAYERS):
         has = kept > slot
@@ -152,12 +144,7 @@ def _scene(seed: int) -> dict[str, np.ndarray]:
     }
 
 
-@pytest.mark.parametrize("in_flight", [0, 1, 8])
-def test_the_fill_matches_the_fill_by_row_and_rank_pairs_on_ties_gaps_and_full_layers(
-    in_flight: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Zero and one queued scan read results back inside the loop; eight leaves every one for the final drain.
-    monkeypatch.setattr(hullfield, "_SCANS_IN_FLIGHT", in_flight)
+def test_the_fill_matches_the_fill_by_row_and_rank_pairs_on_ties_gaps_and_full_layers() -> None:
     scene: Any = _scene(7)
     nx, ny = 40, 50
     results = []

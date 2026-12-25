@@ -27,11 +27,10 @@ Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, s
 
 from __future__ import annotations
 
-import collections
 import functools
 import itertools
 import math
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -435,8 +434,8 @@ def _depths(
     hits: FieldHits, some: npt.NDArray[np.int64], start: npt.NDArray[np.int64] | None = None
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """The hits `some` sorted by grid point, highest first: each one's grid point, its height, how many solids the
-    line is in below it (never under zero, as `_scan_layers` counts), when it starts in `start` of them (none), and how
-    many solids it leaves there that it was not in."""
+    line is in below it (never under zero, as `_scan_layers_np` counts), when it starts in `start` of them (none), and
+    how many solids it leaves there that it was not in."""
     rays, z, step = _ordered(hits, some)
     if len(rays) == 0:
         return rays, z, step, step
@@ -1087,92 +1086,121 @@ def _row_grids(
     return box, rows, last
 
 
+def _hits_chunk_np(
+    part: npt.NDArray[np.int64],
+    *,
+    tri: npt.NDArray[np.float64],
+    low: npt.NDArray[np.float64],
+    high: npt.NDArray[np.float64],
+    thin_margin: npt.NDArray[np.float64],
+    thin_face: npt.NDArray[np.bool_],
+    lo: npt.NDArray[np.int64],
+    width: npt.NDArray[np.int64],
+    counts: npt.NDArray[np.int64],
+    box: npt.NDArray[np.float64],
+    rows_i64: npt.NDArray[np.int64],
+    cell_f: float,
+) -> _Hits | None:
+    """Intersect one chunk of triangles with the vertical grid lines under their boxes in NumPy float64."""
+    part_counts = counts[part]
+    part_tri = tri[part]
+    a, b, c = part_tri[:, 0, :], part_tri[:, 1, :], part_tri[:, 2, :]
+    v0x, v0y = c[:, 0] - a[:, 0], c[:, 1] - a[:, 1]
+    v1x, v1y = b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]
+    den_tri = v0x * v1y - v1x * v0y
+    ok_tri = np.abs(den_tri) > 1e-9
+    den_safe = np.where(ok_tri, den_tri, 1.0)
+    local = np.repeat(np.arange(len(part), dtype=np.int64), part_counts)
+    starts = np.cumsum(part_counts) - part_counts
+    offset = np.arange(len(local), dtype=np.int64) - np.repeat(starts, part_counts)
+    owner = part[local]
+    w = width[owner]
+    i = lo[owner, 0] + offset // w
+    j = lo[owner, 1] + offset % w
+    px = box[owner, 0] + i * cell_f
+    py = box[owner, 1] + j * cell_f
+    v2x = px - a[local, 0]
+    v2y = py - a[local, 1]
+    ok = ok_tri[local]
+    den = den_safe[local]
+    u = (v2x * v1y[local] - v1x[local] * v2y) / den
+    v = (v0x[local] * v2y - v2x * v0y[local]) / den
+    hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1.0 + 1e-9)
+    within = ok & ~thin_face[owner] & (u > _EDGE) & (v > _EDGE) & (u + v < 1.0 - _EDGE)
+    inside = (px >= low[owner, 0] - thin_margin[owner, 0]) & (px <= high[owner, 0] + thin_margin[owner, 0])
+    inside &= (py >= low[owner, 1] - thin_margin[owner, 1]) & (py <= high[owner, 1] + thin_margin[owner, 1])
+    hit |= ok & thin_face[owner] & inside
+    if not np.any(hit):
+        return None
+    hit_local, hit_owner = local[hit], owner[hit]
+    u_hit, v_hit = u[hit], v[hit]
+    z = a[hit_local, 2] + u_hit * (c[hit_local, 2] - a[hit_local, 2]) + v_hit * (b[hit_local, 2] - a[hit_local, 2])
+    # Rounded to a millionth of a unit: devices round the last bit of a product or a quotient
+    # differently, and the field must not depend on the device it was built on.
+    return i[hit] * rows_i64[hit_owner] + j[hit], hit_owner, np.round(z, _HEIGHT_DIGITS), within[hit]
+
+
 def _vertical_hits_many(
     items: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], int, int, npt.NDArray[np.bool_]]],
     cell: float,
 ) -> list[_Hits]:
-    """`_vertical_hits` of each item (triangles, box, nx, ny, flat), the triangles of all of them in the same
-    device blocks, so the transfers follow the blocks and not the items. A hit's triangle is numbered within
-    its own item."""
+    """`_vertical_hits` of each item (triangles, box, nx, ny, flat), evaluated in pure NumPy float64 chunks so
+    runtime JAX never enables x64. A hit's triangle is numbered within its own item."""
     if not items:
         return []
     tris = [item[0] for item in items]
     flat = np.concatenate([item[4] for item in items])
-    tri = np.concatenate(tris)
+    tri = np.concatenate(tris).astype(np.float64, copy=False)
     box, rows, grid_max = _row_grids(items)
+    rows_i64 = rows.astype(np.int64)
+    cell_f = float(cell)
     # A flat face thinner than a cell (the top of a fence) can fall between the grid points: it counts as a
     # cell wide, about its middle. The faces of one thin solid then still agree on their heights.
     low, high = tri[:, :, :2].min(axis=1), tri[:, :, :2].max(axis=1)
     spans = high - low
-    thin_margin = np.maximum(cell - spans, 0.0) / 2
+    thin_margin = np.maximum(cell_f - spans, 0.0) / 2
     margin = np.where(flat[:, None], thin_margin, 0.0)
-    thin_face = flat & (spans.min(axis=1) < cell)
-    lo = np.floor((low - margin - box) / cell).astype(np.int64) + 1
-    hi = np.floor((high + margin - box) / cell).astype(np.int64)
+    thin_face = flat & (spans.min(axis=1) < cell_f)
+    lo = np.floor((low - margin - box) / cell_f).astype(np.int64) + 1
+    hi = np.floor((high + margin - box) / cell_f).astype(np.int64)
     lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, grid_max)
     counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
     width = np.maximum(hi[:, 1] - lo[:, 1] + 1, 1)
+    active = np.flatnonzero(counts > 0)
+    if len(active) == 0:
+        return [
+            (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
+            for _ in items
+        ]
     cells: list[npt.NDArray[np.int64]] = []
     owners: list[npt.NDArray[np.int64]] = []
     heights: list[npt.NDArray[np.float64]] = []
     inner: list[npt.NDArray[np.bool_]] = []
-    # Triangles go to the device in buckets by how many grid points they cover (a power of four), so each
-    # bucket is a dense block of triangles x points and the kernel compiles for few shapes.
-    bucket = np.where(counts > 0, np.ceil(np.log2(np.maximum(counts, 1)) / 2), -1).astype(np.int64)
-    waiting: list[tuple[npt.NDArray[np.int64], *tuple[jax.Array, ...]]] = []
-    waiting_bytes = 0
-
-    def collect(blocks: list[tuple[npt.NDArray[np.int64], *tuple[jax.Array, ...]]]) -> None:
-        fetched = jax.device_get([block[1:] for block in blocks])
-        for block, (hit_host, index_host, z_host, inner_host) in zip(blocks, fetched, strict=True):
-            part = block[0]
-            row, column = np.nonzero(hit_host)
-            cells.append(index_host[row, column].astype(np.int64))
-            owners.append(part[row].astype(np.int64))
-            inner.append(inner_host[row, column])
-            # Rounded to a millionth of a unit: devices round the last bit of a product or a quotient
-            # differently, and the field must not depend on the device it was built on.
-            heights.append(np.round(z_host[row, column].astype(np.float64), _HEIGHT_DIGITS))
-
-    with jax.enable_x64(True):
-        geometry = np.concatenate(
-            [
-                tri.reshape(-1, 9),
-                low,
-                high,
-                thin_margin,
-                lo.astype(np.float64),
-                width[:, None].astype(np.float64),
-                box,
-                rows[:, None],
-            ],
-            axis=1,
+    cum_counts = np.cumsum(counts[active])
+    pos = 0
+    while pos < len(active):
+        base = int(cum_counts[pos - 1]) if pos > 0 else 0
+        end = max(pos + 1, int(np.searchsorted(cum_counts, base + _HITS_BLOCK, side="right")))
+        chunk = _hits_chunk_np(
+            active[pos:end],
+            tri=tri,
+            low=low,
+            high=high,
+            thin_margin=thin_margin,
+            thin_face=thin_face,
+            lo=lo,
+            width=width,
+            counts=counts,
+            box=box,
+            rows_i64=rows_i64,
+            cell_f=cell_f,
         )
-        for level in np.unique(bucket[bucket >= 0]):
-            points = 4 ** int(level)
-            members = np.flatnonzero(bucket == level)
-            block_rows = max(1, _HITS_BLOCK // points)
-            for first in range(0, len(members), block_rows):
-                part = members[first : first + block_rows]
-                size = min(block_rows, _padded_rows(len(part)))
-                pad = size - len(part)
-                # One transfer for the three inputs of a block.
-                put = jax.device_put(
-                    (
-                        np.pad(geometry[part], ((0, pad), (0, 0))),
-                        np.pad(counts[part], (0, pad)),
-                        np.pad(thin_face[part], (0, pad)),
-                    )
-                )
-                hit, cell_index, z, within = _hits_block(*put, cell=float(cell), points=points)
-                # The device runs on while the next block is sent; the results come to the host together, so
-                # a block does not wait for its own transfer.
-                waiting.append((part, hit, cell_index, z, within))
-                waiting_bytes += hit.size * (2 * hit.dtype.itemsize + cell_index.dtype.itemsize + z.dtype.itemsize)
-                if waiting_bytes >= _WAITING_BYTES:
-                    collect(waiting)
-                    waiting, waiting_bytes = [], 0
-        collect(waiting)
+        if chunk is not None:
+            cells.append(chunk[0])
+            owners.append(chunk[1])
+            heights.append(chunk[2])
+            inner.append(chunk[3])
+        pos = end
     if not cells:
         return [
             (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
@@ -1183,75 +1211,13 @@ def _vertical_hits_many(
     )
 
 
-# Triangle x grid point pairs per device call, and the fewest triangle rows a call is padded to.
+# Triangle x grid point pairs per NumPy chunk in `_vertical_hits_many` and `_fill_layers`.
 _HITS_BLOCK: Final = 1 << 20
-_MIN_ROWS: Final = 64
-# Scans queued on the device before the host waits for the oldest result (`_fill_layers`).
-_SCANS_IN_FLIGHT: Final = 8
 # Rays that are held against every area at once (`_area_distance`).
 _AREA_BLOCK: Final = 1024
-# Bytes of results that wait on the device before they are brought to the host together (the stacked-batch size
-# of the hull-link build on a device).
-_WAITING_BYTES: Final = 128 * 1024**2
-
-
-def _padded_rows(count: int) -> int:
-    """The rows a device call of `count` rows is padded to. On the CPU, the next power of two. On an accelerator,
-    the next power of four, so a map compiles about half the programs; padded rows are no hit, so the field is the
-    same."""
-    bits = max(count - 1, 0).bit_length()
-    if jax.default_backend() != "cpu":
-        bits += bits % 2
-    return max(_MIN_ROWS, 1 << bits)
-
-
 _HEIGHT_DIGITS: Final = 6
 # A hit this near an edge of its triangle (as a share of the triangle) is on the edge.
 _EDGE: Final = 1e-6
-
-
-@functools.partial(jax.jit, static_argnames=("cell", "points"))
-def _hits_block(
-    geometry: jax.Array,
-    counts: jax.Array,
-    thin_face: jax.Array,
-    *,
-    cell: float,
-    points: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """For each triangle (a row of `geometry`: corners, xy bounds, thin margin, first grid point, row width,
-    grid corner and rows) and each of its first `points` grid points: whether the vertical line there crosses
-    it, the point's flat index, the height, and whether it is well inside the triangle (never for a widened face, whose
-    two halves both reach past their edge). Rows past a triangle's `counts` are no hit. Runs with 64-bit floats."""
-    a, b, c = geometry[:, 0:3], geometry[:, 3:6], geometry[:, 6:9]
-    low, high, around = geometry[:, 9:11], geometry[:, 11:13], geometry[:, 13:15]
-    lo = geometry[:, 15:17].astype(jnp.int64)
-    width = geometry[:, 17].astype(jnp.int64)
-    corner, ny = geometry[:, 18:20], geometry[:, 20].astype(jnp.int64)
-    offset = jnp.arange(points, dtype=jnp.int64)[None, :]
-    valid = offset < counts[:, None]
-    i = lo[:, 0:1] + offset // width[:, None]
-    j = lo[:, 1:2] + offset % width[:, None]
-    px, py = corner[:, 0:1] + i * cell, corner[:, 1:2] + j * cell
-
-    def col(m: jax.Array, k: int) -> jax.Array:
-        return m[:, k : k + 1]
-
-    v0x, v0y = col(c, 0) - col(a, 0), col(c, 1) - col(a, 1)
-    v1x, v1y = col(b, 0) - col(a, 0), col(b, 1) - col(a, 1)
-    v2x, v2y = px - col(a, 0), py - col(a, 1)
-    den = v0x * v1y - v1x * v0y
-    ok = jnp.abs(den) > 1e-9
-    den = jnp.where(ok, den, 1.0)
-    u = (v2x * v1y - v1x * v2y) / den
-    v = (v0x * v2y - v2x * v0y) / den
-    hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9)
-    within = ok & ~thin_face[:, None] & (u > _EDGE) & (v > _EDGE) & (u + v < 1 - _EDGE)
-    inside = (px >= col(low, 0) - col(around, 0)) & (px <= col(high, 0) + col(around, 0))
-    inside &= (py >= col(low, 1) - col(around, 1)) & (py <= col(high, 1) + col(around, 1))
-    hit |= ok & thin_face[:, None] & inside
-    z = col(a, 2) + u * (col(c, 2) - col(a, 2)) + v * (col(b, 2) - col(a, 2))
-    return hit & valid, i * ny[:, None] + j, z, within & valid
 
 
 def _hit_order(
@@ -1345,41 +1311,32 @@ def _fill_layers(
     kept_room = np.zeros((count, LAYERS))
     steps = crossing[faces]
     repeat = _repeats(rays, heights, steps, inner)
-    hit_values = steps, heights, repeat, walkable[faces]
-    # Rays go to the device in buckets by their number of hits (a power of two), each as a block of hit rank x
-    # ray padded to powers of two, so the scan compiles for few shapes and a deep ray does not pad every other.
+    hit_values = steps, heights.astype(np.float64, copy=False), repeat, walkable[faces]
+    # Group rays by their number of hits (a power of two) so deep rays do not pad shallow ones.
     bucket = np.ceil(np.log2(sizes)).astype(np.int64)
-    queued: collections.deque[tuple[npt.NDArray[np.intp], Any]] = collections.deque()
-
-    def collect(part: npt.NDArray[np.intp], out: Any) -> None:
-        found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
-
-    def blocks(some: npt.NDArray[np.intp]) -> Iterator[tuple[npt.NDArray[np.intp], Any]]:
-        """The rays `some` in parts, each with its block on the device."""
-        for level in np.unique(bucket[some]):
-            width = 1 << int(level)
-            members = some[bucket[some] == level]
+    all_rays = np.arange(count)
+    for level in np.unique(bucket):
+        members = all_rays[bucket == level]
+        width = int(sizes[members].max())
+        rows = max(1, _HITS_BLOCK // width)
+        for start in range(0, len(members), rows):
+            part = members[start : start + rows]
+            step_b, z_b, repeat_b, walk_b, valid_b = _ranked(hit_values, first[part], sizes[part], (width, len(part)))
+            found[part], kept_z[part], kept_room[part] = _scan_layers_np(step_b, z_b, repeat_b, walk_b, valid_b)
+    over = np.flatnonzero(found > LAYERS)
+    if from_area is not None and len(over):
+        # These few rays are scanned again with a place for every floor.
+        most = 1 << (int(found.max()) - 1).bit_length()
+        for level in np.unique(bucket[over]):
+            members = over[bucket[over] == level]
+            width = int(sizes[members].max())
             rows = max(1, _HITS_BLOCK // width)
             for start in range(0, len(members), rows):
                 part = members[start : start + rows]
-                height = min(rows, max(_MIN_ROWS, 1 << max(len(part) - 1, 0).bit_length()))
-                yield part, jax.device_put(_ranked(hit_values, first[part], sizes[part], (width, height)))
-
-    with jax.enable_x64(True):
-        for part, hits in blocks(np.arange(count)):
-            # The scan runs on the device while the host builds the next block: a result is read back only
-            # once `_SCANS_IN_FLIGHT` newer scans are queued behind it, which also bounds the device memory.
-            queued.append((part, _scan_layers(*hits)))
-            if len(queued) > _SCANS_IN_FLIGHT:
-                collect(*queued.popleft())
-        while queued:
-            collect(*queued.popleft())
-        over = np.flatnonzero(found > LAYERS)
-        if from_area is not None and len(over):
-            # These few rays are scanned again with a place for every floor.
-            most = 1 << (int(found.max()) - 1).bit_length()
-            for part, hits in blocks(over):
-                _, z, room = (np.asarray(o)[: len(part)] for o in _scan_layers(*hits, layers=most))
+                step_b, z_b, repeat_b, walk_b, valid_b = _ranked(
+                    hit_values, first[part], sizes[part], (width, len(part))
+                )
+                _, z, room = _scan_layers_np(step_b, z_b, repeat_b, walk_b, valid_b, layers=most)
                 has = np.arange(most) < found[part, None]
                 keep = _chosen(has, room, from_area(ray_ids[part], np.where(has, z, np.inf)))
                 kept_z[part], kept_room[part] = np.take_along_axis(z, keep, 1), np.take_along_axis(room, keep, 1)
@@ -1420,44 +1377,51 @@ def _store_kept(
         free[i, j, slot] = kept_room[has, source]
 
 
-@functools.partial(jax.jit, static_argnames=("layers",))
-def _scan_layers(
-    step: jax.Array, z: jax.Array, repeat: jax.Array, walk: jax.Array, valid: jax.Array, *, layers: int = LAYERS
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """`_fill_layers` along every ray at once: the hits (rank x ray, highest first) are taken one rank per
-    step. Returns each ray's floor count and its `layers` highest floors and their free heights, highest first."""
-    rays = step.shape[1]
-    slots = jnp.arange(layers)
-
-    def advance(state: Any, hit: Any) -> tuple[Any, None]:
-        depth, ceiling, found, last, kept_z, kept_room = state
-        s, h, again, w, live = hit
+def _scan_layers_np(
+    step: npt.NDArray[np.int64],
+    z: npt.NDArray[np.float64],
+    repeat: npt.NDArray[np.bool_],
+    walk: npt.NDArray[np.bool_],
+    valid: npt.NDArray[np.bool_],
+    *,
+    layers: int = LAYERS,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """`_fill_layers` along every ray at once in pure NumPy float64: the hits (rank x ray, highest first) are
+    taken one rank per step. Returns each ray's floor count and its `layers` highest floors and their free
+    heights, highest first."""
+    ranks, rays = step.shape
+    depth = np.zeros(rays, np.int64)
+    ceiling = np.full(rays, np.inf, np.float64)
+    found = np.zeros(rays, np.int64)
+    last = np.zeros(rays, np.float64)
+    kept_z = np.zeros((rays, layers), np.float64)
+    kept_room = np.zeros((rays, layers), np.float64)
+    min_height = STANCE_HEIGHTS[-1]
+    for k in range(ranks):
+        s = step[k]
+        h = z[k]
         # A ray down a shared edge hits both triangles of one side: count that side once.
-        live = live & ~again
-        room = jnp.minimum(ceiling - h, OPEN)
+        live = valid[k] & ~repeat[k]
+        room = np.minimum(ceiling - h, OPEN)
         # A floor with less room than the lowest stance holds no bot: keeping it could push a real floor
         # below it out of the cell's places (a stack of thin beams over a walkway). A cell with no floor
         # left is solid.
-        floor = live & (s >= 0) & (depth == 0) & w & (room >= STANCE_HEIGHTS[-1]) & ((found == 0) | (last - h >= _SAME))
-        into = floor[:, None] & (slots[None, :] == found[:, None])
-        kept_z = jnp.where(into, h[:, None], kept_z)
-        kept_room = jnp.where(into, room[:, None], kept_room)
-        found = found + floor
-        last = jnp.where(floor, h, last)
-        ceiling = jnp.where(live & (s == 0) & (depth == 0), h, ceiling)
-        depth = jnp.where(live, jnp.maximum(depth + s, 0), depth)
-        ceiling = jnp.where(live & (s < 0) & (depth == 0), h, ceiling)
-        return (depth, ceiling, found, last, kept_z, kept_room), None
-
-    start = (
-        jnp.zeros(rays, step.dtype),
-        jnp.full(rays, jnp.inf),
-        jnp.zeros(rays, step.dtype),
-        jnp.zeros(rays),
-        jnp.zeros((rays, layers)),
-        jnp.zeros((rays, layers)),
-    )
-    (_, _, found, _, kept_z, kept_room), _ = jax.lax.scan(advance, start, (step, z, repeat, walk, valid))
+        floor = live & (s >= 0) & (depth == 0) & walk[k] & (room >= min_height) & ((found == 0) | (last - h >= _SAME))
+        if np.any(floor):
+            idx = np.flatnonzero(floor)
+            slot = found[idx]
+            fit = slot < layers
+            if np.any(fit):
+                fi = idx[fit]
+                fs = slot[fit]
+                kept_z[fi, fs] = h[fi]
+                kept_room[fi, fs] = room[fi]
+            found[idx] += 1
+            last[idx] = h[idx]
+        zero_depth = depth == 0
+        np.copyto(ceiling, h, where=live & (s == 0) & zero_depth)
+        np.copyto(depth, np.maximum(depth + s, 0), where=live)
+        np.copyto(ceiling, h, where=live & (s < 0) & (depth == 0))
     return found, kept_z, kept_room
 
 

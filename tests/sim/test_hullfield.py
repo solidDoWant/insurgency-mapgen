@@ -509,16 +509,12 @@ def test_a_surface_a_player_falls_through_does_not_block_the_hull() -> None:
     assert not _link_over(mesh_triangles(CollisionMesh(mesh.vertices, mesh.faces)))
 
 
-def test_building_a_field_compiles_no_program_to_move_its_inputs_to_the_device() -> None:
-    # Moving a numpy block of a new shape with `jnp.asarray` compiles a copy program for that shape; a field is
-    # built over many shapes, so it must use `jax.device_put`, which compiles nothing.
+def test_building_a_field_compiles_no_jax_programs() -> None:
     jax.clear_caches()  # type: ignore[no-untyped-call]
     drain_compiles()
     build_field(_boxes(GROUND, (0.0, 0.0, 0.0, 40.0, 40.0, 60.0)), BOX, (-100.0, 300.0))
-    compiled = drain_compiles()["compiled"]
-    assert isinstance(compiled, dict)
-    assert "jit(stage)" not in compiled
-    assert compiled  # the hit and layer kernels did compile, so the census was running
+    compiled = drain_compiles().get("compiled", {})
+    assert compiled == {}
 
 
 def test_a_floor_under_hair_thin_faces_that_export_rounding_left_of_a_riser_is_still_a_floor() -> None:
@@ -559,63 +555,3 @@ def test_a_sliver_turned_across_the_axes_is_a_wall() -> None:
     # A 0.003-wide strip along the diagonal: its box on the axes is 70 units each way.
     diagonal = [[0.0, 0.0, 5.0], [70.0, 70.0, 5.0], [70.0 + 0.0021, 70.0 - 0.0021, 5.0]]
     assert _lone_face_kept_as_floor(diagonal) is False
-
-
-def _many_box_mesh() -> CollisionMesh:
-    rng = np.random.default_rng(3)
-    boxes = [(-300.0, -300.0, -20.0, 300.0, 300.0, 0.0)]
-    for _ in range(40):
-        x, y = rng.uniform(-250, 200, 2)
-        w, d, h = rng.uniform(5, 90, 3)
-        boxes.append((float(x), float(y), 0.0, float(x + w), float(y + d), float(h)))
-    return _boxes(*boxes)
-
-
-def test_the_hits_do_not_depend_on_how_many_blocks_wait_for_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mapgen.sim import hullfield  # noqa: PLC0415
-
-    mesh = _many_box_mesh()
-    expected = build_field(mesh, BOX, (-100.0, 300.0))
-    monkeypatch.setattr(hullfield, "_WAITING_BYTES", 1)
-    flushed = build_field(mesh, BOX, (-100.0, 300.0))
-    assert flushed.floors.tobytes() == expected.floors.tobytes()
-    assert flushed.free.tobytes() == expected.free.tobytes()
-
-
-def test_a_tiles_blocks_come_to_the_host_together(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mapgen.sim import hullfield  # noqa: PLC0415
-
-    blocks: list[int] = []
-    fetches: list[int] = []
-    block_kernel, fetch = hullfield._hits_block, jax.device_get
-
-    def counted_kernel(*args: object, **kwargs: object) -> object:
-        blocks.append(1)
-        return block_kernel(*args, **kwargs)
-
-    def counted_fetch(waiting: list[object]) -> object:
-        fetches.append(len(waiting))
-        return fetch(waiting)
-
-    monkeypatch.setattr(hullfield, "_hits_block", counted_kernel)
-    monkeypatch.setattr(jax, "device_get", counted_fetch)
-    build_field(_many_box_mesh(), BOX, (-100.0, 300.0))
-    # One fetch for the blocks of the mover's field and one for those of the sight field.
-    assert len(blocks) > 2
-    assert fetches == [len(blocks) // 2] * 2
-
-
-@pytest.mark.parametrize(
-    ("backend", "counts", "expected"),
-    [
-        ("cpu", [1, 64, 65, 129, 600], [64, 64, 128, 256, 1024]),
-        ("gpu", [1, 64, 65, 129, 600], [64, 64, 256, 256, 1024]),
-    ],
-)
-def test_device_calls_are_padded_to_few_row_counts(
-    monkeypatch: pytest.MonkeyPatch, backend: str, counts: list[int], expected: list[int]
-) -> None:
-    from mapgen.sim import hullfield  # noqa: PLC0415
-
-    monkeypatch.setattr(jax, "default_backend", lambda: backend)
-    assert [hullfield._padded_rows(n) for n in counts] == expected

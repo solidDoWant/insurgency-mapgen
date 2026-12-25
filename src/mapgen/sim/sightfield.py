@@ -239,7 +239,7 @@ def _solid_boxes(
             own = (ray >= start * ny) & (ray < stop * ny)
             runs.append((ray[own] - start * ny, low[own], high[own]))
         rays, first, last = (np.concatenate(part) for part in zip(*runs, strict=True))
-        solid[start:stop] = _filled(rays, first, last, (stop - start) * ny, words).reshape(-1, ny, words)
+        solid[start:stop] = _filled(rays, first, last, (stop - start) * ny, words).reshape(stop - start, ny, words)
     for plate in plates:
         if plate.width < _SLIM * cell:
             _fill_plate(solid, origin, plate)

@@ -734,16 +734,6 @@ def test_the_worker_count_is_bounded_by_the_physical_cores(tmp_path: Path, monke
     assert hullroutes.worker_count(100, 1 << 30, folder, folder / "meminfo") == 16
 
 
-def test_a_one_process_build_keeps_no_compiled_field_programs_after_each_map(tmp_path: Path) -> None:
-    yard, court = _yard("yard_coop"), _yard("court_coop")
-    assert yard.mesh is not None
-    assert court.mesh is not None
-    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
-    hullroutes.with_hull_links_many(sources, tmp_path, processes=1)
-    for program in (hullfield._scan_layers,):
-        assert program._cache_size() == 0  # ty: ignore[missing-attribute]
-
-
 def test_each_map_in_the_pool_gets_a_fresh_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     yard, court = _yard("yard_coop"), _yard("court_coop")
     assert yard.mesh is not None
