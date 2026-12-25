@@ -226,6 +226,9 @@ RULE_SOURCES: Final = {
         "intent",
         "jaxprotection",
         "jaxscripted",
+        "_jaxstock_aim",
+        "_jaxstock_combat",
+        "_jaxstock_tables",
         "jaxstock",
         "supply",
         "mapkeys",
@@ -233,6 +236,9 @@ RULE_SOURCES: Final = {
         "floorsight",
         "level1areas",
         "level1contract",
+        "_level1env_orders",
+        "_level1env_senses",
+        "_level1env_types",
         "level1env",
         "level1hearing",
         "level1held",
@@ -317,6 +323,10 @@ NO_RULE: Final = {
     "workload": "the speed bench",
     "throwcache": "keeps built throw tables in a file, with the same result",
     "model_versions": "names the versions and digests of the models",
+    "gpu_calibrate": "fits calibration parameters with batched GPU optimization",
+    "rl_norm": "normalizes RL observations and value targets during training",
+    "rl_ppo": "implements PPO update primitives used during training",
+    "rl_rnn": "implements recurrent GRU primitives used during training",
 }
 
 

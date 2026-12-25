@@ -40,8 +40,8 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Any, Final, Literal, NamedTuple
+from dataclasses import replace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -49,20 +49,17 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import (
-    bullet_damage,
-    bullet_pierce,
-    deafness,
+    _level1env_orders,
+    _level1env_senses,
     habits,
     kit_table,
     level1areas,
     level1device,
-    level1draws,
     level1guns,
     level1hearing,
     level1held,
     level1hints,
     level1items,
-    level1known,
     level1memory,
     level1own,
     level1recall,
@@ -70,37 +67,108 @@ from mapgen.sim import (
     level1senses,
     level1sight,
     level1watch,
-    level2held,
-    stepperception,
-    theater_values,
-    thrown,
-    weaponlights,
 )
-from mapgen.sim import grenadeperception as grenades
+from mapgen.sim._level1env_types import (
+    _CHARGE_ASKS,
+    _HABIT_STREAM,  # noqa: F401
+    _OPPONENT_POLICIES,
+    ARMOUR_FACTORS,
+    CACHE_KIT,
+    CLOCK_STREAM,  # noqa: F401
+    CORE_READS,  # noqa: F401
+    CUT_COLUMNS,  # noqa: F401
+    DEFAULT_KIT,  # noqa: F401
+    EVENT_FIELDS,  # noqa: F401
+    FEED_TICKS,  # noqa: F401
+    FIRE_SLOTS,  # noqa: F401
+    GRENADE_READS,  # noqa: F401
+    GUN_READS,  # noqa: F401
+    HIT_QUARTER,  # noqa: F401
+    ITEM_LOOK_STREAM,  # noqa: F401
+    KNOB_NAMES,
+    KNOB_RANGES,
+    LEARNER_TEAM,
+    LOW_AMMO_SHARE,
+    LOW_START_STREAM,
+    MARK_SECONDS,  # noqa: F401
+    OPPONENT_TEAM,
+    ROUTE_WIDTH,
+    SCRIPTED_FIRE,
+    SCRIPTED_LAUNCH,
+    SCRIPTED_URGENCY,
+    SIGHTS_BY_RULE,  # noqa: F401
+    TEAM_READS,  # noqa: F401
+    TEAM_TRUTH_COLUMNS,  # noqa: F401
+    TEAMMATE_FIELDS,  # noqa: F401
+    Action,
+    CacheHealth,
+    GoalState,
+    HeadOrders,
+    Knowledge,
+    LearnerState,
+    Level0Plug,
+    Level1Config,
+    Level1EnvError,
+    Level1Episode,
+    MapKnowledge,
+    Memory,
+    Observation,
+    Opponents,  # noqa: F401
+    OuterRounds,
+    OwnState,
+    Perception,
+    StepInfo,
+    StepStart,
+    TeamChannels,
+    TeamTruth,
+    TickStart,
+    _area_center,  # noqa: F401
+    _BoundJit,
+    _call_draws,  # noqa: F401
+    _check_plugged_level0,
+    _check_secondary_damage,
+    _class_index,
+    _jit_mate_sight,
+    _learner_policy,
+    _learners,  # noqa: F401
+    _opponents,  # noqa: F401
+    _peek_or,  # noqa: F401
+    _round_spares,  # noqa: F401
+    _slow_errors,  # noqa: F401
+    _with_orders,  # noqa: F401
+    carry_out_throw,
+    draw_knobs,
+    drawn_clocks,
+    gun_names,
+    knobs_at,
+    learned_hook,
+    left_to_level0,  # noqa: F401
+    no_action,
+    no_orders,
+    observe,
+    scripted_commands,
+)
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.areafeatures import FEATURES, AreaFeatures
-from mapgen.sim.armour import HIT_GROUPS, group_factor
-from mapgen.sim.breakage import break_range
-from mapgen.sim.bullet_damage import FULL_HEALTH
+from mapgen.sim.areafeatures import (
+    FEATURES,  # noqa: F401
+    AreaFeatures,
+)
+from mapgen.sim.bullet_damage import FULL_HEALTH  # noqa: F401
 from mapgen.sim.constants import TICK
-from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosive_use import (
-    ALL_KINDS,
-    BUNDLE,
-    C4,
-    FIRE,
-    FIRE_KINDS,
-    INCENDIARY,
-    LAUNCHER_DEFINITION,
+    BUNDLE,  # noqa: F401
+    C4,  # noqa: F401
+    FIRE,  # noqa: F401
+    FIRE_KINDS,  # noqa: F401
+    INCENDIARY,  # noqa: F401
     NEAREST_ENEMY,
     ExplosiveCommand,
     ticks,
 )
-from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
+from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS  # noqa: F401
 from mapgen.sim.explosives import ExplosiveTables, build_tables
-from mapgen.sim.features import CurriculumStage
-from mapgen.sim.fireperception import RECENT_SECONDS, SEEN_KINDS, hearing_range
-from mapgen.sim.guns import BURST, SEMI
+from mapgen.sim.fireperception import SEEN_KINDS  # noqa: F401
+from mapgen.sim.guns import BURST, SEMI  # noqa: F401
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
     JaxBatch,
@@ -112,444 +180,74 @@ from mapgen.sim.jaxbatch import (
     next_power_of_two,
     peek,
     round_keys,
-    to_host,
 )
-from mapgen.sim.jaxdrops import ITEM
-from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, JaxExplosives
-from mapgen.sim.jaxguns import MODE_FEATURES, agent_tables, capacity, spare_loads
+from mapgen.sim.jaxdrops import ITEM  # noqa: F401
+from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, JaxExplosives  # noqa: F401
+from mapgen.sim.jaxguns import MODE_FEATURES  # noqa: F401
 from mapgen.sim.jaxkits import JaxKits
-from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
+from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays
 from mapgen.sim.jaxprotection import JaxSpawnProtection
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
-    NO_GOAL,
-    JaxSkillParams,
     SkillState,
     idle_skill_intents,
     jax_skill_params,
-    no_goals,
     skill_state,
-    skills,
 )
 from mapgen.sim.jumplinks import without_jumps
-from mapgen.sim.kit_draw import DrawnGun, Pool
+from mapgen.sim.kit_draw import Pool
 from mapgen.sim.kit_table import KitTable
-from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, grips_of, kit_guns, secondary_guns, secondary_of
-from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, KIT_LAUNCHERS, area_grid, kit_rounds, row_of
-from mapgen.sim.launchers import load_table
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary_guns, secondary_of
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0env import MIN_START_SEPARATION
-from mapgen.sim.level0hook import (
+from mapgen.sim.level0hook import (  # noqa: F401
     PICKUP_HAS,
     PICKUP_KIND,
     PICKUP_POINT,
     Level0,
     Level0Hook,
-    Level0Switches,
     frozen_level0,
     latency_steps,
     learned_level0,
-    level0_carry,
     scripted_level0,
-    under_order_rules,
 )
-from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS, MISREAD_CURVE
-from mapgen.sim.level0order import ORDER_LATENCY, sights_wanted
+from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1charges import CHARGE_KIT, charges_only, is_charge_stage
-from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
-from mapgen.sim.level1device import tracker_draws
-from mapgen.sim.level1glances import wrong_guns
-from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS
-from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
-from mapgen.sim.level1mates import map_shows
-from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
+from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED  # noqa: F401
 from mapgen.sim.level1order import (
     WAYPOINTS,
     GoalOrder,
     HeldOrder,
-    OrderError,
-    hold_order,
 )
-from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0
+from mapgen.sim.level1own import (
+    LEVEL0_OWN_FIELDS,  # noqa: F401
+    OwnLevel0,
+)
 from mapgen.sim.level1watch import UTILITY_LATE, UTILITY_NO_KIT, UTILITY_NOT_FAILED
-from mapgen.sim.limits import AIM_ERROR_DEG, SHARE_DELAY
-from mapgen.sim.loadout import engagement_class
+from mapgen.sim.limits import (
+    AIM_ERROR_DEG,
+    SHARE_DELAY,  # noqa: F401
+)
 from mapgen.sim.map import SimMap, SimStage, SimZone
-from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.ordercontract import URGENCIES
-from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations, TeamOrders
+from mapgen.sim.policy import DECISION_STEP, TeamOrders
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
-    DEFAULT_TRAINING_WAVES,
-    EXAM_LOW_LIGHT,
-    HABITS,
-    HUMAN_AIM,
-    LOW_LIGHT,
-    MEASURED_AIM_RANGE,
-    OWNER_SERVER,
     SETTING_NAMES,
-    SETTING_RANGES,
-    TURN_RATE_RANGE,
-    Darkness,
-    GameSettings,
-    HealthNoise,
-    Level0Knobs,
-    PositionNoise,
-    TrainingWaves,
+    Darkness,  # noqa: F401
     sample_settings,
     sample_training_waves,
     setting_inputs,
     setting_values,
 )
 from mapgen.sim.sight import (
-    DEFAULT_COVER,
-    LOOK_TICKS,
+    LOOK_TICKS,  # noqa: F401
     region_table,
 )
 from mapgen.sim.simdevice import on_sim_device, to_device
 from mapgen.sim.skill_params import SkillParams
-from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
-from mapgen.sim.stepperception import StepBuffers
-from mapgen.sim.teamchannels import CHANNELS
-from mapgen.sim.voiceperception import VOICE_DB, death_range
-
-LEARNER_TEAM, OPPONENT_TEAM = 2, 3
-# The most areas of a route or a room in one goal.
-ROUTE_WIDTH: Final = 4
-# The seconds into a round and the kind of each fire the scripted thrower of the fire stage throws.
-SCRIPTED_FIRE: Final = ((4.0, "fire"), (12.0, "incendiary"))
-# When a scripted opponent fires its launcher (`Level1Config.scripted_launcher`): between the two fires.
-SCRIPTED_LAUNCH: Final = ((8.0, "launcher"),)
-# The fires of each kind a learner keeps in its observation.
-FIRE_SLOTS: Final = 2
-
-DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
-# The share of the bots of a supply round that start with little ammunition. A model choice.
-LOW_AMMO_SHARE: Final = 0.5
-# What the attackers of a round with a weapon cache carry beside the kit of the config: the items that destroy one.
-CACHE_KIT: Final = (("launcher", 1),)
-# The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
-# 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
-# With the human-limits switch on for a part, the aim spread has the range of people, and the upper bound of the turn
-# rate rises to hold the measured one (`mapgen.sim.settings`).
-KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
-    "reaction_time": (0.15, 0.6),
-    "aim_spread": MEASURED_AIM_RANGE if HUMAN_AIM else (0.5, 4.0),
-    "tracking_lag": (0.0, 0.3),
-    "turn_rate": TURN_RATE_RANGE,
-    **habits.RANGES,
-}
-KNOB_NAMES: Final = tuple(KNOB_RANGES)
-# The random stream of the habits, apart from that of the other draws of an episode.
-_HABIT_STREAM: Final = 0x4AB17
-SCRIPTED_URGENCY: Final = 0.5
-MARK_SECONDS: Final = HealthNoise().mark  # how long the direction mark of a hit shows
-# The damage factor of each armour class for each hit group (`mapgen.sim.armour.group_factor`), as level 0 reads it.
-ARMOUR_FACTORS: Final = tuple(tuple(group_factor(item, g) for g in HIT_GROUPS) for item in ARMOUR_ITEMS)
-Opponents = Literal["passive", "shooting", "goals"]
-
-
-class Level0Plug(NamedTuple):
-    """A level 0 for the learners (`mapgen.sim.level0hook.Level0`), its parameters, one bot's carry before its
-    first step, and the switches of its own environment it was trained with (lean, crouch eye, weapon lowering)."""
-
-    level0: Level0
-    params: Any = None
-    carry: Any = ()
-    switches: Level0Switches = Level0Switches()
-
-
-class Level1EnvError(ValueError):
-    """A configuration the environment cannot run."""
-
-
-def _class_index(weapon: str) -> int:
-    """The index of a gun's engagement class, -1 for a gun with none."""
-    name = engagement_class(weapon)
-    return -1 if name is None else ENGAGEMENT_CLASSES.index(name)
-
-
-def drawn_clocks(seed: int, first_round: int, rounds: int, shortest: float) -> np.ndarray[Any, Any]:
-    """The clock of the stage at the start of each round (seconds): uniform from `shortest`, the length of a round, up
-    to the longest `round_time` a server sets, so that a bot has seen every value that it meets at level 2. Each round
-    draws from its own number, whatever batch it plays in."""
-    longest = max(float(SETTING_RANGES["round_time"].high), shortest)
-    return np.asarray(
-        [
-            np.random.default_rng(np.random.SeedSequence([seed, CLOCK_STREAM, first_round + r])).uniform(
-                shortest, longest
-            )
-            for r in range(rounds)
-        ],
-        np.float32,
-    )
-
-
-@dataclass(frozen=True)
-class Level1Config:
-    """The configuration of a level-1 environment."""
-
-    stage: CurriculumStage = LEVEL1_1V1.stage
-    learners: int = 3
-    opponents_count: int = 3
-    rounds: int = 4
-    episode_seconds: float = 30.0
-    opponents: Opponents = "passive"
-    kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
-    # With combat, every round a bot fires hits by hit group and takes health (`mapgen.sim.jaxbullets`), and a
-    # learned agent aims at the hit group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a
-    # scripted bot keeps the chest.
-    combat: bool = True
-    settings: GameSettings = OWNER_SERVER
-    # The seconds since the last hit while its flash shows (`HealthNoise`), as every player sees it; None: no flash. The
-    # health is one bit anyway.
-    health_noise: HealthNoise | None = field(default_factory=HealthNoise)
-    # The skill knobs of what teammates tell each other: the noise on a marked position, and whether and how late a
-    # sighting is called out (`mapgen.sim.skillknobs.TeamSkills`). By default some sightings are never called out.
-    team_skills: TeamSkills = DEFAULT_TEAM_SKILLS
-    # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
-    # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
-    position_noise: PositionNoise | None = None
-    # The jump (`mapgen.sim.jumping`): every bot can jump, the scripted ones do where only a jump passes, and the routes
-    # use those links. The loader of the map opens them (`mapgen.sim.jumplinks`). Off: the links are closed and nothing
-    # changes.
-    jumping: bool = False
-    # Low light hides a target in a dark area (`mapgen.sim.settings.Darkness`); None gives none.
-    low_light: Darkness | None = LOW_LIGHT
-    # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
-    # come from a cache built once per map, the dynamic ones are computed at each observation.
-    area_rows: int = 0
-    # The urgency switch: each `Action` carries an urgency for its order. It does not reach level 0, which grades
-    # nothing on urgency. Off: `Action.urgency` is None and nothing changes.
-    urgency: bool = False
-    # The heads switch: each `Action` may carry `HeadOrders` (speed, stance, aim, fire, primitive, reload, throw,
-    # weapon switch) that replace the scripted skills' intents for the learners, and a learner's gun reloads only when
-    # asked.
-    # Off: `Action.orders` is None and nothing changes.
-    heads: bool = False
-    # The level-0 state switch: the observation gets the learner's own level-0 state (`mapgen.sim.level1own`): its
-    # speed, stance, weapon, reload, primitive and hold, throw and pickup, and the conflict flag and row of the last
-    # order. Needs `heads`. Off: the fields are None and nothing changes.
-    level0_state: bool = False
-    # The team-count switch: the observation gets the alive count of each team (`Observation.own_alive_count`, read
-    # off the scoreboard, and `enemy_alive_count`, read off the kill feed, so `CHANNELS.kill_feed_delay` late).
-    # Off: both are None and nothing changes.
-    team_counts: bool = False
-    # The team-critic switch: the observation gets `Observation.team_truth`, the true state of both teams (alive,
-    # health, position), for a training-time critic only. No policy input reads it. Off: it is None.
-    team_critic: bool = False
-    # The lives switch: the opponents respawn as the `bm2_respawn` plugin of our servers has them (a shared pool of
-    # lives, one bot at a time; `GameSettings.respawn_mode` "lives"), not in the training waves, in a stage with
-    # `respawns`. With `team_counts` also on, the enemy count is the plugin's 30 s hint (`mapgen.sim.level1hints`).
-    # Off: the training waves of the stage, and the enemy count is the kill feed's.
-    respawn_lives: bool = False
-    # A stage without respawns plays no lives, and its hint inputs are those of a hint that never came.
-    # Each side has a zone where its bots get their whole kit again, the spawn zones of the map's one stage, and some
-    # bots start with little ammunition (`mapgen.sim.level1supply` sets it for a share of the training rounds).
-    supply: bool = False
-    # The live-grenade switch: the observation gets the grenades the learner sees, the landings it hears and the
-    # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
-    # fields are None and nothing changes.
-    live_grenades: bool = False
-    # With charges on (`ExplosiveFeatures.c4`): a bot told to set its charge off waits while the blast would reach it.
-    # Off, as in the game, where a player blows themselves up: what a bot does with its charge is learned, not forced.
-    charge_hold: bool = False
-    # The voice-lines switch: a player who reloads or throws a grenade shouts it, and the players inside its range
-    # hear it as one more heard sound in the `grenade_heard_*` rows (`mapgen.sim.voiceperception`). Needs
-    # `live_grenades`. Off: nothing changes.
-    voice_lines: bool = False
-    # The footsteps switch: the observation gets the steps the learner hears (`Observation.step_heard_*`,
-    # `mapgen.sim.stepperception`). Off: they are None and nobody makes a sound with its steps.
-    footsteps: bool = False
-    # The fire-rows switch: the observation gets the fires the learner sees and the ones it hears
-    # (`Observation.flame_seen_*`, `flame_heard_*`), all 0 in a stage without fire. Off: they are None.
-    fire_rows: bool = False
-    # How many teammates and how many enemies the network input has rows for, so that stages with teams of other sizes
-    # read an input of one width (`level1learned.with_player_slots`): the nearest teammates and the enemies seen last
-    # in a larger team, and rows of 0 in a smaller one. 0: as many rows as the stage has players.
-    player_slots: int = 0
-    # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
-    # so that a learner meets fire in every round, also before its own policy throws any. The kit gets both kinds. With
-    # drawn kits nobody gets one: the first opponent whose own kit holds the kind throws it, and in a round where none
-    # does there is no such fire.
-    scripted_fire: bool = True
-    # With launchers and fire on in the stage: in each round, the first opponent whose kit of its first life holds a
-    # launcher fires it once, at the nearest enemy, with its own aim error. Where none holds one, nobody does.
-    scripted_launcher: bool = True
-    # The kit-stats switch (needs `combat`): the observation gets a row for each gun that the learner carries
-    # (`Observation.gun_rows`) and the gun last seen in the hand of each enemy slot (`enemy_gun`), both as
-    # `mapgen.sim.level1guns` lays them out: only the stats that the simulator plays under this config are filled, the
-    # rest are 0. An enemy's gun is known only once the learner itself saw that enemy, and from far away it may be read
-    # as another weapon (`weapon_misread`); a teammate's callout does not tell it. Off: both are None (with
-    # `secondary_gun` on the rows are there anyway, because the switch head points at them) and nothing changes.
-    kit_stats: bool = False
-    # The armour switch (needs `combat`): each bot wears an armour class (none, light or heavy) drawn for each episode
-    # from the seed. The class scales the damage the bot takes, the bot reads its own class as a one-hot
-    # (`Observation.own_armour`), and reads the class of an enemy (`enemy_armour`) once it has seen that enemy itself,
-    # as a player can tell the class from the model. A teammate's callout does not tell it. Off: both are None, the
-    # kit reports say no armour and nothing changes.
-    armour_classes: bool = False
-    # The chances of reading the armour class and the weapon class of a seen enemy wrong at the far range
-    # (`mapgen.sim.level1glances`, level 0's rule): the skill knobs `w42.armour_misread` and `w42.weapon_misread`.
-    armour_misread: float = MISREAD_CURVE[2]
-    weapon_misread: float = MISREAD_CURVE[2]
-    # The second-gun switch (needs `combat`): each bot carries the secondary of its class kit
-    # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
-    # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
-    # (`HeadOrders.switch_to`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
-    # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
-    # as a round of it could not hit by hit group.
-    secondary_gun: bool = False
-    # The bots raise their sights (`mapgen.sim.sights`): a learner whose `heads` play over a level 0 by its own choice
-    # (with `contract`), every other bot when it fires or holds an angle (`mapgen.sim.level0order.sights_wanted`).
-    # Off: they fire from the hip.
-    sights: bool = False
-    # The mean seconds an order of level 1 takes to reach level 0 (the measured live delay). Each bot waits whole
-    # level-0 steps (`mapgen.sim.level0hook.waits_less`): none or one at the default.
-    order_latency: float = ORDER_LATENCY
-    # The contract switch: the observation holds the input columns that the level-2 order and the loadout inputs fill
-    # later (`mapgen.sim.level1contract`: the ally rows, the resupply and kit inputs), at their final width and all 0.
-    # Off: the fields are None and nothing changes. With it on, each bot also holds the order of level 2 or of the
-    # task (`mapgen.sim.level1order`, given by `Level1Env.set_order`), and the observation gets its goal and utility
-    # rows. The urgency is then the order's, an input of level 1 only, so the urgency switch must be off.
-    contract: bool = True
-    # With the contract on: the chance that a teammate's `kit` report is lost on the team channel
-    # (`mapgen.sim.kitreport`). The draw is the one a level-2 environment of the same seed makes for the same side.
-    report_drop: float = 0.0
-    # On: every life of every bot plays a kit drawn from the live theater's classes (`mapgen.sim.kit_table.plan`), with
-    # its guns, explosives and armour, in place of the fixed kit of its slot (`kit` and the drawn armour class). Both
-    # teams draw from one pool with the same supply points. It needs combat.
-    drawn_kits: bool = False
-    # The supply points of both teams in every round, as an exam fixes them. None: each round draws its own.
-    kit_budget: int | None = None
-    # The fewest guns and kits of the kit tables (`kit_table.padded`), so that every seed can share the compiled play.
-    # No bot plays a row that only fills a table.
-    kit_rows: tuple[int, int] = (1, 1)
-    # The team whose bots are the server's own: each has the measured kit of a stock class. None: no team.
-    stock_team: int | None = None
-    # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
-    # task's urgency is drawn from its own stream. Only the order reads it, so it changes nothing without the contract.
-    task_urgency: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
-            raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
-        self._check_player_slots()
-        self._check_second_gun()
-        if not (0.0 <= self.armour_misread <= 1.0 and 0.0 <= self.weapon_misread <= 1.0):
-            raise Level1EnvError("the misread chances must be from 0 to 1")
-        if self.kit_stats and not self.combat:
-            raise Level1EnvError("the gun rows need combat: without it no bot plays a gun")
-        if self.armour_classes and not self.combat:
-            raise Level1EnvError("the armour classes need combat: without it no bot takes damage")
-        if self.level0_state and not self.heads:
-            raise Level1EnvError("the level-0 state needs the heads switch")
-        if self.area_rows < 0:
-            raise Level1EnvError("area_rows must be at least 0")
-        if not self.order_latency >= 0:
-            raise Level1EnvError("order_latency must be at least 0 seconds")
-        if not self.episode_seconds >= DECISION_STEP:
-            raise Level1EnvError("episode_seconds must be at least one decision step")
-        if self.task_urgency is not None and not 0.0 <= self.task_urgency <= 1.0:
-            raise Level1EnvError(f"task_urgency {self.task_urgency} is outside [0, 1]")
-        if self.contract and self.urgency:
-            raise Level1EnvError("with the contract on, the order sets the urgency: level 1 has no urgency head")
-        if not 0.0 <= self.report_drop <= 1.0:
-            raise Level1EnvError(f"report_drop {self.report_drop} is outside [0, 1]")
-        if self.opponents not in ("passive", "shooting", "goals"):
-            raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
-
-    def _check_player_slots(self) -> None:
-        if self.player_slots < 0:
-            raise Level1EnvError(f"player_slots must be at least 0, not {self.player_slots}")
-
-    def _check_second_gun(self) -> None:
-        if self.secondary_gun and not self.combat:
-            raise Level1EnvError("the second gun needs combat")
-        if self.drawn_kits and not self.combat:
-            raise Level1EnvError("the drawn kits need combat: without it no bot plays a gun")
-        if not self.drawn_kits and (self.kit_budget is not None or self.stock_team is not None):
-            raise Level1EnvError("a kit budget and a stock team need the drawn kits")
-        if self.kit_budget is not None and self.kit_budget < 0:
-            raise Level1EnvError("kit_budget must be at least 0")
-        if self.stock_team not in (None, LEARNER_TEAM, OPPONENT_TEAM):
-            raise Level1EnvError(f"stock_team must be {LEARNER_TEAM} or {OPPONENT_TEAM}, not {self.stock_team}")
-
-    def team_sizes(self) -> tuple[int, int]:
-        """Learners and opponents as the stage plays them: one each without teammates."""
-        if self.stage.features.teammates:
-            return self.learners, self.opponents_count
-        return 1, 1
-
-    @property
-    def sees_guns(self) -> bool:
-        """Whether the observation holds the rows of the carried guns: the network reads them, and the switch head
-        points at them."""
-        return self.kit_stats or self.switches_guns
-
-    @property
-    def switches_guns(self) -> bool:
-        """Whether a bot can carry more than one gun."""
-        return self.combat and (self.secondary_gun or self.drawn_kits)
-
-    def critic_width(self) -> int:
-        """The width of the critic's own input: the end of the round, after `TEAM_TRUTH_COLUMNS` per player of both
-        teams with `team_critic`."""
-        return CUT_COLUMNS + (TEAM_TRUTH_COLUMNS * sum(self.team_sizes()) if self.team_critic else 0)
-
-
-@dataclass(frozen=True)
-class Level1Episode:
-    """What one reset sampled: the knobs of each bot (learners first, then opponents), the server settings and the
-    training waves, which play only in a stage with the `training_waves` switch on."""
-
-    knobs: tuple[Level0Knobs, ...]
-    settings: GameSettings
-    waves: TrainingWaves = DEFAULT_TRAINING_WAVES
-    # The strength of low light in every round (`Darkness`). None, which training gives: each round draws its own.
-    low_light: float | None = EXAM_LOW_LIGHT
-
-    def knob_matrix(self, bots: int) -> np.ndarray[Any, Any]:
-        """The first `bots` bots' knob values, one row each, in the order of `KNOB_NAMES`."""
-        return np.array([[getattr(k, n) for n in KNOB_NAMES] for k in self.knobs[:bots]], np.float32)
-
-
-# The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
-# of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
-ITEM_LOOK_STREAM: Final = 0x10_0011
-CLOCK_STREAM: Final = 0x10_0014
-LOW_START_STREAM: Final = 13  # who starts a round low
-
-
-def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> Any:
-    """`level1draws.slow_errors` of `shape` (R x P x E x 3), one for each player and enemy."""
-    keys = level1draws.round_keys(seed, shape[0])
-    return level1draws.slow_errors(keys, tick, team=team, shape=shape[1:], look_ticks=LOOK_TICKS)
-
-
-def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """6 x `shape` (rounds, agents): `level1draws.call_draws` with the draws first."""
-    keys = level1draws.round_keys(seed, shape[0])
-    drawn = np.asarray(level1draws.call_draws(keys, tick, agents=int(np.prod(shape[1:], dtype=int))))
-    return np.moveaxis(drawn, 1, 0).reshape(6, *shape)
-
-
-def knobs_at(skill: float) -> Level0Knobs:
-    """The level-0 knobs of a bot of `skill`: every knob that far from its worst end (0) to its best end (1) of
-    `KNOB_RANGES`. A habit goes from its worst end over 1 (at skill 0.5) to its best end; `map_period` stays 1.
-    The exams of level 1 and every bot of level 2 have their skill from here."""
-    return Level0Knobs(**{name: habits.at(name, skill, *KNOB_RANGES[name]) for name in KNOB_NAMES})
-
-
-def draw_knobs(rng: np.random.Generator, seed: int, bots: int) -> tuple[Level0Knobs, ...]:
-    """The knobs of `bots` bots, each uniform in its range. The habits have a stream of their own, from `seed`, so they
-    leave the draws of `rng` as they were."""
-    own = np.random.default_rng(np.random.SeedSequence([seed, _HABIT_STREAM]))
-    return tuple(
-        Level0Knobs(**{n: float((own if n in HABITS else rng).uniform(*KNOB_RANGES[n])) for n in KNOB_NAMES})
-        for _ in range(bots)
-    )
 
 
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
@@ -560,1227 +258,11 @@ def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
     return Level1Episode(knobs, settings, sample_training_waves(int(rng.integers(2**31 - 1))), low_light=None)
 
 
-class Action(NamedTuple):
-    """One goal per learner (L, or R x L in a batch): its `kind` (`mapgen.sim.jaxskills`: `NO_GOAL`, `MOVE_TO`,
-    `FOLLOW_ROUTE`, `HOLD_ANGLE` or `CLEAR_ROOM`), `area` (a nav area id, -1 for none), `point` (what a hold
-    watches, 3) and `waypoints` (the areas of a route or a room, `ROUTE_WIDTH` ids, -1 padded)."""
-
-    kind: Any
-    area: Any
-    point: Any
-    waypoints: Any
-    # With `Level1Config.urgency` (else None): the urgency of the order, one of `URGENCIES`, sent to level 0.
-    urgency: Any = None
-    # With `Level1Config.heads` (else None): the other heads' choices as level-0 intents.
-    orders: Any = None
-
-
-# The asks of `HeadOrders` for a bot's charge.
-_CHARGE_ASKS: Final = ("detonate", "plant", "take_back")
-
-
-class HeadOrders(NamedTuple):
-    """The intents of the level-1 heads other than the move (`mapgen.sim.level1heads`), one per learner (L, or
-    R x L in a batch). They replace the intents of the scripted skills. `aim_slot` is the enemy slot aimed at (-1
-    for none): the host turns it into `aim_agent` when the orders are set, so a slot that is empty or has no
-    agent gives -1."""
-
-    speed: Any  # units per second
-    crouch: Any
-    aim_slot: Any
-    aim_agent: Any
-    has_aim_point: Any
-    aim_point: Any  # 3, a world point
-    fire: Any
-    primitive: Any  # `mapgen.sim.jaxmotor` NO_PRIMITIVE, PIE_CORNER or PEEK
-    primitive_side: Any  # -1 left, 1 right
-    primitive_hold: Any  # seconds the primitive holds its spot
-    reload: Any
-    throw_kind: Any  # an index into `mapgen.sim.explosive_use.KINDS` or -1
-    throw_area: Any  # a nav area id or -1
-    active: Any  # true: these orders replace the skills' intents; false: the skills' intents stay
-    # true: only the throw and the trigger replace those of the skills (one-shot orders of the scripted stand-in)
-    throw_only: Any
-    # With the pickup head (`Level1Config.contract`, else None): the known-item slot named (-1 for none), whether
-    # there is a pickup, and the world point where the bot last saw the item (3). The host keeps them: they never
-    # enter the batch's state (`Level1Env.pickup_orders`).
-    pickup_slot: Any = None
-    has_pickup: Any = None
-    pickup_point: Any = None
-    # The place in the bot's gun list of the gun to take (`Level1Config.secondary_gun`), -1 to keep the gun in hand.
-    switch_to: Any = None
-    # true: deploy the bipod, and keep it down (`mapgen.sim.bipod`); false folds it. Only a bot with a bipod weapon
-    # at a surface of the right height deploys.
-    bipod: Any = None
-    # true: set off the bot's own lying charge (`mapgen.sim.jaxexplosives`). While the blast would
-    # reach the bot, `Level1Config.charge_hold` (off by default) would keep the trigger back.
-    detonate: Any = None
-    # true: plant the bot's charge on the surface it stands at; take its own lying charge back.
-    plant: Any = None
-    take_back: Any = None
-    # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_WEAPON`, `FIRE_SEMI` or `FIRE_BURST`).
-    fire_mode: Any = None
-    # true: the flashlight or laser of the gun is on; the night vision goggles are on. The host writes them into the
-    # batch's `siderail_order` and `night_vision_order`: they never enter the skills' state.
-    siderail: Any = None
-    night_vision: Any = None
-    # true: the bot kills itself (`mapgen.sim.suicide`): one press of the console command, which the host writes into
-    # the batch's `suicide_order`.
-    suicide: Any = None
-    prone: Any = None  # true: lie down (it overrides `crouch`)
-    # 1: raise the sights, and keep them up; 0: keep them down; `SIGHTS_BY_RULE`: as `level0order.sights_wanted` says.
-    sights: Any = None
-
-
-SIGHTS_BY_RULE = -1  # `HeadOrders.sights` of a bot that does not choose
-
-
-def no_orders(players: int) -> HeadOrders:
-    """Orders that are not active: the skills' intents stay. Their values are run, stand, aim nowhere, hold fire, no
-    primitive, no reload, no throw and no weapon switch."""
-    return HeadOrders(
-        jnp.full(players, RUN_SPEED, jnp.float32),
-        jnp.zeros(players, jnp.bool_),
-        jnp.full(players, -1, jnp.int32),
-        jnp.full(players, -1, jnp.int32),
-        jnp.zeros(players, jnp.bool_),
-        jnp.zeros((players, 3), jnp.float32),
-        jnp.zeros(players, jnp.bool_),
-        jnp.zeros(players, jnp.int32),
-        jnp.ones(players, jnp.int32),
-        jnp.zeros(players, jnp.float32),
-        jnp.zeros(players, jnp.bool_),
-        jnp.full(players, -1, jnp.int32),
-        jnp.full(players, -1, jnp.int32),
-        jnp.zeros(players, jnp.bool_),
-        jnp.zeros(players, jnp.bool_),
-        switch_to=jnp.full(players, -1, jnp.int32),
-        bipod=jnp.zeros(players, jnp.bool_),
-        detonate=jnp.zeros(players, jnp.bool_),
-        plant=jnp.zeros(players, jnp.bool_),
-        take_back=jnp.zeros(players, jnp.bool_),
-        fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
-        prone=jnp.zeros(players, jnp.bool_),
-        sights=jnp.full(players, SIGHTS_BY_RULE, jnp.int32),
-    )
-
-
-def no_action(players: int, urgency: bool = False, heads: bool = False) -> Action:
-    return Action(
-        jnp.full(players, NO_GOAL, jnp.int32),
-        jnp.full(players, -1, jnp.int32),
-        jnp.zeros((players, 3), jnp.float32),
-        jnp.full((players, ROUTE_WIDTH), -1, jnp.int32),
-        jnp.full(players, SCRIPTED_URGENCY, jnp.float32) if urgency else None,
-        no_orders(players) if heads else None,
-    )
-
-
-# `Observation.hit_direction`: the mark shows the quarter of the view (front, left, right, behind) that a hit came from.
-HIT_QUARTER = 45.0  # degrees: half the width of a quarter
-
-
-# What `TeamTruth` holds for each player: alive, health and the three position coordinates.
-TEAM_TRUTH_COLUMNS: Final = 5
-# What the critic reads of the end of the training round (`level1learned.critic_input`).
-CUT_COLUMNS: Final = 2
-
-
-class TeamTruth(NamedTuple):
-    """The true state of both teams, read from the world, for the training-time critic. Each is R x P (the players of
-    the team, then of the other) with `position` R x P x 3."""
-
-    alive: Any
-    health: Any
-    position: Any
-
-
-class Observation(NamedTuple):
-    """What the learner sees, with a leading axis of rounds (R) and L learners."""
-
-    time: Any  # R: game seconds
-    # R: the clock of the running stage that a player sees, in game seconds, never below 0. A round of training is a cut
-    # out of a longer one: it draws its clock (`Level1Env.clock`), and no input says when the cut ends.
-    time_left: Any
-    # R: the objective of the stage. A level-1 goal is an area, so neither field is played: both stay
-    # 0, so a checkpoint keeps its shape when the level-2 objectives fill them (0 is "no objective").
-    objective_status: Any
-    capture_progress: Any
-    alive: Any  # R x L
-    area: Any  # R x L: the nav area id of each learner
-    position: Any  # R x L x 3
-    sees_enemy: Any  # R x L: the learner sees an enemy now
-    goal_kind: Any  # R x L: the standing goal's kind
-    goal_area: Any  # R x L: the standing goal's area
-    ammo: Any  # R x L: the rounds each learner believes are in its gun, a noisy estimate (0 without combat)
-    magazines: Any  # R x L: the spares each learner carries, in full loads of its gun (`jaxguns.spare_loads`)
-    knobs: Any  # L x len(KNOB_NAMES): each learner's level-0 knobs, sampled for the episode
-    settings: Any  # len(SETTING_NAMES): the episode's server settings
-    # R x L x L: what learner i knows of teammate j, as the HUD and callouts give it; row i = j is the learner
-    # itself and is masked off. The position is relative to learner i, at the last place that i knows of
-    # (`mapgen.sim.level1mates`): where it sees j now, where j called out, or where the tactical map showed j. It is 0
-    # before the first. `ally_in_sight` says that i sees j now, `ally_place_known` that there is a place,
-    # `ally_place_ago` how old it is in seconds and `ally_place_error` the standard deviation of its error in units.
-    ally_position: Any  # x 3
-    ally_in_sight: Any
-    ally_place_known: Any
-    ally_place_ago: Any
-    ally_place_error: Any
-    ally_alive: Any
-    # A teammate's sighting that was called out, as late as the call (`TeamSkills`); false for a dead teammate.
-    ally_sees_enemy: Any
-    ally_mask: Any
-    # R x L x E (E opponents): what learner i last saw of the enemies, newest sighting first. The position is
-    # relative to learner i and zero in an empty slot; `enemy_seen_ago` is game seconds and 0 in an empty slot.
-    enemy_position: Any  # x 3
-    enemy_seen_ago: Any
-    enemy_known: Any
-    enemy_in_sight: Any  # the learner itself sees that enemy now
-    # R x L: the learner's own health, one bit (`mapgen.sim.healthbit`): 100 unhurt, 50 hurt, 0 dead. Then the seconds
-    # since the last hit while the hit flash lasts (else 0); with `Level1Config.health_noise` off the age is 0.
-    health: Any
-    health_age: Any
-    # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
-    # length first, with the goal area always in. With `Level1Config.contract` and an order held, the goal is the
-    # order's area X and the order's next waypoints join too (`level1areas.area_views`). `area_ids` turns a
-    # row back into an area for the host and is -1 in an empty row; it is not a policy input.
-    area_ids: Any
-    area_features: Any
-    area_mask: Any
-    # R x L x `SLOTS`: the last gunshots the learner heard, newest first (`mapgen.sim.fireperception`): the seconds
-    # since each, its noisy bearing in degrees (+x is 0, +y is 90, in the map frame) and its noisy distance.
-    # A shot whose tracer the learner saw is among them, with less noise.
-    # The shooter is never given. An empty slot holds 0 in all three and false in `heard_known`.
-    heard_ago: Any
-    heard_bearing: Any
-    heard_distance: Any
-    heard_known: Any
-    # R x L x `SLOTS`: the last bullet impacts the learner saw, newest first (`mapgen.sim.fireperception`): the seconds
-    # since each, its noisy place relative to the learner (x 3) and its kind as a one-hot (x `SEEN_KINDS`). An empty
-    # slot holds 0 in all of them and false in `seen_fire_known`. The shooter is never given.
-    seen_fire_ago: Any
-    seen_fire_position: Any
-    seen_fire_kind: Any
-    seen_fire_known: Any
-    # R x L x 2: where the last hit on the learner (gunfire, a blast or fire) came from, as a unit vector (x, y) in the
-    # map frame, while the hit mark shows (`HealthNoise.mark` seconds, and never after a death); 0 without a mark. The
-    # mark gives only a quarter of the view, fixed at the hit: the middle of that quarter, never the exact line or the
-    # distance. Then the seconds since the hit (0 without a mark).
-    hit_direction: Any
-    hit_ago: Any
-    # R x L x E: the standard deviation (units) of the error that `enemy_position` carries, 0 in an empty slot:
-    # `near + per_range * range + per_second_unseen * seconds since seen`, plus the cover's share. None unless
-    # `Level1Config.position_noise` is set, so the observation keeps its fields with the switch off.
-    enemy_uncertainty: Any = None
-    # R x L x E (x `enemyevents.KINDS`): what the learner noticed of each enemy slot, as events. `enemy_event_ago`
-    # is the seconds since the learner's hit on that enemy, the enemy's shot it saw, a reload it saw start and a
-    # death it saw (that order; 0 when `enemy_event_known` is false). `enemy_shot_count` is roughly how many rounds
-    # the latest seen burst had. Each is noticed with a chance (`mapgen.sim.enemyevents`); there is no body part, and
-    # no health or ammunition of the enemy, not even as an estimate.
-    enemy_event_ago: Any = None
-    enemy_event_known: Any = None
-    enemy_shot_count: Any = None
-    # With `Level1Config.heads` (else None): see `OwnState` (`explosives_held`, `magazine_capacity`, `area_offset`) and
-    # `Knowledge` (`skill_intent`, `skill_aim_slot`, host only).
-    explosives_held: Any = None
-    # The weapon cache of the stage: its middle relative to the bot (R x L x 3), its nav area (R, -1 without a cache),
-    # whether a throw from the bot's area reaches that area (R x L), and whether it stands (R). The HUD marks the
-    # objective and shows when it is lost. It does not show the health, so that is not here.
-    cache_position: Any = None
-    cache_area: Any = None
-    cache_reach: Any = None
-    cache_stands: Any = None
-    magazine_capacity: Any = None
-    area_offset: Any = None
-    # With `Level1Config.heads` and `contract` (else None): see `OwnState`.
-    gun_modes: Any = None
-    has_bipod: Any = None
-    own_bipod_down: Any = None
-    has_sights: Any = None
-    own_sights: Any = None
-    own_fire_mode: Any = None
-    own_lights: Any = None
-    own_charge: Any = None
-    own_charge_position: Any = None
-    own_plant: Any = None
-    own_plant_position: Any = None
-    charge_reach: Any = None
-    # With `Level1Config.heads` and fire on (else None): `charge_reach` for a molotov and for an AN-M14, which fly at
-    # their own speeds.
-    molotov_reach: Any = None
-    incendiary_reach: Any = None
-    can_prone: Any = None
-    # With `Level1Config.heads` and frags on (else None): `charge_reach` for a bundle (the Geballte Ladung), which flies
-    # less far than the other grenades.
-    bundle_reach: Any = None
-    skill_intent: Any = None
-    skill_aim_slot: Any = None
-    # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
-    # then the other. Only the critic's value head reads it.
-    team_truth: Any = None
-    # R, for the host only: the seconds until the training round is cut off. Only the critic's value head reads it: the
-    # goal is paid at that moment, and no player knows when it comes.
-    round_left: Any = None
-    # With `Level1Config.level0_state` (else None), R x L, each from `mapgen.sim.level1own.OwnLevel0` and all the
-    # bot's own: ground speed over `RUN_SPEED`; crouched, prone and whether the stance is changing; weapon lowered and
-    # the seconds until it is raised; reloading and the seconds left; the primitive's kind, state (none, under way,
-    # done) and the hold left; a throw under way; the pickup's status; the conflict flag (kept, changed, dropped) and
-    # the `level0order.ROW_WIDTH` one-hot of the rows that applied (R x L x ROW_WIDTH); the round is in play; the bot
-    # stands in a weapon-lower zone (never set: the simulator has none).
-    own_speed: Any = None
-    own_crouch: Any = None
-    own_prone: Any = None
-    stance_changing: Any = None
-    weapon_lowered: Any = None
-    raise_in: Any = None
-    reloading: Any = None
-    reload_left: Any = None
-    primitive_kind: Any = None
-    primitive_state: Any = None
-    hold_left: Any = None
-    throwing: Any = None
-    pickup_status: Any = None
-    conflict_flag: Any = None
-    conflict_rows: Any = None
-    round_in_play: Any = None
-    in_weapon_lower_zone: Any = None
-    # R x L: each learner's sprint stamina left (`mapgen.sim.stamina`); None with no stamina in play.
-    stamina: Any = None
-    # With `Level1Config.team_counts` (else None), R x L: how many players of the learner's team are alive now (the
-    # scoreboard, itself included) and how many of the enemy team were alive `CHANNELS.kill_feed_delay` ago (the
-    # kill feed: a kill shows late and nothing shows a live enemy count).
-    own_alive_count: Any = None
-    enemy_alive_count: Any = None
-    # With `Level1Config.team_counts` and `respawn_lives` (else None), R x L, the hints of the server's respawn
-    # plugin (`mapgen.sim.level1hints`). Then `enemy_alive_count` is the last "Total enemies alive" hint (alive plus
-    # the pool of lives), held between hints. `enemy_hint_age`: seconds since that hint. `enemy_deaths_since_hint`:
-    # enemy deaths the kill feed showed since the hint. `reinforce_hint`: the last "enemies reinforce in N" N, with
-    # `reinforce_hint_age` (seconds since, `NEVER_AGO` before the first) and `reinforce_arrived_ago` (seconds since
-    # "enemy reinforcements arrived", `NEVER_AGO` before the first).
-    enemy_hint_age: Any = None
-    enemy_deaths_since_hint: Any = None
-    reinforce_hint: Any = None
-    reinforce_hint_age: Any = None
-    reinforce_arrived_ago: Any = None
-    # With `Level1Config.live_grenades` (else None), R x L x `level1known.ROWS`: the explosives that lie somewhere
-    # that the learner remembers (`mapgen.sim.level1known`: thrown grenades, duds, charges and dropped grenades, all
-    # alike), and a launcher round in sight, nearest first (`grenade_known` marks a used row): the last seen position
-    # relative to the learner, the seconds since it first and last saw it, whether it sees it now and its kind (an
-    # `explosive_use.ALL_KINDS` index, -1 in an empty row). Nothing says whether it is live. And, R x L x
-    # `grenadeperception.SLOTS`, the landings it heard in the last `fireperception.RECENT_SECONDS`, newest first:
-    # seconds since, a noisy bearing
-    # (degrees, +x is 0, +y is 90) and a noisy distance, never the kind or the thrower. The bearing and the distance
-    # are from where the learner stood when the grenade landed. Empty rows hold 0.
-    grenade_known: Any = None
-    grenade_position: Any = None
-    grenade_first_ago: Any = None
-    grenade_seen_ago: Any = None
-    grenade_in_view: Any = None
-    grenade_kind: Any = None
-    # R x L x `level1known.ROWS` x `level1known.VALUES`: what a player knows of that kind; the network reads these.
-    grenade_values: Any = None
-    grenade_heard_ago: Any = None
-    grenade_heard_bearing: Any = None
-    grenade_heard_distance: Any = None
-    grenade_heard_known: Any = None
-    # With `Level1Config.live_grenades` (else None), R x L x L: teammate j shouted "grenade!" after seeing one,
-    # `CHANNELS.sighting_delay` ago. It says nothing of where, what kind or when it goes off.
-    ally_saw_grenade: Any = None
-    # With `Level1Config.live_grenades` (else None), R x L: how deaf a blast or a flash has left the learner now, from 0
-    # (it hears as always) to 1 (it hears nothing). Its ears ring, so it knows (`mapgen.sim.deafness`).
-    own_deaf: Any = None
-    # With `Level1Config.footsteps` (else None), R x L x `SLOTS`: the last step the learner heard of each of up to
-    # `SLOTS` other players in the last `fireperception.RECENT_SECONDS` times its habit `fire_memory`, newest first:
-    # seconds since, a noisy bearing (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood
-    # then. A row never says whose step it is, a teammate's or an enemy's. Empty rows hold 0. The other sounds of a
-    # player (`mapgen.sim.soundevents`) come the same way, and `step_heard_sound` (x `stepperception.SOUND_CLASSES`)
-    # tells which.
-    step_heard_known: Any = None
-    step_heard_ago: Any = None
-    step_heard_bearing: Any = None
-    step_heard_distance: Any = None
-    step_heard_sound: Any = None
-    # With `Level1Config.fire_rows` (else None), R x L x `FIRE_SLOTS`, nearest fire first, an empty slot all 0 and
-    # false. The fires the learner sees (its area sees the fire's area, no smoke cloud is on the line from its eye
-    # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
-    # seconds since this learner first saw or was told of it; and the ones it hears within the hearing range of the
-    # burning (`FireValues.sound_db`): a noisy bearing in degrees (map frame) and a noisy distance. Never the time the
-    # fire has left, which a player cannot see, and never who threw it. `own_flames` (R x L) is how many flames burn
-    # on the learner itself, which it feels (the burn of `mapgen.sim.fire`).
-    flame_seen_position: Any = None
-    flame_seen_ago: Any = None
-    flame_seen_known: Any = None
-    flame_heard_bearing: Any = None
-    flame_heard_distance: Any = None
-    flame_heard_known: Any = None
-    own_flames: Any = None
-    # With `Level1Config.fire_rows` (else None): R x L, how much of its air the learner has used with its eyes under
-    # water, 0 (out of it) to 1 (it drowns: `mapgen.sim.drowning`). It sees that it is under water and for how long.
-    own_air_used: Any = None
-    # With `Level1Config.fire_rows` (else None): R x L, how long the learner has been in the enemy's spawn area,
-    # as a share of the time until its weapon goes down, 0 (outside) to 1 (`mapgen.sim.jaxrestricted`). The game tells
-    # it.
-    own_restricted: Any = None
-    # R x L: no other player can hurt the learner now (`mapgen.sim.jaxprotection`). The screen does not show it, but a
-    # player knows the rule. Never true on a region: it has no real spawn zone.
-    own_protected: Any = None
-    # R x L, 0 to 100: how suppressed the learner is, which blurs its view; None when no hook plays suppression.
-    own_suppression: Any = None
-    # With `Level1Config.sees_guns` (else None): `gun_rows` is R x L x `level1guns.ROWS` x `level1guns.FIELDS`, one row
-    # for each gun that the learner carries, `gun_mask` is R x L x rows (true for a real row) and `gun_place` the place
-    # in the bot's gun list that each row shows, for the host (`mapgen.sim.level1heads.orders_from_choices`). The rows
-    # have no order that means anything. With `Level1Config.kit_stats` (else None): `enemy_gun` is R x L x E x
-    # `level1guns.ENEMY_FIELDS`, the gun last seen in the hand of each enemy slot (the order of `enemy_position`), all 0
-    # until the learner itself has seen that enemy.
-    gun_rows: Any = None
-    gun_mask: Any = None
-    gun_place: Any = None
-    enemy_gun: Any = None
-    # With `Level1Config.armour_classes` (else None): R x L x `ARMOUR_CLASSES`, each learner's own armour class as a
-    # one-hot, and R x L x E x `ARMOUR_CLASSES`, the class of each enemy slot once the learner itself has seen that
-    # enemy (all 0 for an enemy not seen: no class is known).
-    own_armour: Any = None
-    enemy_armour: Any = None
-    # With `Level1Config.contract` (else None), reserved at their final width (`mapgen.sim.level1contract`) and 0
-    # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity and next waypoint,
-    # seen or told after the share delay, with a known flag (0: no report yet) and the report's
-    # age in seconds. The resupply-zone and ally-goal flags are the last columns of `area_features`
-    # (`level1contract.AREA_COLUMNS`). R x L: seconds until the resupply is ready, the supply budget left and
-    # the kit-change-pending flag. R x L x width: the summary of the items the class allows.
-    ally_velocity: Any = None
-    ally_known: Any = None
-    ally_report_age: Any = None
-    ally_next_waypoint: Any = None
-    resupply_in: Any = None
-    supply_budget: Any = None
-    kit_change_pending: Any = None
-    allowed_items: Any = None
-    # With `Level1Config.contract` (else None), the bot's own order (`mapgen.sim.level1order`), positions relative to
-    # the bot in units. The goal row, R x L: the kind (x 4, one-hot over `level1order.GOALS`, all 0 with no goal), the
-    # centre of X (x 3), the urgency, the next 3 waypoints (x 3 x 3), the watch point (x 3, 0 with no watch), its
-    # flag and the seconds since the order arrived. The utility row: the kind (one-hot over
-    # `level1order.UTILITY_KINDS`), the centre of Y (x 3) and the order's age; all 0 with no utility order.
-    order_kind: Any = None
-    order_center: Any = None
-    order_urgency: Any = None
-    order_waypoints: Any = None
-    watch_point: Any = None
-    has_watch: Any = None
-    order_age: Any = None
-    utility_kind: Any = None
-    utility_center: Any = None
-    utility_age: Any = None
-    # With `Level1Config.contract` (else None), R x L x `level1items.SLOTS`, newest sighting first, then nearest: the
-    # dropped items the bot itself saw (`mapgen.sim.level1items`). A used-slot flag; where it last saw the item
-    # relative to the bot over `level1items.POSITION_SCALE` (x 3; for an item it saw fall, where the owner fell); the
-    # seconds since; whether it sees the item now; the kind (x 2: firearm, grenade); a firearm's class row
-    # (x `level1items.CLASS_WIDTH`) and believed fill; a grenade's kind (one-hot over `level1items.GRENADE_KINDS`) and
-    # count; and the `not found` mark of level 0's pickup. Empty slots are all 0. With `Features.drops` off, no drop is
-    # played, so every slot stays empty.
-    item_known: Any = None
-    item_position: Any = None
-    item_seen_ago: Any = None
-    item_in_sight: Any = None
-    item_kind: Any = None
-    item_class: Any = None
-    item_fill: Any = None
-    item_grenade_kind: Any = None
-    item_count: Any = None
-    item_not_found: Any = None
-    # With `Level1Config.player_slots` (else None): R x L x that many zeros. Only its width is read: how many rows of
-    # teammates and of enemies the network input has.
-    player_slots: Any = None
-
-
-# How long the kill feed is behind, in ticks.
-FEED_TICKS: Final = round(CHANNELS.kill_feed_delay / TICK)
-# The fields of the observation that `level1recall.recall` gives as they are.
-EVENT_FIELDS: Final = ("enemy_event_ago", "enemy_event_known", "enemy_shot_count")
-TEAMMATE_FIELDS: Final = (
-    *("ally_position", "ally_place_known", "ally_place_ago", "ally_place_error", "ally_sees_enemy"),
-)
-
-
-class OwnState(NamedTuple):
-    """The learners' own state (R x L, `knobs` L x len(KNOB_NAMES)); the fields mean what `Observation`'s do."""
-
-    alive: Any
-    area: Any
-    position: Any
-    goal_kind: Any
-    goal_area: Any
-    ammo: Any
-    magazines: Any
-    knobs: Any
-    health: Any
-    health_age: Any
-    # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
-    # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds), `area_offset` R x L x 3
-    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns).
-    explosives_held: Any = None
-    magazine_capacity: Any = None
-    area_offset: Any = None
-    # With `Level1Config.heads` and `contract` (else None), of the gun in hand: `gun_modes` R x L x
-    # len(`level1heads.ORDERED_FIRE_MODES`), whether an order can ask for that fire mode, `has_bipod` R x L, whether it
-    # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down;
-    # and `can_prone` R x L, whether an order to lie down is carried out.
-    # `has_sights` R x L, whether it has sights that an order can raise (none without `Level1Config.sights`), and
-    # `own_sights` R x L, how far they are up (0 to 1).
-    # `own_fire_mode` is `mapgen.sim.jaxguns.mode_seen` of the gun, what level 0 reads too.
-    gun_modes: Any = None
-    has_bipod: Any = None
-    own_bipod_down: Any = None
-    has_sights: Any = None
-    own_sights: Any = None
-    own_fire_mode: Any = None
-    own_lights: Any = None  # R x L x `weaponlights.OWN_FIELDS`: the bot's light, laser and goggles, and the light here
-    gun_rows: Any = None  # with `Level1Config.sees_guns`, else None
-    gun_mask: Any = None
-    gun_place: Any = None
-    # With `Level1Config.heads` and charges on (`ExplosiveFeatures.c4`, else None): `own_charge` R x L, the bot has a
-    # charge lying that it can still set off; `own_charge_position` R x L x 3, where it lies relative to the bot (0
-    # without one); `charge_reach` R x L x (rows + 1), whether a charge thrown from here reaches the area of
-    # each row and, last, the weapon cache of the stage.
-    own_charge: Any = None
-    own_charge_position: Any = None
-    # `own_plant` R x L: the bot can plant a charge where it stands; `own_plant_position` R x L x 3: on which surface,
-    # relative to the bot (0 without one).
-    own_plant: Any = None
-    own_plant_position: Any = None
-    charge_reach: Any = None
-    # With `Level1Config.heads` and fire on (else None): `charge_reach` for a molotov and for an AN-M14, which fly at
-    # their own speeds.
-    molotov_reach: Any = None
-    incendiary_reach: Any = None
-    can_prone: Any = None
-    # With `Level1Config.heads` and frags on (else None): `charge_reach` for a bundle (the Geballte Ladung), which flies
-    # less far than the other grenades.
-    bundle_reach: Any = None
-    own_armour: Any = None  # with `Level1Config.armour_classes`, else None
-    own_protected: Any = None
-    own_suppression: Any = None
-    # With `Level1Config.level0_state` (else None): the learners' own level-0 state, the fields of the same names in
-    # `Observation` (`mapgen.sim.level1own.OwnLevel0`).
-    own_speed: Any = None
-    own_crouch: Any = None
-    own_prone: Any = None
-    stance_changing: Any = None
-    weapon_lowered: Any = None
-    raise_in: Any = None
-    reloading: Any = None
-    reload_left: Any = None
-    primitive_kind: Any = None
-    primitive_state: Any = None
-    hold_left: Any = None
-    throwing: Any = None
-    pickup_status: Any = None
-    conflict_flag: Any = None
-    conflict_rows: Any = None
-    # With `Level1Config.fire_rows` (else None): R x L, how many flames burn on the learner itself, which it feels.
-    own_flames: Any = None
-    # With `Level1Config.fire_rows` (else None): R x L, how much of its air the learner has used with its eyes under
-    # water, 0 (out of it) to 1 (it drowns). It sees that it is under water and for how long.
-    own_air_used: Any = None
-    # With `Level1Config.fire_rows` (else None): R x L, how long the learner has been in the enemy's spawn area,
-    # as a share of the time until its weapon goes down, 0 (outside) to 1 (`mapgen.sim.jaxrestricted`). The game tells
-    # it.
-    own_restricted: Any = None
-    # With `Level1Config.live_grenades` (else None): R x L, how deaf the learner is now, which it notices.
-    own_deaf: Any = None
-    # With `Level1Config.contract` (else None): the reserved resupply and kit columns of `Observation`.
-    resupply_in: Any = None
-    supply_budget: Any = None
-    kit_change_pending: Any = None
-    allowed_items: Any = None
-    # With `Level1Config.contract` (else None): the goal and utility rows of `Observation`.
-    order_kind: Any = None
-    order_center: Any = None
-    order_urgency: Any = None
-    order_waypoints: Any = None
-    watch_point: Any = None
-    has_watch: Any = None
-    order_age: Any = None
-    utility_kind: Any = None
-    utility_center: Any = None
-    utility_age: Any = None
-
-
-class Perception(NamedTuple):
-    """What each learner senses now, through the sight, hearing and blast models."""
-
-    enemy_in_sight: Any
-    ally_in_sight: Any
-    heard_ago: Any
-    heard_bearing: Any
-    heard_distance: Any
-    heard_known: Any
-    seen_fire_ago: Any
-    seen_fire_position: Any
-    seen_fire_kind: Any
-    seen_fire_known: Any
-    hit_direction: Any
-    hit_ago: Any
-    # With `Level1Config.live_grenades` (else None): the `Observation.grenade_*` fields of the same names.
-    grenade_known: Any = None
-    grenade_position: Any = None
-    grenade_first_ago: Any = None
-    grenade_seen_ago: Any = None
-    grenade_in_view: Any = None
-    grenade_kind: Any = None
-    grenade_values: Any = None
-    grenade_heard_ago: Any = None
-    grenade_heard_bearing: Any = None
-    grenade_heard_distance: Any = None
-    grenade_heard_known: Any = None
-    # With `Level1Config.footsteps` (else None): the `Observation.step_heard_*` fields.
-    step_heard_known: Any = None
-    step_heard_ago: Any = None
-    step_heard_bearing: Any = None
-    step_heard_distance: Any = None
-    step_heard_sound: Any = None
-    flame_seen_position: Any = None
-    flame_seen_ago: Any = None
-    flame_seen_known: Any = None
-    flame_heard_bearing: Any = None
-    flame_heard_distance: Any = None
-    flame_heard_known: Any = None
-    item_in_sight: Any = None  # with `Level1Config.contract`, else None: `Observation.item_in_sight`
-
-
-class Memory(NamedTuple):
-    """What each learner remembers of earlier sightings: its own and those its teammates passed on."""
-
-    enemy_position: Any
-    enemy_seen_ago: Any
-    enemy_known: Any
-    enemy_uncertainty: Any
-    area_features: Any
-    enemy_event_ago: Any
-    enemy_event_known: Any
-    enemy_shot_count: Any
-    enemy_gun: Any = None  # with `Level1Config.kit_stats`, else None: the guns of the enemies it saw itself
-    enemy_armour: Any = None  # with `Level1Config.armour_classes`, else None: the classes of the enemies it saw
-    # With `Level1Config.contract` (else None): the item slots of `Observation` (all but `item_in_sight`).
-    item_known: Any = None
-    item_position: Any = None
-    item_seen_ago: Any = None
-    item_kind: Any = None
-    item_class: Any = None
-    item_fill: Any = None
-    item_grenade_kind: Any = None
-    item_count: Any = None
-    item_not_found: Any = None
-
-
-class CacheHealth:
-    """The hook that keeps the health of the first stage's weapon cache (R) in a stage without the checkpoint rules."""
-
-    def trace_key(self) -> tuple[()]:
-        # The tick reads its state and nothing else, so all rounds with a cache share the compiled play.
-        return ()
-
-    def setup(self, batch: JaxBatch) -> dict[str, Any]:
-        return {"left": np.full(batch.alive.shape[0], float(batch.play_values.cache_health), np.float32)}
-
-    def tick(
-        self, batch: JaxBatch, core: dict[str, Any], own: dict[str, Any], *, sight: Any, key: Any, tick: Any
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        left = jnp.maximum(own["left"] - core["cache_lost"][0], 0.0)
-        core = {**core, "cache_blast": jnp.where((own["left"] > 0.0) & (left <= 0.0), 0, -1).astype(jnp.int32)}
-        health = jnp.where(left > 0.0, left, jnp.inf).astype(jnp.float32)
-        core["cache_left"] = jnp.full(core["cache_lost"].shape, jnp.inf, jnp.float32).at[0].set(health)
-        return core, {"left": left}
-
-
-class TeamChannels(NamedTuple):
-    """What each learner hears from its team and reads from the HUD."""
-
-    objective_status: Any
-    capture_progress: Any
-    ally_position: Any
-    ally_place_known: Any
-    ally_place_ago: Any
-    ally_place_error: Any
-    ally_alive: Any
-    ally_sees_enemy: Any
-    own_alive_count: Any = None
-    enemy_alive_count: Any = None
-    enemy_hint_age: Any = None
-    enemy_deaths_since_hint: Any = None
-    reinforce_hint: Any = None
-    reinforce_hint_age: Any = None
-    reinforce_arrived_ago: Any = None
-    ally_saw_grenade: Any = None
-    # With `Level1Config.contract` (else None): the reserved ally columns of `Observation`.
-    ally_velocity: Any = None
-    ally_known: Any = None
-    ally_report_age: Any = None
-    ally_next_waypoint: Any = None
-    cache_stands: Any = None  # with `Level1Config.heads` (else None): see `Observation`
-
-
-class MapKnowledge(NamedTuple):
-    """What a player knows before the round, and the clock."""
-
-    time: Any
-    time_left: Any
-    settings: Any
-    ally_mask: Any
-    area_mask: Any
-    # With `Level1Config.level0_state` (else None): the round is in play, and the bot stands in a weapon-lower zone.
-    round_in_play: Any = None
-    in_weapon_lower_zone: Any = None
-    # With `Level1Config.heads` (else None): the weapon cache, see `Observation`.
-    cache_position: Any = None
-    cache_area: Any = None
-    cache_reach: Any = None
-
-
-class Knowledge(NamedTuple):
-    """Everything a team's learners know or remember. `observe` builds the observation from this alone, so no
-    world field reaches a policy without passing through one of these parts. `area_ids` is for the host only."""
-
-    own: OwnState
-    perception: Perception
-    memory: Memory
-    team: TeamChannels
-    map: MapKnowledge
-    area_ids: Any
-    # With `Level1Config.heads` (else None), for the host only: what the scripted skills last asked of each learner
-    # (`jaxmotor.IntentArrays`, R x L) and the enemy slot of its aim target (R x L, -1 for none). They are the
-    # target of behaviour cloning, never an input of a policy.
-    skill_intent: Any = None
-    skill_aim_slot: Any = None
-    team_truth: Any = None
-    round_left: Any = None
-
-
-def observe(knowledge: Knowledge) -> Observation:
-    """The observation of `knowledge`. It reads nothing else: the world never reaches it."""
-    own, seen, memory, team, known = (
-        knowledge.own,
-        knowledge.perception,
-        knowledge.memory,
-        knowledge.team,
-        knowledge.map,
-    )
-    return Observation(
-        time=known.time,
-        time_left=known.time_left,
-        objective_status=team.objective_status,
-        capture_progress=team.capture_progress,
-        alive=own.alive,
-        area=own.area,
-        position=own.position,
-        sees_enemy=jnp.asarray(seen.enemy_in_sight).any(axis=-1) & jnp.asarray(own.alive),
-        goal_kind=own.goal_kind,
-        goal_area=own.goal_area,
-        ammo=own.ammo,
-        magazines=own.magazines,
-        knobs=own.knobs,
-        settings=known.settings,
-        ally_position=team.ally_position,
-        ally_in_sight=seen.ally_in_sight,
-        ally_place_known=team.ally_place_known,
-        ally_place_ago=team.ally_place_ago,
-        ally_place_error=team.ally_place_error,
-        ally_alive=team.ally_alive,
-        ally_sees_enemy=team.ally_sees_enemy,
-        own_alive_count=team.own_alive_count,
-        enemy_alive_count=team.enemy_alive_count,
-        enemy_hint_age=team.enemy_hint_age,
-        enemy_deaths_since_hint=team.enemy_deaths_since_hint,
-        reinforce_hint=team.reinforce_hint,
-        reinforce_hint_age=team.reinforce_hint_age,
-        reinforce_arrived_ago=team.reinforce_arrived_ago,
-        flame_seen_position=seen.flame_seen_position,
-        flame_seen_ago=seen.flame_seen_ago,
-        flame_seen_known=seen.flame_seen_known,
-        flame_heard_bearing=seen.flame_heard_bearing,
-        flame_heard_distance=seen.flame_heard_distance,
-        flame_heard_known=seen.flame_heard_known,
-        own_flames=own.own_flames,
-        own_air_used=own.own_air_used,
-        own_restricted=own.own_restricted,
-        own_deaf=own.own_deaf,
-        ally_mask=known.ally_mask,
-        enemy_position=memory.enemy_position,
-        enemy_seen_ago=memory.enemy_seen_ago,
-        enemy_known=memory.enemy_known,
-        enemy_in_sight=seen.enemy_in_sight,
-        health=own.health,
-        health_age=own.health_age,
-        area_ids=knowledge.area_ids,
-        explosives_held=own.explosives_held,
-        magazine_capacity=own.magazine_capacity,
-        area_offset=own.area_offset,
-        gun_modes=own.gun_modes,
-        has_bipod=own.has_bipod,
-        own_bipod_down=own.own_bipod_down,
-        has_sights=own.has_sights,
-        own_sights=own.own_sights,
-        own_fire_mode=own.own_fire_mode,
-        own_lights=own.own_lights,
-        own_charge=own.own_charge,
-        own_charge_position=own.own_charge_position,
-        molotov_reach=own.molotov_reach,
-        incendiary_reach=own.incendiary_reach,
-        own_plant=own.own_plant,
-        own_plant_position=own.own_plant_position,
-        charge_reach=own.charge_reach,
-        can_prone=own.can_prone,
-        bundle_reach=own.bundle_reach,
-        skill_intent=knowledge.skill_intent,
-        skill_aim_slot=knowledge.skill_aim_slot,
-        team_truth=knowledge.team_truth,
-        round_left=knowledge.round_left,
-        **{n: getattr(own, n) for n in LEVEL0_OWN_FIELDS},
-        cache_position=known.cache_position,
-        cache_area=known.cache_area,
-        cache_reach=known.cache_reach,
-        cache_stands=team.cache_stands,
-        round_in_play=known.round_in_play,
-        in_weapon_lower_zone=known.in_weapon_lower_zone,
-        area_features=memory.area_features,
-        area_mask=known.area_mask,
-        heard_ago=seen.heard_ago,
-        heard_bearing=seen.heard_bearing,
-        heard_distance=seen.heard_distance,
-        heard_known=seen.heard_known,
-        seen_fire_ago=seen.seen_fire_ago,
-        seen_fire_position=seen.seen_fire_position,
-        seen_fire_kind=seen.seen_fire_kind,
-        seen_fire_known=seen.seen_fire_known,
-        hit_direction=seen.hit_direction,
-        hit_ago=seen.hit_ago,
-        enemy_uncertainty=memory.enemy_uncertainty,
-        enemy_event_ago=memory.enemy_event_ago,
-        enemy_event_known=memory.enemy_event_known,
-        enemy_shot_count=memory.enemy_shot_count,
-        ally_saw_grenade=team.ally_saw_grenade,
-        grenade_known=seen.grenade_known,
-        grenade_position=seen.grenade_position,
-        grenade_first_ago=seen.grenade_first_ago,
-        grenade_seen_ago=seen.grenade_seen_ago,
-        grenade_in_view=seen.grenade_in_view,
-        grenade_kind=seen.grenade_kind,
-        grenade_values=seen.grenade_values,
-        grenade_heard_ago=seen.grenade_heard_ago,
-        grenade_heard_bearing=seen.grenade_heard_bearing,
-        grenade_heard_distance=seen.grenade_heard_distance,
-        grenade_heard_known=seen.grenade_heard_known,
-        gun_rows=own.gun_rows,
-        gun_mask=own.gun_mask,
-        gun_place=own.gun_place,
-        enemy_gun=memory.enemy_gun,
-        step_heard_known=seen.step_heard_known,
-        step_heard_ago=seen.step_heard_ago,
-        step_heard_bearing=seen.step_heard_bearing,
-        step_heard_distance=seen.step_heard_distance,
-        step_heard_sound=seen.step_heard_sound,
-        own_armour=own.own_armour,
-        own_protected=own.own_protected,
-        own_suppression=own.own_suppression,
-        enemy_armour=memory.enemy_armour,
-        ally_velocity=team.ally_velocity,
-        ally_known=team.ally_known,
-        ally_report_age=team.ally_report_age,
-        ally_next_waypoint=team.ally_next_waypoint,
-        resupply_in=own.resupply_in,
-        supply_budget=own.supply_budget,
-        kit_change_pending=own.kit_change_pending,
-        allowed_items=own.allowed_items,
-        **{n: getattr(own, n) for n in ORDER_FIELDS},
-        item_in_sight=seen.item_in_sight,
-        **{n: getattr(memory, n) for n in ITEM_FIELDS if n != "item_in_sight"},
-    )
-
-
-class StepInfo(NamedTuple):
-    """What happened in one step. Per round (R): enemy lives taken, own lives lost and whether the round is over.
-    Per learner (R x L): the health it took from enemies, the health it lost, the health of teammates it took, and
-    whether it died. A kill counts a full health (`FULL_HEALTH`) while the cores have no health below it; a death
-    takes the health the bot had left (a bot hit for 60 and then killed has lost 100 in all)."""
-
-    kills: Any
-    deaths: Any
-    done: Any
-    dealt: Any = None
-    taken: Any = None
-    to_teammates: Any = None
-    died: Any = None
-    alive: Any = None  # R x L: whether each learner was alive when the step began
-    # What the reward side reads to tell which teammates fight together, all at the step's end:
-    positions: Any = None  # R x L x 3: where each learner is
-    sees_mate: Any = None  # R x L x L: learner i sees teammate j now
-    sees_enemy: Any = None  # R x L x E: learner i sees enemy e now
-
-
-class StepStart(NamedTuple):
-    """What one decision step of a `Level1Env` reads before its ticks and adds up over them (`Level1Env.start_step`):
-    who lived and their health (R x A), who died (R x A) and the start positions (R x A x 3, on the device)."""
-
-    alive: np.ndarray[Any, Any]
-    health: np.ndarray[Any, Any]
-    died: np.ndarray[Any, Any]
-    start: Any
-
-
-class TickStart(NamedTuple):
-    """What one tick's events are read against (`Level1Env.tick_start`): the state before it, the kill counts so
-    far (enemies, teammates) and the world's items (None when the env does not feed them)."""
-
-    before: tuple[Any, Any, Any, Any]
-    kills: Any
-    mates: Any
-    items: dict[str, Any] | None
-
-
-def scripted_commands(intents: IntentArrays) -> TeamOrders:
-    """The batch's command for the learners' intents when no level 0 plays them through the motor: the move, stance,
-    aim, fire, reload, throw and weapon-switch intents pass through."""
-    return command(intents, requests=True)
-
-
-class GoalState(NamedTuple):
-    """The goals the learner's bots stand on: the action, set by the host between decisions."""
-
-    kind: Any
-    area: Any
-    point: Any
-    waypoints: Any
-    urgency: Any = None
-    orders: Any = None
-
-
-class LearnerState(NamedTuple):
-    goals: GoalState
-    skills: SkillState
-    # The intents of the last decision, which `Level0Hook` reads as the order; None on the batch's own walk.
-    order: Any = None
-
-
-def _area_center(ids: Any, centers: Any, area: Any) -> Any:
-    i = jnp.clip(jnp.searchsorted(ids, area), 0, ids.shape[0] - 1)
-    return jnp.where((ids[i] == area)[..., None], centers[i], 0.0)
-
-
-def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
-    """`intents` with the aim, stance, speed, fire, primitive, reload, throw and weapon switch of the active heads in
-    place of the skills' (the skills never switch weapons)."""
-
-    def pick(order: Any, own: Any) -> Any:
-        use = o.active.reshape(o.active.shape + (1,) * (jnp.ndim(order) - o.active.ndim))
-        return jnp.where(use, order, own)
-
-    def pick_throw(order: Any, own: Any) -> Any:
-        return jnp.where(o.active | o.throw_only, order, own)
-
-    ordered = intents._replace(
-        crouch=pick(o.crouch, intents.crouch),
-        prone=intents.prone if o.prone is None else o.active & o.prone,
-        aim_at=pick(o.aim_agent, intents.aim_at),
-        fire=pick(o.fire, intents.fire),
-        has_aim_point=pick(o.has_aim_point, intents.has_aim_point),
-        aim_point=pick(o.aim_point, intents.aim_point),
-        speed=pick(o.speed, intents.speed),
-        primitive=pick(o.primitive, intents.primitive),
-        primitive_point=pick(o.aim_point, intents.primitive_point),
-        primitive_side=pick(o.primitive_side, intents.primitive_side),
-        primitive_hold=intents.primitive_hold
-        if o.primitive_hold is None
-        else pick(o.primitive_hold, PEEK_HOLD if intents.primitive_hold is None else intents.primitive_hold),
-        reload=pick(o.reload, intents.reload),
-        throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
-        throw_area=pick_throw(o.throw_area, intents.throw_area),
-        switch_to=None if o.switch_to is None else jnp.where(o.active, o.switch_to, -1),
-        bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
-        detonate=intents.detonate if o.detonate is None else (o.active | o.throw_only) & o.detonate,
-        plant=intents.plant if o.plant is None else (o.active | o.throw_only) & o.plant,
-        take_back=intents.take_back if o.take_back is None else o.active & o.take_back,
-        fire_mode=intents.fire_mode
-        if o.fire_mode is None
-        else pick(o.fire_mode, FIRE_WEAPON if intents.fire_mode is None else intents.fire_mode),
-    )
-    if o.sights is None:
-        return ordered
-    chosen = o.active & (o.sights != SIGHTS_BY_RULE)
-    return ordered._replace(sights=jnp.where(chosen, o.sights == 1, sights_wanted(ordered)))
-
-
-def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> IntentArrays:
-    """`intents` with a one-shot utility throw of level 1: each bot where `asked` throws an item of `kind` (an index
-    into `mapgen.sim.explosive_use.ALL_KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
-    skills. The throw is level 1's, so level 2's utility orders reach level 0 through here."""
-    held = no_orders(asked.shape[0])._replace(
-        throw_kind=kind.astype(jnp.int32),
-        throw_area=area.astype(jnp.int32),
-        throw_only=asked,
-        bipod=None,
-        detonate=None,
-        plant=None,
-        take_back=None,
-        fire_mode=None,
-        primitive_hold=None,
-        sights=None,
-    )
-    return _with_orders(intents, held)
-
-
-def left_to_level0(intents: IntentArrays) -> TeamOrders:
-    """The batch's command for bots whose `intents` a learned level 0 carries out (`Level0Hook`): the order waits in the
-    policy's state (its field `order`), and the hook makes the moves, stance, fire and requests from level 0's output,
-    so none of them come from here."""
-    held = intents._replace(
-        move_to=jnp.full_like(intents.move_to, -1),
-        reload=jnp.zeros_like(intents.reload),
-        switch_to=None if intents.switch_to is None else jnp.full_like(intents.switch_to, -1),
-        detonate=None if intents.detonate is None else jnp.zeros_like(intents.detonate),
-        plant=None if intents.plant is None else jnp.zeros_like(intents.plant),
-        take_back=None if intents.take_back is None else jnp.zeros_like(intents.take_back),
-        throw_kind=jnp.full_like(intents.throw_kind, -1),
-        throw_area=jnp.full_like(intents.throw_area, -1),
-    )
-    return command(held, requests=True)
-
-
-def gun_names(
-    weapons: Sequence[str], kits: KitTable | None, secondaries: Sequence[str | None] = ()
-) -> Sequence[str | DrawnGun]:
-    """The guns of the engagement's catalogue (`JaxEngagement`), as `Level0Hook` names them: those of the drawn `kits`,
-    or each agent's own of `weapons` with the grips of its class kit, and then the pistols behind them."""
-    if kits is not None:
-        return kits.names
-    grips = [DrawnGun(w, grips_of(w)) if grips_of(w) else w for w in weapons]
-    return [*grips, *(w for w in secondaries if w is not None)]
-
-
-def learned_hook(
-    plug: Level0Plug,
-    policies: JaxPolicies,
-    commanded: Sequence[int],
-    *,
-    gun_catalogue: Sequence[str | DrawnGun],
-    latency: float,
-    knobs: Sequence[Level0Knobs] = (),
-    rays: int = 0,
-    field: HullField | None = None,
-    slides: bool = False,
-    pickups: bool = False,
-    sights: bool = False,
-    jumps: bool = False,
-    launcher: bool = False,
-) -> Level0Hook:
-    """The hook that plays the bots of the `commanded` teams by the frozen level 0 of `plug` and every other bot by the
-    scripted one. `gun_catalogue` holds the guns of the engagement's catalogue (`gun_names`)."""
-    return Level0Hook(
-        policies,
-        tuple(commanded),
-        frozen_level0(under_order_rules(plug.level0), plug.params),
-        level0_carry(plug.carry, pickups=pickups, sights=sights),
-        scripted_teams=(LEARNER_TEAM, OPPONENT_TEAM),
-        latency=latency_steps(latency, TICK),
-        knobs=knobs,
-        rays=rays,
-        field=field,
-        switches=plug.switches,
-        slides=slides,
-        pickups=pickups,
-        sights=sights,
-        jumps=jumps,
-        jump_orders=plug.level0 is scripted_level0,
-        # Level 0 plays the launcher itself (`mapgen.sim.level0launcher`): the one round of the explosives.
-        launcher=row_of(LAUNCHER_DEFINITION) if launcher else None,
-        gun_catalogue=gun_catalogue,
-    )
-
-
-def _learners(
-    bound: tuple[Any, Any, Callable[[IntentArrays], TeamOrders] | None],
-    obs: TeamObservations,
-    state: LearnerState,
-    params: JaxSkillParams,
-    key: jax.Array,
-) -> tuple[TeamOrders, LearnerState]:
-    ids, centers, level0 = bound
-    g = state.goals
-    live = obs.alive & obs.active
-    count = (g.waypoints >= 0).sum(axis=1).astype(jnp.int32)
-    goals = no_goals(g.kind.shape[0], ROUTE_WIDTH)._replace(
-        kind=jnp.where(live, g.kind, NO_GOAL).astype(jnp.int32),
-        area=g.area,
-        point=g.point,
-        waypoints=g.waypoints,
-        count=count,
-        centers=_area_center(ids, centers, g.waypoints),
-    )
-    intents, skill = skills(obs, goals, state.skills, params, key)
-    if g.orders is not None:
-        intents = _with_orders(intents, g.orders)
-    if level0 is None:
-        return left_to_level0(intents), LearnerState(g, skill, intents)
-    return level0(intents), LearnerState(g, skill)
-
-
-def _opponents(
-    shoot: bool, obs: TeamObservations, state: SkillState, params: JaxSkillParams, key: jax.Array
-) -> tuple[TeamOrders, SkillState]:
-    players = obs.alive.shape[0]
-    if not shoot:
-        return command(idle_intents(players)), state
-    intents, state = skills(obs, no_goals(players, 1), state, params, key)
-    return scripted_command(intents, obs), state
-
-
-# The policy functions are shared objects, one for each kind, so envs on other regions name the same trace and can
-# be stepped together (`mapgen.sim.level1games`); each env's area tables are bound to them as loop inputs.
-_OPPONENT_POLICIES: Final = {shoot: functools.partial(_opponents, shoot) for shoot in (False, True)}
-
-
-@functools.cache
-def _learner_policy(
-    level0: Callable[[IntentArrays], TeamOrders] | None,
-) -> Callable[[tuple[Any, Any], TeamObservations, LearnerState, JaxSkillParams, jax.Array], tuple[TeamOrders, Any]]:
-    """`_learners` with `level0` fixed, taking the area ids and centers as its bound tables."""
-
-    def policy(
-        bound: tuple[Any, Any], obs: TeamObservations, state: LearnerState, params: JaxSkillParams, key: jax.Array
-    ) -> tuple[TeamOrders, LearnerState]:
-        ids, centers = bound
-        return _learners((ids, centers, level0), obs, state, params, key)
-
-    return policy
-
-
-def _check_secondary_damage(seconds: Sequence[str | None] | None) -> None:
-    """Refuse a second gun whose weapon has no damage curve or no penetration power in the theater values: with
-    combat, every round hits by hit group and goes through bodies, so a gun without both rows cannot fire."""
-    values = theater_values.load()
-    missing = sorted(
-        {
-            w
-            for w in seconds or ()
-            if w is not None and not (bullet_damage.ammo_curve(values, w, "tug") and bullet_pierce.has_power(values, w))
-        }
-    )
-    if missing:
-        raise Level1EnvError(
-            f"the second gun needs the theater damage and penetration rows of {', '.join(missing)},"
-            " and the theater values lack them"
-        )
-
-
-def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) -> None:
-    """Refuse a configuration a plugged level 0 cannot run with."""
-    if not config.combat:
-        # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
-        raise Level1EnvError("a level 0 needs combat on")
-    if hull_field is None:
-        # The motor moves the learners against the region's collision mesh.
-        raise Level1EnvError("a level 0 needs the region's hull_field")
-
-
-@jax.jit
-def _round_spares(guns: Any, held: dict[str, Any]) -> Any:
-    """R x A: `spare_loads` of the gun each agent of each round holds (`held`: its row of `guns` and its magazines)."""
-    return jax.vmap(lambda g: spare_loads(agent_tables(guns, g["kit"]), g))(held)
-
-
-@dataclass(frozen=True)
-class OuterRounds:
-    """The rounds of a level above (`mapgen.sim.level2env`) that a `Level1Env` plays in place of its own region
-    rounds: who plays, with what, by which rules. The bots of the `commanded` teams take level-1 goals, and every other
-    team plays its policy of `others` under the scripted level 0. Level 1 keeps its own reading of the world and its
-    own orders, so a bot reads and does under a level above what it learned to."""
-
-    sim_map: SimMap
-    agents: tuple[AgentSpec, ...]
-    commanded: tuple[int, ...]
-    others: Mapping[int, JaxTeam]
-    weapons: tuple[str, ...]
-    vests: tuple[str, ...]
-    settings: GameSettings
-    rules: JaxCheckpointRules
-    # The hooks that come after the rules.
-    hooks: tuple[Any, ...]
-    time_limit: float
-    # R x A: the armour class each agent wears; None for no armour.
-    armour_class: np.ndarray[Any, Any] | None = None
-    # The drawn kits of every life, in place of `weapons`, `vests` and `armour_class`; None for the fixed guns.
-    kits: KitTable | None = None
-    recent_fire: bool = False
-    resupplied: tuple[bool, ...] | None = None  # which agents get a new kit in their spawn zone; None: all
-    sights: bool = False
-    jumping: bool = False  # `Level1Config.jumping`; the links of `sim_map` are open or closed already
-    # How the first bots aim and turn; every other bot has the default. None: as the episode says.
-    motor_knobs: tuple[Level0Knobs, ...] | None = None
-    # Which agents are the server's own bots; None: nobody. Their rounds follow the punch of the last ones, they hold no
-    # pulled grenade back, and they run from one.
-    server_bots: tuple[bool, ...] | None = None
-    low_light: Darkness | None = None
-    low_light_strength: float | None = None  # None: each round draws its own (`Level1Episode.low_light`)
-
-
-# What level 1 reads of the batch after each tick, by the state that holds it (`Level1Env.tick_reads`). A name that is
-# missing here costs a transfer of its own each tick, nothing else.
-CORE_READS: Final = (
-    *("alive", "area_index", "beam_light", "blast_from", "blast_hit_tick", "breaking_taken", "can_plant", "crouched"),
-    *("dust", "explosive_count", "flame_until", "health", "kit_row", "light_shows", "lives", "low_light_strength"),
-    *("mode_seen", "night_vision_gear", "night_vision_order", "pair_sight", "plant_point", "positions", "prone"),
-    *("protected", "reached", "reloading", "respawns", "resupplied", "round_over", "siderail_kind", "siderail_on"),
-    "restricted",
-    *("sight_key", "sights", "smoke_center", "smoke_until", "stage", "suppression", "under_water", "view"),
-    *("fire_area", "fire_center", "fire_kind", "fire_row", "fire_start", "blind_peak", "blind_from", "blind_ticks"),
-    *("eye_offset", "eye_z", *deafness.KEYS),
-)
-GUN_READS: Final = (
-    *("gun_estimate", "gun_hand", "gun_kind", "gun_kit", "gun_list_estimate", "gun_list_kit", "gun_mags"),
-    *("gun_reload", "gun_shots", "health_age"),
-)
-GRENADE_READS: Final = (
-    *("blast_tick", "charge_area", "charge_at", "charge_item", "charge_state", "command_agent", "command_kind"),
-    "command_state",
-    *("command_target", "command_tick", "drop_area", "drop_at", "drop_tick", "land_air", "land_late"),
-    *("land_point", "land_release", "launch_armed", "launch_origin", "launch_point", "local"),
-)
-TEAM_READS: Final = (
-    *("heard_distance", "heard_time", "heard_yaw"),
-    *("seen_fire_kind", "seen_fire_position", "seen_fire_time"),
-)
-
-
-def _peek_or(state: Mapping[str, Any], name: str, default: Any = None) -> Any:
-    """Entry `name` of `state` for reading only; `default` when it has none."""
-    return peek(state, name) if name in state else default
-
-
-class _BoundJit:
-    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
-
-    __slots__ = ("_fn", "_prefix")
-
-    def __init__(self, fn: Any, *prefix: Any) -> None:
-        self._fn = fn
-        self._prefix = prefix
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn(*self._prefix, *args, **kwargs)
-
-    def lower(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.lower(*self._prefix, *args, **kwargs)
-
-    def trace(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.trace(*self._prefix, *args, **kwargs)
-
-
-@functools.partial(jax.jit, static_argnums=(0,))
-def _jit_mate_sight(batch: JaxBatch, state: Any, tick: Any) -> Any:
-    return jax.vmap(batch.teammate_sight, in_axes=(0, None))(state, tick)
-
-
 @on_sim_device
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
+
+    _report_rules: dict[int, level1reports.Rules]
 
     def __init__(  # noqa: PLR0912, PLR0915
         self,
@@ -2372,698 +854,159 @@ class Level1Env:
         )
 
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
-        """What the players of `team` know now: the one place that reads the world for their observation."""
-        batch, state = self.batch, self.batch.state
-        players = self._players if team == LEARNER_TEAM else np.flatnonzero(batch.team == OPPONENT_TEAM)
-        own = batch.hook_state[0]
-        rounds = self.config.rounds
-        opponents = batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
-        ammo = np.zeros((rounds, len(players)), np.float32)
-        magazines = np.zeros((rounds, len(players)), np.float32)
-        if self.config.combat:
-            gun = batch.hook_state[batch.hooks.index(self._engagement)]
-            ammo = peek(gun, "gun_estimate")[:, players].astype(np.float32)
-            magazines = self.spare_loads(team)
-        alive = peek(state, "alive")[:, players]
-        position = peek(state, "positions")[:, players]
-        count = len(players)
-        ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
-        remembered = self._remembered(team)
-        orders, ahead = None, None
-        if self.config.contract:
-            inside = self._cache_row[peek(state, "area_index")[:, players]]
-            orders = self._held_now(team)
-            ahead = level1held.waypoints_ahead(self._area_tables_of_map, orders, position, inside)
-        rows = self._area_rows(players, alive, remembered, orders, ahead)
-        heads = self._heads_reading(team, players, rows, position) if self.config.heads else {}
-        mapped: dict[str, Any] = {}
-        if self.config.heads:
-            # The fire mask reads the round in play, so it is there with the heads on.
-            in_play = ~peek(batch.state, "round_over")[:, None] & np.ones(position.shape[:2], bool)
-            mapped = {"round_in_play": to_device(in_play)}
-        if self.config.level0_state and team in self._tracks:
-            level0 = self._own_level0(team)
-            heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
-            mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
-        reserved = {n: to_device(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
-        if self.config.contract:
-            reserved.update(self._ally_report_reading(team))
-            reserved.update(self._ally_plan_reading(team, position, remembered))
-        body = self._body_reading(team)
-        fire = self._fire_reading(team) if self.config.fire_rows else {}
-        items = dict(self._item_reading(team, position)) if self.config.contract else {}
-        item_sight = {"item_in_sight": items.pop("item_in_sight")} if items else {}
-        own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
-        if own_flames:
-            under = as_held(batch.state, "under_water")
-            own_flames["own_air_used"] = level1senses.air_used(under, self._recall_seats[team].players)
-            share = as_held(batch.state, "restricted") if "restricted" in batch.state else jnp.zeros_like(under)
-            own_flames["own_restricted"] = share[:, self._recall_seats[team].players]
-        return Knowledge(
-            own=OwnState(
-                alive=to_device(alive),
-                area=to_device(batch.area_ids[:, players].astype(np.int32)),
-                position=to_device(position),
-                goal_kind=to_device(peek(own, f"state.{team}.0")),
-                goal_area=to_device(peek(own, f"state.{team}.1")),
-                ammo=to_device(ammo),
-                magazines=to_device(magazines),
-                knobs=to_device(self.episode.knob_matrix(len(self.batch.team))[players]),
-                health=body["health"],
-                health_age=body["health_age"],
-                **heads,
-                **self._own_guns(players),
-                **self._own_armour(players),
-                own_protected=jnp.asarray(
-                    _peek_or(batch.state, "protected", np.zeros_like(peek(batch.state, "alive")))[:, players]
-                ),
-                own_suppression=(
-                    jnp.asarray(peek(batch.state, "suppression")[:, players]) if "suppression" in batch.state else None
-                ),
-                **own_flames,
-                **({"own_deaf": body["own_deaf"]} if self.config.live_grenades else {}),
-                **{n: reserved[n] for n in OWN_RESERVED if n in reserved} | self._resupply_reading(players),
-                **(
-                    level1held.order_rows(self._area_tables_of_map, orders, position, ahead, int(batch.tick))
-                    if orders is not None
-                    else {}
-                ),
-            ),
-            perception=Perception(
-                enemy_in_sight=remembered["enemy_in_sight"],
-                ally_in_sight=remembered["ally_in_sight"],
-                **self._heard_fire(team),
-                **self._seen_fire(team, position),
-                hit_direction=body["hit_direction"],
-                hit_ago=body["hit_ago"],
-                **(self._grenade_reading(players) if self.config.live_grenades else {}),
-                **(self._heard_steps(team, players) if self.config.footsteps else {}),
-                **fire,
-                **item_sight,
-            ),
-            memory=Memory(
-                enemy_position=remembered["enemy_position"],
-                enemy_seen_ago=remembered["enemy_seen_ago"],
-                enemy_known=remembered["enemy_known"],
-                enemy_uncertainty=remembered.get("enemy_uncertainty"),
-                area_features=rows["area_features"],
-                **{n: remembered[n] for n in EVENT_FIELDS},
-                enemy_gun=remembered.get("enemy_gun"),
-                enemy_armour=remembered.get("enemy_armour"),
-                **items,
-            ),
-            team=TeamChannels(
-                objective_status=jnp.zeros(rounds, jnp.int32),
-                capture_progress=jnp.zeros(rounds, jnp.float32),
-                ally_alive=to_device(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
-                **{n: remembered[n] for n in TEAMMATE_FIELDS},
-                **(self._count_reading(team, alive, remembered["fed_alive"]) if self.config.team_counts else {}),
-                **({"ally_saw_grenade": remembered["ally_saw_grenade"]} if self.config.live_grenades else {}),
-                **{n: reserved[n] for n in TEAM_RESERVED if n in reserved},
-                **({"cache_stands": jnp.asarray(self.cache_stands())} if self.config.heads else {}),
-            ),
-            map=MapKnowledge(
-                time=jnp.full(rounds, self.time, jnp.float32),
-                time_left=jnp.asarray(np.maximum(self.clock - self.time, 0.0), jnp.float32),
-                settings=to_device(self.settings_vector()),
-                ally_mask=to_device(ally),
-                area_mask=rows["area_mask"],
-                **mapped,
-                **(self._cache_reading(players, position) if self.config.heads else {}),
-            ),
-            area_ids=rows["area_ids"],
-            team_truth=self._team_truth(players, opponents) if self.config.team_critic else None,
-            round_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
-            **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
-        )
+        return _level1env_senses.env_knowledge(self, team)
 
     def _heads_reading(
         self, team: int, players: np.ndarray[Any, Any], rows: dict[str, Any], position: np.ndarray[Any, Any]
     ) -> dict[str, Any]:
-        """What the masks of the heads need of `players`, whose area rows are `rows` (see `OwnState`)."""
-        heads: dict[str, Any] = {
-            "explosives_held": to_device(self._held_input(team)),
-            "magazine_capacity": to_device(self.magazine_capacity(team)),
-            "area_offset": self._area_offset(players, rows, position),
-        }
-        if self.config.contract:
-            heads.update(self.gun_choices(team))
-        if self.explosives.c4:
-            heads.update(self.charge_choices(team, np.asarray(rows["area_ids"])))
-        if self.explosives.fire:
-            heads["molotov_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), FIRE)
-            heads["incendiary_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), INCENDIARY)
-        if self.explosives.frag:
-            heads["bundle_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), BUNDLE)
-        return heads
+        return _level1env_senses.env__heads_reading(self, team, players, rows, position)
 
     def _stage_cache(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """The weapon cache of the stage each round plays: its middle (R x 3) and its nav area (R, -1 without a
-        cache)."""
-        rounds = self.config.rounds
-        if self._outer is None:
-            found, stage = [self._cache], np.zeros(rounds, np.int64)
-        else:
-            objectives = [stage.objective for stage in self.sim_map.stages]
-            # After the last stage there is none.
-            found = [o if o is not None and o.kind == "cache" else None for o in objectives] + [None]
-            stage = np.clip(peek(self.batch.state, "stage"), 0, len(objectives))
-        middles = np.asarray([(0.0, 0.0, 0.0) if c is None else c.position for c in found], np.float32)
-        middles[:, 2] += CACHE_MIDDLE
-        areas = np.asarray([-1 if c is None else c.nav_areas[0] for c in found], np.int32)
-        return middles[stage], areas[stage]
+        return _level1env_senses.env__stage_cache(self)
 
     def cache_stands(self) -> np.ndarray[Any, Any]:
-        """R: the stage has a weapon cache and it is not destroyed."""
-        stands = self._stage_cache()[1] >= 0
-        if self._cache_health is None:
-            return stands
-        left = np.asarray(self.batch.hook_state[self.batch.hooks.index(self._cache_health)]["left"])
-        return stands & (left > 0.0)
+        return _level1env_senses.env_cache_stands(self)
 
     def _cache_reading(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """Where the cache is for each of `players`, and whether a throw from its area reaches it. The HUD marks the
-        objective for every player from the start of the stage."""
-        middle, area = self._stage_cache()
-        has = area[:, None] >= 0
-        inside = peek(self.batch.state, "area_index")[:, players]
-        throws, reaches = self._throws_reach(), np.zeros(inside.shape, bool)
-        if throws is not None and has.any():
-            target = np.asarray([self._area_row.get(int(a), 0) for a in area])[:, None, None]
-            reaches = has & np.asarray(level1areas.throw_reaches(throws, inside[..., None], target))[..., 0]
-        return {
-            "cache_position": to_device(np.where(has[..., None], middle[:, None] - position, 0.0).astype(np.float32)),
-            "cache_area": jnp.asarray(area, jnp.int32),
-            "cache_reach": to_device(reaches),
-        }
+        return _level1env_senses.env__cache_reading(self, players, position)
 
     def _team_truth(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> TeamTruth:
-        """The true alive, health and position of `players` followed by the `opponents`."""
-        state = self.batch.state
-        order = np.concatenate([players, np.flatnonzero(opponents)])
-        alive = peek(state, "alive")[:, order]
-        health = np.where(alive, np.clip(peek(state, "health")[:, order], 0.0, 100.0), 0.0)
-        return TeamTruth(
-            to_device(alive),
-            to_device(health.astype(np.float32)),
-            to_device(peek(state, "positions")[:, order].astype(np.float32)),
-        )
+        return _level1env_senses.env__team_truth(self, players, opponents)
 
     def _setup_reports(self, limit: float) -> None:
-        """The state of each team's `kit` reports (`level1reports`), and the rules its sends follow, for a play of at
-        most `limit` seconds."""
-        config, teams = self.config, np.asarray(self.batch.team)
-        calls = math.ceil(limit / (self._ticks * TICK)) + 8
-        counted = "explosive_count" in self.batch.state
-        kinds = as_held(self.batch.state, "explosive_count").shape[-1] if counted else len(EXPLOSIVE_KINDS)
-        worn = None if self.kits is not None else self.worn_armour()
-        armour = np.full(len(self._weapons), ARMOUR_CLASSES.index("none")) if worn is None else np.asarray(worn)
-        guns = np.asarray([_class_index(w) for w in self._weapons], np.int32)
-        self._report_rules: dict[int, level1reports.Rules] = {}
-        for side, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)):
-            players = np.flatnonzero(teams == team)
-            self.remembers.update(
-                level1reports.setup(
-                    config.rounds,
-                    team,
-                    players.size,
-                    seed=self.seed,
-                    side=side,
-                    drop=config.report_drop,
-                    calls=calls,
-                    kinds=kinds,
-                )
-            )
-            self._report_rules[team] = level1reports.Rules(
-                players=jnp.asarray(players, jnp.int32),
-                guns=jnp.asarray(guns[players]),
-                gun_classes=None if self.kits is None else jnp.asarray(self._gun_classes, jnp.int32),
-                armour=jnp.asarray(armour[..., players], jnp.int32),
-                kit_armour=None if self.kits is None else jnp.asarray(self._kit_armour),
-            )
+        _level1env_senses.env__setup_reports(self, limit)
 
     def _send_kit_reports(self) -> None:
-        """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit.
-        Only a round with a weapon cache has a resupply; elsewhere a kit changes by a spawn or a throw."""
-        state = self.batch.state
-        names = ("respawns", "resupplied", "explosive_count", "kit_row", "night_vision_gear")
-        core = {name: as_held(state, name) for name in names if name in state}
-        gun: dict[str, Any] = {}
-        if self.kits is not None:
-            own = self._gun_state()
-            gun = {name: as_held(own, name) for name in ("gun_list_kit", "gun_kit") if name in own}
-        for team, rules in self._report_rules.items():
-            self.remembers = level1reports.send(
-                self.remembers, team=team, rules=rules, tick=int(self.batch.tick), core=core, gun=gun
-            )
+        _level1env_senses.env__send_kit_reports(self)
 
     def _held_now(self, team: int) -> level1held.HeldRows:
-        """The orders `team`'s bots hold."""
-        if f"held.{team}.kind" in self.remembers:  # a level above gives them (`level2held`)
-            return level2held.held_in(self.remembers, team)
-        log = self._order_log.get(team)
-        if log:
-            return log[-1][1]
-        nobody = [[None] * len(self._team_players(team))] * self.config.rounds
-        return level1held.held_rows(nobody, self._cache_rows_of)
+        return _level1env_senses.env__held_now(self, team)
 
     def _told_orders(self, team: int) -> level1held.HeldRows | None:
-        """The orders `team`'s bots hold as their teammates know them: the newest order given at least `SHARE_DELAY`
-        ago; None before the first such order."""
-        if f"told.{team}.kind" in self.remembers:
-            return level2held.told_in(self.remembers, team)
-        log = self._order_log.get(team, [])
-        told = [k for k, (given, _) in enumerate(log) if given + SHARE_DELAY <= self.time + 1e-6]
-        if not told:
-            return None
-        del log[: told[-1]]  # nobody asks for an older one again
-        return log[0][1]
+        return _level1env_senses.env__told_orders(self, team)
 
     def _ally_goals(self, team: int, players: np.ndarray[Any, Any]) -> Any:
-        """R x L: the goal area of each bot's order as its teammates know it (a row of the area cache), -1 for none."""
-        told = self._told_orders(team)
-        if told is None:
-            return np.full((self.config.rounds, len(players)), NEVER, np.int32)
-        return jnp.where(told.kind != NEVER, told.area, NEVER)
+        return _level1env_senses.env__ally_goals(self, team, players)
 
     def _ally_plan_reading(
         self, team: int, position: np.ndarray[Any, Any], remembered: Mapping[str, Any]
     ) -> dict[str, Any]:
-        """The ally velocity and next waypoint columns of `team`'s players (R x L x L rows). The velocity comes with
-        the teammate's last known place (`mapgen.sim.level1mates`): 0 before the first, and off the tactical map, which
-        shows no motion. The waypoint is the next area centre of the teammate's route ahead of its last called-out
-        place, relative to the reading bot, once the order has reached the team; the goal area when the route has run
-        out."""
-        told = self._told_orders(team)
-        if level1memory.arriving_call(int(self.batch.tick)) < 0 or told is None:
-            rounds, count = position.shape[:2]
-            waypoint = to_device(np.zeros((rounds, count, count, 3), np.float32))
-        else:
-            waypoint = level1held.ally_waypoints(self._area_tables_of_map, told, remembered["called_places"], position)
-        return {"ally_velocity": remembered["ally_velocity"], "ally_next_waypoint": waypoint}
+        return _level1env_senses.env__ally_plan_reading(self, team, position, remembered)
 
     def _ally_report_reading(self, team: int) -> dict[str, Any]:
-        """The ally known flag and report age of `team`'s players (R x L x L rows): whether a teammate's `kit`
-        report reached the team `SHARE_DELAY` after it was sent, and its age. The kit itself is not an input of
-        level 1. A bot's own row stays unknown."""
-        return level1reports.reading(self.remembers, team=team, tick=int(self.batch.tick))
+        return _level1env_senses.env__ally_report_reading(self, team)
 
     def _record(self, sees_mate: np.ndarray[Any, Any] | None = None) -> None:
-        """Keep what the world looked like now, so a team channel can report it later. Old snapshots are dropped
-        once no channel can ask for them. `sees_mate` (R x P x P) is the teammate sight of this tick; None (before the
-        first step) sees nobody."""
-        state, tick = self.batch.state, int(self.batch.tick)
-        self._note_marks()
-        grenade = self._hear() if self.config.live_grenades else None
-        if self.config.contract:
-            self._send_kit_reports()
-        self._remember(tick, sees_mate, grenade)
-        self._before = jnp.array(as_held(state, "respawns"))
-        if self._hints:
-            self._take_hints(tick)
+        _level1env_senses.env__record(self, sees_mate)
 
     def _remember(self, tick: int, sees_mate: Any, sees_grenade: Any) -> None:
-        """Put this tick into the memory of the team (`level1memory.record`)."""
-        state = self.batch.state
-        rounds, agents = self.death_counts.shape
-        call = level1memory.arriving_call(tick)
-        guns = as_held(self._gun_state(), "gun_kit") if self.config.combat else self._guns_in_hand()
-        self.remembers = level1recall.record(
-            self.config.team_skills,
-            self.config.position_noise,
-            self._record_seats,
-            (self.config.armour_misread, self.config.weapon_misread),
-            memory=self.remembers,
-            world=level1memory.World(
-                alive=as_held(state, "alive"),
-                positions=as_held(state, "positions"),
-                respawns=as_held(state, "respawns"),
-                deaths=self.death_counts,
-                sees=None,
-                sees_mate=np.zeros((rounds, agents, agents), bool) if sees_mate is None else sees_mate,
-                held=guns,
-                sees_grenade=np.zeros((rounds, agents), bool) if sees_grenade is None else sees_grenade,
-                habits=None,
-            ),
-            last_tick=self._last_seen(),
-            draws=level1memory.host_draws(self.seed, tick, rounds, agents),
-            at=(tick, call, level1memory.call_tick(call)),
-        )
+        _level1env_senses.env__remember(self, tick, sees_mate, sees_grenade)
 
     def _last_seen(self) -> Any:
-        """R x A x A: the tick at which each agent last saw each other one."""
-        return as_held(self.batch.hook_state[self.batch.hooks.index(self._memory)], "last_tick")
+        return _level1env_senses.env__last_seen(self)
 
     @functools.cached_property
     def _record_seats(self) -> tuple[Any, Any, Any]:
-        team = np.asarray(self.batch.team)
-        on_map = map_shows(team, self.config.team_skills)
-        return jnp.asarray(team), jnp.asarray(on_map), jnp.asarray(self._habits, jnp.float32)
+        return _level1env_senses.env__record_seats(self)
 
     def _feed_deaths(self, tick: int) -> Any:
-        """R: the enemy deaths the kill feed shows at `tick`: those up to `kill_feed_delay` before."""
-        return level1recall.fed_deaths(self.remembers, tick - FEED_TICKS, self._enemy_mask)
+        return _level1env_senses.env__feed_deaths(self, tick)
 
     @functools.cached_property
     def _enemy_mask(self) -> Any:
-        return jnp.asarray(np.asarray(self.batch.team) != LEARNER_TEAM)
+        return _level1env_senses.env__enemy_mask(self)
 
     def _take_hints(self, tick: int) -> None:
-        """Keep what the plugin shows of the live values at this tick (`level1hints`)."""
-        rules = self.rules
-        assert rules is not None
-        own = self.batch.hook_state[self.batch.hooks.index(rules)]
-        core_alive = as_held(self.batch.state, "alive")
-        low_line = rules._lives_limits[1]
-        alive, pool, countdown, running = level1hints.lives(
-            core_alive,
-            rules._attacks,
-            as_held(own, "pool"),
-            as_held(own, "countdown"),
-            low_line,
-        )
-        self.remembers = level1hints.take(
-            self.remembers,
-            tick=tick,
-            receives=core_alive[:, self._player_rows],
-            alive=alive,
-            pool=pool,
-            countdown=countdown,
-            running=running,
-            feed_deaths=self._feed_deaths(tick),
-        )
+        _level1env_senses.env__take_hints(self, tick)
 
     @functools.cached_property
     def _player_rows(self) -> Any:
-        return jnp.asarray(self._players)
+        return _level1env_senses.env__player_rows(self)
 
     def _throws_hook(self) -> bool:
-        """Whether the stage has the explosives hook, whose sight table, smoke and flash the item sight test uses."""
-        return any(isinstance(hook, JaxExplosives) for hook in self.batch.hooks)
+        return _level1env_senses.env__throws_hook(self)
 
     def _grenade_hook(self) -> tuple[JaxExplosives, Any]:
-        for hook, own in zip(self.batch.hooks, self.batch.hook_state, strict=True):
-            if isinstance(hook, JaxExplosives):
-                return hook, own
-        raise Level1EnvError("live grenades need a stage with explosives on")
+        return _level1env_senses.env__grenade_hook(self)
 
     def _own_explosives(self) -> dict[str, Any]:
-        """The entries of the explosives' state that the hearing reads, left on the device."""
-        _, own = self._grenade_hook()
-        return {k: as_held(own, k) for k in level1hearing.OWN_KEYS if k in own}
+        return _level1env_senses.env__own_explosives(self)
 
     def _core_heard(self) -> dict[str, Any]:
-        state = self.batch.state
-        return {k: as_held(state, k) for k in level1hearing.CORE_KEYS if k in state}
+        return _level1env_senses.env__core_heard(self)
 
     @functools.cached_property
     def _hearing_rules(self) -> level1hearing.Rules:
-        hook = self._grenade_hook()[0]
-        launcher = hook.features.launcher
-
-        def reach(level_db: float) -> float:
-            return float(hearing_range(np.float32(level_db)))
-
-        impact_seen: tuple[int, ...] = ()
-        dud_seen: tuple[int, ...] = ()
-        shots: tuple[float, ...] = ()
-        ends: tuple[float, ...] = ()
-        if launcher:
-            assert hook.round is not None
-            fired = (hook.round, *kit_rounds())
-            impact_seen = tuple(round(r.impact_seen_seconds / TICK) for r in fired)
-            dud_seen = tuple(round(r.dud_seen_seconds / TICK) for r in fired)
-            table = load_table()
-            levels = [grenades.LAUNCHER_DB[hook.launcher_entity]]
-            levels += [float(table[name]["sound"]["shot_db"]["value"]) for name in KIT_LAUNCHERS]
-            shots = tuple(reach(level) for level in levels)
-            impacts = [float(table[name]["sound"]["impact_db"]["value"]) for name in KIT_LAUNCHERS]
-            ends = tuple(reach(level) for level in (grenades.IMPACT_DB, *impacts))
-        return level1hearing.Rules(
-            looks=self._look_rules,
-            landing=reach(grenades.LANDING_DB),
-            launcher=shots if launcher else None,
-            impact=reach(grenades.IMPACT_DB),
-            round_ends=ends,
-            dud=reach(grenades.DUD_DB),
-            impact_seen=impact_seen,
-            dud_seen=dud_seen,
-            charges=hook.features.c4,
-            voice=reach(VOICE_DB) if self.config.voice_lines else None,
-            death=death_range(),
-            broken=None if self.batch.breaking is None else break_range(),
-            charge_slot=hook.charge_slot if hook.features.c4 else -1,
-            first_round=len(thrown.thrown_names()),
-        )
+        return _level1env_senses.env__hearing_rules(self)
 
     def _hearing_tables(self) -> level1hearing.Tables:
-        # The sight grid is the batch's as it stands now.
-        return self._hearing_map._replace(grid=self.batch._sight_grid, boards=self.batch._breaking)
+        return _level1env_senses.env__hearing_tables(self)
 
     @functools.cached_property
     def _hearing_map(self) -> level1hearing.Tables:
-        hook, table = self._grenade_hook()[0], self.batch.breaking
-        agents = self.death_counts.shape[1]
-        flight = None
-        if hook.features.launcher:
-            rects, heights, _, _, grid = hook._flight
-            flight = (rects, heights, grid)
-        windows = None
-        if table is not None:
-            windows = (table.centre[0], table.window[0] & table.glass[0], table.health[0])
-        names = thrown.thrown_names()
-        # The values of an item do not depend on the kind asked with it (`JaxExplosives.item_values`).
-        items = hook.item_values(np.zeros(len(names), np.int32), np.arange(len(names)))
-        item_kinds = tuple(str(thrown.kind_of(name)) for name in names)
-        stays = np.rint(RECENT_SECONDS * np.broadcast_to(self._habit("fire_memory"), (agents,)) / TICK)
-        return level1hearing.Tables(
-            hook._sight,
-            None,
-            None,
-            flight,
-            jnp.asarray(self._area_light),
-            windows,
-            jnp.asarray(np.broadcast_to(self._habit("place_error"), (agents,)), jnp.float32),
-            jnp.asarray(stays, jnp.int32),
-            jnp.asarray(
-                level1known.explosive_values(hook.kinds, hook.fuse, hook.radius, hook.damage, items, item_kinds)
-            ),
-        )
+        return _level1env_senses.env__hearing_map(self)
 
     def _hear(self) -> Any:
-        """One tick of live grenades (`level1hearing.listen`): the shouts, the sounds of this tick and the remembered
-        explosives. Returns which agent sees one now (R x A, on the device)."""
-        self.remembers, sees = level1hearing.listen(
-            self._hearing_rules,
-            self._hearing_tables(),
-            self.remembers,
-            core=self._core_heard(),
-            own=self._own_explosives(),
-            who=self._onlookers(),
-            deaths=self.death_counts,
-            tick=int(self.batch.tick),
-            items=self._world_items() if self._feeds_items else None,
-        )
-        return sees
+        return _level1env_senses.env__hear(self)
 
     def charges_used(self, team: int) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """R x players of `team`: whose charge is out of its kit (laid, on its way or used up), and whose went off."""
-        players = self._team_players(team)
-        held = np.asarray(peek(self.batch.state, "explosive_count"))[:, players, C4]
-        went = np.asarray(peek(self._grenade_hook()[1], "charge_blast_tick"))[:, players] >= 0
-        return (held < dict(CHARGE_KIT)["c4"]) | went, went
+        return _level1env_senses.env_charges_used(self, team)
 
     def _onlookers(self) -> level1sight.Onlookers:
-        """Every agent as it looks now, from what the states hold."""
-        state, own = self.batch.state, self.batch.hook_state[0]
-        return level1sight.Onlookers(
-            {k: as_held(state, k) for k in level1sight.STATE_KEYS if k in state},
-            self.batch.eyes_held(),
-            as_held(own, "perceived.view_yaw") if "perceived.view_yaw" in own else None,
-            self._miss_dark,
-        )
+        return _level1env_senses.env__onlookers(self)
 
     @functools.cached_property
     def _miss_dark(self) -> np.ndarray[Any, Any] | None:
-        """A: the chance that each agent misses a thing in full darkness; None where darkness is not played."""
-        dark = self.batch.low_light
-        return None if dark is None else np.minimum(dark.miss_dark * self._habit("poor_light"), 1.0).astype(np.float32)
+        return _level1env_senses.env__miss_dark(self)
 
     @functools.cached_property
     def _look_rules(self) -> level1sight.Looks:
-        noise, radius = self.config.position_noise, self.batch.smoke_radius
-        return level1sight.Looks(
-            None if radius is None else float(radius),
-            int(self.batch.smoke_life_ticks),
-            (noise.concealment if noise is not None else None) or DEFAULT_COVER,
-            self.batch.low_light,
-        )
+        return _level1env_senses.env__look_rules(self)
 
     @functools.cached_property
     def _area_light(self) -> np.ndarray[Any, Any]:
-        return np.array([a.light for a in self.batch.sim_map.areas], np.float32)
+        return _level1env_senses.env__area_light(self)
 
     def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds heard."""
-        return level1hearing.reading(
-            self._hearing_rules,
-            self._hearing_tables(),
-            players,
-            memory=self.remembers,
-            core=self._core_heard(),
-            own=self._own_explosives(),
-            who=self._onlookers(),
-            tick=int(self.batch.tick),
-        )
+        return _level1env_senses.env__grenade_reading(self, players)
 
     def _count_reading(self, team: int, alive: np.ndarray[Any, Any], fed_alive: Any) -> dict[str, Any]:
-        """The alive counts of the two teams: the own team live (the scoreboard), the enemy team as the kill feed
-        showed it `kill_feed_delay` ago. With the lives switch the learners' enemy reading is the plugin's hint
-        instead. The plugin shows its hints only to the Security humans, so the other seat keeps the kill-feed count
-        and gets the hint fields of a hint that never came (`NEVER_AGO`, 0, 0)."""
-        shape = alive.shape
-        own = np.broadcast_to(alive.sum(axis=-1, keepdims=True), shape)
-        enemy = jnp.broadcast_to(fed_alive[:, None], shape)
-        reading = {"own_alive_count": own, "enemy_alive_count": enemy}
-        if self._shows_hints:
-            tick = int(self.batch.tick)
-            if team == LEARNER_TEAM and self._hints:
-                hints = level1hints.reading(self.remembers, tick=tick, feed_deaths=self._feed_deaths(tick))
-                reading = {"own_alive_count": own, **hints}
-            else:
-                reading.update(level1hints.silent(shape))
-        return {k: jnp.asarray(v, jnp.float32) for k, v in reading.items()}
+        return _level1env_senses.env__count_reading(self, team, alive, fed_alive)
 
     def _fire_reading(self, team: int) -> dict[str, Any]:
-        """The fires that the players of `team` see, are told of and hear (`level1senses.fires`), on the device."""
-        rounds, count = self.config.rounds, len(self._team_players(team))
-        if self._explosives is None or not self._explosives.fire_values:
-            return level1senses.no_fires(rounds, count, FIRE_SLOTS)
-        reading, self.remembers = level1senses.fires(
-            self._sense_rules,
-            team,
-            self._sense_tables,
-            (self._recall_seats[team].players, self._recall_seats[team].habits),
-            memory=self.remembers,
-            core=self._core_sensed(),
-            who=self._onlookers(),
-            tick=int(self.batch.tick),
-        )
-        return reading
+        return _level1env_senses.env__fire_reading(self, team)
 
     def _core_sensed(self) -> dict[str, Any]:
-        state = self.batch.state
-        return {k: as_held(state, k) for k in level1senses.CORE_KEYS if k in state}
+        return _level1env_senses.env__core_sensed(self)
 
     def _view_yaw(self) -> Any:
-        """R x A: where each agent looks, radians; 0 where no hook keeps the views."""
-        own = self.batch.hook_state[0]
-        if "perceived.view_yaw" in own:
-            return as_held(own, "perceived.view_yaw")
-        return np.zeros(self.death_counts.shape, np.float32)
+        return _level1env_senses.env__view_yaw(self)
 
     @functools.cached_property
     def _sense_rules(self) -> level1senses.Rules:
-        fires = {} if self._explosives is None else self._explosives.fire_values
-        noise = self.config.health_noise
-        return level1senses.Rules(
-            looks=self._look_rules,
-            flash=None if noise is None else float(noise.flash),
-            mark_seconds=MARK_SECONDS,
-            quarter=HIT_QUARTER,
-            ranges=self._fire_ranges() if fires else (),
-            share_ticks=SHARE_DELAY / TICK,
-            slots=FIRE_SLOTS,
-        )
+        return _level1env_senses.env__sense_rules(self)
 
     def _fire_ranges(self) -> tuple[float, ...]:
-        """How far the fire of each row of the explosives' value tables is heard: as its kind, and the fire of a
-        launcher round by the sound of its end."""
-        hook = self._explosives
-        assert hook is not None
-        table, first = load_table(), len(thrown.thrown_names())
-        acts = [*hook.kinds, "", *hook._item_acts]
-        levels = [hook.fire_values[k].sound_db if k in FIRE_KINDS else 0.0 for k in acts]
-        for n, name in enumerate(KIT_LAUNCHERS):
-            if hook._item_acts[first + n] in FIRE_KINDS:
-                levels[len(hook.kinds) + 1 + first + n] = float(table[name]["sound"]["impact_db"]["value"])
-        return tuple(float(hearing_range(level)) if level > 0.0 else 0.0 for level in levels)
+        return _level1env_senses.env__fire_ranges(self)
 
     @functools.cached_property
     def _sense_tables(self) -> level1senses.Tables:
-        hook, batch = self._grenade_hook()[0], self.batch
-        g = batch.geometry
-        return level1senses.Tables(
-            (hook._fire_ticks, hook._fire_spread, hook._fire_start_radius, hook._fire_radius),
-            batch._sight_grid,
-            batch._breaking,
-            hook._sight,
-            jax.tree.map(
-                jnp.asarray, (np.asarray(g.rects, np.float32), np.asarray(g.heights, np.float32), area_grid(g.rects))
-            ),
-        )
+        return _level1env_senses.env__sense_tables(self)
 
     def _note_marks(self) -> None:
-        """Fix the direction of each new hit mark (`level1senses.note_marks`)."""
-        self.remembers = level1senses.note_marks(
-            self._sense_rules, self.remembers, self._core_sensed(), self._view_yaw()
-        )
+        _level1env_senses.env__note_marks(self)
 
     def _body_reading(self, team: int) -> dict[str, Any]:
-        """What each player of `team` feels: its health, the last hit and its deafness (`level1senses.body`)."""
-        age = None
-        if self.config.health_noise is not None:
-            age = as_held(self.batch.hook_state[self.batch.hooks.index(self._engagement)], "health_age")
-        felt, self.remembers = level1senses.body(
-            self._sense_rules,
-            self._recall_seats[team].players,
-            self.remembers,
-            self._core_sensed(),
-            yaw=self._view_yaw(),
-            hit_age=age,
-            tick=int(self.batch.tick),
-        )
-        return felt
+        return _level1env_senses.env__body_reading(self, team)
 
     def _heard_fire(self, team: int) -> dict[str, Any]:
-        """The heard-fire slots of `team`'s players, from the buffers of the fire perception hook."""
-        own = self.batch.hook_state[0]
-        time = np.asarray(peek(own, f"perceived.heard_time.{team}"), np.float32)
-        known = ~np.isnan(time)
-
-        def zero(values: Any) -> Any:
-            return to_device(np.where(known, values, 0.0).astype(np.float32))
-
-        return {
-            "heard_ago": zero(float(self.batch.time) - time),
-            "heard_bearing": zero(peek(own, f"perceived.heard_yaw.{team}")),
-            "heard_distance": zero(peek(own, f"perceived.heard_distance.{team}")),
-            "heard_known": to_device(known),
-        }
+        return _level1env_senses.env__heard_fire(self, team)
 
     def _heard_steps(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The heard-step rows of `team`'s players, from the buffers of the fire perception hook."""
-        own = self.batch.hook_state[0]
-        buffers = StepBuffers(*(peek(own, f"steps.{name}.{team}") for name in StepBuffers._fields))
-        side = np.asarray(self.batch.team)
-        mates = side[players][:, None] == side[None, :]
-        memory = self._habit("fire_memory")[players]
-        rows = stepperception.rows(buffers, now=float(self.batch.time), mates=mates, memory=memory)
-        return {f"step_heard_{name}": to_device(value) for name, value in rows._asdict().items()}
+        return _level1env_senses.env__heard_steps(self, team, players)
 
     def _seen_fire(self, team: int, position: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The seen-impact slots of `team`'s players, from the buffers of the fire perception hook."""
-        own = self.batch.hook_state[0]
-        time = np.asarray(peek(own, f"perceived.seen_fire_time.{team}"), np.float32)
-        kind = peek(own, f"perceived.seen_fire_kind.{team}")
-        known = ~np.isnan(time)
-        place = np.asarray(peek(own, f"perceived.seen_fire_position.{team}"), np.float32) - position[:, :, None, :]
-        return {
-            "seen_fire_ago": to_device(np.where(known, float(self.batch.time) - time, 0.0).astype(np.float32)),
-            "seen_fire_position": to_device(np.where(known[..., None], place, 0.0).astype(np.float32)),
-            "seen_fire_kind": to_device(kind[..., None] == np.arange(len(SEEN_KINDS))),
-            "seen_fire_known": to_device(known),
-        }
+        return _level1env_senses.env__seen_fire(self, team, position)
 
     def _area_rows(
         self,
@@ -3073,944 +1016,229 @@ class Level1Env:
         orders: level1held.HeldRows | None,
         ahead: Any,
     ) -> dict[str, Any]:
-        """The area set of each of `players` (`level1areas`). Enemies count where each learner last saw them, teammates
-        where it last knew them to be, its own area included. `orders` are what the bots hold (None: no contract) and
-        `ahead` the waypoints of their routes;
-        the throw and under-fire columns stay empty until their inputs exist."""
-        rows, rounds = self.config.area_rows, self.config.rounds
-        count = len(players)
-        if self._areas is None or rows == 0:
-            width = len(FEATURES) + (len(AREA_COLUMNS) if self.config.contract else 0)
-            return {
-                "area_ids": to_device(np.full((rounds, count, rows), -1, np.int32)),
-                "area_features": to_device(np.zeros((rounds, count, rows, width), np.float32)),
-                "area_mask": to_device(np.zeros((rounds, count, rows), np.bool_)),
-            }
-        standing = peek(self.batch.state, "positions")[:, players]
-        inside = peek(self.batch.state, "area_index")[:, players]
-        area = self._cache_row[inside]
-        team = self._team_of(players)
-        goal = self._cache_rows_of(peek(self.batch.hook_state[0], f"state.{team}.1"))
-        if orders is None:
-            ordered = jnp.full((rounds, count, WAYPOINTS + 1), NEVER, jnp.int32)
-        else:
-            goals = jnp.where(orders.kind != NEVER, orders.area, NEVER)
-            ordered = jnp.concatenate([goals[..., None], ahead], axis=-1)
-        plans = self._ally_goals(team, players) if self.config.contract else np.full((rounds, count), NEVER, np.int32)
-        zone = np.zeros((rounds, len(self._areas.ids)), bool)
-        if self.config.contract:
-            for r, ids in enumerate(self._resupply_zones(team)):
-                own = self._cache_rows_of(np.asarray(ids, np.int64))
-                zone[r, own[own >= 0]] = True
-        ids, features, mask = level1areas.area_views(
-            self._area_tables_of_map,
-            level1areas.Known(
-                reads=alive & (area >= 0),
-                area=area,
-                goal=np.where(goal >= 0, goal, area),
-                ordered=ordered,
-                has_order=ordered[..., 0] >= 0,
-                position=standing,
-                enemy=remembered["enemy_position"],
-                enemy_known=remembered["enemy_known"],
-                # The areas of the places each bot knows of its living teammates (the scoreboard shows who lives).
-                mate_area=jnp.asarray(self._cache_row)[self.batch.areas_under(remembered["mate_place"])],
-                mate_known=remembered["ally_place_known"] & alive[:, None, :],
-                mate_goal=plans,
-                zone=zone,
-            ),
-            self._cache_number,
-            self._throws_reach(),
-            rows=rows,
-            contract=self.config.contract,
-        )
-        return {"area_ids": ids, "area_features": features, "area_mask": mask}
+        return _level1env_senses.env__area_rows(self, players, alive, remembered, orders, ahead)
 
     def _cache_rows_of(self, ids: np.ndarray[Any, Any]) -> np.ndarray[Any, np.dtype[np.int32]]:
-        """The rows of the area cache with the area `ids`, -1 for an id that is no area of the map."""
-        assert self._areas is not None
-        order = np.asarray(self._areas.ids)
-        at = np.minimum(np.searchsorted(order, ids), len(order) - 1)
-        return np.asarray(np.where(order[at] == ids, at, NEVER), np.int32)
+        return _level1env_senses.env__cache_rows_of(self, ids)
 
     def _throws_reach(self) -> tuple[Any, ...] | None:
-        """What `level1areas.throw_reaches` reads: which areas a standing throw reaches (None without throws). A throw
-        through a window that is far from its target counts once the window is gone."""
-        if self._throw_tables is None:
-            return None
-        hook, table, pairs = self._grenade_hook()[0], self.batch._breaking, None
-        if hook.window_throws is not None and table is not None:
-            here, there, panes = hook.window_throws
-            gone = peek(self.batch.state, "breaking_taken") >= np.asarray(table.health[0])
-            clear = (gone[:, None, : panes.shape[1]] | ~panes[None]).all(axis=-1)
-            pairs = (here, there, clear)
-        return hook._throw[0], hook._throw_target, pairs
+        return _level1env_senses.env__throws_reach(self)
 
     def _resupply_zones(self, team: int) -> list[tuple[int, ...]]:
-        """The areas where a bot of `team` gets a new kit in each round; none in a round without a resupply."""
-        rounds = self.config.rounds
-        if self._resupply is None:
-            return [()] * rounds
-        zones = [
-            next((z.nav_areas for z in (s.attacker_spawn, s.defender_spawn) if z and z.team == team), ())
-            for s in self.sim_map.stages
-        ]
-        if self._outer is None:
-            return [zones[0]] * rounds
-        # Each stage of a level above has spawn zones of its own.
-        return [zones[min(int(stage), len(zones) - 1)] for stage in peek(self.batch.state, "stage")]
+        return _level1env_senses.env__resupply_zones(self, team)
 
     def _resupply_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The seconds until each of `players` can get a new kit again; nothing in a round without a resupply."""
-        if self._resupply is None or not self.config.contract:
-            return {}
-        due = np.asarray(self.batch.hook_state[self.batch.hooks.index(self._resupply)]["next_tick"])[:, players]
-        return {"resupply_in": to_device((np.maximum(due - self.batch.tick, 0) * TICK).astype(np.float32))}
+        return _level1env_senses.env__resupply_reading(self, players)
 
     def _team_of(self, players: np.ndarray[Any, Any]) -> int:
-        return int(self.batch.team[players[0]])
+        return _level1env_senses.env__team_of(self, players)
 
     @functools.cached_property
     def _recall_rules(self) -> level1recall.Rules:
-        return level1recall.Rules(
-            noise=self.config.position_noise,
-            dark=self.batch.low_light,
-            smoke_radius=None if self.batch.smoke_radius is None else float(self.batch.smoke_radius),
-            smoke_life=int(self.batch.smoke_life_ticks),
-            mark_noise=self.config.team_skills.mark_noise,
-            grenades=self.config.live_grenades,
-        )
+        return _level1env_senses.env__recall_rules(self)
 
     @functools.cached_property
     def _recall_tables(self) -> level1recall.Tables:
-        batch, reads = self.batch, self._gun_stats is not None and self.config.kit_stats
-        lit = level1recall.lit_agents(self.config.position_noise, len(batch.team))
-        guns = jnp.asarray(self._gun_stats, jnp.float32) if reads else None
-        wrong = jax.tree.map(jnp.asarray, wrong_guns(self._gun_weapons)) if reads else None
-        return level1recall.Tables(batch.area_tables(), jnp.asarray(self._area_light), jnp.asarray(lit), guns, wrong)
+        return _level1env_senses.env__recall_tables(self)
 
     @functools.cached_property
     def _recall_seats(self) -> dict[int, level1recall.Seats]:
-        """Who recalls in each team, on the device."""
-        team = np.asarray(self.batch.team)
-        return {
-            t: jax.tree.map(
-                jnp.asarray,
-                level1recall.Seats(np.flatnonzero(team == t), np.flatnonzero(team == o), team == o, self._habits),
-            )
-            for t, o in ((LEARNER_TEAM, OPPONENT_TEAM), (OPPONENT_TEAM, LEARNER_TEAM))
-        }
+        return _level1env_senses.env__recall_seats(self)
 
     def _core_held(self) -> dict[str, Any]:
-        state = self.batch.state
-        return {k: as_held(state, k) for k in level1recall.CORE_KEYS if k in state}
+        return _level1env_senses.env__core_held(self)
 
     def _remembered(self, team: int) -> dict[str, Any]:
-        """What the players of `team` recall of the enemies and of each other (`level1recall.recall`), on the
-        device."""
-        sight = self.batch.hook_state[self.batch.hooks.index(self._memory)]
-        seats, now = self._recall_seats[team], int(self.batch.tick)
-        shape = (self.config.rounds, len(seats.players), len(seats.enemies), 3)
-        return level1recall.recall(
-            self._recall_rules,
-            team,
-            self._recall_tables,
-            seats,
-            level1recall.Moment(now, level1memory.call_tick(level1memory.arriving_call(now)), now - FEED_TICKS),
-            memory=self.remembers,
-            core=self._core_held(),
-            sight={k: as_held(sight, k) for k in ("last_tick", "last_position")},
-            errors=_slow_errors(self.seed, now, team, shape),
-            worn=self.worn_armour() if self.config.armour_classes else None,
-        )
+        return _level1env_senses.env__remembered(self, team)
 
     def _habit(self, name: str) -> np.ndarray[Any, Any]:
-        """A: the habit `name` (`mapgen.sim.habits`) of each agent, the same in every round."""
-        return np.asarray(self._habits[:, habits.HABITS.index(name)])
+        return _level1env_senses.env__habit(self, name)
 
     def _gun_state(self) -> Mapping[str, Any]:
-        """The guns of every agent in the engagement's state."""
-        state: Mapping[str, Any] = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return state
+        return _level1env_senses.env__gun_state(self)
 
     def _guns_in_hand(self) -> np.ndarray[Any, Any]:
-        """R x A: the row of the gun catalogue that each agent holds, from its kit, a switch or a pickup."""
-        if self.config.combat:
-            return peek(self._gun_state(), "gun_kit")
-        shape = peek(self.batch.state, "alive").shape
-        return np.broadcast_to(np.arange(shape[1]), shape)
+        return _level1env_senses.env__guns_in_hand(self)
 
     def worn_armour(self) -> np.ndarray[Any, Any] | None:
-        """R x A: the armour class each agent wears in its life now; None when no armour is played."""
-        if self.kits is None:
-            return self.armour_class
-        return np.asarray(self._kit_armour[peek(self.batch.state, "kit_row")])
+        return _level1env_senses.env_worn_armour(self)
 
     def _own_guns(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The gun rows of each of `players` (`mapgen.sim.level1guns`); nothing without `Level1Config.sees_guns`."""
-        if self._gun_stats is None:
-            return {}
-        place = level1guns.places(self._gun_order, peek(self.batch.state, "respawns"))
-        rows, mask = level1guns.gun_rows(self._gun_state(), self._engagement._guns, self._gun_stats, place)
-        return {
-            "gun_rows": to_device(rows[:, players]),
-            "gun_mask": to_device(mask[:, players]),
-            "gun_place": to_device(place[:, players]),
-        }
+        return _level1env_senses.env__own_guns(self, players)
 
     def _own_armour(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """R x L x `ARMOUR_CLASSES`: the one-hot class each of `players` wears; nothing without `armour_classes`."""
-        worn = self.worn_armour()
-        if worn is None or not self.config.armour_classes:
-            return {}
-        return {"own_armour": to_device(np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[worn[:, players]])}
+        return _level1env_senses.env__own_armour(self, players)
 
     def _before_tick(self) -> tuple[Any, Any, Any, Any]:
-        """The state a tick's events are read against: who lived, their health, who saw whom and the respawns."""
-        state = self.batch.state
-        sight = self.batch.hook_state[self.batch.hooks.index(self._memory)]
-        return (
-            peek(state, "alive").copy(),
-            peek(state, "health").copy(),
-            peek(sight, "last_tick") == int(self.batch.tick),
-            peek(state, "respawns").copy(),
-        )
+        return _level1env_orders.env__before_tick(self)
 
     @functools.cached_property
     def _watchers(self) -> dict[int, level1recall.Watchers]:
-        """The players of each team as watchers of the other's events, on the device."""
-        notice = jnp.asarray(self._habit("notice"), jnp.float32)
-        return {
-            team: level1recall.Watchers(seats.players, seats.enemies, notice[seats.players])
-            for team, seats in self._recall_seats.items()
-        }
+        return _level1env_orders.env__watchers(self)
 
     def _notice(self, before: tuple[Any, Any, Any, Any]) -> Any:
-        """Feed one tick's shots, reloads, hits and deaths to the event trackers (`mapgen.sim.enemyevents`).
-
-        Returns R x P: who died in the tick, also when a respawn in the same tick put them back on their feet."""
-        alive_before, health_before, sight_before, respawns_before = before
-        state = self.batch.state
-        alive, health = peek(state, "alive"), peek(state, "health")
-        shots = np.zeros(alive.shape, np.int32)
-        reached = None
-        reloading = np.zeros(alive.shape, bool)
-        if self.config.combat:
-            gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-            shots, reloading = peek(gun, "gun_shots"), peek(gun, "gun_kind") != 0
-            reached = as_held(state, "reached")
-        hurt = alive_before & (health < health_before)
-        died = alive_before & (~alive | (peek(state, "respawns") > respawns_before))
-        tick = int(self.batch.tick)
-        sight = self.batch.hook_state[self.batch.hooks.index(self._memory)]
-        shape = alive.shape
-        everyone = np.ones((*shape, shape[1]), bool)
-        self.remembers = level1recall.take_in(
-            self._recall_rules,
-            tuple(self._watchers),
-            tuple(self._watchers.values()),
-            self.remembers,
-            self._core_held(),
-            tick=tick,
-            saw=sight_before,
-            last_tick=as_held(sight, "last_tick"),
-            draws=tuple(
-                tracker_draws(self.seed, team, tick, (shape[0], len(w.observers), len(w.targets)))
-                for team, w in self._watchers.items()
-            ),
-            happened={
-                "shots": shots,
-                "reloading": reloading,
-                "hurt": hurt | died,
-                "died": died,
-                "reached": everyone if reached is None else reached,
-            },
-        )
-        return died
+        return _level1env_orders.env__notice(self, before)
 
     def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:
-        """Give the learners these goals (R x L arrays) from the next tick (`team` the opponents' team: theirs)."""
-        if team != LEARNER_TEAM and self.config.opponents != "goals":
-            raise Level1EnvError("only opponents of the 'goals' kind take goals")
-        own = self.batch.hook_state[0]
-        if (action.urgency is not None) != self.config.urgency:
-            raise Level1EnvError("action.urgency is set exactly when Level1Config.urgency is on")
-        if (action.orders is not None) != self.config.heads:
-            raise Level1EnvError("action.orders is set exactly when Level1Config.heads is on")
-        pickup = None
-        if action.orders is not None:
-            pickup = action.orders.pickup_slot, action.orders.has_pickup, action.orders.pickup_point
-            if pickup[0] is not None and not self.config.contract:
-                raise Level1EnvError("a pickup order needs the contract switch")
-            self._switch_lights(action.orders, team)
-            orders = action.orders._replace(
-                pickup_slot=None, has_pickup=None, pickup_point=None, siderail=None, night_vision=None, suicide=None
-            )
-            action = action._replace(orders=self._resolve_slots(orders, team))
-            self._orders[team] = action.orders
-        leaves = jax.tree_util.tree_flatten_with_path(action)[0]
-        for k, (path, value) in enumerate(leaves):
-            name = ".".join(str(getattr(part, "name", part)) for part in path)
-            leaf = own[f"state.{team}.{k}"]
-            new = np.asarray(value)
-            if new.shape != leaf.shape:
-                raise Level1EnvError(f"action.{name} must have shape {leaf.shape}, not {new.shape}")
-            if name == "urgency":
-                if np.isnan(new).any():
-                    raise Level1EnvError("action.urgency must not hold NaN")
-                new = np.clip(new, 0.0, 1.0)
-            own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
-        if self.config.contract:
-            self.remembers = level1items.decide(self.remembers, team=team)
-        if pickup is not None and pickup[0] is not None:
-            self._hold_pickups(team, *pickup)
+        _level1env_orders.env_set_action(self, action, team)
 
     def _switch_lights(self, orders: HeadOrders, team: int) -> None:
-        """Switch each bot's flashlight or laser and its night vision as ordered, from the next tick, and press its
-        command to kill itself (`mapgen.sim.suicide`), which lasts one tick. The game switches the lights in the tick of
-        the key press (static read of `CINSWeapon::ToggleSiderailAccessory` and `CINSGearNVG::OnBeginUse`). A bot whose
-        orders are not active has them off."""
-        players = self._team_players(team)
-        for name, asked in (
-            ("siderail_order", orders.siderail),
-            ("night_vision_order", orders.night_vision),
-            ("suicide_order", orders.suicide),
-        ):
-            if asked is not None:
-                held = np.array(self.batch.state[name])
-                held[:, players] = np.asarray(orders.active) & np.asarray(asked)
-                self.batch.state[name] = held
+        _level1env_orders.env__switch_lights(self, orders, team)
 
     def _hold_pickups(self, team: int, slot: Any, has_pickup: Any, point: Any) -> None:
-        """Keep each bot's pickup order (`level1items.hold`) and give it to level 0."""
-        self.remembers = level1items.hold(
-            self.remembers,
-            team=team,
-            slot=jnp.asarray(slot),
-            has_pickup=jnp.asarray(has_pickup, bool),
-            point=jnp.asarray(point, jnp.float32),
-            tick=int(self.batch.tick),
-        )
-        self._pickups.add(team)
-        self._write_pickups(team)
+        _level1env_orders.env__hold_pickups(self, team, slot, has_pickup, point)
 
     def _pickup_rows(self) -> dict[int, Any]:
-        """For each team whose level 0 takes pickup orders, the places of its bots in the hook's pickup leaves. The
-        scripted level 0 takes them only under a level above, and holds every bot of the round."""
-        if self._level0_hook is not None:
-            return dict(self._level0_hook.team_rows)
-        teams = (LEARNER_TEAM, OPPONENT_TEAM)
-        return {team: self._team_players(team) for team in teams} if self._motor_hook.pickups else {}
+        return _level1env_orders.env__pickup_rows(self)
 
     def _write_pickups(self, team: int) -> None:
-        """Put the held pickup orders of `team` into the hook's state, where level 0's order reads them."""
-        own = self.batch.hook_state[0]
-        rows = self._pickup_rows()
-        if team not in rows or PICKUP_HAS not in own:
-            return
-        entries = ((PICKUP_HAS, "has"), (PICKUP_POINT, "point"), (PICKUP_KIND, "kind"))
-        for name, held in entries:
-            whole = jnp.asarray(as_held(own, name))
-            own[name] = whole.at[:, rows[team]].set(self.remembers[f"pickup.{team}.{held}"])
+        _level1env_orders.env__write_pickups(self, team)
 
     def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head
-        gave level 0 (`mapgen.sim.level0order.Order`), none before the first or after `not found`."""
-        shape = (self.config.rounds, len(self._team_players(team)))
-        if f"pickup.{team}.has" not in self.remembers:
-            return np.zeros(shape, bool), np.zeros((*shape, 3), np.float32)
-        return np.array(self.remembers[f"pickup.{team}.has"]), np.array(self.remembers[f"pickup.{team}.point"])
+        return _level1env_orders.env_pickup_orders(self, team)
 
     @property
     def repeated_pickups(self) -> tuple[int, int]:
-        """The pickup orders given so far, and those of them that went back to a spot where the bot's pickup had just
-        ended `not found` (information for the exam, read once a play)."""
-        sums = [
-            sum(
-                int(np.asarray(v).sum()) for k, v in self.remembers.items() if k.startswith("pickup.") and k.endswith(n)
-            )
-            for n in (".orders", ".repeated")
-        ]
-        return sums[0], sums[1]
+        return _level1env_orders.env_repeated_pickups(self)
 
     def report_pickup_status(self, status: Any, team: int = LEARNER_TEAM) -> None:
-        """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots
-        (`level1items.report`). The bots' own level-0 rows (`level1own`) show the status reported last."""
-        if team in self._tracks:
-            self.remembers = level1own.report(self.remembers, team=team, status=status)
-        if team not in self._pickups:
-            return
-        self.remembers = level1items.report(
-            self.remembers, team=team, status=jnp.asarray(status), tick=int(self.batch.tick)
-        )
-        self._write_pickups(team)
+        _level1env_orders.env_report_pickup_status(self, status, team)
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
-        """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order, a prone order and the asks for a charge (no bot's where it gives none), a fire mode (the
-        weapon's own) and a sights order (the rule's), which the batch's state always holds."""
-        if orders.bipod is None:
-            orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
-        asks = {n: np.zeros(np.shape(orders.fire), bool) for n in _CHARGE_ASKS if getattr(orders, n) is None}
-        orders = orders._replace(**asks)
-        if orders.prone is None:
-            orders = orders._replace(prone=np.zeros(np.shape(orders.fire), bool))
-        if orders.fire_mode is None:
-            orders = orders._replace(fire_mode=np.full(np.shape(orders.fire), FIRE_WEAPON, np.int32))
-        if orders.sights is None:
-            orders = orders._replace(sights=np.full(np.shape(orders.fire), SIGHTS_BY_RULE, np.int32))
-        opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
-        remembered = self._remembered(team)
-        agents = np.flatnonzero(opponents)[np.asarray(remembered["order"])]  # R x L x E
-        slot = np.asarray(orders.aim_slot)
-        picked = np.take_along_axis(agents, np.clip(slot, 0, agents.shape[-1] - 1)[..., None], axis=-1)[..., 0]
-        known = np.take_along_axis(
-            np.asarray(remembered["enemy_known"]), np.clip(slot, 0, agents.shape[-1] - 1)[..., None], axis=-1
-        )[..., 0]
-        return orders._replace(aim_agent=np.where((slot >= 0) & known, picked, -1).astype(np.int32))
+        return _level1env_orders.env__resolve_slots(self, orders, team)
 
     def set_order(
         self,
         order: GoalOrder | Sequence[GoalOrder] | Sequence[Sequence[GoalOrder | None]],
         team: int = LEARNER_TEAM,
     ) -> None:
-        """Give `team` its orders from now (`mapgen.sim.level1order`), per bot. `order` is one `GoalOrder` for every bot
-        in every round, or L orders (bot k of every round gets the k-th), or R rows of L orders, where None leaves a bot
-        with the order it has. With no route in an order, that bot's route is the shortest nav path from its area now to
-        X. Needs the contract switch."""
-        if not self.config.contract:
-            raise Level1EnvError("orders from above need the contract switch")
-        rounds, count = self.config.rounds, len(self._team_players(team))
-        grid = self._order_grid(order, rounds, count)
-        known = self._area_row
-        for row in grid:
-            for one in row:
-                if one is None:
-                    continue
-                if one.kind is not None and one.area not in known:
-                    raise OrderError(f"goal area {one.area} is not an area of the map")
-                if one.utility_kind is not None and one.utility_area not in known:
-                    raise OrderError(f"utility area {one.utility_area} is not an area of the map")
-                if any(a not in known for a in one.route):
-                    raise OrderError("the route names an area that is not on the map")
-        graph = self._nav_graph
-        area = self.batch.area_ids[:, self._team_players(team)]
-        before = self._held.get(team) or [[None] * count for _ in range(rounds)]
-        self._held[team] = [
-            [
-                before[r][i] if one is None else hold_order(one, int(area[r, i]), self.time, graph)
-                for i, one in enumerate(row)
-            ]
-            for r, row in enumerate(grid)
-        ]
-        self._hold_utility(grid, team, area.shape)
-        rows = level1held.held_rows(self._held[team], self._cache_rows_of)
-        self._order_log.setdefault(team, []).append((self.time, rows))
+        _level1env_orders.env_set_order(self, order, team)
 
     def _hold_utility(self, grid: list[list[GoalOrder | None]], team: int, shape: tuple[int, ...]) -> None:
-        """Hold the utility orders of `grid` from this tick; a bot with no new order (None) keeps the one it has."""
-        kind, target = np.full(shape, -1, np.int32), np.full(shape, -1, np.int32)
-        for r, row in enumerate(grid):
-            for i, one in enumerate(row):
-                if one is not None and one.utility_kind is not None:
-                    kind[r, i], target[r, i] = ALL_KINDS.index(one.utility_kind), one.utility_area
-        state, players = self.batch.state, self._team_players(team)
-        counts = (
-            as_held(state, "explosive_count")[:, players]
-            if "explosive_count" in state
-            else np.zeros((*shape, len(self.explosives.kinds())), np.int32)
-        )
-        off = len(ALL_KINDS) - len(self.explosives.kinds())
-        self.remembers = level1watch.hold(
-            self.remembers,
-            team=team,
-            new=np.asarray([[one is not None for one in row] for row in grid], bool).reshape(shape),
-            kind=kind,
-            area=target,
-            tick=int(self.batch.tick),
-            counts=counts,
-            on=np.pad(np.asarray(self.explosives.enabled()), (0, off)),
-        )
-        if self.explosives.c4 and self._throws_hook():
-            own = self._grenade_hook()[1]
-            if "charge_order" in own:
-                held = (self.remembers[f"utility.{team}.{name}"] for name in ("kind", "area"))
-                players = jnp.asarray(self._team_players(team), jnp.int32)
-                own["charge_order"] = level1watch.charge_order(as_held(own, "charge_order"), players, *held)
-        # Whether any utility order was ever given: without one there is nothing to watch.
-        self._utility_given |= bool((kind >= 0).any())
+        _level1env_orders.env__hold_utility(self, grid, team, shape)
 
     @staticmethod
     def _order_grid(order: Any, rounds: int, count: int) -> list[list[GoalOrder | None]]:
-        """`order` as R x L orders; a shape that fits neither a single order, L orders nor R rows of L is an error."""
-        if isinstance(order, GoalOrder):
-            return [[order] * count for _ in range(rounds)]
-        items = list(order)
-        if len(items) == count and all(isinstance(o, GoalOrder) for o in items):
-            return [list(items) for _ in range(rounds)]
-        if any(isinstance(o, GoalOrder) for o in items):
-            raise OrderError(f"orders must be one order, {count} orders or {rounds} rows of {count} orders")
-        rows = [list(row) for row in items]
-        if len(rows) != rounds or any(len(row) != count for row in rows):
-            raise OrderError(f"orders must be one order, {count} orders or {rounds} rows of {count} orders")
-        return rows
+        return _level1env_orders.env__order_grid(order, rounds, count)
 
     def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
-        ordered kind that it threw went off in nav area Y, when that came within its deadline (`level1watch.watch`);
-        NaN where the bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
-        if not self._utility_given:  # read after every step: without an order nothing comes from the device
-            return np.full((self.config.rounds, len(self._team_players(team))), np.nan)
-        since = np.asarray(self.remembers[f"utility.{team}.since"])
-        done = np.asarray(self.remembers[f"utility.{team}.done"])
-        return np.where(done >= 0, (done - since).astype(np.float64) * TICK, np.nan)
+        return _level1env_orders.env_utility_done_seconds(self, team)
 
     def utility_failed(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: why each bot of `team` failed its utility order: `UTILITY_NO_KIT` when, at the order's arrival, it
-        carried no item of the ordered kind or the stage has that kind off; `UTILITY_LATE` once its deadline
-        passed without the order done; `UTILITY_NOT_FAILED` otherwise (done, still pending, or no utility order)."""
-        return np.array(self.remembers[f"utility.{team}.failed"], np.int8)
+        return _level1env_orders.env_utility_failed(self, team)
 
     def has_utility_order(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: whether each bot of `team` holds a utility order."""
-        return np.asarray(self.remembers[f"utility.{team}.kind"]) >= 0
+        return _level1env_orders.env_has_utility_order(self, team)
 
     def _watch_utility(self) -> None:
-        """Mark each utility order whose item went off in Y within the deadline of its arrival, and each one
-        still pending once that deadline has passed as late."""
-        hook = next(
-            (
-                own
-                for h, own in zip(self.batch.hooks, self.batch.hook_state, strict=True)
-                if isinstance(h, JaxExplosives)
-            ),
-            None,
-        )
-        own = {} if hook is None else {k: as_held(hook, k) for k in level1watch.OWN_KEYS if k in hook}
-        ids, seats = self._watch_seats
-        area_index = as_held(self.batch.state, "area_index")
-        for team, players in seats:
-            self.remembers = level1watch.watch(
-                self.remembers,
-                team=team,
-                tick=int(self.batch.tick),
-                own=own,
-                ids=ids,
-                players=players,
-                areas=ids[area_index[:, players]],
-                agents=len(self.batch.team),
-            )
+        _level1env_orders.env__watch_utility(self)
 
     @functools.cached_property
     def _watch_seats(self) -> tuple[Any, tuple[tuple[int, Any], ...]]:
-        """The area ids of the batch's rows and the agent indices of each team, for the watch of the utility orders."""
-        seats = tuple((t, jnp.asarray(self._team_players(t), jnp.int32)) for t in (LEARNER_TEAM, OPPONENT_TEAM))
-        return jnp.asarray(np.asarray(self.batch.geometry.ids), jnp.int32), seats
+        return _level1env_orders.env__watch_seats(self)
 
     def order_urgency(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: the urgency of the order each bot of `team` holds now, 0 where it holds no goal."""
-        players = self._team_players(team)
-        held = self._held.get(team) or [[None] * len(players) for _ in range(self.config.rounds)]
-        return np.asarray(
-            [[0.0 if h is None or h.order.kind is None else h.order.urgency for h in row] for row in held],
-            np.float64,
-        ).reshape(self.config.rounds, len(players))
+        return _level1env_orders.env_order_urgency(self, team)
 
     @functools.cached_property
     def _nav_graph(self) -> Any:
-        return self.sim_map.graph()
+        return _level1env_orders.env__nav_graph(self)
 
     @functools.cached_property
     def _item_tables(self) -> tuple[Any, Any, Any]:
-        """The class row (engagement class, then the played stats or zeros without them) and the magazine of each gun of
-        the engagement's catalogue, and the grenade columns (`level1items.catalogue`); as they are at the first use."""
-        tables = self._engagement._guns
-        rows = np.zeros((0 if tables is None else len(self._gun_weapons), CLASS_WIDTH), np.float32)
-        magazines: Any = np.zeros(0, np.int32)
-        if tables is not None:
-            rows[:, : len(ENGAGEMENT_CLASSES)] = self._gun_classes[:, None] == np.arange(len(ENGAGEMENT_CLASSES))
-            if self._gun_stats is not None:
-                rows[:, len(ENGAGEMENT_CLASSES) :] = self._gun_stats
-            magazines = jnp.asarray(tables.magazine)[: len(rows)]
-        columns = tuple(k if k in GRENADE_KINDS else None for k in self.explosives.kinds())
-        return level1items.catalogue(rows, magazines, columns)
+        return _level1env_orders.env__item_tables(self)
 
     @functools.cached_property
     def _item_rules(self) -> level1items.Rules:
-        teams = tuple(
-            (team, tuple(int(p) for p in self._team_players(team)))
-            for team in (LEARNER_TEAM, OPPONENT_TEAM)
-            if self._team_players(team).size
-        )
-        obscured = self._throws_hook() or self.batch.low_light is not None
-        return level1items.Rules(
-            teams, self._look_rules, obscured, ITEM_LOOK_STREAM, FILL_PRIOR, firearms_only=self.config.live_grenades
-        )
+        return _level1env_orders.env__item_rules(self)
 
     def _world_items(self) -> dict[str, Any]:
-        """The engagement's item state (`mapgen.sim.jaxdrops.initial_items`), R rows, on the device."""
-        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return {k.removeprefix(ITEM): as_held(own, k) for k in own if k.startswith(ITEM)}
+        return _level1env_orders.env__world_items(self)
 
     def _item_map(self) -> level1items.Tables:
-        """The tables of the item memory, with the sight grid as the batch has it now."""
-        # The areas' sight is used only without the grid.
-        sight = self._grenade_hook()[0]._sight if self._throws_hook() else self.batch._vis
-        return level1items.Tables(
-            *self._item_tables, self.batch._sight_grid, self.batch._breaking, sight, jnp.asarray(self._area_light)
-        )
+        return _level1env_orders.env__item_map(self)
 
     def _item_core(self) -> dict[str, Any]:
-        """The entries of the core state that the item memory reads."""
-        names = (*level1sight.STATE_KEYS, *("alive", "positions", "area_index", "reloading", "breaking_taken"))
-        return {k: as_held(self.batch.state, k) for k in (*names, "pair_sight") if k in self.batch.state}
+        return _level1env_orders.env__item_core(self)
 
     def _feed_items(self, before: Mapping[str, Any]) -> None:
-        """Each bot's item memory after one tick of drops (`level1items.feed`); `before` is `_world_items` before it."""
-        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        shots = as_held(own, "gun_shots") if "gun_shots" in own else np.zeros(self.death_counts.shape, np.int32)
-        self.remembers = level1items.feed(
-            self._item_map(),
-            self.remembers,
-            rules=self._item_rules,
-            items=self._world_items(),
-            before={k: before[k] for k in ("kind", "pos")},
-            core=self._item_core(),
-            who=self._onlookers(),
-            shots=shots,
-            tick=int(self.batch.tick),
-        )
+        _level1env_orders.env__feed_items(self, before)
 
     def _item_reading(self, team: int, position: Any) -> dict[str, Any]:
-        """The item slots of `team`'s bots (`level1items.rows`)."""
-        return level1items.rows(
-            self.remembers,
-            team=team,
-            class_rows=self._item_tables[0],
-            positions=jnp.asarray(position, jnp.float32),
-            tick=int(self.batch.tick),
-        )
+        return _level1env_orders.env__item_reading(self, team, position)
 
     def _team_players(self, team: int) -> np.ndarray[Any, Any]:
-        return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)
+        return _level1env_orders.env__team_players(self, team)
 
     def held_explosives(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L x the kinds of the stage's explosives (`ExplosiveFeatures.kinds`): the explosives each player of
-        `team` carries, 0 where the stage has none."""
-        state, players = self.batch.state, self._team_players(team)
-        if "explosive_count" not in state:
-            return np.zeros((self.config.rounds, len(players), len(self.explosives.kinds())), np.int32)
-        return peek(state, "explosive_count")[:, players].astype(np.int32)
+        return _level1env_orders.env_held_explosives(self, team)
 
     def _held_input(self, team: int) -> np.ndarray[Any, Any]:
-        """`held_explosives` as the network reads it: with the fire rows on, also a stage without fire has the columns
-        of the fire kinds, all 0."""
-        held = self.held_explosives(team)
-        missing = len(EXPLOSIVE_KINDS) + len(FIRE_KINDS) - held.shape[-1]
-        if not self.config.fire_rows or missing <= 0:
-            return held
-        return np.pad(held, [(0, 0), (0, 0), (0, missing)])
+        return _level1env_orders.env__held_input(self, team)
 
     def spare_loads(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: the spares of the gun each player of `team` holds, in full loads (`jaxguns.spare_loads`)."""
-        hook = self._engagement
-        gun = self.batch.hook_state[self.batch.hooks.index(hook)]
-        held = {n: jnp.asarray(peek(gun, "gun_" + n)) for n in ("kit", "mags")}
-        return np.asarray(_round_spares(hook._guns, held))[:, self._team_players(team)]
+        return _level1env_orders.env_spare_loads(self, team)
 
     def magazine_capacity(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: the rounds a full gun holds for each player of `team` (0 without combat)."""
-        players = self._team_players(team)
-        if not self.config.combat:
-            return np.zeros((self.config.rounds, len(players)), np.float32)
-        hook = self._engagement
-        gun = self.batch.hook_state[self.batch.hooks.index(hook)]
-        tables = hook._guns
-        assert tables is not None
-        size = np.asarray(capacity(tables))
-        return np.asarray(size[peek(gun, "gun_kit")[:, players]], np.float32)
+        return _level1env_orders.env_magazine_capacity(self, team)
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
-        """The `gun_modes`, `has_bipod`, `own_bipod_down`, `has_sights`, `own_sights`, `own_fire_mode`, `own_lights` and
-        `can_prone` of `OwnState` for the players of `team`. Only a level 0 carries out a fire mode, a bipod, a prone or
-        a sights order, so without one plugged in only the weapon's own mode is open, and the bot stays on its feet."""
-        players = self._team_players(team)
-        shape = (self.config.rounds, len(players))
-        modes = np.zeros((*shape, 3), bool)
-        modes[..., 0] = True
-        held = down = aims = np.zeros(shape, bool)
-        up = np.zeros(shape, np.float32)
-        seen = np.zeros((*shape, MODE_FEATURES), np.float32)
-        hook = self._level0_hook
-        if hook is not None and team in hook.team_rows and self.config.combat:
-            tables = self._engagement._guns
-            assert tables is not None
-            gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-            kit = peek(gun, "gun_kit")[:, players]
-            start = np.asarray(tables.start_mode)
-            modes[..., 1] = (np.asarray(tables.has_semi) & (start != SEMI))[kit]
-            modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & (start != BURST))[kit]
-            seen = peek(self.batch.state, "mode_seen")[:, players]
-            stance = hook.bipod_stance(self.batch.hook_state[0], team)
-            if stance is not None and hook.recoil_tables is not None:
-                held = np.asarray(hook.recoil_tables.has_bipod)[kit]
-                down = np.asarray(stance) >= 0
-            if hook.sights:
-                aims = np.asarray(self._engagement._sights_seconds)[kit, 0] > 0.0
-                up = peek(self.batch.state, "sights")[:, players]
-        return {
-            "gun_modes": to_device(modes),
-            "has_bipod": to_device(held),
-            "own_bipod_down": to_device(down),
-            "has_sights": to_device(aims),
-            "own_sights": to_device(up),
-            "own_fire_mode": to_device(seen),
-            "own_lights": to_device(self._own_lights()[:, players]),
-            "can_prone": to_device(np.full(shape, hook is not None)),
-        }
+        return _level1env_orders.env_gun_choices(self, team)
 
     def _own_lights(self) -> np.ndarray[Any, Any]:
-        """R x A x `weaponlights.OWN_FIELDS`."""
-        light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
-        dark = self.config.low_light or Darkness()
-        return weaponlights.own_fields(self.batch.state, light, dark.full_light)
+        return _level1env_orders.env__own_lights(self)
 
     @property
     def charge_blast(self) -> tuple[float, float]:
-        """The damage and the damage radius of a charge's blast; 0 and 0 with charges off."""
-        if not self.explosives.c4:
-            return 0.0, 0.0
-        hook = self._grenade_hook()[0]
-        return float(hook.damage[C4]), float(hook.radius[C4])
+        return _level1env_orders.env_charge_blast(self)
 
     def charge_choices(self, team: int, area_ids: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The `own_charge`, `own_plant`, their positions and the `charge_reach` of `OwnState` for the players of
-        `team`, whose area rows are `area_ids` (R x L x rows, -1 for none)."""
-        players = self._team_players(team)
-        own = self._grenade_hook()[1]
-        lies = peek(own, "charge_state")[:, players] == LYING
-        at = peek(self.batch.state, "positions")[:, players]
-        gap = peek(own, "charge_at")[:, players] - at
-        plants = peek(self.batch.state, "can_plant")[:, players]
-        surface = peek(self.batch.state, "plant_point")[:, players] - at
-        return {
-            "own_charge": to_device(lies),
-            "own_charge_position": to_device(np.where(lies[..., None], gap, 0.0).astype(np.float32)),
-            "own_plant": to_device(plants),
-            "own_plant_position": to_device(np.where(plants[..., None], surface, 0.0).astype(np.float32)),
-            "charge_reach": self._reaches(team, area_ids, C4),
-        }
+        return _level1env_orders.env_charge_choices(self, team, area_ids)
 
     def _reaches(self, team: int, area_ids: np.ndarray[Any, Any], kind: int) -> Any:
-        """R x L x (rows + 1): whether a throw of `kind` by each player of `team` reaches the area of each of its rows
-        and, last, the weapon cache of the stage."""
-        players = self._team_players(team)
-        hook, state = self._grenade_hook()[0], self.batch.state
-        prone = peek(state, "prone").astype(np.int64) if "prone" in state else 0 * peek(state, "area_index")
-        lookup = np.asarray(hook.area_index)
-        # Behind the area rows: the weapon cache of the stage.
-        cache = np.broadcast_to(self._stage_cache()[1][:, None, None], (*area_ids.shape[:2], 1))
-        area_ids = np.concatenate([area_ids, cache.astype(area_ids.dtype)], axis=-1)
-        targets = lookup[np.clip(area_ids, 0, lookup.shape[0] - 1)]
-        known = (area_ids >= 0) & (area_ids < lookup.shape[0]) & (targets >= 0)
-        here = peek(state, "area_index")[:, players]
-        return to_device(hook.reaches(kind, prone[:, players][..., None], here[..., None], targets) & known)
+        return _level1env_orders.env__reaches(self, team, area_ids, kind)
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM
     ) -> StepInfo:
-        """Set the goals (when given) and play one decision step (10 Hz) of level 1 and level 0. The returned
-        `StepInfo` is from the view of the team `report` (a seat-swapped learner reports for the opponents' team).
-        `mapgen.sim.level1games.step_games` plays the same parts for many envs, with the device tick shared."""
-        start = self.start_step(action, opponent_action)
-        self.batch.mates_seen = None
-        for _ in range(self.ticks_per_step):
-            if self.done:
-                break
-            tick = self.tick_start()
-            self.batch.step()
-            self.tick_end(start, tick)
-        return self.end_step(start, report, self._teammates_seen())
+        return _level1env_orders.env_step(self, action, opponent_action, report)
 
     def _teammates_seen(self) -> np.ndarray[Any, Any]:
-        """R x A x A: who sees which teammate after this step's ticks, as they gave it, or from the state."""
-        if self.batch.mates_seen is not None:
-            return self.batch.mates_seen
-        return np.asarray(self.mate_sight(self.batch.state, self.batch.tick))
+        return _level1env_orders.env__teammates_seen(self)
 
     @property
     def ticks_per_step(self) -> int:
-        """The batch ticks of one decision step."""
-        return self._ticks
+        return _level1env_orders.env_ticks_per_step(self)
 
     def tick_reads(self) -> tuple[tuple[str, ...], dict[int, tuple[str, ...]]]:
-        """The entries of the core state and, by index, of the hooks' states that the host reads after each tick
-        (`JaxBatch.read_each_tick`)."""
-        hooks, bots = self.batch.hooks, self.batch.hook_state[0]
-        teams = [f".{team}" for team in self._tracks]
-        mine = [f"perceived.{name}{team}" for name in TEAM_READS for team in teams]
-        mine += [name for name in bots if name.startswith("steps.") and name.endswith(tuple(teams))]
-        mine += [name for name in bots if name.startswith(tuple(f"state{team}." for team in teams))]
-        if self._level0_hook is not None:
-            mine += [name for team in self._tracks for name in self._level0_hook.read_names(team)]
-        reads = {
-            0: ("perceived.view_yaw", *dict.fromkeys(mine)),
-            hooks.index(self._memory): ("last_tick", "last_position"),
-        }
-        if self.config.combat:
-            at = hooks.index(self._engagement)
-            reads[at] = GUN_READS
-        for hook, names in (
-            (self._explosives, GRENADE_READS),
-            (self._resupply, ("next_tick",)),
-            (self._cache_health, ("left",)),
-        ):
-            if hook is not None and hook in hooks:
-                reads[hooks.index(hook)] = names
-        return CORE_READS, reads
+        return _level1env_orders.env_tick_reads(self)
 
     def start_step(self, action: Action | None, opponent_action: Action | None) -> StepStart:
-        """The host part of `step` before its ticks: set the orders and read what the step's info compares with."""
-        if action is not None:
-            self.set_action(action)
-        if opponent_action is not None:
-            self.set_action(opponent_action, OPPONENT_TEAM)
-        state = self.batch.state
-        alive = peek(state, "alive").copy()
-        health = peek(state, "health").copy()
-        self.killers = np.full(alive.shape, -1, np.int32)
-        self.remembers = {**self.remembers, **self._step_zero}
-        return StepStart(
-            alive=alive,
-            health=health,
-            died=np.zeros(alive.shape, bool),
-            start=jnp.array(as_held(state, "positions")),
-        )
+        return _level1env_orders.env_start_step(self, action, opponent_action)
 
     def tick_start(self) -> TickStart:
-        """The host part of one tick before the device tick (`JaxBatch.step`); only while the env is not done."""
-        kills, mates = self._credit_counts()
-        return TickStart(self._before_tick(), kills, mates, self._world_items() if self._feeds_items else None)
+        return _level1env_orders.env_tick_start(self)
 
     def tick_end(self, start: StepStart, tick: TickStart) -> None:
-        """The host part of one tick after the device tick: feed its events, credit and kills to the step."""
-        tick_died = self._notice(tick.before)
-        start.died[...] |= tick_died
-        self._credit_tick(tick.kills, tick.mates, tick_died)
-        if tick.items is not None:
-            self._feed_items(tick.items)
+        _level1env_orders.env_tick_end(self, start, tick)
 
     def end_step(self, start: StepStart, report: int, mate_sight: np.ndarray[Any, Any]) -> StepInfo:
-        """The host part of `step` after its ticks: the `StepInfo` for the team `report`. `mate_sight` (R x A x A)
-        is the batch's teammate sight at its tick (`JaxBatch.teammate_sight` for every round)."""
-        alive, health, died = start.alive, start.health, start.died
-        credit, self.killers = self.step_record()
-        state = self.batch.state
-        if self._utility_given:
-            self._watch_utility()
-        pickups = self._pickup_rows() if self.config.contract else {}
-        if pickups:
-            status = self._motor_hook.pickup_status(self.batch.hook_state[0])
-            for team, rows in pickups.items():
-                self.report_pickup_status(status[:, rows], team)
-        if self.config.level0_state:
-            assert self._before is not None
-            moved = level1own.moved_since(
-                as_held(state, "positions"), start.start, as_held(state, "respawns"), before=self._before
-            )
-            for team in self._tracks:
-                self.remembers = level1own.advance(
-                    self.remembers,
-                    team=team,
-                    orders=level1own.last_orders(self._orders[team]),
-                    moved=moved,
-                    players=jnp.asarray(self._team_players(team)),
-                    died=died,
-                    now=self.time,
-                    dt=self._ticks * TICK,
-                )
-        self.death_counts += died
-        self._record(mate_sight)
-        mine = self.batch.team == report
-        players = self._players if report == LEARNER_TEAM else np.flatnonzero(mine)
-        learner_died = died[:, players]
-        # A death takes the health the bot had left, so a bot hit for 60 and then killed loses 100 in all.
-        drop = np.maximum(health - peek(self.batch.state, "health"), 0.0)[:, players]
-        memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
-        seen = peek(memory, "last_tick") == int(self.batch.tick)  # R x P x P: player i sees an enemy j now
-        # The sight memory tracks enemies only, so teammate sight comes from the batch's own test.
-        living = peek(self.batch.state, "alive")
-        mate_sight = mate_sight & living[:, :, None] & living[:, None, :]
-        foes = np.flatnonzero(~mine)
-        return StepInfo(
-            positions=peek(self.batch.state, "positions")[:, players].astype(np.float32),
-            sees_mate=mate_sight[:, players][:, :, players],
-            sees_enemy=seen[:, players][:, :, foes],
-            dealt=(credit[0][:, players] * FULL_HEALTH).astype(np.float32),
-            taken=np.where(learner_died, health[:, players], drop).astype(np.float32),
-            to_teammates=(credit[1][:, players] * FULL_HEALTH).astype(np.float32),
-            died=learner_died,
-            alive=alive[:, players],
-            kills=died[:, ~mine].sum(axis=1).astype(np.int32),
-            deaths=died[:, mine].sum(axis=1).astype(np.int32),
-            done=peek(self.batch.state, "round_over").copy(),
-        )
+        return _level1env_orders.env_end_step(self, start, report, mate_sight)
 
     def _credit_counts(self) -> tuple[Any, Any]:
-        """R x P: the enemies and the teammates each player's gunfire has killed so far (zeros without combat), as they
-        stand: a copy that later ticks leave alone."""
-        if not self.config.combat:
-            zeros = jnp.zeros(self.death_counts.shape, jnp.int32)
-            return zeros, zeros
-        gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return jnp.array(as_held(gun, "kills")), jnp.array(as_held(gun, "team_kills"))
+        return _level1env_orders.env__credit_counts(self)
 
     def _command_state(self) -> tuple[Any, Any]:
-        """R x C x P and R x C: who each explosive command's blast killed in the last tick, and its thrower (no
-        command without throws)."""
-        for hook, own in zip(self.batch.hooks, self.batch.hook_state, strict=True):
-            if isinstance(hook, JaxExplosives):
-                return as_held(own, "command_victims"), as_held(own, "command_agent")
-        rounds, players = self.death_counts.shape
-        return jnp.zeros((rounds, 0, players), jnp.bool_), jnp.zeros((rounds, 0), jnp.int32)
+        return _level1env_orders.env__command_state(self)
 
     def _credit_tick(self, kills: Any, mates: Any, died: Any) -> None:
-        """Add this tick's kills to the step's (`level1device.step_setup`, in `remembers`) by the player that made
-        them: the shooter for gunfire, and for a blast the thrower of the command whose blast killed (the explosives
-        hook records the victims of each command); killing oneself is no teammate kill. And note the killer of each
-        player in `died` (R x P, which counts a death that a respawn in the same tick followed): the enemy whose
-        gunfire killed them, or the thrower of the command whose blast killed them."""
-        now_kills, now_mates = self._credit_counts()
-        victims, thrower = self._command_state()
-        gun_killer = 0
-        if self.config.combat:
-            gun_killer = as_held(self.batch.hook_state[self.batch.hooks.index(self._engagement)], "killer")
-        self.remembers = level1device.step_credit(
-            self.remembers,
-            kills=kills,
-            mates=mates,
-            now_kills=now_kills,
-            now_mates=now_mates,
-            victims=victims,
-            thrower=thrower,
-            # Without combat no killer is noted.
-            died=jnp.asarray(died) if self.config.combat else jnp.zeros_like(kills, jnp.bool_),
-            gun_killer=gun_killer,
-            team=jnp.asarray(self.batch.team),
-        )
+        _level1env_orders.env__credit_tick(self, kills, mates, died)
 
     def step_record(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """Of the step's ticks so far: the kills credited to each player (enemies, teammates; 2 x R x P) and who
-        killed each player that died (R x P, -1: nobody), on the host."""
-        rows = jnp.stack([self.remembers[f"step.{n}"] for n in ("kills", "team_kills", "killers")])
-        kills, mates, killers = to_host(rows)
-        return np.stack([kills, mates]), np.array(killers)
+        return _level1env_orders.env_step_record(self)
 
     def play(self, policy: Callable[[Observation], Action] | None, seconds: float | None = None) -> None:
-        """Step until the rounds end or `seconds` of game time have passed."""
-        limit = np.inf if seconds is None else self.time + seconds
-        while not self.done and self.time < limit - 1e-6:
-            self.step(None if policy is None else policy(self.observation()))
+        _level1env_orders.env_play(self, policy, seconds)
 
 
 def level1_envs(

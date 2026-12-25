@@ -45,75 +45,187 @@ the wall clock and the machine. Everything else depends on the seed and config o
 from __future__ import annotations
 
 import contextlib
-import functools
-import gc
-import hashlib
 import json
-import math
 import signal
-import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 import rlax
-from flax import linen, serialization
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from ruamel.yaml import YAML
-from ruamel.yaml.error import YAMLError
+from flax import serialization
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import refuse_generated_maps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import (
-    bullet_damage,
     episode_record,
     fingerprint,
     level0env,
-    level0io,
-    level0orderinput,
     level0reference,
     level0tables,
     movementexam,
-    rays,
     setuptiming,
-    weapon_stats,
+)
+from mapgen.sim._trainer_config import (
+    ACTION,  # noqa: F401
+    AGE_CAP,  # noqa: F401
+    AMMO_SCALE,  # noqa: F401
+    ARMOUR_FEATURES,  # noqa: F401
+    CHECKPOINT_DIR,
+    CHOICES,  # noqa: F401
+    CONFIG_NAME,
+    CONTRACT_REMOVED,  # noqa: F401
+    CRITIC_CONTEXT_FEATURES,  # noqa: F401
+    DEFAULT_EPISODE_SECONDS,  # noqa: F401
+    DEFAULT_RAY_STEP,  # noqa: F401
+    EPISODES_KEY,
+    EXAMS_NAME,
+    EXAMS_SCHEMA,
+    EXAMS_VERSION,
+    FEATURES,  # noqa: F401
+    GAUSSIAN,  # noqa: F401
+    HEALTH_FEATURES,  # noqa: F401
+    KEYFRAME_SECONDS,
+    LADDER_FEATURES,  # noqa: F401
+    LAUNCHER_FEATURES,  # noqa: F401
+    LEAN_CHOICES,  # noqa: F401
+    LIGHT_SUFFIX,
+    LOADOUT_FEATURES,  # noqa: F401
+    LOG_2PI_E,
+    LOOKAHEAD_FEATURES,  # noqa: F401
+    MAGAZINE_SCALE,  # noqa: F401
+    MAX_PENDING_WRITES,
+    METRICS_NAME,
+    MOVE,
+    MOVEMENT_EPISODE_SECONDS,  # noqa: F401
+    NEXT_LINK_FEATURES,  # noqa: F401
+    NO_VARIANCE,  # noqa: F401
+    ORDER_FEATURES,  # noqa: F401
+    OWN_ARMOUR_FEATURES,  # noqa: F401
+    OWN_WEIGHT_FEATURES,  # noqa: F401
+    RAY_STEP,  # noqa: F401
+    REMOVED_KEYS,  # noqa: F401
+    REPLAY_DIR,
+    REPLAY_SCHEMA,
+    REPLAY_UNITS,
+    REPLAY_VERSION,
+    RUN_INFO_NAME,
+    SCALE,
+    SENSE_FEATURES,  # noqa: F401
+    SHOT_WAIT_CAP,  # noqa: F401
+    SHUFFLE_STREAM,
+    SLICE_STREAM,
+    SWITCH_CHOICES,  # noqa: F401
+    TIMING_NAME,
+    URGENCY_FEATURES,  # noqa: F401
+    VALUE_GAIN,
+    VELOCITY_SCALE,  # noqa: F401
+    VIEW,  # noqa: F401
+    VIEW_RATE_SCALE,  # noqa: F401
+    WARM_START_REMOVED,  # noqa: F401
+    WEAPON_FEATURES,  # noqa: F401
+    WRITER_THREAD,
+    TrainConfig,
+    TrainerError,
+    _aim_stats,
+    _commit,
+    _gun_features,  # noqa: F401
+    _launcher_features,  # noqa: F401
+    _loadout_features,  # noqa: F401
+    _view_error,  # noqa: F401
+    _weapon_features,  # noqa: F401
+    _write_document,
+    feature_count,  # noqa: F401
+    features,
+    next_skill,
+    positional_bits,  # noqa: F401
+    read_config,
+    read_yaml_mapping,  # noqa: F401
+    release_compiled_memory,  # noqa: F401
+    stage_reward_weights,
+    teacher_actions,  # noqa: F401
+    to_intent,
+)
+from mapgen.sim._trainer_net import (
+    RING_CHANNELS,  # noqa: F401
+    RING_KERNEL,  # noqa: F401
+    Level0Net,  # noqa: F401
+    RingEncoder,  # noqa: F401
+    RingLayer,  # noqa: F401
+    _beta_concentrations,  # noqa: F401
+    _beta_entropy,  # noqa: F401
+    _BoundJit,
+    _clone_distinct_buffers,
+    _continuous_mode,  # noqa: F401
+    _critic_part,
+    _entropy,
+    _episode_end,
+    _episode_ends,
+    _fit_critic_context,
+    _full_batch_grad,
+    _greedy,  # noqa: F401
+    _is_critic_leaf,  # noqa: F401
+    _jit_act,
+    _jit_intent,
+    _jit_ppo_step,
+    _jit_ppo_step_donated,
+    _jit_ppo_steps,
+    _jit_ppo_steps_donated,
+    _log_prob,
+    _policy_loss,
+    _sample_continuous,
+    _standardise,
+    _standardise_by_source,
+    _State,
+    _unseen_explained,
+    _weighted_mean,
+    _weighted_variance,
+    activation_function,  # noqa: F401
+    add_counts,
+    auto_reset_rollout,  # noqa: F401
+    choice_bits,  # noqa: F401
+    critic_context,  # noqa: F401
+    episode_returns,
+    extra_choices,  # noqa: F401
+    first_exam_program,
+    greedy_order_policy,  # noqa: F401
+    initial_params,
+    level0_checkpoint,  # noqa: F401
+    level0_net,
+    lr_schedule,
+    plain_width,
+    relabel_level0_her,  # noqa: F401
+    reset_log_std,
+    restore_checked,
+    split_ring,  # noqa: F401
+    stage_checkpoint,  # noqa: F401
+    value_input,
+    with_term_values,
 )
 from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import (
     AIM_SKILL_SMOOTHING,
     LEVEL0_AIM,
-    LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
-    LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
-    MIN_RATE_EPISODES,
-    MOVEMENT_REWARD,
-    POSITIONAL_TIME_COST,
-    STAGE_REWARD_TERMS,
-    stage_reward_terms,
 )
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxmotor import (
-    PEEK,
-    PIE_CORNER,
-    RAISE_SECONDS,
     IntentArrays,
 )
-from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy, level0_input
+from mapgen.sim.level0env import Level0Config, Observation, Policy, level0_input  # noqa: F401
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.level0order import may_walk
 from mapgen.sim.limits import (
     AIM_ERROR_DEG,
     AIM_MAX_ERROR_DEG,
@@ -121,9 +233,7 @@ from mapgen.sim.limits import (
     AIM_TAIL_DF,
     AIM_VERTICAL_OFFSET_UNITS,
     AIM_VERTICAL_RATIO,
-    RUN_SPEED,
 )
-from mapgen.sim.micromaps import SPACING
 from mapgen.sim.nvml import read_gpu
 from mapgen.sim.overfit import overfit_gaps
 from mapgen.sim.regions import (
@@ -140,17 +250,6 @@ from mapgen.sim.regions import (
     shared_sources,
     training_ladder_total,
 )
-from mapgen.sim.removedkeys import reject_removed_keys
-from mapgen.sim.rl_dist import (
-    beta_log_prob,
-    beta_mode,
-    beta_sample,
-    tanh_gaussian_entropy_proxy,
-    tanh_gaussian_log_prob,
-    tanh_gaussian_mode,
-    tanh_gaussian_sample,
-)
-from mapgen.sim.rl_league import HERStrategy, her_relabel
 from mapgen.sim.rl_norm import (
     PopArtState,
     RunningStats,
@@ -160,1444 +259,15 @@ from mapgen.sim.rl_norm import (
     popart_denormalize,
     popart_normalize,
     popart_update,
-    symlog,
     twohot_decode,
     twohot_encode,
     update_running_stats,
 )
-from mapgen.sim.rl_ppo import cast_bf16, cast_fp32, compute_gae
-from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
+from mapgen.sim.rl_ppo import cast_bf16, cast_fp32
 from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN, TRAINING_LOW_LIGHT
 from mapgen.sim.skillsources import starts_group
 from mapgen.sim.walls import outside_areas, wall_slices
 from mapgen.workerpool import trim_heap
-
-CHECKPOINT_DIR: Final = "checkpoints"
-REPLAY_DIR: Final = "replays"
-CONFIG_NAME: Final = "config.yaml"
-METRICS_NAME: Final = "metrics.jsonl"
-EXAMS_NAME: Final = "exams.json"
-# Where a cached scripted score of the movement stage keeps the episodes behind it.
-EPISODES_KEY: Final = "exam_episodes_played"
-TIMING_NAME: Final = (
-    "timing.jsonl"  # wall-clock time of each logged step, kept apart so metrics.jsonl stays reproducible
-)
-RUN_INFO_NAME: Final = "run.json"
-EXAMS_SCHEMA: Final = "trainer_exams"
-EXAMS_VERSION: Final = 2
-REPLAY_SCHEMA: Final = "trainer_replay"
-REPLAY_VERSION: Final = 3
-LIGHT_SUFFIX: Final = ".light.json"
-KEYFRAME_SECONDS: Final = 1.0
-REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay videos
-
-# Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
-SCALE: Final = SPACING
-# Velocities reach the network in units of the run speed, view rates in units of `VIEW_RATE_SCALE`.
-VELOCITY_SCALE: Final = RUN_SPEED
-VIEW_RATE_SCALE: Final = 360.0
-FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + len(level0env.SKILL_RANGES) + 3 + 2 + 3 + 2
-# The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
-# gun (rounds, reloading, magazines, time to the next shot, whether the aim punch has settled).
-SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 5
-# The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
-WEAPON_FEATURES: Final = 2
-# The extra inputs of `TrainConfig.episode_loadout`: the stat vector of the bot's own weapon.
-LOADOUT_FEATURES: Final = level0io.OWN_WEAPON_FEATURES
-# The extra inputs of `TrainConfig.armour_seen`: the armour vector of the class the bot reads off the target (all zero
-# when the target is not in sight).
-ARMOUR_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
-# The extra inputs of `TrainConfig.own_armour`: the one-hot of the armour class the bot wears itself.
-OWN_ARMOUR_FEATURES: Final = level0io.OWN_ARMOUR_FEATURES
-# The extra input of `TrainConfig.own_weight`: the carried weight over the heaviest kit.
-OWN_WEIGHT_FEATURES: Final = level0io.OWN_WEIGHT_FEATURES
-# The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
-URGENCY_FEATURES: Final = 1
-# The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
-LADDER_FEATURES: Final = 4
-# The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
-ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
-# A run with `orders` refuses only `urgency`, which stops at level 1. The bot knows its own kit, so level 1 gives its
-# armour class and weight (`own_armour`, `own_weight`; `level0hook.Level0Hook`). With `armour_seen` level 0 reads the
-# target's armour class off the target's model itself, only while the target is in sight (`level0loadout.glance`).
-# `episode_loadout` and `weapon_draw` are not refused: their input is the bot's own weapon's stat vector, which
-# the bot knows (`level0io.Level0Input.own_weapon`). `senses` and
-# `falling` are not refused: with `orders` the input is level 0's own one, which holds none of their inputs (the sense
-# inputs, the bot's health), so they change only what the environment does (a fall still costs health).
-# `ladder_training` is not refused: level 1's order has a route, so level 0 reads its next link
-# (`level0io.next_link_input`).
-# The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
-NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
-# The inputs of `orders`: the route point after the order's move point (`level0io.LOOKAHEAD_FEATURES`).
-LOOKAHEAD_FEATURES: Final = level0io.LOOKAHEAD_FEATURES
-# The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
-AMMO_SCALE: Final = 30.0
-MAGAZINE_SCALE: Final = 8.0
-SHOT_WAIT_CAP: Final = 4.0
-
-
-# The stream of the run's key the minibatch shuffles come from.
-SHUFFLE_STREAM = 1
-# The value of a state is this times the value head's output. Adam's step has a fixed size whatever the return is. A
-# head that gave the scaled return itself (`TrainConfig.return_scale`) overshot the small returns of the stages that
-# pay for hits alone, and explained less of them than a value of 0 does.
-VALUE_GAIN: Final = 0.1
-# Returns with less variance than this are all the same but for rounding (one hit in a million steps gives more).
-NO_VARIANCE: Final = 1e-7
-# The stream of the rollout key that a sliced rollout's slice keys come from (apart from the shuffle's).
-SLICE_STREAM = 2
-
-
-CRITIC_CONTEXT_FEATURES: Final = 5
-
-
-def feature_count(
-    senses: bool = False,
-    weapon_lowering: bool = False,
-    episode_loadout: bool = False,
-    urgency: bool = False,
-    ladders: bool = False,
-    *,
-    orders: bool = False,
-    launcher: bool = False,
-    health: bool = False,
-    armour_seen: bool = False,
-    own_armour: bool = False,
-    own_weight: bool = False,
-) -> int:
-    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
-    own weapon's stat vector when `episode_loadout`, the armour read off the target when `armour_seen`, the urgency
-    input when `urgency` and the next link's inputs when `ladders` and the order's inputs when `orders` and the
-    launcher's when `launcher`. With `orders` the input is level 0's own one
-    (`level0io.level0_features`: the bot's own state, the launcher's inputs when on, the own
-    weapon's stat vector when `episode_loadout`, the armour read when `armour_seen`, its own armour class and weight
-    when `own_armour` and `own_weight`, the next link when `ladders`, the lookahead, and the order) and the
-    other switches add nothing."""
-    if orders:
-        return (
-            level0io.OWN_FEATURES
-            + (LAUNCHER_FEATURES if launcher else 0)
-            + (LOADOUT_FEATURES if episode_loadout else 0)
-            + (ARMOUR_FEATURES if armour_seen else 0)
-            + (OWN_ARMOUR_FEATURES if own_armour else 0)
-            + (OWN_WEIGHT_FEATURES if own_weight else 0)
-            + (NEXT_LINK_FEATURES if ladders else 0)
-            + LOOKAHEAD_FEATURES
-            + ORDER_FEATURES
-        )
-    return (
-        FEATURES
-        + (SENSE_FEATURES if senses else 0)
-        + (WEAPON_FEATURES if weapon_lowering else 0)
-        + (LOADOUT_FEATURES if episode_loadout else 0)
-        + (ARMOUR_FEATURES if armour_seen else 0)
-        + (OWN_ARMOUR_FEATURES if own_armour else 0)
-        + (OWN_WEIGHT_FEATURES if own_weight else 0)
-        + (URGENCY_FEATURES if urgency else 0)
-        + (LADDER_FEATURES if ladders else 0)
-        + (LAUNCHER_FEATURES if launcher else 0)
-        + (HEALTH_FEATURES if health else 0)
-    )
-
-
-# The action layout is level 0's one output (`mapgen.sim.level0io`), which the level-1 hook decodes the same way.
-MOVE: Final = level0io.MOVE
-VIEW: Final = level0io.VIEW  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
-GAUSSIAN: Final = level0io.GAUSSIAN
-# Fire, peek, pie corner, side (set: right, clear: left), the reserved jump and use; the reload is the order's.
-CHOICES: Final = level0io.CHOICES
-ACTION: Final = level0io.ACTION
-# The choices after `ACTION` that a policy with `lean` on also makes: slide, lean left, lean right. The slide bit
-# comes first so the columns keep the place `to_intent` reads them from; the environment drops a slide unless the
-# stage's `slide` switch is on.
-LEAN_CHOICES: Final = level0io.LEAN_CHOICES
-# The choice a policy with a `launcher` also makes, after the `LEAN_CHOICES` columns (which stay, so the switch column
-# has one place): put the launcher away (clear) or take it out (set).
-SWITCH_CHOICES: Final = level0io.SWITCH_CHOICES
-# The extra inputs of `TrainConfig.launcher`: the launcher is out, and a switch is still under way.
-LAUNCHER_FEATURES: Final = level0io.LAUNCHER_FEATURES
-# The extra input of a run with `Level0Config.falling`: the bot's own health, a share of a full health.
-HEALTH_FEATURES: Final = 1
-LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
-
-
-def _commit() -> str:
-    """The commit of the code that trains, or "unknown" outside a git checkout."""
-    try:
-        done = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    return done.stdout.strip() or "unknown"
-
-
-def release_compiled_memory() -> None:
-    """Drops every compiled program and returns the allocator's free pages to the system. What is needed again is
-    compiled again (same results); call it where a stage of work ends and the next compiles other programs."""
-    gc.collect()
-    jax.clear_caches()
-    trim_heap()
-
-
-WRITER_THREAD: Final = "replay-writer"
-# Record jobs waiting for the writer thread before a new one waits for the oldest.
-MAX_PENDING_WRITES: Final = 2
-
-
-def _write_document(path: Path, document: dict[str, Any]) -> None:
-    path.write_bytes(dumps(document))
-
-
-def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
-    """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
-    weight for each outcome term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms
-    it does not. No weight grades how the bot played (`curriculum.OUTCOME_TERMS`)."""
-    weights = {
-        "hit": config.reward_hit,
-        "goal": config.reward_goal,
-        "time": config.reward_time,
-        "fall": config.reward_fall,
-        "taken": config.reward_taken,
-        "against_order": config.reward_against_order,
-        "carried_out": config.reward_carried_out,
-    }
-    if stage == LEVEL0_MOVE_AND_SHOOT.name:
-        weights["hit"] *= config.reward_move_and_shoot_hit
-    # The target's rounds cost health only where it fires (`Level0Config.target_fires`).
-    terms = tuple(t for t in stage_reward_terms(stage, config.orders) if t != "taken")
-    if config.target_fires and "taken" in STAGE_REWARD_TERMS[stage] and "taken" not in terms:
-        # The damage is charged in the shooting stages.
-        terms = (*terms, "taken")
-    if config.urgency and stage == LEVEL0_POSITIONAL.name:
-        # With urgency (not with orders, which refuse it) the positional stage pays for time too, so a slow pie is
-        # not always the best choice.
-        weights["time"] = config.reward_positional_time
-        terms = (*terms, "time")
-    return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
-
-
-def _aim_stats(info: level0env.StepInfo) -> Any:
-    """What the skill estimate reads from a step: the reward the hit term paid and the rounds missed in sight, per
-    episode (the last axis)."""
-    paid = info.hit.astype(jnp.float32) if info.damage is None else info.damage / bullet_damage.FULL_HEALTH
-    missed = info.fired * (info.hit_sight & ~info.hit).astype(jnp.float32)
-    return jnp.stack([paid.astype(jnp.float32), missed], axis=-1)
-
-
-def next_skill(skill: Any, paid: Any, misses: Any, smoothing: float) -> Any:
-    """`skill` moved `smoothing` of the way to this batch's reward paid per round missed in sight; the first
-    measurement (`skill` below 0) is taken whole. Unchanged when the batch missed no round in sight."""
-    measured = paid / jnp.maximum(misses, 1.0)
-    moved = jnp.where(skill < 0, measured, (1.0 - smoothing) * skill + smoothing * measured)
-    return jnp.where(misses > 0, moved, skill)
-
-
-class TrainerError(Exception):
-    """The run folder or its configuration is not usable."""
-
-
-# At full speed the movement goal (`level0env.GOAL_FRACTION` of the episode) is 170 x 9 x 0.8 = 1224 units along the
-# route, the length of a realistic movement; the other stages keep short episodes.
-MOVEMENT_EPISODE_SECONDS: Final = 9.0
-DEFAULT_EPISODE_SECONDS: Final = 5.0
-
-
-RAY_STEP: Final = rays.STEP
-DEFAULT_RAY_STEP: Final = 32.0
-
-
-# The keys of the warm starts that no longer exist: the level-2 scripted commander and the level-0 cloning.
-REMOVED_KEYS: Final = frozenset(
-    {
-        "level2_warm_start_floor",
-        "bc_steps",
-        "bc_episodes",
-        "bc_batch",
-        "bc_policy_rounds",
-        "bc_plateau_exams",
-        "aim_bc_steps",
-        "aim_bc_plateau_exams",
-    }
-)
-WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
-CONTRACT_REMOVED: Final = "level-2 orders always follow the level contract; delete the key"
-
-
-class TrainConfig(BaseModel):
-    """`config.yaml`: every setting of a run. Unknown keys are an error."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    seed: int = 1
-    # Adds the bot's own speed, on-ground flag, the share of the target in sight and its last choices to the
-    # network input. Off keeps the input, and so the checkpoints, of runs before it.
-    senses: bool = False
-    # The ring of local perception rays the policy sees (`mapgen.sim.rays`): how many (0: none) and the decisions a
-    # full sweep takes. The input grows by 3 numbers per ray, so a run with rays does not load a checkpoint without.
-    rays: int = Field(default=0, ge=0)
-    ray_refresh: int = Field(default=8, ge=1)
-    # Cheaper rays that change what the policy sees (`Level0Config.ray_step`, `ray_crouch`).
-    ray_step: float = Field(default=DEFAULT_RAY_STEP, gt=0.0)
-    ray_crouch: bool = False
-    hidden: int = Field(default=64, ge=1)
-    # The shape of the level-0 network. `depth` is the hidden layers of each head; `layer_norm` normalises each
-    # hidden layer before its activation. The defaults are the original network, so its checkpoints still load.
-    depth: int = Field(default=2, ge=1)
-    activation: Literal["tanh", "silu"] = "tanh"
-    layer_norm: bool = False
-    # How the network reads the ring of local perception rays: `concat` leaves them in the flat input, `conv`
-    # runs a circular 1-D convolution over the ring first. With no rays it has no effect.
-    ring_encoder: Literal["concat", "conv"] = "concat"
-    # PPO: iterations, episodes per iteration, full-batch updates per iteration.
-    ppo_iterations: int = Field(default=100, ge=0)
-    rollout_episodes: int = Field(default=64, ge=1)
-    # Level-2 PPO plays the episodes of an iteration in this many worker processes (1 plays them in turn); the
-    # result does not depend on it.
-    rollout_workers: int = Field(default=1, ge=1)
-    ppo_epochs: int = Field(default=4, ge=1)
-    # Each update sums the gradient over slices of this many episodes of the rollout, one slice at a time: the
-    # update's memory then does not grow with the episode count, and the result is the full-batch gradient up to
-    # float rounding (the sums run in another order). 0: the whole batch at once. The rollout plays slices of this
-    # size too, each slice with its own random stream: so the chunk size changes the random numbers a rollout
-    # draws (not the update's result for a given rollout).
-    ppo_chunk_episodes: int = Field(default=0, ge=0)
-    # PPO minibatches: each epoch shuffles the episodes and splits them into this many equal groups, one optimiser
-    # step per group (1: one step per epoch on the whole batch). Chunks apply inside each group.
-    ppo_minibatches: int = Field(default=1, ge=1)
-    learning_rate: float = Field(default=1e-3, gt=0)
-    ppo_learning_rate: float = Field(default=3e-4, gt=0)
-    max_grad_norm: float = Field(default=0.5, gt=0)
-    clip_epsilon: float = Field(default=0.2, gt=0)
-    gamma: float = Field(default=0.99, ge=0, le=1)
-    gae_lambda: float = Field(default=0.95, ge=0, le=1)
-    value_coef: float = Field(default=0.5, ge=0)
-    # The critic also reads the share of the episode left and the goal relative to the bot (`critic_context`); the
-    # actor does not. The movement stage turns it on.
-    critic_context: bool = False
-    # A stage that starts from another stage's checkpoint first trains the critic alone, on rollouts of the carried
-    # actor, until the best explained variance of the last `critic_warmup_patience` iterations is less than
-    # `critic_warmup_min_gain` above the best one before them (at most `critic_warmup_iterations`; 0: no warm-up). Only
-    # then does the actor update. Each source of a mix has its own explained variance, and all must have stopped.
-    critic_warmup_iterations: int = Field(default=30, ge=0)
-    critic_warmup_min_gain: float = Field(default=0.01, gt=0)
-    critic_warmup_patience: int = Field(default=5, ge=1)
-    # The value predicts returns times this, so that its loss does not swamp the policy's gradient.
-    return_scale: float = Field(default=0.02, gt=0)
-    entropy_coef: float = Field(default=0.0, ge=0)
-    # PPO stability. The learning rate falls linearly from `ppo_learning_rate` to `ppo_lr_final_fraction` of it
-    # over the first `ppo_lr_decay_iterations` PPO iterations of each level-0 stage and stays there (0: constant).
-    # Every stage starts again at the full rate and counts its own iterations; `aim_lr_decay_iterations` and its
-    # siblings give one stage a decay length of its own (unset: the shared one). Once the approximate KL divergence
-    # from the rollout's policy passes `target_kl`, the iteration's later epochs are skipped. `value_clip`
-    # limits how far the value prediction can move from the rollout's value in one iteration, in the value head's
-    # units (the return times `return_scale`). `None` turns a guard off.
-    ppo_lr_decay_iterations: int = Field(default=0, ge=0)
-    ppo_lr_final_fraction: float = Field(default=0.1, ge=0, le=1)
-    aim_lr_decay_iterations: int | None = Field(default=None, ge=0)
-    shoot_lr_decay_iterations: int | None = Field(default=None, ge=0)
-    positional_lr_decay_iterations: int | None = Field(default=None, ge=0)
-    grenade_lr_decay_iterations: int | None = Field(default=None, ge=0)
-    target_kl: float | None = Field(default=None, gt=0)
-    value_clip: float | None = Field(default=None, gt=0)
-    # Optional RL upgrade controls (defaults preserve legacy checkpoints and training behavior).
-    use_bf16: bool = False
-    donate_buffers: bool = False
-    gru_hidden: int = Field(default=0, ge=0)
-    use_obs_norm: bool = False
-    obs_clip: float = Field(default=10.0, gt=0)
-    use_popart: bool = False
-    popart_beta: float | None = None
-    symlog_obs: bool = False
-    use_symlog_value: bool = False
-    twohot_bins: int = Field(default=255, ge=2)
-    action_dist: Literal["gaussian", "tanh_gaussian", "beta"] = "gaussian"
-    auto_reset_horizon: int | None = Field(default=None, ge=1)
-    initial_log_std: float = -1.5
-    # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
-    # It never applies to the view-angle heads (`min_log_std_view`).
-    min_log_std: float | None = None
-    # A floor on the view-angle heads' (yaw and pitch) log standard deviation in every stage, with a range of its
-    # own (None: no floor). Without a floor or an `entropy_coef` the view noise can shrink until exploring stops.
-    min_log_std_view: float | None = None
-    # The level-0 reward weights, outcomes only (`curriculum.OUTCOME_TERMS`; `docs/dev/sim-trainer.md`). Each
-    # sub-stage uses its own outcome terms (`curriculum.STAGE_REWARD_TERMS`, read by `stage_reward_weights`).
-    reward_goal: float = Field(default=MOVEMENT_REWARD["goal"], gt=0)
-    reward_fall: float = Field(default=MOVEMENT_REWARD["fall"], gt=0)
-    reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
-    reward_hit: float = Field(default=1.0, gt=0)
-    # How many times `reward_hit` a hit pays in the move-and-shoot stage, the only one that pays both hits and the goal.
-    # Aiming at the target and firing make a bot arrive later (a prone bot that fires stands still), so at 1 a bot that
-    # looks ahead and never fires earns as much as one that shoots.
-    reward_move_and_shoot_hit: float = Field(default=3.0, gt=0)
-    # The weight of the health the target's rounds take from the bot, per full health (the same scale as a hit's
-    # share of the target's health); used only with `target_fires`.
-    reward_taken: float = Field(default=1.0, gt=0)
-    # The positional stage with `orders`: what the first round fired against an order not to fire costs, and what a peek
-    # or a pie corner that was carried out pays (each once an episode, on the scale of a target killed: 1).
-    reward_against_order: float = Field(default=0.5, gt=0)
-    reward_carried_out: float = Field(default=0.5, gt=0)
-    # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency;
-    # `orders` refuses `urgency`).
-    reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
-    # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
-    # point of the route, so the route must be long enough to be worth following), the positional
-    # stage with `orders` `positionalstage.ORDER_EPISODE_SECONDS`, the other stages 5.
-    episode_seconds: float | None = Field(default=None, gt=0)
-    # The learner's gun in the stage this config trains (`mapgen.sim.level0guns`): the aim stage plays `aim`, the
-    # move-and-shoot stage `full`; `start_rounds` is `Level0Config.start_rounds` (only with `full`).
-    guns: Literal["off", "aim", "full"] = "off"
-    # Let the bot lean (`Level0Config.lean`): the network gets the `LEAN_CHOICES` more choices. Off by default.
-    lean: bool = False
-    # Model the forced weapon lowering (`Level0Config.weapon_lowering`) and show the bot whether its weapon is lowered
-    # and the seconds until it is ready: the input grows by `WEAPON_FEATURES`, so a run with it does not load a
-    # checkpoint without. Off by default.
-    weapon_lowering: bool = False
-    # Let an order raise the bot's sights (`Level0Config.sights`, only with `orders` and a gun). The input always has
-    # its two numbers. Off by default.
-    sights: bool = False
-    # Let the bot's gun point beside its view (`Level0Config.gun_aim`, only with `orders` and a gun).
-    gun_aim: bool = False
-    # Draw each episode's ammo and the target's armour (`Level0Config.episode_loadout`, which needs the target's
-    # health, so this turns that on too) and show the bot its own weapon's stat vector: the input grows by
-    # `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Works with `orders`: the bot knows its
-    # own weapon. Off by default.
-    episode_loadout: bool = False
-    # With `episode_loadout`: also show the bot its read of the target's armour class (`Level0Config.armour_seen`):
-    # the input grows by `ARMOUR_FEATURES`. Allowed with `orders`: level 0 reads it itself. Off by default.
-    armour_seen: bool = False
-    # Give the bot an armour class of its own for each episode (`Level0Config.own_armour`): with `target_fires` the
-    # target's rounds take the class's hit-group damage factor; the input grows by `OWN_ARMOUR_FEATURES`, the
-    # class one-hot. Off by default.
-    own_armour: bool = False
-    # The bot's carried weight (the kit weight of its weapon) sets its acceleration, deceleration and friction
-    # (`Level0Config.own_weight`); the input grows by `OWN_WEIGHT_FEATURES`, the weight over the maximum.
-    # Off by default.
-    own_weight: bool = False
-    # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
-    # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
-    weapon_draw: bool = False
-    # Play one fixed weapon on purpose. A `curriculum: level0` run has aim and shooting stages, which must train across
-    # weapons (`episode_loadout` and `weapon_draw`); without both switches the config is refused unless this is set.
-    # For unit tests and profile runs only. Off by default.
-    fixed_weapon: bool = False
-    # With `weapon_draw` in a curriculum run: after each checkpoint's per-class exam, a stage's training draw moves
-    # its group shares toward the classes that lag (`level0draw.adapted_shares`), and the exam records them as
-    # `draw_shares`. Off: the draw keeps its equal shares.
-    adapt_draw_shares: bool = False
-    # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
-    # multiplied by it (with `orders`, which refuses it, `time` grades the ordered stance and gait instead), and the
-    # positional stage gets a time term (`reward_positional_time`). The input grows by
-    # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
-    urgency: bool = False
-    # Give each episode an order (`Level0Config.orders`) and show it to the bot: the input grows by `ORDER_FEATURES`,
-    # so a run with it does not load a checkpoint without. Off by default.
-    orders: bool = False
-    # With `orders`: the share of movement episodes that get a follow-up order on the same route
-    # (`Level0Config.follow_up_share`), half on arrival at a nearer first goal and half mid-route.
-    follow_up_share: float = Field(default=0.25, ge=0.0, le=1.0)
-    # Play this row of the launcher table (`Level0Config.launcher`) and show the bot whether it is out and whether a
-    # switch is under way: the input grows by `LAUNCHER_FEATURES` and the network gets `SWITCH_CHOICES` more choice,
-    # so a run with it does not load a checkpoint without. None: no launcher.
-    launcher: str | None = None
-    # A mix of rifle and launcher episodes (`Level0Config.launcher_mix`): the aim and move-and-shoot stages play a
-    # `launcher_share` of their episodes with a launcher drawn from these rows. Every stage reads the launcher inputs
-    # (zeros where it plays none) and the network gets the switch choice, so a run with it does not load a checkpoint
-    # without. Exclusive with `launcher`. Empty: no mix.
-    launcher_mix: tuple[str, ...] = ()
-    launcher_share: float = 0.0
-    # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
-    # default.
-    bot_collision: bool = False
-    # Let a bot that walks off a ledge fall over time and lose health on landing (`Level0Config.falling`), and show the
-    # bot its own health: the input grows by `HEALTH_FEATURES`, so a run with it does not load a checkpoint
-    # without (not with `orders`, whose input has no health). Off by default.
-    falling: bool = False
-    # Let the bot jump (`Level0Config.jumping`; needs `falling`): the network can choose the jump. Off by default: the
-    # choice is there and never taken.
-    jumping: bool = False
-    # Let the target fire back at the bot in the shooting stages (`Level0Config.target_fires`; needs `falling`, whose
-    # health the damage comes off): the bot's death ends the episode, and the `taken` term charges the damage. It
-    # changes no input, so a checkpoint loads either way. Off by default.
-    target_fires: bool = False
-    # Put low cover on the stock-map regions (`Level0Config.low_cover`). Off by default.
-    low_cover: bool = False
-    start_rounds: float = Field(default=0.0, ge=0.0, le=1.0)
-    checkpoint_every: int = Field(default=50, ge=1)
-    log_every: int = Field(default=10, ge=1)
-    # Write a `memory` line to `timing.jsonl` every this many steps of a stage (0: only at logged steps). Steps
-    # run in calls that end at each of those steps, so the results are the same as without it.
-    memory_every: int = Field(default=0, ge=0)
-    # Drop the exams' compiled programs after each checkpoint (they compile again at the next one): the same results,
-    # less memory held between checkpoints, more compile time.
-    free_exam_programs: bool = False
-    exam_seed: int = 7
-    exam_episodes: int = Field(default=MIN_RATE_EPISODES, ge=1)
-    # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps.
-    # Without it every step plays micro-maps.
-    corpus: str | None = None
-    # A folder `mapgen sim export-regions` wrote: the same regions as `corpus`, with no game file present.
-    # Set at most one of the two.
-    region_files: str | None = None
-    region_count: int = Field(default=64, ge=1)
-    # A folder `mapgen sim export-regions` wrote for maps outside the corpus, and their names. With `ladder_training`
-    # on, the movement stage also samples training regions from them (never hold-out ones: the split is by map name,
-    # and these maps are not in it). Needs `corpus` or `region_files`. Nothing from these maps is committed.
-    extra_region_files: str | None = None
-    extra_region_maps: tuple[str, ...] = ()
-    # A folder `mapgen sim export-regions` wrote for community (workshop) maps: every map in it joins the movement
-    # stage's regions, split by map name (`regions.COMMUNITY_HELD_OUT_MAPS` are held out). The folder may lack the
-    # hull files; the first start builds them. Needs `corpus` or `region_files`. Nothing from these maps is committed.
-    community_region_files: str | None = None
-    # Judge the ladder rules of the movement stage like the other terrain kinds.
-    ladder_training: bool = False
-    # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
-    # folder); a changed source, count, seed or split samples again.
-    region_cache: str | None = None
-    # The stock maps the regions come from (all thirteen when empty), for `corpus` and `region_files`: at least one
-    # held-out and one training map.
-    region_maps: tuple[str, ...] = ()
-    # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
-    # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
-    stage: Literal["aim", "movement"] = "aim"
-    # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
-    # each skill takes `skill_iterations` steps at most, movement `ppo_iterations`, aim `aim_iterations`, move-and-shoot
-    # `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
-    # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
-    curriculum: Literal["level0", "level1", "level2"] | None = None
-    skill_iterations: int = Field(default=100, ge=1)
-    aim_iterations: int = Field(default=100, ge=1)
-    grenade_iterations: int = Field(default=100, ge=1)
-    # The grenade stage draws its throws from the maps, which takes far longer than a training step. So it keeps the
-    # throws of `grenade_pool_batches` batches, and each step picks its batch from them at random. A new batch takes the
-    # place of the oldest every `grenade_pool_steps` steps. 1 and 1 draw every batch anew.
-    grenade_pool_batches: int = Field(default=4, ge=1, le=32)
-    grenade_pool_steps: int = Field(default=32, ge=1)
-    shoot_iterations: int = Field(default=100, ge=1)
-    positional_iterations: int = Field(default=100, ge=1)
-    continue_after_cap: bool = False
-    # `advance_on_fail` goes on to the next stage from the best checkpoint of a stage that failed for any reason
-    # (cap, collapse, plateau without a pass, forgot an earlier stage). The stage stays failed and so does the run.
-    advance_on_fail: bool = False
-    # The level-0 curriculum: from the second stage on, this share of each training batch is episodes of the
-    # earlier stages that passed, split evenly (a fixed count per stage), each with its own stage's scenarios,
-    # switches and reward. 0 trains on the stage's own episodes only.
-    rehearsal_share: float = Field(default=0.25, ge=0, lt=1)
-    # An exam whose learner fires less than this share of the scripted shooter's rate (rounds per second in sight)
-    # writes a warning to the run log and sets `fires_too_little` in its results. An alert only: no pass rule reads it.
-    fire_rate_alert_share: float = Field(default=0.25, ge=0, le=1)
-    # Roll out each part of a rehearsed batch for its own stage's steps, not all of it for the longest stage's
-    # (`rehearsal.rollout_parts`). It changes the training results (the noise each part draws, and the entropy
-    # term over the steps after a short episode's end), so it is off by default.
-    rehearsal_own_lengths: bool = False
-    # A smoke run: every curriculum stage counts as passed, so the hand-over of each stage to the next, with its
-    # rehearsal, runs as in a full run. The run's verdict is then not a result.
-    force_pass: bool = False
-    # `run_to_cap` trains each curriculum stage to its step cap: the plateau and the collapse do not end it (a
-    # comparison run that shows the whole curve). The best checkpoint still hands over to the next stage.
-    run_to_cap: bool = False
-    # End a stage as failed when its main metric (or its fire rate against the scripted shooter's) is under the warm
-    # start on two exams in a row. The `collapse` alert is logged either way.
-    stop_on_collapse: bool = False
-    # The level-2 curriculum: the compiled maps to train on and to hold out (never both), with `region_files` the names
-    # of maps in that export. Without them `corpus` or `region_files` gives the calibration's split of the stock maps.
-    # Teams, rounds per environment and seconds per round, the exam's rounds and seconds, and the PPO iterations of
-    # each stage (`level2_iterations`).
-    level2_train_maps: tuple[str, ...] = ()
-    level2_holdout_maps: tuple[str, ...] = ()
-    # The stages (from 0) without a route to the objective that this run accepts, by map name. Any other such stage
-    # of a training or hold-out map stops the run.
-    level2_routeless_stages: dict[str, tuple[int, ...]] = Field(default_factory=dict)
-    level2_attackers: int = Field(default=6, ge=1)
-    # The defenders of the exams, which play each of these counts and pass only when every one passes; the fewest
-    # and the most a training round draws; and the share of the rounds that draw the most. The engine plays 15 stock
-    # bots against six players and 5 against one; the owner's server runs 25.
-    level2_exam_defenders: tuple[int, ...] = Field(default=(15, 25), min_length=1)
-    level2_defender_range: tuple[int, int] = (5, 25)
-    level2_most_defenders_share: float = Field(default=0.5, ge=0, le=1)
-    # The most bots a level-2 team may have; measure a larger team with `mapgen sim infer-bench --team-size`.
-    max_team_bots: int = Field(default=25, ge=1, le=25)
-    level2_rounds: int = Field(default=4, ge=1)
-    # The most environments that play in one loop on the device (`mapgen.sim.sidebyside`), 1: one after the other. It
-    # changes the speed and the memory of a run, not what is played.
-    level2_group_size: int = Field(default=1, ge=1)
-    level2_seconds: float = Field(default=60.0, gt=0)
-    level2_exam_rounds: int = Field(default=4, ge=1)
-    # The fewest rounds on each map in the exam cells of the learning rule, whose verdict is an interval. The other
-    # cells play `level2_exam_rounds`. 0: the rule cells play no more than those.
-    level2_exam_rule_rounds: int = Field(default=0, ge=0)
-    level2_exam_seconds: float = Field(default=60.0, gt=0)
-    level2_iterations: int = Field(default=100, ge=1)
-    # The level-1 run (`curriculum: level1`): the fields of `Level1Config` and `Level1TrainConfig` that a config may
-    # set (`mapgen.sim.level1run`); the regions come from `corpus` or `region_files` as at level 0.
-    level1: dict[str, Any] = Field(default_factory=dict)
-    # The level-2 run (`curriculum: level2`): the lower levels it plays over, `level1` and `level0`, each `scripted` or
-    # a mapping with the `path` and `sha256` of a checkpoint, and switches of `Level2Config`
-    # (`mapgen.sim.level2pin.ENVIRONMENT_KEYS`).
-    level2: dict[str, Any] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _no_removed_keys(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            reject_removed_keys(data, REMOVED_KEYS, WARM_START_REMOVED, ValueError)
-            reject_removed_keys(data, {"level2_contract"}, CONTRACT_REMOVED, ValueError)
-        return data
-
-    @model_validator(mode="after")
-    def _armour_needs_loadout_and_no_orders(self) -> TrainConfig:
-        if self.armour_seen and not self.episode_loadout:
-            raise ValueError("armour_seen needs episode_loadout")
-        if self.adapt_draw_shares and not self.weapon_draw:
-            raise ValueError("adapt_draw_shares needs weapon_draw")
-        if self.orders:
-            self._check_orders()
-        # A curriculum turns the target's fire on in the stages that play it; every stage reads the same inputs.
-        if self.own_armour and not self.target_fires and self.curriculum != "level0":
-            raise ValueError("own_armour needs target_fires: the armour only scales the target's rounds")
-        if self.curriculum == "level0" and not self.fixed_weapon:
-            missing = [k for k in ("episode_loadout", "weapon_draw") if not getattr(self, k)]
-            if missing:
-                raise ValueError(
-                    f"curriculum: level0 has aim and shooting stages, which train across weapons: turn on "
-                    f"{' and '.join(missing)} (or set fixed_weapon: true to play one fixed weapon on purpose)"
-                )
-        return self
-
-    @model_validator(mode="after")
-    def _level2_teams(self) -> TrainConfig:
-        fewest, most = self.level2_defender_range
-        if not 1 <= fewest <= most:
-            raise ValueError("level2_defender_range must be (fewest, most), with at least 1 defender")
-        exams = self.level2_exam_defenders
-        if min(exams) < 1 or len(set(exams)) < len(exams):
-            raise ValueError("level2_exam_defenders must be different counts of at least 1 defender")
-        if max(self.level2_attackers, *exams, most) > self.max_team_bots:
-            raise ValueError(
-                f"level2_attackers, level2_exam_defenders and level2_defender_range are at most max_team_bots "
-                f"({self.max_team_bots})"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _one_region_folder(self) -> TrainConfig:
-        if self.corpus is not None and self.region_files is not None:
-            raise ValueError("set corpus or region_files, not both")
-        if (self.extra_region_files is None) != (not self.extra_region_maps):
-            raise ValueError("set extra_region_files and extra_region_maps together")
-        if self.extra_region_files is not None and not (self.ladder_training and (self.corpus or self.region_files)):
-            raise ValueError("extra regions need ladder_training and a corpus or region_files")
-        if self.community_region_files is not None and not (self.corpus or self.region_files):
-            raise ValueError("community_region_files needs a corpus or region_files")
-        if set(self.extra_region_maps) & set(STOCK_MAPS):
-            raise ValueError("extra_region_maps must name maps outside the stock maps")
-        refuse_generated_maps(self.region_maps, "region_maps")
-        refuse_generated_maps(self.extra_region_maps, "extra_region_maps")
-        if self.level2 and self.curriculum != "level2":
-            raise ValueError("the level2 settings need curriculum: level2")
-        if self.level2:
-            from mapgen.sim.level2pin import environment_of, parse_lower_levels  # noqa: PLC0415
-
-            parse_lower_levels(self.level2)
-            environment_of(self.level2)
-        if self.curriculum == "level1" or self.level1:
-            if self.curriculum != "level1":
-                raise ValueError("the level1 settings need curriculum: level1")
-            from mapgen.sim.level1run import check_level1  # noqa: PLC0415 - imports the level-1 trainer
-
-            check_level1(self.level1)
-        if self.rollout_episodes % self.ppo_minibatches:
-            raise ValueError(f"ppo_minibatches ({self.ppo_minibatches}) must divide rollout_episodes")
-        return self
-
-    def _check_orders(self) -> None:
-        """Refuse what a run with `orders` cannot have: urgency."""
-        if self.urgency:
-            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
-
-    @property
-    def steps(self) -> int:
-        return self.ppo_iterations
-
-    @property
-    def seconds(self) -> float:
-        """The episode length in force: the setting, or the stage's own length when unset."""
-        if self.episode_seconds is not None:
-            return self.episode_seconds
-        return MOVEMENT_EPISODE_SECONDS if self.stage == "movement" else DEFAULT_EPISODE_SECONDS
-
-
-def read_yaml_mapping(path: Path) -> dict[str, Any]:
-    """The top-level map of a config file (safe YAML)."""
-    try:
-        data = YAML(typ="safe", pure=True).load(path.read_text(encoding="utf-8"))
-    except (OSError, YAMLError) as error:
-        raise TrainerError(f"{path}: {error}") from error
-    return dict(data) if data is not None else {}
-
-
-def read_config(path: Path) -> TrainConfig:
-    """Read and validate a config file (safe YAML)."""
-    try:
-        data = YAML(typ="safe", pure=True).load(path.read_text(encoding="utf-8"))
-        return TrainConfig.model_validate(data if data is not None else {})
-    except (OSError, YAMLError, ValueError) as error:
-        raise TrainerError(f"{path}: {error}") from error
-
-
-def _view_error(obs: Observation) -> Any:
-    """Where the seen target is from the view: the sine and cosine of the yaw error and the pitch error in
-    units of a quarter turn. These are what the scripted aim turns by, so the policy need not derive them
-    from the target's offset and its own view angles."""
-    offset = obs.target_seen - obs.position
-    yaw = jnp.arctan2(offset[..., 1], offset[..., 0]) - jnp.deg2rad(obs.yaw)
-    flat = jnp.linalg.norm(offset[..., :2], axis=-1)
-    pitch = jnp.arctan2(offset[..., 2], flat) - jnp.deg2rad(obs.pitch)
-    return jnp.stack([jnp.sin(yaw), jnp.cos(yaw), pitch / (jnp.pi / 2)], axis=-1)
-
-
-# Seconds of target memory age the network distinguishes; older reads the same.
-AGE_CAP: Final = 5.0
-
-
-def _weapon_features(obs: Observation) -> list[Any]:
-    """The weapon-lowering inputs: lowered, and the wait in raise times. Nothing when the observation has none."""
-    if obs.weapon_wait is None:
-        return []
-    return [
-        (obs.weapon_wait > 0.0).astype(jnp.float32)[..., None],
-        (jnp.minimum(obs.weapon_wait, RAISE_SECONDS) / RAISE_SECONDS)[..., None],
-    ]
-
-
-def _loadout_features(obs: Observation) -> list[Any]:
-    """The weapon and armour inputs: the stat vector of the own weapon, then the armour vector of the class read
-    when the observation holds one (a target out of sight reads all zero). Nothing when the observation has none."""
-    parts = [] if obs.own_weapon is None else [jnp.asarray(obs.own_weapon, jnp.float32)]
-    if obs.armour_seen is not None:
-        parts.append(jnp.asarray(obs.armour_seen, jnp.float32))
-    if obs.own_armour is not None:
-        parts.append(jnp.asarray(obs.own_armour, jnp.float32))
-    if obs.own_weight is not None:
-        parts.append(jnp.asarray(obs.own_weight, jnp.float32))
-    return parts
-
-
-def _gun_features(obs: Observation) -> list[Any]:
-    """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries, the
-    time to the next shot and whether its aim punch has settled (which does not turn the bot's bullets). All zero
-    where the stage plays no gun."""
-    if obs.ammo_estimate is None:
-        return [jnp.zeros((*obs.time.shape, 5), jnp.float32)]
-    settled = jnp.ones(obs.time.shape, jnp.float32) if obs.recoil_settled is None else obs.recoil_settled
-    return [
-        (obs.ammo_estimate / AMMO_SCALE)[..., None],
-        obs.reloading.astype(jnp.float32)[..., None],
-        (obs.magazines / MAGAZINE_SCALE)[..., None],
-        (jnp.minimum(obs.shot_wait, SHOT_WAIT_CAP) / SHOT_WAIT_CAP)[..., None],
-        jnp.asarray(settled, jnp.float32)[..., None],
-    ]
-
-
-def _launcher_features(obs: Observation) -> list[Any]:
-    """The launcher inputs: it is out, and a switch is under way. Nothing when the observation has none."""
-    if obs.launcher_out is None:
-        return []
-    return [
-        jnp.asarray(obs.launcher_out, jnp.float32)[..., None],
-        jnp.asarray(obs.launcher_switching, jnp.float32)[..., None],
-    ]
-
-
-def features(obs: Observation, senses: bool = False) -> Any:
-    """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
-    bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
-    speed (in run speeds), its on-ground flag, the share of the target in sight and its last choice bits.
-
-    With an order in the observation (`orders` on) the input is what level 0 reads under level 1, built by the same
-    function (`level0io.level0_features`): the bot's own state and the order, nothing else."""
-    if obs.order is not None:
-        return level0io.level0_features(level0_input(obs), obs.order)
-
-    def relative(point: Any) -> Any:
-        return (point - obs.position) / SCALE
-
-    yaw, pitch = jnp.deg2rad(obs.yaw), jnp.deg2rad(obs.pitch)
-    angles = jnp.stack([jnp.sin(yaw), jnp.cos(yaw), jnp.sin(pitch), jnp.cos(pitch), obs.time], axis=-1)
-    parts = [
-        relative(obs.waypoint),
-        relative(obs.route_point),
-        relative(obs.target_seen),
-        angles,
-        obs.knobs,
-        # The knobs that `obs.knobs` does not hold: the turn rate and the habits.
-        level0io.skill_features(obs.skill)[..., -len(level0env.SKILL_RANGES) :],
-        _view_error(obs),
-        obs.target_velocity / VELOCITY_SCALE,
-        obs.view_rate / VIEW_RATE_SCALE,
-        (jnp.minimum(obs.target_age, AGE_CAP) / AGE_CAP)[..., None],
-        obs.target_never_seen.astype(jnp.float32)[..., None],
-        obs.ray_dist,
-        obs.ray_floor,
-        obs.ray_low,
-    ]
-    if senses:
-        parts += [
-            (obs.speed / VELOCITY_SCALE)[..., None],
-            obs.on_ground.astype(jnp.float32)[..., None],
-            obs.exposure[..., None],
-            obs.last_choices,
-            *_gun_features(obs),
-        ]
-    parts += _weapon_features(obs)
-    parts += _loadout_features(obs)
-    parts += _launcher_features(obs)
-    if obs.health is not None:
-        parts.append(jnp.asarray(obs.health, jnp.float32)[..., None])
-    if obs.urgency is not None:
-        parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
-    if obs.next_link is not None:
-        parts.append(obs.next_link)
-    return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
-
-
-def positional_bits(actions: IntentArrays) -> Any:
-    """The choice bits of intents: fire, peek, pie corner, right side, jump, use, breath (the inverse of `to_intent`).
-    The reload is not one: level 0 takes it from its order."""
-    kinds = actions.primitive
-    use = jnp.zeros_like(actions.fire) if actions.use is None else actions.use
-    jump = jnp.zeros_like(actions.fire) if actions.jump is None else actions.jump
-    breath = jnp.zeros_like(actions.fire) if actions.breath is None else actions.breath
-    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, jump, use, breath]
-    return jnp.stack(columns, axis=-1).astype(jnp.float32)
-
-
-def teacher_actions(state: level0env.Level0State, obs: Observation, intents: IntentArrays) -> Any:
-    """The actions of the scripted `intents` in the policy's layout: the move offset, the teacher's view change
-    (`level0env.teacher_view`, the scripted aim as a view change) and the choice bits, in the scales level 0's one
-    decode reads (`level0io.MOVE_SCALE`, `level0io.VIEW_SCALE`)."""
-    move = (intents.move_point - obs.position) / level0io.MOVE_SCALE
-    view = level0env.teacher_view(state, intents) / level0io.VIEW_SCALE
-    columns = [move, view, positional_bits(intents)]
-    if obs.launcher_out is not None:
-        # The labels are as wide as `extra_choices`. The teacher never slides or leans, and keeps the
-        # launcher as it is: the switch label is 1 while it stays out (and with no launcher), or what the teacher
-        # asks for.
-        out = jnp.asarray(obs.launcher_out)
-        asked = out if intents.switch is None else jnp.asarray(intents.switch)
-        columns.append(jnp.zeros((*move.shape[:-1], LEAN_CHOICES), jnp.float32))
-        columns.append(asked.astype(jnp.float32)[..., None])
-    return jnp.concatenate(columns, axis=-1)
-
-
-def to_intent(obs: Observation, action: Any) -> IntentArrays:
-    """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire, use. The decode is
-    level 0's one decode (`level0io.action_intents`), which the level-1 hook uses too.
-
-    The intent always names the target: the motor holds the view still for the reaction time after it first
-    appears and fires only with the view on it. A peek (about where the target was seen) or a pie corner
-    (around the offset point) replaces the move; the environment drops them unless its stage lets the intents
-    carry a primitive.
-
-    The environment drops a jump unless its `jumping` switch is on.
-
-    An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
-    the environment drops unless the stage's `slide` switch is on. Two more after it (`LEAN_CHOICES` in all) ask
-    for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
-    switch is on. One more after those (`SWITCH_CHOICES`) asks for the launcher out (set) or away (clear). The
-    usual `ACTION` columns decode as before. There is no crouch, gait or fire-mode column: the motor applies those from
-    the order.
-
-    A peek is about the line to where the target was seen; with an order (`orders` on) about the order's primitive
-    point, as under level 1, which gives level 0 no target.
-    """
-    order = obs.order
-    return level0io.action_intents(
-        obs.position,
-        action,
-        (lambda: level0env.peek_line_point(obs)) if order is None else (lambda: order.primitive_point),
-        lambda batch: jnp.full(batch, TARGET, jnp.int32),
-        walks=None if order is None else may_walk(order),
-        jumps=True,
-    )
-
-
-def activation_function(name: str) -> Callable[[Any], Any]:
-    """The hidden-layer activation of the level-0 network by its config name."""
-    return linen.silu if name == "silu" else linen.tanh
-
-
-RING_CHANNELS: Final = 8
-RING_KERNEL: Final = 3
-
-
-def split_ring(x: Any, rays: int, after_rays: int = 0) -> tuple[Any, Any]:
-    """The features without the ring, and the ring as `(..., rays, 3)`: the three runs of `rays` values (distance,
-    floor, crouch gain) that end `after_rays` features before the end of `x`, laid out as `features` puts them."""
-    end = x.shape[-1] - after_rays
-    runs = x[..., end - 3 * rays : end]
-    ring = jnp.swapaxes(runs.reshape(*runs.shape[:-1], 3, rays), -1, -2)
-    return jnp.concatenate([x[..., : end - 3 * rays], x[..., end:]], axis=-1), ring
-
-
-class RingLayer(linen.Module):
-    """One circular 1-D convolution of kernel `RING_KERNEL` over a ring `(..., rays, channels)`, written as each
-    slot's window (the slot before it, itself and the slot after it, wrapping within the ring) and one matrix
-    multiply. Its parameters have the names, shapes and initialisers of `linen.Conv`, so checkpoints of the
-    convolution load as they are. The GPU runs a convolution over these small rings as many slow kernels. The
-    window is built from fixed rolls, not a gather, because a gather's gradient is a slow scatter-add."""
-
-    features: int
-
-    @linen.compact
-    def __call__(self, ring: Any) -> Any:
-        channels = ring.shape[-1]
-        kernel = self.param(
-            "kernel", linen.initializers.lecun_normal(), (RING_KERNEL, channels, self.features), jnp.float32
-        )
-        bias = self.param("bias", linen.initializers.zeros_init(), (self.features,), jnp.float32)
-        flat = jnp.concatenate([jnp.roll(ring, 1, axis=-2), ring, jnp.roll(ring, -1, axis=-2)], axis=-1)
-        return flat @ kernel.reshape(RING_KERNEL * channels, self.features) + bias
-
-
-class RingEncoder(linen.Module):
-    """Two 1-D convolutions over a ring of rays, `(..., rays, 3)` in (distance, floor height, crouch gain), the
-    same weights in every direction. The ring wraps, so turning the ring by one slot turns the output by one slot."""
-
-    @linen.compact
-    def __call__(self, ring: Any) -> Any:
-        for layer in range(2):
-            ring = linen.tanh(RingLayer(RING_CHANNELS, name=f"Conv_{layer}")(ring))
-        return ring
-
-
-class Level0Net(linen.Module):
-    """The level-0 actor-critic: features in; the mean of the move and view change, the choice logits, their
-    log-std and the values out. The values are one per reward term (`level0env.REWARD_TERMS`, in the value head's
-    units), each the return that term alone would pay; `Trainer._apply` weighs them by the episode's own reward
-    weights. So an episode is valued by the reward it is paid, whichever stage drew it. With
-    `ring_encoder="conv"` and `rays` above zero, the `3 * rays` ring features
-    (ending `after_rays` before the end of the input) go through a `RingEncoder`, and the flattened result
-    replaces them in the input of the dense layers."""
-
-    hidden: int
-    initial_log_std: float = -1.5
-    depth: int = 2
-    activation: str = "tanh"
-    layer_norm: bool = False
-    rays: int = 0
-    # How many features follow the rays in the input (the senses, when on).
-    after_rays: int = 0
-    ring_encoder: str = "concat"
-    # Choices after the `CHOICES` (`LEAN_CHOICES` with lean on).
-    extra_choices: int = 0
-    # The network can choose the jump (`TrainConfig.jumping`).
-    jumps: bool = False
-    # The network can choose to hold its breath (`TrainConfig.gun_aim`).
-    breath: bool = False
-    # How many trailing inputs only the critic reads (`CRITIC_CONTEXT_FEATURES` with `critic_context` on): the
-    # actor never sees them, so the policy still acts on what the bot can sense.
-    critic_inputs: int = 0
-    # Compact GRU hidden size on the actor backbone (0: feedforward only).
-    gru_hidden: int = 0
-    # Compress continuous observations with `rl_norm.symlog` before encoding.
-    symlog_obs: bool = False
-    # Number of two-hot symlog bins per reward-term value head (0: scalar value per term).
-    value_bins: int = 0
-    # Continuous action distribution: "gaussian" (legacy), "tanh_gaussian", or "beta".
-    action_dist: str = "gaussian"
-
-    def init_carry(self, batch_size: int, dtype: Any = jnp.float32) -> jax.Array:
-        """Allocate a zero-initialized GRU hidden state of shape `(batch_size, gru_hidden)`."""
-        return init_gru_carry(batch_size, max(self.gru_hidden, 0), dtype=dtype)
-
-    def _head(self, x: Any) -> Any:
-        for _ in range(self.depth):
-            x = linen.Dense(self.hidden)(x)
-            if self.layer_norm:
-                x = linen.LayerNorm()(x)
-            x = activation_function(self.activation)(x)
-        return x
-
-    @linen.compact
-    def __call__(
-        self,
-        x: Any,
-        carry: Any = None,
-        prev_done: Any = None,
-        *,
-        return_carry: bool = False,
-    ) -> tuple[Any, ...]:
-        context = None
-        if self.critic_inputs:
-            x, context = x[..., : -self.critic_inputs], x[..., -self.critic_inputs :]
-        if self.symlog_obs:
-            x = symlog(x).astype(x.dtype)
-            if context is not None:
-                context = symlog(context).astype(context.dtype)
-        if self.ring_encoder == "conv" and self.rays > 0:
-            flat, ring = split_ring(x, self.rays, self.after_rays)
-            encoded = RingEncoder()(ring)
-            x = jnp.concatenate([flat, encoded.reshape(*ring.shape[:-2], -1)], axis=-1)
-        actor = self._head(x)
-        new_carry: Any = None
-        if self.gru_hidden > 0:
-            lead = actor.shape[:-1]
-            flat_n = 1
-            for dim in lead:
-                flat_n *= dim
-            c_in = (
-                init_gru_carry(flat_n, self.gru_hidden, dtype=actor.dtype)
-                if carry is None
-                else jnp.asarray(carry, dtype=actor.dtype).reshape((flat_n, self.gru_hidden))
-            )
-            d_in = (
-                jnp.zeros((flat_n,), dtype=jnp.bool_)
-                if prev_done is None
-                else jnp.asarray(prev_done, dtype=jnp.bool_).reshape((flat_n,))
-            )
-            c_out, a_out = GRUCellBlock(hidden_size=self.gru_hidden, name="gru")(
-                c_in, actor.reshape((flat_n, actor.shape[-1])), d_in
-            )
-            new_carry = c_out.reshape((*lead, self.gru_hidden))
-            actor = a_out.reshape((*lead, self.gru_hidden))
-        cont_dim = 2 * GAUSSIAN if self.action_dist == "beta" else GAUSSIAN
-        mean = linen.Dense(cont_dim)(actor)
-        choices = linen.Dense(CHOICES + self.extra_choices)(actor)
-        logits = level0io.with_reserved_off(choices, self.jumps, self.breath)
-        critic = self._head(x if context is None else jnp.concatenate([x, context], axis=-1))
-        # Zero at the start, so a term the network has never been paid for is valued at 0, not at a random value.
-        zeros = linen.initializers.zeros_init()
-        n_terms = len(level0env.REWARD_TERMS)
-        if self.value_bins > 0:
-            raw_v = linen.Dense(n_terms * self.value_bins, kernel_init=zeros, bias_init=zeros)(critic)
-            value = raw_v.reshape((*critic.shape[:-1], n_terms, self.value_bins))
-        else:
-            value = linen.Dense(n_terms, kernel_init=zeros, bias_init=zeros)(critic)
-        log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
-        if return_carry and self.gru_hidden > 0:
-            return mean, logits, log_std, value, new_carry
-        return mean, logits, log_std, value
-
-
-def extra_choices(config: TrainConfig) -> int:
-    """How many choices follow the `CHOICES` in the network's action: none, the slide and lean ones with `lean`, and
-    with a `launcher` those and the switch one (the lean columns stay, so the switch column has one place)."""
-    if config.launcher is not None or config.launcher_mix:
-        return LEAN_CHOICES + SWITCH_CHOICES
-    return LEAN_CHOICES if config.lean else 0
-
-
-def choice_bits(action: Any, width: int) -> Any:
-    """The `width` choice bits of actions, with the choices the actions leave out (a teacher that never leans)
-    taken as not chosen."""
-    bits = action[..., GAUSSIAN : GAUSSIAN + width]
-    missing = width - bits.shape[-1]
-    if missing <= 0:
-        return bits
-    return jnp.concatenate([bits, jnp.zeros((*bits.shape[:-1], missing), bits.dtype)], axis=-1)
-
-
-def _clone_distinct_buffers[T](tree: T) -> T:
-    """Copy every JAX array leaf so donated parameter and optimizer leaves never alias."""
-    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
-
-
-def _beta_concentrations(raw: Any) -> tuple[jax.Array, jax.Array]:
-    a_raw, b_raw = jnp.split(jnp.asarray(raw, dtype=jnp.float32), 2, axis=-1)
-    return jax.nn.softplus(a_raw) + 1.0, jax.nn.softplus(b_raw) + 1.0
-
-
-def _beta_entropy(alpha: jax.Array, beta: jax.Array, min_c: float = 1.0, max_c: float = 1e4) -> jax.Array:
-    a = jnp.clip(alpha.astype(jnp.float32), min_c, max_c)
-    b = jnp.clip(beta.astype(jnp.float32), min_c, max_c)
-    lb = jax.lax.lgamma(a) + jax.lax.lgamma(b) - jax.lax.lgamma(a + b)
-    ent = lb - (a - 1.0) * jax.lax.digamma(a) - (b - 1.0) * jax.lax.digamma(b) + (a + b - 2.0) * jax.lax.digamma(a + b)
-    return jnp.sum(ent, axis=-1)
-
-
-def _sample_continuous(key: Any, mean: Any, log_std: Any, action_dist: str = "gaussian") -> jax.Array:
-    if action_dist == "tanh_gaussian":
-        ls = jnp.broadcast_to(jnp.asarray(log_std, jnp.float32), mean.shape)
-        action, _ = tanh_gaussian_sample(key, mean, ls)
-        return action
-    if action_dist == "beta":
-        alpha, beta = _beta_concentrations(mean)
-        return beta_sample(key, alpha, beta)
-    return jnp.asarray(mean + jnp.exp(log_std) * jax.random.normal(key, mean.shape))
-
-
-def _continuous_mode(mean: Any, action_dist: str = "gaussian") -> jax.Array:
-    if action_dist == "tanh_gaussian":
-        return tanh_gaussian_mode(mean)
-    if action_dist == "beta":
-        alpha, beta = _beta_concentrations(mean)
-        return beta_mode(alpha, beta)
-    return jnp.asarray(mean)
-
-
-def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any, action_dist: str = "gaussian") -> Any:
-    move = action[..., :GAUSSIAN]
-    if action_dist == "tanh_gaussian":
-        ls = jnp.broadcast_to(jnp.asarray(log_std, jnp.float32), mean.shape)
-        cont_lp = tanh_gaussian_log_prob(mean, ls, move)
-    elif action_dist == "beta":
-        alpha, beta = _beta_concentrations(mean)
-        cont_lp = beta_log_prob(alpha, beta, move)
-    else:
-        gaussian = -0.5 * (((move - mean) / jnp.exp(log_std)) ** 2 + 2 * log_std + math.log(2 * math.pi))
-        cont_lp = jnp.sum(gaussian, axis=-1)
-    bits = choice_bits(action, logits.shape[-1])
-    bernoulli = bits * jax.nn.log_sigmoid(logits) + (1 - bits) * jax.nn.log_sigmoid(-logits)
-    return cont_lp + jnp.sum(bernoulli, axis=-1)
-
-
-def _episode_ends(lengths: Any, rewards: Any, gamma: float, steps: int | None) -> tuple[Any, Any, Any]:
-    """Which steps count, the rewards and the discounts of a rollout of `rewards.shape[0]` steps.
-
-    Episodes have a fixed length and end at the last step, so nothing is bootstrapped past it. With `steps` set,
-    each episode (its length in `lengths`) ends at its own step: later steps earn nothing and are not counted."""
-    if steps is None:
-        return jnp.ones_like(rewards, dtype=jnp.bool_), rewards, jnp.full_like(rewards, gamma).at[-1].set(0.0)
-    at = jnp.arange(steps)[:, None]
-    valid = at < lengths[None, :]
-    return valid, jnp.where(valid, rewards, 0.0), jnp.where(at == lengths[None, :] - 1, 0.0, gamma)
-
-
-def add_counts(total: Any, more: Any) -> Any:
-    """`total + more` where either may be a device array; a host zero is skipped so the sum makes no transfer."""
-    if isinstance(total, int) and total == 0:
-        return more
-    if isinstance(more, int) and more == 0:
-        return total
-    return total + more
-
-
-def episode_returns(played: level0env.Rollout, dtype: Any = None) -> Any:
-    """The summed reward of each episode over its own steps only (the steps after its limit earn nothing)."""
-    rewards = np.asarray(played.rewards, dtype)
-    if played.lengths is not None:
-        at = np.arange(rewards.shape[0])[:, None]
-        rewards = np.where(at < np.asarray(played.lengths)[None, :], rewards, 0)
-    return rewards.sum(axis=0)
-
-
-def _standardise(values: Any, weight: Any | None) -> Any:
-    """`values` with mean 0 and deviation 1 (over the samples whose `weight` is 1 when given)."""
-    if weight is None:
-        return (values - values.mean()) / (values.std() + 1e-8)
-    average = _weighted_mean(weight)
-    centred = values - average(values)
-    return centred / (jnp.sqrt(average(centred**2)) + 1e-8)
-
-
-def _standardise_by_source(advantages: Any, valid: Any, sources: tuple[int, ...], weighted: bool) -> Any:
-    """`advantages` (steps by episodes) flattened, each source's episodes (`sources` counts them in order, along the
-    episode axis) standardised on its own, so that every source has the same scale in the update."""
-    parts = []
-    start = 0
-    for count in sources:
-        block = slice(start, start + count)
-        start += count
-        part = advantages[:, block]
-        parts.append(
-            _standardise(part.reshape(-1), valid[:, block].reshape(-1) if weighted else None).reshape(part.shape)
-        )
-    return jnp.concatenate(parts, axis=1).reshape(-1)
-
-
-def _unseen_explained(
-    rewards: Any, discounts: Any, values: Any, valid: Any, sources: tuple[int, ...] | None
-) -> dict[str, Any]:
-    """`unseen_explained_<i>`: how much of the variance of source i's returns the critic explains on this batch before
-    it trains on it (source 0 is the stage's own episodes, then the rehearsed ones in order; steps by episodes).
-
-    The returns are the ones the episodes paid, without the critic's own estimate. A source whose episodes all paid the
-    same has no variance to explain, so its value is 0, not the 1 or the large negative number of a division by
-    nothing."""
-
-    def back(later: Any, step: Any) -> tuple[Any, Any]:
-        total = step[0] + step[1] * later
-        return total, total
-
-    _, returns = jax.lax.scan(back, jnp.zeros_like(rewards[0]), (rewards, discounts), reverse=True)
-    out = {}
-    start = 0
-    for i, count in enumerate(sources or (rewards.shape[1],)):
-        block = slice(start, start + count)
-        start += count
-        weight = valid[:, block].reshape(-1).astype(jnp.float32)
-        paid = returns[:, block].reshape(-1)
-        variance = _weighted_variance(paid, weight)
-        left = _weighted_variance(paid - values[:, block].reshape(-1), weight)
-        some = variance > NO_VARIANCE
-        out[f"unseen_explained_{i}"] = jnp.where(some, 1.0 - left / jnp.where(some, variance, 1.0), 0.0)
-    return out
-
-
-def _policy_loss(ratio: Any, advantage: Any, epsilon: float, weight: Any | None) -> Any:
-    """The clipped surrogate policy loss, over the samples whose `weight` is 1 when given."""
-    if weight is None:
-        return rlax.clipped_surrogate_pg_loss(ratio, advantage, epsilon)
-    clipped = jnp.clip(ratio, 1.0 - epsilon, 1.0 + epsilon)
-    return -_weighted_mean(weight)(jnp.minimum(ratio * advantage, clipped * advantage))
-
-
-def _full_batch_grad(loss_fn: Callable[[Any], tuple[Any, Any]]) -> Callable[[Any], tuple[Any, Any]]:
-    """`loss_fn`'s terms and gradient, from the whole batch at once."""
-
-    def grad_terms(params: Any) -> tuple[Any, Any]:
-        (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(params)
-        return terms, grads
-
-    return grad_terms
-
-
-def _weighted_mean(weight: Any) -> Any:
-    """The mean over the samples whose `weight` is 1 (a mask), of a vector of one value per sample."""
-    total = jnp.sum(weight)
-    return lambda values: jnp.sum(weight * values) / total
-
-
-def _entropy(
-    logits: Any, log_std: Any, weight: Any | None = None, *, mean: Any = None, action_dist: str = "gaussian"
-) -> Any:
-    """The policy's entropy; with `weight` (a 0/1 mask), the choices' part averages over the counted samples."""
-    p = jax.nn.sigmoid(logits)
-    bernoulli = jnp.sum(-(p * jax.nn.log_sigmoid(logits) + (1 - p) * jax.nn.log_sigmoid(-logits)), axis=-1)
-    choices = jnp.mean(bernoulli) if weight is None else _weighted_mean(weight)(bernoulli)
-    if action_dist == "tanh_gaussian" and mean is not None:
-        ls = jnp.broadcast_to(jnp.asarray(log_std, jnp.float32), mean.shape)
-        cont = tanh_gaussian_entropy_proxy(mean, ls)
-        cont_mean = jnp.mean(cont) if weight is None else _weighted_mean(weight)(cont)
-        return cont_mean + choices
-    if action_dist == "beta" and mean is not None:
-        alpha, beta = _beta_concentrations(mean)
-        cont = _beta_entropy(alpha, beta)
-        cont_mean = jnp.mean(cont) if weight is None else _weighted_mean(weight)(cont)
-        return cont_mean + choices
-    return jnp.sum(log_std + 0.5 * LOG_2PI_E) + choices
-
-
-def auto_reset_rollout(
-    key: jax.Array,
-    env_state: Any,
-    obs: Any,
-    *,
-    step_fn: Callable[[Any, Any], tuple[Any, Any, jax.Array, jax.Array, jax.Array, dict[str, Any]]],
-    reset_fn: Callable[[jax.Array], tuple[Any, Any]],
-    policy_fn: Callable[[jax.Array, Any], tuple[Any, jax.Array]],
-    horizon: int,
-    gamma: float = 0.99,
-    gae_lambda: float = 0.95,
-    bootstrap_value_fn: Callable[[Any], jax.Array] | None = None,
-) -> tuple[Any, Any, dict[str, jax.Array]]:
-    """Run a fixed-horizon auto-resetting rollout with terminated vs truncated GAE bootstrapping."""
-
-    def _scan_step(carry: tuple[Any, Any], step_key: jax.Array) -> tuple[tuple[Any, Any], dict[str, Any]]:
-        k_pol, k_rst = jax.random.split(step_key)
-        state, cur_obs = carry
-        action, value = policy_fn(k_pol, cur_obs)
-        next_state, next_obs, reward, terminated, truncated, info = step_fn(state, action)
-        done = jnp.asarray(terminated, jnp.bool_) | jnp.asarray(truncated, jnp.bool_)
-        final_obs = info.get("final_obs", next_obs)
-        boot_v = (
-            bootstrap_value_fn(final_obs).astype(jnp.float32)
-            if bootstrap_value_fn is not None
-            else value.astype(jnp.float32)
-        )
-        rst_state, rst_obs = reset_fn(k_rst)
-        out_state = jax.tree.map(
-            lambda r, n: jnp.where(done.reshape((*done.shape, *((1,) * (r.ndim - done.ndim)))), r, n),
-            rst_state,
-            next_state,
-        )
-        out_obs = jax.tree.map(
-            lambda r, n: jnp.where(done.reshape((*done.shape, *((1,) * (r.ndim - done.ndim)))), r, n),
-            rst_obs,
-            next_obs,
-        )
-        return (out_state, out_obs), {
-            "obs": cur_obs,
-            "action": action,
-            "value": value.astype(jnp.float32),
-            "bootstrap_value": boot_v,
-            "reward": reward.astype(jnp.float32),
-            "terminated": jnp.asarray(terminated, jnp.bool_),
-            "truncated": jnp.asarray(truncated, jnp.bool_),
-        }
-
-    keys = jax.random.split(key, horizon)
-    (final_state, final_obs), traj = jax.lax.scan(_scan_step, (env_state, obs), keys)
-    adv, returns = compute_gae(
-        traj["reward"],
-        traj["value"],
-        traj["bootstrap_value"],
-        traj["terminated"],
-        traj["truncated"],
-        gamma=gamma,
-        gae_lambda=gae_lambda,
-    )
-    traj["advantages"] = adv
-    traj["returns"] = returns
-    return final_state, final_obs, traj
-
-
-def relabel_level0_her(
-    key: jax.Array,
-    achieved_goals: jax.Array,
-    desired_goals: jax.Array,
-    rewards: jax.Array,
-    dones: jax.Array,
-    *,
-    strategy: HERStrategy = "future",
-    relabel_prob: float = 0.8,
-    goal_tolerance: float = 1e-3,
-    achieved_fn: Callable[[jax.Array, jax.Array], jax.Array] | None = None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Apply sparse outcome-only HER relabeling (`rl_league.her_relabel`) to a level-0 rollout."""
-    return her_relabel(
-        key,
-        achieved_goals,
-        desired_goals,
-        rewards,
-        dones,
-        strategy=strategy,
-        relabel_prob=relabel_prob,
-        goal_tolerance=goal_tolerance,
-        achieved_fn=achieved_fn,
-    )
-
-
-def _weighted_variance(values: Any, weight: Any) -> Any:
-    """The variance of `values` over the samples whose `weight` is 1."""
-    average = _weighted_mean(weight)
-    return average((values - average(values)) ** 2)
-
-
-def _greedy(mean: Any, logits: Any, *, action_dist: str = "gaussian") -> Any:
-    """The greedy action, its move offset and view change on the grids of the light replay record."""
-    cont = _continuous_mode(mean, action_dist)
-    move = episode_record.snap(cont[..., :MOVE])
-    view = episode_record.snap_view(cont[..., MOVE:GAUSSIAN])
-    return jnp.concatenate([move, view, (logits > 0).astype(jnp.float32)], axis=-1)
-
-
-def greedy_order_policy(c: TrainConfig) -> Callable[[Any, level0io.Level0Input, Any], Any]:
-    """The greedy action of the level-0 network of `c` for one bot from its own input and its order: the input
-    `level0io.level0_features` builds, and the action the trainer's greedy policy takes. This is the network
-    `mapgen.sim.level0hook.learned_level0` plays under level 1. Only a network trained with `orders` reads that
-    input."""
-    if not c.orders:
-        raise TrainerError("only a level-0 network trained with orders reads its own input and the order")
-    net = level0_net(c)
-
-    def apply(params: Any, own: level0io.Level0Input, order: Any) -> Any:
-        mean, logits = net.apply(params, level0io.level0_features(own, order)[None])[:2]
-        return _greedy(mean, logits)[0]
-
-    return apply
-
-
-def restore_checked(target: Any, data: bytes) -> Any:
-    """`target` filled from the msgpack checkpoint `data`. Raises `TrainerError` when an array of the checkpoint
-    has another shape than the same array of `target`: a level-0 checkpoint of an older network layout (the one
-    with an aim choice and no view change, or other features) is refused, never loaded into the wrong places."""
-    try:
-        loaded = serialization.from_bytes(target, data)
-    except (ValueError, KeyError, TypeError) as error:
-        raise TrainerError(f"not a usable checkpoint: {error}") from error
-    expected = jax.tree_util.tree_flatten_with_path(target)[0]
-    found = jax.tree_util.tree_leaves(loaded)
-    for (path, want), got in zip(expected, found, strict=True):
-        if np.shape(want) != np.shape(got):
-            raise TrainerError(
-                f"the checkpoint is of another network layout: {jax.tree_util.keystr(path)} has shape "
-                f"{np.shape(got)}, this trainer's has {np.shape(want)} (a level-0 checkpoint from before the "
-                "learned view change must be trained again)"
-            )
-    return loaded
-
-
-def _fit_critic_context(want: Any, got: Any) -> Any:
-    """`got` (checkpoint parameters) with each kernel that differs from `want` only by the critic-only inputs
-    resized to `want`'s rows. Those inputs are the trailing rows of the critic's first layer: a stage with
-    `critic_context` off drops them, one with it on adds them as zeros, so the actor and the rest of the critic
-    carry over unchanged."""
-    if isinstance(want, dict) and isinstance(got, dict):
-        return {k: _fit_critic_context(want[k], v) if k in want else v for k, v in got.items()}
-    have, need = np.shape(got), np.shape(want)
-    if len(have) == 2 and len(need) == 2 and have[1] == need[1] and abs(have[0] - need[0]) == CRITIC_CONTEXT_FEATURES:
-        array = np.asarray(got)
-        if have[0] > need[0]:
-            return array[: need[0]]
-        return np.concatenate([array, np.zeros((need[0] - have[0], need[1]), array.dtype)], axis=0)
-    return got
-
-
-def _is_critic_leaf(path: Any, depth: int) -> bool:
-    """Whether the parameter at `path` (in a `Level0Net`) belongs to the critic alone. The modules number in the
-    order the network creates them: the actor's `depth` dense layers, the mean and logits heads, then the critic's
-    `depth` dense layers and the value head. Layer norms count apart: the actor's first, then the critic's."""
-    names = [getattr(k, "key", None) for k in path]
-    module = next((n for n in names if isinstance(n, str) and "_" in n), "")
-    kind, _, number = module.rpartition("_")
-    if not number.isdigit():
-        return False
-    return (kind == "Dense" and int(number) >= depth + 2) or (kind == "LayerNorm" and int(number) >= depth)
-
-
-def _critic_part(before: Any, after: Any, depth: int) -> Any:
-    """`after` for the critic's parameters and `before` for every other one (the actor's, the ring encoder's and
-    `log_std`)."""
-    return jax.tree_util.tree_map_with_path(
-        lambda path, old, new: new if _is_critic_leaf(path, depth) else old, before, after
-    )
-
-
-def level0_checkpoint(data: bytes) -> bytes:
-    """The `{"params": ...}` checkpoint of the level-0 network inside any stage checkpoint.
-
-    A stage that adds a head (grenades) stores `{"level0": ..., "throw": ...}` under `params`; the other stages
-    store the level-0 parameters themselves. Both give bytes `Trainer.params_from_bytes` reads, so an earlier
-    stage's exam can run on a later stage's checkpoint."""
-    stored = serialization.msgpack_restore(data)["params"]
-    if isinstance(stored, dict) and "level0" in stored:
-        return bytes(serialization.msgpack_serialize({"params": stored["level0"]}))
-    return data
-
-
-def lr_schedule(config: TrainConfig, decay_iterations: int) -> Any:
-    """The PPO learning rate by iteration of one stage: full at iteration 0, `ppo_lr_final_fraction` of it from
-    `decay_iterations` on (0: always full)."""
-    if decay_iterations <= 0:
-        return optax.constant_schedule(config.ppo_learning_rate)
-    return optax.linear_schedule(
-        config.ppo_learning_rate, config.ppo_learning_rate * config.ppo_lr_final_fraction, decay_iterations
-    )
-
-
-def stage_checkpoint(stage: str, state: _State) -> bytes:
-    """A PPO stage's checkpoint: the weights (what a later stage warm-starts from) and, under `resume`, the
-    optimiser state and the iteration of this stage, so a resumed run continues the learning-rate schedule and
-    Adam's moments exactly."""
-    resume: dict[str, Any] = {"stage": stage, "opt_state": state.opt_state, "iteration": state.step}
-    if state.aim_skill is not None:
-        resume["aim_skill"] = np.float32(state.aim_skill)
-    return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
-
-
-def reset_log_std(params: Any, value: float) -> Any:
-    """`params` with the noise of every Gaussian head (the move and the view) at `value`. Without a reset the noise
-    a stage's PPO left in them reaches the next group's first stage: a view head noisy enough to turn at the limit
-    every tick never finds the target."""
-    log_std = params["params"]["log_std"]
-    return {**params, "params": {**params["params"], "log_std": jnp.full_like(log_std, value)}}
 
 
 def stage_start(trainer: Trainer, stage: str, checkpoint: bytes | None) -> _State:
@@ -1624,269 +294,6 @@ def stage_start(trainer: Trainer, stage: str, checkpoint: bytes | None) -> _Stat
     if starts_group(previous if isinstance(previous, str) else None, stage):
         params = reset_log_std(params, trainer.config.initial_log_std)
     return _State(params, trainer.ppo_optimizer.init(params), 0)
-
-
-def _episode_end(goal_done: Any) -> dict[str, Any]:
-    """Where an episode ended, as the frame a player shows it at: the frame after the first step that ended it on
-    its goal reward (the bots are frozen from there), or the last frame when only the time limit ended it."""
-    ticks = len(goal_done)
-    if not ticks:
-        return {"tick": 0, "kind": "time"}
-    done = np.flatnonzero(goal_done)
-    if done.size:
-        return {"tick": min(int(done[0]) + 1, ticks - 1), "kind": "goal"}
-    return {"tick": ticks - 1, "kind": "time"}
-
-
-@dataclass
-class _State:
-    params: Any
-    opt_state: Any
-    step: int
-    # The aim stage's estimate of the reward paid per round missed in sight (a diagnostic); None until
-    # the first batch has measured it.
-    aim_skill: Any = None
-
-
-def first_exam_program(env: Level0Config) -> str:
-    """A short name of the compiled reset program of `env`, to tell the splits' programs apart in the log."""
-    return hashlib.sha256(level0env.program_key(env).encode()).hexdigest()[:12]
-
-
-def level0_net(c: TrainConfig) -> Level0Net:
-    """The level-0 network of a configuration."""
-    return Level0Net(
-        hidden=c.hidden,
-        initial_log_std=c.initial_log_std,
-        depth=c.depth,
-        activation=c.activation,
-        layer_norm=c.layer_norm,
-        rays=c.rays,
-        after_rays=(
-            ORDER_FEATURES
-            + LOOKAHEAD_FEATURES
-            + (NEXT_LINK_FEATURES if c.ladder_training else 0)
-            + (LOADOUT_FEATURES if c.episode_loadout else 0)
-            + (ARMOUR_FEATURES if c.armour_seen else 0)
-            + (OWN_ARMOUR_FEATURES if c.own_armour else 0)
-            + (OWN_WEIGHT_FEATURES if c.own_weight else 0)
-            if c.orders
-            else (SENSE_FEATURES if c.senses else 0)
-            + (WEAPON_FEATURES if c.weapon_lowering else 0)
-            + (LOADOUT_FEATURES if c.episode_loadout else 0)
-            + (ARMOUR_FEATURES if c.armour_seen else 0)
-            + (OWN_ARMOUR_FEATURES if c.own_armour else 0)
-            + (OWN_WEIGHT_FEATURES if c.own_weight else 0)
-            + (URGENCY_FEATURES if c.urgency else 0)
-            + (LADDER_FEATURES if c.ladder_training else 0)
-        )
-        + (LAUNCHER_FEATURES if c.launcher is not None or c.launcher_mix else 0)
-        + (HEALTH_FEATURES if c.falling and not c.orders else 0),
-        ring_encoder=c.ring_encoder,
-        extra_choices=extra_choices(c),
-        jumps=c.jumping,
-        breath=c.gun_aim,
-        critic_inputs=CRITIC_CONTEXT_FEATURES if c.critic_context else 0,
-        gru_hidden=c.gru_hidden,
-        symlog_obs=c.symlog_obs,
-        value_bins=c.twohot_bins if c.use_symlog_value else 0,
-        action_dist=c.action_dist,
-    )
-
-
-def plain_width(c: TrainConfig) -> int:
-    """The width of `features(obs)` for a configuration, with its ray features: what the actor reads."""
-    return feature_count(
-        c.senses,
-        c.weapon_lowering,
-        c.episode_loadout,
-        c.urgency,
-        c.ladder_training,
-        orders=c.orders,
-        launcher=c.launcher is not None or bool(c.launcher_mix),
-        health=c.falling and not c.orders,
-        armour_seen=c.armour_seen,
-        own_armour=c.own_armour,
-        own_weight=c.own_weight,
-    ) + rays.ray_features(c.rays)
-
-
-def critic_context(state: level0env.Level0State, obs: Observation) -> Any:
-    """What only the critic reads (`TrainConfig.critic_context`): the share of the episode's own step limit still
-    to play, and the goal relative to the bot (its three offsets and its distance, in `SCALE` units). The return
-    of a step is the goal reward less the time to reach it, so it depends on both; the actor's input has neither
-    (it sees the next waypoint, not the goal), which leaves the value mostly unexplained."""
-    left = jnp.clip((state.steps - state.step) / jnp.maximum(state.steps, 1), 0.0, 1.0)
-    offset = (state.goal - obs.position) / SCALE
-    return jnp.concatenate([left[..., None], offset, jnp.linalg.norm(offset, axis=-1, keepdims=True)], axis=-1).astype(
-        jnp.float32
-    )
-
-
-def value_input(x: Any, c: TrainConfig, state: level0env.Level0State, obs: Observation) -> Any:
-    """The actor's features `x` with what the value reads after them: the critic's own inputs (with
-    `critic_context`) and the episode's reward weights, which weigh the network's value of each reward term."""
-    if c.critic_context:
-        x = jnp.concatenate([x, critic_context(state, obs)], axis=-1)
-    return jnp.concatenate([x, jnp.asarray(state.weights, jnp.float32)], axis=-1)
-
-
-def with_term_values(params: Any, goal_weight: float) -> Any:
-    """The level-0 `params` (`{"params": ...}`) of a network with one value output, as a network with one value
-    per reward term. That value was mostly the movement return, so it becomes the goal term's value over
-    `goal_weight` and `VALUE_GAIN`: an episode paid the movement reward is valued as before, and one paid only for
-    other terms (hits) at 0. Other parameters are returned as they are."""
-    inner = params.get("params") if isinstance(params, dict) else None
-    if not isinstance(inner, dict):
-        return params
-    for name, layer in inner.items():
-        if not str(name).startswith("Dense_") or not isinstance(layer, dict) or "kernel" not in layer:
-            continue
-        kernel = layer["kernel"]
-        if np.ndim(kernel) != 2 or np.shape(kernel)[1] != 1:
-            continue
-        goal = level0env.REWARD_TERMS.index("goal")
-        terms = len(level0env.REWARD_TERMS)
-        wide = np.zeros((np.shape(kernel)[0], terms), np.float32)
-        wide[:, goal] = np.asarray(kernel, np.float32)[:, 0] / (goal_weight * VALUE_GAIN)
-        bias = np.zeros(terms, np.float32)
-        bias[goal] = float(np.asarray(layer["bias"]).reshape(-1)[0]) / (goal_weight * VALUE_GAIN)
-        return {**params, "params": {**inner, name: {**layer, "kernel": wide, "bias": bias}}}
-    return params
-
-
-def initial_params(net: Level0Net, c: TrainConfig) -> Any:
-    """The freshly initialised parameters of `net`, with the input width the configuration gives."""
-    return net.init(jax.random.key(c.seed), jnp.zeros((1, plain_width(c) + net.critic_inputs)))
-
-
-class _BoundJit:
-    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
-
-    __slots__ = ("_fn", "_prefix")
-
-    def __init__(self, fn: Any, *prefix: Any) -> None:
-        self._fn = fn
-        self._prefix = prefix
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn(*self._prefix, *args, **kwargs)
-
-    def lower(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.lower(*self._prefix, *args, **kwargs)
-
-    def trace(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.trace(*self._prefix, *args, **kwargs)
-
-
-@functools.partial(jax.jit, static_argnums=(0,), static_argnames=("steps", "parts", "own_episodes", "sources"))
-def _jit_ppo_step(  # noqa: PLR0917 - mirrors Trainer._ppo positional and keyword arguments
-    trainer: Trainer,
-    params: Any,
-    opt_state: Any,
-    env_state: Any,
-    obs: Observation,
-    key: Any,
-    *,
-    iteration: Any = 0,
-    steps: int | None = None,
-    parts: tuple[tuple[int, int], ...] | None = None,
-    own_episodes: int | None = None,
-    sources: tuple[int, ...] | None = None,
-    skill: Any = None,
-    critic_only: bool = False,
-) -> tuple[Any, Any, Any]:
-    return trainer._ppo(
-        params,
-        opt_state,
-        env_state,
-        obs,
-        key,
-        iteration=iteration,
-        steps=steps,
-        parts=parts,
-        own_episodes=own_episodes,
-        sources=sources,
-        skill=skill,
-        critic_only=critic_only,
-    )
-
-
-@functools.partial(
-    jax.jit,
-    static_argnums=(0,),
-    static_argnames=("steps", "parts", "own_episodes", "sources"),
-    donate_argnums=(1, 2),
-)
-def _jit_ppo_step_donated(  # noqa: PLR0917 - mirrors Trainer._ppo with donated buffers
-    trainer: Trainer,
-    params: Any,
-    opt_state: Any,
-    env_state: Any,
-    obs: Observation,
-    key: Any,
-    *,
-    iteration: Any = 0,
-    steps: int | None = None,
-    parts: tuple[tuple[int, int], ...] | None = None,
-    own_episodes: int | None = None,
-    sources: tuple[int, ...] | None = None,
-    skill: Any = None,
-    critic_only: bool = False,
-) -> tuple[Any, Any, Any]:
-    return trainer._ppo(
-        params,
-        opt_state,
-        env_state,
-        obs,
-        key,
-        iteration=iteration,
-        steps=steps,
-        parts=parts,
-        own_episodes=own_episodes,
-        sources=sources,
-        skill=skill,
-        critic_only=critic_only,
-    )
-
-
-@functools.partial(jax.jit, static_argnums=(0,))
-def _jit_ppo_steps(  # noqa: PLR0917 - mirrors Trainer._ppo_loop positional arguments
-    trainer: Trainer,
-    params: Any,
-    opt_state: Any,
-    base: Any,
-    first: Any,
-    count: Any,
-    tables: level0env.MapTables,
-    skill: Any,
-) -> tuple[Any, ...]:
-    return trainer._ppo_loop(params, opt_state, base, first, count, tables, skill)
-
-
-@functools.partial(jax.jit, static_argnums=(0,), donate_argnums=(1, 2))
-def _jit_ppo_steps_donated(  # noqa: PLR0917 - mirrors Trainer._ppo_loop with donated buffers
-    trainer: Trainer,
-    params: Any,
-    opt_state: Any,
-    base: Any,
-    first: Any,
-    count: Any,
-    tables: level0env.MapTables,
-    skill: Any,
-) -> tuple[Any, ...]:
-    return trainer._ppo_loop(params, opt_state, base, first, count, tables, skill)
-
-
-@functools.partial(jax.jit, static_argnums=(0,))
-def _jit_act(trainer: Trainer, params: Any, obs: Observation) -> jax.Array:
-    mean, logits = trainer._apply(params, features(obs, trainer.config.senses))[:2]
-    return _greedy(mean, logits, action_dist=trainer.config.action_dist)
-
-
-@functools.partial(jax.jit, static_argnums=(0,))
-def _jit_intent(trainer: Trainer, params: Any, obs: Observation) -> IntentArrays:
-    return to_intent(obs, _jit_act(trainer, params, obs))
 
 
 class Trainer:
