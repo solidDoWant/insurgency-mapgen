@@ -141,7 +141,7 @@ def test_precheck_asks_for_the_ledger_owners_only_when_the_ledger_changed(monkey
     monkeypatch.setattr(precheck, "run", run)
     assert precheck.ledger_owners_check(["src/mapgen/sim/ledger.py"])[0]
     assert ran == []
-    ok, detail = precheck.ledger_owners_check(["src/mapgen/sim/ledger.yaml"])
+    ok, detail = precheck.ledger_owners_check(["src/mapgen/sim/ledger/01_movement.yaml"])
     assert not ok
     assert "a.b" in detail
     assert ran[0][-2:] == ["mapgen.sim.ledger", "--owners"]

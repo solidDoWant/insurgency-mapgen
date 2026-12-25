@@ -1,0 +1,256 @@
+# Mechanics ledger shard: suppression, pickups, resupply, kits and attachments.
+rows:
+  - id: w57.suppression
+    rule: "A round that passes close to a head raises its suppression, which holds and then decays."
+    source: measured
+    value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. On in both levels: each living enemy whose head the round passes gets it, with an open line, and a teammate does not. No increment of a pistol has been read from the theater, so its rounds add none here. Blasts and flashbangs: `w57.suppression_from_blasts`."
+    implemented_at: [mapgen.sim.jaxsuppression.Suppression]
+    engine_check: tests/sim/test_suppression.py::test_the_level_holds_then_falls_at_the_measured_rate
+    parity_case: suppression_of_a_round
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w57.suppression_from_blasts
+    rule: "Explosions, flashbangs and passing rockets raise suppression."
+    source: measured
+    value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A flashbang adds 100 times one minus distance over 1500 units, times 1 in front, 0.7 beside and 0.4 behind the player. The hit of a fire adds none. A blast or flash suppresses each player that its line reaches. A passing rocket adds none beyond its blast. The aim of a stock bot does not get wider: at level 100 its median angle is 3.53 degrees at 500 units and 3.57 at 1000, and in the control at level 0 it is 3.72 and 3.40 (20 tries each)."
+    implemented_at: [mapgen.sim.jaxsuppression.step]
+    engine_check: tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once
+    parity_case: suppression_of_a_blast
+    used_by: [level1, level2]
+    owner: "#4034"
+  - id: w58.suppression_sway
+    rule: "Suppression makes a person's gun sway wider and faster."
+    source: engine
+    value: "Static read of the client library, not confirmed by a client. The theater's curves by the level: up to 3 times the radius and 1.5 times the speed (`mapgen.sim.gunaim.sway`). The server keeps a sway angle of its own (`mapgen.sim.jaxsuppression.sway_degrees`, measured), which no round reads: a puppet's spread stays about 0.09 degrees at suppression 0, 50 and 100 with the sights up. The control is that angle, which goes from 0.4 to 1.2 degrees. Level 0 has no suppression. The screen effect is not modelled."
+    implemented_at: [mapgen.sim.gunaim.sway]
+    engine_check: tests/sim/test_gunaim.py::test_the_numbers_of_the_rule_are_those_that_the_client_library_gives
+    parity_case: none
+    used_by: [level1]
+    owner: "#50, #4211"
+  - id: w59.drop_on_death
+    rule: "A dead player's primary guns, in hand or put away, become items at its death position, each with its loaded clip. A gun of the secondary slot and a gun with an empty magazine never drop: a round in the chamber alone does not count. One grenade of each kind that it holds drops, and the others are gone. A player that dies in its own spawn zone drops nothing; a bot of the bot team does."
+    source: measured
+    value: "The place and the clip are measured. The slot, clip and spawn-zone rules are a static read of the server library (`CanBeDropped`, `DropAllItems`), and so is the one grenade of each kind (`CINSGrenadeBase::Drop`). The game confirms the slot and the clip rule in three deaths (#4284); the spawn-zone rule is static only. The theater gives the slot. The attackers count as players. Items do not move after the drop."
+    implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_all_stay
+    parity_case: drop_on_death
+    used_by: [level1, level2]
+    switch: {level1: stage.features.drops, level2: stage.features.drops}
+    owner: "#3921"
+  - id: w60.pickup_search
+    rule: "A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view. Walls, glass and grates stop it: one line, to the nearest point or to the centre of the item, must be clear."
+    source: model_choice
+    value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read. What stops the line is a static read of `CINSPlayer::FindUseEntity` (mask 0x200608b). The line is read from the hull field, which also has the player clip: that stops no hand in the game. The stages with no hull field have only the sight between areas."
+    implemented_at: [mapgen.sim.jaxdrops.use_pick]
+    engine_check: none
+    parity_case: pickup_search
+    used_by: [level0, level1, level2]
+    owner: "#50: signed as a model choice"
+  - id: w61.pickup_rule
+    rule: "A firearm pickup puts the item's gun in hand. In a slot with room, and in every empty slot, nothing drops. In a full slot one gun of that slot drops: the one in hand, else the last one. If the slot is still full the pickup fails. The agent has the rounds in the item, and keeps the spares of the dropped gun that load into the new one: those of the same ammunition type, in magazines no bigger than its own. The gun is in the inventory after 0.0312 s, and is then drawn before it can fire. It is not racked again. A reload and a burst stop. Its rounds do the damage of that gun, with all its pellets. The own gun comes back at the next respawn. Spares that do not load into it wait until the agent picks up a gun that takes them, or gets a new kit. A grenade pickup adds one grenade, up to the most that a player can carry of the kind; a new kind needs a place in the explosive slot, or the last kind drops."
+    source: measured
+    value: "The slot rules are a static read of the server library (`BumpWeapon`, `OnPickedUp`). The game confirms a pickup into a free and into a full slot (#4284). A player with the `secondary2_sling` (no primary place) and two secondaries picked an akm up and kept both, 4 of 4 tries, so an empty slot takes a gun whatever the gear. A pickup of a second secondary is not measured. Only drawn kits limit the kinds of explosives. 0.0312 s plus the draw time of the picked-up gun. Carried mk18 magazines load into a picked-up m4a1. Carried m249 magazines do not, and sterling magazines do not load into an mp5 (`ammo_pickup.*` in the golden values, checked by `test_pickup_magazines.py`). The last two have one ammunition type, but a sterling magazine holds 34 rounds and an mp5 takes 30: that the size is the reason is our reading. Loose shells of one type are kept too, which is not measured. A drop takes no magazines from the player (static read: `CINSPlayer::GetMagazines` keeps them by ammunition). The simulator keeps those of the last gun given away only. The most of a kind is the `carry` of the theater: 4 for the frags, smokes, flashes and 2 for the fire grenades. Ammo boxes and ammo-only pickups are not simulated. A bot takes an item with level 0's use press, which counts only for a pickup order (`level0order.with_use`). Level 2 hands such orders to its bots (`Level2Env.order_pickups`), but its commander and the scripted skills give none. The game's own bots pick nothing up either: a static read of the server library found no direct call from a bot class to the use search or to a pickup, and virtual calls were not searched. Level 1's pickup head may still only choose none (`level1heads.PICKUPS_PLAYED`): level 0 has no training with pickup orders yet."
+    implemented_at: [mapgen.sim.jaxdrops.pickup_taking]
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_racked_again
+    parity_case: pickup
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w62.item_limit
+    rule: "A dropped item goes 45 s after the drop when no living player is where they could see it. The world holds 50 items; with more, the one that lies longest goes."
+    source: engine
+    value: "The game removes an item 45 s after the drop if no player is where they could see it. With more than 50 items it removes one at a time, seen or not (static read of the server library). The numbers are the defaults of `sv_weapon_manager_drop_timer` and `sv_weapon_manager_max_count`, and the owner's server sets neither. The measured items that stayed over 120 s, and the 20 drops that all stayed, had a player near. Two parts are approximations: the game asks the visibility table of the map for each player, also a dead one, and the simulator asks the sight between areas (nav mesh or rays, both ways) for the living ones. The removal over the limit follows the order of the game's list, and the simulator takes the oldest. The rule was not watched in a running game."
+    implemented_at: [mapgen.sim.jaxdrops.play_tick]
+    engine_check: tests/sim/test_drops.py::test_the_life_and_the_number_of_the_items_and_the_grenades_of_a_death_are_the_games
+    parity_case: item_limit
+    used_by: [level1, level2]
+    owner: "#4251: not signed. The old signature on #50 was for \"items never leave\", before the rule was read"
+  - id: w63.ordered_pickup
+    rule: "In level 0 a bot picks up an item when it presses use while its order asks for it. The item must be free, the time inside the search limit and the use search must find it. Nothing enters its inventory."
+    source: model_choice
+    value: "search limit 10 s. Items that move after a drop wait behind `drop_settle`, which is off."
+    implemented_at: [mapgen.sim.level0env.step]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: w64.resupply
+    rule: "A player in the spawn zone of its team gets its whole kit again, with what it threw, 15 s after its last resupply. The first four resupplies of a life need only 0.5 s between them while the life or the round is younger than 15 s, or 30 s when the player has not left the zone. The health comes back only in a life older than 60 s."
+    source: engine
+    value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The 15 s, the 15 s and 30 s of the start and the penalty are server settings (`GameSettings.resupply_delay`, `resupply_delay_max`, `resupply_grace`, `resupply_grace_initial`, `resupply_penalty`), because servers set them differently. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0, and leaves the other two at their defaults. The 0.5 s, the count of four and the 60 s are fixed in the library: no setting changes them. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. The number of resupplies has no limit in a life or a round, because the penalty that would make each one slower is 0. So a player that stays in the zone can throw its whole kit each 15 s, as in the game. The simulator asks one tick (0.1 s) after the use, faster than a player presses the key. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds, or while a chosen kit waits (row `kit.commander_choice`). The rule is read from the library, not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
+    implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
+    engine_check: tests/sim/test_jax_resupply.py::test_the_times_of_a_resupply_are_the_games
+    parity_case: resupply
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w65.class_kits
+    rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
+    source: theater
+    value: "stock class kits (22 classes, 25 weapons). With drawn kits (`mapgen.sim.jaxkits`) each life has a new kit: guns, ammunition, explosives, armour, weight and night vision goggles. Levels 1 and 2 play them, in training and in the exam. The moment of a kit change, at the next spawn or resupply, is the owner's decision on #50 and is not tested against the game. Level 0 reads only the weights of the kit table. The vest of a fixed class kit is one for each side or class (row `w11.magazines`); a drawn kit has the vest it bought."
+    implemented_at: [mapgen.sim.kit_values.load]
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
+    parity_case: new_life_kit
+    used_by: [level0, level1, level2]
+    owner: "#50, #4346"
+  - id: kit.supply_points
+    rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
+    source: theater
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. What a player earns on top is the row `round.supply`. The exam plays 2, 35 and 120 points apart. A cache changes no kit and no points: a team may have no explosive (row `kit.commander_choice`). The server's bots keep their kits."
+    implemented_at: [mapgen.sim.kit_draw.problems]
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
+    parity_case: kit_supply_points
+    used_by: [level1, level2]
+    owner: "#4346"
+  - id: round.supply
+    rule: "A player earns supply points in play: 1 for each 5 kills and assists together and 1 for each capture, a destroyed cache included, until all it ever got, the points of the start included, reaches the maximum. An assist goes to the enemy of the victim, other than its killer, that did the most damage to it since it spawned, of its four latest attackers, when that one last hit it at most 25 s before the death. The next choice of a kit may spend the earned points. A regroup pays nothing."
+    source: engine
+    value: "Static read of the server library (sha256 5d7fa541). `CPlayerInventory::RewardEarnedSupply` (0x2acae0), called at a death, at the touch of a spawn zone and in a new round, pays `mp_supply_gain_kill_assist_amount` 1 for each full `mp_supply_gain_kill_assist_threshold` 5 of `CINSPlayerResource::GetFrags` and `GetAssists`, and `mp_supply_gain_obj_cap` 1 for each capture. `AwardTokenSupply` (0x2ac890) stops at `mp_supply_token_max` 30. `mp_supply_gain` 1 turns it on. The count of regroups is never written. The assist: `CINSRules::PlayerKilled` (0x2354d0) asks `GetAssister` (0x235080), which asks `GetHeaviestDamager` (0x234f50) with 25 s; `CINSPlayer::AddDamagerToHistory` (0x69fd40) keeps four attackers with their whole damage, and `CINSPlayer::Spawn` empties the list. A kill of a teammate or of oneself is no kill (`IncrementFragScore` 0x68f7b0), but a victim of its own teammate still gives an assist. A live grenade that a dying player drops belongs to its killer where it hurts the mates of the dead (`CINSPlayer::OnTakeDamage` 0x69fee0, `CBaseDetonator::GetAssister`). A cache gives a capture to the one that destroys it and to the one of the others that did most damage to it (`Event_ObjectDestroyed` 0x6b0a30, `CBaseObject::GetAssister` 0x67c100); a point gives one to each player of the capturing team in it (`Event_CapturedPoint` 0x6b0e00). The five settings are `GameSettings` fields and inputs of the models. Training keeps the game's value of each number in half of its episodes. The owner's servers begin with 120 points, so nobody earns there. Level 2 training draws the points of a round so that half of the rounds can earn: these start evenly from 2 to 1 below the maximum of the episode (the sets of kits that training over learned lower levels keeps are split at the game's 30), and the other half evenly from the maximum to 200, where nobody earns, as on the owner's servers (the operator's choice, `kit_draw.draw_budgets`). So the starts run from 2 to 200. The quarter of the episodes with `mp_supply_gain` off is drawn apart, so points are earned in three rounds of eight at most. An exam fixes its points. Model choices: a round starts with the points of its draw, not with what earlier rounds paid, and the burn of a player on fire belongs to the thrower of the last fire that lit it."
+    implemented_at: [mapgen.sim.supply.JaxSupply]
+    engine_check: tests/sim/test_supply.py::test_the_points_are_those_of_the_games_settings
+    parity_case: none
+    used_by: [level2]
+    owner: "#5177"
+  - id: kit.class_access
+    rule: "A class may buy an item when its team has access (`team_access`) and the item is not restricted (`class_restricted`) or the class lists it (`allowed_items`)."
+    source: theater
+    value: "The live theater. Security classes can buy 44 primaries, the support class 52. The server's bots take their measured kits and pass no class rule."
+    implemented_at: [mapgen.sim.live_classes.may_buy]
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
+    parity_case: kit_class_access
+    used_by: [level1, level2]
+    owner: "#4346"
+  - id: kit.commander_choice
+    rule: "In the last stage of level 2 the commander picks the class and the kit of each of its bots freely, within the squad slots, the class rules and the supply points of the round. No rule, mask, reward or changed kit makes sure that a team holds an explosive for a cache, neither in chosen nor in drawn kits."
+    source: model_choice
+    value: "Asked before the first spawn, at each death for the next life, and when the bot is sent to the area where its side resupplies. It is looked at once per second, so a bot that dies and spawns within one second keeps its kit unasked. In a round that starts midway with drawn kits the first question comes at the next death or resupply. The bot wears the kit at its next spawn or resupply and keeps it in later lives. The guns of the first choice come with a resupply at the start of the round, which counts as one of the four quick ones of that life (row `w64.resupply`). The kits before that stage, those of the scripted sides and those of the server's bots are drawn. The exam plays the same rounds with drawn kits beside it and reports the difference; no pass rule reads it. Not trained yet. That the choice is free is the owner's decision of 2026-12-23: the commander and the bots learn what to carry for a cache. So a team may have no explosive: at 2 supply points 97.5 to 99.7 % of teams of 9 to 1 have none, and takes no cache there for that reason, not by a fault of the model."
+    implemented_at: [mapgen.sim.level2kits.choose]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#3963: an operator decision (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928); the free choice: decided by the owner on 2026-12-23"
+  - id: kit.bundle
+    rule: "A player can carry one Geballte Ladung, in the first explosive place. It is thrown like a frag grenade and goes off 5 s after the pin with 240 damage that falls to 0 over 1200 units."
+    source: theater
+    value: "Damage, radius, penetration radius (60), fuse, carry (1), cost (4) and place come from the server's theater. It is a frag grenade of the game (`grenade_frag`), so the rules of the frags play it: cook, bounce, walls and bodies. It kills a player in the open up to 700 units away. Its throw speed is not in the theater, because it imports a base that no theater file defines. So it keeps the 750 units per second that the engine sets first (static read of `weaponDefinition_t::InitFromKV`), standing and prone, against 1000 for the frags. The times from the press to the release and to the start of the fuse are its own, measured in the game (`w46.release_and_fuse`): with the longer fuse it goes off 1.19 s later after the press than a frag. The speed is not measured. A blast sets it off where it lies (`explosives.set_off_by_blast`). The theater lets bullets do so too, and the simulator does not. The scripted attack on a cache does not use it, because a thrower near enough would die of it."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_explosive_use.py::test_a_bundle_goes_off_a_second_later_than_a_frag_and_hurts_farther_than_a_frag_reaches
+    parity_case: bundle
+    used_by: [level1, level2]
+    owner: "#4346"
+  - id: respawn.new_kit
+    rule: "A respawn gives the whole kit again: a full gun with its magazines, the second gun, every grenade and a gun to rack. A reload, a burst and the reaction to an enemy start over. A death ends a flash. This holds also when the wave comes in the tick of the death."
+    source: engine
+    value: "Static read of the server library, with no measured number: `Spawn` calls `GiveDefaultItems`, which removes every item and gives the player's kit again. Every change of the player's state calls `ClearFlashbangScreenFade`. The batch marks a new life once each tick (`respawned`), from its respawn count."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: tests/sim/test_new_life.py::test_a_respawned_bot_has_the_kit_and_the_eyes_of_a_bot_that_starts_the_round
+    parity_case: new_life_kit
+    used_by: [level1, level2]
+    owner: "#4411"
+  - id: weapon.slots
+    rule: "The theater puts each weapon in a slot. A slot holds one weapon plus the `weapon_slots` numbers of all worn gear, also negative ones. The vest's extra ammunition follows the slot of the weapon, not its class."
+    source: theater
+    value: "`weapon_slot`, `weapon_min_subslot`, `weapon_max_subslot`, gear `weapon_slots` and `extra_ammo` of the TUG theater. The base of 1 is an engine constant (static read). At most 3 guns. The levels play the extra ammunition. A bot carries a list of guns (`mapgen.sim.jaxguns.gun_list`), each with its own rounds, magazines and rack state, and has the first gun of the first slot that is not empty in hand after a spawn. The engine changes a capacity already when the gear is bought. The simulator changes the capacity and the guns together at the next spawn or resupply (owner), and does not model the time in between."
+    implemented_at: [mapgen.sim.weapon_slots.kit_problems]
+    engine_check: tests/sim/test_drop_slots.py::test_the_drops_and_the_pickups_are_those_measured_in_the_game
+    parity_case: none
+    used_by: [level0]
+    owner: "#4351, #4361"
+  - id: w66.weapon_draw_and_vector
+    rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
+    source: model_choice
+    value: "110 weapons from the TUG theater. The times of every weapon are measured or read from its own view model; the AT4 and the LAW hold one round and have no reload. Production feeds theater values, so a vector column that only a measurement fills is a gap. The magazine column holds what the gun plays (row `w11.magazines`). The ammo draw leaves out shotguns and bolt rifles."
+    implemented_at: [mapgen.sim.level0draw.draw]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as the owner's decision to train across weapons (https://github.com/solidDoWant/insurgency-mapgen/issues/3163#issuecomment-7789462122)"
+  - id: gun.sights_up
+    rule: "An order raises the sights. That takes the weapon's own time, lowers the top speed, cuts the kick and lifts a crouched eye. The spread and the turn speed stay."
+    source: engine
+    value: "Static read of the server library and the theater (`mapgen.sim.sights`). Up in 0.1 to 0.45 s and down in 0.08 to 0.4 s (0.25 and 0.2 for most weapons). The top speed of every gait and direction is 0.6 of the one from the hip, from the moment the sights start to go up. Measured: 102 forward, and sideways run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5. The kick is 0.6 of the one from the hip for most weapons and follows how far the sights are up. A crouched eye goes from 44 to 53 units (measured: the game's bots fired 1,854 of 2,197 crouched rounds with sights up from 53). A slide, a reload, the draw and rack of a gun, a change into or out of prone, a crawl of more than 0.25 s, a ladder and a change of the gun force them down; a jump and a lean do not. While the aim button is held a sprint does not start (measured once, M16A4: 1 s with both keys down, sights up, no sprint, 102 units/s). The other order, the aim button pressed in a sprint, is not measured. Here an order to sprint or slide lets go of the aim button first, for bots and puppets, so the sprint wins; it starts when the sights are down (measured once: 0.2 s after the button is let go). Played by the learner of level 0 in half of the episodes whose order fires. A level-1 learner with the gun orders chooses. Every other bot of levels 1 and 2, the stock bots too, raises them while it fires or holds an angle at a walk or less (`mapgen.sim.level0order.sights_wanted`, a choice of the simulator). The sway and the zoom are on a person's screen only and are left out. That the rack of a fresh gun keeps the sights down like the draw is inferred from the library, not measured. Known differences: between the release of the aim button and the start of the sprint the game moves at 130 to 150 units/s for 0.2 s (measured once), and here the speed stays at that of raised sights; a reload forces the sights down one step late. Open: whether the head that others see goes up with the eye."
+    implemented_at: [mapgen.sim.sights.of]
+    engine_check: tests/sim/test_level0_sights.py::test_the_sights_slow_every_gait_as_the_game_measured_it
+    parity_case: recoil_sights
+    used_by: [level0, level1, level2]
+    switch: {level0: sights, level1: sights, level2: sights}
+    owner: "#4211. #50: the owner signed the row as later on 2026-12-18 (https://github.com/solidDoWant/insurgency-mapgen/issues/3921#issuecomment-7832008583) and on 2026-12-21 parked the action that raises the sights with the full optics model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"
+  - id: damage.bot_scale
+    rule: "`bot_damage` scales the damage that bots do to people (engine default 1). It acts only in single-player modes, so in checkpoint bots do full damage. The simulator plays a skill knob instead, with the default 1."
+    source: model_choice
+    value: "skill knob `damage.bot_scale`, default 1, on the damage the level 0 target's round takes from the learner. Training always uses 1. The server's scale is never read into training. The rule of the game is a static read of the server library, not tested in the game yet. Owner decision in the 7832073312 comment on #50."
+    implemented_at: [mapgen.sim.skillknobs.SkillOverrides]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4029"
+  - id: damage.wounds_revive
+    rule: "A player can be wounded, can die at once by a fatal chance, and a medic can revive it."
+    source: not_modelled
+    value: "no wound, revive or medpack."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4036, #50: signed as later"
+  - id: armour.blasts
+    rule: "Armour can change damage from a blast."
+    source: engine
+    value: "no effect on the server's theater. Measured with an m67 at 218, 221 and 264 units: the same damage with no armour, light and heavy armour (113.875, 113.151 and 103.653), with the worn item read from the game in the ticks around the blast. The reason is a static read. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there (`gear_blast_factors` of the theater report, tested), and none of its base files is a stock file. The stock checkpoint theater does set it, through `default_gear_test`: light armour 0.75, heavy armour 0.5, both sides. The simulator plays the server's theater. A theater that sets the key needs the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
+    parity_case: frag_damage_armoured
+    used_by: [level0, level1, level2]
+    owner: "#4034"
+  - id: gun.melee
+    rule: "A player can attack with a knife or a bayonet."
+    source: engine
+    value: "Knife range 75, damage 60 (chest, no armour), one swing each 56 ticks (0.875 s), measured with the kabar: the next one starts when the swing's animation ends, and the three view models have the same length. A swing hits with 80 units between the feet and not with 82 (view on the chest, two tries each); the simulator reaches 81. From behind it does 260: measured with the two views 0 and 45 degrees apart, and 60 at 90 degrees and more. The angles between come from the library (`CINSPlayer::IsBehindAndFacingTarget`: the target looks away, the attacker looks within 60 degrees of it, and both look roughly the same way). The swing sweeps an 8 unit box from 45 degrees on one side of the view to 45 on the other (static read of `CINSWeaponMeleeBase::DoSwing` and the swing directions of the theater). Measured at 60 units: it hits with the view 0 to 30 degrees beside the target, one try for each 5 degrees; the angle at which it misses is not measured. The simulator adds the widths of the box and of a player's hull. The damage comes 12 to 15 ticks after the start of the swing in the game. The library turns the box from one side to the other between 0.1 and 0.34 s after the start, so it meets a target straight ahead at 0.22 s (14 ticks). The simulator tests the whole arc at once at that time, in its step of 0.1 s; a target at the side is hit up to 0.12 s sooner or later in the game. Each bot with a drawn kit carries the melee weapon of its class (a medic's is the defibrillator) in the last place of its gun list, and takes it out by an order, as it does a gun. At levels 1 and 2 the damage of a swing takes the armour factor of the chest. A swing is no shot: it has no sound, flash or recoil here. Not modelled: the sound of a swing. No strike with a firearm or its bayonet is played: a static read finds nothing in the server library that calls `CINSWeapon::MeleeBash`, `ChargeBayonet` or `ReleaseBayonet`. Tried in the engine with an empty M16A4 and a living bot 40 units ahead, standing, 26 single buttons for 1 s each, in two runs: no strike, where a knife did 60 damage. Not tried: other guns, other distances, and buttons pressed together."
+    implemented_at: [mapgen.sim.jaxmotor.melee_hits]
+    engine_check: tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it
+    parity_case: knife_swing
+    used_by: [level0, level1, level2]
+    owner: "#4028"
+  - id: gun.jams
+    rule: "A gun can jam."
+    source: not_modelled
+    value: "no jam."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as out"
+  - id: gun.attachment_recoil_spread
+    rule: "Grips, barrels, stocks and chokes scale the kick and the spread of the gun they are on."
+    source: engine
+    value: "Read from the server library: `CINSWeapon::CreateRecoil` multiplies the vertical kick by the `recoil_lateral_frac` of every fitted upgrade and the lateral kick by the `recoil_vertical_frac`; `GetSpreadMod` multiplies the spread by the `spread_frac`. TUG 3.9: foregrip 0.70 and 0.85, folding foregrip 0.60 and 0.75, heavy barrel 0.80 and 0.70, recoil stock 0.80 and 0.50 (vertical, lateral). Chokes 0.85, 0.70 and 0.55 of the spread. Measured on the m590 (160 shells per kind): `shotgun_choke_full` narrows the pellet spread to 0.545. Measured for the recoil on the m4a1 (12 bursts of 10 rounds per kind, the part seen in its slot at every round), as the ratio to the bare gun: climb 0.72 with the foregrip, 0.83 with the recoil stock and 0.80 with the heavy barrel, each +- 0.02. The sideways fraction over the climb fraction, taken round by round, is 1.24, 0.63 and 0.85 for the rule's 1.21, 0.63 and 0.88 (the bare gun reads 1.04 for 1), so the sideways fractions are 0.89, 0.52 and 0.68. The heavy barrel does the same on the m249 and the ump45. The folding foregrip is read only. Level 1 plays them for a drawn kit and for the grip that a class kit buys. The sway and free-aim keys are client only (row `w6.client_sway`)."
+    implemented_at: [mapgen.sim.weapon_stats.fitted_values]
+    engine_check: tests/sim/test_engine_gun_checks.py::test_the_view_kicks_as_far_as_measured_with_each_part_and_stance
+    parity_case: fitted_grip_kick
+    used_by: [level0, level1]
+    owner: "#4506, #4253"
+  - id: gun.attachment_rates
+    rule: "A perk, a sling or a skin speeds up the reload, the draw, the holster or the bolt. Speed reload also throws the old magazine away."
+    source: engine
+    value: "Static read: the rates of all fitted upgrades multiply, and the sequence length is divided by the product. The reload rate also acts on round-by-round loads. The bolt rate acts on the cocking step only. A sling also speeds up the other gun of a switch. The five guns of row `w18.weapon_switch` with a measured draw have a sling of their own. If the measured guns wore it is not known; the simulator takes them as bare. The measured draws are 1.5 to 1.9 times shorter than the models', which the sling rates (1.4 and 1.5) do not explain. TUG 3.9: quick reload 1.5, speed reload 2.0, slings 1.5, fast pump 1.4, fast bolt 1.6. Measured in game: quick reload keeps the partial magazine and speed reload drops it. Measured in game too: a tactical sling on an m4a1 divides the holster and the draw of both the rifle and the m9 by 1.5, within one tick (35 to 23, 46 to 31, 29 to 19 and 30 to 20 ticks of 1/64 s). On the m590 the fast pump and `shotgun_choke_full`, which has the same bolt rate, both cut the time between shots from 58 to 46 ticks; the rule gives 45.7."
+    implemented_at: [mapgen.sim.guns.with_rates]
+    engine_check: tests/sim/test_engine_gun_checks.py::test_a_sling_shortens_each_half_of_a_switch_to_the_measured_ticks
+    parity_case: none
+    used_by: [level0]
+    owner: "#4506"
+  - id: gun.bipod
+    rule: "An order deploys a bipod, built in or attached. The bot needs a ledge of the right height, or it lies prone. A deployed bipod changes recoil and sway."
+    source: engine
+    value: "static read of `CINSWeapon::CanBipod` with the theater `bipod_height` 10, `bipod_length` 26, sway fractions 0.25 (radius) and 0.5 (speed) and the weapon's `RecoilBipodFracByWeight`. A move, a stance change or a switch to the second gun folds it. A prone bot cannot move while it fires. With the bipod down the view stops 45 degrees each way from the yaw of the deploy, and at 20 degrees up and 35 down (`bipod_yaw_limit`, `bipod_pitch_min`, `bipod_pitch_max`; a static read of the client library). Only the client keeps these limits, so the game would let a puppet turn past them. The top of the ledge is between 20 units under the crouched and 14 under the standing eye: the trace down is a box with half a side of 4 units, played along the middle line. The eye goes to 14 units above the ledge in at most 0.25 s (`CINSWeapon::ToggleBipod`); hits and speeds still go by the stance. When the bipod comes up, the eye goes back at the speed of a stance change, which is not read, and until it is past halfway between the standing and the crouched eye, the body counts as the stance that the eye has: at most 0.15 s for a standing bot over a low ledge, 0.11 s for a crouched one over a high ledge. The upgrades `underbarrel_bipod` (18 guns) and `underbarrel_bipodbar` work as a built-in bipod with the times of their own gun. Not modelled: view pitch and surface normal in the test. The gun fires no round while the bipod goes down or comes up: `CINSWeapon::ToggleBipod` sets the next attack to the end of the animation (m249 1.34 s both ways, rpk 1.50 and 1.94, mg42 1.98 and 1.59, from the view models). Measured for the m249, prone: the first round leaves 1.34 s after the bipod starts down, and 1.34 s after the player gets up from it. The rate of fire with the bipod down is the same. The sway fraction is a function only: no round reads sway. `level1` plays it through a level 0: its bipod head gives the order, open only with a bipod weapon in hand, and level 0 trains with it in a quarter of the episodes of a stage that fires. Limit: the order comes from level 1's bipod head and only a learned level 0 carries it out. So a level 2 run plays a bipod only where its lower levels are learned (`mapgen.sim.level2lower`, both level 1 and level 0). The scripted level 1 bots and the scripted level 0 give no such order, in level 2 as in the opponents. While the order stands, a bot that is not prone stays where its bipod is down or can go down (`level0order.held_by_bipod`), because a step folds it."
+    implemented_at: [mapgen.sim.bipod.deploy]
+    engine_check: tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height
+    parity_case: bipod
+    used_by: [level0, level1]
+    owner: "#4027"
+  - id: resupply.ammo_caches
+    rule: "An ammo cache and a supply gain give ammunition near the cache. An ammo pickup also gives it."
+    source: not_modelled
+    value: "no ammo cache, supply gain or ammo-only pickup."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as out"

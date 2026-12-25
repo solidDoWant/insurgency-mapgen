@@ -1,4 +1,4 @@
-"""The mechanics ledger: reads `ledger.yaml`, checks its rows and writes `docs/dev/mechanics-ledger.md`.
+"""The mechanics ledger: reads `ledger/*.yaml`, checks its rows and writes `docs/dev/mechanics-ledger.md`.
 
 Run as `python -m mapgen.sim.ledger <path>`; `scripts/docs/generate-reference.sh` does, and `make docs-check`
 fails when the committed page differs. `python -m mapgen.sim.ledger --owners` asks GitHub (through `gh`) whether each
@@ -20,7 +20,7 @@ from typing import Any, Final
 
 from ruamel.yaml import YAML
 
-LEDGER_PATH: Final = Path(__file__).with_name("ledger.yaml")
+LEDGER_DIR: Final = Path(__file__).with_name("ledger")
 SOURCES: Final = (
     "theater",
     "engine",
@@ -157,9 +157,14 @@ _GAME_DATA: Final = re.compile(
 QUOTES_PATH: Final = Path(__file__).with_name("ledger_quotes.yaml")
 
 
-def load(path: Path = LEDGER_PATH) -> list[dict[str, Any]]:
-    data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
-    return [dict(row) for row in data["rows"]]
+def load(path: Path = LEDGER_DIR) -> list[dict[str, Any]]:
+    yaml = YAML(typ="safe")
+    paths = sorted(path.glob("*.yaml")) if path.is_dir() else [path]
+    rows: list[dict[str, Any]] = []
+    for shard in paths:
+        data = yaml.load(shard.read_text(encoding="utf-8"))
+        rows.extend(dict(row) for row in data["rows"])
+    return rows
 
 
 def resolve(name: str) -> bool:
@@ -499,7 +504,7 @@ _HEADER = """\
 
 For: people who change the simulator. You know Python and this repository.
 
-This page is made from `src/mapgen/sim/ledger.yaml` by `scripts/docs/generate-reference.sh`. Do not edit it by hand. `tests/sim/test_ledger.py` checks the rows.
+This page is made from `src/mapgen/sim/ledger/*.yaml` by `scripts/docs/generate-reference.sh`. Do not edit it by hand. `tests/sim/test_ledger.py` checks the rows.
 
 Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case. `unguarded` marks the rows whose case is still missing (`OPEN_CASES`): no new row may say it. A rule that no level plays says `not_modelled`, and `value` gives the reason. `used_by` lists every level whose environment imports the code in `implemented_at`, directly or through the hull field or the curriculum features. A setting can still keep the rule off at that level. The field `switch` in the data file names that setting, and the list at the end of this page has the rules that the final configurations in `trainer/` leave out. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
 

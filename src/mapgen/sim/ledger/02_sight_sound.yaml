@@ -1,0 +1,292 @@
+# Mechanics ledger shard: sight, visibility and sound.
+rows:
+  - id: sight.area_matrix
+    rule: A wall, a crate, a vehicle or another solid prop blocks sight.
+    source: model_choice
+    value: "One answer for each pair of nav areas up to 4,096 units apart: they see each other if one of 25 lines between five eye points of each is clear on the collision mesh, static props included. With a sight field nothing that a bot sees reads it. Without one, players, grenades, fires and dropped items do. The spot of a flashlight (`bot.notices_light`) and the place from which a scripted bot shoots at a cache always do. A map with solid props whose models are not found is refused."
+    implemented_at: [mapgen.sim.map.SimMap.with_ray_visibility]
+    engine_check: none
+    parity_case: areas_seen
+    used_by: [level1, level2]
+    owner: "#4422; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: sight.walls
+    rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
+    source: model_choice
+    value: "The line runs from eye to eye, each at the height of its stance, through the sight field of the collision mesh: cells of 8 units (level 0) or of 4 units (levels 1 and 2), each a column of 4-unit boxes that are solid or open. Both take the same number of samples on a line. Player clip is not in it, and terrain that only the mover walks through is. The line is the same in both directions. A solid taller than the field and an upright terrain wall block it too (`collision.walls`). No table decides. A solid thinner than a cell fills the boxes that its middle passes through, also at an angle to the grid, and a solid with one side missing is closed. Known difference from the mesh, measured with rays on about 40,000 random lines a map and distance, in cells of 8 and then of 4 units. Clear lines that are shut: under 300 units 2.2% and 1.0% on siege_coop, 2.8% and 1.1% on ministry_coop, 3.1% and 1.6% on market_coop; of 300 to 800 units 5.4% and 3.0%, 5.1% and 3.3%, 6.7% and 3.6%; of 800 to 2,500 units 10.7% and 7.4%, 8.7% and 5.9%, 13.0% and 7.6%. Lines through real walls that are open: under 300 units 2.2% and 1.4%, 1.9% and 1.1%, 1.4% and 0.9%; of 300 to 800 units 1.2% and 0.7%, 0.7% and 0.3%, 0.9% and 0.5%; of 800 to 2,500 units 0.38% and 0.28%, 0.20% and 0.11%, 0.27% and 0.19%. Most of the rest comes from the size of a box: of the clear lines of 800 to 2,500 units that are still shut, 86%, 91% and 87% pass within 2 units of a real solid. 5%, 6% and 9% of them have none within 4 units above, below or beside. On market_coop it was 18% before: the narrow triangles along a slanted railing counted as a closed plate and filled the room round it. Of the lines looked at that are left there, some meet a false pillar (`collision.walls`) and some pass a terrain sheet. Boxes 2 units high would leave 5.6% of the clear lines shut on siege_coop and 4.4% on ministry_coop; not built. The figures that follow are for cells of 8 units. A real wall still blocks when the line moves 8 units aside and 4 up or down. A gap of 16 units in a thin wall at 15 to 45 degrees to the grid is open for 0.78 to 0.94 of the lines. At a doorway of 32 to 64 units in a wall of 2 or 4 units at such an angle, 5.0% to 8.7% of the clear lines are shut (1.0% to 3.2% before). Not measured again since: standing pairs in 78 random regions of 13 stock maps, where the field showed 5.8% of the hidden pairs and missed 2.0% of the visible ones. On 830 recorded bullet hits by stock bots on people (60 maps, line from the bullet's start to the victim's eye), also before thin walls were filled, it disagreed with the mesh on 73: it blocked 58 of the 729 lines that are clear in the mesh (8.0%) and opened 15 of the 101 that are not. That field had no doors, and why it blocked the 58 was not looked at."
+    implemented_at: [mapgen.sim.sightfield.lines_clear]
+    engine_check: none
+    parity_case: sight_same_area
+    used_by: [sight, level0, level1, level2]
+    owner: "#4292"
+  - id: sight.fog
+    rule: The chance that our bots see a target falls with the fog on the line of sight, and a target at the fog end is never seen. A target that is missed stays missed for a time. A stock bot loses a target only in fog of 95% density.
+    source: model_choice
+    value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. One draw for each viewer and target decides. It holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`, a choice of this project). Both sight functions of a stock bot refuse a target whose `GetFogObscuredRatio` is 0.95 or more (static read). On the maps of our table that never happens within their range of 5,000 units. A map without a fog controller has no fog rule."
+    implemented_at: [mapgen.sim.fogsight.see_chance]
+    engine_check: none
+    parity_case: sight_fog_at_range
+    used_by: [sight, level0, level1]
+    owner: "#50: signed as a model choice"
+  - id: sight.fire_through_smoke
+    rule: A fire seen through a smoke cloud on the sight line is seen with a chance that falls with distance.
+    source: model_choice
+    value: "0.9 at 400 units or less, 0.5 at 1,000 units or more, a straight line between. It is from one capture at 720p on a night map."
+    implemented_at: [mapgen.sim.level1sight.smoked_fire_seen_chance]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#50: signed as a model choice"
+  - id: sight.flames_block
+    rule: Flames between the viewer and a target block the line, as an opaque volume over the burn radius.
+    source: model_choice
+    value: "volume 72 units tall (`FLAME_HEIGHT`). The height is not measured."
+    implemented_at: [mapgen.sim.firesight.FLAME_HEIGHT]
+    engine_check: none
+    parity_case: none
+    used_by: [sight, level1]
+    owner: "#50: signed as a model choice"
+  - id: sight.concealment
+    rule: Smoke and foliage hide a target without blocking sight. They widen the position error and make a miss more likely, by the depth of the line inside them.
+    source: human_trace
+    value: "Measured through smoke: 0.15 units of position error and a miss rate of 0.003 per unit of depth. People shoot at an enemy behind 50 to 150, 150 to 300 and 300 to 500 units of smoke 0.76, 0.72 and 0.50 times as often as with none, and miss by 0.05 to 0.10 units more for each unit. Through more smoke they shoot more often than the rule says. Not measured: a moving target is hidden by 0.5 of the depth, and foliage: a plant hides by the same values (`sight.plants`). A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). Our bots see through smoke by these values also with the setting off. The position error is off by default. A level-1 run turns it on with `position_noise.concealment` in its `level1:` mapping."
+    implemented_at: [mapgen.sim.settings.Concealment]
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: position_noise.concealment}
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds the two parts that are not."
+  - id: sight.things_on_the_floor
+    rule: A bot sees a fire or a dropped item inside its field of view when no wall or cover is on the line from its eye. It has seen the shots of the players it saw.
+    source: model_choice
+    value: "The line runs through the sight field (`sight.walls`) and ends a cell before the thing: 4 units over the floor for an item, a grenade or a charge. A fire has 13 flame points over its burn radius, each with two ends, 36 and 66 units over the floor (the flames are 72 units tall), and one clear line to any of them is enough, so a waist-high wall rarely hides a fire. A closed door hides the points behind it. The field of view is 90 degrees to all of these. A bot knows what it dropped itself wherever it looks. It hears a fire from all sides. For the rounds left in a dropped gun a bot counts the shots of the players it saw at that tick, with its view cone and smoke. Only level 1 plays this, so there is no second level to compare: level 2's commander reads neither fires nor dropped items, and its code sees none by itself. Not measured in the game."
+    implemented_at: [mapgen.sim.floorsight.wanted_lines]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4270; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: sight.plants
+    rule: A plant hides a player from the game's own bots at 250 units or more, and from our bots by the depth of the line in it. Players and bullets pass it.
+    source: engine
+    value: "Static read of `CINSBotVision::IsLineOfSightClear` and `INSVisionTraceFilterIgnorePlayers::ShouldHitEntity`: from `bot_vis_foliage_threshold` on (default 250, from the bot's feet to the place it looks at; at exactly 250 it hides) the look also stops at an `ins_foliage`, nearer it does not. Measured in the game: such an entity has a real collision shape, and a trace with the bots' far mask that accepts only this entity meets it. Not measured: a bot in a round that loses a target behind one. 638 plants stand on 7 of the 13 stock maps, none on the others. They cut this share of the clear lines under 1,500 units between nav areas: heights 16.1%, buhriz 14.8%, tell 8.9%, drycanal 8.7%, verticality 5.7%, sinjar 5.0%, embassy 0.8%. A plant is played as one ball that covers as much from the side as its shape, a wide and flat one as up to four (a choice). On 300,000 lines of each of five maps the balls cut 1% to 8% more lines than the exact shapes. They find 85% to 95% of the lines that the shapes cut, and 9% to 19% of the lines they cut are open in the game, most on tell and drycanal with their thin and flat plants. The shapes of two of the plant models come from rays in the game, because the corpus lacks these models. Our bots look into a plant (`mapgen.sim.sight.plant_chance`) by the values of `sight.concealment`, which were measured through smoke, not through plants. A plant adds no error to a seen position, and does not hide grenades, charges or dropped items. Level 0 plays without plants. They are in a file beside the export (`mapgen.sim.foliage`); a map without that file plays without them and logs a warning."
+    implemented_at: [mapgen.sim.foliage.hides_from_stock]
+    engine_check: tests/sim/test_foliage.py::test_a_plant_hides_from_a_stock_bot_from_exactly_the_read_range_on
+    parity_case: sight_through_a_plant_of_a_stock_bot
+    used_by: [level1, level2]
+    owner: "#50: our bots see into cover by depth, as the owner chose for smoke (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)."
+  - id: sight.view_brushes
+    rule: A brush that blocks only a view hides a player from the game's own bots at every range. It does nothing to people, our bots and bullets.
+    source: engine
+    value: "Static read of `CINSBotVision::IsLineOfSightClear`: the contents bit 0x40 stops the look at every range. 46 brushes on 3 of the 13 stock maps have it and no contents that the mesh keeps: 19 on heights, 25 on verticality, 2 on tell. They cut this share of the same lines: heights 1.51%, verticality 3.45%, tell 0.03%. Not measured in the game. They are not drawn, so our bots see through them. They are in the same file as the plants."
+    implemented_at: [mapgen.sim.foliage.hides_from_stock]
+    engine_check: tests/sim/test_foliage.py::test_a_view_brush_stops_both_looks_of_a_stock_bot_that_were_read
+    parity_case: sight_through_a_view_brush_of_a_stock_bot
+    used_by: [level1, level2]
+    owner: "#50"
+  - id: sight.position_noise
+    rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
+    source: model_choice
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. At level 1 the error of one viewer and enemy turns into a new one over 2 s, so more looks do not average it away. A recorded round has the aim of a player, not the place in mind. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping. The knob `place_error` of a bot is a factor (0.5 to 2) on this error, and on that of what it hears and of the places it tells. The range is not measured."
+    implemented_at: [mapgen.sim.settings.PositionNoise]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: position_noise}
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: sight.enemy_memory
+    rule: A bot remembers where it last saw an enemy with the age of that sighting. The commander of level 2 forgets it after a time.
+    source: model_choice
+    value: "Level 2 forgets a sighting after 30 s. Level 1 keeps the last one of each enemy for the whole round, with its age as an input, also after that enemy died and came back. The time at level 2 is the commander's knob `history`: 5 to 60 s, 30 by default. That range is not measured."
+    implemented_at: [mapgen.sim.sightings.KNOWN_ENEMY_MAX_AGE]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#50: signed as a model choice"
+  - id: view.along_way
+    rule: A scripted bot that walks with no enemy and no remembered point to look at looks along its way, up and down slopes too. It keeps its view while it stands.
+    source: engine
+    value: "Static read of the game's server library, not measured. Every 0.25 s on the ground, `CINSPathFollower::Update` calls `CINSBotLocomotion::FaceTowards` with the point 240 units ahead on the path (`ins_bot_pathfollower_aimahead`), as high above it as the bot's eye is above its feet. It is the lowest priority of a look (0), so any other thing to look at comes first. Within 48 units of that point the bot keeps its direction and looks level. The simulator differs: it looks at the next point the bot walks to, which can be nearer or farther than 240 units, at every step, also in the air, and without a reaction time, within the turn limit of its state. So the 48 units count near every point, not only near the end of a path: on stairs and ramps the view levels near each point and then tilts again, which the game's bots don't do (effect not measured). The bot is not slowed while its view turns to the way; the game slows a step to the side of the view (row `move.speed.side_back`). The game's shorter look at a point behind a wall is not modelled. A bot whose view a network or an order turns has no such rule."
+    implemented_at: [mapgen.sim.jaxmotor.motor_step]
+    engine_check: tests/sim/test_view_along_way.py::test_the_view_along_the_way_follows_the_games_rule
+    parity_case: walkers_view
+    used_by: [level0, level1, level2]
+    owner: "#4205"
+  - id: sight.enemy_fov
+    rule: A bot sees another player only inside its view cone. The cone is narrower while its gun fires.
+    source: engine
+    value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. The angle counts in every direction, so height and the pitch of the view matter (static read of `IVision::IsInFieldOfView`). The middle of the cone is the view plus the aim punch of the gun (`CINSBotBody::GetViewVector`), so a burst lifts it. A learner stands for a player, whose picture goes up by 0.97 of the punch (`C_BasePlayer::CalcPlayerView` in the client, cvar `view_recoil_tracking`), and so do its cone and the view that its level 0 reads. The throw of the view by a hit or a blast moves no cone. The game asks for the middle of the body, then for the eye; the simulator asks for the eye. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. In the game the narrow cone holds while `CINSWeapon::IsAttacking` is true: from a shot until a time that the weapon keeps, taken to be that of its next possible shot (static read; the name of that field is not confirmed). Here it holds in the tick after a shot, so a slow gun gets the wide cone back sooner than in the game. A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order. A scripted bot starts a life with its view to the side of its living enemies (a choice of the model: a spawn point faces the map). Where it turns with nobody in sight is row `sight.turns`, and after that it looks along its way (row `view.along_way`)."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch._sight]
+    engine_check: tests/sim/test_view_cone.py::test_the_cones_are_the_ones_read_from_the_game
+    parity_case: view_cone
+    used_by: [level1, level2]
+    owner: "#4205"
+  - id: sight.turns
+    rule: "A bot that sees no enemy turns its head to an enemy that hits it, to one that fires, to one it just lost and to one whose steps it hears."
+    source: engine
+    value: "Static read of the game's server library, not measured. A hit by an enemy turns the bot to the attacker for 1 s (`CINSBotTacticalMonitor::OnInjured`). An enemy's shot it hears turns it to the shooter for 0.75 s, if no wall is between and its own last shot is over 5 s ago (`CINSBotTacticalMonitor::OnWeaponFired`). An enemy that left its view less than 3 s ago, is within 256 units and behind no wall, it follows (the numbers are those of `CINSNextBot::UpdateLookingAroundForEnemies`, which the game's code never calls, so this is a choice too). The bot looks along the line from its feet to the place where the other one stands, as it does at an enemy, so a place on its own floor is level with it. Choices: a hit turns the bot at any distance and also in a fight (in the game a far attacker behind a wall doesn't turn a bot that fights), our bots hear a shot as far as a player does (`gunshot_range`), and for the rest of 10 s they keep looking to where they last saw an enemy (`VIEW_MEMORY`). For the scripted bots that a motor drives. The game's own bots have the rule in their policy. A learned bot turns by its own orders. An enemy's steps turn it for 1 s (`CINSBotTacticalMonitor::OnHeardFootsteps`), if no wall is between, its own last shot is over 5 s ago and nothing else holds its look. Steps are tested every 0.5 s and reach 800 units times the walker's speed over 320, at most 800, and one bot is told of each walker. The stock bots play the same code (`stepperception.told_steps`). Not played: a turn to a shout or to a round that passes close, for which no rule of the game's bots was read. For 3 s after it starts to throw a grenade a bot of the game does not turn to a shot either (`CINSNextBot::IsInCombat`); ours do."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch._turns]
+    engine_check: tests/sim/test_scripted_view.py::test_a_scripted_bot_turns_its_head_for_the_times_and_the_distance_of_the_server_library
+    parity_case: scripted_turn
+    used_by: [level0, level1, level2]
+    owner: "#4205"
+  - id: sight.glare
+    rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
+    source: placeholder
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone, by the view its motor turns. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. The weapon lights that an order turns on are row `sight.flashlight`. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
+    implemented_at: [mapgen.sim.settings.Glare]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: position_noise.glare}
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: sight.darkness
+    rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. The game's own bots do not see worse in the dark, but aim worse (row `stock_bot.aim`).
+    source: placeholder
+    value: "Not measured. Full light at level 300. In total darkness a 0.5 miss chance and, with `position_noise` on, 20 units of position error, both times the round's strength: training draws it from 0 to 1 for each round, an exam plays 0.5. Level 0 has no position error, and no lights yet. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). At level 1 the same chance holds for a lying grenade, a charge and a dropped item in the area's light. There only the viewer's own flashlight adds light. Not for a fire, a round in flight or its impact: they make their own light. On by default (`low_light`); a map where no area has light plays without. All 13 stock maps have light data (`mapgen.sim.lighting`: lights, sun and sky, without bounced light and texture lights, so rooms can be too dark). The recorded rounds give no value for the strength and do not show that darkness has no effect. A fit over 13,140 sightings gives a factor of 1.07 (95% range 0.95 to 1.18) on the rate of first shots in total darkness against full light, and the middle sideways miss is 24.4 units against 24.3. But that light is the level of the nav area nearest to the enemy, which hardly says how dark a place looks: a flashlight is on in 19% of the sightings in the darkest areas and in 13% in full light. How many sightings were in the dark is not counted. The knob `poor_light` of a bot is a factor (0.4 to 1.6) on what darkness and glare take from it. The chance to miss stays at most 1. The range is not measured."
+    implemented_at: [mapgen.sim.settings.Darkness]
+    engine_check: none
+    parity_case: sight_in_darkness
+    used_by: [level0, level1, level2]
+    switch: {level0: low_light, level1: low_light, level2: low_light}
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: sight.flashlight
+    rule: "A flashlight lights what its beam falls on. Its user sees much more by it than anybody else does. People see its lamp from the front."
+    source: engine
+    value: "Static read of the client library, default settings. In the user's own picture the beam is a cone of 48 degrees that reaches 2,600 units, with a light of 130 over the distance: full up to 130 units, a third at 400. In the picture of another player the client follows the beam for 200 units and puts a light with a radius of 100 units where it ends, so a flashlight shows the others only what is close in front of its user. Three parts are choices, not read: the fade over the last 40% of the reach and the cut at full light (the light model of the Source engine), that full light of the beam is the full-light level of `sight.darkness`, and that the small light falls evenly to 0 at its radius. In the simulator only a player ends the beam early, not a wall. Not measured: the lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `low_light`, which is on by default. Level 1 switches it with its head `siderail`, open only for a bot whose gun has the accessory (no gun of the fixed class kits has one, a drawn kit can), and it acts in the next tick, as in the game (static read of `CINSWeapon::ToggleSiderailAccessory`). `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it). Who sees what is held by the cone and ball tests of `tests/sim/test_weaponlights.py`."
+    implemented_at: [mapgen.sim.weaponlights.beam_light]
+    engine_check: tests/sim/test_weaponlights.py::test_the_beam_has_the_numbers_read_from_the_client_library
+    parity_case: none
+    used_by: [level1]
+    owner: "#4506"
+  - id: sight.night_vision
+    rule: "Night vision goggles take the darkness away for their wearer alone."
+    source: placeholder
+    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The wearer's client draws the screen with a material of its own; how much brighter it gets is in a shader that was not read, so that no darkness is left is a choice. Putting them on turns the wearer's screen black for `settings/fade_in_hold` (0.1 s) and then clears it over `fade_in_time` (0.3 s), both from the items of the theater (static read of the client library, which also has the defaults 0.5 and 1.0 and sets the tone map to `fade_in_tonemap`). The simulator takes the sight of the wearer for that time, and does not play the tone map's brightness, whose decay was not read. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `low_light`, which is on by default. A drawn kit with goggles sets `night_vision_gear` (`mapgen.sim.jaxkits`), and pays and weighs what the theater says, 0 for both. The kit report of the bot tells it. Insurgents have none: `ins_nightvision` is only on night maps. The fixed class kits have none either, because no buy order of a class names goggles. Level 1 switches them with its head `night_vision`, open only for a bot with goggles."
+    implemented_at: [mapgen.sim.weaponlights.dark_share]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4506; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: gun.laser
+    rule: "A laser sight changes no bullet. It only shows its user."
+    source: engine
+    value: "Static read: `IsLasersightsOn` has no caller in the spread, recoil or aim code of the server. Its callers are the bot notice test (row `bot.notices_light`) and bot behaviours. The TUG 3.9 lasers set no spread, recoil or damage key. In the game a person aims from the hip with the dot. A learner knows its aim exactly, so it gains nothing."
+    implemented_at: [mapgen.sim.weaponlights.siderail_kind]
+    engine_check: tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing
+    parity_case: laser_changes_no_round
+    used_by: [level1, level2]
+    owner: "#4506"
+  - id: bot.notices_light
+    rule: "A stock bot notices the spot where an enemy's flashlight or laser falls."
+    source: engine
+    value: "Static read of `CINSPlayer::PostThink`. Every 1.5 s, the spot must be in the bot's field of view with a clear line, and the user within 500 units (flashlight) or 300 (laser). Darkness does not matter. The bot adds the place where the user stands to the places it goes to look at, with priority 5 (`CINSBotTacticalMonitor::OnSeeSomethingSuspicious` calls `AddInvestigation` with it), and the stock policy does (`mapgen.sim.jaxstock._alerted`). A flashlight user in the bot's view within 200 units sends `OnBlinded`, which no stock behaviour acts on, and ends the test of the later bots. The simulator takes the farthest area ahead that the user's area sees as the spot. Not measured in game."
+    implemented_at: [mapgen.sim.weaponlights.noticed]
+    engine_check: tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range
+    parity_case: none
+    used_by: [level2]
+    owner: "#4506"
+  - id: bot.switches_light
+    rule: "In checkpoint the game's own bots never switch their flashlight or laser, not on a night map either."
+    source: engine
+    value: "Nothing to play: the simulator's stock bots leave their lights off. Static read of the server library: the code that switches a bot's light on sits in four behaviours for a night map (`CINSBotPatrol`, `CINSBotApproach`, `CINSBotEscort` and the start of the modes conquer, hunt, outpost and survival). `CINSBotActionCheckpoint::Update` starts only `CINSBotEscort` of these, and only for a bot that is not on the bots' team, which checkpoint does not have. No other behaviour presses the key. A plugin of the live servers gives bots a lit flashlight; plugins are off by default. Our own bots switch their lights by their own order (row `sight.flashlight`)."
+    implemented_at: []
+    engine_check: tests/sim/test_perception_reads.py::test_no_stock_map_turns_night_lighting_on
+    parity_case: none
+    used_by: []
+    owner: "#4506"
+  - id: sound.landing
+    rule: A grenade landing is heard once, by the living players inside a hearing range that depends on its sound level when it lands. A player who comes into range or respawns later does not hear it.
+    source: model_choice
+    value: "90 dB (`LANDING_DB`) for every landing. A bot keeps the noisy bearing and distance from where it stood at the landing for 5 s, as for heard gunfire. Launcher firings, launcher impacts and shouts follow the same rule."
+    implemented_at: [mapgen.sim.grenadeperception.LANDING_DB]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: live_grenades}
+    owner: "#50: signed as a model choice"
+  - id: sound.gunshot_range
+    rule: A player hears a shot inside a range that depends on the sound level of the gun.
+    source: engine
+    value: "The server sends a shot to every player, so the client decides. The range is where the gain of the client (static read of its engine library, default settings) falls to 0.01, the level at which the client itself fades a sound out: 8,090 units for a loud gun (94 dB) and 7,195 for a silenced one (90 dB). To take 0.01 as the end of hearing is a choice. A wall between takes 2.7 dB (7,485 and 6,610 units). It is played where the exact eye line is blocked or meets glass, as in the client. Without the exact field the areas answer, and they know no glass."
+    implemented_at: [mapgen.sim.fireperception.gunshot_range]
+    engine_check: tests/sim/test_fire_perception.py::test_a_gunshot_is_heard_as_far_as_the_client_plays_it
+    parity_case: none
+    used_by: [level1]
+    owner: "#4279"
+  - id: sound.bullet_passes
+    rule: A player hears a round that passes close by.
+    source: theater
+    value: "A round that passes within 200 units of the head is heard, from anywhere in front of the muzzle, at most every 0.1 s (`bullet_whiz` of the TUG theater; the rule is a static read of the client library, `FX_TracerSound`). The sound comes from the start of the round, so it tells where the shooter is. A bot gets it as a `near_miss` row of the seen fire, also when it looks away: the bearing of the shooter and no distance, and only the newest one. **A choice, not measured:** the bearing is off by 30 degrees (standard deviation), as for a shot at the edge of its range. **Simplified:** the round flies from the shooter to where it ended, a player or a wall. A round that hit nothing counts as flying straight at its target. Its start is measured at the feet and its end at a wall at eye height, so its height can be off by the height of the eyes. The game plays a sharper crack when the shooter is within 1,400 units; the bot is not told which one it heard. The level-2 commander gets these rounds per nav area, where the bot stands. A stock bot out of combat hears a round that passes within 100 units (static read), which is not played."
+    implemented_at: [mapgen.sim.fireperception.passing_rounds]
+    engine_check: tests/sim/test_fire_perception.py::test_a_passing_round_is_heard_by_the_distance_side_and_pause_of_the_game
+    parity_case: round_passes
+    used_by: [level1, level2]
+    owner: "#4727"
+  - id: sound.silencer
+    rule: "Each gun has the sound level of its own shot. A gun with a silencer is heard less far than a loud one. The silencer changes no number of the bullet."
+    source: engine
+    value: "Other players get the `.Single` sound at 94 dB (measured in the engine for five guns), and `.SingleSilenced` at 90 dB with a silencer (sound scripts). The server sends a shot to every player, so the range is where the gain of the client (static read of its engine library, default settings) falls to 0.01: 8090 and 7195 units. The 0.01 is a choice: it is the level at which the client itself fades a sound out. A wall between the ear and the shooter takes 2.7 dB (7485 and 6610 units). It is played where the exact eye line (without the sight grid: the area table) is blocked. In the client glass also counts as a wall for sound, and in the simulator only what blocks sight does. A gun's level of its own follows the name of its shot sound in the theater (`item_measurements.json`, `shot_sound_db`): `Weapon_Welrod.Single` is 60 dB (measured on the asval, 1800 units); the asval and the `weapon_mp5a4` with `weapon_mod_mp5sd6` name it, silenced or not. No TUG 3.9 silencer sets a spread, recoil or damage key. Stock bots hear a silenced shot inside `bot_hearing_silenced_weapon_sound_reduction` (default 0.35) of the class radius (static read of `CINSNextBotManager::OnWeaponFired`), played in `mapgen.sim.jaxstock` (row `stock_bot.hearing`). The level 0 weapon draw holds no silencers, because level 0 has no hearing."
+    implemented_at: [mapgen.sim.fireperception.shot_level]
+    engine_check: tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where_a_loud_one_is
+    parity_case: silencer
+    used_by: [level1, level2]
+    owner: "#4506"
+  - id: sound.footsteps
+    rule: "A player hears the steps of others, louder the faster they go. The walk gait makes no sound."
+    source: engine
+    value: "Static read of the server library (`CINSPlayer::UpdateStepSound`, `PlayFootstepSound`, `AdjustFootstepVolume`). The volume is the speed over the sprint speed, so 1 in a sprint, 0.59 in a run and 0.38 in a crouched run. A step below 0.1 makes no sound, and neither do the walk gait (standing or crouched), a player who lies and one who crouches with the sights up. The pause between steps goes from 0.74 s at the lowest speed to 0.34 s in a sprint, along the game's spline through `sv_footstep_low_time_sound` 0.9, `_run_time_sound` 0.74 and `_sprint_time_sound` 0.34. A step has 90 dB and a ladder step 75 dB (sound scripts). The running game sent the step of a runner on concrete at volume 0.59 and 90 dB, and gives all 17 surfaces the same volume. The range comes from the client's gain rule, as for a shot (row `sound.gunshot_range`), and a wall takes the same 2.7 dB. **A choice, not measured:** a step is heard down to a gain of 0.1 (`STEP_GAIN`, to be measured in #4792). A shot is heard down to 0.01, but how much quieter the recording of a step is than that of a shot was not known. A bot gets the last step of up to four players, enemies before teammates, with the noise of heard fire, and never whose step it is. It keeps a step for 5 s times its knob `fire_memory` (row `perception.seen_impacts`). **Not played:** The recordings of the surfaces differ and here they sound alike, a heavy load does not make a step quieter, the noise of play hides no step, and the ground makes no difference to a jump. The running game sent a take-off at volume 0.07 and a landing at 0.08, both 75 dB, on concrete: they are heard to about 135 and 155 units by the rule above (`jump_volume`). A choice: a landing after any drop sounds like one after a jump. The game's own bots hear steps by another rule (row `stock_bot.hearing`). `Level1Config.footsteps` turns it on, and `trainer/level1.yaml` does. The level-2 commander gets, per nav area, the enemies whose steps its bots heard, once a second and 0.2 for each, where a shot counts 1 (choices). Levels 1 and 2 hear them by the same function; the parity case plays the steps, not the jumps. Level 0 has no hearing."
+    implemented_at: [mapgen.sim.stepperception.hear_steps]
+    engine_check: tests/sim/test_footsteps.py::test_the_steps_have_the_volumes_and_pauses_of_the_game
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#4727"
+  - id: sound.state_changes
+    rule: A player hears another lie down, get up, raise and lower the sights, lean and come back, start a slide, and lower and raise the gun.
+    source: engine
+    value: "Static read of the server library (`CINSPlayer::DoNextStance`, `CINSWeapon::SetIronsights`, the lean code, `PlaySlideSound`) and of the game's sound scripts. All have 75 dB (the engine's default where a script names no level) and volumes of 0.15 (lying down), 0.1 (getting up, sights up, sights down), 0.15 (lean, both ways) 0.2 (slide), 0.1 (the gun lowered at a wall or for a sprint) and 0.08 (raised), so a footstep's rule hears them to about 190 to 340 units in the open. The table is `sound_events.json`: a further sound of a change of state is a row of it. A person who holds their breath is heard at the start (`Player.Inhale`) and the end (`Player.Exhale`), 75 dB at 0.35; the server's other script for the end (`Player.Gasp`) is out of reach of its own code. Wading and the start of drowning are silent in the game (their scripts name a null recording at volume 0), so nothing is played for them. **A choice, not measured:** the same gain threshold as a step (`STEP_GAIN`). The sights sound ends here when the sights are all the way down, in the game when they start down. Each sound has a class (step, gun, sights, body, pain, voice, melee, other), a column of the table, and a listener is told it: the heard rows of level 1 have a column for each, and the amount that a commander hears in an area stands in the column of the last sound there. **Lost by the few rows:** a listener keeps the last sound alone of each player, of two in one tick the louder, and a commander the last class of an area in a second. The game's own bots do not hear these. A crawl, a jump and a change to or from prone lower the gun without a sound (`CINSWeapon::GetDesiredIdleState`, `ItemPostFrame`)."
+    implemented_at: [mapgen.sim.soundevents.made]
+    engine_check: tests/sim/test_sound_events.py::test_each_change_of_state_is_heard_as_far_as_its_sound_script_says
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5185"
+  - id: sound.gun_handling
+    rule: A player hears the magazine, the bolt, the belt and the shells of another's reload, the bolt that is worked after a shot, and the click of a dry gun.
+    source: engine
+    value: "Static read of the client library (the animation event `AE_WEAPON_SOUND`, client.so 5a5650) and the server library (`CINSWeaponBallistic::HandleFireOnEmpty`), the third-person player models and the sound scripts. The server sends nothing for a magazine or a bolt: each client plays them itself from the third-person reload gesture of the other player, at the event's share of the gesture, with the script entry `<thirdperson_prefix, else the weapon's name>.<event>`; a name without an entry is silent, so most weapons of the mod are not heard reloading. The dry click is sent by the server once, until the hammer is up again. Shares, levels and volumes are one row a weapon in `item_measurements.json` (`gun_sounds`): most are 65 dB at 0.2 to 0.35, heard to about 100 to 200 units. A phase of the gesture lasts the time that the gun's own reload then has left, so an upgrade or a new reload time moves its sounds. A bolt or pump gun (no `rounds_per_minute`) is heard working its action over the cycle after each shot. An empty gun whose gesture table has no empty start of its own plays the start. The fire mode and the bipod are events of the view model, which the owner alone hears. The game reads none of the theater's keys `clipin`, `boltback` and `bipodin`. One sound a tick is kept, the loudest, and it is heard one tick late. The game's own bots do not hear these. The sound of night vision goggles is not read yet."
+    implemented_at: [mapgen.sim.jaxguns.gun_noise]
+    engine_check: tests/sim/test_gun_sounds.py::test_a_reload_is_heard_at_the_times_of_its_gesture
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5181"
+  - id: sound.melee_hit
+    rule: A player hears a swing hit another; a swing that hits nothing is silent.
+    source: engine
+    value: "Theater and sound scripts: no melee weapon of the theater sets `melee_miss`, so a swing through the air is silent in the game. `melee_hit` of the knives is 65 dB at 0.5, of the bayonet of the m1garand 0.4 and of the enfield 0.15, one row a weapon in `item_measurements.json`. A swing that hits the world (`melee_hit_world`) is not heard yet: the swing has no test against walls."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement._swings]
+    engine_check: tests/sim/test_gun_sounds.py::test_each_knife_has_the_sound_of_a_hit
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5193"
+  - id: sound.pain
+    rule: A player hears another cry out when a bullet, a knife, a blast or a fall hurts it, also when that kills it.
+    source: engine
+    value: "Static read of the server library (`CINSPlayer::OnTakeDamage`, `CINSPlayer::Pain`, `CMoveHelperServer::PlayerFallingDamage`) and of the sound scripts. A bullet in the head: `Player.Headshot`, which has no sound level and fades out by itself, heard to about 1,300 units (the helmet's sound has the same fade). A bullet elsewhere: `Player.DamageBullet`, 60 dB at 0.8 to 1.0 (0.9 here). A knife or a blast: `Player.DamageMajor`, or `DamageMinor` when no armour took part, both 75 dB at 0.3. A fall that costs health: `Player.FallDamage`, 75 dB at 0.25. Burning makes no sound of pain. A sound of a tick is heard one tick late, and of several the loudest. The 8 s after a kill, of which `CINSPlayer::Event_Killed` starts a timer, is a criterion of the spoken lines and does not hold `Pain` back. The sound of a bullet on a heavy armour plate is not played yet. The game speaks a line in place of the cry at some hits of a teammate, which is not played. The game's own bots do not hear these."
+    implemented_at: [mapgen.sim.soundevents.share_for]
+    engine_check: tests/sim/test_sound_events.py::test_each_change_of_state_is_heard_as_far_as_its_sound_script_says
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
+    owner: "#5181"
+  - id: sound.voice_lines
+    rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
+    source: engine
+    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 1000 units (`CPASAttenuationFilter::Filter` drops a player farther than 2000 / attenuation), by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts and deaths are played. A death has volume 0.75 and 75 dB in the sound scripts (read from the running game), and is heard to about 1,025 units: the client's gain rule down to the gain at which a footstep is last heard, which is a choice and not measured (row `sound.footsteps`). The scripts have a second death sound for far players (80 dB); it is not played, because when the game uses it is not known. The loudness of the shouts was not found in the running game. Walls take nothing off shouts and deaths. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
+    implemented_at: [mapgen.sim.level1hearing._speak]
+    engine_check: tests/sim/test_voice_lines.py::test_a_voice_carries_as_far_as_the_engines_sound_filter_lets_a_60_db_sound
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: voice_lines}
+    owner: "#4032"

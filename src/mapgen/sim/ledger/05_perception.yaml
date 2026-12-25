@@ -1,0 +1,120 @@
+# Mechanics ledger shard: latency and perception.
+rows:
+  - id: latency.order
+    rule: An order of level 1 reaches level 0 after a delay.
+    source: placeholder
+    value: "0.0625 s on average, which is four ticks of the 64 Hz server: the delay of a benchmark with levels 1 and 2 on a second thread. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds. A bot acts in steps of 0.1 s, so each bot waits none or one step for all its orders of a round, drawn so that the mean is the delay. The scripted bots of levels 1 and 2 wait the same way, except the stock bots: the game's own bot turns, looks and fires in the update that decides it (row `stock_bot.attack_begins`). A changed order in level 0's training waits too. The live level 0 has no decision noise, so levels 1 and 2 play none: 0 is inside the range that level 0 trains with. It is a delay of our own runtime, not a limit of a person, so it is no skill knob."
+    implemented_at: [mapgen.sim.level0hook.waits_less]
+    engine_check: none
+    parity_case: order_wait
+    used_by: [level0, level1, level2]
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: perception.hit_flash
+    rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
+    source: measured
+    value: "40 ms start, 0.5 s fade, measured in a live client. Static read of the client library: `cl_pain_cc_time`, the time of the colour effect of pain, is 0.5 s by default, and its strength falls in a straight line to 0. A bot decides every 0.1 s, so it reads the flash from the first step after the hit. On by default. A level-1 run changes it with `health_noise` in its `level1:` mapping. The direction mark of a hit is the row `perception.hit_marks` and does not need the setting."
+    implemented_at: [mapgen.sim.settings.HealthNoise]
+    engine_check: tests/sim/test_level1_combat.py::test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: health_noise}
+    owner: "#3953"
+  - id: perception.hit_marks
+    rule: "A hit (gunfire, blast or fire) shows a mark on the side of the view that it came from. The mark lasts 1 s and ends with the life. It gives the direction only, never the distance or the shooter."
+    source: engine
+    value: "1 s, the default of `cl_hud_damageindicator_time` in the client library (static read: the mark ends that long after the hit). The 15 s of an older version belong to a marker of the order menu (`perception.radial_markers`), not to a hit. Level 1 reads the quarter of the view (front, left, right, behind) as a direction in the map frame, fixed at the hit."
+    implemented_at: [mapgen.sim.level1env.MARK_SECONDS]
+    engine_check: tests/sim/test_level1_combat.py::test_a_hit_mark_ends_after_its_time_with_the_default_settings
+    parity_case: none
+    used_by: [level1]
+    owner: "#4399"
+  - id: perception.own_health_bit
+    rule: "A bot's own health is one bit, at every level: unhurt (100) or hurt (below 100). Exact health is never an input."
+    source: model_choice
+    value: "Unhurt reads 100 (level 0: 1). Hurt reads 50 (level 0: 0.5). Dead reads 0. The model learns anything finer from the hits it sees. The medic plugin cues are not built."
+    implemented_at: [mapgen.sim.healthbit.health_bit]
+    engine_check: none
+    parity_case: own_health_one_point_hurt
+    used_by: [level0, level1, level2]
+    owner: "#4055"
+  - id: sound.callout_ranges
+    rule: "A teammate's callout by voice reaches the whole team at any distance, and the enemies are bots, which hear none."
+    source: engine
+    value: "Static read of `CVoiceGameMgrHelper::CanPlayerHearPlayer` and `CINSPlayer::CanHearChatFrom`: with `sv_alltalk` 0, the default, only the own team hears a voice during a round. The TUG servers set it to 1 in their configs (read by the engine lane, not on the running server), so there everybody hears it. In checkpoint the other team are bots, and the events of the bots in the server library hold no voice, so the simulator lets no enemy hear a callout, also in rounds of our bots against each other. With `mp_voice_use_3d_voip` 0, as the TUG server sets it, at full volume at every distance and behind walls. The game's default is 1: then a friend is heard to 1,300 units (6,000 by squad radio). The 550 units for an enemy count only with `sv_alltalk` on. The spoken commands of the characters are sounds, not voice (row `sound.voice_lines`), and an enemy hears those. The row `perception.callout_habits` holds how often and how late a sighting is called out."
+    implemented_at: [mapgen.sim.level1memory._watch_mates]
+    engine_check: tests/sim/test_level1_mates.py::test_a_callout_reaches_the_whole_team_at_any_distance_as_a_voice_does_on_our_server
+    parity_case: none
+    used_by: [level1]
+    owner: "#4055"
+  - id: perception.low_health
+    rule: A low-health cue is not shown, because the engine has none.
+    source: not_modelled
+    value: "no cue. The engine tells a player only that it is unhurt or hurt."
+    implemented_at: [mapgen.sim.settings.HealthNoise]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#50: signed as one bit, unhurt or hurt (row `perception.own_health_bit`)"
+  - id: perception.callout_habits
+    rule: "A teammate's sighting is not always called out, a call takes a varying time, and a marked place is not exact."
+    source: model_choice
+    value: "Not measured: a recorded round has no voice or radio events. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. The same callout fills the enemy slots of the teammates: a missed one fills none, and a late one fills them when it arrives, with the time and place of the look. `team.mark_noise` 128 units on each coordinate, for a marked place and for the places of a callout. All places that one sighting tells are off by the same error, and `enemy_uncertainty` holds its size. A chance of 1 with a jitter of 0 gives the exact channel. The knob `callouts` of a bot is a factor (0.4 to 1.6) on the chance that it calls or marks, at most 1, and `callout_delay` (0.4 to 1.6) on the time. The ranges are not measured."
+    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: perception.team_channels
+    rule: "A player learns of teammates only through channels: it sees them, hears them, or looks at the tactical map. Each channel has its own refresh, delay and noise. The newest place counts, and it stays with its age until the next."
+    source: placeholder
+    value: "A teammate in sight (the test for enemies in sight) gives its place and velocity now, with the error of a seen enemy. Out of sight, its last callout counts, or the row `perception.tactical_map`. The area rows mark the same places. The other values are in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. A recorded round has no HUD or marker events. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping. The knob `notice` of a bot is a factor (0.4 to 1.6) on the chance to notice an event of an enemy, at most 1. The range is not measured. That every living player calls out its own place every 2 s, on one clock for all, is a rule of our model of voice chat. It is a default that nobody measured, and no knob changes it."
+    implemented_at: [mapgen.sim.teamchannels.CHANNELS]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: perception.seen_impacts
+    rule: "A player sees a bullet hit something in front of it, also right beside it."
+    source: model_choice
+    value: "The last 4 impacts of the last 5 s, each with its age, kind and place, never the shooter. An impact is seen inside a view of 90 degrees, when walls, the eye line and smoke leave the line to it open. `position_noise` gives the error of the place and the time. At levels 1 and 2 a round still lands on its target, also when it misses. The knob `fire_memory` of a bot is a factor (0.4 to 1.6) on the 5 s, also for heard shots, landings and footsteps, and below 1 on the number of rows of impacts and shots. The range is not measured."
+    implemented_at: [mapgen.sim.fireperception.observe_fire]
+    engine_check: none
+    parity_case: seen_impacts
+    used_by: [level1, level2]
+    owner: "#4272: where a missed round ends; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
+  - id: perception.tracers
+    rule: "Some rounds of some ammunition draw a line that others see. All other rounds draw none."
+    source: engine
+    value: "A round draws the line when the count of the rounds in the gun, itself and the chambered one included, is a multiple of `tracer_frequency`, or is at most `tracer_lowammo` (theater, by ammunition: 4 and 5 for the tracers of the M4, 3 and 5 for those of the M16). 39 kinds of ammunition do so: all tracer upgrades, and also every belt and drum of the M249, Mk 46, Pecheneg, RPK and MG 42, whatever the round. Static read of `CINSPlayer::FireBullet`, its caller and the client library, which has no function names; not tried in a running client. A player who sees either end of the line knows where it came from: the shot joins those it heard, also out of earshot, with the bearing error of the nearest shot, and with its distance error when it sees the gun too. These errors are a model choice. Left out: a player who sees only the middle of the line, and the hint that a gun is nearly empty. Clients draw the line, so the game's own bots have none to react to (our reading)."
+    implemented_at: [mapgen.sim.jaxguns.draws_line]
+    engine_check: tests/sim/test_fire_perception.py::test_the_line_goes_with_every_few_rounds_and_with_the_last_ones
+    parity_case: tracer_line
+    used_by: [level1, level2]
+    owner: "#3916"
+  - id: perception.radial_markers
+    rule: "A player can mark an enemy or an objective for its team with the order menu. The mark stays for a time."
+    source: engine
+    value: "Played for enemies, through the slots that callouts fill: a player marks the nearest enemy it sees, and the living teammates within 950 units get its exact place at that moment. The place does not follow the enemy. **A choice, not measured:** one sighting in four is marked (`team.mark_chance` 0.25, to be measured in #4792), as long after it began as a callout takes, and only if the enemy is still in sight. A bot remembers the marked place with its age, also after the 10 s in which the game shows it. **Level 2:** the scripted level 1 plays no marks there and does not react to one. A learned level 1 gets its enemy slots, and the marks with them, once level 2 gives it its full inputs (open). **Not played:** marks on objectives, and the enemies that hear the command. Static read of the server library, defaults of the `sv_radial_*` settings, not compared with the TUG server: a marked enemy stays for 10 s, other markers for 15 s. A player waits 1.6 s between two commands, longer when it repeats them fast. The same enemy can be confirmed again after 8 s. An objective needs a view within 12 degrees. The mark of an enemy goes to teammates within 950 units only (`CINSPlayer::CreateMarker`). Any player can mark an enemy, but only a squad leader places the other markers. An enemy within 420 units hears the spoken command. Which command is the enemy one follows from the order of the names in the library, so that part is less sure than the numbers."
+    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
+    engine_check: tests/sim/test_team_skills.py::test_a_mark_has_the_range_and_the_waits_of_the_game
+    parity_case: none
+    used_by: [level1]
+    owner: "#3916"
+  - id: perception.tactical_map
+    rule: "The tactical map shows where the living teammates are now, also out of sight. A player must look at it, which takes time."
+    source: engine
+    value: "The whole team, not only the squad (`map_shows` is `team`). Static read of both libraries. The server sends each player the places of all its living teammates that are out of its reach, every 0.25 s and to 4 units (`CINSPlayer::PositionUpdate`), and asks for the team only. The map of the client draws each living player of the own team, and the squad changes only the colour. The client library has no function names, but the test is short and clear. Not tried in a running client. The simulator gives exact places at the end of a look, no velocity. A bot looks only while it sees no enemy, and an enemy in sight ends the look. A look does not blind or slow the bot. How often and how long a player looks is the row `perception.map_look`."
+    implemented_at: [mapgen.sim.level1memory._watch_mates]
+    engine_check: tests/sim/test_level1_mates.py::test_the_map_shows_the_whole_team_by_default
+    parity_case: none
+    used_by: [level1]
+    owner: "#4404"
+  - id: perception.map_look
+    rule: "A player looks at the tactical map now and then, and a look takes time."
+    source: placeholder
+    value: "A look every 10 s (`team.map_period`) that takes 1 s (`team.map_look`). Both are guesses, not measured: a recorded round does not show when a player opens the map. The knobs `map_period` (0.4 to 3) and `map_look` (0.5 to 2) of a bot are factors on them. The ranges are not measured."
+    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4551; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
