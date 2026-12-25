@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,8 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, SimMapError, visibility_matrix, write_sim_map
 from mapgen.sim.regionmap import region_sim_map
-from mapgen.sim.regions import Region, load_sources, sample_regions
+from mapgen.sim.regions import ExportedMap, Region, load_sources, sample_regions
+from mapgen.sim.spawnpoints import HurtVolume
 from tests.sim.support import with_rays_like_nav
 
 
@@ -73,6 +75,27 @@ def test_doors_keep_only_crossings_inside() -> None:
     cut = region_sim_map(_source(), _region(IDS))
     assert [d.crossings for d in cut.doors] == [((13, 14), (14, 15))]
     assert region_sim_map(_source(), _region((10, 11, 19, 18))).doors == ()
+
+
+# What a region changes on purpose, by the fields of the map classes.
+CUT = {
+    *("map_name", "attacking_team", "areas", "edges", "visibility", "stages", "bsp_path", "nav_sha256"),
+    *("ray_visibility", "doors", "climb_areas", "climb_edges", "blocked_links", "hull_field", "region", "water"),
+}
+
+
+def test_a_region_keeps_all_else_that_the_map_holds_in_its_class() -> None:
+    plain = _source()
+    held = {f.name: getattr(plain, f.name) for f in fields(SimMap)}
+    hurts = (HurtVolume(15.0, (((1.0, 0.0, 0.0, 5.0),),)),)
+    # Any value does for the fields that are only handed on; a new field of a class needs one here or a place in `CUT`.
+    others = {"fog_controllers": ("fog",), "fog_volumes": ("volume",), "night_lighting": True, "hurts": hurts}
+    others["mesh_path"] = Path("mesh")
+    source = ExportedMap(**{**held, **others})  # ty: ignore[invalid-argument-type]
+    assert {f.name for f in fields(source)} == CUT | set(others)
+    cut = region_sim_map(source, _region(IDS))
+    assert type(cut) is ExportedMap
+    assert {name: getattr(cut, name) for name in others} == others
 
 
 def test_a_region_with_an_unknown_area_is_refused() -> None:

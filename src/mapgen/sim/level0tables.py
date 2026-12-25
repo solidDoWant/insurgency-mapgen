@@ -15,9 +15,10 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, foliage, hullfield, hullroutes, lowcover, roundfield, sightfield, water
+from mapgen.sim import breakage, foliage, hullfield, hullroutes, hurt, lowcover, roundfield, sightfield, water
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import DoorGates, all_gates, gates_of
+from mapgen.sim.mapkeys import hurts_of
 from mapgen.sim.micromaps import MicroMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, floor_at
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
     from mapgen.sim.level0env import Level0Config
     from mapgen.sim.map import SimMap
+    from mapgen.sim.spawnpoints import HurtVolume
 
 logger = logging.getLogger(__name__)
 
@@ -492,6 +494,8 @@ class MapTables(NamedTuple):
     # `Level0Config.ladder_training` it is `NO_LADDER_ENDS`, so every table stays an array.
     ladder_ends: Any
     water: Any  # M x W x 2 x 3: the water boxes of each map (`mapgen.sim.water.boxes`)
+    # The triggers that hurt on each map (`mapgen.sim.hurt.stacked`); None when no map of the sources has one.
+    hurts: Any = None
     # The way through the doors that a player opens; None when no map of the sources has such a door.
     passage: Any = None
     # M x A: the share of missing light of each area (`mapgen.sim.settings.Darkness`), 0 on a map without light data.
@@ -592,6 +596,10 @@ def map_tables(config: Level0Config) -> MapTables:
             passage=passage,
             breaking=_breaking(maps, config, hulls[0].shape[1:3]),
             water=water.boxes([_water_of(m, config.region_sources) for m in maps]),
+            hurts=hurt.stacked(
+                [_hurts_of(m, config.region_sources) for m in maps],
+                [hurts_of(s.sim) for s in (config.region_sources or {}).values()],
+            ),
             dark=dark,
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
@@ -618,6 +626,12 @@ def _water_of(m: MicroMap | Region, sources: Mapping[str, RegionSource] | None) 
     """The water of the map a region is cut from; a micro-map has none."""
     source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
     return () if source is None else source.sim.water
+
+
+def _hurts_of(m: MicroMap | Region, sources: Mapping[str, RegionSource] | None) -> tuple[HurtVolume, ...]:
+    """The triggers that hurt on the map a region is cut from; a micro-map has none."""
+    source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
+    return () if source is None else hurts_of(source.sim)
 
 
 def _dark_shares(maps: tuple[MicroMap | Region, ...], config: Level0Config) -> npt.NDArray[np.float32] | None:
@@ -654,4 +668,5 @@ def _maps_fingerprint(maps: tuple[MicroMap | Region, ...], sources: Mapping[str,
         source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
         digest.update(b"-" if source is None else source.digest.encode())
         digest.update(repr(_water_of(m, sources)).encode())
+        digest.update(repr(_hurts_of(m, sources)).encode())
     return digest.digest()

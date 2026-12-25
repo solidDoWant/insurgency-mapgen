@@ -58,6 +58,7 @@ from mapgen.sim import (
     gunaim,
     habits,
     hullfield,
+    hurt,
     jaxcache,
     jaxdrops,
     jaxguns,
@@ -1182,6 +1183,10 @@ class Level0State(NamedTuple):
     under_water: Any = None
     # The water boxes of each map (`mapgen.sim.water.boxes`; shared).
     water: Any = None
+    # The triggers that hurt of each map (`mapgen.sim.hurt.stacked`; shared) and the state of `hurt.step`. Both None
+    # without `falling` and when no map of the sources has one.
+    hurts: Any = None
+    hurting: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1211,6 +1216,7 @@ SHARED_FIELDS: Final = (
     "passage",
     "breaking",
     "water",
+    "hurts",
     "dark",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
@@ -4528,6 +4534,32 @@ def _under_water(state: Level0State, motion: _Motion, positions: jax.Array) -> t
     return under.astype(jnp.float32), lost.astype(jnp.float32)
 
 
+def _in_triggers(state: Level0State, positions: jax.Array, lost: jax.Array) -> tuple[jax.Array, Any]:
+    """The health that each bot (batch x 2) has lost after the triggers that hurt, `lost` before them, and the new
+    state of the triggers."""
+    if state.hurting is None:
+        return lost, None
+    live = ~_over(state)[:, None] & jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1)
+    health = hullfield.FALL_FULL_HEALTH - lost
+    tick = jnp.round((state.time + state.dt) / TICK).astype(jnp.int32)
+
+    def one(m: jax.Array, *rest: Any) -> Any:
+        return hurt.step(jnp, jax.tree.map(lambda table: table[m], state.hurts), *rest)
+
+    left, hurting = jax.vmap(one)(state.map_id, positions, health, live & (health > 0.0), state.hurting, tick)
+    return (lost + health - left).astype(jnp.float32), hurting
+
+
+def _hurt_by_place(
+    state: Level0State, motion: _Motion, positions: jax.Array, lost: jax.Array
+) -> tuple[jax.Array, jax.Array, Any]:
+    """The health that each bot has lost (`lost` before it) after the water and the triggers of the place it is at,
+    with the state of both."""
+    under, drowned = _under_water(state, motion, positions)
+    lost, hurting = _in_triggers(state, positions, lost + drowned)
+    return lost, under, hurting
+
+
 def _speed_back(state: Level0State, fall: Any, climbs: Any) -> Level0State:
     """The speed a bullet hit took comes back with each move that ends on the ground, and not on a ladder. `fall` and
     `climbs` are those of `_step_batch`."""
@@ -4599,8 +4631,8 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     if state.fall_speed is not None:
         positions, fall, landings = _falls(state, motion, positions, floors, climbs)
         landed = landings[:, LEARNER]
-        under, drowned = _under_water(state, motion, positions)
-        fall = (fall[0], fall[1] + drowned)
+        lost, under, hurting = _hurt_by_place(state, motion, positions, fall[1])
+        fall = (fall[0], lost)
         fall_health = fall[1][:, LEARNER] - state.fall_lost[:, LEARNER]
     else:
         # The bot lands in the tick it leaves the ledge: the health is what a fall from rest over that drop costs.
@@ -4624,7 +4656,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         new = new._replace(route_at=jnp.where(_over(state), state.route_at, new.route_at))
     if fall is not None:
         lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
-        new = new._replace(fall_speed=fall[0], fall_lost=lost, under_water=under)
+        new = new._replace(fall_speed=fall[0], fall_lost=lost, under_water=under, hurting=hurting)
         new, info = _after_flight(state, new, info, climbs)
         # The learner's own health follows its falls and the target's rounds, and losing all of it ends the episode.
         obs = obs._replace(health=_health(lost))
@@ -5247,6 +5279,7 @@ def _draw(
         ),
         **_weight_fields(config, batch, drawn),
         **_climb_fields(config, t),
+        **_trigger_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
@@ -5517,6 +5550,15 @@ def _with_follow_ups(state: Level0State, config: Level0Config, key: jax.Array) -
         leg_distance=jnp.where(kind != FOLLOW_NONE, first, jnp.nan).astype(jnp.float32),
     )
     return state._replace(follow_time=jax.random.uniform(k_time, (batch,)) * ideal_seconds(state))
+
+
+def _trigger_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
+    """The triggers that hurt, for a new batch in which nobody has touched one yet."""
+    if not config.falling or tables.hurts is None:
+        return {}
+    count = tables.hurts[2].shape[1]
+    touched = jnp.zeros((config.batch, 2, count), jnp.bool_)
+    return {"hurts": tables.hurts, "hurting": (jnp.zeros((config.batch, count), jnp.int32), touched, touched)}
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:

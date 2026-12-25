@@ -25,15 +25,16 @@ HURT_TICKS: Final = round(HURT_SECONDS / TICK)
 _HALF_WIDTH: Final = 16.0
 _HEIGHT: Final = 72.0
 # The least rows of each axis of the tables, so that maps with few triggers or none have one shape.
-_LEAST: Final = (16, 4, 16)
+_LEAST: Final = (16, 4, 20)
 
 
-def tables(volumes: Sequence[HurtVolume]) -> tuple[Any, Any, Any]:
+def tables(volumes: Sequence[HurtVolume], least: tuple[int, int, int] = _LEAST) -> tuple[Any, Any, Any]:
     """The planes of `volumes` for `step`: normals (V x B x P x 3) and limits (V x B x P) of the feet of a body that
-    touches brush B of volume V, and the health that each volume takes at once (V). An unused brush holds nobody."""
-    v = max(_LEAST[0], len(volumes))
-    b = max([_LEAST[1], *(len(h.brushes) for h in volumes)])
-    p = max([_LEAST[2], *(len(rows) for h in volumes for rows in h.brushes)])
+    touches brush B of volume V, and the health that each volume takes at once (V). An unused brush holds nobody. Each
+    axis has at least the rows of `least`."""
+    v = max(least[0], len(volumes))
+    b = max([least[1], *(len(h.brushes) for h in volumes)])
+    p = max([least[2], *(len(rows) for h in volumes for rows in h.brushes)])
     normals = np.zeros((v, b, p, 3), np.float32)
     limits = np.full((v, b, p), -np.inf, np.float32)
     amounts = np.zeros(v, np.float32)
@@ -48,6 +49,16 @@ def tables(volumes: Sequence[HurtVolume]) -> tuple[Any, Any, Any]:
                 d + _HALF_WIDTH * np.abs(n[:, :2]).sum(axis=1) - np.minimum(0.0, _HEIGHT * n[:, 2])
             )
     return normals, limits, amounts
+
+
+def stacked(maps: Sequence[Sequence[HurtVolume]], sources: Sequence[Sequence[HurtVolume]]) -> Any:
+    """The `tables` of each of `maps`, stacked on a first axis. They have the size of the largest of `sources`, so that
+    every draw of maps from these has one shape. None when no source has a trigger."""
+    if not any(sources):
+        return None
+    shapes = [tables(volumes, (1, 1, 1))[1].shape for volumes in sources]
+    v, b, p = (max(axis) for axis in zip(*shapes, strict=True))
+    return tuple(np.stack(rows) for rows in zip(*(tables(m, (v, b, p)) for m in maps), strict=True))
 
 
 def step(  # noqa: PLR0917 - the tables and the state of one rule
@@ -71,4 +82,4 @@ def step(  # noqa: PLR0917 - the tables and the state of one rule
     return after, (xp.where(due, again, next_pass).astype(xp.int32), inside, passed)
 
 
-__all__ = ["HURT_SECONDS", "HURT_TICKS", "step", "tables"]
+__all__ = ["HURT_SECONDS", "HURT_TICKS", "stacked", "step", "tables"]
