@@ -85,7 +85,7 @@ TABLES: Final[dict[str, str]] = {
 }
 
 # How many pools of each file start spawned processes that play rounds with maps of this process.
-SHARING: Final = {"sim/level1exam.py": 2, "sim/level1team.py": 1, "sim/level2exam.py": 1}
+SHARING: Final = {"sim/level1exam.py": 2}
 # The others: a rollout worker of level 2 reads the maps itself, and the rest play no rounds.
 OTHERS: Final = {"sim/hullroutes.py", "sim/level2stage.py", "sim/regions.py", "sim/render.py", "sim/tracereport.py"}
 
