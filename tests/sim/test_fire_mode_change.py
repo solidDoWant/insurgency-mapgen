@@ -96,8 +96,8 @@ def test_the_change_times_are_those_of_the_view_models() -> None:
     assert times["weapon_m4a1"] == pytest.approx(54 / 64, abs=1e-4)
     assert times["weapon_akm"] == pytest.approx(1.0)
     known = [t for t in times.values() if t is not None]
-    # Seven guns have no such sequence in their view model or no model at all; they take the common time.
-    assert len(times) - len(known) == 7
+    # These have no such sequence in their view model; they take the common time.
+    assert {w for w, t in times.items() if t is None} == {f"weapon_{w}" for w in ("car15", "glock18", "m16a1", "uzi")}
     assert 0.6 < min(known) <= max(known) < 1.7
 
 
