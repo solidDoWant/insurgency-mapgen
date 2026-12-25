@@ -22,7 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import shortest_path
+from scipy.sparse.csgraph import breadth_first_order, connected_components, shortest_path
 
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
@@ -66,6 +66,8 @@ _EDGE_KIND_BITS: Final[dict[str, int]] = {
 _FALLBACK_BORDER_CELLS: Final = 4
 # Default cap on area count for full next-hop matrix reconstruction.
 DEFAULT_MAX_ALL_PAIRS_AREAS: Final = 256
+# Vertical error multiplier for Z-weighted 3D nav-area lookup so floors above/below are penalized.
+_Z_DISTANCE_WEIGHT: Final = 2.0
 # Standing and crouching clearance heights (world units) from hullfield.
 _STAND_CLEARANCE: Final = float(STANCE_HEIGHTS[0])
 _CROUCH_CLEARANCE: Final = float(STANCE_HEIGHTS[1])
@@ -652,24 +654,120 @@ def _build_zones_and_rules(
     return obj_zones, spawns, resupply, rules
 
 
+def _weighted_d2(
+    centers_shifted: npt.NDArray[np.float32],
+    point: npt.NDArray[np.float32],
+) -> npt.NDArray[np.float32]:
+    """Compute Z-weighted squared distance ``dx^2 + dy^2 + (2*dz)^2`` from ``point`` to each center."""
+    diff = centers_shifted - point[None, :]
+    z_weight = np.float32(_Z_DISTANCE_WEIGHT)
+    return np.asarray(diff[:, 0] ** 2 + diff[:, 1] ** 2 + (z_weight * diff[:, 2]) ** 2, dtype=np.float32)
+
+
+def _build_nav_reachability(
+    num_areas: int,
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+) -> tuple[csr_matrix | None, npt.NDArray[np.bool_]]:
+    """Build directed CSR nav graph and return mask for the largest weakly connected component."""
+    if num_areas <= 0:
+        return None, np.zeros((0,), dtype=np.bool_)
+    valid_edge = (edge_src >= 0) & (edge_src < num_areas) & (edge_dst >= 0) & (edge_dst < num_areas)
+    u = edge_src[valid_edge]
+    v = edge_dst[valid_edge]
+    if u.size == 0:
+        return None, np.ones((num_areas,), dtype=np.bool_)
+    graph = csr_matrix((np.ones((u.size,), dtype=np.int8), (u, v)), shape=(num_areas, num_areas))
+    n_comp, labels = connected_components(graph, directed=False, return_labels=True)
+    if n_comp <= 0:
+        return graph, np.ones((num_areas,), dtype=np.bool_)
+    largest = int(np.argmax(np.bincount(labels, minlength=n_comp)))
+    return graph, (labels == largest).astype(np.bool_)
+
+
+def _forward_reachable(
+    graph: csr_matrix | None,
+    num_areas: int,
+    seeds: Sequence[int],
+) -> npt.NDArray[np.bool_]:
+    """Return boolean mask of nav areas forward-reachable along directed edges from ``seeds``."""
+    mask = np.zeros((num_areas,), dtype=np.bool_)
+    if num_areas <= 0:
+        return mask
+    valid_seeds = [int(s) for s in seeds if 0 <= int(s) < num_areas]
+    if not valid_seeds:
+        return mask
+    if graph is None:
+        for s in valid_seeds:
+            mask[s] = True
+        return mask
+    for s in valid_seeds:
+        visited = breadth_first_order(graph, s, directed=True, return_predecessors=False)
+        mask[visited] = True
+    return mask
+
+
+def _pick_nearest_area(
+    centers_shifted: npt.NDArray[np.float32],
+    point: npt.NDArray[np.float32],
+    *candidate_masks: npt.NDArray[np.bool_],
+) -> int:
+    """Return Z-weighted 3D-nearest area index matching the first non-empty candidate mask."""
+    d2 = _weighted_d2(centers_shifted, point)
+    for mask in candidate_masks:
+        if mask.size == centers_shifted.shape[0] and bool(np.any(mask)):
+            return int(np.argmin(np.where(mask, d2, np.float32(np.inf))))
+    return int(np.argmin(d2))
+
+
 def _collect_nav_target_indices(
     centers_shifted: npt.NDArray[np.float32],
     obj_zones: npt.NDArray[np.float32],
     spawn_zones: npt.NDArray[np.float32],
+    *,
+    edge_src: npt.NDArray[np.int32] | None = None,
+    edge_dst: npt.NDArray[np.int32] | None = None,
 ) -> list[int]:
-    """Return deduplicated nearest valid nav area indices for all objectives and spawns."""
-    if centers_shifted.shape[0] == 0:
+    """Return deduplicated Z-weighted nearest reachable nav area indices for objectives and spawns."""
+    num_areas = int(centers_shifted.shape[0])
+    if num_areas == 0:
         return []
+
+    graph: csr_matrix | None = None
+    main_comp = np.ones((num_areas,), dtype=np.bool_)
+    if edge_src is not None and edge_dst is not None:
+        graph, main_comp = _build_nav_reachability(num_areas, edge_src, edge_dst)
+
+    att_areas: list[int] = []
     targets: set[int] = set()
-    points: list[npt.NDArray[np.float32]] = []
-    for s in range(obj_zones.shape[0]):
-        points.append(obj_zones[s, :3])
     for s in range(spawn_zones.shape[0]):
-        points.append(spawn_zones[s, 0, :3])
-        points.append(spawn_zones[s, 1, :3])
-    for pt in points:
-        d2 = np.sum((centers_shifted - pt[None, :]) ** 2, axis=-1)
-        targets.add(int(np.argmin(d2)))
+        att_idx = _pick_nearest_area(centers_shifted, spawn_zones[s, 0, :3], main_comp)
+        def_idx = _pick_nearest_area(centers_shifted, spawn_zones[s, 1, :3], main_comp)
+        att_areas.append(att_idx)
+        targets.add(att_idx)
+        targets.add(def_idx)
+
+    reach_all_att = _forward_reachable(graph, num_areas, att_areas) if graph is not None else main_comp
+    reach_att0 = _forward_reachable(graph, num_areas, att_areas[:1]) if (graph is not None and att_areas) else main_comp
+
+    for s in range(obj_zones.shape[0]):
+        obj_pt = obj_zones[s, :3]
+        if graph is not None and s < len(att_areas):
+            reach_atts = _forward_reachable(graph, num_areas, (att_areas[s],))
+            reach_both = reach_att0 & reach_atts
+            obj_idx = _pick_nearest_area(
+                centers_shifted,
+                obj_pt,
+                reach_both,
+                reach_atts,
+                reach_att0,
+                reach_all_att,
+                main_comp,
+            )
+        else:
+            obj_idx = _pick_nearest_area(centers_shifted, obj_pt, reach_all_att, main_comp)
+        targets.add(obj_idx)
+
     return sorted(targets)
 
 
@@ -855,7 +953,15 @@ def map_spec_from_world(
         cell_size=cell_size,
     )
     target_indices = (
-        _collect_nav_target_indices(centers_valid, obj_zones, spawn_zones) if num_areas > max_all_pairs_areas else None
+        _collect_nav_target_indices(
+            centers_valid,
+            obj_zones,
+            spawn_zones,
+            edge_src=edge_src_raw,
+            edge_dst=edge_dst_raw,
+        )
+        if num_areas > max_all_pairs_areas
+        else None
     )
     walk_next, walk_dist = _compute_walk_matrices(
         num_areas,

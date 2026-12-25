@@ -37,6 +37,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    valid_mask,
 )
 from mapgen.sim.core.step import BASE_OBS_DIM, SimAction
 from mapgen.sim.env_contract import PolicyFn, PRNGKey
@@ -82,7 +83,8 @@ _CACHE_THROW_HEIGHT: Final = 52.0
 _CACHE_THROW_FLIGHT_S: Final = 0.5
 _CACHE_DETONATE_RADIUS: Final = 80.0
 _CACHE_SETTLE_SPEED: Final = 15.0
-_CACHE_SETTLE_DETONATE_RADIUS: Final = 250.0
+# Vertical error multiplier for Z-weighted 3D nav-area lookup matching map_bridge.
+_Z_DISTANCE_WEIGHT: Final = 2.0
 
 
 class ScriptedPolicyParams(NamedTuple):
@@ -100,13 +102,124 @@ class ScriptedPolicyParams(NamedTuple):
     max_pitch_step_deg: float = _DEFAULT_MAX_PITCH_STEP
     yaw_gain: float = _DEFAULT_YAW_GAIN
     fire_angle_deg: float = _DEFAULT_FIRE_ANGLE_DEG
+    objective_areas: jax.Array | None = None  # int32[S] or [B, S] reachable nav area per stage
+
+
+def _weighted_d2_3d(centers: jax.Array, points: jax.Array) -> jax.Array:
+    """Compute Z-weighted squared distance ``dx^2 + dy^2 + (2*dz)^2`` to ``centers``."""
+    diff = points[..., None, :] - centers
+    zw = jnp.float32(_Z_DISTANCE_WEIGHT)
+    return (diff[..., 0] ** 2 + diff[..., 1] ** 2 + (zw * diff[..., 2]) ** 2).astype(jnp.float32)
+
+
+def _pick_masked_argmin(d2: jax.Array, *masks: jax.Array) -> jax.Array:
+    """Return ``argmin(d2)`` over the first non-empty boolean mask along the last axis."""
+    choice = jnp.argmin(d2, axis=-1).astype(jnp.int32)
+    for mask in reversed(masks):
+        has_any = jnp.any(mask, axis=-1)
+        masked_idx = jnp.argmin(jnp.where(mask, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+        choice = jnp.where(has_any, masked_idx, choice)
+    return choice.astype(jnp.int32)
+
+
+def _resolve_objective_areas_unbatched(
+    obj_zones: jax.Array,
+    spawn_zones: jax.Array | None,
+    centers: jax.Array,
+    walk_dist: jax.Array,
+    num_areas: jax.Array,
+) -> jax.Array:
+    """Select the Z-weighted 3D-nearest reachable nav area index for each stage objective."""
+    area_cap = int(centers.shape[0])
+    num_stages = int(obj_zones.shape[0])
+    area_valid = valid_mask(num_areas, area_cap)
+    finite_wd = jnp.isfinite(walk_dist)
+    out_count = jnp.sum(finite_wd & area_valid[None, :], axis=-1)
+    max_out = jnp.max(jnp.where(area_valid, out_count, jnp.int32(0)))
+    min_conn = jnp.maximum(jnp.int32(2), max_out // jnp.int32(2))
+    connected = area_valid & (out_count >= min_conn)
+    has_out = area_valid & (out_count > jnp.int32(1))
+
+    if spawn_zones is not None and int(spawn_zones.shape[0]) > 0:
+        att0_pos = spawn_zones[0, 0, :3].astype(jnp.float32)
+        att0_d2 = _weighted_d2_3d(centers, att0_pos)
+        att0_area = _pick_masked_argmin(att0_d2, connected, has_out, area_valid)
+        reach_att0 = area_valid & finite_wd[att0_area]
+
+        stage_ids = jnp.clip(jnp.arange(num_stages, dtype=jnp.int32), 0, int(spawn_zones.shape[0]) - 1)
+        atts_pos = spawn_zones[stage_ids, 0, :3].astype(jnp.float32)
+        atts_d2 = _weighted_d2_3d(centers[None, :, :], atts_pos)
+        atts_area = _pick_masked_argmin(
+            atts_d2,
+            connected[None, :],
+            has_out[None, :],
+            area_valid[None, :],
+        )
+        reach_atts = area_valid[None, :] & finite_wd[atts_area]
+        reach_both = reach_att0[None, :] & reach_atts
+        obj_d2 = _weighted_d2_3d(centers[None, :, :], obj_zones[:, :3].astype(jnp.float32))
+        resolved = _pick_masked_argmin(
+            obj_d2,
+            reach_both,
+            reach_atts,
+            reach_att0[None, :],
+            connected[None, :],
+            has_out[None, :],
+            area_valid[None, :],
+        )
+    else:
+        best_anchor = jnp.argmax(jnp.where(area_valid, out_count, jnp.int32(-1))).astype(jnp.int32)
+        reach_anchor = area_valid & finite_wd[best_anchor]
+        obj_d2 = _weighted_d2_3d(centers[None, :, :], obj_zones[:, :3].astype(jnp.float32))
+        resolved = _pick_masked_argmin(
+            obj_d2,
+            reach_anchor[None, :],
+            connected[None, :],
+            has_out[None, :],
+            area_valid[None, :],
+        )
+
+    return jnp.where(jnp.any(area_valid), resolved, jnp.full((num_stages,), NO_INDEX, dtype=jnp.int32))
+
+
+def _compute_objective_areas(tables: SimStaticTables) -> jax.Array | None:
+    """Compute per-stage reachable nav area indices ``int32[S]`` or ``int32[B, S]`` from ``tables``."""
+    obj_zones = tables.objective_zones
+    if obj_zones is None or int(tables.area_centers.shape[-2]) == 0:
+        return None
+    centers = tables.area_centers.astype(jnp.float32)
+    walk_dist = tables.walk_dist.astype(jnp.float32)
+    num_areas = tables.num_areas.astype(jnp.int32)
+    spawn_zones = tables.spawn_zones.astype(jnp.float32) if tables.spawn_zones is not None else None
+
+    if centers.ndim == 3:
+        obj_in = 0 if obj_zones.ndim == 3 else None
+        sp_in = 0 if (spawn_zones is not None and spawn_zones.ndim == 4) else None
+        wd_in = 0 if walk_dist.ndim == 3 else None
+        na_in = 0 if num_areas.ndim >= 1 else None
+        return jax.vmap(
+            _resolve_objective_areas_unbatched,
+            in_axes=(obj_in, sp_in, 0, wd_in, na_in),
+        )(obj_zones, spawn_zones, centers, walk_dist, num_areas)
+
+    if obj_zones.ndim == 3 or (spawn_zones is not None and spawn_zones.ndim == 4) or walk_dist.ndim == 3:
+        obj_in = 0 if obj_zones.ndim == 3 else None
+        sp_in = 0 if (spawn_zones is not None and spawn_zones.ndim == 4) else None
+        wd_in = 0 if walk_dist.ndim == 3 else None
+        na_in = 0 if num_areas.ndim >= 1 else None
+        return jax.vmap(
+            _resolve_objective_areas_unbatched,
+            in_axes=(obj_in, sp_in, None, wd_in, na_in),
+        )(obj_zones, spawn_zones, centers, walk_dist, num_areas)
+
+    return _resolve_objective_areas_unbatched(obj_zones, spawn_zones, centers, walk_dist, num_areas)
 
 
 def default_scripted_params(
     tables: SimStaticTables | None = None,
     rules: ObjectiveRules | None = None,
 ) -> ScriptedPolicyParams:
-    """Build default :class:`ScriptedPolicyParams`, attaching map zones when provided."""
+    """Build default :class:`ScriptedPolicyParams`, attaching map zones and reachable objective areas."""
     att_team = TEAM_SECURITY if rules is None else rules.attacking_team
     att_code = jnp.float32(1.0) if att_team == TEAM_SECURITY else jnp.float32(-1.0)
     if tables is None:
@@ -115,6 +228,7 @@ def default_scripted_params(
         objective_zones=tables.objective_zones,
         spawn_zones=tables.spawn_zones,
         attacking_team_code=att_code,
+        objective_areas=_compute_objective_areas(tables),
     )
 
 
@@ -519,10 +633,9 @@ def _cache_ordnance_action(
     ord_dist_cache = jnp.linalg.norm(state.world.ordnance_pos - obj_xyz[:, None, :], axis=-1)
     ord_speed = jnp.linalg.norm(state.world.ordnance_vel, axis=-1)
     is_owned_c4 = ord_active & (ord_kind == ORD_C4) & owner_live
-    settled_near_cache = (ord_speed <= jnp.float32(_CACHE_SETTLE_SPEED)) & (
-        ord_dist_cache <= jnp.float32(_CACHE_SETTLE_DETONATE_RADIUS)
-    )
-    c4_ready = is_owned_c4 & ((ord_dist_cache <= jnp.float32(_CACHE_DETONATE_RADIUS)) | settled_near_cache)
+    # Detonate any settled C4 so leftover or missed charges never deadlock subsequent cache stages.
+    settled_c4 = ord_speed <= jnp.float32(_CACHE_SETTLE_SPEED)
+    c4_ready = is_owned_c4 & ((ord_dist_cache <= jnp.float32(_CACHE_DETONATE_RADIUS)) | settled_c4)
     owner_matches = safe_owner[:, :, None] == agent_ids[:, None, :]
     detonate_c4 = live & cache_active[:, None] & jnp.any(c4_ready[:, :, None] & owner_matches, axis=1)
 
@@ -591,6 +704,46 @@ def _portal_hop_target(
     return jnp.where(use_portal[..., None], portal_xy, hop_xy)
 
 
+def _resolve_goal_area(
+    tables: SimStaticTables,
+    cfg: ScriptedPolicyParams,
+    *,
+    cur_area: jax.Array,
+    obj_xyz_bc: jax.Array,
+    b_idx: jax.Array,
+    batch_size: int,
+    num_agents: int,
+    area_cap: int,
+    stage_idx: jax.Array | None,
+) -> jax.Array:
+    """Look up precomputed ``objective_areas`` or fall back to Z-weighted reachable argmin."""
+    if cfg.objective_areas is not None and stage_idx is not None:
+        obj_areas = cfg.objective_areas
+        if obj_areas.ndim == 2:
+            num_stages = int(obj_areas.shape[1])
+            safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+            lane_goal = obj_areas[jnp.arange(batch_size, dtype=jnp.int32), safe_stage]
+        else:
+            num_stages = int(obj_areas.shape[0])
+            safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+            lane_goal = obj_areas[safe_stage]
+        return jnp.broadcast_to(lane_goal[:, None].astype(jnp.int32), (batch_size, num_agents))
+
+    centers = tables.area_centers.astype(jnp.float32)
+    area_valid = valid_mask(tables.num_areas.astype(jnp.int32), area_cap)
+    if centers.ndim == 3:
+        d2 = _weighted_d2_3d(centers[:, None, :, :], obj_xyz_bc)
+        valid_bc = area_valid[:, None, :]
+    else:
+        d2 = _weighted_d2_3d(centers[None, None, :, :], obj_xyz_bc)
+        valid_bc = area_valid[None, None, :]
+    if tables.walk_dist.ndim == 3:
+        reachable = valid_bc & jnp.isfinite(tables.walk_dist[b_idx, cur_area, :])
+    else:
+        reachable = valid_bc & jnp.isfinite(tables.walk_dist[cur_area, :])
+    return _pick_masked_argmin(d2, reachable, valid_bc)
+
+
 def _nav_goal_direction(
     state: SimState,
     tables: SimStaticTables,
@@ -600,6 +753,7 @@ def _nav_goal_direction(
     has_obj: jax.Array,
     is_cache: jax.Array,
     attacking_team: int,
+    stage_idx: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Return ``(to_goal_unit_xy, need_advance, want_jump)`` via ``tables.walk_next`` toward active objective."""
     agents = state.agents
@@ -607,21 +761,31 @@ def _nav_goal_direction(
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     pos_xy = agents.pos[..., :2]
     obj_xy = jnp.broadcast_to(obj_xyz[:, None, :2], (batch_size, num_agents, 2))
+    obj_xyz_bc = jnp.broadcast_to(obj_xyz[:, None, :], (batch_size, num_agents, 3))
     has_obj_bc = jnp.broadcast_to(has_obj[:, None], (batch_size, num_agents))
     is_cache_bc = jnp.broadcast_to(is_cache[:, None], (batch_size, num_agents))
 
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
-    if centers.ndim == 3:
-        goal_area = jnp.argmin(jnp.sum((obj_xy[:, :, None, :] - centers[:, None, :, :2]) ** 2, axis=-1), axis=-1)
-    else:
-        goal_area = jnp.argmin(jnp.sum((obj_xy[:, :, None, :] - centers[None, None, :, :2]) ** 2, axis=-1), axis=-1)
+    goal_area = _resolve_goal_area(
+        tables,
+        cfg,
+        cur_area=cur_area,
+        obj_xyz_bc=obj_xyz_bc,
+        b_idx=b_idx,
+        batch_size=batch_size,
+        num_agents=num_agents,
+        area_cap=area_cap,
+        stage_idx=stage_idx,
+    )
 
+    safe_goal = jnp.clip(goal_area.astype(jnp.int32), 0, area_cap - 1)
     if tables.walk_next.ndim == 3:
-        next_area = tables.walk_next[b_idx, cur_area, goal_area.astype(jnp.int32)]
+        raw_next = tables.walk_next[b_idx, cur_area, safe_goal]
     else:
-        next_area = tables.walk_next[cur_area, goal_area.astype(jnp.int32)]
+        raw_next = tables.walk_next[cur_area, safe_goal]
+    next_area = jnp.where((goal_area >= 0) & (goal_area < area_cap), raw_next, jnp.int32(NO_INDEX))
 
     safe_next = jnp.clip(next_area, 0, area_cap - 1)
     valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap) & (next_area != cur_area)
@@ -699,6 +863,7 @@ def scripted_sim_action(
         has_obj=has_obj,
         is_cache=is_cache,
         attacking_team=att_team,
+        stage_idx=state.objectives.stage,
     )
     avoid_dir = _ray_wall_avoid_dir(perc.ray_ring, agents.yaw)
     blended_dir, _ = _normalize_xy(to_goal_dir + jnp.float32(_WALL_AVOID_WEIGHT) * avoid_dir)

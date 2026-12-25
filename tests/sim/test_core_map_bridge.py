@@ -29,7 +29,13 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
 )
-from mapgen.sim.core.map_bridge import _compute_walk_matrices, _extract_hull_grids, _rasterize_areas_grid, _zone_center
+from mapgen.sim.core.map_bridge import (
+    _collect_nav_target_indices,
+    _compute_walk_matrices,
+    _extract_hull_grids,
+    _rasterize_areas_grid,
+    _zone_center,
+)
 from mapgen.sim.core.movement import idle_move_action, step_movement
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -898,3 +904,104 @@ def test_narrow_nav_corridor_traversed_and_hull_grids_raw() -> None:
     assert bool(np.all(f_stand))
     assert bool(np.all(f_crouch))
     assert np.allclose(f_floor, 5.0)
+
+
+def test_disconnected_roof_above_objective_routes_to_reachable_floor_area() -> None:
+    # Corridor along y=0: spawn area 0 -> hallway area 1 -> objective floor area 2.
+    # Area 3 is a disconnected roof island directly above the objective (2D-closer AND 3D-closer).
+    # Area 4 is a roof ledge with a one-way drop edge TO area 2 (same weak component, unreachable from spawn).
+    def _tile(aid: int, cx: float, cy: float, cz: float, place: str) -> SimArea:
+        return SimArea(
+            id=aid,
+            center=(cx, cy, cz),
+            attributes=0,
+            corners=(
+                (cx - 80.0, cy - 80.0, cz),
+                (cx + 80.0, cy - 80.0, cz),
+                (cx + 80.0, cy + 80.0, cz),
+                (cx - 80.0, cy + 80.0, cz),
+            ),
+            place=place,
+        )
+
+    spawn = _tile(1, 0.0, 0.0, 0.0, "spawn")
+    hall = _tile(2, 160.0, 160.0, 0.0, "hall_detour")
+    floor_obj = _tile(3, 320.0, 0.0, 0.0, "obj_floor")
+    roof_island = _tile(4, 340.0, 0.0, 140.0, "roof_island")
+    roof_drop = _tile(5, 330.0, 0.0, 120.0, "roof_drop")
+    # Put objective position slightly elevated so BOTH roof areas are strictly closer in 2D and 3D than floor_obj.
+    obj_pos = (335.0, 0.0, 80.0)
+
+    areas = (spawn, hall, floor_obj, roof_island, roof_drop)
+    edges = (
+        SimEdge(source=1, target=2, distance=226.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=1, distance=226.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=3, distance=226.0, seconds=1.0, kind="walk"),
+        SimEdge(source=3, target=2, distance=226.0, seconds=1.0, kind="walk"),
+        SimEdge(source=5, target=3, distance=120.0, seconds=0.5, kind="drop"),
+    )
+    ids = [a.id for a in areas]
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=obj_pos, nav_areas=(3,)),
+            attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)),
+            defender_spawn=SimZone(name="def", team=TEAM_INSURGENT, spawn_points=((320.0, 0.0, 0.0),), nav_areas=(3,)),
+        ),
+    )
+    sim_map = SimMap(
+        map_name="test_roof_island",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, {i: [] for i in ids}),
+        stages=stages,
+    )
+
+    # Exercise both sparse target-column mode (max_all_pairs_areas=2) and full all-pairs mode.
+    for max_all_pairs in (2, 256):
+        spec = map_spec_from_simmap(
+            sim_map,
+            num_agents=2,
+            num_rays=0,
+            shift_to_origin=False,
+            max_all_pairs_areas=max_all_pairs,
+        )
+        wn = np.asarray(spec.tables.walk_next)
+        wd = np.asarray(spec.tables.walk_dist)
+        assert int(wn[0, 2]) == 1
+        assert np.isfinite(float(wd[0, 2]))
+        assert int(wn[0, 3]) == NO_INDEX
+        assert int(wn[0, 4]) == NO_INDEX
+
+        params = default_scripted_params(spec.tables, spec.rules)
+        assert params.objective_areas is not None
+        assert int(params.objective_areas[0]) == 2
+
+        state, _ = sim_reset(jax.random.key(60), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+        st = state._replace(
+            agents=state.agents._replace(
+                pos=jnp.asarray([[[0.0, 0.0, 0.0], [320.0, 0.0, 0.0]]], dtype=jnp.float32),
+                vel=jnp.asarray([[[50.0, 50.0, 0.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32),
+                area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+            ),
+            perception=state.perception._replace(sight_matrix=jnp.zeros((1, 2, 2), dtype=jnp.bool_)),
+        )
+        act = scripted_sim_action(jax.random.key(61), st, spec.tables, spec.config, rules=spec.rules, params=params)
+        # Attacker must steer toward detour hall (positive +y) rather than straight east (+x) into a wall.
+        assert float(act.move.move_xy[0, 0, 1]) > 0.5
+
+    # Verify _collect_nav_target_indices directly picks floor_obj (index 2), never roof_island (3) or roof_drop (4).
+    centers_np = np.asarray([a.center for a in areas], dtype=np.float32)
+    obj_np = np.asarray([[obj_pos[0], obj_pos[1], obj_pos[2], 160.0, 0.0]], dtype=np.float32)
+    spawns_np = np.asarray([[[0.0, 0.0, 0.0], [320.0, 0.0, 0.0]]], dtype=np.float32)
+    edge_src_np = np.asarray([0, 1, 1, 2, 4], dtype=np.int32)
+    edge_dst_np = np.asarray([1, 0, 2, 1, 2], dtype=np.int32)
+    targets = _collect_nav_target_indices(
+        centers_np,
+        obj_np,
+        spawns_np,
+        edge_src=edge_src_np,
+        edge_dst=edge_dst_np,
+    )
+    assert targets == [0, 2]
