@@ -22,12 +22,12 @@ from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxscripted import defend_tables
 from mapgen.sim.jaxstock import GUARD, VIEW_YAW, StockState, named_areas, stock_params, stock_tables
 from mapgen.sim.level0tables import map_world
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, draw_defenders
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, draw_defenders, sample_episode
 from mapgen.sim.level2stage import Level2Environment, scripted_defend_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.routes import DEFAULT_PARAMS
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER
 from mapgen.sim.sidebyside import play_alone
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import load_world, with_rays_like_nav
@@ -91,7 +91,10 @@ def test_a_learned_attacker_trains_against_the_scripted_defenders_of_the_exam(
 def test_training_draws_the_stock_bots_settings_and_an_environment_has_our_servers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = Level2Env(_sim(), replace(CONFIG, stock_defenders=True), SEED)
+    # An episode draws the settings of its server, and the stock bots play those: here it is given ours.
+    config = replace(CONFIG, stock_defenders=True)
+    ours = replace(sample_episode(config, SEED), settings=OWNER_SERVER)
+    env = Level2Env(_sim(), config, SEED, episode=ours)
     params: Any = env.policies.teams[env.defend_team].params
     assert jax.tree.all(jax.tree.map(lambda a, b: (a == b).all(), params, stock_params("server")))
     stage = Level2Environment(_config(tmp_path), tmp_path, 1)
