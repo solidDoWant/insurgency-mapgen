@@ -8,6 +8,7 @@ from tests.ci import select_tests as st
 from tests.ci import stage_closure as sc
 
 STAGES = [
+    "sim-unit",
     "sim-jit-smoke",
     "solve",
 ]

@@ -33,11 +33,27 @@ stages:
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
     run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
   unit:
+    # Fast non-simulator unit tests across 2 workers (no JAX compile, no pytest-each-file.sh).
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-non-sim || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-non-sim || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+  sim-unit:
     # Shared pytest process running all non-corpus, non-service, non-real_run,
-    # non-slow_bench, non-jit unit and simulator rule tests with warm JIT caching
+    # non-slow_bench, non-jit simulator rule tests with warm JIT caching
     # (no pytest-each-file.sh per-file process restarts).
-    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-unit-fast || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-unit-fast || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-unit-fast || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-unit-fast || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    paths:
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
   sim-jit-smoke:
     # Fast compiled XLA JIT smoke tests (`tests/ci/jit_smoke_files.txt` -> `@pytest.mark.jit`).
     # Shares the persistent JAX compile cache and runs with MAPGEN_TEST_EAGER=0.

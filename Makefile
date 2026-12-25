@@ -163,10 +163,18 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
-.PHONY: test-unit-fast
-test-unit-fast: ## Run unit and simulator rule tests in a shared pytest process with warm JIT caching (no slow_bench, jit, corpus, service, or real_run).
+.PHONY: test-unit-non-sim
+test-unit-non-sim: ## Run non-simulator unit tests in parallel across 2 workers (no tests/sim, solve, slow_bench, jit, corpus, service, or real_run).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 2 --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+
+.PHONY: test-sim-unit-fast
+test-sim-unit-fast: ## Run fast simulator rule tests in a single warm shared-process pytest run (no slow_bench, jit, corpus, service, or real_run).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/sim
+
+.PHONY: test-unit-fast
+test-unit-fast: test-unit-non-sim test-sim-unit-fast ## Run non-sim unit tests and fast simulator rule tests (local convenience target).
 
 .PHONY: test-unit-eager
 test-unit-eager: ## Opt-in eager run (`MAPGEN_TEST_EAGER=1`) of unit and non-jit simulator rule tests.
