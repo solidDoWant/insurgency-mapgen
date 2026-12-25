@@ -81,6 +81,7 @@ from mapgen.sim import (
     speedfactors,
     target_styles,
     viewpunch,
+    wallslide,
     water,
     weapon_stats,
     weightmotion,
@@ -1416,11 +1417,11 @@ def _wrap(degrees: Any) -> Any:
 
 def grounded(state: Level0State, start: jax.Array, end: jax.Array, crouched: jax.Array) -> jax.Array:
     """Where a bot standing at `start` that the motor moved to `end` ends the step. On a map with a hull field,
-    its hull (crouched or standing) moves against the collision mesh (`hullfield.hull_move_substeps`): it cannot
+    its hull (crouched or standing) moves against the collision mesh (`wallslide.move`): it cannot
     end inside solid space, climbs at most a stair step and falls down a drop. Without a field it is put on the
     nav ground (`on_ground`)."""
     height = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
-    hull = hullfield.hull_move_substeps((state.hull_heights, None, state.hull_origin, state.map_id), start, end, height)
+    hull = wallslide.move((state.hull_heights, None, state.hull_origin, state.map_id), start, end, height)
     result: jax.Array = jnp.where(state.has_hull, hull, on_ground(state, end))
     return result
 
@@ -3609,7 +3610,7 @@ def _through_broken(  # noqa: PLR0917
 
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> tuple[jax.Array, jax.Array]:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
-    the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
+    the hull's split move run only for the bots a wall blocked (`wallslide.moves`), and the learner and the
     target, enemies, blocking each other with `Level0Config.bot_collision` (`hullfield.players_move`). Without
     `targets` (no episode of the batch has one), only the learners move and every parked target stays where it is.
     Also the floor each bot falls against (batch x 2, for `_falls`): with `falling` and `bot_collision`, the one
@@ -3626,7 +3627,7 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
         heights_table, origin = state.passage.heights, state.passage.origin[state.map_id]
 
     def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
-        hull = hullfield.hull_moves(
+        hull = wallslide.moves(
             heights_table,
             None,
             jnp.repeat(state.map_id, bots),

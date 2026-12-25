@@ -2979,6 +2979,41 @@
       "tolerance": 0.0
     },
     {
+      "expected": 169.9,
+      "name": "move.wall_slide.speed_15",
+      "reason": "operator run on the test server, 3 to 4 tries: the speed (units a second) along a flat wall of a player who runs at 170 into it for 3.6 s, 15 degrees from the wall's line; the tolerance is 5% of the run speed; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8.5
+    },
+    {
+      "expected": 169.8,
+      "name": "move.wall_slide.speed_30",
+      "reason": "operator run on the test server, 3 to 4 tries: the speed (units a second) along a flat wall of a player who runs at 170 into it for 3.6 s, 30 degrees from the wall's line; the tolerance is 5% of the run speed; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8.5
+    },
+    {
+      "expected": 169.6,
+      "name": "move.wall_slide.speed_45",
+      "reason": "operator run on the test server, 3 to 4 tries: the speed (units a second) along a flat wall of a player who runs at 170 into it for 3.6 s, 45 degrees from the wall's line; the tolerance is 5% of the run speed; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8.5
+    },
+    {
+      "expected": 124.8,
+      "name": "move.wall_slide.speed_60",
+      "reason": "operator run on the test server, 3 to 4 tries: the speed (units a second) along a flat wall of a player who runs at 170 into it for 3.6 s, 60 degrees from the wall's line; the tolerance is 5% of the run speed; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8.5
+    },
+    {
+      "expected": 4.2,
+      "name": "move.wall_slide.speed_75",
+      "reason": "operator run on the test server, 3 to 4 tries: the speed (units a second) along a flat wall of a player who runs at 170 into it for 3.6 s, 75 degrees from the wall's line; the tolerance is 5% of the run speed; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8.5
+    },
+    {
       "expected": 1,
       "name": "kit_pickup.two_secondaries_and_sling.primary_taken",
       "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): 2 tries: a player who wears the secondary2_sling and holds two secondaries takes an akm from the ground and keeps both. The same without the sling, 2 tries; the engine check does not play it",
@@ -5969,6 +6004,23 @@
         "0x60c9e0"
       ],
       "note": "CTriggerHurt::Touch starts the trigger's think if it has none; HurtThink calls HurtAllTouchers(0.5), which hurts each toucher by 0.5 of the damage a second, and runs again 0.5 s later while it hurt somebody. EndTouch hurts one who leaves and was not hurt at the last pass by the same 0.5 of the damage a second."
+    },
+    {
+      "name": "move.wall_slide",
+      "expected": {
+        "kept_into_the_wall": 0.0,
+        "kept_along_the_wall": 1.0,
+        "walls_a_tick": 2,
+        "upright_below_normal_z": 0.7,
+        "velocity": "distance made over the tick time"
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x22acf0",
+        "0x22c640",
+        "0x22cd03"
+      ],
+      "note": "CINSGameMovement::UpdatePosition takes the part along the wall's normal out of the rest of a blocked move, for up to two walls, with no other loss. A normal below the limit that WalkMove hands on is made level first."
     },
     {
       "name": "grenade_m26a2.contact",

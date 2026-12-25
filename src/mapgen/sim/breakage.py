@@ -47,7 +47,7 @@ from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import read_nav
 from mapgen.model.objectives import build_objective_graph
-from mapgen.sim import foliage, hullfield, jumping, settings
+from mapgen.sim import foliage, hullfield, jumping, settings, wallslide
 from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
 from mapgen.sim.joined import join_tables
@@ -1185,7 +1185,7 @@ def _grid(heights: Any, origin: Any, m: Any) -> tuple[Any, ...]:
 def _moved(m: Any, gone: Any, origin: Any, start: Any, end: Any, height: Any, shared: Any) -> Any:  # noqa: PLR0917
     table, heights = shared
     patch = open_patch(table, m, gone, _grid(heights, origin, m), start)
-    return hullfield.hull_move_substeps(patch, start, end, height)
+    return wallslide.move(patch, start, end, height)
 
 
 def _stances(m: Any, gone: Any, origin: Any, at: Any, shared: Any) -> Any:
@@ -1201,7 +1201,7 @@ _STANCES: Final = for_some(_stances, False)
 def move(  # noqa: PLR0917
     table: Breakables, m: Any, gone: Any, field: tuple[Any, Any], start: Any, end: Any, height: Any, otherwise: Any
 ) -> Any:
-    """Where a hull ends its move (`hullfield.hull_move_substeps`) on map `m` with the breakables `gone` (D) out of the
+    """Where a hull ends its move (`wallslide.move`) on map `m` with the breakables `gone` (D) out of the
     way. `field` is the packed field of all maps (or the floors and free heights of the one map) and the origin of
     this one; `otherwise` is where the hull ends on the
     field with every breakable whole, which is the answer for a bot that is not near a broken one."""

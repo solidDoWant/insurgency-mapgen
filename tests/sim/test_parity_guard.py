@@ -262,6 +262,13 @@ def _step_height(level: str) -> float:
     return low.height() + 100.0 * high.height()
 
 
+def _wall_slide(level: str) -> float:
+    """How far a bot gets along its lane that a slanted wall crosses. It slides along the wall and past its end."""
+    reached = course.progress(level, "slanted_wall")
+    assert reached > 150.0, f"{level}: the bot is held at the wall, {reached:.0f} units from its start"
+    return reached
+
+
 def _shot(level: str, armour: str, yaw: float) -> float:
     return _shot_at(level, armour, yaw, world.SHOT_DISTANCE)
 
@@ -934,6 +941,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "ladder_not_looked_at_height": (_ladder_not_looked_at, 1.0),
     "ladder_climb_steps": (_ladder_climb, 0.0),
     "step_height": (_step_height, 0.5),
+    "wall_slide": (_wall_slide, 30.0),
     "players_block": (_players_block, 3.0),
     "wall_toggle": _walls("wall_toggle", "wall_toggle_unseen"),
     "clip": _walls("clip_vphysics", "player_clip"),
@@ -1175,6 +1183,7 @@ MOVE_RULES = (
 )
 # The rules of what a map's brushes and nav areas do to a walk and to sight (`parity_course.lanes`).
 MAP_RULES = (
+    "wall_slide",
     "fence",
     "wall_toggle",
     "clip",
