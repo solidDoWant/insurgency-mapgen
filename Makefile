@@ -166,12 +166,12 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 .PHONY: test-unit-fast
 test-unit-fast: ## Run unit and simulator rule tests in a shared pytest process with warm JIT caching (no slow_bench, jit, corpus, service, or real_run).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 
 .PHONY: test-unit-eager
 test-unit-eager: ## Opt-in eager run (`MAPGEN_TEST_EAGER=1`) of unit and non-jit simulator rule tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=1 $(UV_RUN) pytest -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=1 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 
 .PHONY: test-sim-jit-smoke
 test-sim-jit-smoke: ## Run fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding slow_bench).
