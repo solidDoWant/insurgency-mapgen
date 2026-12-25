@@ -136,7 +136,8 @@ from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import DrawnGun, Pool
 from mapgen.sim.kit_table import KitTable
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, grips_of, kit_guns, secondary_guns, secondary_of
-from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, row_of
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, KIT_LAUNCHERS, area_grid, kit_rounds, row_of
+from mapgen.sim.launchers import load_table
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
     PICKUP_HAS,
@@ -2759,15 +2760,22 @@ class Level1Env:
         def reach(level_db: float) -> float:
             return float(hearing_range(np.float32(level_db)))
 
-        impact_seen = dud_seen = 0
+        impact_seen: tuple[int, ...] = ()
+        dud_seen: tuple[int, ...] = ()
+        shots: tuple[float, ...] = ()
         if launcher:
             assert hook.round is not None
-            impact_seen = round(hook.round.impact_seen_seconds / TICK)
-            dud_seen = round(hook.round.dud_seen_seconds / TICK)
+            fired = (hook.round, *kit_rounds())
+            impact_seen = tuple(round(r.impact_seen_seconds / TICK) for r in fired)
+            dud_seen = tuple(round(r.dud_seen_seconds / TICK) for r in fired)
+            table = load_table()
+            levels = [grenades.LAUNCHER_DB[hook.launcher_entity]]
+            levels += [float(table[name]["sound"]["shot_db"]["value"]) for name in KIT_LAUNCHERS]
+            shots = tuple(reach(level) for level in levels)
         return level1hearing.Rules(
             looks=self._look_rules,
             landing=reach(grenades.LANDING_DB),
-            launcher=reach(grenades.LAUNCHER_DB[hook.launcher_entity]) if launcher else None,
+            launcher=shots if launcher else None,
             impact=reach(grenades.IMPACT_DB),
             dud=reach(grenades.DUD_DB),
             impact_seen=impact_seen,
@@ -2777,6 +2785,7 @@ class Level1Env:
             death=death_range(),
             broken=None if self.batch.breaking is None else break_range(),
             charge_slot=hook.charge_slot if hook.features.c4 else -1,
+            first_round=len(thrown.thrown_names()),
         )
 
     def _hearing_tables(self) -> level1hearing.Tables:

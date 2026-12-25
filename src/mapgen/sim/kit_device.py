@@ -418,7 +418,8 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
             # `Shop` sells only items with a kind.
             item_kind = thrown.kind_of(name)
             assert item_kind is not None
-            explosive[i, ALL_KINDS.index(item_kind)] = 1
+            rounds = kit_table.rounds_of(name) if name in KIT_LAUNCHERS else 1
+            explosive[i, ALL_KINDS.index(item_kind)] = rounds
             if buyable[i]:
                 # Any bot can buy it, so an item that cannot be played stops the build.
                 held_of = kit_table._held(name, item_kind, 1, items)

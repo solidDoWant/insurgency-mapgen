@@ -91,6 +91,7 @@ from mapgen.sim.launcher_flight import (
 )
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
+from mapgen.sim.theater_reads import load_items
 from mapgen.sim.thrown import default_definitions, holds_of, touch_of
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4", "bundle")
@@ -206,7 +207,7 @@ def dust_of(kind: str, definition: str) -> int:
     """The row of `DUST_ROWS` that an explosive of `kind` with this theater `definition` raises, 0 for none. A 40 mm
     grenade raises the dust of a frag, and an incendiary grenade that of a molotov."""
     if kind == "launcher":
-        kind = "rocket" if definition.startswith("rocket_") else "frag"
+        kind = "rocket" if load_items()["explosives"][definition]["entity_class"] == "rocket" else "frag"
     kind = "fire" if kind == "incendiary" else kind
     return 1 + list(DUST).index(kind) if kind in DUST else 0
 
@@ -611,10 +612,10 @@ class ExplosiveSettings:
         return table
 
     def flight_values(self, played: RoundValues | None = None) -> tuple[float, ...]:
-        """The numbers of `fly` for the launcher round `played` (the hook's own one by default)."""
+        """The numbers of `fly` for the launcher round `played` (the hook's own one by default), and its wobble."""
         r = self.round if played is None else played
         assert r is not None
-        return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay, r.drag, r.appear_delay)
+        return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay, r.drag, r.appear_delay, r.wobble)
 
     def wobbles(self) -> int:
         """How many turns the wobble of the launcher round has in its longest flight (0 for no rocket)."""
@@ -670,7 +671,7 @@ class ExplosiveSettings:
         turns = None
         if wobble is not None and self.wobbles():
             assert self.round is not None
-            turns = wobble_turns(xp, times, values, self.round.wobble, self.round.wobble_interval, wobble)
+            turns = wobble_turns(xp, times, values, values[7], self.round.wobble_interval, wobble)
         return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid, turns, solid, passed)
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:

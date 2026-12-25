@@ -26,12 +26,14 @@ LAUNCHER: Final = KINDS.index("launcher")
 
 class Hands(NamedTuple):
     """`out`: the launcher is in the hands (or on its way there). `until`: when the switch or the reload under way ends.
-    `reloading`: what is under way is a reload. `held`: the rounds the bot held at the last step."""
+    `reloading`: what is under way is a reload. `held`: the rounds the bot held at the last step. `empty`: the launcher
+    was fired and not reloaded; it stays so when it is put away."""
 
     out: Any
     until: Any
     reloading: Any
     held: Any
+    empty: Any
 
 
 class Times(NamedTuple):
@@ -62,7 +64,8 @@ def kit_times() -> Times:
 
 def fresh(shape: tuple[int, ...]) -> Hands:
     """The hands of learners that have taken no launcher out, on the host."""
-    return Hands(np.zeros(shape, bool), np.zeros(shape, np.float32), np.zeros(shape, bool), np.zeros(shape, np.int32))
+    no = np.zeros(shape, bool)
+    return Hands(no, np.zeros(shape, np.float32), no.copy(), np.zeros(shape, np.int32), no.copy())
 
 
 def step(hands: Hands, times: Times, *, wants: Any, held: Any, free: Any, now: Any, holster: Any) -> Hands:
@@ -72,7 +75,9 @@ def step(hands: Hands, times: Times, *, wants: Any, held: Any, free: Any, now: A
     wants = wants & (held > 0)
     busy = hands.until > now
     fired = hands.out & (held < hands.held)
-    reloads = fired & wants & (times.reload > 0)
+    # The first round of a bot that held none is loaded (a new launcher, or a resupply).
+    empty = fired | (hands.empty & (hands.held > 0))
+    reloads = hands.out & empty & (fired | ~busy) & wants & (times.reload > 0)
     drops = hands.out & ((fired & ~reloads) | (~fired & ~busy & ~wants))
     takes = ~hands.out & ~busy & wants & free
     wait = jnp.where(
@@ -81,12 +86,14 @@ def step(hands: Hands, times: Times, *, wants: Any, held: Any, free: Any, now: A
         jnp.where(takes, holster + times.take_out, jnp.where(fired, times.put_away_after_fire, times.put_away)),
     )
     until = jnp.where(reloads | drops | takes, now + wait, hands.until).astype(jnp.float32)
-    return Hands((hands.out | takes) & ~drops, until, reloads | (hands.reloading & (until > now)), held)
+    return Hands(
+        (hands.out | takes) & ~drops, until, reloads | (hands.reloading & (until > now)), held, empty & ~reloads
+    )
 
 
 def ready(hands: Hands, now: Any) -> Any:
     """The launcher is up and loaded: a press of fire sends the round off."""
-    return hands.out & (hands.until <= now) & (hands.held > 0)
+    return hands.out & (hands.until <= now) & (hands.held > 0) & ~hands.empty
 
 
 def busy(hands: Hands, now: Any) -> Any:

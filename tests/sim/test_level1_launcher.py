@@ -194,19 +194,49 @@ def test_the_hands_go_through_the_measured_times_of_the_launcher() -> None:
 
 
 def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
-    times = level0launcher.kit_times()
+    times, count = level0launcher.kit_times(), len(KIT_LAUNCHERS)
     hands = level0launcher.step(
-        level0launcher.fresh((3,)),
+        level0launcher.fresh((count,)),
         times,
-        wants=jnp.array([True] * 3),
-        held=jnp.array([1] * 3),
-        free=jnp.array([True] * 3),
+        wants=jnp.array([True] * count),
+        held=jnp.array([1] * count),
+        free=jnp.array([True] * count),
         now=jnp.float32(0.0),
-        holster=jnp.array([0.5] * 3),
+        holster=jnp.array([0.5] * count),
     )
     alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
     assert len(set(alone)) == len(KIT_LAUNCHERS)
     np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
+
+
+def test_a_launcher_that_was_put_away_empty_is_reloaded_before_its_next_shot() -> None:
+    times = level0launcher.times_of("weapon_m79")
+
+    def step(hands: Any, now: float, *, held: int, wants: bool) -> Any:
+        return level0launcher.step(
+            hands,
+            times,
+            wants=jnp.array([wants]),
+            held=jnp.array([held]),
+            free=jnp.array([True]),
+            now=jnp.float32(now),
+            holster=jnp.array([0.0]),
+        )
+
+    hands = step(level0launcher.fresh((1,)), 0.0, held=6, wants=True)
+    hands = step(hands, 2.0, held=6, wants=True)
+    assert bool(level0launcher.ready(hands, 2.0)[0])
+    # It fires while its order ends: away without a reload.
+    hands = step(hands, 2.1, held=5, wants=False)
+    assert not bool(hands.out[0])
+    hands = step(hands, 5.0, held=5, wants=True)
+    up = 5.1 + times.take_out
+    hands = step(hands, up, held=5, wants=True)
+    assert bool(hands.reloading[0])
+    assert not bool(level0launcher.ready(hands, up)[0])
+    loaded = up + times.reload
+    assert float(hands.until[0]) == pytest.approx(loaded)
+    assert bool(level0launcher.ready(step(hands, loaded + 0.1, held=5, wants=True), loaded + 0.1)[0])
 
 
 def test_a_law_is_taken_out_and_put_away_in_the_times_of_its_own_view_model() -> None:

@@ -102,7 +102,7 @@ def kind_of(name: str) -> str | None:
         return {GRENADE_BASE: "frag", HEAVY_BASE: "bundle"}.get(base or "")
     if group == "grenade_incendiary" and _number(cells, "AreaDamageTime") > 0.0:
         return "fire" if _number(cells, "ImpactDetonation") != 0.0 else "incendiary"
-    if group == "launcher" and entity_class == "rocket":
+    if row.get("weapon_type") == "projectile":
         return "launcher"
     if group == "other_explosive" and entity_class == "remote" and _number(cells, "DetonateDamage") > 0.0:
         return "c4"

@@ -13,13 +13,20 @@ import numpy as np
 import pytest
 
 from mapgen.sim import explosives
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.grenadeenv import BLAST_RISE, REST_HEIGHT
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE
+from mapgen.sim.jaxkits import JaxKits
+from mapgen.sim.kit_draw import DrawnKit
+from mapgen.sim.kit_table import table
 from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.launchers import load_table
-from tests.sim.support import BACKENDS
-from tests.sim.test_explosive_use import ALL_ON, USUAL_FRAG, _batch, _cache_loss, _cache_map
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.jax_support import ATTACK, DEFEND
+from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
+from tests.sim.test_explosive_use import ALL_ON, USUAL_FRAG, _batch, _cache_loss, _cache_map, _hook, _tables
+from tests.sim.test_kit_table import POOL, RIFLEMAN
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -29,7 +36,7 @@ LAUNCHERS = {
     "weapon_rpg7": "weapon_rpg7",
     "weapon_at4": "weapon_at4",
     "weapon_law": "weapon_law",
-    "weapon_m79": NOT_PLAYABLE,
+    "weapon_m79": "weapon_m79",
     "weapon_m79_napalm": NOT_PLAYABLE,
     "weapon_m79_smoke": NOT_PLAYABLE,
     "weapon_m203_he+underbarrel_m203_he": NOT_PLAYABLE,
@@ -98,9 +105,6 @@ def test_a_cache_loses_the_damage_of_a_launcher_round_by_its_distance(backend: s
     blast = _blast(row)
     assert blast is not None
     assert _lost(backend, *blast) == pytest.approx(_expected(*blast), abs=0.5)
-    if LAUNCHERS[row] is not NOT_PLAYABLE:
-        rocket = explosives.explosive_facts()["rocket_rpg7"]
-        assert (rocket["damage"].value, rocket["radius"].value) == blast
 
 
 def test_the_incendiary_rounds_of_the_table_are_not_playable_yet(backend: str) -> None:
@@ -117,19 +121,30 @@ def test_a_cache_loses_the_damage_of_a_thrown_item_or_a_charge_by_its_distance(b
     assert _lost(backend, *blast) == pytest.approx(_expected(*blast), abs=0.5)
 
 
-@pytest.mark.parametrize("launcher", KIT_LAUNCHERS)
-def test_a_round_of_each_playable_launcher_takes_health_from_a_cache(backend: str, launcher: str) -> None:
-    batch, _ = _batch(
+def test_a_round_of_each_playable_launcher_takes_health_from_a_cache_by_its_own_values(backend: str) -> None:
+    sim = _cache_map()
+    held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
+    count = len(held)
+    lives = np.array([[[k], [count]] for k in range(count)])
+    kits = table(POOL, [*held, DrawnKit(RIFLEMAN, "security")], lives, np.zeros((count, 2)))
+    commands = [ExplosiveCommand(r, 1, 0, "launcher", 7) for r in range(count)]
+    hook = _hook(backend, _tables(sim), [{}, {}], commands, features=ALL_ON, definitions={"launcher": "rocket_rpg7"})
+    batch = new_batch(
         backend,
-        _cache_map(),
-        (1, 10),
-        [{"launcher": 1}, {}],
-        [ExplosiveCommand(0, 1, 0, "launcher", 6)],
-        rules=True,
-        features=ALL_ON,
-        definitions={"launcher": "rocket_rpg7"},
-        launcher_range=1000.0,
+        sim,
+        [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))],
+        seed=1,
+        rounds=count,
+        time_limit=30.0,
+        rules=checkpoint_rules(backend, sim, ROUND_SERVER),
+        hooks=(JaxKits(kits), hook),
     )
-    # The launcher of the attacker's kit, as a drawn kit states it.
-    batch.state["kit_launcher"] = np.full((1, 2), KIT_LAUNCHERS.index(launcher), np.int32)
-    assert _cache_loss(batch) == 200.0
+    for _ in range(12):
+        batch.step()
+    gone = np.asarray(batch.state["stage"]) > 0
+    lost = np.where(gone, 200.0, 200.0 - np.asarray(batch.state["cache_health"]))
+    middle = [550.0, 50.0, CACHE_MIDDLE - BLAST_RISE]
+    for r, name in enumerate(KIT_LAUNCHERS):
+        damage, radius = _blast(name) or (0.0, 1.0)
+        away = float(np.linalg.norm(np.asarray(batch.hook_state[2]["launch_point"])[r, 0] - middle))
+        assert lost[r] == pytest.approx(min(200.0, damage * (1.0 - away / radius)), abs=1.0), name

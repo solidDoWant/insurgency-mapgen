@@ -14,9 +14,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import thrown
+from mapgen.sim import kit_draw, thrown
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
+from mapgen.sim.grenadeenv import BLAST_RISE
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnKit
 from mapgen.sim.kit_table import table
@@ -25,11 +26,14 @@ from mapgen.sim.launcher_flight import (
     area_grid,
     flight_times,
     fly,
+    kit_launchers,
     round_values,
+    rounds_held,
     wobble_count,
     wobble_turns,
 )
 from mapgen.sim.launchers import LauncherTableError, load_table
+from mapgen.sim.limits import EYE_HEIGHT
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.sightfield import solid_grid_of
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -460,33 +464,102 @@ def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
 
 
 def test_every_launcher_that_a_kit_can_hold_is_listed() -> None:
-    assert {name for name, kind in thrown.kinds().items() if kind == "launcher"} == set(KIT_LAUNCHERS)
+    of_kind = {name for name, kind in thrown.kinds().items() if kind == "launcher"}
+    assert of_kind == {*KIT_LAUNCHERS, *kit_draw.NOT_PLAYED}
+    assert {"weapon_rpg7", "weapon_at4", "weapon_law", "weapon_m79"} == set(KIT_LAUNCHERS)
+
+
+def test_a_launcher_that_lacks_a_measurement_or_has_a_clip_of_several_rounds_is_an_error() -> None:
+    rows = copy.deepcopy(load_table())
+    del rows["weapon_m79"]["timing"]["reload_time"]
+    with pytest.raises(LauncherTableError, match="weapon_m79: no reload_time"):
+        kit_launchers(rows)
+    rows = copy.deepcopy(load_table())
+    rows["weapon_m79"]["rounds"]["clip_rounds"]["value"] = 4
+    with pytest.raises(LauncherTableError, match="more than one round in a clip"):
+        kit_launchers(rows)
+
+
+def test_a_player_holds_the_loaded_round_and_the_clips_up_to_the_carry_of_the_ammunition() -> None:
+    rows = load_table()
+    # The M79 gets 6 clips and may carry 5; a launcher under a gun gets only what the vest gives.
+    assert rounds_held(rows["weapon_m79"]) == 6
+    assert rounds_held(rows["weapon_rpg7"]) == rounds_held(rows["weapon_at4"]) == 1
+    under = rows["weapon_m203_he+underbarrel_m203_he"]
+    assert [rounds_held(under, extra) for extra in (0, 3, 9)] == [1, 4, 6]
+    two = DrawnKit(RIFLEMAN, "security", explosives=(("weapon_m79", 1), ("weapon_rpg7", 1)))
+    with pytest.raises(kit_draw.KitDrawError, match="another launcher"):
+        table(POOL, [two], np.zeros((1, 1, 1), int), np.zeros((1, 1)))
+
+
+def _of_kits(target: int, places: tuple[int, int], health: float, ticks: int) -> tuple[Any, list[int]]:
+    """A round for each of `KIT_LAUNCHERS`, whose attacker holds it and fires it at `target` in tick 2; after `ticks`.
+    And the rounds that each held at the start."""
+    held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
+    count = len(held)
+    lives = np.array([[[k], [count]] for k in range(count)])
+    kits = table(POOL, [*held, DrawnKit(RIFLEMAN, "security")], lives, np.zeros((count, 2)))
+    sim = corridor_map()
+    agents = [AgentSpec(ATTACK, ((places[0],),)), AgentSpec(DEFEND, ((places[1],),))]
+    commands = [ExplosiveCommand(r, 2, 0, "launcher", target) for r in range(count)]
+    hook = _hook("jax", _tables(sim), [{}, {}], commands, features=ALL_ON, definitions=ROCKET)
+    batch = new_batch(
+        "jax", sim, agents, seed=1, rounds=count, time_limit=30.0, hooks=(JaxKits(kits), hook), ends_on_arrival=False
+    )
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), health)
+    for _ in range(ticks):
+        batch.step()
+    return batch, kits.explosives[:count, 2].tolist()
+
+
+def test_the_round_of_each_kit_hurts_by_its_own_damage_and_radius_and_costs_one_round() -> None:
+    batch, held = _of_kits(8, (1, 10), 1000.0, 25)
+    own = batch.hook_state[1]
+    assert np.asarray(own["count"])[:, 0, 2].tolist() == [n - 1 for n in held]
+    lost = 1000.0 - np.asarray(batch.state["health"])[:, 1]
+    eye = np.asarray(batch.state["positions"])[:, 1] + [0.0, 0.0, EYE_HEIGHT]
+    away = np.linalg.norm(eye - np.asarray(own["launch_point"])[:, 0] - [0.0, 0.0, BLAST_RISE], axis=-1)
+    rows = [load_table()[name]["blast"] for name in KIT_LAUNCHERS]
+    damage, radius = (np.array([r[k]["value"] for r in rows]) for k in ("detonatedamage", "detonatedamageradius"))
+    np.testing.assert_allclose(lost, damage * (1 - away / radius), rtol=0.02)
+    assert (lost > 0).all()
 
 
 def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
     # One round each for the RPG-7, the AT4 and the LAW: the same shot, at the same area.
     held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
     bare = DrawnKit(RIFLEMAN, "security")
-    kits = table(POOL, [*held, bare], np.array([[[0], [3]], [[1], [3]], [[2], [3]]]), np.zeros((3, 2)))
-    assert kits.launchers.tolist() == [0, 1, 2, 0]
+    kits = table(
+        POOL, [*held, bare], np.array([[[k], [len(held)]] for k in range(len(held))]), np.zeros((len(held), 2))
+    )
+    assert kits.launchers.tolist() == [*range(len(held)), 0]
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     hook = _hook(
         "jax",
         _tables(sim),
         [{}, {}],
-        [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(3)],
+        [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(len(held))],
         features=ALL_ON,
         definitions=ROCKET,
     )
     batch = new_batch(
-        "jax", sim, agents, seed=1, rounds=3, time_limit=30.0, hooks=(JaxKits(kits), hook), ends_on_arrival=False
+        "jax",
+        sim,
+        agents,
+        seed=1,
+        rounds=len(held),
+        time_limit=30.0,
+        hooks=(JaxKits(kits), hook),
+        ends_on_arrival=False,
     )
     for _ in range(12):
         batch.step()
     speeds = np.asarray(batch.hook_state[1]["launch_speed"])[:, 0]
     # The LAW fires the AT4's rocket (theater: ``rocket_at4``), not the RPG-7's.
     top = {"weapon_rpg7": 2600, "weapon_at4": 3500, "weapon_law": 3500}
-    tops = [top[name] for name in KIT_LAUNCHERS]
-    assert [load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in KIT_LAUNCHERS] == tops
-    np.testing.assert_allclose(speeds, tops, rtol=1e-3)
+    speed = dict(zip(KIT_LAUNCHERS, speeds, strict=True))
+    assert {name: load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in top} == top
+    np.testing.assert_allclose([speed[name] for name in top], list(top.values()), rtol=1e-3)
+    # A 40 mm round leaves with 3,000 units a second and only loses speed.
+    assert 2800 < speed["weapon_m79"] < 3000
