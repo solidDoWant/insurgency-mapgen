@@ -544,7 +544,7 @@ def test_the_round_of_each_kit_hurts_by_its_own_damage_and_radius_and_costs_one_
 
 
 def test_a_smoke_round_makes_a_cloud_and_a_napalm_round_burns_where_they_stop() -> None:
-    batch, _ = _of_kits(8, (1, 10), 1000.0, 25)
+    batch, _ = _of_kits(7, (1, 10), 1000.0, 25)
     own, state = batch.hook_state[1], batch.state
     smokes, burns = KIT_LAUNCHERS.index("weapon_m79_smoke"), KIT_LAUNCHERS.index("weapon_m79_napalm")
     stops = np.asarray(own["launch_point"])[:, 0]
