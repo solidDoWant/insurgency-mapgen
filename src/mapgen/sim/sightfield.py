@@ -13,6 +13,9 @@ displacement with no hull collision stops a view, whatever the mover does with i
 - That line misses a thin plate that stands at an angle to the grid. So a solid thinner than a cell also fills each
   box in which its middle meets the level line through the middle of the box, along x or along y, whichever goes
   through the solid the shorter way. A line of sight that passes near the corner of two boxes can still get through.
+- A solid whose sides do not close, as when the export cut them into pieces, has no known shape. Each upright face of
+  it is filled alone, as far back as a line from its middle leaves the solid, when that is under `_THIN`. Glass and
+  fences that are one face with nothing behind it are filled where they lie.
 - A displacement is an open sheet. It fills every box that it touches, so no line gets from above it to below it.
 
 Glass, fences and grates fill no box: people see through them. Both are kept apart (`SightField.glass` and
