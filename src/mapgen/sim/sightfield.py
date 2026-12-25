@@ -64,6 +64,9 @@ _STRIP: Final = 256
 _BESIDE: Final = 4
 
 
+# A solid up to this many cells wide also fills the boxes that its middle passes. Its width is that of the thickest
+# place, and a plank that tapers can be thinner than a cell elsewhere. Where it is not, its middle fills nothing new.
+_SLIM: Final = 2.0
 # How far a corner of a solid may stand out of the plane of one of its sides, units: the corners are rounded.
 _FLUSH: Final = 0.02
 # The same for a piece of a prop, whose corners are rounded and turned.
@@ -236,7 +239,7 @@ def _solid_boxes(
         rays, first, last = (np.concatenate(part) for part in zip(*runs, strict=True))
         solid[start:stop] = _filled(rays, first, last, (stop - start) * ny, words).reshape(-1, ny, words)
     for plate in plates:
-        if plate.width < cell:
+        if plate.width < _SLIM * cell:
             _fill_plate(solid, origin, plate)
     return solid, origin
 
