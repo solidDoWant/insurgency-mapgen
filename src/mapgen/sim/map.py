@@ -41,7 +41,8 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import weakref
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -1338,3 +1339,17 @@ def cached_sim_map(
     # The files round every float, so the map is read back: a run that built it plays the same map, with the
     # same edge times and walk tables, as a later run that reads it.
     return read_sim_map(target, bsp_path), False
+
+
+# What `by_map` keeps of each map, for as long as the map is in use.
+_BY_MAP: weakref.WeakKeyDictionary[SimMap, dict[Hashable, Any]] = weakref.WeakKeyDictionary()
+
+
+def by_map[Made](sim: SimMap, name: Hashable, make: Callable[[], Made]) -> Made:
+    """`make()`, worked out once for each map and `name`. It may read nothing but the map and what `name` tells, and
+    nobody may change it: every environment on the map gets the same object."""
+    kept = _BY_MAP.setdefault(sim, {})
+    if name not in kept:
+        kept[name] = make()
+    found: Made = kept[name]
+    return found

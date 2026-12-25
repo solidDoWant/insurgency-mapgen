@@ -455,7 +455,8 @@ def lower_levels(config: TrainConfig) -> LowerLevels | None:
     return None if lower == LowerLevels() else lower
 
 
-# The sets of drawn kits that the training rollouts share, about 1,000 kits each (`Level2Config.kit_sets`).
+# The sets of drawn kits that the training rollouts over learned lower levels share, about 1,000 kits each
+# (`Level2Config.kit_sets`).
 KIT_SETS: Final = 16
 # The most kit decisions, as a share, that may find no training row (`level2kits.POOL_ROWS`).
 KIT_DROPPED_MOST: Final = 0.001
@@ -931,7 +932,8 @@ class Level2Environment:
             opponent_commanded=not alone,
             stock_defenders=kind == "stock",
             stock_settings="drawn",
-            kit_sets=KIT_SETS,
+            device_kits=not self.env.learned_below,
+            kit_sets=KIT_SETS if self.env.learned_below else 0,
         )
         require_walls(sim)
         env = Level2Env(sim, config, seed)
