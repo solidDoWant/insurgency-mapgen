@@ -52,7 +52,7 @@ A comparison passes when the value is inside a chi-square bound for the shot cou
 
 Each `aim_range` line also holds the server tick of the trigger press and of the strike. `aim_range.json` gives the least and the most delay in ticks for each distance (`delay_ticks`). If the delay is the same at 250 and at 3000 units, bullets are hitscan. If it grows with the distance, bullets travel, and the delay and the distance give their speed.
 
-Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
+Every run plays at `host_timescale 4`. The plugin measures in game time, so what the engine computes in every tick does not change with the timescale. What the game's own bots decide does change: the game marks the bots that may think once per host frame, and at this timescale a frame holds several ticks. There they think every 6 to 10 ticks, on a server in real time every 6.
 
 Before the round starts, each run sends `log on` and `sv_logecho 1` to the server. The plugin writes its measurement lines only to the game log. Without `log on`, the server drops them. `sv_logecho 1` copies them to the console, which the run reads.
 

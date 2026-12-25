@@ -98,9 +98,14 @@ of ``aim_range_weapon``. The rule is not ported to the plugin, so a change of th
 the engine. ``aim_range.json`` is the reader's document (``mapgen.build.aim_range``) with, for each
 axis of a group, the ``aim_std`` of the rule's offsets; ``mapgen.build.aim_range_check`` judges it.
 
-Every run plays at ``host_timescale`` ``TIMESCALE``: the plugin measures in game time, so the values do
-not change with it. Each run first turns the game log on (``START_COMMANDS``): the plugin writes its
-measurement lines only to the game log, and ``sv_logecho`` copies them to the console the run reads.
+Every run plays at ``host_timescale`` ``TIMESCALE``. The plugin measures in game time, so what the
+engine computes in every tick does not change with it. What the game's own bots decide does: the game
+marks the bots that may think once per host frame (static read of ``NextBotManager::Update``), and at
+this timescale a frame holds several ticks. In 12 runs the bots thought every 6 to 10 ticks (6 ticks:
+3 %, 10 ticks: 45 %), where a server in real time lets them think every 6. A comparison with the
+simulator's bots has to allow for that. Each run first turns the game log on
+(``START_COMMANDS``): the plugin writes its measurement lines only to the game log, and
+``sv_logecho`` copies them to the console the run reads.
 
 A run times out when no step ends for ``STEP_SECONDS``: a run's length grows with its steps, while one
 step's does not. The timeout names the last step that ended and the plugin's last line.
