@@ -193,6 +193,43 @@ class Either(CompiledPolicy):
         return _DecideEither(decides), (np.int32(self.which), given), state
 
 
+@dataclass(frozen=True)
+class _DecideSeat:
+    """`Seat` as the part of a program, over (which of them plays, the inputs of each)."""
+
+    decides: tuple[Any, ...]
+
+    def __call__(self, inputs: Any, state: tuple[Any, ...], obs: Observation, call: Any) -> tuple[Any, Any, Any]:
+        which, given = inputs
+        parts = list(zip(self.decides, given, state, strict=True))
+        shapes = [jax.eval_shape(decide, own, kept, obs, call) for decide, own, kept in parts]
+        actions, blank = [s[0] for s in shapes], shapes[0][2]
+
+        def branch(at: int) -> Callable[[], tuple[Any, Any, Any]]:
+            def played() -> tuple[Any, Any, Any]:
+                decide, own, kept = parts[at]
+                action, kept, row = decide(own, kept, obs, call)
+                if at:
+                    row = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), blank)
+                return _whole(action, actions), (*state[:at], kept, *state[at + 1 :]), row
+
+            return played
+
+        return jax.lax.switch(which, [branch(at) for at in range(len(parts))])
+
+
+class Seat(CompiledPolicy):
+    """A seat of a training game: policy `which` of `policies` plays, in a program that holds them all, so who sits
+    here compiles nothing. The first of them is the learner's; only its rows are kept, those of another are 0."""
+
+    def __init__(self, policies: tuple[Any, ...], which: int) -> None:
+        self.policies, self.which = policies, which
+
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        decides, given, state = zip(*(policy.compiled(bots) for policy in self.policies), strict=True)
+        return _DecideSeat(decides), (np.int32(self.which), given), state
+
+
 def middle_area(env: Level1Env) -> int:
     """The id of the area whose center is nearest the mean of the area centers (the lowest id on a tie)."""
     areas = sorted(env.sim_map.areas, key=lambda a: a.id)
@@ -485,4 +522,12 @@ class ScriptedLevel1Policy(CompiledPolicy):
         return int(self._ids[int(np.argmin(gap))]) if np.isfinite(gap).any() else x
 
 
-__all__ = ["CompiledPolicy", "Either", "IdleLevel1Policy", "Level1Policy", "ScriptedLevel1Policy", "middle_area"]
+__all__ = [
+    "CompiledPolicy",
+    "Either",
+    "IdleLevel1Policy",
+    "Level1Policy",
+    "ScriptedLevel1Policy",
+    "Seat",
+    "middle_area",
+]

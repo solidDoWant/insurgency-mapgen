@@ -271,25 +271,29 @@ class Learning:
     many: bool
     contract: bool
     combat: bool
-    learner: int  # the learner's team
+    learner: int | None  # the learner's team; None: it is an input (`t["side"]`), and both seatings share the rule
 
     def __call__(self, t: dict[str, Any], p: Played) -> Rollout:
-        rewards, info, rows, seat = self.rewards, p.info, p.rows, SEATS.index(self.learner)
+        rewards, info, rows = self.rewards, p.info, p.rows
+        # Either a number of the program or an input.
+        side: Any = t["side"] if self.learner is None else self.learner
+        seat: Any = jnp.where(side == SEATS[0], 0, 1) if self.learner is None else SEATS.index(self.learner)
         over = jax.lax.cummax((info.done | ~p.played[:, None]).astype(jnp.int32), axis=0) > 0
         # A round that ended before this decision pays and learns nothing more.
         ended = jnp.concatenate([jnp.zeros_like(over[:1]), over[:-1]])[..., None]
         reward = bot_rewards(info, rewards, many=self.many, price=t["price"])
         if self.contract:
-            done = p.frames[f"utility.{self.learner}.done"] >= 0
+            given = [p.frames[f"utility.{team}.done"] for team in (SEATS if self.learner is None else (self.learner,))]
+            done = jnp.where(seat == 0, given[0], given[-1]) >= 0
             new = done & ~jnp.concatenate([jnp.zeros_like(done[:1]), done[:-1]])
             reward = reward + rewards.utility_done * new
         reward = jnp.where(ended, 0.0, reward).astype(jnp.float32)
         ends = info.died & ~ended
 
-        mine = t["team"] == self.learner
+        mine = t["team"] == side
         each, end = (sides_of(frame, t["ids"], t["has_cache"]) for frame in (p.frames, p.end))
         first = score_of(t["goals"], each, end, p.played, t["team"])
-        points = first if seat == 0 else 1.0 - first
+        points = jnp.where(seat == 0, first, 1.0 - first)
         last = jnp.arange(reward.shape[0])[:, None] == (~ended[..., 0]).sum(axis=0) - 1
         reward = reward + rewards.goal * (last & (points == 1.0))[..., None]
         if self.contract:
@@ -336,9 +340,17 @@ class Learning:
 
 
 def learning(
-    env: Level1Env, tasks: Sequence[Task], team: int, rewards: Rewards, *, gamma: float, gae_lambda: float
+    env: Level1Env,
+    tasks: Sequence[Task],
+    team: int,
+    rewards: Rewards,
+    *,
+    gamma: float,
+    gae_lambda: float,
+    either: bool = False,
 ) -> tuple[Keep, Finish]:
-    """What a training play of `env` keeps, and the rule that makes the examples of the learner's `team` of it."""
+    """What a training play of `env` keeps, and the rule that makes the examples of the learner's `team` of it. With
+    `either` the team is an input of the rule (`level1loop.play_whole`)."""
     config, batch = env.config, env.batch
     learners = batch.team == team
     entries: list[tuple[str | int, str]] = [("core", n) for n in ("alive", "area_index", "health", "respawns")]
@@ -346,13 +358,14 @@ def learning(
         entries.append((batch.hooks.index(env._cache_health), "left"))
     price = np.full((config.rounds, int(learners.sum())), rewards.time)
     if config.contract:
-        entries.append(("memory", f"utility.{team}.done"))
+        entries += [("memory", f"utility.{side}.done") for side in (SEATS if either else (team,))]
         price = time_weight(rewards, env.order_urgency(team))
     cut = math.ceil(config.episode_seconds / DECISION_STEP - 1e-9)
     inputs = {
         "price": price.astype(np.float32),
         "goals": goals_of(tasks),
         "team": np.asarray(batch.team, np.int32),
+        "side": np.int32(team),
         "ids": np.asarray(batch.geometry.ids, np.int32),
         "has_cache": env._stage_cache()[1] >= 0,
         "cut": np.int32(cut),
@@ -360,7 +373,7 @@ def learning(
         "sums": discounted_steps(gamma, max(cut, batch.limit_ticks) + 1),
     }
     many = config.learners > 1 and config.opponents_count > 1
-    rule = Learning(rewards, gamma, gae_lambda, many, config.contract, config.combat, team)
+    rule = Learning(rewards, gamma, gae_lambda, many, config.contract, config.combat, None if either else team)
     return Keep(tuple(entries)), Finish(rule, inputs)
 
 
