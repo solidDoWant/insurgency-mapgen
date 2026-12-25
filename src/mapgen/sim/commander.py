@@ -238,7 +238,9 @@ class BatchAttackCommander:
 
     def _table(self, stage: int) -> tuple[Ints, Ints]:
         if stage not in self._tables:
-            self._tables[stage] = _pad([waypoints(self.sim_map, route) for route in self.book.routes(self.sim_map, stage)])
+            self._tables[stage] = _pad(
+                [waypoints(self.sim_map, route) for route in self.book.routes(self.sim_map, stage)]
+            )
         return self._tables[stage]
 
     def orders(self, live: Bools) -> RouteOrders:
