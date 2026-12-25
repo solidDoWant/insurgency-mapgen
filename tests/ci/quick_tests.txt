@@ -61,15 +61,14 @@ tests/sim/test_mdl_sequences.py
 tests/sim/test_mechanics_inventory.py
 tests/sim/test_motor_hit_damage.py
 tests/sim/test_motor_side_back_speed.py
-tests/sim/test_movement.py
-tests/sim/test_movement_stop_distance.py
+tests/sim/test_micro_movement.py
 tests/sim/test_next_hops.py
 tests/sim/test_ranges.py
 tests/sim/test_ray_filter.py
 tests/sim/test_reach.py
-tests/sim/test_region_floors.py
+tests/sim/test_micro_maps.py
 tests/sim/test_region_ladders.py
-tests/sim/test_smoke_sphere.py
+tests/sim/test_micro_weapons.py
 tests/sim/test_theater_reads.py
 tests/sim/test_theater_values.py
 tests/sim/test_throw_flight.py
@@ -81,10 +80,9 @@ tests/sim/test_wall_hits.py
 tests/sim/test_wall_penetration.py
 tests/sim/test_walls.py
 tests/sim/test_weapon_slots.py
-tests/sim/test_weapon_stat_audit.py
 tests/sim/test_weapon_stats.py
 tests/sim/test_weapon_timings.py
-tests/sim/test_weighted_pick.py
+tests/sim/test_micro_misc.py
 
 # Under 20 s by itself: the shared parts and the signal handling of the level-0 curriculum run tests.
 tests/sim/test_curriculum_run.py
