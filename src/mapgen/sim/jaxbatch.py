@@ -537,6 +537,8 @@ def clear_loop_cache() -> None:
         _map_tables_owner.clear()
         _stacked_inputs.clear()
         _joined_tables.clear()
+        for jitted in (_jit_shared_step, _jit_call, _jit_loop, _jit_vmap_loop):
+            cast("Any", jitted).clear_cache()
 
 
 # The height over its feet (units) at which a round goes through a player that it is fired at.
