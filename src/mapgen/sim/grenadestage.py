@@ -25,8 +25,9 @@ blast, with the standard error of the paired difference (`se`).
 
 from __future__ import annotations
 
+import functools
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +133,91 @@ class ThrowHead(linen.Module):
         return mean, log_std
 
 
+@dataclass(frozen=True)
+class _GrenadeSpec:
+    """Immutable static specification for the module-level grenade stage `jax.jit` functions."""
+
+    width: int
+    ray_width: int
+    orders: bool
+    depth: int
+    hidden: int
+    layer_norm: bool
+    activation: str
+    head: ThrowHead
+    optimizer: optax.GradientTransformation
+
+
+def _trunk_forward(spec: _GrenadeSpec, level0: Any, x: Any) -> Any:
+    """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
+    padded = jnp.zeros((x.shape[0], spec.width + spec.ray_width), jnp.float32)
+    padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])
+    if spec.orders:
+        # The order is the last block of the level-0 input (`level0io.level0_features`), after the ray ring.
+        padded = padded.at[:, padded.shape[1] - ORDER_FEATURES :].set(x[:, THROW_FEATURES:])
+    layers = level0["params"]
+    act = activation_function(spec.activation)
+    h: Any = padded
+    for i in range(spec.depth):
+        h = linen.Dense(spec.hidden).apply({"params": layers[f"Dense_{i}"]}, h)
+        if spec.layer_norm:
+            h = linen.LayerNorm().apply({"params": layers[f"LayerNorm_{i}"]}, h)
+        h = act(h)
+    return h
+
+
+def _apply_forward(spec: _GrenadeSpec, params: Any, x: Any) -> tuple[Any, Any]:
+    trunk = jax.lax.stop_gradient(_trunk_forward(spec, params["level0"], x))
+    mean, log_std = spec.head.apply({"params": params["throw"]}, trunk, x[:, :THROW_FEATURES])
+    return mean, log_std
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_sampled(spec: _GrenadeSpec, params: Any, x: Any, key: jax.Array) -> Any:
+    mean, log_std = _apply_forward(spec, params, x)
+    return mean + jnp.exp(log_std) * jax.random.normal(key, mean.shape)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_gradient_step(  # noqa: PLR0917 - positional, so `jax.jit` can mark the spec static
+    spec: _GrenadeSpec, params: Any, opt_state: Any, x: Any, raw: Any, reward: Any
+) -> tuple[Any, Any]:
+    advantage = (reward - reward.mean()) / (reward.std() + 1e-6)
+
+    def loss(p: Any) -> Any:
+        m, s = _apply_forward(spec, {"level0": params["level0"], "throw": p}, x)
+        logp = -0.5 * (((raw - m) / jnp.exp(s)) ** 2 + 2 * s)
+        return -jnp.mean(jnp.sum(logp, axis=-1) * advantage)
+
+    grads = jax.grad(loss)(params["throw"])
+    updates, opt_state = spec.optimizer.update(grads, opt_state, params["throw"])
+    return {"level0": params["level0"], "throw": optax.apply_updates(params["throw"], updates)}, opt_state
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_greedy(spec: _GrenadeSpec, params: Any, x: Any) -> Action:
+    return to_action(_apply_forward(spec, params, x)[0])
+
+
+class _BoundJit:
+    """Binds a static spec to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
 class GrenadeEnvironment:
     """A `StageEnvironment` for the grenade sub-stage."""
 
@@ -157,44 +243,39 @@ class GrenadeEnvironment:
             optax.adam(self.trainer.ppo_schedule),
         )
         self.base = config.seed + 2
-        self._sample = jax.jit(self._sampled)
-        self._update = jax.jit(self._gradient_step)
-        self._greedy = jax.jit(lambda params, x: to_action(self._apply(params, x)[0]))
+        self._spec = _GrenadeSpec(
+            width=feature_count(
+                config.senses,
+                config.weapon_lowering,
+                config.episode_loadout,
+                config.urgency,
+                config.ladder_training,
+                orders=config.orders,
+                launcher=config.launcher is not None or bool(config.launcher_mix),
+                health=config.falling,
+                armour_seen=config.armour_seen,
+                own_armour=config.own_armour,
+                own_weight=config.own_weight,
+            ),
+            ray_width=rays.ray_features(config.rays),
+            orders=config.orders,
+            depth=config.depth,
+            hidden=config.hidden,
+            layer_norm=config.layer_norm,
+            activation=config.activation,
+            head=self.head,
+            optimizer=self.update_optimizer,
+        )
+        self._sample = _BoundJit(_jit_sampled, self._spec)
+        self._update = _BoundJit(_jit_gradient_step, self._spec)
+        self._greedy = _BoundJit(_jit_greedy, self._spec)
 
     def _trunk(self, level0: Any, x: Any) -> Any:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
-        width = feature_count(
-            self.config.senses,
-            self.config.weapon_lowering,
-            self.config.episode_loadout,
-            self.config.urgency,
-            self.config.ladder_training,
-            orders=self.config.orders,
-            launcher=self.config.launcher is not None or bool(self.config.launcher_mix),
-            health=self.config.falling,
-            armour_seen=self.config.armour_seen,
-            own_armour=self.config.own_armour,
-            own_weight=self.config.own_weight,
-        )
-        padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
-        padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])
-        if self.config.orders:
-            # The order is the last block of the level-0 input (`level0io.level0_features`), after the ray ring.
-            padded = padded.at[:, padded.shape[1] - ORDER_FEATURES :].set(x[:, THROW_FEATURES:])
-        layers = level0["params"]
-        act = activation_function(self.config.activation)
-        h: Any = padded
-        for i in range(self.config.depth):
-            h = linen.Dense(self.config.hidden).apply({"params": layers[f"Dense_{i}"]}, h)
-            if self.config.layer_norm:
-                h = linen.LayerNorm().apply({"params": layers[f"LayerNorm_{i}"]}, h)
-            h = act(h)
-        return h
+        return _trunk_forward(self._spec, level0, x)
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any]:
-        trunk = jax.lax.stop_gradient(self._trunk(params["level0"], x))
-        mean, log_std = self.head.apply({"params": params["throw"]}, trunk, x[:, :THROW_FEATURES])
-        return mean, log_std
+        return _apply_forward(self._spec, params, x)
 
     def _episodes(self, seed: int, config: Level0Config) -> Episode:
         count = np.arange(config.batch)
@@ -219,20 +300,10 @@ class GrenadeEnvironment:
         return Episode(*(np.stack(fields)[batch, place] for fields in zip(*batches, strict=True)))
 
     def _sampled(self, params: Any, x: Any, key: jax.Array) -> Any:
-        mean, log_std = self._apply(params, x)
-        return mean + jnp.exp(log_std) * jax.random.normal(key, mean.shape)
+        return _jit_sampled(self._spec, params, x, key)
 
     def _gradient_step(self, params: Any, opt_state: Any, x: Any, raw: Any, reward: Any) -> tuple[Any, Any]:
-        advantage = (reward - reward.mean()) / (reward.std() + 1e-6)
-
-        def loss(p: Any) -> Any:
-            m, s = self._apply({"level0": params["level0"], "throw": p}, x)
-            logp = -0.5 * (((raw - m) / jnp.exp(s)) ** 2 + 2 * s)
-            return -jnp.mean(jnp.sum(logp, axis=-1) * advantage)
-
-        grads = jax.grad(loss)(params["throw"])
-        updates, opt_state = self.update_optimizer.update(grads, opt_state, params["throw"])
-        return {"level0": params["level0"], "throw": optax.apply_updates(params["throw"], updates)}, opt_state
+        return _jit_gradient_step(self._spec, params, opt_state, x, raw, reward)
 
     def _fresh_head(self) -> Any:
         key = jax.random.key(self.config.seed)

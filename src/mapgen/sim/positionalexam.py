@@ -397,6 +397,52 @@ def _stripped_reset(
     return level0env.without_tables(state), obs, setups
 
 
+class _ConfigArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` functions."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: Level0Config) -> None:
+        self.config = config
+        self.key = level0env.draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ConfigArg) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static config wrapper to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_stripped_reset(
+    cfg: _ConfigArg,
+    k: jax.Array,
+    kind_of: jax.Array,
+    tables: level0env.MapTables | None,
+    ranges: jax.Array | None,
+) -> tuple[Level0State, Observation, level0env.Setups]:
+    return _stripped_reset(cfg.config, k, kind_of, tables, ranges)
+
+
 def compiled_reset(
     config: Level0Config,
 ) -> Callable[
@@ -409,7 +455,7 @@ def compiled_reset(
     back without the tables (`level0env.without_tables`)."""
     cache_key = level0env.draw_program_key(config)
     if cache_key not in _RESETS:
-        _RESETS[cache_key] = jax.jit(functools.partial(_stripped_reset, config))
+        _RESETS[cache_key] = _BoundReset(_jit_stripped_reset, _ConfigArg(config))
     return _RESETS[cache_key]
 
 

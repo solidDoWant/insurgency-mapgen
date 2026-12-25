@@ -26,8 +26,7 @@ _COUNTED: OrderedDict[tuple[int, int, str], tuple[SimMap, Indexes]] = OrderedDic
 
 
 def _at_centers(sim: SimMap) -> Indexes:
-    import jax  # noqa: PLC0415 - reading a map needs no device
-    import jax.numpy as jnp  # noqa: PLC0415
+    import jax.numpy as jnp  # noqa: PLC0415 - reading a map needs no device
 
     from mapgen.sim import areagrid  # noqa: PLC0415
 
@@ -45,7 +44,7 @@ def _at_centers(sim: SimMap) -> Indexes:
     ]
     several = np.flatnonzero(np.concatenate(shared)) if shared else out
     size = min(_CHUNK, len(centers))
-    area_at = jax.jit(areagrid.area_at)
+    area_at = areagrid.area_at_jit
     for k in range(0, len(several), _CHUNK):
         some = several[k : k + _CHUNK]
         # One size, so one compiled program serves the whole map.

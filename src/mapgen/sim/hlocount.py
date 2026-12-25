@@ -12,6 +12,7 @@ HLO text instead."""
 
 from __future__ import annotations
 
+import functools
 import importlib
 import json
 import math
@@ -145,13 +146,18 @@ def _walk(
             _walk(computations, library, called.group(1), runs, out)
 
 
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_call(fn: Callable[..., Any], *args: Any) -> Any:
+    return fn(*args)
+
+
 def count_launches(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
     """The compiled HLO of `fn(*args)`: `fusions` and `whiles` as written, `instructions` (all lines that
     define a value), `launches` (fusion runs, a loop body's counted once per trip), `bytes` and `flops`
     (what those launches read and write, and their work), `heaviest_bytes` and `heaviest_flops` (the most
     any one launch of a fusion in a loop moves or works) and `unknown_trips` (loops whose trip count XLA
     does not know, counted once)."""
-    text = jax.jit(fn).lower(*args).compile().as_text() or ""
+    text = _jit_call.lower(fn, *args).compile().as_text() or ""
     counts = {
         "fusions": len(_FUSION.findall(text)),
         "whiles": len(re.findall(r"\swhile\(", text)),
@@ -170,7 +176,7 @@ def count_launches(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
 def count_ops(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
     """How many times each HLO op (`gather`, `scatter`, `convolution`...) appears in the compiled `fn(*args)`,
     inside fusions too, sorted by op name."""
-    text = jax.jit(fn).lower(*args).compile().as_text() or ""
+    text = _jit_call.lower(fn, *args).compile().as_text() or ""
     counts: dict[str, int] = {}
     for line in text.splitlines():
         define = _DEFINE.match(line)

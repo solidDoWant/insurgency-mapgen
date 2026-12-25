@@ -311,6 +311,53 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     return jax.lax.scan(_scan_body, carry, step_keys, unroll=unroll)
 
 
+def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark static and donated args
+    key: PRNGKey,
+    carry: RolloutCarry,
+    policy_params: Any,
+    env_params: Any,
+    step_fn: Any,
+    policy_fn: Any,
+    horizon: int,
+    reset_policy_state_fn: Any,
+    unroll: int | bool,
+) -> tuple[RolloutCarry, RolloutBatch]:
+    return rollout_scan(
+        key,
+        carry,
+        policy_params,
+        env_params,
+        step_fn=step_fn,
+        policy_fn=policy_fn,
+        horizon=horizon,
+        reset_policy_state_fn=reset_policy_state_fn,
+        unroll=unroll,
+    )
+
+
+_JIT_ROLLOUT_DONATED = jax.jit(_rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8))
+_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8))
+
+
+class _BoundRollout:
+    """Binds static rollout configuration to a module-level `jax.jit` rollout while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_suffix")
+
+    def __init__(self, fn: Any, *suffix: Any) -> None:
+        self._fn = fn
+        self._suffix = suffix
+
+    def __call__(self, key: PRNGKey, carry: RolloutCarry, policy_params: Any, env_params: Any) -> Any:
+        return self._fn(key, carry, policy_params, env_params, *self._suffix)
+
+    def lower(self, key: PRNGKey, carry: RolloutCarry, policy_params: Any, env_params: Any) -> Any:
+        return self._fn.lower(key, carry, policy_params, env_params, *self._suffix)
+
+    def trace(self, key: PRNGKey, carry: RolloutCarry, policy_params: Any, env_params: Any) -> Any:
+        return self._fn.trace(key, carry, policy_params, env_params, *self._suffix)
+
+
 def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT](
     step_fn: StepFn[StateT, ActionT, EnvParamsT],
     policy_fn: PolicyFn[ObsT, ActionT, PolicyStateT, PolicyParamsT],
@@ -323,26 +370,8 @@ def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvP
     """Build a ``jax.jit``-compiled fixed-horizon rollout with optional ``donate_argnums`` carry reuse."""
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
-
-    def _run(
-        key: PRNGKey,
-        carry: RolloutCarry,
-        policy_params: PolicyParamsT,
-        env_params: EnvParamsT,
-    ) -> tuple[RolloutCarry, RolloutBatch]:
-        return rollout_scan(
-            key,
-            carry,
-            policy_params,
-            env_params,
-            step_fn=step_fn,
-            policy_fn=policy_fn,
-            horizon=horizon,
-            reset_policy_state_fn=reset_policy_state_fn,
-            unroll=unroll,
-        )
-
-    return jax.jit(_run, donate_argnums=(1,) if donate_carry else ())
+    compiled = _JIT_ROLLOUT_DONATED if donate_carry else _JIT_ROLLOUT_KEPT
+    return _BoundRollout(compiled, step_fn, policy_fn, horizon, reset_policy_state_fn, unroll)
 
 
 class GridParams(NamedTuple):

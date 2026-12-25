@@ -326,6 +326,32 @@ def sep_cma_tell(
     )
 
 
+def _minimize_batched_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark static and donated args
+    loss_fn: Callable[[jax.Array], jax.Array],
+    state: CMAState,
+    rng: jax.Array,
+    lo: jax.Array,
+    hi: jax.Array,
+    generations: int,
+    lam: int,
+) -> CMAState:
+    batched_loss = jax.vmap(loss_fn)
+
+    def _step(carry: tuple[CMAState, jax.Array], _: None) -> tuple[tuple[CMAState, jax.Array], None]:
+        st, k = carry
+        k_next, k_ask = jax.random.split(k)
+        candidates = cma_ask(k_ask, st, lo, hi, popsize=lam)
+        losses = batched_loss(candidates)
+        return (cma_tell(st, candidates, losses, lo, hi), k_next), None
+
+    (final_state, _), _ = jax.lax.scan(_step, (state, rng), None, length=generations)
+    return final_state
+
+
+_JIT_MINIMIZE_DONATED = jax.jit(_minimize_batched_entry, donate_argnums=(1,), static_argnums=(0, 5, 6))
+_JIT_MINIMIZE_KEPT = jax.jit(_minimize_batched_entry, static_argnums=(0, 5, 6))
+
+
 def minimize_batched(
     loss_fn: Callable[[jax.Array], jax.Array],
     low: jax.Array,
@@ -347,21 +373,8 @@ def minimize_batched(
     bounds = BoundSpec.from_arrays(low, high)
     lam = _validate_popsize(popsize, bounds.dim)
     state0 = init_cma(bounds.low, bounds.high, popsize=lam, sigma0=sigma0)
-    batched_loss = jax.vmap(loss_fn)
-
-    def _run(state: CMAState, rng: jax.Array, lo: jax.Array, hi: jax.Array) -> CMAState:
-        def _step(carry: tuple[CMAState, jax.Array], _: None) -> tuple[tuple[CMAState, jax.Array], None]:
-            st, k = carry
-            k_next, k_ask = jax.random.split(k)
-            candidates = cma_ask(k_ask, st, lo, hi, popsize=lam)
-            losses = batched_loss(candidates)
-            return (cma_tell(st, candidates, losses, lo, hi), k_next), None
-
-        (final_state, _), _ = jax.lax.scan(_step, (state, rng), None, length=generations)
-        return final_state
-
-    donate = (0,) if donate_state else ()
-    return jax.jit(_run, donate_argnums=donate)(state0, key, bounds.low, bounds.high)
+    compiled = _JIT_MINIMIZE_DONATED if donate_state else _JIT_MINIMIZE_KEPT
+    return compiled(loss_fn, state0, key, bounds.low, bounds.high, generations, lam)
 
 
 def wasserstein_1d_samples(a: jax.Array, b: jax.Array) -> jax.Array:

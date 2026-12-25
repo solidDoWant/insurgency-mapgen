@@ -230,6 +230,61 @@ def reset_counted(
     return level0env.with_tables(state, tables), obs, setups
 
 
+class _ConfigArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` functions."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: Level0Config) -> None:
+        self.config = config
+        self.key = level0env.draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ConfigArg) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static config wrapper to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_reset(  # noqa: PLR0917 - positional, so `jax.jit` can mark the config static
+    cfg: _ConfigArg,
+    k: jax.Array,
+    kind_of: jax.Array,
+    tables: level0env.MapTables,
+    ranges: jax.Array,
+    shares: jax.Array | None = None,
+) -> tuple[Level0State, Observation, level0env.Setups]:
+    state, _, setups = level0env.reset_counted(
+        k,
+        cfg.config,
+        lambda s, key_: with_kinds(s, kind_of, key_),
+        tables=tables,
+        knob_ranges=ranges,
+        draw_shares=shares,
+    )
+    return level0env.without_tables(state), _observe(state), setups
+
+
 def compiled_reset(
     config: Level0Config,
 ) -> Callable[
@@ -243,25 +298,7 @@ def compiled_reset(
     follow them (None: the pool's own)."""
     name = level0env.draw_program_key(config)
     if name not in _RESETS:
-
-        def reset(
-            k: jax.Array,
-            kind_of: jax.Array,
-            tables: level0env.MapTables,
-            ranges: jax.Array,
-            shares: jax.Array | None = None,
-        ) -> tuple[Level0State, Observation, level0env.Setups]:
-            state, _, setups = level0env.reset_counted(
-                k,
-                config,
-                lambda s, key_: with_kinds(s, kind_of, key_),
-                tables=tables,
-                knob_ranges=ranges,
-                draw_shares=shares,
-            )
-            return level0env.without_tables(state), _observe(state), setups
-
-        _RESETS[name] = jax.jit(reset)
+        _RESETS[name] = _BoundReset(_jit_reset, _ConfigArg(config))
     return _RESETS[name]
 
 

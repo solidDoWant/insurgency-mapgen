@@ -21,6 +21,7 @@ The draw time is the interim stand-in (`mapgen.sim.level0order.DRAW_SECONDS`) un
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -94,14 +95,21 @@ def _throw(kind: int = FRAG, **changes: Any) -> Order:
 Turn = tuple[Order, dict[str, Any]]
 
 
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_ruled(
+    ruled: Level0, state: Any, carry: Level0Carry, own: Level0Input, order: Order
+) -> tuple[IntentArrays, Any]:
+    return ruled(state, carry, own, order)
+
+
 def play(level0: Level0, turns: list[Turn]) -> list[tuple[IntentArrays, Level0Carry]]:
     """The intents and carry after each of `turns` (an order and the bot's own state that step), one `TICK` apart,
     from the start state, with `level0` behind the order rules."""
-    ruled = jax.jit(under_order_rules(level0))
+    ruled = under_order_rules(level0)
     carry = level0_carry()
     out = []
     for step, (order, own) in enumerate(turns):
-        intents, carry = ruled(None, carry, _own(step, **own), order)
+        intents, carry = _jit_ruled(ruled, None, carry, _own(step, **own), order)
         out.append((intents, carry))
     return out
 
