@@ -109,6 +109,7 @@ _SWITCHES: Final = {
     "mp_checkpoint_counterattack_disable": "counterattack_disable",
     "mp_checkpoint_counterattack_always": "counterattack_always",
     "mp_supply_gain": "supply_gain",
+    "mp_friendlyfire_explosives": "friendly_fire_explosives",
 }
 # ... the switch of the respawn plugin, the lives of its pool for each number of players, the theater's name ...
 _PLUGIN_SWITCH: Final = "sm_respawn_enabled"
@@ -242,7 +243,6 @@ NOT_PLAYED: Final = frozenset(
         "mp_cp_proximity_distance_sabotage",
         "mp_conquer_last_man_standing_capture_speedup",
         "mp_friendlyfire",
-        "mp_friendlyfire_explosives",
         "mp_timer_postround",
         "mp_timer_postgame",
         "mp_timer_pregame",

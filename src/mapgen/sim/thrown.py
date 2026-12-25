@@ -14,6 +14,7 @@ tables fly (`throw_speeds`, `charge_speeds`, `BUNDLE_THROW_SPEED`)."""
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, NamedTuple
@@ -67,6 +68,8 @@ class Values(NamedTuple):
     area: tuple[float, float, float, float, float, float]
     touch: Touch
     flash_delay: float = 0.0  # `FlashDelay`: seconds from the bang to the blindness
+    # The damage of blasts that sets it off where it lies (`Health`); infinite where blasts do nothing to it.
+    holds: float = math.inf
 
 
 def grenade_source(key: str, speed: float) -> tuple[str, str]:
@@ -162,6 +165,13 @@ def touch_of(entity: str) -> Touch:
     return Touch(_number(cells, "Elasticity", DEFAULT_ELASTICITY), curve)
 
 
+def holds_of(entity: str) -> float:
+    """How much damage of blasts sets the explosive definition `entity` off where it lies: its `Health` (1 without the
+    key, static read of `explosiveDefinition_t`), infinite without `ReactExplosions`."""
+    cells = theater_reads.load_items()["explosives"][entity]
+    return _number(cells, "Health", 1.0) if _number(cells, "ReactExplosions") != 0.0 else math.inf
+
+
 def values(name: str) -> Values:
     """The numbers of the thrown item `name`, as the theater gives them; `check` says whether they can be played."""
     row, cells = _explosive(name)
@@ -176,6 +186,7 @@ def values(name: str) -> Values:
         (area[0], area[1], area[2], area[3], area[4], area[5]),
         touch_of(row["entity"]),
         _number(cells, "FlashDelay"),
+        holds_of(row["entity"]),
     )
 
 

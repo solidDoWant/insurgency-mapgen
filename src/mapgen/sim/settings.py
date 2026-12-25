@@ -115,6 +115,9 @@ class GameSettings:
     friendly_fire_damage: float = 0.25
     # mp_friendlyfire_damage_spawnarea: the factor used instead when either player is in a spawn zone of its team.
     friendly_fire_damage_spawn_area: float = 0.0
+    # mp_friendlyfire_explosives: whether a player's blast also sets off the lying grenades of its team-mates.
+    # The library registers 0, our server sets 1.
+    friendly_fire_explosives: bool = False
     # mp_player_resupply_coop_delay_base, _max, _penalty: seconds from one resupply of a player to the next: the base
     # plus the penalty for each resupply it had in this life, at most the maximum (`mapgen.sim.jaxresupply`).
     resupply_delay: float = 15.0
@@ -853,6 +856,7 @@ SETTING_TABLE: Final[tuple[SettingRow, ...]] = (
     _number_row("supply_kill_threshold", 64.0, 0.5),
     _number_row("supply_kill_amount", 32.0, 0.5),
     _number_row("supply_capture_amount", 32.0, 0.5),
+    SettingRow("friendly_fire_explosives", "flag", 1.0, 0.75),
 )
 SETTING_NAMES: Final = tuple(row.name for row in SETTING_TABLE)
 
