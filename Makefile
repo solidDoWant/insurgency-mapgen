@@ -163,25 +163,28 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
+# Lightweight JAX-importing non-sim unit tests routed into `sim-unit` so `unit`, `build-unit`, and `ci-tests` never load libxla/jaxlib.
+NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py
+
 .PHONY: test-unit-core
-test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests across 2 workers (no tests/sim, tests/build, tests/ci, solve, slow_bench, jit, corpus, service, or real_run).
+test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 2 --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 
 .PHONY: test-build-unit
-test-build-unit: ## Run build-service unit tests across 3 workers (no slow_bench, jit, corpus, service, or real_run).
+test-build-unit: ## Run build-service unit tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 3 --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/build
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE) tests/build
 
 .PHONY: test-ci-unit
-test-ci-unit: ## Run CI meta-tests across 3 workers (no slow_bench, jit, corpus, service, or real_run).
+test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -n 3 --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/ci
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/ci
 
 .PHONY: test-sim-unit-fast
-test-sim-unit-fast: ## Run fast simulator rule tests in a single warm shared-process pytest run (no slow_bench, jit, corpus, service, or real_run).
+test-sim-unit-fast: ## Run fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/sim
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/sim $(NON_SIM_JAX_UNIT_TESTS)
 
 .PHONY: test-unit-fast
 test-unit-fast: test-unit-core test-build-unit test-ci-unit test-sim-unit-fast ## Run core unit, build-unit, ci-tests, and fast simulator rule tests (local convenience target).

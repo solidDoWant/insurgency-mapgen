@@ -8,7 +8,17 @@
 #
 # Format: one test file path per line, relative to the repository root. `#` starts a comment.
 
+tests/build/test_build_activities.py  # 35.9s
+tests/build/test_engine_check_activity.py  # 57.0s
 tests/build/test_puppet_brain.py  # 26.9s
+tests/build/test_puppet_level0.py  # 25.3s
+tests/build/test_puppet_rack_plugin.py  # 20.8s
+tests/build/test_puppet_sim_map.py  # 14.6s
+tests/build/test_trace_ingest.py  # 72.0s
+tests/ci/test_handback_checks.py  # 98.2s
+tests/ci/test_precheck_run.py  # 38.8s
+tests/ci/test_result_cache.py  # 45.3s
+tests/ci/test_select_tests.py  # 86.6s
 tests/generate/test_exploit_shadow.py  # 42.3s
 tests/generate/test_sim_screen.py  # 42.0s
 tests/sim/test_advance_on_fail.py  # 22.0s
