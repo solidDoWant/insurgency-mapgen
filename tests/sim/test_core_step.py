@@ -406,3 +406,18 @@ def test_jaxpr_has_no_while_loop_or_host_callbacks() -> None:
     primitives = _collect_primitive_names(closed)
     forbidden_found = primitives & FORBIDDEN_PRIMITIVES
     assert not forbidden_found, f"forbidden primitives found in sim_step jaxpr: {sorted(forbidden_found)}"
+
+
+def test_flash_timers_decrement_by_one_per_step() -> None:
+    caps = BucketCaps(agents=4, rays=0)
+    config = SimConfig(dt=0.05, caps=caps)
+    tables = _make_tables(caps)
+    state, _ = sim_reset(jax.random.PRNGKey(31), tables, config, batch_size=2)
+    initial_blind = jnp.full((2, 4), 10, dtype=jnp.int16)
+    initial_deaf = jnp.full((2, 4), 7, dtype=jnp.int16)
+    state = state._replace(perception=state.perception._replace(blind_ticks=initial_blind, deaf_ticks=initial_deaf))
+    action = idle_sim_action(batch_size=2, num_agents=4)
+
+    next_state, _ = sim_step(jax.random.PRNGKey(32), state, action, tables, config)
+    np.testing.assert_array_equal(np.asarray(next_state.perception.blind_ticks), np.full((2, 4), 9, dtype=np.int16))
+    np.testing.assert_array_equal(np.asarray(next_state.perception.deaf_ticks), np.full((2, 4), 6, dtype=np.int16))

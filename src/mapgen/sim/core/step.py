@@ -409,6 +409,7 @@ def sim_step(
     )
 
     # 4. Ordnance pools, smoke/fire clouds, blasts, flashes, and cache damage.
+    # Flash timers were already decremented once by step_perception this tick.
     expl_out = step_explosives(
         k_expl,
         combat_out.agents,
@@ -417,6 +418,7 @@ def sim_step(
         action.ordnance,
         tables,
         config,
+        decay_timers=False,
     )
 
     # 5. Checkpoint objectives, respawns, counterattack clock, and round outcome.

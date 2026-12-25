@@ -457,6 +457,8 @@ def step_explosives(  # noqa: PLR0917
     action: OrdnanceAction,
     tables: SimStaticTables,
     config: SimConfig,
+    *,
+    decay_timers: bool = True,
 ) -> ExplosivesStepOut:
     """Advance ordnance pools, clouds, blasts, flashes, and fire DoT for one tick.
 
@@ -553,12 +555,16 @@ def step_explosives(  # noqa: PLR0917
     new_alive = agents.alive & (new_health > jnp.float32(0.0))
     new_agents = agents._replace(health=new_health, alive=new_alive)
 
-    # Decay existing flash timers and add new flash hits.
-    blind_decayed = jnp.maximum(perception.blind_ticks - jnp.int16(1), jnp.int16(0))
-    deaf_decayed = jnp.maximum(perception.deaf_ticks - jnp.int16(1), jnp.int16(0))
+    # Decay existing flash timers when running standalone, and add new flash hits.
+    if decay_timers:
+        blind_base = jnp.maximum(perception.blind_ticks - jnp.int16(1), jnp.int16(0))
+        deaf_base = jnp.maximum(perception.deaf_ticks - jnp.int16(1), jnp.int16(0))
+    else:
+        blind_base = perception.blind_ticks
+        deaf_base = perception.deaf_ticks
     new_perception = perception._replace(
-        blind_ticks=(blind_decayed + blind_add).astype(jnp.int16),
-        deaf_ticks=(deaf_decayed + deaf_add).astype(jnp.int16),
+        blind_ticks=(blind_base + blind_add).astype(jnp.int16),
+        deaf_ticks=(deaf_base + deaf_add).astype(jnp.int16),
         suppression=jnp.minimum(perception.suppression + supp_add, jnp.float32(MAX_LEVEL)),
     )
 
