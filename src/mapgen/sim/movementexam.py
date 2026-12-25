@@ -559,6 +559,9 @@ def _slide_notes(
         done = np.flatnonzero(times >= began + game[i, 1] - SLACK)
         if not done.size:
             continue  # the episode ended inside the slide
+        # The step in which the time runs out does not end the slide by what it meets.
+        if not np.isfinite(starts[begun[0] : done[0], i]).all():
+            continue  # something in its way ended it (`jaxmotor.slide_met`)
         total = float(covered[done[0]])
         reach = np.flatnonzero((times > began) & (covered >= 0.99 * total))
         distances.append(total)

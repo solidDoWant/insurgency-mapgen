@@ -6598,6 +6598,23 @@
       "key": "explosives/grenade_rifle_enfield/FuseTime, ImpactDetonation (unset: 0, no)"
     },
     {
+      "name": "move.slide_ends",
+      "expected": {
+        "least_share_into_it": 0.1,
+        "breaks_above_speed": 120.0,
+        "damage_for_each_unit_a_second": 0.35,
+        "least_way": 8.0,
+        "way_seconds": 0.1
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x292c10",
+        "0x2862e0",
+        "0x2251d0"
+      ],
+      "note": "CINSPlayer::SlidePostThink ends a slide in the tick in which IsSlideUpHill holds (the hull, 1 unit up, meets anything but a breakable on its way of one tick), the player is off the ground, the time is over, or it got less than player_slide_impact_epsilon (8) in player_slide_sample_period (0.1 s). CINSGameMovement::HandleCustomCollision, on the ground above 120 units a second: a breakable takes 0.35 times the speed as damage; anything else ends the slide when the view and the normal of it have a product of at least player_slide_probe_dot (0.1)."
+    },
+    {
       "name": "explosive.healthkit",
       "expected": {
         "fuse_seconds": 0.0,

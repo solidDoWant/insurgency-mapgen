@@ -1598,6 +1598,15 @@ def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
     return doorway_walk(level, window_yard(WINDOW), window_field(WINDOW), broken=broken, steps=steps)
 
 
+def window_slide(level: str, gait: Gait, steps: int = 8) -> float:
+    """The furthest x that a bot of `level` reaches that slides at the whole window of `window_walk`."""
+    source = window_yard(WINDOW)
+    _fields[id(source)] = (source, window_field(WINDOW))
+    start, goal = (_WINDOW_WALL - 80.0, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
+    run = {"level0": run_level0, "level1": run_level1_gait}[level]
+    return float(run(source, start, goal, steps, gait=gait).positions[:, 0].max())
+
+
 def doorway_walk(level: str, source: RegionSource, field: HullField, *, broken: bool, steps: int = 60) -> float:
     """`window_walk` in the yard `source`, whose hull field is `field`."""
     start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)

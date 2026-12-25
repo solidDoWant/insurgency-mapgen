@@ -104,6 +104,7 @@ from mapgen.sim.jaxmotor import (
     low_stance,
     motor_state,
     motor_step,
+    slide_met,
     stamina_spent,
     standing_on_ladder,
     still_slides,
@@ -1607,6 +1608,11 @@ class Level0Hook:
         # A bot that the walls or another bot held back keeps only the speed it made.
         walk = weightmotion.held_back(moved.walk, positions[p], target, climbed, TICK)
         moved = moved._replace(position=climbed, walk=walk)
+        slid_at = moved.slide_since
+        if self.slides:
+            off = (fall_speed != 0.0) | (climb_link >= 0)
+            moved, broke = self._slides_met(batch, core, moved, (positions[p], target, climbed), now, off, live)
+            core = {**core, **broke}
         # A lowered weapon fires no round, as in level 0's own environment.
         lowered = walled = running = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:
@@ -1637,7 +1643,7 @@ class Level0Hook:
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
             "gun_walled": core["gun_walled"].at[p].set(walled & live),
             "gun_sprint": core["gun_sprint"].at[p].set(running & live),
-            "slid_at": core["slid_at"].at[p].set(jnp.where(live, jnp.nan_to_num(moved.slide_since, nan=-1.0), -1.0)),
+            "slid_at": core["slid_at"].at[p].set(jnp.where(live, jnp.nan_to_num(slid_at, nan=-1.0), -1.0)),
             **({"lean": core["lean"].at[p].set(jnp.where(live, moved.lean, 0.0))} if self.switches.lean else {}),
             **({"airborne": core["airborne"].at[p].set(fall_speed != 0.0)} if self.jumping else {}),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
@@ -2465,6 +2471,27 @@ class Level0Hook:
         return jax.vmap(lambda a, b, h, whole: breakage.move(table, 0, gone, walked, a, b, h, whole))(
             start, target, height, moved
         )
+
+    @staticmethod
+    def _slides_met(  # noqa: PLR0917
+        batch: JaxBatch, core: State, moved: MotorState, way: tuple[Any, Any, Any], now: Any, off: Any, live: Any
+    ) -> tuple[MotorState, State]:
+        """`moved` with the slides ended that the world ended on their `way` (the start, the wanted and the reached
+        place of each bot), as in level 0's own environment, and the state of what they ran into and broke."""
+        dt = jnp.float32(TICK)
+        struck, state = jnp.zeros_like(off), {}
+        table = batch.breaking
+        if table is not None:
+            taken, height = core["breaking_taken"], jnp.float32(STANCE_HEIGHTS[STANCES.index("crouch")])
+            slides = live & jax.vmap(lambda motor: still_slides(motor, now))(moved)
+            lost = jax.vmap(lambda a, b, c: breakage.slid_into(table, 0, taken, a, b, c, height, dt))(*way)
+            lost = jnp.where(slides[:, None], lost, 0.0)
+            struck = (lost > 0.0).any(axis=-1)
+            state = {"breaking_taken": breakage.hurt(table, 0, taken, lost.max(axis=0), "slide")}
+        met = jax.vmap(
+            lambda motor, a, b, c, falls, hit: slide_met(motor, a, b, c, now, dt, falls, hit, batch.play_values)
+        )(moved, *way, off, struck)
+        return met, state
 
     def _eye_offset(self, positions: Any, head_from: Any, moved: MotorState) -> Any:
         """A x 3: each agent's eye from where it stands (`positions`). A bot the motor drives looks from its head,

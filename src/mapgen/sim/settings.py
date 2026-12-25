@@ -153,6 +153,12 @@ class GameSettings:
     breakdmg_explosive: float = 1.25
     # sv_slowonhit: whether a hit slows the one it hits (0 is off).
     slow_on_hit: int = 1
+    # player_slide_probe_dot: a slide that meets something ends when at least this share of its way leads into it (the
+    # cosine of the angle to the normal of what it meets).
+    slide_probe_dot: float = 0.1
+    # player_slide_sample_period, player_slide_impact_epsilon: a slide ends that got less far than this in this time.
+    slide_sample_period: float = 0.1
+    slide_impact_epsilon: float = 8.0
     # What a stock bot sees and how it turns and calms down (`mapgen.sim.jaxstock.StockSettings`, the same names
     # without `stock_`). bot_silhouette_range_close, _light_threshold_low, _medium.
     stock_dark_near: float = 1200.0
@@ -218,6 +224,9 @@ class PlayValues(NamedTuple):
     breakdmg_club: Any = GameSettings.breakdmg_club
     breakdmg_explosive: Any = GameSettings.breakdmg_explosive
     slow_on_hit: Any = GameSettings.slow_on_hit
+    slide_probe_dot: Any = GameSettings.slide_probe_dot
+    slide_sample_period: Any = GameSettings.slide_sample_period
+    slide_impact_epsilon: Any = GameSettings.slide_impact_epsilon
 
 
 GAME_VALUES: Final = PlayValues()
@@ -699,7 +708,15 @@ _SEEN_VALUES: Final = (
     "slow_on_hit",
 )
 # Those that training draws and no model reads here: a bot sees what they do, and level 2 reads the health of a cache.
-UNSEEN_DRAWN: Final = ("stop_speed_low", "cache_health", "breakdmg_bullet", "breakdmg_club", "breakdmg_explosive")
+_SLIDE_ENDS: Final = ("slide_probe_dot", "slide_sample_period", "slide_impact_epsilon")
+UNSEEN_DRAWN: Final = (
+    "stop_speed_low",
+    "cache_health",
+    "breakdmg_bullet",
+    "breakdmg_club",
+    "breakdmg_explosive",
+    *_SLIDE_ENDS,
+)
 # A drawn server's fatal fall speed is at least this much above its safe one.
 LEAST_FALL_SPAN: Final = 40.0
 
@@ -884,6 +901,7 @@ NOT_INPUTS: Final[dict[str, str]] = {
     "stop_speed_low": "the bot's own velocity shows the stop",
     "cache_health": "level 2 reads the health of the cache in play (its `cache_health` input)",
     **dict.fromkeys(("breakdmg_bullet", "breakdmg_club", "breakdmg_explosive"), "the bot sees what breaks"),
+    **dict.fromkeys(_SLIDE_ENDS, "the bot's own velocity shows the end of its slide"),
 }
 
 

@@ -43,9 +43,9 @@ def test_a_fall_costs_by_the_servers_speeds() -> None:
 
 
 def test_breakables_and_hits_take_the_servers_values() -> None:
-    assert breakage.factors(GAME) == {"bullet": 0.5, "club": 1.5, "blast": 1.0}
+    assert breakage.factors(GAME) == {"bullet": 0.5, "club": 1.5, "blast": 1.0, "slide": 1.0}
     changed = GAME._replace(breakdmg_bullet=1.0, breakdmg_club=3.0, breakdmg_explosive=2.5)
-    assert breakage.factors(changed) == {"bullet": 1.0, "club": 3.0, "blast": 2.0}
+    assert breakage.factors(changed) == {"bullet": 1.0, "club": 3.0, "blast": 2.0, "slide": 1.0}
     legs = HIT_GROUPS.index("leftleg")
     assert float(speedfactors.after_hit(1.0, legs)) < 1.0
     assert float(speedfactors.after_hit(1.0, legs, GAME._replace(slow_on_hit=0.0))) == 1.0

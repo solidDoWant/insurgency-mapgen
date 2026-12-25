@@ -103,6 +103,9 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "func_breakdmg_club": "breakdmg_club",
     "func_breakdmg_explosive": "breakdmg_explosive",
     "sv_slowonhit": "slow_on_hit",
+    "player_slide_probe_dot": "slide_probe_dot",
+    "player_slide_sample_period": "slide_sample_period",
+    "player_slide_impact_epsilon": "slide_impact_epsilon",
 }
 # ... the game's switches, which hold the game's own value when no cfg sets them ...
 _SWITCHES: Final = {

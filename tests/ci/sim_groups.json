@@ -617,6 +617,7 @@
   "tests/sim/test_skillsources.py": 65,
   "tests/sim/test_skillstage.py": 52,
   "tests/sim/test_slide.py": 57,
+  "tests/sim/test_slide_ends.py": 101,
   "tests/sim/test_slot_loop.py": 57,
   "tests/sim/test_smoke_sphere.py": 4,
   "tests/sim/test_somerows.py": 37,
