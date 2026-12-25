@@ -301,6 +301,18 @@ def _throwable(env: Level2Env, reach: bool) -> int:
     raise AssertionError("no such area on the fixture map")
 
 
+def _clear_the_throws(env: Level2Env) -> None:
+    """No player is in the way of a throw, which would fly off them (`mapgen.sim.directhit`): the attackers stand side
+    by side in their area, and the enemy, who walks into the line, is dead."""
+    places = np.asarray(env.batch.state["positions"]).copy()
+    places[:, :3, 0] = -448.0
+    places[:, :3, 1] = (-72.0, 0.0, 72.0)
+    env.batch.state["positions"] = places
+    alive = np.asarray(env.batch.state["alive"]).copy()
+    alive[:, 3] = False
+    env.batch.state["alive"] = alive
+
+
 def _hold_with_utility(env: Level2Env, area: int) -> Orders:
     here = int(env.batch.area_ids[0, 0])
     return _orders([[GOAL_HOLD] * 3] * 2, [[here] * 3] * 2, SMOKE_ORDER, area)
@@ -309,6 +321,7 @@ def _hold_with_utility(env: Level2Env, area: int) -> Orders:
 def test_a_utility_order_is_pending_then_done_when_the_item_lands_in_the_ordered_area() -> None:
     env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
     assert (_utility_status(env) == UTILITY_STATUS_NONE).all()
+    _clear_the_throws(env)
     env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
     env.tick()
     assert (_utility_status(env) == UTILITY_STATUS_PENDING).all()
@@ -367,6 +380,7 @@ def test_a_saved_and_loaded_round_keeps_its_statuses_and_their_delay() -> None:
 
 def test_an_item_that_goes_off_outside_the_ordered_area_does_not_do_the_order() -> None:
     env = _env(_explosive_config((("frag", 1), ("smoke", 2))))
+    _clear_the_throws(env)
     env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
     slots = np.asarray(env.batch.hook_state[1]["command_state"]).shape[1] - 4 + np.arange(3)
     for _ in range(20):
@@ -383,12 +397,40 @@ def test_an_item_that_goes_off_outside_the_ordered_area_does_not_do_the_order() 
     assert (went_off == GONE_OFF).all()
 
 
+def test_an_item_that_flies_off_an_enemy_into_another_area_does_not_do_the_order() -> None:
+    env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
+    _clear_the_throws(env)
+    area = _throwable(env, reach=True)
+    env.set_orders(_hold_with_utility(env, area))
+    env.tick()
+    slots = np.asarray(env.batch.hook_state[1]["command_state"]).shape[1] - 4 + np.arange(3)
+    release = np.asarray(env.batch.hook_state[1]["land_release"])[:, slots]
+    while int(env.batch.tick) < release.min() - 1:
+        env.tick()
+    # Just before the release an enemy who outlives the round stands half-way in the line of the second bot alone.
+    state = env.batch.state
+    for name, value in (("alive", True), ("positions", (-300.0, 0.0, 0.0))):
+        rows = np.asarray(state[name]).copy()
+        rows[:, 3] = value
+        state[name] = rows
+    state["health"] = np.full_like(np.asarray(state["health"]), 10000.0)
+    while int(env.batch.tick) <= round(UTILITY_DEADLINE / TICK):
+        env.tick()
+    own = env.batch.hook_state[1]
+    assert (np.asarray(own["command_state"])[:, slots] == GONE_OFF).all()
+    ids = np.asarray([a.id for a in env.sim_map.areas])
+    there = ids[np.asarray(own["command_target"])[:, slots]] == area
+    assert there.tolist() == [[True, False, True]] * 2
+    assert _utility_status(env).tolist() == np.where(there, UTILITY_STATUS_DONE, UTILITY_STATUS_FAILED).tolist()
+
+
 @pytest.mark.parametrize("ticks_short", [0, 1])
 def test_an_item_that_goes_off_after_the_deadline_between_snapshots_does_not_do_the_order(
     ticks_short: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def ordered() -> tuple[Level2Env, np.ndarray[Any, Any]]:
         env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
+        _clear_the_throws(env)
         env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
         env.tick()
         slots = np.asarray(env.batch.hook_state[1]["command_state"]).shape[1] - 4 + np.arange(3)
