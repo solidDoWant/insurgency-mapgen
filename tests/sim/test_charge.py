@@ -24,7 +24,9 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.thrown import thrown_names
 from mapgen.sim.throwtimes import charge_times
+from tests.sim import parity_world as world_of_windows
 from tests.sim.jax_support import ATTACK, DEFEND
+from tests.sim.parity_world import WINDOW
 from tests.sim.support import checkpoint_rules
 from tests.sim.test_blast_cover import ENEMY, EYES, FULL, STAND, THROWER
 from tests.sim.test_explosive_use import NO_WALL, _cache_map
@@ -41,9 +43,14 @@ READS = {r["name"]: r["expected"] for r in _GOLDEN["static_reads"]}
 
 @functools.cache
 def _started(
-    boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False, smoke: bool = False, mates: bool = False
+    boxes: tuple[tuple[float, ...], ...] = (),
+    hold: bool = False,
+    smoke: bool = False,
+    mates: bool = False,
+    surf: bool | None = None,
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
-    """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick."""
+    """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick.
+    With `surf` they are in the yard with a window, a `func_breakable_surf` or a `func_breakable`."""
     sim: SimMap = _strip()
     agents = [AgentSpec(THROWER, ((0,),)), AgentSpec(THROWER, ((5,),)), AgentSpec(ENEMY, ((5,),))]
     hook = JaxExplosives(
@@ -55,10 +62,13 @@ def _started(
         charge_hold=hold,
         game_settings=replace(ROUND_SERVER, friendly_fire_explosives=mates),
     )
-    field: HullField = _field(list(boxes))
+    field: HullField = _field(list(boxes)) if surf is None else world_of_windows.window_field(WINDOW)
     batch = JaxBatch(
         sim, agents, seed=1, rounds=1, time_limit=60.0, hooks=(hook,), hull_field=field, ends_on_arrival=False
     )
+    if surf is not None:
+        assert batch._breaking is not None
+        batch._breaking = batch._breaking._replace(window=jnp.full_like(jnp.asarray(batch._breaking.window), surf))
     for name in ("throw_request_kind", "throw_request_area"):
         batch.state[name] = jnp.full((1, 3), -1, jnp.int32)
     batch.state["detonate_request"] = jnp.zeros((1, 3), jnp.bool_)
@@ -79,8 +89,10 @@ class World:
         hold: bool = False,
         smoke: bool = False,
         mates: bool = False,
+        *,
+        surf: bool | None = None,
     ) -> None:
-        self.batch, began, own = _started(boxes, hold, smoke, mates)
+        self.batch, began, own = _started(boxes, hold, smoke, mates, surf)
         self.batch.tick, self.batch.state, self.batch.hook_state[0] = (
             1,
             DeviceState(dict(began)),
@@ -409,6 +421,36 @@ def test_a_planted_charge_sticks_to_the_wall_and_its_blast_starts_there() -> Non
     # The owner stands on the line to the enemy, and a body takes its share of a blast.
     assert world.lost(FOE) == pytest.approx(DAMAGE * (1.0 - away / RADIUS) * (1.0 - BODY_SHARE), abs=0.1)
     assert world.lost(MATE) == 0.0, "the wall covers who stands behind it"
+
+
+def _at_the_window(surf: bool) -> World:
+    """The owner stands 30 units before the middle of a window, looks at it and holds the plant button down."""
+    world = World(surf=surf)
+    world.at[0, OWNER] = (WINDOW.mins[0] - 30.0, (WINDOW.mins[1] + WINDOW.maxs[1]) / 2, 0.0)
+    world.set("plant_request", True)
+    return world
+
+
+@pytest.mark.parametrize(("surf", "left"), [(True, LYING), (False, NO_CHARGE)])
+def test_a_charge_sticks_to_a_pane_and_goes_with_a_broken_one_that_the_game_removes(surf: bool, left: int) -> None:
+    world = _at_the_window(surf)
+    world.step(PLANT_TICKS + 1)
+    assert (world.charge(), world.held()) == (LYING, 0)
+    assert np.asarray(world.batch.state["charge_point"])[0, OWNER, 0] == pytest.approx(WINDOW.mins[0], abs=2.0)
+    world.set("plant_request", False)
+    world.step(10)
+    assert world.charge() == LYING, "the pane is whole"
+    world.batch.state["breaking_taken"] = jnp.full_like(world.batch.state["breaking_taken"], jnp.inf)
+    world.step()
+    assert world.charge() == left
+    assert world.last_blast() < 0, "it is gone without a blast"
+
+
+def test_a_broken_window_takes_no_charge() -> None:
+    world = _at_the_window(surf=True)
+    world.batch.state["breaking_taken"] = jnp.full_like(world.batch.state["breaking_taken"], jnp.inf)
+    world.step(PLANT_TICKS + 5)
+    assert (world.charge(), world.held()) == (NO_CHARGE, 1)
 
 
 def test_a_charge_sticks_as_far_as_the_library_lets_it() -> None:
