@@ -243,3 +243,34 @@ def test_rocket_impact_and_zero_while_loop_in_jaxpr() -> None:
     assert bool(out.world.ordnance_active[0, 1]) is True
     for leaf in jax.tree_util.tree_leaves(out):
         assert np.dtype(leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+
+
+def test_cache_damage_tracks_active_stage_objective_zone() -> None:
+    state, config = _setup_state(batch_size=2)
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 160.0, 0.0],
+            [500.0, 0.0, 0.0, 160.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(default_explosives_tables(), config.caps)._replace(objective_zones=obj_zones)
+    world = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[:, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[:, 0].set(jnp.asarray([500.0, 0.0, 0.0])),
+        ordnance_kind=state.world.ordnance_kind.at[:, 0].set(ORD_FRAG),
+        ordnance_fuse=state.world.ordnance_fuse.at[:, 0].set(1),
+        ordnance_owner=state.world.ordnance_owner.at[:, 0].set(0),
+    )
+    out = step_explosives(
+        jax.random.PRNGKey(6),
+        state.agents,
+        state.perception,
+        world,
+        _zero_action(2),
+        tables,
+        config,
+        stage_idx=jnp.asarray([0, 1], dtype=jnp.int16),
+    )
+    assert float(out.cache_damage[0]) == 0.0
+    assert np.isclose(float(out.cache_damage[1]), 180.0, atol=1.0)

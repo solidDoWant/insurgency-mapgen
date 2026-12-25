@@ -222,8 +222,16 @@ def _compute_walk_matrices(
     area_cap: int,
     *,
     max_all_pairs_areas: int,
+    target_indices: Sequence[int] | None = None,
 ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.float32]]:
-    """Build padded ``(walk_next[cap, cap], walk_dist[cap, cap])`` navigation matrices."""
+    """Build padded ``(walk_next[cap, cap], walk_dist[cap, cap])`` navigation matrices.
+
+    Runs shortest paths on the transposed directed graph ``graph.T`` so predecessor
+    ``pred_rev[i, src]`` directly yields the first hop from ``src`` toward target ``dst``
+    without Python path reconstruction loops. When ``num_areas > max_all_pairs_areas``,
+    populates shortest-path columns for the deduplicated ``target_indices`` (stage
+    objectives and spawn areas) so multi-hop routing works on large real maps.
+    """
     walk_next = np.full((area_cap, area_cap), NO_INDEX, dtype=np.int32)
     walk_dist = np.full((area_cap, area_cap), np.float32(np.inf), dtype=np.float32)
     if num_areas <= 0:
@@ -236,38 +244,62 @@ def _compute_walk_matrices(
     if edge_src.size == 0:
         return walk_next, walk_dist
 
-    # Always populate direct edges first.
+    # Keep the minimum-weight direct edge per ordered pair so CSR assembly never sums parallel edges.
     weights = np.maximum(edge_dist, np.float32(1e-3))
+    best_edges: dict[tuple[int, int], float] = {}
     for src, dst, w in zip(edge_src.tolist(), edge_dst.tolist(), weights.tolist(), strict=True):
-        if w < walk_dist[src, dst]:
-            walk_dist[src, dst] = np.float32(w)
-            walk_next[src, dst] = np.int32(dst)
+        if 0 <= src < num_areas and 0 <= dst < num_areas and src != dst:
+            key = (src, dst)
+            prev = best_edges.get(key)
+            if prev is None or w < prev:
+                best_edges[key] = w
+                walk_dist[src, dst] = np.float32(w)
+                walk_next[src, dst] = np.int32(dst)
+
+    if not best_edges:
+        return walk_next, walk_dist
+
+    u_arr = np.fromiter((k[0] for k in best_edges), dtype=np.int32, count=len(best_edges))
+    v_arr = np.fromiter((k[1] for k in best_edges), dtype=np.int32, count=len(best_edges))
+    w_arr = np.fromiter(best_edges.values(), dtype=np.float64, count=len(best_edges))
+    graph = csr_matrix((w_arr, (u_arr, v_arr)), shape=(num_areas, num_areas))
+    rev_graph = graph.T.tocsr()
 
     if num_areas <= max_all_pairs_areas:
-        graph = csr_matrix(
-            (weights.astype(np.float64), (edge_src, edge_dst)),
-            shape=(num_areas, num_areas),
+        dist_rev, pred_rev = shortest_path(rev_graph, directed=True, return_predecessors=True)
+        # In rev_graph (v -> u), shortest path from dst to src gives next hop src -> pred_rev[dst, src].
+        dist_t = np.where(np.isfinite(dist_rev), dist_rev, np.inf).T.astype(np.float32)
+        walk_dist[:num_areas, :num_areas] = np.minimum(walk_dist[:num_areas, :num_areas], dist_t)
+        pred_t = pred_rev.T
+        valid_pred = pred_t >= 0
+        walk_next[:num_areas, :num_areas] = np.where(
+            valid_pred,
+            pred_t.astype(np.int32),
+            walk_next[:num_areas, :num_areas],
         )
-        dist_m, pred_m = shortest_path(graph, directed=True, return_predecessors=True)
-        walk_dist[:num_areas, :num_areas] = np.where(
-            np.isfinite(dist_m),
-            dist_m.astype(np.float32),
-            np.float32(np.inf),
-        )
-        # Reconstruct first-hop matrix from predecessors (bounded by max_all_pairs_areas).
-        # Reverse-shortest-path view: trace forward from each source along shortest path to target.
-        for src in range(num_areas):
-            preds = pred_m[src]
-            for dst in range(num_areas):
-                if src == dst or preds[dst] < 0:
-                    continue
-                cur = dst
-                steps = 0
-                while preds[cur] != src and preds[cur] >= 0 and steps < num_areas:
-                    cur = int(preds[cur])
-                    steps += 1
-                if preds[cur] == src:
-                    walk_next[src, dst] = np.int32(cur)
+        walk_next[idx, idx] = idx
+        walk_dist[idx, idx] = np.float32(0.0)
+    elif target_indices:
+        dedup_targets = sorted({int(t) for t in target_indices if 0 <= int(t) < num_areas})
+        if dedup_targets:
+            tgt_arr = np.asarray(dedup_targets, dtype=np.int32)
+            dist_rev, pred_rev = shortest_path(
+                rev_graph,
+                directed=True,
+                indices=tgt_arr,
+                return_predecessors=True,
+            )
+            dist_cols = np.where(np.isfinite(dist_rev), dist_rev, np.inf).T.astype(np.float32)
+            pred_cols = pred_rev.T
+            walk_dist[:num_areas, tgt_arr] = np.minimum(walk_dist[:num_areas, tgt_arr], dist_cols)
+            valid_pred = pred_cols >= 0
+            walk_next[:num_areas, tgt_arr] = np.where(
+                valid_pred,
+                pred_cols.astype(np.int32),
+                walk_next[:num_areas, tgt_arr],
+            )
+            walk_next[tgt_arr, tgt_arr] = tgt_arr
+            walk_dist[tgt_arr, tgt_arr] = np.float32(0.0)
 
     return walk_next, walk_dist
 
@@ -278,8 +310,6 @@ def _build_nav_arrays(
     blocked_links: frozenset[tuple[int, int]],
     caps: BucketCaps,
     origin_shift: npt.NDArray[np.float32],
-    *,
-    max_all_pairs_areas: int,
 ) -> tuple[
     dict[int, int],
     npt.NDArray[np.float32],
@@ -289,10 +319,11 @@ def _build_nav_arrays(
     npt.NDArray[np.int32],
     npt.NDArray[np.int16],
     npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
     npt.NDArray[np.float32],
     int,
 ]:
-    """Pack nav areas, edges, and shortest-path matrices into power-of-two bucketed NumPy arrays."""
+    """Pack nav areas and edges into power-of-two bucketed NumPy arrays."""
     num_areas = len(areas)
     area_id_to_idx: dict[int, int] = {area.id: i for i, area in enumerate(areas)}
     sx, sy = float(origin_shift[0]), float(origin_shift[1])
@@ -339,15 +370,6 @@ def _build_nav_arrays(
     edge_flags_raw = np.asarray(flag_list, dtype=np.int16)
     edge_dist_raw = np.asarray(dist_list, dtype=np.float32)
 
-    walk_next, walk_dist = _compute_walk_matrices(
-        num_areas,
-        edge_src_raw,
-        edge_dst_raw,
-        edge_dist_raw,
-        caps.areas,
-        max_all_pairs_areas=max_all_pairs_areas,
-    )
-
     centers_pad = (
         pad_to_cap(centers, caps.areas, axis=0, fill_value=0.0)
         if num_areas > 0
@@ -387,8 +409,9 @@ def _build_nav_arrays(
         edge_src_pad.astype(np.int32),
         edge_dst_pad.astype(np.int32),
         edge_flags_pad.astype(np.int16),
-        walk_next.astype(np.int32),
-        walk_dist.astype(np.float32),
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
         valid_edges,
     )
 
@@ -414,6 +437,48 @@ def _build_sight_table(
     return out
 
 
+def _walkable_mask_for_local_points(
+    pts_local: npt.NDArray[np.float32],
+    floor_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> npt.NDArray[np.bool_]:
+    """Return boolean mask marking shifted XY points that land on finite ``floor_grid`` cells."""
+    n = int(pts_local.shape[0])
+    if n == 0 or floor_grid is None or floor_grid.ndim != 2 or floor_grid.size == 0 or cell_size <= 0.0:
+        return np.zeros((n,), dtype=np.bool_)
+    w, h = floor_grid.shape
+    ox = float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0
+    oy = float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0
+    sx, sy = float(origin_shift[0]), float(origin_shift[1])
+    ix = np.floor((pts_local[:, 0].astype(np.float64) + sx - ox) / cell_size).astype(np.int32)
+    iy = np.floor((pts_local[:, 1].astype(np.float64) + sy - oy) / cell_size).astype(np.int32)
+    in_bounds = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+    safe_ix = np.clip(ix, 0, w - 1)
+    safe_iy = np.clip(iy, 0, h - 1)
+    return in_bounds & np.isfinite(floor_grid[safe_ix, safe_iy])
+
+
+def _closest_walkable_to(
+    candidates: npt.NDArray[np.float32],
+    ref: npt.NDArray[np.float32],
+    *,
+    floor_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> npt.NDArray[np.float32] | None:
+    if candidates.shape[0] == 0:
+        return None
+    walk_ok = _walkable_mask_for_local_points(candidates, floor_grid, origin_xy, origin_shift, cell_size)
+    if not np.any(walk_ok):
+        return None
+    valid_pts = candidates[walk_ok]
+    d2 = np.sum((valid_pts - ref[None, :]) ** 2, axis=-1)
+    return np.asarray(valid_pts[int(np.argmin(d2))], dtype=np.float32)
+
+
 def _zone_center(
     points: Sequence[tuple[float, float, float]],
     area_ids: Sequence[int],
@@ -422,16 +487,39 @@ def _zone_center(
     *,
     origin_shift: npt.NDArray[np.float32],
     fallback: npt.NDArray[np.float32],
+    floor_grid: npt.NDArray[np.float32] | None = None,
+    origin_xy: npt.NDArray[np.float32] | None = None,
+    cell_size: float = CELL,
 ) -> npt.NDArray[np.float32]:
     sx, sy = float(origin_shift[0]), float(origin_shift[1])
+    valid_area_idxs = [area_id_to_idx[aid] for aid in area_ids if aid in area_id_to_idx]
+    zone_centers = centers_shifted[valid_area_idxs] if valid_area_idxs else np.zeros((0, 3), dtype=np.float32)
+
     if points:
         arr = np.asarray(points, dtype=np.float32)
-        mean = arr.mean(axis=0)
-        return np.asarray([mean[0] - sx, mean[1] - sy, mean[2]], dtype=np.float32)
-    valid = [area_id_to_idx[aid] for aid in area_ids if aid in area_id_to_idx]
-    if valid:
-        return np.asarray(centers_shifted[valid].mean(axis=0), dtype=np.float32)
-    return fallback.copy()
+        shifted_pts = np.stack([arr[:, 0] - sx, arr[:, 1] - sy, arr[:, 2]], axis=1).astype(np.float32)
+        pools: tuple[npt.NDArray[np.float32], ...] = (shifted_pts, zone_centers, centers_shifted)
+        mean = shifted_pts.mean(axis=0).astype(np.float32)
+    elif zone_centers.shape[0] > 0:
+        pools = (zone_centers, centers_shifted)
+        mean = zone_centers.mean(axis=0).astype(np.float32)
+    else:
+        return fallback.copy()
+
+    if floor_grid is None:
+        return mean
+    for pool in pools:
+        picked = _closest_walkable_to(
+            pool,
+            mean,
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if picked is not None:
+            return picked
+    return mean
 
 
 def _build_zones_and_rules(
@@ -441,6 +529,9 @@ def _build_zones_and_rules(
     origin_shift: npt.NDArray[np.float32],
     *,
     num_areas: int,
+    floor_grid: npt.NDArray[np.float32] | None = None,
+    origin_xy: npt.NDArray[np.float32] | None = None,
+    cell_size: float = CELL,
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32], ObjectiveRules]:
     """Convert ``sim_map.stages`` into objective, spawn, and resupply arrays plus ``ObjectiveRules``."""
     sx, sy = float(origin_shift[0]), float(origin_shift[1])
@@ -490,6 +581,9 @@ def _build_zones_and_rules(
                 centers_shifted,
                 origin_shift=origin_shift,
                 fallback=first_center,
+                floor_grid=floor_grid,
+                origin_xy=origin_xy,
+                cell_size=cell_size,
             )
             if att_zone is not None
             else first_center.copy()
@@ -502,6 +596,9 @@ def _build_zones_and_rules(
                 centers_shifted,
                 origin_shift=origin_shift,
                 fallback=last_center,
+                floor_grid=floor_grid,
+                origin_xy=origin_xy,
+                cell_size=cell_size,
             )
             if def_zone is not None
             else last_center.copy()
@@ -522,6 +619,27 @@ def _build_zones_and_rules(
         attacking_team=attacking_team,
     )
     return obj_zones, spawns, resupply, rules
+
+
+def _collect_nav_target_indices(
+    centers_shifted: npt.NDArray[np.float32],
+    obj_zones: npt.NDArray[np.float32],
+    spawn_zones: npt.NDArray[np.float32],
+) -> list[int]:
+    """Return deduplicated nearest valid nav area indices for all objectives and spawns."""
+    if centers_shifted.shape[0] == 0:
+        return []
+    targets: set[int] = set()
+    points: list[npt.NDArray[np.float32]] = []
+    for s in range(obj_zones.shape[0]):
+        points.append(obj_zones[s, :3])
+    for s in range(spawn_zones.shape[0]):
+        points.append(spawn_zones[s, 0, :3])
+        points.append(spawn_zones[s, 1, :3])
+    for pt in points:
+        d2 = np.sum((centers_shifted - pt[None, :]) ** 2, axis=-1)
+        targets.add(int(np.argmin(d2)))
+    return sorted(targets)
 
 
 def _count_doors_and_breakables(doors: Sequence[SimDoor]) -> tuple[int, int]:
@@ -681,8 +799,9 @@ def map_spec_from_world(
         edge_src_pad,
         edge_dst_pad,
         edge_flags_pad,
-        walk_next,
-        walk_dist,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
         valid_edges,
     ) = _build_nav_arrays(
         sim_map.areas,
@@ -690,16 +809,31 @@ def map_spec_from_world(
         sim_map.blocked_links,
         resolved_caps,
         origin_shift,
-        max_all_pairs_areas=max_all_pairs_areas,
     )
     num_areas = len(sim_map.areas)
+    centers_valid = centers_pad[:num_areas]
     sight_table = _build_sight_table(sim_map, num_areas, resolved_caps.areas)
     obj_zones, spawn_zones, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
         area_id_to_idx,
-        centers_pad[:num_areas],
+        centers_valid,
         origin_shift,
         num_areas=num_areas,
+        floor_grid=floor_grid,
+        origin_xy=raw_origin,
+        cell_size=cell_size,
+    )
+    target_indices = (
+        _collect_nav_target_indices(centers_valid, obj_zones, spawn_zones) if num_areas > max_all_pairs_areas else None
+    )
+    walk_next, walk_dist = _compute_walk_matrices(
+        num_areas,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
+        resolved_caps.areas,
+        max_all_pairs_areas=max_all_pairs_areas,
+        target_indices=target_indices,
     )
     weapon_tables = _build_ballistics_from_weapon_stats(weapon_stats_doc)
 

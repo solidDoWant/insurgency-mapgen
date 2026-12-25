@@ -18,7 +18,11 @@ from mapgen.sim.hullfield import (
     HULL_HALF_WIDTH,
     STANCE_HEIGHTS,
     STEP_HEIGHT,
+    FieldHits,
     HullField,
+    MeshTriangles,
+    SheetWalls,
+    _with_solids,
     build_field,
     field_hits,
     field_over,
@@ -555,3 +559,53 @@ def test_a_sliver_turned_across_the_axes_is_a_wall() -> None:
     # A 0.003-wide strip along the diagonal: its box on the axes is 70 units each way.
     diagonal = [[0.0, 0.0, 5.0], [70.0, 70.0, 5.0], [70.0 + 0.0021, 70.0 - 0.0021, 5.0]]
     assert _lone_face_kept_as_floor(diagonal) is False
+
+
+def test_with_solids_handles_empty_own_mask_and_negative_faces() -> None:
+    empty_mesh = CollisionMesh(np.zeros((0, 3), np.float64), np.zeros((0, 3), np.int64))
+    empty_triangles = MeshTriangles(
+        tri=np.zeros((0, 3, 3), np.float64),
+        lo=np.zeros((0, 3), np.float64),
+        hi=np.zeros((0, 3), np.float64),
+        sheet=np.zeros((0,), np.bool_),
+        material=None,
+        mesh=empty_mesh,
+        own=np.zeros((0,), np.bool_),
+    )
+    hits = FieldHits(
+        origin=np.array([0.0, 0.0], np.float32),
+        nx=2,
+        ny=2,
+        rays=np.zeros((0,), np.int64),
+        faces=np.zeros((0,), np.int64),
+        heights=np.zeros((0,), np.float64),
+        crossing=np.zeros((0,), np.int64),
+        walkable=np.zeros((0,), np.bool_),
+    )
+    walls = SheetWalls(
+        rays=np.zeros((0,), np.int64),
+        low=np.zeros((0,), np.float64),
+        high=np.zeros((0,), np.float64),
+        triangle=np.zeros((0,), np.int64),
+    )
+    out = _with_solids(hits, empty_triangles, walls, (-100.0, 100.0), CELL)
+    assert out.nx == 2
+    assert out.ny == 2
+    assert len(out.rays) == 0
+
+    # Non-empty own mask where the last face is True must not bleed into rays with face == -1.
+    distant_box = _boxes((500.0, 500.0, -50.0, 600.0, 600.0, 200.0))
+    tri = distant_box.vertices[distant_box.faces]
+    own = np.zeros(len(distant_box.faces), np.bool_)
+    own[-1] = True
+    nonempty_triangles = MeshTriangles(
+        tri=tri,
+        lo=tri.min(axis=1),
+        hi=tri.max(axis=1),
+        sheet=np.zeros(len(tri), np.bool_),
+        material=None,
+        mesh=distant_box,
+        own=own,
+    )
+    out_outside = _with_solids(hits, nonempty_triangles, walls, (-100.0, 100.0), CELL)
+    assert len(out_outside.rays) == 0

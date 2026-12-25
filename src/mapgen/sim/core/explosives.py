@@ -325,12 +325,24 @@ def _resolve_cache_damage(
     damage: jax.Array,
     et: ExplosivesTables,
     tables: SimStaticTables,
+    stage_idx: jax.Array | None = None,
 ) -> jax.Array:
     """Compute cache destruction damage dealt by attackers' detonating lethal ordnance."""
     batch_size = world.ordnance_active.shape[0]
     cache_pos: jax.Array | None = et.cache_pos
     if cache_pos is None and tables.objective_zones is not None and tables.objective_zones.ndim >= 2:
-        cache_pos = tables.objective_zones[..., 0, :3]
+        zones = tables.objective_zones
+        if stage_idx is None:
+            cache_pos = zones[..., 0, :3]
+        elif zones.ndim == 3:
+            num_stages = int(zones.shape[1])
+            safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+            b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+            cache_pos = zones[b_idx, safe_stage, :3]
+        else:
+            num_stages = int(zones.shape[0])
+            safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+            cache_pos = zones[safe_stage, :3]
     if cache_pos is None:
         return jnp.zeros((batch_size,), dtype=jnp.float32)
 
@@ -353,6 +365,7 @@ def _resolve_detonations(
     *,
     et: ExplosivesTables,
     tables: SimStaticTables,
+    stage_idx: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Evaluate dense masked ``(B, K_ord, A)`` blasts, flashes, suppression, and cache damage."""
     batch_size, num_agents = agents.alive.shape
@@ -425,6 +438,7 @@ def _resolve_detonations(
         damage=damage,
         et=et,
         tables=tables,
+        stage_idx=stage_idx,
     )
     return ord_blast_dmg, blind_add, deaf_add, supp_add, cache_dmg
 
@@ -459,6 +473,7 @@ def step_explosives(  # noqa: PLR0917
     config: SimConfig,
     *,
     decay_timers: bool = True,
+    stage_idx: jax.Array | None = None,
 ) -> ExplosivesStepOut:
     """Advance ordnance pools, clouds, blasts, flashes, and fire DoT for one tick.
 
@@ -512,6 +527,7 @@ def step_explosives(  # noqa: PLR0917
         detonating,
         et=et,
         tables=tables,
+        stage_idx=stage_idx,
     )
 
     # 5. Decay existing smoke/fire clouds and spawn new ones from detonations.

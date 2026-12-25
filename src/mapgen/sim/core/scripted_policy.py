@@ -25,7 +25,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, MAX_PITCH_DELTA_DEG, MAX_YAW_DELTA_DEG
 from mapgen.sim.core.ballistics import CombatAction
-from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_C4, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
@@ -67,6 +67,15 @@ _DEFAULT_COVER_SUPPRESSION: Final = 0.35
 _DEFAULT_TACTICAL_RELOAD_FRAC: Final = 0.25
 _DEFAULT_FIRE_ANGLE_DEG: Final = 25.0
 _DEFAULT_RAY_WALL_DIST: Final = 0.25
+# Cache ordnance throw geometry matching mapgen.sim.core.explosives launch height and C4 reach.
+_CACHE_THROW_RANGE: Final = 320.0
+_CACHE_HOLD_RADIUS: Final = 305.0
+_CACHE_RETREAT_RADIUS: Final = 285.0
+_CACHE_THROW_HEIGHT: Final = 52.0
+_CACHE_THROW_FLIGHT_S: Final = 0.5
+_CACHE_DETONATE_RADIUS: Final = 80.0
+_CACHE_SETTLE_SPEED: Final = 15.0
+_CACHE_SETTLE_DETONATE_RADIUS: Final = 250.0
 
 
 class ScriptedPolicyParams(NamedTuple):
@@ -423,18 +432,116 @@ def _nearest_visible_enemy_aim(
     )
 
 
+def _stage_objective_xyz_and_cache(
+    stage_idx: jax.Array,
+    tables: SimStaticTables,
+    params: ScriptedPolicyParams,
+    batch_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return ``(obj_xyz[B, 3], has_obj[B], is_cache[B])`` for each lane's active stage."""
+    zones = tables.objective_zones if tables.objective_zones is not None else params.objective_zones
+    if zones is None:
+        return (
+            jnp.zeros((batch_size, 3), dtype=jnp.float32),
+            jnp.zeros((batch_size,), dtype=jnp.bool_),
+            jnp.zeros((batch_size,), dtype=jnp.bool_),
+        )
+
+    if zones.ndim == 3:
+        num_stages = int(zones.shape[1])
+        safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+        row = zones[b_idx, safe_stage, :]
+    else:
+        num_stages = int(zones.shape[0])
+        safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+        row = zones[safe_stage, :]
+
+    obj_xyz = row[:, :3].astype(jnp.float32)
+    is_cache = (
+        (row[:, 4] > jnp.float32(0.5)).astype(jnp.bool_)
+        if int(row.shape[-1]) >= 5
+        else jnp.zeros((batch_size,), dtype=jnp.bool_)
+    )
+    return obj_xyz, jnp.ones((batch_size,), dtype=jnp.bool_), is_cache
+
+
+def _cache_ordnance_action(
+    state: SimState,
+    *,
+    obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    is_cache: jax.Array,
+    live: jax.Array,
+    attacking_team: int,
+) -> OrdnanceAction:
+    """Emit aimed C4 throws and remote detonations for attackers engaging active weapon caches."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    cache_active = has_obj & is_cache
+    is_att = agents.team == attacking_team
+
+    dist_to_cache = jnp.linalg.norm(obj_xyz[:, None, :] - agents.pos, axis=-1)
+    in_throw_range = live & is_att & cache_active[:, None] & (dist_to_cache <= jnp.float32(_CACHE_THROW_RANGE))
+
+    ord_active = state.world.ordnance_active
+    ord_owner = state.world.ordnance_owner.astype(jnp.int32)
+    ord_kind = state.world.ordnance_kind
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    valid_owner = (ord_owner >= 0) & (ord_owner < num_agents)
+    safe_owner = jnp.clip(ord_owner, 0, num_agents - 1)
+    owner_live = valid_owner & live[b_idx, safe_owner]
+    live_ord_in_lane = jnp.any(ord_active & owner_live, axis=-1)
+
+    # Pick the farthest live attacker within throw range to minimize blast self-damage.
+    can_throw_lane = cache_active & (~live_ord_in_lane) & jnp.any(in_throw_range, axis=-1)
+    thrower_score = jnp.where(in_throw_range, dist_to_cache, jnp.float32(-1.0))
+    thrower_idx = jnp.argmax(thrower_score, axis=-1).astype(jnp.int32)
+    agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+    do_throw = can_throw_lane[:, None] & (agent_ids == thrower_idx[:, None])
+
+    t_flight = jnp.float32(_CACHE_THROW_FLIGHT_S)
+    launch_pos = agents.pos + jnp.asarray([0.0, 0.0, _CACHE_THROW_HEIGHT], dtype=jnp.float32)
+    delta = obj_xyz[:, None, :] - launch_pos
+    vx = delta[..., 0] / t_flight
+    vy = delta[..., 1] / t_flight
+    vz = delta[..., 2] / t_flight + jnp.float32(0.5 * DEFAULT_GRAVITY) * t_flight
+    throw_vel = jnp.where(do_throw[..., None], jnp.stack([vx, vy, vz], axis=-1), jnp.float32(0.0))
+    throw_kind = jnp.where(do_throw, jnp.int8(ORD_C4), jnp.int8(ORD_NONE))
+
+    ord_dist_cache = jnp.linalg.norm(state.world.ordnance_pos - obj_xyz[:, None, :], axis=-1)
+    ord_speed = jnp.linalg.norm(state.world.ordnance_vel, axis=-1)
+    is_owned_c4 = ord_active & (ord_kind == ORD_C4) & owner_live
+    settled_near_cache = (ord_speed <= jnp.float32(_CACHE_SETTLE_SPEED)) & (
+        ord_dist_cache <= jnp.float32(_CACHE_SETTLE_DETONATE_RADIUS)
+    )
+    c4_ready = is_owned_c4 & ((ord_dist_cache <= jnp.float32(_CACHE_DETONATE_RADIUS)) | settled_near_cache)
+    owner_matches = safe_owner[:, :, None] == agent_ids[:, None, :]
+    detonate_c4 = live & cache_active[:, None] & jnp.any(c4_ready[:, :, None] & owner_matches, axis=1)
+
+    return OrdnanceAction(
+        throw_kind=throw_kind.astype(jnp.int8),
+        throw_vel=throw_vel.astype(jnp.float32),
+        detonate_c4=detonate_c4.astype(jnp.bool_),
+    )
+
+
 def _nav_goal_direction(
     state: SimState,
     tables: SimStaticTables,
     cfg: ScriptedPolicyParams,
     *,
+    obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    is_cache: jax.Array,
     attacking_team: int,
 ) -> tuple[jax.Array, jax.Array]:
     """Return ``(to_goal_unit_xy, need_advance)`` via ``tables.walk_next`` toward active objective."""
     agents = state.agents
-    batch_size, num_agents = agents.alive.shape
-    stage_bc = jnp.broadcast_to(state.objectives.stage[:, None], (batch_size, num_agents))
-    obj_xy, has_obj = _select_stage_objective_xy(stage_bc, cfg, batch_size)
+    _, num_agents = agents.alive.shape
+    obj_xy = jnp.broadcast_to(obj_xyz[:, None, :2], (obj_xyz.shape[0], num_agents, 2))
+    has_obj_bc = jnp.broadcast_to(has_obj[:, None], (obj_xyz.shape[0], num_agents))
+    is_cache_bc = jnp.broadcast_to(is_cache[:, None], (obj_xyz.shape[0], num_agents))
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     c_2d = centers[:, :2] if centers.ndim == 2 else centers[0, :, :2]
@@ -442,16 +549,22 @@ def _nav_goal_direction(
     cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
     wn = tables.walk_next if tables.walk_next.ndim == 2 else tables.walk_next[0]
     next_area = wn[cur_area, goal_area.astype(jnp.int32)]
-    valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap)
+    valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap) & (next_area != cur_area)
     hop_xy = c_2d[jnp.clip(next_area, 0, area_cap - 1)]
     nav_target_xy = jnp.where(valid_hop[..., None], hop_xy, obj_xy)
-    to_goal_dir, dist_to_obj = _normalize_xy(nav_target_xy - agents.pos[..., :2])
+    to_goal_dir, dist_to_hop = _normalize_xy(nav_target_xy - agents.pos[..., :2])
+    to_cache_dir, dist_to_obj = _normalize_xy(obj_xy - agents.pos[..., :2])
+    is_att = agents.team == attacking_team
     hold_r = jnp.where(
-        agents.team == attacking_team,
-        jnp.float32(cfg.arrive_radius * 0.5),
+        is_att,
+        jnp.where(is_cache_bc, jnp.float32(_CACHE_HOLD_RADIUS), jnp.float32(cfg.arrive_radius * 0.5)),
         jnp.float32(cfg.arrive_radius),
     )
-    return to_goal_dir, has_obj & (dist_to_obj > hold_r)
+    # Step back slightly when an attacker starts inside the C4 blast margin of a cache.
+    retreat = has_obj_bc & is_att & is_cache_bc & (dist_to_obj < jnp.float32(_CACHE_RETREAT_RADIUS))
+    move_dir = jnp.where(retreat[..., None], -to_cache_dir, to_goal_dir)
+    need_move = has_obj_bc & (retreat | ((dist_to_obj > hold_r) & (dist_to_hop > jnp.float32(1e-3))))
+    return move_dir, need_move
 
 
 def scripted_sim_action(
@@ -467,7 +580,8 @@ def scripted_sim_action(
 
     Uses ``state.perception.sight_matrix`` to aim at and engage the nearest visible enemy,
     ``tables.walk_next`` to step along real shortest-path nav hops toward the active stage
-    objective, and ray-ring/suppression cues to crouch, lean, and reload under fire.
+    objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
+    to crouch, lean, and reload under fire.
     """
     del key, config
     cfg = default_scripted_params(tables, rules) if params is None else params
@@ -477,8 +591,25 @@ def scripted_sim_action(
     live = agents.alive & agents.active_mask
     att_team = TEAM_SECURITY if rules is None else rules.attacking_team
 
+    obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
     sees_enemy, aim_yaw_enemy, aim_pitch_enemy = _nearest_visible_enemy_aim(state)
-    to_goal_dir, need_advance = _nav_goal_direction(state, tables, cfg, attacking_team=att_team)
+    to_goal_dir, need_advance = _nav_goal_direction(
+        state,
+        tables,
+        cfg,
+        obj_xyz=obj_xyz,
+        has_obj=has_obj,
+        is_cache=is_cache,
+        attacking_team=att_team,
+    )
+    ordnance = _cache_ordnance_action(
+        state,
+        obj_xyz=obj_xyz,
+        has_obj=has_obj,
+        is_cache=is_cache,
+        live=live,
+        attacking_team=att_team,
+    )
 
     reloading = agents.weapon.reload_kind > 0
     has_clip = agents.weapon.ammo_in_clip > 0
@@ -531,11 +662,7 @@ def scripted_sim_action(
             sights_up=live & (sees_enemy | want_cover) & (~reloading),
             aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
         ),
-        ordnance=OrdnanceAction(
-            throw_kind=jnp.full((batch_size, num_agents), ORD_NONE, dtype=jnp.int8),
-            throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
-            detonate_c4=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
-        ),
+        ordnance=ordnance,
     )
 
 
