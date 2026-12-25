@@ -100,6 +100,7 @@ from mapgen.sim import (
     speedfactors,
     stepperception,
     suicide,
+    supply,
     turning,
     water,
     weapon_slots,
@@ -3905,7 +3906,10 @@ class JaxCheckpointRules:
         size = jnp.where(moves_on, defending.sum(), jnp.where(wave, self._wave_size(alive, defending.sum()), 0))
         core = self._respawn_dead(
             batch,
-            self._heal(core, captured),
+            supply.captured(
+                self._heal(core, captured),
+                in_zone & jnp.where(self._attacks, captured & ~cache, retaken),
+            ),
             own["stage"],
             (moves_on | (counters & finale)) & self._capture_respawns,
             jnp.where(self._capture_respawns, size, 0),
@@ -5041,6 +5045,14 @@ class JaxEngagement:
             # The shooter of the round that took the last health.
             killed = (jnp.arange(count)[:, None] == struck_by.killer[None, :]) & (core["alive"] & ~alive)[None, :]
         counts, friendly_kills = self._kill_counts(own, killed, core["alive"], alive)
+        if "supply_score" in core:
+            died = core["alive"] & ~alive
+            bill = {
+                **supply.owed(core),
+                "dealt": jnp.where(killed, FULL_HEALTH, 0.0) if self._bullets is None else struck_by.dealt,
+                "killer": jnp.where(died & killed.any(axis=0), jnp.argmax(killed, axis=0), -1).astype(jnp.int32),
+            }
+            core = supply.hit(core, self._team, bill, tick)
         after.update(counts)
         if "killed_by" in core:
             core = {**core, "killed_by": counts["killer"]}

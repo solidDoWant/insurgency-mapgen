@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
+from mapgen.sim import level1env
 from mapgen.sim.jaxresupply import QUICK_COUNT
 from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env, drawn_clocks
@@ -29,7 +31,11 @@ def test_the_clocks_of_training_cover_those_of_level_2() -> None:
     assert np.array_equal(drawn_clocks(3, 5, 2, seconds), clocks[5:7])
 
 
-def test_the_attackers_of_a_cache_round_have_the_protection_and_the_resupply_of_level_2() -> None:
+def test_the_attackers_of_a_cache_round_have_the_protection_and_the_resupply_of_level_2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An episode draws its server settings. This one plays the game's own.
+    monkeypatch.setattr(level1env, "sample_settings", lambda _seed, base: base)
     # The run plays such rounds in every stage.
     assert Level1TrainConfig().cache_share > 0.0
     site = cache_sites(_region_map())[-1]

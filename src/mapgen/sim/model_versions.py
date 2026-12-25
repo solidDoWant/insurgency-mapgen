@@ -219,6 +219,7 @@ RULE_SOURCES: Final = {
         "jaxprotection",
         "jaxscripted",
         "jaxstock",
+        "supply",
         "mapkeys",
         "silhouettes",
         "floorsight",

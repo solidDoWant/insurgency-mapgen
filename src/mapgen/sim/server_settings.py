@@ -66,6 +66,10 @@ GAME_FIELDS: Final[dict[str, str]] = {
     "mp_player_resupply_coop_delay_penalty": "resupply_penalty",
     "mp_player_resupply_coop_grace": "resupply_grace",
     "mp_player_resupply_coop_grace_initial": "resupply_grace_initial",
+    "mp_supply_token_max": "supply_token_max",
+    "mp_supply_gain_kill_assist_threshold": "supply_kill_threshold",
+    "mp_supply_gain_kill_assist_amount": "supply_kill_amount",
+    "mp_supply_gain_obj_cap": "supply_capture_amount",
     "sm_botspawn_objmax": "bm2_objmax",
     "sm_botspawn_next": "bm2_retry_step",
     "sm_botspawn_capped": "bm2_capped",
@@ -104,6 +108,7 @@ GAME_FIELDS: Final[dict[str, str]] = {
 _SWITCHES: Final = {
     "mp_checkpoint_counterattack_disable": "counterattack_disable",
     "mp_checkpoint_counterattack_always": "counterattack_always",
+    "mp_supply_gain": "supply_gain",
 }
 # ... the switch of the respawn plugin, the lives of its pool for each number of players, the theater's name ...
 _PLUGIN_SWITCH: Final = "sm_respawn_enabled"
@@ -469,14 +474,16 @@ class ServerSettings:
         out: dict[str, Any] = {
             field: float(self.settings[name]) for name, field in GAME_FIELDS.items() if name in self.settings
         }
-        for field in ("speedup_max", "lobby_size", "reinforce_multiplier", "reinforce_multiplier_base", "slow_on_hit"):
+        whole = ("speedup_max", "lobby_size", "reinforce_multiplier", "reinforce_multiplier_base", "slow_on_hit")
+        for field in (*whole, *(f for f in GAME_FIELDS.values() if f.startswith("supply_"))):
             if field in out:
                 out[field] = int(out[field])
         if f"{_LIVES}01" in self.settings:  # only with the respawn plugin's layer
             out["lives_per_player"] = int(self.settings[f"{_LIVES}01"])
         # The game's own counterattacks (both cvars are 0 in the library). What the server's plugins do (their odds and
         # lengths, their placing of respawns, their pool of lives) is not part of these settings.
-        out |= {field: bool(self.number(name, 0)) for name, field in _SWITCHES.items()}
+        # `mp_supply_gain` is on in the library.
+        out |= {field: bool(self.number(name, name == "mp_supply_gain")) for name, field in _SWITCHES.items()}
         return out
 
 
