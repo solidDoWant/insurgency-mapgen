@@ -36,7 +36,7 @@ from tests.sim.test_kit_table import _table as kit_table
 from tests.sim.test_level1_cache_rounds import _cache_config, _tasks
 from tests.sim.test_level1_combat import MANY
 from tests.sim.test_level1_combat import _env as level1_env
-from tests.sim.test_level1env import _region_map, _tables
+from tests.sim.test_level1env import _region_map, _region_world, _tables
 
 
 def _armed(weapon: str) -> JaxBatch:
@@ -305,4 +305,4 @@ def test_training_refuses_a_hook_that_does_not_name_its_trace(monkeypatch: pytes
     config = replace(_cache_config(kit=(("frag", 1),)), combat=True)
     nobody: Any = None
     with pytest.raises(Level1TrainError, match="CacheHealth"):
-        level1trainer.play_recorded(_region_map(), config, nobody, nobody, tasks, nobody, 5, _tables(), Rewards())
+        level1trainer.play_recorded(_region_world(), config, nobody, nobody, tasks, nobody, 5, _tables(), Rewards())
