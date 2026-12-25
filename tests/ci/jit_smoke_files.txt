@@ -6,10 +6,13 @@
 #
 # Format: one test file path per line, relative to the repository root. `#` starts a comment.
 
+tests/sim/test_chain_b_prod_trainers.py  # compiled chain B prod trainer E2E checks
 tests/sim/test_core.py  # core simulation rules
+tests/sim/test_core_rl_e2e.py  # compiled core RL end-to-end checks
 tests/sim/test_doors.py  # includes AOT compiled seed-determinism check
 tests/sim/test_explosives.py  # fast explosive damage/blast rules
 tests/sim/test_fingerprint.py  # deterministic run fingerprinting
 tests/sim/test_health.py  # health and damage rules
 tests/sim/test_jax_guns.py  # compiled weapon simulation path
 tests/sim/test_ledger.py  # mechanics ledger verification
+tests/sim/test_rl_trainer_core.py  # compiled core RL trainer checks

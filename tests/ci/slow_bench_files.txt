@@ -354,8 +354,11 @@ tests/sim/test_level1progress.py  # 32.8s
 tests/sim/test_level1reports_device.py  # 70.3s
 tests/sim/test_level1rewards.py  # 79.3s
 tests/sim/test_level1route.py  # 108.8s
+tests/sim/test_level1run.py  # 260.7s
 tests/sim/test_level1senses.py  # 43.4s
+tests/sim/test_level1setupvalue.py  # 202.3s
 tests/sim/test_level1team.py  # 93.9s
+tests/sim/test_level1team_run.py  # 113.8s
 tests/sim/test_level1trainer.py  # 304.4s
 tests/sim/test_level1utility.py  # 372.0s
 tests/sim/test_level2_cache.py  # 324.6s
@@ -596,6 +599,8 @@ tests/sim/test_stuckguard.py  # 16.6s
 tests/sim/test_supply.py  # 60.0s
 tests/sim/test_suppression.py  # 19.1s
 tests/sim/test_suspect_runs.py  # 72.8s
+tests/sim/test_sweep.py  # 190.0s
+tests/sim/test_sweep_driver.py  # 450.9s
 tests/sim/test_target_separation_stock_regions.py  # 300.0s
 tests/sim/test_target_styles.py  # 24.6s
 tests/sim/test_team_critic.py  # 67.0s
