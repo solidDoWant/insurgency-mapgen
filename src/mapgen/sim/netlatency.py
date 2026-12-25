@@ -8,6 +8,7 @@ written into a run folder.
 
 from __future__ import annotations
 
+import functools
 import time
 from typing import Any, Final
 
@@ -20,15 +21,19 @@ from mapgen.sim.trainer import FEATURES, Level0Net
 WARMUP: Final = 20
 
 
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_forward(hidden: int, params: Any, x: jax.Array) -> Any:
+    return Level0Net(hidden=hidden).apply(params, x)
+
+
 def latency(hidden: int, bots: int, repetitions: int) -> dict[str, Any]:
     """p50 and p99 in milliseconds of one forward pass for `bots` bots; the first calls compile and warm up."""
     net = Level0Net(hidden=hidden)
     params = net.init(jax.random.key(0), jnp.zeros((1, FEATURES)))
-    forward = jax.jit(net.apply)
     features = np.zeros((bots, FEATURES), np.float32)
 
     def call() -> None:
-        outputs = forward(params, jnp.asarray(features))
+        outputs = _jit_forward(hidden, params, jnp.asarray(features))
         [np.asarray(o) for o in outputs]
 
     for _ in range(WARMUP):

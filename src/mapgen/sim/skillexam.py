@@ -35,20 +35,59 @@ LEVEL_SLOPE: Final = 5.0
 _RESETS: dict[tuple[str, str], Callable[..., tuple[Level0State, Observation]]] = {}
 
 
+class _SkillResetSpec:
+    """Hashable static wrapper around a `(skill, config)` pair for module-level `jax.jit` reset."""
+
+    __slots__ = ("config", "key", "skill")
+
+    def __init__(self, skill: Skill, config: Level0Config) -> None:
+        self.skill = skill
+        self.config = config
+        self.key = (skill.name, level0env.draw_program_key(config))
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _SkillResetSpec) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static skill-reset spec to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_reset(
+    spec: _SkillResetSpec, k: jax.Array, tables: level0env.MapTables, ranges: jax.Array
+) -> tuple[Level0State, Observation]:
+    state, obs, _ = level0env.reset_counted(
+        k, spec.config, spec.skill.setup, spec.skill.valid, tables=tables, knob_ranges=ranges
+    )
+    return level0env.without_tables(state), obs
+
+
 def reset(key: jax.Array, skill: Skill, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes of the skill, from a compiled program that configurations which differ only in the
     knob ranges, the held-out weapon or the weapon class share."""
     tables = level0env.map_tables(config)
     name = skill.name, level0env.draw_program_key(config)
     if name not in _RESETS:
-
-        def draw(k: jax.Array, tables: level0env.MapTables, ranges: jax.Array) -> tuple[Level0State, Observation]:
-            state, obs, _ = level0env.reset_counted(
-                k, config, skill.setup, skill.valid, tables=tables, knob_ranges=ranges
-            )
-            return level0env.without_tables(state), obs
-
-        _RESETS[name] = jax.jit(draw)
+        _RESETS[name] = _BoundReset(_jit_reset, _SkillResetSpec(skill, config))
     state, obs = _RESETS[name](key, tables, level0env.knob_range_array(config))
     return level0env.with_tables(state, tables), obs
 

@@ -13,6 +13,7 @@ depend on the machine, so they go to standard output only and never into a run f
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import sys
 import tempfile
@@ -37,6 +38,38 @@ def _phase(name: str) -> Generator[None]:
     finally:
         print(f"train-profile: {name} done in {time.perf_counter() - began:.1f} s", file=sys.stderr, flush=True)
         gc.collect()  # frees the phase's batches and results before the next phase allocates
+
+
+class _EnvArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` reset."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: level0env.Level0Config) -> None:
+        self.config = config
+        self.key = level0env.draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _EnvArg) and self.key == other.key
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_reset(cfg: _EnvArg, k: jax.Array) -> tuple[Any, Any]:
+    return level0env.reset(k, cfg.config)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_collect(
+    trainer: Trainer,
+    params: Any,
+    env_state: Any,
+    obs: Any,
+    key: jax.Array,
+) -> tuple[Any, ...]:
+    return trainer._collect(params, env_state, obs, key)
 
 
 def _seconds(run: Callable[[], Any], repeat: int) -> float:
@@ -140,11 +173,11 @@ def profile(config: TrainConfig, steps: int, *, one_call_per_step: bool = False)
     key = jax.random.key(config.seed + 2)
     k_reset, k_play = jax.random.split(key)
     params, opt_state = state.params, state.opt_state
-    reset = jax.jit(lambda k: level0env.reset(k, trainer.env))
+    reset = functools.partial(_jit_reset, _EnvArg(trainer.env))
     with _phase("timing: reset"):
         parts = {"reset": _seconds(lambda: reset(k_reset), steps)}
     held = [reset(k_reset)]  # a list, so the batch can be dropped while the timed lambdas stay valid
-    collect = jax.jit(trainer._collect)
+    collect = functools.partial(_jit_collect, trainer)
     with _phase("timing: rollout"):
         parts["rollout"] = _seconds(lambda: collect(params, *held[0], k_play), steps)
     with _phase("timing: iteration"):

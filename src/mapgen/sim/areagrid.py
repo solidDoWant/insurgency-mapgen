@@ -226,3 +226,6 @@ def area_at(grid: AreaGrid | None, rects: Any, heights: Any, real: Any, position
     stands = floor > -jnp.inf
     near, _ = _first_best(grid.rows, grid.near, jnp.where(stands, -1, slot(cell)), position, lambda *a: -_apart(*a))
     return jnp.where(stands, below, near).astype(jnp.int32)
+
+
+area_at_jit = jax.jit(area_at)

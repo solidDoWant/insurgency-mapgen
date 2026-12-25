@@ -14,10 +14,12 @@ computation in the process.
 
 from __future__ import annotations
 
+import functools
 import os
 import time
 from typing import Any, Final
 
+import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
@@ -82,9 +84,38 @@ def _time(call: Any, repetitions: int) -> list[float]:
     return samples
 
 
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_commander(  # noqa: PLR0917 - positional, so `jax.jit` can mark the function static
+    commander_fn: Any, tables: Any, obs: Any, state: Any, params: Any, key: Any
+) -> Any:
+    return commander_fn(tables, obs, state, params, key)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_level1(  # noqa: PLR0917 - positional, so `jax.jit` can mark the function static
+    skills_fn: Any, obs: Any, goals: Any, state: Any, params: Any, key: Any
+) -> Any:
+    return skills_fn(obs, goals, state, params, key)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 7))
+def _jit_level0(  # noqa: PLR0917 - positional, so `jax.jit` can mark static arguments
+    motor_fn: Any,
+    motors: Any,
+    intents: Any,
+    walk: Any,
+    keys: Any,
+    agent_positions: Any,
+    present: Any,
+    tick_dt: float,
+) -> Any:
+    return jax.vmap(lambda m, i, w, k: motor_fn(m, i, 1.0, tick_dt, agent_positions, present, w, True, k))(
+        motors, intents, walk, keys
+    )
+
+
 def _team_calls(sim_map: Any, team_size: int = TEAM_SIZE) -> dict[str, Any]:
     """One zero-argument jitted call per level for a team of `team_size` bots on `sim_map`."""
-    import jax  # noqa: PLC0415
     import jax.numpy as jnp  # noqa: PLC0415
 
     from mapgen.sim.jaxmotor import idle_intents, motor_state, motor_step  # noqa: PLC0415
@@ -120,24 +151,20 @@ def _team_calls(sim_map: Any, team_size: int = TEAM_SIZE) -> dict[str, Any]:
     key = jax.random.key(0)
     commander_state = attack_state(players, len(sim_map.stages))
     commander_params = jax_params(DEFAULT_PARAMS)
-    commander = jax.jit(lambda o, s, k: attack_commander(tables, o, s, commander_params, k))
     goals = no_goals(players, width)._replace(kind=jnp.full(players, FOLLOW_ROUTE, jnp.int32))
     skill = skill_state(players, agents, width)
     skill_params = jax_skill_params(SkillParams())
-    level1 = jax.jit(lambda o, g, s, k: skills(o, g, s, skill_params, k))
     motors = jax.vmap(motor_state)(jnp.asarray(positions[0, :players], jnp.float32))
     intents = idle_intents(players)
     agent_positions = jnp.asarray(positions[0], jnp.float32)
     present = jnp.ones(agents, jnp.bool_)
     walk = jnp.asarray(positions[0, :players], jnp.float32)
     keys = jax.random.split(key, players)
-    level0 = jax.jit(
-        jax.vmap(lambda m, i, w, k: motor_step(m, i, 1.0, 1 / TICK_RATE, agent_positions, present, w, True, k))
-    )
+    tick_dt = 1 / TICK_RATE
     return {
-        "L0": lambda: level0(motors, intents, walk, keys),
-        "L1": lambda: level1(obs, goals, skill, key),
-        "L2": lambda: commander(obs, commander_state, key),
+        "L0": lambda: _jit_level0(motor_step, motors, intents, walk, keys, agent_positions, present, tick_dt),
+        "L1": lambda: _jit_level1(skills, obs, goals, skill, skill_params, key),
+        "L2": lambda: _jit_commander(attack_commander, tables, obs, commander_state, commander_params, key),
     }
 
 

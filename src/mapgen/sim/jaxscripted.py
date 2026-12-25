@@ -485,6 +485,36 @@ def round_keys(seeds: Sequence[int]) -> jax.Array:
     return jax.vmap(lambda lo, hi: jax.random.fold_in(jax.random.key(lo), hi))(low, high)
 
 
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_batched_call(
+    fn: Callable[[TeamObservations, Any, Any, jax.Array], tuple[Any, Any]],
+    obs: TeamObservations,
+    state: Any,
+    params: Any,
+    keys: jax.Array,
+) -> tuple[Any, Any]:
+    return jax.vmap(fn, in_axes=(0, 0, None, 0))(obs, state, params, keys)
+
+
+class _BoundCall:
+    """Binds a static policy function to the module-level batched `jax.jit` helper."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
 class JaxTeamPolicy:
     """A JAX policy as a `TeamPolicy`, over NumPy observations: one jitted call per decision step over every round.
 
@@ -508,7 +538,7 @@ class JaxTeamPolicy:
         self.state: Any = None
         self.intents: IntentArrays | None = None
         self._intent_form = intents
-        self._call = jax.jit(jax.vmap(fn, in_axes=(0, 0, None, 0)))
+        self._call = _BoundCall(_jit_batched_call, fn)
         self.restart(seeds)
 
     def restart(self, seeds: Sequence[int]) -> None:

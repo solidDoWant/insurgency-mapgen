@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
@@ -324,6 +325,18 @@ def ppo_minibatch_update[T](
     return new_params, new_opt_state, metrics
 
 
+def _invoke_update(update_fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return update_fn(*args, **kwargs)
+
+
+_JIT_UPDATES: dict[tuple[int, ...], Any] = {
+    (): jax.jit(_invoke_update, static_argnums=(0,)),
+    (0,): jax.jit(_invoke_update, static_argnums=(0,), donate_argnums=(1,)),
+    (1,): jax.jit(_invoke_update, static_argnums=(0,), donate_argnums=(2,)),
+    (0, 1): jax.jit(_invoke_update, static_argnums=(0,), donate_argnums=(1, 2)),
+}
+
+
 def make_donated_update[**P, R](
     update_fn: Callable[P, R],
     *,
@@ -331,4 +344,9 @@ def make_donated_update[**P, R](
     static_argnums: tuple[int, ...] = (),
 ) -> Callable[P, R]:
     """Wrap a pure update function in `jax.jit` with donated parameter/optimizer buffers."""
-    return jax.jit(update_fn, donate_argnums=donate_argnums, static_argnums=static_argnums)
+    if static_argnums:
+        raise ValueError(f"static_argnums must be empty for hoisted donated updates, got {static_argnums}")
+    compiled = _JIT_UPDATES.get(donate_argnums)
+    if compiled is None:
+        raise ValueError(f"Unsupported donate_argnums for hoisted update wrapper: {donate_argnums}")
+    return functools.partial(compiled, update_fn)

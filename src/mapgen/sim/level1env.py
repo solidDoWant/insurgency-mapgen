@@ -1754,6 +1754,30 @@ def _peek_or(state: Mapping[str, Any], name: str, default: Any = None) -> Any:
     return peek(state, name) if name in state else default
 
 
+class _BoundJit:
+    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_mate_sight(batch: JaxBatch, state: Any, tick: Any) -> Any:
+    return jax.vmap(batch.teammate_sight, in_axes=(0, None))(state, tick)
+
+
 @on_sim_device
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
@@ -2113,7 +2137,7 @@ class Level1Env:
         self.clock = drawn_clocks(self.seed, first_round, config.rounds, config.episode_seconds)
         self._ticks = max(1, round(DECISION_STEP / TICK))
         # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
-        self.mate_sight = jax.jit(jax.vmap(self.batch.teammate_sight, in_axes=(0, None)))
+        self.mate_sight = _BoundJit(_jit_mate_sight, self.batch)
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         # Each team that a level-1 policy commands: its own level-0 state, and the orders it plays (the last the host
         # set, none before the first).

@@ -4845,6 +4845,53 @@ def reset_setups(key: jax.Array, config: Level0Config) -> Setups:
     return _compiled_reset(config)(key, map_tables(config), knob_range_array(config), weapon_tables(config))[2]
 
 
+class _ConfigArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` functions."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: Level0Config) -> None:
+        self.config = config
+        self.key = draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ConfigArg) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static config wrapper to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_draw(
+    cfg: _ConfigArg,
+    k: jax.Array,
+    tables: MapTables,
+    ranges: jax.Array,
+    weapon: dict[str, Any] | None = None,
+) -> tuple[Level0State, Observation, Setups]:
+    state, obs, setups = reset_counted(k, cfg.config, tables=tables, knob_ranges=ranges, weapon=weapon)
+    return without_tables(state), obs, setups
+
+
 def _compiled_reset(
     config: Level0Config,
 ) -> Callable[..., tuple[Level0State, Observation, Setups]]:
@@ -4858,14 +4905,7 @@ def _compiled_reset(
     kept = _RESETS.get(cache_key)
     if kept is not None:
         return kept
-
-    def draw(
-        k: jax.Array, tables: MapTables, ranges: jax.Array, weapon: dict[str, Any] | None = None
-    ) -> tuple[Level0State, Observation, Setups]:
-        state, obs, setups = reset_counted(k, config, tables=tables, knob_ranges=ranges, weapon=weapon)
-        return without_tables(state), obs, setups
-
-    fn = jax.jit(draw)
+    fn = _BoundReset(_jit_draw, _ConfigArg(config))
     _RESETS[cache_key] = fn
     return fn
 

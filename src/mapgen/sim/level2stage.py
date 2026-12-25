@@ -696,6 +696,142 @@ class LoadedMaps:
         return self._loaded[key]
 
 
+class _EpochsSpec:
+    """Immutable static specification for the module-level level-2 PPO epochs `jax.jit` function."""
+
+    __slots__ = (
+        "clip_epsilon",
+        "entropy_coef",
+        "key",
+        "kit_net",
+        "net",
+        "optimizer",
+        "ppo_epochs",
+        "target_kl",
+        "value_clip",
+        "value_coef",
+    )
+
+    def __init__(  # noqa: PLR0917 - explicit positional fields
+        self,
+        net: Net,
+        kit_net: level2kits.KitNet,
+        optimizer: optax.GradientTransformation,
+        clip_epsilon: float,
+        value_coef: float,
+        entropy_coef: float,
+        value_clip: float | None,
+        target_kl: float | None,
+        ppo_epochs: int,
+    ) -> None:
+        self.net = net
+        self.kit_net = kit_net
+        self.optimizer = optimizer
+        self.clip_epsilon = clip_epsilon
+        self.value_coef = value_coef
+        self.entropy_coef = entropy_coef
+        self.value_clip = value_clip
+        self.target_kl = target_kl
+        self.ppo_epochs = ppo_epochs
+        self.key = (
+            net,
+            kit_net,
+            optimizer,
+            clip_epsilon,
+            value_coef,
+            entropy_coef,
+            value_clip,
+            target_kl,
+            ppo_epochs,
+        )
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _EpochsSpec) and self.key == other.key
+
+
+class _BoundJit:
+    """Binds a static spec to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+def _level2_update(
+    spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop_items: Any = None
+) -> tuple[Any, Any, Any]:
+    kits = batch.get("kits")
+
+    def objective(p: Any) -> Any:
+        loss, stats = ppo_loss(
+            spec.net,
+            p,
+            {k: v for k, v in batch.items() if k != "kits"},
+            clip=spec.clip_epsilon,
+            value_coef=spec.value_coef,
+            entropy_coef=spec.entropy_coef,
+            value_clip=spec.value_clip,
+        )
+        if kits is None:
+            return loss, stats
+        more, kit_stats = level2kits.loss(
+            spec.kit_net,
+            level2kits.weights(p),
+            shop_items,
+            kits,
+            clip=spec.clip_epsilon,
+            value_coef=spec.value_coef,
+            entropy_coef=spec.entropy_coef,
+        )
+        return loss + more, {**stats, **kit_stats}
+
+    (_, stats), grads = jax.value_and_grad(objective, has_aux=True)(params)
+    updates, new_state = spec.optimizer.update(grads, opt_state)
+    new_params = optax.apply_updates(params, updates)
+    # The KL of the parameters this epoch starts from: past the target, the epoch is skipped.
+    kl = jnp.maximum(stats["approx_kl"], stats.get("kit_approx_kl", -jnp.inf))
+    stopped = jnp.asarray(False) if spec.target_kl is None else kl > spec.target_kl
+    new_params = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_params, params)
+    new_state = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_state, opt_state)
+    stats = {**stats, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
+    return new_params, new_state, stats
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_epochs(spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop_items: Any = None) -> tuple[Any, ...]:
+    """The update's epochs, until one is skipped (`_level2_update`): the parameters, the optimizer's state, the last
+    epoch's numbers and how many updated."""
+    shapes = jax.eval_shape(_level2_update, spec, params, opt_state, batch, shop_items)[2]
+    none = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), shapes)
+
+    def more(c: tuple[Any, ...]) -> Any:
+        return (c[0] < spec.ppo_epochs) & c[1]
+
+    def epoch(c: tuple[Any, ...]) -> tuple[Any, ...]:
+        i, _, epochs, p, opt_s, _ = c
+        p, opt_s, stats = _level2_update(spec, p, opt_s, batch, shop_items)
+        went = stats["updated"] > 0
+        return i + 1, went, epochs + went, p, opt_s, stats
+
+    start = (jnp.int32(0), jnp.bool_(True), jnp.int32(0), params, opt_state, none)
+    _, _, epochs, params, opt_state, stats = jax.lax.while_loop(more, epoch, start)
+    return params, opt_state, stats, epochs
+
+
 class Level2Environment:
     """A `StageEnvironment` for one level-2 stage. The stages of a run share `loaded`."""
 
@@ -750,7 +886,18 @@ class Level2Environment:
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
         )
-        self._epochs = jax.jit(self._epochs_fn)
+        self._epochs_spec = _EpochsSpec(
+            self.net,
+            self.kit_net,
+            self.optimizer,
+            config.clip_epsilon,
+            config.value_coef,
+            config.entropy_coef,
+            config.value_clip,
+            config.target_kl,
+            config.ppo_epochs,
+        )
+        self._epochs = _BoundJit(_jit_epochs, self._epochs_spec)
         self._exam_p99 = 0.0
         self._pool: Any = None
         self._settled = False  # whether `_let_go` has run
@@ -826,62 +973,14 @@ class Level2Environment:
             out.write(json.dumps(row, sort_keys=True) + "\n")
 
     def _update_fn(self, params: Any, opt_state: Any, batch: Any) -> tuple[Any, Any, Any]:
-        c = self.config
-
-        kits = batch.get("kits")
-
-        def objective(p: Any) -> Any:
-            loss, stats = ppo_loss(
-                self.net,
-                p,
-                {k: v for k, v in batch.items() if k != "kits"},
-                clip=c.clip_epsilon,
-                value_coef=c.value_coef,
-                entropy_coef=c.entropy_coef,
-                value_clip=c.value_clip,
-            )
-            if kits is None:
-                return loss, stats
-            more, kit_stats = level2kits.loss(
-                self.kit_net,
-                level2kits.weights(p),
-                self._shop.items,
-                kits,
-                clip=c.clip_epsilon,
-                value_coef=c.value_coef,
-                entropy_coef=c.entropy_coef,
-            )
-            return loss + more, {**stats, **kit_stats}
-
-        (_, stats), grads = jax.value_and_grad(objective, has_aux=True)(params)
-        updates, new_state = self.optimizer.update(grads, opt_state)
-        new_params = optax.apply_updates(params, updates)
-        # The KL of the parameters this epoch starts from: past the target, the epoch is skipped.
-        kl = jnp.maximum(stats["approx_kl"], stats.get("kit_approx_kl", -jnp.inf))
-        stopped = jnp.asarray(False) if c.target_kl is None else kl > c.target_kl
-        new_params = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_params, params)
-        new_state = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_state, opt_state)
-        stats = {**stats, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
-        return new_params, new_state, stats
+        shop_items = self._shop.items if "kits" in batch else None
+        return _level2_update(self._epochs_spec, params, opt_state, batch, shop_items)
 
     def _epochs_fn(self, params: Any, opt_state: Any, batch: Any) -> tuple[Any, ...]:
         """The update's epochs, until one is skipped (`_update_fn`): the parameters, the optimizer's state, the last
         epoch's numbers and how many updated."""
-        shapes = jax.eval_shape(self._update_fn, params, opt_state, batch)[2]
-        none = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), shapes)
-
-        def more(c: tuple[Any, ...]) -> Any:
-            return (c[0] < self.config.ppo_epochs) & c[1]
-
-        def epoch(c: tuple[Any, ...]) -> tuple[Any, ...]:
-            i, _, epochs, params, opt_state, _ = c
-            params, opt_state, stats = self._update_fn(params, opt_state, batch)
-            went = stats["updated"] > 0
-            return i + 1, went, epochs + went, params, opt_state, stats
-
-        start = (jnp.int32(0), jnp.bool_(True), jnp.int32(0), params, opt_state, none)
-        _, _, epochs, params, opt_state, stats = jax.lax.while_loop(more, epoch, start)
-        return params, opt_state, stats, epochs
+        shop_items = self._shop.items if "kits" in batch else None
+        return _jit_epochs(self._epochs_spec, params, opt_state, batch, shop_items)
 
     def _draw(self, step: int, i: int, salt: int) -> float:
         return float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, salt])).random())
@@ -1044,7 +1143,8 @@ class Level2Environment:
         batch["advantage"] = _normalized(batch["advantage"], batch["alive"])
         if kits:
             batch["kits"] = level2kits.training_batch(kits)
-        params, opt_state, stats, epochs = self._epochs(state.params, state.opt_state, batch)
+        shop_items = self._shop.items if "kits" in batch else None
+        params, opt_state, stats, epochs = self._epochs(state.params, state.opt_state, batch, shop_items)
         # The decisions of each episode and those without a row, still on the device: the log reads them.
         counts = [(f["asked"], f["dropped"]) for f in kits]
         self._training_log(step, spirit, returns, batch, stats, epochs, counts, first=state.step == 0)

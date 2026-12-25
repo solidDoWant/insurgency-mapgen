@@ -18,6 +18,7 @@ each from its own seed, and gives three measurements of the skill:
 
 from __future__ import annotations
 
+import functools
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -204,6 +205,88 @@ def _correlation(advantages: Any, toward: Any, counted: Any) -> tuple[float, int
     return float(np.corrcoef(joined)[0, 1]), joined.shape[1]
 
 
+class _ProbeSpec:
+    """Static context for the module-level learnability probe `jax.jit` functions."""
+
+    __slots__ = ("c", "env", "exam", "iterations", "sees", "skill", "tables", "trainer")
+
+    def __init__(  # noqa: PLR0917 - explicit positional fields for readability
+        self,
+        skill: Skill,
+        trainer: Trainer,
+        env: Level0Config,
+        exam: Level0Config,
+        tables: Any,
+        iterations: int,
+        c: TrainConfig,
+        sees: list[Any],
+    ) -> None:
+        self.skill = skill
+        self.trainer = trainer
+        self.env = env
+        self.exam = exam
+        self.tables = tables
+        self.iterations = iterations
+        self.c = c
+        self.sees = sees
+
+
+def _probe_episodes(spec: _ProbeSpec, key: Any, played: Level0Config) -> tuple[Any, Any]:
+    state, obs = level0skills.draw(spec.skill, key, played, spec.tables)
+    return level0env.with_tables(state, spec.tables), obs
+
+
+def _probe_starts(spec: _ProbeSpec, params: Any, key: Any) -> tuple[Any, ...]:
+    spec.sees[0] = True
+    paid, *rest = jax.lax.map(
+        lambda k: _first_batch(spec.skill, spec.trainer, params, _probe_episodes(spec, k, spec.env), k),
+        jax.random.split(key, FIRST_BATCHES),
+    )
+    return paid.sum(), *rest
+
+
+def _probe_train(spec: _ProbeSpec, params: Any, opt_state: Any, key: Any, sight: Any) -> Any:
+    spec.sees[0] = sight
+
+    def step(carry: Any, i: Any) -> tuple[Any, None]:
+        k = jax.random.fold_in(key, i)
+        state, obs = _probe_episodes(spec, k, spec.env)
+        p, os, _ = spec.trainer._ppo(*carry, state, obs, k, iteration=i, steps=spec.env.steps)
+        return (p, os), None
+
+    (trained, _), _ = jax.lax.scan(step, (params, opt_state), jnp.arange(spec.iterations))
+    return trained
+
+
+def _probe_examine(spec: _ProbeSpec, params: Any, sight: Any, key: Any) -> Any:
+    spec.sees[0] = sight
+    state, obs = _probe_episodes(spec, key, spec.exam)
+
+    def step(carry: Any, _: Any) -> tuple[Any, Any]:
+        s, o = carry
+        action = _greedy(*spec.trainer._apply(params, features(o, spec.c.senses))[:2])
+        result = level0env.step(s, to_intent(o, action))
+        return (result.state, result.observation), (result.info, level0skills.view_error(result.state))
+
+    _, (info, off) = jax.lax.scan(step, (state, obs), None, length=spec.exam.steps)
+    return spec.skill.measure(info, off)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_vmap_examine(spec: _ProbeSpec, params: Any, sight: Any, key: Any) -> Any:
+    return jax.vmap(functools.partial(_probe_examine, spec), in_axes=(0, 0, None))(params, sight, key)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_vmap_starts(spec: _ProbeSpec, params: Any, key: Any) -> tuple[Any, ...]:
+    return jax.vmap(functools.partial(_probe_starts, spec))(params, key)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_vmap_train(spec: _ProbeSpec, params: Any, opt_state: Any, key: Any, sight: Any) -> Any:
+    return jax.vmap(functools.partial(_probe_train, spec))(params, opt_state, key, sight)
+
+
 def probe(
     skill: Skill,
     *,
@@ -230,54 +313,18 @@ def probe(
     sees: list[Any] = [True]
     trainer._apply = lambda params, x: apply(params, jnp.where(sees[0], seen(x), 0.0))  # type: ignore[method-assign]
 
-    def episodes(key: Any, played: Level0Config) -> tuple[Any, Any]:
-        state, obs = level0skills.draw(skill, key, played, tables)
-        return level0env.with_tables(state, tables), obs
-
-    def starts(params: Any, key: Any) -> tuple[Any, ...]:
-        sees[0] = True
-        paid, *rest = jax.lax.map(
-            lambda k: _first_batch(skill, trainer, params, episodes(k, env), k), jax.random.split(key, FIRST_BATCHES)
-        )
-        return paid.sum(), *rest
-
-    def train(params: Any, opt_state: Any, key: Any, sight: Any) -> Any:
-        sees[0] = sight
-
-        def step(carry: Any, i: Any) -> tuple[Any, None]:
-            k = jax.random.fold_in(key, i)
-            state, obs = episodes(k, env)
-            params, opt_state, _ = trainer._ppo(*carry, state, obs, k, iteration=i, steps=env.steps)
-            return (params, opt_state), None
-
-        (params, _), _ = jax.lax.scan(step, (params, opt_state), jnp.arange(iterations))
-        return params
-
-    def examine(params: Any, sight: Any, key: Any) -> Any:
-        sees[0] = sight
-        state, obs = episodes(key, exam)
-
-        def step(carry: Any, _: Any) -> tuple[Any, Any]:
-            state, obs = carry
-            action = _greedy(*trainer._apply(params, features(obs, c.senses))[:2])
-            result = level0env.step(state, to_intent(obs, action))
-            return (result.state, result.observation), (result.info, level0skills.view_error(result.state))
-
-        _, (info, off) = jax.lax.scan(step, (state, obs), None, length=exam.steps)
-        return skill.measure(info, off)
-
+    spec = _ProbeSpec(skill, trainer, env, exam, tables, iterations, c, sees)
     nets = [initial_params(trainer.net, c.model_copy(update={"seed": seed})) for seed in range(seeds + blind_seeds)]
     sight = jnp.arange(seeds + blind_seeds) < seeds
     params = jax.tree.map(lambda *leaves: jnp.stack(leaves), *nets)
     opt_state = jax.vmap(trainer.ppo_optimizer.init)(params)
     keys = jax.random.split(jax.random.key(c.seed), seeds + blind_seeds)
-    scored = jax.jit(jax.vmap(examine, in_axes=(0, 0, None)))
     first = jax.tree.map(lambda leaf: leaf[:seeds], params)
-    paid, *followed = jax.jit(jax.vmap(starts))(first, keys[:seeds])
+    paid, *followed = _jit_vmap_starts(spec, first, keys[:seeds])
     correlation, samples = _correlation(*followed)
-    before = np.asarray(scored(params, sight, jax.random.key(c.exam_seed)), np.float64)
-    trained = jax.jit(jax.vmap(train))(params, opt_state, keys, sight)
-    after = np.asarray(scored(trained, sight, jax.random.key(c.exam_seed)), np.float64)
+    before = np.asarray(_jit_vmap_examine(spec, params, sight, jax.random.key(c.exam_seed)), np.float64)
+    trained = _jit_vmap_train(spec, params, opt_state, keys, sight)
+    after = np.asarray(_jit_vmap_examine(spec, trained, sight, jax.random.key(c.exam_seed)), np.float64)
     return Probe(skill.name, np.asarray(paid), correlation, samples, before[:seeds], after[:seeds], after[seeds:])
 
 

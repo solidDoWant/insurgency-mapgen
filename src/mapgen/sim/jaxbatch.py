@@ -299,6 +299,77 @@ _step_room: list[int] = [STEP_ROOM]
 _steps: collections.OrderedDict[Hashable, _SharedStep] = collections.OrderedDict()
 
 
+_shared_step_calling = threading.local()
+
+
+def _step_builds() -> dict[Hashable, Callable[[], Callable[..., Any]]]:
+    builds: dict[Hashable, Callable[[], Callable[..., Any]]] | None = getattr(_shared_step_calling, "builds", None)
+    if builds is None:
+        builds = {}
+        _shared_step_calling.builds = builds
+    return builds
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_shared_step(key: Hashable, *args: Any) -> Any:
+    with _cache_lock:
+        _traces["step"] += 1
+    return _step_builds()[key]()(*args)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_call(fn: Callable[..., Any], *args: Any) -> Any:
+    return fn(*args)
+
+
+@jax.jit
+def _jit_floor_lines(grid: tuple[Any, ...], table: Any, eyes: Any, ends: Any, taken: Any = None) -> Any:
+    return floorsight.lines(grid, table, eyes, ends, taken)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_loop(
+    loop_fn: Callable[..., Any],
+    inputs: list[dict[str, Any]],
+    keys: Any,
+    carry: tuple[Any, State, list[State]],
+    rows: Any = None,
+) -> Any:
+    return loop_fn(inputs, keys, carry, rows)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 1, 2))
+def _jit_vmap_loop(  # noqa: PLR0917 - positional, so `jax.jit` can mark static arguments
+    loop_fn: Callable[..., Any],
+    tree: Any,
+    varying: tuple[bool, ...],
+    inputs: Any,
+    keys: Any,
+    carry: Any,
+) -> Any:
+    axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
+    return jax.vmap(loop_fn, in_axes=tuple(axes))(inputs, keys, carry)
+
+
+class _BoundStatic:
+    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
 class _SharedStep:
     """A jitted function that the batches of one key share. A call brings `build`, which gives the function over the
     calling batch's objects.
@@ -307,22 +378,20 @@ class _SharedStep:
     built and where a training stage ends). The batch of the first call may have changed by then: a finished level 2
     play has no commanders any more. So every trace reads the batch that calls, and no batch is held between calls."""
 
-    def __init__(self) -> None:
-        calling = threading.local()
-
-        def traced(*args: Any) -> Any:
-            with _cache_lock:
-                _traces["step"] += 1
-            return calling.build()(*args)
-
-        self._calling, self._jitted = calling, jax.jit(traced)
+    def __init__(self, key: Hashable) -> None:
+        self._key = key
 
     def __call__(self, build: Callable[[], Callable[..., Any]], *args: Any) -> Any:
-        self._calling.build = build
+        builds = _step_builds()
+        prev = builds.get(self._key)
+        builds[self._key] = build
         try:
-            return self._jitted(*args)
+            return _jit_shared_step(self._key, *args)
         finally:
-            del self._calling.build
+            if prev is None:
+                builds.pop(self._key, None)
+            else:
+                builds[self._key] = prev
 
 
 def loop_traces() -> int:
@@ -411,7 +480,7 @@ def _shared_step(key: Hashable) -> _SharedStep:
     with _cache_lock:
         step = _steps.get(key)
         if step is None:
-            step = _steps[key] = _SharedStep()
+            step = _steps[key] = _SharedStep(key)
         _steps.move_to_end(key)
         _drop_old_steps()
         return step
@@ -1402,7 +1471,7 @@ class JaxBatch:
         """`build()`, a function of the whole batch, jitted and kept as `_tick_fn` says."""
         statics = self._loop_key(None, False, ())
         if statics is None:
-            return jax.jit(build())
+            return _BoundStatic(_jit_call, build())
         owners = self._owners()
 
         def bound(inputs: list[dict[str, Any]], *args: Any) -> Any:
@@ -2204,11 +2273,7 @@ class JaxBatch:
         if not len(rounds):
             return clear
         if self._floor_lines is None:
-
-            def lines(eyes: Any, ends: Any, taken: Any = None) -> Any:
-                return floorsight.lines(grid, self._breaking, eyes, ends, taken)
-
-            self._floor_lines = jax.jit(lines)
+            self._floor_lines = functools.partial(_jit_floor_lines, grid, self._breaking)
         eyes, ends = self.eyes()[rounds, agents], ends[rounds, things]
         taken = peek(self.state, "breaking_taken") if "breaking_taken" in self.state else None
         parts = [eyes, ends] if taken is None else [eyes, ends, np.asarray(taken)[rounds]]
@@ -2855,7 +2920,7 @@ class JaxBatch:
                 zero = jnp.asarray(0, jnp.int32)
                 return jax.lax.while_loop(going, body, (*carry, buf, zero, zero))
 
-        return jax.jit(loop)
+        return _BoundStatic(_jit_loop, loop)
 
     def place(self, mask: np.ndarray[Any, Any], area_ids: np.ndarray[Any, Any]) -> None:
         """Stand the agents of `mask` (R x A) still, alive, in the nav areas `area_ids` (R x A)."""
@@ -3537,9 +3602,8 @@ def _together(batches: Sequence[JaxBatch]) -> tuple[Hashable, tuple[Any, ...], A
         jnp.stack([leaf, *(o[i] for o in others)]) if varies else leaf
         for i, (leaf, varies) in enumerate(zip(leaves, varying, strict=True))
     ]
-    axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
     cache_key = ("together", len(batches), varying, first._loop_key(None, chunked, args[0]))
-    mapped = jax.jit(jax.vmap(first._compile_loop(_core_probe, chunked), in_axes=tuple(axes)))
+    mapped = _BoundStatic(_jit_vmap_loop, first._compile_loop(_core_probe, chunked), tree, varying)
     inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
     return cache_key, (inputs, keys, carry), mapped
 
