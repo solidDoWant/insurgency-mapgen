@@ -143,6 +143,7 @@ RULE_SOURCES: Final = {
         "weapon_slots",
         "weapon_stats",
         "weapon_timings",
+        "wallslide",
         "weightmotion",
         "aimed_zoom.json",
         "class_limits.json",
