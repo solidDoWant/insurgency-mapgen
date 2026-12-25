@@ -12,11 +12,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1items
+from mapgen.sim import level1items, level1pickup
 from mapgen.sim.curriculum import LEVEL1, LEVEL1_RESPAWNS
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.level0order import PICKUP_NONE, PICKUP_NOT_FOUND
-from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1exam import scripted_benchmark
 from mapgen.sim.level1learned import action_with_heads
 from mapgen.sim.level1pickup import NO_DROPS, repeated_pickups
@@ -196,6 +196,14 @@ def test_a_level_2_stage_plays_drops_only_with_the_contract() -> None:
     assert _drops_of(Level2Env(_level2_sim(), config, 1))
 
 
+def _by_steps(env: Level1Env, policies: tuple[Any, Any], *, blasts: int = LEARNER_TEAM) -> None:
+    """The play of the report a decision at a time: `_DeathAndSearch` acts on the host, which the exam's play in one
+    call on the device cannot hold. `blasts` follows a log, which nothing reads here."""
+    own, enemy = policies
+    while not env.done:
+        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+
+
 class _DeathAndSearch:
     """A level-1 policy that makes two learners fall in the first tick, then orders the pickup of the second item
     in bot 0's memory and, as level 0 would, reports `not found` for each order a decision later. The first slot's
@@ -224,7 +232,11 @@ class _DeathAndSearch:
 
 
 @pytest.mark.usefixtures("pickups_played")
-def test_a_repeated_pickup_reaches_the_exam_report_through_the_smoke_and_flash_sight_feed() -> None:
+def test_a_repeated_pickup_reaches_the_exam_report_through_the_smoke_and_flash_sight_feed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(level1pickup, "in_one_program", lambda policy: (policy, None, scripted_benchmark))
+    monkeypatch.setattr(level1pickup, "film", _by_steps)
     config = replace(
         CONTRACT, stage=LEVEL1_RESPAWNS.stage, learners=3, opponents_count=1, heads=True, rounds=2, episode_seconds=6.0
     )
