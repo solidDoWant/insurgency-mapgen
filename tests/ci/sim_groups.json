@@ -652,7 +652,7 @@
   "tests/sim/test_stock_fire.py": 24,
   "tests/sim/test_stock_rocket.py": 55,
   "tests/sim/test_stuckguard.py": 44,
-  "tests/sim/test_supply.py": 93,
+  "tests/sim/test_supply.py": 94,
   "tests/sim/test_suppression.py": 66,
   "tests/sim/test_sweep_choice.py": 37,
   "tests/sim/test_sweep_stats.py": 36,
