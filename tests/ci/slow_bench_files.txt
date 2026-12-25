@@ -36,7 +36,6 @@ tests/sim/test_aimed_zoom.py  # 92.1s
 tests/sim/test_aimexam.py  # 443.9s
 tests/sim/test_alive_counts.py  # 43.2s
 tests/sim/test_aot.py  # 1.24s measured under MAPGEN_TEST_EAGER=0
-tests/sim/test_area_grid.py  # 13.7s
 tests/sim/test_areafeatures.py  # 4.6s
 tests/sim/test_armour.py  # 39.5s
 tests/sim/test_armoured_rounds.py  # 16.7s
@@ -49,7 +48,6 @@ tests/sim/test_bench.py  # 229.5s
 tests/sim/test_bench_explosives.py  # 30.6s
 tests/sim/test_bipod.py  # 429.9s
 tests/sim/test_blast_cover.py  # 26.9s
-tests/sim/test_blast_hit_record.py  # 4.9s
 tests/sim/test_blast_suppression.py  # 31.8s
 tests/sim/test_bolt_pump.py  # 6.8s
 tests/sim/test_borderledges.py  # 13.0s
@@ -66,22 +64,18 @@ tests/sim/test_calibrate_emd.py  # 1.78s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_calibrate_fit.py  # 848.9s
 tests/sim/test_calibrate_grouped.py  # 728.9s
 tests/sim/test_calibrate_loss_terms.py  # 12.4s
-tests/sim/test_calibrate_memory.py  # 1.56s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_calibrate_pipeline.py  # 391.7s
 tests/sim/test_calibrate_progress.py  # 66.7s
-tests/sim/test_calibrate_stages.py  # 38.8s
 tests/sim/test_calibration_inputs.py  # 0.78s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_chambered_round.py  # 79.4s
 tests/sim/test_charge.py  # 29.6s
 tests/sim/test_charge_measured.py  # 8.8s
 tests/sim/test_checkpoint.py  # 83.4s
 tests/sim/test_checkpoint_lives.py  # 43.9s
-tests/sim/test_chosen_guns_seen.py  # 17.9s
 tests/sim/test_class_limits.py  # 0.93s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_climbs.py  # 0.98s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_compare.py  # 56.4s
 tests/sim/test_concealment.py  # 5.4s
-tests/sim/test_config_exam_traces.py  # 965.9s
 tests/sim/test_config_traces.py  # 284.6s
 tests/sim/test_config_traces_level1.py  # 900.0s
 tests/sim/test_config_traces_level2.py  # 360.3s
@@ -92,7 +86,6 @@ tests/sim/test_crouch.py  # 76.9s
 tests/sim/test_crouch_areas.py  # 1.04s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_curriculum_command.py  # 205.0s
 tests/sim/test_curriculum_full_runs.py  # 1599.4s
-tests/sim/test_curriculum_launcher_mix.py  # 22.0s
 tests/sim/test_curriculum_run.py  # 1.10s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_curriculum_trainer.py  # 113.3s
 tests/sim/test_damage_rules.py  # 0.88s measured under MAPGEN_TEST_EAGER=0
@@ -104,17 +97,11 @@ tests/sim/test_declared_metrics_movement.py  # 132.5s
 tests/sim/test_declared_metrics_positional.py  # 240.5s
 tests/sim/test_declared_metrics_shooting.py  # 320.0s
 tests/sim/test_declared_metrics_walking.py  # 148.7s
-tests/sim/test_degenerate_aim.py  # 586.3s
-tests/sim/test_degenerate_grenade.py  # 0.58s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_degenerate_movement.py  # 163.4s
 tests/sim/test_degenerate_paired_episodes.py  # 36.8s
-tests/sim/test_degenerate_positional.py  # 118.4s
-tests/sim/test_degenerate_positional_guns.py  # 332.5s
 tests/sim/test_directhit.py  # 29.1s
 tests/sim/test_door_walk.py  # 240.1s
-tests/sim/test_draw_shares.py  # 7.1s
 tests/sim/test_drawtime.py  # 46.8s
-tests/sim/test_drop_link_floor.py  # 0.77s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_drop_slots.py  # 7.2s
 tests/sim/test_dropfall.py  # 69.0s
 tests/sim/test_drops.py  # 18.7s
@@ -130,11 +117,8 @@ tests/sim/test_engine_gun_checks.py  # 8.1s
 tests/sim/test_engine_rule_checks.py  # 6.8s
 tests/sim/test_engine_static_reads.py  # 4.2s
 tests/sim/test_engine_value_checks.py  # 51.6s
-tests/sim/test_env_state_memory.py  # 3.7s
 tests/sim/test_episode_outcomes.py  # 9.4s
-tests/sim/test_equal_teams.py  # 138.5s
 tests/sim/test_evolve.py  # 82.3s
-tests/sim/test_exam_compiled_reset.py  # 17.5s
 tests/sim/test_exam_replays.py  # 4.2s
 tests/sim/test_exam_rule_references.py  # 0.51s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_exam_weapon_programs.py  # 397.2s
@@ -142,9 +126,7 @@ tests/sim/test_examcache.py  # 176.3s
 tests/sim/test_exploit.py  # 35.7s
 tests/sim/test_explosive_use.py  # 61.1s
 tests/sim/test_export_check.py  # 12.7s
-tests/sim/test_exposure_eye_line.py  # 22.1s
 tests/sim/test_exposure_sight.py  # 26.3s
-tests/sim/test_extrapolating_lead.py  # 36.4s
 tests/sim/test_fall_health_term.py  # 67.4s
 tests/sim/test_features.py  # 49.2s
 tests/sim/test_field_walls.py  # 15.9s
@@ -158,47 +140,37 @@ tests/sim/test_fire_perception.py  # 19.8s
 tests/sim/test_fire_rate.py  # 36.3s
 tests/sim/test_fire_rows.py  # 126.5s
 tests/sim/test_fire_sight.py  # 101.2s
-tests/sim/test_first_exam_marks.py  # 53.0s
 tests/sim/test_fit_noise.py  # 116.9s
 tests/sim/test_flash_blind.py  # 32.0s
-tests/sim/test_flash_effects.py  # 19.9s
 tests/sim/test_floor_sight.py  # 165.2s
 tests/sim/test_fog.py  # 8.8s
 tests/sim/test_fog_sight.py  # 4.3s
 tests/sim/test_foliage.py  # 7.3s
 tests/sim/test_footsteps.py  # 41.6s
 tests/sim/test_friendly_damage.py  # 127.8s
-tests/sim/test_game_variables.py  # 300.0s
-tests/sim/test_glass_sight.py  # 5.3s
 tests/sim/test_grenade_bounce.py  # 0.79s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_grenade_fuse_timing.py  # 14.9s
 tests/sim/test_grenadeconflicts.py  # 52.0s
 tests/sim/test_grenadeexam.py  # 17.2s
 tests/sim/test_grenadetable.py  # 0.93s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_grouped_nav_reads.py  # 506.1s
-tests/sim/test_gun_after_ladder.py  # 4.1s
-tests/sim/test_gun_in_hand.py  # 61.4s
 tests/sim/test_gun_list.py  # 16.8s
 tests/sim/test_gun_sounds.py  # 47.3s
 tests/sim/test_gun_states.py  # 11.5s
-tests/sim/test_gun_waits_after_throw.py  # 37.7s
 tests/sim/test_gunaim.py  # 3.4s
 tests/sim/test_habits.py  # 45.6s
 tests/sim/test_heard_once.py  # 61.7s
 tests/sim/test_held_looks.py  # 112.8s
 tests/sim/test_holster.py  # 0.60s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_hull_clip.py  # 23.6s
-tests/sim/test_hull_fall_corpus.py  # 300.0s
 tests/sim/test_hull_mover_cost.py  # 3.6s
 tests/sim/test_hull_packed_field.py  # 12.1s
 tests/sim/test_hull_players.py  # 65.2s
-tests/sim/test_hull_stage_walks.py  # 300.0s
 tests/sim/test_hullfall.py  # 128.7s
 tests/sim/test_hullfield.py  # 22.7s
 tests/sim/test_hullfield_device.py  # 0.61s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_hullfield_layers.py  # 0.53s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_hullroutes.py  # 128.7s
-tests/sim/test_hullroutes_transfers.py  # 13.9s
 tests/sim/test_human_aim_hold.py  # 18.7s
 tests/sim/test_human_limits_run.py  # 12.2s
 tests/sim/test_hurt.py  # 0.97s recorded, 28.3s actual under MAPGEN_TEST_EAGER=0
@@ -208,7 +180,6 @@ tests/sim/test_inferlinks.py  # 7.6s
 tests/sim/test_jax_ammo_estimate.py  # 31.7s
 tests/sim/test_jax_buckets.py  # 93.2s
 tests/sim/test_jax_cache.py  # 30.9s
-tests/sim/test_jax_event_history.py  # 3.2s
 tests/sim/test_jax_guns.py  # 14.35s measured in sim-jit-smoke
 tests/sim/test_jax_health_reading.py  # 21.0s
 tests/sim/test_jax_layered.py  # 57.9s
@@ -219,14 +190,11 @@ tests/sim/test_jax_scripted.py  # 54.3s
 tests/sim/test_jax_spread.py  # 18.9s
 tests/sim/test_jax_stock.py  # 1613.0s
 tests/sim/test_jaxbatch.py  # 18.2s
-tests/sim/test_jaxplay.py  # 49.9s
 tests/sim/test_jump_routes.py  # 648.9s
 tests/sim/test_jumping.py  # 11.4s
 tests/sim/test_jumplinks.py  # 34.4s
-tests/sim/test_keepapart.py  # 6.26s
 tests/sim/test_kit_catalogue.py  # 77.0s
 tests/sim/test_kit_catalogue_all.py  # 900.2s
-tests/sim/test_kit_device.py  # 147.6s
 tests/sim/test_kit_draw.py  # 7.9s
 tests/sim/test_kit_head.py  # 5.5s
 tests/sim/test_kit_items.py  # 27.5s
@@ -235,23 +203,15 @@ tests/sim/test_kit_sampler.py  # 127.3s
 tests/sim/test_kit_table.py  # 37.4s
 tests/sim/test_knife_levels.py  # 75.5s
 tests/sim/test_ladder_corner_cut.py  # 99.8s
-tests/sim/test_ladder_exam_share.py  # 20.0s
-tests/sim/test_ladder_fall_count.py  # 45.8s
 tests/sim/test_ladder_fire.py  # 162.3s
 tests/sim/test_ladder_heading.py  # 78.4s
-tests/sim/test_ladder_observation.py  # 75.8s
-tests/sim/test_ladder_platform.py  # 178.5s
 tests/sim/test_ladder_sample_size.py  # 20.7s
-tests/sim/test_ladder_stage_widths.py  # 13.0s
 tests/sim/test_ladder_values.py  # 1.07s measured under MAPGEN_TEST_EAGER=0
-tests/sim/test_ladderallowance.py  # 33.5s
 tests/sim/test_late_entries.py  # 343.5s
 tests/sim/test_launcher_flight.py  # 55.3s
-tests/sim/test_launcher_mix_training.py  # 81.5s
 tests/sim/test_league.py  # 0.53s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_lean.py  # 111.9s
 tests/sim/test_leaning.py  # 55.9s
-tests/sim/test_learnability_key_actions.py  # 130.3s
 tests/sim/test_learnability_ladders.py  # 255.5s
 tests/sim/test_learnability_static_fire.py  # 189.9s
 tests/sim/test_learnability_track.py  # 222.6s
@@ -260,13 +220,10 @@ tests/sim/test_learnability_walk.py  # 264.2s
 tests/sim/test_learned_aim_group.py  # 26.9s
 tests/sim/test_learned_transfers.py  # 809.8s
 tests/sim/test_ledger.py  # 48.82s measured in sim-jit-smoke
-tests/sim/test_level0_branch_outputs.py  # 20.9s
 tests/sim/test_level0_damage_exams.py  # 128.9s
 tests/sim/test_level0_darkness.py  # 17.8s
 tests/sim/test_level0_device_loops.py  # 21.9s
-tests/sim/test_level0_ended_episode.py  # 31.2s
 tests/sim/test_level0_episode_loadout.py  # 96.5s
-tests/sim/test_level0_ground_cost.py  # 63.6s
 tests/sim/test_level0_ground_height.py  # 79.2s
 tests/sim/test_level0_guns.py  # 52.2s
 tests/sim/test_level0_habits.py  # 104.1s
@@ -277,7 +234,6 @@ tests/sim/test_level0_launcher.py  # 102.2s
 tests/sim/test_level0_launcher_mix.py  # 123.9s
 tests/sim/test_level0_launcher_mix_draw.py  # 161.8s
 tests/sim/test_level0_launcher_switch.py  # 36.2s
-tests/sim/test_level0_line_of_fire.py  # 33.4s
 tests/sim/test_level0_lookahead.py  # 140.6s
 tests/sim/test_level0_memory.py  # 56.8s
 tests/sim/test_level0_order_next_link.py  # 27.4s
@@ -285,13 +241,9 @@ tests/sim/test_level0_order_time.py  # 73.4s
 tests/sim/test_level0_orders_armour.py  # 23.8s
 tests/sim/test_level0_orders_reward.py  # 40.8s
 tests/sim/test_level0_own_armour.py  # 75.8s
-tests/sim/test_level0_parked_target_cost.py  # 42.4s
-tests/sim/test_level0_picked_kind.py  # 33.4s
 tests/sim/test_level0_rays.py  # 46.7s
 tests/sim/test_level0_recoil.py  # 375.0s
 tests/sim/test_level0_reload_order.py  # 119.7s
-tests/sim/test_level0_rollout_scan.py  # 24.8s
-tests/sim/test_level0_route_walk.py  # 30.0s
 tests/sim/test_level0_sights.py  # 82.6s
 tests/sim/test_level0_stage_guns.py  # 101.7s
 tests/sim/test_level0_stage_rewards.py  # 220.1s
@@ -300,7 +252,6 @@ tests/sim/test_level0_step_loops.py  # 59.0s
 tests/sim/test_level0_switch_order.py  # 254.8s
 tests/sim/test_level0_target_health.py  # 75.3s
 tests/sim/test_level0_training_transfers.py  # 40.0s
-tests/sim/test_level0_unseen_target.py  # 39.1s
 tests/sim/test_level0_urgency.py  # 165.1s
 tests/sim/test_level0_view_action.py  # 160.2s
 tests/sim/test_level0_walls.py  # 57.1s
@@ -326,11 +277,9 @@ tests/sim/test_level0skills.py  # 60.0s
 tests/sim/test_level1_ally_plan.py  # 75.5s
 tests/sim/test_level1_ally_report.py  # 102.4s
 tests/sim/test_level1_armour.py  # 96.9s
-tests/sim/test_level1_blocking.py  # 40.0s
 tests/sim/test_level1_cache.py  # 38.0s
 tests/sim/test_level1_cache_rounds.py  # 121.3s
 tests/sim/test_level1_cache_stage.py  # 308.4s
-tests/sim/test_level1_cache_training.py  # 655.0s
 tests/sim/test_level1_charge_exam.py  # 522.4s
 tests/sim/test_level1_charge_exam_fails.py  # 908.6s
 tests/sim/test_level1_charges.py  # 695.2s
@@ -342,17 +291,12 @@ tests/sim/test_level1_handover.py  # 1038.6s
 tests/sim/test_level1_heads.py  # 213.1s
 tests/sim/test_level1_heads_training.py  # 240.6s
 tests/sim/test_level1_input_fields.py  # 136.1s
-tests/sim/test_level1_input_ranges.py  # 49.0s
 tests/sim/test_level1_launcher.py  # 147.3s
 tests/sim/test_level1_mates.py  # 23.6s
-tests/sim/test_level1_motor.py  # 27.4s
-tests/sim/test_level1_one_program.py  # 235.0s
 tests/sim/test_level1_own_state.py  # 54.4s
 tests/sim/test_level1_perception_settings.py  # 281.9s
 tests/sim/test_level1_pickup_head.py  # 84.8s
 tests/sim/test_level1_pickup_report.py  # 88.7s
-tests/sim/test_level1_play_pool.py  # 404.0s
-tests/sim/test_level1_programs.py  # 350.0s
 tests/sim/test_level1_stages.py  # 5.9s
 tests/sim/test_level1_supply.py  # 46.8s
 tests/sim/test_level1_time_price.py  # 197.9s
@@ -362,14 +306,12 @@ tests/sim/test_level1blast.py  # 561.5s
 tests/sim/test_level1concentration.py  # 243.9s
 tests/sim/test_level1contract.py  # 15.6s
 tests/sim/test_level1device.py  # 1.06s measured under MAPGEN_TEST_EAGER=0
-tests/sim/test_level1draws.py  # 19.4s
 tests/sim/test_level1env.py  # 159.6s
 tests/sim/test_level1exam.py  # 601.6s
 tests/sim/test_level1fights.py  # 60.2s
 tests/sim/test_level1games.py  # 322.5s
 tests/sim/test_level1hearing.py  # 25.0s
 tests/sim/test_level1items.py  # 9.2s
-tests/sim/test_level1items_device.py  # 209.4s
 tests/sim/test_level1known.py  # 77.1s
 tests/sim/test_level1league.py  # 85.0s
 tests/sim/test_level1learned.py  # 73.4s
@@ -382,12 +324,10 @@ tests/sim/test_level1observe.py  # 357.1s
 tests/sim/test_level1order.py  # 63.9s
 tests/sim/test_level1own_device.py  # 173.8s
 tests/sim/test_level1pin.py  # 7.2s
-tests/sim/test_level1pinned_pool.py  # 408.0s
 tests/sim/test_level1pinnedlevel0.py  # 921.2s
 tests/sim/test_level1places.py  # 294.3s
 tests/sim/test_level1policy.py  # 294.8s
 tests/sim/test_level1progress.py  # 32.8s
-tests/sim/test_level1reports_device.py  # 70.3s
 tests/sim/test_level1rewards.py  # 79.3s
 tests/sim/test_level1route.py  # 108.8s
 tests/sim/test_level1run.py  # 260.7s
@@ -399,18 +339,13 @@ tests/sim/test_level1trainer.py  # 304.4s
 tests/sim/test_level1utility.py  # 372.0s
 tests/sim/test_level2_cache.py  # 324.6s
 tests/sim/test_level2_cache_inputs.py  # 81.2s
-tests/sim/test_level2_climbs.py  # 98.3s
 tests/sim/test_level2_contract_orders.py  # 151.0s
 tests/sim/test_level2_defenders.py  # 511.1s
 tests/sim/test_level2_drawn_kits.py  # 255.4s
-tests/sim/test_level2_end_to_end.py  # 444.5s
 tests/sim/test_level2_export.py  # 28.1s
 tests/sim/test_level2_frames.py  # 871.4s
 tests/sim/test_level2_kit_choice.py  # 509.1s
-tests/sim/test_level2_kit_stage.py  # 285.9s
 tests/sim/test_level2_network_inputs.py  # 53.3s
-tests/sim/test_level2_round_rules.py  # 117.7s
-tests/sim/test_level2_scripted_round_trip.py  # 18.8s
 tests/sim/test_level2_setup.py  # 141.8s
 tests/sim/test_level2_sides.py  # 97.9s
 tests/sim/test_level2_sightings.py  # 41.7s
@@ -419,14 +354,12 @@ tests/sim/test_level2_sounds.py  # 54.6s
 tests/sim/test_level2_start_times.py  # 93.7s
 tests/sim/test_level2_status.py  # 330.6s
 tests/sim/test_level2_status_inputs.py  # 3.2s
-tests/sim/test_level2_team_sizes.py  # 300.0s
 tests/sim/test_level2_utility.py  # 481.2s
 tests/sim/test_level2commanders.py  # 791.2s
 tests/sim/test_level2deaths.py  # 34.6s
 tests/sim/test_level2env.py  # 586.9s
 tests/sim/test_level2exam.py  # 1407.9s
 tests/sim/test_level2exam_play.py  # 615.4s
-tests/sim/test_level2held.py  # 51.4s
 tests/sim/test_level2lower.py  # 731.0s
 tests/sim/test_level2lowerrun.py  # 393.3s
 tests/sim/test_level2pin.py  # 4.1s
@@ -453,8 +386,6 @@ tests/sim/test_motor_stamina.py  # 32.7s
 tests/sim/test_movement_class.py  # 100.5s
 tests/sim/test_movement_extra_regions.py  # 43.1s
 tests/sim/test_movement_follow_up.py  # 31.7s
-tests/sim/test_movement_order_ends_at_goal.py  # 47.0s
-tests/sim/test_movement_reward_ranking.py  # 101.3s
 tests/sim/test_movement_route_orders.py  # 25.0s
 tests/sim/test_movement_target_obstacle.py  # 86.5s
 tests/sim/test_movementexam.py  # 405.9s
@@ -463,9 +394,7 @@ tests/sim/test_movementexam_orders.py  # 97.7s
 tests/sim/test_movementexam_slide.py  # 45.5s
 tests/sim/test_movementstage.py  # 269.2s
 tests/sim/test_moving_throw.py  # 50.1s
-tests/sim/test_nav_paths.py  # 50.1s
 tests/sim/test_needless_reload.py  # 59.6s
-tests/sim/test_netlatency.py  # 0.56s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_network_shape.py  # 175.0s
 tests/sim/test_new_life.py  # 19.7s
 tests/sim/test_next_hops.py  # 0.53s measured under MAPGEN_TEST_EAGER=0
@@ -480,12 +409,10 @@ tests/sim/test_order_fire_scores.py  # 331.8s
 tests/sim/test_order_gait.py  # 25.1s
 tests/sim/test_order_values.py  # 141.0s
 tests/sim/test_orderbridge.py  # 8.1s
-tests/sim/test_ordered_aim_stage.py  # 529.7s
 tests/sim/test_own_kit_inputs.py  # 110.8s
 tests/sim/test_parity_guard.py  # 476.5s
 tests/sim/test_pellets.py  # 112.6s
 tests/sim/test_perfcompare.py  # 4.7s
-tests/sim/test_pickup_magazines.py  # 3.0s
 tests/sim/test_pickupexam.py  # 201.3s
 tests/sim/test_play.py  # 251.8s
 tests/sim/test_play_loop.py  # 154.9s
@@ -497,7 +424,6 @@ tests/sim/test_position_noise.py  # 35.6s
 tests/sim/test_positional_outcomes.py  # 59.4s
 tests/sim/test_positional_routes.py  # 123.1s
 tests/sim/test_positionalexam.py  # 300.3s
-tests/sim/test_positionalexam_standing.py  # 24.2s
 tests/sim/test_positionalhold.py  # 474.0s
 tests/sim/test_ppo_guards.py  # 397.6s
 tests/sim/test_preflight.py  # 5.5s
@@ -511,16 +437,11 @@ tests/sim/test_ray_sight.py  # 44.6s
 tests/sim/test_ray_words.py  # 15.8s
 tests/sim/test_real_view.py  # 285.5s
 tests/sim/test_recent_fire_summary.py  # 20.1s
-tests/sim/test_recompiles.py  # 21.0s
 tests/sim/test_recorded.py  # 300.0s
 tests/sim/test_reference_inputs.py  # 26.2s
-tests/sim/test_reference_inputs_level1.py  # 19.8s
-tests/sim/test_reference_inputs_level2.py  # 8.4s
 tests/sim/test_region_export.py  # 38.3s
 tests/sim/test_regions.py  # 22.7s
 tests/sim/test_rehearsal.py  # 528.2s
-tests/sim/test_rehearsed_hand_over.py  # 612.9s
-tests/sim/test_reload_order_exam.py  # 36.5s
 tests/sim/test_reload_phases.py  # 25.9s
 tests/sim/test_reload_throw_intents.py  # 4.5s
 tests/sim/test_reload_timing.py  # 97.5s
@@ -532,7 +453,6 @@ tests/sim/test_restricted_area.py  # 4.2s
 tests/sim/test_ring_encoder.py  # 30.0s
 tests/sim/test_round_order.py  # 0.64s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_round_perception.py  # 16.4s
-tests/sim/test_round_streams.py  # 3.6s
 tests/sim/test_roundfield.py  # 14.8s
 tests/sim/test_rounds_after_the_move.py  # 9.2s
 tests/sim/test_rounds_behind.py  # 300.0s
@@ -540,7 +460,6 @@ tests/sim/test_rounds_in_a_step.py  # 105.8s
 tests/sim/test_rounds_in_order.py  # 11.3s
 tests/sim/test_route_drop_fall.py  # 36.2s
 tests/sim/test_routeless_stages.py  # 60.5s
-tests/sim/test_row_slots.py  # 8.0s
 tests/sim/test_sanity.py  # 15.4s
 tests/sim/test_screen.py  # 46.6s
 tests/sim/test_scripted.py  # 109.4s
@@ -551,7 +470,6 @@ tests/sim/test_scripted_shooter_classes.py  # 165.5s
 tests/sim/test_scripted_trigger.py  # 137.6s
 tests/sim/test_scripted_view.py  # 92.4s
 tests/sim/test_second_gun.py  # 14.7s
-tests/sim/test_second_gun_bullets.py  # 7.28s
 tests/sim/test_server_settings.py  # 300.0s
 tests/sim/test_settings_input.py  # 5.2s
 tests/sim/test_settings_ranges.py  # 0.54s measured under MAPGEN_TEST_EAGER=0
@@ -559,9 +477,6 @@ tests/sim/test_shared_steps.py  # 67.9s
 tests/sim/test_shootexam.py  # 114.6s
 tests/sim/test_sight_episodes.py  # 97.8s
 tests/sim/test_sight_field.py  # 10.6s
-tests/sim/test_sight_memory_walls.py  # 59.8s
-tests/sim/test_sights.py  # 4.3s
-tests/sim/test_sights_hook.py  # 98.9s
 tests/sim/test_silhouettes.py  # 15.6s
 tests/sim/test_skill_knobs.py  # 60.0s
 tests/sim/test_skillsources.py  # 4.2s
@@ -569,35 +484,25 @@ tests/sim/test_skillstage.py  # 91.3s
 tests/sim/test_slide.py  # 50.1s
 tests/sim/test_slide_ends.py  # 1.14s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_slot_loop.py  # 27.6s
-tests/sim/test_somerows.py  # 0.50s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_sound_events.py  # 300.0s
-tests/sim/test_spares_observation.py  # 31.3s
 tests/sim/test_spawn_points.py  # 17.1s
 tests/sim/test_spawn_protection.py  # 60.8s
 tests/sim/test_speed_factors.py  # 42.4s
 tests/sim/test_sprinklers.py  # 11.8s
 tests/sim/test_stage_bars_level1.py  # 295.1s
-tests/sim/test_stage_bars_level1_fire.py  # 152.1s
-tests/sim/test_stage_bars_level1_respawns.py  # 165.6s
 tests/sim/test_stage_bars_level2.py  # 333.9s
-tests/sim/test_stage_bars_level2_defend.py  # 430.0s
-tests/sim/test_stage_checkpoint.py  # 44.0s
 tests/sim/test_stage_critic.py  # 104.6s
 tests/sim/test_stage_guards.py  # 195.0s
 tests/sim/test_stage_handover.py  # 31.3s
 tests/sim/test_stage_handover_aim.py  # 18.5s
 tests/sim/test_stage_handover_aim_rest.py  # 627.1s
-tests/sim/test_stage_handover_grenade.py  # 6.2s
 tests/sim/test_stage_handover_movement.py  # 564.3s
 tests/sim/test_stage_handover_positional.py  # 529.4s
 tests/sim/test_stage_handover_sequence.py  # 31.6s
-tests/sim/test_stage_handover_widths.py  # 24.0s
 tests/sim/test_stage_lr_schedule.py  # 65.0s
 tests/sim/test_stage_resume.py  # 104.0s
-tests/sim/test_stage_samples.py  # 39.0s
 tests/sim/test_stage_walks.py  # 4.2s
 tests/sim/test_stance_room.py  # 71.8s
-tests/sim/test_step_room.py  # 43.4s
 tests/sim/test_step_together.py  # 51.8s
 tests/sim/test_stock_attack.py  # 101.7s
 tests/sim/test_stock_decisions.py  # 7.2s
@@ -609,7 +514,6 @@ tests/sim/test_suppression.py  # 19.1s
 tests/sim/test_suspect_runs.py  # 72.8s
 tests/sim/test_sweep.py  # 190.0s
 tests/sim/test_sweep_driver.py  # 450.9s
-tests/sim/test_target_separation_stock_regions.py  # 300.0s
 tests/sim/test_target_styles.py  # 24.6s
 tests/sim/test_team_critic.py  # 67.0s
 tests/sim/test_team_skills.py  # 189.2s
@@ -622,21 +526,17 @@ tests/sim/test_throw_times.py  # 300.0s
 tests/sim/test_throwcache.py  # 300.0s
 tests/sim/test_thrown_items.py  # 12.5s
 tests/sim/test_told_to_stay.py  # 57.9s
-tests/sim/test_trace_only.py  # 0.51s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_trace_parquet.py  # 0.85s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_trace_report.py  # 1.08s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_trace_stream.py  # 0.82s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_trace_v2.py  # 0.95s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_trainer.py  # 441.4s
-tests/sim/test_trainer_falling.py  # 22.2s
 tests/sim/test_trainprofile.py  # 257.0s
-tests/sim/test_trigger_after_reaction.py  # 4.18s
 tests/sim/test_trigger_and_hits.py  # 301.4s
 tests/sim/test_tug_only_weapons.py  # 0.55s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_turning.py  # 8.3s
 tests/sim/test_turns.py  # 16.1s
 tests/sim/test_urgency_exams.py  # 26.6s
-tests/sim/test_urgency_reset_programs.py  # 9.2s
 tests/sim/test_view_along_way.py  # 1.46s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_view_cells.py  # 11.9s
 tests/sim/test_view_change.py  # 6.54s
@@ -653,13 +553,28 @@ tests/sim/test_weapon_exams.py  # 85.8s
 tests/sim/test_weapon_lowered_input.py  # 26.3s
 tests/sim/test_weapon_lowering.py  # 85.3s
 tests/sim/test_weapon_range_and_throw_wait.py  # 82.3s
-tests/sim/test_weapon_reset_programs.py  # 3.8s
 tests/sim/test_weapon_stats.py  # 24.6s
 tests/sim/test_weapon_times_in_play.py  # 54.6s
 tests/sim/test_weaponlights.py  # 22.5s
 tests/sim/test_weightmotion.py  # 5.3s
 tests/sim/test_window_throw.py  # 95.0s
-tests/sim/test_worker_tables.py  # 8.2s
 tests/sim/test_world_sight.py  # 56.3s
 tests/sim/test_xlaflags.py  # 9.4s
 tests/smoke/test_calibrate_smoke.py  # 112.2s
+
+# Consolidated slow_bench micro-test modules
+tests/sim/test_micro_calibration_slow.py
+tests/sim/test_micro_degenerate_slow.py
+tests/sim/test_micro_explosives_slow.py
+tests/sim/test_micro_ladders_slow.py
+tests/sim/test_micro_level0_slow.py
+tests/sim/test_micro_level1_a_slow.py
+tests/sim/test_micro_level1_b_slow.py
+tests/sim/test_micro_level1_c_slow.py
+tests/sim/test_micro_level2_slow.py
+tests/sim/test_micro_maps_slow.py
+tests/sim/test_micro_movement_slow.py
+tests/sim/test_micro_perception_slow.py
+tests/sim/test_micro_stages_a_slow.py
+tests/sim/test_micro_stages_b_slow.py
+tests/sim/test_micro_weapons_slow.py
