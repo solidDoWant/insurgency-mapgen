@@ -262,15 +262,33 @@ def test_glass_that_is_one_loose_face_stops_a_thrown_item_and_no_view(x: float, 
         assert bool(line_clear(grid_of(field), one, other))
 
 
-def test_a_flat_loose_pane_stops_a_thing_that_falls() -> None:
+@pytest.mark.parametrize("up", [False, True])
+def test_a_flat_loose_pane_stops_a_thing_that_falls_and_nothing_under_it(up: bool) -> None:
     ground, height = _mesh(), 71.0
     roof = np.array([[-60, -60, height], [60, -60, height], [60, 60, height], [-60, 60, height]], float)
-    whole = _joined(ground, CollisionMesh(roof, [[0, 1, 2], [0, 2, 3]]))
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    whole = _joined(ground, CollisionMesh(roof, faces if up else faces[:, ::-1]))
     glass = np.arange(len(whole.faces)) >= len(ground.faces)
-    field = _field(CollisionMesh(whole.vertices, whole.faces, glass_faces=glass))
+    mesh = CollisionMesh(whole.vertices, whole.faces, glass_faces=glass)
+    mesh.openings = _openings()
+    field = _field(mesh)
     over, under = jnp.array([1.0, 2.0, 150.0]), jnp.array([30.0, 2.0, 20.0])
     assert not bool(line_clear(solid_grid_of(field), over, under))
+    assert bool(line_clear(solid_grid_of(field), under, jnp.array([-30.0, 2.0, 60.0])))
     assert bool(line_clear(grid_of(field), over, under))
+
+
+def test_a_plank_that_tapers_stops_a_view_where_it_is_thinner_than_a_cell() -> None:
+    """The wall is 9 units thick at one end and 1 at the other, so its thickest place says nothing of the rest."""
+    corners = np.array([(-150.0, -4.5), (150.0, -0.5), (150.0, 0.5), (-150.0, 4.5)])[:, ::-1]
+    points = np.array([(x, y, z) for z in (0.0, 200.0) for x, y in corners])
+    sides = [(0, 3, 2, 1), (4, 5, 6, 7), *((i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4) for i in range(4))]
+    faces = np.array([t for a, b, c, d in sides for t in ((a, b, c), (a, c, d))])
+    tri = points[faces]
+    outward = np.einsum("ij,ij->", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])) > 0
+    plank = CollisionMesh(points, faces if outward else faces[:, ::-1])
+    share = [_open_share(plank, np.arange(-60.0, 100.0, 1.5), 0.0, (by, 0.0)) for by in (-3.0, 0.0, 2.0, 4.0)]
+    assert max(share) == 0.0
 
 
 def test_the_answer_for_a_random_pair_is_that_of_rays_on_the_mesh_and_the_same_both_ways() -> None:
