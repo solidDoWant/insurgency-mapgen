@@ -1,7 +1,8 @@
 """Calibrating the simulator against engine telemetry.
 
 `calibrate` fits a small set of engagement and policy parameters to engine
-rounds with scipy `differential_evolution` (fixed seed) on some of the maps,
+rounds using pure-JAX Sep-CMA-ES / CMA-ES (or legacy scipy
+`differential_evolution`, fixed seed) on some of the maps,
 holds the other maps out, and reports for every map the earth mover's distance
 (EMD: scipy's `wasserstein_distance`, and POT's network simplex for the 2D grids) between the
 engine's and the simulator's distributions, then the rank agreement on the
@@ -41,9 +42,11 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final, cast
+from types import SimpleNamespace
+from typing import Any, Final, Literal, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 import ot
@@ -66,6 +69,18 @@ from mapgen.sim import kits
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
 from mapgen.sim.constants import TICK
+from mapgen.sim.gpu_calibrate import (
+    BoundSpec,
+    CMAState,
+    SepCMAState,
+    cma_ask,
+    cma_tell,
+    init_cma,
+    init_sep_cma,
+    minimize_batched,
+    sep_cma_ask,
+    sep_cma_tell,
+)
 from mapgen.sim.jaxbatch import (
     clear_loop_cache,
     hold_map_tables,
@@ -118,6 +133,9 @@ SMALLEST_POPULATION: Final = 5
 WARM_ITERATIONS: Final = 2
 WARM_POPULATION: Final = 1
 WARM_SPREAD: Final = 0.1
+OptimizerName = Literal["sep_cmaes", "cmaes", "de"]
+OPTIMIZERS: Final[tuple[OptimizerName, ...]] = ("sep_cmaes", "cmaes", "de")
+DEFAULT_OPTIMIZER: Final[OptimizerName] = "sep_cmaes"
 HELD_OUT: Final = 4
 SPLIT_SEED: Final = 1
 FIT_SEED: Final = 1
@@ -1890,12 +1908,122 @@ def _check_neutral(neutral: bool, fit_from: object, warm_start: object) -> None:
         raise CalibrationError("neutral cannot be combined with a fit file or a warm start")
 
 
+def _validate_fit_options(neutral: bool, fit_from: object, warm_start: object, optimizer: str) -> OptimizerName:
+    """Validate mutually exclusive fit options and the requested optimizer name."""
+    _check_neutral(neutral, fit_from, warm_start)
+    return _check_optimizer(optimizer)
+
+
 def _skipped_fit(
     neutral: bool, fit_from: dict[str, Any] | None, timing: dict[str, float] | None, floors: dict[str, float]
 ) -> tuple[list[float], dict[str, object]]:
     """The parameters and `fit` block of a run that skips the fit: the neutral ones, or those of a fit file."""
     fitted, block = _neutral_fit(timing) if neutral else _saved_fit(cast(dict[str, Any], fit_from), timing)
     return fitted, {**block, "spread_floors": floors, "spread_floor_percentile": SPREAD_FLOOR_PERCENTILE}
+
+
+def _check_optimizer(optimizer: str) -> OptimizerName:
+    """Validate that ``optimizer`` is one of the supported calibration optimizers."""
+    if optimizer not in OPTIMIZERS:
+        allowed = ", ".join(OPTIMIZERS)
+        raise CalibrationError(f"unknown optimizer {optimizer!r}; expected one of {allowed}")
+    return optimizer
+
+
+def parameter_bounds() -> BoundSpec:
+    """Box bounds of ``PARAMETERS`` as a JAX ``BoundSpec``."""
+    return BoundSpec.from_arrays(
+        jnp.asarray([lo for _, lo, _ in PARAMETERS], dtype=jnp.float32),
+        jnp.asarray([hi for _, _, hi in PARAMETERS], dtype=jnp.float32),
+    )
+
+
+def minimize_calibration_loss(
+    loss_fn: Callable[[jax.Array], jax.Array],
+    *,
+    seed: int = FIT_SEED,
+    generations: int = FIT_ITERATIONS,
+    popsize: int | None = None,
+    sigma0: float = 0.3,
+    donate_state: bool = True,
+) -> CMAState:
+    """Run ``minimize_batched`` over ``PARAMETERS`` bounds for a pure-JAX single-candidate loss."""
+    bounds = parameter_bounds()
+    return minimize_batched(
+        loss_fn,
+        bounds.low,
+        bounds.high,
+        key=jax.random.key(seed),
+        generations=generations,
+        popsize=popsize,
+        sigma0=sigma0,
+        donate_state=donate_state,
+    )
+
+
+def _run_cmaes_search(
+    loss_fn: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+    *,
+    optimizer: Literal["sep_cmaes", "cmaes"],
+    start: list[float] | None,
+    seed: int,
+    max_iterations: int,
+    population: int,
+    fit_log: FitLog,
+) -> tuple[list[float], float, int]:
+    """Run batched ask/tell Sep-CMA-ES or full-covariance CMA-ES over a ``(D, B) -> (B,)`` loss."""
+    bounds = parameter_bounds()
+    low_np = np.array([lo for _, lo, _ in PARAMETERS], dtype=np.float64)
+    high_np = np.array([hi for _, _, hi in PARAMETERS], dtype=np.float64)
+    lam = generation_size(population)
+    sigma0 = WARM_SPREAD if start is not None else 0.3
+    state: SepCMAState | CMAState
+    if optimizer == "sep_cmaes":
+        state = init_sep_cma(bounds.low, bounds.high, popsize=lam, sigma0=sigma0)
+    else:
+        state = init_cma(bounds.low, bounds.high, popsize=lam, sigma0=sigma0)
+    start_np: npt.NDArray[np.float64] | None = None
+    if start is not None:
+        start_np = np.clip(np.asarray(start, dtype=np.float64), low_np, high_np)
+        start_arr = jnp.asarray(start_np, dtype=bounds.low.dtype)
+        state = state._replace(mean=bounds.to_unit(start_arr), best_x=jnp.clip(start_arr, bounds.low, bounds.high))
+    key = jax.random.key(seed)
+    generations = max(1, max_iterations)
+    best_vec: list[float] | None = None
+    best_val = math.inf
+    for gen in range(generations):
+        key, k_ask = jax.random.split(key)
+        if isinstance(state, SepCMAState):
+            candidates = sep_cma_ask(k_ask, state, bounds.low, bounds.high, popsize=lam)
+        else:
+            candidates = cma_ask(k_ask, state, bounds.low, bounds.high, popsize=lam)
+        cand_np = np.asarray(candidates, dtype=np.float64).copy()
+        if gen == 0 and start_np is not None:
+            candidates = candidates.at[0].set(jnp.asarray(start_np, dtype=bounds.low.dtype))
+            cand_np[0] = start_np
+        losses_np = np.asarray(loss_fn(cand_np.T), dtype=np.float64).reshape(-1)
+        finite = np.isfinite(losses_np)
+        if np.any(finite):
+            masked = np.where(finite, losses_np, np.inf)
+            best_idx = int(np.argmin(masked))
+            cand_loss = float(masked[best_idx])
+            if cand_loss < best_val:
+                best_val = cand_loss
+                best_vec = [float(v) for v in cand_np[best_idx]]
+        losses_jax = jnp.asarray(losses_np, dtype=bounds.low.dtype)
+        if isinstance(state, SepCMAState):
+            state = sep_cma_tell(state, candidates, losses_jax, bounds.low, bounds.high)
+        else:
+            state = cma_tell(state, candidates, losses_jax, bounds.low, bounds.high)
+        logged_loss = best_val if best_vec is not None else float(state.best_loss)
+        fit_log.generation(SimpleNamespace(fun=logged_loss))
+    if best_vec is None:
+        return (
+            [float(v) for v in np.asarray(state.best_x, dtype=np.float64)],
+            float(state.best_loss),
+            int(state.generation),
+        )
+    return best_vec, best_val, int(state.generation)
 
 
 def _search(
@@ -1913,44 +2041,57 @@ def _search(
     fit_concurrency: int | None,
     grouped: bool,
     timing: dict[str, float] | None,
+    optimizer: OptimizerName = DEFAULT_OPTIMIZER,
 ) -> tuple[list[float], dict[str, object]]:
-    """The differential-evolution fit: the fitted parameters and the `fit` block of the report."""
+    """Run the configured calibration optimizer and return fitted parameters with the report's ``fit`` block."""
+    chosen = _check_optimizer(optimizer)
     fit_log = FitLog()
-    began = time.perf_counter()
-    result = differential_evolution(
-        # scipy's stubs type only the one-candidate loss.
-        cast(
-            Any,
-            fit_loss(
-                fit_maps,
-                spreads,
-                floors,
-                rounds=fit_rounds,
-                seed=seed,
-                log=fit_log,
-                chunk=fit_chunk,
-                concurrency=fit_concurrency,
-                grouped=grouped,
-            ),
-        ),
-        [(lo, hi) for _, lo, hi in PARAMETERS],
+    loss_fn = fit_loss(
+        fit_maps,
+        spreads,
+        floors,
+        rounds=fit_rounds,
         seed=seed,
-        maxiter=max_iterations,
-        popsize=population,
-        init="latinhypercube" if start is None else warm_population(start, generation_size(population), seed),
-        polish=False,
-        callback=fit_log.generation,
-        # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
-        vectorized=True,
-        updating="deferred",
+        log=fit_log,
+        chunk=fit_chunk,
+        concurrency=fit_concurrency,
+        grouped=grouped,
     )
+    began = time.perf_counter()
+    if chosen == "de":
+        result = differential_evolution(
+            # scipy's stubs type only the one-candidate loss.
+            cast(Any, loss_fn),
+            [(lo, hi) for _, lo, hi in PARAMETERS],
+            seed=seed,
+            maxiter=max_iterations,
+            popsize=population,
+            init="latinhypercube" if start is None else warm_population(start, generation_size(population), seed),
+            polish=False,
+            callback=fit_log.generation,
+            # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.
+            vectorized=True,
+            updating="deferred",
+        )
+        fitted = [float(v) for v in result.x]
+        best_loss = float(result.fun)
+        iterations = int(result.nit)
+    else:
+        fitted, best_loss, iterations = _run_cmaes_search(
+            loss_fn,
+            optimizer=chosen,
+            start=start,
+            seed=seed,
+            max_iterations=max_iterations,
+            population=population,
+            fit_log=fit_log,
+        )
     if timing is not None:
         timing["fit_seconds"] = time.perf_counter() - began
-    fitted = [float(v) for v in result.x]
     fit_block = {
         "parameters": parameter_entries(fitted),
-        "loss": float(result.fun),
-        "iterations": int(result.nit),
+        "loss": best_loss,
+        "iterations": iterations,
         "rounds_per_evaluation": fit_rounds,
         "cell": FIT_CELL,
         "spread_floors": floors,
@@ -1959,6 +2100,7 @@ def _search(
         "population": population,
         "search": {
             "kind": "global" if start is None else "warm",
+            "optimizer": chosen,
             "source_inputs_sha256": source,
             "evaluations": fit_log.evaluations,
         },
@@ -1985,9 +2127,13 @@ def calibrate(
     grouped_fit: bool = False,
     fit_from: dict[str, Any] | None = None,
     neutral: bool = False,
+    optimizer: OptimizerName = DEFAULT_OPTIMIZER,
     on_fit: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     """Fit on the fit maps, then report every map and the ranking agreement on the held-out maps.
+
+    `optimizer` selects the search strategy: `sep_cmaes` (default), `cmaes`, or legacy `de`
+    (`scipy.optimize.differential_evolution`).
 
     `fit_chunk` fixes the candidates the fit plays in one batched loop on a map; without it the free memory
     sizes each batch (`fit_loss`). `fit_concurrency` fixes how many fit maps are scored at once (1: one after
@@ -2010,7 +2156,7 @@ def calibrate(
     `confirmation` (from `mapgen.sim.confirm.calibration_input`) is carried into the report unchanged: the
     engine's disagreements with simulated strategies are read next to the fit and do not change it.
     """
-    _check_neutral(neutral, fit_from, warm_start)
+    chosen_optimizer = _validate_fit_options(neutral, fit_from, warm_start, optimizer)
     log_device()
     start, source = _warm_vector(warm_start) if warm_start is not None else (None, None)
     if max_iterations is None:
@@ -2050,6 +2196,7 @@ def calibrate(
             fit_concurrency=fit_concurrency,
             timing=timing,
             grouped=grouped_fit,
+            optimizer=chosen_optimizer,
         )
         if on_fit is not None:
             on_fit(
