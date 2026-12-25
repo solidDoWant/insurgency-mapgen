@@ -34,7 +34,7 @@ from mapgen.sim import (
 )
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areageometry import jump_edges
-from mapgen.sim.explosive_use import FLASH, FRAG, LAUNCHER, SMOKE, body_behind
+from mapgen.sim.explosive_use import DANGERS, FLASH, FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_ATTACK_MOVES, BOT_ATTACK_RANGES, BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
     TICK,
@@ -197,8 +197,8 @@ def _with_second(obs: TeamObservations, area: int, seen_by: tuple[int, ...]) -> 
     wide |= {
         "agent_area": wide["agent_area"].at[4].set(area),
         "agent_eyes": positions + jnp.asarray([0.0, 0.0, 64.0]),
-        "danger_seen": jnp.zeros((3, 10), jnp.bool_),
-        "danger_away": jnp.full((3, 10), jnp.inf),
+        "danger_seen": jnp.zeros((3, 5 * DANGERS), jnp.bool_),
+        "danger_away": jnp.full((3, 5 * DANGERS), jnp.inf),
     }
     sees = jnp.asarray([[p in seen_by] for p in range(3)])
     return obs._replace(
@@ -322,8 +322,8 @@ class _Bots:
             kit_class=jnp.asarray([SHARPSHOOTER if p in holders else -1 for p in range(3)], jnp.int32),
             gun_suppresses=jnp.full(4, suppresses, jnp.float32),
             # For the first bot alone: whether it sees the one grenade, and how far away that is.
-            danger_seen=jnp.zeros((3, 8), bool).at[0, 0].set(danger[0]),
-            danger_away=jnp.full((3, 8), jnp.inf).at[0, 0].set(danger[1]),
+            danger_seen=jnp.zeros((3, 4 * DANGERS), bool).at[0, 0].set(danger[0]),
+            danger_away=jnp.full((3, 4 * DANGERS), jnp.inf).at[0, 0].set(danger[1]),
             halt=None if halt is None else jnp.full(3, halt, jnp.int32),
             view=None if view is None else jnp.tile(jnp.asarray(view, jnp.float32), (3, 1)),
             aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
@@ -3394,8 +3394,8 @@ def _rocket_run(
             agent_ahead=jnp.asarray(seen),
             agent_open=jnp.asarray(seen),
             gun_suppresses=jnp.full(4, suppresses, jnp.float32),
-            danger_seen=jnp.zeros((2, 8), bool),
-            danger_away=jnp.full((2, 8), jnp.inf),
+            danger_seen=jnp.zeros((2, 4 * DANGERS), bool),
+            danger_away=jnp.full((2, 4 * DANGERS), jnp.inf),
         )
         obs = TeamObservations(
             time=jnp.float32(tick / 10),

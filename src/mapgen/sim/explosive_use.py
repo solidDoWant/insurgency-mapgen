@@ -101,6 +101,11 @@ FIRE_KINDS: Final = ("fire", "incendiary")
 FIRE, INCENDIARY = len(KINDS), len(KINDS) + 1
 # Every kind a kit can hold, in the order of the counts.
 ALL_KINDS: Final = (*KINDS, *FIRE_KINDS)
+# How many charges of one player can be out: the columns of the `charge_*` arrays are each player's last one, and then
+# each player's one before it. The game sets no limit; a kit holds one, and a resupply gives another.
+CHARGES: Final = 2
+# What of one player can lie on the ground and hurt who is near: its last grenade and its charges.
+DANGERS: Final = 1 + CHARGES
 # The round of a launcher where no kit says which launcher a player carries (`mapgen.sim.launcher_flight`).
 LAUNCHER_DEFINITION: Final = "rocket_rpg7"
 DEFAULT_SMOKE_RADIUS: Final = 270.0

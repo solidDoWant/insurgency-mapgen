@@ -9,7 +9,7 @@ import pytest
 from mapgen.sim import grenadeenv
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, ticks
-from mapgen.sim.jaxexplosives import HIT, LYING, NO_CHARGE
+from mapgen.sim.jaxexplosives import HIT, LYING, NO_CHARGE, OWNERLESS
 from tests.sim.test_charge import DRAW_TICKS, FOE, FUSE_TICKS, MATE, OWNER, WALL, World, _strip
 from tests.sim.test_grenadeexam import FLOOR, _mesh
 
@@ -81,7 +81,9 @@ def test_the_charge_of_a_dead_owner_never_goes_off() -> None:
     world.lay()
     world.step()
     world.kill(OWNER)
-    world.step(ticks(0.5))
+    world.step(ticks(0.5) - 1)
+    assert world.charge() == OWNERLESS
+    world.step()
     assert world.charge() == NO_CHARGE
     world.step(DRAW_TICKS + FUSE_TICKS)
     assert world.lost(FOE) == 0.0
@@ -106,7 +108,7 @@ def test_a_dead_owner_who_is_back_within_a_step_has_no_charge_out() -> None:
     world.step()
     # It died and respawned between two steps: the game removed the charge with the weapon of the old life.
     world.set("respawns", int(np.asarray(world.batch.state["respawns"])[0, OWNER]) + 1)
-    world.step()
+    world.step(ticks(0.5))
     assert world.charge() == NO_CHARGE
     world.blow()
     assert world.lost(FOE) == 0.0

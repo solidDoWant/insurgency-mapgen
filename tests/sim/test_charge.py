@@ -240,7 +240,7 @@ def test_a_charge_that_a_blast_set_off_is_gone_when_its_owner_dies_first() -> No
     before = world.last_blast()
     world.step(ticks(grenadeenv.HIT_FUSE) - 2)
     world.kill(OWNER)
-    world.step(4)
+    world.step(ticks(0.5))
     assert (world.charge(), world.last_blast()) == (NO_CHARGE, before)
 
 

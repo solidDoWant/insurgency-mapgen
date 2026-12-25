@@ -747,7 +747,7 @@ class StockFacts(NamedTuple):
     lit_user: Any  # P: the agent whose light that was, or -1
     kit_class: Any  # P: the class of the player's kit (`mapgen.sim.live_classes.names`), -1 without drawn kits
     gun_suppresses: Any  # A: the hip-fire range of a gun a bot fires at a lost enemy's place, NaN for any other gun
-    # P x 2A: each agent's last grenade, then each agent's charge, while it lies on the ground.
+    # P x (`DANGERS` * A): each agent's last grenade, then its charges, while they lie on the ground.
     danger_seen: Any  # whether the player has a line to it and it lies in the view cone
     danger_away: Any  # the units to it as a share of its damage radius
     flashed: Any = None  # P: a flash stops the player; None in a world without flashbangs

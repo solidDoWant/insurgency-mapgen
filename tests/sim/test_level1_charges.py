@@ -19,7 +19,7 @@ from mapgen.sim.explosive_use import C4, GONE_OFF, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxbatch import peek
-from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, JaxExplosives
+from mapgen.sim.jaxexplosives import LYING, NO_CHARGE, OWNERLESS_SECONDS, JaxExplosives
 from mapgen.sim.jaxstock import COVER_FOR
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, UTILITY_LATE, Level1Env
 from mapgen.sim.level1learned import flat_input
@@ -470,7 +470,8 @@ def test_a_charge_whose_owner_dies_first_is_gone_without_a_blast() -> None:
         state = np.array(env.batch.state[name])
         state[:, learner] = value
         env.batch.state[name] = state
-    env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    for _ in range(round(OWNERLESS_SECONDS / TICK)):
+        env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
     assert (np.asarray(_own(env)["charge_state"])[:, learner] == NO_CHARGE).all()
     assert (np.asarray(_own(env)["charge_blast_tick"])[:, learner] < 0).all()
     assert not np.asarray(env._hear()).any(), "somebody still sees it"
@@ -545,3 +546,43 @@ def test_a_bot_that_level_2_leads_gets_out_of_its_blast_and_sets_its_charge_off(
     assert float(np.asarray(env.batch.state["health"])[0, 0]) == health
     kill = next(h for h in env.batch.hooks if isinstance(h, JaxExplosives)).kill_distance()
     assert np.linalg.norm(np.asarray(env.batch.state["positions"])[0, 0] - charge) > kill
+
+
+def _two_charges(env: Level1Env, learner: int) -> int:
+    """The learner's two charges lie at the far end of the line; returns the column of the older one."""
+    older = learner + len(env.batch.team)
+    for column, area in ((learner, 8), (older, 9)):
+        _charge(env, column, np.asarray(env.sim_map.areas[area].center), area)
+    return older
+
+
+def test_one_press_sets_off_both_charges_of_a_player_one_tick_apart() -> None:
+    env, learner = _ordered_line(9, _line_map(sees=True))
+    older = _two_charges(env, learner)
+    idle, foes = IdleLevel1Policy(env), IdleLevel1Policy(env)
+    out = []
+    for _ in range(30):
+        action = idle(env.observation())
+        fires = jnp.zeros_like(action.orders.detonate).at[:, 0].set(True)
+        trigger = action._replace(orders=action.orders._replace(detonate=fires, throw_only=fires))
+        env.step(trigger, foes(env.observation(OPPONENT_TEAM)))
+        state = np.asarray(_own(env)["charge_state"])[:, [learner, older]]
+        out.append((state != NO_CHARGE).sum(axis=1).tolist())
+        if not any(out[-1]):
+            break
+    # Both lie or are set off, then one is left for a tick, then none.
+    assert out[-1] == [0, 0]
+    assert out[-2] == [1, 1]
+    assert out[-3] == [2, 2]
+
+
+def test_both_charges_of_a_player_who_dies_are_gone() -> None:
+    env, learner = _ordered_line(9)
+    older = _two_charges(env, learner)
+    for name, value in (("health", 0.0), ("alive", False)):
+        _set_state(env, name, {learner: value})
+    idle, foes = IdleLevel1Policy(env), IdleLevel1Policy(env)
+    for _ in range(round(OWNERLESS_SECONDS / TICK)):
+        env.step(idle(env.observation()), foes(env.observation(OPPONENT_TEAM)))
+    assert (np.asarray(_own(env)["charge_state"])[:, [learner, older]] == NO_CHARGE).all()
+    assert (np.asarray(_own(env)["charge_blast_tick"])[:, learner] < 0).all()

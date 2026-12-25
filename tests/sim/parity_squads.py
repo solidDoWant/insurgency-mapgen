@@ -138,7 +138,7 @@ SCENES: Final[dict[str, Scene]] = {
     "picks_up": Scene(kind=NOTHING, uses=True),
     "charge": _charge(leaves_after=GETS_AWAY),
     "late_charge": _charge(leaves_after=45),
-    "near_charge": _charge(carries=2),
+    "near_charge": _charge(carries=3),
     "two_charges": _charge(carries=2, leaves_after=GETS_AWAY),
     # The trigger is pressed 2.18 s after the throw began, and the charge goes off 2.70 s after it.
     "dies_before_press": _charge(leaves_after=GETS_AWAY, dies_after=20),

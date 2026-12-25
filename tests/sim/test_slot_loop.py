@@ -46,7 +46,7 @@ def world() -> tuple[Level1Env, JaxExplosives, dict[str, Any], dict[str, Any], A
     def places(*shape: int) -> Any:
         return centers[rng.integers(0, areas, shape)] + rng.normal(0.0, 60.0, (*shape, 3)) * (1.0, 1.0, 0.0)
 
-    many, each = (ROUNDS, slots), (ROUNDS, agents)
+    many, each, laid = (ROUNDS, slots), (ROUNDS, agents), own["charge_state"].shape
     where = rng.integers(0, areas, each)
     core |= {
         "area_index": where,
@@ -89,10 +89,10 @@ def world() -> tuple[Level1Env, JaxExplosives, dict[str, Any], dict[str, Any], A
         "launch_body": rng.integers(-1, agents, many),
         "stood_at": core["positions"] + rng.normal(0.0, 8.0, (*each, 3)) * (1.0, 1.0, 0.0),
         "stood_in": where,
-        "charge_state": pick([NO_CHARGE, LYING, SET_OFF, HIT], each),
-        "charge_tick": pick([NOW - 5, NOW, NOW + 5], each),
-        "charge_at": places(*each),
-        "charge_area": rng.integers(0, areas, each),
+        "charge_state": pick([NO_CHARGE, LYING, SET_OFF, HIT], laid),
+        "charge_tick": pick([NOW - 5, NOW, NOW + 5], laid),
+        "charge_at": places(*laid),
+        "charge_area": rng.integers(0, areas, laid),
     }
     # The slot of the charges holds nothing but charges that go off.
     own["command_kind"][:, hook.charge_slot] = C4

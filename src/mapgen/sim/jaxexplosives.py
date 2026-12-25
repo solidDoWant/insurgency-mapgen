@@ -12,9 +12,9 @@ from there to the target, the throw is that of the press: its landing point move
 by the horizontal velocity times the seconds the grenade is in the air. The point stops at a wall, by the rule of the
 launcher rounds: where no nav area is, or where the area under it does not see the area it started over.
 
-A charge (`c4`) is thrown like a grenade and then lies where it landed (`charge_state`), one per player. The player
-sets it off with ``detonate_request`` (`grenadeenv.TRIGGER_DRAW` seconds to take the trigger in hand and press it) and
-it goes off its fuse later, through the slot of the charges: one per round and tick, the next one a tick later. These
+A charge (`c4`) is thrown like a grenade and then lies where it landed (`charge_state`), `CHARGES` per player. The
+player sets them off with ``detonate_request`` (`grenadeenv.TRIGGER_DRAW` seconds to take the trigger and press it) and
+each goes off its fuse later, through the slot of the charges: one per round and tick, the next one a tick later. These
 rules are static reads of `CINSRemoteBase` and `CGrenadeRemoteBase`: a press sets off all charges of the player at any
 distance. When the player dies the weapon goes and takes its charges along, but not one whose trigger was pressed
 already. So a charge whose thrower dies before it lands is gone too. The blast of an enemy or of the owner that reaches
@@ -63,6 +63,8 @@ from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.explosive_use import (
     BUNDLE,
     C4,
+    CHARGES,
+    DANGERS,
     DUST_ROWS,
     EYE_HEIGHT,
     FIRE,
@@ -194,8 +196,12 @@ DROP_SECONDS = 0.4687
 _CONTACT_COLUMN: Final = list(ENTITIES).index("molotov")
 _CONTACT_SHIFT: Final = int(np.round(MOLOTOV_RELEASE / TICK) - np.round(RELEASE[0] / TICK))
 
-# What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, or a blast did.
-NO_CHARGE, LYING, SET_OFF, HIT = range(4)
+CHARGE_KEYS: Final = ("charge_state", "charge_tick", "charge_at", "charge_area")
+# What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, a blast did, or its owner
+# is dead.
+NO_CHARGE, LYING, SET_OFF, HIT, OWNERLESS = range(5)
+# The seconds from its owner's death until a charge is gone; it can no longer go off (`OWNERLESS`).
+OWNERLESS_SECONDS: Final = 0.5
 PLANT_TICKS, PLANT_READY_TICKS, TAKE_BACK_TICKS = ticks(PLANT_SECONDS), ticks(PLANT_READY), ticks(TAKE_BACK_SECONDS)
 TRIGGER_DRAW_TICKS, TRIGGER_READY_TICKS, HIT_FUSE_TICKS = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY), ticks(HIT_FUSE)
 
@@ -302,6 +308,43 @@ def _hands(core: State, eyes: Any) -> Any:
         height = jnp.where(core["prone"], jnp.float32(PRONE_EYE_HEIGHT), height)
     leaned = core["positions"] + lean + height[:, None] * jnp.asarray([0.0, 0.0, 1.0], jnp.float32)
     return jnp.where((lean != 0.0).any(axis=-1)[:, None], leaned, eyes)
+
+
+def _next_charge(charge: State, moves: Any) -> State:
+    """`charge` after the second charge of each player in `moves` (A) became the first, and the second is none."""
+    agents, out = moves.shape[0], {}
+    # What the player's hands still do holds back the trigger of the charge that lies too.
+    lies = charge["charge_state"][agents:] == LYING
+    ready = jnp.where(lies, jnp.maximum(*charge["charge_tick"].reshape(CHARGES, -1)), charge["charge_tick"][agents:])
+    charge = {**charge, "charge_tick": charge["charge_tick"].at[agents:].set(ready)}
+    for name, held in charge.items():
+        first, second = held[:agents], held[agents:]
+        empty = NO_CHARGE if name == "charge_state" else 0
+        at = moves[:, None] if held.ndim > 1 else moves
+        out[name] = jnp.concatenate([jnp.where(at, second, first), jnp.where(at, empty, second)]).astype(held.dtype)
+    return out
+
+
+def _lay(charge: State, lays: Any, laid: State) -> State:
+    """`charge` after each player in `lays` (A) laid the charge `laid` (its values for each player or for all): it is
+    their first, and one that still lies becomes the second."""
+    agents, out = lays.shape[0], {}
+    stays = lays & (charge["charge_state"][:agents] != NO_CHARGE)
+    for name, held in charge.items():
+        first, second = held[:agents], held[agents:]
+        wide = held.ndim > 1
+        new, old = (lays[:, None], stays[:, None]) if wide else (lays, stays)
+        out[name] = jnp.concatenate([jnp.where(new, laid[name], first), jnp.where(old, first, second)])
+        out[name] = out[name].astype(held.dtype)
+    return out
+
+
+def _can_lay(charge: State, tick: Any) -> Any:
+    """A: whose hands are ready for a charge: fewer than `CHARGES` lie, none is set off, and the time of the last use is
+    over (after a throw, that until the trigger is ready)."""
+    first, second = charge["charge_state"].reshape(CHARGES, -1)
+    free = ((first == NO_CHARGE) | (first == LYING)) & (second == NO_CHARGE)
+    return free & (charge["charge_tick"][: first.shape[0]] <= tick)
 
 
 class JaxExplosives(ExplosiveSettings):
@@ -756,45 +799,57 @@ class JaxExplosives(ExplosiveSettings):
         """The players' charges before this tick's blasts: those of the dead are gone, a trigger that is asked for is
         taken in hand, and the first charge whose fuse ends goes into the slot of the charges. Returns the hook state
         and which players press the trigger for a new charge (their hands are then busy until the press)."""
+        agents = lost.shape[0]
+        # A player's last charge is in the first column, so the one before it moves up when that one is gone.
+        up = (own["charge_state"][:agents] == NO_CHARGE) & (own["charge_state"][agents:] != NO_CHARGE)
+        own = {**own, **_next_charge({k: own[k] for k in CHARGE_KEYS}, up)}
+        lost, alive = jnp.tile(lost, CHARGES), jnp.tile(core["alive"], CHARGES)
         state, when = own["charge_state"], own["charge_tick"]
-        items = core["kit_items"][:, C4, 0] if "charge_item" in own else None
+        items = jnp.tile(core["kit_items"][:, C4, 0], CHARGES) if "charge_item" in own else None
         of = jnp.full(state.shape, C4) if items is None else self._profile(C4, items)
         fuse = self._fuse[of]
         # The fuse runs from the press on, and from then on the owner's death does not matter.
         pressed = (state == SET_OFF) & (tick > when - fuse)
-        gone = lost & ~pressed
+        orphaned = lost & ~pressed & (state != NO_CHARGE) & (state != OWNERLESS)
         # With no charge out, the tick says from when on the next one can be used (`_plant_and_take_back`).
-        state, when = jnp.where(gone, NO_CHARGE, state), jnp.where(gone, tick, when)
+        when = jnp.where(lost & (state == NO_CHARGE), tick, when)
+        # The death was in the tick before this one.
+        when = jnp.where(orphaned, tick - 1 + round(OWNERLESS_SECONDS / TICK), when)
+        state = jnp.where(orphaned, OWNERLESS, state)
+        state = jnp.where((state == OWNERLESS) & (when <= tick), NO_CHARGE, state)
         asked = core.get("detonate_request")
         live = ~core["round_over"]
-        pulls = jnp.zeros_like(lost) if asked is None else live & asked & core["alive"] & (state == LYING)
+        pulls = jnp.zeros_like(lost) if asked is None else live & jnp.tile(asked, CHARGES) & alive & (state == LYING)
         if self.charge_hold:
             # The trigger waits while the blast would reach its owner. Who is asked casts the line, and nobody else.
             at, mine = own["charge_at"], jnp.arange(lost.shape[0])
+            owner = mine % agents
             kinds = jnp.full(lost.shape, C4)
-            reached = self._shares(batch, pulls, at, kinds, own["charge_area"], core, {}, of)[mine, mine] > 0.0
-            near = jnp.linalg.norm(batch._eyes(core) - at - self._rise[C4], axis=-1) < self._radius[of]
-            pulls = pulls & ~(reached & near)
+            reached = self._shares(batch, pulls, at, kinds, own["charge_area"], core, {}, of)[mine, owner] > 0.0
+            near = jnp.linalg.norm(batch._eyes(core)[owner] - at - self._rise[C4], axis=-1) < self._radius[of]
+            pulls = pulls & ~jnp.tile((reached & near).reshape(CHARGES, agents).any(axis=0), CHARGES)
         # Until the trigger is ready after the throw the player still has it in hand; later the gun is in hand again.
-        press = jnp.where(tick < when, when, tick + TRIGGER_DRAW_TICKS)
+        # One press sets off all charges of the player.
+        ready = jnp.tile(jnp.where(state == LYING, when, 0).reshape(CHARGES, agents).max(axis=0), CHARGES)
+        press = jnp.where(tick < ready, ready, tick + TRIGGER_DRAW_TICKS)
         state, when = jnp.where(pulls, SET_OFF, state), jnp.where(pulls, press + fuse, when).astype(when.dtype)
         due = live & ((state == SET_OFF) | (state == HIT)) & (when <= tick)
         first, slot = jnp.argmax(due), self.charge_slot
-        goes = due.any()
+        goes, owner = due.any(), first % agents
         centre, source = own["charge_at"][first] + self._rise[C4], own["charge_area"][first]
-        near_order = self._order_near(batch, core, goes, centre, source, own["charge_order"][first])
+        near_order = self._order_near(batch, core, goes, centre, source, own["charge_order"][owner])
         out = {
             **own,
             "charge_state": state.at[first].set(jnp.where(goes, NO_CHARGE, state[first])),
             "charge_tick": when,
             # What a utility order for a charge counts (`utilityorder`).
             "charge_blast_tick": own["charge_blast_tick"]
-            .at[first]
-            .set(jnp.where(goes, tick, own["charge_blast_tick"][first])),
-            "charge_near": own["charge_near"].at[first].set(jnp.where(goes, near_order, own["charge_near"][first])),
+            .at[owner]
+            .set(jnp.where(goes, tick, own["charge_blast_tick"][owner])),
+            "charge_near": own["charge_near"].at[owner].set(jnp.where(goes, near_order, own["charge_near"][owner])),
         }
         fill = {
-            "command_agent": first,
+            "command_agent": owner,
             "command_kind": C4,
             "command_target": own["charge_area"][first],
             "command_state": PENDING,
@@ -806,7 +861,7 @@ class JaxExplosives(ExplosiveSettings):
             fill["land_item"] = items[first]
         for name, value in fill.items():
             out[name] = own[name].at[slot].set(jnp.where(goes, value, own[name][slot]))
-        return out, pulls
+        return out, pulls[:agents]
 
     def _surfaces(self, batch: JaxBatch, eyes: Any, ways: Any) -> tuple[Any, Any, Any]:
         """Where the ray from each eye (A x 3) along each of its `ways` (A x W x 3, unit) meets a surface that a charge
@@ -829,7 +884,7 @@ class JaxExplosives(ExplosiveSettings):
             far = jnp.minimum(far, cache)
         return jnp.isfinite(far), far, box
 
-    def _plant_and_take_back(
+    def _plant_and_take_back(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, charge: State, *, count: Any, tick: Any
     ) -> tuple[State, State, State, Any, Any]:
         """The players who hold the plant button down, and those who press use on their lying charge. Returns the hook
@@ -844,7 +899,7 @@ class JaxExplosives(ExplosiveSettings):
         slot = self._static_slots + agents
         idle = (own["command_state"][slot] != PENDING) & (own["command_state"][slot] != WAITING)
         idle = idle | (own["command_tick"][slot] < 0)
-        ready = (charge["charge_state"] == NO_CHARGE) & (charge["charge_tick"] <= tick)
+        ready = _can_lay(charge, tick)
         # With the eyes under water or the weapon down nobody plants (`_take_requests`).
         able = live & self._may_attack(core) & self._plants & (count[:, C4] > 0) & ready & idle
 
@@ -880,24 +935,27 @@ class JaxExplosives(ExplosiveSettings):
 
         lies = charge["charge_state"] == LYING
         origin = charge["charge_at"] + jnp.asarray([0.0, 0.0, REST_HEIGHT])
-        toward = origin - eyes
+        own_eyes = jnp.tile(eyes, (CHARGES, 1))
+        toward = origin - own_eyes
         toward = toward / jnp.maximum(jnp.linalg.norm(toward, axis=-1, keepdims=True), 1e-6)
-        looks = jnp.where(seen[:, None], looks, toward)
+        looks = jnp.where(jnp.tile(seen, CHARGES)[:, None], jnp.tile(looks, (CHARGES, 1)), toward)
         found = jax.vmap(lambda eye, look, at: finds_own(batch._hull_grid, eye, look, at, CHARGE_BOX))(
-            eyes, looks, origin
+            own_eyes, looks, origin
         )
-        takes = live & core["take_back_request"] & lies & found
+        # One use takes one charge.
+        takes = jnp.tile(live & core["take_back_request"], CHARGES) & lies & found
+        takes = takes.at[agents.shape[0] :].set(takes[agents.shape[0] :] & ~takes[: agents.shape[0]])
+        taken = takes.reshape(CHARGES, -1).any(axis=0)
         # With the trigger still in hand it is put away and the charge drawn; with a gun in hand nothing waits.
         next_use = jnp.where(charge["charge_tick"] > tick, tick + TAKE_BACK_TICKS, tick)
-        count = count.at[:, C4].add(takes.astype(count.dtype) - sticks.astype(count.dtype))
+        count = count.at[:, C4].add(taken.astype(count.dtype) - sticks.astype(count.dtype))
         charge = {
-            "charge_state": jnp.where(sticks, LYING, jnp.where(takes, NO_CHARGE, charge["charge_state"])),
-            "charge_tick": jnp.where(
-                sticks, tick + PLANT_READY_TICKS, jnp.where(takes, next_use, charge["charge_tick"])
-            ),
-            "charge_at": jnp.where(sticks[:, None], stuck, charge["charge_at"]),
-            "charge_area": jnp.where(sticks, area, charge["charge_area"]),
+            **charge,
+            "charge_state": jnp.where(takes, NO_CHARGE, charge["charge_state"]),
+            "charge_tick": jnp.where(takes, next_use, charge["charge_tick"]),
         }
+        laid = {"charge_state": LYING, "charge_tick": tick + PLANT_READY_TICKS, "charge_at": stuck, "charge_area": area}
+        charge = _lay(charge, sticks, laid)
         # The player's own command slot says what it laid last, where and when, as after a throw (`utilityorder`).
         own, fill = (
             dict(own),
@@ -914,13 +972,13 @@ class JaxExplosives(ExplosiveSettings):
         busy = jnp.where(holds, (started + PLANT_TICKS).astype(jnp.float32) * TICK, jnp.nan)
         busy = jnp.where((own["plant_start"] >= 0) & ~holds, jnp.asarray(tick, jnp.float32) * TICK, busy)
         own["plant_start"] = jnp.where(sticks, -1, started)
-        lies = charge["charge_state"] == LYING
+        lies = charge["charge_state"][: agents.shape[0]] == LYING
         core = {
             **core,
             "can_plant": able & ~sticks & picks,
             "plant_point": jnp.where(picks[:, None], points[agents, best], 0.0),
             "charge_lies": lies,
-            "charge_point": charge["charge_at"] + jnp.asarray([0.0, 0.0, REST_HEIGHT]),
+            "charge_point": charge["charge_at"][: agents.shape[0]] + jnp.asarray([0.0, 0.0, REST_HEIGHT]),
         }
         return own, core, charge, count, busy
 
@@ -928,7 +986,7 @@ class JaxExplosives(ExplosiveSettings):
         """The core state of `_dangers` with nothing on the ground; empty when no bot runs from it."""
         if not self.bots_flee:
             return {}
-        rows = 2 * agents
+        rows = agents * DANGERS
         return {
             "danger_at": np.full((rounds, rows, 3), np.nan, dtype=np.float32),
             "danger_radius": np.zeros((rounds, rows), dtype=np.float32),
@@ -939,8 +997,8 @@ class JaxExplosives(ExplosiveSettings):
         self, own: State, core: State, tick: Any, points: Any, release: Any, air: Any, sources: Any
     ) -> State:
         """What lies on the ground and will hurt who is near: a row for each player's last grenade, then one for each
-        player's charge. Its place (NaN for none), its damage radius, and who has a line to it (agents x rows, by nav
-        area)."""
+        charge that a player can have out. Its place (NaN for none), its damage radius, and who has a line to it
+        (agents x rows, by nav area)."""
         mine = slice(self._static_slots, None)
         kind, release = own["command_kind"][mine], release[mine]
         down = tick >= release + jnp.round(air[mine] / TICK).astype(release.dtype)
@@ -955,11 +1013,13 @@ class JaxExplosives(ExplosiveSettings):
         of = self._profile(kind, own["land_item"][mine]) if "land_item" in own else kind
         lies &= (self._damage[of] > 0.0) & (self._radius[of] > 0.0) & (kind != LAUNCHER)
         nowhere = jnp.full_like(points[mine], jnp.nan)
-        charge_at, charge_area, charge_radius = nowhere, jnp.zeros_like(kind), jnp.zeros(kind.shape, jnp.float32)
+        charge_at, charge_area = jnp.tile(nowhere, (CHARGES, 1)), jnp.tile(jnp.zeros_like(kind), CHARGES)
+        charge_radius = jnp.zeros(charge_area.shape, jnp.float32)
         if self.features.c4:
             charge_at = jnp.where((own["charge_state"] != NO_CHARGE)[:, None], own["charge_at"], jnp.nan)
             charged = self._profile(C4, own["charge_item"]) if "charge_item" in own else C4
-            charge_area, charge_radius = own["charge_area"], charge_radius + self._radius[charged]
+            charge_area = own["charge_area"]
+            charge_radius += self._radius[charged]
         here, areas = core["area_index"], jnp.concatenate([area, charge_area])
         places = jnp.concatenate([jnp.where(lies[:, None], at, nowhere), charge_at])
         return {
@@ -1236,12 +1296,12 @@ class JaxExplosives(ExplosiveSettings):
         if self.features.c4:
             # Each player's charge: what it does, from when on the trigger can be pressed (`LYING`) or when it goes off
             # (`SET_OFF`), and where it lies.
-            table["charge_state"] = np.full((rounds, agents), NO_CHARGE, dtype=np.int32)
-            table["charge_tick"] = np.zeros((rounds, agents), dtype=np.int32)
-            table["charge_at"] = np.zeros((rounds, agents, 3), dtype=np.float32)
-            table["charge_area"] = np.zeros((rounds, agents), dtype=np.int32)
+            table["charge_state"] = np.full((rounds, CHARGES * agents), NO_CHARGE, dtype=np.int32)
+            table["charge_tick"] = np.zeros((rounds, CHARGES * agents), dtype=np.int32)
+            table["charge_at"] = np.zeros((rounds, CHARGES * agents, 3), dtype=np.float32)
+            table["charge_area"] = np.zeros((rounds, CHARGES * agents), dtype=np.int32)
             if "kit_items" in batch.state:
-                table["charge_item"] = np.full((rounds, agents), -1, dtype=np.int32)
+                table["charge_item"] = np.full((rounds, CHARGES * agents), -1, dtype=np.int32)
             # The nav area that the player's order names for a charge (its id, -1: none), and of the player's last
             # charge that exploded the tick (-1: none yet) and whether that was near the ordered area (`utilityorder`).
             table["charge_order"] = np.full((rounds, agents), -1, dtype=np.int32)
@@ -1763,8 +1823,7 @@ class JaxExplosives(ExplosiveSettings):
         slot = slice(self._static_slots, None)
         free = own["command_state"][slot] != PENDING
         if self.features.c4:
-            # A player has one charge out at a time (this project's own limit: the kits carry one).
-            ready = (own["charge_state"] == NO_CHARGE) & (own["charge_tick"] <= tick)
+            ready = _can_lay(own, tick)
             # Nobody throws with the plant button down, and who asks for both plants the charge where they can.
             ready = ready & ~(core["plant_request"] & core["can_plant"])
             free = free & ((allowed.throw_kind != C4) | ready) & (own["plant_start"] < 0)
@@ -1820,7 +1879,7 @@ class JaxExplosives(ExplosiveSettings):
         if charges:
             own, pulls = self._trigger(batch, core, own, lost, tick)
             state, blast_tick = own["command_state"], own["blast_tick"]
-            charge = {k: own[k] for k in ("charge_state", "charge_tick", "charge_at", "charge_area")}
+            charge = {k: own[k] for k in CHARGE_KEYS}
             own, core, charge, count, busy = self._plant_and_take_back(batch, core, own, charge, count=count, tick=tick)
             state, blast_tick = own["command_state"], own["blast_tick"]
         live = ~core["round_over"]
@@ -1844,7 +1903,7 @@ class JaxExplosives(ExplosiveSettings):
         hands_free_at = jnp.where(alive, core["hands_free_at"], NEVER_THREW)
         if charges:
             charged = self._profile(C4, own["charge_item"]) if "charge_item" in own else C4
-            press = (charge["charge_tick"] - self._fuse[charged]).astype(jnp.float32) * TICK
+            press = ((charge["charge_tick"] - self._fuse[charged]).astype(jnp.float32) * TICK)[: alive.shape[0]]
             hands_free_at = jnp.where(pulls, press, hands_free_at)
             hands_free_at = jnp.where(jnp.isfinite(busy), busy, hands_free_at)
         blast_rise = jnp.zeros(alive.shape, jnp.float32)
@@ -2182,7 +2241,8 @@ class JaxExplosives(ExplosiveSettings):
             }
         if charges:
             lay, laid_at = charge["charge_state"] == LYING, charge["charge_at"] + self._rise[C4]
-            laid_reach = shares[:slots, -alive.shape[0] :] > 0.0
+            laid_reach = shares[:slots, -lay.shape[0] :] > 0.0
+            layer = jnp.arange(lay.shape[0]) % alive.shape[0]
         shares = shares[:slots, : alive.shape[0]]
         # Most ticks most slots have nothing to do, so a loop takes only those that have (`_busy`), in their order.
         if not launcher:
@@ -2382,8 +2442,7 @@ class JaxExplosives(ExplosiveSettings):
                     "charge_at": centre,
                     "charge_area": sources[i],
                 }
-                for name, value in laid.items():
-                    charge[name] = charge[name].at[agent].set(jnp.where(lands_now, value, charge[name][agent]))
+                charge |= _lay(charge, lands_now & (jnp.arange(alive.shape[0]) == agent), laid)
             if launcher:
                 dud = off & (kind == LAUNCHER) & ~launch_armed[i]
                 blasts = blasts & ~dud
@@ -2405,7 +2464,7 @@ class JaxExplosives(ExplosiveSettings):
                 # The blast of an enemy or of the owner sets a charge off, however little of it arrives; a teammate's
                 # does nothing.
                 near = jnp.linalg.norm(laid_at - centre - self._rise[kind], axis=-1) < self._radius[of]
-                foe = (self._team != self._team[agent]) | (jnp.arange(alive.shape[0]) == agent)
+                foe = (self._team[layer] != self._team[agent]) | (layer == agent)
                 jolted = blasts & laid_reach[i] & near & foe & lay & (charge["charge_state"] == LYING)
                 charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
                 charge["charge_tick"] = jnp.where(jolted, tick + HIT_FUSE_TICKS, charge["charge_tick"])
@@ -2605,8 +2664,8 @@ class JaxExplosives(ExplosiveSettings):
             alive = alive & ~killed
             if charges:
                 near = jnp.linalg.norm(laid_at - start, axis=-1) < CACHE_BLAST_RADIUS
-                foe = (self._team != self._team[cache_by]) | own_blast
-                jolted = goes & (cache_shares[-alive.shape[0] :] > 0.0) & near & foe & lay
+                foe = (self._team[layer] != self._team[cache_by]) | (layer == cache_by)
+                jolted = goes & (cache_shares[-lay.shape[0] :] > 0.0) & near & foe & lay
                 jolted = jolted & (charge["charge_state"] == LYING)
                 charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
                 charge["charge_tick"] = jnp.where(jolted, tick + HIT_FUSE_TICKS, charge["charge_tick"])
