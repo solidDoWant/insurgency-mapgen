@@ -205,7 +205,7 @@ def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
         holster=jnp.array([0.5] * 3),
     )
     alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
-    assert alone[0] != alone[1]
+    assert len(set(alone)) == len(KIT_LAUNCHERS)
     np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
 
 

@@ -56,12 +56,18 @@ GRID_CELL: Final = 256.0
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 
 
-# The launchers that a kit can bring, in the order of ``kit_launcher`` in the core state. The rockets have the same
-# damage, radius, arming and wobble (`launcher_table.json`); each flies with its own speeds.
-KIT_LAUNCHERS: Final = ("weapon_rpg7", "weapon_at4", "weapon_law")
-# The LAW has no row in the launcher table, because the theater of the table removes it. The theaters that sell it give
-# it the AT4's round (``rocket_at4``) and ``single_use``, so it takes the rounds of the AT4's row.
-ROW_OF_KIT: Final = {"weapon_law": "weapon_at4"}
+def kit_launchers() -> tuple[str, ...]:
+    """The launchers of the launcher table that a kit can bring, in name order: a weapon of its own that fires rockets.
+    They have the same damage, radius, arming and wobble; each flies with its own speeds."""
+    return tuple(
+        name
+        for name, row in sorted(load_table().items())
+        if row["carry"]["kind"] == "separate" and row["entity_class"] == "rocket"
+    )
+
+
+# In the order of ``kit_launcher`` in the core state.
+KIT_LAUNCHERS: Final = kit_launchers()
 
 
 @dataclass(frozen=True)
@@ -148,7 +154,7 @@ def kit_rounds() -> tuple[RoundValues, ...]:
     """The round of each of `KIT_LAUNCHERS`. One damage, one radius and one wobble serve them all, so a table in which
     they differ is refused."""
     table = load_table()
-    rows = [table[ROW_OF_KIT.get(name, name)] for name in KIT_LAUNCHERS]
+    rows = [table[name] for name in KIT_LAUNCHERS]
     rounds = tuple(round_values(row["entity"]) for row in rows)
     shared = {
         (

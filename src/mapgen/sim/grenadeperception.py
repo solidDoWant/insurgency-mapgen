@@ -39,6 +39,7 @@ from mapgen.sim.fireperception import (
     FIELD_OF_VIEW,
     RECENT_SECONDS,
 )
+from mapgen.sim.launchers import load_table
 
 # The sound level of a grenade that lands, dB. Interim: the sound scripts of the grenades are not read yet, so it
 # takes the level of the physics impact and footstep sounds (`docs/design/game-mechanics.md`, sound table).
@@ -46,15 +47,9 @@ LANDING_DB: Final = 90.0
 # The sound level of each launcher's firing, dB, as other players hear it (not the distant variant: the hearing
 # range, `hearing_range`, already models distance). Source: the operator's read of the server's sound scripts
 # (TUG 3.9 with the server's overrides).
-# Keyed by the round's entity, as the launcher table keys it. The M79 has no script entry of its own: the M203
-# level stands in for it.
+# By the round's entity: the level of the shot sound of a launcher that fires it (`mapgen.sim.launchers`).
 LAUNCHER_DB: Final[dict[str, float]] = {
-    "rocket_rpg7": 140.0,
-    "rocket_at4": 140.0,
-    "grenade_m203_he": 90.0,
-    "grenade_gp25_he": 90.0,
-    "grenade_m79": 90.0,
-    "grenade_rifle_enfield": 90.0,
+    row["entity"]: float(row["sound"]["shot_db"]["value"]) for row in load_table().values() if "shot_db" in row["sound"]
 }
 # The explosion of an armed round (a rocket or a 40 mm HE round), dB. Same source.
 IMPACT_DB: Final = 140.0

@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from mapgen.analyze.output import dumps
 from mapgen.build.theater import Theater, load
 from mapgen.sim import launchers
 from mapgen.sim.launchers import LauncherTableError, document, load_table
@@ -241,7 +240,7 @@ def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by
         assert "static read of the server library" in touch["source"]
         for fact in (gravity, touch):
             assert "interim" not in fact
-    grenade = table["weapon_m203_he+underbarrel_gp25_he"]
+    grenade = table["weapon_gp25_he+underbarrel_gp25_he"]
     assert grenade["projectile"]["gravity"]["value"] == 675
     assert "interim" not in grenade["projectile"]["gravity"]
     assert "operator measurement in the game" in grenade["projectile"]["gravity"]["source"]
@@ -290,14 +289,14 @@ def test_a_gap_without_an_operator_issue_is_refused(tmp_path: Path) -> None:
     row: dict[str, Any] = {s: {} for s in launchers.ROW_SECTIONS}
     row["gaps"] = {"gravity": {"reason": "x"}}
     path = tmp_path / "table.json"
-    path.write_text(json.dumps({"schema_version": 1, "launchers": {"w": row}}), encoding="ascii")
+    path.write_text(json.dumps({"schema_version": launchers.SCHEMA_VERSION, "launchers": {"w": row}}), encoding="ascii")
     with pytest.raises(LauncherTableError):
         load_table(path)
 
 
 def test_the_committed_table_has_the_right_hosts_and_rounds() -> None:
     table = load_table()
-    assert table["weapon_m203_he+underbarrel_gp25_he"]["carry"]["hosts"] == ["weapon_ak74", "weapon_akm"]
+    assert table["weapon_gp25_he+underbarrel_gp25_he"]["carry"]["hosts"] == ["weapon_ak74", "weapon_akm"]
     m203 = table["weapon_m203_he+underbarrel_m203_he"]["carry"]["hosts"]
     assert "weapon_akm" not in m203
     assert not any(h.startswith("weapon_ak") for h in m203)
@@ -305,21 +304,33 @@ def test_the_committed_table_has_the_right_hosts_and_rounds() -> None:
     assert table["weapon_rpg7"]["carry"]["kind"] == "separate"
     m79 = table["weapon_m79"]["rounds"]
     assert (m79["clip_rounds"]["value"], m79["clips_at_spawn"]["value"], m79["clips_carried"]["value"]) == (1, 6, 5)
-    assert table["weapon_m79+magazine_m79_napalm"]["rounds"]["clips_carried"]["value"] == 2
+    assert table["weapon_m79_napalm"]["rounds"]["clips_carried"]["value"] == 2
     assert table["weapon_m203_he+underbarrel_m203_he"]["arming"]["distance"]["value"] == pytest.approx(360.0)
     assert table["weapon_rpg7"]["blast"]["detonatedamageradius"]["value"] == 1000
     assert load_table() == table
 
 
-THEATERS = Path("/workspace/ref/tug2/theaters")
+def test_a_launcher_without_a_measurement_keeps_its_gaps_and_a_line_of_the_data_file_fills_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = launchers.measurements()
+    tube = rows()["weapon_tube+underbarrel_a"]
+    assert (tube["timing"], "impact_seen" in tube["projectile"]) == ({}, False)
+    data["weapons"]["weapon_tube"] = {"like": "weapon_gp25_he"}
+    data["rounds"][tube["entity"]] = {"like": "grenade_m203_he"}
+    monkeypatch.setattr(launchers, "measurements", lambda: data)
+    tube = rows()["weapon_tube+underbarrel_a"]
+    assert tube["timing"]["reload_time"]["value"] == data["weapons"]["weapon_gp25_he"]["reload"]
+    assert tube["projectile"]["drag"]["value"] == data["rounds"]["grenade_m203_he"]["drag"]
+    assert set(tube["gaps"]) == {"spread_angle"}
 
 
-@pytest.mark.skipif(not THEATERS.is_dir(), reason="the server theater files are not on this machine")
-def test_the_committed_table_is_what_the_theater_files_give() -> None:
-    entry = THEATERS / "src/theater_tug_nvg_default.theater"
-    read = launchers.theater_reader([entry.parent, THEATERS / "vendor/tug-scripts-3.9"])
-
-    assert dumps(document(load(read, entry.name))) == launchers.TABLE_FILE.read_bytes()
+def test_every_launcher_of_the_server_has_measured_times_a_flight_and_a_sound() -> None:
+    """A launcher that the theater gained is red here: it needs a line in the measurements."""
+    for name, row in load_table().items():
+        assert "switch_time" in row["timing"], name
+        assert "impact_seen" in row["projectile"], name
+        assert "shot_db" in row["sound"], name
 
 
 _MEASURED = {
@@ -328,12 +339,12 @@ _MEASURED = {
     "weapon_m203_incid+underbarrel_m203_incid": (0.794, 3.867),
     "weapon_m203_smoke+underbarrel_m203_smoke": (0.794, 3.867),
     "weapon_m203_smoke+underbarrel_ugl_smoke": (0.794, 3.867),
-    "weapon_m203_he+underbarrel_gp25_he": (0.636, 2.806),
-    "weapon_m203_smoke+underbarrel_gp25_smoke": (0.636, 2.806),
+    "weapon_gp25_he+underbarrel_gp25_he": (0.636, 2.806),
+    "weapon_gp25_smoke+underbarrel_gp25_smoke": (0.636, 2.806),
     "weapon_rifle_grenade+underbarrel_rifle_grenade": (4.507, 6.060),
     "weapon_m79": (1.000, 4.600),
-    "weapon_m79+magazine_m79_smoke": (1.000, 4.600),
-    "weapon_m79+magazine_m79_napalm": (1.000, 4.600),
+    "weapon_m79_smoke": (1.000, 4.600),
+    "weapon_m79_napalm": (1.000, 4.600),
     "weapon_rpg7": (1.143, 4.800),
 }
 
@@ -353,7 +364,7 @@ def test_every_row_holds_its_measured_holster_time() -> None:
     table = load_table()
     out = {name: row["timing"]["switch_out_time"] for name, row in table.items()}
     assert out["weapon_m203_he+underbarrel_m203_he"]["value"] == 0.889
-    assert out["weapon_m203_he+underbarrel_gp25_he"]["value"] == 0.788
+    assert out["weapon_gp25_he+underbarrel_gp25_he"]["value"] == 0.788
     assert out["weapon_rifle_grenade+underbarrel_rifle_grenade"]["value"] == 4.328
     assert "excludes_draw" not in out["weapon_m203_he+underbarrel_m203_he"]
     # The measured holster of the launchers with no put-away of their own; the played weapon's draw is added on top.
@@ -361,8 +372,8 @@ def test_every_row_holds_its_measured_holster_time() -> None:
         "weapon_rpg7": 0.909,
         "weapon_at4": 1.000,
         "weapon_m79": 1.000,
-        "weapon_m79+magazine_m79_smoke": 1.000,
-        "weapon_m79+magazine_m79_napalm": 1.000,
+        "weapon_m79_smoke": 1.000,
+        "weapon_m79_napalm": 1.000,
     }
     for name, holster in holsters.items():
         assert out[name]["value"] == holster
@@ -376,7 +387,7 @@ def test_every_row_holds_its_measured_holster_time() -> None:
 def test_the_switch_out_time_is_in_the_note_and_the_enfield_has_its_empty_time() -> None:
     table = load_table()
     assert "0.889" in table["weapon_m203_he+underbarrel_m203_he"]["timing"]["switch_time"]["note"]
-    assert "0.788" in table["weapon_m203_he+underbarrel_gp25_he"]["timing"]["switch_time"]["note"]
+    assert "0.788" in table["weapon_gp25_he+underbarrel_gp25_he"]["timing"]["switch_time"]["note"]
     note = table["weapon_rifle_grenade+underbarrel_rifle_grenade"]["timing"]["switch_time"]["note"]
     assert "4.328" in note
     assert "2.361" in note

@@ -28,15 +28,16 @@ NOT_PLAYABLE = None
 LAUNCHERS = {
     "weapon_rpg7": "weapon_rpg7",
     "weapon_at4": "weapon_at4",
+    "weapon_law": "weapon_law",
     "weapon_m79": NOT_PLAYABLE,
-    "weapon_m79+magazine_m79_napalm": NOT_PLAYABLE,
-    "weapon_m79+magazine_m79_smoke": NOT_PLAYABLE,
+    "weapon_m79_napalm": NOT_PLAYABLE,
+    "weapon_m79_smoke": NOT_PLAYABLE,
     "weapon_m203_he+underbarrel_m203_he": NOT_PLAYABLE,
-    "weapon_m203_he+underbarrel_gp25_he": NOT_PLAYABLE,
+    "weapon_gp25_he+underbarrel_gp25_he": NOT_PLAYABLE,
     "weapon_m203_he+underbarrel_ugl_he": NOT_PLAYABLE,
     "weapon_m203_incid+underbarrel_m203_incid": NOT_PLAYABLE,
     "weapon_m203_smoke+underbarrel_m203_smoke": NOT_PLAYABLE,
-    "weapon_m203_smoke+underbarrel_gp25_smoke": NOT_PLAYABLE,
+    "weapon_gp25_smoke+underbarrel_gp25_smoke": NOT_PLAYABLE,
     "weapon_m203_smoke+underbarrel_ugl_smoke": NOT_PLAYABLE,
     "weapon_rifle_grenade+underbarrel_rifle_grenade": NOT_PLAYABLE,
 }
@@ -88,8 +89,7 @@ def test_every_row_of_the_launcher_table_has_its_line(backend: str) -> None:
     assert set(LAUNCHERS) == set(load_table())
     for row, kit in LAUNCHERS.items():
         assert kit is NOT_PLAYABLE or kit in KIT_LAUNCHERS, row
-    # The LAW has no row: it still flies and hits as the rockets do (row w55.launcher_rounds).
-    assert set(KIT_LAUNCHERS) - set(LAUNCHERS.values()) == {"weapon_law"}
+    assert set(KIT_LAUNCHERS) == set(LAUNCHERS.values()) - {NOT_PLAYABLE}
 
 
 @pytest.mark.parametrize("row", [r for r in LAUNCHERS if _blast(r) is not None])
