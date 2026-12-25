@@ -22,10 +22,13 @@ from __future__ import annotations
 from typing import Any, Final
 
 import flax.linen as nn
+import jax
 import jax.numpy as jnp
 
 from mapgen.sim import level1guns
 from mapgen.sim.level1heads import HEAD_SIZES
+from mapgen.sim.rl_norm import PopArtState, popart_denormalize, symlog, twohot_decode
+from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
 
 WIDTH: Final = 64
 HEADS: Final = 4
@@ -34,12 +37,41 @@ MASKED: Final = -1e9
 URGENCY_CHOICES: Final = 3  # the length of `ordercontract.URGENCIES`
 
 
-def critic_width_of(params: Any) -> int:
+def critic_width_of(params: Any, hidden: int = HIDDEN) -> int:
     """The width of the critic input that the saved `params` were trained with: the rows of the value kernel past the
     two copies of the hidden layer (0 for a net without a critic input)."""
     layers = params.get("params", params)
+    base = reads_gru(params) or hidden
     rows = int(layers["value"]["kernel"].shape[0])
-    return 0 if rows == HIDDEN else rows - 2 * HIDDEN
+    return 0 if rows == base else rows - 2 * base
+
+
+def reads_gru(params: Any) -> int:
+    """The hidden width of the compact GRU cell in `params`, or 0 when the net has none."""
+    layers = params.get("params", params)
+    gru = layers.get("gru")
+    if not isinstance(gru, dict):
+        return 0
+    cell = gru.get("GRUCell_0")
+    if isinstance(cell, dict) and "hn" in cell and isinstance(cell["hn"], dict) and "kernel" in cell["hn"]:
+        return int(cell["hn"]["kernel"].shape[1])
+    return 0
+
+
+def decode_value(
+    value: Any,
+    *,
+    popart_state: PopArtState | None = None,
+    value_bins: int = 0,
+    low: float = -20.0,
+    high: float = 20.0,
+) -> jax.Array:
+    """Decode raw critic output via two-hot symlog expectation or PopArt denormalization."""
+    if value_bins > 0:
+        return twohot_decode(value, low=low, high=high, from_logits=True, use_symlog=True)
+    if popart_state is not None:
+        return popart_denormalize(value, popart_state)
+    return jnp.asarray(value, dtype=jnp.float32)
 
 
 def reads_guns(params: Any) -> bool:
@@ -96,35 +128,90 @@ class AreaNet(nn.Module):
     # copy of the hidden layer times the last column: how much a reward at the end of the round counts now. What that
     # reward will be depends on the state, so the value needs the product. The policy heads read the hidden layer only.
     critic_width: int = 0
+    # Compact GRU hidden size placed after the MLP encoder (0: feedforward only).
+    gru_hidden: int = 0
+    # Compress continuous area and flat observations with `rl_norm.symlog` before encoding.
+    symlog_obs: bool = False
+    # Number of two-hot symlog bins for the value head (0: scalar value prediction).
+    value_bins: int = 0
+    twohot_low: float = -20.0
+    twohot_high: float = 20.0
+
+    def init_carry(self, batch_shape: tuple[int, ...], dtype: Any = jnp.float32) -> jax.Array:
+        """Allocate a zero-initialized GRU hidden state matching `batch_shape`."""
+        size = max(self.gru_hidden, 0)
+        flat = 1
+        for dim in batch_shape:
+            flat *= dim
+        return init_gru_carry(flat, size, dtype=dtype).reshape((*batch_shape, size))
+
+    def _run_gru(self, h: Any, carry: Any, prev_done: Any) -> tuple[Any, Any]:
+        lead = h.shape[:-1]
+        flat_n = 1
+        for dim in lead:
+            flat_n *= dim
+        c_in = (
+            init_gru_carry(flat_n, self.gru_hidden, dtype=h.dtype)
+            if carry is None
+            else jnp.asarray(carry, dtype=h.dtype).reshape((flat_n, self.gru_hidden))
+        )
+        d_in = (
+            jnp.zeros((flat_n,), dtype=jnp.bool_)
+            if prev_done is None
+            else jnp.asarray(prev_done, dtype=jnp.bool_).reshape((flat_n,))
+        )
+        c_out, h_out = GRUCellBlock(hidden_size=self.gru_hidden, name="gru")(
+            c_in, h.reshape((flat_n, h.shape[-1])), d_in
+        )
+        return c_out.reshape((*lead, self.gru_hidden)), h_out.reshape((*lead, self.gru_hidden))
 
     @nn.compact
-    def __call__(self, areas: Any, mask: Any, flat: Any, critic: Any = None) -> tuple[Any, ...]:
+    def __call__(  # noqa: PLR0917
+        self,
+        areas: Any,
+        mask: Any,
+        flat: Any,
+        critic: Any = None,
+        carry: Any = None,
+        prev_done: Any = None,
+        *,
+        return_carry: bool = False,
+    ) -> tuple[Any, ...]:
         """`areas` is R x L x rows x features, `mask` R x L x rows (true for a real row), `flat` R x L x D. `critic`
-        is R x L x `critic_width`, used by the value only; None (a policy playing) reads zeros."""
-        x = nn.relu(nn.Dense(self.width)(areas))
+        is R x L x `critic_width`, used by the value only; None (a policy playing) reads zeros. When `gru_hidden > 0`,
+        `carry` (`*lead, gru_hidden`) is reset wherever `prev_done` is True."""
+        areas_in = jnp.where(mask[..., None], symlog(areas).astype(areas.dtype), 0.0) if self.symlog_obs else areas
+        flat_in = symlog(flat).astype(flat.dtype) if self.symlog_obs else flat
+        x = nn.relu(nn.Dense(self.width)(areas_in))
         keep = (mask[..., None, :] & mask[..., :, None])[..., None, :, :]  # R x L x 1 x rows x rows
         attended = nn.MultiHeadDotProductAttention(num_heads=self.heads)(x, x, mask=keep)
         x = nn.LayerNorm()(x + attended)
         x = nn.LayerNorm()(x + nn.relu(nn.Dense(self.width)(x)))
         weight = mask[..., None].astype(x.dtype)
         pooled = (x * weight).sum(axis=-2) / jnp.maximum(weight.sum(axis=-2), 1.0)
-        read = [pooled, flat]
+        read = [pooled, flat_in]
         carried = None
         if self.guns:
-            rest, gun_rows, gun_mask = level1guns.split_tail(flat)
+            rest, gun_rows, gun_mask = level1guns.split_tail(flat_in)
             carried = nn.relu(nn.Dense(self.width, name="gun_row")(gun_rows))
             real = gun_mask[..., None].astype(carried.dtype)
             read = [pooled, rest, (carried * real).sum(axis=-2) / jnp.maximum(real.sum(axis=-2), 1.0)]
         h = nn.relu(nn.Dense(self.hidden)(jnp.concatenate(read, axis=-1)))
         h = nn.relu(nn.Dense(self.hidden)(h))
+        new_carry: Any = None
+        if self.gru_hidden > 0:
+            new_carry, h = self._run_gru(h, carry, prev_done)
         row = nn.Dense(self.width)(h)[..., None, :] + x
         scores = nn.Dense(1, name="slot")(nn.relu(row))[..., 0]
+        v_features = self.value_bins if self.value_bins > 0 else 1
         if self.critic_width:
             seen = jnp.zeros((*h.shape[:-1], self.critic_width), h.dtype) if critic is None else critic
-            value = nn.Dense(1, name="value")(jnp.concatenate([h, seen, h * seen[..., -1:]], axis=-1))[..., 0]
+            raw_value = nn.Dense(v_features, name="value")(jnp.concatenate([h, seen, h * seen[..., -1:]], axis=-1))
         else:
-            value = nn.Dense(1, name="value")(h)[..., 0]
+            raw_value = nn.Dense(v_features, name="value")(h)
+        value = raw_value if self.value_bins > 0 else raw_value[..., 0]
         scored = jnp.where(mask, scores, MASKED)
+        outputs: tuple[Any, ...]
         if self.action_heads:
             on = {"urgency": self.urgency, "pickup": self.pickup, "switch": self.switch, "gun_orders": self.gun_orders}
             names = [n for n in HEAD_SIZES if head_on(n, **on)]
@@ -140,10 +227,12 @@ class AreaNet(nn.Module):
                 asked = nn.relu(nn.Dense(self.width, name="switch_query")(h)[..., None, :] + carried)
                 points = nn.Dense(1, name="switch_row")(asked)[..., 0]
                 logits["switch"] = jnp.concatenate([logits["switch"], points], axis=-1)
-            return scored, value, logits
-        if self.urgency:
-            return scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h)
-        return scored, value
+            outputs = (scored, value, logits)
+        elif self.urgency:
+            outputs = (scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h))
+        else:
+            outputs = (scored, value)
+        return (*outputs, new_carry) if (return_carry and self.gru_hidden > 0) else outputs
 
 
 __all__ = [
@@ -154,6 +243,8 @@ __all__ = [
     "WIDTH",
     "AreaNet",
     "critic_width_of",
+    "decode_value",
     "head_on",
+    "reads_gru",
     "reads_guns",
 ]

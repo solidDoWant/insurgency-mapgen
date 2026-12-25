@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import json
-import multiprocessing
 import shutil
 from collections.abc import Iterator
 from dataclasses import replace
@@ -345,28 +344,25 @@ def test_environments_of_one_map_share_its_tables() -> None:
     assert one._walk_to(one.sim_map.areas[0].id) is two._walk_to(one.sim_map.areas[0].id)
 
 
-def _platforms_after_init(_: int) -> Any:
-    return jax.config.jax_platforms
-
-
-def test_a_rollout_worker_is_pinned_to_the_cpu(tmp_path: Path) -> None:
-    config = _config(tmp_path)
-    context = multiprocessing.get_context("spawn")
-    with context.Pool(1, level2stage._worker_init, (config, tmp_path / "w", 0)) as pool:
-        assert pool.apply(_platforms_after_init, (0,)) == "cpu"
-
-
-def test_closing_a_stage_stops_its_rollout_workers(tmp_path: Path) -> None:
+def test_rollouts_run_directly_without_spawning_worker_pool(tmp_path: Path) -> None:
     config = _config(tmp_path, rollout_workers=2).model_copy(update={"rollout_episodes": 2, "ppo_minibatches": 1})
-    stage = environments(config, tmp_path / "close")[LEVEL2[0].name]
+    stage = environments(config, tmp_path / "direct")[LEVEL2[0].name]
     assert isinstance(stage, Level2Environment)
     stage.step(stage.start(None), 0)
-    pool = stage._pool
-    workers = list(pool._pool)
-    assert all(w.is_alive() for w in workers)
-    stage.close()
-    assert not any(w.is_alive() for w in workers)
     assert stage._pool is None
+    stage.close()
+    assert stage._pool is None
+
+
+def test_rollout_workers_setting_matches_direct_batched_group(tmp_path: Path) -> None:
+    config = _config(tmp_path, rollout_workers=2).model_copy(update={"rollout_episodes": 4, "ppo_minibatches": 1})
+    stage = environments(config, tmp_path / "group")[LEVEL2[0].name]
+    assert isinstance(stage, Level2Environment)
+    state = stage.start(None)
+    results = stage._rollouts(state, 0, 0.2)
+    assert len(results) == 4
+    assert stage._pool is None
+    stage.close()
 
 
 def _tables_of(sim: Any, **config: Any) -> Any:
