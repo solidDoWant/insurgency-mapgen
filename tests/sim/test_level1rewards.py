@@ -143,8 +143,8 @@ def test_the_per_bot_terms_of_a_scripted_round_add_up_to_the_round_totals() -> N
     health, alive = np.asarray(env.batch.state["health"]), np.asarray(env.batch.state["alive"])
     wounds = np.where(alive, 100.0 - health, 0.0)
     learners = np.arange(wounds.shape[1]) < env.config.learners
-    np.testing.assert_allclose(dealt, 100.0 * kills + wounds[:, ~learners].sum(axis=1), rtol=1e-6)
-    np.testing.assert_allclose(taken, 100.0 * deaths + wounds[:, learners].sum(axis=1), rtol=1e-6)
+    np.testing.assert_allclose(dealt, 100.0 * kills + wounds[:, ~learners].sum(axis=1))
+    np.testing.assert_allclose(taken, 100.0 * deaths + wounds[:, learners].sum(axis=1))
     np.testing.assert_array_equal(lost, deaths)
     # A learner's teammate kills are among the learners' deaths and never more.
     assert (mates <= 100.0 * deaths).all()
