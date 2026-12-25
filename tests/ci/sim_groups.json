@@ -687,6 +687,7 @@
   "tests/sim/test_trainer.py": 94,
   "tests/sim/test_trainer_falling.py": 61,
   "tests/sim/test_trainprofile.py": 90,
+  "tests/sim/test_trigger_after_reaction.py": 101,
   "tests/sim/test_trigger_and_hits.py": 70,
   "tests/sim/test_tug_only_weapons.py": 4,
   "tests/sim/test_turning.py": 2,

@@ -519,8 +519,8 @@ rows:
   - id: aim.reaction_time
     rule: A bot turns toward a new aim target after a reaction time.
     source: placeholder
-    value: "0.3 s, in the 0.15 to 0.6 s range that training samples. The recorded rounds hold it only to about 0.2 to 0.6 s: people turn toward an enemy before it is in sight, and their first shot (median 0.59 s) has the choice to shoot in it. An agent that the bot aimed at within the last 30 s is no new target when it comes back into view: the reaction time goes on from the first sight, and the aim error stays or is drawn again by row `aim.error.hold`, as if the bot had aimed on. That is the time for which a bot of the game knows an enemy without news of it (static read of `CKnownEntity::IsObsolete`). A death of the agent or of the bot ends it."
-    implemented_at: [mapgen.sim.limits.MIN_REACTION]
+    value: "0.3 s, in the 0.15 to 0.6 s range that training samples. The recorded rounds hold it only to about 0.2 to 0.6 s: people turn toward an enemy before it is in sight, and their first shot (median 0.59 s) has the choice to shoot in it. An agent that the bot aimed at within the last 30 s is no new target when it comes back into view: the reaction time goes on from the first sight, and the aim error stays or is drawn again by row `aim.error.hold`, as if the bot had aimed on. That is the time for which a bot of the game knows an enemy without news of it (static read of `CKnownEntity::IsObsolete`). A death of the agent or of the bot ends it. A scripted bot does not fire at the target before that time either: its view has not turned yet and does not carry its aim error."
+    implemented_at: [mapgen.sim.jaxmotor.has_reacted]
     engine_check: none
     parity_case: reaction_time
     used_by: [level0, level1, level2]

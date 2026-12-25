@@ -901,6 +901,12 @@ def next_lean(lean: Any, asked: Any, dt: Any, *, crouched: Any = False, moving: 
     return result
 
 
+def has_reacted(now: Any, aim_since: Any, reaction_time: Any) -> Any:
+    """Whether a bot has had its reaction time at `now` on the target that it has aimed at since `aim_since`. Before
+    that its view does not turn to the target, and none of its rounds is meant for it."""
+    return now >= aim_since + reaction_time - SLACK
+
+
 def view_owned(intent: IntentArrays, present: Any) -> Any:
     """Whether one bot owns its view: it has an aim target (`present` says which agents are there) or a view change it
     ordered. Only such a bot walks by its view, and gets on a ladder by it. The motor turns the view of any other bot
@@ -1942,7 +1948,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     kept_times = jnp.where(same_aim, jnp.roll(state.track_times, 1), jnp.nan)
     track_times = kept_times.at[0].set(jnp.where(kind != AIM_NONE, now, jnp.nan))
     track_points = jnp.roll(state.track_points, 1, axis=0).at[0].set(target)
-    turning = (kind != AIM_NONE) & (now >= aim_since + state.reaction_time - SLACK)
+    turning = (kind != AIM_NONE) & has_reacted(now, aim_since, state.reaction_time)
     if intent.aim_error is not None:
         # A policy that decides its own aim looks at a point at once: the point may move with an enemy at every step.
         turning = turning | ((intent.aim_error[0] > 0) & (kind == AIM_POINT))
@@ -2221,6 +2227,7 @@ __all__ = [
     "body_stance",
     "command",
     "gait_limit",
+    "has_reacted",
     "hit_box_offset",
     "holds_forward",
     "idle_intents",

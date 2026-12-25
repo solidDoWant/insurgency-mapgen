@@ -83,6 +83,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State, as_held, peek
 from mapgen.sim.jaxbullets import once
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
+    AIM_AGENT,
     AIM_NONE,
     FIRE_WEAPON,
     HEAD_TICKS,
@@ -98,6 +99,7 @@ from mapgen.sim.jaxmotor import (
     body_yaw,
     clamp_view,
     command,
+    has_reacted,
     idle_intents,
     lagged_point,
     look_at,
@@ -1620,7 +1622,8 @@ class Level0Hook:
             lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
         if moved.bipod_ready_at is not None:
             lowered = lowered | (moved.bipod_ready_at > now + jnp.float32(TICK))
-        hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered | (climb_link >= 0))
+        held = ~intents.fire | lowered | (climb_link >= 0) | self._still_reacts(moved, intents, now, count)
+        hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(held)
         # A scripted bot that fires at a place has no enemy there: it pulls the trigger itself, once it points there.
         told = ~jnp.isnan(self._fire_places(rest, core["alive"].shape[0])[p, 0])
         at_place = live & told & intents.fire & self._points_there(moved, intents)
@@ -2531,6 +2534,16 @@ class Level0Hook:
         pushes = push_of(at, positions, self._stock_mates & present)
         speed = jnp.where(jnp.isnan(intents.speed), RUN_SPEED, intents.speed)
         return pushed(intents, at, walk_to, has_walk, jnp.where((live & ~climbs)[:, None], pushes, 0.0), speed, TICK)
+
+    @staticmethod
+    def _still_reacts(moved: MotorState, intents: IntentArrays, now: Any, learners: int) -> Any:
+        """P: whether each bot aims at a player that it has not had its reaction time on. The motor has not turned its
+        view yet, nor put the aim error of this target on it, so a round would leave by a view that it never aimed.
+        As in level 0's motor, no such round is meant for the target. A learner pulls its own trigger, and its aim error
+        is on its rounds. A stock bot waited before it chose its target."""
+        waits = (moved.aim_kind == AIM_AGENT) & ~has_reacted(now, moved.aim_since, moved.reaction_time)
+        waits = waits & (jnp.arange(waits.shape[0]) >= learners)
+        return waits if intents.turn_rate is None else waits & (intents.turn_rate <= 0.0)
 
     @staticmethod
     def _points_there(moved: MotorState, intents: IntentArrays) -> Any:

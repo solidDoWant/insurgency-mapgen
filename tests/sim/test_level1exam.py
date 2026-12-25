@@ -111,8 +111,8 @@ def _synthetic(strength: float, warm: float = 0.0) -> bytes:
 @functools.cache
 def _self_exam() -> bytes:
     scripted = level1exam.scripted_benchmark
-    # 24 episodes per cell are few: the seed is one whose rates sit inside the band (checked at 96 episodes: the
-    # rates of this benchmark against itself are 0.43 to 0.60 with bots spread apart or not).
+    # 24 episodes per cell are few. At 192 the learner's seat wins 0.39 to 0.41 at low skill, 0.5 at mid and 0.63 to
+    # 0.64 at high (seeds 2 and 11), always against the benchmark at mid skill.
     return _run(scripted, scripted, scripted, 24, 4, seed=2)
 
 
@@ -124,8 +124,10 @@ def _load(raw: bytes) -> dict[str, Any]:
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_benchmark_against_itself_wins_about_half_and_does_not_pass() -> None:
     report = _load(_self_exam())
-    rates = [report["cells"]["policy"][s]["win_rate"] for s in level1exam.SETTINGS_SKILLS]
-    assert all(0.35 <= r <= 0.65 for r in rates)
+    # Only the mid cell is the benchmark against itself: the opponent keeps mid skill in every cell.
+    low, mid, high = (report["cells"]["policy"][s]["win_rate"] for s in level1exam.SKILLS)
+    assert 0.35 <= mid <= 0.65
+    assert low < mid < high
     assert not report["rules"]["beats_benchmark_at_every_skill"]
     assert not report["passed"]
 

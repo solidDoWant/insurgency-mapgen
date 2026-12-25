@@ -25,6 +25,7 @@ from mapgen.sim.level0order import (
     Order,
 )
 from mapgen.sim.level1env import (
+    KNOB_RANGES,
     OPPONENT_TEAM,
     Level0Plug,
     Level1Env,
@@ -88,11 +89,21 @@ def _stand_and_look(opponents: str, ticks: int = 6) -> Level1Env:
 
 
 def test_a_passive_opponent_holds_its_fire_and_a_shooting_one_does_not() -> None:
-    passive, shooting = _stand_and_look("passive"), _stand_and_look("shooting")
-    held = np.asarray(passive.batch.state["fire_hold"])[:, _opponent_rows(passive)]
-    open_ = np.asarray(shooting.batch.state["fire_hold"])[:, _opponent_rows(shooting)]
-    assert held.all()
-    assert not open_.any()
+    # Long enough for the slowest reaction time that a bot is drawn (`KNOB_RANGES`): until then it holds its fire.
+    ticks = math.ceil(KNOB_RANGES["reaction_time"][1] / TICK) + 3
+    opened, lives = {}, {}
+    for opponents in ("passive", "shooting"):
+        env = _env_of(_plug("scripted"), opponents=opponents)
+        rows, held = _opponent_rows(env), []
+        for _ in range(ticks):
+            env.step(no_action_batch(env))
+            held.append(np.asarray(env.batch.state["fire_hold"])[:, rows])
+        opened[opponents] = ~np.asarray(held).all(axis=0)
+        lives[opponents] = np.asarray(env.batch.state["alive"])[:, rows]
+    assert not opened["passive"].any()
+    # A bot may die before it has reacted.
+    assert (opened["shooting"] | ~lives["shooting"]).all()
+    assert opened["shooting"].sum() > 1
 
 
 def test_a_passive_opponent_with_no_walk_stays_where_it_stands() -> None:
