@@ -1,0 +1,15 @@
+# Core compiled XLA JIT smoke and determinism test files.
+#
+# Read by tests/conftest.py (pytest_collection_modifyitems), which applies pytest.mark.jit
+# to every listed file so `sim-jit-smoke` runs real compiled smoke tests without editing
+# individual files under tests/sim/.
+#
+# Format: one test file path per line, relative to the repository root. `#` starts a comment.
+
+tests/sim/test_core.py  # core simulation rules
+tests/sim/test_doors.py  # includes AOT compiled seed-determinism check
+tests/sim/test_explosives.py  # fast explosive damage/blast rules
+tests/sim/test_fingerprint.py  # deterministic run fingerprinting
+tests/sim/test_health.py  # health and damage rules
+tests/sim/test_jax_guns.py  # compiled weapon simulation path
+tests/sim/test_ledger.py  # mechanics ledger verification
