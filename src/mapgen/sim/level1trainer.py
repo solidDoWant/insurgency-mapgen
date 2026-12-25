@@ -30,7 +30,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import flax.serialization
 import jax
@@ -83,6 +83,27 @@ from mapgen.sim.level1policy import IdleLevel1Policy, Level1Policy, ScriptedLeve
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.rehearsal import stopped_rising
+from mapgen.sim.rl_league import HERStrategy, her_relabel
+from mapgen.sim.rl_norm import (
+    PopArtState,
+    RunningStats,
+    init_popart,
+    init_running_stats,
+    normalize_obs,
+    popart_denormalize,
+    popart_normalize,
+    popart_update,
+    twohot_decode,
+    twohot_encode,
+    update_running_stats,
+)
+from mapgen.sim.rl_ppo import (
+    PPOBatch,
+    PPOHyperParams,
+    cast_bf16,
+    cast_fp32,
+    ppo_minibatch_update,
+)
 from mapgen.sim.settings import OWNER_SERVER, GameSettings
 
 SCHEMA_NAME: Final = "level1_train"
@@ -173,8 +194,37 @@ class Level1TrainConfig:
     # The share of the setups of a stage with a cache in every round where nobody guards it, so that a policy learns to
     # destroy a cache before it learns to do so under fire. A model choice.
     unguarded_share: float = 0.25
+    # Optional RL upgrade controls (defaults preserve legacy single-batch FP32 updates).
+    num_minibatches: int = 1
+    value_clip: float | None = None
+    target_kl: float | None = None
+    use_bf16: bool = False
+    donate_buffers: bool = False
+    use_obs_norm: bool = False
+    obs_clip: float = 10.0
+    use_popart: bool = False
+    popart_beta: float | None = None
+    use_symlog_value: bool = False
+    twohot_bins: int = 255
+    twohot_low: float = -20.0
+    twohot_high: float = 20.0
+    gru_hidden: int = 0
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
+
+    def _validate_rl_options(self) -> None:
+        if self.num_minibatches < 1:
+            raise Level1InputError("num_minibatches must be at least 1")
+        if self.value_clip is not None and self.value_clip <= 0.0:
+            raise Level1InputError("value_clip must be positive when set")
+        if self.target_kl is not None and self.target_kl <= 0.0:
+            raise Level1InputError("target_kl must be positive when set")
+        if self.obs_clip <= 0.0:
+            raise Level1InputError("obs_clip must be positive")
+        if self.twohot_bins < 2 or self.twohot_high <= self.twohot_low:
+            raise Level1InputError("twohot_bins must be >= 2 and twohot_high > twohot_low")
+        if self.gru_hidden < 0:
+            raise Level1InputError("gru_hidden must be non-negative")
 
     def __post_init__(self) -> None:
         if self.ppo_epochs < 1:
@@ -193,6 +243,22 @@ class Level1TrainConfig:
             raise Level1InputError("supply_share must be in [0, 1]")
         if not 0.0 <= self.unguarded_share <= 1.0:
             raise Level1InputError("unguarded_share must be in [0, 1]")
+        self._validate_rl_options()
+
+    def ppo_hyperparams(self) -> PPOHyperParams:
+        """Build the matching `rl_ppo.PPOHyperParams` bundle."""
+        v_clip = self.value_clip if self.value_clip is not None else self.clip
+        return PPOHyperParams(
+            clip_eps=self.clip,
+            value_clip_eps=v_clip,
+            value_coef=self.value_coefficient,
+            entropy_coef=self.entropy_coefficient,
+            target_kl=self.target_kl,
+            num_minibatches=self.num_minibatches,
+            num_epochs=self.ppo_epochs,
+            max_grad_norm=self.max_grad_norm,
+            use_bf16=self.use_bf16,
+        )
 
 
 # Who can sit in a seat of a game, by their places in its `Seat`.
@@ -347,13 +413,309 @@ def _optimizer(cfg: Level1TrainConfig, rate: float) -> optax.GradientTransformat
     return optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(rate))
 
 
+def _clone_distinct_buffers[T](tree: T) -> T:
+    """Copy every JAX array leaf so donated parameter and optimizer leaves never alias."""
+    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
+
+
+def _pad_to_multiple(batch: PPOBatch, divisor: int) -> PPOBatch:
+    """Pad leading axis of a `PPOBatch` with invalid rows so it divides evenly by `divisor`."""
+    n = int(batch.old_log_probs.shape[0])
+    rem = n % divisor
+    if rem == 0:
+        return batch
+    extra = divisor - rem
+
+    def _pad_leaf(leaf: Any) -> Any:
+        if leaf is None:
+            return None
+        return jnp.concatenate([leaf, jnp.repeat(leaf[:1], extra, axis=0)], axis=0)
+
+    mask = jnp.ones((n,), dtype=jnp.bool_) if batch.valid_mask is None else batch.valid_mask.astype(jnp.bool_)
+    padded_mask = jnp.concatenate([mask, jnp.zeros((extra,), dtype=jnp.bool_)], axis=0)
+    return PPOBatch(
+        obs=jax.tree.map(_pad_leaf, batch.obs),
+        actions=jax.tree.map(_pad_leaf, batch.actions),
+        old_log_probs=_pad_leaf(batch.old_log_probs),
+        old_values=_pad_leaf(batch.old_values),
+        advantages=_pad_leaf(batch.advantages),
+        returns=_pad_leaf(batch.returns),
+        valid_mask=padded_mask,
+    )
+
+
+def _area_eval_fn(net: AreaNet, params: Any, obs: Any, actions: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Evaluate flattened `(N, ...)` level-1 transitions for `rl_ppo.ppo_minibatch_update`."""
+    areas, mask, flat, critic = obs
+    row, choice, head_mask = actions
+    areas_in = areas[:, None, ...]
+    mask_in = mask[:, None, ...]
+    flat_in = flat[:, None, ...]
+    critic_in = None if critic is None else critic[:, None, ...]
+    scores, value, *extra = cast(tuple[Any, ...], net.apply(params, areas_in, mask_in, flat_in, critic_in))
+    logp_all = jax.nn.log_softmax(scores.astype(jnp.float32), axis=-1)
+    logp = jnp.take_along_axis(logp_all, row[:, None, None], axis=-1)[:, 0, 0]
+    probs = jnp.exp(logp_all)
+    ent = -jnp.sum(jnp.where(mask_in, probs * logp_all, 0.0), axis=-1)[:, 0]
+    if net.action_heads:
+        choice_in = None if choice is None else jax.tree.map(lambda c: c[:, None, ...], choice)
+        head_mask_in = None if head_mask is None else jax.tree.map(lambda m: m[:, None, ...], head_mask)
+        heads = heads_terms(extra[0], choice_in, head_mask_in)
+        logp = logp + heads.log_prob[:, 0].astype(jnp.float32)
+        ent = ent + heads.entropy[:, 0].astype(jnp.float32)
+    val = value[:, 0].astype(jnp.float32)
+    return logp, val, ent
+
+
+def _symlog_minibatch_loss(
+    net: AreaNet,
+    p_fp32: Any,
+    mb: PPOBatch,
+    hp: PPOHyperParams,
+    *,
+    num_bins: int,
+    low: float,
+    high: float,
+) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]:
+    """Clipped PPO objective with two-hot symlog value loss and optional bf16 compute."""
+    if hp.use_bf16:
+        new_lp_r, v_logits_r, ent_r = _area_eval_fn(net, cast_bf16(p_fp32), cast_bf16(mb.obs), cast_bf16(mb.actions))
+    else:
+        new_lp_r, v_logits_r, ent_r = _area_eval_fn(net, p_fp32, mb.obs, mb.actions)
+    new_lp = new_lp_r.astype(jnp.float32)
+    v_logits = v_logits_r.astype(jnp.float32)
+    ent = ent_r.astype(jnp.float32)
+    w = jnp.ones_like(new_lp) if mb.valid_mask is None else mb.valid_mask.astype(jnp.float32)
+    n = jnp.maximum(jnp.sum(w), 1.0)
+    log_ratio = new_lp - mb.old_log_probs
+    ratio = jnp.exp(jnp.clip(log_ratio, -20.0, 20.0))
+    pg = jnp.maximum(-mb.advantages * ratio, -mb.advantages * jnp.clip(ratio, 1.0 - hp.clip_eps, 1.0 + hp.clip_eps))
+    pg_loss = jnp.sum(pg * w) / n
+    target_probs = twohot_encode(mb.returns, num_bins=num_bins, low=low, high=high, use_symlog=True)
+    v_ce = -jnp.sum(target_probs * jax.nn.log_softmax(v_logits, axis=-1), axis=-1)
+    v_loss = jnp.sum(v_ce * w) / n
+    ent_mean = jnp.sum(ent * w) / n
+    approx_kl = jnp.sum(((ratio - 1.0) - log_ratio) * w) / n
+    clip_frac = jnp.sum((jnp.abs(ratio - 1.0) > hp.clip_eps).astype(jnp.float32) * w) / n
+    return pg_loss + hp.value_coef * v_loss - hp.entropy_coef * ent_mean, (
+        pg_loss,
+        v_loss,
+        ent_mean,
+        approx_kl,
+        clip_frac,
+    )
+
+
+def _to_ppo_batch(b: Batch, *, old_values: jax.Array, returns: jax.Array, divisor: int) -> PPOBatch:
+    """Flatten `(N, L, ...)` or `(N, ...)` level-1 batch into a `(flat_n, ...)` `PPOBatch` padded for `divisor`."""
+    lead_ndim = b.valid.ndim
+    flat_n = math.prod(int(d) for d in b.valid.shape)
+
+    def _flat(x: Any) -> Any:
+        return None if x is None else x.reshape((flat_n, *x.shape[lead_ndim:]))
+
+    obs = (
+        _flat(b.areas),
+        _flat(b.mask),
+        _flat(b.flat),
+        _flat(b.critic),
+    )
+    actions = (
+        _flat(b.row),
+        None if b.choice is None else jax.tree.map(_flat, b.choice),
+        None if b.head_mask is None else jax.tree.map(_flat, b.head_mask),
+    )
+    batch = PPOBatch(
+        obs=obs,
+        actions=actions,
+        old_log_probs=_flat(b.log_prob).astype(jnp.float32),
+        old_values=old_values.reshape((flat_n,)).astype(jnp.float32),
+        advantages=_flat(b.advantage).astype(jnp.float32),
+        returns=returns.reshape((flat_n,)).astype(jnp.float32),
+        valid_mask=_flat(b.valid).astype(jnp.bool_),
+    )
+    return _pad_to_multiple(batch, divisor)
+
+
+def _update_impl(  # noqa: PLR0917
+    net: AreaNet, loss: Callable[..., Any], optimizer: Any, cfg: Level1TrainConfig, params: Any, state: Any, b: Batch
+) -> tuple[Any, Any, dict[str, Any]]:
+    def _loss_wrap(p: Any) -> tuple[Any, dict[str, Any]]:
+        if cfg.use_bf16:
+            return loss(net, cast_bf16(p), cast_bf16(b), cfg)
+        return loss(net, p, b, cfg)
+
+    (value, terms), grads = jax.value_and_grad(_loss_wrap, has_aux=True)(params)
+    grads_fp32 = cast_fp32(grads)
+    updates, state = optimizer.update(grads_fp32, state, params)
+    return (
+        optax.apply_updates(params, updates),
+        state,
+        {"loss": value, "grad_norm": optax.global_norm(grads_fp32), **terms},
+    )
+
+
 @functools.partial(jax.jit, static_argnames=("net", "loss", "optimizer", "cfg"))
 def _update(  # noqa: PLR0917
     net: AreaNet, loss: Callable[..., Any], optimizer: Any, cfg: Level1TrainConfig, params: Any, state: Any, b: Batch
 ) -> tuple[Any, Any, dict[str, Any]]:
-    (value, terms), grads = jax.value_and_grad(lambda p: loss(net, p, b, cfg), has_aux=True)(params)
-    updates, state = optimizer.update(grads, state, params)
-    return optax.apply_updates(params, updates), state, {"loss": value, "grad_norm": optax.global_norm(grads), **terms}
+    return _update_impl(net, loss, optimizer, cfg, params, state, b)
+
+
+@functools.partial(jax.jit, static_argnames=("net", "loss", "optimizer", "cfg"), donate_argnums=(4, 5))
+def _update_donated(  # noqa: PLR0917
+    net: AreaNet, loss: Callable[..., Any], optimizer: Any, cfg: Level1TrainConfig, params: Any, state: Any, b: Batch
+) -> tuple[Any, Any, dict[str, Any]]:
+    return _update_impl(net, loss, optimizer, cfg, params, state, b)
+
+
+def _minibatch_impl(
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    *,
+    net: AreaNet,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    return ppo_minibatch_update(
+        key,
+        params,
+        opt_state,
+        optimizer,
+        batch,
+        eval_fn=lambda p, o, a: _area_eval_fn(net, p, o, a),
+        hp=hp,
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("net", "optimizer", "hp"))
+def _ppo_minibatch_update_jit(  # noqa: PLR0917
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    net: AreaNet,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    return _minibatch_impl(key, params, opt_state, batch, net=net, optimizer=optimizer, hp=hp)
+
+
+@functools.partial(jax.jit, static_argnames=("net", "optimizer", "hp"), donate_argnums=(1, 2))
+def _ppo_minibatch_update_donated(  # noqa: PLR0917
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    net: AreaNet,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    return _minibatch_impl(key, params, opt_state, batch, net=net, optimizer=optimizer, hp=hp)
+
+
+@functools.partial(jax.jit, static_argnames=("net", "optimizer", "hp", "num_bins", "low", "high"))
+def _ppo_symlog_minibatch_jit(  # noqa: PLR0917
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    net: AreaNet,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+    num_bins: int,
+    low: float,
+    high: float,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    n = int(batch.old_log_probs.shape[0])
+    mb_size = n // hp.num_minibatches
+    w = jnp.ones((n,), jnp.float32) if batch.valid_mask is None else batch.valid_mask.astype(jnp.float32)
+    adv_mean = jnp.sum(batch.advantages * w) / jnp.maximum(jnp.sum(w), 1.0)
+    adv_var = jnp.sum(jnp.square(batch.advantages - adv_mean) * w) / jnp.maximum(jnp.sum(w), 1.0)
+    adv_norm = (batch.advantages - adv_mean) / jnp.sqrt(jnp.maximum(adv_var, 0.0) + 1e-8)
+    loss_and_grad = jax.value_and_grad(
+        lambda p, mb: _symlog_minibatch_loss(net, p, mb, hp, num_bins=num_bins, low=low, high=high),
+        has_aux=True,
+    )
+    use_stop = jnp.asarray(hp.target_kl is not None and hp.target_kl > 0.0, jnp.bool_)
+    target_kl = jnp.asarray(hp.target_kl if hp.target_kl is not None and hp.target_kl > 0.0 else 0.0, jnp.float32)
+
+    def _take(leaf: Any, idx: jax.Array) -> Any:
+        return None if leaf is None else leaf[idx]
+
+    def _mb(carry: tuple[Any, Any], idx: jax.Array) -> tuple[tuple[Any, Any], tuple[jax.Array, ...]]:
+        p, opt_s = carry
+        mb = PPOBatch(
+            obs=jax.tree.map(lambda x: _take(x, idx), batch.obs),
+            actions=jax.tree.map(lambda x: _take(x, idx), batch.actions),
+            old_log_probs=batch.old_log_probs[idx],
+            old_values=batch.old_values[idx],
+            advantages=adv_norm[idx],
+            returns=batch.returns[idx],
+            valid_mask=None if batch.valid_mask is None else batch.valid_mask[idx],
+        )
+        (_, aux), grads = loss_and_grad(p, mb)
+        updates, new_opt_s = optimizer.update(cast_fp32(grads), opt_s, p)
+        return (optax.apply_updates(p, updates), new_opt_s), aux
+
+    def _run_epoch(c: tuple[Any, ...]) -> tuple[Any, ...]:
+        rng, p, opt_s, _, ran, sums = c
+        rng, pk = jax.random.split(rng)
+        perm = jax.random.permutation(pk, n).reshape((hp.num_minibatches, mb_size))
+        (new_p, new_opt_s), aux = jax.lax.scan(_mb, (p, opt_s), perm)
+        means = tuple(jnp.mean(x) for x in aux)
+        new_sums = tuple(s + m for s, m in zip(sums, means, strict=True))
+        return (rng, new_p, new_opt_s, use_stop & (means[3] > target_kl), ran + 1.0, new_sums)
+
+    zero = jnp.asarray(0.0, jnp.float32)
+    init = (key, params, opt_state, jnp.asarray(False), zero, (zero, zero, zero, zero, zero))
+    (_, out_p, out_opt, _, ran, sums), _ = jax.lax.scan(
+        lambda c, _: (jax.lax.cond(c[3], lambda x: x, _run_epoch, c), None),
+        init,
+        xs=None,
+        length=hp.num_epochs,
+    )
+    denom = jnp.maximum(ran, 1.0)
+    return (
+        out_p,
+        out_opt,
+        {
+            "policy_loss": sums[0] / denom,
+            "value_loss": sums[1] / denom,
+            "entropy": sums[2] / denom,
+            "approx_kl": sums[3] / denom,
+            "clip_fraction": sums[4] / denom,
+            "epochs_run": ran,
+        },
+    )
+
+
+def relabel_batch_her(
+    key: jax.Array,
+    achieved_goals: jax.Array,
+    desired_goals: jax.Array,
+    rewards: jax.Array,
+    dones: jax.Array,
+    *,
+    strategy: HERStrategy = "future",
+    relabel_prob: float = 0.8,
+    goal_tolerance: float = 1e-3,
+    achieved_fn: Callable[[jax.Array, jax.Array], jax.Array] | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Apply sparse outcome-only HER relabeling (`rl_league.her_relabel`) to a level-1 rollout."""
+    return her_relabel(
+        key,
+        achieved_goals,
+        desired_goals,
+        rewards,
+        dones,
+        strategy=strategy,
+        relabel_prob=relabel_prob,
+        goal_tolerance=goal_tolerance,
+        achieved_fn=achieved_fn,
+    )
 
 
 def params_bytes(params: Any) -> bytes:
@@ -435,6 +797,8 @@ class _Trainer:
         self.carried = False
         self.optimizer = _optimizer(config, config.ppo_learning_rate)
         self.state: Any = None
+        self.obs_stats: RunningStats | None = None
+        self.popart_state: PopArtState | None = init_popart(()) if config.use_popart else None
         self.pending: list[Batch] = []
         self.updates = 0
         # The last finished iteration and the pool after it: what a stop saves.
@@ -656,6 +1020,58 @@ class _Trainer:
     def learner(self, _iteration: int) -> Any:
         return self.params
 
+    def _uses_minibatch_ppo(self) -> bool:
+        c = self.cfg
+        return (
+            c.num_minibatches > 1
+            or c.use_bf16
+            or c.value_clip is not None
+            or c.target_kl is not None
+            or c.use_obs_norm
+            or c.use_popart
+            or c.use_symlog_value
+        )
+
+    def _prepare_minibatch_data(self, data: Batch) -> tuple[Batch, jax.Array, jax.Array]:
+        c = self.cfg
+        if c.use_obs_norm:
+            if self.obs_stats is None:
+                self.obs_stats = init_running_stats(data.flat.shape[-1:])
+            flat_norm = normalize_obs(data.flat, self.obs_stats, clip=c.obs_clip)
+            self.obs_stats = update_running_stats(self.obs_stats, data.flat)
+            data = data._replace(flat=flat_norm)
+        _, raw_val, *_ = cast(
+            tuple[Any, ...], self.net.apply(self.params, data.areas, data.mask, data.flat, data.critic)
+        )
+        old_values = (
+            twohot_decode(raw_val, low=c.twohot_low, high=c.twohot_high, from_logits=True, use_symlog=True)
+            if c.use_symlog_value and self.net.value_bins > 0
+            else (
+                popart_denormalize(raw_val, self.popart_state)
+                if c.use_popart and self.popart_state is not None
+                else jnp.asarray(raw_val, dtype=jnp.float32)
+            )
+        )
+        targets = data.target.astype(jnp.float32)
+        if c.use_popart and not c.use_symlog_value:
+            if self.popart_state is None:
+                self.popart_state = init_popart(())
+            inner = self.params["params"]
+            v_layer = inner["value"]
+            new_pa, new_k, new_b = popart_update(
+                self.popart_state,
+                v_layer["kernel"],
+                v_layer["bias"],
+                targets,
+                beta=c.popart_beta,
+            )
+            self.popart_state = new_pa
+            new_inner = {**inner, "value": {**v_layer, "kernel": new_k, "bias": new_b}}
+            self.params = {**self.params, "params": new_inner}
+            old_values = popart_normalize(old_values, new_pa)
+            targets = popart_normalize(targets, new_pa)
+        return data, old_values, targets
+
     def update(self) -> None:
         data = _joined(self.pending, self.update_rows)
         self.pending = []
@@ -664,13 +1080,45 @@ class _Trainer:
         logged: dict[str, Any] = {}
         warms = self.warms_critic()
         unseen: dict[str, Any] = {}
-        for _ in range(self.cfg.ppo_epochs):
-            self.params, self.state, logged = _update(
-                self.net, _critic_loss if warms else _ppo_loss, self.optimizer, self.cfg, self.params, self.state, data
-            )
-            if warms:
-                # What it explains of games it has not trained on yet: the first epoch reads it before its step.
-                unseen = unseen or {"value_explained": logged["value_explained"]}
+        if not warms and self._uses_minibatch_ppo():
+            data, old_values, targets = self._prepare_minibatch_data(data)
+            hp = self.cfg.ppo_hyperparams()
+            ppo_batch = _to_ppo_batch(data, old_values=old_values, returns=targets, divisor=hp.num_minibatches)
+            key = jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 11), self.updates)
+            if self.cfg.use_symlog_value and self.net.value_bins > 0:
+                self.params, self.state, logged = _ppo_symlog_minibatch_jit(
+                    key,
+                    self.params,
+                    self.state,
+                    ppo_batch,
+                    self.net,
+                    self.optimizer,
+                    hp,
+                    self.net.value_bins,
+                    self.cfg.twohot_low,
+                    self.cfg.twohot_high,
+                )
+            elif self.cfg.donate_buffers:
+                p_in = _clone_distinct_buffers(self.params)
+                s_in = _clone_distinct_buffers(self.state)
+                self.params, self.state, logged = _ppo_minibatch_update_donated(
+                    key, p_in, s_in, ppo_batch, self.net, self.optimizer, hp
+                )
+            else:
+                self.params, self.state, logged = _ppo_minibatch_update_jit(
+                    key, self.params, self.state, ppo_batch, self.net, self.optimizer, hp
+                )
+        else:
+            update_fn = _update_donated if self.cfg.donate_buffers else _update
+            for _ in range(self.cfg.ppo_epochs):
+                p_in = _clone_distinct_buffers(self.params) if self.cfg.donate_buffers else self.params
+                s_in = _clone_distinct_buffers(self.state) if self.cfg.donate_buffers else self.state
+                self.params, self.state, logged = update_fn(
+                    self.net, _critic_loss if warms else _ppo_loss, self.optimizer, self.cfg, p_in, s_in, data
+                )
+                if warms:
+                    # What it explains of games it has not trained on yet: the first epoch reads it before its step.
+                    unseen = unseen or {"value_explained": logged["value_explained"]}
         logged = {**logged, **unseen}
         self.record(
             {
@@ -769,7 +1217,15 @@ def _start_pool(workers: int, shipped: Shipped | None, config: Level1TrainConfig
     )
 
 
-def default_net(level1: Level1Config) -> AreaNet:
+def default_net(
+    level1: Level1Config,
+    *,
+    gru_hidden: int = 0,
+    symlog_obs: bool = False,
+    value_bins: int = 0,
+    twohot_low: float = -20.0,
+    twohot_high: float = 20.0,
+) -> AreaNet:
     """The network that `train` builds for `level1` when it is given none."""
     return AreaNet(
         urgency=level1.urgency,
@@ -779,6 +1235,11 @@ def default_net(level1: Level1Config) -> AreaNet:
         gun_orders=level1.heads and level1.contract,
         guns=level1.sees_guns,
         critic_width=level1.critic_width(),
+        gru_hidden=gru_hidden,
+        symlog_obs=symlog_obs,
+        value_bins=value_bins,
+        twohot_low=twohot_low,
+        twohot_high=twohot_high,
     )
 
 
@@ -888,7 +1349,14 @@ def train(
     A pinned `level0` is not yet supported with workers."""
     _check_inputs(regions, level1, run_dir, resume)
     _check_workers(workers, shipped, level0)
-    net = net or default_net(level1)
+    net = net or default_net(
+        level1,
+        gru_hidden=config.gru_hidden,
+        symlog_obs=config.use_symlog_value,
+        value_bins=config.twohot_bins if config.use_symlog_value else 0,
+        twohot_low=config.twohot_low,
+        twohot_high=config.twohot_high,
+    )
     _check_net(level1, net)
     start_at = _start_checkpoint(config, run_dir, start_from, resume)
     print(*host_lines(LEVEL1), sep="\n", flush=True)
@@ -973,6 +1441,7 @@ __all__ = [
     "load_params",
     "param_bytes",
     "policy_factory",
+    "relabel_batch_her",
     "save_params",
     "train",
 ]

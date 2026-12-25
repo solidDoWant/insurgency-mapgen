@@ -30,18 +30,15 @@ Every draw is a function of the seed and the step, so a run gives the same check
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import gc
 import json
 import math
-import multiprocessing
 import time
-import weakref
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 import jax
 import jax.numpy as jnp
@@ -88,6 +85,7 @@ from mapgen.sim.level2policy import (
     Inputs,
     Masks,
     Net,
+    bc_loss,
     decode_orders,
     features,
     greedy,
@@ -99,11 +97,25 @@ from mapgen.sim.level2policy import (
     sample,
     token_width,
 )
+from mapgen.sim.level2policy import entropy as policy_entropy
 from mapgen.sim.map import MOVEMENT_CLASSES, SimMap
 from mapgen.sim.mapshare import MapGroup
 from mapgen.sim.reach import stages_without_route
+from mapgen.sim.rl_league import PFSPMode, pfsp_sample, pfsp_weights
+from mapgen.sim.rl_norm import (
+    PopArtState,
+    RunningStats,
+    init_popart,
+    init_running_stats,
+    normalize_obs,
+    popart_denormalize,
+    popart_normalize,
+    popart_update,
+    update_running_stats,
+)
+from mapgen.sim.rl_ppo import PPOBatch, PPOHyperParams, cast_bf16, cast_fp32, ppo_minibatch_update
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
-from mapgen.sim.sidebyside import Playing, play_alone, play_wholes_side_by_side
+from mapgen.sim.sidebyside import Playing, play_wholes_side_by_side
 from mapgen.sim.sight import require_walls
 from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
 from mapgen.sim.soundreport import SOUND_SLOTS
@@ -155,6 +167,11 @@ class _State:
     opt_state: Any
     step: int
     hall: tuple[Any, ...] = ()
+    # PFSP win/game tracking for hall-of-fame opponents (same length as `hall`).
+    hall_wins: tuple[float, ...] = ()
+    hall_games: tuple[float, ...] = ()
+    obs_stats: RunningStats | None = None
+    popart_state: PopArtState | None = None
 
 
 @jax.jit
@@ -461,23 +478,19 @@ KIT_SETS: Final = 16
 # The most kit decisions, as a share, that may find no training row (`level2kits.POOL_ROWS`).
 KIT_DROPPED_MOST: Final = 0.001
 PROGRESS_SECONDS = 30.0
-_WORKER: Level2Environment | None = None
 
 
-def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
-    """A rollout worker holds its own copy of the stage."""
-    global _WORKER  # noqa: PLW0603 - one stage per worker process
-    # The workers run on the CPU, whatever the host has: the parent keeps the GPU. Set before this process starts a
-    # backend.
-    jax.config.update("jax_platforms", "cpu")
-    _WORKER = Level2Environment(config, run_dir, index)
+def _clone_distinct_buffers[T](tree: T) -> T:
+    """Copy every JAX array leaf so donated parameter and optimizer leaves never alias."""
+    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
 
 
-def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | None, dict[str, float]]:
-    assert _WORKER is not None
-    state, step, i, spirit = job
-    rows, outcomes = play_alone(_WORKER._rollout(state, step, i, spirit))
-    return jax.device_get(rows), outcomes
+def _pfsp_win_rates(hall_wins: tuple[float, ...], hall_games: tuple[float, ...], count: int) -> jax.Array:
+    """Compute per-opponent learner win rates in `[0, 1]` with Laplace prior `0.5` for unplayed members."""
+    wins = jnp.asarray(hall_wins[:count] + (0.0,) * max(0, count - len(hall_wins)), dtype=jnp.float32)
+    games = jnp.asarray(hall_games[:count] + (0.0,) * max(0, count - len(hall_games)), dtype=jnp.float32)
+    # Learner win rate against each hall opponent (neutral 0.5 prior when games == 0).
+    return jnp.where(games > 0.0, wins / jnp.maximum(games, 1.0), 0.5)
 
 
 # The arrays of a rollout with an axis of bots, the second one.
@@ -705,9 +718,12 @@ class _EpochsSpec:
         "key",
         "kit_net",
         "net",
+        "num_minibatches",
         "optimizer",
         "ppo_epochs",
         "target_kl",
+        "use_bf16",
+        "use_k3_kl",
         "value_clip",
         "value_coef",
     )
@@ -723,6 +739,9 @@ class _EpochsSpec:
         value_clip: float | None,
         target_kl: float | None,
         ppo_epochs: int,
+        num_minibatches: int = 1,
+        use_bf16: bool = False,
+        use_k3_kl: bool = False,
     ) -> None:
         self.net = net
         self.kit_net = kit_net
@@ -733,6 +752,9 @@ class _EpochsSpec:
         self.value_clip = value_clip
         self.target_kl = target_kl
         self.ppo_epochs = ppo_epochs
+        self.num_minibatches = max(1, num_minibatches)
+        self.use_bf16 = use_bf16
+        self.use_k3_kl = use_k3_kl
         self.key = (
             net,
             kit_net,
@@ -743,6 +765,9 @@ class _EpochsSpec:
             value_clip,
             target_kl,
             ppo_epochs,
+            self.num_minibatches,
+            self.use_bf16,
+            self.use_k3_kl,
         )
 
     def __hash__(self) -> int:
@@ -785,12 +810,14 @@ def _level2_update(
             value_coef=spec.value_coef,
             entropy_coef=spec.entropy_coef,
             value_clip=spec.value_clip,
+            use_bf16=spec.use_bf16,
+            use_k3_kl=spec.use_k3_kl,
         )
         if kits is None:
             return loss, stats
         more, kit_stats = level2kits.loss(
             spec.kit_net,
-            level2kits.weights(p),
+            level2kits.weights(cast_bf16(p) if spec.use_bf16 else p),
             shop_items,
             kits,
             clip=spec.clip_epsilon,
@@ -800,19 +827,20 @@ def _level2_update(
         return loss + more, {**stats, **kit_stats}
 
     (_, stats), grads = jax.value_and_grad(objective, has_aux=True)(params)
-    updates, new_state = spec.optimizer.update(grads, opt_state)
+    grads_fp32 = cast_fp32(grads)
+    updates, new_state = spec.optimizer.update(grads_fp32, opt_state, params)
     new_params = optax.apply_updates(params, updates)
     # The KL of the parameters this epoch starts from: past the target, the epoch is skipped.
-    kl = jnp.maximum(stats["approx_kl"], stats.get("kit_approx_kl", -jnp.inf))
+    kl_key = "approx_kl_k3" if spec.use_k3_kl else "approx_kl"
+    kl = jnp.maximum(stats[kl_key], stats.get("kit_approx_kl", -jnp.inf))
     stopped = jnp.asarray(False) if spec.target_kl is None else kl > spec.target_kl
     new_params = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_params, params)
     new_state = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_state, opt_state)
-    stats = {**stats, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
+    stats = {**stats, "grad_norm": optax.global_norm(grads_fp32), "updated": 1.0 - stopped.astype(jnp.float32)}
     return new_params, new_state, stats
 
 
-@functools.partial(jax.jit, static_argnums=(0,))
-def _jit_epochs(spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop_items: Any = None) -> tuple[Any, ...]:
+def _epochs_impl(spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop_items: Any = None) -> tuple[Any, ...]:
     """The update's epochs, until one is skipped (`_level2_update`): the parameters, the optimizer's state, the last
     epoch's numbers and how many updated."""
     shapes = jax.eval_shape(_level2_update, spec, params, opt_state, batch, shop_items)[2]
@@ -830,6 +858,229 @@ def _jit_epochs(spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop
     start = (jnp.int32(0), jnp.bool_(True), jnp.int32(0), params, opt_state, none)
     _, _, epochs, params, opt_state, stats = jax.lax.while_loop(more, epoch, start)
     return params, opt_state, stats, epochs
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_epochs(spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop_items: Any = None) -> tuple[Any, ...]:
+    return _epochs_impl(spec, params, opt_state, batch, shop_items)
+
+
+@functools.partial(jax.jit, static_argnums=(0,), donate_argnums=(1, 2))
+def _jit_epochs_donated(
+    spec: _EpochsSpec, params: Any, opt_state: Any, batch: Any, shop_items: Any = None
+) -> tuple[Any, ...]:
+    return _epochs_impl(spec, params, opt_state, batch, shop_items)
+
+
+def _level2_eval_fn(net: Net, params: Any, obs: Any, actions: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Evaluate flattened `(N, P, ...)` level-2 decisions for `rl_ppo.ppo_minibatch_update`."""
+    tokens, context, enemies, sounds, alive, masks = obs
+    logits, value = cast(
+        tuple[Any, jax.Array],
+        net.apply(params, Inputs(tokens, context, enemies, sounds), alive, masks),
+    )
+    lp = log_prob(tuple(h.astype(jnp.float32) for h in logits), actions)
+    ent = policy_entropy(tuple(h.astype(jnp.float32) for h in logits))
+    w = alive.astype(jnp.float32)
+    denom = jnp.maximum(w.sum(axis=-1), 1.0)
+    return (
+        (lp * w).sum(axis=-1) / denom,
+        (value.astype(jnp.float32) * w).sum(axis=-1) / denom,
+        (ent * w).sum(axis=-1) / denom,
+    )
+
+
+def _level2_minibatch_impl(
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    *,
+    net: Net,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    return ppo_minibatch_update(
+        key,
+        params,
+        opt_state,
+        optimizer,
+        batch,
+        eval_fn=lambda p, o, a: _level2_eval_fn(net, p, o, a),
+        hp=hp,
+        normalize_advantages=False,
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("net", "optimizer", "hp"))
+def _jit_level2_minibatch_ppo(  # noqa: PLR0917
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    net: Net,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    return _level2_minibatch_impl(key, params, opt_state, batch, net=net, optimizer=optimizer, hp=hp)
+
+
+@functools.partial(jax.jit, static_argnames=("net", "optimizer", "hp"), donate_argnums=(1, 2))
+def _jit_level2_minibatch_ppo_donated(  # noqa: PLR0917
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: PPOBatch,
+    net: Net,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    return _level2_minibatch_impl(key, params, opt_state, batch, net=net, optimizer=optimizer, hp=hp)
+
+
+def _batch_to_ppo_batch(batch: dict[str, Any], divisor: int) -> PPOBatch:
+    """Convert a level-2 decision dict into a `PPOBatch` padded to a multiple of `divisor`."""
+    alive = batch["alive"].astype(jnp.bool_)
+    w = alive.astype(jnp.float32)
+    denom = jnp.maximum(w.sum(axis=-1), 1.0)
+    masks = Masks(*(batch[f"mask_{name}"] for name in Masks._fields))
+    obs = (batch["tokens"], batch["context"], batch["enemies"], batch["sounds"], alive, masks)
+    old_lp = (batch["logp"].astype(jnp.float32) * w).sum(axis=-1) / denom
+    old_v = (batch["value"].astype(jnp.float32) * w).sum(axis=-1) / denom
+    adv = (batch["advantage"].astype(jnp.float32) * w).sum(axis=-1) / denom
+    ret = (batch["target"].astype(jnp.float32) * w).sum(axis=-1) / denom
+    valid = alive.any(axis=-1)
+    n = int(valid.shape[0])
+    rem = n % divisor
+    if rem == 0:
+        return PPOBatch(obs, batch["actions"], old_lp, old_v, adv, ret, valid)
+    extra = divisor - rem
+
+    def _pad(x: Any) -> Any:
+        return jnp.concatenate([x, jnp.repeat(x[:1], extra, axis=0)], axis=0)
+
+    return PPOBatch(
+        jax.tree.map(_pad, obs),
+        _pad(batch["actions"]),
+        _pad(old_lp),
+        _pad(old_v),
+        _pad(adv),
+        _pad(ret),
+        jnp.concatenate([valid, jnp.zeros((extra,), jnp.bool_)], axis=0),
+    )
+
+
+def level2_minibatch_ppo_update(
+    key: jax.Array,
+    params: Any,
+    opt_state: Any,
+    batch: dict[str, Any],
+    *,
+    net: Net,
+    optimizer: optax.GradientTransformation,
+    hp: PPOHyperParams,
+    donate_buffers: bool = False,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    """Run shuffled-minibatch PPO via `rl_ppo.ppo_minibatch_update` on a level-2 rollout batch."""
+    ppo_batch = _batch_to_ppo_batch(batch, hp.num_minibatches)
+    if donate_buffers:
+        return _jit_level2_minibatch_ppo_donated(
+            key, _clone_distinct_buffers(params), _clone_distinct_buffers(opt_state), ppo_batch, net, optimizer, hp
+        )
+    return _jit_level2_minibatch_ppo(key, params, opt_state, ppo_batch, net, optimizer, hp)
+
+
+@functools.partial(jax.jit, static_argnames=("net", "optimizer", "use_bf16"))
+def _jit_bc_step(  # noqa: PLR0917
+    net: Net,
+    optimizer: optax.GradientTransformation,
+    params: Any,
+    opt_state: Any,
+    batch: dict[str, Any],
+    use_bf16: bool,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    (_, stats), grads = jax.value_and_grad(
+        lambda p: bc_loss(net, p, batch, use_bf16=use_bf16),
+        has_aux=True,
+    )(params)
+    grads_fp32 = cast_fp32(grads)
+    updates, new_opt_state = optimizer.update(grads_fp32, opt_state, params)
+    return optax.apply_updates(params, updates), new_opt_state, {**stats, "grad_norm": optax.global_norm(grads_fp32)}
+
+
+def bc_warm_start(
+    net: Net,
+    params: Any,
+    batch: dict[str, Any],
+    *,
+    steps: int = 1,
+    learning_rate: float = 3e-4,
+    max_grad_norm: float = 0.5,
+    use_bf16: bool = False,
+) -> tuple[Any, dict[str, float]]:
+    """Behavior-cloning warm-start helper for the commander policy."""
+    if steps < 1:
+        raise ValueError(f"steps must be >= 1, got {steps}")
+    optimizer = optax.chain(optax.clip_by_global_norm(max_grad_norm), optax.adam(learning_rate))
+    opt_state = optimizer.init(params)
+    stats: dict[str, jax.Array] = {}
+    for _ in range(steps):
+        params, opt_state, stats = _jit_bc_step(net, optimizer, params, opt_state, batch, use_bf16)
+    return params, {k: float(v) for k, v in jax.device_get(stats).items()}
+
+
+@functools.partial(jax.jit, static_argnames=("optimizer", "logits_fn", "task_loss_fn", "kl_coef", "use_bf16"))
+def _jit_co_finetune_step(  # noqa: PLR0917
+    optimizer: optax.GradientTransformation,
+    logits_fn: Callable[[Any, Any], jax.Array],
+    task_loss_fn: Callable[[Any, Any], jax.Array],
+    lower_params: Any,
+    lower_opt_state: Any,
+    ref_params: Any,
+    obs: Any,
+    kl_coef: float,
+    use_bf16: bool,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    ref_logits = jax.lax.stop_gradient(logits_fn(cast_bf16(ref_params) if use_bf16 else ref_params, obs)).astype(
+        jnp.float32
+    )
+    ref_logp = jax.nn.log_softmax(ref_logits, axis=-1)
+
+    def _loss(p: Any) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
+        p_comp = cast_bf16(p) if use_bf16 else p
+        cur_logits = logits_fn(p_comp, obs).astype(jnp.float32)
+        cur_logp = jax.nn.log_softmax(cur_logits, axis=-1)
+        cur_p = jnp.exp(cur_logp)
+        kl = jnp.mean(jnp.sum(cur_p * (cur_logp - ref_logp), axis=-1))
+        t_loss = task_loss_fn(p_comp, obs).astype(jnp.float32)
+        return t_loss + kl_coef * kl, (t_loss, kl)
+
+    (total, (t_loss, kl)), grads = jax.value_and_grad(_loss, has_aux=True)(lower_params)
+    grads_fp32 = cast_fp32(grads)
+    updates, new_opt_state = optimizer.update(grads_fp32, lower_opt_state, lower_params)
+    new_params = optax.apply_updates(lower_params, updates)
+    return new_params, new_opt_state, {"loss": total, "task_loss": t_loss, "kl_to_ref": kl}
+
+
+def co_finetune_lower_level(
+    lower_params: Any,
+    lower_opt_state: Any,
+    ref_params: Any,
+    obs: Any,
+    *,
+    logits_fn: Callable[[Any, Any], jax.Array],
+    task_loss_fn: Callable[[Any, Any], jax.Array],
+    learning_rate: float = 1e-5,
+    kl_coef: float = 0.1,
+    max_grad_norm: float = 0.5,
+    use_bf16: bool = False,
+    optimizer: optax.GradientTransformation | None = None,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    """Periodic low-LR KL-regularized lower-level co-fine-tuning step."""
+    opt = optimizer or optax.chain(optax.clip_by_global_norm(max_grad_norm), optax.adam(learning_rate))
+    return _jit_co_finetune_step(
+        opt, logits_fn, task_loss_fn, lower_params, lower_opt_state, ref_params, obs, kl_coef, use_bf16
+    )
 
 
 class Level2Environment:
@@ -886,6 +1137,14 @@ class Level2Environment:
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
         )
+        self.pfsp_mode: PFSPMode = "hard"
+        self.use_bf16: bool = bool(getattr(config, "use_bf16", False))
+        self.donate_buffers: bool = bool(getattr(config, "donate_buffers", False))
+        self.use_k3_kl: bool = self.config.target_kl is not None
+        self.use_obs_norm: bool = bool(getattr(config, "use_obs_norm", False))
+        self.use_popart: bool = bool(getattr(config, "use_popart", False))
+        self.co_finetune_hook: Callable[[_State, int], None] | None = None
+        self.co_finetune_every: int = 0
         self._epochs_spec = _EpochsSpec(
             self.net,
             self.kit_net,
@@ -896,11 +1155,15 @@ class Level2Environment:
             config.value_clip,
             config.target_kl,
             config.ppo_epochs,
+            num_minibatches=config.ppo_minibatches,
+            use_bf16=self.use_bf16,
+            use_k3_kl=self.use_k3_kl,
         )
-        self._epochs = _BoundJit(_jit_epochs, self._epochs_spec)
+        self._epochs = _BoundJit(_jit_epochs_donated if self.donate_buffers else _jit_epochs, self._epochs_spec)
         self._exam_p99 = 0.0
         self._pool: Any = None
         self._settled = False  # whether `_let_go` has run
+        self._last_hall_picks: list[int] = []
 
     # -- maps
 
@@ -1011,9 +1274,17 @@ class Level2Environment:
         return "scripted"
 
     def _pick(self, state: _State, step: int, i: int) -> int:
-        """Which checkpoint of the hall of fame an episode plays against."""
-        seed = np.random.SeedSequence([self.config.seed, step, i, 8])
-        return int(np.random.default_rng(seed).integers(len(state.hall)))
+        """Select a hall-of-fame opponent index via PFSP (`rl_league.pfsp_sample`)."""
+        rates = _pfsp_win_rates(state.hall_wins, state.hall_games, len(state.hall))
+        key = jax.random.fold_in(jax.random.fold_in(self.base, step * 1009 + i), 8)
+        idx = int(pfsp_sample(key, rates, mode=self.pfsp_mode))
+        self._last_hall_picks.append(idx)
+        return idx
+
+    def pfsp_probabilities(self, state: _State) -> jax.Array:
+        """Return the current PFSP sampling distribution over `state.hall`."""
+        rates = _pfsp_win_rates(state.hall_wins, state.hall_games, len(state.hall))
+        return pfsp_weights(rates, mode=self.pfsp_mode)
 
     def _episode(  # noqa: PLR0917
         self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
@@ -1083,12 +1354,9 @@ class Level2Environment:
     def _rollouts(
         self, state: _State, step: int, spirit: float
     ) -> list[tuple[dict[str, Any] | None, dict[str, float]]]:
-        """Every episode of the iteration, in episode order: in this process, where those on one map play side by side
-        in groups of `level2_group_size`, or across `rollout_workers` worker processes, each holding its own copy of
-        this stage and sent the parameters with each episode. A progress line prints every `PROGRESS_SECONDS`."""
+        """Run every episode of the iteration directly via on-device batched evaluation."""
         count = self.config.rollout_episodes
         began = last = time.monotonic()
-        out: list[tuple[dict[str, Any] | None, dict[str, float]]] = []
 
         def progress(ended: int) -> None:
             nonlocal last
@@ -1097,23 +1365,9 @@ class Level2Environment:
                 last = now
                 print(f"[{self.stage.name}] step {step + 1}: {ended}/{count} episodes, {now - began:.0f}s", flush=True)
 
-        if min(self.config.rollout_workers, count) <= 1:
-            plays = [self._rollout(state, step, i, spirit) for i in range(count)]
-            return play_wholes_side_by_side(plays, self.config.level2_group_size, progress)
-        if self._pool is None:
-            # Not forked: a process forked after JAX has run can hang in its thread pool.
-            self._pool = multiprocessing.get_context("spawn").Pool(
-                self.config.rollout_workers, _worker_init, (self.config, self.run_dir, self.index)
-            )
-            # The workers end with this stage, or with the run if nothing closed it before.
-            weakref.finalize(self, self._pool.terminate)
-        sent = _State(jax.device_get(state.params), None, state.step, jax.device_get(state.hall))
-        pending = self._pool.imap(_play_job, [(sent, step, i, spirit) for i in range(count)])
-        while len(out) < count:
-            with contextlib.suppress(multiprocessing.TimeoutError):
-                out.append(pending.next(timeout=PROGRESS_SECONDS))
-            progress(len(out))
-        return out
+        group_size = max(self.config.level2_group_size, min(self.config.rollout_workers, count))
+        plays = [self._rollout(state, step, i, spirit) for i in range(count)]
+        return play_wholes_side_by_side(plays, group_size, progress)
 
     def _let_go(self) -> None:
         """Free the environments of the rollouts that ended, with their arrays on the device. An environment and its
@@ -1127,31 +1381,116 @@ class Level2Environment:
             gc.freeze()
             self._settled = True
 
+    def _apply_step_norm(
+        self, state: _State, batch: dict[str, Any]
+    ) -> tuple[Any, dict[str, Any], RunningStats | None, PopArtState | None]:
+        obs_stats = state.obs_stats
+        if self.use_obs_norm:
+            raw_tokens = batch["tokens"]
+            if obs_stats is None:
+                obs_stats = init_running_stats(raw_tokens.shape[-1:])
+            batch["tokens"] = normalize_obs(raw_tokens, obs_stats)
+            obs_stats = update_running_stats(obs_stats, raw_tokens)
+        popart_state = state.popart_state
+        params_in = state.params
+        if self.use_popart and self.net.value_bins == 0:
+            old_pa = init_popart(()) if popart_state is None else popart_state
+            inner = params_in["params"]
+            v_layer = inner["value"]
+            popart_state, new_k, new_b = popart_update(old_pa, v_layer["kernel"], v_layer["bias"], batch["target"])
+            params_in = {**params_in, "params": {**inner, "value": {**v_layer, "kernel": new_k, "bias": new_b}}}
+            batch["value"] = popart_normalize(popart_denormalize(batch["value"], old_pa), popart_state)
+            batch["target"] = popart_normalize(batch["target"], popart_state)
+        return params_in, batch, obs_stats, popart_state
+
+    def _run_step_update(
+        self, step: int, params_in: Any, opt_in: Any, batch: dict[str, Any], shop_items: Any
+    ) -> tuple[Any, Any, dict[str, Any], Any]:
+        if self.donate_buffers:
+            params_in = _clone_distinct_buffers(params_in)
+            opt_in = _clone_distinct_buffers(opt_in)
+        if self.config.ppo_minibatches > 1 and "kits" not in batch:
+            v_clip = self.config.value_clip if self.config.value_clip is not None else self.config.clip_epsilon
+            hp = PPOHyperParams(
+                clip_eps=self.config.clip_epsilon,
+                value_clip_eps=v_clip,
+                value_coef=self.config.value_coef,
+                entropy_coef=self.config.entropy_coef,
+                target_kl=self.config.target_kl,
+                num_minibatches=self.config.ppo_minibatches,
+                num_epochs=self.config.ppo_epochs,
+                max_grad_norm=self.config.max_grad_norm,
+                use_bf16=self.use_bf16,
+            )
+            mb_key = jax.random.fold_in(self.base, step * 37 + 13)
+            params, opt_state, stats = level2_minibatch_ppo_update(
+                mb_key,
+                params_in,
+                opt_in,
+                batch,
+                net=self.net,
+                optimizer=self.optimizer,
+                hp=hp,
+                donate_buffers=self.donate_buffers,
+            )
+            return params, opt_state, stats, stats.get("epochs_run", jnp.int32(hp.num_epochs))
+        return self._epochs(params_in, opt_in, batch, shop_items)
+
+    def _update_hall(
+        self, state: _State, params: Any, returns: list[dict[str, float]]
+    ) -> tuple[tuple[Any, ...], tuple[float, ...], tuple[float, ...]]:
+        hall = state.hall
+        hall_wins = list(state.hall_wins) + [0.0] * max(0, len(hall) - len(state.hall_wins))
+        hall_games = list(state.hall_games) + [0.0] * max(0, len(hall) - len(state.hall_games))
+        mean_win = float(np.mean([r["win_rate"] for r in returns])) if returns else 0.5
+        for picked in self._last_hall_picks:
+            if 0 <= picked < len(hall):
+                hall_wins[picked] += mean_win
+                hall_games[picked] += 1.0
+        if (state.step + 1) % HALL_EVERY == 0:
+            hall = (*hall, params)
+            hall_wins.append(0.0)
+            hall_games.append(0.0)
+        return hall, tuple(hall_wins), tuple(hall_games)
+
     def step(self, state: _State, step: int) -> _State:
         fraction = state.step / max(LEVEL2[self.index].step_cap, 1)
         spirit = _spirit(self.index, fraction)
+        self._last_hall_picks = []
         results = self._rollouts(state, step, spirit)
         self._let_go()
-        # A rollout without a decision is not in the log's means. Its rows are left out only if no other has one either:
-        # a batch without them would have another shape.
         returns = [r for f, r in results if f is not None and r.get("decisions", 1)]
         flat = [f for f, _ in results if f is not None] if returns else []
         if not flat:
-            return _State(state.params, state.opt_state, state.step + 1, state.hall)
+            return _State(
+                state.params,
+                state.opt_state,
+                state.step + 1,
+                state.hall,
+                state.hall_wins,
+                state.hall_games,
+                state.obs_stats,
+                state.popart_state,
+            )
         kits = [f.pop("kits") for f in flat if "kits" in f]
         batch: dict[str, Any] = _one_batch(flat)
         batch["advantage"] = _normalized(batch["advantage"], batch["alive"])
+        params_in, batch, obs_stats, popart_state = self._apply_step_norm(state, batch)
         if kits:
             batch["kits"] = level2kits.training_batch(kits)
         shop_items = self._shop.items if "kits" in batch else None
-        params, opt_state, stats, epochs = self._epochs(state.params, state.opt_state, batch, shop_items)
-        # The decisions of each episode and those without a row, still on the device: the log reads them.
+        params, opt_state, stats, epochs = self._run_step_update(step, params_in, state.opt_state, batch, shop_items)
         counts = [(f["asked"], f["dropped"]) for f in kits]
         self._training_log(step, spirit, returns, batch, stats, epochs, counts, first=state.step == 0)
-        hall = state.hall
-        if (state.step + 1) % HALL_EVERY == 0:
-            hall = (*hall, params)
-        return _State(params, opt_state, state.step + 1, hall)
+        hall, hall_wins, hall_games = self._update_hall(state, params, returns)
+        next_state = _State(params, opt_state, state.step + 1, hall, hall_wins, hall_games, obs_stats, popart_state)
+        if (
+            self.co_finetune_hook is not None
+            and self.co_finetune_every > 0
+            and next_state.step % self.co_finetune_every == 0
+        ):
+            self.co_finetune_hook(next_state, next_state.step)
+        return next_state
 
     def _training_log(  # noqa: PLR0917 - the parts of one line of the log
         self,
@@ -1190,7 +1529,7 @@ class Level2Environment:
                 "approx_kl": round(float(stats["approx_kl"]), 6),
                 "value_loss": round(float(stats["value_loss"]), 6),
                 "clip_fraction": round(float(stats["clip_fraction"]), 6),
-                "grad_norm": round(float(stats["grad_norm"]), 6),
+                "grad_norm": round(float(stats.get("grad_norm", 0.0)), 6),
                 "epochs": int(epochs),
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
                 **{name: round(float(v), 6) for name, v in shares.items()},
@@ -1296,4 +1635,12 @@ class Level2Environment:
         }
 
 
-__all__ = ["LEVEL2", "Level2Environment", "LoadedMaps", "commander_of"]
+__all__ = [
+    "LEVEL2",
+    "Level2Environment",
+    "LoadedMaps",
+    "bc_warm_start",
+    "co_finetune_lower_level",
+    "commander_of",
+    "level2_minibatch_ppo_update",
+]

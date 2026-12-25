@@ -141,6 +141,32 @@ from mapgen.sim.regions import (
     training_ladder_total,
 )
 from mapgen.sim.removedkeys import reject_removed_keys
+from mapgen.sim.rl_dist import (
+    beta_log_prob,
+    beta_mode,
+    beta_sample,
+    tanh_gaussian_entropy_proxy,
+    tanh_gaussian_log_prob,
+    tanh_gaussian_mode,
+    tanh_gaussian_sample,
+)
+from mapgen.sim.rl_league import HERStrategy, her_relabel
+from mapgen.sim.rl_norm import (
+    PopArtState,
+    RunningStats,
+    init_popart,
+    init_running_stats,
+    normalize_obs,
+    popart_denormalize,
+    popart_normalize,
+    popart_update,
+    symlog,
+    twohot_decode,
+    twohot_encode,
+    update_running_stats,
+)
+from mapgen.sim.rl_ppo import cast_bf16, cast_fp32, compute_gae
+from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
 from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN, TRAINING_LOW_LIGHT
 from mapgen.sim.skillsources import starts_group
 from mapgen.sim.walls import outside_areas, wall_slices
@@ -479,6 +505,19 @@ class TrainConfig(BaseModel):
     grenade_lr_decay_iterations: int | None = Field(default=None, ge=0)
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
+    # Optional RL upgrade controls (defaults preserve legacy checkpoints and training behavior).
+    use_bf16: bool = False
+    donate_buffers: bool = False
+    gru_hidden: int = Field(default=0, ge=0)
+    use_obs_norm: bool = False
+    obs_clip: float = Field(default=10.0, gt=0)
+    use_popart: bool = False
+    popart_beta: float | None = None
+    symlog_obs: bool = False
+    use_symlog_value: bool = False
+    twohot_bins: int = Field(default=255, ge=2)
+    action_dist: Literal["gaussian", "tanh_gaussian", "beta"] = "gaussian"
+    auto_reset_horizon: int | None = Field(default=None, ge=1)
     initial_log_std: float = -1.5
     # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
     # It never applies to the view-angle heads (`min_log_std_view`).
@@ -1064,6 +1103,18 @@ class Level0Net(linen.Module):
     # How many trailing inputs only the critic reads (`CRITIC_CONTEXT_FEATURES` with `critic_context` on): the
     # actor never sees them, so the policy still acts on what the bot can sense.
     critic_inputs: int = 0
+    # Compact GRU hidden size on the actor backbone (0: feedforward only).
+    gru_hidden: int = 0
+    # Compress continuous observations with `rl_norm.symlog` before encoding.
+    symlog_obs: bool = False
+    # Number of two-hot symlog bins per reward-term value head (0: scalar value per term).
+    value_bins: int = 0
+    # Continuous action distribution: "gaussian" (legacy), "tanh_gaussian", or "beta".
+    action_dist: str = "gaussian"
+
+    def init_carry(self, batch_size: int, dtype: Any = jnp.float32) -> jax.Array:
+        """Allocate a zero-initialized GRU hidden state of shape `(batch_size, gru_hidden)`."""
+        return init_gru_carry(batch_size, max(self.gru_hidden, 0), dtype=dtype)
 
     def _head(self, x: Any) -> Any:
         for _ in range(self.depth):
@@ -1074,23 +1125,63 @@ class Level0Net(linen.Module):
         return x
 
     @linen.compact
-    def __call__(self, x: Any) -> tuple[Any, Any, Any, Any]:
+    def __call__(
+        self,
+        x: Any,
+        carry: Any = None,
+        prev_done: Any = None,
+        *,
+        return_carry: bool = False,
+    ) -> tuple[Any, ...]:
         context = None
         if self.critic_inputs:
             x, context = x[..., : -self.critic_inputs], x[..., -self.critic_inputs :]
+        if self.symlog_obs:
+            x = symlog(x).astype(x.dtype)
+            if context is not None:
+                context = symlog(context).astype(context.dtype)
         if self.ring_encoder == "conv" and self.rays > 0:
             flat, ring = split_ring(x, self.rays, self.after_rays)
             encoded = RingEncoder()(ring)
             x = jnp.concatenate([flat, encoded.reshape(*ring.shape[:-2], -1)], axis=-1)
         actor = self._head(x)
-        mean = linen.Dense(GAUSSIAN)(actor)
+        new_carry: Any = None
+        if self.gru_hidden > 0:
+            lead = actor.shape[:-1]
+            flat_n = 1
+            for dim in lead:
+                flat_n *= dim
+            c_in = (
+                init_gru_carry(flat_n, self.gru_hidden, dtype=actor.dtype)
+                if carry is None
+                else jnp.asarray(carry, dtype=actor.dtype).reshape((flat_n, self.gru_hidden))
+            )
+            d_in = (
+                jnp.zeros((flat_n,), dtype=jnp.bool_)
+                if prev_done is None
+                else jnp.asarray(prev_done, dtype=jnp.bool_).reshape((flat_n,))
+            )
+            c_out, a_out = GRUCellBlock(hidden_size=self.gru_hidden, name="gru")(
+                c_in, actor.reshape((flat_n, actor.shape[-1])), d_in
+            )
+            new_carry = c_out.reshape((*lead, self.gru_hidden))
+            actor = a_out.reshape((*lead, self.gru_hidden))
+        cont_dim = 2 * GAUSSIAN if self.action_dist == "beta" else GAUSSIAN
+        mean = linen.Dense(cont_dim)(actor)
         choices = linen.Dense(CHOICES + self.extra_choices)(actor)
         logits = level0io.with_reserved_off(choices, self.jumps, self.breath)
         critic = self._head(x if context is None else jnp.concatenate([x, context], axis=-1))
         # Zero at the start, so a term the network has never been paid for is valued at 0, not at a random value.
         zeros = linen.initializers.zeros_init()
-        value = linen.Dense(len(level0env.REWARD_TERMS), kernel_init=zeros, bias_init=zeros)(critic)
+        n_terms = len(level0env.REWARD_TERMS)
+        if self.value_bins > 0:
+            raw_v = linen.Dense(n_terms * self.value_bins, kernel_init=zeros, bias_init=zeros)(critic)
+            value = raw_v.reshape((*critic.shape[:-1], n_terms, self.value_bins))
+        else:
+            value = linen.Dense(n_terms, kernel_init=zeros, bias_init=zeros)(critic)
         log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
+        if return_carry and self.gru_hidden > 0:
+            return mean, logits, log_std, value, new_carry
         return mean, logits, log_std, value
 
 
@@ -1112,12 +1203,58 @@ def choice_bits(action: Any, width: int) -> Any:
     return jnp.concatenate([bits, jnp.zeros((*bits.shape[:-1], missing), bits.dtype)], axis=-1)
 
 
-def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any) -> Any:
+def _clone_distinct_buffers[T](tree: T) -> T:
+    """Copy every JAX array leaf so donated parameter and optimizer leaves never alias."""
+    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
+
+
+def _beta_concentrations(raw: Any) -> tuple[jax.Array, jax.Array]:
+    a_raw, b_raw = jnp.split(jnp.asarray(raw, dtype=jnp.float32), 2, axis=-1)
+    return jax.nn.softplus(a_raw) + 1.0, jax.nn.softplus(b_raw) + 1.0
+
+
+def _beta_entropy(alpha: jax.Array, beta: jax.Array, min_c: float = 1.0, max_c: float = 1e4) -> jax.Array:
+    a = jnp.clip(alpha.astype(jnp.float32), min_c, max_c)
+    b = jnp.clip(beta.astype(jnp.float32), min_c, max_c)
+    lb = jax.lax.lgamma(a) + jax.lax.lgamma(b) - jax.lax.lgamma(a + b)
+    ent = lb - (a - 1.0) * jax.lax.digamma(a) - (b - 1.0) * jax.lax.digamma(b) + (a + b - 2.0) * jax.lax.digamma(a + b)
+    return jnp.sum(ent, axis=-1)
+
+
+def _sample_continuous(key: Any, mean: Any, log_std: Any, action_dist: str = "gaussian") -> jax.Array:
+    if action_dist == "tanh_gaussian":
+        ls = jnp.broadcast_to(jnp.asarray(log_std, jnp.float32), mean.shape)
+        action, _ = tanh_gaussian_sample(key, mean, ls)
+        return action
+    if action_dist == "beta":
+        alpha, beta = _beta_concentrations(mean)
+        return beta_sample(key, alpha, beta)
+    return jnp.asarray(mean + jnp.exp(log_std) * jax.random.normal(key, mean.shape))
+
+
+def _continuous_mode(mean: Any, action_dist: str = "gaussian") -> jax.Array:
+    if action_dist == "tanh_gaussian":
+        return tanh_gaussian_mode(mean)
+    if action_dist == "beta":
+        alpha, beta = _beta_concentrations(mean)
+        return beta_mode(alpha, beta)
+    return jnp.asarray(mean)
+
+
+def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any, action_dist: str = "gaussian") -> Any:
     move = action[..., :GAUSSIAN]
-    gaussian = -0.5 * (((move - mean) / jnp.exp(log_std)) ** 2 + 2 * log_std + math.log(2 * math.pi))
+    if action_dist == "tanh_gaussian":
+        ls = jnp.broadcast_to(jnp.asarray(log_std, jnp.float32), mean.shape)
+        cont_lp = tanh_gaussian_log_prob(mean, ls, move)
+    elif action_dist == "beta":
+        alpha, beta = _beta_concentrations(mean)
+        cont_lp = beta_log_prob(alpha, beta, move)
+    else:
+        gaussian = -0.5 * (((move - mean) / jnp.exp(log_std)) ** 2 + 2 * log_std + math.log(2 * math.pi))
+        cont_lp = jnp.sum(gaussian, axis=-1)
     bits = choice_bits(action, logits.shape[-1])
     bernoulli = bits * jax.nn.log_sigmoid(logits) + (1 - bits) * jax.nn.log_sigmoid(-logits)
-    return jnp.sum(gaussian, axis=-1) + jnp.sum(bernoulli, axis=-1)
+    return cont_lp + jnp.sum(bernoulli, axis=-1)
 
 
 def _episode_ends(lengths: Any, rewards: Any, gamma: float, steps: int | None) -> tuple[Any, Any, Any]:
@@ -1227,12 +1364,114 @@ def _weighted_mean(weight: Any) -> Any:
     return lambda values: jnp.sum(weight * values) / total
 
 
-def _entropy(logits: Any, log_std: Any, weight: Any | None = None) -> Any:
+def _entropy(
+    logits: Any, log_std: Any, weight: Any | None = None, *, mean: Any = None, action_dist: str = "gaussian"
+) -> Any:
     """The policy's entropy; with `weight` (a 0/1 mask), the choices' part averages over the counted samples."""
     p = jax.nn.sigmoid(logits)
     bernoulli = jnp.sum(-(p * jax.nn.log_sigmoid(logits) + (1 - p) * jax.nn.log_sigmoid(-logits)), axis=-1)
     choices = jnp.mean(bernoulli) if weight is None else _weighted_mean(weight)(bernoulli)
+    if action_dist == "tanh_gaussian" and mean is not None:
+        ls = jnp.broadcast_to(jnp.asarray(log_std, jnp.float32), mean.shape)
+        cont = tanh_gaussian_entropy_proxy(mean, ls)
+        cont_mean = jnp.mean(cont) if weight is None else _weighted_mean(weight)(cont)
+        return cont_mean + choices
+    if action_dist == "beta" and mean is not None:
+        alpha, beta = _beta_concentrations(mean)
+        cont = _beta_entropy(alpha, beta)
+        cont_mean = jnp.mean(cont) if weight is None else _weighted_mean(weight)(cont)
+        return cont_mean + choices
     return jnp.sum(log_std + 0.5 * LOG_2PI_E) + choices
+
+
+def auto_reset_rollout(
+    key: jax.Array,
+    env_state: Any,
+    obs: Any,
+    *,
+    step_fn: Callable[[Any, Any], tuple[Any, Any, jax.Array, jax.Array, jax.Array, dict[str, Any]]],
+    reset_fn: Callable[[jax.Array], tuple[Any, Any]],
+    policy_fn: Callable[[jax.Array, Any], tuple[Any, jax.Array]],
+    horizon: int,
+    gamma: float = 0.99,
+    gae_lambda: float = 0.95,
+    bootstrap_value_fn: Callable[[Any], jax.Array] | None = None,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    """Run a fixed-horizon auto-resetting rollout with terminated vs truncated GAE bootstrapping."""
+
+    def _scan_step(carry: tuple[Any, Any], step_key: jax.Array) -> tuple[tuple[Any, Any], dict[str, Any]]:
+        k_pol, k_rst = jax.random.split(step_key)
+        state, cur_obs = carry
+        action, value = policy_fn(k_pol, cur_obs)
+        next_state, next_obs, reward, terminated, truncated, info = step_fn(state, action)
+        done = jnp.asarray(terminated, jnp.bool_) | jnp.asarray(truncated, jnp.bool_)
+        final_obs = info.get("final_obs", next_obs)
+        boot_v = (
+            bootstrap_value_fn(final_obs).astype(jnp.float32)
+            if bootstrap_value_fn is not None
+            else value.astype(jnp.float32)
+        )
+        rst_state, rst_obs = reset_fn(k_rst)
+        out_state = jax.tree.map(
+            lambda r, n: jnp.where(done.reshape((*done.shape, *((1,) * (r.ndim - done.ndim)))), r, n),
+            rst_state,
+            next_state,
+        )
+        out_obs = jax.tree.map(
+            lambda r, n: jnp.where(done.reshape((*done.shape, *((1,) * (r.ndim - done.ndim)))), r, n),
+            rst_obs,
+            next_obs,
+        )
+        return (out_state, out_obs), {
+            "obs": cur_obs,
+            "action": action,
+            "value": value.astype(jnp.float32),
+            "bootstrap_value": boot_v,
+            "reward": reward.astype(jnp.float32),
+            "terminated": jnp.asarray(terminated, jnp.bool_),
+            "truncated": jnp.asarray(truncated, jnp.bool_),
+        }
+
+    keys = jax.random.split(key, horizon)
+    (final_state, final_obs), traj = jax.lax.scan(_scan_step, (env_state, obs), keys)
+    adv, returns = compute_gae(
+        traj["reward"],
+        traj["value"],
+        traj["bootstrap_value"],
+        traj["terminated"],
+        traj["truncated"],
+        gamma=gamma,
+        gae_lambda=gae_lambda,
+    )
+    traj["advantages"] = adv
+    traj["returns"] = returns
+    return final_state, final_obs, traj
+
+
+def relabel_level0_her(
+    key: jax.Array,
+    achieved_goals: jax.Array,
+    desired_goals: jax.Array,
+    rewards: jax.Array,
+    dones: jax.Array,
+    *,
+    strategy: HERStrategy = "future",
+    relabel_prob: float = 0.8,
+    goal_tolerance: float = 1e-3,
+    achieved_fn: Callable[[jax.Array, jax.Array], jax.Array] | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Apply sparse outcome-only HER relabeling (`rl_league.her_relabel`) to a level-0 rollout."""
+    return her_relabel(
+        key,
+        achieved_goals,
+        desired_goals,
+        rewards,
+        dones,
+        strategy=strategy,
+        relabel_prob=relabel_prob,
+        goal_tolerance=goal_tolerance,
+        achieved_fn=achieved_fn,
+    )
 
 
 def _weighted_variance(values: Any, weight: Any) -> Any:
@@ -1241,10 +1480,11 @@ def _weighted_variance(values: Any, weight: Any) -> Any:
     return average((values - average(values)) ** 2)
 
 
-def _greedy(mean: Any, logits: Any) -> Any:
+def _greedy(mean: Any, logits: Any, *, action_dist: str = "gaussian") -> Any:
     """The greedy action, its move offset and view change on the grids of the light replay record."""
-    move = episode_record.snap(mean[..., :MOVE])
-    view = episode_record.snap_view(mean[..., MOVE:GAUSSIAN])
+    cont = _continuous_mode(mean, action_dist)
+    move = episode_record.snap(cont[..., :MOVE])
+    view = episode_record.snap_view(cont[..., MOVE:GAUSSIAN])
     return jnp.concatenate([move, view, (logits > 0).astype(jnp.float32)], axis=-1)
 
 
@@ -1447,6 +1687,10 @@ def level0_net(c: TrainConfig) -> Level0Net:
         jumps=c.jumping,
         breath=c.gun_aim,
         critic_inputs=CRITIC_CONTEXT_FEATURES if c.critic_context else 0,
+        gru_hidden=c.gru_hidden,
+        symlog_obs=c.symlog_obs,
+        value_bins=c.twohot_bins if c.use_symlog_value else 0,
+        action_dist=c.action_dist,
     )
 
 
@@ -1568,6 +1812,44 @@ def _jit_ppo_step(  # noqa: PLR0917 - mirrors Trainer._ppo positional and keywor
     )
 
 
+@functools.partial(
+    jax.jit,
+    static_argnums=(0,),
+    static_argnames=("steps", "parts", "own_episodes", "sources"),
+    donate_argnums=(1, 2),
+)
+def _jit_ppo_step_donated(  # noqa: PLR0917 - mirrors Trainer._ppo with donated buffers
+    trainer: Trainer,
+    params: Any,
+    opt_state: Any,
+    env_state: Any,
+    obs: Observation,
+    key: Any,
+    *,
+    iteration: Any = 0,
+    steps: int | None = None,
+    parts: tuple[tuple[int, int], ...] | None = None,
+    own_episodes: int | None = None,
+    sources: tuple[int, ...] | None = None,
+    skill: Any = None,
+    critic_only: bool = False,
+) -> tuple[Any, Any, Any]:
+    return trainer._ppo(
+        params,
+        opt_state,
+        env_state,
+        obs,
+        key,
+        iteration=iteration,
+        steps=steps,
+        parts=parts,
+        own_episodes=own_episodes,
+        sources=sources,
+        skill=skill,
+        critic_only=critic_only,
+    )
+
+
 @functools.partial(jax.jit, static_argnums=(0,))
 def _jit_ppo_steps(  # noqa: PLR0917 - mirrors Trainer._ppo_loop positional arguments
     trainer: Trainer,
@@ -1582,9 +1864,24 @@ def _jit_ppo_steps(  # noqa: PLR0917 - mirrors Trainer._ppo_loop positional argu
     return trainer._ppo_loop(params, opt_state, base, first, count, tables, skill)
 
 
+@functools.partial(jax.jit, static_argnums=(0,), donate_argnums=(1, 2))
+def _jit_ppo_steps_donated(  # noqa: PLR0917 - mirrors Trainer._ppo_loop with donated buffers
+    trainer: Trainer,
+    params: Any,
+    opt_state: Any,
+    base: Any,
+    first: Any,
+    count: Any,
+    tables: level0env.MapTables,
+    skill: Any,
+) -> tuple[Any, ...]:
+    return trainer._ppo_loop(params, opt_state, base, first, count, tables, skill)
+
+
 @functools.partial(jax.jit, static_argnums=(0,))
 def _jit_act(trainer: Trainer, params: Any, obs: Observation) -> jax.Array:
-    return _greedy(*trainer._apply(params, features(obs, trainer.config.senses))[:2])
+    mean, logits = trainer._apply(params, features(obs, trainer.config.senses))[:2]
+    return _greedy(mean, logits, action_dist=trainer.config.action_dist)
 
 
 @functools.partial(jax.jit, static_argnums=(0,))
@@ -1659,9 +1956,11 @@ class Trainer:
         self.env = replace(self._env(c.rollout_episodes), low_light_strength=TRAINING_LOW_LIGHT)
         self.stop = threading.Event()
         # `critic_only` is traced, so the critic's warm-up and the training after it share one program.
-        self._ppo_step = _BoundJit(_jit_ppo_step, self)
-        self._ppo_steps = _BoundJit(_jit_ppo_steps, self)
+        self._ppo_step = _BoundJit(_jit_ppo_step_donated if c.donate_buffers else _jit_ppo_step, self)
+        self._ppo_steps = _BoundJit(_jit_ppo_steps_donated if c.donate_buffers else _jit_ppo_steps, self)
         self._act = _BoundJit(_jit_act, self)
+        self.obs_stats: RunningStats | None = init_running_stats((plain_width(c),)) if c.use_obs_norm else None
+        self.popart_state: PopArtState | None = init_popart((len(level0env.REWARD_TERMS),)) if c.use_popart else None
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
         self._intent: Callable[[Any, Observation], IntentArrays] = _BoundJit(_jit_intent, self)
         self._ppo_compiled = False
@@ -1741,6 +2040,19 @@ class Trainer:
             start_rounds=c.start_rounds,
         )
 
+    def _raw_value_logits(self, params: Any, x: Any) -> jax.Array:
+        """Return raw two-hot value logits `(*lead, n_terms, value_bins)` for exact cross-entropy training."""
+        terms = len(level0env.REWARD_TERMS)
+        if x.shape[-1] == plain_width(self.config) + self.net.critic_inputs + terms:
+            x = x[..., :-terms]
+        if self.net.critic_inputs and x.shape[-1] == plain_width(self.config):
+            x = jnp.concatenate([x, jnp.zeros((*x.shape[:-1], self.net.critic_inputs), x.dtype)], axis=-1)
+        if self.config.use_bf16:
+            _, _, _, values_r = self.net.apply(cast_bf16(params), cast_bf16(x))  # ty: ignore[invalid-assignment]
+            return values_r.astype(jnp.float32)
+        _, _, _, values = self.net.apply(params, x)  # ty: ignore[invalid-assignment]
+        return jnp.asarray(values, dtype=jnp.float32)
+
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
         """The network's outputs for `x`, with the value of each sample's own reward. `x` ends with the episode's
         reward weights (`value_input`) where the value is read; acting gives no weights and gets a value of 0."""
@@ -1751,7 +2063,18 @@ class Trainer:
         if self.net.critic_inputs and x.shape[-1] == plain_width(self.config):
             # Acting has no goal or limit to give: the value is not read there.
             x = jnp.concatenate([x, jnp.zeros((*x.shape[:-1], self.net.critic_inputs), x.dtype)], axis=-1)
-        mean, logits, log_std, values = self.net.apply(params, x)  # ty: ignore[invalid-assignment]
+        if self.config.use_bf16:
+            mean_r, logits_r, log_std_r, values_r = self.net.apply(cast_bf16(params), cast_bf16(x))  # ty: ignore[invalid-assignment]
+            mean = mean_r.astype(jnp.float32)
+            logits = logits_r.astype(jnp.float32)
+            log_std = log_std_r.astype(jnp.float32)
+            values = values_r.astype(jnp.float32)
+        else:
+            mean, logits, log_std, values = self.net.apply(params, x)  # ty: ignore[invalid-assignment]
+        if self.net.value_bins > 0:
+            values = twohot_decode(values, from_logits=True, use_symlog=True)
+        elif self.popart_state is not None:
+            values = popart_denormalize(values, self.popart_state)
         value = (
             jnp.zeros(values.shape[:-1], values.dtype)
             if weights is None
@@ -1814,19 +2137,50 @@ class Trainer:
             jnp.moveaxis(a, 0, 1).reshape(a.shape[1], count * size, *a.shape[3:])[:, :episodes] for a in slices
         )
 
+    def update_obs_stats(self, obs_batch: jax.Array) -> jax.Array:
+        """Normalize `obs_batch` with running EMA stats and update stats in float32."""
+        if self.obs_stats is None:
+            self.obs_stats = init_running_stats(obs_batch.shape[-1:])
+        normed = normalize_obs(obs_batch, self.obs_stats, clip=self.config.obs_clip)
+        self.obs_stats = update_running_stats(self.obs_stats, obs_batch)
+        return normed
+
+    def popart_rescale_value_head(self, params: Any, targets: jax.Array) -> tuple[Any, jax.Array]:
+        """Update PopArt statistics and rescale the value head kernel/bias in-place to preserve outputs."""
+        if self.popart_state is None:
+            self.popart_state = init_popart((len(level0env.REWARD_TERMS),))
+        inner = params["params"]
+        # The value head is the last Dense layer created by `Level0Net` (highest Dense_k index).
+        dense_names = [n for n in inner if str(n).startswith("Dense_")]
+        v_name = max(dense_names, key=lambda n: int(str(n).split("_")[1]))
+        v_layer = inner[v_name]
+        new_pa, new_k, new_b = popart_update(
+            self.popart_state,
+            v_layer["kernel"],
+            v_layer["bias"],
+            targets,
+            beta=self.config.popart_beta,
+        )
+        self.popart_state = new_pa
+        new_params = {**params, "params": {**inner, v_name: {**v_layer, "kernel": new_k, "bias": new_b}}}
+        return new_params, popart_normalize(targets, new_pa)
+
     def _collect_whole(
         self, params: Any, env_state: Any, obs: Observation, key: Any, steps: int | None
     ) -> tuple[Any, ...]:
+        dist = self.config.action_dist
+
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
             x = value_input(features(observation, self.config.senses), self.config, state, observation)
             mean, logits, log_std, value = self._apply(params, x)
             k_move, k_bits = jax.random.split(k)
-            move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
+            move = _sample_continuous(k_move, mean, log_std, dist)
             bits = jax.random.bernoulli(k_bits, jax.nn.sigmoid(logits)).astype(jnp.float32)
             action = jnp.concatenate([move, bits], axis=-1)
             result = level0env.step(state, to_intent(observation, action))
-            out = (x, action, _log_prob(mean, logits, log_std, action), value, result.reward, _aim_stats(result.info))
+            lp = _log_prob(mean, logits, log_std, action, dist)
+            out = (x, action, lp, value, result.reward, _aim_stats(result.info))
             return (result.state, result.observation), out
 
         keys = jax.random.split(key, self.env.steps if steps is None else steps)
@@ -1993,14 +2347,15 @@ class Trainer:
     def _step(self, p: Any, s: Any, stopped: Any, terms: Any, *, grads: Any, learning_rate: Any) -> tuple[Any, Any]:
         """One optimiser step; past `target_kl` the step and the later ones are skipped."""
         c = self.config
-        updates, new_s = self.ppo_optimizer.update(grads, s, p)
+        grads_fp32 = cast_fp32(grads)
+        updates, new_s = self.ppo_optimizer.update(grads_fp32, s, p)
         new_p = optax.apply_updates(p, jax.tree.map(lambda u: u * learning_rate, updates))
         if c.target_kl is not None:
             # The KL of the parameters this step starts from: past the target, this and later steps are skipped.
             stopped = stopped | (terms["kl"] > c.target_kl)
             new_p = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_p, p)
             new_s = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_s, s)
-        logged = {**terms, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
+        logged = {**terms, "grad_norm": optax.global_norm(grads_fp32), "updated": 1.0 - stopped.astype(jnp.float32)}
         return (new_p, new_s, stopped), logged
 
     def _minibatch_epoch(
@@ -2048,14 +2403,27 @@ class Trainer:
 
         def loss_fn(p: Any) -> tuple[Any, Any]:
             mean, logits, log_std, value = self._apply(p, x)
-            log_ratio = _log_prob(mean, logits, log_std, actions) - old_logp
+            log_ratio = _log_prob(mean, logits, log_std, actions, c.action_dist) - old_logp
             ratio = jnp.exp(log_ratio)
             policy = _policy_loss(ratio, flat_adv, c.clip_epsilon, None if steps is None else weight)
-            value_loss = mean_of((value - targets) ** 2)
-            if c.value_clip is not None:
-                clipped = old_values + jnp.clip(value - old_values, -c.value_clip, c.value_clip)
-                value_loss = mean_of(jnp.maximum((value - targets) ** 2, (clipped - targets) ** 2))
-            entropy = _entropy(logits, log_std, None if steps is None else weight)
+            if c.use_symlog_value and self.net.value_bins > 0:
+                terms = len(level0env.REWARD_TERMS)
+                rw = x[..., -terms:]
+                raw_logits = self._raw_value_logits(p, x)
+                # Weighted expected target logits across reward terms for exact differentiable CE loss.
+                rw_sq = jnp.maximum(jnp.sum(rw * rw, axis=-1, keepdims=True), 1e-8)
+                per_term_target = targets[..., None] * (rw / rw_sq)
+                target_probs = twohot_encode(
+                    per_term_target / VALUE_GAIN, num_bins=self.net.value_bins, use_symlog=True
+                )
+                ce = -jnp.sum(target_probs * jax.nn.log_softmax(raw_logits, axis=-1), axis=-1)
+                value_loss = mean_of(jnp.mean(ce, axis=-1))
+            else:
+                value_loss = mean_of((value - targets) ** 2)
+                if c.value_clip is not None:
+                    clipped = old_values + jnp.clip(value - old_values, -c.value_clip, c.value_clip)
+                    value_loss = mean_of(jnp.maximum((value - targets) ** 2, (clipped - targets) ** 2))
+            entropy = _entropy(logits, log_std, None if steps is None else weight, mean=mean, action_dist=c.action_dist)
             if steps is None:
                 explained = 1.0 - jnp.var(targets - value) / (jnp.var(targets) + 1e-8)
             else:
@@ -2105,7 +2473,7 @@ class Trainer:
             def slice_loss(p: Any, piece: Any, w: Any) -> tuple[Any, Any]:
                 xs, acts, old, tgt, adv, old_v = piece
                 mean, logits, log_std, value = self._apply(p, xs)
-                log_ratio = _log_prob(mean, logits, log_std, acts) - old
+                log_ratio = _log_prob(mean, logits, log_std, acts, c.action_dist) - old
                 ratio = jnp.exp(log_ratio)
                 clipped_ratio = jnp.clip(ratio, 1.0 - c.clip_epsilon, 1.0 + c.clip_epsilon)
                 policy = -jnp.sum(w * jnp.minimum(ratio * adv, clipped_ratio * adv)) / total
@@ -2201,9 +2569,9 @@ class Trainer:
             n = count
             first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
             skill = jnp.float32(-1.0) if aim_skill is None else aim_skill
-            params, opt_state, logged = self._ppo_steps(
-                state.params, state.opt_state, base, first, many, self._map_tables(), skill
-            )
+            p_in = _clone_distinct_buffers(state.params) if self.config.donate_buffers else state.params
+            s_in = _clone_distinct_buffers(state.opt_state) if self.config.donate_buffers else state.opt_state
+            params, opt_state, logged = self._ppo_steps(p_in, s_in, base, first, many, self._map_tables(), skill)
             aim_skill = logged["aim_skill"]
             if not self._ppo_compiled:
                 self._ppo_compiled = True

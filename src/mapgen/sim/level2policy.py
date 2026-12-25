@@ -26,7 +26,7 @@ objective, with generalised advantage estimation over decisions.
 
 from __future__ import annotations
 
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 import flax.linen as nn
 import jax
@@ -45,6 +45,9 @@ from mapgen.sim.level2env import (
     Orders,
 )
 from mapgen.sim.ordercontract import GOAL_KINDS, GOAL_NONE, URGENCIES
+from mapgen.sim.rl_norm import PopArtState, popart_denormalize, symlog, twohot_decode, twohot_encode
+from mapgen.sim.rl_ppo import cast_bf16
+from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
 from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS
 from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS
 from mapgen.sim.weapon_stats import KIT_WIDTH
@@ -167,10 +170,37 @@ class Net(nn.Module):
 
     width: int = 64
     heads: int = 4
+    # Compact GRU hidden size after the attention block (0: feedforward only).
+    gru_hidden: int = 0
+    # Compress continuous observations with `rl_norm.symlog` before encoding.
+    symlog_obs: bool = False
+    # Number of two-hot symlog bins for the value head (0: scalar value prediction).
+    value_bins: int = 0
+    twohot_low: float = -20.0
+    twohot_high: float = 20.0
+
+    def init_carry(self, rounds: int, players: int, dtype: Any = jnp.float32) -> jax.Array:
+        """Allocate a zero-initialized per-bot GRU hidden state of shape `(rounds, players, gru_hidden)`."""
+        size = max(self.gru_hidden, 0)
+        return init_gru_carry(rounds * players, size, dtype=dtype).reshape((rounds, players, size))
 
     @nn.compact
-    def __call__(self, inputs: Inputs, alive: Any, masks: Masks) -> tuple[tuple[Any, ...], Any]:
+    def __call__(
+        self,
+        inputs: Inputs,
+        alive: Any,
+        masks: Masks,
+        carry: Any = None,
+        prev_done: Any = None,
+        *,
+        return_carry: bool = False,
+    ) -> tuple[Any, ...]:
         tokens, context, enemies, sounds = inputs
+        if self.symlog_obs:
+            tokens = symlog(tokens).astype(tokens.dtype)
+            context = symlog(context).astype(context.dtype)
+            enemies = symlog(enemies).astype(enemies.dtype)
+            sounds = symlog(sounds).astype(sounds.dtype)
         ctx = nn.relu(nn.Dense(self.width)(context))[:, None, :]
         x = nn.relu(nn.Dense(self.width)(tokens)) + ctx
         foes = nn.relu(nn.Dense(self.width, name="enemies")(enemies))
@@ -185,6 +215,24 @@ class Net(nn.Module):
         )
         x = nn.LayerNorm()(x + attended)
         x = nn.LayerNorm()(x + nn.relu(nn.Dense(self.width)(x)))
+        new_carry: Any = None
+        if self.gru_hidden > 0:
+            flat_n = rounds * players
+            c_in = (
+                init_gru_carry(flat_n, self.gru_hidden, dtype=x.dtype)
+                if carry is None
+                else jnp.asarray(carry, dtype=x.dtype).reshape((flat_n, self.gru_hidden))
+            )
+            d_in = (
+                jnp.zeros((flat_n,), dtype=jnp.bool_)
+                if prev_done is None
+                else jnp.asarray(prev_done, dtype=jnp.bool_).reshape((flat_n,))
+            )
+            c_out, x_out = GRUCellBlock(hidden_size=self.gru_hidden, name="gru")(
+                c_in, x.reshape((flat_n, x.shape[-1])), d_in
+            )
+            new_carry = c_out.reshape((rounds, players, self.gru_hidden))
+            x = x_out.reshape((rounds, players, self.gru_hidden))
         logits = []
         for name, size in HEADS:
             if name == "area":
@@ -200,7 +248,12 @@ class Net(nn.Module):
             elif name == "watch":
                 out = jnp.where(watch_mask(masks)[:, None, :], out, _NEG)
             logits.append(out)
-        value = nn.Dense(1, name="value")(x)[..., 0]
+        if self.value_bins > 0:
+            value = nn.Dense(self.value_bins, name="value")(x)
+        else:
+            value = nn.Dense(1, name="value")(x)[..., 0]
+        if return_carry and self.gru_hidden > 0:
+            return tuple(logits), value, new_carry
         return tuple(logits), value
 
     @nn.compact
@@ -557,6 +610,57 @@ def greedy(logits: tuple[Any, ...]) -> Any:
     return jnp.stack([jnp.argmax(h, axis=-1) for h in logits], axis=-1)
 
 
+def reads_gru(params: Any) -> int:
+    """The hidden width of the compact GRU cell in `params`, or 0 when absent."""
+    layers = params.get("params", params)
+    gru = layers.get("gru")
+    if not isinstance(gru, dict):
+        return 0
+    cell = gru.get("GRUCell_0")
+    if isinstance(cell, dict) and "hn" in cell and isinstance(cell["hn"], dict) and "kernel" in cell["hn"]:
+        return int(cell["hn"]["kernel"].shape[1])
+    return 0
+
+
+def decode_value(
+    value: Any,
+    *,
+    popart_state: PopArtState | None = None,
+    value_bins: int = 0,
+    low: float = -20.0,
+    high: float = 20.0,
+) -> jax.Array:
+    """Decode raw critic output via two-hot symlog expectation or PopArt denormalization."""
+    if value_bins > 0:
+        return twohot_decode(value, low=low, high=high, from_logits=True, use_symlog=True)
+    if popart_state is not None:
+        return popart_denormalize(value, popart_state)
+    return jnp.asarray(value, dtype=jnp.float32)
+
+
+def bc_loss(
+    net: Net,
+    params: Any,
+    batch: dict[str, Any],
+    *,
+    use_bf16: bool = False,
+    carry: Any = None,
+    prev_done: Any = None,
+) -> tuple[jax.Array, dict[str, jax.Array]]:
+    """Behavior-cloning cross-entropy loss across all commander heads, masked by `alive`."""
+    inputs = Inputs(batch["tokens"], batch["context"], batch["enemies"], batch["sounds"])
+    masks = Masks(*(batch[f"mask_{name}"] for name in Masks._fields))
+    if use_bf16:
+        logits, _ = net.apply(cast_bf16(params), cast_bf16(inputs), batch["alive"], cast_bf16(masks), carry, prev_done)
+    else:
+        logits, _ = net.apply(params, inputs, batch["alive"], masks, carry, prev_done)
+    lp = log_prob(tuple(h.astype(jnp.float32) for h in logits), batch["actions"])
+    w = batch["alive"].astype(jnp.float32)
+    norm = jnp.maximum(w.sum(), 1.0)
+    loss = -(lp * w).sum() / norm
+    return loss, {"bc_loss": loss, "bc_nll": loss}
+
+
 def ppo_loss(
     net: Net,
     params: Any,
@@ -566,37 +670,61 @@ def ppo_loss(
     value_coef: float,
     entropy_coef: float,
     value_clip: float | None = None,
+    use_bf16: bool = False,
+    use_k3_kl: bool = False,
+    use_symlog_value: bool = False,
+    twohot_low: float = -20.0,
+    twohot_high: float = 20.0,
 ) -> tuple[Any, dict[str, Any]]:
     """The clipped PPO objective over a flat batch of decisions (N rounds-steps x P attackers). With `value_clip`,
     the value prediction may move at most that far from the rollout's value (`batch["value"]`) before the loss
     stops rewarding it."""
-    logits, value = net.apply(
-        params,
-        Inputs(batch["tokens"], batch["context"], batch["enemies"], batch["sounds"]),
-        batch["alive"],
-        Masks(*(batch[f"mask_{name}"] for name in Masks._fields)),
-    )
+    inputs = Inputs(batch["tokens"], batch["context"], batch["enemies"], batch["sounds"])
+    masks = Masks(*(batch[f"mask_{name}"] for name in Masks._fields))
+    if use_bf16:
+        logits_r, value_r = cast(
+            tuple[Any, jax.Array],
+            net.apply(cast_bf16(params), cast_bf16(inputs), batch["alive"], cast_bf16(masks)),
+        )
+    else:
+        logits_r, value_r = cast(
+            tuple[Any, jax.Array],
+            net.apply(params, inputs, batch["alive"], masks),
+        )
+    logits = tuple(h.astype(jnp.float32) for h in logits_r)
+    value = value_r.astype(jnp.float32)
     new = log_prob(logits, batch["actions"])
-    ratio = jnp.exp(new - batch["logp"])
-    adv = batch["advantage"]
+    old_lp = batch["logp"].astype(jnp.float32)
+    log_ratio = new - old_lp
+    ratio = jnp.exp(jnp.clip(log_ratio, -20.0, 20.0))
+    adv = batch["advantage"].astype(jnp.float32)
     w = batch["alive"].astype(jnp.float32)
     norm = jnp.maximum(w.sum(), 1.0)
     surrogate = jnp.minimum(ratio * adv, jnp.clip(ratio, 1.0 - clip, 1.0 + clip) * adv)
     policy = -(surrogate * w).sum() / norm
-    squared = (value - batch["target"]) ** 2
-    if value_clip is not None:
-        clipped = batch["value"] + jnp.clip(value - batch["value"], -value_clip, value_clip)
-        squared = jnp.maximum(squared, (clipped - batch["target"]) ** 2)
-    critic = (squared * w).sum() / norm
+    target = batch["target"].astype(jnp.float32)
+    if use_symlog_value and net.value_bins > 0:
+        t_probs = twohot_encode(target, num_bins=net.value_bins, low=twohot_low, high=twohot_high, use_symlog=True)
+        v_term = -jnp.sum(t_probs * jax.nn.log_softmax(value, axis=-1), axis=-1)
+    else:
+        v_term = (value - target) ** 2
+        if value_clip is not None:
+            old_v = batch["value"].astype(jnp.float32)
+            clipped = old_v + jnp.clip(value - old_v, -value_clip, value_clip)
+            v_term = jnp.maximum(v_term, (clipped - target) ** 2)
+    critic = (v_term * w).sum() / norm
     clip_fraction = ((jnp.abs(ratio - 1.0) > clip).astype(jnp.float32) * w).sum() / norm
     ent = (entropy(logits) * w).sum() / norm
-    kl = ((batch["logp"] - new) * w).sum() / norm
+    kl_term = ((ratio - 1.0) - log_ratio) if use_k3_kl else (old_lp - new)
+    kl = (kl_term * w).sum() / norm
+    kl_k3 = (((ratio - 1.0) - log_ratio) * w).sum() / norm
     total = policy + value_coef * critic - entropy_coef * ent
     return total, {
         "policy": policy,
         "value_loss": critic,
         "entropy": ent,
         "approx_kl": kl,
+        "approx_kl_k3": kl_k3,
         "clip_fraction": clip_fraction,
     }
 
@@ -621,7 +749,9 @@ __all__ = [
     "Inputs",
     "Masks",
     "Net",
+    "bc_loss",
     "decode_orders",
+    "decode_value",
     "encode_orders",
     "entropy",
     "features",
@@ -632,6 +762,7 @@ __all__ = [
     "masks_of",
     "open_masks",
     "ppo_loss",
+    "reads_gru",
     "sample",
     "token_width",
     "watch_mask",
