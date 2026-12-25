@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import wallslide
 from mapgen.sim.hullfield import STANCE_HEIGHTS, SUBSTEPS, hull_move, hull_move_substeps, hull_moves
 
 BOTS = 64
@@ -56,22 +57,64 @@ def _substeps_batch(*args: Any) -> jax.Array:
     return moved
 
 
-MOVERS: list[Callable[..., jax.Array]] = [hull_moves, _substeps_batch]
+def _wall_batch(*args: Any) -> jax.Array:
+    """Per-bot `wallslide.move`, as levels 1 and 2 call it."""
+    floors, free, maps, origins, starts, ends, heights, _ = args
+    moved: jax.Array = jax.vmap(lambda m, o, a, b, h: wallslide.move((floors, free, o, m), a, b, h))(
+        maps, origins, starts, ends, heights
+    )
+    return moved
+
+
+MOVERS: list[Callable[..., jax.Array]] = [hull_moves, _substeps_batch, wallslide.moves, _wall_batch]
 
 
 def _compiled(mover: Callable[..., jax.Array], cells: int) -> Any:
     return jax.jit(mover).lower(*_batch(*_field(cells))).compile()
 
 
-@pytest.mark.parametrize("mover", MOVERS, ids=["batch", "per_bot"])
+@pytest.mark.parametrize("mover", MOVERS, ids=["batch", "per_bot", "along_walls_batch", "along_walls_per_bot"])
 def test_the_hull_moves_scratch_memory_does_not_grow_with_the_field(mover: Callable[..., jax.Array]) -> None:
     small = _compiled(mover, 40).memory_analysis().temp_size_in_bytes
     large = _compiled(mover, 400).memory_analysis().temp_size_in_bytes
     assert large == small
 
 
-def test_the_batched_hull_move_runs_no_loop_on_the_device() -> None:
-    assert " while(" not in _compiled(hull_moves, 40).as_text()
+@pytest.mark.parametrize("mover", [hull_moves, wallslide.moves], ids=["batch", "along_walls_batch"])
+def test_the_batched_hull_move_runs_no_loop_on_the_device(mover: Callable[..., jax.Array]) -> None:
+    assert " while(" not in _compiled(mover, 40).as_text()
+
+
+def _bytes(mover: Callable[..., jax.Array]) -> float:
+    cost = _compiled(mover, 40).cost_analysis()
+    return float((cost[0] if isinstance(cost, list) else cost)["bytes accessed"])
+
+
+def _branch_bytes(mover: Callable[..., jax.Array]) -> tuple[float, float]:
+    """The bytes the split move of a batch reads when it runs for every bot, and for a quarter of them."""
+    jaxpr = jax.make_jaxpr(mover)(*_batch(*_field(40)))
+    (cond,) = (e for e in jaxpr.jaxpr.eqns if e.primitive.name == "cond")
+
+    def cost(branch: Any) -> float:
+        compiled = jax.jit(jax_core.jaxpr_as_fun(branch)).lower(*(v.aval for v in cond.invars[1:])).compile()
+        analysis = compiled.cost_analysis()
+        analysis = analysis[0] if isinstance(analysis, list) else analysis
+        assert analysis is not None
+        return float(analysis["bytes accessed"])
+
+    every, few = (cost(b) for b in cond.params["branches"])
+    return every, few
+
+
+def test_the_move_along_walls_reads_no_more_than_the_older_mover() -> None:
+    alone, old_alone = _bytes(_wall_batch), _bytes(_substeps_batch)
+    assert alone <= old_alone
+    # A batch in the usual case: at most a quarter of the bots are blocked. The whole program counts the other case.
+    usual, old_usual = (
+        _bytes(mover) - every + few for mover in (wallslide.moves, hull_moves) for every, few in [_branch_bytes(mover)]
+    )
+    print(f"bytes accessed: batch {usual:.0f} against {old_usual:.0f}, per bot {alone:.0f} against {old_alone:.0f}")
+    assert usual <= old_usual
 
 
 # The hull mover's bytes accessed for `_batch` on a 40-cell field (CPU cost model), with a short margin. The

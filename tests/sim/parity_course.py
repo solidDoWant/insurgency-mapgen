@@ -209,6 +209,8 @@ LANES: Final[dict[str, Route]] = {
     # A wall taller than the hull field, and upright terrain, which is one sheet of faces.
     "tall_wall": Route((SEAM_X + SPACING, FREE_Y, 0.0), (TERRAIN_X - SPACING / 2, FREE_Y, 0.0)),
     "terrain_wall": Route((TERRAIN_X - SPACING / 2, FREE_Y, 0.0), (TERRAIN_X + SPACING / 2, FREE_Y, 0.0)),
+    # A wall across the lane at 37 degrees to it: a walker who slides along it gets past its end.
+    "slanted_wall": Route((200.0, FREE_Y, 0.0), (392.0, FREE_Y, 0.0)),
 }
 LANES_CORNER: Point = (900.0, 440.0, 0.0)
 
@@ -241,6 +243,13 @@ def _terrain_wall() -> CollisionMesh:
     return CollisionMesh(np.asarray(corners), np.asarray([(0, 1, 2), (0, 2, 3)]), sheet_faces=np.ones(2, np.bool_))
 
 
+def _slanted_wall() -> CollisionMesh:
+    """A wall 125 units long in the middle of the lane `slanted_wall`, turned by 37 degrees."""
+    box = _box_mesh([(-62.5, -8.0, 0.0, 62.5, 8.0, 128.0)])
+    turn = np.array([[0.8, -0.6, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]])
+    return CollisionMesh(box.vertices @ turn.T + np.array([304.0, FREE_Y - 6.0, 0.0]), box.faces)
+
+
 # The door of the lane `door_closed`: a player who walks into it opens it.
 DOOR: Final = SimDoor(1, "door", (-800.0, 192.0, 0.0), (-736.0, 256.0, 128.0), "touch", False, True, ())
 
@@ -260,7 +269,8 @@ def lanes() -> RegionSource:
         (x - 8.0, y - 8.0, 0.0, 1024.0, y, 256.0),
     ]
     mesh = _joined(
-        load_collision_mesh(RULES_MAP, player_clip=True), _joined(_joined(_box_mesh(more), _terrain_wall()), _fence())
+        load_collision_mesh(RULES_MAP, player_clip=True),
+        _joined(_joined(_joined(_box_mesh(more), _slanted_wall()), _terrain_wall()), _fence()),
     )
     # Each lane has an area at both ends. The lanes hang together in one line, so no walk leads around a wall.
     points: list[tuple[Point, float]] = []

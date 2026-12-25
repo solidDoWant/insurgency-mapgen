@@ -76,6 +76,15 @@ rows:
     parity_case: step_height
     used_by: [level0, level1, level2]
     owner: "#3916"
+  - id: move.wall_slide
+    rule: "A player who walks into a wall goes on along it, whatever direction the wall has, with the part of the speed that lies along the wall."
+    source: engine
+    value: "Static read of the server library: `CINSGameMovement::UpdatePosition` (0x22acf0) takes the part along the normal of the wall out of the rest of a blocked move, for up to two walls (a corner), and nothing else. A normal that rises less than 0.7 is made level first. The velocity is the distance made over the tick time, so the next tick starts with it. The simulator has no planes: it takes the direction from the solid samples of the hull field round the contact, which keeps 0.95 to 1.03 of the game's speed at walls of any direction. Measured on the test server, a run of 170 units a second into a flat wall, by the angle to the wall's line: 15, 30 and 45 degrees 170, 60 degrees 125, 75 degrees 4, 90 degrees 0; the static read with the walk's friction and acceleration gives the same. Known differences: a run at 45 degrees into a wall that is 27 or 45 degrees off the map's axes keeps 157 and 154 of the 170, because the field gives such a wall as steps of its samples: the hull comes off the wall, and for the ticks until the next touch the part of its speed into the wall counts; and the simulator takes the speed at the wall away once in its step of 0.1 s and not in each server tick, so a push at 75 degrees still creeps along at about 40 units a second (calculated)."
+    implemented_at: [mapgen.sim.wallslide.move]
+    engine_check: tests/sim/test_wall_slide.py::test_a_push_into_a_slanted_wall_keeps_its_speed_along_the_wall
+    parity_case: wall_slide
+    used_by: [level0, level1, level2]
+    owner: "#5188"
   - id: move.players_block
     rule: "Enemies block each other. Teammates walk through each other."
     source: engine

@@ -9,8 +9,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env
-from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, build_field, hull_moves, players_fall, players_move
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, build_field, players_fall, players_move
 from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.wallslide import moves
 from tests.sim.test_hullfield import GROUND, _boxes
 
 STAND = STANCE_HEIGHTS[0]
@@ -29,7 +30,7 @@ def _corridor_world() -> Callable[[jax.Array, jax.Array], jax.Array]:
 
     def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
         batch, bots = starts.shape[:2]
-        moved = hull_moves(
+        moved = moves(
             floors[None],
             free[None],
             jnp.zeros(batch * bots, jnp.int32),

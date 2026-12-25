@@ -60,6 +60,7 @@ from mapgen.sim import (
     speedfactors,
     stamina,
     viewpunch,
+    wallslide,
     water,
     weightmotion,
 )
@@ -75,7 +76,6 @@ from mapgen.sim.hullfield import (
     HullField,
     body_fits,
     fall_step,
-    hull_move_substeps,
     players_fall,
     players_move,
 )
@@ -2442,7 +2442,7 @@ class Level0Hook:
         # most a stair step and falls down a drop.
         grid = self._walls.passage
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
-        moved = jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
+        moved = jax.vmap(lambda a, b, h: wallslide.move(grid, a, b, h))(start, target, height)
         if gone is None:
             return moved
         table, walked = batch._breaking, (grid[:2], grid[2])

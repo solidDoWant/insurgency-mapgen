@@ -19,7 +19,7 @@ from srctools.vmf import VMF, Output
 
 import tests.sim.parity_world as world
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, bullet_pierce, hullfield, jumping, launcher_flight, roundfield
+from mapgen.sim import breakage, bullet_pierce, hullfield, jumping, launcher_flight, roundfield, wallslide
 from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
@@ -122,7 +122,7 @@ def test_a_broken_window_leaves_the_field_of_the_wall_without_it() -> None:
     ends = starts + np.concatenate([rng.uniform(-28, 28, (400, 2)), np.zeros((400, 1))], axis=1)
 
     def ended(field: tuple[Any, Any], start: Any, end: Any) -> Any:
-        return hullfield.hull_move_substeps((field[0], None, field[1], 0), start, end, STAND)
+        return wallslide.move((field[0], None, field[1], 0), start, end, STAND)
 
     def opened(gone: Any, start: Any, end: Any) -> Any:
         return breakage.move(table, 0, gone, whole, start, end, STAND, ended(whole, start, end))
