@@ -43,6 +43,7 @@ def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
         "docs",
         "trace-package",
         "chart",
+        "daily-check",
     }
     for name in ("unit", "build-unit", "ci-tests", "sim-unit"):
         assert "pytest-each-file.sh" not in stages[name]["run"], name

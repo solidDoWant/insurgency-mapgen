@@ -20,6 +20,7 @@ MB = 1_000_000
 FULL_RUN_MB = {
     "sim-unit": 60,
     "sim-jit-smoke": 60,
+    "daily-check": 60,
 }
 # The volume as `df` counts it: 29.4 GiB, less the 5% that ext4 reserves.
 VOLUME_BYTES = int(27.9 * 1024 * MIB)

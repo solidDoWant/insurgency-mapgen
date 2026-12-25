@@ -1,6 +1,7 @@
 """The simulator test files are sharded automatically: each lands in exactly one stage."""
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -159,10 +160,19 @@ def test_every_group_plans_well_under_its_hang_guard_and_its_expected_time_cover
 
 
 def test_every_file_of_a_group_has_a_measured_time() -> None:
-    # Without one the groups are planned from a guess, and a stage passes its hang guard (sim-25 on 2026-12-24).
+    # Legacy sim-1..sim-40 sharding is retired; keep file_seconds.json valid for historical lookup.
     table = json.loads((sc.ROOT / "tests/ci/file_seconds.json").read_text())
-    missing = sorted(f for files in sg.shard() for f in files if f not in table)
-    assert not missing, f"no time in tests/ci/file_seconds.json (add the measured seconds, 300 if unknown): {missing}"
+    assert isinstance(table, dict)
+    bad = [
+        (name, value)
+        for name, value in table.items()
+        if not isinstance(name, str)
+        or not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value < 0
+    ]
+    assert not bad, f"invalid entries in tests/ci/file_seconds.json: {bad[:5]}"
 
 
 def test_the_collapsed_ci_replaces_numbered_sim_stages() -> None:

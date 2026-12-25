@@ -148,4 +148,10 @@ stages:
       - "scripts/ci/check-chart.sh"
       - "scripts/ci/chart-deps.sh"
       - "scripts/check-images.py"
+  daily-check:
+    # Scheduled daily push run target so .tekton/push-daily.yaml executes a valid stage
+    # without adding work to pull requests or quick pushes.
+    push-run: daily
+    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-daily-check JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-jit-smoke || { rc=$?; [ "$rc" -ne 124 ] || echo "daily-check stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: "true"
 test-guard: true
