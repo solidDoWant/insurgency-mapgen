@@ -29,7 +29,7 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
 )
-from mapgen.sim.core.map_bridge import _compute_walk_matrices, _rasterize_areas_grid, _zone_center
+from mapgen.sim.core.map_bridge import _compute_walk_matrices, _extract_hull_grids, _rasterize_areas_grid, _zone_center
 from mapgen.sim.core.movement import idle_move_action, step_movement
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -125,12 +125,13 @@ def _synthetic_hull_and_sight(
 ) -> tuple[HullField, SightField]:
     floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
     free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
-    # Border walls (2 cells thick); walkable interior with a small pillar in the middle.
-    floors[2 : nx - 2, 2 : ny - 2, 0] = 0.0
-    free[2 : nx - 2, 2 : ny - 2, 0] = 128.0
+    # Border walls (3 cells thick so they stay solid after HULL_HALF_WIDTH C-space dilation);
+    # walkable interior with a 6x6 pillar whose core stays solid after dilation.
+    floors[3 : nx - 3, 3 : ny - 3, 0] = 0.0
+    free[3 : nx - 3, 3 : ny - 3, 0] = 128.0
     # Pillar wall: non-walkable.
-    floors[40:44, 10:14, 0] = -np.inf
-    free[40:44, 10:14, 0] = 0.0
+    floors[39:45, 9:15, 0] = -np.inf
+    free[39:45, 9:15, 0] = 0.0
     # Low-cover cell row: solid in word 0 (low z) and open in upper words.
     solid = np.zeros((nx, ny, 2), dtype=np.uint32)
     solid[30:34, 8:16, 0] = np.uint32(0x00000FFF)  # low cover up to ~48 units
@@ -804,3 +805,95 @@ def test_portal_midpoint_steering_narrow_doorway_and_ray_edge_cases() -> None:
     act_clear = scripted_sim_action(jax.random.key(46), st_clear, batched_tables, spec_r16.config, rules=spec_r16.rules)
     act_wall = scripted_sim_action(jax.random.key(47), st_wall, batched_tables, spec_r16.config, rules=spec_r16.rules)
     assert float(act_wall.move.move_xy[0, 0, 0]) < float(act_clear.move.move_xy[0, 0, 0])
+
+
+def test_narrow_nav_corridor_traversed_and_hull_grids_dilated() -> None:
+    # A 25u-wide nav corridor (typical Source nav tile width) must be traversable under +/-HULL_HALF_WIDTH checks.
+    corridor = SimArea(
+        id=1,
+        center=(150.0, 12.5, 0.0),
+        attributes=0,
+        corners=((0.0, 0.0, 0.0), (300.0, 0.0, 0.0), (300.0, 25.0, 0.0), (0.0, 25.0, 0.0)),
+        place="narrow_hall",
+    )
+    sim_map = SimMap(
+        map_name="test_narrow_25u_corridor",
+        attacking_team=TEAM_SECURITY,
+        areas=(corridor,),
+        edges=(),
+        visibility=visibility_matrix([1], {1: [1]}),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(260.0, 12.5, 0.0), nav_areas=(1,)),
+                attacker_spawn=SimZone(
+                    name="att", team=TEAM_SECURITY, spawn_points=((30.0, 12.5, 0.0),), nav_areas=(1,)
+                ),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((260.0, 12.5, 0.0),), nav_areas=(1,)
+                ),
+            ),
+        ),
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0)
+    ox, oy = float(spec.origin_xy[0]), float(spec.origin_xy[1])
+    state, _ = sim_reset(jax.random.key(50), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[30.0 - ox, 12.5 - oy, 0.0], [270.0 - ox, 12.5 - oy, 0.0]]], dtype=jnp.float32),
+        vel=jnp.zeros((1, 2, 3), dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        on_ground=jnp.asarray([[True, True]], dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 0]], dtype=jnp.int32),
+    )
+    walk_east = idle_move_action(1, 2)._replace(
+        move_xy=jnp.asarray([[[1.0, 0.0], [0.0, 0.0]]], dtype=jnp.float32),
+        want_sprint=jnp.asarray([[True, False]], dtype=jnp.bool_),
+    )
+    cur = agents
+    for _ in range(45):
+        cur = step_movement(cur, walk_east, spec.tables, spec.config)
+    assert float(cur.pos[0, 0, 0]) + ox > 200.0
+    assert np.isfinite(float(cur.pos[0, 0, 2]))
+
+    # _extract_hull_grids dilates a 1-cell (24u) walkable corridor outward without NaNs or lost floor Z.
+    floors = np.full((7, 5, LAYERS), -np.inf, dtype=np.float32)
+    free = np.zeros((7, 5, LAYERS), dtype=np.float32)
+    floors[:, 2, 0] = np.float32(12.0)
+    free[:, 2, 0] = np.float32(128.0)
+    hull_narrow = HullField(
+        origin=np.asarray([0.0, 0.0], dtype=np.float32),
+        floors=floors,
+        free=free,
+        sight=None,
+    )
+    walk_stand, walk_crouch, floor_grid, _ = _extract_hull_grids(hull_narrow, cell_size=24.0)
+    assert bool(np.all(walk_stand[:, 1:4]))
+    assert bool(np.all(walk_crouch[:, 1:4]))
+    assert not bool(np.any(walk_stand[:, 0]))
+    assert not bool(np.any(walk_stand[:, 4]))
+    assert bool(np.all(np.isfinite(floor_grid[walk_stand])))
+    assert np.allclose(floor_grid[walk_stand], 12.0)
+    assert bool(np.all(np.isnan(floor_grid[~walk_stand])))
+
+    # Empty (all-False) and full (all-True) HullFields skip EDT cleanly.
+    empty_hull = HullField(
+        origin=np.asarray([0.0, 0.0], dtype=np.float32),
+        floors=np.full((4, 4, LAYERS), -np.inf, dtype=np.float32),
+        free=np.zeros((4, 4, LAYERS), dtype=np.float32),
+        sight=None,
+    )
+    e_stand, e_crouch, e_floor, _ = _extract_hull_grids(empty_hull, cell_size=24.0)
+    assert not bool(np.any(e_stand))
+    assert not bool(np.any(e_crouch))
+    assert bool(np.all(np.isnan(e_floor)))
+
+    full_hull = HullField(
+        origin=np.asarray([0.0, 0.0], dtype=np.float32),
+        floors=np.full((4, 4, LAYERS), 5.0, dtype=np.float32),
+        free=np.full((4, 4, LAYERS), 128.0, dtype=np.float32),
+        sight=None,
+    )
+    f_stand, f_crouch, f_floor, _ = _extract_hull_grids(full_hull, cell_size=24.0)
+    assert bool(np.all(f_stand))
+    assert bool(np.all(f_crouch))
+    assert np.allclose(f_floor, 5.0)

@@ -301,3 +301,89 @@ def test_jit_donate_argnums_disable_jit_parity_and_no_while_loop() -> None:
     ):
         assert np.dtype(c_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
         np.testing.assert_allclose(np.asarray(c_leaf), e_leaf, rtol=1e-5, atol=1e-5)
+
+
+def test_defender_damage_and_spread_scaling_respects_attacking_team() -> None:
+    # Duelists face each other across 200u: agent 0 (Security) at x=0 yaw=0, agent 1 (Insurgent) at x=200 yaw=180.
+    state, config = _setup_duel(batch_size=1, num_agents=4, target_team=TEAM_INSURGENT, target_pos_x=200.0)
+    agents = state.agents._replace(
+        yaw=jnp.asarray([[0.0, 180.0, 0.0, 0.0]], dtype=jnp.float32),
+    )
+    fire_both = jnp.asarray([[True, True, False, False]], dtype=jnp.bool_)
+    act = _zero_action(1, 4)._replace(fire=fire_both, aim_group=jnp.full((1, 4), GROUP_CHEST, dtype=jnp.int8))
+
+    # Damage scaling with zero spread: only the non-attacking team is scaled.
+    wt_dmg = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+        defender_damage_scale=jnp.asarray(0.25, dtype=jnp.float32),
+    )
+    tables_dmg = _make_tables(wt_dmg, config.caps)
+    key = jax.random.PRNGKey(10)
+
+    # Default attacking_team=TEAM_SECURITY -> agent 0 deals 40, agent 1 (defender) deals 10.
+    out_sec_att = step_ballistics(key, agents, state.perception, act, tables_dmg, config)
+    assert float(out_sec_att.damage_dealt[0, 0]) == 40.0
+    assert float(out_sec_att.damage_dealt[0, 1]) == 10.0
+
+    # Non-default attacking_team=TEAM_INSURGENT -> agent 1 deals 40, agent 0 (defender) deals 10.
+    out_ins_att = step_ballistics(key, agents, state.perception, act, tables_dmg, config, attacking_team=TEAM_INSURGENT)
+    assert float(out_ins_att.damage_dealt[0, 0]) == 10.0
+    assert float(out_ins_att.damage_dealt[0, 1]) == 40.0
+
+    # Spread scaling: wide batch to measure hit counts deterministically.
+    b = 64
+    b_state, b_config = _setup_duel(batch_size=b, num_agents=4, target_team=TEAM_INSURGENT, target_pos_x=200.0)
+    b_agents = b_state.agents._replace(
+        yaw=jnp.tile(jnp.asarray([[0.0, 180.0, 0.0, 0.0]], dtype=jnp.float32), (b, 1)),
+        weapon=b_state.agents.weapon._replace(
+            spread=jnp.full((b, 4), 0.05, dtype=jnp.float32),
+        ),
+    )
+    b_act = _zero_action(b, 4)._replace(
+        fire=jnp.tile(fire_both, (b, 1)),
+        aim_group=jnp.full((b, 4), GROUP_CHEST, dtype=jnp.int8),
+    )
+    base_spread_wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.05], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.05], dtype=jnp.float32),
+        spread_recover_rate=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    wt_unit = base_spread_wt._replace(defender_spread_scale=jnp.asarray(1.0, dtype=jnp.float32))
+    wt_wide = base_spread_wt._replace(defender_spread_scale=jnp.asarray(6.0, dtype=jnp.float32))
+    k_spread = jax.random.PRNGKey(11)
+
+    out_unit = step_ballistics(
+        k_spread, b_agents, b_state.perception, b_act, _make_tables(wt_unit, b_config.caps), b_config
+    )
+    out_wide = step_ballistics(
+        k_spread, b_agents, b_state.perception, b_act, _make_tables(wt_wide, b_config.caps), b_config
+    )
+
+    # Attacker shots remain bit-identical; defender hits drop sharply under 6x spread.
+    np.testing.assert_array_equal(np.asarray(out_wide.damage_dealt[:, 0]), np.asarray(out_unit.damage_dealt[:, 0]))
+    def_hits_unit = int(jnp.sum(out_unit.damage_dealt[:, 1] > 0.0))
+    def_hits_wide = int(jnp.sum(out_wide.damage_dealt[:, 1] > 0.0))
+    assert def_hits_wide < def_hits_unit
+    # Stored weapon.spread must not be permanently inflated by defender_spread_scale.
+    np.testing.assert_allclose(
+        np.asarray(out_wide.agents.weapon.spread[:, 1]),
+        np.asarray(out_unit.agents.weapon.spread[:, 1]),
+    )
+
+    # Reversing attacking_team=TEAM_INSURGENT flips which agent gets widened spread.
+    out_wide_rev = step_ballistics(
+        k_spread,
+        b_agents,
+        b_state.perception,
+        b_act,
+        _make_tables(wt_wide, b_config.caps),
+        b_config,
+        attacking_team=TEAM_INSURGENT,
+    )
+    np.testing.assert_array_equal(np.asarray(out_wide_rev.damage_dealt[:, 1]), np.asarray(out_unit.damage_dealt[:, 1]))
+    att_hits_unit = int(jnp.sum(out_unit.damage_dealt[:, 0] > 0.0))
+    att_hits_wide_rev = int(jnp.sum(out_wide_rev.damage_dealt[:, 0] > 0.0))
+    assert att_hits_wide_rev < att_hits_unit

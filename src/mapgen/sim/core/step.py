@@ -403,7 +403,15 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
-    combat_out = step_ballistics(k_ball, agents_moved, perc_updated, action.combat, tables, config)
+    combat_out = step_ballistics(
+        k_ball,
+        agents_moved,
+        perc_updated,
+        action.combat,
+        tables,
+        config,
+        attacking_team=active_rules.attacking_team,
+    )
     perc_after_combat = perc_updated._replace(
         suppression=jnp.minimum(perc_updated.suppression + combat_out.suppression_added, jnp.float32(MAX_LEVEL)),
     )
