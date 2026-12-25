@@ -181,8 +181,8 @@ from mapgen.sim.level0order import (
     with_use,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
-from mapgen.sim.map import LADDER_REACH, SimMap, by_map
-from mapgen.sim.mapshare import fields_with, gates_of_one_size, hull_grid_of, map_arrays, room
+from mapgen.sim.map import LADDER_REACH, SimMap
+from mapgen.sim.mapshare import by_map, fields_with, gates_of_one_size, hull_grid_of, map_arrays, room
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, GAME_VALUES, Level0Knobs, PlayValues

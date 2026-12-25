@@ -20,6 +20,7 @@ from mapgen.sim import (
     level2commanders,
     level2env,
     level2stage,
+    mapshare,
     spawnplaces,
 )
 from mapgen.sim import map as map_module
@@ -97,7 +98,7 @@ def test_an_environment_of_kept_tables_is_the_one_built_anew(tmp_path: Path, mon
 
     spawnplaces._UNDER.clear()
     level2env._MAP_TABLES.clear()
-    map_module._BY_MAP.clear()
+    mapshare._BY_MAP.clear()
     anew = built(3)
     other = built(1)
     assert built(3) == anew

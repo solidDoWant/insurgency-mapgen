@@ -21,7 +21,7 @@ from mapgen.sim import sightfield
 from mapgen.sim.doors import DoorGates, _gates
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.joined import join_tables, line_samples
-from mapgen.sim.map import SimDoor
+from mapgen.sim.map import SimDoor, SimMap
 
 
 class _Kept(NamedTuple):
@@ -34,6 +34,21 @@ class _Kept(NamedTuple):
 
 _lock = threading.Lock()
 _kept: dict[tuple[tuple[int, ...], Hashable], _Kept] = {}
+
+
+# What `by_map` keeps of each map, for as long as the map is in use.
+_BY_MAP: weakref.WeakKeyDictionary[SimMap, dict[Hashable, Any]] = weakref.WeakKeyDictionary()
+
+
+def by_map[Made](sim: SimMap, name: Hashable, make: Callable[[], Made]) -> Made:
+    """`make()`, worked out once for each map and `name`. It may read nothing but the map and what `name` tells, and
+    nobody may change it: every environment on the map gets the same object. Not in `mapgen.sim.map`: that module builds
+    the map files, and any change to its code makes every exported map stale (`mapgen.sim.builderhash`)."""
+    kept = _BY_MAP.setdefault(sim, {})
+    if name not in kept:
+        kept[name] = make()
+    found: Made = kept[name]
+    return found
 
 
 def shared_arrays[Built](sources: Sequence[object], name: Hashable, build: Callable[[], Built]) -> Built:
@@ -229,6 +244,7 @@ def gates_of_one_size(gates: Sequence[DoorGates | None]) -> list[DoorGates | Non
 
 __all__ = [
     "MapGroup",
+    "by_map",
     "fields_with",
     "filled_up",
     "gates_of_one_size",

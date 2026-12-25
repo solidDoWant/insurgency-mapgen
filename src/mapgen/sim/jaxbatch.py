@@ -205,8 +205,8 @@ from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zon
 from mapgen.sim.joined import Joined, join_tables, most_rows, rows_of, whole
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.limits import SPRINT_ABOVE
-from mapgen.sim.map import Movement, SimMap, by_map, crouch_only
-from mapgen.sim.mapshare import fields_with, hull_grid_of, map_arrays, map_group, room, shared_ids
+from mapgen.sim.map import Movement, SimMap, crouch_only
+from mapgen.sim.mapshare import by_map, fields_with, hull_grid_of, map_arrays, map_group, room, shared_ids
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import (
     DECISION_STEP,

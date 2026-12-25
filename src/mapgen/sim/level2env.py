@@ -166,8 +166,8 @@ from mapgen.sim.level2memory import MEMBER_SCORES, SCORE_READ, Commanded, Level2
 from mapgen.sim.level2orders import CONTRACT_FIELDS, Orders, OrderTables, no_orders, order_fields, ordered_of
 from mapgen.sim.level2reports import CHARGE_LIES, KitClasses, ticks_back
 from mapgen.sim.loadout import engagement_class
-from mapgen.sim.map import SimMap, by_map, sim_cache_dir
-from mapgen.sim.mapshare import MapGroup, filled_up, join_maps, room
+from mapgen.sim.map import SimMap, sim_cache_dir
+from mapgen.sim.mapshare import MapGroup, by_map, filled_up, join_maps, room
 from mapgen.sim.ordercontract import (
     CHARGE_DEADLINE,
     GOAL_HOLD,
