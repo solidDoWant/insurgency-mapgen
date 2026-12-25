@@ -1449,7 +1449,8 @@ class JaxBatch:
         normals, limits, amounts = hurt.tables(hurts_of(sim_map))
         self._hurts = (
             jnp.asarray(self.padded(normals, 0.0, (0, 1, 2))),
-            jnp.asarray(self.padded(limits, -np.inf, (0, 1, 2))),
+            # A padded plane holds everybody, a padded brush nobody.
+            jnp.asarray(self.padded(self.padded(limits, np.inf, (2,)), -np.inf, (0, 1))),
             jnp.asarray(self.padded(amounts, 0.0, (0,))),
         )
         # Edge tables, with one blank edge so a map without edges still indexes. Padded edges are blank too:
