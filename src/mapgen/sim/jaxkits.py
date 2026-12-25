@@ -25,6 +25,7 @@ on its way to a resupply that it has a kit for).
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Hashable
 from typing import TYPE_CHECKING, Any, Final
 
@@ -61,6 +62,11 @@ def where(mask: Any, a: Any, b: Any) -> Any:
     return jnp.where(mask.reshape(mask.shape + (1,) * (jnp.ndim(a) - mask.ndim)), a, b)
 
 
+@functools.lru_cache(maxsize=4096)
+def _curves(weight: float) -> np.ndarray[Any, Any]:
+    return np.asarray(weightmotion.curves_at(weight), np.float32)
+
+
 class JaxKits:
     """See the module docstring."""
 
@@ -93,9 +99,8 @@ class JaxKits:
 
     def _load(self, t: KitTable) -> np.ndarray[Any, Any]:
         """The device tables. Returns the speed curves of each kit."""
-        for w in {float(w) for w in t.weights} - set(self._curves):
-            self._curves[w] = np.asarray(weightmotion.curves_at(w), np.float32)
-        motion = np.stack([self._curves[float(w)] for w in t.weights])
+        weights, at = np.unique(t.weights, return_inverse=True)
+        motion = np.stack([_curves(float(w)) for w in weights])[at.reshape(-1)]
         self._motion, self._night_vision = jnp.asarray(motion), jnp.asarray(t.night_vision)
         self._guns = jnp.asarray(t.kit_guns, jnp.int32)
         self._capacity = jnp.asarray(t.capacity, jnp.int32)
@@ -140,7 +145,6 @@ class JaxKits:
         batch.state["kit_launcher"] = np.array(t.launchers[first], np.int32)
         batch.state["kit_items"] = np.array(t.items[first], np.int32)
         batch.state["kit_armour"] = np.array(t.armour[first], np.float32)
-        self._curves: dict[float, Any] = {}
         batch.state["kit_motion"] = self._load(t)[first]
         batch.state["kit_weight"] = np.array(t.weights[first], np.float32)
         batch.state["night_vision_gear"] = np.array(t.night_vision[first], bool)

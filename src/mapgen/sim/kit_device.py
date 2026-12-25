@@ -32,7 +32,7 @@ from mapgen.sim import (
     weightmotion,
 )
 from mapgen.sim.explosive_use import ALL_KINDS
-from mapgen.sim.jaxbullets import share
+from mapgen.sim.jaxbullets import once, share
 from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun
 from mapgen.sim.kit_items import Cart, Items, Shop
@@ -202,6 +202,7 @@ class _Shared:
     table: KitTable
     tables: KitTables
     at: dict[tuple[str, str, str], int]  # the row of a gun, by its weapon, its values and its ammunition
+    catalogue: kit_catalogue.Catalogue
 
 
 _shared: dict[tuple[object, ...], _Shared] = {}
@@ -214,6 +215,25 @@ def _kept_gun_tables(guns: kit_catalogue.Guns, catalogue: kit_catalogue.Catalogu
     made_by = stored.name + inspect.getsource(_Sets) + inspect.getsource(_gun_tables)
     key = hashlib.sha256((made_by + repr((shop.names, shop.upgrades))).encode()).hexdigest()[:24]
     return kit_catalogue.kept(stored.with_name(f"kit-gun-tables-{key}.pickle"), lambda: _gun_tables(guns, catalogue, 1))
+
+
+def _gun_stats(
+    table: KitTable, by_gun: Mapping[str, np.ndarray[Any, Any]], played: np.ndarray[Any, Any]
+) -> np.ndarray[Any, Any]:
+    """`kit_table.gun_stats` of the catalogue, read from the stats of the sets: working out a row takes milliseconds,
+    and there are tens of thousands of them."""
+    out = np.zeros((len(table.names), len(weapon_stats.LAYOUT)), np.float32)
+    ends = np.append(by_gun["row_at"][1:], len(by_gun["rows"]))
+    for begin, end, extras, vector in zip(by_gun["row_at"], ends, by_gun["extras"], by_gun["vector_at"], strict=True):
+        rows = by_gun["rows"][begin:end].reshape(-1, extras)
+        out[rows] = np.where(played, by_gun["vectors"][vector : vector + len(rows)], 0.0)[:, None]
+    done = np.zeros(len(out), bool)
+    done[by_gun["rows"]] = True
+    # A set that no class may buy names the empty hand, which has no stats. The knives are in no set.
+    done[0] = False
+    rest = np.flatnonzero(~done)
+    out[rest] = [kit_table._stats_of(table.names[row]) for row in rest]
+    return out
 
 
 def _build_shared(shop: Shop, catalogue: kit_catalogue.Catalogue, *, live: bool) -> _Shared:
@@ -236,7 +256,8 @@ def _build_shared(shop: Shop, catalogue: kit_catalogue.Catalogue, *, live: bool)
         at.setdefault((table.names[row].weapon, repr(table.guns[row]), table.ammo[row]), row)
     share(table.names)
     share(table.bullets)
-    return _Shared(table, KitTables(**{name: jnp.asarray(value) for name, value in fields.items()}), at)
+    once(table.names, "gun stats", lambda: _gun_stats(table, by_gun, fields["played"]))
+    return _Shared(table, KitTables(**{name: jnp.asarray(value) for name, value in fields.items()}), at, catalogue)
 
 
 def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None = None) -> DeviceCatalogue:
@@ -252,6 +273,10 @@ def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None
         if catalogue.theater != kit_catalogue.theater_hash(pool):
             raise ValueError("the gun catalogue is of another theater")
         shared = _shared[key] = _build_shared(shop, catalogue, live=live)
+    own = {f: getattr(drawn, f) for f in (*kit_table._KIT_FIELDS, "lives", "budgets")}
+    if any(drawn.names is other.table.names and other.catalogue is shared.catalogue for other in _shared.values()):
+        # Kits of the same catalogue: shops that sell other explosives have the same gun rows.
+        return DeviceCatalogue(replace(shared.table, **own), shared.tables)
     rows = np.empty(len(drawn.guns), np.int32)
     held = np.unique(drawn.kit_guns[drawn.kit_guns >= 0])
     rows.fill(-1)
@@ -261,7 +286,6 @@ def build(shop: Shop, drawn: KitTable, catalogue: kit_catalogue.Catalogue | None
             raise ValueError(f"the gun catalogue has no row for the drawn gun {drawn.names[row]}")
         rows[row] = shared.at[name, gun, ammo]
     kit_guns = np.where(drawn.kit_guns >= 0, rows[np.maximum(drawn.kit_guns, 0)], -1).astype(np.int32)
-    own = {f: getattr(drawn, f) for f in (*kit_table._KIT_FIELDS, "lives", "budgets")}
     return DeviceCatalogue(replace(shared.table, **own | {"kit_guns": kit_guns}), shared.tables)
 
 

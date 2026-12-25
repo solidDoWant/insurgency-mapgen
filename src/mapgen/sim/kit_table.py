@@ -42,7 +42,7 @@ from mapgen.sim.bullet_hits import DamageTable
 from mapgen.sim.bullet_pierce import PierceTable
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.guns import MELEE_CLASS, Gun
-from mapgen.sim.jaxbullets import BulletRows
+from mapgen.sim.jaxbullets import BulletRows, once
 from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, DrawSettings, Pool
 from mapgen.sim.kits import with_extra
@@ -344,17 +344,20 @@ def _stats_of(gun: DrawnGun) -> np.ndarray[Any, Any]:
 
 def gun_stats(t: KitTable) -> np.ndarray[Any, Any]:
     """C x len(`weapon_stats.LAYOUT`): the played stats of each catalogue row, with the upgrades of the gun; all 0 for
-    the empty hand."""
-    return np.stack([_stats_of(gun) for gun in t.names])
+    the empty hand. Of a shared catalogue it is worked out once."""
+    stats: np.ndarray[Any, Any] = once(t.names, "gun stats", lambda: np.stack([_stats_of(gun) for gun in t.names]))
+    return stats
 
 
 def kit_blocks(t: KitTable) -> np.ndarray[Any, Any]:
     """K x `weapon_stats.KIT_WIDTH`: the kit block of each kit, with its first gun as the host weapon and its second one
     in the last part. An empty hand is a known kit with no stats."""
     stats = gun_stats(t)
-    return np.stack(
-        [weapon_stats.kit_block(stats[row[0]], None, stats[row[1]] if row[1] >= 0 else None) for row in t.kit_guns]
-    )
+    known: dict[tuple[int, int], np.ndarray[Any, Any]] = {}
+    pairs, at = np.unique(t.kit_guns[:, :2], axis=0, return_inverse=True)
+    for first, second in pairs.tolist():
+        known[first, second] = weapon_stats.kit_block(stats[first], None, stats[second] if second >= 0 else None)
+    return np.stack(list(known.values()))[at.reshape(-1)]
 
 
 def armour_classes(t: KitTable) -> np.ndarray[Any, Any]:

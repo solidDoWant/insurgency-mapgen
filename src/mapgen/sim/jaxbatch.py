@@ -205,7 +205,7 @@ from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zon
 from mapgen.sim.joined import Joined, join_tables, most_rows, rows_of, whole
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.limits import SPRINT_ABOVE
-from mapgen.sim.map import Movement, SimMap, crouch_only
+from mapgen.sim.map import Movement, SimMap, by_map, crouch_only
 from mapgen.sim.mapshare import fields_with, hull_grid_of, map_arrays, map_group, room, shared_ids
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import (
@@ -1140,7 +1140,7 @@ class JaxBatch:
         count = len(self.agents)
         self.team = np.array([spec.team for spec in self.agents], dtype=np.int64)
         self.speeds = np.array([GAIT_SPEEDS.get(spec.gait, 0.0) for spec in self.agents], dtype=np.float64)
-        self._graph = sim_map.graph()
+        self._graph = by_map(sim_map, "graph", sim_map.graph)
         self._graphs: dict[Movement, nx.DiGraph[int]] = {"human": self._graph}
         self._routes: dict[tuple[int, int, Movement], list[int] | None] = {}
         options = [[expand_route(self._graph, g.index, spec, route) for route in spec.routes] for spec in self.agents]

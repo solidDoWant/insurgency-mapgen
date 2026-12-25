@@ -64,6 +64,7 @@ TABLES: Final[dict[str, str]] = {
     "sim/level2env.py _MAP_TABLES": REBUILT,
     "sim/level2exam.py _WORKER": WORKER,
     "sim/level2stage.py _WORKER": WORKER,
+    "sim/map.py _BY_MAP": REBUILT,
     # Without its group a map plays on arrays of its own, with the same result.
     "sim/mapshare.py _groups": REBUILT,
     "sim/mapshare.py _kept": REBUILT,

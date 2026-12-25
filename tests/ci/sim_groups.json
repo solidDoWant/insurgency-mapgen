@@ -221,6 +221,7 @@
   "tests/sim/test_kit_head.py": 33,
   "tests/sim/test_kit_items.py": 64,
   "tests/sim/test_kit_reports.py": 46,
+  "tests/sim/test_kit_sampler.py": 101,
   "tests/sim/test_kit_table.py": 25,
   "tests/sim/test_kit_weight.py": 2,
   "tests/sim/test_kits.py": 5,

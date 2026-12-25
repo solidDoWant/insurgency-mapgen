@@ -108,6 +108,7 @@ RULE_SOURCES: Final = {
         "kit_device",
         "kit_draw",
         "kit_items",
+        "kit_sampler",
         "kit_table",
         "kit_values",
         "kits",

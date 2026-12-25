@@ -50,10 +50,12 @@ from mapgen.sim import (
     habits,
     kit_device,
     kit_draw,
+    kit_sampler,
     kit_table,
     kit_values,
     level2held,
     level2lower,
+    live_classes,
     supply,
     weapon_stats,
 )
@@ -164,7 +166,7 @@ from mapgen.sim.level2memory import MEMBER_SCORES, SCORE_READ, Commanded, Level2
 from mapgen.sim.level2orders import CONTRACT_FIELDS, Orders, OrderTables, no_orders, order_fields, ordered_of
 from mapgen.sim.level2reports import CHARGE_LIES, KitClasses, ticks_back
 from mapgen.sim.loadout import engagement_class
-from mapgen.sim.map import SimMap, sim_cache_dir
+from mapgen.sim.map import SimMap, by_map, sim_cache_dir
 from mapgen.sim.mapshare import MapGroup, filled_up, join_maps, room
 from mapgen.sim.ordercontract import (
     CHARGE_DEADLINE,
@@ -466,6 +468,10 @@ class Level2Config:
     # How many sets of drawn kits the environments of a process share: the kits, budgets and classes of a round
     # come from the seed modulo this, all else from the seed. 0: every seed draws its own. The host draws a set once.
     kit_sets: int = 0
+    # On: the kits are drawn on the device (`mapgen.sim.kit_sampler.plan`), one for every life, over the gun catalogue
+    # of the theater. Off: the host draws them (`kit_table.plan`). The shares are the same, the draws are not. Not over
+    # learned lower levels: a learned level 0 feels a foregrip, and guns that differ only in it share a catalogue row.
+    device_kits: bool = False
 
     @property
     def learned_below(self) -> bool:
@@ -481,6 +487,8 @@ class Level2Config:
             raise Level2EnvError("attackers, defenders and rounds must each be at least 1")
         if self.drawn_kits and self.armour_classes:
             raise Level2EnvError("a drawn kit has its own armour: turn armour_classes off")
+        if self.device_kits and self.learned_below:
+            raise Level2EnvError("the kits of learned lower levels are drawn on the host (device_kits)")
         if self.kit_budget is not None and (not self.drawn_kits or self.kit_budget < 0):
             raise Level2EnvError("kit_budget needs the drawn kits and must be at least 0")
         if (
@@ -1157,6 +1165,26 @@ class _MapTables:
     routes: dict[Any, level2held.RouteTables] = field(default_factory=dict)
     # The throw and blast tables, built when a stage with explosives first asks for them.
     explosives: ExplosiveTables | None = None
+    # `tables` of a stage with explosives, by the kinds that are on, with the explosive tables they were built from.
+    thrown: dict[tuple[bool, ...], tuple[ExplosiveTables, AttackTables]] = field(default_factory=dict)
+
+    def with_explosives(self, explosives: ExplosiveTables, on: Sequence[bool], params: ScriptedParams) -> AttackTables:
+        """The tables with what a stage with explosives adds to them."""
+        kinds = tuple(on)
+        found = self.thrown.get(kinds)
+        if found is None or found[0] is not explosives:
+            sim = self.played
+            tables = self.tables._replace(
+                resupply=jnp.asarray(resupply_areas(sim)),
+                shelter=jnp.asarray(shelter_areas(sim)),
+                cache_reach=jnp.asarray(cache_reach(sim, explosives, kinds)),
+                cache_aim=jnp.asarray(cache_aim(sim, explosives)),
+                area_ids=jnp.asarray(sorted(a.id for a in sim.areas), jnp.int32),
+            )
+            # The choices of a learned commander name the places for a new kit and from a charge.
+            found = explosives, tables._replace(choices=choice_tables(sim, params, tables))
+            self.thrown[kinds] = found
+        return found[1]
 
 
 MAP_CACHE_SIZE = 32
@@ -1303,7 +1331,7 @@ class Level2Env:
         self._shared = shared
         self._walk_graph, self._walk_seconds = shared.walk, shared.walk_seconds
         self._area_index = {a.id: i for i, a in enumerate(self.sim_map.areas)}
-        self._centers = area_centers(self.sim_map)
+        self._centers = by_map(self.sim_map, "area centers", lambda: area_centers(self.sim_map))
         # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
         # that gun's cycle, magazine and reloads; a shot can hit a teammate.
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
@@ -1528,15 +1556,7 @@ class Level2Env:
             explosive_tables = _map_explosives(shared) if explosive_tables is None else explosive_tables
             if explosive_tables.targets is not None:
                 self._throw_areas = np.asarray([self.sim_map.areas[int(i)].id for i in explosive_tables.targets])
-            self.tables = shared.tables._replace(
-                resupply=jnp.asarray(resupply_areas(self.sim_map)),
-                shelter=jnp.asarray(shelter_areas(self.sim_map)),
-                cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
-                cache_aim=jnp.asarray(cache_aim(self.sim_map, explosive_tables)),
-                area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
-            )
-            # The choices of a learned commander name the places for a new kit and from a charge.
-            self.tables = self.tables._replace(choices=choice_tables(self.sim_map, self.config.scripted, self.tables))
+            self.tables = shared.with_explosives(explosive_tables, self.explosives.enabled(), self.config.scripted)
         # From which area a throw lands in which other one; None: without explosives.
         self._throw_matrix = None if explosive_tables is None else explosive_tables.throw
         self._blast_tables = explosive_tables
@@ -1653,8 +1673,17 @@ class Level2Env:
             sides = tuple(int(a.team == self.defend_team) for a in agents)
             stock = (1,) if config.stock_defenders else ()
             self.kits = (
+                kit_sampler.plan(
+                    seed,
+                    config.rounds,
+                    sides,
+                    budget=config.kit_budget,
+                    stock_sides=stock,
+                    supply_most=self.settings.supply_token_max,
+                )
+                if config.device_kits
                 # The kept sets are shared by rounds of every drawn maximum, so they are split at the game's own.
-                _kit_set(
+                else _kit_set(
                     seed % config.kit_sets,
                     config.rounds,
                     sides,
@@ -1859,11 +1888,11 @@ class Level2Env:
         sim, config = self.sim_map, self.config
         # The scripted bots read no `choices`.
         attack = self.tables._replace(choices=None)
-        defend = defend_tables(sim, config.scripted)
+        defend = by_map(sim, ("defend tables", repr(config.scripted)), lambda: defend_tables(sim, config.scripted))
         # A bot walks only to an area that is named here: every area an order can name, and where a leave of it goes.
         places = [np.asarray(t).ravel() for t in (attack.zone, attack.resupply, attack.shelter) if t is not None]
         zones: np.ndarray[Any, Any] = np.unique(np.concatenate(places))
-        orderable = area_centers(sim)
+        orderable = by_map(sim, "area centers", lambda: area_centers(sim))
         outside = np.asarray(_outside(orderable, jnp.asarray(zones[zones >= 0], jnp.int32)))
         named = np.concatenate(
             [np.asarray(t).ravel() for t in (attack.waypoints, defend.holds, defend.objective, zones, outside)]
@@ -2306,9 +2335,15 @@ class Level2Env:
         rows = np.asarray(state["kit_row"])
         own = self.batch.hook_state[self.memory.kit_hooks(self.batch).kits]
         chosen = np.array(own["choice_class"])
+        templates = [template for _, template in self.shop.classes]
+        if len({*templates}) < len(templates):
+            raise Level2EnvError("a class is on both teams' lists: its kits do not tell the team")
+        names = live_classes.names(self.shop.pool.classes)
+        # The shop class of each class; -1 for one that no player can take.
+        classes = np.asarray([templates.index(name) if name in templates else -1 for name in names], np.int32)
         for side in self._sides.values():
             p = side.players
-            drawn = [[self.shop.class_of(self.kits.kits[int(k)]) for k in row] for row in rows[:, p]]
+            drawn = classes[self.kits.kit_class[rows[:, p]]]
             chosen[:, p] = np.where((chosen[:, p] < 0) & plays[:, p], drawn, chosen[:, p])
         own["choice_class"] = chosen
 

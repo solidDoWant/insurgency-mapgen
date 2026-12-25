@@ -12,7 +12,17 @@ import jax
 import numpy as np
 import optax
 
-from mapgen.sim import jaxbatch, kit_table, level2commanders, level2env, level2stage, spawnplaces
+from mapgen.sim import (
+    jaxbatch,
+    kit_device,
+    kit_sampler,
+    kit_table,
+    level2commanders,
+    level2env,
+    level2stage,
+    spawnplaces,
+)
+from mapgen.sim import map as map_module
 from tests.sim.test_level2stage import _config
 
 if TYPE_CHECKING:
@@ -24,7 +34,6 @@ if TYPE_CHECKING:
 def _stage(root: Path, patch: pytest.MonkeyPatch) -> level2stage.Level2Environment:
     """The last stage without a choice of kits: every play a fresh round against the same model."""
     patch.setattr(level2stage, "MID_SHARE", 0.0)
-    patch.setattr(level2stage, "KIT_SETS", 2)
     patch.setattr(level2stage.Level2Environment, "_kind", lambda *_: "model")
     config = _config(root, level2={"choose_kits": False}, level2_group_size=2)
     config = config.model_copy(update={"level2_seconds": 4.0, "rollout_episodes": 2})
@@ -44,7 +53,8 @@ def _counted(patch: pytest.MonkeyPatch, calls: Counter[str], owner: Any, name: s
 def test_an_environment_after_the_first_ones_builds_no_table_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    level2env._kit_set.cache_clear()
+    kit_sampler._stock.cache_clear()
+    kit_device._shared.clear()
     level2commanders._ROW_SHAPES.clear()
     stage = _stage(tmp_path, monkeypatch)
     state = stage.start(None)
@@ -55,19 +65,24 @@ def test_an_environment_after_the_first_ones_builds_no_table_again(
         (jaxbatch, "gun_tables"),
         (spawnplaces, "areas_of"),
         (jax, "eval_shape"),
+        (map_module.SimMap, "graph"),
+        (level2env, "area_centers"),
+        (level2env, "defend_tables"),
+        (level2env, "resupply_areas"),
     ):
         _counted(monkeypatch, calls, owner, name)
 
     def set_up(step: int) -> Counter[str]:
         calls.clear()
-        for i in range(2):  # one attacks and one defends, each with a set of kits
+        for i in range(2):  # one attacks and one defends
             next(stage._rollout(state, step, i, 0.2))
         return Counter(calls)
 
     first = set_up(0)
-    assert first["table"] == first["gun_tables"] == 2
+    assert first["table"] == first["gun_tables"] == 1
     assert first["areas_of"] > 0
     assert first["eval_shape"] > 0
+    assert first["defend_tables"] == first["resupply_areas"] == 1
     # A step has other seeds than the one before.
     assert set_up(1) == set_up(2) == Counter()
 
@@ -76,18 +91,17 @@ def test_an_environment_of_kept_tables_is_the_one_built_anew(tmp_path: Path, mon
     stage = _stage(tmp_path, monkeypatch)
     sim = next(iter(stage.maps()[0].values()))
 
-    def built(seed: int, sets: int) -> list[np.ndarray[Any, Any]]:
-        env = level2env.Level2Env(sim, replace(stage.env, kit_sets=sets), seed)
-        return [np.asarray(x) for x in jax.tree.leaves(jax.tree.map(_plain, env.batch._loop_args()))]
+    def built(seed: int) -> list[bytes]:
+        env = level2env.Level2Env(sim, replace(stage.env, device_kits=True), seed)
+        return [np.asarray(x).tobytes() for x in jax.tree.leaves(jax.tree.map(_plain, env.batch._loop_args()))]
 
     spawnplaces._UNDER.clear()
     level2env._MAP_TABLES.clear()
-    anew = built(3, 0)
-    built(1, 4)
-    kept = built(3, 4)
-    assert [x.tobytes() for x in kept] == [x.tobytes() for x in anew]
-    # Beyond the sets only the kits repeat.
-    assert [x.tobytes() for x in built(7, 4)] != [x.tobytes() for x in anew]
+    map_module._BY_MAP.clear()
+    anew = built(3)
+    other = built(1)
+    assert built(3) == anew
+    assert other != anew
 
 
 def _plain(value: Any) -> Any:

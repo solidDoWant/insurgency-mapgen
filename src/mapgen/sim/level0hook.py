@@ -176,7 +176,7 @@ from mapgen.sim.level0order import (
     with_use,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
-from mapgen.sim.map import LADDER_REACH, SimMap
+from mapgen.sim.map import LADDER_REACH, SimMap, by_map
 from mapgen.sim.mapshare import fields_with, gates_of_one_size, hull_grid_of, map_arrays, room
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
@@ -2812,7 +2812,7 @@ def rooms_of(sims: Sequence[SimMap]) -> dict[str, int]:
 def _jump_tables(batch: JaxBatch) -> JumpLinks | None:
     """The batch's open jump links (`mapgen.sim.jumplinks`), or None on a map with none."""
     sim = batch.sim_map
-    rows = [e for _, e in sim.usable_edges("human") if isinstance(e, JumpEdge)]
+    rows = by_map(sim, "jump links", lambda: [e for _, e in sim.usable_edges("human") if isinstance(e, JumpEdge)])
     most = room(batch.hull_field, "jumps", len(rows))
     if not most:
         return None
