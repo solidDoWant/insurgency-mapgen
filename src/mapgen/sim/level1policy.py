@@ -73,6 +73,8 @@ _SKILL_OF_GOAL = {GOAL_MOVE: MOVE_TO, GOAL_TAKE: FOLLOW_ROUTE, GOAL_HOLD: HOLD_A
 # Seconds from an order to throw at the cache until the item has gone off, for every kind: the draw, the flight and the
 # longest fuse of a frag. The next throw waits for it.
 THROW_WAIT = 7.0
+# The random stream of the bots that stay beside a charge.
+CHARGE_STAYS_STREAM = 0x0C41
 # A charge lies some way from where its owner throws it. The scripted policy throws one for an order once the ordered
 # area's centre is this much inside the distance at which the blast kills (`utilityorder`).
 CHARGE_AIM_MARGIN = 200.0
@@ -297,10 +299,14 @@ class _DecideScript:
         time = jnp.broadcast_to(obs.time[:, None], obs.alive.shape).astype(jnp.float32)
         last = Flight(state["seen"], state["to"], state["until"])
         tables = t["charge"]
+        # Each bot's own chance to stay (`TeamSkills.charge_stays`): one draw for each decision.
+        key, draw = jax.random.split(jax.random.wrap_key_data(state["key"]))
+        stays = jax.random.uniform(draw, obs.alive.shape) < state["stays"]
         out = charge_flight_rounds(
-            tables.ids, tables.centers, t["flee_within"], last, seen, relative, here, obs.alive, time
+            tables.ids, tables.centers, t["flee_within"], last, seen, relative, here, obs.alive, time, stays
         )
-        return out.to, {**state, "seen": out.seen, "to": out.to, "until": out.until}
+        key = jax.random.key_data(key)
+        return out.to, {**state, "seen": out.seen, "to": out.to, "until": out.until, "key": key}
 
     def _throw(  # noqa: PLR0917 - what the standing move holds
         self, t: dict[str, Any], state: dict[str, Any], obs: Any, flees: Any, kind: Any, area: Any, orders: Any
@@ -438,6 +444,7 @@ class ScriptedLevel1Policy(CompiledPolicy):
         self._ids = np.asarray([a.id for a in areas], np.int64)
         self._centers = np.asarray([a.center for a in areas], np.float64)
         self.target = middle_area(env) if target is None else target
+        self._seed, self._stays = env.seed, env.config.team_skills.charge_stays
         if self.target not in self._ids:
             raise Level1EnvError(f"area {self.target} is not in the region")
         skills = [_SKILL_OF_GOAL.get(g, MOVE_TO) for g in range(len(GOAL_NAMES))]
@@ -465,6 +472,9 @@ class ScriptedLevel1Policy(CompiledPolicy):
             "to": jnp.full(shape, -1, jnp.int32),
             "until": jnp.zeros(shape, jnp.float32),
         }
+        draws = np.random.default_rng(np.random.SeedSequence([self._seed, CHARGE_STAYS_STREAM]))
+        state["stays"] = jnp.asarray(draws.uniform(0.0, 2.0 * self._stays, shape), jnp.float32)
+        state["key"] = jax.random.key_data(jax.random.key(int(draws.integers(2**31))))
         return self._decide, self._inputs, state
 
     def _outside(self, x: int) -> int:

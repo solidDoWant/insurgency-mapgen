@@ -712,7 +712,7 @@ class CarriesOutOrders:
         from mapgen.sim.level1policy import ScriptedLevel1Policy  # noqa: PLC0415
 
         # Without charges in its script: what it does with one is decided here.
-        env: Any = SimpleNamespace(config=config, sim_map=sim_map, explosives=ExplosiveFeatures())
+        env: Any = SimpleNamespace(config=config, sim_map=sim_map, explosives=ExplosiveFeatures(), seed=0)
         self._policy = ScriptedLevel1Policy(env)
         self._charged: Any = False  # R x L: the bots that had an order for a charge
 

@@ -35,6 +35,8 @@ MARK_AGAIN: Final = 8.0
 # map, and how long a look takes.
 MAP_PERIOD: Final = 10.0
 MAP_LOOK: Final = 1.0
+# The share of scripted bots that stay beside a charge they have just seen. Picked by the operator, not measured.
+CHARGE_STAYS: Final = 0.3
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,7 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
     SkillKnob("team.mark_chance", MARK_CHANCE, "chance", "perception.radial_markers"),
     SkillKnob("team.map_period", MAP_PERIOD, "seconds", "perception.map_look"),
     SkillKnob("team.map_look", MAP_LOOK, "seconds", "perception.map_look"),
+    SkillKnob("team.charge_stays", CHARGE_STAYS, "chance", "c4.scripted_stays"),
     # The habits of each bot (`mapgen.sim.habits`).
     SkillKnob("habit.place_error", DEFAULT_KNOBS.place_error, "factor", "sight.position_noise"),
     SkillKnob("habit.poor_light", DEFAULT_KNOBS.poor_light, "factor", "sight.darkness"),
@@ -120,6 +123,9 @@ class TeamSkills:
     A player looks at the tactical map every `map_period` seconds (0: never) while it sees no enemy, and a look takes
     `map_look` seconds. `map_shows` is who it shows: the living players of the whole `team`, as in the game, or of the
     `squad` only.
+
+    A scripted bot that sees a charge of another player stays where it is with a chance of its own, drawn once per bot
+    from 0 to twice `charge_stays`; a learned bot's way is its own.
     """
 
     mark_noise: float = CHANNELS.position_sigma
@@ -130,6 +136,7 @@ class TeamSkills:
     map_period: float = MAP_PERIOD
     map_look: float = MAP_LOOK
     map_shows: Literal["squad", "team"] = "team"
+    charge_stays: float = CHARGE_STAYS
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.mark_noise) and self.mark_noise >= 0.0):
@@ -145,6 +152,8 @@ class TeamSkills:
                 f"team.callout_jitter must be from 0 to the delay {self.callout_delay!r}, not {self.callout_jitter!r}"
             )
 
+        if not (math.isfinite(self.charge_stays) and 0.0 <= self.charge_stays <= 0.5):
+            raise SettingsError(f"team.charge_stays must be a chance from 0 to 0.5, not {self.charge_stays!r}")
         for name in ("map_period", "map_look"):
             value = getattr(self, name)
             if not (math.isfinite(value) and value >= 0.0):
