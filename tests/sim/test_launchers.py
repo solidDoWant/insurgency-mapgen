@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from mapgen.analyze.output import dumps
 from mapgen.build.theater import Theater, load
 from mapgen.sim import launchers
 from mapgen.sim.launchers import LauncherTableError, document, load_table

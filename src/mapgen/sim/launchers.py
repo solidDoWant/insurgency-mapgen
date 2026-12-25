@@ -149,7 +149,9 @@ def _apply_measured(
     source, look = measurements()["round_source"], measurements()["looks"][found["look"]]
     projectile["gravity"] = _measured(found["gravity"], source, "units per second squared")
     projectile["drag"] = _measured(found["drag"], source, "units per second squared along the flight")
-    projectile["appear_delay"] = _measured(found["appear_delay"], source, "seconds from the trigger until the round exists")
+    projectile["appear_delay"] = _measured(
+        found["appear_delay"], source, "seconds from the trigger until the round exists"
+    )
     accel = projectile.get("rocketacceleration")
     if isinstance(accel, dict):
         projectile["rocketacceleration_per_second"] = {
