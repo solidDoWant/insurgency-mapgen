@@ -18,6 +18,7 @@ Every result depends on its inputs and the seeds only.
 
 from __future__ import annotations
 
+import functools
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -52,6 +53,70 @@ from mapgen.sim.trainer import (
 ORDER_EPISODE_SECONDS: Final = 7.0
 
 
+class _ConfigArg:
+    """Hashable static wrapper around a `Level0Config` for module-level `jax.jit` functions."""
+
+    __slots__ = ("config", "key")
+
+    def __init__(self, config: Level0Config) -> None:
+        self.config = config
+        self.key = level0env.draw_program_key(config)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ConfigArg) and self.key == other.key
+
+
+class _BoundReset:
+    """Binds a static prefix to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 3, 4, 5, 6), static_argnames=("guns", "cells"))
+def _jit_draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
+    cfg: _ConfigArg,
+    key: jax.Array,
+    tables: level0env.MapTables,
+    count: int,
+    points: int | None,
+    areas: int | None,
+    degree: int | None,
+    *,
+    guns: str,
+    cells: tuple[int, int] | None,
+    shares: jax.Array | None = None,
+) -> tuple[Level0State, Observation]:
+    config = replace(
+        cfg.config,
+        batch=count,
+        min_route_points=points,
+        min_areas=areas,
+        min_degree=degree,
+        min_hull_cells=cells,
+        guns=guns,
+    )
+    state, obs = positionalexam.reset_kinds(
+        key, config, jnp.arange(count) % len(positionalexam.kinds_for(cfg.config)), tables, shares
+    )
+    return level0env.without_tables(state), obs
+
+
 class PositionalEnvironment(Rehearsing):
     """A `StageEnvironment` for the positional sub-stage."""
 
@@ -82,35 +147,8 @@ class PositionalEnvironment(Rehearsing):
             )
         )
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
+        self._reset = _BoundReset(_jit_draw, _ConfigArg(self.train_config))
         self.base = jax.random.key(config.seed + 1)
-
-    def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
-        self,
-        key: jax.Array,
-        tables: level0env.MapTables,
-        count: int,
-        points: int | None,
-        areas: int | None,
-        degree: int | None,
-        *,
-        guns: str,
-        cells: tuple[int, int] | None,
-        shares: jax.Array | None = None,
-    ) -> tuple[Level0State, Observation]:
-        config = replace(
-            self.train_config,
-            batch=count,
-            min_route_points=points,
-            min_areas=areas,
-            min_degree=degree,
-            min_hull_cells=cells,
-            guns=guns,
-        )
-        state, obs = positionalexam.reset_kinds(
-            key, config, jnp.arange(count) % len(positionalexam.kinds_for(self.train_config)), tables, shares
-        )
-        return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
         return self.train_config

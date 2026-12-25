@@ -45,6 +45,7 @@ the wall clock and the machine. Everything else depends on the seed and config o
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import hashlib
 import json
@@ -1515,6 +1516,82 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
     return net.init(jax.random.key(c.seed), jnp.zeros((1, plain_width(c) + net.critic_inputs)))
 
 
+class _BoundJit:
+    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+
+    __slots__ = ("_fn", "_prefix")
+
+    def __init__(self, fn: Any, *prefix: Any) -> None:
+        self._fn = fn
+        self._prefix = prefix
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*self._prefix, *args, **kwargs)
+
+    def lower(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.lower(*self._prefix, *args, **kwargs)
+
+    def trace(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn.trace(*self._prefix, *args, **kwargs)
+
+
+@functools.partial(jax.jit, static_argnums=(0,), static_argnames=("steps", "parts", "own_episodes", "sources"))
+def _jit_ppo_step(  # noqa: PLR0917 - mirrors Trainer._ppo positional and keyword arguments
+    trainer: Trainer,
+    params: Any,
+    opt_state: Any,
+    env_state: Any,
+    obs: Observation,
+    key: Any,
+    *,
+    iteration: Any = 0,
+    steps: int | None = None,
+    parts: tuple[tuple[int, int], ...] | None = None,
+    own_episodes: int | None = None,
+    sources: tuple[int, ...] | None = None,
+    skill: Any = None,
+    critic_only: bool = False,
+) -> tuple[Any, Any, Any]:
+    return trainer._ppo(
+        params,
+        opt_state,
+        env_state,
+        obs,
+        key,
+        iteration=iteration,
+        steps=steps,
+        parts=parts,
+        own_episodes=own_episodes,
+        sources=sources,
+        skill=skill,
+        critic_only=critic_only,
+    )
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_ppo_steps(  # noqa: PLR0917 - mirrors Trainer._ppo_loop positional arguments
+    trainer: Trainer,
+    params: Any,
+    opt_state: Any,
+    base: Any,
+    first: Any,
+    count: Any,
+    tables: level0env.MapTables,
+    skill: Any,
+) -> tuple[Any, ...]:
+    return trainer._ppo_loop(params, opt_state, base, first, count, tables, skill)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_act(trainer: Trainer, params: Any, obs: Observation) -> jax.Array:
+    return _greedy(*trainer._apply(params, features(obs, trainer.config.senses))[:2])
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _jit_intent(trainer: Trainer, params: Any, obs: Observation) -> IntentArrays:
+    return to_intent(obs, _jit_act(trainer, params, obs))
+
+
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
@@ -1582,13 +1659,11 @@ class Trainer:
         self.env = replace(self._env(c.rollout_episodes), low_light_strength=TRAINING_LOW_LIGHT)
         self.stop = threading.Event()
         # `critic_only` is traced, so the critic's warm-up and the training after it share one program.
-        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes", "sources"))
-        self._ppo_steps = jax.jit(self._ppo_loop)
-        self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
+        self._ppo_step = _BoundJit(_jit_ppo_step, self)
+        self._ppo_steps = _BoundJit(_jit_ppo_steps, self)
+        self._act = _BoundJit(_jit_act, self)
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
-        self._intent: Callable[[Any, Observation], IntentArrays] = jax.jit(
-            lambda params, obs: to_intent(obs, self._act(params, obs))
-        )
+        self._intent: Callable[[Any, Observation], IntentArrays] = _BoundJit(_jit_intent, self)
         self._ppo_compiled = False
         self._tables: level0env.MapTables | None = None
         self.episodes_per_minute: float | None = None
