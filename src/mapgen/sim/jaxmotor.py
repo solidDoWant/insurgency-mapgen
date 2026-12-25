@@ -71,6 +71,7 @@ from mapgen.sim.motorconstants import (
     PEEK_HOLD,
     PEEK_OFFSET,
     PIE_SWEEP,
+    SLIDE_IMPACT_SPEED,
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
@@ -164,7 +165,7 @@ SLIDE_EYE_HEIGHT = 44.0
 # motor reads it off the slope of the way to its goal, at the sprint speed (12.5 degrees).
 # The game also lets a slide start up to 0.08 s after the sprint's end (`slide/post_sprint_grace`): in the simulator,
 # the step in which the sprint stops. No pause between slides exists, but the next one needs a new sprint. The motor
-# keeps the bot's height, so it covers flat ground and slopes down.
+# keeps the bot's height; what the world does to a slide ends it afterwards (`slide_met`).
 SLIDE_MIN_SPRINT = 1.2  # seconds since the order to sprint
 SLIDE_MAX_RISE = 1.0 / (MAX_SPEED / 64.0)  # units up for each unit along
 
@@ -941,6 +942,45 @@ def slide_distance(
     fast = jnp.minimum(t, length - end_seconds)
     result: jax.Array = speed / SLIDE_THEATER_SPEED * (fast_speed * fast + end_speed * (t - fast))
     return result
+
+
+def crouch_paced(velocity: Any) -> Any:
+    """The velocity (... x 2) of a player whose slide is over: at most the speed of a crouched one, in the air too."""
+    speed = jnp.linalg.norm(velocity, axis=-1, keepdims=True)
+    return (velocity * jnp.minimum(1.0, MAX_CROUCH_SPEED / jnp.maximum(speed, 1e-6))).astype(jnp.float32)
+
+
+def slide_met(  # noqa: PLR0917
+    state: MotorState,
+    start: Any,
+    wanted: Any,
+    reached: Any,
+    now: Any,
+    dt: Any,
+    falls: Any,
+    struck: Any,
+    values: settings.PlayValues = settings.GAME_VALUES,
+) -> MotorState:
+    """One bot after the step that began at `now`, in which the world let it get from `start` to `reached` on its way
+    to `wanted`: its slide is over where the game ends it, and it goes on crouched.
+
+    `CINSPlayer::SlidePostThink` ends a slide that is off the ground (`falls`), comes uphill (`IsSlideUpHill`) or hardly
+    moves, and `CINSGameMovement::HandleCustomCollision` one that runs into something. The world takes the part of a
+    move out that leads into what is in its way, so that part is the cosine that the game compares. A breakable that
+    the slide `struck` is gone, and the slide goes on."""
+    asked, made = (wanted - start)[:2], reached - start
+    length, run = jnp.linalg.norm(asked), jnp.linalg.norm(made[:2])
+    lost = jnp.linalg.norm(asked - made[:2])
+    met = (length > SLIDE_IMPACT_SPEED * dt) & (lost >= values.slide_probe_dot * length)
+    still = jnp.linalg.norm(made) < values.slide_impact_epsilon * dt / values.slide_sample_period
+    rises = made[2] > SLIDE_MAX_RISE * run + SLACK
+    # A slide whose time runs out in this step ends by itself.
+    goes_on = still_slides(state, now) & still_slides(state, now + dt)
+    ends = goes_on & (((met | still) & ~struck) | rises | falls)
+    walk = state.walk
+    if walk is not None:
+        walk = walk._replace(velocity=jnp.where(ends, crouch_paced(walk.velocity), walk.velocity))
+    return state._replace(slide_since=jnp.where(ends, jnp.nan, state.slide_since).astype(jnp.float32), walk=walk)
 
 
 def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Knobs = DEFAULT_KNOBS) -> MotorState:
@@ -1826,8 +1866,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     sliding = starts | in_slide
     slide_since = jnp.where(starts, now, state.slide_since)
     slide_origin = jnp.where(starts, pos, state.slide_origin)
-    gone = slide_distance(now + dt - slide_since, slide_speed, slide_time, values)
-    slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * gone
+    # From where the last step left it: what held it up is lost to the slide.
+    elapsed = now - slide_since
+    ahead = slide_distance(elapsed + dt, slide_speed, slide_time, values) - slide_distance(
+        elapsed, slide_speed, slide_time, values
+    )
+    slid = pos + jnp.concatenate([state.heading, jnp.zeros(1)]) * ahead
     new = jnp.where(sliding, slid, new)
     # Whatever would carry it (a walk, a primitive, a slide, its weight), a pinned bot stays.
     new = jnp.where(pinned, pos, new)
@@ -2193,6 +2237,7 @@ __all__ = [
     "next_lean",
     "sighted_speed",
     "slide_distance",
+    "slide_met",
     "slide_seconds",
     "stamina_spent",
     "standing_on_ladder",

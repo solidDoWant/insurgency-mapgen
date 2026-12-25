@@ -208,6 +208,21 @@ def _gait(name: str, steps: int, level: str, *, roof: bool = False) -> float:
     return run(source, FLAT_START, goal, steps, gait=GAITS[name]).walked(FLAT_START)
 
 
+def _slide_up(level: str) -> float:
+    """The flat distance of a slide that runs into a flight of steps, which ends it."""
+    source = world.yard(stairs=True)
+    goal = world.center_of(source, (world.SPACING, 0.0, world.PLATEAU))
+    run = world.run_level0 if level == "level0" else world.run_level1_gait
+    return run(source, FLAT_START, goal, 8, gait=GAITS["slide"]).walked(FLAT_START)
+
+
+def _slide_window(level: str) -> float:
+    """How far a slide at a whole window in the only doorway of a wall gets: it breaks it and goes on."""
+    reached = world.window_slide(level, GAITS["slide"])
+    assert reached > world.WINDOW.maxs[0] + 17.0, f"{level}: the slide ends at the window, at {reached:.0f}"
+    return reached
+
+
 def _stair_up(level: str) -> float:
     """The steps to walk up a flight of steps to the plateau."""
     return _steps_to_arrive(level, "stairs_up")
@@ -918,6 +933,8 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "side_walk_distance": (_side_walk, 1.0),
     "sprint_distance": (functools.partial(_gait, "sprint", 10), 1.0),
     "slide_distance": (functools.partial(_gait, "slide", 5), 1.0),
+    "slide_on_a_rise": (_slide_up, 1.0),
+    "slide_through_window": (_slide_window, 1.0),
     "crawl_distance": (functools.partial(_gait, "crawl", 15), 1.0),
     "prone_rise_distance": (functools.partial(_gait, "rise", 25), 1.0),
     "prone_fire_distance": (functools.partial(_gait, "prone_fire", 15), 1.0),
@@ -1096,6 +1113,8 @@ ROUND_RULES = ("spread_cone", "aim_error", "rounds_in_one_step", "shotgun_pellet
 GAIT_RULES = (
     "sprint_distance",
     "slide_distance",
+    "slide_on_a_rise",
+    "slide_through_window",
     "crawl_distance",
     "prone_rise_distance",
     "prone_fire_distance",

@@ -12,7 +12,8 @@ of the entity lists of the 13 stock maps:
   is gone from then on (`Fact.falls`, `fallen_at`).
 - A door that the output of an objective sends `Open` (`func_door` that no player opens) goes in the same way: the five
   shop doors of siege. In the game such a door slides up some time after the capture.
-- A running player breaks nothing: no breakable of the stock maps has the flag for it.
+- A sliding player breaks what it runs into (`slid_into`). A running one breaks nothing here: no breakable of the stock
+  maps has the flag for it.
 - A broken one stays broken until the round is reset, which makes every entity new (`CINSRules::CleanUpMap`).
 
 Each of the 624 breakables that break goes at the first bullet: the most health is 10, and no round does less than 20.
@@ -47,11 +48,12 @@ from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import read_nav
 from mapgen.model.objectives import build_objective_graph
-from mapgen.sim import foliage, hullfield, jumping, settings, wallslide
+from mapgen.sim import foliage, hullfield, jumping, settings, wallslide, weightmotion
 from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
 from mapgen.sim.joined import join_tables
 from mapgen.sim.map import SimDoor, SimMap, SimStage, Vec3
+from mapgen.sim.motorconstants import SLIDE_IMPACT_SPEED
 from mapgen.sim.roundfield import FieldWithRounds
 from mapgen.sim.sightfield import RISE, ViewGrid, line_clear, lines_clear, samples_of
 from mapgen.sim.somerows import for_some
@@ -68,7 +70,7 @@ logger = logging.getLogger(__name__)
 def factors(values: settings.PlayValues = settings.GAME_VALUES) -> dict[str, Any]:
     """The factor of each kind of damage on a server with `values`."""
     blast = values.breakdmg_explosive / settings.GAME_VALUES.breakdmg_explosive
-    return {"bullet": values.breakdmg_bullet, "club": values.breakdmg_club, "blast": blast}
+    return {"bullet": values.breakdmg_bullet, "club": values.breakdmg_club, "blast": blast, "slide": 1.0}
 
 
 # What a breakable loses for each point of damage: `func_breakdmg_bullet` and `func_breakdmg_club` (a
@@ -86,6 +88,9 @@ BREAK_VOLUME: Final = 0.7
 GRENADE_DAMAGE: Final = 10.0
 # The least damage of any round of the weapon table, taken for each round that meets a breakable: it breaks all of them.
 ONE_ROUND: Final = 20.0
+# The damage that a sliding player does to a breakable, for each unit a second of its speed
+# (`CINSGameMovement::HandleCustomCollision`).
+SLIDE_DAMAGE: Final = 0.35
 # The furthest a round looks for a breakable on its way (units), further than any line on a map is open.
 FAR: Final = 8192.0
 # The file with the health of each breakable, beside the mesh of an export.
@@ -1130,6 +1135,23 @@ def _blast_of(reach: float) -> Callable[..., Any]:
         return _blasted(m, taken, start, radius, damage, reach, shared)
 
     return for_some(one, 0.0)
+
+
+def slid_into(  # noqa: PLR0917
+    table: Breakables, m: Any, taken: Any, start: Any, wanted: Any, reached: Any, height: Any, dt: Any
+) -> Any:
+    """What each breakable (D) of map `m` takes from a hull of `height` that slides from `start` to `wanted` in `dt`
+    seconds and gets to `reached`: a share of its speed where it is held up at the breakable, 0 elsewhere. The place is
+    looked for in the box round the breakable along the map's axes, up to a cell ahead of the hull."""
+    way = (wanted - start)[:2]
+    length = jnp.linalg.norm(way)
+    held = jnp.linalg.norm((wanted - reached)[:2]) > weightmotion.BLOCKED
+    ahead = way / jnp.maximum(length, 1e-6) * CELL
+    low = jnp.append(reached[:2] - HULL_HALF_WIDTH + jnp.minimum(ahead, 0.0), reached[2] + _STEP)
+    high = jnp.append(reached[:2] + HULL_HALF_WIDTH + jnp.maximum(ahead, 0.0), reached[2] + height)
+    touched = (table.low[m] <= high).all(axis=-1) & (table.high[m] >= low).all(axis=-1)
+    fast = length > SLIDE_IMPACT_SPEED * dt
+    return jnp.where(fast & held & touched & _breakable(table, m, taken), SLIDE_DAMAGE * length / dt, 0.0)
 
 
 def near(table: Breakables, m: Any, gone: Any, at: Any) -> Any:

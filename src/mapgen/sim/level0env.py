@@ -117,8 +117,10 @@ from mapgen.sim.jaxmotor import (
     low_stance,
     motor_state,
     motor_step,
+    slide_met,
     stamina_spent,
     standing_on_ladder,
+    still_slides,
     teacher_view_change,
     to_world,
     view_owned,
@@ -4433,6 +4435,63 @@ def _flight(  # noqa: PLR0917
     return opened
 
 
+def _after_slides(
+    state: Level0State,
+    motion: _Motion,
+    new: Level0State,
+    positions: jax.Array,
+    climbs: tuple[jax.Array, jax.Array] | None,
+) -> Level0State:
+    """`new` with the slides ended that the world ended on the way to `positions` (`jaxmotor.slide_met`), and what they
+    ran into broken (`breakage.slid_into`)."""
+    starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
+    wanted = jnp.stack([motion.learner.position, motion.target.position], axis=1)
+    off = jnp.zeros(positions.shape[:2], jnp.bool_)
+    if new.fall_speed is not None:
+        off = off | ((new.fall_speed != 0.0) & ~_grounded(state, climbs))
+    if climbs is not None:
+        off = off | (climbs[0] >= 0)
+    # The learner's walk and its kit's slide are held apart from the motors.
+    motors = [jax.tree.map(lambda leaf, slot=slot: leaf[:, slot], new.motors) for slot in (LEARNER, TARGET)]
+    if new.walk is not None:
+        motors[LEARNER] = motors[LEARNER]._replace(walk=new.walk, motion=state.weight_motion)
+    slides = jnp.stack([jax.vmap(still_slides)(motor, state.time) for motor in motors], axis=1) & ~_over(state)[:, None]
+    struck, taken = jnp.zeros_like(off), new.breaking_taken
+    if state.breaking is not None:
+        height = jnp.float32(hullfield.STANCE_HEIGHTS[STANCES.index("crouch")])
+
+        def hits(m: Any, taken: Any, start: Any, want: Any, at: Any, dt: Any) -> Any:  # noqa: PLR0917
+            return jax.vmap(lambda a, b, c: breakage.slid_into(state.breaking, m, taken, a, b, c, height, dt))(
+                start, want, at
+            )
+
+        lost = jax.vmap(hits)(state.map_id, state.breaking_taken, starts, wanted, positions, state.dt)
+        lost = jnp.where(slides[..., None], lost, 0.0)
+        struck = (lost > 0.0).any(axis=-1)
+        taken = jax.vmap(lambda m, old, more: breakage.hurt(state.breaking, m, old, more, "slide"))(
+            state.map_id, taken, lost.max(axis=1)
+        )
+
+    def one(motor: Any, bot: tuple[Any, ...], now: Any, dt: Any, values: Any) -> Any:
+        start, want, at, falls, hit, slide = bot
+        after = slide_met(motor, start, want, at, now, dt, falls, hit, values)
+        return jnp.where(slide, after.slide_since, motor.slide_since), after.walk
+
+    since = []
+    for slot, motor in enumerate(motors):
+        bot = tuple(leaf[:, slot] for leaf in (starts, wanted, positions, off, struck, slides))
+        since.append(jax.vmap(one)(motor, bot, state.time, state.dt, state.play_values))
+    walk = new.walk
+    if walk is not None:
+        walk = jax.tree.map(
+            lambda old, met: jnp.where(slides[:, LEARNER].reshape((-1,) + (1,) * (old.ndim - 1)), met, old),
+            walk,
+            since[LEARNER][1],
+        )
+    ended = new.motors._replace(slide_since=jnp.stack([at for at, _ in since], axis=1))
+    return new._replace(motors=ended, walk=walk, breaking_taken=taken)
+
+
 def _after_flight(
     state: Level0State, new: Level0State, info: StepInfo, climbs: tuple[jax.Array, jax.Array] | None
 ) -> tuple[Level0State, StepInfo]:
@@ -4669,7 +4728,9 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         lambda: jax.vmap(_exposure, in_axes=(EPISODE_AXES,))(new),
         lambda: jnp.zeros(positions.shape[0], jnp.float32),
     )
-    return StepResult(new, obs._replace(exposure=exposure), reward, done, info)
+    return StepResult(
+        _after_slides(state, motion, new, positions, climbs), obs._replace(exposure=exposure), reward, done, info
+    )
 
 
 @functools.partial(jax.jit, static_argnums=(8, 9, 17, 19))
