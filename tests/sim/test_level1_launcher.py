@@ -17,7 +17,8 @@ from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS, under_gun
+from mapgen.sim.launchers import load_table
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0io import Level0Input
 from mapgen.sim.level0order import Order
@@ -205,9 +206,46 @@ def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
         holster=jnp.array([0.5] * count),
     )
     alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
-    # The three M79 have the same times.
-    assert len(set(alone)) == len(KIT_LAUNCHERS) - 2
-    np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
+    # The rows of one launcher have the same times: three M79, five M203 and two GP-25.
+    assert len(set(alone)) == len({load_table()[name]["weapon"].split("_")[1] for name in KIT_LAUNCHERS})
+    # The gun stays in the hands for a launcher under it, so there is no holster.
+    away = [0.0 if under_gun(load_table()[name]) else 0.5 for name in KIT_LAUNCHERS]
+    np.testing.assert_allclose(np.asarray(hands.until), [a + t for a, t in zip(away, alone, strict=True)], rtol=1e-6)
+
+
+def test_a_bot_puts_its_empty_rpg_away_before_the_launcher_under_its_gun_comes_out() -> None:
+    rpg, m203 = KIT_LAUNCHERS.index("weapon_rpg7"), KIT_LAUNCHERS.index("weapon_m203_he+underbarrel_m203_he")
+    first, second = (level0launcher.times_of(KIT_LAUNCHERS[row]) for row in (rpg, m203))
+    hands, held, shots = level0launcher.fresh((1,)), 3, []
+    for k in range(200):
+        now = jnp.float32(k * TICK)
+        launcher = jnp.array([rpg if held == 3 else m203])
+        row = level0launcher.hands_on(hands, launcher)
+        hands = level0launcher.step(
+            hands,
+            level0launcher.Times(*(cell[row] for cell in level0launcher.kit_times())),
+            wants=jnp.array([True]),
+            held=jnp.array([held]),
+            free=jnp.array([True]),
+            now=now,
+            holster=jnp.array([0.5]),
+            launcher=launcher,
+        )
+        if bool(level0launcher.ready(hands, now)[0]):
+            shots.append((k * TICK, int(hands.launcher[0])))
+            held -= 1
+    assert [row for _, row in shots] == [rpg, m203, m203]
+    times = np.diff([0.0, *(at for at, _ in shots)])
+    due = [0.5 + first.take_out, first.put_away_after_fire + second.take_out, second.reload]
+    # Each move starts and ends on a step.
+    np.testing.assert_allclose(times, due, atol=4 * TICK)
+    assert not bool(hands.out[0])
+
+
+def test_the_hands_are_free_after_a_launcher_under_a_gun_without_a_second_draw() -> None:
+    hands = level0launcher.fresh((1,))._replace(until=np.array([5.0], np.float32))
+    assert float(level0launcher.hands_free_at(hands, 0.0, 4.0)[0]) == pytest.approx(5.0)
+    assert float(level0launcher.hands_free_at(hands, 0.0, 4.0, 0.6)[0]) == pytest.approx(4.4)
 
 
 def test_a_launcher_that_was_put_away_empty_is_reloaded_before_its_next_shot() -> None:
@@ -242,9 +280,9 @@ def test_a_launcher_that_was_put_away_empty_is_reloaded_before_its_next_shot() -
 
 def test_a_law_is_taken_out_and_put_away_in_the_times_of_its_own_view_model() -> None:
     times = level0launcher.times_of("weapon_law")
-    assert times == level0launcher.Times(1.0468, 1.0, 1.2903, 0.0)
+    assert times == level0launcher.Times(1.0468, 1.0, 1.2903, 0.0, True)
     assert tuple(float(column[KIT_LAUNCHERS.index("weapon_law")]) for column in level0launcher.kit_times()) == (
-        pytest.approx(tuple(times))
+        pytest.approx([float(cell) for cell in times])
     )
 
 

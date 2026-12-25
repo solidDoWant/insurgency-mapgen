@@ -2471,7 +2471,7 @@ rows:
   - id: w55.launcher_rounds
     rule: "Each launcher fires its own round: with the speed, the arming, the damage and the radius that the theater gives it."
     source: placeholder
-    value: "Levels 1 and 2 play every launcher of the theater that is a weapon of its own: the RPG-7, the AT4, the LAW and the three M79 (`launcher_flight.kit_launchers`). A round blows up, or leaves a cloud or a burning area where it stops, by its values (`launcher_flight.acts_as`): the napalm of the M79 hurts within 550 units, then burns 15 s with 17 damage every 0.44 s, and deafens, because the theater does not turn that off for it. Each round flies, arms, wobbles, hurts, breaks, raises dust and is heard with the values of its own row of the launcher table, and the bot handles it in its own times. The table is made from the theater of the server with the other item tables (`mapgen.sim.items`); what the theater lacks (flight, hand times, the level of the shot) comes from `launcher_measurements.json`. A launcher without a measured value, with several rounds in a clip or with a fuse is an error that names it. A player holds the loaded round and the given clips up to the `carry` of the ammunition, so 6 for the M79 (static read of `CPlayerWeaponPurchase::GiveWeapon`: the clip count and the ammunition of the vest; `CINSWeaponMagazines::AddMags` stops at the carry), and reloads after each shot, also when the launcher was away in between. Two launchers in one kit are an error. The launchers under a gun are not played yet, and the kit draw leaves them out."
+    value: "Levels 1 and 2 play every launcher of the theater, those of their own and those under a gun (`launcher_flight.kit_launchers`). A round blows up, or leaves a cloud or a burning area where it stops, by its values (`launcher_flight.acts_as`): the napalm of the M79 hurts within 550 units, then burns 15 s with 17 damage every 0.44 s, and deafens, because the theater does not turn that off for it. Each round flies, arms, wobbles, hurts, breaks, raises dust and is heard with the values of its own row of the launcher table, and the bot handles it in its own times. The table is made from the theater of the server with the other item tables (`mapgen.sim.items`); what the theater lacks (flight, hand times, the level of the shot) comes from `launcher_measurements.json`. A launcher without a measured value, with several rounds in a clip or with a fuse is an error that names it. A player holds the loaded round and the given clips up to the `carry` of the ammunition, so 6 for the M79 (static read of `CPlayerWeaponPurchase::GiveWeapon`: the clip count and the ammunition of the vest; `CINSWeaponMagazines::AddMags` stops at the carry), and reloads after each shot, also when the launcher was away in between. A launcher under a gun (M203, GP-25, rifle grenade) comes with its upgrade, takes rounds from the vest as a primary weapon does, comes out only with its own gun in the hands and without a holster of that gun. A kit holds at most one launcher of its own and one under a gun; more are an error, and the shop and the draw do not offer them. A player with both cannot choose between them: it uses up the rounds of the first one before those of the one under its gun."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: launcher_round
@@ -2624,15 +2624,6 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#3963: an operator decision (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928); the free choice: decided by the owner on 2026-12-23"
-  - id: kit.placed_charges
-    rule: "A player can carry an M79 grenade launcher in an explosive place."
-    source: not_modelled
-    value: "The bot has nothing to use there, so no kit draw offers or pays for them (`mapgen.sim.kit_draw.NOT_PLAYED`), until their rules are built. The same holds for the launchers under a gun (M203, GP-25 and others). So the drawn kits lack items that players do carry. A C4 or an IED of a kit counts as the kind `c4` (rows `c4.*`), and a Geballte Ladung as the kind `bundle` (`kit.bundle`)."
-    implemented_at: []
-    engine_check: none
-    parity_case: not_modelled
-    used_by: []
-    owner: "#4346"
   - id: kit.bundle
     rule: "A player can carry one Geballte Ladung, in the first explosive place. It is thrown like a frag grenade and goes off 5 s after the pin with 240 damage that falls to 0 over 1200 units."
     source: theater

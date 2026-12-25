@@ -61,13 +61,6 @@ def _number(cells: Mapping[str, Any], key: str, default: float = 0.0) -> float:
     return float(cell["value"]) if isinstance(cell, dict) and "value" in cell else default
 
 
-def not_built(row: Mapping[str, Any]) -> str | None:
-    """What the launcher `row` does that levels 1 and 2 have no rule for yet; None for one that they play."""
-    if row["carry"]["kind"] != "separate":
-        return "a launcher under a gun"
-    return None
-
-
 def acts_as(row: Mapping[str, Any]) -> str:
     """The kind of explosive whose effect the round of the launcher `row` has where it goes off: "fire" for one that
     leaves a burning area, "smoke" for one that makes a cloud, "launcher" for one that only blows up."""
@@ -89,7 +82,7 @@ def kit_launchers(rows: Mapping[str, Any] | None = None) -> tuple[str, ...]:
     """The launchers of the launcher table that a kit can bring, in name order. Each round flies, wobbles and goes off
     with the values of its own row. A row with a value that no rule plays, or without a measured one, is an error."""
     table = load_table() if rows is None else rows
-    names = tuple(name for name, row in sorted(table.items()) if not_built(row) is None)
+    names = tuple(sorted(table))
     for name in names:
         row = table[name]
         lacks = [k for k in ("switch_time", "switch_out_time", "reload_time") if k not in row["timing"]]
@@ -105,6 +98,28 @@ def kit_launchers(rows: Mapping[str, Any] | None = None) -> tuple[str, ...]:
         if row["entity_class"] != "rocket" and _number(row["projectile"], "impactdetonation") == 0.0:
             raise LauncherTableError(f"{name}: not modelled: a round that does not go off where it hits")
     return names
+
+
+def under_gun(row: Mapping[str, Any]) -> bool:
+    """Whether the launcher `row` is under a gun: it comes out only with that gun in the hands."""
+    return bool(row["carry"]["kind"] == "underbarrel")
+
+
+def under_launchers() -> dict[tuple[str, str], int]:
+    """For each upgrade that puts a launcher under a gun, with each gun that it fits: the row of `KIT_LAUNCHERS`."""
+    rows = [(i, load_table()[name]["carry"]) for i, name in enumerate(KIT_LAUNCHERS)]
+    return {(gun, c["upgrade"]): i for i, c in rows if c["kind"] == "underbarrel" for gun in c["hosts"]}
+
+
+def launcher_in_use(core: Mapping[str, Any], agents: Any, count: Any) -> tuple[Any, Any]:
+    """The row of `KIT_LAUNCHERS` that `agents` use next with `count` rounds left, and whether it is under a gun. A
+    player with a launcher of its own (``kit_launcher``) and one under a gun (``kit_under``: its row or -1, its rounds
+    and the place of its gun in ``kit_guns``) uses up the rounds of the first one first."""
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    under = core["kit_under"][agents]
+    is_under = (under[..., 0] >= 0) & (count <= under[..., 1])
+    return jnp.where(is_under, under[..., 0], core["kit_launcher"][agents]), is_under
 
 
 def rounds_held(row: Mapping[str, Any], extra: int = 0) -> int:
@@ -423,13 +438,15 @@ __all__ = [
     "fly",
     "kit_launchers",
     "kit_rounds",
-    "not_built",
+    "launcher_in_use",
     "open_share",
     "round_values",
     "rounds_held",
     "row_of",
     "spread_degrees",
     "turned",
+    "under_gun",
+    "under_launchers",
     "wobble_count",
     "wobble_turns",
 ]

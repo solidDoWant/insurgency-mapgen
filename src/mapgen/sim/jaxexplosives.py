@@ -155,6 +155,7 @@ from mapgen.sim.launcher_flight import (
     deafens,
     flight_times,
     kit_rounds,
+    launcher_in_use,
 )
 from mapgen.sim.launchers import load_table
 from mapgen.sim.mapshare import map_group, shared_arrays
@@ -2192,7 +2193,7 @@ class JaxExplosives(ExplosiveSettings):
 
             values = jnp.asarray(self.flight_values(), jnp.float32)
             if "kit_launcher" in core:
-                values = self._kit_flights[core["kit_launcher"][shooter]]
+                values = self._kit_flights[launcher_in_use(core, shooter, count[shooter, LAUNCHER])[0]]
             eye = positions[shooter] + jnp.asarray([0.0, 0.0, EYE_HEIGHT], positions.dtype)
             aimed = None
             if "launch_direction" in core:
@@ -2423,7 +2424,8 @@ class JaxExplosives(ExplosiveSettings):
             if land_item is not None:
                 item = held_items(core["kit_items"][agent, kind], count[agent, kind])
                 if launcher and "kit_launcher" in core:
-                    item = jnp.where(thrown, item, self._first_round + core["kit_launcher"][agent])
+                    used_next = launcher_in_use(core, agent, count[agent, kind])[0]
+                    item = jnp.where(thrown, item, self._first_round + used_next)
                 impact, of = self._contact_of(item), self._profile(kind, item)
                 usable = usable & self._acts_on[of]
             if players:

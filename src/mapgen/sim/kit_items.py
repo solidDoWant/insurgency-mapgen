@@ -68,6 +68,7 @@ class Items(NamedTuple):
     upgrade_fits: Any  # G x U
     upgrade_legal: Any  # C x U
     upgrade_clash: Any  # U x U, true for two upgrades that cannot be on one gun
+    upgrade_launcher: Any  # U, true for a launcher under a gun: a kit holds at most one
     tool_cost: Any  # C, the points of the tools that every kit of the class has
     tool_from_place: Any  # C x S x PLACES + 1
     tool_inside: Any  # C x S x PLACES x PLACES
@@ -164,6 +165,7 @@ def _upgrade_tables(pool: Pool, guns: Sequence[str], upgrades: Sequence[str]) ->
     pair[..., at["cost"]] = up_cost / POINTS
     for g, u in np.argwhere(fits).tolist():
         pair[g, u, stats] = weapon_stats.vector(pool.stats, guns[g], (upgrades[u],))
+        pair[g, u, at["explosive_launcher"]] = upgrades[u] in kit_draw.UNDER_LAUNCHERS
     clash = np.asarray(
         [
             [
@@ -216,6 +218,8 @@ def build(pool: Pool, kinds: Sequence[str] = ALL_KINDS) -> Shop:
     names = ("done", *gear, *guns, *sold)
     of_kind = ("done", *("gear" for _ in gear), *("gun" for _ in guns), *("explosive" for _ in sold))
     upgrades = sorted({n for r in legal for by in r.upgrades.values() for names_ in by.values() for n in names_})
+    if "launcher" not in kinds:
+        upgrades = [u for u in upgrades if u not in kit_draw.UNDER_LAUNCHERS]
     body = sorted({pool.slots["gear"][n]["gear_slot"] for n in gear})
     n, s = len(names), len(WEAPON_SLOTS)
     if _most_places(pool, gear) > PLACES:
@@ -271,6 +275,7 @@ def build(pool: Pool, kinds: Sequence[str] = ALL_KINDS) -> Shop:
         upgrade_fits=jnp.asarray(fits, b),
         upgrade_legal=jnp.asarray(may_upgrade, b),
         upgrade_clash=jnp.asarray(clash, b),
+        upgrade_launcher=jnp.asarray([u in kit_draw.UNDER_LAUNCHERS for u in upgrades], b),
         tool_cost=jnp.asarray([sum(pool.cost("weapon", t) for t in row.tools) for row in legal], jnp.int32),
         tool_from_place=jnp.asarray([sum((w[0] for w in t), np.zeros_like(start[0])) for t in tools], jnp.int32),
         tool_inside=jnp.asarray([sum((w[1] for w in t), np.zeros_like(inside[0])) for t in tools], jnp.int32),
@@ -355,6 +360,7 @@ def mask(items: Items, cart: Cart) -> Any:
         & items.upgrade_legal[cart.klass]
         & (items.upgrade_cost <= left)
         & ~(cart.upgrades[:, :, None] & items.upgrade_clash[None]).any(1)
+        & ~(items.upgrade_launcher & (cart.upgrades & items.upgrade_launcher).any())
     )
     return jnp.concatenate([fixed, ups.reshape(-1)]) & ~cart.finished
 

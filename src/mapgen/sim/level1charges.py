@@ -32,9 +32,12 @@ def is_charge_stage(stage: CurriculumStage) -> bool:
 
 def charges_only(kits: KitTable) -> KitTable:
     """`kits` with one charge in each and no other explosive."""
+    from mapgen.sim.kit_table import NO_UNDER  # noqa: PLC0415
+
     held = np.zeros_like(kits.explosives)
     held[:, C4] = 1
-    return replace(kits, explosives=held, launchers=np.zeros_like(kits.launchers))
+    none = np.zeros_like(kits.launchers)
+    return replace(kits, explosives=held, launchers=none, under=np.full_like(kits.under, NO_UNDER))
 
 
 __all__ = ["CACHE_SHARE", "CHARGE_KIT", "CHARGE_STAGE", "charges_only", "is_charge_stage"]

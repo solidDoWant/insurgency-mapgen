@@ -1189,11 +1189,11 @@ def kit_vector(
     The secondary part is `vector` of `secondary`, or the none row (``secondary_none`` 1, the vector 0) for
     ``None``."""
     configured = configure(doc, weapon, upgrades)
-    under = None if configured.underbarrel is None else _underbarrel_vector(doc, weapon, configured.underbarrel)
+    under = None if configured.underbarrel is None else underbarrel_vector(doc, weapon, configured.underbarrel)
     return kit_block(vector(doc, weapon, upgrades), under, None if secondary is None else vector(doc, secondary))
 
 
-def _underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.ndarray:
+def underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.ndarray:
     """`vector` of `launcher`, with the reload it has under `host` where the timing table holds one
     (`mapgen.sim.weapon_timings`) in place of the stand-in's."""
     out = vector(doc, launcher)

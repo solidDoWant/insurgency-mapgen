@@ -4,7 +4,8 @@
 engagement and level 0. At the start of each new life it takes the bot's kit of that life from the table and publishes
 it in the core state: ``kit_row`` (A, the row of the kit table), ``kit_guns`` (A x `LIST_PLACES` rows of the gun
 catalogue, -1 for none), ``kit_explosives`` (A x the explosive kinds), ``kit_launcher``
-(A, which of `launcher_flight.KIT_LAUNCHERS` a launcher of the kit is), ``kit_armour`` (A x hit groups, the damage
+(A, which of `launcher_flight.KIT_LAUNCHERS` a launcher of the kit is),
+``kit_under`` (A x 3: `kit_table.KitTable.under`), ``kit_armour`` (A x hit groups, the damage
 factors), ``kit_motion`` (A x 3, `mapgen.sim.weightmotion.curves_at` the weight of the kit), ``kit_weight`` (A, that
 weight), ``night_vision_gear`` (A), ``kit_class`` (A, an index into `mapgen.sim.live_classes.names`) and
 ``kit_capacity`` (A x the weapon slots, what its gear lets it hold). A bot keeps its kit until its next life: between
@@ -44,6 +45,7 @@ ENTRIES: Final = {
     "guns": "kit_guns",
     "explosives": "kit_explosives",
     "launcher": "kit_launcher",
+    "under": "kit_under",
     "items": "kit_items",
     "armour": "kit_armour",
     "armour_class": "kit_armour_class",
@@ -106,6 +108,7 @@ class JaxKits:
         self._capacity = jnp.asarray(t.capacity, jnp.int32)
         self._explosives = jnp.asarray(t.explosives, jnp.int32)
         self._launchers = jnp.asarray(t.launchers, jnp.int32)
+        self._under = jnp.asarray(t.under, jnp.int32)
         self._items = jnp.asarray(t.items, jnp.int32)
         self._armour = jnp.asarray(t.armour, jnp.float32)
         self._weight = jnp.asarray(t.weights, jnp.float32)
@@ -124,6 +127,7 @@ class JaxKits:
             "kit_guns": self._guns[row],
             "kit_explosives": self._explosives[row],
             "kit_launcher": self._launchers[row],
+            "kit_under": self._under[row],
             "kit_items": self._items[row],
             "kit_armour": self._armour[row],
             "kit_motion": self._motion[row],
@@ -143,6 +147,7 @@ class JaxKits:
         batch.state["kit_guns"] = np.array(t.kit_guns[first], np.int32)
         batch.state["kit_explosives"] = np.array(t.explosives[first], np.int32)
         batch.state["kit_launcher"] = np.array(t.launchers[first], np.int32)
+        batch.state["kit_under"] = np.array(t.under[first], np.int32)
         batch.state["kit_items"] = np.array(t.items[first], np.int32)
         batch.state["kit_armour"] = np.array(t.armour[first], np.float32)
         batch.state["kit_motion"] = self._load(t)[first]

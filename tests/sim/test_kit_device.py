@@ -58,6 +58,7 @@ def test_a_chosen_kit_on_the_device_is_the_kit_table_s() -> None:
             ("explosives", got.explosives[i], want.explosives[i]),
             ("launcher", got.launcher[i], want.launchers[i]),
             ("items", got.items[i], want.items[i]),
+            ("launcher under a gun", got.under[i], want.under[i]),
             ("armour", got.armour[i], want.armour[i]),
             ("armour class", got.armour_class[i], armour_classes[i]),
             ("weight", got.weight[i], want.weights[i]),
