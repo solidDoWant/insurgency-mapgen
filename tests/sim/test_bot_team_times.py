@@ -46,7 +46,9 @@ def test_the_times_of_the_bot_team_come_from_each_items_own_pulls() -> None:
     assert (times.fuse[0, 0] - times.fuse[0, 1]) == 14 - 5
     assert (player - bot)[2].tolist() == [21 - 8, 21 - 8]
     assert (player - bot)[3].tolist() == [0, 0], "a charge has no pin"
-    rows = dict(zip(thrown.thrown_names(), (player - bot)[len(kinds) + 1 :].tolist(), strict=True))
+    start = len(kinds) + 1
+    end = start + len(thrown.thrown_names())
+    rows = dict(zip(thrown.thrown_names(), (player - bot)[start:end].tolist(), strict=True))
     assert rows["weapon_m67"] == (player - bot)[0].tolist()
     assert rows["weapon_m18_us"] == (player - bot)[1].tolist(), "no view model: the times of the usual smoke"
     assert all(row[0] > 0 for name, row in rows.items() if not name.startswith("weapon_c4"))
