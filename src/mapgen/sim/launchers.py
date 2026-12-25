@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Mapping
+from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
@@ -460,6 +461,13 @@ def document(theater: Theater) -> dict[str, Any]:
         ),
         "launchers": dict(sorted(rows.items())),
     }
+
+
+@cache
+def launcher_weapons() -> tuple[str, ...]:
+    """The classnames of the launchers of the server's theater, those under a gun too: in the game each is a weapon
+    that a player holds in the hands."""
+    return tuple(sorted({row["weapon"] for row in load_table().values()}))
 
 
 def load_table(path: Path = TABLE_FILE) -> dict[str, Any]:

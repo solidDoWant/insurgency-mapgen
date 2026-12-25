@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import pytest
 
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
-from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
+from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request, write_response
 from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent
@@ -27,7 +27,7 @@ from mapgen.sim.jaxmotor import (
     idle_intents,
 )
 from mapgen.sim.jaxscripted import JaxTeamPolicy
-from mapgen.sim.launchers import TABLE_FILE
+from mapgen.sim.launchers import TABLE_FILE, launcher_weapons
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, Observation, PolicyFormatError, StageState
 from tests.build.puppet_source import SOURCEMOD, puppet_source
@@ -229,10 +229,18 @@ def test_the_brain_sends_how_long_a_peek_stays_out() -> None:
 
 def test_an_empty_launcher_is_put_away_and_every_launcher_is_known() -> None:
     names = {row.split("+")[0] for row in json.loads(TABLE_FILE.read_text(encoding="utf-8"))["launchers"]}
+    assert set(launcher_weapons()) == names
+    answer = json.loads(write_response([], launchers=launcher_weapons()))
+    assert set(answer["launchers"]) == names
     source = (SOURCEMOD / "mapgen_orders.inc").read_text()
-    known = re.search(r'ORDER_LAUNCHERS\[\] = "([^"]*)"', source)
-    assert known is not None
-    assert set(known[1].split()) == names
+    # The plugin has no launcher of its own: a new one of the theater comes with the brain's answer.
+    assert not [name for name in names if name in source]
+    assert 'answer.Get("launchers")' in source
+    assert "OrderReadLaunchers(answer);" in puppet_source()
+    # Every classname fits between its spaces.
+    room = re.search(r"char g_orderLaunchers\[(\d+)\];", source)
+    assert room is not None
+    assert len(f" {' '.join(names)} ") < int(room[1])
     swap = source[source.index("bool OrderSwap") :]
     assert "THROW_LAUNCHER" not in swap  # it finds loaded launchers only
     assert "OrderIsLauncher(held)" in swap

@@ -295,8 +295,11 @@ def to_wire(player: int, command: Command, waypoint: Callable[[int, PathToArea],
     return WireCommand(player, move, command.stance, command.aim, command.fire, reload=command.reload)
 
 
-def write_response(commands: Sequence[WireCommand], door_map: Sequence[DoorMapEntry] = ()) -> bytes:
-    """The brain's answer to one request, as deterministic JSON bytes."""
+def write_response(
+    commands: Sequence[WireCommand], door_map: Sequence[DoorMapEntry] = (), launchers: Sequence[str] = ()
+) -> bytes:
+    """The brain's answer to one request, as deterministic JSON bytes. `launchers`: the classnames of the theater's
+    launchers, which the plugin has no list of."""
     out = []
     for c in commands:
         aim: object = None
@@ -322,6 +325,8 @@ def write_response(commands: Sequence[WireCommand], door_map: Sequence[DoorMapEn
     document: dict[str, object] = {"commands": out, "schema_version": WIRE_SCHEMA_VERSION}
     if door_map:
         document["door_map"] = [{"lump": e.lump, "origin": list(e.origin)} for e in door_map]
+    if launchers:
+        document["launchers"] = list(launchers)
     return dumps(document)
 
 

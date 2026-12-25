@@ -82,6 +82,7 @@ from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, Primitiv
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
+from mapgen.sim.launchers import launcher_weapons
 from mapgen.sim.map import MAX_RANGE, SimDoor, SimMap
 from mapgen.sim.policy import (
     AimAgent,
@@ -493,7 +494,7 @@ class PuppetBrain:
                     wire[i] = command
         door_map = self._door_map() if self._send_door_map else ()
         self._send_door_map = False
-        answer = write_response([w for w in wire if w is not None], door_map)
+        answer = write_response([w for w in wire if w is not None], door_map, launcher_weapons())
         self._rounds[-1].steps.append((body.decode("utf-8"), answer))
         return answer
 
