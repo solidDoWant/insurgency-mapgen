@@ -27,12 +27,14 @@ def entered(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return log
 
 
-def test_device_defaults_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_device_defaults_to_jax_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DEVICE_ENV, raising=False)
-    assert device_choice() == "cpu"
+    assert device_choice() == "default"
 
 
 def test_device_override_and_bad_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(DEVICE_ENV, "cpu")
+    assert device_choice() == "cpu"
     monkeypatch.setenv(DEVICE_ENV, "default")
     assert device_choice() == "default"
     monkeypatch.setenv(DEVICE_ENV, "tpu")
@@ -40,9 +42,7 @@ def test_device_override_and_bad_value(monkeypatch: pytest.MonkeyPatch) -> None:
         device_choice()
 
 
-def test_decorated_methods_run_on_the_cpu_device_by_default(
-    monkeypatch: pytest.MonkeyPatch, entered: list[Any]
-) -> None:
+def test_decorated_methods_use_jax_default_when_unset(monkeypatch: pytest.MonkeyPatch, entered: list[Any]) -> None:
     monkeypatch.delenv(DEVICE_ENV, raising=False)
 
     @on_sim_device
@@ -60,7 +60,22 @@ def test_decorated_methods_run_on_the_cpu_device_by_default(
     thing = Thing()
     assert thing.work(1) == 2
     assert Thing.plain(3) == 6
-    assert entered == [jax.devices("cpu")[0]] * 2  # __init__ and work; the static method is left alone
+    assert entered == []
+
+
+def test_cpu_override_pins_decorated_methods_to_cpu(monkeypatch: pytest.MonkeyPatch, entered: list[Any]) -> None:
+    monkeypatch.setenv(DEVICE_ENV, "cpu")
+
+    @on_sim_device
+    class Thing:
+        def __init__(self) -> None:
+            self.made = 1
+
+        def work(self, x: int) -> int:
+            return x + 1
+
+    assert Thing().work(1) == 2
+    assert entered == [jax.devices("cpu")[0]] * 2  # __init__ and work
 
 
 def test_override_leaves_the_jax_default(monkeypatch: pytest.MonkeyPatch, entered: list[Any]) -> None:

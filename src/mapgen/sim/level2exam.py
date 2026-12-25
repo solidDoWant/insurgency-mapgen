@@ -52,10 +52,7 @@ import contextlib
 import functools
 import itertools
 import math
-import multiprocessing
-import os
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import TracebackType
@@ -65,7 +62,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import sprinklers, startup
+from mapgen.sim import startup
 from mapgen.sim.cacheattack import CACHE_KINDS
 from mapgen.sim.constants import TICK
 from mapgen.sim.examcache import ScriptedReference, context_digest
@@ -91,7 +88,6 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, SETTING_SWITCHES, GameSettings
 from mapgen.sim.sidebyside import Playing, play_alone, play_wholes_side_by_side
 from mapgen.sim.sight import require_walls
-from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level2_exam"
 SCHEMA_VERSION: Final = 4
@@ -492,37 +488,19 @@ _SIDE_BY_SIDE: Final[dict[Callable[..., Any], Callable[..., Playing[Any]]]] = {
 
 
 class _Jobs:
-    """Plays jobs for one exam, in this process or in spawned workers, and returns each batch in job order.
+    """Plays jobs for one exam directly in this process (or batched side-by-side when ``group > 1``).
 
-    `context` is what the jobs read from `_WORKER`. With `workers` of 2 or more one pool serves every batch of
-    the exam, so the processes start (and warm up) once. The workers are pinned to the CPU: a worker that
-    imported JAX on a GPU host would take GPU memory and compete with this process. The order of the results never
-    depends on which job finishes first. Without workers, up to `group` cells of a map play in one loop on the device
-    of this process (`mapgen.sim.sidebyside`). A progress line goes to stderr every 30 seconds."""
+    ``context`` is what the jobs read from ``_WORKER``. The ``workers`` argument is accepted for
+    API compatibility; execution stays in-process so all work remains on the active JAX device.
+    The order of the results always matches job order. A progress line goes to stderr every 30 seconds."""
 
     def __init__(self, context: dict[str, Any], workers: int, group: int = 1) -> None:
         self._context, self._workers, self._group = context, workers, group
         self._stack = contextlib.ExitStack()
-        self._executor: ProcessPoolExecutor | None = None
 
     def __enter__(self) -> _Jobs:
-        if self._workers <= 1:
-            _start_worker(self._context)
-            self._stack.callback(_WORKER.clear)
-            return self
-        # Spawned workers take the environment as it is when they start, before they import JAX.
-        previous = os.environ.get("JAX_PLATFORMS")
-        os.environ["JAX_PLATFORMS"] = "cpu"
-        self._stack.callback(_restore_platforms, previous)
-        self._executor = self._stack.enter_context(
-            worker_pool(
-                ProcessPoolExecutor,
-                max_workers=self._workers,
-                mp_context=multiprocessing.get_context("spawn"),
-                initializer=sprinklers.shared(_start_worker),
-                initargs=(self._context,),
-            )
-        )
+        _start_worker(self._context)
+        self._stack.callback(_WORKER.clear)
         return self
 
     def __exit__(
@@ -531,10 +509,10 @@ class _Jobs:
         self._stack.__exit__(kind, error, trace)
 
     def play(self, job: Callable[..., Any], arguments: Sequence[tuple[Any, ...]], what: str) -> list[Any]:
-        """The result of `job(*args)` for each of `arguments`, in that order."""
+        """The result of ``job(*args)`` for each of ``arguments``, in that order."""
         ticker = startup.Ticker(what)
         results: list[Any] = []
-        if self._executor is None and self._group > 1:
+        if self._group > 1:
             results = [None] * len(arguments)
             # A job is (who, cell, map, repeat): cells of one map can share a loop.
             order = sorted(range(len(arguments)), key=lambda i: arguments[i][2])
@@ -545,23 +523,10 @@ class _Jobs:
                 for i, result in zip(members, play_wholes_side_by_side(plays, self._group), strict=True):
                     results[i] = result
             return results
-        if self._executor is None:
-            for i, args in enumerate(arguments):
-                ticker(i, len(arguments))
-                results.append(job(*args))
-            return results
-        futures = [self._executor.submit(job, *args) for args in arguments]
-        for i, future in enumerate(futures):
-            results.append(future.result())
-            ticker(i + 1, len(arguments))
+        for i, args in enumerate(arguments):
+            ticker(i, len(arguments))
+            results.append(job(*args))
         return results
-
-
-def _restore_platforms(previous: str | None) -> None:
-    if previous is None:
-        os.environ.pop("JAX_PLATFORMS", None)
-    else:
-        os.environ["JAX_PLATFORMS"] = previous
 
 
 def _exam_context(
