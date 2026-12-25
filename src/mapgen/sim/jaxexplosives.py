@@ -292,6 +292,13 @@ class JaxExplosives(ExplosiveSettings):
     window_throws: Any
     _throw: Any
     _throw_target: Any
+    _land_air: Any
+    _holds: Any
+    _blast: Any
+    _rise: Any
+    _spawn_zone: Any
+    _centers: Any
+    _sprinklers: Any
     _radius: Any
     _penetration: Any
     _fuse: Any
