@@ -78,6 +78,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "a drawn kit brings its own second gun": ("secondary_gun",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
         "the exam sets it for its games against the server's own bots": ("stock_team",),
+        "nothing keeps a learned bot from its own blast: it learns that, by an owner decision": ("charge_hold",),
         "players whose flashlight is always on; a bot switches its own on by order": ("position_noise.glare.lit",),
     },
     "level2": {
