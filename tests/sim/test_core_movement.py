@@ -1,0 +1,301 @@
+"""Unit tests for pure-JAX core movement physics and invariants."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim.core.movement import (
+    MAX_VIEW_PITCH,
+    MoveAction,
+    idle_move_action,
+    step_movement,
+    weight_speed_factor,
+)
+from mapgen.sim.core.state import (
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    STANCE_STAND,
+    AgentState,
+    BucketCaps,
+    SimConfig,
+    SimStaticTables,
+    init_empty_state,
+)
+from mapgen.sim.hullfield import CELL, GRAVITY, HULL_HALF_WIDTH
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
+from mapgen.sim.movement import PRONE_SPEED
+from mapgen.sim.stamina import JUMP_TAKE, REGAIN, SPRINT_TAKE, stamina_max
+
+
+def _make_tables(
+    *,
+    num_areas: int = 4,
+    area_cap: int = 64,
+    hull_grid: jax.Array | None = None,
+    hull_sdf_stand: jax.Array | None = None,
+) -> SimStaticTables:
+    centers = np.zeros((area_cap, 3), dtype=np.float32)
+    for i in range(num_areas):
+        centers[i] = [i * 200.0, 0.0, 0.0]
+    return SimStaticTables(
+        area_centers=jnp.asarray(centers, dtype=jnp.float32),
+        area_rects=jnp.zeros((area_cap, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((256,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((256,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((256,), dtype=jnp.int16),
+        walk_next=jnp.zeros((area_cap, area_cap), dtype=jnp.int32),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.int32(num_areas),
+        num_edges=jnp.int32(0),
+        num_doors=jnp.int32(0),
+        num_breakables=jnp.int32(0),
+        hull_grid=hull_grid,
+        hull_sdf_stand=hull_sdf_stand,
+    )
+
+
+def _make_agents(batch: int = 1, num_agents: int = 2) -> tuple[SimConfig, AgentState]:
+    caps = BucketCaps(agents=num_agents)
+    config = SimConfig(caps=caps)
+    state = init_empty_state(jax.random.PRNGKey(0), batch, caps)
+    agents = state.agents._replace(
+        alive=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        stamina=jnp.full((batch, num_agents), float(stamina_max(60.0)), dtype=jnp.float32),
+        on_ground=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        pos=jnp.broadcast_to(
+            jnp.asarray([[0.0, 0.0, 0.0], [500.0, 0.0, 0.0]], dtype=jnp.float32)[None, :num_agents, :],
+            (batch, num_agents, 3),
+        ).copy(),
+    )
+    return config, agents
+
+
+def _assert_no_float64(tree: object) -> None:
+    for leaf in jax.tree_util.tree_leaves(tree):
+        if hasattr(leaf, "dtype"):
+            assert leaf.dtype != jnp.float64, f"unexpected float64 leaf with shape {leaf.shape}"
+
+
+def test_speed_caps_by_stance_sprint_and_weight() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+
+    def run_move(stance: int, sprint: bool, wf: float | None = None, steps: int = 20) -> float:
+        cur = agents._replace(stance=jnp.full((1, 2), stance, dtype=jnp.int8))
+        action = idle_move_action(1, 2)._replace(
+            move_xy=jnp.broadcast_to(jnp.asarray([1.0, 0.0], dtype=jnp.float32), (1, 2, 2)),
+            want_stance=jnp.full((1, 2), stance, dtype=jnp.int8),
+            want_sprint=jnp.full((1, 2), sprint, dtype=jnp.bool_),
+        )
+        weight_arr = None if wf is None else jnp.full((1, 2), wf, dtype=jnp.float32)
+        for _ in range(steps):
+            cur = step_movement(cur, action, tables, config, weight_factor=weight_arr)
+        return float(jnp.linalg.norm(cur.vel[0, 0, :2]))
+
+    v_run = run_move(STANCE_STAND, False)
+    v_sprint = run_move(STANCE_STAND, True)
+    v_crouch = run_move(STANCE_CROUCH, False)
+    v_prone = run_move(STANCE_PRONE, False)
+    v_heavy = run_move(STANCE_STAND, True, wf=float(weight_speed_factor(jnp.float32(640.0))))
+
+    assert v_run == pytest.approx(RUN_SPEED, rel=1e-3)
+    assert v_sprint == pytest.approx(MAX_SPEED, rel=1e-3)
+    assert v_crouch == pytest.approx(MAX_CROUCH_SPEED, rel=1e-3)
+    assert v_prone == pytest.approx(PRONE_SPEED, rel=1e-3)
+    assert v_sprint > v_run > v_crouch > v_prone
+    assert v_heavy < v_sprint
+    assert v_heavy == pytest.approx(MAX_SPEED * 0.8, rel=1e-3)
+
+
+def test_stamina_drain_and_recovery() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    full = float(stamina_max(60.0))
+
+    sprint_action = idle_move_action(1, 2)._replace(
+        move_xy=jnp.broadcast_to(jnp.asarray([1.0, 0.0], dtype=jnp.float32), (1, 2, 2)),
+        want_sprint=jnp.ones((1, 2), dtype=jnp.bool_),
+    )
+    after_sprint = step_movement(agents, sprint_action, tables, config)
+    assert float(after_sprint.stamina[0, 0]) == pytest.approx(full - SPRINT_TAKE * config.dt, abs=1e-3)
+
+    rest_action = idle_move_action(1, 2)
+    after_recover = step_movement(after_sprint, rest_action, tables, config)
+    expected = min(full, float(after_sprint.stamina[0, 0]) + REGAIN * config.dt)
+    assert float(after_recover.stamina[0, 0]) == pytest.approx(expected, abs=1e-3)
+
+
+def test_yaw_wrap_and_pitch_clamp() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    cur = agents._replace(
+        yaw=jnp.full((1, 2), 175.0, dtype=jnp.float32),
+        pitch=jnp.full((1, 2), 85.0, dtype=jnp.float32),
+        motor=agents.motor._replace(turn_rate_scale=jnp.full((1, 2), 10.0, dtype=jnp.float32)),
+    )
+    action = idle_move_action(1, 2)._replace(
+        yaw_delta=jnp.full((1, 2), 20.0, dtype=jnp.float32),
+        pitch_delta=jnp.full((1, 2), 40.0, dtype=jnp.float32),
+    )
+    nxt = step_movement(cur, action, tables, config)
+    assert -180.0 <= float(nxt.yaw[0, 0]) < 180.0
+    assert float(nxt.yaw[0, 0]) == pytest.approx(-165.0, abs=1e-3)
+    assert float(nxt.pitch[0, 0]) == pytest.approx(MAX_VIEW_PITCH, abs=1e-3)
+
+    down_action = idle_move_action(1, 2)._replace(
+        pitch_delta=jnp.full((1, 2), -500.0, dtype=jnp.float32),
+    )
+    for _ in range(10):
+        nxt = step_movement(nxt, down_action, tables, config)
+    assert float(nxt.pitch[0, 0]) == pytest.approx(-MAX_VIEW_PITCH, abs=1e-3)
+
+
+def test_wall_slide_along_blocked_boundary() -> None:
+    # Build a 64x64 walkable grid with a vertical solid wall at x >= 20 cells.
+    grid = np.ones((64, 64), dtype=bool)
+    wall_x_cell = 20
+    grid[wall_x_cell:, :] = False
+    tables = _make_tables(hull_grid=jnp.asarray(grid))
+    config, agents = _make_agents(batch=1, num_agents=2)
+
+    wall_world_x = wall_x_cell * CELL
+    start_x = wall_world_x - HULL_HALF_WIDTH - 4.0
+    cur = agents._replace(
+        pos=jnp.asarray([[[start_x, 120.0, 0.0], [60.0, 120.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.full((1, 2), 45.0, dtype=jnp.float32),
+    )
+    diag = np.asarray([1.0 / np.sqrt(2.0), 1.0 / np.sqrt(2.0)], dtype=np.float32)
+    action = idle_move_action(1, 2)._replace(
+        move_xy=jnp.broadcast_to(jnp.asarray(diag), (1, 2, 2)),
+    )
+    for _ in range(15):
+        cur = step_movement(cur, action, tables, config)
+
+    # Agent 0 must never clip past the wall face minus its hull half-width, while sliding +Y.
+    assert float(cur.pos[0, 0, 0]) <= wall_world_x - HULL_HALF_WIDTH + 1e-3
+    assert float(cur.pos[0, 0, 1]) > 140.0
+
+
+def test_jump_arc_and_fall_damage() -> None:
+    floor_grid = jnp.zeros((64, 64), dtype=jnp.float32)
+    tables = _make_tables(hull_grid=floor_grid)
+    config, agents = _make_agents(batch=1, num_agents=2)
+    start_stamina = float(agents.stamina[0, 0])
+    cur = agents._replace(
+        pos=jnp.asarray([[[120.0, 120.0, 0.0], [260.0, 120.0, 420.0]]], dtype=jnp.float32),
+        on_ground=jnp.asarray([[True, False]], dtype=jnp.bool_),
+    )
+    jump_action = idle_move_action(1, 2)._replace(
+        want_jump=jnp.asarray([[True, False]], dtype=jnp.bool_),
+    )
+    after_takeoff = step_movement(cur, jump_action, tables, config)
+    assert bool(after_takeoff.motor.airborne_jump[0, 0])
+    assert float(after_takeoff.pos[0, 0, 2]) > 0.0
+    assert float(after_takeoff.stamina[0, 0]) == pytest.approx(start_stamina - JUMP_TAKE, abs=1e-2)
+
+    # Release jump and step until both agents land.
+    max_z = float(after_takeoff.pos[0, 0, 2])
+    idle = idle_move_action(1, 2)
+    nxt = after_takeoff
+    for _ in range(20):
+        nxt = step_movement(nxt, idle, tables, config)
+        max_z = max(max_z, float(nxt.pos[0, 0, 2]))
+
+    assert max_z > 30.0
+    assert bool(nxt.on_ground[0, 0])
+    assert float(nxt.pos[0, 0, 2]) == pytest.approx(0.0, abs=1e-3)
+    assert float(nxt.health[0, 0]) == pytest.approx(100.0, abs=1e-3)
+
+    # High drop on agent 1 deals fall damage matching engine gravity physics.
+    expected_speed = float(np.sqrt(2.0 * GRAVITY * 420.0))
+    assert expected_speed > 580.0
+    assert float(nxt.health[0, 1]) < 100.0
+
+
+def test_ladder_climb_vertical() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    cur = agents._replace(
+        on_ladder=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        on_ground=jnp.asarray([[False, True]], dtype=jnp.bool_),
+    )
+    action = idle_move_action(1, 2)._replace(
+        move_xy=jnp.asarray([[[1.0, 0.0], [0.0, 0.0]]], dtype=jnp.float32),
+    )
+    nxt = step_movement(cur, action, tables, config)
+    assert float(nxt.pos[0, 0, 2]) > float(cur.pos[0, 0, 2]) + 10.0
+
+
+def test_pairwise_agent_separation() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    # Place both agents almost on top of each other in the same z band.
+    cur = agents._replace(
+        pos=jnp.asarray([[[100.0, 100.0, 0.0], [105.0, 100.0, 0.0]]], dtype=jnp.float32),
+    )
+    nxt = step_movement(cur, idle_move_action(1, 2), tables, config)
+    gap = float(jnp.linalg.norm(nxt.pos[0, 0, :2] - nxt.pos[0, 1, :2]))
+    assert gap >= 2.0 * HULL_HALF_WIDTH - 1e-2
+
+
+def test_area_index_update_ignores_padded_buckets() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables(num_areas=3, area_cap=64)
+    # Place agent 0 near valid area 2 (x=400), agent 1 far out where padded areas lie at (0,0,0).
+    cur = agents._replace(
+        pos=jnp.asarray([[[390.0, 0.0, 0.0], [5.0, 0.0, 0.0]]], dtype=jnp.float32),
+    )
+    nxt = step_movement(cur, idle_move_action(1, 2), tables, config)
+    assert int(nxt.area_idx[0, 0]) == 2
+    assert int(nxt.area_idx[0, 1]) == 0
+
+
+def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:
+    config, agents = _make_agents(batch=4, num_agents=2)
+    tables = _make_tables(hull_grid=jnp.ones((64, 64), dtype=jnp.bool_))
+    action = MoveAction(
+        move_xy=jnp.broadcast_to(jnp.asarray([1.0, 0.25], dtype=jnp.float32), (4, 2, 2)),
+        yaw_delta=jnp.full((4, 2), 5.0, dtype=jnp.float32),
+        pitch_delta=jnp.full((4, 2), -2.0, dtype=jnp.float32),
+        want_stance=jnp.zeros((4, 2), dtype=jnp.int8),
+        want_sprint=jnp.ones((4, 2), dtype=jnp.bool_),
+        want_jump=jnp.zeros((4, 2), dtype=jnp.bool_),
+        want_slide=jnp.zeros((4, 2), dtype=jnp.bool_),
+        want_lean=jnp.ones((4, 2), dtype=jnp.int8),
+    )
+
+    jaxpr = jax.make_jaxpr(lambda a, act: step_movement(a, act, tables, config))(agents, action)
+    jaxpr_text = str(jaxpr)
+    assert "while" not in jaxpr_text
+    assert "cond" not in jaxpr_text
+    assert "pure_callback" not in jaxpr_text
+    assert "io_callback" not in jaxpr_text
+    assert "float64" not in jaxpr_text
+
+    with jax.disable_jit():
+        out_eager = step_movement(agents, action, tables, config)
+    eager_leaves = [np.asarray(leaf) for leaf in jax.tree_util.tree_leaves(out_eager)]
+
+    # Verify vmap over leading batch lanes matches direct batched call.
+    def single_lane(a_single: object, act_single: MoveAction) -> object:
+        a_b = jax.tree_util.tree_map(lambda x: x[None], a_single)
+        act_b = jax.tree_util.tree_map(lambda x: x[None], act_single)
+        res = step_movement(a_b, act_b, tables, config)
+        return jax.tree_util.tree_map(lambda x: x[0], res)
+
+    out_vmap = jax.vmap(single_lane)(agents, action)
+    vmap_leaves = [np.asarray(leaf) for leaf in jax.tree_util.tree_leaves(out_vmap)]
+
+    step_jit = jax.jit(lambda a, act: step_movement(a, act, tables, config), donate_argnums=(0,))
+    out_jit = step_jit(agents, action)
+
+    _assert_no_float64(out_jit)
+    for l_jit, l_eager in zip(jax.tree_util.tree_leaves(out_jit), eager_leaves, strict=True):
+        np.testing.assert_allclose(np.asarray(l_jit), l_eager, rtol=1e-5, atol=1e-5, equal_nan=True)
+    for l_vmap, l_eager in zip(vmap_leaves, eager_leaves, strict=True):
+        np.testing.assert_allclose(l_vmap, l_eager, rtol=1e-5, atol=1e-5, equal_nan=True)

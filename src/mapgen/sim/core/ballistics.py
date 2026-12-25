@@ -1,0 +1,551 @@
+"""Pure-JAX ballistics, recoil, reload, and branchless hit resolution for the GPU core.
+
+Executes fire cycles, tactical/dry reloads, weapon switches, sights-up/bipod spread
+and recoil dynamics, pairwise ``(B, A, A)`` hit resolution with distance falloff,
+hitgroup and armour multipliers, friendly-fire quarter-damage scaling, and suppression
+without ``while_loop``, ``lax.cond``, 64-bit arithmetic, or host synchronization.
+
+This module performs no JAX array allocation at import time.
+"""
+
+from __future__ import annotations
+
+from typing import Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.state import (
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    TEAM_NONE,
+    AgentState,
+    PerceptionState,
+    SimConfig,
+    SimStaticTables,
+    WeaponSubState,
+)
+from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
+
+# Aim hitgroup indices matching CombatAction.aim_group.
+GROUP_CHEST: Final = 0
+GROUP_HEAD: Final = 1
+GROUP_LIMB: Final = 2
+
+# Reload state codes matching WeaponSubState.reload_kind.
+RELOAD_NONE: Final = 0
+RELOAD_TACTICAL: Final = 1
+RELOAD_DRY: Final = 2
+
+# Default eye heights (world units) when motor.eye_height has not been initialized.
+_DEFAULT_EYE_STAND: Final = 64.0
+_DEFAULT_EYE_CROUCH: Final = 44.0
+_DEFAULT_EYE_PRONE: Final = 18.0
+
+# Default target hit sphere radii (world units) for chest, head, and limb aim groups.
+_HIT_RADIUS_CHEST: Final = 16.0
+_HIT_RADIUS_HEAD: Final = 7.0
+_HIT_RADIUS_LIMB: Final = 12.0
+
+# Engine default friendly-fire damage scale (mp_friendlyfire_damage = 0.25).
+DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
+
+# Recoil and spread multipliers when aiming down sights or resting on a bipod.
+_ADS_RECOIL_SCALE: Final = 0.45
+_BIPOD_RECOIL_SCALE: Final = 0.35
+_BIPOD_SPREAD_SCALE: Final = 0.35
+_MAX_BALLISTIC_RANGE: Final = 4096.0
+
+
+class BallisticsTables(NamedTuple):
+    """Read-only per-weapon and combat rule tables for ``step_ballistics``.
+
+    Weapon rows carry leading axis ``W``. All floating-point arrays use ``float32``
+    and integer arrays use ``int32`` or ``int16``.
+    """
+
+    clip_size: jax.Array  # int16[W]
+    fire_interval: jax.Array  # float32[W]  seconds between shots
+    reload_time_tactical: jax.Array  # float32[W]  seconds for reload with round chambered
+    reload_time_dry: jax.Array  # float32[W]  seconds for reload from empty clip
+    draw_time: jax.Array  # float32[W]  seconds to draw after switching slot
+    sights_time: jax.Array  # float32[W]  seconds to raise or lower sights
+    base_damage: jax.Array  # float32[W]  damage at or closer than falloff_start
+    min_damage: jax.Array  # float32[W]  damage at or beyond falloff_end
+    falloff_start: jax.Array  # float32[W]  distance where falloff begins (units)
+    falloff_end: jax.Array  # float32[W]  distance where falloff finishes (units)
+    hitgroup_mult: jax.Array  # float32[W, 3]  multipliers for (chest, head, limb)
+    penetration_power: jax.Array  # float32[W]  penetration power against armour
+    recoil_pitch_per_shot: jax.Array  # float32[W]  pitch degrees added per shot
+    recoil_yaw_per_shot: jax.Array  # float32[W]  max yaw degrees jitter per shot
+    recoil_recover_rate: jax.Array  # float32[W]  degrees per second recoil recovery
+    spread_hip: jax.Array  # float32[W]  base tan half-angle spread at hip
+    spread_ads: jax.Array  # float32[W]  base tan half-angle spread with sights up
+    spread_per_shot: jax.Array  # float32[W]  dynamic spread added per shot
+    spread_recover_rate: jax.Array  # float32[W]  spread recovery rate per second
+    suppression_increment: jax.Array  # float32[W]  suppression added on near-miss/hit
+    armour_loss: jax.Array  # float32[]  penetration_power_loss of target armour (0 = none)
+    armour_hitgroup_mult: jax.Array  # float32[3]  armour multipliers for (chest, head, limb)
+    armour_pen_damage_scale: jax.Array  # float32[]  multiplier when bullet penetrates armour
+    friendly_fire_scale: jax.Array  # float32[]  damage multiplier for teammates
+    slot_weapon_id: jax.Array | None = None  # int32[S]  optional slot -> weapon_id map
+    agent_armour_loss: jax.Array | None = None  # float32[B, A]  optional per-agent armour loss
+
+
+class CombatAction(NamedTuple):
+    """Per-agent combat inputs for a single simulator tick."""
+
+    fire: jax.Array  # bool[B, A]
+    reload: jax.Array  # bool[B, A]
+    switch_slot: jax.Array  # int8[B, A]  <0 or equal to current slot keeps active weapon
+    sights_up: jax.Array  # bool[B, A]
+    aim_group: jax.Array  # int8[B, A]  0=chest, 1=head, 2=limb
+
+
+class CombatStepOut(NamedTuple):
+    """Outputs produced by ``step_ballistics`` for one tick."""
+
+    agents: AgentState
+    damage_dealt: jax.Array  # float32[B, A]
+    damage_taken: jax.Array  # float32[B, A]
+    team_damage: jax.Array  # float32[B, A]
+    kills: jax.Array  # int32[B, A]
+    deaths: jax.Array  # int32[B, A]
+    suppression_added: jax.Array  # float32[B, A]
+
+
+def default_ballistics_tables() -> BallisticsTables:
+    """Build single-weapon default ``BallisticsTables`` on the active JAX device."""
+    return BallisticsTables(
+        clip_size=jnp.asarray([30], dtype=jnp.int16),
+        fire_interval=jnp.asarray([0.085], dtype=jnp.float32),
+        reload_time_tactical=jnp.asarray([2.2], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([2.8], dtype=jnp.float32),
+        draw_time=jnp.asarray([0.55], dtype=jnp.float32),
+        sights_time=jnp.asarray([0.25], dtype=jnp.float32),
+        base_damage=jnp.asarray([45.0], dtype=jnp.float32),
+        min_damage=jnp.asarray([20.0], dtype=jnp.float32),
+        falloff_start=jnp.asarray([500.0], dtype=jnp.float32),
+        falloff_end=jnp.asarray([2500.0], dtype=jnp.float32),
+        hitgroup_mult=jnp.asarray([[1.0, 4.0, 0.7]], dtype=jnp.float32),
+        penetration_power=jnp.asarray([100.0], dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.asarray([1.2], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([0.5], dtype=jnp.float32),
+        recoil_recover_rate=jnp.asarray([6.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.035], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.004], dtype=jnp.float32),
+        spread_per_shot=jnp.asarray([0.012], dtype=jnp.float32),
+        spread_recover_rate=jnp.asarray([0.08], dtype=jnp.float32),
+        suppression_increment=jnp.asarray([35.0], dtype=jnp.float32),
+        armour_loss=jnp.asarray(0.0, dtype=jnp.float32),
+        armour_hitgroup_mult=jnp.asarray([1.0, 1.0, 1.0], dtype=jnp.float32),
+        armour_pen_damage_scale=jnp.asarray(1.0, dtype=jnp.float32),
+        friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
+    )
+
+
+def _resolve_tables(tables: SimStaticTables) -> BallisticsTables:
+    """Return ``BallisticsTables`` from ``tables.weapon_tables`` or defaults."""
+    if isinstance(tables.weapon_tables, BallisticsTables):
+        return tables.weapon_tables
+    return default_ballistics_tables()
+
+
+def _eye_positions(agents: AgentState) -> jax.Array:
+    """Compute world-space eye coordinates ``float32[B, A, 3]``."""
+    stance_eye = jnp.where(
+        agents.stance == STANCE_PRONE,
+        jnp.float32(_DEFAULT_EYE_PRONE),
+        jnp.where(
+            agents.stance == STANCE_CROUCH,
+            jnp.float32(_DEFAULT_EYE_CROUCH),
+            jnp.float32(_DEFAULT_EYE_STAND),
+        ),
+    )
+    eye_h = jnp.where(agents.motor.eye_height > 0.0, agents.motor.eye_height, stance_eye)
+    return agents.pos + jnp.stack(
+        [jnp.zeros_like(eye_h), jnp.zeros_like(eye_h), eye_h],
+        axis=-1,
+    )
+
+
+def _view_forward(yaw_deg: jax.Array, pitch_deg: jax.Array) -> jax.Array:
+    """Compute forward unit vector from yaw/pitch degrees matching simulator convention."""
+    yaw_r = jnp.deg2rad(yaw_deg.astype(jnp.float32))
+    pitch_r = jnp.deg2rad(pitch_deg.astype(jnp.float32))
+    cos_p = jnp.cos(pitch_r)
+    return jnp.stack([cos_p * jnp.cos(yaw_r), cos_p * jnp.sin(yaw_r), jnp.sin(pitch_r)], axis=-1)
+
+
+def _distance_falloff(
+    dist: jax.Array,
+    base_dmg: jax.Array,
+    min_dmg: jax.Array,
+    start: jax.Array,
+    end: jax.Array,
+) -> jax.Array:
+    """Evaluate piecewise-linear distance damage curve (flat outside endpoints)."""
+    span = jnp.maximum(end - start, jnp.float32(1e-6))
+    t = jnp.clip((dist - start) / span, jnp.float32(0.0), jnp.float32(1.0))
+    return base_dmg + (min_dmg - base_dmg) * t
+
+
+def _engine_health_taken(raw_damage: jax.Array) -> jax.Array:
+    """Round bullet damage as ``CINSPlayer::OnTakeDamage`` does (cap, +0.5, floor)."""
+    return jnp.floor(jnp.minimum(raw_damage, jnp.float32(FULL_HEALTH)) + jnp.float32(0.5))
+
+
+def _step_reload_state(
+    w: WeaponSubState,
+    wt: BallisticsTables,
+    wid: jax.Array,
+    *,
+    valid_alive: jax.Array,
+    has_weapon: jax.Array,
+    wants_switch: jax.Array,
+    draw_timer: jax.Array,
+    reload_req: jax.Array,
+    dt: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Tick reload timers, apply completion refills, and start newly requested reloads."""
+    clip_cap = wt.clip_size[wid]
+    reloading_before = (w.reload_kind > RELOAD_NONE) & ~wants_switch
+    timer_ticked = jnp.where(
+        reloading_before,
+        jnp.maximum(w.reload_timer - dt, jnp.float32(0.0)),
+        jnp.float32(0.0),
+    )
+    reload_done = valid_alive & reloading_before & (timer_ticked <= jnp.float32(0.0))
+
+    missing = jnp.maximum(clip_cap.astype(jnp.int32) - w.ammo_in_clip.astype(jnp.int32), 0)
+    transfer = jnp.minimum(missing, jnp.maximum(w.ammo_reserve.astype(jnp.int32), 0))
+    clip_after = jnp.where(
+        reload_done,
+        (w.ammo_in_clip.astype(jnp.int32) + transfer).astype(jnp.int16),
+        w.ammo_in_clip,
+    )
+    reserve_after = jnp.where(
+        reload_done,
+        (w.ammo_reserve.astype(jnp.int32) - transfer).astype(jnp.int16),
+        w.ammo_reserve,
+    )
+    kind_after_done = jnp.where(wants_switch | reload_done, jnp.int8(RELOAD_NONE), w.reload_kind)
+
+    can_start = (
+        valid_alive
+        & has_weapon
+        & ~wants_switch
+        & (w.reload_kind == RELOAD_NONE)
+        & (draw_timer <= jnp.float32(0.0))
+        & (w.ammo_reserve > 0)
+        & (w.ammo_in_clip < clip_cap)
+    )
+    start_reload = can_start & reload_req
+    is_dry = w.ammo_in_clip <= 0
+    new_kind = jnp.where(
+        start_reload,
+        jnp.where(is_dry, jnp.int8(RELOAD_DRY), jnp.int8(RELOAD_TACTICAL)),
+        kind_after_done,
+    )
+    new_timer = jnp.where(
+        start_reload,
+        jnp.where(is_dry, wt.reload_time_dry[wid], wt.reload_time_tactical[wid]),
+        jnp.where(wants_switch | reload_done, jnp.float32(0.0), timer_ticked),
+    )
+    return clip_after, reserve_after, new_timer, new_kind, start_reload
+
+
+def _update_weapon_lifecycle(
+    agents: AgentState,
+    action: CombatAction,
+    wt: BallisticsTables,
+    dt: jax.Array,
+    config: SimConfig,
+) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array]:
+    """Advance switch, draw, reload, sights, and recoil/spread recovery timers.
+
+    Returns ``(updated_weapon, wid_safe, fired_mask, wants_switch)``.
+    """
+    w = agents.weapon
+    valid_alive = agents.active_mask & agents.alive
+    num_weapons = int(wt.clip_size.shape[0])
+
+    wants_switch = valid_alive & (action.switch_slot >= 0) & (action.switch_slot != w.slot)
+    new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
+    if wt.slot_weapon_id is not None:
+        safe_slot = jnp.clip(new_slot.astype(jnp.int32), 0, int(wt.slot_weapon_id.shape[0]) - 1)
+        new_weapon_id = jnp.where(wants_switch, wt.slot_weapon_id[safe_slot], w.weapon_id)
+    else:
+        new_weapon_id = w.weapon_id
+
+    has_weapon = new_weapon_id >= 0
+    wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
+
+    draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
+    fire_cd_ticked = jnp.maximum(w.fire_cooldown - dt, jnp.float32(0.0))
+
+    clip_after, reserve_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
+        w,
+        wt,
+        wid,
+        valid_alive=valid_alive,
+        has_weapon=has_weapon,
+        wants_switch=wants_switch,
+        draw_timer=draw_timer,
+        reload_req=action.reload,
+        dt=dt,
+    )
+
+    if config.enable_sights:
+        sights_step = dt / jnp.maximum(wt.sights_time[wid], dt)
+        sights_target = jnp.where(action.sights_up & valid_alive & ~wants_switch, jnp.float32(1.0), jnp.float32(0.0))
+        sights_moved = jnp.clip(
+            w.sights_up + jnp.clip(sights_target - w.sights_up, -sights_step, sights_step), 0.0, 1.0
+        )
+        new_sights = jnp.where(wants_switch, jnp.float32(0.0), sights_moved)
+    else:
+        new_sights = jnp.zeros_like(w.sights_up)
+
+    bipod_active = w.bipod_deployed & ~wants_switch if config.enable_bipod else jnp.zeros_like(w.bipod_deployed)
+
+    can_fire = (
+        valid_alive
+        & has_weapon
+        & ~wants_switch
+        & ~start_reload
+        & (w.reload_kind == RELOAD_NONE)
+        & (draw_timer <= jnp.float32(0.0))
+        & (fire_cd_ticked <= jnp.float32(0.0))
+        & (clip_after > 0)
+    )
+    fired = can_fire & action.fire
+    new_clip = jnp.where(fired, (clip_after.astype(jnp.int32) - 1).astype(jnp.int16), clip_after)
+    new_fire_cd = jnp.where(fired, wt.fire_interval[wid], fire_cd_ticked)
+
+    recoil_decay = wt.recoil_recover_rate[wid] * dt
+    rec_pitch = jnp.where(
+        wants_switch,
+        jnp.float32(0.0),
+        jnp.sign(w.recoil_pitch) * jnp.maximum(jnp.abs(w.recoil_pitch) - recoil_decay, jnp.float32(0.0)),
+    )
+    rec_yaw = jnp.where(
+        wants_switch,
+        jnp.float32(0.0),
+        jnp.sign(w.recoil_yaw) * jnp.maximum(jnp.abs(w.recoil_yaw) - recoil_decay, jnp.float32(0.0)),
+    )
+
+    spread_hip = wt.spread_hip[wid]
+    base_spread = spread_hip + (wt.spread_ads[wid] - spread_hip) * new_sights
+    base_spread = jnp.where(bipod_active, base_spread * jnp.float32(_BIPOD_SPREAD_SCALE), base_spread)
+    spread_decayed = jnp.maximum(w.spread - wt.spread_recover_rate[wid] * dt, base_spread)
+
+    updated_weapon = w._replace(
+        slot=new_slot,
+        weapon_id=new_weapon_id,
+        ammo_in_clip=new_clip,
+        ammo_reserve=reserve_after,
+        fire_cooldown=new_fire_cd,
+        reload_timer=new_reload_timer,
+        reload_kind=new_reload_kind,
+        draw_timer=draw_timer,
+        recoil_pitch=rec_pitch,
+        recoil_yaw=rec_yaw,
+        spread=jnp.where(wants_switch, base_spread, spread_decayed),
+        sights_up=new_sights,
+        bipod_deployed=bipod_active,
+        trigger_held=valid_alive & action.fire,
+    )
+    return updated_weapon, wid, fired, wants_switch
+
+
+def _compute_damage_matrix(
+    agents: AgentState,
+    wt: BallisticsTables,
+    *,
+    wid: jax.Array,
+    dist: jax.Array,
+    group_idx: jax.Array,
+    hit_mask: jax.Array,
+    same_team: jax.Array,
+) -> jax.Array:
+    """Compute rounded ``(B, A, A)`` bullet damage matrix with falloff, armour, and friendly fire."""
+    raw_dist_dmg = _distance_falloff(
+        dist,
+        wt.base_damage[wid][:, :, None],
+        wt.min_damage[wid][:, :, None],
+        wt.falloff_start[wid][:, :, None],
+        wt.falloff_end[wid][:, :, None],
+    )
+    hg_mult = jnp.take_along_axis(wt.hitgroup_mult[wid], group_idx[:, :, None], axis=-1)
+    target_loss = wt.agent_armour_loss[:, None, :] if wt.agent_armour_loss is not None else wt.armour_loss
+    pen_power = wt.penetration_power[wid][:, :, None]
+    armour_hg = wt.armour_hitgroup_mult[group_idx][:, :, None]
+    armour_factor = jnp.where(
+        target_loss > jnp.float32(0.0),
+        jnp.where(pen_power > target_loss, armour_hg * wt.armour_pen_damage_scale, jnp.float32(0.0)),
+        jnp.float32(1.0),
+    )
+    raw_dmg = raw_dist_dmg * hg_mult * armour_factor
+    scaled_dmg = jnp.where(same_team, raw_dmg * wt.friendly_fire_scale, raw_dmg)
+    return jnp.where(hit_mask, _engine_health_taken(scaled_dmg), jnp.float32(0.0))
+
+
+def _resolve_pairwise_hits(
+    key: jax.Array,
+    agents: AgentState,
+    weapon: WeaponSubState,
+    perception: PerceptionState,
+    *,
+    action: CombatAction,
+    wt: BallisticsTables,
+    wid: jax.Array,
+    fired: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Resolve hits, damage, kills, deaths, suppression, and shot recoil kicks."""
+    batch_size, num_agents = agents.alive.shape
+    k_yaw, k_shot = jax.random.split(key)
+
+    recoil_scale = (jnp.float32(1.0) - jnp.float32(_ADS_RECOIL_SCALE) * weapon.sights_up) * jnp.where(
+        weapon.bipod_deployed,
+        jnp.float32(_BIPOD_RECOIL_SCALE),
+        jnp.float32(1.0),
+    )
+    yaw_draw = jax.random.uniform(k_yaw, (batch_size, num_agents), dtype=jnp.float32, minval=-1.0, maxval=1.0)
+    kick_pack = jnp.stack(
+        [
+            jnp.where(fired, wt.recoil_pitch_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
+            jnp.where(fired, yaw_draw * wt.recoil_yaw_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
+            jnp.where(fired, wt.spread_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
+        ],
+        axis=-1,
+    )
+
+    eff_yaw = agents.yaw + weapon.recoil_yaw
+    eff_pitch = agents.pitch + weapon.recoil_pitch
+    fwd = _view_forward(eff_yaw, eff_pitch)
+    jitter_angles = jax.random.normal(k_shot, (batch_size, num_agents, 2), dtype=jnp.float32)
+    spread_rad = jnp.arctan(jnp.maximum(weapon.spread, jnp.float32(0.0)))
+    shot_dir = _view_forward(
+        eff_yaw + jnp.rad2deg(jitter_angles[..., 0] * spread_rad),
+        eff_pitch + jnp.rad2deg(jitter_angles[..., 1] * spread_rad),
+    )
+
+    eyes = _eye_positions(agents)
+    delta = eyes[:, None, :, :] - eyes[:, :, None, :]
+    dist = jnp.linalg.norm(delta, axis=-1)
+    unit_dir = delta / jnp.maximum(dist[..., None], jnp.float32(1e-6))
+    cos_ang = jnp.clip(jnp.sum(shot_dir[:, :, None, :] * unit_dir, axis=-1), jnp.float32(-1.0), jnp.float32(1.0))
+    ang_err = jnp.arccos(cos_ang)
+
+    group_idx = jnp.clip(action.aim_group.astype(jnp.int32), GROUP_CHEST, GROUP_LIMB)
+    hit_radii = jnp.asarray([_HIT_RADIUS_CHEST, _HIT_RADIUS_HEAD, _HIT_RADIUS_LIMB], dtype=jnp.float32)
+    target_ang_rad = jnp.arctan2(hit_radii[group_idx][:, :, None], jnp.maximum(dist, jnp.float32(1.0)))
+
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    not_self = agent_idx[None, :, None] != agent_idx[None, None, :]
+    target_alive = (agents.active_mask & agents.alive)[:, None, :]
+    visible = perception.sight_matrix
+    eligible = fired[:, :, None] & not_self & target_alive & visible & (ang_err <= target_ang_rad)
+
+    best_target = jnp.argmin(jnp.where(eligible, dist, jnp.float32(jnp.inf)), axis=-1)
+    hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
+    same_team = not_self & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
+
+    dmg_matrix = _compute_damage_matrix(
+        agents,
+        wt,
+        wid=wid,
+        dist=dist,
+        group_idx=group_idx,
+        hit_mask=hit_mask,
+        same_team=same_team,
+    )
+    damage_dealt = jnp.sum(dmg_matrix, axis=2)
+    damage_taken = jnp.sum(dmg_matrix, axis=1)
+    team_damage = jnp.sum(jnp.where(same_team, dmg_matrix, jnp.float32(0.0)), axis=2)
+
+    new_health = jnp.where(
+        agents.active_mask & agents.alive,
+        jnp.clip(agents.health - damage_taken, jnp.float32(0.0), jnp.float32(FULL_HEALTH)),
+        jnp.where(agents.active_mask, agents.health, jnp.float32(0.0)),
+    )
+    died = agents.active_mask & agents.alive & (new_health <= jnp.float32(0.0))
+    new_alive = agents.alive & ~died
+    deaths = died.astype(jnp.int32)
+
+    best_killer = jnp.argmax(dmg_matrix, axis=1)
+    has_killer = died & (jnp.max(dmg_matrix, axis=1) > jnp.float32(0.0))
+    kills = jnp.sum(
+        (has_killer[:, None, :] & (agent_idx[None, :, None] == best_killer[:, None, :])).astype(jnp.int32), axis=2
+    )
+
+    proj = jnp.clip(jnp.sum(delta * fwd[:, :, None, :], axis=-1), jnp.float32(0.0), jnp.float32(_MAX_BALLISTIC_RANGE))
+    closest = delta - proj[..., None] * fwd[:, :, None, :]
+    perp_sq = jnp.sum(closest * closest, axis=-1)
+    r_sq = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS)
+    near_miss = fired[:, :, None] & not_self & ~same_team & target_alive & visible & (perp_sq <= r_sq)
+    supp_inc = wt.suppression_increment[wid][:, :, None]
+    near_supp = supp_inc * jnp.maximum(jnp.float32(1.0) - perp_sq / r_sq, jnp.float32(0.0))
+    supp_matrix = jnp.where(hit_mask & ~same_team, supp_inc, jnp.where(near_miss, near_supp, jnp.float32(0.0)))
+    suppression_added = jnp.minimum(jnp.sum(supp_matrix, axis=1), jnp.float32(MAX_LEVEL))
+
+    return new_health, new_alive, damage_dealt, damage_taken, team_damage, kills, deaths, suppression_added, kick_pack
+
+
+def step_ballistics(  # noqa: PLR0917
+    key: jax.Array,
+    agents: AgentState,
+    perception: PerceptionState,
+    action: CombatAction,
+    tables: SimStaticTables,
+    config: SimConfig,
+) -> CombatStepOut:
+    """Advance weapon states and resolve one tick of pairwise ballistics combat.
+
+    Pure JAX, branchless over agents and batch lanes, with strictly 32-bit or narrower
+    numeric dtypes.
+    """
+    dt = jnp.asarray(config.dt, dtype=jnp.float32)
+    wt = _resolve_tables(tables)
+
+    weapon_mid, wid, fired, _ = _update_weapon_lifecycle(agents, action, wt, dt, config)
+    new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, deaths, supp_added, kick_pack = (
+        _resolve_pairwise_hits(key, agents, weapon_mid, perception, action=action, wt=wt, wid=wid, fired=fired)
+    )
+
+    new_weapon = weapon_mid._replace(
+        recoil_pitch=weapon_mid.recoil_pitch + kick_pack[..., 0],
+        recoil_yaw=weapon_mid.recoil_yaw + kick_pack[..., 1],
+        spread=weapon_mid.spread + kick_pack[..., 2],
+    )
+    new_agents = agents._replace(
+        health=new_health,
+        alive=new_alive,
+        weapon=new_weapon,
+    )
+    return CombatStepOut(
+        agents=new_agents,
+        damage_dealt=dmg_dealt,
+        damage_taken=dmg_taken,
+        team_damage=team_dmg,
+        kills=kills,
+        deaths=deaths,
+        suppression_added=supp_added,
+    )
+
+
+__all__ = [
+    "DEFAULT_FRIENDLY_FIRE_SCALE",
+    "GROUP_CHEST",
+    "GROUP_HEAD",
+    "GROUP_LIMB",
+    "RELOAD_DRY",
+    "RELOAD_NONE",
+    "RELOAD_TACTICAL",
+    "BallisticsTables",
+    "CombatAction",
+    "CombatStepOut",
+    "default_ballistics_tables",
+    "step_ballistics",
+]

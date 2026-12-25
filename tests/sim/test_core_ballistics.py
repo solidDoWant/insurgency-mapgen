@@ -1,0 +1,303 @@
+"""Unit tests for pure-JAX core ballistics, recoil, reload, and hit resolution."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+import mapgen.sim.core.ballistics as ballistics_mod
+from mapgen.sim.core.ballistics import (
+    GROUP_CHEST,
+    GROUP_HEAD,
+    GROUP_LIMB,
+    RELOAD_DRY,
+    RELOAD_NONE,
+    RELOAD_TACTICAL,
+    BallisticsTables,
+    CombatAction,
+    default_ballistics_tables,
+    step_ballistics,
+)
+from mapgen.sim.core.state import (
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    BucketCaps,
+    SimConfig,
+    SimState,
+    SimStaticTables,
+    init_empty_state,
+)
+
+FORBIDDEN_64BIT_DTYPES = {np.dtype("float64"), np.dtype("int64"), np.dtype("uint64")}
+
+
+def _make_tables(
+    weapon_tables: BallisticsTables | None = None,
+    caps: BucketCaps | None = None,
+) -> SimStaticTables:
+    c = BucketCaps(agents=4) if caps is None else caps
+    return SimStaticTables(
+        area_centers=jnp.zeros((c.areas, 3), dtype=jnp.float32),
+        area_rects=jnp.zeros((c.areas, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((c.areas, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((c.edges,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((c.edges,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((c.edges,), dtype=jnp.int16),
+        walk_next=jnp.full((c.areas, c.areas), -1, dtype=jnp.int32),
+        walk_dist=jnp.full((c.areas, c.areas), jnp.inf, dtype=jnp.float32),
+        num_areas=jnp.asarray(4, dtype=jnp.int32),
+        num_edges=jnp.asarray(4, dtype=jnp.int32),
+        num_doors=jnp.asarray(0, dtype=jnp.int32),
+        num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        weapon_tables=weapon_tables,
+    )
+
+
+def _setup_duel(
+    batch_size: int = 1,
+    num_agents: int = 4,
+    *,
+    target_team: int = TEAM_INSURGENT,
+    target_pos_x: float = 200.0,
+) -> tuple[SimState, SimConfig]:
+    caps = BucketCaps(agents=num_agents)
+    config = SimConfig(dt=0.1, caps=caps)
+    state = init_empty_state(jax.random.PRNGKey(0), batch_size, caps)
+
+    pos = jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32)
+    pos = pos.at[:, 1, 0].set(target_pos_x)
+    pos = pos.at[:, 2, 0].set(500.0)
+    pos = pos.at[:, 2, 1].set(500.0)
+
+    alive = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_).at[:, :2].set(True)
+    # Distinct buffer so donate_argnums never sees aliased leaves.
+    active = jnp.array(alive, copy=True)
+    team = jnp.full((batch_size, num_agents), TEAM_INSURGENT, dtype=jnp.int8)
+    team = team.at[:, 0].set(TEAM_SECURITY)
+    team = team.at[:, 1].set(target_team)
+
+    sight = jnp.zeros((batch_size, num_agents, num_agents), dtype=jnp.bool_)
+    sight = sight.at[:, 0, 1].set(True).at[:, 1, 0].set(True)
+
+    weapon = state.agents.weapon._replace(
+        weapon_id=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
+        ammo_in_clip=jnp.full((batch_size, num_agents), 30, dtype=jnp.int16),
+        ammo_reserve=jnp.full((batch_size, num_agents), 60, dtype=jnp.int16),
+    )
+    agents = state.agents._replace(
+        pos=pos,
+        alive=alive,
+        active_mask=active,
+        team=team,
+        health=jnp.full((batch_size, num_agents), 100.0, dtype=jnp.float32),
+        weapon=weapon,
+    )
+    perception = state.perception._replace(sight_matrix=sight)
+    return state._replace(agents=agents, perception=perception), config
+
+
+def _zero_action(batch_size: int, num_agents: int) -> CombatAction:
+    return CombatAction(
+        fire=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        reload=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        switch_slot=jnp.full((batch_size, num_agents), -1, dtype=jnp.int8),
+        sights_up=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        aim_group=jnp.full((batch_size, num_agents), GROUP_CHEST, dtype=jnp.int8),
+    )
+
+
+def test_no_import_time_jax_arrays() -> None:
+    for name, value in vars(ballistics_mod).items():
+        assert not isinstance(value, jax.Array), f"unexpected module-level JAX array: {name}"
+
+
+def test_fire_rate_cooldown_and_ammo_countdown() -> None:
+    state, config = _setup_duel()
+    wt = default_ballistics_tables()._replace(fire_interval=jnp.asarray([0.25], dtype=jnp.float32))
+    tables = _make_tables(wt, config.caps)
+    action = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+
+    key = jax.random.PRNGKey(1)
+    # Tick 1: fires (clip 30 -> 29, cooldown 0.25).
+    out1 = step_ballistics(key, state.agents, state.perception, action, tables, config)
+    assert int(out1.agents.weapon.ammo_in_clip[0, 0]) == 29
+    # Tick 2: cooldown 0.25 -> 0.15, blocked.
+    out2 = step_ballistics(key, out1.agents, state.perception, action, tables, config)
+    assert int(out2.agents.weapon.ammo_in_clip[0, 0]) == 29
+    # Tick 3: cooldown 0.15 -> 0.05, blocked.
+    out3 = step_ballistics(key, out2.agents, state.perception, action, tables, config)
+    assert int(out3.agents.weapon.ammo_in_clip[0, 0]) == 29
+    # Tick 4: cooldown 0.05 -> 0.0, fires (clip 29 -> 28).
+    out4 = step_ballistics(key, out3.agents, state.perception, action, tables, config)
+    assert int(out4.agents.weapon.ammo_in_clip[0, 0]) == 28
+
+
+def test_tactical_and_dry_reload_completion_and_switch_cancel() -> None:
+    state, config = _setup_duel()
+    wt = default_ballistics_tables()._replace(
+        reload_time_tactical=jnp.asarray([0.2], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([0.3], dtype=jnp.float32),
+        draw_time=jnp.asarray([0.4], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    key = jax.random.PRNGKey(2)
+
+    # Tactical reload (15 rounds left in clip, 40 in reserve).
+    w_tac = state.agents.weapon._replace(
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(15),
+        ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(40),
+    )
+    ag_tac = state.agents._replace(weapon=w_tac)
+    reload_act = _zero_action(1, 4)._replace(reload=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    idle_act = _zero_action(1, 4)
+
+    r1 = step_ballistics(key, ag_tac, state.perception, reload_act, tables, config)
+    assert int(r1.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
+    r2 = step_ballistics(key, r1.agents, state.perception, idle_act, tables, config)
+    assert int(r2.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
+    r3 = step_ballistics(key, r2.agents, state.perception, idle_act, tables, config)
+    assert int(r3.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    assert int(r3.agents.weapon.ammo_in_clip[0, 0]) == 30
+    assert int(r3.agents.weapon.ammo_reserve[0, 0]) == 25
+
+    # Dry reload (0 left in clip, 10 in reserve) interrupted by switch.
+    w_dry = state.agents.weapon._replace(
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(0),
+        ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(10),
+    )
+    ag_dry = state.agents._replace(weapon=w_dry)
+    d1 = step_ballistics(key, ag_dry, state.perception, reload_act, tables, config)
+    assert int(d1.agents.weapon.reload_kind[0, 0]) == RELOAD_DRY
+
+    switch_act = idle_act._replace(switch_slot=jnp.full((1, 4), -1, dtype=jnp.int8).at[:, 0].set(1))
+    d2 = step_ballistics(key, d1.agents, state.perception, switch_act, tables, config)
+    assert int(d2.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    assert int(d2.agents.weapon.slot[0, 0]) == 1
+    assert np.isclose(float(d2.agents.weapon.draw_timer[0, 0]), 0.4)
+
+
+def test_hit_kill_hitgroup_and_armour_scaling() -> None:
+    state, config = _setup_duel()
+    base_wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+        penetration_power=jnp.asarray([50.0], dtype=jnp.float32),
+    )
+    key = jax.random.PRNGKey(3)
+    fire_mask = jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True)
+
+    # Chest hit: 40 damage.
+    chest_act = _zero_action(1, 4)._replace(fire=fire_mask, aim_group=jnp.full((1, 4), GROUP_CHEST, dtype=jnp.int8))
+    out_chest = step_ballistics(
+        key, state.agents, state.perception, chest_act, _make_tables(base_wt, config.caps), config
+    )
+    assert float(out_chest.damage_dealt[0, 0]) == 40.0
+    assert float(out_chest.agents.health[0, 1]) == 60.0
+    assert bool(out_chest.agents.alive[0, 1]) is True
+
+    # Headshot: 40 * 4 = 160 capped to 100 -> instant kill.
+    head_act = _zero_action(1, 4)._replace(fire=fire_mask, aim_group=jnp.full((1, 4), GROUP_HEAD, dtype=jnp.int8))
+    out_head = step_ballistics(
+        key, state.agents, state.perception, head_act, _make_tables(base_wt, config.caps), config
+    )
+    assert float(out_head.damage_dealt[0, 0]) == 100.0
+    assert float(out_head.agents.health[0, 1]) == 0.0
+    assert bool(out_head.agents.alive[0, 1]) is False
+    assert int(out_head.kills[0, 0]) == 1
+    assert int(out_head.deaths[0, 1]) == 1
+
+    # Limb hit: 40 * 0.7 = 28 damage.
+    limb_act = _zero_action(1, 4)._replace(fire=fire_mask, aim_group=jnp.full((1, 4), GROUP_LIMB, dtype=jnp.int8))
+    out_limb = step_ballistics(
+        key, state.agents, state.perception, limb_act, _make_tables(base_wt, config.caps), config
+    )
+    assert float(out_limb.damage_dealt[0, 0]) == 28.0
+
+    # Armour that stops the bullet (pen_power 50 <= loss 60).
+    armour_stop_wt = base_wt._replace(armour_loss=jnp.asarray(60.0, dtype=jnp.float32))
+    out_stop = step_ballistics(
+        key, state.agents, state.perception, chest_act, _make_tables(armour_stop_wt, config.caps), config
+    )
+    assert float(out_stop.damage_taken[0, 1]) == 0.0
+
+    # Armour that penetrates and halves chest damage (loss 20 < pen 50, chest mult 0.5).
+    armour_pen_wt = base_wt._replace(
+        armour_loss=jnp.asarray(20.0, dtype=jnp.float32),
+        armour_hitgroup_mult=jnp.asarray([0.5, 1.0, 1.0], dtype=jnp.float32),
+    )
+    out_pen = step_ballistics(
+        key, state.agents, state.perception, chest_act, _make_tables(armour_pen_wt, config.caps), config
+    )
+    assert float(out_pen.damage_taken[0, 1]) == 20.0
+
+
+def test_friendly_fire_quarter_damage_and_suppression() -> None:
+    state, config = _setup_duel(target_team=TEAM_SECURITY)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    out = step_ballistics(
+        jax.random.PRNGKey(4), state.agents, state.perception, act, _make_tables(wt, config.caps), config
+    )
+    assert float(out.team_damage[0, 0]) == 10.0
+    assert float(out.damage_taken[0, 1]) == 10.0
+    assert float(out.suppression_added[0, 1]) == 0.0
+
+    # Enemy hit adds suppression.
+    enemy_state, _ = _setup_duel(target_team=TEAM_INSURGENT)
+    out_enemy = step_ballistics(
+        jax.random.PRNGKey(4), enemy_state.agents, enemy_state.perception, act, _make_tables(wt, config.caps), config
+    )
+    assert float(out_enemy.team_damage[0, 0]) == 0.0
+    assert float(out_enemy.suppression_added[0, 1]) > 0.0
+
+
+def test_sights_up_reduces_recoil_and_spread() -> None:
+    state, config = _setup_duel()
+    tables = _make_tables(default_ballistics_tables(), config.caps)
+    fire_mask = jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True)
+    hip_act = _zero_action(1, 4)._replace(fire=fire_mask, sights_up=jnp.zeros((1, 4), dtype=jnp.bool_))
+    ads_act = _zero_action(1, 4)._replace(fire=fire_mask, sights_up=jnp.ones((1, 4), dtype=jnp.bool_))
+
+    key = jax.random.PRNGKey(5)
+    out_hip = step_ballistics(key, state.agents, state.perception, hip_act, tables, config)
+    out_ads = step_ballistics(key, state.agents, state.perception, ads_act, tables, config)
+
+    assert float(out_ads.agents.weapon.recoil_pitch[0, 0]) < float(out_hip.agents.weapon.recoil_pitch[0, 0])
+    assert float(out_ads.agents.weapon.spread[0, 0]) < float(out_hip.agents.weapon.spread[0, 0])
+
+
+def test_jit_donate_argnums_disable_jit_parity_and_no_while_loop() -> None:
+    state, config = _setup_duel(batch_size=2, num_agents=4)
+    tables = _make_tables(default_ballistics_tables(), config.caps)
+    action = _zero_action(2, 4)._replace(fire=jnp.zeros((2, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    key = jax.random.PRNGKey(6)
+
+    jaxpr = jax.make_jaxpr(lambda k, a, p, act: step_ballistics(k, a, p, act, tables, config))(
+        key, state.agents, state.perception, action
+    )
+    assert "while" not in str(jaxpr)
+
+    with jax.disable_jit():
+        eager = step_ballistics(key, state.agents, state.perception, action, tables, config)
+    # Materialize eager outputs before donate_argnums reuses state.agents buffers.
+    eager_np = [np.asarray(leaf) for leaf in jax.tree_util.tree_leaves(eager)]
+
+    jitted = jax.jit(
+        lambda k, a, p, act: step_ballistics(k, a, p, act, tables, config),
+        donate_argnums=(1,),
+    )
+    compiled = jitted(key, state.agents, state.perception, action)
+
+    for e_leaf, c_leaf in zip(
+        eager_np,
+        jax.tree_util.tree_leaves(compiled),
+        strict=True,
+    ):
+        assert np.dtype(c_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+        np.testing.assert_allclose(np.asarray(c_leaf), e_leaf, rtol=1e-5, atol=1e-5)
