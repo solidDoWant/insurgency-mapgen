@@ -561,5 +561,5 @@ def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
     speed = dict(zip(KIT_LAUNCHERS, speeds, strict=True))
     assert {name: load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in top} == top
     np.testing.assert_allclose([speed[name] for name in top], list(top.values()), rtol=1e-3)
-    # A 40 mm round leaves with 3,000 units a second and only loses speed.
-    assert 2800 < speed["weapon_m79"] < 3000
+    # A 40 mm round leaves with its full speed, without a motor.
+    assert speed["weapon_m79"] == pytest.approx(3000.0, rel=1e-3)

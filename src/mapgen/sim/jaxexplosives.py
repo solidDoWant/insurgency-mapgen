@@ -1358,13 +1358,13 @@ class JaxExplosives(ExplosiveSettings):
             # game takes that player for its owner from then on.
             table["loose_left"] = np.zeros((rounds, agents), dtype=np.float32)
             table["loose_by"] = np.full((rounds, agents), -1, dtype=np.int32)
-            if "kit_items" in batch.state:
-                # The item of the slot's throw (`thrown.thrown_names`); -1 for the kind's own values.
-                table["land_item"] = np.full(shape, -1, dtype=np.int32)
             # Where each living agent stood a tick ago (NaN: dead, or no tick yet), for its velocity.
             table["stood_at"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
             table["stood_in"] = np.zeros((rounds, agents), dtype=np.int32)
             batch.state.update(self._no_dangers(rounds, agents))
+        if self._with_items:
+            # The item of the slot's throw or shot (`_items`); -1 for the kind's own values.
+            table["land_item"] = np.full(table["command_tick"].shape, -1, dtype=np.int32)
         if self.features.c4:
             # Each player's charge: what it does, from when on the trigger can be pressed (`LYING`) or when it goes off
             # (`SET_OFF`), and where it lies.

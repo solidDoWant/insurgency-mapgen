@@ -136,15 +136,15 @@ def test_a_round_of_each_playable_launcher_takes_health_from_a_cache_by_its_own_
         seed=1,
         rounds=count,
         time_limit=30.0,
-        rules=checkpoint_rules(backend, sim, ROUND_SERVER),
-        hooks=(JaxKits(kits), hook),
+        hooks=(JaxKits(kits), hook, checkpoint_rules(backend, sim, ROUND_SERVER)),
     )
     for _ in range(12):
         batch.step()
-    gone = np.asarray(batch.state["stage"]) > 0
-    lost = np.where(gone, 200.0, 200.0 - np.asarray(batch.state["cache_health"]))
+    rules = batch.hook_state[2]
+    gone = np.asarray(rules["stage"]) > 0
+    lost = np.where(gone, 200.0, 200.0 - np.asarray(rules["cache_health"]))
     middle = [550.0, 50.0, CACHE_MIDDLE - BLAST_RISE]
     for r, name in enumerate(KIT_LAUNCHERS):
         damage, radius = _blast(name) or (0.0, 1.0)
-        away = float(np.linalg.norm(np.asarray(batch.hook_state[2]["launch_point"])[r, 0] - middle))
+        away = float(np.linalg.norm(np.asarray(batch.hook_state[1]["launch_point"])[r, 0] - middle))
         assert lost[r] == pytest.approx(min(200.0, damage * (1.0 - away / radius)), abs=1.0), name
