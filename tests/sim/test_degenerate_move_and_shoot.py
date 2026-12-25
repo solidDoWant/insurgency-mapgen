@@ -6,6 +6,8 @@ import pytest
 
 from tests.sim import degenerate_shared as ds
 
+pytestmark = pytest.mark.slow_bench
+
 
 @pytest.mark.parametrize("name", ds.judged("move-and-shoot"))
 def test_the_scripted_policy_beats_a_degenerate_policy_at_the_starting_skill(name: str) -> None:

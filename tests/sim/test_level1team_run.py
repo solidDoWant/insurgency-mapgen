@@ -14,7 +14,7 @@ from mapgen.sim.regions import RegionSource
 from mapgen.sim.screen import load_sim_map
 from tests.sim.test_level1run import BSP, LEVEL1, MESH, TRAINER
 
-pytestmark = pytest.mark.xdist_group("level1trainer")
+pytestmark = [pytest.mark.slow_bench, pytest.mark.xdist_group("level1trainer")]
 
 
 @pytest.fixture(autouse=True)

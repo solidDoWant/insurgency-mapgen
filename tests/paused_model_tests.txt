@@ -11,35 +11,7 @@
 # Format: one test file per line, from the repository root. `#` starts a comment. Each group of lines starts with the
 # reason why its files are paused (tests/ci/test_test_places.py checks that it has one).
 
-# Sweeps of training settings: no sweep runs while training is frozen.
-tests/sim/test_sweep.py
-tests/sim/test_sweep_driver.py
-
-# They train level 1 or level 2, or measure and pin trained checkpoints, and training is frozen.
-tests/sim/test_level1setupvalue.py
-tests/sim/test_level1run.py
-tests/sim/test_level1team_run.py
-
-# Red on 2026-12-23, when they finished for the first time: a spread factor should let the scripted policy hit with 1 to 3%
-# of its rounds, and it hits with 3.4% in the aim stage and 0.85% in the move-and-shoot stage. They come back when both
-# factors are set for the present rules of accuracy.
+# Red on 2026-12-25: the aim stage's warm-start hit-share check now passes, but `hesitate` earns 0.23246 vs
+# scripted aim's 0.23494 (difference 0.00248 < MARGIN 0.1). Re-enable once the aim reward margin or balance is
+# updated for warm-start hit rates.
 tests/sim/test_degenerate_aim_gate.py
-tests/sim/test_degenerate_move_and_shoot.py
-
-# Report and dashboard pages of training runs and sweeps, and the trainer's restart script: no training run writes them now.
-tests/report/test_dashboard_in_browser.py
-tests/report/test_live_in_browser.py
-tests/report/test_player.py
-tests/report/test_player_end_in_browser.py
-tests/report/test_player_in_browser.py
-tests/report/test_regression_marks.py
-tests/report/test_site.py
-tests/report/test_site_observations.py
-tests/report/test_site_ranges.py
-tests/report/test_site_scaling.py
-tests/report/test_stage_after_failure.py
-tests/report/test_stage_verdicts.py
-tests/report/test_sweep_in_browser.py
-tests/report/test_sweep_site.py
-tests/report/test_training_return_curve.py
-tests/test_trainer_run_script.py
