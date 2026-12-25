@@ -64,9 +64,11 @@ _STRIP: Final = 256
 _BESIDE: Final = 4
 
 
-# A solid up to this many cells wide also fills the boxes that its middle passes. Its width is that of the thickest
-# place, and a plank that tapers can be thinner than a cell elsewhere. Where it is not, its middle fills nothing new.
+# A solid up to this many cells wide also fills the boxes that its middle passes, between two sides that face away from
+# each other (the cosine between their normals at most `_AWAY`). Its width is that of the thickest place, and a plank
+# that tapers can be thinner than a cell elsewhere. A line across a corner says nothing of how thin a solid is.
 _SLIM: Final = 2.0
+_AWAY: Final = -0.9
 # How far a corner of a solid may stand out of the plane of one of its sides, units: the corners are rounded.
 _FLUSH: Final = 0.02
 # The same for a piece of a prop, whose corners are rounded and turned.
@@ -501,7 +503,13 @@ def _fill_plate(solid: npt.NDArray[np.uint32], origin: npt.NDArray[np.float32], 
     rows = np.arange(first[across], last[across] + 1)
     middle = corner[across] + rows * cell
     room = plate.dists - middle[:, None, None] * plate.normals[:, across] - heights[:, None] * plate.normals[:, 2]
-    start, end, meets = _stretch(room, plate.normals[:, along], plate.low[along], plate.high[along])
+    slope = plate.normals[:, along]
+    start, end, meets = _stretch(room, slope, plate.low[along], plate.high[along])
+    if plate.width >= cell:
+        at = room / np.where(np.abs(slope) <= _FLAT, 1.0, slope)
+        enter = plate.normals[np.where(slope < -_FLAT, at, -np.inf).argmax(axis=-1)]
+        leave = plate.normals[np.where(slope > _FLAT, at, np.inf).argmin(axis=-1)]
+        meets &= np.einsum("...i,...i->...", enter, leave) <= _AWAY
     row, level = np.nonzero(meets)
     # One box for each line, where the middle of the plate is: its two sides would fill up to two, and close gaps.
     middle_at = (start[row, level] + end[row, level]) / 2
