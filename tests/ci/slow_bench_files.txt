@@ -184,6 +184,7 @@ tests/sim/test_jaxplay.py  # 49.9s
 tests/sim/test_jump_routes.py  # 648.9s
 tests/sim/test_jumping.py  # 11.4s
 tests/sim/test_jumplinks.py  # 34.4s
+tests/sim/test_keepapart.py  # 6.26s
 tests/sim/test_kit_catalogue.py  # 77.0s
 tests/sim/test_kit_catalogue_all.py  # 900.2s
 tests/sim/test_kit_device.py  # 147.6s
@@ -311,6 +312,7 @@ tests/sim/test_level1_stages.py  # 5.9s
 tests/sim/test_level1_supply.py  # 46.8s
 tests/sim/test_level1_time_price.py  # 197.9s
 tests/sim/test_level1_urgency.py  # 68.7s
+tests/sim/test_level1areanet.py  # 5.03s
 tests/sim/test_level1blast.py  # 561.5s
 tests/sim/test_level1concentration.py  # 243.9s
 tests/sim/test_level1contract.py  # 15.6s
@@ -382,6 +384,7 @@ tests/sim/test_level2pin.py  # 4.1s
 tests/sim/test_level2stage.py  # 142.8s
 tests/sim/test_level_bullets.py  # 107.8s
 tests/sim/test_level_contract.py  # 158.3s
+tests/sim/test_level_skills.py  # 5.30s
 tests/sim/test_lighting.py  # 4.6s
 tests/sim/test_live_grenades.py  # 31.6s
 tests/sim/test_loadout.py  # 3.5s
@@ -527,6 +530,7 @@ tests/sim/test_scripted_shooter_classes.py  # 165.5s
 tests/sim/test_scripted_trigger.py  # 137.6s
 tests/sim/test_scripted_view.py  # 92.4s
 tests/sim/test_second_gun.py  # 14.7s
+tests/sim/test_second_gun_bullets.py  # 7.28s
 tests/sim/test_server_settings.py  # 300.0s
 tests/sim/test_settings_input.py  # 5.2s
 tests/sim/test_shared_steps.py  # 67.9s
@@ -604,6 +608,7 @@ tests/sim/test_turns.py  # 16.1s
 tests/sim/test_urgency_exams.py  # 26.6s
 tests/sim/test_urgency_reset_programs.py  # 9.2s
 tests/sim/test_view_cells.py  # 11.9s
+tests/sim/test_view_change.py  # 6.54s
 tests/sim/test_view_cone.py  # 201.2s
 tests/sim/test_viewpunch.py  # 201.3s
 tests/sim/test_voice_lines.py  # 4.1s

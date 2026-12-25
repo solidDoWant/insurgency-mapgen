@@ -32,9 +32,20 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
 
 def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    assert set(stages) == {"lint", "unit", "sim-unit", "sim-jit-smoke", "solve", "docs", "trace-package", "chart"}
-    assert "pytest-each-file.sh" not in stages["unit"]["run"]
-    assert "pytest-each-file.sh" not in stages["sim-unit"]["run"]
+    assert set(stages) == {
+        "lint",
+        "unit",
+        "build-unit",
+        "ci-tests",
+        "sim-unit",
+        "sim-jit-smoke",
+        "solve",
+        "docs",
+        "trace-package",
+        "chart",
+    }
+    for name in ("unit", "build-unit", "ci-tests", "sim-unit"):
+        assert "pytest-each-file.sh" not in stages[name]["run"], name
 
 
 def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> None:
@@ -70,7 +81,9 @@ def test_the_stages_every_pull_request_runs_start_at_once() -> None:
 def test_slow_bench_is_excluded_from_per_push_ci() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     assert "perf" not in stages
-    assert "test-unit-non-sim" in stages["unit"]["run"]
+    assert "test-unit-core" in stages["unit"]["run"]
+    assert "test-build-unit" in stages["build-unit"]["run"]
+    assert "test-ci-unit" in stages["ci-tests"]["run"]
     assert "test-sim-unit-fast" in stages["sim-unit"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke"]["run"]

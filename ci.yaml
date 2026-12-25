@@ -33,9 +33,45 @@ stages:
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
     run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
   unit:
-    # Fast non-simulator unit tests across 2 workers (no JAX compile, no pytest-each-file.sh).
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-non-sim || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-non-sim || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    # Fast core non-simulator, non-build, non-ci unit tests across 2 workers (no JAX compile, no pytest-each-file.sh).
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-core || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-core || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+  build-unit:
+    # Build-service unit tests across 3 workers (path-scoped so sim-only PRs skip it).
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-build-unit MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-build-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "build-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-build-unit MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-build-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "build-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    paths:
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "images/**"
+      - "packages/**"
+      - "src/mapgen/build/**"
+      - "src/mapgen/cli.py"
+      - "src/mapgen/corpus/**"
+      - "src/mapgen/spec/**"
+      - "tests/build/**"
+  ci-tests:
+    # CI meta-tests across 3 workers (path-scoped so sim-only PRs skip it).
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-ci-tests MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-ci-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "ci-tests stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-ci-tests MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-ci-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "ci-tests stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    paths:
+      - ".tekton/**"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "scripts/**"
+      - "tests/ci/**"
+      - "tests/conftest.py"
+      - "tests/paused_model_tests.txt"
   sim-unit:
     # Shared pytest process running all non-corpus, non-service, non-real_run,
     # non-slow_bench, non-jit simulator rule tests with warm JIT caching
