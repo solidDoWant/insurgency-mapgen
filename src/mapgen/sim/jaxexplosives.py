@@ -283,6 +283,15 @@ class JaxExplosives(ExplosiveSettings):
     _area_index: Any
     _static_slots: int
     _damage: Any
+    _flight: Any
+    _sight: Any
+    _fire_ticks: Any
+    _fire_spread: Any
+    _fire_start_radius: Any
+    _fire_radius: Any
+    window_throws: Any
+    _throw: Any
+    _throw_target: Any
     _radius: Any
     _penetration: Any
     _fuse: Any
