@@ -20,7 +20,7 @@ from mapgen.sim.core import (
     load_map_specs_from_cache,
     map_spec_from_simmap,
 )
-from mapgen.sim.core.calibrator import _JIT_EVAL_MAP, main
+from mapgen.sim.core.calibrator import _JIT_EVAL_MAP, _build_parser, main
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.map import (
     SimArea,
@@ -179,7 +179,7 @@ def test_synthetic_four_map_calibration_fit_and_held_out_tau(tmp_path: Path) -> 
     specs = {name: _synthetic_map_spec(name, obj_x=pos) for name, pos in obj_positions.items()}
 
     # Generate distinct synthetic targets from a non-midpoint parameter vector so loss can drop.
-    target_theta = jnp.asarray([2.4, 0.4, 0.5, 0.5, 2.0, 40.0, 0.2, 40.0], dtype=jnp.float32)
+    target_theta = jnp.asarray([2.4, 0.4, 0.5, 0.5, 2.0, 40.0, 0.2, 40.0, 0.5, 2.5], dtype=jnp.float32)
     keys = jax.random.split(jax.random.key(99), len(specs))
     engine_stats: dict[str, EngineMapStats] = {}
     for idx, name in enumerate(sorted(specs)):
@@ -220,7 +220,10 @@ def test_synthetic_four_map_calibration_fit_and_held_out_tau(tmp_path: Path) -> 
     assert report["fit_maps"] == ["map_a", "map_b"]
     assert report["held_out_maps"] == ["map_c", "map_d"]
     assert report["elapsed_seconds"] >= 0.0
+    assert len(DEFAULT_PARAM_SPECS) == 10
     assert set(report["fit"]["params"]) == {p.name for p in DEFAULT_PARAM_SPECS}
+    assert "defender_damage_scale" in report["fit"]["params"]
+    assert "defender_spread_scale" in report["fit"]["params"]
     assert np.isfinite(report["fit"]["initial_loss"])
     assert np.isfinite(report["fit"]["best_loss"])
     assert report["fit"]["best_loss"] < report["fit"]["initial_loss"]
@@ -308,3 +311,8 @@ def test_cache_loader_and_cli_roundtrip(tmp_path: Path) -> None:
     assert doc["fit_maps"] == ["m1"]
     assert doc["held_out_maps"] == ["m2"]
     assert "kendall_tau" in doc
+
+    parsed_defaults = _build_parser().parse_args(
+        ["--engine-dir", str(engine_dir), "--sim-cache", str(cache_dir), "--out", str(out_file)]
+    )
+    assert parsed_defaults.num_agents == 12

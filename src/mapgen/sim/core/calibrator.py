@@ -80,6 +80,8 @@ DEFAULT_PARAM_SPECS: Final[tuple[CalibrationParamSpec, ...]] = (
     CalibrationParamSpec("fire_angle_deg", 5.0, 45.0),
     CalibrationParamSpec("cover_health_threshold", 0.1, 0.85),
     CalibrationParamSpec("max_yaw_step_deg", 8.0, 45.0),
+    CalibrationParamSpec("defender_damage_scale", 0.1, 1.5),
+    CalibrationParamSpec("defender_spread_scale", 0.5, 6.0),
 )
 
 
@@ -467,6 +469,8 @@ def _apply_params_to_tables(tables: SimStaticTables, theta: jax.Array) -> SimSta
     recoil_scale = theta[2].astype(jnp.float32)
     cadence_scale = theta[3].astype(jnp.float32)
     supp_scale = theta[4].astype(jnp.float32)
+    def_dmg_scale = theta[8].astype(jnp.float32)
+    def_spread_scale = theta[9].astype(jnp.float32)
     tuned_wt = base_wt._replace(
         base_damage=base_wt.base_damage * dmg_scale,
         min_damage=base_wt.min_damage * dmg_scale,
@@ -477,6 +481,8 @@ def _apply_params_to_tables(tables: SimStaticTables, theta: jax.Array) -> SimSta
         recoil_yaw_per_shot=base_wt.recoil_yaw_per_shot * recoil_scale,
         fire_interval=base_wt.fire_interval * cadence_scale,
         suppression_increment=base_wt.suppression_increment * supp_scale,
+        defender_damage_scale=def_dmg_scale,
+        defender_spread_scale=def_spread_scale,
     )
     return tables._replace(weapon_tables=tuned_wt)
 
@@ -1007,7 +1013,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sigma0", type=float, default=0.3, help="Initial normalized step size")
     parser.add_argument("--batch-size", type=int, default=16, help="Parallel rollout lanes per map")
     parser.add_argument("--horizon", type=int, default=600, help="Rollout length in simulator ticks")
-    parser.add_argument("--num-agents", type=int, default=DEFAULT_AGENTS, help="Agent pool capacity per map")
+    parser.add_argument("--num-agents", type=int, default=12, help="Agent pool capacity per map (default 6v6)")
     parser.add_argument("--num-rays", type=int, default=DEFAULT_RAYS, help="SDF ray ring capacity per agent")
     parser.add_argument("--seed", type=int, default=0, help="PRNG seed for rollouts and optimization")
     return parser

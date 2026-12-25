@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
+from scipy.ndimage import distance_transform_edt
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import shortest_path
 
@@ -42,7 +43,7 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
     pad_to_cap,
 )
-from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS, HullField
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, HullField
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
@@ -106,10 +107,46 @@ class MapSpec(NamedTuple):
     valid_breakable_count: int
 
 
+def _dilate_cspace_grid(
+    walkable: npt.NDArray[np.bool_],
+    floor_grid: npt.NDArray[np.float32],
+    *,
+    cell_size: float,
+    radius: float,
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.float32]]:
+    """Dilate a C-space walkability mask outward by ``radius`` world units.
+
+    Uses cell-edge distance (``radius + 0.5 * cell_size`` from walkable cell centers) so
+    narrow corridors remain passable under a ``±radius`` footprint check even when
+    ``cell_size > radius``. Newly opened cells inherit the nearest valid floor elevation.
+    """
+    if cell_size <= 0.0:
+        raise ValueError(f"cell_size must be > 0, got {cell_size}")
+    if radius <= 0.0 or not np.any(walkable) or np.all(walkable):
+        return walkable.copy(), floor_grid.copy()
+    dist, indices = distance_transform_edt(~walkable, sampling=cell_size, return_indices=True)
+    threshold = float(radius) + 0.5 * float(cell_size)
+    dilated = np.asarray(dist <= threshold, dtype=np.bool_)
+    near_i, near_j = indices[0], indices[1]
+    nearest_floor = floor_grid[near_i, near_j]
+    expanded_floor = np.where(
+        np.isfinite(floor_grid),
+        floor_grid,
+        np.where(dilated, nearest_floor, np.float32(np.nan)),
+    ).astype(np.float32)
+    return dilated, expanded_floor
+
+
 def _extract_hull_grids(
     hull_field: HullField,
+    cell_size: float = CELL,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
-    """Derive stand/crouch walkability masks, floor height grid, and world origin from ``HullField``."""
+    """Derive stand/crouch walkability masks, floor height grid, and world origin from ``HullField``.
+
+    Dilates the C-space walkability masks and finite floor elevations outward by
+    ``HULL_HALF_WIDTH`` so downstream ``±HULL_HALF_WIDTH`` footprint checks do not
+    double-erode narrow corridors.
+    """
     floors = np.asarray(hull_field.floors, dtype=np.float32)
     free = np.asarray(hull_field.free, dtype=np.float32)
     finite_floor = np.isfinite(floors)
@@ -125,16 +162,38 @@ def _extract_hull_grids(
     min_floor = np.min(stand_floors, axis=-1).astype(np.float32)
     floor_grid = np.where(np.isfinite(min_floor), min_floor, np.float32(np.nan)).astype(np.float32)
 
+    walkable_any = np.isfinite(floor_grid)
+    any_dilated, floor_dilated = _dilate_cspace_grid(
+        walkable_any, floor_grid, cell_size=cell_size, radius=HULL_HALF_WIDTH
+    )
+    if np.array_equal(walkable_stand, walkable_any):
+        stand_dilated = any_dilated.copy()
+    else:
+        stand_dilated, _ = _dilate_cspace_grid(walkable_stand, floor_grid, cell_size=cell_size, radius=HULL_HALF_WIDTH)
+    if np.array_equal(walkable_crouch, walkable_any):
+        crouch_dilated = any_dilated.copy()
+    elif np.array_equal(walkable_crouch, walkable_stand):
+        crouch_dilated = stand_dilated.copy()
+    else:
+        crouch_dilated, _ = _dilate_cspace_grid(
+            walkable_crouch, floor_grid, cell_size=cell_size, radius=HULL_HALF_WIDTH
+        )
+
     raw_origin = np.asarray(hull_field.origin, dtype=np.float32).reshape(-1)
     origin_xy = raw_origin[:2].copy() if raw_origin.size >= 2 else np.zeros((2,), dtype=np.float32)
-    return walkable_stand, walkable_crouch, floor_grid, origin_xy
+    return stand_dilated, crouch_dilated, floor_dilated, origin_xy
 
 
 def _rasterize_areas_grid(
     areas: Sequence[SimArea],
     cell_size: float,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
-    """Rasterize nav area rectangles into a floor/walkability grid when no ``HullField`` is present."""
+    """Rasterize nav area rectangles into a floor/walkability grid when no ``HullField`` is present.
+
+    Expands each nav area outward by ``HULL_HALF_WIDTH`` on all four sides because nav
+    tiles already encode player-center C-space; this prevents double-erosion under
+    ``movement.py``'s ``±HULL_HALF_WIDTH`` footprint checks.
+    """
     if not areas:
         empty_mask = np.ones((16, 16), dtype=np.bool_)
         empty_floor = np.zeros((16, 16), dtype=np.float32)
@@ -142,7 +201,8 @@ def _rasterize_areas_grid(
 
     xs = [float(c[0]) for a in areas for c in a.corners]
     ys = [float(c[1]) for a in areas for c in a.corners]
-    pad = float(_FALLBACK_BORDER_CELLS) * float(cell_size)
+    pad_cells = max(_FALLBACK_BORDER_CELLS, math.ceil(HULL_HALF_WIDTH / cell_size) + 2)
+    pad = float(pad_cells) * float(cell_size)
     min_x = min(xs) - pad
     min_y = min(ys) - pad
     max_x = max(xs) + pad
@@ -157,8 +217,10 @@ def _rasterize_areas_grid(
         c_xs = np.asarray([float(c[0]) for c in area.corners], dtype=np.float64)
         c_ys = np.asarray([float(c[1]) for c in area.corners], dtype=np.float64)
         c_zs = np.asarray([float(c[2]) for c in area.corners], dtype=np.float64)
-        ax0, ax1 = float(np.min(c_xs)), float(np.max(c_xs))
-        ay0, ay1 = float(np.min(c_ys)), float(np.max(c_ys))
+        ax0 = float(np.min(c_xs)) - HULL_HALF_WIDTH
+        ax1 = float(np.max(c_xs)) + HULL_HALF_WIDTH
+        ay0 = float(np.min(c_ys)) - HULL_HALF_WIDTH
+        ay1 = float(np.max(c_ys)) + HULL_HALF_WIDTH
         z_min, z_max, z_mean = float(np.min(c_zs)), float(np.max(c_zs)), float(np.mean(c_zs))
 
         ix0 = max(0, min(nx - 1, math.floor((ax0 - min_x) / cell_size)))
@@ -781,7 +843,7 @@ def map_spec_from_world(
     )
 
     if resolved_hull is not None:
-        walk_stand, walk_crouch, floor_grid, raw_origin = _extract_hull_grids(resolved_hull)
+        walk_stand, walk_crouch, floor_grid, raw_origin = _extract_hull_grids(resolved_hull, cell_size=cell_size)
     else:
         walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(sim_map.areas, cell_size)
 

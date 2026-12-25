@@ -20,6 +20,7 @@ from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_PRONE,
     TEAM_NONE,
+    TEAM_SECURITY,
     AgentState,
     PerceptionState,
     SimConfig,
@@ -91,6 +92,8 @@ class BallisticsTables(NamedTuple):
     friendly_fire_scale: jax.Array  # float32[]  damage multiplier for teammates
     slot_weapon_id: jax.Array | None = None  # int32[S]  optional slot -> weapon_id map
     agent_armour_loss: jax.Array | None = None  # float32[B, A]  optional per-agent armour loss
+    defender_damage_scale: jax.Array | None = None  # float32[]  damage multiplier for non-attackers (default 1.0)
+    defender_spread_scale: jax.Array | None = None  # float32[]  spread multiplier for non-attackers (default 1.0)
 
 
 class CombatAction(NamedTuple):
@@ -368,6 +371,7 @@ def _compute_damage_matrix(
     group_idx: jax.Array,
     hit_mask: jax.Array,
     same_team: jax.Array,
+    attacking_team: int = TEAM_SECURITY,
 ) -> jax.Array:
     """Compute rounded ``(B, A, A)`` bullet damage matrix with falloff, armour, and friendly fire."""
     raw_dist_dmg = _distance_falloff(
@@ -387,8 +391,25 @@ def _compute_damage_matrix(
         jnp.float32(1.0),
     )
     raw_dmg = raw_dist_dmg * hg_mult * armour_factor
+    if wt.defender_damage_scale is not None:
+        is_defender = (agents.team != jnp.int8(attacking_team))[:, :, None]
+        raw_dmg = jnp.where(is_defender, raw_dmg * wt.defender_damage_scale.astype(jnp.float32), raw_dmg)
     scaled_dmg = jnp.where(same_team, raw_dmg * wt.friendly_fire_scale, raw_dmg)
     return jnp.where(hit_mask, _engine_health_taken(scaled_dmg), jnp.float32(0.0))
+
+
+def _effective_spread_rad(
+    weapon: WeaponSubState,
+    wt: BallisticsTables,
+    team: jax.Array,
+    attacking_team: int,
+) -> jax.Array:
+    """Compute per-agent shot spread angle (radians), scaling non-attackers when configured."""
+    eff_spread = jnp.maximum(weapon.spread, jnp.float32(0.0))
+    if wt.defender_spread_scale is not None:
+        is_defender = team != jnp.int8(attacking_team)
+        eff_spread = jnp.where(is_defender, eff_spread * wt.defender_spread_scale.astype(jnp.float32), eff_spread)
+    return jnp.arctan(eff_spread)
 
 
 def _resolve_pairwise_hits(
@@ -401,6 +422,7 @@ def _resolve_pairwise_hits(
     wt: BallisticsTables,
     wid: jax.Array,
     fired: jax.Array,
+    attacking_team: int = TEAM_SECURITY,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Resolve hits, damage, kills, deaths, suppression, and shot recoil kicks."""
     batch_size, num_agents = agents.alive.shape
@@ -425,7 +447,7 @@ def _resolve_pairwise_hits(
     eff_pitch = agents.pitch + weapon.recoil_pitch
     fwd = _view_forward(eff_yaw, eff_pitch)
     jitter_angles = jax.random.normal(k_shot, (batch_size, num_agents, 2), dtype=jnp.float32)
-    spread_rad = jnp.arctan(jnp.maximum(weapon.spread, jnp.float32(0.0)))
+    spread_rad = _effective_spread_rad(weapon, wt, agents.team, attacking_team)
     shot_dir = _view_forward(
         eff_yaw + jnp.rad2deg(jitter_angles[..., 0] * spread_rad),
         eff_pitch + jnp.rad2deg(jitter_angles[..., 1] * spread_rad),
@@ -460,6 +482,7 @@ def _resolve_pairwise_hits(
         group_idx=group_idx,
         hit_mask=hit_mask,
         same_team=same_team,
+        attacking_team=attacking_team,
     )
     damage_dealt = jnp.sum(dmg_matrix, axis=2)
     damage_taken = jnp.sum(dmg_matrix, axis=1)
@@ -500,6 +523,8 @@ def step_ballistics(  # noqa: PLR0917
     action: CombatAction,
     tables: SimStaticTables,
     config: SimConfig,
+    *,
+    attacking_team: int = TEAM_SECURITY,
 ) -> CombatStepOut:
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
 
@@ -511,7 +536,17 @@ def step_ballistics(  # noqa: PLR0917
 
     weapon_mid, wid, fired, _ = _update_weapon_lifecycle(agents, action, wt, dt, config)
     new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, deaths, supp_added, kick_pack = (
-        _resolve_pairwise_hits(key, agents, weapon_mid, perception, action=action, wt=wt, wid=wid, fired=fired)
+        _resolve_pairwise_hits(
+            key,
+            agents,
+            weapon_mid,
+            perception,
+            action=action,
+            wt=wt,
+            wid=wid,
+            fired=fired,
+            attacking_team=attacking_team,
+        )
     )
 
     new_weapon = weapon_mid._replace(
