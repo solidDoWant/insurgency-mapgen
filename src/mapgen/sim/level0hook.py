@@ -115,7 +115,8 @@ from mapgen.sim.jaxstock import SUPPRESS_WIDE
 from mapgen.sim.joined import whole
 from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
-from mapgen.sim.launcher_flight import KIT_LAUNCHERS
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS, acts_as
+from mapgen.sim.launchers import load_table
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
@@ -859,7 +860,9 @@ def _launcher_vector(row: str, guns: str, bursts: bool) -> jax.Array:
     from mapgen.sim import level0guns, level0loadout, level0weapons  # noqa: PLC0415
 
     played = level0loadout.played_columns(guns, drawn=True, bursts=bursts)
-    return jnp.asarray(level0weapons.launcher_vector(level0guns.blast_damage(row), played))
+    # A smoke round takes no health.
+    damage = 0.0 if acts_as(load_table()[row]) == "smoke" else level0guns.blast_damage(row)
+    return jnp.asarray(level0weapons.launcher_vector(damage, played))
 
 
 @cache

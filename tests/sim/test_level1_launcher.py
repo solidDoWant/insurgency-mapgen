@@ -205,7 +205,8 @@ def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
         holster=jnp.array([0.5] * count),
     )
     alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
-    assert len(set(alone)) == len(KIT_LAUNCHERS)
+    # The three M79 have the same times.
+    assert len(set(alone)) == len(KIT_LAUNCHERS) - 2
     np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
 
 

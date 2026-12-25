@@ -17,7 +17,6 @@ import numpy as np
 
 from mapgen.sim import deafness, drowning, firesight, floorsight, level1sight
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import FIRE
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, FIELD_OF_VIEW
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.launcher_flight import area_under
@@ -39,7 +38,7 @@ class Rules(NamedTuple):
     flash: float | None  # the seconds the health bit flashes after a hit; None: no flash is read
     mark_seconds: float
     quarter: float  # degrees: half the width of the quarter of the view that a hit mark names
-    ranges: tuple[float, ...]  # units at which each fire kind is heard
+    ranges: tuple[float, ...]  # units at which the fire of each row of the explosives' value tables is heard
     share_ticks: float  # after how many ticks a teammate passes a fire on
     slots: int
 
@@ -256,7 +255,7 @@ def fires(
     gap = row.centre[:, None] - position[:, :, None]  # R x P x F x 3
     distance = jnp.linalg.norm(gap, axis=-1)
     hearing = deafness.hearing(jnp, core, tick)[:, players, None]
-    reach = jnp.asarray(rules.ranges, jnp.float32)[row.kind - FIRE][:, None, :] * hearing
+    reach = jnp.asarray(rules.ranges, jnp.float32)[row.row][:, None, :] * hearing
     seen, heard = live & told, live & (distance <= reach) & (reach > 0.0)
     order_seen = jnp.argsort(jnp.where(seen, distance, jnp.inf), axis=-1, stable=True)[..., : rules.slots]
     order_heard = jnp.argsort(jnp.where(heard, distance, jnp.inf), axis=-1, stable=True)[..., : rules.slots]

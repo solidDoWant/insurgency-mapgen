@@ -61,6 +61,7 @@ from mapgen.sim import (
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.explosive_use import (
+    ALL_KINDS,
     BUNDLE,
     C4,
     CHARGES,
@@ -148,8 +149,10 @@ from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.joined import host_table, shape_of
 from mapgen.sim.launcher_flight import (
     KIT_LAUNCHERS,
+    acts_as,
     area_grid,
     area_under,
+    deafens,
     flight_times,
     kit_rounds,
 )
@@ -395,6 +398,9 @@ class JaxExplosives(ExplosiveSettings):
         self._items = tuple(values(name) for name in (*thrown_names(), *(table[n]["weapon"] for n in KIT_LAUNCHERS)))
         self._item_kinds = (*(str(kind_of(name)) for name in thrown_names()), *("launcher" for _ in KIT_LAUNCHERS))
         self._first_round = len(thrown_names())
+        # The kind whose effect each of them has where it goes off: a round of a launcher can burn or smoke.
+        rounds = tuple(acts_as(table[name]) for name in KIT_LAUNCHERS)
+        self._item_acts = (*self._item_kinds[: self._first_round], *rounds)
         # A `fire_values` that the caller gives holds for the fires of the items too.
         given = kwargs.get("fire_values")
         self._fire_given = None
@@ -1403,6 +1409,14 @@ class JaxExplosives(ExplosiveSettings):
         self._flash_delay = jnp.asarray(delays, jnp.float32)
         fuses = [*self.fuse, 0.0, *(v.fuse for v in items)]
         self._fuse = jnp.asarray([ticks(s) for s in fuses], jnp.int32)
+        # The kind whose effect each row has, whether that kind is on, and whether its blast deafens. The theater turns
+        # the deafening of the two fire grenades off.
+        on = dict(zip(self.kinds, self.features.enabled(), strict=True))
+        acts = [ALL_KINDS.index(k) for k in (*self.kinds, "launcher", *self._item_acts)]
+        self._acts = jnp.asarray(acts, jnp.int32)
+        self._acts_on = jnp.asarray([on.get(ALL_KINDS[a], False) for a in acts], jnp.bool_)
+        deaf = [ALL_KINDS[a] not in FIRE_KINDS for a in acts[: len(acts) - len(KIT_LAUNCHERS)]]
+        self._deafens = jnp.asarray([*deaf, *(deafens(load_table()[n]) for n in KIT_LAUNCHERS)], jnp.bool_)
         # A dropped grenade runs its fuse; one with no fuse breaks when it reaches the ground.
         self._drop_fuse = jnp.asarray([ticks(s if s > 0.0 else DROP_SECONDS) for s in fuses], jnp.int32)
         self._damage = jnp.asarray([*self.damage, 0.0, *(v.damage for v in items)], f)
@@ -1439,9 +1453,9 @@ class JaxExplosives(ExplosiveSettings):
             cache = np.unpackbits(self.tables.blast[self.tables.radii.index(wider)], axis=1, count=n).astype(bool)
             matrices, rows = [*self.blast_matrices(n), cache], list(range(len(self.kinds) + 1))
             # An item with the radius of its kind shares the kind's matrix. A fire uses the wider of its two.
-            for v, k in zip(items, of_kind, strict=True):
+            for v, k, act in zip(items, of_kind, self._item_acts, strict=True):
                 kind = self.kinds.index(k) if k in self.kinds else FRAG
-                radius = max(v.radius, v.area[3]) if k in FIRE_KINDS else v.radius
+                radius = max(v.radius, v.area[3]) if act in FIRE_KINDS else v.radius
                 own = matrices[kind]
                 unused = k == "launcher" and not self.features.launcher
                 if radius <= 0.0 or radius == self.radius[kind] or k not in self.kinds or unused:
@@ -1496,7 +1510,10 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["smoke_until"] = np.full((rounds, places), -1, dtype=np.int32)
             batch.state["dust"] = np.zeros((rounds, places), dtype=np.int32)
             by_kind = dict(zip(self.kinds, self.dust, strict=True))
-            rounds_dust = [dust_of("launcher", load_table()[n]["entity"]) for n in KIT_LAUNCHERS]
+            rounds_dust = [
+                dust_of(act, load_table()[n]["entity"])
+                for n, act in zip(KIT_LAUNCHERS, self._item_acts[self._first_round :], strict=True)
+            ]
             of_items = [by_kind.get(k, 0) for k in of_kind[: self._first_round]]
             dust_rows = (*self.dust, 0, *of_items, *rounds_dust)
             self._dust = jnp.asarray(dust_rows, jnp.int32)
@@ -1506,9 +1523,9 @@ class JaxExplosives(ExplosiveSettings):
         if self.features.fire:
             # Each value as a table by row (`_profile`); only the fire kinds and their items hold a fire.
             by_row = {FIRE: self.fire_values["fire"], INCENDIARY: self.fire_values["incendiary"]}
-            for n, (v, k) in enumerate(zip(items, of_kind, strict=True)):
+            for n, (v, k) in enumerate(zip(items, self._item_acts, strict=True)):
                 if k in FIRE_KINDS and min(v.area) > 0.0:
-                    if self._fire_given is not None:
+                    if self._fire_given is not None and n < self._first_round:
                         by_row[len(self.kinds) + 1 + n] = self._fire_given[k]
                         continue
                     lifetime, every, start, radius, spread, damage = v.area
@@ -2215,6 +2232,7 @@ class JaxExplosives(ExplosiveSettings):
             by = own["loose_by"]
             owners = throwers.at[self._static_slots :].set(jnp.where(by >= 0, by, throwers[self._static_slots :]))
         profiles = kinds if land_item is None else self._profile(kinds, land_item)
+        acts = self._acts[profiles]  # the kind of the effect: a launcher round can burn or smoke
         spots = self._centers[targets]
         if self.policy_throws:
             assert land_point is not None
@@ -2228,7 +2246,7 @@ class JaxExplosives(ExplosiveSettings):
             spots = jnp.where(local[:, None], here, spots)
             sources = jnp.where(local, jnp.where(on_floor, own["drop_area"], area[throwers]), sources)
         going = live & (state == PENDING) & (blast_tick == tick)
-        bursts = going & (blasting(jnp, kinds, self._radius) | (kinds == FLASH))
+        bursts = going & (blasting(jnp, acts, self._radius) | (kinds == FLASH))
         if charges:
             bursts = bursts.at[self.charge_slot].set(going[self.charge_slot])
         caches = slice(alive.shape[0], alive.shape[0] + (self._is_cache.shape[0] if self.has_cache else 0))
@@ -2247,7 +2265,7 @@ class JaxExplosives(ExplosiveSettings):
                 self._fire_radius_now(flames_row.reshape(-1), (tick - fire["fire_start"]).reshape(-1)),
             )
             scorched = (scorched & (fire_due.reshape(-1) > 0)[:, None]).any(axis=0)
-            fiery = (kinds == FIRE) | (kinds == INCENDIARY)
+            fiery = (acts == FIRE) | (acts == INCENDIARY)
             bangs = bursts & (kinds != FLASH) & ~(fiery & (water.depth(jnp, self._water, spots) > 0.0))
             if launcher:
                 bangs = bangs & ((kinds != LAUNCHER) | launch_armed)
@@ -2296,7 +2314,7 @@ class JaxExplosives(ExplosiveSettings):
                 )
                 by_slot = burnt_off.reshape(slots, FIRE_RING, -1).sum(axis=1)
         if batch._breaking is not None:
-            burning = (kinds == FLASH) | (kinds == FIRE) | (kinds == INCENDIARY)
+            burning = (kinds == FLASH) | (acts == FIRE) | (acts == INCENDIARY)
             breaks = bursts & ~burning
             if launcher:
                 breaks = breaks & ((kinds != LAUNCHER) | launch_armed)
@@ -2309,7 +2327,7 @@ class JaxExplosives(ExplosiveSettings):
             taken = self._breaks(batch, core, throws, breaks, spots, kinds, flying, tick, profiles)
             core = {**core, "breaking_taken": taken}
         if cache_lost is not None:
-            hurting = bursts & (kinds != FLASH) & (kinds != FIRE) & (kinds != INCENDIARY) & self._attacks[owners]
+            hurting = bursts & (kinds != FLASH) & (acts != FIRE) & (acts != INCENDIARY) & self._attacks[owners]
             if launcher:
                 hurting = hurting & ((kinds != LAUNCHER) | launch_armed)
             blown_off = self._cache_loss(
@@ -2407,6 +2425,7 @@ class JaxExplosives(ExplosiveSettings):
                 if launcher and "kit_launcher" in core:
                     item = jnp.where(thrown, item, self._first_round + core["kit_launcher"][agent])
                 impact, of = self._contact_of(item), self._profile(kind, item)
+                usable = usable & self._acts_on[of]
             if players:
                 column = self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)]
                 entry = (lying[agent], area[agent], self._land_target[target], column)
@@ -2549,8 +2568,9 @@ class JaxExplosives(ExplosiveSettings):
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
             centre = spots[i]
             # A grenade that burns does nothing in water.
-            drowned = ((kind == FIRE) | (kind == INCENDIARY)) & (water.depth(jnp, self._water, centre) > 0.0)
-            blasts = off & (goes_off | (blasting(jnp, kind, self._radius) & ~drowned))
+            act = self._acts[of]
+            drowned = ((act == FIRE) | (act == INCENDIARY)) & (water.depth(jnp, self._water, centre) > 0.0)
+            blasts = off & (goes_off | (blasting(jnp, act, self._radius) & ~drowned))
             if charges:
                 lands_now = ~goes_off & off & (kind == C4)
                 assert land_release is not None
@@ -2591,7 +2611,7 @@ class JaxExplosives(ExplosiveSettings):
                 far = jnp.linalg.norm(loose_at - centre - self._rise[kind], axis=-1)
                 far = far / jnp.maximum(self._radius[of], 1.0)
                 # Burn damage sets nothing off (`ReactOther`).
-                rocks = blasts & (kind != FIRE) & (kind != INCENDIARY) & rests & self._sets_off(agent)
+                rocks = blasts & (act != FIRE) & (act != INCENDIARY) & rests & self._sets_off(agent)
                 rocks = rocks & (blast_tick[self._static_slots :] > tick)
                 hurt = self._damage[of] * jnp.maximum(1.0 - far, 0.0) * loose_shares[i] * rocks
                 loose, blast_tick = self._set_off(loose, blast_tick, hurt, agent, loose_waits)
@@ -2612,10 +2632,9 @@ class JaxExplosives(ExplosiveSettings):
             health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
             blast_from = jnp.where(struck[:, None], centre, blast_from)
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
-            burns = (kind == FIRE) | (kind == INCENDIARY)
+            burns = (act == FIRE) | (act == INCENDIARY)
             punch = viewpunch.strongest(punch, viewpunch.blast_pitch(jnp.where(struck & ~burns, strength, 0.0)))
-            # The theater turns the deafening of the two fire grenades off.
-            deaf = deafness.after_blast(jnp, deaf, struck & ~burns, tick)
+            deaf = deafness.after_blast(jnp, deaf, struck & self._deafens[of], tick)
             blast_rise = blast_rise + jnp.where(struck & ~burns, SUPPRESSION_RISE, 0.0)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
@@ -2632,7 +2651,7 @@ class JaxExplosives(ExplosiveSettings):
                     i,
                     off & burns & ~drowned,
                     centre,
-                    kind,
+                    act,
                     of,
                     sources[i],
                     fire_due[i],
@@ -2674,7 +2693,7 @@ class JaxExplosives(ExplosiveSettings):
                     jnp.where(flashes, after[2], blind[2]),
                 )
             if smoke_center is not None and smoke_until is not None:
-                smokes = off & (kind == SMOKE)
+                smokes = off & (act == SMOKE)
                 # A free place, or that of the oldest cloud.
                 at = jnp.argmin(smoke_until[: self._dust_first])
                 smoke_center = smoke_center.at[at].set(jnp.where(smokes, centre, smoke_center[at]))

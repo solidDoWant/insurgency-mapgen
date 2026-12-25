@@ -425,6 +425,8 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
                 held_of = kit_table._held(name, item_kind, 1, items)
                 listed += [(not contact, name, i, row, ALL_KINDS.index(item_kind)) for contact, row in held_of]
             if name in KIT_LAUNCHERS:
+                if buyable[i] and pool.slots["weapons"][name]["max_position"] != 0:
+                    raise kit_draw.KitDrawError(f"no rule for {name!r} beside another launcher in a kit")
                 launcher[i] = KIT_LAUNCHERS.index(name)
                 rank[i] = 1 + sorted(shop.names).index(name)
     # The frags that go off at their first contact go first in the list, so they are thrown last (`kit_table.table`).

@@ -65,11 +65,24 @@ def not_built(row: Mapping[str, Any]) -> str | None:
     """What the launcher `row` does that levels 1 and 2 have no rule for yet; None for one that they play."""
     if row["carry"]["kind"] != "separate":
         return "a launcher under a gun"
-    if _number(row["blast"], "areadamageamount") > 0.0:
-        return "a round that burns"
-    if _number(row["blast"], "detonatedamage") <= 0.0 or _number(row["blast"], "detonatedamageradius") <= 0.0:
-        return "a round without a blast"
     return None
+
+
+def acts_as(row: Mapping[str, Any]) -> str:
+    """The kind of explosive whose effect the round of the launcher `row` has where it goes off: "fire" for one that
+    leaves a burning area, "smoke" for one that makes a cloud, "launcher" for one that only blows up."""
+    if _number(row["blast"], "areadamageamount") > 0.0:
+        return "fire"
+    if row["entity_class"] == "grenade_smoke":
+        return "smoke"
+    if _number(row["blast"], "detonatedamage") <= 0.0 or _number(row["blast"], "detonatedamageradius") <= 0.0:
+        raise LauncherTableError(f"{row['weapon']}: not modelled: a round that neither blows up nor burns nor smokes")
+    return "launcher"
+
+
+def deafens(row: Mapping[str, Any]) -> bool:
+    """Whether the blast of the round deafens: the theater turns it off for some rounds that burn."""
+    return _number(row["blast"], "deafen", 1.0) != 0.0
 
 
 def kit_launchers(rows: Mapping[str, Any] | None = None) -> tuple[str, ...]:
@@ -81,9 +94,10 @@ def kit_launchers(rows: Mapping[str, Any] | None = None) -> tuple[str, ...]:
         row = table[name]
         lacks = [k for k in ("switch_time", "switch_out_time", "reload_time") if k not in row["timing"]]
         lacks += [k for k in ("impact_seen", "rocketstartspeed", "gravity") if k not in row["projectile"]]
-        lacks += [k for k in ("shot_db",) if k not in row["sound"]]
+        lacks += [k for k in ("shot_db", "impact_db") if k not in row["sound"]]
         if lacks:
             raise LauncherTableError(f"{name}: no {', '.join(lacks)}; add it to launcher_measurements.json")
+        acts_as(row)
         if _number(row["rounds"], "clip_rounds", 1.0) != 1.0:
             raise LauncherTableError(f"{name}: not modelled: more than one round in a clip")
         if _number(row["projectile"], "fusetime") > 0.0:
@@ -400,9 +414,11 @@ __all__ = [
     "STANCES",
     "SUBSTEPS",
     "RoundValues",
+    "acts_as",
     "area_grid",
     "area_under",
     "check_wobble",
+    "deafens",
     "flight_times",
     "fly",
     "kit_launchers",
