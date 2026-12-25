@@ -198,12 +198,16 @@ def test_the_key_of_a_step_stays_one_object_until_a_shape_a_type_or_the_inputs_c
         ({"a": jnp.zeros((3, 2), jnp.float32), "b": np.zeros(2, np.int32)}, 1.0),
         ({"a": jnp.zeros((2, 3), jnp.int32), "b": np.zeros(2, np.int32)}, 1.0),
         ({"a": zeros, "b": np.zeros(3, np.int32)}, 1.0),
-        ({"a": zeros, "b": np.zeros(2, np.int64)}, 1.0),
         ({"a": zeros, "c": np.zeros(2, np.int32)}, 1.0),
         ({"a": zeros, "b": np.zeros(2, np.int32)}, jnp.asarray(1.0)),
     ]
     for args in others:
         assert keys(inputs, args) != first
+    # On the device the type of an array is the program's own.
+    whole, real = (keys(inputs, ({"a": zeros, "b": jnp.zeros(2, dtype)}, 1.0)) for dtype in (jnp.int32, jnp.float32))
+    assert whole != real
+    # A compiled function reads an array of 64 bits on the host as one of 32, so both play one program.
+    assert keys(inputs, ({"a": zeros, "b": np.zeros(2, np.int64)}, 1.0)) == first
     # Another batch with equal inputs gets an equal key, so it finds the step the first one kept.
     again = _StepKey("step", "sense")(
         ("inputs",), ({"a": np.zeros((2, 3), np.float32), "b": np.zeros(2, np.int32)}, 1.0)

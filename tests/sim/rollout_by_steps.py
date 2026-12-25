@@ -132,7 +132,7 @@ def _play(  # noqa: PLR0917
     won = float(np.mean(done >= objectives)) if env._objectives else 0.0
     if not count:
         # A saved round that was over before the learner's first decision: it has outcomes and no rows.
-        outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won}
+        outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won, "decisions": 0.0}
         empty: list[Any] = [np.zeros(0)] * 13
         return _Rollout(*empty, outcomes)
     stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(len(recorder.calls[0]))]
@@ -152,7 +152,12 @@ def _play(  # noqa: PLR0917
         blend,
         np.asarray(seconds[:count], np.float64),
         final,
-        {"return": float(blend.sum(axis=0).mean()), "objectives": float(done.mean()), "win_rate": won},
+        {
+            "return": float(blend.sum(axis=0).mean()),
+            "objectives": float(done.mean()),
+            "win_rate": won,
+            "decisions": float(count),
+        },
         None,
     )
 

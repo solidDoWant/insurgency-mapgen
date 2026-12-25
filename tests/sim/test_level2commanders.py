@@ -181,6 +181,18 @@ def test_plays_in_one_loop_are_the_plays_alone() -> None:
 ROUNDED = {"advantage": 1e-5, "target": 1e-5, "logp": 1e-4, "value": 1e-5}
 
 
+def _decided(rows: dict[str, Any], outcomes: dict[str, float]) -> dict[str, np.ndarray[Any, Any]]:
+    """The rows of a rollout's decisions. A rollout in one call hands over every second, so that an update has one
+    shape; the seconds without a decision must hold nobody alive, which is what leaves them out of the update."""
+    found: dict[str, np.ndarray[Any, Any]] = {name: np.asarray(value) for name, value in jax.device_get(rows).items()}
+    seconds = found["context"].reshape(-1, ROUNDS, found["context"].shape[-1]).any(axis=(1, 2))
+    assert seconds.sum() == outcomes["decisions"]
+    kept = np.repeat(seconds, ROUNDS)
+    for name in ("alive", "advantage", "target"):
+        assert not found[name][~kept].any(), name
+    return {name: value[kept] for name, value in found.items()}
+
+
 @pytest.mark.parametrize("over", ["scripted", "learned"])
 @pytest.mark.parametrize("mid_round", [False, True], ids=["from the start", "from the middle"])
 def test_a_rollout_in_one_call_gives_the_rows_of_the_rollout_through_the_host(
@@ -201,7 +213,7 @@ def test_a_rollout_in_one_call_gives_the_rows_of_the_rollout_through_the_host(
         assert new is not None
         assert old is not None
         assert sorted(new) == sorted(old)
-        for name, value in jax.device_get(new).items():
+        for name, value in _decided(new, outcomes).items():
             was = old[name]
             assert value.shape == was.shape, name
             if value.tobytes() != was.astype(value.dtype).tobytes():
@@ -261,14 +273,13 @@ def test_a_round_that_is_over_first_cuts_no_row_of_the_other(tmp_path: Path, mon
 
     prepare = level2stage.prepare_whole
     monkeypatch.setattr(level2stage, "prepare_whole", lambda env, *a, **k: prepare(ended(env), *a, **k))
-    new, _ = play_alone(stage._rollout(state, 0, 0, 0.4))
+    new, outcomes = play_alone(stage._rollout(state, 0, 0, 0.4))
     old, _ = rollout_by_steps(stage, state, 0, 0, 0.4, first=ended)
     assert new is not None
     assert old is not None
+    new = _decided(new, outcomes)
     print("ROWS new", len(new["logp"]), "old", len(old["logp"]))
     assert len(new["logp"]) == len(old["logp"])
     assert len(old["logp"]) % 2 == 0
     for name in ("alive", "actions"):
-        np.testing.assert_array_equal(
-            np.asarray(new[name]), old[name].astype(np.asarray(new[name]).dtype), err_msg=name
-        )
+        np.testing.assert_array_equal(new[name], old[name].astype(new[name].dtype), err_msg=name)
