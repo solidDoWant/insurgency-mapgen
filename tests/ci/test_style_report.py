@@ -90,3 +90,20 @@ def test_full_flag_prints_whole_page_totals(repo: Path) -> None:
     done = report(repo, "--full")
     assert done.returncode == 0
     assert "Whole page:" in done.stdout
+
+
+def test_splitting_page_without_new_violations_passes(repo: Path) -> None:
+    (repo / "docs" / "big.md").write_text(BAD * 10 + CLEAN)
+    (repo / "docs" / "part2.md").write_text(BAD * 10)
+    commit(repo, "split")
+    done = report(repo)
+    assert done.returncode == 0, done.stdout
+
+
+def test_splitting_page_that_adds_net_violations_fails(repo: Path) -> None:
+    (repo / "docs" / "big.md").write_text(BAD * 10 + CLEAN)
+    (repo / "docs" / "part2.md").write_text(BAD * 11)
+    commit(repo, "split with extra violation")
+    done = report(repo)
+    assert done.returncode == 1, done.stdout
+    assert "+2 violation(s)" in done.stdout
