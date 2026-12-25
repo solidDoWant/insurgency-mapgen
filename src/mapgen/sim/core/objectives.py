@@ -1,0 +1,440 @@
+"""Pure-JAX checkpoint objective rules, respawns, counterattack, and resupply.
+
+Implements capture zone progress (scaled by attacker count, stalled when contested,
+optionally decaying when empty), cache destruction, stage advancement with dead-player
+respawns and living-attacker half-missing-health healing, counterattack countdown,
+attacker-elimination defender wins (dead defenders never end the round), time-limit
+timeouts, and resupply refresh in each team's resupply zone.
+
+``ObjectiveState.counter_ticks`` acts as the counterattack timer when
+``counterattack`` is True, and as the per-objective round clock countdown when
+``counterattack`` is False (a value of 0 disables timeout for lanes initialized
+without a clock).
+
+This module performs no JAX array allocation at import time.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.state import (
+    OUTCOME_ATTACK_WIN,
+    OUTCOME_DEFEND_WIN,
+    OUTCOME_ONGOING,
+    OUTCOME_TIMEOUT,
+    TEAM_NONE,
+    TEAM_SECURITY,
+    AgentState,
+    ObjectiveState,
+    SimConfig,
+    SimStaticTables,
+)
+
+# Reload code for resetting active reload state on respawn.
+_RELOAD_NONE: Final = 0
+# Default checkpoint zone radius (world units) when zones omit explicit radii.
+DEFAULT_ZONE_RADIUS: Final = 160.0
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectiveRules:
+    """Static compile-time checkpoint rule parameters."""
+
+    num_stages: int = 1
+    stage_is_cache: tuple[bool, ...] = ()
+    attacking_team: int = TEAM_SECURITY
+    capture_time: float = 30.0
+    speedup_rate: float = 0.25
+    speedup_max: int = 5
+    defender_clear_speedup: float = 2.0
+    empty_decay_rate: float = 0.25
+    counterattack_disable: bool = True
+    counterattack_duration_ticks: int = 650
+    round_time_ticks: int = 9000
+    initial_cache_health: float = 100.0
+    default_zone_radius: float = DEFAULT_ZONE_RADIUS
+    capture_respawns: bool = True
+    resupply_clip: int = 30
+    resupply_reserve: int = 120
+    resupply_heal: bool = True
+
+    def __post_init__(self) -> None:
+        if self.num_stages < 1:
+            raise ValueError(f"ObjectiveRules.num_stages must be >= 1, got {self.num_stages}")
+        if self.capture_time <= 0.0:
+            raise ValueError(f"ObjectiveRules.capture_time must be > 0, got {self.capture_time}")
+
+
+class ObjectiveStepOut(NamedTuple):
+    """Outputs produced by ``step_objectives`` for one tick."""
+
+    agents: AgentState
+    objectives: ObjectiveState
+    stage_captured: jax.Array  # bool[B]
+    round_over: jax.Array  # bool[B]
+
+
+def _extract_active_zone(
+    tables: SimStaticTables,
+    stage_idx: jax.Array,
+    batch_size: int,
+    rules: ObjectiveRules,
+) -> tuple[jax.Array, jax.Array, jax.Array, int]:
+    """Extract active objective ``(center[B, 3], radius[B], is_cache[B], num_stages)``."""
+    zones = tables.objective_zones
+    if zones is None:
+        center = jnp.zeros((batch_size, 3), dtype=jnp.float32)
+        radius = jnp.full((batch_size,), rules.default_zone_radius, dtype=jnp.float32)
+        num_stages = rules.num_stages
+        cache_flags = _cache_flags_array(num_stages, rules)
+        return center, radius, cache_flags[jnp.clip(stage_idx, 0, num_stages - 1)], num_stages
+
+    # Accept unbatched [S, C] or batched [B, S, C] where C >= 3 (optional radius, is_cache).
+    is_batched = zones.ndim == 3
+    num_stages = int(zones.shape[1] if is_batched else zones.shape[0])
+    safe_idx = jnp.clip(stage_idx, 0, num_stages - 1)
+    if is_batched:
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+        row = zones[b_idx, safe_idx]  # [B, C]
+    else:
+        row = zones[safe_idx]  # [B, C]
+
+    cols = int(row.shape[-1])
+    center = row[:, :3].astype(jnp.float32)
+    radius = (
+        row[:, 3].astype(jnp.float32)
+        if cols >= 4
+        else jnp.full((batch_size,), rules.default_zone_radius, dtype=jnp.float32)
+    )
+    is_cache = row[:, 4] > jnp.float32(0.5) if cols >= 5 else _cache_flags_array(num_stages, rules)[safe_idx]
+    return center, radius, is_cache, num_stages
+
+
+def _cache_flags_array(num_stages: int, rules: ObjectiveRules) -> jax.Array:
+    """Build ``bool[num_stages]`` cache flags from ``rules.stage_is_cache``."""
+    if not rules.stage_is_cache:
+        return jnp.zeros((num_stages,), dtype=jnp.bool_)
+    padded = list(rules.stage_is_cache[:num_stages]) + [False] * max(0, num_stages - len(rules.stage_is_cache))
+    return jnp.asarray(padded, dtype=jnp.bool_)
+
+
+def _extract_spawn_centers(
+    tables: SimStaticTables,
+    stage_idx: jax.Array,
+    batch_size: int,
+    num_stages: int,
+) -> tuple[jax.Array, jax.Array] | None:
+    """Return ``(attacker_spawn[B, 3], defender_spawn[B, 3])`` if available."""
+    spawns = tables.spawn_zones
+    if spawns is None:
+        return None
+    limit = int(spawns.shape[-3]) - 1 if spawns.ndim >= 3 else num_stages - 1
+    safe_idx = jnp.clip(stage_idx, 0, limit)
+    if spawns.ndim == 4:
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+        pair = spawns[b_idx, safe_idx]  # [B, 2, 3]
+        return pair[:, 0, :3].astype(jnp.float32), pair[:, 1, :3].astype(jnp.float32)
+    if spawns.ndim == 3:
+        pair = spawns[safe_idx]  # [B, 2, 3]
+        return pair[:, 0, :3].astype(jnp.float32), pair[:, 1, :3].astype(jnp.float32)
+    return None
+
+
+def _apply_resupply(
+    agents: AgentState,
+    tables: SimStaticTables,
+    rules: ObjectiveRules,
+) -> AgentState:
+    """Refresh ammo (and optionally health) for living agents inside own resupply zone."""
+    zones = tables.resupply_zones
+    if zones is None:
+        return agents
+
+    batch_size = agents.alive.shape[0]
+    if zones.ndim == 3:
+        att_zone = zones[:, 0, :]  # [B, 4]
+        def_zone = zones[:, 1, :]  # [B, 4]
+    else:
+        att_zone = jnp.broadcast_to(zones[0, :][None, :], (batch_size, zones.shape[-1]))
+        def_zone = jnp.broadcast_to(zones[1, :][None, :], (batch_size, zones.shape[-1]))
+
+    default_r = jnp.full((batch_size,), rules.default_zone_radius, dtype=jnp.float32)
+    att_r = att_zone[:, 3] if zones.shape[-1] >= 4 else default_r
+    def_r = def_zone[:, 3] if zones.shape[-1] >= 4 else default_r
+
+    is_att = agents.team == rules.attacking_team
+    own_center = jnp.where(is_att[..., None], att_zone[:, None, :3], def_zone[:, None, :3])
+    own_radius = jnp.where(is_att, att_r[:, None], def_r[:, None])
+
+    dist = jnp.linalg.norm(agents.pos - own_center, axis=-1)
+    in_own_resupply = agents.active_mask & agents.alive & (agents.team != TEAM_NONE) & (dist <= own_radius)
+
+    new_clip = jnp.where(
+        in_own_resupply,
+        jnp.maximum(agents.weapon.ammo_in_clip, jnp.int16(rules.resupply_clip)),
+        agents.weapon.ammo_in_clip,
+    )
+    new_reserve = jnp.where(
+        in_own_resupply,
+        jnp.maximum(agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
+        agents.weapon.ammo_reserve,
+    )
+    new_health = (
+        jnp.where(in_own_resupply, jnp.float32(FULL_HEALTH), agents.health) if rules.resupply_heal else agents.health
+    )
+    return agents._replace(
+        health=new_health,
+        weapon=agents.weapon._replace(ammo_in_clip=new_clip, ammo_reserve=new_reserve),
+    )
+
+
+def _apply_capture_heal_and_respawn(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    is_attacker: jax.Array,
+    att_alive: jax.Array,
+    heal_event: jax.Array,
+    advance_stage: jax.Array,
+    new_stage: jax.Array,
+    num_stages: int,
+    rules: ObjectiveRules,
+) -> AgentState:
+    """Heal living attackers by half missing health and respawn dead agents on stage advance."""
+    missing = jnp.maximum(jnp.float32(FULL_HEALTH) - agents.health, jnp.float32(0.0))
+    heal_amount = jnp.floor(missing * jnp.float32(0.5))
+    healed_hp = jnp.where(
+        heal_event[:, None] & att_alive,
+        jnp.minimum(agents.health + heal_amount, jnp.float32(FULL_HEALTH)),
+        agents.health,
+    )
+    do_respawn = (
+        advance_stage[:, None] & agents.active_mask & ~agents.alive
+        if rules.capture_respawns
+        else jnp.zeros_like(agents.alive)
+    )
+    respawn_hp = jnp.where(do_respawn, jnp.float32(FULL_HEALTH), healed_hp)
+    respawn_alive = agents.alive | do_respawn
+    respawn_vel = jnp.where(do_respawn[..., None], jnp.float32(0.0), agents.vel)
+    respawn_weapon = agents.weapon._replace(
+        fire_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.fire_cooldown),
+        reload_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.reload_timer),
+        reload_kind=jnp.where(do_respawn, jnp.int8(_RELOAD_NONE), agents.weapon.reload_kind),
+    )
+
+    spawn_centers = _extract_spawn_centers(tables, new_stage.astype(jnp.int32), agents.alive.shape[0], num_stages)
+    if spawn_centers is not None:
+        att_spawn, def_spawn = spawn_centers
+        team_spawn = jnp.where(is_attacker[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
+        respawn_pos = jnp.where(do_respawn[..., None], team_spawn, agents.pos)
+    else:
+        respawn_pos = agents.pos
+
+    return agents._replace(
+        pos=respawn_pos,
+        vel=respawn_vel,
+        health=respawn_hp,
+        alive=respawn_alive,
+        weapon=respawn_weapon,
+    )
+
+
+def _advance_capture_progress(
+    objectives: ObjectiveState,
+    *,
+    att_in_zone: jax.Array,
+    def_in_zone: jax.Array,
+    ongoing: jax.Array,
+    att_eliminated: jax.Array,
+    is_cache: jax.Array,
+    dt: jax.Array,
+    rules: ObjectiveRules,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute updated ``(new_progress, zone_captured, in_ctr_phase)`` for all lanes."""
+    contested = (att_in_zone > 0) & (def_in_zone > 0)
+    cap_time = jnp.float32(rules.capture_time)
+    rate_step = jnp.float32(rules.speedup_rate)
+    rate_cap = jnp.int32(rules.speedup_max)
+    att_bonus = jnp.float32(1.0) + rate_step * jnp.clip(att_in_zone - 1, 0, rate_cap).astype(jnp.float32)
+    def_bonus = jnp.float32(rules.defender_clear_speedup) * (
+        jnp.float32(1.0) + rate_step * jnp.clip(def_in_zone - 1, 0, rate_cap).astype(jnp.float32)
+    )
+    delta_rate = jnp.where(
+        contested,
+        jnp.float32(0.0),
+        jnp.where(
+            att_in_zone > 0,
+            att_bonus / cap_time,
+            jnp.where(def_in_zone > 0, -def_bonus / cap_time, -jnp.float32(rules.empty_decay_rate) / cap_time),
+        ),
+    )
+
+    in_cap_phase = ongoing & ~att_eliminated & ~is_cache & ~objectives.counterattack
+    in_ctr_phase = ongoing & ~att_eliminated & objectives.counterattack
+    cap_prog_normal = jnp.clip(objectives.capture_progress + delta_rate * dt, jnp.float32(0.0), jnp.float32(1.0))
+    ctr_delta = jnp.where(
+        contested,
+        jnp.float32(0.0),
+        jnp.where(def_in_zone > 0, -def_bonus / cap_time, jnp.float32(0.0)),
+    )
+    cap_prog_counter = jnp.clip(objectives.capture_progress + ctr_delta * dt, jnp.float32(0.0), jnp.float32(1.0))
+    new_progress = jnp.where(
+        in_cap_phase,
+        cap_prog_normal,
+        jnp.where(in_ctr_phase, cap_prog_counter, objectives.capture_progress),
+    )
+    zone_captured = in_cap_phase & (new_progress >= jnp.float32(1.0)) & (def_in_zone == 0)
+    return new_progress, zone_captured, in_ctr_phase
+
+
+def step_objectives(  # noqa: PLR0917
+    agents: AgentState,
+    objectives: ObjectiveState,
+    cache_damage: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+    rules: ObjectiveRules | None = None,
+) -> ObjectiveStepOut:
+    """Advance checkpoint capture, caches, counterattacks, respawns, and round outcomes.
+
+    Pure JAX, branchless across lanes and agents, with strictly 32-bit or narrower dtypes.
+    """
+    active_rules = ObjectiveRules() if rules is None else rules
+    batch_size = objectives.stage.shape[0]
+    dt = jnp.asarray(config.dt, dtype=jnp.float32)
+
+    ongoing = objectives.outcome == OUTCOME_ONGOING
+    zone_center, zone_radius, is_cache, num_stages = _extract_active_zone(
+        tables, objectives.stage.astype(jnp.int32), batch_size, active_rules
+    )
+
+    # Team masks and living counts inside active objective zone.
+    is_attacker = agents.active_mask & (agents.team == active_rules.attacking_team)
+    is_defender = agents.active_mask & (agents.team != active_rules.attacking_team) & (agents.team != TEAM_NONE)
+    att_alive = is_attacker & agents.alive
+    def_alive = is_defender & agents.alive
+
+    dist_to_obj = jnp.linalg.norm(agents.pos - zone_center[:, None, :], axis=-1)
+    in_zone = dist_to_obj <= zone_radius[:, None]
+    att_in_zone = jnp.sum((att_alive & in_zone).astype(jnp.int32), axis=1)
+    def_in_zone = jnp.sum((def_alive & in_zone).astype(jnp.int32), axis=1)
+
+    # Attacker elimination ends the round immediately as defender win (dead defenders do not).
+    att_eliminated = ongoing & ~jnp.any(att_alive, axis=1)
+    in_counter = objectives.counterattack
+    new_progress, zone_captured, in_ctr_phase = _advance_capture_progress(
+        objectives,
+        att_in_zone=att_in_zone,
+        def_in_zone=def_in_zone,
+        ongoing=ongoing,
+        att_eliminated=att_eliminated,
+        is_cache=is_cache,
+        dt=dt,
+        rules=active_rules,
+    )
+
+    # Cache health depletion.
+    in_cache_phase = ongoing & ~att_eliminated & is_cache
+    new_cache_hp = jnp.where(
+        in_cache_phase,
+        jnp.maximum(objectives.cache_health - jnp.maximum(cache_damage, jnp.float32(0.0)), jnp.float32(0.0)),
+        objectives.cache_health,
+    )
+    cache_destroyed = in_cache_phase & (objectives.cache_health > jnp.float32(0.0)) & (new_cache_hp <= jnp.float32(0.0))
+
+    # Timer countdown: counterattack duration when in_counter, else per-stage round clock if > 0.
+    clock_active = ongoing & ~att_eliminated & (objectives.counter_ticks > 0)
+    ticked_clock = jnp.where(clock_active, jnp.maximum(objectives.counter_ticks - 1, 0), objectives.counter_ticks)
+    clock_expired = clock_active & (ticked_clock == 0)
+
+    def_retook = in_ctr_phase & (new_progress <= jnp.float32(0.0))
+    ctr_held = in_ctr_phase & ~def_retook & clock_expired
+
+    raw_captured = zone_captured | cache_destroyed
+    starts_counter = zone_captured & (not active_rules.counterattack_disable)
+    stage_captured = (raw_captured & ~starts_counter) | ctr_held
+
+    is_last_stage = (objectives.stage.astype(jnp.int32) + 1) >= num_stages
+    attack_win = stage_captured & is_last_stage
+    advance_stage = stage_captured & ~is_last_stage
+    defend_win = att_eliminated | def_retook
+    timeout = ongoing & ~att_eliminated & ~in_counter & ~stage_captured & ~starts_counter & clock_expired
+
+    new_outcome = jnp.where(
+        defend_win,
+        jnp.int8(OUTCOME_DEFEND_WIN),
+        jnp.where(
+            attack_win,
+            jnp.int8(OUTCOME_ATTACK_WIN),
+            jnp.where(timeout, jnp.int8(OUTCOME_TIMEOUT), objectives.outcome),
+        ),
+    )
+    new_stage = jnp.where(advance_stage, (objectives.stage.astype(jnp.int32) + 1).astype(jnp.int16), objectives.stage)
+    new_counterattack = jnp.where(
+        starts_counter,
+        jnp.bool_(True),
+        jnp.where(stage_captured | defend_win | timeout, jnp.bool_(False), objectives.counterattack),
+    )
+    new_counter_ticks = jnp.where(
+        starts_counter,
+        jnp.int32(active_rules.counterattack_duration_ticks),
+        jnp.where(
+            advance_stage,
+            jnp.int32(active_rules.round_time_ticks),
+            jnp.where(attack_win | defend_win | timeout, jnp.int32(0), ticked_clock),
+        ),
+    )
+    final_progress = jnp.where(
+        starts_counter,
+        jnp.float32(1.0),
+        jnp.where(advance_stage, jnp.float32(0.0), new_progress),
+    )
+    final_cache_hp = jnp.where(
+        advance_stage,
+        jnp.float32(active_rules.initial_cache_health),
+        new_cache_hp,
+    )
+
+    new_objectives = objectives._replace(
+        stage=new_stage,
+        capture_progress=final_progress,
+        cache_health=final_cache_hp,
+        counterattack=new_counterattack,
+        counter_ticks=new_counter_ticks,
+        outcome=new_outcome,
+    )
+
+    agents_after_cap = _apply_capture_heal_and_respawn(
+        agents,
+        tables,
+        is_attacker=is_attacker,
+        att_alive=att_alive,
+        heal_event=raw_captured & ~defend_win,
+        advance_stage=advance_stage,
+        new_stage=new_stage,
+        num_stages=num_stages,
+        rules=active_rules,
+    )
+    final_agents = _apply_resupply(agents_after_cap, tables, active_rules)
+    round_over = new_outcome != OUTCOME_ONGOING
+
+    return ObjectiveStepOut(
+        agents=final_agents,
+        objectives=new_objectives,
+        stage_captured=stage_captured,
+        round_over=round_over,
+    )
+
+
+__all__ = [
+    "DEFAULT_ZONE_RADIUS",
+    "ObjectiveRules",
+    "ObjectiveStepOut",
+    "step_objectives",
+]
