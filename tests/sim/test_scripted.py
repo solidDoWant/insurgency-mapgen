@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -11,6 +12,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.routes import waypoints
 from mapgen.sim.scripted import ScriptedParams, stage_routes
 from mapgen.sim.settings import EngagementParams
 from tests.sim.support import on_motor, with_rays_like_nav
@@ -83,6 +85,17 @@ def play(
 def test_the_stage_has_two_routes_that_share_no_area() -> None:
     routes = stage_routes(two_route_map(), 0)
     assert sorted(routes) == [(1, 2, 3, 4, 8), (1, 5, 6, 7, 8)]
+
+
+def test_an_area_under_another_one_is_no_waypoint_before_the_last() -> None:
+    """A bot at its centre is found in the area above, so it would never go on to the next waypoint."""
+    flat = two_route_map()
+    low = next(a for a in flat.areas if a.id == 4)
+    above = replace(low, id=9, center=(*low.center[:2], 10.0), corners=tuple((x, y, 10.0) for x, y, _ in low.corners))
+    covered = replace(flat, areas=(*flat.areas, above))
+    assert waypoints(flat, (1, 2, 3, 4, 8)) == [1, 4, 8]
+    assert waypoints(covered, (1, 2, 3, 4, 8)) == [1, 8]
+    assert waypoints(covered, (1, 2, 3, 4)) == [1, 4]  # the last one stays: it is where the route goes
 
 
 def _lanes_used(areas: np.ndarray[Any, Any]) -> set[str]:

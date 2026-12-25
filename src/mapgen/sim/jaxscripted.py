@@ -238,7 +238,7 @@ class DefendTables(NamedTuple):
 
 
 def attack_tables(sim_map: SimMap, book: RouteBook) -> AttackTables:
-    stages = [[waypoints(route) for route in book.routes(sim_map, s)] for s in range(len(sim_map.stages))]
+    stages = [[waypoints(sim_map, route) for route in book.routes(sim_map, s)] for s in range(len(sim_map.stages))]
     routes = max((len(s) for s in stages), default=0)
     width = max((len(w) for s in stages for w in s), default=0)
     table = np.full((len(stages), max(routes, 1), max(width, 1)), -1, dtype=np.int32)

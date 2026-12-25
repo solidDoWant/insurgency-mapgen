@@ -11,8 +11,11 @@ import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import jax.numpy as jnp
 import networkx as nx
+import numpy as np
 
+from mapgen.sim import areagrid
 from mapgen.sim.map import SimMap
 
 _SOURCE, _SINK = -1, -2
@@ -102,12 +105,26 @@ def stage_routes(
     return tuple(kept[: params.max_routes])
 
 
-def waypoints(route: Sequence[int]) -> list[int]:
-    """Every few areas of a route and its last one: the walk between two is the quickest."""
+def covered_areas(sim_map: SimMap, ids: Sequence[int]) -> set[int]:
+    """Those of `ids` at whose centre a bot stands in another area (`areagrid.area_at`): one that lies over them, a
+    step higher at most. A bot is never found in such an area at the point it walks to."""
+    corners = np.array([a.corners for a in sim_map.areas], np.float32)
+    rects = jnp.asarray(np.concatenate([corners[:, 0, :2], corners[:, 2, :2]], axis=1))
+    centers = {a.id: a.center for a in sim_map.areas}
+    points = jnp.asarray(np.array([centers[i] for i in ids], np.float32))
+    found = areagrid.area_at(None, rects, jnp.asarray(corners[:, :, 2]), len(sim_map.areas), points)
+    return {i for i, at in zip(ids, np.asarray(found).tolist(), strict=True) if sim_map.areas[at].id != i}
+
+
+def waypoints(sim_map: SimMap, route: Sequence[int]) -> list[int]:
+    """Every few areas of a route and its last one: the walk between two is the quickest. A bot goes on to the next
+    waypoint when it stands in the area of this one, so no covered area (`covered_areas`) is a waypoint before the
+    last."""
     points = list(route[::_WAYPOINT_EVERY])
     if points[-1] != route[-1]:
         points.append(route[-1])
-    return points
+    covered = covered_areas(sim_map, points[:-1]) if len(points) > 1 else set()
+    return [a for a in points if a not in covered]
 
 
 class RouteBook:
