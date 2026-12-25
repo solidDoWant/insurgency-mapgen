@@ -45,7 +45,6 @@ from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.settings import DEFAULT_KNOBS, OWNER_SERVER, Concealment, Darkness, GameSettings, PositionNoise
 from mapgen.sim.speedfactors import after_hit
-from tests.sim.support import on_the_games_server
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -482,7 +481,7 @@ def level1_env(
         sim_map,
         config,
         3,
-        episode=on_the_games_server(sample_level1(config, 3, learners + 1)),
+        episode=sample_level1(config, 3, learners + 1),
         explosive_tables=tables,
         level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches)
         if combat
@@ -661,7 +660,7 @@ def level2_env(
     settings = Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config)  # ty: ignore[invalid-argument-type]
     # The commander hears every report at once: no order is late or refused by chance.
     # The world plays the same server as level 0.
-    drawn = on_the_games_server(replace(sample_episode(settings, 3), knobs=CommanderKnobs()))
+    drawn = replace(sample_episode(settings, 3), knobs=CommanderKnobs())
     if skill is None:
         fixed = mock.patch.multiple(
             level2env, knobs_at=lambda _skill: DEFAULT_KNOBS, reaction_of=lambda skill: knobs_at(skill).reaction_time

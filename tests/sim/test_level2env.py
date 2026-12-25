@@ -14,7 +14,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_damage, fingerprint, level2env, theater_values, weapon_stats
+from mapgen.sim import bullet_damage, fingerprint, level1env, level2env, theater_values, weapon_stats
 from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.guns import Gun
@@ -44,6 +44,7 @@ from mapgen.sim.ordercontract import GOAL_NONE, GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
 from tests.sim.level2_score import scores_of
+from tests.sim.servers import drawn_servers
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ONE = LEVEL2_STAGES[1]
@@ -146,6 +147,14 @@ def test_a_stage_with_no_cache_on_a_map_without_one_is_refused() -> None:
         Level2Env(_sim(), replace(CONFIG, stage=LEVEL2_STAGES[3]), 1)
 
 
+def test_the_environments_of_the_tests_play_the_server_of_their_configuration() -> None:
+    assert sample_episode(CONFIG, 3).settings == CONFIG.settings
+    assert level1env.sample_episode(level1env.Level1Config(), 3, 2).settings == level1env.Level1Config().settings
+    with drawn_servers():
+        assert sample_episode(CONFIG, 3).settings != CONFIG.settings
+
+
+@pytest.mark.drawn_server
 def test_an_episode_samples_skills_settings_and_knobs_inside_their_ranges() -> None:
     seen = set()
     for seed in range(40):

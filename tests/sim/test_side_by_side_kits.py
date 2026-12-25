@@ -21,6 +21,9 @@ from tests.sim import test_level2_kit_choice as kit_choice
 from tests.sim.test_level2_cache import _tables
 from tests.sim.test_side_by_side import SEEDS
 
+# Environments of different servers play side by side.
+pytestmark = pytest.mark.drawn_server
+
 
 def _kit_round(seed: int, seconds: int) -> Playing[dict[str, Any]]:
     """The whole state of an environment whose commander chooses kits, another one after the first deaths."""

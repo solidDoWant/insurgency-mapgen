@@ -17,6 +17,7 @@ from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
 from tests.sim.parity_squads import FOE, MATE, THROWER
 from tests.sim.parity_world import FLOOR_START, SPACING, TICK, Point, level1_env, move_to_area, nearest_area, yard
+from tests.sim.servers import drawn_servers
 
 Samples = np.ndarray[Any, Any]
 
@@ -191,9 +192,10 @@ def settings_drawn(level: str) -> Samples:
 
 
 def _drawn_settings(level: str, seed: int) -> GameSettings:
-    if level == "level1":
-        return level1env.sample_episode(level1env.Level1Config(), seed, 2).settings
-    return level2env.sample_episode(level2env.Level2Config(), seed).settings
+    with drawn_servers():
+        if level == "level1":
+            return level1env.sample_episode(level1env.Level1Config(), seed, 2).settings
+        return level2env.sample_episode(level2env.Level2Config(), seed).settings
 
 
 def silencer(level: str) -> float:

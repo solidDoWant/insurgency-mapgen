@@ -22,6 +22,9 @@ from mapgen.sim.settings import (
     sweep_settings,
 )
 
+# The draw itself is tested.
+pytestmark = pytest.mark.drawn_server
+
 
 @pytest.mark.parametrize("seed", range(40))
 def test_every_draw_is_inside_its_range(seed: int) -> None:

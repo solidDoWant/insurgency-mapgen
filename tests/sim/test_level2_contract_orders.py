@@ -368,6 +368,9 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
     stage._epochs = recording  # ty: ignore[invalid-assignment]
     stage.step(stage.start(None), 0)
     actions, alive = seen[-1]
+    # An update has rows for the larger side's bots: past the attackers they are filler, with nobody alive.
+    assert not alive[:, config.level2_attackers :].any()
+    actions, alive = (held[:, : config.level2_attackers] for held in (actions, alive))
     rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
     logged = next(r for r in reversed(rows) if r["phase"] == "ppo")
     tables = _env().tables

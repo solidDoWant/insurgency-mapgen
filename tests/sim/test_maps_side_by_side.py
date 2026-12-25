@@ -37,6 +37,8 @@ from tests.sim.test_side_by_side import CONFIG
 from tests.sim.test_world_sight import _level2_map
 from tests.sim.test_world_sight import _source as _strip
 
+# Environments of different servers play side by side.
+pytestmark = pytest.mark.drawn_server
 SEEDS = (4, 5, 6, 7)
 SECONDS = 4
 # Where fog begins and where it is full, and how much it hides there: another one on each map.

@@ -33,6 +33,10 @@ ENDS_AT_9, ENDS_AT_10 = (1, 3, 5, 9), (1, 3, 5, 10)
 SHORT, LONG = 0.8, 1.4
 
 
+# Environments of different servers play side by side.
+pytestmark = pytest.mark.drawn_server
+
+
 def _region(ids: tuple[int, ...]) -> SimMap:
     n = len(ids)
     region = Region("fixture", ids[0], ids, np.zeros((n, 3), np.float32), ((),) * n, np.eye(n, dtype=np.bool_))
