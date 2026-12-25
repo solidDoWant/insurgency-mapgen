@@ -292,8 +292,11 @@ def test_a_play_with_deaths_leaves_the_same_state() -> None:
             alive = np.array(env.batch.state["alive"])
             health = np.array(env.batch.state["health"])
             for r in range(alive.shape[0]):
+                # Not the last of a team: without them the round is over.
+                team = np.asarray(env.batch.team)
                 living = np.flatnonzero(alive[r])
-                if living.size > 1:
+                living = living[[np.count_nonzero(alive[r] & (team == team[p])) > 1 for p in living]]
+                if living.size:
                     victim = rng.choice(living)
                     alive[r, victim], health[r, victim] = False, 0.0
                     deaths += 1
@@ -302,6 +305,9 @@ def test_a_play_with_deaths_leaves_the_same_state() -> None:
             _order(env, rng)
         if moment % 20 == 7:
             _set_off(env, rng)
+        # Nobody else dies: the bots shot each other and the rounds were over before the second hint.
+        state = env.batch.state
+        state["health"] = jnp.where(state["alive"], 1e6, state["health"])
         env.step(None)
         moment += 1
     assert deaths > 0
