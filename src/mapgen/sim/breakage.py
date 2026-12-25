@@ -90,7 +90,12 @@ ONE_ROUND: Final = 20.0
 FAR: Final = 8192.0
 # The file with the health of each breakable, beside the mesh of an export.
 SUFFIX: Final = ".simbreaks.json"
-_VERSION: Final = 3
+_VERSION: Final = 4
+# The health of a door that slides. Nobody damages it: what its `taken` holds over this value is how far its bottom has
+# risen (`opening`), and under it what is left of its delay (`slid`).
+_SLIDE_HEALTH: Final = 1000.0
+# The `movedir` of a door that slides up.
+_UPWARDS: Final = -90.0
 # The `SimDoor.opening_mode` of a wall that goes when an objective is taken.
 BY_OBJECTIVE: Final = "objective"
 # The input of an objective's output that opens a door for good, and the class of door that it opens here.
@@ -135,6 +140,9 @@ class Fact:
     falls: int | None = None
     # The links (area ids) that the hull walks once a door that an objective opens is gone, and not before.
     links: tuple[tuple[int, int], ...] = ()
+    # A door that slides up once its objective is taken: the seconds until it starts, its speed in units a second and
+    # its lip, the units of it that stay in the doorway. None: the objective takes it away at once and whole.
+    slide: tuple[float, float, float] | None = None
 
 
 class Breakables(NamedTuple):
@@ -159,6 +167,8 @@ class Breakables(NamedTuple):
     free: Any  # C x LAYERS
     # B: the rows of those that hide what is behind them while they are whole (-1: none).
     boards: Any
+    # D x 3: the delay in seconds, the speed and the travel of a door that slides up (`Fact.slide`); zeros for the rest.
+    slide: Any
 
 
 # The facts of the meshes read in this process, by entity index.
@@ -171,8 +181,9 @@ def facts_of_bsp(bsp_path: Path) -> dict[int, Fact]:
     items = [i for i in every if i["group"] == "breakables" and i["kind"] != "prop"]
     # A door that a player opens, or that is open, waits for no objective.
     shut = {int(i["id"]) for i in every if i["group"] == "doors" and _waits(i)}
-    falls = _objective_walls(bsp_path) if shut or any("trigger" in i["broken_by"] for i in items) else {}
-    found = {index: Fact(None, False, falls[index]) for index in shut if index in falls}
+    opened = shut or any("trigger" in i["broken_by"] for i in items)
+    falls, slides = _objective_walls(bsp_path) if opened else ({}, {})
+    found = {index: Fact(None, False, falls[index], slide=slides.get(index)) for index in shut if index in falls}
     for item in items:
         window = item["classname"].lower() in GLASS_SURFACE_CLASSES
         breaks = "bullets" in item["broken_by"]
@@ -187,14 +198,15 @@ def _waits(door: Mapping[str, Any]) -> bool:
     return door["classname"].lower() == _DOOR_CLASS and door["opening_modes"] == ["none"] and not door["starts_open"]
 
 
-def _objective_walls(bsp_path: Path) -> dict[int, int]:
-    """`walls_of_objectives` of a compiled map, whose nav and script lie beside it as for `load_sim_map`."""
+def _objective_walls(bsp_path: Path) -> tuple[dict[int, int], dict[int, tuple[float, float, float]]]:
+    """`walls_of_objectives` and `door_slides` of a compiled map, with its nav and script beside it (`load_sim_map`)."""
     script = read_map_script(bsp_path.with_suffix(".txt"), bsp_path.stem)
     entities = merge_script_entities(read_bsp_entities(bsp_path, bsp_path.stem), script)
     graph = build_objective_graph(entities, script, read_nav(bsp_path.with_suffix(".nav").read_bytes()))
     taken = [s.objective for s in graph.stages]
     names = [() if o is None else (o.control_point, *(e.targetname for e in o.entities if e.targetname)) for o in taken]
-    return walls_of_objectives(open_bsp(bsp_path).ents, names)
+    ents = open_bsp(bsp_path).ents
+    return walls_of_objectives(ents, names), door_slides(ents, names)
 
 
 def walls_of_objectives(ents: VMF, stage_names: Sequence[Sequence[str]]) -> dict[int, int]:
@@ -212,18 +224,37 @@ def walls_of_objectives(ents: VMF, stage_names: Sequence[Sequence[str]]) -> dict
     return found
 
 
-def _opened_by(ents: VMF, objective_names: Sequence[str]) -> set[str]:
-    """The names of the doors that an output of the named entities opens. A target that ends in `*` names all that start
+def door_slides(ents: VMF, stage_names: Sequence[Sequence[str]]) -> dict[int, tuple[float, float, float]]:
+    """The delay, speed and lip (`Fact.slide`) of each `func_door` that an objective opens and that slides up, by entity
+    index. The delay is that of the output of the first stage that opens it."""
+    found: dict[int, tuple[float, float, float]] = {}
+    for names in stage_names:
+        opened = _opened_by(ents, names)
+        for index, ent in enumerate(ents.entities):
+            if ent["classname"].lower() != _DOOR_CLASS or (name := ent["targetname", ""].strip().lower()) not in opened:
+                continue
+            turn = ent["movedir", "0 0 0"].split()
+            speed = float(ent["speed", "0"] or 0.0)
+            if turn and float(turn[0]) == _UPWARDS and speed > 0.0:
+                found.setdefault(index, (opened[name], speed, float(ent["lip", "0"] or 0.0)))
+    return found
+
+
+def _opened_by(ents: VMF, objective_names: Sequence[str]) -> dict[str, float]:
+    """The names of the doors that an output of the named entities opens, each with the shortest delay of such an output
+    in seconds. A target that ends in `*` names all that start
     with the rest."""
     names = {n.strip().lower() for n in objective_names if n.strip()}
     doors = {e["targetname", ""].strip().lower() for e in ents.by_class[_DOOR_CLASS]} - {""}
-    found: set[str] = set()
+    found: dict[str, float] = {}
     for ent in ents.entities:
         if ent["targetname", ""].strip().lower() in names:
             for output in ent.outputs:
                 if output.input.strip().lower() == _OPEN_INPUT:
                     target = output.target.strip().lower()
-                    found |= {d for d in doors if d == target or (target[-1:] == "*" and d.startswith(target[:-1]))}
+                    for door in doors:
+                        if door == target or (target[-1:] == "*" and door.startswith(target[:-1])):
+                            found[door] = min(output.delay, found.get(door, output.delay))
     return found
 
 
@@ -233,22 +264,38 @@ def mesh_digest(mesh_path: Path) -> str:
 
 def write_facts(facts: Mapping[int, Fact], mesh_path: Path, out: Path) -> None:
     """The file of a map's breakables (`SUFFIX`), bound to the mesh of its export."""
-    rows = {str(k): [f.health, f.window, f.falls, [list(p) for p in f.links]] for k, f in sorted(facts.items())}
+    rows = {
+        str(k): [f.health, f.window, f.falls, [list(p) for p in f.links], None if f.slide is None else list(f.slide)]
+        for k, f in sorted(facts.items())
+    }
     out.write_text(json.dumps({"version": _VERSION, "mesh_sha256": mesh_digest(mesh_path), "breakables": rows}) + "\n")
 
 
-def read_facts(path: Path, mesh_path: Path) -> dict[int, Fact]:
-    """The facts in the file `path`, refused when they are of another mesh than `mesh_path`."""
+def read_facts(path: Path, mesh_path: Path, *, allow_stale: bool = False) -> dict[int, Fact]:
+    """The facts in the file `path`, refused when they are of another mesh than `mesh_path`, and a file of an older
+    version unless `allow_stale` (for a measurement or a picture; training and exams never set it)."""
     if not path.is_file():
         raise BreakageError(f"{path}: missing; build it with scripts/sim/export-breakables.py")
     doc = json.loads(path.read_text())
-    if doc.get("version") not in (1, 2, _VERSION) or doc.get("mesh_sha256") != mesh_digest(mesh_path):
+    if doc.get("version") not in (1, 2, 3, _VERSION) or doc.get("mesh_sha256") != mesh_digest(mesh_path):
         raise BreakageError(f"{path}: made for another mesh than {mesh_path}")
     if doc["version"] != _VERSION:
-        logger.warning("%s: of an older version, so a wall or door that an objective takes stays; build it again", path)
+        older = (
+            f"{path}: of version {doc['version']}, not {_VERSION}; build it again with scripts/sim/export-breakables.py"
+        )
+        if not allow_stale:
+            raise BreakageError(older)
+        logger.warning("%s. A door that an objective opens stays shut or goes at once", older)
 
-    def fact(health: float | None, window: bool, falls: int | None = None, links: Sequence[Sequence[int]] = ()) -> Fact:
-        return Fact(health, bool(window), falls, tuple((int(a), int(b)) for a, b in links))
+    def fact(
+        health: float | None,
+        window: bool,
+        falls: int | None = None,
+        links: Sequence[Sequence[int]] = (),
+        slide: Sequence[float] | None = None,
+    ) -> Fact:
+        pairs = tuple((int(a), int(b)) for a, b in links)
+        return Fact(health, bool(window), falls, pairs, None if slide is None else (slide[0], slide[1], slide[2]))
 
     return {int(k): fact(*row) for k, row in doc["breakables"].items()}
 
@@ -350,14 +397,19 @@ def with_facts(sim: SimMap, mesh: CollisionMesh, facts: Mapping[int, Fact]) -> C
     return fixed_panes(sim, mesh)
 
 
-def with_exported_facts(sim: SimMap, mesh: CollisionMesh, folder: Path, name: str) -> CollisionMesh:
-    """`with_facts` of the map `name` of an export, from the file beside its mesh. Without the file nothing on the map
-    breaks, and its panes still cost a round nothing. A file of another mesh is refused."""
+def with_exported_facts(
+    sim: SimMap, mesh: CollisionMesh, folder: Path, name: str, *, allow_stale: bool = False
+) -> CollisionMesh:
+    """`with_facts` of the map `name` of an export, from the file beside its mesh. A missing file, one of an older
+    version or one of another mesh is refused. With `allow_stale` (`read_facts`) the first two pass: without a file
+    nothing on the map breaks, and its panes still cost a round nothing."""
     if not _breaks(sim):
         return mesh
     path = folder / f"{name}{SUFFIX}"
     if path.is_file():
-        return with_facts(sim, mesh, read_facts(path, folder / f"{name}.simmesh.npz"))
+        return with_facts(sim, mesh, read_facts(path, folder / f"{name}.simmesh.npz", allow_stale=allow_stale))
+    if not allow_stale:
+        raise BreakageError(f"{path}: missing; build it with scripts/sim/export-breakables.py")
     _warn_whole(path)
     keep_facts(mesh, {d.entity: Fact(None, d.glass) for d in sim.doors if d.kind != "door"})
     return mesh
@@ -539,7 +591,9 @@ def breakables_of(  # noqa: PLR0915
         low=low_,
         high=high_,
         # The health of a wall that an objective breaks is never used up: no damage counts (`hurt`).
-        health=np.array([1.0 if f.health is None else f.health for f in facts], np.float32),
+        health=np.array(
+            [_SLIDE_HEALTH if f.slide else 1.0 if f.health is None else f.health for f in facts], np.float32
+        ),
         window=np.array([f.window for f in facts], np.bool_),
         glass=np.array(glass, np.bool_),
         cost=np.array(codes, np.int32),
@@ -549,6 +603,13 @@ def breakables_of(  # noqa: PLR0915
         floors=np.concatenate(floors or [nothing]),
         free=np.concatenate(free or [nothing]),
         boards=np.flatnonzero(~np.array(glass, np.bool_)).astype(np.int32),
+        slide=np.array(
+            [
+                (0.0, 0.0, 0.0) if f.slide is None else (f.slide[0], f.slide[1], max(2.0 * box[2][2] - f.slide[2], 0.0))
+                for f, box in zip(facts, boxes, strict=True)
+            ],
+            np.float32,
+        ),
     )
 
 
@@ -624,6 +685,7 @@ def _nothing() -> Breakables:
         floors=np.zeros((0, LAYERS), np.float32),
         free=np.zeros((0, LAYERS), np.float32),
         boards=np.zeros(0, np.int32),
+        slide=np.zeros((0, 3), np.float32),
     )
 
 
@@ -691,9 +753,41 @@ def stacked(
     return Breakables(**leaves)
 
 
+def opening(table: Breakables, m: Any, taken: Any) -> Any:
+    """How far each breakable (D) of map `m` is out of the way after `taken` (D): 0 while it is whole, inf once it is
+    broken, and for a door that slides the units that its bottom has risen."""
+    travel = table.slide[m, :, 2]
+    risen = jnp.clip(taken - table.health[m], 0.0, travel)
+    return jnp.where(travel > 0.0, risen, jnp.where(taken >= table.health[m], jnp.inf, 0.0))
+
+
 def broken(table: Breakables, m: Any, taken: Any) -> Any:
-    """Which of the breakables (D) of map `m` are broken after the damage `taken` (D)."""
-    return taken >= table.health[m]
+    """Which of the breakables (D) of map `m` are out of the way, or a part of them, after `taken` (D)."""
+    return opening(table, m, taken) > 0.0
+
+
+def slid(table: Breakables, m: Any, taken: Any, gone: Any, seconds: float) -> Any:
+    """`taken` (D) `seconds` later, with the walls and doors of `gone` (D) taken away by their objectives: a wall at
+    once, a door that slides after its delay and at its speed."""
+    delay, speed, travel = table.slide[m, :, 0], table.slide[m, :, 1], table.slide[m, :, 2]
+    moved = jnp.where(
+        taken > 0.0,
+        jnp.minimum(taken + speed * seconds, table.health[m] + travel),
+        table.health[m] - delay * speed,
+    )
+    return jnp.where(gone, jnp.where(travel > 0.0, moved, jnp.inf), taken)
+
+
+def _left(table: Breakables, m: Any, taken: Any) -> tuple[Any, Any, Any, Any]:
+    """Where each breakable (D) of map `m` leaves a way open: the axes, the half size and the middle of that box, and
+    whether there is one. It is the box of the breakable, and of a door that slides the part under its bottom edge."""
+    lift = opening(table, m, taken)
+    half, centre = table.half[m], table.centre[m]
+    # The third axis of a door's box points up (`_box_of`).
+    under = jnp.where(table.slide[m, :, 2] > 0.0, jnp.minimum(lift / 2, half[:, 2]), half[:, 2])
+    half = half.at[:, 2].set(under)
+    centre = centre.at[:, 2].add(under - table.half[m][:, 2])
+    return table.axes[m], half, centre, lift > 0.0
 
 
 def _breakable(table: Breakables, m: Any, taken: Any) -> Any:
@@ -828,15 +922,15 @@ def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
 def opened(table: Breakables, m: Any, taken: Any) -> Callable[[Any], Any]:
     """Which points (..., 3) lie where something that is broken on map `m` stood in a sight field with cells of
     `CELL`."""
-    all_of = table.axes[m], table.half[m], table.centre[m], broken(table, m, taken)
+    all_of = _left(table, m, taken)
     return lambda points: _in_boards(all_of, points, CELL)
 
 
 def _boards_of(table: Breakables, m: Any, taken: Any) -> tuple[Any, Any, Any, Any]:
     """The boards (B) of map `m`: the axes, the half size and the middle of each, and whether it is broken."""
     row = jnp.maximum(table.boards[m], 0)
-    gone = (table.boards[m] >= 0) & broken(table, m, taken)[row]
-    return table.axes[m][row], table.half[m][row], table.centre[m][row], gone
+    axes, half, centre, gone = _left(table, m, taken)
+    return axes[row], half[row], centre[row], (table.boards[m] >= 0) & gone[row]
 
 
 def _in_boards(boards: tuple[Any, Any, Any, Any], points: Any, cell: Any) -> Any:
@@ -1005,7 +1099,8 @@ def near(table: Breakables, m: Any, gone: Any, at: Any) -> Any:
     """Whether a bot with its feet at `at` (3) can touch the place of one that is `gone` (D) in a step."""
     side = _MOVE + HULL_HALF_WIDTH
     low, high = jnp.array([-side, -side, -_DOWN]), jnp.array([side, side, _UP])
-    return (gone & (table.low[m] <= at + high).all(axis=-1) & (table.high[m] >= at + low).all(axis=-1)).any()
+    touched = (table.low[m] <= at + high).all(axis=-1) & (table.high[m] >= at + low).all(axis=-1)
+    return ((gone > 0) & touched).any()
 
 
 def open_patch(table: Breakables, m: Any, gone: Any, grid: tuple[Any, ...], at: Any) -> tuple[Any, Any, Any]:
@@ -1025,7 +1120,7 @@ def open_patch(table: Breakables, m: Any, gone: Any, grid: tuple[Any, ...], at: 
     rows = table.rows[(m, *cells)].astype(jnp.int32)
     owner = table.owner[m, rows]
     low, high = table.low[m, :, 2], table.high[m, :, 2]
-    level = gone & (low <= at[2] + _UP) & (high >= at[2] - _DOWN)
+    level = (gone > 0) & (low <= at[2] + _UP) & (high >= at[2] - _DOWN)
     beside = level & (low <= at[2] + hullfield.STANCE_HEIGHTS[0] + _STEP) & (high >= at[2] - _STEP)
     rank = jnp.where(rows >= 0, level[owner].astype(jnp.int32) + beside[owner], 0)
     best = jnp.argmax(rank, axis=-1)[..., None]
@@ -1033,6 +1128,13 @@ def open_patch(table: Breakables, m: Any, gone: Any, grid: tuple[Any, ...], at: 
     use = jnp.take_along_axis(rank, best, axis=-1) > 0
     floors = jnp.where(use, table.floors[m, row], floors)
     room = jnp.where(use, table.free[m, row], room)
+    # Under a door that slides there is room up to its bottom edge only, which never reaches the top of the doorway.
+    door = table.owner[m, row]
+    lift = jnp.minimum(jnp.asarray(gone, jnp.float32)[door], table.slide[m, door, 2])
+    edge = (table.low[m, door, 2] + CELL / 2 + lift)[..., None]
+    under = use & (table.slide[m, door, 2] > 0.0)[..., None]
+    under &= floors < (table.high[m, door, 2] - CELL / 2)[..., None]
+    room = jnp.where(under, jnp.clip(edge - floors, 0.0, room), room)
     corner = origin[:2] + (middle - _REACH) * CELL
     return jnp.where(inside[..., None], floors, -jnp.inf), room, corner
 
@@ -1145,6 +1247,7 @@ __all__ = [
     "breaking_panes",
     "broken",
     "crossed",
+    "door_slides",
     "facts_key",
     "facts_of_bsp",
     "facts_of_corpus",
@@ -1159,10 +1262,12 @@ __all__ = [
     "on_line",
     "open_patch",
     "opened",
+    "opening",
     "pane_use",
     "past_boards",
     "read_facts",
     "shot",
+    "slid",
     "stacked",
     "stances",
     "struck",

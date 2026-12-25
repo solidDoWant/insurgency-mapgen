@@ -590,7 +590,10 @@ class JaxExplosives(ExplosiveSettings):
             return *own, jnp.full(own[0].shape, -1, jnp.int32)
         row = self._through_row[entry]
         panes = self._through["panes"][jnp.maximum(row, 0)]
-        gone = breakage.broken(batch._breaking, 0, core["breaking_taken"])
+        # A throw through a door that slides was worked out with the door gone: it needs the door fully up.
+        lift = breakage.opening(batch._breaking, 0, core["breaking_taken"])
+        full = batch._breaking.slide[0, :, 2]
+        gone = jnp.where(full > 0.0, lift >= full, lift > 0.0)
         opened = (row >= 0) & ((panes < 0) | gone[jnp.maximum(panes, 0)]).all(axis=-1)
         free = [self._through[k][jnp.maximum(row, 0)] for k in ("point", "air", "release", "blast")]
         free[2], free[3] = timed(free[2], free[3])
