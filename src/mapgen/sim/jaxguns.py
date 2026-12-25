@@ -385,25 +385,27 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
     is the catalogue whose first rows are the agents' `guns`, in order. Every gun starts unracked and waits its rack
     time, as after a spawn."""
     count = len(guns)
-    own = agent_tables(tables, np.arange(count))
-    mags = np.asarray(own.start_mags)
+    # Read on the host: a row of each table on the device would compile a program for each of their shapes.
+    rounds_in, mags, rack, mode = (
+        np.asarray(table)[:count] for table in (tables.start_rounds, tables.start_mags, tables.rack, tables.start_mode)
+    )
     return {
         "queue": np.zeros((rounds, count), np.int32),
-        "clip": np.tile(np.asarray(own.start_rounds), (rounds, 1)),
+        "clip": np.tile(rounds_in, (rounds, 1)),
         "mags": np.tile(mags, (rounds, 1, 1)),
-        "wait": np.tile(np.asarray(own.rack, np.float32), (rounds, 1)),
+        "wait": np.tile(rack.astype(np.float32), (rounds, 1)),
         "kind": np.zeros((rounds, count), np.int32),
         "reload": np.zeros((rounds, count), np.float32),
         "shots": np.zeros((rounds, count), np.int32),
         "shot_at": np.full((rounds, count), -1.0, np.float32),
-        "estimate": np.tile(np.asarray(own.start_rounds, np.float32), (rounds, 1)),
+        "estimate": np.tile(rounds_in.astype(np.float32), (rounds, 1)),
         "burst": np.zeros((rounds, count), np.int32),
         "kit": np.tile(np.arange(count, dtype=np.int32), (rounds, 1)),
         "pending": np.full((rounds, count), -1, np.int32),
         "racked": np.zeros((rounds, count), bool),
         "trigger": np.zeros((rounds, count), bool),
         "load_stop": np.zeros((rounds, count), bool),
-        "fire_mode": np.tile(np.asarray(own.start_mode), (rounds, 1)),
+        "fire_mode": np.tile(mode, (rounds, 1)),
         "changing": np.zeros((rounds, count), bool),
         "swing": np.zeros((rounds, count), np.float32),
         "redraw": np.zeros((rounds, count), np.float32),
