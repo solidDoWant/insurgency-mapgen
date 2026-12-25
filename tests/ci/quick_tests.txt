@@ -5,14 +5,9 @@
 # the recorded times: `python3 -m tests.ci.quick_plan` shows its plan, and tests/ci/test_quick_plan.py fails above that. To
 # add a file, take a slower one out.
 
-# The three levels play the same rules. test_parity_learned_cases.py and test_parity_learned_cases2.py (931 s together)
-# are daily until their rules share compiled worlds.
+# Core simulator guard tests.
 tests/sim/test_kit_catalogue.py
 tests/sim/test_parity_guard.py
-tests/sim/test_parity_gaits.py
-tests/sim/test_parity_learned.py
-tests/sim/test_parity_learned_moves.py
-tests/sim/test_parity_learned_others.py
 
 # The files that failed most often on master and in landings on 2026-12-22. Fourteen of them are daily, because they take
 # the most time for each failure they found: test_config_traces.py, test_breakage.py, test_level2_cache.py,
@@ -32,8 +27,6 @@ tests/sim/test_level1_stages.py
 tests/sim/test_level2pin.py
 tests/sim/test_level2_skill.py
 tests/sim/test_off_switches.py
-tests/sim/test_parity_cases_bundle.py
-tests/sim/test_parity_cases_view.py
 tests/sim/test_random_keys.py
 tests/sim/test_ray_words.py
 tests/sim/test_scripted_view.py
@@ -71,11 +64,6 @@ tests/sim/test_motor_side_back_speed.py
 tests/sim/test_movement.py
 tests/sim/test_movement_stop_distance.py
 tests/sim/test_next_hops.py
-tests/sim/test_parity_cases_effects.py
-tests/sim/test_parity_cases_gear.py
-tests/sim/test_parity_cases_mates.py
-tests/sim/test_parity_cases_sights.py
-tests/sim/test_parity_cases_switch.py
 tests/sim/test_ranges.py
 tests/sim/test_ray_filter.py
 tests/sim/test_reach.py
