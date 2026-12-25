@@ -103,9 +103,11 @@ from mapgen.sim import regions as sim_regions
 from mapgen.sim import theater_values
 from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
+    DEFAULT_OPTIMIZER,
     FIT_ROUNDS,
     FIT_SEED,
     HELD_OUT,
+    OPTIMIZERS,
     SIM_ROUNDS,
     SPLIT_SEED,
     CalibrationError,
@@ -1309,6 +1311,7 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
             grouped_fit=arguments.grouped_fit,
             fit_from=fit_from,
             neutral=arguments.neutral,
+            optimizer=arguments.optimizer,
             on_fit=lambda fit: write_fit(fit, fit_path(arguments.out)),
         )
         write_report(document, arguments.out)
@@ -2559,6 +2562,12 @@ def _add_calibrate_fit_options(calibrate: argparse.ArgumentParser) -> None:
             "an experiment, off by default: play the fit maps of each team-size group together, padded to shared "
             "shapes, in one batched loop for each shape; the report is the same"
         ),
+    )
+    calibrate.add_argument(
+        "--optimizer",
+        choices=OPTIMIZERS,
+        default=DEFAULT_OPTIMIZER,
+        help="optimization strategy for the fit (default: sep_cmaes; de uses legacy scipy differential_evolution)",
     )
 
 

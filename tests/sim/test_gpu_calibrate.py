@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from scipy.stats import wasserstein_distance
 
+import mapgen.sim.calibrate as calibrate_module
+from mapgen.sim.calibrate import (
+    DEFAULT_OPTIMIZER,
+    OPTIMIZERS,
+    PARAMETERS,
+    CalibrationError,
+    FitLog,
+    minimize_calibration_loss,
+    parameter_bounds,
+)
 from mapgen.sim.gpu_calibrate import (
     EIG_FLOOR,
     BoundSpec,
@@ -250,3 +263,202 @@ def test_minimize_batched_jit_disable_jit_and_zero_host_callbacks() -> None:
     rendered = str(jaxpr)
     for forbidden in ("pure_callback", "io_callback", "debug_callback", "host_callback"):
         assert forbidden not in rendered
+
+
+def test_calibrate_search_cmaes_and_sep_cmaes_beat_or_match_de(monkeypatch: pytest.MonkeyPatch) -> None:
+    low = np.array([lo for _, lo, _ in PARAMETERS], dtype=np.float64)
+    high = np.array([hi for _, _, hi in PARAMETERS], dtype=np.float64)
+    target = low + np.array([0.72, 0.24, 0.61], dtype=np.float64) * (high - low)
+    scales = np.array([1.0, 20.0, 80.0], dtype=np.float64)
+
+    def make_fake_loss(
+        log_ref: list[FitLog],
+    ) -> Any:
+        def fake_fit_loss(*args: Any, log: FitLog | None = None, **kwargs: Any) -> Any:
+            if log is not None:
+                log_ref.append(log)
+
+            def loss(population: np.ndarray) -> np.ndarray:
+                vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
+                normed = (vectors - target) / (high - low)
+                values = np.sum(scales * (normed * normed), axis=1)
+                if log is not None:
+                    for val in values:
+                        log.evaluated(float(val), 0.0)
+                return values
+
+            return loss
+
+        return fake_fit_loss
+
+    results: dict[str, tuple[list[float], dict[str, object]]] = {}
+    for opt in OPTIMIZERS:
+        logs: list[FitLog] = []
+        monkeypatch.setattr(calibrate_module, "fit_loss", make_fake_loss(logs))
+        fitted, block = calibrate_module._search(
+            [],
+            {},
+            {},
+            start=None,
+            source=None,
+            seed=7,
+            fit_rounds=1,
+            max_iterations=8,
+            population=4,
+            fit_chunk=None,
+            fit_concurrency=None,
+            grouped=False,
+            timing=None,
+            optimizer=opt,
+        )
+        assert len(logs) == 1
+        search_block = block["search"]
+        assert isinstance(search_block, dict)
+        assert search_block["optimizer"] == opt
+        assert search_block["evaluations"] == logs[0].evaluations
+        assert all(lo <= v <= hi for (_, lo, hi), v in zip(PARAMETERS, fitted, strict=True))
+        results[opt] = (fitted, block)
+
+    # Reproducibility check for default optimizer.
+    assert DEFAULT_OPTIMIZER == "sep_cmaes"
+    logs_repeat: list[FitLog] = []
+    monkeypatch.setattr(calibrate_module, "fit_loss", make_fake_loss(logs_repeat))
+    fitted_repeat, block_repeat = calibrate_module._search(
+        [],
+        {},
+        {},
+        start=None,
+        source=None,
+        seed=7,
+        fit_rounds=1,
+        max_iterations=8,
+        population=4,
+        fit_chunk=None,
+        fit_concurrency=None,
+        grouped=False,
+        timing=None,
+    )
+    assert fitted_repeat == results["sep_cmaes"][0]
+    assert block_repeat["loss"] == results["sep_cmaes"][1]["loss"]
+
+    de_raw_loss = results["de"][1]["loss"]
+    assert isinstance(de_raw_loss, float)
+    de_search = results["de"][1]["search"]
+    assert isinstance(de_search, dict)
+    de_evals = int(de_search["evaluations"])
+    for opt in ("sep_cmaes", "cmaes"):
+        opt_raw_loss = results[opt][1]["loss"]
+        assert isinstance(opt_raw_loss, float)
+        opt_search = results[opt][1]["search"]
+        assert isinstance(opt_search, dict)
+        opt_evals = int(opt_search["evaluations"])
+        assert opt_evals < de_evals
+        assert opt_raw_loss <= de_raw_loss
+
+
+def test_calibrate_search_warm_start_preserves_incumbent_and_rejects_unknown_optimizer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    low = np.array([lo for _, lo, _ in PARAMETERS], dtype=np.float64)
+    high = np.array([hi for _, _, hi in PARAMETERS], dtype=np.float64)
+    target = 0.5 * (low + high)
+    start = [float(v) for v in (low + 0.45 * (high - low))]
+
+    def fake_fit_loss(*args: Any, log: FitLog | None = None, **kwargs: Any) -> Any:
+        def loss(population: np.ndarray) -> np.ndarray:
+            vectors = np.asarray(population, dtype=np.float64).reshape(len(PARAMETERS), -1).T
+            values = np.sum(((vectors - target) / (high - low)) ** 2, axis=1)
+            if log is not None:
+                for val in values:
+                    log.evaluated(float(val), 0.0)
+            return values
+
+        return loss
+
+    start_loss = float(np.sum(((np.asarray(start) - target) / (high - low)) ** 2))
+    monkeypatch.setattr(calibrate_module, "fit_loss", fake_fit_loss)
+    for opt in ("sep_cmaes", "cmaes"):
+        _, block = calibrate_module._search(
+            [],
+            {},
+            {},
+            start=start,
+            source="abc123",
+            seed=3,
+            fit_rounds=1,
+            max_iterations=1,
+            population=1,
+            fit_chunk=None,
+            fit_concurrency=None,
+            grouped=False,
+            timing=None,
+            optimizer=opt,
+        )
+        loss_val = block["loss"]
+        assert isinstance(loss_val, float)
+        assert loss_val <= start_loss
+        search_block = block["search"]
+        assert isinstance(search_block, dict)
+        assert search_block["kind"] == "warm"
+        assert search_block["optimizer"] == opt
+
+    with pytest.raises(CalibrationError, match="unknown optimizer"):
+        calibrate_module._check_optimizer("invalid")
+
+
+def test_minimize_calibration_loss_uses_parameter_bounds() -> None:
+    bounds = parameter_bounds()
+    target = 0.5 * (bounds.low + bounds.high) + 0.15 * bounds.span
+
+    def loss_fn(x: jax.Array) -> jax.Array:
+        delta = (x - target) / bounds.span
+        return jnp.sum(delta * delta)
+
+    state = minimize_calibration_loss(loss_fn, seed=9, generations=60, popsize=12, sigma0=0.3)
+    assert bool(jnp.all(state.best_x >= bounds.low))
+    assert bool(jnp.all(state.best_x <= bounds.high))
+    assert float(state.best_loss) < 1e-4
+
+
+@pytest.mark.parametrize("optimizer", ["sep_cmaes", "cmaes", "de"])
+def test_calibrate_cli_accepts_optimizer_choices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, optimizer: str
+) -> None:
+    from mapgen import cli  # noqa: PLC0415
+
+    seen: dict[str, Any] = {}
+
+    def fake_calibrate(inputs: Any, **options: Any) -> dict[str, object]:
+        seen.update(options)
+        raise CalibrationError("stop after options parsed")
+
+    monkeypatch.setattr(cli, "load_inputs", lambda *_: [])
+    monkeypatch.setattr(cli, "calibrate_maps", fake_calibrate)
+    monkeypatch.setattr(cli, "set_parallel_codegen", lambda: None)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    rc = cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json"), "--optimizer", optimizer])
+    assert rc == 1
+    assert seen["optimizer"] == optimizer
+
+
+def test_calibrate_cli_default_and_invalid_optimizer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen import cli  # noqa: PLC0415
+
+    seen: dict[str, Any] = {}
+
+    def fake_calibrate(inputs: Any, **options: Any) -> dict[str, object]:
+        seen.update(options)
+        raise CalibrationError("stop after options parsed")
+
+    monkeypatch.setattr(cli, "load_inputs", lambda *_: [])
+    monkeypatch.setattr(cli, "calibrate_maps", fake_calibrate)
+    monkeypatch.setattr(cli, "set_parallel_codegen", lambda: None)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    assert cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json")]) == 1
+    assert seen["optimizer"] == DEFAULT_OPTIMIZER
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json"), "--optimizer", "bogus"])
+    assert exc_info.value.code == 2
