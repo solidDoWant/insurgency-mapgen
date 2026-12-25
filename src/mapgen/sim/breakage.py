@@ -533,7 +533,8 @@ def breakables_of(  # noqa: PLR0915
     facts: list[Fact] = []
     glass: list[bool] = []
     codes: list[int] = []
-    sheets: list[npt.NDArray[np.int16]] = []
+    rows = np.full((nx, ny, _SHEETS), -1, np.int16)
+    taken = np.zeros((nx, ny), np.int64)
     owner: list[npt.NDArray[np.int32]] = []
     floors: list[npt.NDArray[np.float32]] = []
     free: list[npt.NDArray[np.float32]] = []
@@ -570,13 +571,11 @@ def breakables_of(  # noqa: PLR0915
         if len(cells) == 0:
             continue
         i, j = (cells + at).T
-        sheet = next((s for s in sheets if (s[i, j] < 0).all()), None)
-        if sheet is None and len(sheets) == _SHEETS:
+        # Each cell takes its own next free sheet: breakables beside one another need no sheet each.
+        if taken[i, j].max() >= _SHEETS:
             raise BreakageError(f"{sim.map_name}: more than {_SHEETS} breakables over one another")
-        if sheet is None:
-            sheet = np.full((nx, ny), -1, np.int16)
-            sheets.append(sheet)
-        sheet[i, j] = count + np.arange(len(cells))
+        rows[i, j, taken[i, j]] = count + np.arange(len(cells))
+        taken[i, j] += 1
         count += len(cells)
         owner.append(np.full(len(cells), number, np.int32))
         floors.append(new[0][tuple(cells.T)])
@@ -599,7 +598,7 @@ def breakables_of(  # noqa: PLR0915
         glass=np.array(glass, np.bool_),
         cost=np.array(codes, np.int32),
         falls=np.array([-1 if f.falls is None else f.falls for f in facts], np.int32),
-        rows=np.stack([*sheets, *[np.full((nx, ny), -1, np.int16)] * (_SHEETS - len(sheets))], axis=-1),
+        rows=rows,
         owner=np.concatenate(owner or [np.zeros(1, np.int32)]),
         floors=np.concatenate(floors or [nothing]),
         free=np.concatenate(free or [nothing]),
