@@ -13,6 +13,9 @@ displacement with no hull collision stops a view, whatever the mover does with i
 - That line misses a thin plate that stands at an angle to the grid. So a solid thinner than a cell also fills each
   box in which its middle meets the level line through the middle of the box, along x or along y, whichever goes
   through the solid the shorter way. A line of sight that passes near the corner of two boxes can still get through.
+- A solid whose sides do not close, as when the export cut them into pieces, has no known shape. Each upright face of
+  it is filled alone, as far back as a line from its middle leaves the solid, when that is under `_THIN`. Glass and
+  fences that are one face with nothing behind it are filled where they lie.
 - A displacement is an open sheet. It fills every box that it touches, so no line gets from above it to below it.
 
 Glass, fences and grates fill no box: people see through them. Both are kept apart (`SightField.glass` and
@@ -37,6 +40,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
+import trimesh
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull
@@ -60,6 +64,11 @@ _STRIP: Final = 256
 _BESIDE: Final = 4
 
 
+# A solid up to this many cells wide also fills the boxes that its middle passes, between two sides that face away from
+# each other (the cosine between their normals at most `_AWAY`). Its width is that of the thickest place, and a plank
+# that tapers can be thinner than a cell elsewhere. A line across a corner says nothing of how thin a solid is.
+_SLIM: Final = 2.0
+_AWAY: Final = -0.9
 # How far a corner of a solid may stand out of the plane of one of its sides, units: the corners are rounded.
 _FLUSH: Final = 0.02
 # The same for a piece of a prop, whose corners are rounded and turned.
@@ -70,6 +79,12 @@ _FLAT: Final = 1e-9
 _UPRIGHT: Final = 0.3
 # The cosine between the normals of two faces of one side.
 _SAME_SIDE: Final = 0.999
+# A face of a solid that is no plate is filled as far back as the solid goes, when that is less than this (units).
+_THIN: Final = 8.0
+# The depth (units) of a face that nothing lies behind, and how much wider than itself each face is filled, so that
+# two that meet leave no slit.
+_SKIN: Final = 0.5
+_SEAM: Final = 0.01
 
 
 class SightFieldError(ValueError):
@@ -226,7 +241,7 @@ def _solid_boxes(
         rays, first, last = (np.concatenate(part) for part in zip(*runs, strict=True))
         solid[start:stop] = _filled(rays, first, last, (stop - start) * ny, words).reshape(-1, ny, words)
     for plate in plates:
-        if plate.width < cell:
+        if plate.width < _SLIM * cell:
             _fill_plate(solid, origin, plate)
     return solid, origin
 
@@ -255,8 +270,68 @@ def _plates(mesh: CollisionMesh | None, mark: str | None) -> list[_Plate]:
     known = _PLATES.setdefault(mesh, {})
     if mark not in known:
         faces = ~(mesh.clip_faces | mesh.see_through_faces | mesh.sheet_faces) if mark is None else _marked(mesh, mark)
-        known[mark] = [plate for solid in _convex_solids(mesh, faces) if (plate := _plate(solid)) is not None]
+        found: list[_Plate] = []
+        rest: list[npt.NDArray[np.float64]] = []
+        for solid in _convex_solids(mesh, faces):
+            plate = _plate(solid)
+            if plate is None:
+                rest.append(solid)
+            else:
+                found.append(plate)
+        if rest:
+            found += _face_plates(mesh, faces, np.concatenate(rest), alone=mark is not None)
+        known[mark] = found
     return known[mark]
+
+
+def _face_plates(
+    mesh: CollisionMesh, chosen: npt.NDArray[np.bool_], tri: npt.NDArray[np.float64], *, alone: bool
+) -> list[_Plate]:
+    """A thin plate for each of the triangles `tri`, faces of solids of which nobody knows the whole shape:
+    from the face back to where a line from its middle leaves the solid by one of the faces `chosen` of `mesh`. A line
+    through the face is stopped there, so the plate stops nothing that the mesh lets pass. With `alone` a face with no
+    side behind it gets a plate too: glass and fences are often one face. Without it the flat faces are left to the
+    vertical lines of the field, which meet them."""
+    normals, dists = _sides(tri)
+    tri = tri[_normals(tri)[1]]
+    if not alone:
+        upright = np.hypot(normals[:, 0], normals[:, 1]) > _UPRIGHT
+        tri, normals, dists = tri[upright], normals[upright], dists[upright]
+    if len(tri) == 0:
+        return []
+    faces = np.asarray(mesh.faces)[chosen]
+    caster = trimesh.ray.ray_pyembree.RayMeshIntersector(
+        trimesh.Trimesh(mesh.vertices, faces, process=False, validate=False)
+    )
+    start = tri.mean(axis=1) - _FLUSH * normals
+    met = caster.intersects_first(start, -normals)
+    behind, _ = _normals(np.asarray(mesh.vertices, np.float64)[faces[met]])
+    behind /= np.maximum(np.linalg.norm(behind, axis=1, keepdims=True), 1e-12)
+    leaves = -np.einsum("ij,ij->i", behind, normals)
+    corner = np.asarray(mesh.vertices, np.float64)[faces[met, 0]]
+    away = np.einsum("ij,ij->i", start - corner, behind) / np.where(leaves > 0.5, -leaves, -1.0) + _FLUSH
+    thin = (met >= 0) & (leaves > 0.5) & (away < _THIN)
+    depth = np.where(thin, away, _SKIN if alone else np.inf)
+    plates: list[_Plate] = []
+    level = np.hypot(normals[:, 0], normals[:, 1])
+    along = (np.abs(normals[:, 1]) > np.abs(normals[:, 0])).astype(int)
+    for k in np.flatnonzero(np.isfinite(depth)):
+        face, normal, dist, deep = tri[k], normals[k], dists[k], depth[k]
+        rim = np.cross(np.roll(face, -1, axis=0) - face, normal)
+        rim /= np.linalg.norm(rim, axis=1, keepdims=True)
+        ends = np.einsum("ij,ij->i", rim, face) + _SEAM
+        corners = np.concatenate([face, face - deep * normal])
+        plates.append(
+            _Plate(
+                np.concatenate([[normal, -normal], rim]),
+                np.concatenate([[dist, deep - dist], ends]),
+                corners.min(axis=0) - _SEAM,
+                corners.max(axis=0) + _SEAM,
+                float(deep / level[k]) if level[k] > _UPRIGHT else math.inf,
+                int(along[k]),
+            )
+        )
+    return plates
 
 
 def _convex_solids(mesh: CollisionMesh, chosen: npt.NDArray[np.bool_]) -> list[npt.NDArray[np.float64]]:
@@ -310,11 +385,16 @@ def _convex_solids(mesh: CollisionMesh, chosen: npt.NDArray[np.bool_]) -> list[n
     return solids
 
 
+def _normals(tri: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """The outward normal of each triangle, as long as twice its area, and whether it has one."""
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    return normal, np.linalg.norm(normal, axis=1) > 1e-6
+
+
 def _sides(tri: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """The outward unit normal and the distance of the plane of each triangle that has an area."""
-    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    normal, some = _normals(tri)
     size = np.linalg.norm(normal, axis=1)
-    some = size > 1e-6
     normal = normal[some] / size[some, None]
     return normal, np.einsum("ij,ij->i", normal, tri[some, 0])
 
@@ -386,8 +466,12 @@ def _columns(
     middle_x, middle_y = corner[0] + i * cell, corner[1] + j * cell
     room = plate.dists - middle_x[:, None, None] * plate.normals[:, 0] - middle_y[:, None] * plate.normals[:, 1]
     low, high, meets = _stretch(room, plate.normals[:, 2], plate.low[2], plate.high[2])
-    low = np.maximum(np.ceil((low - bottom) / RISE - 0.5), 0.0)
-    high = np.minimum(np.ceil((high - bottom) / RISE - 0.5) - 1.0, shape[2] * _WORD - 1.0)
+    middle = np.floor(((low + high) / 2 - bottom) / RISE)
+    low, high = np.ceil((low - bottom) / RISE - 0.5), np.ceil((high - bottom) / RISE - 0.5) - 1.0
+    if not np.isfinite(plate.width):
+        # A flat face, thinner than a box: it fills the one it lies in.
+        low, high = np.where(high < low, middle, low), np.where(high < low, middle, high)
+    low, high = np.maximum(low, 0.0), np.minimum(high, shape[2] * _WORD - 1.0)
     row, step = np.nonzero(meets & (high >= low))
     return i[row] * shape[1] + j[step], low[row, step].astype(np.int64), high[row, step].astype(np.int64)
 
@@ -419,7 +503,13 @@ def _fill_plate(solid: npt.NDArray[np.uint32], origin: npt.NDArray[np.float32], 
     rows = np.arange(first[across], last[across] + 1)
     middle = corner[across] + rows * cell
     room = plate.dists - middle[:, None, None] * plate.normals[:, across] - heights[:, None] * plate.normals[:, 2]
-    start, end, meets = _stretch(room, plate.normals[:, along], plate.low[along], plate.high[along])
+    slope = plate.normals[:, along]
+    start, end, meets = _stretch(room, slope, plate.low[along], plate.high[along])
+    if plate.width >= cell:
+        at = room / np.where(np.abs(slope) <= _FLAT, 1.0, slope)
+        enter = plate.normals[np.where(slope < -_FLAT, at, -np.inf).argmax(axis=-1)]
+        leave = plate.normals[np.where(slope > _FLAT, at, np.inf).argmin(axis=-1)]
+        meets &= np.einsum("...i,...i->...", enter, leave) <= _AWAY
     row, level = np.nonzero(meets)
     # One box for each line, where the middle of the plate is: its two sides would fill up to two, and close gaps.
     middle_at = (start[row, level] + end[row, level]) / 2
