@@ -220,9 +220,9 @@ def test_the_files_of_the_must_list_exist() -> None:
 
 def test_ci_gives_each_stage_to_the_run_that_its_tests_belong_to() -> None:
     stages = yaml.safe_load((sg.ROOT / "ci.yaml").read_text())["stages"]
-    assert {"lint", "unit-eager", "sim-jit-smoke", "solve", "docs"} <= set(stages)
+    assert {"lint", "unit", "sim-jit-smoke", "solve", "docs"} <= set(stages)
     daily = {name for name, stage in stages.items() if stage.get("push-run") == "daily"}
-    assert not daily & {"lint", "unit-eager", "sim-jit-smoke", "solve", "docs"}
+    assert not daily & {"lint", "unit", "sim-jit-smoke", "solve", "docs"}
 
 
 def test_every_push_run_keeps_the_quick_stages() -> None:

@@ -66,23 +66,36 @@ LIVE_SKIP_REASON = f"live test: set {LIVE_ENV}=1 to run it (see docs/dev/README.
 # Space-separated map names `make corpus-check MAPS=...` limits the run to.
 MAPS_ENV = "MAPGEN_CORPUS_MAPS"
 
-# When not "0", tests under tests/sim/ (unless marked `jit` or `slow_bench`) run inside `jax.disable_jit()`
-# so rule tests avoid XLA compilation overhead.
+# Opt-in eager mode (`MAPGEN_TEST_EAGER=1`): tests under tests/sim/ (unless marked `jit` or `slow_bench`)
+# run inside `jax.disable_jit()`. Defaults to `"0"` because shared-process warm JIT avoids AOT errors and
+# ran faster in local benchmarks.
 EAGER_ENV = "MAPGEN_TEST_EAGER"
+FREE_EACH_TEST_ENV = "MAPGEN_FREE_EACH_TEST"
 SLOW_BENCH_FILE = Path(__file__).resolve().parent / "ci" / "slow_bench_files.txt"
+JIT_SMOKE_FILE = Path(__file__).resolve().parent / "ci" / "jit_smoke_files.txt"
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def eager_mode_enabled() -> bool:
     """Whether eager execution (`jax.disable_jit()`) is enabled for eligible simulator tests."""
-    return os.environ.get(EAGER_ENV, "1") != "0"
+    return os.environ.get(EAGER_ENV, "0") == "1"
+
+
+def _load_listed_files(path: Path) -> frozenset[str]:
+    """Read repo-relative test file paths from a comment-annotated list file."""
+    if not path.is_file():
+        return frozenset()
+    return frozenset(line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()) - {""}
 
 
 def load_slow_bench_files(path: Path = SLOW_BENCH_FILE) -> frozenset[str]:
     """Read repo-relative test file paths listed in `tests/ci/slow_bench_files.txt`."""
-    if not path.is_file():
-        return frozenset()
-    return frozenset(line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()) - {""}
+    return _load_listed_files(path)
+
+
+def load_jit_smoke_files(path: Path = JIT_SMOKE_FILE) -> frozenset[str]:
+    """Read repo-relative test file paths listed in `tests/ci/jit_smoke_files.txt`."""
+    return _load_listed_files(path)
 
 
 def _item_repo_path(item: pytest.Item) -> str | None:
@@ -130,16 +143,20 @@ def keep_xla_flags(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Auto-apply `slow_bench` to files listed in `tests/ci/slow_bench_files.txt`, and skip every `corpus` and
-    `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
+    """Auto-apply `slow_bench` and `jit` markers from their central lists in `tests/ci/`, and skip every
+    `corpus` and `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
     The scoreboard reads the reason to report such scenarios as `live: not run`."""
     slow_files = load_slow_bench_files()
-    if slow_files:
+    jit_files = load_jit_smoke_files()
+    if slow_files or jit_files:
         slow_mark = pytest.mark.slow_bench
+        jit_mark = pytest.mark.jit
         for item in items:
             rel = _item_repo_path(item)
             if rel in slow_files and item.get_closest_marker("slow_bench") is None:
                 item.add_marker(slow_mark)
+            if rel in jit_files and item.get_closest_marker("jit") is None:
+                item.add_marker(jit_mark)
     if os.environ.get(LIVE_ENV) == "1":
         return
     skip = pytest.mark.skip(reason=LIVE_SKIP_REASON)
@@ -190,7 +207,7 @@ def free_compiled_loops() -> Iterator[None]:
 # of the module. Modules of many tests that each compile their own loops (parametrized policies, stages, maps) grew a
 # CI stage's single test process from 0.6 GiB to over 4 GiB before the module ended. 0 turns it off.
 RELEASE_ENV = "MAPGEN_TEST_RELEASE_OVER_MIB"
-DEFAULT_RELEASE_OVER_MIB = 1536
+DEFAULT_RELEASE_OVER_MIB = 3072
 
 _log = logging.getLogger(__name__)
 
@@ -267,11 +284,11 @@ def free_compiled_loops_over_budget() -> Iterator[None]:
 def free_compiled_loops_each_test() -> Iterator[None]:
     """Drop the compiled JAX loops after every test of a module that opts in.
 
-    No-op when eager mode is active (`MAPGEN_TEST_EAGER != "0"`). For compiled modules whose tests each
-    compile their own loops: kept until the module ends, they pile up to more than the biggest single test needs.
+    No-op by default so shared-process JIT runs keep their warm compiled loops in memory.
+    Set `MAPGEN_FREE_EACH_TEST=1` to re-enable per-test cache clearing on memory-constrained hosts.
     """
     yield
-    if eager_mode_enabled():
+    if os.environ.get(FREE_EACH_TEST_ENV) != "1":
         return
     release_compiled_loops()
 

@@ -170,10 +170,11 @@ def test_the_collapsed_ci_replaces_numbered_sim_stages() -> None:
     ci = (sc.ROOT / "ci.yaml").read_text()
     makefile = (sc.ROOT / "Makefile").read_text()
     assert re.findall(r"^  (sim(?:-\d+)?):$", ci, re.M) == []
-    assert "  unit-eager:\n" in ci
+    assert "  unit:\n" in ci
     assert "  sim-jit-smoke:\n" in ci
     assert re.findall(r"^SIM_(\d+)_TESTS :=", makefile, re.M) == []
     assert re.findall(r"^test-sim-(\d+)-py:", makefile, re.M) == []
+    assert "test-unit-fast:" in makefile
     assert "test-unit-eager:" in makefile
     assert "test-sim-jit-smoke:" in makefile
     assert "test-slow-bench:" in makefile

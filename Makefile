@@ -133,8 +133,9 @@ SIM_PIPELINE_TESTS += tests/sim/test_xlaflags.py
 MASTER_ONLY_TESTS := tests/sim/test_curriculum_full_runs.py
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
-# Simulator tests now run eagerly in `test-unit-eager`, compiled smoke tests in `test-sim-jit-smoke`,
-# and multi-minute benchmarks (tests/ci/slow_bench_files.txt) in `test-slow-bench`.
+# Simulator tests now run in `test-unit-fast` (warm JIT, excluding slow_bench/jit),
+# compiled smoke tests (`tests/ci/jit_smoke_files.txt`) in `test-sim-jit-smoke`,
+# and multi-minute benchmarks (`tests/ci/slow_bench_files.txt`) in `test-slow-bench`.
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 # The model and training tests that CI does not run for now (tests/paused_model_tests.txt says why). Every stage
 # leaves them out: the shards above through tests/ci/sim_groups.py, the hand-kept lists here through `filter-out`,
@@ -162,8 +163,13 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
+.PHONY: test-unit-fast
+test-unit-fast: ## Run unit and simulator rule tests in a shared pytest process with warm JIT caching (no slow_bench, jit, corpus, service, or real_run).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+
 .PHONY: test-unit-eager
-test-unit-eager: ## Run unit and simulator rule tests eagerly in a shared pytest process (no slow_bench, jit, corpus, service, or real_run).
+test-unit-eager: ## Opt-in eager run (`MAPGEN_TEST_EAGER=1`) of unit and non-jit simulator rule tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=1 $(UV_RUN) pytest -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 

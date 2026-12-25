@@ -1,11 +1,12 @@
 # CI for the shared Tekton Pipelines (infra-mk3's container images/ci-tools,
 # whose ci-config documents this format).
 #
-# Collapsed rescue layout: fast eager rule tests run in a shared pytest process
-# (`unit-eager`), compiled JIT checks run in `sim-jit-smoke`, and multi-minute
-# benchmark/exam/calibration/learnability/degenerate suites are marked `slow_bench`
-# via `tests/ci/slow_bench_files.txt` and run manually or on schedule via
-# `make test-slow-bench` instead of on every push.
+# Collapsed rescue layout: fast unit and simulator rule tests run in a shared
+# pytest process (`unit`) with warm XLA JIT caching (`MAPGEN_TEST_EAGER=0`),
+# core compiled smoke/determinism tests listed in `tests/ci/jit_smoke_files.txt`
+# run in `sim-jit-smoke`, and multi-minute benchmark/exam/calibration/learnability/
+# degenerate suites listed in `tests/ci/slow_bench_files.txt` are marked
+# `slow_bench` and run manually or on schedule via `make test-slow-bench`.
 #
 # The images under images/ are built by their own runs (.tekton/images/).
 # The engine check gate is its own run (.tekton/engine-check.yaml).
@@ -22,23 +23,23 @@ not-code:
   - ".github/renovate.json5"
   - ".github/renovate/**"
 env:
-  # Default simulator rule tests to eager mode (jax.disable_jit()) so per-push CI
-  # skips XLA compilation overhead for non-jit tests.
-  MAPGEN_TEST_EAGER: "1"
+  # Default to warm shared-process JIT (faster than eager mode and avoids AOT errors).
+  # Set MAPGEN_TEST_EAGER=1 to opt into jax.disable_jit() for non-jit simulator tests.
+  MAPGEN_TEST_EAGER: "0"
 stages:
   lint:
     # ruff lint/format, ty, shellcheck, image references, tracking IDs, game files.
     # Runs immediately without waiting on memory-gate.sh.
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
     run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint make lint
-  unit-eager:
+  unit:
     # Shared pytest process running all non-corpus, non-service, non-real_run,
-    # non-slow_bench, non-jit unit and simulator rule tests in eager mode
+    # non-slow_bench, non-jit unit and simulator rule tests with warm JIT caching
     # (no pytest-each-file.sh per-file process restarts).
-    run: MAPGEN_TEST_EAGER=1 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit-eager MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-unit-eager || { rc=$?; [ "$rc" -ne 124 ] || echo "unit-eager stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: MAPGEN_TEST_EAGER=1 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit-eager MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-unit-eager || { rc=$?; [ "$rc" -ne 124 ] || echo "unit-eager stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-unit-fast || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-unit-fast || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
   sim-jit-smoke:
-    # Fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding `slow_bench`).
+    # Fast compiled XLA JIT smoke tests (`tests/ci/jit_smoke_files.txt` -> `@pytest.mark.jit`).
     # Shares the persistent JAX compile cache and runs with MAPGEN_TEST_EAGER=0.
     run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-jit-smoke || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
     run-pull-request: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-jit-smoke || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }

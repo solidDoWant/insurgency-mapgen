@@ -56,7 +56,7 @@ def test_a_stage_plays_its_parity_tests_first() -> None:
 
 def test_the_collapsed_ci_runs_fast_stages_without_memory_gate_settle() -> None:
     stages = yaml.safe_load((sg.ROOT / "ci.yaml").read_text())["stages"]
-    for name in ("lint", "unit-eager", "solve"):
+    for name in ("lint", "unit", "solve"):
         assert name in stages
         assert "MEMORY_GATE_SETTLE" not in stages[name]["run"], name
         assert "memory-gate.sh" not in stages[name]["run"], name

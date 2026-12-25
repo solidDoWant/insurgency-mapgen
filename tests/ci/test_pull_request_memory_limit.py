@@ -32,8 +32,8 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
 
 def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    assert set(stages) == {"lint", "unit-eager", "sim-jit-smoke", "solve", "docs", "trace-package", "chart"}
-    assert "pytest-each-file.sh" not in stages["unit-eager"]["run"]
+    assert set(stages) == {"lint", "unit", "sim-jit-smoke", "solve", "docs", "trace-package", "chart"}
+    assert "pytest-each-file.sh" not in stages["unit"]["run"]
 
 
 def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> None:
@@ -54,23 +54,23 @@ def test_every_memory_gated_pull_request_stage_plans_at_its_pull_request_peak() 
 
 
 def test_every_pull_request_stage_that_runs_the_python_environment_is_in_the_memory_gate() -> None:
-    # Collapsed rescue layout: lint, unit-eager, solve, and docs run directly without memory-gate.sh waits.
+    # Collapsed rescue layout: lint, unit, solve, and docs run directly without memory-gate.sh waits.
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    for name in ("lint", "unit-eager", "solve"):
+    for name in ("lint", "unit", "solve"):
         assert "memory-gate.sh" not in stages[name]["run"], name
 
 
 def test_the_stages_every_pull_request_runs_start_at_once() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    for name in ("unit-eager", "lint", "docs", "solve"):
+    for name in ("unit", "lint", "docs", "solve"):
         assert "memory-gate.sh" not in stages[name].get("run-pull-request", stages[name]["run"]), name
 
 
 def test_slow_bench_is_excluded_from_per_push_ci() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     assert "perf" not in stages
-    assert "slow_bench" in stages["unit-eager"]["run"] or "test-unit-eager" in stages["unit-eager"]["run"]
-    assert "MAPGEN_TEST_EAGER=1" in stages["unit-eager"]["run"]
+    assert "test-unit-fast" in stages["unit"]["run"]
+    assert "MAPGEN_TEST_EAGER=0" in stages["unit"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke"]["run"]
 
 

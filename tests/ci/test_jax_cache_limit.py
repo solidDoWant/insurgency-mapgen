@@ -18,6 +18,7 @@ MB = 1_000_000
 # The `sim` shards are estimates since the splits into 30 and 40: each file takes the share of its old stage's
 # cache that it has of the stage's time.
 FULL_RUN_MB = {
+    "unit": 60,
     "sim-jit-smoke": 60,
 }
 # The volume as `df` counts it: 29.4 GiB, less the 5% that ext4 reserves.
