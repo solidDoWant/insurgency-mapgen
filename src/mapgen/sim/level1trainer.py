@@ -201,24 +201,31 @@ _LEARNER, _LEARNED, _SCRIPTED, _IDLE = range(4)
 
 def _seated(
     env: Level1Env, tasks: tuple[Task, Task], learner: PolicyFactory, other: PolicyFactory, swapped: bool
-) -> tuple[Level1Policy, Level1Policy] | None:
-    """The policies of the two teams, each in a program that holds everybody who can sit there: the learner, a frozen
-    network, the scripted benchmark and, in a stage with a cache, nobody. So neither the seating nor the opponent
-    compiles anything. None where a policy is none of these, or the teams differ in size."""
+) -> tuple[tuple[Level1Policy, Level1Policy], bool]:
+    """The policies of the two teams, and whether each is a seat in a program that holds everybody who can sit there:
+    the learner, a frozen network, the scripted benchmark and, in a stage with a cache, nobody. So neither the seating
+    nor the opponent compiles anything. Where a policy is none of these, or the teams differ in size, they are just the
+    two that play."""
+    if swapped:
+        plays = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
+    else:
+        plays = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
     if len(env._team_players(LEARNER_TEAM)) != len(env._team_players(OPPONENT_TEAM)):
-        return None
+        return plays, False
+    learns = plays[int(swapped)]
+    if not isinstance(learns, Network) or learns.key is None:
+        return plays, False
     seats: list[Level1Policy] = []
     for at, task in enumerate(tasks):
-        mine = learner(env, task)
-        if not isinstance(mine, Network) or mine.key is None:
-            return None
-        rival = other(env, task)
+        mine = learns if (at == 1) == swapped else learner(env, task)
+        assert isinstance(mine, Network)
+        rival = plays[at] if (at == 1) != swapped and task.guarded else other(env, task)
         if isinstance(rival, Network) and rival.key is None and rival.net == mine.net:
             frozen, which = rival, _LEARNED
         elif type(rival) is ScriptedLevel1Policy:
             frozen, which = Network(mine.opening, mine.net, mine.params), _SCRIPTED
         else:
-            return None
+            return plays, False
         people: tuple[Any, ...] = (mine, frozen, scripted_benchmark(env, task))
         if is_cache_stage(env.config) and env.config.heads:
             people = (*people, IdleLevel1Policy(env))
@@ -227,7 +234,7 @@ def _seated(
         elif not task.guarded:
             which = _IDLE
         seats.append(Seat(people, which))
-    return seats[0], seats[1]
+    return (seats[0], seats[1]), True
 
 
 def play_recorded(  # noqa: PLR0917
@@ -261,16 +268,10 @@ def play_recorded(  # noqa: PLR0917
         raise Level1TrainError(f"these hooks have no trace_key, so every play would compile again: {unkeyed}")
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
-    seats = _seated(env, tasks, learner, other, swapped)
-    if seats is not None:
-        first, second = seats
-    elif swapped:
-        first, second = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
-    else:
-        first, second = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
-    keep, finish = learning(env, tasks, seat, rewards, gamma=gamma, gae_lambda=gae_lambda, either=seats is not None)
+    (first, second), either = _seated(env, tasks, learner, other, swapped)
+    keep, finish = learning(env, tasks, seat, rewards, gamma=gamma, gae_lambda=gae_lambda, either=either)
     policies = {LEARNER_TEAM: first, OPPONENT_TEAM: second}
-    rollout: Rollout = play_whole(env, policies, seat, keep=keep, finish=finish, either=seats is not None)
+    rollout: Rollout = play_whole(env, policies, seat, keep=keep, finish=finish, either=either)
     return rollout
 
 
