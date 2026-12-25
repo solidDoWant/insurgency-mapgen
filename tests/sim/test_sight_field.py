@@ -13,7 +13,18 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import sightfield
 from mapgen.sim.hullfield import HullField, blast_lines, build_field, mesh_triangles
 from mapgen.sim.sight import pair_sight
-from mapgen.sim.sightfield import CELL, VIEW_CELL, SightFieldError, grid_of, line_clear, lines_clear
+from mapgen.sim.sightfield import (
+    CELL,
+    VIEW_CELL,
+    SightFieldError,
+    blast_grid_of,
+    grid_of,
+    line_clear,
+    lines_clear,
+    solid_grid_of,
+    view_grid_of,
+    with_view,
+)
 from tests.sim.test_field_walls import _grid, _openings, _walks_across, _with
 from tests.sim.test_hullfield import BOX
 
@@ -192,6 +203,74 @@ def test_slivers_alone_are_no_solid() -> None:
     field = _field(_joined(_mesh(), CollisionMesh(vertices, faces)))
     beside = jnp.array([[-40.0, 40.0, STANDING], [20.0, 40.0, STANDING]])
     assert bool(line_clear(grid_of(field), beside[0], beside[1]))
+
+
+def _pieces(*sides: float, gap: tuple[float, float] | None = None) -> CollisionMesh:
+    """The broad sides at each x of `sides` of a wall along y, facing away from x = 0 and cut into triangles of their
+    own that share no corner, without the narrow sides. No piece lies between the y of `gap`."""
+    corners = []
+    for z in np.arange(0.0, 200.0, 25.0):
+        for y in np.arange(-150.0, 150.0, 10.0):
+            if gap is not None and gap[0] <= y < gap[1]:
+                continue
+            for x in sides:
+                quad = np.array([(x, y, z), (x, y + 10.0, z), (x, y + 10.0, z + 25.0), (x, y, z + 25.0)])
+                corners.append(quad[[0, 1, 2, 0, 2, 3]] if x >= 0 else quad[[2, 1, 0, 3, 2, 0]])
+    points = np.concatenate(corners)
+    return CollisionMesh(points, np.arange(len(points)).reshape(-1, 3))
+
+
+@pytest.mark.parametrize("degrees", [0.0, 15.0, 30.0, 45.0])
+@pytest.mark.parametrize("cell", [CELL, VIEW_CELL])
+def test_a_thin_wall_cut_into_pieces_stops_a_view_and_its_doorway_does_not(degrees: float, cell: float) -> None:
+    """No piece is a solid with a known shape, and no upright line meets the wall. Its sides say how thick it is."""
+    places = np.arange(-60.0, 60.0, 1.5)
+
+    def share(wall: CollisionMesh, places: Any, by: Any) -> float:
+        whole = _joined(_mesh(), _placed(wall, degrees, by))
+        field = with_view(_field(whole), mesh_triangles(whole), BOX, SPAN)
+        ends = [
+            np.column_stack([_turn([(x, y) for y in places], degrees) + np.asarray(by), np.full(len(places), 64.0)])
+            for x in (-60.0, 60.0)
+        ]
+        grid = grid_of(field) if cell == CELL else view_grid_of(field)
+        look = jax.vmap(lambda a, b: line_clear(grid, a, b))
+        return float(np.asarray(look(jnp.asarray(ends[0], jnp.float32), jnp.asarray(ends[1], jnp.float32))).mean())
+
+    whole = _mesh((-1.0, -150.0, 0.0, 1.0, 150.0, 200.0))
+    for by in SHIFTS[:3]:
+        # Those that pass the whole wall go through the corner where two boxes meet.
+        assert share(_pieces(-1.0, 1.0), places, by) <= share(whole, places, by) < 0.2
+    opened = _pieces(-1.0, 1.0, gap=(-10.0, 10.0))
+    assert np.mean([share(opened, np.linspace(-5.0, 5.0, 9), by) for by in SHIFTS[:3]]) >= 0.8
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+@pytest.mark.parametrize("x", [0.0, 3.0])
+def test_glass_that_is_one_loose_face_stops_a_thrown_item_and_no_view(x: float, breaks: bool) -> None:
+    """The window of a car is one face without a solid. The glass that breaks is apart, for the reader that knows
+    which of it is whole."""
+    ground, pane = _mesh(), _pieces(x)
+    whole = _joined(ground, pane)
+    glass = np.arange(len(whole.faces)) >= len(ground.faces)
+    field = _field(CollisionMesh(whole.vertices, whole.faces, glass_faces=glass, pane_faces=glass & breaks))
+    ends = jnp.array([[-FAR, 3.0, STANDING], [FAR, 3.0, STANDING]])
+    for one, other in (ends, ends[::-1]):
+        assert not bool(line_clear(solid_grid_of(field), one, other))
+        assert not bool(line_clear(blast_grid_of(field), one, other))
+        assert bool(line_clear(blast_grid_of(field, panes=False), one, other)) is breaks
+        assert bool(line_clear(grid_of(field), one, other))
+
+
+def test_a_flat_loose_pane_stops_a_thing_that_falls() -> None:
+    ground, height = _mesh(), 71.0
+    roof = np.array([[-60, -60, height], [60, -60, height], [60, 60, height], [-60, 60, height]], float)
+    whole = _joined(ground, CollisionMesh(roof, [[0, 1, 2], [0, 2, 3]]))
+    glass = np.arange(len(whole.faces)) >= len(ground.faces)
+    field = _field(CollisionMesh(whole.vertices, whole.faces, glass_faces=glass))
+    over, under = jnp.array([1.0, 2.0, 150.0]), jnp.array([30.0, 2.0, 20.0])
+    assert not bool(line_clear(solid_grid_of(field), over, under))
+    assert bool(line_clear(grid_of(field), over, under))
 
 
 def test_the_answer_for_a_random_pair_is_that_of_rays_on_the_mesh_and_the_same_both_ways() -> None:
