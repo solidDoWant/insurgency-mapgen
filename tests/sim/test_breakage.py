@@ -39,6 +39,8 @@ from mapgen.sim.regions import RegionSource
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
 from tests.sim.hearing_by_hand import HearingByHand, SoundLog
 from tests.sim.test_door_walk import GOAL, ROW, START, WALL
+from tests.sim.test_field_walls import _with
+from tests.sim.test_hullfield import BOX
 from tests.sim.test_parity_guard import cases, check
 
 WINDOW, BOARD = world.WINDOW, replace(world.WINDOW, glass=False)
@@ -167,6 +169,27 @@ def test_a_bot_in_the_air_flies_through_a_broken_window_as_if_it_were_never_ther
     assert not np.allclose(closed.position, without.position, atol=1e-3)
     for new, old in zip(flown(whole, jnp.zeros(count, bool)), closed, strict=True):
         assert np.array_equal(new, old)
+
+
+def test_breakables_side_by_side_need_no_more_sheets_than_one_column_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four boards in a row, each with its end over or under the next: no column holds three, so two sheets are enough.
+    They come in an order in which a sheet for each whole board would take three."""
+    monkeypatch.setattr(breakage, "_SHEETS", 2)
+    row = {n: (-20.0, 40.0 * n - 80.0, 60.0 * (n % 2), 20.0, 40.0 * n - 30.0, 60.0 * (n % 2) + 50.0) for n in range(4)}
+    boxes: list[tuple[float, ...]] = [row[n] for n in (0, 3, 1, 2)]
+    mesh = _with(boxes)
+    doors = tuple(replace(BOARD, entity=n, mins=box[:3], maxs=box[3:]) for n, box in enumerate(boxes, 1))
+    sim, triangles, span = replace(_source().sim, doors=doors), hullfield.mesh_triangles(mesh), (-100.0, 300.0)
+    whole = hullfield.build_field(triangles, BOX, span)
+    table = breakage.breakables_of(sim, mesh, triangles, whole, span)
+    assert table is not None
+    assert len(table.health) == 4
+    held = np.asarray(table.rows)
+    assert (held >= 0).sum(axis=-1).max() == 2
+    # Every row of the open field stands in exactly one column, and no column has two of one board.
+    assert sorted(held[held >= 0]) == list(range(len(table.owner)))
+    pairs = held[(held >= 0).all(axis=-1)]
+    assert (table.owner[pairs[:, 0]] != table.owner[pairs[:, 1]]).all()
 
 
 def test_a_line_meets_the_window_that_it_crosses_and_no_other() -> None:
