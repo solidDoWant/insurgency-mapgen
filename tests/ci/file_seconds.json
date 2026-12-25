@@ -657,6 +657,7 @@
   "tests/sim/test_skillsources.py": 4.2,
   "tests/sim/test_skillstage.py": 91.35,
   "tests/sim/test_slide.py": 50.11,
+  "tests/sim/test_slide_ends.py": 1.38,
   "tests/sim/test_slot_loop.py": 27.63,
   "tests/sim/test_smoke_sphere.py": 0.12,
   "tests/sim/test_somerows.py": 0.61,
