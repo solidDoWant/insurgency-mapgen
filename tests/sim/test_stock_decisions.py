@@ -72,15 +72,15 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
 
 
 def test_the_bots_get_new_paths_in_turns_and_stand_until_then() -> None:
-    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)), nav=(2, 2, 2))
     bots.call(QUIET)
     bots.state = bots.state._replace(arousal=jnp.full(3, 8.0, jnp.float32))
-    call: dict[str, Any] = {"attacker": 4, "seen_by": (0,), "halt": -1}
-    for step in range(10):
+    call: dict[str, Any] = {"attacker": 4, "seen_by": (0, 1, 2), "halt": -1}
+    for step in range(30):
         bots.call(QUIET + 0.1 + step / 10, **call)
     # All three run to cover, then all lose that walk at once and ask for it again.
     assert [int(a) for a in bots.state.walk_to] == [1, 1, 1]
-    start = QUIET + 1.0
+    start = QUIET + 3.0
     bots.state = bots.state._replace(walk_to=jnp.full(3, -1, jnp.int32))
     moves = [[int(a) for a in bots.call(start + step / 20, turns=True, **call).move_area] for step in range(1, 45)]
     assert all(move in (-1, 1) for row in moves for move in row)
