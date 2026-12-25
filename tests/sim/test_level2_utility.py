@@ -17,6 +17,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ALL_KINDS, C4, FIRE, FRAG, INCENDIARY, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxexplosives import LYING, SET_OFF, JaxExplosives
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.level2env import (
@@ -261,6 +262,7 @@ def test_a_stock_team_learns_where_a_thrown_grenade_lies_until_it_goes_off() -> 
     hook = env.batch.hooks[1]
     assert isinstance(hook, JaxExplosives)
     hook.uncooked = (True,) * 6
+    _nobody_dies(env)
     area = _reachable_area(env)
     env.set_orders(_utility_orders(env, FRAG_ORDER, area))
     lies = []
@@ -271,12 +273,16 @@ def test_a_stock_team_learns_where_a_thrown_grenade_lies_until_it_goes_off() -> 
     # Each of the three attackers' grenades lies there for some ticks, and none is left at the end.
     assert there.any(axis=0).all()
     assert not there[-1].any()
-    # Two lie in the asked area. The third thrower has a teammate in the line of the throw: it lies at their feet.
+    # Two lie in the asked area. The third thrower has a teammate in the line of the throw: it flies off them.
     centre = np.asarray(next(a.center for a in env.sim_map.areas if a.id == area)[:2])
     places = np.nanmedian(np.stack(lies)[..., :2], axis=0)
     short = np.linalg.norm(places - centre, axis=-1) > 1.0
     assert short.tolist() == [False, False, True]
-    assert np.linalg.norm(places[2] - np.asarray(env.batch.positions)[0, 1, :2]) < 40.0
+    third = hook._static_slots + 2
+    own = env.batch.hook_state[1]
+    touch = np.asarray(own["land_from"])[0, third, :2] - np.asarray(env.batch.positions)[0, 1, :2]
+    np.testing.assert_allclose(np.abs(touch).max(), HULL_HALF_WIDTH, atol=1.0)
+    np.testing.assert_allclose(places[2], np.asarray(own["land_point"])[0, third, :2], atol=1.0)
 
 
 def test_a_stock_team_learns_where_a_dying_thrower_drops_its_grenade() -> None:
