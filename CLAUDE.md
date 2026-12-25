@@ -102,7 +102,7 @@ Any change to a user-facing surface (CLI commands and flags, JSON schemas, metri
 
 **One audience per page** (`docs/README.md` lists the pages): the owner (`docs/user/`), the operator (`docs/admin/`), developers (`docs/dev/`), agents (`docs/agents/`, `.claude/`, this file). Put each fact on the page for the reader who acts on it, and link instead of repeating. Write only what the code doesn't already say; history stays in git and the issues. Size is not a goal or a check.
 
-**Plain English for people.** Load the `simple-english` skill before writing text mainly for people: anything under `docs/` except `docs/agents/`, `README.md`, `SPEC.md`, `CHANGELOG.md`, release notes, and status reports or questions for the owner or the operator. It doesn't apply to code comments, commit messages, or agent instructions.
+**Plain English for people.** Load the `simple-english` skill before writing text mainly for people: anything under `docs/` except `docs/agents/`, `README.md`, `SPEC.md`, `CHANGELOG.md`, release notes, and status reports or questions for the owner or the operator. It does not apply to code comments, docstrings, commit messages, PR titles, PR bodies, or agent instructions — always use precise class/function names and standard technical phrasing there.
 
 ## Quality Rules
 
