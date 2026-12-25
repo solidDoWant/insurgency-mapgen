@@ -20,6 +20,7 @@ from mapgen.sim.core.explosives import (
     default_explosives_tables,
     step_explosives,
 )
+from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     TEAM_INSURGENT,
     TEAM_SECURITY,
@@ -29,6 +30,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
+from mapgen.sim.core.step import idle_sim_action, sim_reset, sim_step
 
 FORBIDDEN_64BIT_DTYPES = {np.dtype("float64"), np.dtype("int64"), np.dtype("uint64")}
 
@@ -274,3 +276,147 @@ def test_cache_damage_tracks_active_stage_objective_zone() -> None:
     )
     assert float(out.cache_damage[0]) == 0.0
     assert np.isclose(float(out.cache_damage[1]), 180.0, atol=1.0)
+
+
+def test_c4_lands_on_negative_float_hull_grid_and_destroys_cache() -> None:
+    caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4)
+    config = SimConfig(dt=0.1, max_bounce_substeps=4, caps=caps)
+    state = init_empty_state(jax.random.PRNGKey(10), 1, caps)
+    alive = jnp.asarray([[True, True, False, False]], dtype=jnp.bool_)
+    team = jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT, TEAM_INSURGENT]], dtype=jnp.int8)
+    pos = jnp.asarray(
+        [[[64.0, 64.0, -272.0], [900.0, 900.0, -272.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
+        dtype=jnp.float32,
+    )
+    agents = state.agents._replace(pos=pos, alive=alive, active_mask=alive, team=team)
+
+    cache_xyz = jnp.asarray([160.0, 64.0, -272.0], dtype=jnp.float32)
+    et = default_explosives_tables()._replace(cache_pos=cache_xyz, floor_z=jnp.asarray(0.0, dtype=jnp.float32))
+    hull_grid = jnp.full((32, 32), -272.0, dtype=jnp.float32)
+    tables = _make_tables(et, caps)._replace(hull_grid=hull_grid)
+
+    throw_act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_C4, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.asarray(
+            [[[192.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32
+        ),
+    )
+    key = jax.random.PRNGKey(11)
+    out = step_explosives(key, agents, state.perception, state.world, throw_act, tables, config)
+    idle = _zero_action(1)
+    for _ in range(10):
+        out = step_explosives(key, out.agents, out.perception, out.world, idle, tables, config)
+
+    # C4 settles cleanly on the local -272.0 floor instead of stopping at fallback 0.0.
+    assert np.isclose(float(out.world.ordnance_pos[0, 0, 2]), -272.0, atol=1e-3)
+    assert float(jnp.linalg.norm(out.world.ordnance_vel[0, 0])) == 0.0
+
+    det_act = idle._replace(detonate_c4=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    det_out = step_explosives(key, out.agents, out.perception, out.world, det_act, tables, config)
+    assert bool(det_out.world.ordnance_active[0, 0]) is False
+    assert float(det_out.cache_damage[0]) > 200.0
+
+    # Verify 3D batched hull_grid, non-finite cell fallback, and mask-grid fallback.
+    batched_grid = (
+        jnp.stack(
+            [
+                jnp.full((32, 32), -272.0, dtype=jnp.float32),
+                jnp.full((32, 32), -100.0, dtype=jnp.float32),
+            ],
+            axis=0,
+        )
+        .at[0, 20, 20]
+        .set(jnp.nan)
+    )
+    state2, config2 = _setup_state(batch_size=2)
+    world2 = state2.world._replace(
+        ordnance_active=state2.world.ordnance_active.at[:, 0].set(True),
+        ordnance_pos=jnp.zeros((2, 8, 3), dtype=jnp.float32)
+        .at[0, 0]
+        .set(jnp.asarray([64.0, 64.0, -270.0]))
+        .at[1, 0]
+        .set(jnp.asarray([64.0, 64.0, -98.0])),
+        ordnance_vel=jnp.zeros((2, 8, 3), dtype=jnp.float32).at[:, 0].set(jnp.asarray([0.0, 0.0, -200.0])),
+        ordnance_kind=state2.world.ordnance_kind.at[:, 0].set(ORD_C4),
+        ordnance_owner=state2.world.ordnance_owner.at[:, 0].set(0),
+    )
+    out_3d = step_explosives(
+        key,
+        state2.agents,
+        state2.perception,
+        world2,
+        _zero_action(2),
+        _make_tables(et, config2.caps)._replace(hull_grid=batched_grid),
+        config2,
+    )
+    assert np.isclose(float(out_3d.world.ordnance_pos[0, 0, 2]), -272.0, atol=1e-3)
+    assert np.isclose(float(out_3d.world.ordnance_pos[1, 0, 2]), -100.0, atol=1e-3)
+
+    # Boolean mask hull_grid falls back cleanly to et.floor_z (0.0).
+    mask_tables = _make_tables(et, config2.caps)._replace(hull_grid=jnp.ones((32, 32), dtype=jnp.bool_))
+    world_mask = world2._replace(
+        ordnance_pos=jnp.zeros((2, 8, 3), dtype=jnp.float32).at[:, 0].set(jnp.asarray([64.0, 64.0, 1.0])),
+    )
+    out_mask = step_explosives(key, state2.agents, state2.perception, world_mask, _zero_action(2), mask_tables, config2)
+    assert np.isclose(float(out_mask.world.ordnance_pos[0, 0, 2]), 0.0, atol=1e-3)
+
+
+def test_non_default_attacking_team_damages_cache() -> None:
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(
+        cache_pos=jnp.asarray([120.0, 0.0, 0.0], dtype=jnp.float32),
+        attacking_team=jnp.asarray(TEAM_SECURITY, dtype=jnp.int8),
+    )
+    tables = _make_tables(et, config.caps)
+    # Owner 1 belongs to TEAM_INSURGENT; owner 0 belongs to TEAM_SECURITY.
+    world = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[:, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[:, 0].set(jnp.asarray([100.0, 0.0, 0.0])),
+        ordnance_kind=state.world.ordnance_kind.at[:, 0].set(ORD_C4),
+        ordnance_owner=state.world.ordnance_owner.at[:, 0].set(1),
+    )
+    det_ins = _zero_action(1)._replace(detonate_c4=jnp.asarray([[False, True, False, False]], dtype=jnp.bool_))
+    out_ins = step_explosives(
+        jax.random.PRNGKey(12),
+        state.agents,
+        state.perception,
+        world,
+        det_ins,
+        tables,
+        config,
+        attacking_team=TEAM_INSURGENT,
+    )
+    assert float(out_ins.cache_damage[0]) > 200.0
+
+    # Security-owned C4 deals zero cache damage when attacking_team is TEAM_INSURGENT.
+    sec_world = world._replace(ordnance_owner=world.ordnance_owner.at[:, 0].set(0))
+    det_sec = _zero_action(1)._replace(detonate_c4=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    out_sec = step_explosives(
+        jax.random.PRNGKey(13),
+        state.agents,
+        state.perception,
+        sec_world,
+        det_sec,
+        tables,
+        config,
+        attacking_team=TEAM_INSURGENT,
+    )
+    assert float(out_sec.cache_damage[0]) == 0.0
+
+    # Verify sim_step threads active_rules.attacking_team into step_explosives.
+    rules = ObjectiveRules(num_stages=1, stage_is_cache=(True,), attacking_team=TEAM_INSURGENT)
+    sim_state, _ = sim_reset(jax.random.PRNGKey(14), tables, config, batch_size=1, rules=rules)
+    sim_state = sim_state._replace(
+        world=sim_state.world._replace(
+            ordnance_active=sim_state.world.ordnance_active.at[:, 0].set(True),
+            ordnance_pos=sim_state.world.ordnance_pos.at[:, 0].set(jnp.asarray([120.0, 0.0, 0.0])),
+            ordnance_kind=sim_state.world.ordnance_kind.at[:, 0].set(ORD_C4),
+            ordnance_owner=sim_state.world.ordnance_owner.at[:, 0].set(0),  # slot 0 is attacker (TEAM_INSURGENT)
+        )
+    )
+    sim_act = idle_sim_action(1, config.caps.agents)
+    sim_act = sim_act._replace(
+        ordnance=sim_act.ordnance._replace(detonate_c4=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    )
+    _, step_out = sim_step(jax.random.PRNGKey(15), sim_state, sim_act, tables, config, rules=rules, max_ticks=60)
+    assert float(step_out.info["cache_damage"][0]) > 200.0

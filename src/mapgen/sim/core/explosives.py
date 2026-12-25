@@ -26,6 +26,7 @@ from mapgen.sim.core.state import (
     WorldDynamicState,
 )
 from mapgen.sim.flash import FACING_ANGLES, SIDE_SECONDS
+from mapgen.sim.hullfield import CELL
 from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, MAX_LEVEL
 
 # Ordnance kind codes shared by OrdnanceAction.throw_kind and WorldDynamicState.ordnance_kind.
@@ -167,11 +168,46 @@ def _spawn_ordnance(
     )
 
 
+def _sample_local_floor_z(
+    pos_xy: jax.Array,
+    hull_grid: jax.Array | None,
+    fallback_z: jax.Array,
+) -> jax.Array:
+    """Sample local floor elevation at projectile XY positions from ``hull_grid``.
+
+    Uses ``CELL`` spacing with origin ``(0, 0)`` when ``hull_grid`` is a floating-point
+    height grid (2D ``[W, H]`` or 3D ``[B, W, H]``), falling back to ``fallback_z`` for
+    out-of-bounds coordinates, non-finite cells, or mask/absent grids.
+    """
+    if hull_grid is None or not bool(jnp.issubdtype(hull_grid.dtype, jnp.floating)):
+        return jnp.broadcast_to(fallback_z.astype(jnp.float32), pos_xy.shape[:-1])
+
+    grid_w = int(hull_grid.shape[-2])
+    grid_h = int(hull_grid.shape[-1])
+    inv_cell = jnp.float32(1.0 / CELL)
+    gx_f = jnp.floor(pos_xy[..., 0].astype(jnp.float32) * inv_cell).astype(jnp.int32)
+    gy_f = jnp.floor(pos_xy[..., 1].astype(jnp.float32) * inv_cell).astype(jnp.int32)
+    inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+    gx = jnp.clip(gx_f, 0, grid_w - 1)
+    gy = jnp.clip(gy_f, 0, grid_h - 1)
+
+    if hull_grid.ndim == 3:
+        b_idx = jnp.arange(pos_xy.shape[0], dtype=jnp.int32)[:, None]
+        raw = hull_grid[b_idx, gx, gy].astype(jnp.float32)
+    else:
+        raw = hull_grid[gx, gy].astype(jnp.float32)
+
+    valid = inside & jnp.isfinite(raw)
+    return jnp.where(valid, raw, fallback_z.astype(jnp.float32)).astype(jnp.float32)
+
+
 def _advance_ballistics(
     world: WorldDynamicState,
     et: ExplosivesTables,
     dt: float,
     substeps: int,
+    *,
+    hull_grid: jax.Array | None = None,
 ) -> tuple[WorldDynamicState, jax.Array]:
     """Integrate active ordnance with statically unrolled bounce substeps.
 
@@ -193,9 +229,10 @@ def _advance_ballistics(
         pos_next = jnp.where(active[..., None], pos + vel_step * sub_dt, pos)
 
         # Floor collision and damping (C4 sticks on contact; rockets explode on contact).
-        below_floor = active & (pos_next[..., 2] < et.floor_z)
-        z_reflected = et.floor_z + (et.floor_z - pos_next[..., 2]) * et.bounce_restitution
-        z_clamped = jnp.maximum(jnp.where(is_c4 | is_rocket, et.floor_z, z_reflected), et.floor_z)
+        local_floor = _sample_local_floor_z(pos_next[..., :2], hull_grid, et.floor_z)
+        below_floor = active & (pos_next[..., 2] < local_floor)
+        z_reflected = local_floor + (local_floor - pos_next[..., 2]) * et.bounce_restitution
+        z_clamped = jnp.maximum(jnp.where(is_c4 | is_rocket, local_floor, z_reflected), local_floor)
         pos_next = pos_next.at[..., 2].set(jnp.where(below_floor, z_clamped, pos_next[..., 2]))
 
         vx_floor = jnp.where(is_c4 | is_rocket, jnp.float32(0.0), vel_step[..., 0] * et.ground_friction)
@@ -366,6 +403,7 @@ def _resolve_detonations(
     et: ExplosivesTables,
     tables: SimStaticTables,
     stage_idx: jax.Array | None = None,
+    attacking_team: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Evaluate dense masked ``(B, K_ord, A)`` blasts, flashes, suppression, and cache damage."""
     batch_size, num_agents = agents.alive.shape
@@ -429,11 +467,12 @@ def _resolve_detonations(
     )
     blast_supp = jnp.where(hit_lethal, jnp.float32(BLAST_RISE), jnp.float32(0.0))
     supp_add = jnp.minimum(jnp.sum(blast_supp + flash_supp, axis=1), jnp.float32(MAX_LEVEL))
+    att_team = et.attacking_team if attacking_team is None else attacking_team
     cache_dmg = _resolve_cache_damage(
         world,
         detonating=detonating,
         is_lethal_kind=is_lethal_kind,
-        from_attacker=valid_owner & (owner_team == et.attacking_team),
+        from_attacker=valid_owner & (owner_team == att_team),
         radius=radius,
         damage=damage,
         et=et,
@@ -474,6 +513,7 @@ def step_explosives(  # noqa: PLR0917
     *,
     decay_timers: bool = True,
     stage_idx: jax.Array | None = None,
+    attacking_team: int | None = None,
 ) -> ExplosivesStepOut:
     """Advance ordnance pools, clouds, blasts, flashes, and fire DoT for one tick.
 
@@ -497,7 +537,13 @@ def step_explosives(  # noqa: PLR0917
     world_spawned = _spawn_ordnance(world, agents, action, et)
 
     # 2. Bounded static-unroll ballistic integration and bounce damping.
-    world_moved, rocket_impact = _advance_ballistics(world_spawned, et, config.dt, substeps)
+    world_moved, rocket_impact = _advance_ballistics(
+        world_spawned,
+        et,
+        config.dt,
+        substeps,
+        hull_grid=tables.hull_grid,
+    )
 
     # 3. Fuse countdown and manual C4 trigger detection.
     is_c4 = world_moved.ordnance_kind == ORD_C4
@@ -520,6 +566,7 @@ def step_explosives(  # noqa: PLR0917
     detonating = fuse_det | rocket_det | c4_det
 
     # 4. Dense masked (B, K_ord, A) blast, flash, suppression, and cache damage.
+    att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
     ord_blast_dmg, blind_add, deaf_add, supp_add, cache_dmg = _resolve_detonations(
         agents,
         perception,
@@ -528,6 +575,7 @@ def step_explosives(  # noqa: PLR0917
         et=et,
         tables=tables,
         stage_idx=stage_idx,
+        attacking_team=att_team,
     )
 
     # 5. Decay existing smoke/fire clouds and spawn new ones from detonations.
