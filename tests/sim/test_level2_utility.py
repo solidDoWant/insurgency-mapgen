@@ -101,6 +101,11 @@ def _count(env: Level2Env, kind: int) -> np.ndarray[Any, Any]:
     return np.asarray(env.batch.hook_state[1]["count"])[:, :3, kind]
 
 
+def _nobody_dies(env: Level2Env) -> None:
+    """The enemies shoot, and a dead bot throws nothing."""
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 10000.0)
+
+
 def _play_a_decision(env: Level2Env) -> None:
     for _ in range(6):
         env.tick()
@@ -195,6 +200,7 @@ def test_an_order_for_a_fire_grenade_makes_each_bot_throw_its_own_and_it_burns_t
     config = _config(ExplosiveFeatures(fire=True, fuse_timing=True), ((ALL_KINDS[kind], 1),))
     env = Level2Env(_sim(), config, 4, explosive_tables=_tables_with_a_floor())
     without_resupply(env)
+    _nobody_dies(env)
     area = _reachable_area(env)
     env.set_orders(_utility_orders(env, kind + 1, area))
     for _ in range(12):
@@ -236,8 +242,7 @@ def test_an_order_for_a_charge_lays_it_and_sets_it_off_once_the_bot_is_out_of_it
     assert isinstance(hook, JaxExplosives)
     reach = np.asarray(hook.throw_reach(C4))[0]
     area = next(a for i, a in enumerate(ids) if all(reach[h, i] for h in here))
-    # The enemies shoot, and the charge of a dead bot is gone.
-    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 10000.0)
+    _nobody_dies(env)
     env.set_orders(_utility_orders(env, C4 + 1, area))
     for _ in range(4):
         _play_a_decision(env)
