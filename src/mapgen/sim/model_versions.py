@@ -17,19 +17,19 @@ from typing import Final
 from mapgen.hashing import code_only
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 138
+MOVEMENT_VERSION: Final = 139
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 86
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 33
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 91
+HIT_MODEL_VERSION: Final = 92
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
 TURN_AIM_LIMITS_VERSION: Final = 18
 # The weapon lowered near a wall, and the time until it is ready.
-WEAPON_LOWERING_VERSION: Final = 89
+WEAPON_LOWERING_VERSION: Final = 90
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
 # from the eye that the engagement hook plays; and how long a picked-up gun waits before it fires.
 PICKUP_VERSION: Final = 18
@@ -37,6 +37,7 @@ PICKUP_VERSION: Final = 18
 # The files whose content each model is, relative to this folder: a change to one needs a bump of the version.
 MODEL_SOURCES: Final = {
     "movement": (
+        "_jaxmotor_kinematics.py",
         "jaxmotor.py",
         "movement.py",
         "stamina.py",
@@ -68,6 +69,7 @@ MODEL_SOURCES: Final = {
         "theater_handling.json",
     ),
     "hit_model": (
+        "_jaxmotor_kinematics.py",
         "jaxmotor.py",
         "bullet_hits.py",
         "bullet_damage.py",
@@ -78,7 +80,7 @@ MODEL_SOURCES: Final = {
     ),
     "ladders": ("ladders.py",),
     "turn_aim_limits": ("turning.py", "limits.py", "theater_values.json"),
-    "weapon_lowering": ("jaxmotor.py", "sightfield.py"),
+    "weapon_lowering": ("_jaxmotor_kinematics.py", "jaxmotor.py", "sightfield.py"),
     "pickup": ("jaxdrops.py",),
 }
 
@@ -117,6 +119,8 @@ RULE_SOURCES: Final = {
         "level0draw",
         "leaning",
         "level0env",
+        "_level0hook_helpers",
+        "_level0hook_motion",
         "level0hook",
         "level0io",
         "level0launcher",
@@ -165,6 +169,8 @@ RULE_SOURCES: Final = {
         "grenadebounce",
         "grenadeenv",
         "grenadetable",
+        "_jaxexplosives_blast",
+        "_jaxexplosives_tables",
         "jaxexplosives",
         "thrown",
         "throwtimes",
@@ -242,6 +248,7 @@ RULE_SOURCES: Final = {
         "level1watch",
         "level2commanders",
         "level2held",
+        "_level2env_helpers",
         "level2env",
         "level2kits",
         "level2lower",
@@ -266,6 +273,7 @@ RULE_SOURCES: Final = {
         "climbs",
         "doors",
         "ground",
+        "_hullfield_build",
         "hullfield",
         "hullroutes",
         "inferlinks",
@@ -283,6 +291,7 @@ RULE_SOURCES: Final = {
 NO_RULE: Final = {
     "aot": "compiles",
     "builderhash": "names the code that built a map",
+    "_calibrate_report": "fits the simulator to telemetry",
     "calibrate": "fits the simulator to telemetry",
     "calibration_inputs": "describes a fit",
     "curriculum": "the stages and exams of a run, which the run's own config records",
