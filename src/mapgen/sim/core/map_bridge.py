@@ -154,19 +154,37 @@ def _rasterize_areas_grid(
     floor_grid = np.full((nx, ny), np.float32(np.nan), dtype=np.float32)
 
     for area in areas:
-        ax0 = min(float(c[0]) for c in area.corners)
-        ax1 = max(float(c[0]) for c in area.corners)
-        ay0 = min(float(c[1]) for c in area.corners)
-        ay1 = max(float(c[1]) for c in area.corners)
-        az = float(area.center[2])
+        c_xs = np.asarray([float(c[0]) for c in area.corners], dtype=np.float64)
+        c_ys = np.asarray([float(c[1]) for c in area.corners], dtype=np.float64)
+        c_zs = np.asarray([float(c[2]) for c in area.corners], dtype=np.float64)
+        ax0, ax1 = float(np.min(c_xs)), float(np.max(c_xs))
+        ay0, ay1 = float(np.min(c_ys)), float(np.max(c_ys))
+        z_min, z_max, z_mean = float(np.min(c_zs)), float(np.max(c_zs)), float(np.mean(c_zs))
 
         ix0 = max(0, min(nx - 1, math.floor((ax0 - min_x) / cell_size)))
         ix1 = max(ix0 + 1, min(nx, math.ceil((ax1 - min_x) / cell_size)))
         iy0 = max(0, min(ny - 1, math.floor((ay0 - min_y) / cell_size)))
         iy1 = max(iy0 + 1, min(ny, math.ceil((ay1 - min_y) / cell_size)))
+
+        cell_x = min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size
+        cell_y = min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size
+        z_cell = np.full((ix1 - ix0, iy1 - iy0), np.float32(z_mean), dtype=np.float32)
+        if c_xs.size >= 3:
+            mx = float(np.mean(c_xs))
+            my = float(np.mean(c_ys))
+            design = np.column_stack([c_xs - mx, c_ys - my, np.ones_like(c_xs)])
+            coeffs, _, rank, _ = np.linalg.lstsq(design, c_zs, rcond=None)
+            if rank >= 3:
+                z_raw = (
+                    float(coeffs[0]) * (cell_x[:, None] - mx)
+                    + float(coeffs[1]) * (cell_y[None, :] - my)
+                    + float(coeffs[2])
+                )
+                z_cell = np.clip(z_raw, z_min, z_max).astype(np.float32)
+
         walkable[ix0:ix1, iy0:iy1] = True
         existing = floor_grid[ix0:ix1, iy0:iy1]
-        floor_grid[ix0:ix1, iy0:iy1] = np.where(np.isfinite(existing), np.minimum(existing, az), np.float32(az))
+        floor_grid[ix0:ix1, iy0:iy1] = np.where(np.isfinite(existing), np.minimum(existing, z_cell), z_cell)
 
     origin_xy = np.asarray([min_x, min_y], dtype=np.float32)
     return walkable, walkable.copy(), floor_grid, origin_xy

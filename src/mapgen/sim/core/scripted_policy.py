@@ -67,6 +67,13 @@ _DEFAULT_COVER_SUPPRESSION: Final = 0.35
 _DEFAULT_TACTICAL_RELOAD_FRAC: Final = 0.25
 _DEFAULT_FIRE_ANGLE_DEG: Final = 25.0
 _DEFAULT_RAY_WALL_DIST: Final = 0.25
+_PORTAL_TOUCH_TOL: Final = 8.0
+_PORTAL_ARRIVE_RADIUS: Final = 24.0
+_LEDGE_JUMP_DELTA_Z: Final = 14.0
+_WALL_REPULSE_DIST: Final = 0.15
+_WALL_AVOID_WEIGHT: Final = 0.45
+_STALL_SPEED_THRESHOLD: Final = 5.0
+_STALL_NUDGE_PERIOD: Final = 15
 # Cache ordnance throw geometry matching mapgen.sim.core.explosives launch height and C4 reach.
 _CACHE_THROW_RANGE: Final = 320.0
 _CACHE_HOLD_RADIUS: Final = 305.0
@@ -526,6 +533,64 @@ def _cache_ordnance_action(
     )
 
 
+def _ray_wall_avoid_dir(ray_ring: jax.Array, yaw_deg: jax.Array) -> jax.Array:
+    """Compute unit world-XY repulsion vector away from nearby walls in ``ray_ring``."""
+    num_rays = int(ray_ring.shape[-2])
+    if num_rays == 0:
+        return jnp.zeros((*yaw_deg.shape, 2), dtype=jnp.float32)
+
+    dists = jnp.clip(ray_ring[..., 0].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+    wall_thresh = jnp.float32(_WALL_REPULSE_DIST)
+    pressure = jnp.where(
+        dists < wall_thresh,
+        (wall_thresh - dists) / wall_thresh,
+        jnp.float32(0.0),
+    )
+    yaw_rad = jnp.deg2rad(yaw_deg.astype(jnp.float32))
+    offsets = jnp.arange(num_rays, dtype=jnp.float32) * jnp.float32(2.0 * math.pi / num_rays)
+    angles = yaw_rad[..., None] + offsets
+    ray_dirs = jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=-1)
+    avoid_raw = -jnp.sum(ray_dirs * pressure[..., None], axis=-2)
+    avoid_dir, _ = _normalize_xy(avoid_raw)
+    return avoid_dir
+
+
+def _portal_hop_target(
+    pos_xy: jax.Array,
+    hop_xy: jax.Array,
+    *,
+    rects: jax.Array,
+    b_idx: jax.Array,
+    cur_area: jax.Array,
+    safe_next: jax.Array,
+    valid_hop: jax.Array,
+) -> jax.Array:
+    """Return shared portal midpoint when transitioning between touching nav rects, else ``hop_xy``."""
+    cur_rect = rects[b_idx, cur_area, :] if rects.ndim == 3 else rects[cur_area, :]
+    nxt_rect = rects[b_idx, safe_next, :] if rects.ndim == 3 else rects[safe_next, :]
+    px0 = jnp.maximum(cur_rect[..., 0], nxt_rect[..., 0])
+    px1 = jnp.minimum(cur_rect[..., 2], nxt_rect[..., 2])
+    py0 = jnp.maximum(cur_rect[..., 1], nxt_rect[..., 1])
+    py1 = jnp.minimum(cur_rect[..., 3], nxt_rect[..., 3])
+    non_empty = (
+        (cur_rect[..., 2] > cur_rect[..., 0])
+        & (cur_rect[..., 3] > cur_rect[..., 1])
+        & (nxt_rect[..., 2] > nxt_rect[..., 0])
+        & (nxt_rect[..., 3] > nxt_rect[..., 1])
+    )
+    touching = non_empty & (px1 >= px0 - jnp.float32(_PORTAL_TOUCH_TOL)) & (py1 >= py0 - jnp.float32(_PORTAL_TOUCH_TOL))
+    portal_xy = jnp.stack([jnp.float32(0.5) * (px0 + px1), jnp.float32(0.5) * (py0 + py1)], axis=-1)
+    in_next = (
+        (pos_xy[..., 0] >= nxt_rect[..., 0])
+        & (pos_xy[..., 0] <= nxt_rect[..., 2])
+        & (pos_xy[..., 1] >= nxt_rect[..., 1])
+        & (pos_xy[..., 1] <= nxt_rect[..., 3])
+    )
+    near_portal = jnp.linalg.norm(portal_xy - pos_xy, axis=-1) <= jnp.float32(_PORTAL_ARRIVE_RADIUS)
+    use_portal = valid_hop & touching & (~in_next) & (~near_portal)
+    return jnp.where(use_portal[..., None], portal_xy, hop_xy)
+
+
 def _nav_goal_direction(
     state: SimState,
     tables: SimStaticTables,
@@ -535,25 +600,51 @@ def _nav_goal_direction(
     has_obj: jax.Array,
     is_cache: jax.Array,
     attacking_team: int,
-) -> tuple[jax.Array, jax.Array]:
-    """Return ``(to_goal_unit_xy, need_advance)`` via ``tables.walk_next`` toward active objective."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return ``(to_goal_unit_xy, need_advance, want_jump)`` via ``tables.walk_next`` toward active objective."""
     agents = state.agents
-    _, num_agents = agents.alive.shape
-    obj_xy = jnp.broadcast_to(obj_xyz[:, None, :2], (obj_xyz.shape[0], num_agents, 2))
-    has_obj_bc = jnp.broadcast_to(has_obj[:, None], (obj_xyz.shape[0], num_agents))
-    is_cache_bc = jnp.broadcast_to(is_cache[:, None], (obj_xyz.shape[0], num_agents))
+    batch_size, num_agents = agents.alive.shape
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    pos_xy = agents.pos[..., :2]
+    obj_xy = jnp.broadcast_to(obj_xyz[:, None, :2], (batch_size, num_agents, 2))
+    has_obj_bc = jnp.broadcast_to(has_obj[:, None], (batch_size, num_agents))
+    is_cache_bc = jnp.broadcast_to(is_cache[:, None], (batch_size, num_agents))
+
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    c_2d = centers[:, :2] if centers.ndim == 2 else centers[0, :, :2]
-    goal_area = jnp.argmin(jnp.sum((obj_xy[:, :, None, :] - c_2d[None, None, :, :]) ** 2, axis=-1), axis=-1)
     cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
-    wn = tables.walk_next if tables.walk_next.ndim == 2 else tables.walk_next[0]
-    next_area = wn[cur_area, goal_area.astype(jnp.int32)]
+    if centers.ndim == 3:
+        goal_area = jnp.argmin(jnp.sum((obj_xy[:, :, None, :] - centers[:, None, :, :2]) ** 2, axis=-1), axis=-1)
+    else:
+        goal_area = jnp.argmin(jnp.sum((obj_xy[:, :, None, :] - centers[None, None, :, :2]) ** 2, axis=-1), axis=-1)
+
+    if tables.walk_next.ndim == 3:
+        next_area = tables.walk_next[b_idx, cur_area, goal_area.astype(jnp.int32)]
+    else:
+        next_area = tables.walk_next[cur_area, goal_area.astype(jnp.int32)]
+
+    safe_next = jnp.clip(next_area, 0, area_cap - 1)
     valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap) & (next_area != cur_area)
-    hop_xy = c_2d[jnp.clip(next_area, 0, area_cap - 1)]
-    nav_target_xy = jnp.where(valid_hop[..., None], hop_xy, obj_xy)
-    to_goal_dir, dist_to_hop = _normalize_xy(nav_target_xy - agents.pos[..., :2])
-    to_cache_dir, dist_to_obj = _normalize_xy(obj_xy - agents.pos[..., :2])
+    if centers.ndim == 3:
+        hop_xy = centers[b_idx, safe_next, :2]
+        nxt_center_z = centers[b_idx, safe_next, 2]
+    else:
+        hop_xy = centers[safe_next, :2]
+        nxt_center_z = centers[safe_next, 2]
+
+    hop_target_xy = _portal_hop_target(
+        pos_xy,
+        hop_xy,
+        rects=tables.area_rects.astype(jnp.float32),
+        b_idx=b_idx,
+        cur_area=cur_area,
+        safe_next=safe_next,
+        valid_hop=valid_hop,
+    )
+    nav_target_xy = jnp.where(valid_hop[..., None], hop_target_xy, obj_xy)
+
+    to_goal_dir, dist_to_hop = _normalize_xy(nav_target_xy - pos_xy)
+    to_cache_dir, dist_to_obj = _normalize_xy(obj_xy - pos_xy)
     is_att = agents.team == attacking_team
     hold_r = jnp.where(
         is_att,
@@ -564,7 +655,14 @@ def _nav_goal_direction(
     retreat = has_obj_bc & is_att & is_cache_bc & (dist_to_obj < jnp.float32(_CACHE_RETREAT_RADIUS))
     move_dir = jnp.where(retreat[..., None], -to_cache_dir, to_goal_dir)
     need_move = has_obj_bc & (retreat | ((dist_to_obj > hold_r) & (dist_to_hop > jnp.float32(1e-3))))
-    return move_dir, need_move
+    want_jump = (
+        need_move
+        & valid_hop
+        & (next_area != cur_area)
+        & agents.on_ground
+        & ((nxt_center_z - agents.pos[..., 2]) > jnp.float32(_LEDGE_JUMP_DELTA_Z))
+    )
+    return move_dir, need_move, want_jump
 
 
 def scripted_sim_action(
@@ -593,7 +691,7 @@ def scripted_sim_action(
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
     sees_enemy, aim_yaw_enemy, aim_pitch_enemy = _nearest_visible_enemy_aim(state)
-    to_goal_dir, need_advance = _nav_goal_direction(
+    to_goal_dir, need_advance, want_jump = _nav_goal_direction(
         state,
         tables,
         cfg,
@@ -602,6 +700,22 @@ def scripted_sim_action(
         is_cache=is_cache,
         attacking_team=att_team,
     )
+    avoid_dir = _ray_wall_avoid_dir(perc.ray_ring, agents.yaw)
+    blended_dir, _ = _normalize_xy(to_goal_dir + jnp.float32(_WALL_AVOID_WEIGHT) * avoid_dir)
+    has_avoid = jnp.linalg.norm(avoid_dir, axis=-1, keepdims=True) > jnp.float32(1e-4)
+    steer_dir = jnp.where(has_avoid, blended_dir, to_goal_dir)
+
+    # Stall recovery: deterministic tangential nudge when an advancing agent barely moves.
+    horiz_speed = jnp.linalg.norm(agents.vel[..., :2].astype(jnp.float32), axis=-1)
+    is_stalled = live & need_advance & (~sees_enemy) & (horiz_speed < jnp.float32(_STALL_SPEED_THRESHOLD))
+    tangent = jnp.stack([-steer_dir[..., 1], steer_dir[..., 0]], axis=-1)
+    agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+    nudge_sign = (((state.tick[:, None].astype(jnp.int32) // _STALL_NUDGE_PERIOD + agent_ids) % 2) * 2 - 1).astype(
+        jnp.float32
+    )
+    nudged_dir, _ = _normalize_xy(steer_dir + tangent * nudge_sign[..., None])
+    steer_dir = jnp.where(is_stalled[..., None], nudged_dir, steer_dir)
+
     ordnance = _cache_ordnance_action(
         state,
         obj_xyz=obj_xyz,
@@ -620,10 +734,10 @@ def scripted_sim_action(
         | reloading
     )
     move_scale = jnp.where(sees_enemy & (~want_cover), jnp.float32(0.25), jnp.float32(1.0))
-    raw_move_xy = jnp.where(need_advance[..., None], to_goal_dir * move_scale[..., None], jnp.zeros_like(to_goal_dir))
+    raw_move_xy = jnp.where(need_advance[..., None], steer_dir * move_scale[..., None], jnp.zeros_like(steer_dir))
     move_xy = jnp.where(live[..., None], raw_move_xy, jnp.zeros_like(raw_move_xy))
 
-    move_yaw = jnp.rad2deg(jnp.arctan2(to_goal_dir[..., 1], to_goal_dir[..., 0]))
+    move_yaw = jnp.rad2deg(jnp.arctan2(steer_dir[..., 1], steer_dir[..., 0]))
     yaw_err = wrap_yaw(jnp.where(sees_enemy, aim_yaw_enemy, move_yaw) - agents.yaw)
     pitch_err = jnp.where(sees_enemy, aim_pitch_enemy, jnp.float32(0.0)) - agents.pitch
     yaw_delta = jnp.where(
@@ -651,7 +765,7 @@ def scripted_sim_action(
             pitch_delta=pitch_delta.astype(jnp.float32),
             want_stance=stance.astype(jnp.int8),
             want_sprint=live & need_advance & (~sees_enemy) & (~want_cover) & (~reloading),
-            want_jump=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+            want_jump=(live & want_jump).astype(jnp.bool_),
             want_slide=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
             want_lean=jnp.where(live & want_cover, jnp.int8(1), jnp.int8(0)),
         ),

@@ -29,7 +29,8 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
 )
-from mapgen.sim.core.map_bridge import _compute_walk_matrices, _zone_center
+from mapgen.sim.core.map_bridge import _compute_walk_matrices, _rasterize_areas_grid, _zone_center
+from mapgen.sim.core.movement import idle_move_action, step_movement
 from mapgen.sim.core.state import (
     NO_INDEX,
     OUTCOME_ATTACK_WIN,
@@ -38,7 +39,7 @@ from mapgen.sim.core.state import (
     TEAM_SECURITY,
 )
 from mapgen.sim.env_contract import RolloutCarry, rollout_scan
-from mapgen.sim.hullfield import CELL, LAYERS, HullField
+from mapgen.sim.hullfield import CELL, LAYERS, STEP_HEIGHT, HullField
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.sightfield import SightField
 
@@ -583,3 +584,223 @@ def test_scripted_sim_action_handles_batched_and_missing_cache_flag_zones() -> N
     tables_none = spec.tables._replace(objective_zones=None)
     act_none = scripted_sim_action(jax.random.key(23), state_mixed, tables_none, spec.config, rules=spec.rules)
     assert bool(jnp.all(act_none.ordnance.throw_kind == 0))
+
+
+def test_sloped_nav_area_ramp_is_smooth_and_walkable() -> None:
+    ramp_area = SimArea(
+        id=1,
+        center=(80.0, 80.0, 12.5),
+        attributes=0,
+        corners=(
+            (0.0, 0.0, 0.0),
+            (160.0, 0.0, 25.0),
+            (160.0, 160.0, 25.0),
+            (0.0, 160.0, 0.0),
+        ),
+        place="ramp",
+    )
+    upper_area = SimArea(
+        id=2,
+        center=(240.0, 80.0, 25.0),
+        attributes=0,
+        corners=(
+            (160.0, 0.0, 25.0),
+            (320.0, 0.0, 25.0),
+            (320.0, 160.0, 25.0),
+            (160.0, 160.0, 25.0),
+        ),
+        place="upper",
+    )
+    sim_map = SimMap(
+        map_name="test_slope_ramp",
+        attacking_team=TEAM_SECURITY,
+        areas=(ramp_area, upper_area),
+        edges=(
+            SimEdge(source=1, target=2, distance=162.0, seconds=1.0, kind="walk"),
+            SimEdge(source=2, target=1, distance=162.0, seconds=1.0, kind="walk"),
+        ),
+        visibility=visibility_matrix([1, 2], {1: [1, 2], 2: [1, 2]}),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=upper_area.center, nav_areas=(2,)),
+                attacker_spawn=SimZone(
+                    name="att", team=TEAM_SECURITY, spawn_points=((24.0, 80.0, 3.75),), nav_areas=(1,)
+                ),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=(upper_area.center,), nav_areas=(2,)
+                ),
+            ),
+        ),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0)
+    assert spec.tables.hull_grid is not None
+    grid = np.asarray(spec.tables.hull_grid)
+    # Adjacent finite cells along the ramp axis must never jump by STEP_HEIGHT or more.
+    diffs = np.abs(np.diff(grid, axis=0))
+    both_finite = np.isfinite(grid[:-1, :]) & np.isfinite(grid[1:, :])
+    assert bool(np.any(both_finite))
+    assert float(np.max(diffs[both_finite])) < float(STEP_HEIGHT)
+    # area_heights continues to record (min_z, max_z).
+    heights = np.asarray(spec.tables.area_heights)
+    assert np.allclose(heights[0], [0.0, 25.0])
+    assert np.allclose(heights[1], [25.0, 25.0])
+
+    # Degenerate collinear corners fall back smoothly to constant mean elevation.
+    collinear = SimArea(
+        id=3,
+        center=(40.0, 40.0, 10.0),
+        attributes=0,
+        corners=((0.0, 0.0, 0.0), (40.0, 40.0, 10.0), (80.0, 80.0, 20.0), (40.0, 40.0, 10.0)),
+        place="sliver",
+    )
+    walk_deg, _, grid_deg, _ = _rasterize_areas_grid((collinear,), CELL)
+    assert np.allclose(grid_deg[walk_deg], 10.0)
+
+    # An agent walking straight along +x climbs the full 25u ramp without stalling.
+    state, _ = sim_reset(jax.random.key(30), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    origin_local = np.asarray(spec.origin_xy)
+    start_x = 40.0 - float(origin_local[0])
+    start_y = 80.0 - float(origin_local[1])
+    start_z = 40.0 * (25.0 / 160.0)
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[start_x, start_y, start_z], [start_x + 200.0, start_y, 25.0]]], dtype=jnp.float32),
+        vel=jnp.zeros((1, 2, 3), dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        on_ground=jnp.asarray([[True, True]], dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+    walk_east = idle_move_action(1, 2)._replace(
+        move_xy=jnp.asarray([[[1.0, 0.0], [0.0, 0.0]]], dtype=jnp.float32),
+        want_sprint=jnp.asarray([[True, False]], dtype=jnp.bool_),
+    )
+    cur_agents = agents
+    for _ in range(45):
+        cur_agents = step_movement(cur_agents, walk_east, spec.tables, spec.config)
+
+    assert float(cur_agents.pos[0, 0, 0]) > 200.0 - float(origin_local[0])
+    assert float(cur_agents.pos[0, 0, 2]) > 20.0
+
+
+def test_portal_midpoint_steering_narrow_doorway_and_ray_edge_cases() -> None:
+    # Two offset rooms sharing a narrow 48u doorway at x=160, y in [152, 200].
+    room_a = SimArea(
+        id=1,
+        center=(80.0, 100.0, 0.0),
+        attributes=0,
+        corners=((0.0, 0.0, 0.0), (160.0, 0.0, 0.0), (160.0, 200.0, 0.0), (0.0, 200.0, 0.0)),
+        place="room_a",
+    )
+    room_b = SimArea(
+        id=2,
+        center=(240.0, 252.0, 0.0),
+        attributes=0,
+        corners=((160.0, 152.0, 0.0), (320.0, 152.0, 0.0), (320.0, 352.0, 0.0), (160.0, 352.0, 0.0)),
+        place="room_b",
+    )
+    sim_map = SimMap(
+        map_name="test_narrow_door",
+        attacking_team=TEAM_SECURITY,
+        areas=(room_a, room_b),
+        edges=(
+            SimEdge(source=1, target=2, distance=220.0, seconds=1.0, kind="walk"),
+            SimEdge(source=2, target=1, distance=220.0, seconds=1.0, kind="walk"),
+        ),
+        visibility=visibility_matrix([1, 2], {1: [1, 2], 2: [1, 2]}),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=room_b.center, nav_areas=(2,)),
+                attacker_spawn=SimZone(
+                    name="att", team=TEAM_SECURITY, spawn_points=((64.0, 80.0, 0.0),), nav_areas=(1,)
+                ),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((280.0, 300.0, 0.0),), nav_areas=(2,)
+                ),
+            ),
+        ),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    state, _ = sim_reset(jax.random.key(40), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    # Give agent 0 nonzero velocity so stall nudge does not mask pure portal-midpoint direction.
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[80.0, 80.0, 0.0], [280.0, 300.0, 0.0]]], dtype=jnp.float32),
+        vel=jnp.asarray([[[50.0, 50.0, 0.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+        on_ground=jnp.asarray([[True, True]], dtype=jnp.bool_),
+    )
+    # Hide enemy so agent 0 navigates purely via nav hop / portal midpoint.
+    perc_zero = state.perception._replace(sight_matrix=jnp.zeros((1, 2, 2), dtype=jnp.bool_))
+    st = state._replace(agents=agents, perception=perc_zero)
+
+    # Verify R=0 ray_ring edge case works cleanly and steers toward portal midpoint (160, 176),
+    # which is steeper in +y than the direct center-to-center vector to (240, 252).
+    act_r0 = scripted_sim_action(jax.random.key(41), st, spec.tables, spec.config, rules=spec.rules)
+    assert bool(jnp.all(jnp.isfinite(act_r0.move.move_xy)))
+    portal_dir = np.asarray([160.0 - 80.0, 176.0 - 80.0], dtype=np.float32)
+    portal_dir /= np.linalg.norm(portal_dir)
+    got_dir = np.asarray(act_r0.move.move_xy[0, 0])
+    assert float(np.dot(got_dir, portal_dir)) > 0.999
+    assert bool(act_r0.move.want_jump[0, 0]) is False
+
+    # Walk the agent through the narrow doorway and confirm it reaches room_b cleanly.
+    cur_state = st
+    for _ in range(80):
+        act = scripted_sim_action(jax.random.key(42), cur_state, spec.tables, spec.config, rules=spec.rules)
+        next_agents = step_movement(cur_state.agents, act.move, spec.tables, spec.config)
+        in_b = (next_agents.pos[..., 0] >= 160.0) & (next_agents.pos[..., 1] >= 152.0)
+        next_area = jnp.where(in_b, jnp.int32(1), jnp.int32(0))
+        cur_state = cur_state._replace(
+            tick=cur_state.tick + jnp.int32(1),
+            agents=next_agents._replace(area_idx=next_area),
+        )
+    assert float(cur_state.agents.pos[0, 0, 0]) > 160.0
+    assert float(cur_state.agents.pos[0, 0, 1]) > 152.0
+
+    # Verify ledge jump, ray wall-avoidance, stall nudge, and batched area_rects.
+    spec_r16 = map_spec_from_simmap(sim_map, num_agents=2, num_rays=16, shift_to_origin=False)
+    st_r16, _ = sim_reset(jax.random.key(43), spec_r16.tables, spec_r16.config, batch_size=1, rules=spec_r16.rules)
+    elevated_centers = spec_r16.tables.area_centers.at[1, 2].set(20.0)
+    batched_tables = spec_r16.tables._replace(
+        area_centers=elevated_centers[None, :, :],
+        area_rects=spec_r16.tables.area_rects[None, :, :],
+        walk_next=spec_r16.tables.walk_next[None, :, :],
+    )
+    # Place ray 0 (along yaw=0, +x) very close to a wall (< 0.15) to trigger repulsion in -x.
+    ray_ring = jnp.ones((1, 2, 16, 3), dtype=jnp.float32).at[0, 0, 0, 0].set(0.02)
+    st_jump = st_r16._replace(
+        agents=st_r16.agents._replace(
+            pos=jnp.asarray([[[80.0, 80.0, 0.0], [280.0, 300.0, 20.0]]], dtype=jnp.float32),
+            vel=jnp.zeros((1, 2, 3), dtype=jnp.float32),
+            yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+            area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+            on_ground=jnp.asarray([[True, True]], dtype=jnp.bool_),
+        ),
+        perception=st_r16.perception._replace(
+            sight_matrix=jnp.zeros((1, 2, 2), dtype=jnp.bool_),
+            ray_ring=ray_ring,
+        ),
+    )
+    act_jump = scripted_sim_action(jax.random.key(44), st_jump, batched_tables, spec_r16.config, rules=spec_r16.rules)
+    assert bool(act_jump.move.want_jump[0, 0]) is True
+    # Repulsion from +x ray reduces x component relative to pure portal direction.
+    act_t15 = scripted_sim_action(
+        jax.random.key(45),
+        st_jump._replace(tick=jnp.asarray([15], dtype=jnp.int32)),
+        batched_tables,
+        spec_r16.config,
+        rules=spec_r16.rules,
+    )
+    # Tangential stall nudge flips sign after 15 ticks.
+    assert not np.allclose(np.asarray(act_jump.move.move_xy[0, 0]), np.asarray(act_t15.move.move_xy[0, 0]))
+    # Compare with no-wall ray ring: wall repulsion strictly reduces x steering.
+    st_clear = st_jump._replace(
+        agents=st_jump.agents._replace(vel=jnp.asarray([[[50.0, 50.0, 0.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32)),
+        perception=st_jump.perception._replace(ray_ring=jnp.ones((1, 2, 16, 3), dtype=jnp.float32)),
+    )
+    st_wall = st_clear._replace(perception=st_jump.perception)
+    act_clear = scripted_sim_action(jax.random.key(46), st_clear, batched_tables, spec_r16.config, rules=spec_r16.rules)
+    act_wall = scripted_sim_action(jax.random.key(47), st_wall, batched_tables, spec_r16.config, rules=spec_r16.rules)
+    assert float(act_wall.move.move_xy[0, 0, 0]) < float(act_clear.move.move_xy[0, 0, 0])

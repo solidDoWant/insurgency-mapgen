@@ -420,6 +420,7 @@ def sim_step(
         config,
         decay_timers=False,
         stage_idx=state.objectives.stage,
+        attacking_team=active_rules.attacking_team,
     )
 
     # 5. Checkpoint objectives, respawns, counterattack clock, and round outcome.
