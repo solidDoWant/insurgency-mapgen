@@ -33,6 +33,7 @@ from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.level1charges import CHARGE_STAGE
 
 Direction = Literal["lower", "higher"]
 Reference = Literal["scripted", "warm_start", "value"]
@@ -1351,12 +1352,17 @@ LEVEL1_CACHE: Final = _level1(
     replace(LEVEL1_FIRE.stage.features, objectives="cache"),
 )
 
+# The cache stage's rules with a charge (C4) in every kit and no other explosive (`mapgen.sim.level1charges`): in half
+# of the rounds the charge must destroy a weapon cache, in the others an order names the area where it must explode.
+LEVEL1_CHARGES: Final = _level1(CHARGE_STAGE, LEVEL1_CACHE.name, LEVEL1_FIRE.stage.features)
+
 LEVEL1: Final[tuple[StageDeclaration, ...]] = (
     LEVEL1_1V1,
     LEVEL1_MANY_V_MANY,
     LEVEL1_RESPAWNS,
     LEVEL1_FIRE,
     LEVEL1_CACHE,
+    LEVEL1_CHARGES,
 )
 
 CURRICULUM: Final[tuple[StageDeclaration, ...]] = (*LEVEL0, *LEVEL1)

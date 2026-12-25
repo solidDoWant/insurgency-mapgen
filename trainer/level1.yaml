@@ -2,9 +2,10 @@
 # rules of the game that are built, and so do its exams. Those that are still off are listed, with the reason, in
 # `tests/sim/test_off_switches.py`. Copy this file into an empty run folder as `config.yaml`, and add `region_files` (or
 # `corpus`) and `level1.level0`, the level-0 checkpoint (docs/admin/level1-training.md). Without `level1.level0` the
-# scripted level 0 plays under it. The curriculum has one more stage, `level1-5-weapon-cache`, which starts from the
-# network of the last one here. Every round of it is about a weapon cache, so it is not in this chain: a quarter of the
-# setups of these stages have a cache too (`cache_share`), and the others keep the goals that are areas.
+# scripted level 0 plays under it. The curriculum has two more stages that are not in this chain.
+# `level1-5-weapon-cache` starts from the network of the last one here, and every round of it is about a weapon cache: a
+# quarter of the setups of these stages have a cache too (`cache_share`), and the others keep the goals that are areas.
+# `level1-6-charges` starts from the cache stage: every kit holds one charge and no other explosive.
 #
 # The keys above `stages` hold for every stage. What changes an input of the network (`player_slots`, `heads`, the rows
 # and the noise) must stay there: a stage takes over the network only when its inputs are the same. A rule that an

@@ -2164,7 +2164,7 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. What a bot does about a charge it sees is not a rule of the simulator: a learned bot decides it. The scripted bot of level 1 runs from a charge of another player. The owner signed the seeing and the teammate's warning on 2026-12-23."
+    value: "level 1, also under level 2, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The row is one of those of row `explosive.memory`: its times are those of this bot's own sight, and it names neither the owner nor whether the charge was set off, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. What a bot does about a charge it sees is not a rule of the simulator: a learned bot decides it. The scripted bot of level 1 runs from a charge of another player, unless it has a charge order to do or its own charge lies. The owner signed the seeing and the teammate's warning on 2026-12-23."
     implemented_at: [mapgen.sim.level1hearing.charge_world]
     engine_check: none
     parity_case: charge_seen
@@ -2202,9 +2202,9 @@ rows:
     switch: {level1: stage.features.explosives.c4, level2: stage.features.explosives.c4}
     owner: "#3916; signed by the owner on 2026-12-23 (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7977819178)"
   - id: c4.hold
-    rule: "A bot in training does not set its charge off while the blast would reach it."
+    rule: "A bot that learns can set its charge off while the blast reaches it, as a player can."
     source: model_choice
-    value: "a rule of the training and not of the game, where a player can blow themselves up: `Level1Config.charge_hold`, on by default, and always for the bots that level 2 leads. The blast reaches the bot when it lies within 1200 units of its eye and the line of blast lets a share through. The order is not kept: it has to stand when the bot is out of reach. The explosives have it off by default."
+    value: "`Level1Config.charge_hold` is off by default (owner, 2026-12-23: what bots do with charges is learned, not forced or taught). It is on for the bots that level 2 leads by its scripted level 1, whose trigger is scripted. With it on, the trigger waits while the blast would reach the bot. The blast reaches the bot when it lies within 1200 units of its eye and the line of blast lets a share through. The order is not kept: it has to stand when the bot is out of reach. The explosives have it off by default."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: charge_hold

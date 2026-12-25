@@ -69,6 +69,7 @@ from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.kit_table import KIT_ROWS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1cache import area_rounds, attacks_cache, cache_round, cache_sites, is_cache_stage, with_sites
+from mapgen.sim.level1charges import CACHE_SHARE, is_charge_stage
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -121,6 +122,8 @@ WILSON_Z: Final = 1.96
 PROGRESS_KEY: Final = "progress_under_fire"
 # The report key of the route-choice cell (`mapgen.sim.level1route`), present only with the contract switch on.
 ROUTE_KEY: Final = "route_choice"
+# The report key of the charge cell (`mapgen.sim.level1chargeexam`), present only in the stage with charges.
+CHARGE_KEY: Final = "charges"
 # The report key of the utility orders (`mapgen.sim.level1utility`), present only with the contract switch on.
 UTILITY_KEY: Final = "utility_orders"
 PICKUP_KEY: Final = "repeated_pickups"
@@ -501,11 +504,15 @@ def group_inputs(  # noqa: PLR0917
     team must move there and the other one keeps it out (`mapgen.sim.level1supply`).
 
     In a stage with a cache every game is about one, in the regions that have a place for it. With the chance
-    `unguarded_share` nobody defends it (`Task.guarded`)."""
+    `unguarded_share` nobody defends it (`Task.guarded`). In the stage with charges a goal that is no cache is to take
+    an area with the order to use the charge there."""
     if is_cache_stage(config):
         cache_share, regions = 1.0, with_sites(regions)
         if not regions:
             raise ExamError("the stage plays a weapon cache, and no region has a place that one can be thrown at from")
+    charges = is_charge_stage(config.stage)
+    if charges:
+        cache_share, supply_share = CACHE_SHARE, 0.0
     sim_map = regions[group % len(regions)]
     rng = np.random.default_rng(np.random.SeedSequence([seed, 3, group]))
     area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
@@ -518,6 +525,8 @@ def group_inputs(  # noqa: PLR0917
         site = int(draw.choice(sites))
         guarded = draw.uniform() >= unguarded_share
         tasks = (Task("take", site, urgency, cache=True), Task("hold", site, urgency, cache=True, guarded=guarded))
+    elif charges:
+        tasks = (Task("take", area, urgency, utility_kind="c4", utility_area=area), Task("hold", area, urgency))
     elif np.random.default_rng(np.random.SeedSequence([seed, SUPPLY_STREAM, group])).uniform() < supply_share:
         tasks = (Task("move", area, urgency, supply=True), Task("hold", area, urgency, supply=True))
     return sim_map, tasks, game_seed
@@ -1105,6 +1114,8 @@ def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
         "within_inference_budget": report["inference"]["p99_ms"] < budget_ms,
         # In a stage with a weapon cache: the rules of its cell (`mapgen.sim.level1cacheexam`).
         **report.get(CACHE_KEY, {}).get("rules", {}),
+        # In the stage with charges: the rules of its cell (`mapgen.sim.level1chargeexam`).
+        **report.get(CHARGE_KEY, {}).get("rules", {}),
         # With the contract switch: the rules of the "progress under fire" cell (`mapgen.sim.level1progress`).
         **report.get(PROGRESS_KEY, {}).get("rules", {}),
         # With the contract switch: the rules of the route-choice cell (`mapgen.sim.level1route`).
@@ -1288,6 +1299,21 @@ def run(
                 benchmark=benchmark,
                 tables_for=tables_for,
             )
+        charge = None
+        if is_charge_stage(config.stage):
+            from mapgen.sim.level1chargeexam import charge_orders  # noqa: PLC0415 (it imports this module)
+
+            charge = charge_orders(
+                policy,
+                regions,
+                config,
+                settings=centre,
+                games=episodes,
+                seed=seed,
+                benchmark=benchmark,
+                tables_for=tables_for,
+                level0=level0,
+            )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error
     report: dict[str, Any] = {
@@ -1325,6 +1351,7 @@ def run(
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
         **({KITS_KEY: kits} if kits is not None else {}),
         **({CACHE_KEY: cache} if cache is not None else {}),
+        **({CHARGE_KEY: charge} if charge is not None else {}),
         **ordered,
     }
     report["rules"] = pass_rules(report, budget_ms)

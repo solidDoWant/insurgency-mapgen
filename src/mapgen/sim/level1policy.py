@@ -274,17 +274,29 @@ class _DecideScript:
     @staticmethod
     def _flight(t: dict[str, Any], state: dict[str, Any], obs: Any) -> tuple[Any, dict[str, Any]]:
         """The area each learner runs to from a lying charge that is not its own, -1 for one that does not run
-        (`mapgen.sim.chargeuse.charge_flight`)."""
+        (`mapgen.sim.chargeuse.charge_flight`). A learner that has an ordered charge to throw, or whose own charge lies,
+        does its order first and runs from no other charge: most of those that lie fell from the dead, and no look tells
+        them from a live one. A team-mate's trigger waits for it, and its way out of its own blast leads out of the
+        team-mate's too (`mapgen.sim.chargeuse.leave_and_trigger`)."""
         relative = obs.grenade_position.astype(jnp.float32)
         seen = obs.grenade_in_view.astype(bool) & (obs.grenade_kind == C4)
         if obs.own_charge is not None:
             # The row does not name the owner, but a bot knows where its own charge lies.
             gap = relative - obs.own_charge_position[:, :, None]
             seen &= ~(obs.own_charge[..., None] & (jnp.linalg.norm(gap, axis=-1) < 1.0))
+        here = obs.position.astype(jnp.float32)
+        if obs.own_charge is not None and obs.utility_kind is not None:
+            busy = obs.own_charge & obs.alive
+            if obs.utility_kind.shape[-1] > C4:
+                busy |= (
+                    (obs.utility_kind.argmax(axis=-1) == C4)
+                    & obs.utility_kind.any(axis=-1)
+                    & (obs.explosives_held[..., C4] > 0)
+                )
+            seen &= ~busy[..., None]
         time = jnp.broadcast_to(obs.time[:, None], obs.alive.shape).astype(jnp.float32)
         last = Flight(state["seen"], state["to"], state["until"])
         tables = t["charge"]
-        here = obs.position.astype(jnp.float32)
         out = charge_flight_rounds(
             tables.ids, tables.centers, t["flee_within"], last, seen, relative, here, obs.alive, time
         )
