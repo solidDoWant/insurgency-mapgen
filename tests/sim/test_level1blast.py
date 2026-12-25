@@ -243,10 +243,16 @@ def test_the_damage_a_thrower_does_to_itself_is_unperceived_even_when_it_sees_th
     env = _scene(landed_ago=OLD, crowd=False)
     fuse = 6
     spot = _throw(env, thrower=2, target=0, landed_ago=OLD, fuse_left=fuse)
-    # Opponent 3 is out of the scene, so the thrower is the only one the blast hurts.
+    # The others are out of the scene, so the thrower is the only one the blast hurts. The learners live, far away and
+    # with empty guns: with their guns ready they shot the thrower before its grenade went off.
     alive = np.array(env.batch.state["alive"])
     alive[:, 3] = False
     env.batch.state["alive"] = alive
+    for learner in (0, 1):
+        _stand(env, learner, np.asarray(spot) + np.array([3000.0, 500.0 * learner, 0.0]), 0.0, 1)
+    guns = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    for name in ("gun_clip", "gun_mags"):
+        guns[name] = np.zeros_like(np.asarray(guns[name]))
     blasts = follow(env, OPPONENT_TEAM)
     blast_tick = int(env.batch.tick) + fuse
     for _ in range(fuse + 2):
@@ -255,9 +261,10 @@ def test_the_damage_a_thrower_does_to_itself_is_unperceived_even_when_it_sees_th
     # The premise: the thrower saw the grenade at a decision step before the blast's.
     assert np.asarray(blasts.watch.first)[:, 2, :].min() < blast_tick
     report = blasts.report()
-    assert _lost(env, 2) > 0.0
+    lost = _lost(env, 2)
+    assert lost > 0.0
     assert report["damage_from_perceived_grenades"] == 0.0
-    assert (report["damage_from_unperceived_grenades"] or 0.0) > 0.0
+    assert report["damage_from_unperceived_grenades"] == pytest.approx(lost, abs=1e-2)
 
 
 def test_a_grenade_that_goes_off_in_the_hand_adds_no_friendly_damage() -> None:
