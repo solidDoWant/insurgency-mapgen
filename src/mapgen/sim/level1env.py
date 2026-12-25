@@ -1174,6 +1174,10 @@ class Memory(NamedTuple):
 class CacheHealth:
     """The hook that keeps the health of the first stage's weapon cache (R) in a stage without the checkpoint rules."""
 
+    def trace_key(self) -> tuple[()]:
+        # The tick reads its state and nothing else, so all rounds with a cache share the compiled play.
+        return ()
+
     def setup(self, batch: JaxBatch) -> dict[str, Any]:
         return {"left": np.full(batch.alive.shape[0], float(batch.play_values.cache_health), np.float32)}
 

@@ -968,6 +968,12 @@ def _trace_key(hook: JaxHook) -> Hashable | None:
     return None if method is None else (type(hook), method())
 
 
+def unkeyed_hooks(batch: JaxBatch) -> list[str]:
+    """The JAX hooks of `batch` without a trace key. With one of them no compiled loop is kept: every batch compiles
+    its own."""
+    return [type(h).__name__ for h in batch.hooks if isinstance(h, JaxHook) and _trace_key(h) is None]
+
+
 TickHook = Callable[["JaxBatch", Any], None] | JaxHook
 
 
@@ -6947,4 +6953,5 @@ __all__ = [
     "step_together",
     "step_traces",
     "teammate_sight_together",
+    "unkeyed_hooks",
 ]

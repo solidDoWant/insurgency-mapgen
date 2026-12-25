@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, jaxbatch, level0hook
+from mapgen.sim import explosives, jaxbatch, level0hook, level1trainer
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
@@ -23,15 +23,20 @@ from mapgen.sim.jaxprotection import JaxSpawnProtection
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.kits import kit_guns
-from mapgen.sim.level1env import Level1Env
+from mapgen.sim.level1cache import cache_round
+from mapgen.sim.level1env import LEARNER_TEAM, CacheHealth, Level1Env
+from mapgen.sim.level1exam import Task
+from mapgen.sim.level1trainer import Level1TrainError, Rewards
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_kit_reports import _env as level2_env
 from tests.sim.test_kit_table import NOTHING, RIFLE, SHOTGUN
 from tests.sim.test_kit_table import _batch as kit_batch
 from tests.sim.test_kit_table import _table as kit_table
+from tests.sim.test_level1_cache_rounds import _cache_config, _tasks
 from tests.sim.test_level1_combat import MANY
 from tests.sim.test_level1_combat import _env as level1_env
+from tests.sim.test_level1env import _region_map, _tables
 
 
 def _armed(weapon: str) -> JaxBatch:
@@ -179,6 +184,17 @@ def _level1() -> JaxBatch:
     return batch
 
 
+def _cache_env(tasks: tuple[Task, Task], seed: int = 5) -> Level1Env:
+    config = replace(_cache_config(kit=(("frag", 1),)), combat=True, opponents="goals")
+    return Level1Env(*cache_round(_region_map(), config, tasks), seed, explosive_tables=_tables())
+
+
+def _level1_cache() -> JaxBatch:
+    batch: JaxBatch = _cache_env(_tasks()).batch
+    assert any(isinstance(h, CacheHealth) for h in batch.hooks)
+    return batch
+
+
 def _level2() -> JaxBatch:
     batch: JaxBatch = level2_env().batch
     return batch
@@ -226,7 +242,7 @@ ALLOWED: dict[str, str] = {
 }
 
 
-BUILDS = (_all_hooks, _kits, _level1, _level2)
+BUILDS = (_all_hooks, _kits, _level1, _level1_cache, _level2)
 
 
 @pytest.mark.parametrize("build", BUILDS)
@@ -254,3 +270,39 @@ def test_an_input_that_some_batches_lack_changes_the_key() -> None:
                 assert batch._loop_key(None, False, batch._loop_args()) == key, name
                 checked.add(name)
     assert checked == INPUT_OR_NONE
+
+
+# -- the rounds that level 1 trains on ---------------------------------------
+
+
+def _supply_env() -> Level1Env:
+    config = replace(_cache_config(kit=(("frag", 1),)), combat=True, opponents="goals")
+    sim = _region_map()
+    area = sim.areas[0].id
+    tasks = (Task("move", area, 0.5, supply=True), Task("hold", area, 0.5, supply=True))
+    return Level1Env(*cache_round(sim, config, tasks), 5, explosive_tables=_tables())
+
+
+def test_every_hook_of_a_level_1_round_names_its_trace() -> None:
+    """One hook without a key, and every play compiles its own loop (about 200 s on the GPU)."""
+    tasks = _tasks()
+    for env in (level1_env(MANY), _cache_env(tasks), _cache_env(tasks[::-1]), _supply_env()):
+        assert jaxbatch.unkeyed_hooks(env.batch) == []
+
+
+def test_two_rounds_with_a_cache_share_a_loop_whoever_attacks() -> None:
+    tasks = _tasks()
+    batches = [_cache_env(*args).batch for args in ((tasks, 5), (tasks, 6), (tasks[::-1], 7))]
+    assert {int(b.sim_map.attacking_team == LEARNER_TEAM) for b in batches} == {0, 1}
+    keys = [b._loop_key(None, False, b._loop_args()) for b in batches]
+    assert keys[0] is not None
+    assert keys[0] == keys[1] == keys[2]
+
+
+def test_training_refuses_a_hook_that_does_not_name_its_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(CacheHealth, "trace_key")
+    tasks = _tasks()
+    config = replace(_cache_config(kit=(("frag", 1),)), combat=True)
+    nobody: Any = None
+    with pytest.raises(Level1TrainError, match="CacheHealth"):
+        level1trainer.play_recorded(_region_map(), config, nobody, nobody, tasks, nobody, 5, _tables(), Rewards())
