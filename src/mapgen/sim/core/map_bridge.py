@@ -21,7 +21,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
-from scipy.ndimage import distance_transform_edt
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import shortest_path
 
@@ -107,45 +106,14 @@ class MapSpec(NamedTuple):
     valid_breakable_count: int
 
 
-def _dilate_cspace_grid(
-    walkable: npt.NDArray[np.bool_],
-    floor_grid: npt.NDArray[np.float32],
-    *,
-    cell_size: float,
-    radius: float,
-) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.float32]]:
-    """Dilate a C-space walkability mask outward by ``radius`` world units.
-
-    Uses cell-edge distance (``radius + 0.5 * cell_size`` from walkable cell centers) so
-    narrow corridors remain passable under a ``±radius`` footprint check even when
-    ``cell_size > radius``. Newly opened cells inherit the nearest valid floor elevation.
-    """
-    if cell_size <= 0.0:
-        raise ValueError(f"cell_size must be > 0, got {cell_size}")
-    if radius <= 0.0 or not np.any(walkable) or np.all(walkable):
-        return walkable.copy(), floor_grid.copy()
-    dist, indices = distance_transform_edt(~walkable, sampling=cell_size, return_indices=True)
-    threshold = float(radius) + 0.5 * float(cell_size)
-    dilated = np.asarray(dist <= threshold, dtype=np.bool_)
-    near_i, near_j = indices[0], indices[1]
-    nearest_floor = floor_grid[near_i, near_j]
-    expanded_floor = np.where(
-        np.isfinite(floor_grid),
-        floor_grid,
-        np.where(dilated, nearest_floor, np.float32(np.nan)),
-    ).astype(np.float32)
-    return dilated, expanded_floor
-
-
 def _extract_hull_grids(
     hull_field: HullField,
     cell_size: float = CELL,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
     """Derive stand/crouch walkability masks, floor height grid, and world origin from ``HullField``.
 
-    Dilates the C-space walkability masks and finite floor elevations outward by
-    ``HULL_HALF_WIDTH`` so downstream ``±HULL_HALF_WIDTH`` footprint checks do not
-    double-erode narrow corridors.
+    Preserves raw obstacle-space cells from ``HullField`` without dilation because
+    ``HullField`` stores raw obstacle geometry and applies ``±HULL_HALF_WIDTH`` at move time.
     """
     floors = np.asarray(hull_field.floors, dtype=np.float32)
     free = np.asarray(hull_field.free, dtype=np.float32)
@@ -162,26 +130,9 @@ def _extract_hull_grids(
     min_floor = np.min(stand_floors, axis=-1).astype(np.float32)
     floor_grid = np.where(np.isfinite(min_floor), min_floor, np.float32(np.nan)).astype(np.float32)
 
-    walkable_any = np.isfinite(floor_grid)
-    any_dilated, floor_dilated = _dilate_cspace_grid(
-        walkable_any, floor_grid, cell_size=cell_size, radius=HULL_HALF_WIDTH
-    )
-    if np.array_equal(walkable_stand, walkable_any):
-        stand_dilated = any_dilated.copy()
-    else:
-        stand_dilated, _ = _dilate_cspace_grid(walkable_stand, floor_grid, cell_size=cell_size, radius=HULL_HALF_WIDTH)
-    if np.array_equal(walkable_crouch, walkable_any):
-        crouch_dilated = any_dilated.copy()
-    elif np.array_equal(walkable_crouch, walkable_stand):
-        crouch_dilated = stand_dilated.copy()
-    else:
-        crouch_dilated, _ = _dilate_cspace_grid(
-            walkable_crouch, floor_grid, cell_size=cell_size, radius=HULL_HALF_WIDTH
-        )
-
     raw_origin = np.asarray(hull_field.origin, dtype=np.float32).reshape(-1)
     origin_xy = raw_origin[:2].copy() if raw_origin.size >= 2 else np.zeros((2,), dtype=np.float32)
-    return stand_dilated, crouch_dilated, floor_dilated, origin_xy
+    return walkable_stand, walkable_crouch, floor_grid, origin_xy
 
 
 def _rasterize_areas_grid(
