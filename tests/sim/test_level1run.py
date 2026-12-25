@@ -17,7 +17,7 @@ import pytest
 from flax import serialization
 
 from mapgen.cli import main
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.report import dashboard, site
 from mapgen.sim import explosives, heartbeat, level1exam, level1run, level1trainer, level2pin
 from mapgen.sim import regions as regions_module
@@ -32,7 +32,7 @@ from mapgen.sim.trainer import TrainerError, read_config
 from tests.sim.support import load_world
 from tests.sim.test_level1pinnedlevel0 import _checkpoint
 
-pytestmark = pytest.mark.xdist_group("level1trainer")
+pytestmark = [pytest.mark.slow_bench, pytest.mark.xdist_group("level1trainer")]
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 LEVEL1 = {"rounds": 2, "episode_seconds": 1.0, "area_rows": 6, "kit_stats": True}
@@ -43,7 +43,7 @@ TRAINER = {
     "checkpoint_every": 1,
     "league": {"pool_size": 2},
 }
-MESH = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+MESH = load_collision_mesh(BSP)
 
 
 @functools.cache

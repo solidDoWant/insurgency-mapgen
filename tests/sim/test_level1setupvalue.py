@@ -31,7 +31,7 @@ CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=3.0, are
 # The net of a training run: its value head also reads when the round ends.
 NET = AreaNet(critic_width=CONFIG.critic_width())
 
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+pytestmark = [pytest.mark.slow_bench, pytest.mark.usefixtures("free_compiled_loops_each_test")]
 
 
 @functools.cache

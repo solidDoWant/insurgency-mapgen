@@ -30,6 +30,8 @@ from mapgen.sim.sweep_driver import (
 )
 from mapgen.sim.trainer import strip_human_limits
 
+pytestmark = pytest.mark.slow_bench
+
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
 NO_GPU = {"state": "unknown", "memory_used_mb": None, "memory_total_mb": None, "utilisation": None}

@@ -27,6 +27,8 @@ from mapgen.sim.sweep import (
 )
 from mapgen.sim.trainer import TrainConfig, Trainer, TrainerError, stage_reward_weights, strip_human_limits
 
+pytestmark = pytest.mark.slow_bench
+
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
 
@@ -322,7 +324,7 @@ def test_a_real_trial_compiles_nothing_after_its_first_checkpoint(tmp_path: Path
     timing = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
     # The first checkpoint compiles the PPO loop and the exam; the checkpoints after it reuse them.
     first = base["checkpoint_every"]
-    assert any(t.get("compiled", {}).get("jit(_ppo_loop)") for t in timing if t.get("step", 0) <= first)
+    assert any(t.get("compiled", {}).get("jit(_jit_ppo_steps)") for t in timing if t.get("step", 0) <= first)
     assert max(t["step"] for t in timing if "step" in t) > first + 2, "the trial ran past its first checkpoint"
     again = {t["step"]: sorted(t["compiled"]) for t in timing if t.get("step", 0) > first and t.get("compiles")}
     assert again == {}
