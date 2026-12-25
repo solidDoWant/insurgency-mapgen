@@ -13,6 +13,18 @@ from mapgen.sim.core.adapters import (
     make_level2_env_from_map_spec,
 )
 from mapgen.sim.core.ballistics import CombatAction, CombatStepOut, step_ballistics
+from mapgen.sim.core.calibrator import (
+    DEFAULT_PARAM_SPECS,
+    CalibrationParamSpec,
+    EngineMapStats,
+    LossWeights,
+    SimMapMetrics,
+    calibrate_maps_gpu,
+    compute_kendall_tau,
+    load_engine_dataset,
+    load_engine_map_stats,
+    load_map_specs_from_cache,
+)
 from mapgen.sim.core.explosives import ExplosivesStepOut, OrdnanceAction, step_explosives
 from mapgen.sim.core.map_bridge import (
     MapSpec,
@@ -58,12 +70,16 @@ from mapgen.sim.core.step import (
 )
 
 __all__ = [
+    "DEFAULT_PARAM_SPECS",
     "FLAT_ACTION_DIM",
     "AgentState",
     "BucketCaps",
+    "CalibrationParamSpec",
     "CombatAction",
     "CombatStepOut",
+    "EngineMapStats",
     "ExplosivesStepOut",
+    "LossWeights",
     "MapSpec",
     "MotorSubState",
     "MoveAction",
@@ -75,16 +91,22 @@ __all__ = [
     "ScriptedPolicyParams",
     "SimAction",
     "SimConfig",
+    "SimMapMetrics",
     "SimState",
     "SimStaticTables",
     "WeaponSubState",
     "WorldDynamicState",
     "bucket_caps_for",
+    "calibrate_maps_gpu",
+    "compute_kendall_tau",
     "decode_flat_action",
     "default_scripted_params",
     "idle_move_action",
     "idle_sim_action",
     "init_empty_state",
+    "load_engine_dataset",
+    "load_engine_map_stats",
+    "load_map_specs_from_cache",
     "make_level0_env",
     "make_level0_env_from_map_spec",
     "make_level1_env",
