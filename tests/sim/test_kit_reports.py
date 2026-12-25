@@ -15,7 +15,7 @@ from mapgen.sim import explosives
 from mapgen.sim.explosive_use import ALL_KINDS, FIRE, INCENDIARY, KINDS, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.jaxdrops import GRENADE, ItemTables, no_items, pickup_tick
+from mapgen.sim.jaxdrops import GRENADE, no_items, pickup_tick
 from mapgen.sim.kitreport import (
     COMMANDER,
     KIT_REPORT_WIDTH,
@@ -210,11 +210,8 @@ def test_a_kit_report_arrives_exactly_after_the_report_delay() -> None:
 
 def test_a_grenade_pickup_sends_a_kit_report_and_a_throw_does_not() -> None:
     items = no_items()
-    items = ItemTables(
+    items = items._replace(
         kind=items.kind.at[0].set(GRENADE),
-        pos=items.pos,
-        gun=items.gun,
-        rounds=items.rounds,
         count=items.count.at[0].set(1),
         grenade_kind=items.grenade_kind.at[0].set(SMOKE),
     )
