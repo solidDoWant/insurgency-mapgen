@@ -251,4 +251,5 @@ def test_the_gradients_of_an_update_are_those_of_the_decisions_alone(
     nothing = {n for n, v in old.items() if 0 < np.abs(v).max() < 1e-12 * top}
     assert nothing <= {"['params']['MultiHeadDotProductAttention_0']['key']['bias']"}
     assert max(apart for name, apart in twice.items() if name not in nothing) < 1e-10
-    assert max(single[n] * np.abs(old[n]).max() for n in old) < 1e-6 * top
+    # Which way a sum rounds depends on the processor: 5 to 11 rounding steps of the largest gradient were seen.
+    assert max(single[n] * np.abs(old[n]).max() for n in old) < 32 * np.finfo(np.float32).eps * top
