@@ -198,15 +198,51 @@ bool ReadOrders(JSONObject intent, int client)
     return true;
 }
 
-// The launchers of the server's theater. An underbarrel launcher is a weapon of its own, which its upgrade gives.
-char ORDER_LAUNCHERS[] = " weapon_rpg7 weapon_at4 weapon_m79 weapon_m203_he weapon_m203_smoke weapon_m203_incid weapon_rifle_grenade ";
+// The classnames of the theater's launchers, each between two spaces. The brain's answers name them (`launchers`), so
+// that another theater needs no other plugin. An underbarrel launcher is a weapon of its own, which its upgrade gives:
+// it is put away by the change to the gun that was in the hands before it.
+char g_orderLaunchers[1024];
+bool g_orderLaunchersAsked;
+
+// Keeps the launchers that the brain's answer names. The first answer with them counts until the plugin loads again.
+void OrderReadLaunchers(JSONObject answer)
+{
+    if (g_orderLaunchers[0] != '\0' || !answer.HasKey("launchers"))
+    {
+        return;
+    }
+    JSONArray names = view_as<JSONArray>(answer.Get("launchers"));
+    if (names == null)
+    {
+        return;
+    }
+    char name[64];
+    strcopy(g_orderLaunchers, sizeof(g_orderLaunchers), " ");
+    for (int i = 0; i < names.Length; i++)
+    {
+        names.GetString(i, name, sizeof(name));
+        if (strlen(g_orderLaunchers) + strlen(name) + 2 > sizeof(g_orderLaunchers))
+        {
+            LogError("mapgen_puppet launchers: no room for %s and those after it", name);
+            break;
+        }
+        StrCat(g_orderLaunchers, sizeof(g_orderLaunchers), name);
+        StrCat(g_orderLaunchers, sizeof(g_orderLaunchers), " ");
+    }
+    delete names;
+}
 
 bool OrderIsLauncher(int weapon)
 {
+    if (g_orderLaunchers[0] == '\0' && !g_orderLaunchersAsked)
+    {
+        g_orderLaunchersAsked = true;
+        LogError("mapgen_puppet launchers: the brain has named none, so every weapon counts as a gun");
+    }
     char name[66];
     GetEntityClassname(weapon, name, 64);
     Format(name, sizeof(name), " %s ", name);
-    return StrContains(ORDER_LAUNCHERS, name) != -1;
+    return StrContains(g_orderLaunchers, name) != -1;
 }
 
 // The first launcher that `client` holds, loaded or empty, or -1.

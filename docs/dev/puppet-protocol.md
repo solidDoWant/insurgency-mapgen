@@ -397,6 +397,7 @@ The brain sends this document:
    "aim": {"agent": 4}, "fire": true}]}
 ```
 
+- `launchers` stands beside `commands` in each answer of the brain: the classnames of the launchers of the server's theater, those under a gun too, from the launcher table. The plugin has no list of its own. It keeps the first one that it gets and logs an error when it needs the list before.
 - `move` is one of `stop`, `n`, `ne`, `e`, `se`, `s`, `sw`, `w` or `nw`, or `{"point": [x, y, z]}`. A direction is a compass direction on the map plane. `+x` is east and `+y` is north. The puppet walks toward a point. It stops when it is less than 16 units away in x and y.
 - `stance` is `stand`, `crouch` or `prone`.
 - `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. After the reaction time, the view turns so that the barrel points at the lagged eyes of the agent, or at the point, plus `aim_error` (see [Aim knobs](#aim-knobs) and [Barrel aim](#barrel-aim)). It turns at most the turn limit of the puppet's state (see [Turn limit](#turn-limit)), so it does not jump.
