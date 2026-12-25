@@ -290,7 +290,11 @@ class _Bots:
         sprints: bool = False,
         killed: tuple[int, ...] = (),
         walls: tuple[Any, ...] | None = None,
+        turns: bool = False,
     ) -> Any:
+        """`turns`: the bots find a new path only in their turns, as in a round; else every call gives each its turn."""
+        if not turns:
+            self.state = self.state._replace(turns_from=jnp.float32(jnp.nan))
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
         for p, area in zip(DEFENDERS, self.nav, strict=True):
@@ -3021,12 +3025,15 @@ def test_a_scared_bot_arrives_at_a_free_spot_stays_there_and_leaves_once_it_is_c
     arrival, decides = int((areas == 2).argmax()), scared.index(True)
     # It stays where it is until its fight decides, within a second of the sight of its enemy.
     assert 0 < decides <= round(1.0 / TICK)
-    assert np.abs(places[:decides] - places[0]).max() < 1.0
+    # And then until its turn for a path, the first one after the round's start.
+    turn = round(jaxstock.PATH_EVERY / TICK) - 1
+    assert decides < turn
+    assert (areas[:turn] == 1).all()
     # The border of the spot's area is 200 units away: about a second at a run.
-    assert 0 < arrival - decides <= 15
+    assert 0 < arrival - turn <= 15
     assert (areas[arrival:] == 2).all()
     # It goes on to the spot and stands there, for longer than the time of one way.
-    assert np.abs(places[30:] + 300.0).max() < 48.0
+    assert np.abs(places[arrival + 5 :] + 300.0).max() < 48.0
     areas, places = play(9.0, int(jaxstock.COVER_FOR / TICK) + 20)
     assert (areas == 2).all()
     assert np.abs(places + 300.0).max() < 48.0
