@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import pytest
 
 from mapgen.sim import jaxstock
-from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, _Bots, _hold_map, _named
+from tests.sim.test_jax_stock import FRAG, FRAGS, QUIET, READS, _Bots, _hold_map, _named
 
 
 @pytest.mark.parametrize(("stands", "runs_off"), [(1, False), (2, True)])
@@ -69,3 +69,24 @@ def test_the_fire_at_a_lost_enemys_place_goes_on_after_a_throw() -> None:
     assert not any(fires[throw:left])
     assert until[throw + 10] > QUIET + 1.6 + (throw + 10) / 10
     assert fires[left]
+
+
+def test_the_bots_get_new_paths_in_turns_and_stand_until_then() -> None:
+    bots = _Bots(_hold_map(zone=(5,), spots={1: (1,)}, hidden=(1, 4)))
+    bots.call(QUIET)
+    bots.state = bots.state._replace(arousal=jnp.full(3, 8.0, jnp.float32))
+    call: dict[str, Any] = {"attacker": 4, "seen_by": (0,), "halt": -1}
+    for step in range(10):
+        bots.call(QUIET + 0.1 + step / 10, **call)
+    # All three run to cover, then all lose that walk at once and ask for it again.
+    assert [int(a) for a in bots.state.walk_to] == [1, 1, 1]
+    start = QUIET + 1.0
+    bots.state = bots.state._replace(walk_to=jnp.full(3, -1, jnp.int32))
+    moves = [[int(a) for a in bots.call(start + step / 20, turns=True, **call).move_area] for step in range(1, 45)]
+    assert all(move in (-1, 1) for row in moves for move in row)
+    first = sorted([row[bot] for row in moves].index(1) / 20 for bot in range(3))
+    # With three bots the turns are 2.2 / 4 s apart, and each bot has one in every 2.2 s.
+    assert READS["path_rate"]["seconds"] == jaxstock.PATH_EVERY
+    gaps = [later - earlier for earlier, later in itertools.pairwise(first)]
+    assert min(gaps) >= jaxstock.PATH_EVERY / 4 - 0.05 - 1e-6
+    assert first[-1] <= jaxstock.PATH_EVERY + 1e-6

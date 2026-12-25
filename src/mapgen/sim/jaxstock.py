@@ -291,6 +291,10 @@ COVER_WAYS: Final = {
 # way to a hiding spot of the point follow a path of their own (`CINSBotGuardCP`, `CINSBotGuardDefensive`), which stops
 # with the action. The ranks: on the way to cover, to a place it investigates, and any other walk.
 WALK_COVER, WALK_LOOK, WALK_TASK = 7, 5, 3
+# The legs find the path to a new place only in the bot's turn: each bot has one every `PATH_EVERY` seconds, and the
+# turns of all bots are `PATH_EVERY / (bots + 1)` seconds apart (`CINSBotLocomotion::UpdateMovement`). Until then the
+# bot goes on with the walk under way, or stands.
+PATH_EVERY: Final = 2.2
 # On the way there it sprints without firing beyond the desired range or without its enemy in sight, and else runs and
 # fires; `WAY_STANDS` seconds without a step end that (`CINSBotAttackIntoCover`). There it crouches, first for
 # `COVER_FIRST` seconds, then it changes between standing and crouching after the seconds of `COVER_POSTURE`; it stands
@@ -1019,6 +1023,7 @@ class StockState(NamedTuple):
     walk_to: Any  # the area of the walk its legs are asked for, -1 for none
     walk_rank: Any  # the rank of that walk
     walk_leg: Any  # the units from `fight_from` after which it ends, inf for all the way
+    turns_from: Any  # scalar: the time up to which the turns for a new path are spent, NaN before the first call
     danger_since: Any  # P x (`DANGERS` * A): when each grenade and charge on the ground came into view, inf without
     flee_to: Any  # the area it runs to from one of them, -1 for none
     flee_until: Any  # when it gives that up, -inf when it does not run
@@ -1136,6 +1141,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         walk_to=jnp.full(players, -1, jnp.int32),
         walk_rank=jnp.zeros(players, jnp.int8),
         walk_leg=jnp.full(players, jnp.inf, jnp.float32),
+        turns_from=jnp.float32(jnp.nan),
         danger_since=jnp.full((players, DANGERS * count), jnp.inf, jnp.float32),
         flee_to=jnp.full(players, -1, jnp.int32),
         flee_until=jnp.full(players, -jnp.inf, jnp.float32),
@@ -2859,14 +2865,32 @@ class _Walk(NamedTuple):
     walk_leg: Any
 
 
+def _path_turns(now: Any, since: Any, bots: Any, count: int) -> Any:
+    """Which of `count` bots had their turn for a new path after `since` and up to `now`, all of them with `since` NaN:
+    before a round starts every bot had one. `bots`: how many there are."""
+    ahead = jnp.arange(count) * PATH_EVERY / (bots + 1)
+    return ~(jnp.floor((now - ahead + _SLACK) / PATH_EVERY) <= jnp.floor((since - ahead + _SLACK) / PATH_EVERY))
+
+
 def _walk(
-    state: StockState, here: Any, position: Any, *, asks: Any, rank: Any, leg: Any, fight: _Fight, ends: Any
+    state: StockState,
+    here: Any,
+    position: Any,
+    *,
+    asks: Any,
+    rank: Any,
+    leg: Any,
+    fight: _Fight,
+    ends: Any,
+    turn: Any = True,
 ) -> _Walk:
     """The walk each bot is on. `asks`: the area it is asked to go to now (-1: none), with its `rank`, for `leg` units
-    from `fight_from` of `fight`. `ends`: something ends the walk under way before that. `here`: the area it is in."""
+    from `fight_from` of `fight`. `ends`: something ends the walk under way before that. `here`: the area it is in.
+    `turn`: its legs can find the path to another place now."""
     gone = jnp.linalg.norm(position[:, :2] - state.fight_from, axis=1) >= state.walk_leg
     under_way = (state.walk_to >= 0) & (state.walk_to != here) & ~gone & ~ends
     takes = (asks >= 0) & (asks != here) & (~under_way | (rank >= state.walk_rank))
+    takes &= turn | ((state.walk_to >= 0) & (asks == state.walk_to))  # it has the path there already
     # A leg is measured from where the last advance began: a new advance takes the place of the old leg.
     under_way &= jnp.isinf(state.walk_leg) | (fight.fight_from == state.fight_from).all(axis=1)
     return _Walk(
@@ -3602,11 +3626,14 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     halt = obs.nav_area if facts.halt is None else facts.halt
     # Its legs go on with the walk they were asked for, whatever it does now, unless that ends the walk.
     own_path = ((mode == GUARD) | (mode == HOLD)) & (area >= 0) & ~stands & ~away
+    asks = jnp.where(live & ~stands & ~flees & ~own_path, area, -1)
+    turn = _path_turns(now, state.turns_from, jnp.broadcast_to(obs.active, (count,)).sum(), count)
     walk = _walk(
         state,
         obs.nav_area,
         obs.positions[obs.players],
-        asks=jnp.where(live & ~stands & ~flees & ~own_path, area, -1),
+        asks=asks,
+        turn=turn,
         rank=jnp.select(
             [away | (in_fight & (fight.fight == INTO_COVER)), (mode == LOOK) & ~in_fight],
             [WALK_COVER, WALK_LOOK],
@@ -3622,7 +3649,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         | (away & jnp.isneginf(state.cover_until))
         | (scared & ~away),
     )
-    stops = stands & (walk.walk_to < 0)
+    # A bot that waits for its turn and has no walk stands meanwhile.
+    waits = (asks >= 0) & (asks != obs.nav_area) & ~turn
+    stops = (stands | waits) & (walk.walk_to < 0)
     way = jnp.where(walk.walk_to >= 0, walk.walk_to, jnp.where(area >= 0, area, obs.nav_area))
     goal = jnp.where(flees, area, jnp.where(stops, halt, way))
     fights_in = attack_stance(jnp.where(calm, aim.posture, 0), jnp.where(stops, -1, goal), obs.nav_area)
@@ -3696,6 +3725,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         scan_at=scan_at,
         positions=obs.positions,
         time=now,
+        turns_from=now,
         spawned_at=spawned_at,
         spawns=spawns,
     )

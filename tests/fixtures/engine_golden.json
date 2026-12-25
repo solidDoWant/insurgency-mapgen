@@ -6093,6 +6093,16 @@
       "note": "Seconds of idle time after which a bot of the game that no living enemy can potentially see kills itself and may spawn at once (0x743aa0)."
     },
     {
+      "name": "stock_bot.path_rate",
+      "expected": {
+        "seconds": 2.2,
+        "waited": 4.0
+      },
+      "source": "server_library",
+      "key": "CINSBotLocomotion::UpdateMovement",
+      "note": "Seconds between two turns of one bot for a new path; the turns of all bots are these seconds divided by the number of bots plus one apart, unless a bot has waited this long since its last turn (0x74faa0)."
+    },
+    {
       "name": "stock_bot.chase",
       "expected": {
         "seconds": 5.0

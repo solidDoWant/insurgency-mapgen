@@ -290,7 +290,11 @@ class _Bots:
         sprints: bool = False,
         killed: tuple[int, ...] = (),
         walls: tuple[Any, ...] | None = None,
+        turns: bool = False,
     ) -> Any:
+        """`turns`: the bots find a new path only in their turns, as in a round; else every call gives each its turn."""
+        if not turns:
+            self.state = self.state._replace(turns_from=jnp.float32(jnp.nan))
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
         for p, area in zip(DEFENDERS, self.nav, strict=True):

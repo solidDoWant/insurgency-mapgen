@@ -1890,6 +1890,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
+  - id: stock_bot.path_rate
+    rule: "A stock bot finds the way to a new place only in its turn: one turn every 2.2 s, and the turns of all bots 2.2 / (bots + 1) s apart. Until then it goes on with the walk under way, or stands."
+    source: engine
+    value: "Static read of `CINSBotLocomotion::UpdateMovement` (0x74faa0): a timer of 2.2 s of each bot and one of all bots, 2.2 / (bots + 1) s, which a bot that waited over 4 s passes. A living bot takes its turn when both are over, whether it wants a path or not, so the turns go round in order. The simulator gives each bot its turn at fixed times in that order, so none waits 4 s; before a round starts every bot had one. The paths of a guard, of a retreat and from a grenade are searched by those actions themselves and wait for no turn. Simplified: the game drops the path of a walk only when the walk is cleared (`ClearMovementRequests`) or after 30 s, the simulator takes the new place at the next turn in either case; and which bot comes first is the order of the bots here, in the game the order in which they asked first."
+    implemented_at: [mapgen.sim.jaxstock._path_turns]
+    engine_check: tests/sim/test_stock_decisions.py::test_the_bots_get_new_paths_in_turns_and_stand_until_then
+    parity_case: none
+    used_by: [level2]
+    owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #5187"
   - id: stock_bot.lost_target_fire
     rule: "A stock bot goes on firing at the place where it lost the enemy of its fight."
     source: engine
