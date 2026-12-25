@@ -2215,7 +2215,7 @@ rows:
     rule: "Some scripted bots stay beside a charge that they have just seen."
     source: model_choice
     value: "each scripted bot of level 1 has a chance of its own to stay, drawn once from 0 to 0.6, and draws against it each time a charge of another player comes into its view; 0.3 stay (`team.charge_stays`). Picked, not measured (approved by the operator, 2026-12-23). It gives a learned bot team-mates and enemies who do not all run."
-    implemented_at: [mapgen.sim.chargeuse.charge_flight, mapgen.sim.level1policy.ScriptedLevel1Policy]
+    implemented_at: [mapgen.sim.chargeuse.charge_flight]
     engine_check: none
     parity_case: none
     used_by: [level1]
