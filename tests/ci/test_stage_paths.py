@@ -8,49 +8,7 @@ from tests.ci import select_tests as st
 from tests.ci import stage_closure as sc
 
 STAGES = [
-    "sim",
-    "sim-2",
-    "sim-3",
-    "sim-4",
-    "sim-5",
-    "sim-6",
-    "sim-7",
-    "sim-8",
-    "sim-9",
-    "sim-10",
-    "sim-11",
-    "sim-12",
-    "sim-13",
-    "sim-14",
-    "sim-15",
-    "sim-16",
-    "sim-17",
-    "sim-18",
-    "sim-19",
-    "sim-20",
-    "sim-21",
-    "sim-22",
-    "sim-23",
-    "sim-24",
-    "sim-25",
-    "sim-26",
-    "sim-27",
-    "sim-28",
-    "sim-29",
-    "sim-30",
-    "sim-31",
-    "sim-32",
-    "sim-33",
-    "sim-34",
-    "sim-35",
-    "sim-36",
-    "sim-37",
-    "sim-38",
-    "sim-39",
-    "sim-40",
-    "sim-slow",
-    "sim-slow-2",
-    "sim-slow-3",
+    "sim-jit-smoke",
     "solve",
 ]
 
@@ -95,7 +53,7 @@ def _pages_named_by(stage: str) -> set[str]:
     return {page for page in st.named_pages() if any(st.names_data_file(text, page) for text in texts)}
 
 
-@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("stage", ["solve"])
 def test_a_split_stage_runs_when_a_page_its_tests_read_changes(stage: str) -> None:
     assert _pages_named_by(stage) <= set(_paths(stage))
 

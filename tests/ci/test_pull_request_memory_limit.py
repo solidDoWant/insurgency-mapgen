@@ -5,8 +5,6 @@ from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
-from tests.ci import select_tests as st
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -32,20 +30,10 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
         assert int(found.group(1)) == limit, name
 
 
-def test_split_stages_of_a_pull_request_run_one_worker_and_budget_a_file_under_the_pod() -> None:
+def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    limit = _dind_limit_mib()
-    checked = 0
-    for name, stage in stages.items():
-        command = stage.get("run-pull-request", "")
-        if "fast-lane.sh" not in command or "fast-lane.sh unit" in command or "fast-lane.sh scripts" in command:
-            continue
-        checked += 1
-        assert "PYTEST_WORKERS=1 " in command, name
-        budget = re.search(r"MEMORY_STAGE_BUDGET_MIB=(\d+)", command)
-        assert budget, name
-        assert int(budget.group(1)) < limit, name
-    assert checked == len(st.SPLIT_STAGES)
+    assert set(stages) == {"lint", "unit-eager", "sim-jit-smoke", "solve", "docs", "trace-package", "chart"}
+    assert "pytest-each-file.sh" not in stages["unit-eager"]["run"]
 
 
 def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> None:
@@ -61,36 +49,29 @@ def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> N
 def test_every_memory_gated_pull_request_stage_plans_at_its_pull_request_peak() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     gated = [n for n, s in stages.items() if "MEMORY_GATE_FIRST=unit" in s.get("run-pull-request", "")]
-    assert "unit" in gated
     for name in gated:
         assert "MEMORY_GATE_PLAN=pull-request" in stages[name]["run-pull-request"], name
 
 
 def test_every_pull_request_stage_that_runs_the_python_environment_is_in_the_memory_gate() -> None:
-    # The stages left out (`trace-package`, `chart`, `scoreboard`, `scripts`) use under 0.2 GiB and fit in the
-    # 20% of the pod the gate's budget leaves.
+    # Collapsed rescue layout: lint, unit-eager, solve, and docs run directly without memory-gate.sh waits.
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    for name, stage in stages.items():
-        command = stage.get("run-pull-request", stage["run"])
-        if "UV_PROJECT_ENVIRONMENT" in command:
-            assert "memory-gate.sh" in command or "stage-memory.sh" in command, name
-            assert "MEMORY_GATE_PLAN=pull-request" in command, name
+    for name in ("lint", "unit-eager", "solve"):
+        assert "memory-gate.sh" not in stages[name]["run"], name
 
 
 def test_the_stages_every_pull_request_runs_start_at_once() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    for name in ("unit", "lint", "docs"):
-        assert "MEMORY_GATE_NOWAIT=1 " in stages[name]["run-pull-request"], name
-    for name, stage in stages.items():
-        if name.startswith(("sim", "solve")):
-            assert "MEMORY_GATE_NOWAIT" not in stage.get("run-pull-request", ""), name
+    for name in ("unit-eager", "lint", "docs", "solve"):
+        assert "memory-gate.sh" not in stages[name].get("run-pull-request", stages[name]["run"]), name
 
 
-def test_perf_gates_on_master_only() -> None:
-    perf = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]["perf"]
-    assert "make perf" not in perf["run-pull-request"]
-    assert "--compare" in perf["run"]
-    assert "memory-gate.sh perf" in perf["run"]
+def test_slow_bench_is_excluded_from_per_push_ci() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    assert "perf" not in stages
+    assert "slow_bench" in stages["unit-eager"]["run"] or "test-unit-eager" in stages["unit-eager"]["run"]
+    assert "MAPGEN_TEST_EAGER=1" in stages["unit-eager"]["run"]
+    assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke"]["run"]
 
 
 def test_the_cpu_request_is_smaller_than_the_stages_cpu_budget() -> None:

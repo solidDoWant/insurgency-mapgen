@@ -147,12 +147,11 @@ def test_the_shards_are_the_same_on_every_run_and_from_the_command_line() -> Non
 
 def test_every_group_plans_well_under_its_hang_guard_and_its_expected_time_covers_the_plan() -> None:
     ci = (sc.ROOT / "ci.yaml").read_text()
+    assert not re.search(r"^  sim-\d+:$", ci, re.M)
     gate = (sc.ROOT / "scripts/ci/memory-gate.sh").read_text()
     for number, files in enumerate(sg.shard(), 1):
         stage = "sim" if number == 1 else f"sim-{number}"
         planned = sg.planned_seconds(files)
-        guards = set(re.findall(rf"stage-memory\.sh {stage} timeout -s INT -k 10 (\d+) ", ci))
-        assert guards == {"1800"}, stage
         # A file that is over the budget by itself cannot share its group with another one.
         assert planned <= sg.MAX_GROUP_SECONDS or (len(files) == 1 and planned < 1800), (stage, planned)
         expected = _plan(gate, "expected_seconds", stage)
@@ -166,15 +165,18 @@ def test_every_file_of_a_group_has_a_measured_time() -> None:
     assert not missing, f"no time in tests/ci/file_seconds.json (add the measured seconds, 300 if unknown): {missing}"
 
 
-def test_the_numbered_sim_stages_match_the_group_count() -> None:
-    # Each group needs its stage in ci.yaml, its Makefile target and its place in the selector; none may be left over.
-    stages = {"sim"} | {f"sim-{n}" for n in range(2, sg.GROUPS + 1)}
+def test_the_collapsed_ci_replaces_numbered_sim_stages() -> None:
+    # The numbered sim-2..sim-101 shards are collapsed into unit-eager, sim-jit-smoke, and make test-slow-bench.
     ci = (sc.ROOT / "ci.yaml").read_text()
     makefile = (sc.ROOT / "Makefile").read_text()
-    assert set(re.findall(r"^  (sim(?:-\d+)?):$", ci, re.M)) == stages
-    assert set(re.findall(r"^SIM_(\d+)_TESTS :=", makefile, re.M)) == {str(n) for n in range(1, sg.GROUPS + 1)}
-    assert {f"sim-{n}" for n in re.findall(r"^test-sim-(\d+)-py:", makefile, re.M)} == stages - {"sim"}
-    assert {s for s in st.SPLIT_STAGES if re.fullmatch(r"sim(?:-\d+)?", s)} == stages
+    assert re.findall(r"^  (sim(?:-\d+)?):$", ci, re.M) == []
+    assert "  unit-eager:\n" in ci
+    assert "  sim-jit-smoke:\n" in ci
+    assert re.findall(r"^SIM_(\d+)_TESTS :=", makefile, re.M) == []
+    assert re.findall(r"^test-sim-(\d+)-py:", makefile, re.M) == []
+    assert "test-unit-eager:" in makefile
+    assert "test-sim-jit-smoke:" in makefile
+    assert "test-slow-bench:" in makefile
 
 
 def test_a_group_over_the_budget_is_found_by_the_planned_seconds(tmp_path: Path) -> None:

@@ -66,6 +66,59 @@ LIVE_SKIP_REASON = f"live test: set {LIVE_ENV}=1 to run it (see docs/dev/README.
 # Space-separated map names `make corpus-check MAPS=...` limits the run to.
 MAPS_ENV = "MAPGEN_CORPUS_MAPS"
 
+# When not "0", tests under tests/sim/ (unless marked `jit` or `slow_bench`) run inside `jax.disable_jit()`
+# so rule tests avoid XLA compilation overhead.
+EAGER_ENV = "MAPGEN_TEST_EAGER"
+SLOW_BENCH_FILE = Path(__file__).resolve().parent / "ci" / "slow_bench_files.txt"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def eager_mode_enabled() -> bool:
+    """Whether eager execution (`jax.disable_jit()`) is enabled for eligible simulator tests."""
+    return os.environ.get(EAGER_ENV, "1") != "0"
+
+
+def load_slow_bench_files(path: Path = SLOW_BENCH_FILE) -> frozenset[str]:
+    """Read repo-relative test file paths listed in `tests/ci/slow_bench_files.txt`."""
+    if not path.is_file():
+        return frozenset()
+    return frozenset(line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()) - {""}
+
+
+def _item_repo_path(item: pytest.Item) -> str | None:
+    try:
+        return Path(item.path).resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def eager_sim_tests(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Run simulator rule tests eagerly (`jax.disable_jit()`) unless disabled or marked `jit`/`slow_bench`.
+
+    Only enters `jax.disable_jit()` when `jax` is already imported so non-JAX unit tests never import JAX.
+    """
+    if not eager_mode_enabled():
+        yield
+        return
+    if request.node.get_closest_marker("jit") or request.node.get_closest_marker("slow_bench"):
+        yield
+        return
+    try:
+        rel = Path(request.path).resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        yield
+        return
+    if not rel.startswith("tests/sim/"):
+        yield
+        return
+    jax = sys.modules.get("jax")
+    if jax is None:
+        yield
+        return
+    with jax.disable_jit():
+        yield
+
 
 @pytest.fixture(autouse=True)
 def keep_xla_flags(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,8 +130,16 @@ def keep_xla_flags(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip every `corpus` and `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
+    """Auto-apply `slow_bench` to files listed in `tests/ci/slow_bench_files.txt`, and skip every `corpus` and
+    `service` test unless MAPGEN_LIVE_TESTS=1, whatever `-m` selected.
     The scoreboard reads the reason to report such scenarios as `live: not run`."""
+    slow_files = load_slow_bench_files()
+    if slow_files:
+        slow_mark = pytest.mark.slow_bench
+        for item in items:
+            rel = _item_repo_path(item)
+            if rel in slow_files and item.get_closest_marker("slow_bench") is None:
+                item.add_marker(slow_mark)
     if os.environ.get(LIVE_ENV) == "1":
         return
     skip = pytest.mark.skip(reason=LIVE_SKIP_REASON)
@@ -113,13 +174,15 @@ def release_compiled_loops() -> None:
 
 @pytest.fixture(autouse=True, scope="module")
 def free_compiled_loops() -> Iterator[None]:
-    """Drop the module's compiled JAX loops when it ends.
+    """Drop the module's compiled JAX loops when it ends, if JAX actually compiled anything.
 
     Each cached loop keeps its first batch alive (the map, its ray matrix), so a pytest worker
     that runs many simulator modules would otherwise hold dozens of them at once. Later modules
     still reuse the compiles through JAX's on-disk cache.
     """
     yield
+    if eager_mode_enabled() and not _jax_compiles["compiles"]:
+        return
     release_compiled_loops()
 
 
@@ -204,10 +267,12 @@ def free_compiled_loops_over_budget() -> Iterator[None]:
 def free_compiled_loops_each_test() -> Iterator[None]:
     """Drop the compiled JAX loops after every test of a module that opts in.
 
-    For modules whose tests each compile their own loops: kept until the module ends, they
-    pile up to more than the biggest single test needs.
+    No-op when eager mode is active (`MAPGEN_TEST_EAGER != "0"`). For compiled modules whose tests each
+    compile their own loops: kept until the module ends, they pile up to more than the biggest single test needs.
     """
     yield
+    if eager_mode_enabled():
+        return
     release_compiled_loops()
 
 

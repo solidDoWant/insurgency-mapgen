@@ -1,0 +1,107 @@
+# Multi-minute simulator benchmark, exam, calibration, training, learnability, and degenerate suites.
+#
+# Read by tests/conftest.py (pytest_collection_modifyitems), which applies pytest.mark.slow_bench
+# to every listed file so per-push CI skips them without editing dozens of test files directly.
+# Run them manually or on schedule with `make test-slow-bench`.
+#
+# Format: one test file path per line, relative to the repository root. `#` starts a comment.
+
+# Measured runtime strictly above 300 s in tests/ci/file_seconds.json (placeholder 300.0 s entries excluded).
+tests/sim/test_jax_stock.py  # 1613.0s
+tests/sim/test_curriculum_full_runs.py  # 1599.4s
+tests/sim/test_level2exam.py  # 1407.9s
+tests/sim/test_level1loop.py  # 1048.6s
+tests/sim/test_level1_handover.py  # 1038.6s
+tests/sim/test_config_exam_traces.py  # 965.9s
+tests/sim/test_level1pinnedlevel0.py  # 921.2s
+tests/sim/test_level1_charge_exam_fails.py  # 908.6s
+tests/sim/test_kit_catalogue_all.py  # 900.2s
+tests/sim/test_config_traces_level1.py  # 900.0s
+tests/sim/test_level1live.py  # 888.8s
+tests/sim/test_level2_frames.py  # 871.4s
+tests/sim/test_calibrate_fit.py  # 848.9s
+tests/sim/test_calibrate.py  # 830.5s
+tests/sim/test_learned_transfers.py  # 809.8s
+tests/sim/test_parity_learned_cases2.py  # 796.0s
+tests/sim/test_level2commanders.py  # 791.2s
+tests/sim/test_parity_learned_cases.py  # 747.8s
+tests/sim/test_level2lower.py  # 731.0s
+tests/sim/test_calibrate_grouped.py  # 728.9s
+tests/sim/test_maps_side_by_side.py  # 699.6s
+tests/sim/test_level1_charges.py  # 695.2s
+tests/sim/test_level1_cache_training.py  # 655.0s
+tests/sim/test_jump_routes.py  # 648.9s
+tests/sim/test_stage_handover_aim_rest.py  # 627.1s
+tests/sim/test_level2exam_play.py  # 615.4s
+tests/sim/test_rehearsed_hand_over.py  # 612.9s
+tests/sim/test_stock_fire.py  # 610.5s
+tests/sim/test_level1exam.py  # 601.6s
+tests/sim/test_level2env.py  # 586.9s
+tests/sim/test_degenerate_aim.py  # 586.3s
+tests/sim/test_parity_learned_others.py  # 568.0s
+tests/sim/test_stage_handover_movement.py  # 564.3s
+tests/sim/test_level1blast.py  # 561.5s
+tests/sim/test_ordered_aim_stage.py  # 529.7s
+tests/sim/test_stage_handover_positional.py  # 529.4s
+tests/sim/test_rehearsal.py  # 528.2s
+tests/sim/test_level1_charge_exam.py  # 522.4s
+tests/sim/test_breakage.py  # 511.9s
+tests/sim/test_level2_defenders.py  # 511.1s
+tests/sim/test_level2_kit_choice.py  # 509.1s
+tests/sim/test_grouped_nav_reads.py  # 506.1s
+tests/sim/test_level2_utility.py  # 481.2s
+tests/sim/test_parity_guard.py  # 476.5s
+tests/sim/test_positionalhold.py  # 474.0s
+tests/sim/test_parity_moves.py  # 464.0s
+tests/sim/test_level2_end_to_end.py  # 444.5s
+tests/sim/test_aimexam.py  # 443.9s
+tests/sim/test_trainer.py  # 441.4s
+tests/sim/test_stage_bars_level2_defend.py  # 430.0s
+tests/sim/test_bipod.py  # 429.9s
+tests/sim/test_level0_weapon_draw.py  # 424.8s
+tests/sim/test_side_by_side.py  # 418.0s
+tests/sim/test_level1pinned_pool.py  # 408.0s
+tests/sim/test_movementexam.py  # 405.9s
+tests/sim/test_level1_play_pool.py  # 404.0s
+tests/sim/test_parity_cases_perception.py  # 403.4s
+tests/sim/test_level1_combat.py  # 398.0s
+tests/sim/test_ppo_guards.py  # 397.6s
+tests/sim/test_exam_weapon_programs.py  # 397.2s
+tests/sim/test_level2lowerrun.py  # 393.3s
+tests/sim/test_scripted_reload.py  # 392.4s
+tests/sim/test_calibrate_pipeline.py  # 391.7s
+tests/sim/test_level0_recoil.py  # 375.0s
+tests/sim/test_level1utility.py  # 372.0s
+tests/sim/test_parity_learned_moves.py  # 365.6s
+tests/sim/test_config_traces_level2.py  # 360.3s
+tests/sim/test_level1observe.py  # 357.1s
+tests/sim/test_parity_cases_engine.py  # 347.4s
+tests/sim/test_late_entries.py  # 343.5s
+tests/sim/test_level0io.py  # 342.3s
+tests/sim/test_stage_bars_level2.py  # 333.9s
+tests/sim/test_degenerate_positional_guns.py  # 332.5s
+tests/sim/test_order_fire_scores.py  # 331.8s
+tests/sim/test_level2_status.py  # 330.6s
+tests/sim/test_level2_cache.py  # 324.6s
+tests/sim/test_level1games.py  # 322.5s
+tests/sim/test_declared_metrics_shooting.py  # 320.0s
+tests/sim/test_level0hook.py  # 317.2s
+tests/sim/test_level0hook_view.py  # 316.7s
+tests/sim/test_side_by_side_kits.py  # 314.6s
+tests/sim/test_parity_puppets.py  # 313.9s
+tests/sim/test_level0hook_stance.py  # 309.4s
+tests/sim/test_level1_cache_stage.py  # 308.4s
+tests/sim/test_level1trainer.py  # 304.4s
+tests/sim/test_level0hook_orders.py  # 301.4s
+tests/sim/test_trigger_and_hits.py  # 301.4s
+tests/sim/test_positionalexam.py  # 300.3s
+
+# Multi-minute learnability and degenerate integration suites (100 s to 300 s).
+tests/sim/test_learnability_walk.py  # 264.2s
+tests/sim/test_learnability_ladders.py  # 255.5s
+tests/sim/test_learnability_turn.py  # 232.5s
+tests/sim/test_learnability_track.py  # 222.6s
+tests/sim/test_learnability_static_fire.py  # 189.9s
+tests/sim/test_degenerate_movement.py  # 163.4s
+tests/sim/test_learnability_key_actions.py  # 130.3s
+tests/sim/test_degenerate_positional.py  # 118.4s
