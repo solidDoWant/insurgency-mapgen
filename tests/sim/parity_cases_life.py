@@ -3,7 +3,8 @@
 Every bot of a world has used up its kit. Then its next life begins, with the next kit that the world deals. Levels 1
 and 2 deal the same kits for the same seed, so all bots together carry the same again.
 
-A bot whose kit has a frag that goes off at its first contact (the M26A2) throws it at its own feet."""
+A bot whose kit has a frag that goes off at its first contact (the M26A2) throws it at its own feet. A bot whose kit has
+an M79 fires it."""
 
 from __future__ import annotations
 
@@ -15,11 +16,13 @@ import numpy as np
 
 from mapgen.sim import jaxbatch
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import FRAG, WAITING
+from mapgen.sim.explosive_use import FRAG, LAUNCHER, WAITING
 from mapgen.sim.grenadeenv import ENTITIES
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
+from mapgen.sim.kit_table import rounds_of
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Env
 from mapgen.sim.thrown import thrown_names
 from tests.sim import test_level1_drawn_kits as level1
@@ -125,10 +128,49 @@ def contact_frag(level: str, *, contact: bool = True) -> np.ndarray[Any, Any]:
     return np.asarray([release - press, blast - release - round(air / TICK)], np.float64)
 
 
+def launcher_round(level: str, *, name: str = "weapon_m79") -> np.ndarray[Any, Any]:
+    """The rounds that a player whose kit has the launcher `name` holds before and after a shot, the speed of the round
+    in the air, and the damage and the radius that its explosion has."""
+
+    def kits(batch: JaxBatch) -> None:
+        hook = next(h for h in batch.hooks if isinstance(h, JaxKits))
+        explosives = hook.table.explosives.copy()
+        explosives[:, LAUNCHER] = rounds_of(name)
+        launchers = np.full_like(hook.table.launchers, KIT_LAUNCHERS.index(name))
+        hook.refill(replace(hook.table, explosives=explosives, launchers=launchers))
+
+    jaxbatch.clear_loop_cache()
+    batch = _batch(level, kits)
+    batch.state["respawns"] = np.asarray(batch.state["respawns"]) + 1
+    batch.step()
+    index, hook = next((i, h) for i, h in enumerate(batch.hooks) if isinstance(h, JaxExplosives))
+    own, slot = batch.hook_state[index], hook._static_slots
+    held = int(np.asarray(own["count"])[0, 0, LAUNCHER])
+    # At the area of the farthest player.
+    places = np.asarray(batch.state["positions"])[0]
+    target = np.asarray(batch.state["area_index"])[0, np.linalg.norm(places - places[0], axis=-1).argmax()]
+    for column, value in (
+        ("command_tick", batch.tick + 1),
+        ("command_kind", LAUNCHER),
+        ("command_target", target),
+        ("command_state", WAITING),
+    ):
+        cells = np.asarray(own[column]).copy()
+        cells[0, slot] = value
+        own[column] = cells
+    batch.step()
+    own = batch.hook_state[index]
+    of = int(hook._profile(LAUNCHER, np.asarray(own["land_item"])[0, slot]))
+    values = (own["launch_speed"][0, slot], hook._damage[of], hook._radius[of])
+    return np.asarray([held, np.asarray(own["count"])[0, 0, LAUNCHER], *map(float, values)], np.float64)
+
+
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "new_life_kit": (new_life, 0.001),
     # One tick: each level rounds the flight of its own map to whole ticks.
     "contact_frag": (contact_frag, 1.0),
+    # The way differs between the two maps, and with it a little the speed at its end.
+    "launcher_round": (launcher_round, 30.0),
 }
-NO_LEVEL_0: tuple[str, ...] = ("new_life_kit", "contact_frag")
+NO_LEVEL_0: tuple[str, ...] = ("new_life_kit", "contact_frag", "launcher_round")
 NO_LEVEL_2: dict[str, str] = {}

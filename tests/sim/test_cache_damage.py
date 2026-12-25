@@ -137,6 +137,7 @@ def test_a_round_of_each_playable_launcher_takes_health_from_a_cache_by_its_own_
         rounds=count,
         time_limit=30.0,
         hooks=(JaxKits(kits), hook, checkpoint_rules(backend, sim, ROUND_SERVER)),
+        ends_on_arrival=False,
     )
     for _ in range(12):
         batch.step()
