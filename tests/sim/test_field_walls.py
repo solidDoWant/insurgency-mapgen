@@ -314,12 +314,16 @@ def test_a_crack_between_two_pieces_of_a_wall_is_no_opening_and_a_gap_is_one() -
 
 def test_a_solid_that_stays_in_a_crack_is_no_fault_of_the_build() -> None:
     """A wall past the bottom of the window, in two pieces: where a column falls between them, the mesh holds a solid
-    that no piece ends."""
+    that no piece ends. The mesh has no faces at the wall's two ends: a mesh that holds the wall as one closed solid
+    says that there is no gap, and a view field keeps such a solid whole (`sightfield._plates`)."""
     corner = _grid(build_field(_with([]), BOX, SPAN))[2]
     x = float(corner[0]) + 8.0 * round((0.0 - float(corner[0])) / 8.0)
-    for width, held in ((0.8, True), (12.0, False)):
+    for width, held in ((0.8, True), (12.0, False), (40.0, False)):
         low, high = x - 40.0, x + 40.0
-        mesh = _with([(low, -200.0, -300.0, high, 200.0, 600.0)])
+        wall = _with([(low, -200.0, -300.0, high, 200.0, 600.0)])
+        along = wall.vertices[wall.faces][:, :, 1]
+        ends = (along == -200.0).all(axis=1) | (along == 200.0).all(axis=1)
+        mesh = CollisionMesh(wall.vertices, wall.faces[~ends])
         halves = [
             _planes((low, -200.0, -300.0, x - width / 2, 200.0, 600.0)),
             _planes((x + width / 2, -200.0, -300.0, high, 200.0, 600.0)),
@@ -327,8 +331,8 @@ def test_a_solid_that_stays_in_a_crack_is_no_fault_of_the_build() -> None:
         solids = [_planes(GROUND), *halves]
         mesh.openings = openings_among(solids, [], opening_cells(mesh, BOX, WINDOWS, (solids, [])))
         assert len(unended_columns(mesh, BOX, WINDOWS, (solids, []))) == 0
-        ends = jnp.array([[x, -90.0, EYE], [x, 90.0, EYE]])
-        assert bool(line_clear(grid_of(build_field(mesh, BOX, SPAN)), *ends)) != held
+        line = jnp.array([[x, -90.0, EYE], [x, 90.0, EYE]])
+        assert bool(line_clear(grid_of(build_field(mesh, BOX, SPAN)), *line)) != held
 
 
 def test_a_crack_that_runs_diagonally_is_no_opening() -> None:
