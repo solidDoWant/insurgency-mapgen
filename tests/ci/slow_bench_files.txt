@@ -303,6 +303,7 @@ tests/sim/test_level1_perception_settings.py  # 281.9s
 tests/sim/test_level1_pickup_head.py  # 84.8s
 tests/sim/test_level1_pickup_report.py  # 88.7s
 tests/sim/test_level1_play_pool.py  # 404.0s
+tests/sim/test_level1_programs.py  # 350.0s
 tests/sim/test_level1_stages.py  # 5.9s
 tests/sim/test_level1_supply.py  # 46.8s
 tests/sim/test_level1_time_price.py  # 197.9s
@@ -593,6 +594,7 @@ tests/sim/test_told_to_stay.py  # 57.9s
 tests/sim/test_trainer.py  # 441.4s
 tests/sim/test_trainer_falling.py  # 22.2s
 tests/sim/test_trainprofile.py  # 257.0s
+tests/sim/test_trigger_after_reaction.py  # 4.18s
 tests/sim/test_trigger_and_hits.py  # 301.4s
 tests/sim/test_turning.py  # 8.3s
 tests/sim/test_turns.py  # 16.1s
