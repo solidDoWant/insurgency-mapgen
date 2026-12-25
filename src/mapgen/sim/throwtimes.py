@@ -46,6 +46,21 @@ class ThrowTimes(NamedTuple):
         return max(self.fuse - (self.pin - math.ceil(self.pin / rate)), 1) * weapon_timings.TICK
 
 
+class ChargeTimes(NamedTuple):
+    """Seconds that the trigger of a charge takes."""
+
+    ready: float  # from the release of the charge until the trigger takes a press
+    away: float  # to put the trigger away
+    back: float  # to put it away and draw the next charge
+
+
+def charge_times(item: str | None) -> ChargeTimes:
+    """The times of the charge `item`; without a row, those of the usual one."""
+    rows = json.loads(MEASUREMENTS_FILE.read_text(encoding="utf-8"))["charge"]
+    row = rows.get(item) or rows[usual_items()["c4"]]
+    return ChargeTimes(row["ready"], row["away"], row["back"])
+
+
 def _up(seconds: float) -> int:
     """The engine ticks that `seconds` of an animation or a held button take: a started tick counts."""
     return math.ceil(seconds / weapon_timings.TICK - 1e-6)
