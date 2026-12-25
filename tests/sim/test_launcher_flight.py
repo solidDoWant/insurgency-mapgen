@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import kit_draw, thrown
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
@@ -33,7 +34,6 @@ from mapgen.sim.launcher_flight import (
     wobble_turns,
 )
 from mapgen.sim.launchers import LauncherTableError, load_table
-from mapgen.sim.limits import EYE_HEIGHT
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.sightfield import solid_grid_of
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
