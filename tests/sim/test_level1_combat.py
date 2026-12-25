@@ -141,6 +141,7 @@ def test_the_sampled_knobs_and_settings_are_in_the_observation() -> None:
     assert np.asarray(obs.settings).shape == (len(SETTING_NAMES),)
 
 
+@pytest.mark.drawn_server
 def test_knobs_and_settings_change_between_seeds() -> None:
     first, second = _env(MANY, 1).observation(), _env(MANY, 2).observation()
     assert not np.array_equal(np.asarray(first.knobs), np.asarray(second.knobs))

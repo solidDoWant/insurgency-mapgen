@@ -120,6 +120,7 @@ def test_a_cache_pays_its_destroyer_and_the_best_helper() -> None:
     assert not core["supply_cache"].any()
 
 
+@pytest.mark.drawn_server
 def test_training_keeps_the_games_values_in_half_of_the_episodes() -> None:
     drawn = [sample_settings(seed) for seed in range(400)]
     for name, values in {

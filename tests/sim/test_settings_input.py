@@ -29,6 +29,8 @@ from mapgen.sim.settings import (
     setting_values,
 )
 
+# The draw itself is tested.
+pytestmark = pytest.mark.drawn_server
 # The played cvars that set no field of `GameSettings`: each group with the reason why no model reads it.
 OTHER_CVARS = {
     "what a stock bot does: the models see it in its play": (

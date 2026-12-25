@@ -22,6 +22,8 @@ from tests.sim.test_level2_cache import _tables
 from tests.sim.test_level2_frames import CONFIG as ONE
 from tests.sim.test_level2_frames import _walled
 
+# Environments of different servers play side by side.
+pytestmark = pytest.mark.drawn_server
 # Each environment draws its own latency, so their orders come into force in different ticks.
 CONFIG = replace(
     ONE,

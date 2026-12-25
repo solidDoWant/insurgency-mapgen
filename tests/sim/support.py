@@ -18,7 +18,7 @@ from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.map import SimMap, source_stamp_path
 from mapgen.sim.screen import load_sim_map
-from mapgen.sim.settings import ROUND_SERVER, STOCK_FIELDS, GameSettings, PlayValues, TrainingWaves
+from mapgen.sim.settings import GameSettings, TrainingWaves
 
 # A world with nothing in it: no ray is ever blocked.
 OPEN_AIR = CollisionMesh([], [])
@@ -27,13 +27,6 @@ OPEN_AIR = CollisionMesh([], [])
 def with_rays_like_nav(sim: SimMap) -> SimMap:
     """The map with a ray matrix equal to its nav matrix, for tests that only need some sight filter."""
     return replace(sim, ray_visibility=sim.visibility.copy())
-
-
-def on_the_games_server(episode: Any) -> Any:
-    """The drawn `episode` of level 1 or 2 with the game's own values of the movement, the damage and the stock bots,
-    which training draws, for scenes that are held against the game or against level 0, which plays the game's."""
-    games = {name: getattr(ROUND_SERVER, name) for name in (*PlayValues._fields, *STOCK_FIELDS)}
-    return replace(episode, settings=replace(episode.settings, **games))
 
 
 # The simulator cores the core and rule tests run on: the JAX core is the only one.
