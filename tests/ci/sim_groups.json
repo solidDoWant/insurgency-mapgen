@@ -702,6 +702,7 @@
   "tests/sim/test_walks.py": 28,
   "tests/sim/test_wall_hits.py": 4,
   "tests/sim/test_wall_penetration.py": 2,
+  "tests/sim/test_wall_slide.py": 101,
   "tests/sim/test_walls.py": 2,
   "tests/sim/test_walls_on_line.py": 79,
   "tests/sim/test_water.py": 84,

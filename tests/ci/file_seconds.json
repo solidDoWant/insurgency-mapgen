@@ -747,6 +747,7 @@
   "tests/sim/test_walks.py": 18.99,
   "tests/sim/test_wall_hits.py": 2.38,
   "tests/sim/test_wall_penetration.py": 0.21,
+  "tests/sim/test_wall_slide.py": 7.78,
   "tests/sim/test_walls.py": 0.14,
   "tests/sim/test_walls_on_line.py": 22.15,
   "tests/sim/test_water.py": 10.3,
