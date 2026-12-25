@@ -1,0 +1,785 @@
+"""Offline bridge from real ``SimMap`` / ``HullField`` / ``SightField`` worlds to ``core`` tables.
+
+Converts parsed BSP/nav simulator maps and optional collision, sight, and weapon stat tables
+into power-of-two bucketed :class:`~mapgen.sim.core.state.SimStaticTables`, :class:`SimConfig`,
+and :class:`ObjectiveRules` bundled in :class:`MapSpec`.
+
+All distance-transform SDF baking and shortest-path precomputation run in pure NumPy/SciPy at
+build time, storing strictly ``float32`` / ``int32`` / ``int16`` / ``int8`` / ``bool`` arrays
+for runtime execution on :mod:`mapgen.sim.core.step`.
+
+This module performs no JAX array allocation at import time.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import shortest_path
+
+from mapgen.sim.core.ballistics import (
+    DEFAULT_FRIENDLY_FIRE_SCALE,
+    BallisticsTables,
+    default_ballistics_tables,
+)
+from mapgen.sim.core.objectives import DEFAULT_ZONE_RADIUS, ObjectiveRules
+from mapgen.sim.core.sight import bake_clearance_sdf
+from mapgen.sim.core.state import (
+    DEFAULT_AGENTS,
+    DEFAULT_RAYS,
+    NO_INDEX,
+    TEAM_SECURITY,
+    BucketCaps,
+    SimConfig,
+    SimStaticTables,
+    bucket_caps_for,
+    pad_to_cap,
+)
+from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS, HullField
+from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
+from mapgen.sim.sightfield import RISE as SIGHT_RISE
+from mapgen.sim.sightfield import SightField
+
+# Edge flag bit positions matching SimEdge attributes.
+EDGE_FLAG_WALK: Final = 1 << 0
+EDGE_FLAG_JUMP: Final = 1 << 1
+EDGE_FLAG_DROP: Final = 1 << 2
+EDGE_FLAG_LADDER: Final = 1 << 3
+EDGE_FLAG_INFERRED: Final = 1 << 4
+EDGE_FLAG_STOCK_BOTS: Final = 1 << 5
+
+_EDGE_KIND_BITS: Final[dict[str, int]] = {
+    "walk": EDGE_FLAG_WALK,
+    "jump": EDGE_FLAG_JUMP,
+    "drop": EDGE_FLAG_DROP,
+    "ladder": EDGE_FLAG_LADDER,
+}
+
+# Fallback grid border padding (cells) when rasterizing nav areas without a HullField.
+_FALLBACK_BORDER_CELLS: Final = 4
+# Default cap on area count for full next-hop matrix reconstruction.
+DEFAULT_MAX_ALL_PAIRS_AREAS: Final = 256
+# Standing and crouching clearance heights (world units) from hullfield.
+_STAND_CLEARANCE: Final = float(STANCE_HEIGHTS[0])
+_CROUCH_CLEARANCE: Final = float(STANCE_HEIGHTS[1])
+# Approximate eye height range in SightField z-boxes for low-cover detection.
+_LOW_COVER_MAX_Z: Final = 52.0
+_LOW_COVER_EYE_Z: Final = 64.0
+# Default fallback weapon scalars matching ballistics defaults.
+_DEFAULT_TACTICAL_RELOAD: Final = 2.2
+_DEFAULT_DRY_RELOAD: Final = 2.8
+_DEFAULT_DRAW_TIME: Final = 0.55
+_DEFAULT_SIGHTS_TIME: Final = 0.25
+_DEFAULT_FALLOFF_START: Final = 500.0
+_DEFAULT_FALLOFF_END: Final = 2500.0
+_DEFAULT_SPREAD_HIP: Final = 0.035
+_DEFAULT_SPREAD_ADS: Final = 0.004
+_DEFAULT_SPREAD_PER_SHOT: Final = 0.012
+_DEFAULT_SPREAD_RECOVER: Final = 0.08
+_DEFAULT_SUPPRESSION: Final = 35.0
+_DEFAULT_RECOIL_PITCH: Final = 1.2
+_DEFAULT_RECOIL_YAW: Final = 0.5
+_DEFAULT_RECOIL_RECOVER: Final = 6.0
+
+
+class MapSpec(NamedTuple):
+    """Bucketed GPU-ready static map specification derived from a real simulator world."""
+
+    map_name: str
+    tables: SimStaticTables
+    config: SimConfig
+    rules: ObjectiveRules
+    origin_xy: jax.Array  # float32[2] original world XY offset corresponding to local (0, 0)
+    cell_size: float
+    wall_flags: jax.Array  # bool[W, H] True on solid/non-walkable cells
+    cover_flags: jax.Array  # bool[W, H] True on low-cover or wall-adjacent cells
+    valid_area_count: int
+    valid_edge_count: int
+    valid_door_count: int
+    valid_breakable_count: int
+
+
+def _extract_hull_grids(
+    hull_field: HullField,
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Derive stand/crouch walkability masks, floor height grid, and world origin from ``HullField``."""
+    floors = np.asarray(hull_field.floors, dtype=np.float32)
+    free = np.asarray(hull_field.free, dtype=np.float32)
+    finite_floor = np.isfinite(floors)
+    stand_ok_layer = finite_floor & (free >= np.float32(_STAND_CLEARANCE))
+    crouch_ok_layer = finite_floor & (free >= np.float32(_CROUCH_CLEARANCE))
+
+    walkable_stand = np.any(stand_ok_layer, axis=-1)
+    walkable_crouch = np.any(crouch_ok_layer, axis=-1)
+
+    # Pick lowest finite standable (or crouchable) floor z; NaN marks solid walls.
+    fallback_layer = np.where(crouch_ok_layer, floors, np.float32(np.inf))
+    stand_floors = np.where(stand_ok_layer, floors, fallback_layer)
+    min_floor = np.min(stand_floors, axis=-1).astype(np.float32)
+    floor_grid = np.where(np.isfinite(min_floor), min_floor, np.float32(np.nan)).astype(np.float32)
+
+    raw_origin = np.asarray(hull_field.origin, dtype=np.float32).reshape(-1)
+    origin_xy = raw_origin[:2].copy() if raw_origin.size >= 2 else np.zeros((2,), dtype=np.float32)
+    return walkable_stand, walkable_crouch, floor_grid, origin_xy
+
+
+def _rasterize_areas_grid(
+    areas: Sequence[SimArea],
+    cell_size: float,
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Rasterize nav area rectangles into a floor/walkability grid when no ``HullField`` is present."""
+    if not areas:
+        empty_mask = np.ones((16, 16), dtype=np.bool_)
+        empty_floor = np.zeros((16, 16), dtype=np.float32)
+        return empty_mask, empty_mask.copy(), empty_floor, np.zeros((2,), dtype=np.float32)
+
+    xs = [float(c[0]) for a in areas for c in a.corners]
+    ys = [float(c[1]) for a in areas for c in a.corners]
+    pad = float(_FALLBACK_BORDER_CELLS) * float(cell_size)
+    min_x = min(xs) - pad
+    min_y = min(ys) - pad
+    max_x = max(xs) + pad
+    max_y = max(ys) + pad
+
+    nx = max(4, math.ceil((max_x - min_x) / cell_size))
+    ny = max(4, math.ceil((max_y - min_y) / cell_size))
+    walkable = np.zeros((nx, ny), dtype=np.bool_)
+    floor_grid = np.full((nx, ny), np.float32(np.nan), dtype=np.float32)
+
+    for area in areas:
+        ax0 = min(float(c[0]) for c in area.corners)
+        ax1 = max(float(c[0]) for c in area.corners)
+        ay0 = min(float(c[1]) for c in area.corners)
+        ay1 = max(float(c[1]) for c in area.corners)
+        az = float(area.center[2])
+
+        ix0 = max(0, min(nx - 1, math.floor((ax0 - min_x) / cell_size)))
+        ix1 = max(ix0 + 1, min(nx, math.ceil((ax1 - min_x) / cell_size)))
+        iy0 = max(0, min(ny - 1, math.floor((ay0 - min_y) / cell_size)))
+        iy1 = max(iy0 + 1, min(ny, math.ceil((ay1 - min_y) / cell_size)))
+        walkable[ix0:ix1, iy0:iy1] = True
+        existing = floor_grid[ix0:ix1, iy0:iy1]
+        floor_grid[ix0:ix1, iy0:iy1] = np.where(np.isfinite(existing), np.minimum(existing, az), np.float32(az))
+
+    origin_xy = np.asarray([min_x, min_y], dtype=np.float32)
+    return walkable, walkable.copy(), floor_grid, origin_xy
+
+
+def _build_cover_flags(
+    walkable: npt.NDArray[np.bool_],
+    sight_field: SightField | None,
+) -> npt.NDArray[np.bool_]:
+    """Identify low-cover or wall-adjacent cells aligned with ``walkable`` shape ``(W, H)``."""
+    w, h = walkable.shape
+    if sight_field is not None:
+        solid = np.asarray(sight_field.solid)
+        if solid.ndim == 3 and solid.shape[0] > 0 and solid.shape[1] > 0 and solid.shape[2] > 0:
+            n_words = int(solid.shape[2])
+            low_box = max(0, min(n_words * 32 - 1, int(_LOW_COVER_MAX_Z / SIGHT_RISE)))
+            eye_box = max(0, min(n_words * 32 - 1, int(_LOW_COVER_EYE_Z / SIGHT_RISE)))
+            low_word, low_bit = divmod(low_box, 32)
+            eye_word, eye_bit = divmod(eye_box, 32)
+            # Any solid box at or below low-cover height.
+            low_solid = np.zeros((solid.shape[0], solid.shape[1]), dtype=np.bool_)
+            for word_idx in range(low_word):
+                low_solid |= solid[:, :, word_idx] != np.uint32(0)
+            low_mask = np.uint32(0xFFFFFFFF) if low_bit >= 31 else np.uint32((1 << (low_bit + 1)) - 1)
+            low_solid |= (solid[:, :, low_word] & low_mask) != np.uint32(0)
+            # Open at standing eye height.
+            eye_solid = ((solid[:, :, eye_word] >> np.uint32(eye_bit)) & np.uint32(1)) != np.uint32(0)
+            raw_cover = low_solid & (~eye_solid)
+            if raw_cover.shape == (w, h):
+                return np.asarray(raw_cover, dtype=np.bool_)
+            # Nearest-neighbor resample from SightField grid onto HullField grid.
+            sx = np.clip((np.arange(w) * raw_cover.shape[0]) // w, 0, raw_cover.shape[0] - 1)
+            sy = np.clip((np.arange(h) * raw_cover.shape[1]) // h, 0, raw_cover.shape[1] - 1)
+            return np.asarray(raw_cover[sx[:, None], sy[None, :]], dtype=np.bool_)
+
+    # Fallback: walkable cells directly adjacent (4-connected) to any solid wall cell.
+    solid_mask = ~walkable
+    adj = np.zeros_like(walkable)
+    if w > 1:
+        adj[1:, :] |= solid_mask[:-1, :]
+        adj[:-1, :] |= solid_mask[1:, :]
+    if h > 1:
+        adj[:, 1:] |= solid_mask[:, :-1]
+        adj[:, :-1] |= solid_mask[:, 1:]
+    return np.asarray(walkable & adj, dtype=np.bool_)
+
+
+def _compute_walk_matrices(
+    num_areas: int,
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+    edge_dist: npt.NDArray[np.float32],
+    area_cap: int,
+    *,
+    max_all_pairs_areas: int,
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.float32]]:
+    """Build padded ``(walk_next[cap, cap], walk_dist[cap, cap])`` navigation matrices."""
+    walk_next = np.full((area_cap, area_cap), NO_INDEX, dtype=np.int32)
+    walk_dist = np.full((area_cap, area_cap), np.float32(np.inf), dtype=np.float32)
+    if num_areas <= 0:
+        return walk_next, walk_dist
+
+    idx = np.arange(num_areas, dtype=np.int32)
+    walk_next[idx, idx] = idx
+    walk_dist[idx, idx] = np.float32(0.0)
+
+    if edge_src.size == 0:
+        return walk_next, walk_dist
+
+    # Always populate direct edges first.
+    weights = np.maximum(edge_dist, np.float32(1e-3))
+    for src, dst, w in zip(edge_src.tolist(), edge_dst.tolist(), weights.tolist(), strict=True):
+        if w < walk_dist[src, dst]:
+            walk_dist[src, dst] = np.float32(w)
+            walk_next[src, dst] = np.int32(dst)
+
+    if num_areas <= max_all_pairs_areas:
+        graph = csr_matrix(
+            (weights.astype(np.float64), (edge_src, edge_dst)),
+            shape=(num_areas, num_areas),
+        )
+        dist_m, pred_m = shortest_path(graph, directed=True, return_predecessors=True)
+        walk_dist[:num_areas, :num_areas] = np.where(
+            np.isfinite(dist_m),
+            dist_m.astype(np.float32),
+            np.float32(np.inf),
+        )
+        # Reconstruct first-hop matrix from predecessors (bounded by max_all_pairs_areas).
+        # Reverse-shortest-path view: trace forward from each source along shortest path to target.
+        for src in range(num_areas):
+            preds = pred_m[src]
+            for dst in range(num_areas):
+                if src == dst or preds[dst] < 0:
+                    continue
+                cur = dst
+                steps = 0
+                while preds[cur] != src and preds[cur] >= 0 and steps < num_areas:
+                    cur = int(preds[cur])
+                    steps += 1
+                if preds[cur] == src:
+                    walk_next[src, dst] = np.int32(cur)
+
+    return walk_next, walk_dist
+
+
+def _build_nav_arrays(
+    areas: Sequence[SimArea],
+    edges: Sequence[SimEdge],
+    blocked_links: frozenset[tuple[int, int]],
+    caps: BucketCaps,
+    origin_shift: npt.NDArray[np.float32],
+    *,
+    max_all_pairs_areas: int,
+) -> tuple[
+    dict[int, int],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int16],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.float32],
+    int,
+]:
+    """Pack nav areas, edges, and shortest-path matrices into power-of-two bucketed NumPy arrays."""
+    num_areas = len(areas)
+    area_id_to_idx: dict[int, int] = {area.id: i for i, area in enumerate(areas)}
+    sx, sy = float(origin_shift[0]), float(origin_shift[1])
+
+    centers = np.zeros((num_areas, 3), dtype=np.float32)
+    rects = np.zeros((num_areas, 4), dtype=np.float32)
+    heights = np.zeros((num_areas, 2), dtype=np.float32)
+
+    for i, area in enumerate(areas):
+        centers[i, 0] = float(area.center[0]) - sx
+        centers[i, 1] = float(area.center[1]) - sy
+        centers[i, 2] = float(area.center[2])
+        xs = [float(c[0]) - sx for c in area.corners]
+        ys = [float(c[1]) - sy for c in area.corners]
+        zs = [float(c[2]) for c in area.corners]
+        rects[i] = (min(xs), min(ys), max(xs), max(ys))
+        heights[i] = (min(zs), max(zs))
+
+    src_list: list[int] = []
+    dst_list: list[int] = []
+    flag_list: list[int] = []
+    dist_list: list[float] = []
+
+    for edge in edges:
+        if edge.kind != "ladder" and (edge.source, edge.target) in blocked_links:
+            continue
+        si = area_id_to_idx.get(edge.source)
+        di = area_id_to_idx.get(edge.target)
+        if si is None or di is None:
+            continue
+        flags = _EDGE_KIND_BITS.get(edge.kind, EDGE_FLAG_WALK)
+        if edge.inferred:
+            flags |= EDGE_FLAG_INFERRED
+        if edge.stock_bots:
+            flags |= EDGE_FLAG_STOCK_BOTS
+        src_list.append(si)
+        dst_list.append(di)
+        flag_list.append(flags)
+        dist_list.append(max(float(edge.distance), 1e-3))
+
+    valid_edges = len(src_list)
+    edge_src_raw = np.asarray(src_list, dtype=np.int32)
+    edge_dst_raw = np.asarray(dst_list, dtype=np.int32)
+    edge_flags_raw = np.asarray(flag_list, dtype=np.int16)
+    edge_dist_raw = np.asarray(dist_list, dtype=np.float32)
+
+    walk_next, walk_dist = _compute_walk_matrices(
+        num_areas,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
+        caps.areas,
+        max_all_pairs_areas=max_all_pairs_areas,
+    )
+
+    centers_pad = (
+        pad_to_cap(centers, caps.areas, axis=0, fill_value=0.0)
+        if num_areas > 0
+        else np.zeros((caps.areas, 3), dtype=np.float32)
+    )
+    rects_pad = (
+        pad_to_cap(rects, caps.areas, axis=0, fill_value=0.0)
+        if num_areas > 0
+        else np.zeros((caps.areas, 4), dtype=np.float32)
+    )
+    heights_pad = (
+        pad_to_cap(heights, caps.areas, axis=0, fill_value=0.0)
+        if num_areas > 0
+        else np.zeros((caps.areas, 2), dtype=np.float32)
+    )
+    edge_src_pad = (
+        pad_to_cap(edge_src_raw, caps.edges, axis=0, fill_value=NO_INDEX)
+        if valid_edges > 0
+        else np.full((caps.edges,), NO_INDEX, dtype=np.int32)
+    )
+    edge_dst_pad = (
+        pad_to_cap(edge_dst_raw, caps.edges, axis=0, fill_value=NO_INDEX)
+        if valid_edges > 0
+        else np.full((caps.edges,), NO_INDEX, dtype=np.int32)
+    )
+    edge_flags_pad = (
+        pad_to_cap(edge_flags_raw, caps.edges, axis=0, fill_value=0)
+        if valid_edges > 0
+        else np.zeros((caps.edges,), dtype=np.int16)
+    )
+
+    return (
+        area_id_to_idx,
+        centers_pad.astype(np.float32),
+        rects_pad.astype(np.float32),
+        heights_pad.astype(np.float32),
+        edge_src_pad.astype(np.int32),
+        edge_dst_pad.astype(np.int32),
+        edge_flags_pad.astype(np.int16),
+        walk_next.astype(np.int32),
+        walk_dist.astype(np.float32),
+        valid_edges,
+    )
+
+
+def _build_sight_table(
+    sim_map: SimMap,
+    num_areas: int,
+    area_cap: int,
+) -> npt.NDArray[np.bool_]:
+    """Unpack packed visibility matrix (preferring BSP ray visibility) and pad to ``[cap, cap]``."""
+    out = np.zeros((area_cap, area_cap), dtype=np.bool_)
+    if num_areas <= 0:
+        return out
+    packed = sim_map.ray_visibility if sim_map.ray_visibility is not None else sim_map.visibility
+    arr = np.asarray(packed)
+    if arr.ndim == 2 and arr.shape[0] >= num_areas and arr.shape[1] > 0:
+        bits = np.unpackbits(arr[:num_areas].astype(np.uint8), axis=1)[:, :num_areas]
+        out[:num_areas, :num_areas] = bits.astype(np.bool_)
+    else:
+        out[:num_areas, :num_areas] = True
+    idx = np.arange(num_areas, dtype=np.int32)
+    out[idx, idx] = True
+    return out
+
+
+def _zone_center(
+    points: Sequence[tuple[float, float, float]],
+    area_ids: Sequence[int],
+    area_id_to_idx: Mapping[int, int],
+    centers_shifted: npt.NDArray[np.float32],
+    *,
+    origin_shift: npt.NDArray[np.float32],
+    fallback: npt.NDArray[np.float32],
+) -> npt.NDArray[np.float32]:
+    sx, sy = float(origin_shift[0]), float(origin_shift[1])
+    if points:
+        arr = np.asarray(points, dtype=np.float32)
+        mean = arr.mean(axis=0)
+        return np.asarray([mean[0] - sx, mean[1] - sy, mean[2]], dtype=np.float32)
+    valid = [area_id_to_idx[aid] for aid in area_ids if aid in area_id_to_idx]
+    if valid:
+        return np.asarray(centers_shifted[valid].mean(axis=0), dtype=np.float32)
+    return fallback.copy()
+
+
+def _build_zones_and_rules(
+    sim_map: SimMap,
+    area_id_to_idx: Mapping[int, int],
+    centers_shifted: npt.NDArray[np.float32],
+    origin_shift: npt.NDArray[np.float32],
+    *,
+    num_areas: int,
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32], ObjectiveRules]:
+    """Convert ``sim_map.stages`` into objective, spawn, and resupply arrays plus ``ObjectiveRules``."""
+    sx, sy = float(origin_shift[0]), float(origin_shift[1])
+    first_center = centers_shifted[0] if num_areas > 0 else np.zeros((3,), dtype=np.float32)
+    last_center = centers_shifted[max(0, num_areas - 1)] if num_areas > 0 else np.zeros((3,), dtype=np.float32)
+
+    stages = sim_map.stages
+    attacking_team = int(sim_map.attacking_team) if sim_map.attacking_team is not None else TEAM_SECURITY
+
+    if not stages:
+        mid = 0.5 * (first_center + last_center)
+        obj_zones = np.asarray([[mid[0], mid[1], mid[2], DEFAULT_ZONE_RADIUS, 0.0]], dtype=np.float32)
+        spawns = np.asarray([[first_center, last_center]], dtype=np.float32)
+        resupply = np.asarray(
+            [
+                [first_center[0], first_center[1], first_center[2], DEFAULT_ZONE_RADIUS],
+                [last_center[0], last_center[1], last_center[2], DEFAULT_ZONE_RADIUS],
+            ],
+            dtype=np.float32,
+        )
+        rules = ObjectiveRules(num_stages=1, stage_is_cache=(False,), attacking_team=attacking_team)
+        return obj_zones, spawns, resupply, rules
+
+    num_stages = len(stages)
+    obj_zones = np.zeros((num_stages, 5), dtype=np.float32)
+    spawns = np.zeros((num_stages, 2, 3), dtype=np.float32)
+    cache_flags: list[bool] = []
+
+    for i, stage in enumerate(stages):
+        if stage.objective is not None:
+            pos = stage.objective.position
+            obj_xyz = np.asarray([float(pos[0]) - sx, float(pos[1]) - sy, float(pos[2])], dtype=np.float32)
+            is_cache = stage.objective.kind == "cache"
+        else:
+            obj_xyz = 0.5 * (first_center + last_center)
+            is_cache = False
+        cache_flags.append(is_cache)
+        obj_zones[i] = (obj_xyz[0], obj_xyz[1], obj_xyz[2], DEFAULT_ZONE_RADIUS, 1.0 if is_cache else 0.0)
+
+        att_zone = stage.attacker_spawn
+        def_zone = stage.defender_spawn
+        att_xyz = (
+            _zone_center(
+                att_zone.spawn_points,
+                att_zone.nav_areas,
+                area_id_to_idx,
+                centers_shifted,
+                origin_shift=origin_shift,
+                fallback=first_center,
+            )
+            if att_zone is not None
+            else first_center.copy()
+        )
+        def_xyz = (
+            _zone_center(
+                def_zone.spawn_points,
+                def_zone.nav_areas,
+                area_id_to_idx,
+                centers_shifted,
+                origin_shift=origin_shift,
+                fallback=last_center,
+            )
+            if def_zone is not None
+            else last_center.copy()
+        )
+        spawns[i, 0] = att_xyz
+        spawns[i, 1] = def_xyz
+
+    resupply = np.asarray(
+        [
+            [spawns[0, 0, 0], spawns[0, 0, 1], spawns[0, 0, 2], DEFAULT_ZONE_RADIUS],
+            [spawns[0, 1, 0], spawns[0, 1, 1], spawns[0, 1, 2], DEFAULT_ZONE_RADIUS],
+        ],
+        dtype=np.float32,
+    )
+    rules = ObjectiveRules(
+        num_stages=num_stages,
+        stage_is_cache=tuple(cache_flags),
+        attacking_team=attacking_team,
+    )
+    return obj_zones, spawns, resupply, rules
+
+
+def _count_doors_and_breakables(doors: Sequence[SimDoor]) -> tuple[int, int]:
+    num_doors = sum(1 for d in doors if d.kind == "door")
+    num_breakables = sum(1 for d in doors if d.kind == "breakable")
+    return num_doors, num_breakables
+
+
+def _safe_float(value: Any, default: float) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Parse one firearm entry from a ``weapon_stats`` document, or return ``None`` if unusable."""
+    vals = w_entry.get("values")
+    ammo_name = w_entry.get("ammo")
+    if not isinstance(vals, Mapping) or not isinstance(ammo_name, str):
+        return None
+    ammo = ammo_map.get(ammo_name)
+    if not isinstance(ammo, Mapping):
+        return None
+    rpm = _safe_float(vals.get("rounds_per_minute"), 0.0)
+    if rpm <= 0.0:
+        return None
+    raw_clip = _safe_float(vals.get("ammo_clip/clip_max_rounds"), _safe_float(ammo.get("magsize"), 30.0))
+    dmg_near = max(1.0, _safe_float(ammo.get("damage/10"), 45.0))
+    dmg_mid = _safe_float(ammo.get("damage/2700"), dmg_near * 0.5)
+    dmg_far = _safe_float(ammo.get("damage/12000"), dmg_mid)
+    spread = max(0.0, _safe_float(vals.get("ballistics/spread"), _DEFAULT_SPREAD_HIP))
+    return {
+        "clip": min(int(max(1, round(raw_clip))), 32767),
+        "interval": max(1.0 / 64.0, 60.0 / rpm),
+        "base_dmg": dmg_near,
+        "min_dmg": max(1.0, min(dmg_near, dmg_far)),
+        "hitgroup": (
+            _safe_float(ammo.get("damagehitgroups/hitgroup_chest"), 1.0),
+            _safe_float(ammo.get("damagehitgroups/hitgroup_head"), 4.0),
+            _safe_float(ammo.get("damagehitgroups/hitgroup_leftarm"), 0.7),
+        ),
+        "pen": max(0.0, _safe_float(ammo.get("penetrationpower/10"), 100.0)),
+        "spread_hip": spread,
+        "spread_ads": min(spread, _DEFAULT_SPREAD_ADS),
+        "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
+    }
+
+
+def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | None) -> BallisticsTables:
+    """Convert a ``weapon_stats`` JSON mapping into float32/int ``BallisticsTables``."""
+    if not weapon_stats_doc:
+        return default_ballistics_tables()
+    weapons = weapon_stats_doc.get("weapons")
+    ammo_map = weapon_stats_doc.get("ammo")
+    if not isinstance(weapons, Mapping) or not isinstance(ammo_map, Mapping):
+        return default_ballistics_tables()
+
+    rows = [
+        row
+        for entry in weapons.values()
+        if isinstance(entry, Mapping) and (row := _extract_weapon_row(entry, ammo_map)) is not None
+    ]
+    if not rows:
+        return default_ballistics_tables()
+
+    n = len(rows)
+    return BallisticsTables(
+        clip_size=jnp.asarray([r["clip"] for r in rows], dtype=jnp.int16),
+        fire_interval=jnp.asarray([r["interval"] for r in rows], dtype=jnp.float32),
+        reload_time_tactical=jnp.full((n,), _DEFAULT_TACTICAL_RELOAD, dtype=jnp.float32),
+        reload_time_dry=jnp.full((n,), _DEFAULT_DRY_RELOAD, dtype=jnp.float32),
+        draw_time=jnp.full((n,), _DEFAULT_DRAW_TIME, dtype=jnp.float32),
+        sights_time=jnp.full((n,), _DEFAULT_SIGHTS_TIME, dtype=jnp.float32),
+        base_damage=jnp.asarray([r["base_dmg"] for r in rows], dtype=jnp.float32),
+        min_damage=jnp.asarray([r["min_dmg"] for r in rows], dtype=jnp.float32),
+        falloff_start=jnp.full((n,), _DEFAULT_FALLOFF_START, dtype=jnp.float32),
+        falloff_end=jnp.full((n,), _DEFAULT_FALLOFF_END, dtype=jnp.float32),
+        hitgroup_mult=jnp.asarray([r["hitgroup"] for r in rows], dtype=jnp.float32),
+        penetration_power=jnp.asarray([r["pen"] for r in rows], dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.full((n,), _DEFAULT_RECOIL_PITCH, dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.full((n,), _DEFAULT_RECOIL_YAW, dtype=jnp.float32),
+        recoil_recover_rate=jnp.full((n,), _DEFAULT_RECOIL_RECOVER, dtype=jnp.float32),
+        spread_hip=jnp.asarray([r["spread_hip"] for r in rows], dtype=jnp.float32),
+        spread_ads=jnp.asarray([r["spread_ads"] for r in rows], dtype=jnp.float32),
+        spread_per_shot=jnp.full((n,), _DEFAULT_SPREAD_PER_SHOT, dtype=jnp.float32),
+        spread_recover_rate=jnp.full((n,), _DEFAULT_SPREAD_RECOVER, dtype=jnp.float32),
+        suppression_increment=jnp.asarray([r["supp"] for r in rows], dtype=jnp.float32),
+        armour_loss=jnp.asarray(0.0, dtype=jnp.float32),
+        armour_hitgroup_mult=jnp.asarray([1.0, 1.0, 1.0], dtype=jnp.float32),
+        armour_pen_damage_scale=jnp.asarray(1.0, dtype=jnp.float32),
+        friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
+    )
+
+
+def map_spec_from_world(
+    sim_map: SimMap,
+    *,
+    hull_field: HullField | None = None,
+    sight_field: SightField | None = None,
+    weapon_stats_doc: Mapping[str, Any] | None = None,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    caps: BucketCaps | None = None,
+    config: SimConfig | None = None,
+    cell_size: float = CELL,
+    shift_to_origin: bool = True,
+    max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+) -> MapSpec:
+    """Build a bucketed GPU-ready :class:`MapSpec` from a ``SimMap`` and optional fields.
+
+    Uses ``scipy.ndimage.distance_transform_edt`` (via :func:`bake_clearance_sdf`) at build
+    time to bake stand and crouch 2D signed distance fields stored as ``float32`` arrays.
+    When ``shift_to_origin`` is True (default), coordinates are shifted by ``-origin_xy`` so
+    the grid starts at ``(0, 0)`` and runs directly in :func:`mapgen.sim.core.step.sim_step`.
+    """
+    resolved_hull = sim_map.hull_field if hull_field is None else hull_field
+    resolved_sight = (
+        sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)
+    )
+
+    if resolved_hull is not None:
+        walk_stand, walk_crouch, floor_grid, raw_origin = _extract_hull_grids(resolved_hull)
+    else:
+        walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(sim_map.areas, cell_size)
+
+    origin_shift = raw_origin if shift_to_origin else np.zeros((2,), dtype=np.float32)
+
+    sdf_stand = bake_clearance_sdf(walk_stand, cell_size=cell_size)
+    sdf_crouch = bake_clearance_sdf(walk_crouch, cell_size=cell_size)
+    wall_flags_np = (~walk_stand).astype(np.bool_)
+    cover_flags_np = _build_cover_flags(walk_stand, resolved_sight)
+
+    num_doors, num_breakables = _count_doors_and_breakables(sim_map.doors)
+    resolved_caps = (
+        caps
+        if caps is not None
+        else bucket_caps_for(
+            areas=len(sim_map.areas),
+            edges=len(sim_map.edges),
+            doors=num_doors,
+            breakables=num_breakables,
+            agents=num_agents,
+            rays=num_rays,
+        )
+    )
+    resolved_config = (
+        config if config is not None else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0)
+    )
+
+    (
+        area_id_to_idx,
+        centers_pad,
+        rects_pad,
+        heights_pad,
+        edge_src_pad,
+        edge_dst_pad,
+        edge_flags_pad,
+        walk_next,
+        walk_dist,
+        valid_edges,
+    ) = _build_nav_arrays(
+        sim_map.areas,
+        sim_map.edges,
+        sim_map.blocked_links,
+        resolved_caps,
+        origin_shift,
+        max_all_pairs_areas=max_all_pairs_areas,
+    )
+    num_areas = len(sim_map.areas)
+    sight_table = _build_sight_table(sim_map, num_areas, resolved_caps.areas)
+    obj_zones, spawn_zones, resupply_zones, rules = _build_zones_and_rules(
+        sim_map,
+        area_id_to_idx,
+        centers_pad[:num_areas],
+        origin_shift,
+        num_areas=num_areas,
+    )
+    weapon_tables = _build_ballistics_from_weapon_stats(weapon_stats_doc)
+
+    tables = SimStaticTables(
+        area_centers=jnp.asarray(centers_pad, dtype=jnp.float32),
+        area_rects=jnp.asarray(rects_pad, dtype=jnp.float32),
+        area_heights=jnp.asarray(heights_pad, dtype=jnp.float32),
+        edge_src=jnp.asarray(edge_src_pad, dtype=jnp.int32),
+        edge_dst=jnp.asarray(edge_dst_pad, dtype=jnp.int32),
+        edge_flags=jnp.asarray(edge_flags_pad, dtype=jnp.int16),
+        walk_next=jnp.asarray(walk_next, dtype=jnp.int32),
+        walk_dist=jnp.asarray(walk_dist, dtype=jnp.float32),
+        num_areas=jnp.asarray(num_areas, dtype=jnp.int32),
+        num_edges=jnp.asarray(valid_edges, dtype=jnp.int32),
+        num_doors=jnp.asarray(num_doors, dtype=jnp.int32),
+        num_breakables=jnp.asarray(num_breakables, dtype=jnp.int32),
+        hull_grid=jnp.asarray(floor_grid, dtype=jnp.float32),
+        hull_sdf_stand=jnp.asarray(sdf_stand, dtype=jnp.float32),
+        hull_sdf_crouch=jnp.asarray(sdf_crouch, dtype=jnp.float32),
+        sight_grid=None if resolved_sight is None else jnp.asarray(resolved_sight.solid, dtype=jnp.uint32),
+        sight_table=jnp.asarray(sight_table, dtype=jnp.bool_),
+        weapon_tables=weapon_tables,
+        objective_zones=jnp.asarray(obj_zones, dtype=jnp.float32),
+        spawn_zones=jnp.asarray(spawn_zones, dtype=jnp.float32),
+        resupply_zones=jnp.asarray(resupply_zones, dtype=jnp.float32),
+    )
+
+    return MapSpec(
+        map_name=sim_map.map_name,
+        tables=tables,
+        config=resolved_config,
+        rules=rules,
+        origin_xy=jnp.asarray(raw_origin, dtype=jnp.float32),
+        cell_size=float(cell_size),
+        wall_flags=jnp.asarray(wall_flags_np, dtype=jnp.bool_),
+        cover_flags=jnp.asarray(cover_flags_np, dtype=jnp.bool_),
+        valid_area_count=num_areas,
+        valid_edge_count=valid_edges,
+        valid_door_count=num_doors,
+        valid_breakable_count=num_breakables,
+    )
+
+
+def map_spec_from_simmap(
+    sim_map: SimMap,
+    *,
+    weapon_stats_doc: Mapping[str, Any] | None = None,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    caps: BucketCaps | None = None,
+    config: SimConfig | None = None,
+    cell_size: float = CELL,
+    shift_to_origin: bool = True,
+    max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+) -> MapSpec:
+    """Convenience wrapper converting a ``SimMap`` (using its attached hull/sight fields if any)."""
+    return map_spec_from_world(
+        sim_map,
+        hull_field=sim_map.hull_field,
+        sight_field=None if sim_map.hull_field is None else sim_map.hull_field.sight,
+        weapon_stats_doc=weapon_stats_doc,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        caps=caps,
+        config=config,
+        cell_size=cell_size,
+        shift_to_origin=shift_to_origin,
+        max_all_pairs_areas=max_all_pairs_areas,
+    )
+
+
+__all__ = [
+    "DEFAULT_MAX_ALL_PAIRS_AREAS",
+    "EDGE_FLAG_DROP",
+    "EDGE_FLAG_INFERRED",
+    "EDGE_FLAG_JUMP",
+    "EDGE_FLAG_LADDER",
+    "EDGE_FLAG_STOCK_BOTS",
+    "EDGE_FLAG_WALK",
+    "MapSpec",
+    "map_spec_from_simmap",
+    "map_spec_from_world",
+]

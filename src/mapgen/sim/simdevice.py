@@ -1,9 +1,9 @@
 """The JAX device the level-1 and level-2 envs run on.
 
-Both envs copy the whole game state from the device to the host on every tick, so a GPU makes them slower
-(34 ms per tick on the CPU against 205 ms on a GPU, same results). They run on the CPU by default. Set
-``MAPGEN_SIM_DEVICE=default`` to use JAX's own choice (the GPU when there is one); ``cpu`` is the default.
-Only the env's own calls move: a trainer that updates its network outside the env keeps the GPU for that.
+By default they use JAX's own default device (``jax.devices()[0]``, the accelerator when one is
+present and CPU otherwise). Set ``MAPGEN_SIM_DEVICE=cpu`` to explicitly pin env calls to the CPU.
+Only the env's own calls move when pinned: a trainer that updates its network outside the env keeps
+the default device for that.
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ KEPT_ARRAYS = 4096
 
 
 def device_choice(environ: dict[str, str] | os._Environ[str] | None = None) -> str:
-    """The configured choice: ``cpu`` when unset, else ``cpu`` or ``default``."""
+    """The configured choice: ``default`` when unset, else ``cpu`` or ``default``."""
     env = os.environ if environ is None else environ
-    value = env.get(DEVICE_ENV, "").strip().lower() or "cpu"
+    value = env.get(DEVICE_ENV, "").strip().lower() or "default"
     if value not in CHOICES:
         raise ValueError(f"{DEVICE_ENV} must be one of {', '.join(CHOICES)}, not {value!r}")
     return value
@@ -36,10 +36,10 @@ def device_choice(environ: dict[str, str] | os._Environ[str] | None = None) -> s
 
 def sim_device() -> AbstractContextManager[Any]:
     """A context that puts new arrays and jit calls on the configured device."""
-    if device_choice() == "default":
-        return nullcontext()
-    context: AbstractContextManager[Any] = jax.default_device(jax.devices("cpu")[0])
-    return context
+    if device_choice() == "cpu":
+        context: AbstractContextManager[Any] = jax.default_device(jax.devices("cpu")[0])
+        return context
+    return nullcontext()
 
 
 def on_sim_device[C: type](cls: C) -> C:

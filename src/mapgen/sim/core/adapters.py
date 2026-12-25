@@ -18,10 +18,13 @@ JAX array allocation at import time.
 from __future__ import annotations
 
 import math
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+if TYPE_CHECKING:
+    from mapgen.sim.core.map_bridge import MapSpec
 
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
@@ -430,12 +433,79 @@ def make_level2_env(
     )
 
 
+def make_level0_env_from_map_spec(
+    spec: MapSpec,
+    *,
+    batch_size: int | None = None,
+    max_ticks: int | None = None,
+    controlled_agent: int = 0,
+    auto_reset: bool = True,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
+    return make_level0_env(
+        spec.tables,
+        spec.config,
+        batch_size=batch_size,
+        rules=spec.rules,
+        max_ticks=max_ticks,
+        controlled_agent=controlled_agent,
+        auto_reset=auto_reset,
+    )
+
+
+def make_level1_env_from_map_spec(
+    spec: MapSpec,
+    *,
+    decision_stride: int = 6,
+    batch_size: int | None = None,
+    max_ticks: int | None = None,
+    controlled_agent: int = 0,
+    auto_reset: bool = True,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
+    return make_level1_env(
+        spec.tables,
+        spec.config,
+        decision_stride=decision_stride,
+        batch_size=batch_size,
+        rules=spec.rules,
+        max_ticks=max_ticks,
+        controlled_agent=controlled_agent,
+        auto_reset=auto_reset,
+    )
+
+
+def make_level2_env_from_map_spec(
+    spec: MapSpec,
+    *,
+    decision_stride: int = 60,
+    batch_size: int | None = None,
+    max_ticks: int | None = None,
+    controlled_agent: int = 0,
+    auto_reset: bool = True,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
+    return make_level2_env(
+        spec.tables,
+        spec.config,
+        decision_stride=decision_stride,
+        batch_size=batch_size,
+        rules=spec.rules,
+        max_ticks=max_ticks,
+        controlled_agent=controlled_agent,
+        auto_reset=auto_reset,
+    )
+
+
 __all__ = [
     "FLAT_ACTION_DIM",
     "MAX_PITCH_DELTA_DEG",
     "MAX_YAW_DELTA_DEG",
     "decode_flat_action",
     "make_level0_env",
+    "make_level0_env_from_map_spec",
     "make_level1_env",
+    "make_level1_env_from_map_spec",
     "make_level2_env",
+    "make_level2_env_from_map_spec",
 ]

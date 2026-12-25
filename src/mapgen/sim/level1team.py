@@ -23,12 +23,11 @@ from __future__ import annotations
 
 import functools
 import math
-import multiprocessing
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, TextIO
@@ -322,14 +321,38 @@ def _play_task(
 Game = tuple[list[RoundScore], list[RoundScore]]
 
 
-def start_pool(workers: int, shipped: Shipped) -> ProcessPoolExecutor:
-    """A pool of `workers` `spawn` processes, each started with `shipped` (`_init_worker`). Any run that plays games
-    in processes starts its pool here, so the team exam and level-1 training share one."""
-    return ProcessPoolExecutor(
-        workers,
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=sprinklers.shared(functools.partial(_init_worker, shipped)),
-    )
+class _DirectExecutor:
+    """In-process executor compatible with the subset of ``ProcessPoolExecutor`` used by team exams and rollouts."""
+
+    def __init__(self, shipped: Shipped) -> None:
+        self._previous = dict(_worker)
+        _worker.clear()
+        sprinklers.shared(functools.partial(_init_worker, shipped))()
+
+    def submit(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:
+            future.set_exception(exc)
+        return future
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        del wait, cancel_futures
+        _worker.clear()
+        _worker.update(self._previous)
+
+    def __enter__(self) -> _DirectExecutor:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.shutdown()
+
+
+def start_pool(workers: int, shipped: Shipped) -> _DirectExecutor:
+    """Start an in-process executor initialized with ``shipped`` (replaces legacy spawn process pools)."""
+    del workers
+    return _DirectExecutor(shipped)
 
 
 def _play_pooled(
@@ -338,13 +361,8 @@ def _play_pooled(
     shipped: Shipped,
     progress: Progress,
 ) -> list[Game | None]:
-    """The games of `jobs` played by `workers` spawn processes, in the order of `jobs`."""
+    """Run ``jobs`` directly in-process in job order using the shared ``shipped`` worker state."""
     with start_pool(min(workers, len(jobs)), shipped) as pool:
-        print(
-            f"{shipped.label}: starting {min(workers, len(jobs))} workers (each imports JAX first)",
-            file=sys.stderr,
-            flush=True,
-        )
         played = collect([pool.submit(_play_task, job) for job in jobs], progress)
     return played
 

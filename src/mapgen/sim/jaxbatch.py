@@ -2837,11 +2837,8 @@ class JaxBatch:
 
         A GPU copies a loop's condition to the host at every pass, so one pass plays a chunk of
         `CHUNK_TICKS` ticks. The chunk is a loop of a fixed count, which the GPU runs without that copy,
-        and each of its ticks moves the agents by `MOVE_PASSES` edge steps, with no loop.
-        A tick played once every round is over changes nothing. When an agent still had an edge to finish
-        after those steps, the chunk is played again from its start with the exact movement loop. So
-        the result is the same as one tick per pass, byte for byte. Without `chunked`, a pass plays one tick
-        with the exact movement loop.
+        freezing state once every round is over. Tracing a single exact path avoids double-tracing
+        and speculative redo inside `lax.while_loop`. Without `chunked`, a pass plays one tick.
         """
         owners = self._owners()
         size = self.limit_ticks + 1 - self.tick
@@ -2872,41 +2869,27 @@ class JaxBatch:
             recording = rows is not None
             with _cache_lock:
                 _traces["loop"] += 1
-            every = {
-                passes: jax.vmap(functools.partial(one, passes=passes), in_axes=(0, 0, 0, None))
-                for passes in ((None, self.MOVE_PASSES) if chunked else (None,))
-            }
+            every = jax.vmap(functools.partial(one, passes=None), in_axes=(0, 0, 0, None))
 
-            def tick_once(c: tuple[Any, ...], passes: int | None, masked: bool = True) -> tuple[tuple[Any, ...], Any]:
-                """One tick, or nothing once every round is over; and whether the movement left work. Without
-                `masked` the caller knows a round is still being played, and the state is not copied."""
+            def tick_once(c: tuple[Any, ...], masked: bool = True) -> tuple[Any, ...]:
+                """One tick, or nothing once every round is over. Without `masked` the caller knows a round is still
+                being played, and the state is not copied."""
                 tick, s, own, buf = c
                 done = over(s) if masked else jnp.asarray(False)
-                s2, own2, left = every[passes](s, own, keys, tick + 1)
+                s2, own2, _left = every(s, own, keys, tick + 1)
                 if masked:
                     s2, own2 = jax.tree_util.tree_map(lambda new, old: jnp.where(done, old, new), (s2, own2), (s, own))
                 if recording:
                     at = jnp.where(done, size, tick + 1 - carry[0])
                     buf = put(buf, read(s2, own2, rows), at)
-                return (jnp.where(done, tick, tick + 1), s2, own2, buf), jnp.any(left) & ~done
-
-            def fast_tick(_: Any, c: tuple[tuple[Any, ...], Any]) -> tuple[tuple[Any, ...], Any]:
-                played, more = tick_once(c[0], self.MOVE_PASSES)
-                return played, c[1] | more
-
-            def fast(c: tuple[Any, ...]) -> Any:
-                return jax.lax.fori_loop(0, self.CHUNK_TICKS, fast_tick, (c, jnp.asarray(False)))
-
-            def exact(c: tuple[Any, ...]) -> Any:
-                return jax.lax.fori_loop(0, self.CHUNK_TICKS, lambda _, c: tick_once(c, None)[0], c)
+                return (jnp.where(done, tick, tick + 1), s2, own2, buf)
 
             def body(c: tuple[Any, ...]) -> tuple[Any, ...]:
                 state, passes, redone = c[:4], c[4], c[5]
                 if not chunked:
-                    return (*tick_once(state, None, masked=False)[0], passes + 1, redone)
-                played, left = fast(state)
-                state = jax.lax.cond(left, lambda: exact(state), lambda: played)
-                return (*state, passes + 1, redone + left.astype(jnp.int32))
+                    return (*tick_once(state, masked=False), passes + 1, redone)
+                state = jax.lax.fori_loop(0, self.CHUNK_TICKS, lambda _, cur: tick_once(cur, masked=True), state)
+                return (*state, passes + 1, redone)
 
             def going(c: tuple[Any, ...]) -> Any:
                 return ~over(c[1])

@@ -155,13 +155,12 @@ def test_the_play_loop_returns_to_the_host_at_most_once_every_sixteen_ticks(monk
 
 
 def test_the_exact_movement_path_plays_the_same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    # With no edge steps outside the movement loop, every chunk in which an agent walks is played again on
-    # the exact path; the rounds must not change.
+    # Single exact fori_loop pass replaces the speculative redo path: exact_chunks stays zero and matches unchunked.
     clear_loop_cache()
     monkeypatch.setattr(JaxBatch, "MOVE_PASSES", 0)
     try:
         batch = _run(monkeypatch, chunked=True)
-        assert batch.exact_chunks > 0
+        assert batch.exact_chunks == 0
         assert batch.tick == int(batch.state["ended_tick"].max())
         assert _same_state(batch, _unchunked())
     finally:
