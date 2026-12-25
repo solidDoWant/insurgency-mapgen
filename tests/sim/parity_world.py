@@ -752,7 +752,16 @@ def learned_level_1(live_grenades: bool = False) -> Generator[None]:
     `live_grenades`, remembers the grenades and charges that it sees."""
     from mapgen.sim import level2lower  # noqa: PLC0415
 
-    config = Level1Config(stage=LEVEL1[0].stage, area_rows=6, heads=True, contract=True, live_grenades=live_grenades)
+    config = Level1Config(
+        stage=LEVEL1[0].stage,
+        area_rows=6,
+        heads=True,
+        contract=True,
+        live_grenades=live_grenades,
+        # Its decisions are scripted, so its triggers wait as those of the scripted level 1 do: in the scenes of the
+        # charges the thrower stands in the blast and asks for the trigger at every step.
+        charge_hold=True,
+    )
     built = level2lower.level1_env
     policies: dict[int, CarriesOutOrders] = {}  # by the lower levels of a world, which live as long as it does
 
