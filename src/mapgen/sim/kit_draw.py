@@ -44,6 +44,9 @@ SHARES_FILE: Final = Path(__file__).with_name("kit_shares.json")
 TEAMS: Final = live_classes.TEAMS
 # The server's own modes go from 2 supply points (the start of survival) to 200 (its maximum).
 BUDGET_RANGE: Final = (2, 200)
+# The operator's choice for training where points can be earned: this share of the rounds starts anywhere below the
+# server's maximum, and the rest at the maximum or above, where nobody earns, as on the owner's servers.
+SUPPLY_UNDER_SHARE: Final = 0.5
 # The fixed budgets of an exam: the lowest, and what the server gives in checkpoint.
 EXAM_BUDGETS: Final = (2, int(server_settings.load().number("mp_supply_token_base", 120)))
 NONE: Final = "none"
@@ -549,11 +552,21 @@ def draw_team(
     ]
 
 
-def draw_budgets(rng: np.random.Generator, settings: DrawSettings | None = None) -> tuple[int, int]:
-    """The supply points of one round for each side, in the order of `TEAMS`."""
+def draw_budgets(
+    rng: np.random.Generator, settings: DrawSettings | None = None, most: int | None = None
+) -> tuple[int, int]:
+    """The supply points of one round for each side, in the order of `TEAMS`. With `most`, the most points that a
+    player ever gets (`mp_supply_token_max`), `SUPPLY_UNDER_SHARE` of the rounds start below it and the others
+    at it or above."""
     settings = settings or DrawSettings()
     at = rng.random()
-    first, second = (low + int(at * (high - low + 1)) for low, high in settings.budgets)
+    ranges = settings.budgets
+    if most is not None:
+        if rng.random() < SUPPLY_UNDER_SHARE:
+            ranges = tuple((low, max(low, min(high, most - 1))) for low, high in ranges)
+        else:
+            ranges = tuple((min(high, max(low, most)), high) for low, high in ranges)
+    first, second = (low + int(at * (high - low + 1)) for low, high in ranges)
     return first, second
 
 

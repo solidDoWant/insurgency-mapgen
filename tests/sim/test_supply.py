@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import supply
+from mapgen.sim import kit_draw, supply
 from mapgen.sim.constants import TICK
 from mapgen.sim.level2commanders import SECOND_TICKS, play_whole
 from mapgen.sim.level2kits import KitCommander
@@ -174,3 +174,16 @@ def test_the_kills_of_a_played_round_are_counted() -> None:
     # At most one assist for each kill.
     assert (score.sum(axis=1) <= 2 * (kills.sum(axis=1) + np.asarray(thrown["blast_kills"]))).all()
     assert (np.asarray(state["supply_dealt"]) > 0).any()
+
+
+@pytest.mark.parametrize("most", [15, 30, 45])
+def test_in_half_of_the_drawn_rounds_points_can_be_earned(most: int) -> None:
+    rounds = [kit_draw.draw_budgets(np.random.default_rng(seed), None, most) for seed in range(8000)]
+    assert all(first == second for first, second in rounds)
+    points = np.array([first for first, _ in rounds])
+    under = points < most
+    assert abs(under.mean() - 0.5) < 0.02
+    # No start is left out: the two halves together still run from 2 to 200.
+    assert set(points[under]) == set(range(kit_draw.BUDGET_RANGE[0], most))
+    assert points[~under].min() == most
+    assert (points.min(), points.max()) == kit_draw.BUDGET_RANGE

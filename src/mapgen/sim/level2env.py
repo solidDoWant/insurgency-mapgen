@@ -1197,9 +1197,19 @@ def _kit_set(  # noqa: PLR0917
     budget: int | None,
     stock_sides: tuple[int, ...],
     least: tuple[int, int],
+    supply_most: int,
 ) -> KitTable:
     """`kit_table.plan`, kept with what is worked out from its rows, for `Level2Config.kit_sets`."""
-    kits = kit_table.plan(Pool.live(), seed, rounds, sides, budget=budget, stock_sides=stock_sides, least=least)
+    kits = kit_table.plan(
+        Pool.live(),
+        seed,
+        rounds,
+        sides,
+        budget=budget,
+        stock_sides=stock_sides,
+        least=least,
+        supply_most=supply_most,
+    )
     for rows in (kits.names, kits.guns, kits.bullets):
         share(rows)
     return kits
@@ -1643,7 +1653,16 @@ class Level2Env:
             sides = tuple(int(a.team == self.defend_team) for a in agents)
             stock = (1,) if config.stock_defenders else ()
             self.kits = (
-                _kit_set(seed % config.kit_sets, config.rounds, sides, config.kit_budget, stock, config.kit_rows)
+                # The kept sets are shared by rounds of every drawn maximum, so they are split at the game's own.
+                _kit_set(
+                    seed % config.kit_sets,
+                    config.rounds,
+                    sides,
+                    config.kit_budget,
+                    stock,
+                    config.kit_rows,
+                    config.settings.supply_token_max,
+                )
                 if config.kit_sets
                 else kit_table.plan(
                     Pool.live(),
@@ -1653,6 +1672,7 @@ class Level2Env:
                     budget=config.kit_budget,
                     stock_sides=stock,
                     least=config.kit_rows,
+                    supply_most=self.settings.supply_token_max,
                 )
             )
         # What the commander chooses kits from; None in a stage where all kits are drawn.
