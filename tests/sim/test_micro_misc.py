@@ -73,13 +73,13 @@ def test_many_reads_share_one_session(fake: FakeNvml) -> None:
     assert fake.shutdowns == 1
 
 
-def test_a_failed_init_is_not_retried(fake: FakeNvml) -> None:
+def test_a_failed_init_is_not_retried(fake: FakeNvml, monkeypatch: pytest.MonkeyPatch) -> None:
 
     def broken() -> None:
         fake.inits += 1
         raise RuntimeError("no driver")
 
-    fake.nvmlInit = broken
+    monkeypatch.setattr(fake, "nvmlInit", broken)
     assert nvml.read_gpu(0) is None
     assert nvml.read_gpu(0) is None
     assert fake.inits == 1

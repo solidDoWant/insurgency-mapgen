@@ -51,7 +51,7 @@ def test_the_floor_grid_follows_a_slope_that_rises_more_than_the_probe_reach() -
 def test_the_floor_grid_keeps_the_area_height_where_the_mesh_has_no_floor_near() -> None:
     low = CollisionMesh([(0, -50, 0), (100, -50, 0), (100, 50, 0), (0, 50, 0)], [(0, 1, 2), (0, 2, 3)])
     height = FLOOR_REACH_DOWN + 1.0
-    grid = _source((height,) * 4, height, low).floor_grid(1)
+    grid = _source((height, height, height, height), height, low).floor_grid(1)
     assert np.all(grid == height)
 
 

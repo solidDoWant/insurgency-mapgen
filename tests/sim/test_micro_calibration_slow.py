@@ -291,7 +291,7 @@ def test_a_level0_reset_draws_the_same_episodes_and_compiles_once_per_configurat
     key = jax.random.key(1)
     drain_compiles()
     level0env.reset(key, config)
-    assert drain_compiles().get("compiles", 0) < 40
+    assert int(drain_compiles().get("compiles", 0)) < 40
     state, _ = level0env.reset(jax.random.key(2), config)
     assert drain_compiles() == {}
     eager, _, _ = level0env.reset_counted(jax.random.key(2), config)

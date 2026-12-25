@@ -339,7 +339,7 @@ def sources() -> dict[str, RegionSource]:
     return load_exported_sources(folder)
 
 
-def _gaps(state: object) -> np.ndarray:
+def _gaps(state: Any) -> np.ndarray:
     position = np.asarray(state.motors.position)
     gaps: np.ndarray = np.linalg.norm(position[:, TARGET, :2] - position[:, LEARNER, :2], axis=-1)
     return gaps

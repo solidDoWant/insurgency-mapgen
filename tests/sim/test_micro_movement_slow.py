@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Hashable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -148,7 +148,7 @@ HESITATING = (_stands_still, _never_climbs, *STOPS_SHORT)
 
 
 @functools.cache
-def _episodes(policy: object, kind: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _episodes(policy: Callable[..., Any], kind: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per episode on one test map: the return, whether the bot reached the goal and whether it fell."""
     config = Level0Config(
         batch=32, episode_seconds=9.0, falling=True, reward_weights={"path_error": 0.0, **MOVEMENT_REWARD}
