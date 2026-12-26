@@ -507,6 +507,8 @@ Some differences lie in how the game reports a value that both sides have:
 
 - Smoke, fire and a flash hide no enemy from a puppet.
 - A spare magazine counts as full.
+- Core's weapon table leaves out the launchers and the guns without a rate of fire, for example the bolt-action rifles
+  and the pump shotguns. For these the model reads zeros. The training never shows it zeros.
 - A gun that loads single rounds gets a wrong number of spare rounds: a request does not say how a gun loads.
 
 The loader refuses a model with another schema, level, input layout or number of inputs or outputs. If a

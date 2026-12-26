@@ -12,7 +12,7 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -23,7 +23,7 @@ import numpy.typing as npt
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
-from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.sight import cast_ray_ring_sdf
 from mapgen.sim.core.state import (
     DEFAULT_RAYS,
@@ -118,6 +118,8 @@ TACTICAL_INPUTS: Final = (
     InputField("loudest_shot", 3, "the plugin reports no sounds"),
     InputField("loudest_footstep", 3, "the plugin reports no sounds"),
 )
+# After the tactical block.
+WEAPON_INPUTS: Final = (InputField("weapon_stats", 10),)
 
 # In the order of the vector.
 CORE_OUTPUTS: Final = (
@@ -145,7 +147,8 @@ CORE_OUTPUTS: Final = (
 
 def core_inputs(rays: int) -> tuple[InputField, ...]:
     """Every input of a model with `rays` rays, in the order of the vector."""
-    return (*BODY_INPUTS, *((InputField("rays", 3 * rays),) if rays else ()), *TACTICAL_INPUTS)
+    ring = (InputField("rays", 3 * rays),) if rays else ()
+    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS)
 
 
 def missing_inputs(rays: int) -> dict[int, InputField]:
@@ -275,6 +278,20 @@ def _in_view(o: Observation) -> list[Contact]:
     return sorted(seen, key=lambda c: math.dist(o.position, c.position))[: SLOTS - 1]
 
 
+@cache
+def weapon_ids() -> Mapping[str, int]:
+    """The rows of core's weapon table by weapon. Core keeps no names: it takes the firearms of the stat table, sorted,
+    and leaves out those without a row."""
+    doc = default_game_weapon_stats_doc()
+    weapons = doc["weapons"]
+    names = [name for name in sorted(weapons) if _extract_weapon_row(weapons[name], doc["ammo"]) is not None]
+    return {name: row for row, name in enumerate(names)}
+
+
+def _held_weapon(o: Observation) -> str | None:
+    return next((g.weapon for g in o.guns or () if g.held), None)
+
+
 class _Known(NamedTuple):
     """What each puppet knows, one row per puppet. Of the slots only `position` and `used` have more than the puppet."""
 
@@ -283,6 +300,7 @@ class _Known(NamedTuple):
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
     health: npt.NDArray[np.float32]
+    weapon: npt.NDArray[np.int32]  # the row in core's weapon table; -1: none, core then gives no stats
     rounds: npt.NDArray[np.int16]
     spare_rounds: npt.NDArray[np.int16]
     reloading: npt.NDArray[np.int8]
@@ -306,6 +324,7 @@ def _known(observations: Sequence[Observation], origin: npt.NDArray[np.float64],
         # The plugin's pitch is the engine's, which grows downward.
         pitch=np.asarray([-o.view[1] for o in observations], np.float32),
         health=np.asarray([o.health for o in observations], np.float32),
+        weapon=np.asarray([weapon_ids().get(_held_weapon(o) or "", -1) for o in observations], np.int32),
         rounds=np.asarray([g.rounds + g.chambered for g in guns], np.int16),
         spare_rounds=np.asarray([g.magazines * g.magazine_size for g in guns], np.int16),
         reloading=np.asarray([g.reloading for g in guns], np.int8),
@@ -344,6 +363,7 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         active_mask=jnp.asarray(known.used),
         motor=a.motor._replace(stamina_max=jnp.ones_like(a.stamina)),
         weapon=a.weapon._replace(
+            weapon_id=mine(known.weapon, a.weapon.weapon_id),
             ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
             ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
             reload_kind=mine(known.reloading, a.weapon.reload_kind),

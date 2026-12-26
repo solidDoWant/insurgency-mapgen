@@ -22,10 +22,11 @@ from mapgen.build.core_policy import (
     input_vectors,
     load_core_model,
     missing_inputs,
+    weapon_ids,
 )
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.checkpoint import META_NAME, save_core_checkpoint
-from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc, map_spec_from_simmap
 from mapgen.sim.core.movement import _apply_view_fractions
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
@@ -33,12 +34,14 @@ from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreTrainConfig, _build_checkpoint_extra_meta
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.limits import RUN_SPEED
-from mapgen.sim.policy import Contact, GunCount, ObjectiveState, Observation
+from mapgen.sim.policy import CarriedGun, Contact, GunCount, ObjectiveState, Observation
 from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig, init_train_state
 from tests.sim.test_core_map_bridge import _corridor_simmap
 
 RAYS = 16
 MAGAZINE = 30
+# In the hands of player 0 in each round.
+GUNS = ("weapon_akm", "weapon_svd", "weapon_m249")
 WIDTH = obs_dim(BucketCaps(rays=RAYS))
 
 
@@ -114,6 +117,7 @@ def rounds(spec: MapSpec) -> SimState:
             lean=jnp.full_like(a.motor.lean, 0.5), crouch_frac=jnp.full_like(a.motor.crouch_frac, 0.7)
         ),
         weapon=a.weapon._replace(
+            weapon_id=a.weapon.weapon_id.at[:, 0].set(jnp.asarray([weapon_ids()[name] for name in GUNS])),
             sights_up=jnp.full_like(a.weapon.sights_up, 0.6),
             ammo_in_clip=jnp.full_like(a.weapon.ammo_in_clip, 17),
             ammo_reserve=jnp.full_like(a.weapon.ammo_reserve, 2 * MAGAZINE),
@@ -161,15 +165,26 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
             enemies=tuple(Contact(slot, place(row, slot)) for slot in (2, 3)),
             allies=(Contact(1, place(row, 1)),),
             objective=ObjectiveState(int(state.objectives.stage[row]), (0.0, 0.0, 0.0), 0.0, False),
-            gun=GunCount(16, 2, MAGAZINE, bool(a.weapon.reload_kind[row, 0]), chambered=True),
+            gun=gun,
+            guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
         )
         for row in range(3)
+        for gun in (GunCount(16, 2, MAGAZINE, bool(a.weapon.reload_kind[row, 0]), chambered=True),)
     ]
 
 
 def test_the_table_names_each_input_of_core() -> None:
     assert sum(field.width for field in core_inputs(RAYS)) == WIDTH
     assert sum(field.width for field in core_inputs(0)) == obs_dim(replace(BucketCaps(), rays=0))
+
+
+def test_each_weapon_has_the_row_of_core(spec: MapSpec) -> None:
+    table = spec.tables.weapon_tables
+    weapons = default_game_weapon_stats_doc()["weapons"]
+    assert len(weapon_ids()) == len(table.clip_size)
+    for name, row in weapon_ids().items():
+        rpm = weapons[name]["values"]["rounds_per_minute"]
+        assert float(table.fire_interval[row]) == pytest.approx(max(1 / 64, 60 / rpm)), name
 
 
 def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
@@ -242,7 +257,7 @@ def test_a_model_without_names_takes_the_values_of_today(model: CoreModel, spec:
 
 
 def test_the_values_that_core_writes_are_read(tmp_path: Path, spec: MapSpec) -> None:
-    extra = _build_checkpoint_extra_meta(spec, stride=4, max_ticks=1200)
+    extra = _build_checkpoint_extra_meta([spec], stride=4, max_ticks=1200)
     own = load_core_model(save_model(tmp_path / "own", {**extra, "dt": 0.05}))
     assert (own.dt, own.stride, own.max_ticks, own.rays) == (0.05, 4, 1200, RAYS)
 
@@ -250,7 +265,7 @@ def test_the_values_that_core_writes_are_read(tmp_path: Path, spec: MapSpec) -> 
 def test_a_beta_model_loads_only_with_a_layout(tmp_path: Path, spec: MapSpec) -> None:
     with pytest.raises(CoreModelError, match="beta"):
         load_core_model(save_model(tmp_path / "old", dist="beta"))
-    extra = _build_checkpoint_extra_meta(spec, stride=4, max_ticks=1200)
+    extra = _build_checkpoint_extra_meta([spec], stride=4, max_ticks=1200)
     model = load_core_model(save_model(tmp_path / "new", extra, "beta"))
     # The trainer samples from -1..1 and the loaded model answers there too.
     assert RecurrentActorCritic.from_spec(ENV, TrainerConfig(action_dist="beta")).beta_signed
