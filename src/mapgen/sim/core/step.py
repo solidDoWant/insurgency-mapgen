@@ -74,6 +74,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    WeaponSubState,
     WorldDynamicState,
     init_empty_state,
     init_gear_state,
@@ -93,7 +94,7 @@ from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.stamina import stamina_max
 
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
-OBS_LAYOUT_VERSION: Final[int] = 1
+OBS_LAYOUT_VERSION: Final[int] = 2
 # Fixed count of non-ray scalar features emitted per agent in the flat observation.
 BASE_OBS_DIM: Final = 31
 # Appended ego-relative tactical and directional hearing feature block widths (placed after the ray ring
@@ -102,6 +103,8 @@ ENEMY_OBS_DIM: Final = 7
 OBJECTIVE_OBS_DIM: Final = 8
 HEARING_OBS_DIM: Final = 6
 TACTICAL_OBS_DIM: Final = ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
+# Normalized scalar stat features for each agent's equipped weapon appended after the tactical block.
+WEAPON_OBS_DIM: Final = 10
 # Directional footstep attenuation curve: half volume at 500u, zero at 1500u, speed-independent above threshold.
 FOOTSTEP_HALF_DIST: Final = 500.0
 FOOTSTEP_MAX_DIST: Final = 1500.0
@@ -300,7 +303,7 @@ def idle_sim_action(batch_size: int, num_agents: int) -> SimAction:
 
 def obs_dim(caps: BucketCaps) -> int:
     """Return the flattened per-agent observation vector width for ``caps``."""
-    return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM
+    return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
 
 
 def _ego_dir_and_dist(
@@ -582,6 +585,43 @@ def _build_hearing_obs(
     ).astype(jnp.float32)
 
 
+def _build_weapon_obs(
+    state: SimState,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Build ``float32[B, A, WEAPON_OBS_DIM]`` normalized stat features for each agent's equipped weapon.
+
+    Layout: ``[base_damage/100, fire_interval, clip_size/100, reload_tactical/5, reload_dry/5,
+    spread_hip*10, spread_ads*100, recoil_pitch/5, falloff_start/2500, falloff_end/5000]``.
+    Agents with ``weapon_id < 0`` emit zeros.
+    """
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    num_weapons = int(wt.clip_size.shape[0])
+    raw_wid = state.agents.weapon.weapon_id.astype(jnp.int32)
+    has_weapon = raw_wid >= 0
+    wid = jnp.clip(raw_wid, 0, max(0, num_weapons - 1))
+    feats = jnp.stack(
+        [
+            wt.base_damage[wid].astype(jnp.float32) / jnp.float32(100.0),
+            wt.fire_interval[wid].astype(jnp.float32),
+            wt.clip_size[wid].astype(jnp.float32) / jnp.float32(100.0),
+            wt.reload_time_tactical[wid].astype(jnp.float32) / jnp.float32(5.0),
+            wt.reload_time_dry[wid].astype(jnp.float32) / jnp.float32(5.0),
+            wt.spread_hip[wid].astype(jnp.float32) * jnp.float32(10.0),
+            wt.spread_ads[wid].astype(jnp.float32) * jnp.float32(100.0),
+            wt.recoil_pitch_per_shot[wid].astype(jnp.float32) / jnp.float32(5.0),
+            wt.falloff_start[wid].astype(jnp.float32) / jnp.float32(2500.0),
+            wt.falloff_end[wid].astype(jnp.float32) / jnp.float32(5000.0),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+    return jnp.where(has_weapon[..., None], feats, jnp.float32(0.0))
+
+
 def build_obs(
     state: SimState,
     config: SimConfig,
@@ -666,6 +706,7 @@ def build_obs(
     parts.append(_build_visible_enemy_obs(state, enemy_pair=enemy_pair, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_objective_waypoint_obs(state, tables, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_hearing_obs(state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy))
+    parts.append(_build_weapon_obs(state, tables))
 
     obs = jnp.concatenate(parts, axis=-1)
     obs = jnp.where(agents.active_mask[..., None], obs, jnp.float32(0.0))
@@ -750,6 +791,36 @@ def _resolve_rules_and_max_ticks(
     return active_rules, resolved_max
 
 
+def _init_agent_weapons(
+    empty_weapon: WeaponSubState,
+    k_state: jax.Array,
+    tables: SimStaticTables,
+    *,
+    batch_size: int,
+    num_agents: int,
+    resupply_reserve: int,
+) -> WeaponSubState:
+    """Assign distinct initial weapons per lane when multiple weapons exist in ``tables``."""
+    wt = tables.weapon_tables if isinstance(tables.weapon_tables, BallisticsTables) else default_ballistics_tables()
+    num_weapons = int(wt.clip_size.shape[0])
+    if num_weapons > 1:
+        k_weapon = jax.random.fold_in(k_state, 1)
+        offsets = jax.random.randint(k_weapon, (batch_size, 1), minval=0, maxval=num_weapons, dtype=jnp.int32)
+        idx = jnp.arange(num_agents, dtype=jnp.int32)
+        weapon_id = ((offsets + idx[None, :]) % num_weapons).astype(jnp.int32)
+    else:
+        weapon_id = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
+    init_clip = wt.clip_size[weapon_id].astype(jnp.int16)
+    init_spread = wt.spread_hip[weapon_id].astype(jnp.float32)
+    return empty_weapon._replace(
+        weapon_id=weapon_id,
+        ammo_in_clip=init_clip,
+        ammo_reserve=jnp.full((batch_size, num_agents), jnp.int16(resupply_reserve), dtype=jnp.int16),
+        ammo_estimate=init_clip.astype(jnp.float32),
+        spread=init_spread,
+    )
+
+
 def sim_reset(
     key: jax.Array,
     tables: SimStaticTables,
@@ -801,20 +872,17 @@ def sim_reset(
     area_idx = _nearest_area_indices(pos, tables)
     default_stam = jnp.float32(stamina_max(DEFAULT_LOADOUT_WEIGHT))
 
-    wt = tables.weapon_tables if isinstance(tables.weapon_tables, BallisticsTables) else default_ballistics_tables()
-    init_clip = wt.clip_size[0].astype(jnp.int16)
-    init_spread = wt.spread_hip[0].astype(jnp.float32)
-
     motor = empty.agents.motor._replace(
         eye_height=jnp.full((b, a), STAND_EYE_HEIGHT, dtype=jnp.float32),
         stamina_max=jnp.full((b, a), default_stam, dtype=jnp.float32),
     )
-    weapon = empty.agents.weapon._replace(
-        weapon_id=jnp.zeros((b, a), dtype=jnp.int32),
-        ammo_in_clip=jnp.full((b, a), init_clip, dtype=jnp.int16),
-        ammo_reserve=jnp.full((b, a), jnp.int16(active_rules.resupply_reserve), dtype=jnp.int16),
-        ammo_estimate=jnp.full((b, a), init_clip.astype(jnp.float32), dtype=jnp.float32),
-        spread=jnp.full((b, a), init_spread, dtype=jnp.float32),
+    weapon = _init_agent_weapons(
+        empty.agents.weapon,
+        k_state,
+        tables,
+        batch_size=b,
+        num_agents=a,
+        resupply_reserve=active_rules.resupply_reserve,
     )
     agents = empty.agents._replace(
         pos=pos,
@@ -1331,6 +1399,7 @@ __all__ = [
     "OBJECTIVE_OBS_DIM",
     "OBS_LAYOUT_VERSION",
     "TACTICAL_OBS_DIM",
+    "WEAPON_OBS_DIM",
     "PickupStepOut",
     "SimAction",
     "build_obs",
