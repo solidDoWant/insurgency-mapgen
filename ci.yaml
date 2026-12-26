@@ -39,7 +39,7 @@ stages:
   build-unit:
     # Build-service unit tests across 3 workers (path-scoped so sim-only PRs skip it).
     run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-build-unit MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-build-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "build-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-build-unit MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-build-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "build-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: sleep 140 && MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-build-unit MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-build-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "build-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
     paths:
       - ".tekton/pull-request.yaml"
       - ".tekton/push.yaml"
@@ -59,7 +59,7 @@ stages:
   ci-tests:
     # CI meta-tests across 3 workers (path-scoped so sim-only PRs skip it).
     run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-ci-tests MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-ci-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "ci-tests stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-ci-tests MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-ci-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "ci-tests stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: sleep 120 && MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-ci-tests MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-ci-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "ci-tests stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
     paths:
       - ".tekton/**"
       - "Makefile"
