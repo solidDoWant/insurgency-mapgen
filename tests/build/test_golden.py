@@ -390,7 +390,7 @@ _LIGHT_GOLDEN = _golden(_measured("light.dark.near.first_shot", 2.0, 4.0))
 
 
 def test_a_light_room_without_a_shot_in_any_try_is_reported_and_does_not_fail() -> None:
-    row = {"area": "dark", "station": "near", "tries": 3, "shot": "no", "first_shot": None}
+    row: dict[str, object] = {"area": "dark", "station": "near", "tries": 3, "shot": "no", "first_shot": None}
     report = compare(_LIGHT_GOLDEN, _light_measure([row]), None)
     assert _results(report) == {"light.dark.near.first_shot": "not_observed"}
     assert report["pass"] is True

@@ -135,23 +135,7 @@ redundant-condition-strict = "error"
 # These tests pass `**options` or `**fields` (a `dict[str, object]`) to config models, and `ty` checks each value
 # against each field. Take a file off the list when its calls are typed; new test files are checked in full.
 include = [
-    "tests/analyze/test_objective_profile.py",
-    "tests/build/test_build_activities.py",
-    "tests/build/test_build_workflow.py",
-    "tests/build/test_engine_gate.py",
-    "tests/build/test_gateway.py",
-    "tests/build/test_golden.py",
-    "tests/build/test_puppet_brain.py",
-    "tests/build/test_remote.py",
     "tests/ci/test_compile_budget.py",
-    "tests/corpus/test_corpus_low_cover.py",
-    "tests/fixtures/src/build_compile_faults.py",
-    "tests/fixtures/src/light_room_nav.py",
-    "tests/generate/test_gate.py",
-    "tests/generate/test_loop.py",
-    "tests/geometry/test_outside_world.py",
-    "tests/model/test_nav.py",
-    "tests/model/test_objectives.py",
     "tests/sim/test_bipod.py",
     "tests/sim/test_calibrate.py",
     "tests/sim/test_calibrate_loss_terms.py",
@@ -203,9 +187,6 @@ include = [
     "tests/sim/test_trainer.py",
     "tests/sim/test_urgency_exams.py",
     "tests/sim/test_weapon_exams.py",
-    "tests/spec/test_rays.py",
-    "tests/spec/test_ring.py",
-    "tests/test_shared_helpers.py",
 ]
 rules = { invalid-argument-type = "ignore" }
 

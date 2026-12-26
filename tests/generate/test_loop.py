@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from mapgen.build.models import BuildSummary
+from mapgen.build.models import BuildSummary, FailureKind
 from mapgen.build.remote import pack_request
 from mapgen.build.submit import prepare_build
 from mapgen.cli import _cost_line, main
@@ -81,11 +81,11 @@ def brief() -> Brief:
     return parse_brief(BRIEF)
 
 
-def summary(failure: str | None = None) -> dict[str, object]:
+def summary(failure: FailureKind | None = None) -> dict[str, object]:
     state = "succeeded" if failure is None else "failed"
     errors = [] if failure is None else ["Error: brush 4 is not convex"]
     return asdict(
-        BuildSummary(build_id="build-1", map_name="mg_first_coop", state=state, failure=failure, errors=errors)  # type: ignore[arg-type]
+        BuildSummary(build_id="build-1", map_name="mg_first_coop", state=state, failure=failure, errors=errors)
     )
 
 
@@ -377,7 +377,7 @@ def test_a_plan_that_fails_three_times_ends_the_run_with_error(tmp_path: Path) -
 
 
 def test_a_brief_with_an_unsafe_name_never_becomes_a_path(tmp_path: Path) -> None:
-    unsafe = Brief.model_construct(**{**brief().__dict__, "name": "../x"})
+    unsafe = Brief.model_construct(None, **{**brief().__dict__, "name": "../x"})
     with pytest.raises(GenerateError):
         generate(unsafe, ScriptedLLM([]), RecordedBuilds([]), tmp_path / "out")
     assert not (tmp_path / "x").exists()

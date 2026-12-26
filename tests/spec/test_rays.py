@@ -1,12 +1,15 @@
 """The sight-line lint, the solver and the compiled-map check cast the same rays."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike, NDArray
 
 from mapgen.build.validate import check_sightlines
+from mapgen.geometry import CollisionMesh
 from mapgen.model.objectives import Objective, ObjectiveGraph, SpawnZone, Stage
 from mapgen.spec import sightline
 from mapgen.spec.lint import lint_data, load_yaml
@@ -46,19 +49,25 @@ def _spec() -> Spec:
     return spec
 
 
+def _xyz(point: Sequence[float]) -> tuple[float, float, float]:
+    x, y, z = map(float, point)
+    return (x, y, z)
+
+
 class _RecordingScene(Scene):
     batches: ClassVar[list[list[Ray]]] = []
 
     def first_clear(self, rays: list[Any]) -> int | None:
-        _RecordingScene.batches.append([(tuple(map(float, a)), tuple(map(float, b))) for a, b in rays])  # type: ignore[misc]
+        _RecordingScene.batches.append([(_xyz(a), _xyz(b)) for a, b in rays])
         return None
 
 
-class _RecordingMesh:
+class _RecordingMesh(CollisionMesh):
     def __init__(self) -> None:
         self.batches: list[list[Ray]] = []
 
-    def visible_many(self, rays: np.ndarray) -> np.ndarray:
+    def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
+        rays = np.asarray(segments)
         self.batches.append([(tuple(r[0]), tuple(r[1])) for r in rays.tolist()])
         return np.zeros(len(rays), dtype=bool)
 
@@ -87,7 +96,7 @@ def test_lint_solver_and_validation_cast_the_same_pairs_and_heights(monkeypatch:
     lint_data(spec.model_dump(mode="json"))
     assert len(_RecordingScene.batches) == len(zone_pairs(3))
     mesh = _RecordingMesh()
-    check_sightlines(_graph(spec), mesh)  # type: ignore[arg-type]
+    check_sightlines(_graph(spec), mesh)
     assert len(mesh.batches) == len(zone_pairs(3))
     pairs = zone_pairs(3)
     for (_, _, first, second), lint_rays, built_rays in zip(pairs, _RecordingScene.batches, mesh.batches, strict=True):

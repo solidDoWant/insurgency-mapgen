@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml  # type: ignore[import-untyped]
+import yaml
 
 from mapgen.build import engine_gate
 from mapgen.build.engine_check import AIM_RANGE_DISTANCES, AIM_RANGE_SEED, aim_range_document, draw_aim_offsets
@@ -27,16 +27,16 @@ from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError, Tra
 REPO = Path(__file__).resolve().parents[2]
 BUILD = "build-" + "0" * 26
 PLUGIN = {"mapgen_puppet.sp": b"// puppet\n", "mapgen_bullet.inc": b"// bullet\n"}
+GOLDEN_VALUES: list[dict[str, Any]] = [
+    {"name": "aim", "status": "known_failure"},
+    {"name": "jump_apex", "status": "measured", "expected": 49.75, "tolerance": 0.5},
+    {"name": "reload.weapon_m4a1.tactical.seconds", "status": "pending"},
+]
 GOLDEN = {
     "schema_version": 1,
     "weapons": {"weapon_m4a1": "rifle"},
-    "values": [
-        {"name": "aim", "status": "known_failure"},
-        {"name": "jump_apex", "status": "measured", "expected": 49.75, "tolerance": 0.5},
-        {"name": "reload.weapon_m4a1.tactical.seconds", "status": "pending"},
-    ],
+    "values": GOLDEN_VALUES,
 }
-GOLDEN_VALUES: list[dict[str, Any]] = GOLDEN["values"]  # type: ignore[assignment]
 WRONG_AIM = {
     "schema_version": 3,
     "missing": [],
@@ -490,7 +490,7 @@ def _aim_range_gate(
     repo = _repo(tmp_path)
     (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(AIM_RANGE_GOLDEN))
     said: list[str] = []
-    passed = run_gate(Service(**files), repo, tmp_path / "out", sleep=lambda _s: None, say=said.append)
+    passed = run_gate(Service("succeeded", **files), repo, tmp_path / "out", sleep=lambda _s: None, say=said.append)
     return passed, said
 
 

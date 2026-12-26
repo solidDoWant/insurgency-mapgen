@@ -1,7 +1,7 @@
 """The quick push run stays short: its plan, by the recorded times, is under its limit."""
 
 import pytest
-import yaml  # type: ignore[import-untyped]
+import yaml
 
 from tests.ci import quick_plan as qp
 from tests.ci import sim_groups as sg

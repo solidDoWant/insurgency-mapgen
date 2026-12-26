@@ -299,8 +299,11 @@ def test_ring_points_in_the_capture_room_or_on_the_route_are_named() -> None:
 
 
 def test_enough_points_on_the_defenders_side_are_kept_identically_on_every_run() -> None:
-    first = spawn_rings(parse_spec(load_yaml(LOBBY))[0])  # type: ignore[arg-type]
-    assert first == spawn_rings(parse_spec(load_yaml(LOBBY))[0])  # type: ignore[arg-type]
+    spec, again = parse_spec(load_yaml(LOBBY))[0], parse_spec(load_yaml(LOBBY))[0]
+    assert spec is not None
+    assert again is not None
+    first = spawn_rings(spec)
+    assert first == spawn_rings(again)
     assert len(first["only"]) >= RING_MIN_POINTS
 
 

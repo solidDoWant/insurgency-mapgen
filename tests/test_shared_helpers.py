@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Collection
 from pathlib import Path
 
 import networkx as nx
@@ -52,5 +53,7 @@ def _graph() -> nx.DiGraph[int]:
         ([], (), set()),
     ],
 )
-def test_reachable_from_is_a_directed_multi_source_walk(starts: list[int], blocked: object, expected: set[int]) -> None:
-    assert reachable_from(_graph(), starts, blocked) == expected  # type: ignore[arg-type]
+def test_reachable_from_is_a_directed_multi_source_walk(
+    starts: list[int], blocked: Collection[int], expected: set[int]
+) -> None:
+    assert reachable_from(_graph(), starts, blocked) == expected

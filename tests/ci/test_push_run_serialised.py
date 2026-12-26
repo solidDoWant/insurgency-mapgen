@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml  # type: ignore[import-untyped]
+import yaml
 
 TEKTON = Path(__file__).resolve().parents[2] / ".tekton"
 CEL = "pipelinesascode.tekton.dev/on-cel-expression"

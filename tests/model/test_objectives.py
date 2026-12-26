@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -74,9 +75,9 @@ def point(
     *,
     team: int | None = None,
     links: tuple[tuple[str, str], ...] = (),
-    source: str = "bsp",
+    source: Literal["bsp", "script"] = "bsp",
 ) -> CheckpointEntity:
-    return CheckpointEntity(classname, name, team, True, origin, None, source=source, links=links)  # type: ignore[arg-type]
+    return CheckpointEntity(classname, name, team, True, origin, None, source=source, links=links)
 
 
 SCRIPT = """

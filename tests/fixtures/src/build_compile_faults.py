@@ -32,9 +32,10 @@ MAX_MAP_BRUSHES = 8192
 EXTRA_BRUSHES = MAX_MAP_BRUSHES + 500
 FIRST_EXTRA_ID = 100000
 
+MAP = {"name": "clean", "sky_height": 512, "light": {"pitch": -60, "yaw": 45, "brightness": 200}}
 SPEC = {
     "mapspec": 1,
-    "map": {"name": "clean", "sky_height": 512, "light": {"pitch": -60, "yaw": 45, "brightness": 200}},
+    "map": MAP,
     "areas": [
         {"id": YARD, "kind": "yard", "min": [0, 0, 0], "size": [512, 512, 256]},
         {"id": "hall", "kind": "room", "min": [528, 0, 0], "size": [256, 512, 192]},
@@ -52,7 +53,7 @@ SPEC = {
 
 
 def spec(name: str) -> Spec:
-    parsed, findings = parse_spec({**SPEC, "map": {**SPEC["map"], "name": name}})  # type: ignore[dict-item]
+    parsed, findings = parse_spec({**SPEC, "map": {**MAP, "name": name}})
     assert parsed is not None, findings
     return parsed
 

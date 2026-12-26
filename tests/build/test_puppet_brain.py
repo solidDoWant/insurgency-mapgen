@@ -138,12 +138,12 @@ def _slotted(o: Observation) -> Observation:
     return replace(o, player=SLOT[o.player], enemies=moved(o.enemies), allies=moved(o.allies))
 
 
-def _row(values: object, p: int) -> object:
-    return np.asarray(values)[0, p]
+def _row(values: object, p: int) -> np.ndarray:
+    return np.asarray(np.asarray(values)[0, p])
 
 
 def _point(values: object, p: int) -> Vec3:
-    x, y, z = (float(v) for v in np.asarray(_row(values, p)))
+    x, y, z = (float(v) for v in _row(values, p))
     return (x, y, z)
 
 
@@ -168,10 +168,10 @@ def _simulated(
             intent = None
             arrays = policy.intents
             if arrays is not None:
-                kind = int(_row(arrays.primitive, p))  # type: ignore[call-overload]
-                aim = int(_row(arrays.aim_at, p))  # type: ignore[call-overload]
-                move = int(_row(arrays.move_to, p))  # type: ignore[call-overload]
-                speed = float(_row(arrays.speed, p))  # type: ignore[arg-type]
+                kind = int(_row(arrays.primitive, p))
+                aim = int(_row(arrays.aim_at, p))
+                move = int(_row(arrays.move_to, p))
+                speed = float(_row(arrays.speed, p))
                 intent = Intent(
                     move_to=None if move < 0 else move,
                     crouch=bool(_row(arrays.crouch, p)),
@@ -185,7 +185,7 @@ def _simulated(
                     else Primitive(
                         PRIMITIVES[kind - 1],
                         _point(arrays.primitive_point, p),
-                        int(_row(arrays.primitive_side, p)),  # type: ignore[call-overload]
+                        int(_row(arrays.primitive_side, p)),
                     ),
                 )
             step.append((c, intent))

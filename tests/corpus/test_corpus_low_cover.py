@@ -47,7 +47,8 @@ def test_every_wall_lies_inside_its_area_on_the_ground_and_clear_of_the_links(
     walls = 0
     for region in regions:
         assert region.bounds is not None
-        for area, box in enumerate(lowcover.cover_boxes(region)):
+        for area, row in enumerate(lowcover.cover_boxes(region)):
+            box = np.asarray(row)
             if np.isnan(box).any():
                 continue
             walls += 1
