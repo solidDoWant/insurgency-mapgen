@@ -5,6 +5,9 @@
 neither a death nor a new stage resets it. The plugin sends nothing for a dead puppet, so the model goes on with the
 last report of it, with no health and nobody in sight. The model decides every `stride` ticks and the puppet repeats
 the action in between.
+
+A level-1 model that was trained above a level-0 model only shifts the actions of that one. So the level-0 model decides
+at each request with a memory of its own, and core's `modulate_l0_action_with_l1` puts both together.
 """
 
 from __future__ import annotations
@@ -21,10 +24,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.build.core_policy import CoreModel, CoreModelError, core_intents, input_vectors, load_core_model
-from mapgen.sim.core.map_bridge import map_spec_from_simmap
+from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
+from mapgen.sim.core.map_bridge import load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_SECURITY
 from mapgen.sim.intent import Intent
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.policy import Observation, PolicyFormatError
 
 log = logging.getLogger(__name__)
@@ -33,26 +37,35 @@ log = logging.getLogger(__name__)
 REQUEST_SECONDS: Final = 0.1
 # The puppets that a team can have. The functions are compiled for this number, so a puppet that joins costs nothing.
 ROWS: Final = 32
+# In the folder of a model: the map files of its training, `<map>.simmap.json` with the files beside it.
+MAPS_DIR: Final = "maps"
 
 
 class CorePlayers:
     """A model and a map, compiled. The teams of all rounds of a build may use it."""
 
-    def __init__(self, model: CoreModel, sim_map: SimMap) -> None:
+    def __init__(self, model: CoreModel, sim_map: SimMap, sim_cache: Path | None = None) -> None:
+        """`sim_cache` is the folder with the lists of the links that a player can't walk, if there is one."""
         period = model.stride * model.dt
         if period < REQUEST_SECONDS - 1e-6:
             raise CoreModelError(f"the model decides every {period:.3f} s, a puppet is asked every {REQUEST_SECONDS} s")
+        if model.lower is not None and not math.isclose(model.dt, REQUEST_SECONDS):
+            raise CoreModelError(f"the lower model decides every {model.dt:.3f} s, not every {REQUEST_SECONDS} s")
         if model.team != TEAM_SECURITY:
             raise CoreModelError(f"the model plays team {model.team}; the puppets of a model are Security players")
         self.model = model
         self.digest = model.digest
         with jax.default_device(jax.devices("cpu")[0]):
-            self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays)
+            self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays, sim_cache=sim_cache)
             self._act = jax.jit(model.policy.act_fn)
-            self.hidden_size = int(model.policy.params.enc_b1.shape[0])
+            self._act_lower = None if model.lower is None else jax.jit(model.lower.policy.act_fn)
+            self._modulate = jax.jit(modulate_l0_action_with_l1)
             # Compile now, so the first request of a round is not late.
             nobody = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 0)
-            actions, _ = self.decide([nobody] * ROWS, self.no_memory(), np.ones(ROWS, np.bool_))
+            everybody, fresh = [nobody] * ROWS, np.ones(ROWS, np.bool_)
+            actions, _ = self.decide(everybody, self.no_memory(), fresh)
+            if model.lower is not None:
+                actions, _ = self.act_lower(everybody, self.no_memory(model.lower), fresh, actions)
             core_intents(actions, [nobody])
         if model.maps and self.spec.map_name not in model.maps:
             log.warning("the model was trained on %s, this map is %s", ", ".join(model.maps), self.spec.map_name)
@@ -76,8 +89,10 @@ class CorePlayers:
             raise PolicyFormatError(f"the model plays team {self.model.team}, not team {team}")
         return CoreTeam(self)
 
-    def no_memory(self) -> np.ndarray:
-        return np.zeros((ROWS, self.hidden_size), np.float32)
+    def no_memory(self, model: CoreModel | None = None) -> np.ndarray:
+        """The empty hidden states of the model, or of its lower model."""
+        size = int((model or self.model).policy.params.enc_b1.shape[0])
+        return np.zeros((ROWS, size), np.float32)
 
     def decide(
         self, observations: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray
@@ -88,10 +103,38 @@ class CorePlayers:
             actions, after, _ = self._act(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(actions), np.asarray(after)
 
+    def act_lower(
+        self, observations: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray, orders: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The actions of the lower model, shifted by the `orders` of the upper one, and its next hidden states."""
+        assert self._act_lower is not None
+        with jax.default_device(jax.devices("cpu")[0]):
+            vectors = input_vectors(observations, self.model.team, self.spec, self.model)
+            actions, after, _ = self._act_lower(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
+            return np.asarray(self._modulate(actions, jnp.asarray(orders))), np.asarray(after)
+
 
 def load_players(folder: Path, sim_map: SimMap) -> CorePlayers:
-    """The model that a trainer saved in `folder`, ready to play on the map. `CoreModelError` when it can't."""
-    return CorePlayers(load_core_model(folder), sim_map)
+    """The model that a trainer saved in `folder`, ready to play on the map. `CoreModelError` when it can't.
+
+    On a map of its training the model plays with the files of the training. The map that a build makes for itself lacks
+    the lists of the links that a player can't walk, and so the way points of the model would be others.
+    """
+    model = load_core_model(folder)
+    maps = folder / MAPS_DIR
+    file = maps / f"{sim_map.map_name}.simmap.json"
+    if not file.is_file():
+        if sim_map.map_name in model.maps:
+            raise CoreModelError(
+                f"the model was trained on {sim_map.map_name}. Copy the map files of the training to {maps}"
+            )
+        return CorePlayers(model, sim_map)
+    trained = read_sim_map(file)
+    if trained.nav_sha256 != sim_map.nav_sha256:
+        raise CoreModelError(f"{file} is of another nav mesh than the map in the game")
+    if not load_blocked_links_sidecar(maps, trained.map_name, nav_sha256=trained.nav_sha256):
+        log.warning("%s has no list of links that a player can't walk: the way points may lead through walls", maps)
+    return CorePlayers(model, trained, maps)
 
 
 class CoreTeam:
@@ -106,6 +149,8 @@ class CoreTeam:
         """A new round: nobody has a memory."""
         self._rows: dict[int, int] = {}  # by user id
         self._hidden = self._players.no_memory()
+        lower = self._players.model.lower
+        self._lower_hidden = None if lower is None else self._players.no_memory(lower)
         self._fresh = np.ones(ROWS, np.bool_)
         self._last: list[Observation | None] = [None] * ROWS
         self._due = np.zeros(ROWS)
@@ -155,14 +200,18 @@ class CoreTeam:
         used[list(self._rows.values())] = True
         # The requests don't come exactly on the ticks of core: the nearest one counts.
         due = used & (self._fresh | (now >= self._due - REQUEST_SECONDS / 2))
+        timed = [replace(o, time=now) for o in seen]
+        fresh = self._fresh
         if due.any():
-            timed = [replace(o, time=now) for o in seen]
             actions, after = self._players.decide(timed, self._hidden, self._fresh)
             self._held = actions if self._held is None else np.where(due[:, None], actions, self._held)
             self._hidden = np.where(due[:, None], after, self._hidden)
             self._due = np.where(due, now + self._period, self._due)
             self._fresh = self._fresh & ~due
         assert self._held is not None
+        actions = self._held
+        if self._lower_hidden is not None:
+            actions, self._lower_hidden = self._players.act_lower(timed, self._lower_hidden, fresh, actions)
         # All rows, the asked ones first: the decoder is compiled for one size only.
         order = [*rows, *(row for row in range(ROWS) if row not in reports)]
-        return core_intents(self._held[order], observations, ticks=REQUEST_SECONDS / self._players.model.dt)
+        return core_intents(actions[order], observations, ticks=REQUEST_SECONDS / self._players.model.dt)

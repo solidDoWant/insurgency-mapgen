@@ -54,6 +54,8 @@ log = logging.getLogger(__name__)
 DEFAULT_DT: Final = 0.1
 # The slots of a row: the puppet and the enemies that it sees. The model's inputs don't depend on this number.
 SLOTS: Final = 64
+# In the folder of a level-1 model: the level-0 model that it steers.
+LOWER_DIR: Final = "lower"
 # How far ahead of the puppet its walk point lies. The plugin stops a puppet within 16 units of the point.
 WALK_AHEAD: Final = 256.0
 
@@ -176,7 +178,8 @@ class CoreModel:
     max_ticks: int | None  # of a round in its training; None: the rules of the map
     team: int  # that it played in its training
     maps: tuple[str, ...]  # of its training; empty: the file names none
-    digest: str  # of its files, so that a recording can name the model
+    digest: str  # of its files and of those of `lower`, so that a recording can name the model
+    lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
@@ -224,6 +227,38 @@ def _check_layout(meta: Mapping[str, object]) -> None:
     log.warning("the model names no layout of its inputs: only their number is checked")
 
 
+def _check_level(meta: Mapping[str, object], level: str) -> None:
+    """Refuse a model whose outputs are not the actions of one bot, before their number is looked at."""
+    space = _named(meta, "action_space")
+    if level == "level2" or _named(meta, "commander_mode") or space == "commander_orders":
+        raise CoreModelError(
+            "the model commands a team (level 2): its outputs are orders for groups of bots, not the actions of one "
+            "bot. The brain plays models of level 0 and level 1"
+        )
+    if space not in (None, "flat_bot"):
+        raise CoreModelError(f"the model's action_space is {space!r}, a puppet takes 'flat_bot'")
+
+
+def _load_lower(path: Path, level: str, rays: int, dt: float) -> CoreModel:
+    """The level-0 model that a level-1 model was trained on. The file names it with a path on the trainer's machine,
+    so it lies in the folder `lower` of the model."""
+    if level != "level1":
+        raise CoreModelError(f"the model is of {level} and names a lower model, which only level 1 has")
+    if not (path / LOWER_DIR / META_NAME).is_file():
+        raise CoreModelError(
+            f"the model was trained to steer a level-0 model, and alone its outputs mean nothing. Copy the level-0 "
+            f"model to {path / LOWER_DIR}"
+        )
+    lower = load_core_model(path / LOWER_DIR)
+    if lower.level != "level0" or lower.lower is not None:
+        raise CoreModelError(f"the lower model is of {lower.level}, expected level0")
+    if (lower.rays, lower.dt) != (rays, dt):
+        raise CoreModelError(
+            f"the lower model has {lower.rays} rays and ticks of {lower.dt} s, the model has {rays} and {dt} s"
+        )
+    return lower
+
+
 def load_core_model(path: Path) -> CoreModel:
     """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet."""
     try:
@@ -234,6 +269,7 @@ def load_core_model(path: Path) -> CoreModel:
     level = str(meta.get("level"))
     if level not in DEFAULT_STRIDES:
         raise CoreModelError(f"{path}: level {level!r} is not one of {sorted(DEFAULT_STRIDES)}")
+    _check_level(meta, level)
     caps = _named(meta, "caps")
     rays = caps.get("rays") if isinstance(caps, Mapping) else _setting(meta, "num_rays")
     rays = DEFAULT_RAYS if rays is None else rays
@@ -253,6 +289,7 @@ def load_core_model(path: Path) -> CoreModel:
     if dt is None:
         dt = DEFAULT_DT
         log.warning("the model names no dt: %s s a tick", dt)
+    lower = None if _named(meta, "lower_checkpoint") is None else _load_lower(path, level, rays, dt)
     stride = _ticks("stride", _named(meta, "stride") or _setting(meta, "decision_stride"))
     if stride is None:
         stride = DEFAULT_STRIDES[level]
@@ -268,6 +305,8 @@ def load_core_model(path: Path) -> CoreModel:
     digest = hashlib.sha256()
     for name in (META_NAME, WEIGHTS_NAME):
         digest.update((path / name).read_bytes())
+    if lower is not None:
+        digest.update(lower.digest.encode())
     return CoreModel(
         policy,
         level,
@@ -278,6 +317,7 @@ def load_core_model(path: Path) -> CoreModel:
         TEAM_SECURITY if team is None else team,
         tuple(str(name) for name in maps) if isinstance(maps, list | tuple) else (),
         digest.hexdigest(),
+        lower,
     )
 
 

@@ -15,6 +15,7 @@ import pytest
 
 from mapgen.build.core_policy import (
     CORE_OUTPUTS,
+    LOWER_DIR,
     CoreModel,
     CoreModelError,
     core_inputs,
@@ -31,7 +32,7 @@ from mapgen.sim.core.movement import _apply_view_fractions
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
 from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
-from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreTrainConfig, _build_checkpoint_extra_meta
+from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig, _build_checkpoint_extra_meta
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.policy import CarriedGun, Contact, GunCount, ObjectiveState, Observation
@@ -54,17 +55,23 @@ ENV = EnvSpec(
 )
 
 
-def save_model(path: Path, extra: dict[str, Any] | None = None, dist: ActionDistMode = "tanh_gaussian") -> Path:
+def save_model(
+    path: Path,
+    extra: dict[str, Any] | None = None,
+    dist: ActionDistMode = "tanh_gaussian",
+    level: CoreLevel = "level1",
+    seed: int = 0,
+) -> Path:
     """A tiny untrained model in core's own format."""
 
     def reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
         return jnp.zeros(1), jnp.zeros((1, WIDTH), jnp.float32)
 
-    state = init_train_state(jax.random.key(0), ENV, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
+    state = init_train_state(jax.random.key(seed), ENV, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
     return save_core_checkpoint(
         path,
         state,
-        level="level1",
+        level=level,
         obs_dim=WIDTH,
         action_dim=FLAT_ACTION_DIM,
         config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8, action_dist=dist),
@@ -291,6 +298,12 @@ def test_a_beta_model_loads_only_with_a_layout(tmp_path: Path, spec: MapSpec) ->
     [
         (lambda m: m.update(schema_version=99), "schema_version"),
         (lambda m: m.update(level="level7"), "level7"),
+        (lambda m: m.update(level="level2"), "commands a team"),
+        (lambda m: m.update(extra_meta={"commander_mode": True}), "commands a team"),
+        (lambda m: m.update(extra_meta={"action_space": "commander_orders"}), "commands a team"),
+        (lambda m: m.update(extra_meta={"action_space": "other"}), "action_space is 'other'"),
+        (lambda m: m.update(extra_meta={"lower_checkpoint": "/runs/l0/latest"}), "Copy the level-0 model to"),
+        (lambda m: m.update(level="level0", extra_meta={"lower_checkpoint": "/runs/l0"}), "only level 1 has"),
         (lambda m: m.update(obs_dim=WIDTH + 7), "inputs"),
         (lambda m: m.update(action_dim=FLAT_ACTION_DIM + 1), "outputs"),
         (lambda m: m["config"].update(num_rays=32), "inputs"),
@@ -308,3 +321,22 @@ def test_a_model_that_does_not_fit_is_refused(
     (tmp_path / META_NAME).write_text(json.dumps(meta))
     with pytest.raises(CoreModelError, match=message):
         load_core_model(tmp_path)
+
+
+def test_a_commander_that_core_saves_is_refused(tmp_path: Path, spec: MapSpec) -> None:
+    extra = _build_checkpoint_extra_meta([spec], stride=10, max_ticks=1200, level="level2")
+    with pytest.raises(CoreModelError, match="commands a team"):
+        load_core_model(save_model(tmp_path / "latest", extra, level="level2"))
+
+
+@pytest.mark.parametrize(
+    ("level", "extra", "message"),
+    [("level1", {}, "expected level0"), ("level0", {"dt": 0.05}, r"ticks of 0\.05 s")],
+)
+def test_a_lower_model_that_does_not_fit_is_refused(
+    tmp_path: Path, level: CoreLevel, extra: dict[str, Any], message: str
+) -> None:
+    folder = save_model(tmp_path / "latest", {"lower_checkpoint": "/runs/l0/latest"})
+    save_model(folder / LOWER_DIR, extra, level=level)
+    with pytest.raises(CoreModelError, match=message):
+        load_core_model(folder)
