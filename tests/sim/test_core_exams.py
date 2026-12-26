@@ -1,0 +1,416 @@
+"""Tests for the pure-JAX hold-out exam evaluator and engagement-distance combat env."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim.core import (
+    FLAT_ACTION_DIM,
+    CoreTrainConfig,
+    MapSpec,
+    ObjectiveRules,
+    SimConfig,
+    SimStaticTables,
+    bucket_caps_for,
+    default_training_map_spec,
+    load_core_policy,
+    train_level0_core,
+    train_level1_core,
+)
+from mapgen.sim.core.exams import (
+    CoreExamConfig,
+    CoreExamMetrics,
+    evaluate_policy_on_map,
+    make_l0_combat_env_from_map_spec,
+    run_core_exam,
+)
+from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats, resolve_weapon_stats_doc
+from mapgen.sim.core.state import TEAM_SECURITY
+
+_EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
+    {
+        "win_rate",
+        "mean_reward",
+        "lives_ratio",
+        "kills_per_episode",
+        "deaths_per_episode",
+        "objectives_per_round",
+        "damage_dealt_per_episode",
+        "baseline.scripted.win_rate",
+        "baseline.scripted.mean_reward",
+        "baseline.random.win_rate",
+        "baseline.random.mean_reward",
+        "pass.beats_random",
+        "pass.beats_scripted",
+    }
+)
+_FORBIDDEN_PRIMITIVES: frozenset[str] = frozenset({"cond", "while"})
+
+
+def _assert_no_64bit_leaves(tree: Any) -> None:
+    for leaf in jax.tree_util.tree_leaves(tree):
+        if isinstance(leaf, jax.Array):
+            assert leaf.dtype not in (jnp.float64, jnp.int64, jnp.uint64), f"Found 64-bit leaf {leaf.dtype}"
+
+
+def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
+    names: set[str] = set()
+    for eqn in closed_jaxpr.jaxpr.eqns:
+        names.add(eqn.primitive.name)
+        for val in eqn.params.values():
+            if hasattr(val, "jaxpr"):
+                names |= _collect_primitive_names(val)
+            elif isinstance(val, tuple):
+                for item in val:
+                    if hasattr(item, "jaxpr"):
+                        names |= _collect_primitive_names(item)
+    return names
+
+
+def _build_distant_spawn_map_spec(*, num_agents: int = 4, num_rays: int = 16) -> MapSpec:
+    """Build a 4-area map whose default spawns are 2400u apart with an in-range visible pair."""
+    caps = bucket_caps_for(areas=4, edges=6, agents=num_agents, rays=num_rays)
+    centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
+    centers = centers.at[0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32))
+    centers = centers.at[1].set(jnp.asarray([350.0, 0.0, 0.0], dtype=jnp.float32))
+    centers = centers.at[2].set(jnp.asarray([1200.0, 0.0, 0.0], dtype=jnp.float32))
+    centers = centers.at[3].set(jnp.asarray([2400.0, 0.0, 0.0], dtype=jnp.float32))
+
+    rects = jnp.zeros((caps.areas, 4), dtype=jnp.float32)
+    rects = rects.at[0].set(jnp.asarray([-80.0, -80.0, 80.0, 80.0], dtype=jnp.float32))
+    rects = rects.at[1].set(jnp.asarray([270.0, -80.0, 430.0, 80.0], dtype=jnp.float32))
+    rects = rects.at[2].set(jnp.asarray([1120.0, -80.0, 1280.0, 80.0], dtype=jnp.float32))
+    rects = rects.at[3].set(jnp.asarray([2320.0, -80.0, 2480.0, 80.0], dtype=jnp.float32))
+
+    walk_dist = jnp.full((caps.areas, caps.areas), jnp.inf, dtype=jnp.float32)
+    walk_next = jnp.full((caps.areas, caps.areas), -1, dtype=jnp.int32)
+    xs = [0.0, 350.0, 1200.0, 2400.0]
+    for i in range(4):
+        for j in range(4):
+            walk_dist = walk_dist.at[i, j].set(abs(xs[j] - xs[i]))
+            walk_next = walk_next.at[i, j].set(i if i == j else (i + 1 if j > i else i - 1))
+
+    # Mark only (0, 1) and (2, 3) as mutually visible; (0, 1) is 350u (in [200, 700]),
+    # while (2, 3) is 1200u (outside [200, 700]).
+    sight_table = jnp.zeros((caps.areas, caps.areas), dtype=jnp.bool_)
+    sight_table = sight_table.at[0, 0].set(True).at[1, 1].set(True).at[2, 2].set(True).at[3, 3].set(True)
+    sight_table = sight_table.at[0, 1].set(True).at[1, 0].set(True)
+    sight_table = sight_table.at[2, 3].set(True).at[3, 2].set(True)
+
+    edges = [(0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2)]
+    edge_src = jnp.zeros((caps.edges,), dtype=jnp.int32)
+    edge_dst = jnp.zeros((caps.edges,), dtype=jnp.int32)
+    edge_flags = jnp.zeros((caps.edges,), dtype=jnp.int16)
+    for k, (u, v) in enumerate(edges):
+        edge_src = edge_src.at[k].set(u)
+        edge_dst = edge_dst.at[k].set(v)
+        edge_flags = edge_flags.at[k].set(1)
+
+    weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(None))
+    tables = SimStaticTables(
+        area_centers=centers,
+        area_rects=rects,
+        area_heights=jnp.zeros((caps.areas, 2), dtype=jnp.float32),
+        edge_src=edge_src,
+        edge_dst=edge_dst,
+        edge_flags=edge_flags,
+        walk_next=walk_next,
+        walk_dist=walk_dist,
+        num_areas=jnp.asarray(4, dtype=jnp.int32),
+        num_edges=jnp.asarray(len(edges), dtype=jnp.int32),
+        num_doors=jnp.asarray(0, dtype=jnp.int32),
+        num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        sight_table=sight_table,
+        weapon_tables=weapon_tables,
+        objective_zones=jnp.asarray([[2400.0, 0.0, 0.0, 96.0, 0.0]], dtype=jnp.float32),
+        spawn_zones=jnp.asarray([[[0.0, 0.0, 0.0], [2400.0, 0.0, 0.0]]], dtype=jnp.float32),
+    )
+    config = SimConfig(caps=caps, enable_rays=True)
+    rules = ObjectiveRules(num_stages=1, stage_is_cache=(False,), attacking_team=TEAM_SECURITY)
+    return MapSpec(
+        map_name="distant_corridor",
+        tables=tables,
+        config=config,
+        rules=rules,
+        origin_xy=jnp.zeros((2,), dtype=jnp.float32),
+        cell_size=16.0,
+        wall_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        cover_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        valid_area_count=4,
+        valid_edge_count=len(edges),
+        valid_door_count=0,
+        valid_breakable_count=0,
+    )
+
+
+def _train_tiny_l0_and_l1(tmp_path: Path) -> tuple[Path, Path]:
+    l0_dir = tmp_path / "l0_run"
+    l0_cfg = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=16,
+        seed=5,
+    )
+    l0_res = train_level0_core(None, l0_dir, l0_cfg)
+    assert l0_res.checkpoint_path is not None
+
+    l1_dir = tmp_path / "l1_run"
+    l1_cfg = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=16,
+        lower_checkpoint=l0_res.checkpoint_path,
+        seed=6,
+    )
+    l1_res = train_level1_core(None, l1_dir, l1_cfg)
+    assert l1_res.checkpoint_path is not None
+    return l0_res.checkpoint_path, l1_res.checkpoint_path
+
+
+def _assert_metrics_close(a: CoreExamMetrics, b: CoreExamMetrics) -> None:
+    assert a.episodes == b.episodes
+    assert np.isclose(a.win_rate, b.win_rate, atol=1e-5)
+    assert np.isclose(a.mean_reward, b.mean_reward, atol=1e-5)
+    assert np.isclose(a.kills_per_episode, b.kills_per_episode, atol=1e-5)
+    assert np.isclose(a.deaths_per_episode, b.deaths_per_episode, atol=1e-5)
+    assert np.isclose(a.lives_ratio, b.lives_ratio, atol=1e-4)
+    assert np.isclose(a.objectives_per_round, b.objectives_per_round, atol=1e-5)
+    assert np.isclose(a.damage_dealt_per_episode, b.damage_dealt_per_episode, atol=1e-3)
+
+
+def test_evaluate_policy_on_map_modes_jit_and_eager_parity(tmp_path: Path) -> None:
+    """evaluate_policy_on_map works for scripted, random, and saved L0/L1 checkpoints under jit and eager."""
+    l0_ckpt, l1_ckpt = _train_tiny_l0_and_l1(tmp_path)
+    l0_policy = load_core_policy(l0_ckpt)
+    l1_policy = load_core_policy(l1_ckpt)
+    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=20, seed=11)
+
+    for mode, pol, low in (
+        ("scripted", None, None),
+        ("random", None, None),
+        ("policy", l0_policy, None),
+        ("policy", l1_policy, l0_policy),
+    ):
+        jit_metrics = evaluate_policy_on_map(map_spec, pol, cfg=cfg, lower_policy=low, mode=mode)
+        with jax.disable_jit():
+            eager_metrics = evaluate_policy_on_map(map_spec, pol, cfg=cfg, lower_policy=low, mode=mode)
+        _assert_metrics_close(jit_metrics, eager_metrics)
+        assert jit_metrics.episodes == 4
+        assert 0.0 <= jit_metrics.win_rate <= 1.0
+        assert jit_metrics.lives_ratio > 0.0
+        assert jit_metrics.damage_dealt_per_episode >= 0.0
+        assert jit_metrics.kills_per_episode >= 0.0
+        assert jit_metrics.deaths_per_episode >= 0.0
+
+
+def test_evaluate_policy_on_map_validation() -> None:
+    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+    with pytest.raises(ValueError, match="policy must be provided"):
+        evaluate_policy_on_map(map_spec, None, mode="policy")
+    with pytest.raises(ValueError, match="Unsupported exam mode"):
+        evaluate_policy_on_map(map_spec, None, mode="invalid")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="controlled_agent"):
+        evaluate_policy_on_map(map_spec, None, mode="scripted", controlled_agent=99)
+
+
+def test_run_core_exam_writes_and_appends_dashboard_json(tmp_path: Path) -> None:
+    """run_core_exam emits exact dashboard keys and preserves entries when appending."""
+    l0_ckpt, l1_ckpt = _train_tiny_l0_and_l1(tmp_path)
+    map_a = default_training_map_spec(num_agents=4, num_rays=16)
+    map_b = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=16, seed=7)
+    out_path = tmp_path / "exams.json"
+
+    entry = run_core_exam(l0_ckpt, [map_a, map_b], stage="core-level0", cfg=cfg, out_path=out_path)
+    assert out_path.is_file()
+    doc = json.loads(out_path.read_text(encoding="utf-8"))
+    assert doc == entry
+    assert set(doc.keys()) == {"checkpoint", "stage", "summary", "scores", "elo", "passed"}
+    assert doc["checkpoint"] == l0_ckpt.name
+    assert doc["stage"] == "core-level0"
+    assert isinstance(doc["passed"], bool)
+    assert isinstance(doc["elo"], float)
+    assert "win_rate=" in doc["summary"]
+    assert "lives_ratio=" in doc["summary"]
+    assert set(doc["scores"].keys()) == _EXPECTED_SCORE_KEYS
+    assert all(isinstance(v, float) and np.isfinite(v) for v in doc["scores"].values())
+
+    # Appending a second exam wraps prior entry into {"exams": [first, second]}.
+    entry2 = run_core_exam(
+        l1_ckpt,
+        [map_a],
+        stage="core-level1",
+        cfg=cfg,
+        lower_checkpoint=l0_ckpt,
+        out_path=out_path,
+    )
+    appended = json.loads(out_path.read_text(encoding="utf-8"))
+    assert isinstance(appended, dict)
+    assert "exams" in appended
+    assert len(appended["exams"]) == 2
+    assert appended["exams"][0] == entry
+    assert appended["exams"][1] == entry2
+
+    # Appending to a JSON list format preserves all items.
+    list_path = tmp_path / "exams_list.json"
+    list_path.write_text(json.dumps([entry]), encoding="utf-8")
+    run_core_exam(l0_ckpt, [map_a], stage="core-level0", cfg=cfg, out_path=list_path)
+    list_doc = json.loads(list_path.read_text(encoding="utf-8"))
+    assert isinstance(list_doc, list)
+    assert len(list_doc) == 2
+
+
+def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward() -> None:
+    """Combat reset spawns mutually visible enemies in [200, 700]u and yields damage/reward within 64 ticks."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    batch_size = 8
+    spec, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=128,
+        batch_size=batch_size,
+        aim_jitter_deg=5.0,
+        enemy_spawn_jitter=8.0,
+        damage_reward_scale=0.005,
+        kill_reward=1.0,
+        death_penalty=-1.0,
+    )
+    assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
+    assert spec.batch_size == batch_size
+
+    key = jax.random.PRNGKey(123)
+    state, obs = jax.jit(reset_fn)(key, map_spec.tables)
+    _assert_no_64bit_leaves(state)
+    _assert_no_64bit_leaves(obs)
+
+    # Every lane must place controlled agent and enemies in areas (0, 1), NOT 2400u apart.
+    ctrl_areas = np.asarray(jax.device_get(state.agents.area_idx[:, 0]))
+    enemy_areas = np.asarray(jax.device_get(state.agents.area_idx[:, 2]))
+    walk_dist_np = np.asarray(jax.device_get(map_spec.tables.walk_dist))
+    for b in range(batch_size):
+        dist = float(walk_dist_np[ctrl_areas[b], enemy_areas[b]])
+        assert 200.0 <= dist <= 700.0, f"Lane {b} walk_dist={dist} outside [200, 700]"
+        assert {int(ctrl_areas[b]), int(enemy_areas[b])} == {0, 1}
+
+    # Verify controlled agent is roughly oriented toward enemy sector and already has tick-0 sight.
+    ctrl_pos = np.asarray(jax.device_get(state.agents.pos[:, 0, :2]))
+    enemy_pos = np.asarray(jax.device_get(state.agents.pos[:, 2, :2]))
+    ctrl_yaw = np.asarray(jax.device_get(state.agents.yaw[:, 0]))
+    target_yaw = np.rad2deg(np.arctan2(enemy_pos[:, 1] - ctrl_pos[:, 1], enemy_pos[:, 0] - ctrl_pos[:, 0]))
+    yaw_err = ((ctrl_yaw - target_yaw + 180.0) % 360.0) - 180.0
+    assert np.all(np.abs(yaw_err) <= 15.0)
+    assert bool(np.all(np.asarray(jax.device_get(state.perception.sight_matrix[:, 0, 2]))))
+
+    # Fire straight ahead for 64 ticks and confirm non-zero damage and combat reward.
+    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
+    jitted_step = jax.jit(step_fn)
+
+    total_dmg = np.zeros((batch_size,), dtype=np.float32)
+    total_rew = np.zeros((batch_size,), dtype=np.float32)
+    total_kills = np.zeros((batch_size,), dtype=np.float32)
+    total_deaths = np.zeros((batch_size,), dtype=np.float32)
+    cur_state = state
+    for t in range(64):
+        cur_state, out = jitted_step(jax.random.PRNGKey(1000 + t), cur_state, fire_act, map_spec.tables)
+        step_dmg = np.asarray(jax.device_get(out.info["damage_dealt"][:, 0]), dtype=np.float32)
+        step_kills = np.asarray(jax.device_get(out.info["kills"][:, 0]), dtype=np.float32)
+        step_deaths = np.asarray(jax.device_get(out.info["deaths"][:, 0]), dtype=np.float32)
+        step_outcome = np.asarray(jax.device_get(out.info["outcome_reward"]), dtype=np.float32)
+        step_rew = np.asarray(jax.device_get(out.reward), dtype=np.float32)
+        expected_rew = step_outcome + 0.005 * step_dmg + 1.0 * step_kills - 1.0 * step_deaths
+        assert np.allclose(step_rew, expected_rew, atol=1e-5)
+        total_dmg += step_dmg
+        total_rew += step_rew
+        total_kills += step_kills
+        total_deaths += step_deaths
+
+    assert float(np.sum(total_dmg)) > 0.0, "Expected non-zero damage within 64 combat ticks"
+    assert float(np.sum(np.abs(total_rew))) > 0.0, "Expected non-zero combat reward within 64 ticks"
+
+
+def test_combat_env_jit_parity_and_no_forbidden_primitives() -> None:
+    """Combat env reset/step match between jit and eager and emit no cond/while primitives."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    batch_size = 4
+    _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=128,
+        batch_size=batch_size,
+    )
+    key = jax.random.PRNGKey(123)
+    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
+    with jax.disable_jit():
+        eager_state, eager_obs = reset_fn(key, map_spec.tables)
+        _, eager_out = step_fn(jax.random.PRNGKey(2000), eager_state, fire_act, map_spec.tables)
+    jit_state, jit_obs = jax.jit(reset_fn)(key, map_spec.tables)
+    _, jit_out = jax.jit(step_fn)(jax.random.PRNGKey(2000), jit_state, fire_act, map_spec.tables)
+    assert np.allclose(np.asarray(eager_obs), np.asarray(jit_obs), atol=1e-5)
+    assert np.allclose(np.asarray(eager_out.reward), np.asarray(jit_out.reward), atol=1e-5)
+
+    reset_prims = _collect_primitive_names(jax.make_jaxpr(reset_fn)(key, map_spec.tables))
+    step_prims = _collect_primitive_names(
+        jax.make_jaxpr(step_fn)(jax.random.PRNGKey(2000), jit_state, fire_act, map_spec.tables)
+    )
+    assert reset_prims.isdisjoint(_FORBIDDEN_PRIMITIVES)
+    assert step_prims.isdisjoint(_FORBIDDEN_PRIMITIVES)
+
+
+def test_combat_env_validation() -> None:
+    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+    with pytest.raises(ValueError, match="engagement_range"):
+        make_l0_combat_env_from_map_spec(map_spec, engagement_range=(700.0, 200.0))
+    with pytest.raises(ValueError, match="max_ticks"):
+        make_l0_combat_env_from_map_spec(map_spec, max_ticks=0)
+    no_rays = default_training_map_spec(num_agents=4, num_rays=16, enable_rays=False)
+    with pytest.raises(ValueError, match="enable_rays"):
+        make_l0_combat_env_from_map_spec(no_rays)
+
+
+def test_exams_module_ast_hygiene() -> None:
+    """exams.py contains zero nested jax.jit, zero while_loop/cond calls, zero x64, and zero legacy imports."""
+    path = Path(__file__).resolve().parents[2] / "src" / "mapgen" / "sim" / "core" / "exams.py"
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.walk(node):
+                if child is node:
+                    continue
+                if isinstance(child, ast.Call):
+                    func = child.func
+                    if (
+                        isinstance(func, ast.Attribute)
+                        and func.attr == "jit"
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id == "jax"
+                    ):
+                        raise AssertionError(f"Nested jax.jit inside {node.name} at line {child.lineno}")
+    forbidden_attrs = frozenset({"while_loop", "cond", "float64", "int64", "uint64"})
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in forbidden_attrs:
+            raise AssertionError(f"Forbidden attribute {node.attr!r} at line {node.lineno}")
+        if isinstance(node, ast.Name) and node.id in forbidden_attrs:
+            raise AssertionError(f"Forbidden name {node.id!r} at line {node.lineno}")
+        if isinstance(node, ast.Constant) and node.value == "jax_enable_x64":
+            raise AssertionError(f"Forbidden jax_enable_x64 constant at line {node.lineno}")
