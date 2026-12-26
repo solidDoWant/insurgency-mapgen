@@ -172,6 +172,10 @@ expected_mib() {
 	sim-slow) echo 3584 ;;
 	sim-slow-2) echo 2944 ;;
 	sim-slow-3) echo 3840 ;;
+	sim-unit) echo 2176 ;;
+	sim-jit-smoke) echo 1664 ;;
+	build-unit) echo 1408 ;;
+	ci-tests) echo 768 ;;
 	unit) echo 1856 ;;
 	solve) echo 384 ;;
 	lint) echo 768 ;;
@@ -296,6 +300,10 @@ expected_seconds() {
 	sim-slow-2) echo 1114 ;;
 	sim-pipeline) echo 3340 ;;
 	sim-slow) echo 1320 ;;
+	sim-unit) echo 600 ;;
+	sim-jit-smoke) echo 300 ;;
+	build-unit) echo 240 ;;
+	ci-tests) echo 180 ;;
 	unit) echo 564 ;;
 	solve) echo 75 ;;
 	lint) echo 60 ;;
@@ -429,6 +437,10 @@ pull_request_mib() {
 	sim-slow-3) echo 2382 ;;
 	sim-2) echo 3161 ;;
 	sim-3) echo 3161 ;;
+	sim-unit) echo 2176 ;;
+	sim-jit-smoke) echo 1664 ;;
+	build-unit) echo 1408 ;;
+	ci-tests) echo 768 ;;
 	unit) echo 2706 ;;
 	*) echo 0 ;;
 	esac
