@@ -54,7 +54,7 @@ from ulid import ULID
 
 from mapgen.build import engine_check as ec
 from mapgen.build import plugin_source as ps
-from mapgen.build.metrics import request_metrics
+from mapgen.build.metrics import request_metrics, trace_metrics
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
     DIRECTOR_CACHE_RANGE,
@@ -1084,6 +1084,8 @@ def create_app(
     app[_TOKEN] = _TokenBox(token)
     app[_ROOT] = artifacts_root
     app.cleanup_ctx.append(_prune_forever)
+    if meter is not None:
+        app.cleanup_ctx.append(trace_metrics(client, meter))
     app.router.add_get("/healthz", _healthz)
     app.router.add_post("/builds", _post_build)
     app.router.add_post("/baselines", _post_baseline)
