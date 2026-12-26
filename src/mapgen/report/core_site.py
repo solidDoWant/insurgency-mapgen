@@ -26,6 +26,23 @@ MAIN_CURVES: Final = (
 )
 
 
+# An exam's scores mean other things than the training values of the same name: a reward is per episode here.
+EXAM_LABELS: Final = {
+    "win_rate": "Round win rate",
+    "mean_reward": "Mean reward per episode",
+    "lives_ratio": "Lives ratio",
+    "kills_per_episode": "Kills per episode",
+    "deaths_per_episode": "Deaths per episode",
+    "objectives_per_round": "Objectives per round",
+    "damage_dealt_per_episode": "Damage dealt per episode",
+}
+# The two conditions a pass needs, as `run_core_exam` records them.
+CONDITIONS: Final = (
+    ("pass.beats_random", "Beats the random baseline"),
+    ("pass.beats_scripted", "Beats the scripted baseline"),
+)
+
+
 def _when(stamp: float) -> str:
     try:
         return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(stamp))
@@ -73,7 +90,13 @@ def _stage_table(stages: list[core_run.Stage]) -> str:
         if stage.step is not None and stage.target_steps is not None:
             step = f"{stage.step} of {stage.target_steps}"
         rows.append([escape(stage.name), badge(stage.state), step, escape(_verdict(stage.exam))])
-    return _table(["Stage", "State", "Step", "Exam"], rows)
+    notes = "".join(
+        f'<p class="muted">stages.json records "passed" for {escape(s.name)}. The exam result says not passed, '
+        "and the exam decides.</p>"
+        for s in stages
+        if s.recorded == "passed" and s.exam is not None and s.exam.passed is False
+    )
+    return _table(["Stage", "State", "Step", "Exam"], rows) + notes
 
 
 def _curve(rows: list[dict[str, Any]], key: str) -> str:
@@ -129,24 +152,47 @@ def _curves(folder: Path, metrics: core_run.Metrics) -> str:
     return out
 
 
+def _score(exam: core_run.Exam, key: str) -> str:
+    value = exam.scores.get(key)
+    if value is None:
+        return "not recorded"
+    return escape(number(float(value)) if core_run.is_number(value) else str(value))
+
+
+def _condition(exam: core_run.Exam, key: str) -> str:
+    value = exam.scores.get(key)
+    return {1.0: "yes", 0.0: "no"}.get(float(value), "not recorded") if core_run.is_number(value) else "not recorded"
+
+
+def _one_exam(exam: core_run.Exam) -> str:
+    elo = "" if exam.elo is None else f", Elo {number(exam.elo)}"
+    failed = [label.lower() for key, label in CONDITIONS if _condition(exam, key) == "no"]
+    why = f"<p><strong>Failed: {escape(' and '.join(failed))}.</strong></p>" if failed else ""
+    compared = [k for k in EXAM_LABELS if f"baseline.scripted.{k}" in exam.scores]
+    against = [
+        [EXAM_LABELS[k], _score(exam, k), _score(exam, f"baseline.scripted.{k}"), _score(exam, f"baseline.random.{k}")]
+        for k in compared
+    ]
+    shown = {*compared, *(f"baseline.{who}.{k}" for who in ("scripted", "random") for k in compared)}
+    shown |= {key for key, _ in CONDITIONS}
+    rest = [
+        [escape(EXAM_LABELS.get(str(k), str(k))), _score(exam, k)] for k in sorted(exam.scores) if str(k) not in shown
+    ]
+    return (
+        f"<h3>{escape(exam.stage or 'exam')}: {escape(_verdict(exam) + elo)}</h3>{why}"
+        f"{_table(['Measure', 'Model', 'Scripted baseline', 'Random baseline'], against) if against else ''}"
+        f"{_table(['Condition', 'Met'], [[label, _condition(exam, key)] for key, label in CONDITIONS])}"
+        f"{_table(['Other score of the model', 'Value'], rest) if rest else ''}"
+    )
+
+
 def _exam_tables(exams: list[core_run.Exam]) -> str:
     if not exams:
         return (
             '<p class="empty">No exam result (exams.json) in this run folder. A stage whose iterations are done '
             "is finished, not passed.</p>"
         )
-    out = []
-    for exam in reversed(exams):
-        scores = [
-            [escape(label_of(str(k))), escape(number(float(v)) if core_run.is_number(v) else str(v))]
-            for k, v in sorted(exam.scores.items())
-        ]
-        elo = "" if exam.elo is None else f", Elo {number(exam.elo)}"
-        out.append(
-            f"<h3>{escape(exam.stage or 'exam')}: {escape(_verdict(exam) + elo)}</h3>"
-            f'<p class="muted">{escape(exam.summary)}</p>{_table(["Score", "Value"], scores)}'
-        )
-    return "".join(out)
+    return "".join(_one_exam(exam) for exam in reversed(exams))
 
 
 def _head(folder: Path, heading: str) -> str:

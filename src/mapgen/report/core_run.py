@@ -31,8 +31,8 @@ BADGES: Final = {
     "stopped": "capped",
     "failed": "failed",
     "finished, no exam": "pending",
-    "passed the exam": "passed",
-    "did not pass the exam": "failed",
+    "passed": "passed",
+    "not passed": "failed",
     "not started": "not-started",
     "no state recorded": "not-started",
 }
@@ -179,6 +179,7 @@ class Stage:
     step: int | None
     target_steps: int | None
     exam: Exam | None  # the newest exam result of this stage
+    recorded: str | None  # the state `stages.json` holds, which does not decide whether a stage passed
 
 
 def _whole(value: object) -> int | None:
@@ -191,7 +192,7 @@ def _state(recorded: object, beat: str | None, exam: Exam | None, stepped: bool)
     if beat == "training" or (beat is None and recorded == "training"):
         return "training"
     if exam is not None and exam.passed is not None:
-        return "passed the exam" if exam.passed else "did not pass the exam"
+        return "passed" if exam.passed else "not passed"
     if recorded in ("passed", "finished", "exam pending") or beat == "finished":
         return "finished, no exam"
     other = {"failed": "failed", "paused": "stopped", "training": "stopped", "not started": "not started"}
@@ -232,6 +233,7 @@ def stages(folder: Path, now: float, rows: list[dict[str, Any]] | None = None) -
                 step=step,
                 target_steps=_whole(record.get("target_steps")),
                 exam=exam,
+                recorded=str(record["state"]) if "state" in record else None,
             )
         )
     return found

@@ -48,7 +48,7 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 
 The schema `core_train_run` in `run.json` alone makes a folder a core run. The site does not read a `curriculum.json` or `phase.json` in such a folder. The pages are the overview, the checkpoints and the run info (`mapgen.report.core_site`). The overview shows the stages, the learning curves of `metrics.jsonl` and the exams. For a folder with several core runs, such as `l0`, `l1` and `l2`, give the folder above them. Its top page lists the state of each run.
 
-A stage shows as passed only with an exam result in `exams.json`. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
+A stage shows as passed only with an exam result in `exams.json`. That result also wins over a "passed" in `stages.json`. The exam table shows the model beside the scripted and the random baseline, and the failed condition. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
 
 ### Where the stages come from
 

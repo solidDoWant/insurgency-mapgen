@@ -91,16 +91,16 @@ def test_a_stage_is_passed_only_when_an_exam_says_so(tmp_path: Path) -> None:
     assert 'class="badge passed"' not in index
     assert "2 of 2" in index
     _exam(folder, passed=False)
-    assert _states(folder) == ["did not pass the exam"]
+    assert _states(folder) == ["not passed"]
     entry = _exam(folder, passed=True)
-    assert _states(folder) == ["passed the exam"]
+    assert _states(folder) == ["passed"]
     pages = _site(folder, tmp_path / "b")
     assert 'class="badge passed"' in pages["index.html"]
     assert "passed at step_000002" in pages["index.html"]
     assert "Round win rate" in pages["index.html"]
     for shape in ([entry, {**entry, "passed": False}], {"exams": [entry, {**entry, "passed": False}]}):
         (folder / "exams.json").write_text(json.dumps(shape))
-        assert _states(folder) == ["did not pass the exam"]  # the newest
+        assert _states(folder) == ["not passed"]  # the newest
     (folder / "exams.json").write_text('{"exams": [')
     assert _states(folder) == ["finished, no exam"]
     assert "Passed. " not in dashboard.dashboard_html(folder)
@@ -168,3 +168,28 @@ def test_the_live_server_serves_a_core_run(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_a_failed_exam_says_which_condition_failed_and_beats_the_state_in_stages_json(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    _stages(folder, "passed")
+    _beat(folder, "stopped", NOW - 1000, "finished")
+    scores = {
+        "win_rate": 0.0,
+        "mean_reward": -0.25,
+        "baseline.scripted.win_rate": 0.0,
+        "baseline.scripted.mean_reward": -0.375,
+        "baseline.random.win_rate": 0.0,
+        "baseline.random.mean_reward": -0.5,
+        "pass.beats_random": 1.0,
+        "pass.beats_scripted": 0.0,
+    }
+    entry = {"checkpoint": "latest", "stage": "core-level0", "passed": False, "elo": 1000.0, "scores": scores}
+    (folder / "exams.json").write_text(json.dumps(entry))
+    index = _site(folder, tmp_path / "out")["index.html"]
+    assert _states(folder) == ["not passed"]
+    assert 'class="badge passed"' not in index
+    assert "Failed: beats the scripted baseline." in index
+    assert "<td>Mean reward per episode</td><td>-0.25</td><td>-0.375</td><td>-0.5</td>" in index
+    assert "<td>Beats the random baseline</td><td>yes</td>" in index
+    assert 'stages.json records "passed" for core-level0' in index
