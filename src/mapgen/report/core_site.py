@@ -69,10 +69,14 @@ def seen_text(folder: Path) -> str:
     return "none" if found is None else f"{found[0]} {_when(found[1])}"
 
 
-def _table(head: list[str], rows: list[list[str]]) -> str:
-    """A table from cells that are already HTML."""
-    top = "".join(f"<th>{escape(h)}</th>" for h in head)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+def _table(head: list[str], rows: list[list[str]], *, whole: bool = False) -> str:
+    """A table from cells that are already HTML. `whole` keeps every column but the first on one line, so
+    that a narrow screen does not break a number in two."""
+    keep = ' style="white-space:nowrap"' if whole else ""
+    top = "".join(f"<th{keep if i else ''}>{escape(h)}</th>" for i, h in enumerate(head))
+    body = "".join(
+        "<tr>" + "".join(f"<td{keep if i else ''}>{c}</td>" for i, c in enumerate(row)) + "</tr>" for row in rows
+    )
     return f'<div class="scroll"><table class="data"><tr>{top}</tr>{body}</table></div>'
 
 
@@ -180,7 +184,7 @@ def _one_exam(exam: core_run.Exam) -> str:
     ]
     return (
         f"<h3>{escape(exam.stage or 'exam')}: {escape(_verdict(exam) + elo)}</h3>{why}"
-        f"{_table(['Measure', 'Model', 'Scripted baseline', 'Random baseline'], against) if against else ''}"
+        f"{_table(['Measure', 'Model', 'Scripted', 'Random'], against, whole=True) if against else ''}"
         f"{_table(['Condition', 'Met'], [[label, _condition(exam, key)] for key, label in CONDITIONS])}"
         f"{_table(['Other score of the model', 'Value'], rest) if rest else ''}"
     )

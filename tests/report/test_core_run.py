@@ -190,6 +190,7 @@ def test_a_failed_exam_says_which_condition_failed_and_beats_the_state_in_stages
     assert _states(folder) == ["not passed"]
     assert 'class="badge passed"' not in index
     assert "Failed: beats the scripted baseline." in index
-    assert "<td>Mean reward per episode</td><td>-0.25</td><td>-0.375</td><td>-0.5</td>" in index
+    nowrap = '<td style="white-space:nowrap">'
+    assert f"<td>Mean reward per episode</td>{nowrap}-0.25</td>{nowrap}-0.375</td>{nowrap}-0.5</td>" in index
     assert "<td>Beats the random baseline</td><td>yes</td>" in index
     assert 'stages.json records "passed" for core-level0' in index
