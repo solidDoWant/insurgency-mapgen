@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.policy import Observation, PolicyFormatError, Vec3, _int, _mapping, _number, _vec
@@ -24,7 +24,19 @@ PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
 FIRE_MODES = ("auto", "semi", "burst")
 # The order to go back to the mode that the gun starts in (`jaxmotor.FIRE_WEAPON`).
 OWN_MODE = "own"
-FLAGS = ("prone", "switch", "slide", "use", "bipod", "sights", "detonate", "plant", "take_back")
+FLAGS = (
+    "prone",
+    "switch",
+    "slide",
+    "use",
+    "bipod",
+    "sights",
+    "detonate",
+    "plant",
+    "take_back",
+    "siderail",
+    "night_vision",
+)
 
 
 @dataclass(frozen=True)
@@ -73,6 +85,7 @@ class Intent:
     jump, and the key has to be up before the next. None: a bot that never jumps by order.
     `detonate` asks to set off the bot's lying charge (`c4`); without one it does nothing. `plant` holds the plant
     button of a carried C4 down, and `take_back` presses use on the bot's own lying charge.
+    `siderail` keeps the flashlight or laser of the gun in the hands on, and `night_vision` the goggles (`LightOrders`).
     """
 
     move_to: int | None = None
@@ -103,6 +116,8 @@ class Intent:
     detonate: bool = False
     plant: bool = False
     take_back: bool = False
+    siderail: bool = False
+    night_vision: bool = False
 
     def __post_init__(self) -> None:
         if (self.throw_kind is None) != (self.throw_area is None):
@@ -221,6 +236,16 @@ class Intent:
         )
 
 
+class LightOrders(NamedTuple):
+    """Who has the light or laser of its gun on, and who its goggles (bools, one for each player), as the policy chose.
+
+    The simulator keeps these outside of its intent arrays (`siderail_order` and `night_vision_order` of a batch), so a
+    policy for the game's puppets gives them beside its intents (`mapgen.sim.jaxscripted.JaxTeamPolicy`)."""
+
+    siderail: Any
+    night_vision: Any
+
+
 @runtime_checkable
 class IntentPolicy(Protocol):
     """A policy that can also give its level-0 intents, one per observation, in place of commands.
@@ -241,5 +266,6 @@ __all__ = [
     "STRAFE_SHOOT",
     "Intent",
     "IntentPolicy",
+    "LightOrders",
     "Primitive",
 ]

@@ -28,7 +28,7 @@ For each bad answer, the plugin writes `mapgen_puppet answer_failed reason=R sta
 
 `mapgen_puppet key uid=U key=K state=S commands=N t=T`
 
-The plugin writes one line when a key of a puppet goes down (`state=down`) and one when it goes up (`state=up`). `K` is `jump`, `lean_left`, `lean_right`, `crouch`, `slide`, `sprint`, `prone`, `reload`, `fire_mode`, `bipod`, `aim` or `use`. `slide` is the crouch key while the puppet slides by order. `N` is the number of user commands that the key was down, 0 on a `down` line. `T` is the round time in game seconds. The lines show what the puppet pressed, not what the game did with it: the game can refuse a press. The walking keys are only in the diagnostic line, and the trigger has its [shot line](#shot-line).
+The plugin writes one line when a key of a puppet goes down (`state=down`) and one when it goes up (`state=up`). `K` is `jump`, `lean_left`, `lean_right`, `crouch`, `slide`, `sprint`, `prone`, `reload`, `fire_mode`, `bipod`, `aim`, `use`, `siderail` or `night_vision`. `slide` is the crouch key while the puppet slides by order. `N` is the number of user commands that the key was down, 0 on a `down` line. `T` is the round time in game seconds. The lines show what the puppet pressed, not what the game did with it: the game can refuse a press. The walking keys are only in the diagnostic line, and the trigger has its [shot line](#shot-line).
 
 ## Diagnostic line
 
@@ -437,6 +437,8 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
   - `take_back`: takes the lying charge back into the kit. The puppet presses use while the charge is in reach.
   - `slide`: a slide, once the puppet has sprinted for as long as the simulator asks.
   - `use` is not a key of the intent. The policy's press of use goes into the `use` of the command, as the press at a door does. At a door the door decides.
+  - `siderail`: the flashlight or the laser of the gun in the hands. It is on for as long as the answers have the key, and off without it. The policy alone decides this: the plugin does not look at the light of the place. The plugin asks the game for the light or laser of the gun and for its state. If the state differs from the order, the plugin presses the key once. The game uses the same key for the launcher under the barrel. For a gun without a light and a laser, the plugin thus does not press it. During a draw or a reload it does not press it either, and the light changes afterwards. If the game refuses a press, the plugin tries again after 0.25 s. After a change of guns, the order counts for the new gun. With the launcher under a gun in the hands, it counts for that gun.
+  - `night_vision`: the same for the night vision goggles. The plugin finds them by the game's class of goggles, whatever name the theater gives the item. A puppet without goggles does nothing.
   - `bipod`: the bipod stays down as long as the order comes. The plugin presses the bipod key once and presses again after a second when the game refused.
   - `primitive_hold`: the seconds that a peek stays out. Without it, 0.4.
   - `view_change`: the yaw and the pitch (up) in degrees that the view turns by over one decision step, and 0. It replaces the turn to the aim target. The `aim_error` then lies on top of the ordered view while the puppet aims, so the bullets have it, and the `view` of the next observation is without it.

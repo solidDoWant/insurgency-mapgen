@@ -16,6 +16,9 @@
 // `sights` holds the aim button while a gun is in the hands. A sprint or a slide by order lets go of it, as in
 // the simulator: in the game no sprint starts while the button is down. With a grenade in the hands that button is a throw.
 //
+// `siderail` keeps the flashlight or the laser of the gun in the hands on, and `night_vision` the goggles: on for as long as
+// the answers ask for it, off without the order. Only the policy decides this; the plugin never looks at the light of a place.
+//
 // A `speed` above the run speed is a sprint, as in the simulator (`mapgen.sim.jaxmotor`): not with an order to fire, a
 // primitive or another stance. `slide` presses crouch once the sprint has lasted long enough. `view_change` (yaw and
 // pitch up, in degrees) turns the view by that much over one decision step, in place of the plugin's own turn to the aim
@@ -42,9 +45,22 @@ char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
 // one command with the key slides the whole way.
 #define ORDER_SLIDE_AFTER 1.2
 #define ORDER_SLIDE_SECONDS 0.531
+// The key of the light or laser of a gun, and that of the goggles (server_srv.so, sha256 as for the lean buttons). When the
+// first goes down, CINSWeapon::ItemPostFrame (0x2fdf3f) switches the light or laser, or takes out the launcher under the
+// barrel of a gun without either. When the second goes down, CINSPlayer::HandleGearInteraction (0x286910) switches the item
+// in the accessory slot. Both switch in the tick of the press.
+#define INS_SIDERAIL (1 << 22)
+#define INS_NIGHT_VISION (1 << 28)
+#define ORDER_LIGHT 0
+#define ORDER_GOGGLES 1
+#define ORDER_SWITCHES 2
+// The seconds between two presses of such a key: the game can refuse one, for example while the gun is drawn.
+#define ORDER_SWITCH_WAIT 0.25
+// The seconds between two searches for the goggles of a player that has none.
+#define ORDER_GOGGLES_WAIT 1.0
 // Not a button of the game: the crouch key of a slide in the key lines.
 #define ORDER_SLIDE_KEY (1 << 30)
-#define ORDER_KEY_COUNT 12
+#define ORDER_KEY_COUNT 14
 
 int g_orderLean[MAXPLAYERS + 1];
 int g_orderKeyHeld[MAXPLAYERS + 1][ORDER_KEY_COUNT];
@@ -65,6 +81,10 @@ int g_orderPlaced[MAXPLAYERS + 1] = {-1, ...};
 int g_orderPlaceWaits[MAXPLAYERS + 1] = {-1, ...};
 bool g_orderTubed[MAXPLAYERS + 1];
 bool g_orderSights[MAXPLAYERS + 1];
+// The light or laser and the goggles: whether each is ordered on, and when its key may go down again.
+bool g_orderSwitch[MAXPLAYERS + 1][ORDER_SWITCHES];
+float g_orderSwitchAt[MAXPLAYERS + 1][ORDER_SWITCHES];
+int g_orderGoggles[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
 bool g_orderJump[MAXPLAYERS + 1];
 bool g_orderJumps[MAXPLAYERS + 1];
 bool g_orderSlide[MAXPLAYERS + 1];
@@ -113,6 +133,12 @@ void OrdersReset(int client)
     g_orderPlaceWaits[client] = -1;
     g_orderTubed[client] = false;
     g_orderSights[client] = false;
+    for (int s = 0; s < ORDER_SWITCHES; s++)
+    {
+        g_orderSwitch[client][s] = false;
+        g_orderSwitchAt[client][s] = 0.0;
+    }
+    g_orderGoggles[client] = INVALID_ENT_REFERENCE;
     g_orderJump[client] = false;
     g_orderJumps[client] = false;
     g_orderSlide[client] = false;
@@ -161,6 +187,8 @@ bool ReadOrders(JSONObject intent, int client)
     g_orderPeek[client] = intent.HasKey("primitive_hold") ? intent.GetFloat("primitive_hold") : PEEK_HOLD;
     g_orderBipod[client] = intent.HasKey("bipod") && intent.GetBool("bipod");
     g_orderSights[client] = intent.HasKey("sights") && intent.GetBool("sights");
+    g_orderSwitch[client][ORDER_LIGHT] = intent.HasKey("siderail") && intent.GetBool("siderail");
+    g_orderSwitch[client][ORDER_GOGGLES] = intent.HasKey("night_vision") && intent.GetBool("night_vision");
     g_orderJumps[client] = intent.HasKey("jump");
     g_orderJump[client] = g_orderJumps[client] && intent.GetBool("jump");
     g_orderSlide[client] = intent.HasKey("slide") && intent.GetBool("slide");
@@ -316,6 +344,121 @@ int OrderBipodKey(int client)
     return INS_BIPOD;
 }
 
+Handle g_orderHasFlashlight = null;
+Handle g_orderHasLaser = null;
+Handle g_orderFlashlightOn = null;
+Handle g_orderLaserOn = null;
+Handle g_orderParentWeapon = null;
+
+Handle OrderWeaponCall(GameData conf, const char[] name, SDKType type = SDKType_Bool, SDKPassMethod pass = SDKPass_Plain)
+{
+    StartPrepSDKCall(SDKCall_Entity);
+    if (!PrepSDKCall_SetFromConf(conf, SDKConf_Signature, name))
+    {
+        LogError("Could not prepare %s: a puppet leaves the light of its gun as it is", name);
+        return null;
+    }
+    PrepSDKCall_SetReturnInfo(type, pass);
+    return EndPrepSDKCall();
+}
+
+// Prepares the game's own questions about the light of a gun. The game knows it by the ability of the gun's upgrades, so
+// no upgrade is named here.
+void OrdersPrepare(GameData conf)
+{
+    g_orderHasFlashlight = OrderWeaponCall(conf, "CINSWeapon::HasFlashlight");
+    g_orderHasLaser = OrderWeaponCall(conf, "CINSWeapon::HasLasersights");
+    g_orderFlashlightOn = OrderWeaponCall(conf, "CINSWeapon::IsFlashlightOn");
+    g_orderLaserOn = OrderWeaponCall(conf, "CINSWeapon::IsLasersightsOn");
+    g_orderParentWeapon = OrderWeaponCall(conf, "CINSWeapon::GetParentWeapon", SDKType_CBaseEntity, SDKPass_Pointer);
+}
+
+// The key of the light or laser in this command: one press when it is not as ordered.
+int OrderLightKey(int client)
+{
+    if (g_orderHasFlashlight == null || g_orderHasLaser == null || g_orderFlashlightOn == null || g_orderLaserOn == null
+        || g_orderParentWeapon == null)
+    {
+        return 0;
+    }
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    float now = GetGameTime();
+    if (held <= 0 || !IsValidEntity(held) || !HasEntProp(held, Prop_Send, "m_bFlashlightOn") || now < g_orderSwitchAt[client][ORDER_LIGHT])
+    {
+        return 0;
+    }
+    // While the hands are busy (a draw or a reload), the game takes this key for the launcher under the barrel, also with a
+    // gun that has a light: that would stop the reload. So the press waits until they are free.
+    if (GetEntPropFloat(client, Prop_Send, "m_flNextAttack") > now)
+    {
+        return 0;
+    }
+    // With the launcher under a gun in the hands, the key switches the light of the gun. The game's answer for the laser is
+    // that of the entity asked, so the gun is asked and not the launcher.
+    int parent = SDKCall(g_orderParentWeapon, held);
+    int gun = parent > 0 ? parent : held;
+    bool light = SDKCall(g_orderHasFlashlight, gun);
+    // Without a light and a laser the same key takes out the launcher under the barrel.
+    if (!light && !SDKCall(g_orderHasLaser, gun))
+    {
+        return 0;
+    }
+    bool on = SDKCall(light ? g_orderFlashlightOn : g_orderLaserOn, gun);
+    if (on == g_orderSwitch[client][ORDER_LIGHT])
+    {
+        return 0;
+    }
+    g_orderSwitchAt[client][ORDER_LIGHT] = now + ORDER_SWITCH_WAIT;
+    return INS_SIDERAIL;
+}
+
+// The night vision goggles that `client` wears, or -1. The theater names the item and gives it the game's class of goggles.
+int OrderGogglesFind(int client)
+{
+    int goggles = EntRefToEntIndex(g_orderGoggles[client]);
+    if (goggles != INVALID_ENT_REFERENCE && GetEntPropEnt(goggles, Prop_Send, "m_hOwnerEntity") == client)
+    {
+        return goggles;
+    }
+    char name[32];
+    int last = GetMaxEntities();
+    for (int entity = MaxClients + 1; entity < last; entity++)
+    {
+        if (IsValidEntity(entity) && GetEntityNetClass(entity, name, sizeof(name)) && StrEqual(name, "CINSGearNVG")
+            && GetEntPropEnt(entity, Prop_Send, "m_hOwnerEntity") == client)
+        {
+            g_orderGoggles[client] = EntIndexToEntRef(entity);
+            return entity;
+        }
+    }
+    g_orderGoggles[client] = INVALID_ENT_REFERENCE;
+    return -1;
+}
+
+// The key of the goggles in this command: one press when they are not as ordered.
+int OrderGogglesKey(int client)
+{
+    float now = GetGameTime();
+    bool ordered = g_orderSwitch[client][ORDER_GOGGLES];
+    // Goggles that no order has switched on are off, so nobody searches for them.
+    if (now < g_orderSwitchAt[client][ORDER_GOGGLES] || (!ordered && g_orderGoggles[client] == INVALID_ENT_REFERENCE))
+    {
+        return 0;
+    }
+    int goggles = OrderGogglesFind(client);
+    if (goggles == -1)
+    {
+        g_orderSwitchAt[client][ORDER_GOGGLES] = now + ORDER_GOGGLES_WAIT;
+        return 0;
+    }
+    if ((GetEntProp(goggles, Prop_Send, "m_bEnabled") != 0) == ordered)
+    {
+        return 0;
+    }
+    g_orderSwitchAt[client][ORDER_GOGGLES] = now + ORDER_SWITCH_WAIT;
+    return INS_NIGHT_VISION;
+}
+
 // The jump key of this command. In the game the key gets a prone player up; in the simulator it does nothing there.
 int OrderJumpKey(int client, bool prone)
 {
@@ -340,8 +483,9 @@ int OrderAimKey(int client, int buttons)
 
 // The keys whose presses are logged, with their names. INS_DUCK stands as `slide` while a slide by order runs.
 int ORDER_KEYS[] = {INS_JUMP, INS_LEAN_LEFT, INS_LEAN_RIGHT, INS_DUCK, ORDER_SLIDE_KEY, INS_SPRINT, INS_PRONE, INS_RELOAD, INS_FIREMODE,
-    INS_BIPOD, INS_AIM, INS_USE};
-char ORDER_KEY_NAMES[][] = {"jump", "lean_left", "lean_right", "crouch", "slide", "sprint", "prone", "reload", "fire_mode", "bipod", "aim", "use"};
+    INS_BIPOD, INS_AIM, INS_USE, INS_SIDERAIL, INS_NIGHT_VISION};
+char ORDER_KEY_NAMES[][] = {"jump", "lean_left", "lean_right", "crouch", "slide", "sprint", "prone", "reload", "fire_mode", "bipod", "aim", "use",
+    "siderail", "night_vision"};
 
 // Logs each key that goes down or up in this command. An `up` line has the user commands that the key was down.
 void OrderLogKeys(int client, int buttons)

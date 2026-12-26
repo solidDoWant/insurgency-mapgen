@@ -592,6 +592,7 @@ public void OnPluginStart()
         }
         DamagePrepare(conf);
         CombatPrepare(conf);
+        OrdersPrepare(conf);
         delete conf;
     }
     if (g_md5PseudoRandom == null)
