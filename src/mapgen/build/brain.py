@@ -29,6 +29,8 @@ function is never compiled again.
 
 Every request and answer is kept, so a round can be replayed offline
 (`replay_recording`) and must give the same answers byte for byte.
+
+Probe of the CI's memory, not to be merged.
 """
 
 import hashlib
