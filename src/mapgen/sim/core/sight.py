@@ -22,6 +22,11 @@ from scipy.ndimage import distance_transform_edt
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.constants import TICK
+from mapgen.sim.core.doors import (
+    active_breakable_blocks,
+    active_door_blocks,
+    segment_intersects_aabb,
+)
 from mapgen.sim.core.rays_pallas import (
     DEFAULT_LONG_SDF_STEPS,
     DEFAULT_SDF_EPS,
@@ -39,6 +44,7 @@ from mapgen.sim.core.rays_pallas import (
     ray_open,
 )
 from mapgen.sim.core.state import (
+    BREAKABLE_CRATE,
     AgentState,
     GearToggleState,
     PerceptionState,
@@ -482,6 +488,37 @@ def _fire_blocks_pairs(
     return jnp.any(crosses & in_z & (~inside_a) & (~inside_b) & active[:, None, None, :], axis=-1)
 
 
+def _aabb_blocks_pairs(
+    eyes: jax.Array,
+    bounds: jax.Array,
+    blocking: jax.Array,
+) -> jax.Array:
+    """Vectorized ``(B, A, A)`` segment-AABB test against active opaque boxes."""
+    p0 = eyes[:, :, None, None, :]
+    p1 = eyes[:, None, :, None, :]
+    hits = segment_intersects_aabb(p0, p1, bounds[:, None, None, :, :])
+    return jnp.any(hits & blocking[:, None, None, :], axis=-1)
+
+
+def _dynamic_solid_blocks_pairs(
+    eyes: jax.Array,
+    world: WorldDynamicState,
+    tables: SimStaticTables,
+) -> jax.Array:
+    """Return ``(B, A, A)`` mask blocked by closed doors or intact opaque crates."""
+    batch, num_agents = eyes.shape[0], eyes.shape[1]
+    blocked = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.bool_)
+    if tables.door_bounds is not None:
+        door_bounds, door_blocking = active_door_blocks(world, tables, batch)
+        blocked = blocked | _aabb_blocks_pairs(eyes, door_bounds, door_blocking)
+    if tables.breakable_bounds is not None:
+        brk_bounds, brk_kind, brk_intact = active_breakable_blocks(world, tables, batch)
+        # Glass windows allow sight even while intact; only opaque crates block sight.
+        opaque_intact = brk_intact & (brk_kind == jnp.int8(BREAKABLE_CRATE))
+        blocked = blocked | _aabb_blocks_pairs(eyes, brk_bounds, opaque_intact)
+    return blocked
+
+
 def _refresh_ray_rings(
     ray_ring: jax.Array,
     agents: AgentState,
@@ -625,9 +662,10 @@ def step_perception(  # noqa: PLR0917
         in_range = dist_sq <= jnp.float32(sight_range * sight_range)
     in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg)
 
-    # Smoke and fire line-of-sight blocking.
+    # Smoke and fire line-of-sight blocking, plus solid dynamic doors and opaque crates.
     smoke_blocked = _smoke_blocks_pairs(eyes, world, smoke_radius, smoke_life)
     fire_blocked = _fire_blocks_pairs(eyes, world, fire_radius)
+    solid_blocked = _dynamic_solid_blocks_pairs(eyes, world, tables)
 
     # Flash blind, deaf, and suppression timer decay.
     key_look, key_blind = jax.random.split(key)
@@ -656,7 +694,7 @@ def step_perception(  # noqa: PLR0917
     next_held_ok = jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_))
     next_held_ttl = jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl).astype(jnp.int16)
 
-    new_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & flash_ok & next_held_ok
+    new_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
 
     # Update sight memory for newly visible pairs.
     target_pos = agents.pos[:, None, :, :].astype(jnp.float32)

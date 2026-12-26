@@ -47,6 +47,20 @@ PICKUP_NONE: Final = 0
 PICKUP_FIREARM: Final = 1
 PICKUP_GRENADE: Final = 2
 
+# Breakable kind codes shared by SimStaticTables.breakable_kind.
+BREAKABLE_WINDOW: Final = 0
+BREAKABLE_CRATE: Final = 1
+
+# Default reach distance (world units) for opening a closed door.
+DOOR_INTERACT_RANGE: Final = 96.0
+# Default bullet damage multiplier when a shot crosses a closed door.
+CLOSED_DOOR_DAMAGE_SCALE: Final = 0.5
+# Default bullet damage multiplier when a shot crosses an intact opaque crate.
+INTACT_CRATE_DAMAGE_SCALE: Final = 0.5
+# Default starting hit points for intact breakable windows and crates.
+DEFAULT_BREAKABLE_WINDOW_HP: Final = 20.0
+DEFAULT_BREAKABLE_CRATE_HP: Final = 100.0
+
 # Default reach distance (world units) for picking up a ground item.
 PICKUP_RANGE: Final = 64.0
 # Default width of per-agent ordnance stock vector matching ordnance kind codes.
@@ -458,6 +472,13 @@ class SimStaticTables(NamedTuple):
     objective_zones: jax.Array | None = None
     spawn_zones: jax.Array | None = None
     resupply_zones: jax.Array | None = None
+    # Optional dynamic door and breakable geometry tables.
+    # Each bounds row stores axis-aligned ``[x_min, y_min, z_min, x_max, y_max, z_max]``.
+    door_bounds: jax.Array | None = None  # float32[D, 6] or [B, D, 6]
+    door_valid: jax.Array | None = None  # bool[D] or [B, D]
+    breakable_bounds: jax.Array | None = None  # float32[K, 6] or [B, K, 6]
+    breakable_kind: jax.Array | None = None  # int8[K] or [B, K]  0=window, 1=crate
+    breakable_valid: jax.Array | None = None  # bool[K] or [B, K]
 
 
 @dataclass(frozen=True, slots=True)

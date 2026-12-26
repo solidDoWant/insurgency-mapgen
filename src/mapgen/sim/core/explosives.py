@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
 from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
     TEAM_NONE,
@@ -94,6 +95,7 @@ class ExplosivesStepOut(NamedTuple):
     world: WorldDynamicState
     blast_damage: jax.Array  # float32[B, A]  combined blast and fire DoT taken this tick
     cache_damage: jax.Array  # float32[B]  damage dealt to the active cache this tick
+    breakable_damage: jax.Array | None = None  # optional float32[B, K_br] blast damage to breakables
 
 
 def default_explosives_tables() -> ExplosivesTables:
@@ -503,6 +505,40 @@ def _resolve_detonations(
     return ord_blast_dmg, blind_add, deaf_add, supp_add, cache_dmg
 
 
+def _resolve_breakable_blast_damage(
+    world: WorldDynamicState,
+    detonating: jax.Array,
+    *,
+    et: ExplosivesTables,
+    tables: SimStaticTables,
+) -> jax.Array | None:
+    """Compute blast damage dealt by detonating lethal ordnance to intact breakables."""
+    if tables.breakable_bounds is None:
+        return None
+    batch_size = int(world.ordnance_active.shape[0])
+    brk_bounds, _, brk_intact = active_breakable_blocks(world, tables, batch_size)
+    kind_idx = jnp.clip(world.ordnance_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+    radius = et.blast_radius[kind_idx]
+    damage = et.blast_damage[kind_idx]
+    is_lethal_kind = (
+        (world.ordnance_kind == ORD_FRAG)
+        | (world.ordnance_kind == ORD_INCENDIARY)
+        | (world.ordnance_kind == ORD_C4)
+        | (world.ordnance_kind == ORD_ROCKET)
+    )
+    dist_sq = point_to_aabb_dist_sq(world.ordnance_pos[:, :, None, :], brk_bounds[:, None, :, :])
+    dist = jnp.sqrt(jnp.maximum(dist_sq, jnp.float32(0.0)))
+    rad_bc = radius[:, :, None]
+    in_radius = dist <= rad_bc
+    falloff = jnp.clip(
+        jnp.float32(1.0) - dist / jnp.maximum(rad_bc, jnp.float32(1e-6)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    hit = detonating[:, :, None] & is_lethal_kind[:, :, None] & brk_intact[:, None, :] & in_radius
+    return jnp.sum(jnp.where(hit, damage[:, :, None] * falloff, jnp.float32(0.0)), axis=1).astype(jnp.float32)
+
+
 def _compute_fire_dot(
     agents: AgentState,
     world: WorldDynamicState,
@@ -586,7 +622,7 @@ def step_explosives(  # noqa: PLR0917
 
     detonating = fuse_det | rocket_det | c4_det
 
-    # 4. Dense masked (B, K_ord, A) blast, flash, suppression, and cache damage.
+    # 4. Dense masked (B, K_ord, A) blast, flash, suppression, cache, and breakable damage.
     att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
     ord_blast_dmg, blind_add, deaf_add, supp_add, cache_dmg = _resolve_detonations(
         agents,
@@ -597,6 +633,12 @@ def step_explosives(  # noqa: PLR0917
         tables=tables,
         stage_idx=stage_idx,
         attacking_team=att_team,
+    )
+    brk_blast_dmg = _resolve_breakable_blast_damage(
+        world_moved,
+        detonating,
+        et=et,
+        tables=tables,
     )
 
     # 5. Decay existing smoke/fire clouds and spawn new ones from detonations.
@@ -659,6 +701,7 @@ def step_explosives(  # noqa: PLR0917
         world=new_world,
         blast_damage=total_blast_dmg,
         cache_damage=cache_dmg,
+        breakable_damage=brk_blast_dmg,
     )
 
 

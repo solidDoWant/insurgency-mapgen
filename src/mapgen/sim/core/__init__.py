@@ -65,7 +65,14 @@ from mapgen.sim.core.scripted_policy import (
 )
 from mapgen.sim.core.sight import RAY_KINDS, RayKind, ray_open, step_perception
 from mapgen.sim.core.state import (
+    BREAKABLE_CRATE,
+    BREAKABLE_WINDOW,
+    CLOSED_DOOR_DAMAGE_SCALE,
+    DEFAULT_BREAKABLE_CRATE_HP,
+    DEFAULT_BREAKABLE_WINDOW_HP,
     DEFAULT_PICKUPS,
+    DOOR_INTERACT_RANGE,
+    INTACT_CRATE_DAMAGE_SCALE,
     MIN_PICKUP_CAP,
     PICKUP_FIREARM,
     PICKUP_GRENADE,
@@ -98,6 +105,7 @@ from mapgen.sim.core.step import (
     obs_dim,
     sim_reset,
     sim_step,
+    step_doors_and_breakables,
     step_pickups,
 )
 from mapgen.sim.core.train_runner import (
@@ -112,14 +120,21 @@ from mapgen.sim.core.train_runner import (
 )
 
 __all__ = [
+    "BREAKABLE_CRATE",
+    "BREAKABLE_WINDOW",
     "CHECKPOINT_SCHEMA_VERSION",
+    "CLOSED_DOOR_DAMAGE_SCALE",
+    "DEFAULT_BREAKABLE_CRATE_HP",
+    "DEFAULT_BREAKABLE_WINDOW_HP",
     "DEFAULT_GRENADE_CARRY_LIMITS",
     "DEFAULT_PARAM_SPECS",
     "DEFAULT_PICKUPS",
     "DEFAULT_PICKUP_GRENADE_PROB",
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
+    "DOOR_INTERACT_RANGE",
     "FLAT_ACTION_DIM",
+    "INTACT_CRATE_DAMAGE_SCALE",
     "META_NAME",
     "MIN_PICKUP_CAP",
     "PICKUP_ACTION_DIM",
@@ -206,6 +221,7 @@ __all__ = [
     "sim_step",
     "state_nbytes",
     "step_ballistics",
+    "step_doors_and_breakables",
     "step_explosives",
     "step_movement",
     "step_objectives",
