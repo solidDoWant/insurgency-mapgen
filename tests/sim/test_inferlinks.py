@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh, mesh_from_brushes
 from mapgen.sim import hullroutes
 from mapgen.sim.borderledges import rising_links, without_border_ledges
 from mapgen.sim.inferlinks import with_exported_links, with_inferred_walk_links, with_ways_out
@@ -178,6 +180,84 @@ def test_a_link_no_hull_walks_is_no_way_out() -> None:
     sim = _map(_area(1, 0), _area(2, 150), _area(3, 250), _area(4, -150), edges=(*MAIN, _edge(1, 4), _edge(4, 2)))
     assert _links(_with_ways_out(sim, _mesh())) == set()
     assert (1, 2) in _links(_with_ways_out(sim, _mesh(wall)))
+
+
+Profile = tuple[tuple[float, float], ...]
+
+
+def _ridge(*tops: Profile) -> CollisionMesh:
+    """A solid ground, the same for every y, under each line of `tops`: its points (x, z) from left to right."""
+    brushes = []
+    for (x0, z0), (x1, z1) in (pair for top in tops for pair in itertools.pairwise(top)):
+        up = np.array([z0 - z1, 0.0, x1 - x0]) / np.hypot(x1 - x0, z1 - z0)
+        normals = np.array([up, [0, 0, -1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]], np.float64)
+        dists = np.array([up @ [x0, 0.0, z0], 40.0, x1, -x0, 300.0, 300.0])
+        brushes.append(BrushPlanes(normals, dists, np.ones(6, np.bool_)))
+    return mesh_from_brushes(brushes)
+
+
+# From area 1, 100 up, a face of 63 degrees leads down to the main part.
+STEEP: Profile = ((-100.0, 100.0), (60.0, 100.0), (110.0, 0.0), (500.0, 0.0))
+
+
+def _slid(mesh: CollisionMesh, *edges: SimEdge, z: float = 100.0) -> SimMap:
+    """The map of area 1 at height `z` and the main part on `mesh`, with its ways out. No hull walks from 1 to 2."""
+    sim = _map(_area(1, 0, z), _area(2, 170), _area(3, 270), edges=(*MAIN, *edges))
+    assert (1, 2) in hullroutes.blocked_links(sim, mesh)
+    return _with_ways_out(sim, mesh)
+
+
+def _out_of(sim: SimMap) -> list[tuple[int, int, bool]]:
+    return [(e.source, e.target, e.inferred) for e in sim.edges if e.way_out]
+
+
+def test_a_link_of_the_nav_down_a_steep_face_is_a_way_out() -> None:
+    assert _out_of(_slid(_ridge(STEEP), _edge(1, 2))) == [(1, 2, False)]
+
+
+def test_the_export_leaves_the_way_up_a_steep_face_shut(tmp_path: Path) -> None:
+    mesh = _ridge(STEEP)
+    sim = _map(_area(1, 0, 100.0), _area(2, 170), _area(3, 270), edges=(*MAIN, _edge(1, 2), _edge(2, 1)))
+    after = with_exported_links(sim, mesh, tmp_path)
+    assert _out_of(after) == [(1, 2, False)]
+    assert json.loads(hullroutes.hull_links_path(tmp_path, "code_map").read_text())["blocked"] == [[2, 1]]
+
+
+def test_a_steep_face_is_no_way_out_of_an_area_that_has_one() -> None:
+    # Area 4 lies beside area 1, and a ladder leads down from it.
+    ladder = SimEdge(4, 3, 100.0, 2.0, "ladder")
+    sim = _map(
+        *(_area(1, 0, 100.0), _area(2, 170), _area(3, 270), _area(4, -100, 100.0)),
+        edges=(*MAIN, _edge(1, 2), _edge(1, 4), ladder),
+    )
+    mesh = _ridge(((-200.0, 100.0), *STEEP[1:]))
+    assert (1, 2) in hullroutes.blocked_links(sim, mesh)
+    assert _out_of(_with_ways_out(sim, mesh)) == []
+
+
+def test_a_link_that_the_build_added_stays_shut_on_a_steep_face() -> None:
+    assert _out_of(_slid(_ridge(STEEP), replace(_edge(1, 2), inferred=True))) == []
+
+
+def test_a_wall_at_the_foot_of_a_steep_face_leaves_it_shut() -> None:
+    wall: Profile = ((112.0, 200.0), (118.0, 200.0))
+    assert _out_of(_slid(_ridge(STEEP, wall), _edge(1, 2))) == []
+
+
+def test_nobody_climbs_out_of_a_trench_with_steep_sides() -> None:
+    trench: Profile = ((-100.0, 100.0), (20.0, 100.0), (70.0, -20.0), (110.0, 60.0), (500.0, 60.0))
+    sim = _map(_area(1, 0, 100.0), _area(2, 170, 60.0), _area(3, 270, 60.0), edges=(*MAIN, _edge(1, 2)))
+    mesh = _ridge(trench)
+    assert (1, 2) in hullroutes.blocked_links(sim, mesh)
+    assert _out_of(_with_ways_out(sim, mesh)) == []
+
+
+@pytest.mark.parametrize(("height", "out"), [(180.0, [(1, 2, False)]), (240.0, [])])
+def test_a_slide_ends_in_no_fall_that_hurts(height: float, out: list[tuple[int, int, bool]]) -> None:
+    # A steep face of 60 units, and behind it a drop of `height`.
+    top = height + 60.0
+    edge: Profile = ((-100.0, top), (60.0, top), (90.0, height))
+    assert _out_of(_slid(_ridge(edge, ((90.0, 0.0), (500.0, 0.0))), _edge(1, 2), z=top)) == out
 
 
 def test_the_tests_of_the_other_links_leave_a_way_out_open() -> None:
