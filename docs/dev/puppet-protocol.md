@@ -527,7 +527,7 @@ The option `puppet_model` names a folder in `core-models` on the artifacts volum
 - `meta.json` and `weights.npz`: the checkpoint that the training run wrote.
 - `maps`: from the map folder of the training, all files `<map>.sim*` and `<map>.borderledges.json` of each map to play.
   On a map of its training, the model is refused without them. The map that a build makes for itself does not know which
-  links a player can't walk. So the way points would differ from those of the training.
+  links no player can walk. So the way points differ from those of the training.
 - `lower`: only for a level-1 model that was trained above a level-0 model. It is the checkpoint folder of that
   level-0 model. The file of the level-1 model names it as `lower_checkpoint`, with a path on the trainer's machine.
 
