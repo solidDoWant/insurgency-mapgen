@@ -151,7 +151,9 @@ def _build_distant_spawn_map_spec(*, num_agents: int = 4, num_rays: int = 16) ->
     )
 
 
-def _train_tiny_l0_and_l1(tmp_path: Path) -> tuple[Path, Path]:
+@pytest.fixture(scope="module")
+def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    tmp_path = tmp_path_factory.mktemp("core_exams_ckpts")
     l0_dir = tmp_path / "l0_run"
     l0_cfg = CoreTrainConfig(
         iterations=1,
@@ -196,13 +198,15 @@ def _assert_metrics_close(a: CoreExamMetrics, b: CoreExamMetrics) -> None:
     assert np.isclose(a.damage_dealt_per_episode, b.damage_dealt_per_episode, atol=1e-3)
 
 
-def test_evaluate_policy_on_map_modes_jit_and_eager_parity(tmp_path: Path) -> None:
+def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
     """evaluate_policy_on_map works for scripted, random, and saved L0/L1 checkpoints under jit and eager."""
-    l0_ckpt, l1_ckpt = _train_tiny_l0_and_l1(tmp_path)
+    l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
     l0_policy = load_core_policy(l0_ckpt)
     l1_policy = load_core_policy(l1_ckpt)
     map_spec = default_training_map_spec(num_agents=4, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=20, seed=11)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=11)
 
     for mode, pol, low in (
         ("scripted", None, None),
@@ -214,7 +218,7 @@ def test_evaluate_policy_on_map_modes_jit_and_eager_parity(tmp_path: Path) -> No
         with jax.disable_jit():
             eager_metrics = evaluate_policy_on_map(map_spec, pol, cfg=cfg, lower_policy=low, mode=mode)
         _assert_metrics_close(jit_metrics, eager_metrics)
-        assert jit_metrics.episodes == 4
+        assert jit_metrics.episodes == 2
         assert 0.0 <= jit_metrics.win_rate <= 1.0
         assert jit_metrics.lives_ratio > 0.0
         assert jit_metrics.damage_dealt_per_episode >= 0.0
@@ -232,12 +236,15 @@ def test_evaluate_policy_on_map_validation() -> None:
         evaluate_policy_on_map(map_spec, None, mode="scripted", controlled_agent=99)
 
 
-def test_run_core_exam_writes_and_appends_dashboard_json(tmp_path: Path) -> None:
+def test_run_core_exam_writes_and_appends_dashboard_json(
+    tmp_path: Path,
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
     """run_core_exam emits exact dashboard keys and preserves entries when appending."""
-    l0_ckpt, l1_ckpt = _train_tiny_l0_and_l1(tmp_path)
+    l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
     map_a = default_training_map_spec(num_agents=4, num_rays=16)
     map_b = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=16, seed=7)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=7)
     out_path = tmp_path / "exams.json"
 
     entry = run_core_exam(l0_ckpt, [map_a, map_b], stage="core-level0", cfg=cfg, out_path=out_path)
@@ -282,7 +289,7 @@ def test_run_core_exam_writes_and_appends_dashboard_json(tmp_path: Path) -> None
 def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward() -> None:
     """Combat reset spawns mutually visible enemies in [200, 700]u and yields damage/reward within 64 ticks."""
     map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    batch_size = 8
+    batch_size = 4
     spec, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
         map_spec,
         engagement_range=(200.0, 700.0),

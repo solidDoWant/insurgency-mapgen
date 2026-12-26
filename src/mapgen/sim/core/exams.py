@@ -45,7 +45,7 @@ from mapgen.sim.core.adapters import (
     extract_commander_obs,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
-from mapgen.sim.core.hierarchy import _pad_or_slice_obs, modulate_l0_action_with_l1
+from mapgen.sim.core.hierarchy import _align_lower_obs, modulate_l0_action_with_l1
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
@@ -208,7 +208,7 @@ def _eval_policy_step(
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
-    flat_obs = _pad_or_slice_obs(obs_b, p_meta.obs_dim)
+    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim)
     normed = normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip) if p_meta.use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ p.enc_w1 + p.enc_b1) @ p.enc_w2 + p.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))
@@ -220,7 +220,7 @@ def _eval_policy_step(
         act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
     else:
         act = tanh_gaussian_mode(pi_raw)
-    padded_act = _pad_or_slice_obs(act, FLAT_ACTION_DIM)
+    padded_act = _align_lower_obs(act, FLAT_ACTION_DIM)
     return (
         jax.lax.stop_gradient(padded_act.astype(jnp.float32)),
         jax.lax.stop_gradient(next_hidden.astype(jnp.float32)),
