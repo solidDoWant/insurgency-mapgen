@@ -191,8 +191,8 @@ class GunTables(NamedTuple):
     # G x 2: each gun's melee reach and damage (0 for a firearm); None without a melee gun, so a batch of
     # firearms compiles the bullet path only.
     melee: Any = None
-    # G x 3: what `takes_spares` compares of two guns: the ammunition type (0: none), whether it loads round by round,
-    # and the magazine. A table of every pair would not fit the catalogue of chosen kits.
+    # G x 2: what `takes_spares` compares of two guns: the ammunition type (0: none), and whether it loads round by
+    # round. A table of every pair would not fit the catalogue of chosen kits.
     fits: Any = None
     # G x P x E x 2: for each of the P `mapgen.sim.guns.NOISE_PHASES` the sounds that others hear (share of the phase's
     # length, share of a step's gain; 0 gain for none), G: the dry click and G: the melee hit. None where no gun of the
@@ -282,7 +282,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         has_semi=jnp.asarray([g.has_semi for g in guns]),
         next_draw_rate=floats("next_draw_rate"),
         previous_holster_rate=floats("previous_holster_rate"),
-        fits=jnp.asarray([(_ammo_id(g.ammo), g.round_by_round, g.magazine or 0) for g in guns], jnp.int32),
+        fits=jnp.asarray([(_ammo_id(g.ammo), g.round_by_round) for g in guns], jnp.int32),
         silenced=jnp.asarray([g.silenced for g in guns]),
         shot_db=jnp.asarray([fireperception.shot_level(g.silenced, g.shot_db) for g in guns], jnp.float32),
         tracer=jnp.asarray([g.tracer for g in guns], jnp.int32),
@@ -306,9 +306,7 @@ def _ammo_id(name: str) -> int:
 def takes_spares(fits: Any, gun: Any, other: Any) -> Any:
     """`mapgen.sim.guns.takes_magazines_of` for the catalogue rows `gun` and `other`; `fits` is `GunTables.fits`."""
     one, two = fits[gun], fits[other]
-    ammo, by_round, magazine = one[..., 0], one[..., 1], one[..., 2]
-    same = (ammo != 0) & (ammo == two[..., 0]) & (by_round == two[..., 1])
-    return same & ((by_round == 1) | (two[..., 2] <= magazine))
+    return (one[..., 0] != 0) & (one == two).all(axis=-1)
 
 
 def put_guns(catalogue: GunTables, guns: Sequence[Gun], rows: Sequence[int]) -> GunTables:

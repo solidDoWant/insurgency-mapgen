@@ -1045,10 +1045,8 @@ def with_reloads(
 
 def takes_magazines_of(gun: Gun, other: Gun) -> bool:
     """Whether the spares carried for `other` load into `gun`: both take the same ammunition type in the same form
-    (magazines or loose rounds), and a magazine of `other` holds no more than one of `gun`."""
-    if not gun.ammo or gun.ammo != other.ammo or gun.round_by_round != other.round_by_round:
-        return False
-    return gun.round_by_round or (other.magazine or 0) <= (gun.magazine or 0)
+    (magazines or loose rounds). The size of a magazine does not count: an mp5 of 30 rounds loads a sterling's 34."""
+    return bool(gun.ammo) and gun.ammo == other.ammo and gun.round_by_round == other.round_by_round
 
 
 def measured_magazine(weapon: str, own: int | None) -> int | None:

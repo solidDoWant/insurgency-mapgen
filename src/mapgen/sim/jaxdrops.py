@@ -45,7 +45,7 @@ The rules:
   gear gives the slot no place: in the game a player with the `secondary2_sling` picked a rifle up.
 * The agent has the rounds loaded in the item. The magazines of a dropped gun stay with the player: the game keeps them
   by their ammunition (`CINSPlayer::GetMagazines`), and a drop takes none away. The new gun has them when they fit it
-  (`CarryRules.fits`: the same ammunition, in magazines no bigger than its own). Else they wait in the pack
+  (`CarryRules.fits`: the same ammunition in the same form, in magazines of any size). Else they wait in the pack
   (``pack_kit`` and ``pack_mags`` of the gun state, when it has them) until the player picks up a gun that takes them.
   The pack holds the magazines of one gun, the last one dropped with a round left for it. The gun is in
   the inventory after `PICKUP_SECONDS` and is then drawn: it cannot fire until its own draw time has passed too. Its
@@ -128,7 +128,7 @@ class CarryRules(NamedTuple):
     """What the theater says of the carried weapons. C catalogue rows, A agents."""
 
     slot: Any  # C: the slot of each gun (`GUN_SLOTS`), -1 for an empty hand
-    fits: Any  # C x 3: what tells whether the spares of one gun load into another (`GunTables.fits`)
+    fits: Any  # C x 2: what tells whether the spares of one gun load into another (`GunTables.fits`)
     chamber: Any  # C: the clip of the gun counts a round in its chamber (`GunTables.chamber`)
     capacity: Any  # A x 2: the guns that each slot of an agent holds, by its gear; it can be 0 or less
     explosives: Any  # A: the kinds of explosives that an agent can hold
@@ -142,7 +142,7 @@ def plain_rules(guns: int, agents: int, fits: Any = None, chamber: Any = None) -
     without `chamber` no gun holds a round in its chamber."""
     return CarryRules(
         slot=jnp.full(guns, PRIMARY, jnp.int32),
-        fits=jnp.stack([jnp.arange(1, guns + 1), *jnp.zeros((2, guns), jnp.int32)], axis=-1) if fits is None else fits,
+        fits=jnp.stack([jnp.arange(1, guns + 1), jnp.zeros(guns, jnp.int32)], axis=-1) if fits is None else fits,
         chamber=jnp.zeros(guns, bool) if chamber is None else chamber,
         capacity=jnp.ones((agents, len(GUN_SLOTS)), jnp.int32),
         explosives=jnp.full(agents, NO_LIMIT, jnp.int32),
