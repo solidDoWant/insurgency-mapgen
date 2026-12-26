@@ -17,7 +17,6 @@ from mapgen.build.core_policy import (
     CORE_OUTPUTS,
     CoreModel,
     CoreModelError,
-    build_core_inputs,
     core_inputs,
     core_intents,
     input_vectors,
@@ -30,12 +29,12 @@ from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.movement import _apply_view_fractions
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
-from mapgen.sim.core.step import obs_dim, sim_reset
-from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreTrainConfig
+from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
+from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreTrainConfig, _build_checkpoint_extra_meta
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.policy import Contact, GunCount, ObjectiveState, Observation
-from mapgen.sim.rl_trainer_core import TrainerConfig, init_train_state
+from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig, init_train_state
 from tests.sim.test_core_map_bridge import _corridor_simmap
 
 RAYS = 16
@@ -43,27 +42,29 @@ MAGAZINE = 30
 WIDTH = obs_dim(BucketCaps(rays=RAYS))
 
 
-def save_model(path: Path, extra: dict[str, Any] | None = None) -> Path:
+ENV = EnvSpec(
+    obs_spec=ArraySpec(shape=(WIDTH,), dtype=jnp.float32),
+    action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+    batch_size=1,
+    num_agents=1,
+    max_episode_steps=2,
+)
+
+
+def save_model(path: Path, extra: dict[str, Any] | None = None, dist: ActionDistMode = "tanh_gaussian") -> Path:
     """A tiny untrained model in core's own format."""
-    spec = EnvSpec(
-        obs_spec=ArraySpec(shape=(WIDTH,), dtype=jnp.float32),
-        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
-        batch_size=1,
-        num_agents=1,
-        max_episode_steps=2,
-    )
 
     def reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
         return jnp.zeros(1), jnp.zeros((1, WIDTH), jnp.float32)
 
-    state = init_train_state(jax.random.key(0), spec, reset, None, TrainerConfig(hidden_dim=8))
+    state = init_train_state(jax.random.key(0), ENV, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
     return save_core_checkpoint(
         path,
         state,
         level="level1",
         obs_dim=WIDTH,
         action_dim=FLAT_ACTION_DIM,
-        config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8),
+        config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8, action_dist=dist),
         step=1,
         prng_key=jax.random.key(1),
         extra_meta=extra,
@@ -173,7 +174,7 @@ def test_the_table_names_each_input_of_core() -> None:
 
 def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
     ticks = spec.rules.round_time_ticks
-    inputs = jax.jit(lambda state: build_core_inputs(state, spec.config, max_ticks=ticks, tables=spec.tables))
+    inputs = jax.jit(lambda state: build_obs(state, spec.config, max_ticks=ticks, tables=spec.tables))
     core = np.asarray(inputs(situation))[:, 0]
     game = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, spec, model))
     missing = missing_inputs(RAYS)
@@ -240,9 +241,22 @@ def test_a_model_without_names_takes_the_values_of_today(model: CoreModel, spec:
     assert (model.dt, model.stride, model.max_ticks) == (spec.config.dt, DEFAULT_STRIDES["level1"], None)
 
 
-def test_a_model_names_its_ticks(tmp_path: Path) -> None:
-    own = load_core_model(save_model(tmp_path / "own", {"dt": 0.05, "decision_stride": 4, "max_ticks": 1200}))
-    assert (own.dt, own.stride, own.max_ticks) == (0.05, 4, 1200)
+def test_the_values_that_core_writes_are_read(tmp_path: Path, spec: MapSpec) -> None:
+    extra = _build_checkpoint_extra_meta(spec, stride=4, max_ticks=1200)
+    own = load_core_model(save_model(tmp_path / "own", {**extra, "dt": 0.05}))
+    assert (own.dt, own.stride, own.max_ticks, own.rays) == (0.05, 4, 1200, RAYS)
+
+
+def test_a_beta_model_loads_only_with_a_layout(tmp_path: Path, spec: MapSpec) -> None:
+    with pytest.raises(CoreModelError, match="beta"):
+        load_core_model(save_model(tmp_path / "old", dist="beta"))
+    extra = _build_checkpoint_extra_meta(spec, stride=4, max_ticks=1200)
+    model = load_core_model(save_model(tmp_path / "new", extra, "beta"))
+    # The trainer samples from -1..1 and the loaded model answers there too.
+    assert RecurrentActorCritic.from_spec(ENV, TrainerConfig(action_dist="beta")).beta_signed
+    actions, _, raw = model.policy.act_fn(jnp.linspace(-3.0, 3.0, 4 * WIDTH).reshape(4, WIDTH))
+    assert raw.shape == (4, 2 * FLAT_ACTION_DIM)
+    assert float(actions.min()) < 0.0 < float(actions.max())
 
 
 @pytest.mark.parametrize(
@@ -253,7 +267,6 @@ def test_a_model_names_its_ticks(tmp_path: Path) -> None:
         (lambda m: m.update(obs_dim=WIDTH + 7), "inputs"),
         (lambda m: m.update(action_dim=FLAT_ACTION_DIM + 1), "outputs"),
         (lambda m: m["config"].update(num_rays=32), "inputs"),
-        (lambda m: m["config"].update(action_dist="beta"), "beta"),
         (lambda m: m.update(extra_meta={"obs_layout_version": 99}), "layout"),
         (lambda m: m.update(extra_meta={"dt": 0}), "dt"),
     ],

@@ -21,7 +21,6 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.core import step as core_step
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.map_bridge import MapSpec
@@ -38,8 +37,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.step import _build_obs as build_core_inputs  # core has no public name for it yet
-from mapgen.sim.core.step import obs_dim
+from mapgen.sim.core.step import OBS_LAYOUT_VERSION, build_obs, obs_dim
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 from mapgen.sim.intent import Intent
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
@@ -174,15 +172,18 @@ class CoreModel:
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
-    """The value that the model's file gives for `name`: from what the run adds, from the file, from the settings."""
-    for place in (meta.get("extra_meta"), meta, meta.get("config")):
-        if isinstance(place, Mapping) and place.get(name) is not None:
-            return place[name]
-    return None
+    """The value that the training run gives for `name` in the model's file, or None."""
+    extra = meta.get("extra_meta")
+    return extra.get(name) if isinstance(extra, Mapping) else None
 
 
-def _positive(meta: Mapping[str, object], name: str) -> float | None:
-    value = _named(meta, name)
+def _setting(meta: Mapping[str, object], name: str) -> object:
+    """The value of the training's setting `name`, or None."""
+    config = meta.get("config")
+    return config.get(name) if isinstance(config, Mapping) else None
+
+
+def _positive(name: str, value: object) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
@@ -190,21 +191,29 @@ def _positive(meta: Mapping[str, object], name: str) -> float | None:
     return float(value)
 
 
-def _ticks(meta: Mapping[str, object], name: str) -> int | None:
-    value = _positive(meta, name)
-    if value is not None and value != int(value):
-        raise CoreModelError(f"the model's {name} is {value}, expected a whole number")
-    return None if value is None else int(value)
+def _ticks(name: str, value: object) -> int | None:
+    number = _positive(name, value)
+    if number is not None and number != int(number):
+        raise CoreModelError(f"the model's {name} is {number}, expected a whole number")
+    return None if number is None else int(number)
 
 
 def _check_layout(meta: Mapping[str, object]) -> None:
-    """Refuse a model whose inputs have another order or scale than core's function gives now."""
+    """Refuse a model whose inputs have another order or scale than core's function gives now, and a beta model of a
+    trainer that didn't scale its actions."""
     layout = _named(meta, "obs_layout_version")
-    ours = getattr(core_step, "OBS_LAYOUT_VERSION", None)
-    if layout is None:
-        log.warning("the model names no layout of its inputs: only their number is checked")
-    elif layout != ours:
-        raise CoreModelError(f"the model has layout {layout!r} of the inputs, this build makes {ours!r}")
+    if layout is not None:
+        if layout != OBS_LAYOUT_VERSION:
+            raise CoreModelError(
+                f"the model has layout {layout!r} of the inputs, this build makes {OBS_LAYOUT_VERSION}"
+            )
+        return
+    if _setting(meta, "action_dist") == "beta":
+        raise CoreModelError(
+            "action_dist is beta and the file names no layout of the inputs. The trainer that wrote it kept the "
+            "actions in 0..1, but they are read as -1..1. Train the model again"
+        )
+    log.warning("the model names no layout of its inputs: only their number is checked")
 
 
 def load_core_model(path: Path) -> CoreModel:
@@ -214,15 +223,11 @@ def load_core_model(path: Path) -> CoreModel:
     except (ValueError, KeyError) as e:
         raise CoreModelError(f"{path}: {e}") from e
     meta = policy.meta
-    if _named(meta, "action_dist") == "beta":
-        raise CoreModelError(
-            f"{path}: action_dist is beta. Its actions lie in 0..1 but are read as -1..1, so the model could never "
-            "move to -x or -y. Train with tanh_gaussian"
-        )
     level = str(meta.get("level"))
     if level not in DEFAULT_STRIDES:
         raise CoreModelError(f"{path}: level {level!r} is not one of {sorted(DEFAULT_STRIDES)}")
-    rays = _named(meta, "num_rays")
+    caps = _named(meta, "caps")
+    rays = caps.get("rays") if isinstance(caps, Mapping) else _setting(meta, "num_rays")
     rays = DEFAULT_RAYS if rays is None else rays
     if isinstance(rays, bool) or not isinstance(rays, int) or rays < 0:
         raise CoreModelError(f"{path}: num_rays is {rays!r}, expected a whole number from 0")
@@ -230,24 +235,27 @@ def load_core_model(path: Path) -> CoreModel:
     saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
     if saved != {width}:
         raise CoreModelError(f"{path}: the model has {sorted(saved)} inputs, a puppet gives {width}")
-    saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1])}
+    # A beta model has two numbers for each output.
+    heads = 2 if _setting(meta, "action_dist") == "beta" else 1
+    saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1]) // heads}
     if saved != {FLAT_ACTION_DIM}:
         raise CoreModelError(f"{path}: the model has {sorted(saved)} outputs, a puppet takes {FLAT_ACTION_DIM}")
     _check_layout(meta)
-    dt = _positive(meta, "dt")
+    dt = _positive("dt", _named(meta, "dt"))
     if dt is None:
         dt = DEFAULT_DT
         log.warning("the model names no dt: %s s a tick", dt)
-    stride = _ticks(meta, "decision_stride")
+    stride = _ticks("stride", _named(meta, "stride") or _setting(meta, "decision_stride"))
     if stride is None:
         stride = DEFAULT_STRIDES[level]
-        log.warning("the model names no decision_stride: %d ticks, as %s has by default", stride, level)
+        log.warning("the model names no stride: %d ticks, as %s has by default", stride, level)
     for field in dict.fromkeys(missing_inputs(rays).values()):
         log.warning("input %s is always %s: %s", field.name, field.stand_in, field.gap)
     for output in CORE_OUTPUTS:
         if output.gap:
             log.warning("output %s: %s", output.name, output.gap)
-    return CoreModel(policy, level, rays, dt, stride, _ticks(meta, "max_ticks"))
+    max_ticks = _ticks("max_ticks", _named(meta, "max_ticks") or _setting(meta, "max_ticks"))
+    return CoreModel(policy, level, rays, dt, stride, max_ticks)
 
 
 def _view_cosine(o: Observation, contact: Contact) -> float:
@@ -370,7 +378,7 @@ def _vectors(
     known: _Known, tables: SimStaticTables, *, team: int, config: SimConfig, cell_size: float, max_ticks: int
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size)
-    return build_core_inputs(state, config, max_ticks=max_ticks, tables=tables)[:, 0]
+    return build_obs(state, config, max_ticks=max_ticks, tables=tables)[:, 0]
 
 
 def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:

@@ -509,10 +509,13 @@ Some differences lie in how the game reports a value that both sides have:
 - A spare magazine counts as full.
 - A gun that loads single rounds gets a wrong number of spare rounds: a request does not say how a gun loads.
 
-The loader refuses a model with another schema, level or number of inputs or outputs. It also refuses the action
-distribution `beta`. It reads `obs_layout_version`, `dt`,
-`decision_stride` and `max_ticks` from the model's file. For a missing one, the loader takes the value of today. It
-logs that for the first three.
+The loader refuses a model with another schema, level, input layout or number of inputs or outputs. If a
+file names no input layout, the loader also refuses the action distribution `beta`. Such a file is from a trainer that
+kept the actions in 0..1, and core reads them as -1..1.
+
+The loader reads what the training run writes into `extra_meta`: `obs_layout_version`, `caps`, `dt`, `stride` and
+`max_ticks`. For a missing `stride` or `max_ticks` it reads the settings of the run, then it takes the value of today. The
+log names a missing layout, `dt` or `stride`.
 
 ## Measurement lines
 
