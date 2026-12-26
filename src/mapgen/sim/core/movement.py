@@ -40,6 +40,7 @@ from mapgen.sim.policy import STANCES
 
 # View clamping and body-facing thresholds.
 MAX_VIEW_PITCH: Final = 89.0
+MAX_STEP_UP: Final[float] = 24.0
 CRAWL_TURNS_BODY_ABOVE: Final = 1.0
 TIME_SLACK: Final = 1e-3
 AIR_TOUCH_TOLERANCE: Final = 1e-3
@@ -238,15 +239,23 @@ def _sample_grid_floor(
     origin_xy: jax.Array,
     cell_size: float,
     body_radius: float,
+    max_step_up: float | jax.Array = MAX_STEP_UP,
 ) -> tuple[jax.Array, jax.Array]:
     """Query walkability and floor height for a 2D hull footprint on ``hull_grid``.
 
-    Supports boolean/integer walkable masks (where ``True`` / ``> 0`` is passable at
-    ``cur_z``) and floating-point floor-height grids (where finite values give world
-    floor z and non-finite values mark solid walls). Checks the center and four
-    footprint corners around ``body_radius`` so agents never clip into walls.
+    Supports:
+    - 2D ``[W, H]`` float height grids (finite z = walkable floor, non-finite = wall).
+    - 3D ``[L, W, H]`` float multi-floor height grids (any ``L >= 1``); picks the highest
+      finite floor ``<= cur_z + max_step_up`` across layers at each footprint point so agents
+      on upper and lower storeys remain separated while climbing ramps smoothly.
+    - 4D ``[B, L, W, H]`` batched float multi-floor height grids.
+    - 2D ``[W, H]`` or batched 3D ``[B, W, H]`` boolean/integer walkable masks (where
+      ``True`` / ``> 0`` is passable at ``cur_z``).
+
+    Checks the center and four footprint corners around ``body_radius`` so agents never
+    clip into walls.
     """
-    is_batched_grid = hull_grid.ndim == 3
+    ndim = hull_grid.ndim
     grid_w = hull_grid.shape[-2]
     grid_h = hull_grid.shape[-1]
     is_height_grid = bool(jnp.issubdtype(hull_grid.dtype, jnp.floating))
@@ -264,6 +273,26 @@ def _sample_grid_floor(
     gx = jnp.clip(gx_f, 0, grid_w - 1)
     gy = jnp.clip(gy_f, 0, grid_h - 1)
 
+    if is_height_grid and ndim >= 3:
+        if ndim == 4:
+            layers_f = jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(hull_grid, gx, gy).astype(
+                jnp.float32
+            )
+        else:
+            layers_f = jnp.moveaxis(hull_grid[:, gx, gy], 0, -1).astype(jnp.float32)
+        step_tol = jnp.asarray(max_step_up, dtype=jnp.float32)
+        limit_z = (cur_z.astype(jnp.float32) + step_tol)[..., None, None]
+        valid_layer = inside[..., None] & jnp.isfinite(layers_f)
+        reachable = valid_layer & (layers_f <= limit_z)
+        point_floor = jnp.max(jnp.where(reachable, layers_f, jnp.float32(-jnp.inf)), axis=-1)
+        cell_ok = jnp.isfinite(point_floor)
+        floor_vals = jnp.where(cell_ok, point_floor, jnp.float32(-jnp.inf))
+        support = jnp.max(floor_vals, axis=-1)
+        all_ok = jnp.all(cell_ok, axis=-1) & jnp.isfinite(support)
+        support = jnp.where(jnp.isfinite(support), support, cur_z)
+        return all_ok, support.astype(jnp.float32)
+
+    is_batched_grid = ndim == 3
     if is_batched_grid:
         b_idx = jnp.arange(xy.shape[0], dtype=jnp.int32)[:, None, None]
         raw = hull_grid[b_idx, gx, gy]
@@ -312,6 +341,11 @@ def _check_footprint(
 ) -> tuple[jax.Array, jax.Array]:
     """Return ``(fits, support_z)`` for candidate XY coordinates against available geometry."""
     if tables.hull_grid is not None:
+        max_rise = jnp.where(
+            on_ground,
+            jnp.float32(STEP_HEIGHT),
+            jnp.float32(AIR_TOUCH_TOLERANCE),
+        )
         cells_ok, support_z = _sample_grid_floor(
             tables.hull_grid,
             xy,
@@ -319,11 +353,7 @@ def _check_footprint(
             origin_xy=origin_xy,
             cell_size=cell_size,
             body_radius=body_radius,
-        )
-        max_rise = jnp.where(
-            on_ground,
-            jnp.float32(STEP_HEIGHT),
-            jnp.float32(AIR_TOUCH_TOLERANCE),
+            max_step_up=max_rise,
         )
         height_ok = support_z <= cur_z + max_rise
         return cells_ok & height_ok, support_z
@@ -1020,6 +1050,7 @@ __all__ = [
     "CROUCH_SECONDS",
     "LEAN_SECONDS",
     "LEAN_SPEED",
+    "MAX_STEP_UP",
     "MAX_VIEW_PITCH",
     "PRONE_EYE_HEIGHT",
     "SLIDE_DURATION_SECONDS",

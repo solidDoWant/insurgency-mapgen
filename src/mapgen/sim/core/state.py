@@ -39,6 +39,9 @@ DEFAULT_FIRE: Final = 8
 DEFAULT_RAYS: Final = 32
 DEFAULT_PICKUPS: Final = 4
 
+# Maximum distinct vertical floor layers stored per (x, y) grid cell.
+MAX_FLOOR_LAYERS: Final[int] = 4
+
 # Ground pickup item kind codes shared by PickupState.item_kind.
 PICKUP_NONE: Final = 0
 PICKUP_FIREARM: Final = 1
@@ -441,6 +444,7 @@ class SimStaticTables(NamedTuple):
     num_doors: jax.Array  # int32[...]
     num_breakables: jax.Array  # int32[...]
     # Optional spatial hull and sight grids.
+    # hull_grid supports float32 [W, H], multi-floor [L, W, H], batched [B, L, W, H], or bool/int masks.
     hull_grid: jax.Array | None = None
     hull_sdf_stand: jax.Array | None = None
     hull_sdf_crouch: jax.Array | None = None
