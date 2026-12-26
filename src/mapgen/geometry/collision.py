@@ -74,7 +74,7 @@ import itertools
 import struct
 import weakref
 import zipfile
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
@@ -1354,7 +1354,7 @@ def crack_spans(
     nothing: Spans = (np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
     seen, every = nothing, nothing
     reach = np.concatenate([cells - 1, cells + 1])
-    view, clips = _over(view, reach), _over(clips, reach)
+    view, clips = solids_over(view, reach), solids_over(clips, reach)
     for way in _ACROSS * _CRACK:
         ahead, behind = (solid_spans([_moved(solid, by) for solid in view], cells, offsets) for by in (way, -way))
         seen = both_spans(seen, _shared_spans(ahead, behind))
@@ -1366,39 +1366,62 @@ def crack_spans(
 
 
 # The cells whose openings are found at a time: each has 64 columns, and every solid over a column takes a row there.
-_OPENING_PART: Final = 16384
+_OPENING_PART: Final = 2048
 
 
-def _over(solids: Sequence[Solid], cells: NDArray[np.int64]) -> list[Solid]:
+def solids_over(solids: Sequence[Solid], cells: NDArray[np.int64]) -> list[Solid]:
     """Those of `solids` whose bounds reach the ground that `cells` lie in."""
     low, high = cells.min(axis=0) * OPENING_CELL, (cells.max(axis=0) + 1) * OPENING_CELL
     return [solid for solid in solids if (solid.high[:2] >= low).all() and (solid.low[:2] <= high).all()]
 
 
-def openings_among(view: Sequence[Solid], clips: Sequence[Solid], cells: NDArray[np.int64]) -> Openings:
+type _OpeningRows = dict[bool, tuple[NDArray[Any], ...]]
+type _TwoSolids = tuple[Sequence[Solid], Sequence[Solid]]
+
+
+def _each(
+    work: Callable[[_TwoSolids, NDArray[np.int64]], _OpeningRows], parts: Sequence[NDArray[np.int64]], given: _TwoSolids
+) -> Iterable[_OpeningRows]:
+    return (work(given, part) for part in parts)
+
+
+def openings_among(
+    view: Sequence[Solid],
+    clips: Sequence[Solid],
+    cells: NDArray[np.int64],
+    each: Callable[..., Iterable[_OpeningRows]] = _each,
+) -> Openings:
     """The `Openings` of `cells` (N x 2, world cells of `OPENING_CELL`) among the convex solids that stop a view
     (`view`) and, for a mover, also those of player clip (`clips`). A column is a vertical line: a hull is stopped by a
     solid beside an open column through the columns of that solid, which its footprint also covers. A crack between two
-    solids is no opening (`crack_spans`)."""
+    solids is no opening (`crack_spans`). `each(work, parts, solids)` gives `work(solids, part)` of every part in
+    order: this process, one after another, unless the caller shares them out."""
     cells = np.asarray(cells, np.int64).reshape(-1, 2)
     cells = cells[np.argsort(_cell_keys(cells))]
     if not len(cells):
         empty = np.zeros(0, np.float32)
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
+    parts = [cells[first : first + _OPENING_PART] for first in range(0, len(cells), _OPENING_PART)]
+    rows = list(each(_opening_rows, parts, (view, clips)))
+    # Those of a view first, then those of a mover.
+    ordered = [part[clip] for clip in (False, True) for part in rows]
+    return Openings(*(np.concatenate(column) for column in zip(*ordered, strict=True)))
+
+
+def _opening_rows(solids: _TwoSolids, part: NDArray[np.int64]) -> _OpeningRows:
+    """The rows of `Openings` of the cells `part`, those of a view (False) and those of a mover (True)."""
     side = np.arange(OPENING_CELL)
     offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
-    rows: dict[bool, list[tuple[NDArray[Any], ...]]] = {False: [], True: []}
-    for first in range(0, len(cells), _OPENING_PART):
-        part = cells[first : first + _OPENING_PART]
-        seen, clipped = (solid_spans(_over(solids, part), part, offsets) for solids in (view, clips))
-        cracks, all_cracks = crack_spans(view, clips, part, offsets)
-        for clip, spans in (
-            (False, both_spans(seen, cracks)),
-            (True, both_spans(both_spans(seen, clipped), all_cracks)),
-        ):
-            cell, low, high, mask = _empty_rows(spans, len(part))
-            rows[clip].append((_cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)))
-    return Openings(*(np.concatenate(column) for column in zip(*rows[False], *rows[True], strict=True)))
+    seen, clipped = (solid_spans(solids_over(some, part), part, offsets) for some in solids)
+    cracks, all_cracks = crack_spans(*solids, part, offsets)
+    rows: _OpeningRows = {}
+    for clip, spans in (
+        (False, both_spans(seen, cracks)),
+        (True, both_spans(both_spans(seen, clipped), all_cracks)),
+    ):
+        cell, low, high, mask = _empty_rows(spans, len(part))
+        rows[clip] = _cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)
+    return rows
 
 
 def map_solids(bsp: BSP, models_root: Path | None) -> tuple[list[Solid], list[Solid]]:

@@ -23,7 +23,9 @@ from mapgen.geometry.collision import (
     both_spans,
     crack_spans,
     solid_spans,
+    solids_over,
 )
+from mapgen.sim.mapparts import in_parts
 
 HULL_HALF_WIDTH: Final = 17.0
 # Hull heights by stance, in the order of `mapgen.sim.jaxmotor.STANCES` (stand, crouch, prone).
@@ -554,11 +556,71 @@ def _half_cell_grids(box: npt.NDArray[np.float64], view: Sequence[Solid], clips:
     return _HalfCellGrids(shifts, first, size, cells, corners, seen, clipped)
 
 
+# The grid steps along each side of the parts of a map that `opening_cells` and `unended_columns` look at one by one.
+PART_SIDE: Final = 128
+
+
+class _Part(NamedTuple):
+    """A part of a box: the grid points of `CELL` that are its own, from `first` up to `last` (not itself one), counted
+    from the corner of the grid of `box`. That reaches a step past them, for a face beside a grid point can count at it
+    (`_may_widen`, `sheet_columns`), but never past the whole box, which leaves out the faces beside it."""
+
+    box: npt.NDArray[np.float64]
+    first: npt.NDArray[np.int64]
+    last: npt.NDArray[np.int64]
+
+    def owns(self, hits: FieldHits, cell: float) -> npt.NDArray[np.bool_]:
+        """Which grid points of `hits`, on a grid of `cell` over `box`, are the part's own."""
+        at = np.stack(np.divmod(np.arange(hits.nx * hits.ny), hits.ny), axis=1) // round(CELL / cell)
+        out: npt.NDArray[np.bool_] = ((at >= self.first) & (at < self.last)).all(axis=1)
+        return out
+
+
+def _parts(box: npt.NDArray[np.float64], side: int) -> list[_Part]:
+    """`box` cut into parts of `side` x `side` grid points. The grids of a part (`_HalfCellGrids.rasters`) lie on those
+    of the whole box, and each grid point of the whole box is the own one of one part."""
+    box = np.asarray(box, np.float64)
+    corner, nx, ny = _grid(box, CELL)
+    out = []
+    for own in itertools.product(range(0, nx, side), range(0, ny, side)):
+        first = np.array(own, np.int64)
+        last = np.minimum(first + side, [nx, ny])
+        start = np.maximum(first - 1, 0)
+        low = np.where(start == 0, box[:2], corner + 0.5 + start * CELL)
+        # The end of the box is that of its last parts, so that their grids end where those of the whole box do.
+        high = np.where(last == [nx, ny], box[2:], np.minimum(corner + last * CELL, box[2:]))
+        out.append(_Part(np.concatenate([low, high]), first - start, last - start))
+    return out
+
+
+class _Searched(NamedTuple):
+    """What the parts of one search share."""
+
+    triangles: MeshTriangles
+    over_all: tuple[float, float]
+    windows: Sequence[tuple[float, float]]
+    solids: tuple[Sequence[Solid], Sequence[Solid]]
+
+    def grids_of(self, part: _Part) -> _HalfCellGrids:
+        ground = np.stack([np.floor(part.box[:2] / OPENING_CELL) - 2, np.ceil(part.box[2:] / OPENING_CELL) + 3])
+        view, clips = (solids_over(solids, ground.astype(np.int64)) for solids in self.solids)
+        return _half_cell_grids(part.box, view, clips)
+
+
+def _searched(
+    mesh: CollisionMesh, windows: Sequence[tuple[float, float]], solids: tuple[Sequence[Solid], Sequence[Solid]]
+) -> _Searched:
+    heights = mesh.vertices[:, 2]
+    return _Searched(mesh_triangles(mesh), (float(heights.min()) - 1.0, float(heights.max()) + 1.0), windows, solids)
+
+
 def opening_cells(
     mesh: CollisionMesh,
     box: npt.NDArray[np.float64],
     windows: Sequence[tuple[float, float]],
     solids: tuple[Sequence[Solid], Sequence[Solid]],
+    *,
+    side: int = PART_SIDE,
 ) -> npt.NDArray[np.int64]:
     """The world cells (`collision.OPENING_CELL`) over `box` where a field of `mesh`, which has no openings yet, holds a
     solid that is not there, among the convex `solids` that the mesh was made of (those that stop a view, and those that
@@ -566,10 +628,17 @@ def opening_cells(
     between. Asked of the lines from over the map and of those that start at the top of each of `windows`, the heights
     that fields are built over, the last those of a view: a line may start inside a solid that none enters from above,
     and it may enter one above the window through a face that reaches into it, while the face it leaves by does not. A
-    view's own grid is asked too: which narrow faces a line meets depends on the cell (`_may_widen`)."""
-    whole = mesh_triangles(mesh)
-    over_all = float(mesh.vertices[:, 2].min()) - 1.0, float(mesh.vertices[:, 2].max()) + 1.0
-    grids = _half_cell_grids(box, *solids)
+    view's own grid is asked too: which narrow faces a line meets depends on the cell (`_may_widen`). The box is looked
+    at in parts of `side` grid points a side, which changes the memory it takes and not the cells."""
+    found = in_parts(_cells_of_part, _parts(box, side), _searched, (mesh, windows, solids))
+    near = np.array(list(itertools.product((-1, 0, 1), repeat=2)), np.int64)
+    return np.unique((np.unique(np.concatenate(found), axis=0)[:, None] + near).reshape(-1, 2), axis=0)
+
+
+def _cells_of_part(searched: _Searched, part: _Part) -> npt.NDArray[np.int64]:
+    """The world cells of `opening_cells` with a column of `part`, without the cells beside them."""
+    whole, over_all, windows, _ = searched
+    grids = searched.grids_of(part)
     count = int(grids.size.prod()) * len(grids.shifts)
     found: list[npt.NDArray[np.int64]] = []
     for triangles, kinds in ((whole, (grids.seen, grids.clipped)), (sight_triangles(whole), (grids.seen,))):
@@ -579,14 +648,15 @@ def opening_cells(
             own = [grids.spans_of(k, spans) for spans in kinds]
             real = own[0] if len(own) == 1 else both_spans(*own)
             for z_span in (over_all, *windows) if k is not None else windows[-1:]:
-                hits = field_hits(triangles, box + np.tile(shift, 2), z_span, cell)
+                hits = field_hits(triangles, part.box + np.tile(shift, 2), z_span, cell)
                 rays, top, low = solid_stretches(hits, z_span[0])
+                mine = part.owns(hits, cell)[rays]
+                rays, top, low = rays[mine], top[mine], low[mine]
                 column = grids.columns_of(k, hits)[rays]
                 for lowest, highest in windows if z_span is over_all else (z_span,):
                     held = column, np.clip(low, lowest, highest), np.clip(top, lowest, highest)
                     found.append(_more_than(count, held, real) // len(grids.shifts))
-    near = np.array(list(itertools.product((-1, 0, 1), repeat=2)), np.int64)
-    return np.unique((grids.cells[np.unique(np.concatenate(found))][:, None] + near).reshape(-1, 2), axis=0)
+    return grids.cells[np.unique(np.concatenate(found))]
 
 
 def unended_columns(
@@ -594,13 +664,21 @@ def unended_columns(
     box: npt.NDArray[np.float64],
     windows: Sequence[tuple[float, float]],
     solids: tuple[Sequence[Solid], Sequence[Solid]],
+    *,
+    side: int = PART_SIDE,
 ) -> npt.NDArray[np.float64]:
     """The columns (N x 2, their x and y) over `box` where a field of `mesh` holds a solid down to its bottom that is
     none of the convex `solids` of the map (those that stop a view, and those that stop a mover alone), no crack between
     them and no upright displacement: nothing ended it. Both the field of the hull and that of a view, over each of
-    `windows`. None in a mesh with the right openings."""
-    whole = mesh_triangles(mesh)
-    grids = _half_cell_grids(box, *solids)
+    `windows`. None in a mesh with the right openings. Looked at in parts, as in `opening_cells`."""
+    found = in_parts(_unended_of_part, _parts(box, side), _searched, (mesh, windows, solids))
+    return np.unique(np.concatenate(found), axis=0)
+
+
+def _unended_of_part(searched: _Searched, part: _Part) -> npt.NDArray[np.float64]:
+    """The columns of `unended_columns` that are `part`'s own."""
+    whole, _, windows, solids = searched
+    grids = searched.grids_of(part)
     count = int(grids.size.prod()) * len(grids.shifts)
     cracks, all_cracks = crack_spans(*solids, grids.cells, grids.corners % OPENING_CELL)
     found: list[npt.NDArray[np.float64]] = []
@@ -611,7 +689,7 @@ def unended_columns(
         for cell, shift, k in grids.rasters():
             if k is None and triangles is whole:
                 continue
-            own = box + np.tile(shift, 2)
+            own = part.box + np.tile(shift, 2)
             sheets = sheet_columns(triangles, own, cell)
             for heights in windows if k is not None else windows[-1:]:
                 hits = field_hits(triangles, own, heights, cell)
@@ -622,7 +700,7 @@ def unended_columns(
                     # An opening is stored a little smaller than it is, so a gap of about `_SAME` stays.
                     at, bottom, top = grids.spans_of(k, spans)
                     real = both_spans(real, (at, bottom - OPENING_STEP, top + OPENING_STEP))
-                bad = np.isin(column, _more_than(count, (column[rays], low, high), real))
+                bad = np.isin(column, _more_than(count, (column[rays], low, high), real)) & part.owns(hits, cell)
                 where = np.stack(np.divmod(np.flatnonzero(bad), hits.ny), axis=1)
                 found.append(hits.origin.astype(np.float64)[:2] + where * cell)
     return np.unique(np.concatenate(found), axis=0)

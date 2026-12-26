@@ -315,6 +315,7 @@ NO_RULE: Final = {
     "features": "the switches of a stage, which the run's own config records",
     "items": "makes the item tables and refuses mixed ones",
     "jaxcache": "compiles",
+    "mapparts": "shares the work on one map among processes",
     "mdl_sequences": "reads model files for `weapon_timings.json`",
     "ranges": "reports exam results",
     "record": "writes recordings",
