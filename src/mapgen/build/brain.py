@@ -72,7 +72,7 @@ from mapgen.build.puppet_protocol import (
     to_wire,
     write_response,
 )
-from mapgen.build.puppet_throw import ThrowOrders
+from mapgen.build.puppet_throw import ThrowOrders, charges, throwables
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.bullet_hits import STANCES, committed_map
 from mapgen.sim.doors import PLAYER_MODES
@@ -531,7 +531,8 @@ class PuppetBrain:
                     wire[i] = command
         door_map = self._door_map() if self._send_door_map else ()
         self._send_door_map = False
-        answer = write_response([w for w in wire if w is not None], door_map, launcher_weapons())
+        commands = [w for w in wire if w is not None]
+        answer = write_response(commands, door_map, launcher_weapons(), throwables(), charges())
         self._rounds[-1].steps.append((body.decode("utf-8"), answer))
         return answer
 

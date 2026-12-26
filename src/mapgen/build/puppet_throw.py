@@ -14,8 +14,9 @@ and sends new arcs with every answer until the plugin says that the pin is out (
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Final
 
 import numpy as np
@@ -38,6 +39,8 @@ from mapgen.sim.intent import Intent
 from mapgen.sim.launcher_flight import flight_times, round_values, travelled
 from mapgen.sim.launchers import load_table
 from mapgen.sim.policy import CarriedGun, Vec3
+from mapgen.sim.theater_reads import load_items
+from mapgen.sim.thrown import kinds
 
 # The kinds of `mapgen.sim.explosive_use` that a puppet throws, and their names in `grenadeenv.ENTITIES`.
 THROWN: Final[dict[str, str]] = {
@@ -90,6 +93,20 @@ class WireThrow:
             "kind": self.kind,
             "speed": self.speed,
         }
+
+
+@cache
+def throwables() -> Mapping[str, tuple[str, ...]]:
+    """The classnames of the theater's weapons of each kind of `THROWN`. The theater gives a weapon its kind
+    (`mapgen.sim.thrown.kind_of`), so a new grenade needs no change of the plugin."""
+    return {kind: tuple(name for name, of in kinds().items() if of == kind) for kind in THROWN}
+
+
+@cache
+def charges() -> tuple[str, ...]:
+    """The classnames that the theater's charges have out of the hand."""
+    weapons = load_items()["weapons"]
+    return tuple(sorted({weapons[name]["entity"] for name in throwables()["c4"]}))
 
 
 def launcher_to_fire(guns: Sequence[CarriedGun] | None) -> str | None:

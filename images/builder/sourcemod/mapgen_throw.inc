@@ -51,17 +51,16 @@ enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "c4", "launcher"};
 #define THROW_CHARGE 5
 #define THROW_LAUNCHER 6
-// The throwables of each kind, in the order of THROW_KINDS.
-char THROW_CLASSES[][] = {
-    " weapon_m67 weapon_f1 weapon_m26a2 ",
-    " weapon_m18 weapon_m18_us weapon_m18_ins weapon_m18_impact ",
-    " weapon_m84 ",
-    " weapon_molotov ",
-    " weapon_anm14 ",
-    " weapon_c4_clicker weapon_c4_ied ",
-    // The order names the launcher.
-    ""
-};
+// The classnames of the theater's throwables of each kind, each between two spaces, in the order of THROW_KINDS. The
+// brain's answers name them (`throwables`), so that a new grenade needs no other plugin. A launcher has none here: the
+// order names it.
+char g_throwClasses[sizeof(THROW_KINDS)][512];
+// The classnames of the charges out of the hand, in the same form (`charges`).
+char g_throwCharges[256];
+// Whether a charge sticks to a surface: the theater's `AllowPlant`, which the C4 has and the IED has not.
+Handle g_throwAllowsPlant = null;
+bool g_throwNamed;
+bool g_throwNamesAsked;
 
 int g_throwState[MAXPLAYERS + 1];
 int g_throwKind[MAXPLAYERS + 1];
@@ -103,6 +102,61 @@ void ThrowReset(int client)
     g_takeUntil[client] = 0.0;
 }
 
+// Keeps the throwables that the brain's answer names. The first answer with them counts until the plugin loads again.
+void ThrowReadClasses(JSONObject answer)
+{
+    if (g_throwNamed || !answer.HasKey("throwables"))
+    {
+        return;
+    }
+    JSONObject kinds = view_as<JSONObject>(answer.Get("throwables"));
+    if (kinds == null)
+    {
+        return;
+    }
+    g_throwNamed = true;
+    for (int kind = 0; kind < sizeof(THROW_KINDS); kind++)
+    {
+        JSONArray names = kinds.HasKey(THROW_KINDS[kind]) ? view_as<JSONArray>(kinds.Get(THROW_KINDS[kind])) : null;
+        if (names != null)
+        {
+            OrderKeepNames(names, g_throwClasses[kind], sizeof(g_throwClasses[]));
+            delete names;
+        }
+    }
+    delete kinds;
+    JSONArray charges = answer.HasKey("charges") ? view_as<JSONArray>(answer.Get("charges")) : null;
+    if (charges != null)
+    {
+        OrderKeepNames(charges, g_throwCharges, sizeof(g_throwCharges));
+        delete charges;
+    }
+}
+
+// Whether `name` is among the names that OrderKeepNames wrote to `list`.
+bool ThrowNamed(const char[] list, const char[] name)
+{
+    // The search for a charge asks this of every entity, and nearly all end here.
+    if (StrContains(list, name) == -1)
+    {
+        return false;
+    }
+    char spaced[66];
+    Format(spaced, sizeof(spaced), " %s ", name);
+    return StrContains(list, spaced) != -1;
+}
+
+// Whether the weapon of the class `name` is a throwable of `kind`.
+bool ThrowIsKind(const char[] name, int kind)
+{
+    if (!g_throwNamed && !g_throwNamesAsked)
+    {
+        g_throwNamesAsked = true;
+        LogError("mapgen_puppet throwables: the brain has named none, so no puppet throws");
+    }
+    return ThrowNamed(g_throwClasses[kind], name);
+}
+
 // Whether a charge or its trigger has the hands of the puppet.
 bool ChargeBusy(int client)
 {
@@ -128,8 +182,8 @@ int ThrowFind(int client, int kind, const char[] launcher = "")
         {
             continue;
         }
-        char name[66];
-        GetEntityClassname(weapon, name, 64);
+        char name[64];
+        GetEntityClassname(weapon, name, sizeof(name));
         if (kind == THROW_LAUNCHER)
         {
             if (StrEqual(name, launcher) && (MeasureClip(weapon) > 0 || SpareMagazines(client, weapon) > 0))
@@ -138,8 +192,7 @@ int ThrowFind(int client, int kind, const char[] launcher = "")
             }
             continue;
         }
-        Format(name, sizeof(name), " %s ", name);
-        if (StrContains(THROW_CLASSES[kind], name) != -1 && MeasureReserve(client, weapon) > 0)
+        if (ThrowIsKind(name, kind) && MeasureReserve(client, weapon) > 0)
         {
             return weapon;
         }
@@ -154,7 +207,7 @@ int ChargeOwned(int client)
     for (int entity = MaxClients + 1; entity < GetMaxEntities(); entity++)
     {
         if (IsValidEntity(entity) && GetEntityClassname(entity, name, sizeof(name))
-            && (StrContains(name, "grenade_c4") == 0 || StrContains(name, "grenade_ied") == 0)
+            && ThrowNamed(g_throwCharges, name)
             && GetEntPropEnt(entity, Prop_Send, "m_hOwnerEntity") == client)
         {
             return entity;
@@ -212,11 +265,10 @@ void ChargeOrder(int client)
     for (int i = 0; i < slots && trigger == -1; i++)
     {
         int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
-        char name[66];
-        if (weapon > 0 && IsValidEntity(weapon) && GetEntityClassname(weapon, name, 64))
+        char name[64];
+        if (weapon > 0 && IsValidEntity(weapon) && GetEntityClassname(weapon, name, sizeof(name)))
         {
-            Format(name, sizeof(name), " %s ", name);
-            trigger = StrContains(THROW_CLASSES[THROW_CHARGE], name) != -1 ? weapon : -1;
+            trigger = ThrowIsKind(name, THROW_CHARGE) ? weapon : -1;
         }
     }
     int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
@@ -230,8 +282,8 @@ void ChargeOrder(int client)
     LogToGame("mapgen_puppet charge uid=%d result=draw t=%.2f", GetClientUserId(client), RoundTime());
 }
 
-// The order to plant a C4 (an IED sticks to nothing). The order's view and stand are those of the command: the simulator
-// turns the bot to the surface. Without a C4 in the kit, or with a charge out, it does nothing.
+// The order to plant a charge that sticks to surfaces (a C4, not an IED). The order's view and stand are those of the
+// command: the simulator turns the bot to the surface. Without one in the kit, or with a charge out, it does nothing.
 void PlantOrder(int client)
 {
     g_plantUntil[client] = GetGameTime() + CHARGE_ORDER_SECONDS;
@@ -240,9 +292,7 @@ void PlantOrder(int client)
         return;
     }
     int charge = ThrowFind(client, THROW_CHARGE);
-    char name[64];
-    if (charge == -1 || !GetEntityClassname(charge, name, sizeof(name)) || !StrEqual(name, "weapon_c4_clicker")
-        || ChargeOwned(client) != -1)
+    if (charge == -1 || g_throwAllowsPlant == null || !SDKCall(g_throwAllowsPlant, charge) || ChargeOwned(client) != -1)
     {
         return;
     }
