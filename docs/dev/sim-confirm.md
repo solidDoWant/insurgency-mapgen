@@ -43,3 +43,19 @@ A disagreement is a simulator error. Give the report to the calibration:
 `mapgen sim calibrate ENGINE_DIR --confirmation confirmation.json`
 
 The calibration report then has a `confirmation` entry that lists the disagreeing strategies for each map. The fit does not read it yet.
+
+## A model of the simulator's core
+
+The steps above replay a strategy. To compare a trained model of `mapgen.sim.core`, use `mapgen.sim.livematch`:
+
+1. Play rounds of a stock map with `puppet_model` (see [the build gateway](build-gateway.md)). Copy each run folder with `summary.json` and the server logs.
+2. Play the same model in the simulator, with the same number of attackers and defenders:
+   `python -m mapgen.sim.livematch simulate MAPS/MAP.simmap.json model.json --model FOLDER --attackers 8 --defenders 8`
+3. Do the same for each baseline. Without `--model`, the scripted policy attacks. An untrained model is a model folder like any other.
+4. Write the table: `python -m mapgen.sim.livematch table --game RUN... --sim model=model.json scripted=scripted.json`
+
+`METRICS` in the module names the numbers. The table counts the first full round of each server log. It refuses rounds with other team sizes or of another map.
+
+The game plays few rounds, so its mean moves a lot by chance. The band of chance shows where the mean of the same number of simulated rounds lies. The band is wide enough that a table without a real difference shows one in at most 5% of the cases. A mean outside of the band is a difference. A mean inside of it proves nothing. The last column says how many rounds of the game show a difference of 25%.
+
+Under the table stand the things that one side does not measure, or measures in another way.
