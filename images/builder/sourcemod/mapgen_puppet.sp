@@ -229,6 +229,8 @@
 // into the hitbox around it instead of ending at the point.
 #define CHEST_HEIGHT_SHARE 0.7
 #define SHOT_TRACE_OVERSHOOT 16.0
+// How far the line of fire of a puppet that fires along its view goes when no wall and no enemy ends it.
+#define VIEW_LINE_LENGTH 8192.0
 // The hit logging level the plugin holds: 3 makes the game log an `attacked` line for each hit.
 #define LOG_DETAIL 3
 // The plugin's own cost per call, summed over COST_SECONDS of game time into a fixed histogram of
@@ -1543,6 +1545,10 @@ bool ReadIntent(JSONObject intent, int client)
     if (!ReadOrders(intent, client))
     {
         return false;
+    }
+    if (g_orderAlongView[client])
+    {
+        aimKind = AIM_NONE;
     }
     g_intentMove[client] = move;
     g_intentMovePoint[client] = movePoint;

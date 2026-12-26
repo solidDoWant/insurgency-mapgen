@@ -172,6 +172,15 @@ The brain applies the same radius check (along the line to the target, without t
 
 With `movement_helpers`, the brain also spaces out puppets that walk in single file (`spaced_move_point`). A teammate counts when it is ahead of the puppet, at most 256 units (`SPACING_AHEAD`) along the walk, and less than 64 units (`LATERAL_SPACING`) to the side of the walk. The brain then moves the point of the walk to the other side, so that the walk passes that teammate 64 units to the side. This applies to a walk to a point, not to a primitive.
 
+### Line of fire along the view
+
+A puppet with `fire_along_view` has no target, so the checks of the target do not apply. Only a teammate in the line holds
+its shot. The plugin looks along two lines from the eye: the aim direction of the command and the view that the puppet
+holds. A line ends at the world or at a living enemy, at most 8192 units away (`VIEW_LINE_LENGTH`). A window or a prop
+does not end it, because a bullet can go through. The radius, the wait after a block and the log line are those above.
+The `target` of the line is 0. The brain passes such an order on without a check of its own. It knows the teammates
+and the view only from the last request.
+
 ## Trigger and reload
 
 A held fire button fires a semi-automatic or pump weapon only once. So the plugin taps the button. In a user command, it presses the fire button only when all of these are true:
@@ -452,6 +461,9 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
   - `bipod`: the bipod stays down as long as the order comes. The plugin presses the bipod key once and presses again after a second when the game refused.
   - `primitive_hold`: the seconds that a peek stays out. Without it, 0.4.
   - `view_change`: the yaw and the pitch (up) in degrees that the view turns by over one decision step, and 0. It replaces the turn to the aim target. The `aim_error` then lies on top of the ordered view while the puppet aims, so the bullets have it, and the `view` of the next observation is without it.
+  - `fire_along_view`: the order to fire shoots along the view, whatever is there. The puppet then has no aim target, so
+    its view waits for no reaction time. A model of the simulator's core plays with it. See
+    [Line of fire along the view](#line-of-fire-along-the-view).
   - `aim_heights`: the height above the target's feet to aim at when it stands, crouches and lies. The brain takes the heights of the ordered hit group from the hit-group map.
 - `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it for each new aim target of a puppet, and again after a while at the same target (`mapgen.sim.limits.aim_corrected`), with a seeded generator, so a recording replays the same errors.
 - The command fields hold the same orders (`mapgen.sim.motor.command`). A plugin that does not read intents still moves the puppets.
@@ -460,7 +472,7 @@ The plugin keeps the last intent of each puppet. In each tick, in `OnPlayerRunCm
 
 - Move. The puppet walks toward `move_point` at `speed`. The speed is cut to the speed of the game for the stance. A primitive replaces the walk. The plugin computes the point where the primitive puts the puppet in this tick, with the constants of the simulator, and steers to it.
 - Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, or an agent target comes back into sight, the view does not turn for `mapgen_puppet_reaction_time` game seconds. Then it turns so that the barrel points at the lagged target plus `aim_error` (see [Barrel aim](#barrel-aim)), at most the turn limit of the puppet's state (see [Turn limit](#turn-limit)). The view never jumps. The puppet fires only when the barrel points inside the fire cone (see [Barrel aim](#barrel-aim)).
-- Fire. The puppet fires only when `fire` is true, the target is an `aim_at` player of the other team that is alive and in sight, and the view is within 5 degrees of the target.
+- Fire. With `fire_along_view`, `fire` alone decides, unless a teammate is in the line. Without it, the puppet fires only when `fire` is true, the target is an `aim_at` player of the other team that is alive and in sight, and the view is within 5 degrees of the target.
 
 When no good answer comes for 1.0 game second, the plugin stops the walk, the primitive and the fire of the intent. The aim stays. `mapgen.build.puppet_level0` is the Python form of the aim in each tick. Its tests show that the view turns no faster than the aim model allows. A test also makes sure that the constants in the plugin source are the constants of the simulator.
 
@@ -552,11 +564,11 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
 - The brain takes the most likely action. The training draws the action at random.
 - The movement helpers are off. A puppet does not leave the blast of a planted charge by itself, and it presses no use at
   a door.
-- The brain still drops a shot with a teammate in the line of fire.
+- A shot goes along the view, also with no enemy in sight. A teammate in the line of fire holds it.
 
 The option `puppet_model_aim_spread` sets the aim error in degrees. The default is 0, because the training has no aim
-error. With 0, the puppets shoot better than people do. The plugin still holds the view for the reaction time at each new
-target. The training has no such wait.
+error. With 0, the puppets shoot better than people do. With another value, the error is that of the enemy in sight
+nearest to the view.
 
 If the model was trained on another map, the log warns. If the game's objective index does not belong to the stage with
 the same number, the log warns too.

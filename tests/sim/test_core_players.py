@@ -214,7 +214,7 @@ def test_the_aim_error_is_that_of_the_setting(
     brain = attacker_brain(sim, SEED, model=players, knobs=AimKnobs(aim_spread=spread))
     command = answers(brain, 0.0, [report(sim, 5, 0.0)])[0]
     assert command.intent is not None
-    assert (command.intent.aim_at, command.intent.fire) == (40, True)
+    assert (command.intent.aim_at, command.intent.fire, command.intent.fire_along_view) == (None, True, True)
     assert (command.aim_error == (0.0, 0.0)) == (spread == 0.0)
     assert not brain.movement_helpers
     recording = brain.recording()

@@ -237,6 +237,22 @@ def _aim_distance(observation: Observation, key: AimKey) -> float | None:
     return None if target is None else math.dist(observation.position, target)
 
 
+def _shot_key(intent: Intent, observation: Observation) -> AimKey:
+    """What the aim error of an intent belongs to: its aim target. For a puppet that fires along its view, it is the
+    enemy in sight nearest to that view, and with nobody in sight it has no error."""
+    if not intent.fire_along_view:
+        return aim_key(intent)
+    yaw, pitch = math.radians(observation.view[0]), math.radians(-observation.view[1])
+    look = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+
+    def turned(contact: Contact) -> float:
+        way = np.subtract(contact.position, observation.position)
+        return -float(np.dot(look, way)) / max(float(np.linalg.norm(way)), 1e-6)
+
+    nearest = min(observation.enemies, key=lambda c: (turned(c), c.id), default=None)
+    return None if nearest is None else ("agent", nearest.id)
+
+
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
     """The intent as the plugin reads it: a walk to a nav area becomes a walk to its next waypoint, and a throw goes
     and a press of use go into the command (`mapgen.build.puppet_throw`)."""
@@ -611,6 +627,13 @@ class PuppetBrain:
         decision = fire_decision(aim_at, observation)
         return decision if self.movement_helpers else replace(decision, step=None)
 
+    def _fires(self, intent: Intent, observation: Observation) -> FireDecision:
+        """Whether the intent's order to fire goes to the plugin. For a shot along the view the plugin alone looks for a
+        teammate in the line: it knows the view and the teammates of each tick, the brain those of the last request."""
+        if not intent.fire or not self._fire:
+            return FireDecision(fire=False)
+        return FireDecision(fire=True) if intent.fire_along_view else self._decide(intent.aim_at, observation)
+
     def _kept_apart(self, intent: Intent, observation: Observation) -> Intent:
         """`_spaced`, with `movement_helpers` only."""
         return _spaced(intent, observation) if self.movement_helpers else intent
@@ -644,8 +667,7 @@ class PuppetBrain:
         ]
         if intents is not None:
             intents = [
-                _fire_intent(i, self._decide(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position)
-                for o, i in zip(observations, intents, strict=True)
+                _fire_intent(i, self._fires(i, o), o.position) for o, i in zip(observations, intents, strict=True)
             ]
         if self._hold:
             commands = [Command() for _ in commands]
@@ -682,11 +704,12 @@ class PuppetBrain:
                 replace(
                     w,
                     intent=self._kept_apart(_wire_intent(o.player, i, waypoint), o),
-                    aim_error=aim_errors.error(o.player, i, _aim_distance(o, aim_key(i)), o.time),
+                    aim_error=aim_errors.error_for(o.player, key, _aim_distance(o, key), o.time),
                     stance="prone" if i.prone else w.stance,
                     use=i.use,
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)
+                for key in (_shot_key(i, o),)
             ]
             throws = self._throws.setdefault(team, ThrowOrders())
             states = [step.throw_states[i] if step.throw_states else None for i in rows]

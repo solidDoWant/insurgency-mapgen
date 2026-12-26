@@ -22,7 +22,9 @@
 // A `speed` above the run speed is a sprint, as in the simulator (`mapgen.sim.jaxmotor`): not with an order to fire, a
 // primitive or another stance. `slide` presses crouch once the sprint has lasted long enough. `view_change` (yaw and
 // pitch up, in degrees) turns the view by that much over one decision step, in place of the plugin's own turn to the aim
-// target. `aim_heights` (standing, crouched, prone) moves the aim to that height above the target's feet.
+// target. `fire_along_view` lets an order to fire go along the view, whatever is there: the intent then has no aim target, so
+// the view waits for no reaction time and no shot needs an enemy in sight. A teammate in the line still holds the shot.
+// `aim_heights` (standing, crouched, prone) moves the aim to that height above the target's feet.
 
 // The game's numbers of the fire modes (m_iActiveFiremode), and the names of the wire in that order.
 char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
@@ -92,6 +94,7 @@ float g_orderSlideUntil[MAXPLAYERS + 1];
 float g_orderSprintSince[MAXPLAYERS + 1];
 bool g_orderTurns[MAXPLAYERS + 1];
 float g_orderTurn[MAXPLAYERS + 1][2];
+bool g_orderAlongView[MAXPLAYERS + 1];
 // The aim error in the view of a puppet that turns its own view: yaw and pitch (up) in degrees.
 float g_orderError[MAXPLAYERS + 1][2];
 float g_orderTurnUntil[MAXPLAYERS + 1];
@@ -145,6 +148,7 @@ void OrdersReset(int client)
     g_orderSlideUntil[client] = 0.0;
     g_orderSprintSince[client] = -1.0;
     g_orderTurns[client] = false;
+    g_orderAlongView[client] = false;
     OrderErrorForget(client);
     g_orderAims[client] = false;
     for (int k = 0; k < ORDER_KEY_COUNT; k++)
@@ -179,6 +183,7 @@ bool ReadOrders(JSONObject intent, int client)
         return false;
     }
     g_orderTurns[client] = turns;
+    g_orderAlongView[client] = intent.HasKey("fire_along_view") && intent.GetBool("fire_along_view");
     g_orderTurnUntil[client] = GetGameTime() + DECISION_STEP;
     g_orderTurn[client][0] = turn[0];
     g_orderTurn[client][1] = turn[1];

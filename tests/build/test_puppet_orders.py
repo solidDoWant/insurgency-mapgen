@@ -15,6 +15,7 @@ import pytest
 from srctools import Keyvalues
 
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
+from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import (
     PuppetStep,
     WireCommand,
@@ -44,6 +45,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
     CarriedGun,
+    Contact,
     GunCount,
     Observation,
     PolicyFormatError,
@@ -149,6 +151,92 @@ def test_a_puppet_that_turns_its_own_view_keeps_its_aim_error() -> None:
     # The policy is told of the view that it ordered.
     observe = source[source.index("JSONObject Observe(") :]
     assert observe.index("OrderErrorOut(client, angles);") < observe.index('observation.Set("view"')
+
+
+def test_a_puppet_that_fires_along_its_view_needs_no_target_and_waits_for_none() -> None:
+    source = puppet_source()
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert 'g_orderAlongView[client] = intent.HasKey("fire_along_view")' in _body(orders, "bool ReadOrders(")
+    assert "g_orderAlongView[client] = false;" in _body(orders, "void OrdersReset(")
+    # Without an aim target the view turns at once: only a target has a reaction time.
+    read = _body(source, "bool ReadIntent(")
+    drop = read.index("if (g_orderAlongView[client])\n    {\n        aimKind = AIM_NONE;")
+    assert read.index("ReadOrders(intent, client)") < drop < read.index("g_intentAimKind[client] = aimKind;")
+    run = _body(source, "bool RunIntent(")
+    along = run.index("if (g_orderAlongView[client])\n        {\n            return g_intentFire[client];")
+    assert run.index("OrderErrorIn(") < along < run.index("return aiming && g_intentFire[client]")
+    # With no aim target the error still lies on the view that the bullets follow.
+    assert run.index("if (aiming || g_orderAlongView[client])") < run.index("OrderErrorIn(") < along
+    # A scripted puppet still needs an enemy in sight.
+    assert run.count("g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(") == 2
+
+
+def test_a_teammate_in_the_line_holds_a_shot_along_the_view() -> None:
+    source = puppet_source()
+    check = _body(source, "void CheckLineOfFire(")
+    begin = check.index("if (g_hasIntent[client] && g_orderAlongView[client])")
+    branch = check[begin : check.index("}", begin)]
+    assert "CheckViewLine(client, eye, view, fire);" in branch
+    assert "return;" in branch
+    assert begin < check.index("if (other == 0 ||")
+    line = _body(source, "void CheckViewLine(")
+    # Both the bullets of this command and the view that it turns to.
+    assert "ViewLineEnd(client, eye, g_cmdAim[client], barrel);" in line
+    assert "ViewLineEnd(client, eye, view, aimed);" in line
+    assert line.index("TeammateInLineOfFire(client, eye, barrel, aimed,") < line.rindex("fire = false;")
+    # Neither a teammate nor glass ends the line, so a teammate behind either is seen.
+    ends = _body(source, "public bool TraceViewLine(")
+    assert "return entity == 0;" in ends
+    assert "GetClientTeam(entity) != GetClientTeam(shooter)" in ends
+
+
+class _Model:
+    """A trained model that gives every puppet the same order."""
+
+    digest = "none"
+
+    def __init__(self, order: Intent) -> None:
+        self.sim_map, self._order = two_route_map(), order
+
+    def team(self, team: int) -> _Model:
+        return self
+
+    def restart(self) -> None: ...
+
+    def intents(self, observations: Sequence[Observation]) -> list[Intent]:
+        return [self._order for _ in observations]
+
+
+@pytest.mark.parametrize("along", [True, False])
+def test_the_brain_lets_a_shot_along_the_view_go_with_nobody_in_sight(along: bool) -> None:
+    model = _Model(Intent(fire=True, fire_along_view=along))
+    seen = Observation(time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(0.0, 0.0), health=100)
+    request = write_request(PuppetStep(ATTACK, 0.1, (seen,)))
+    (command,) = read_response(PuppetBrain(model.sim_map, model, 7).handle(request))
+    assert command.intent is not None
+    assert (command.intent.fire, command.intent.fire_along_view) == (along, along)
+    (command,) = read_response(PuppetBrain(model.sim_map, model, 7, fire=False).handle(request))
+    assert command.intent is not None
+    assert not command.intent.fire
+
+
+def test_a_shot_along_the_view_has_the_aim_error_of_the_enemy_nearest_to_the_view() -> None:
+    model = _Model(Intent(fire=True, fire_along_view=True))
+    ahead, aside = Contact(20, (900.0, 0.0, 0.0)), Contact(21, (0.0, 300.0, 0.0))
+    seen = Observation(
+        time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(10.0, 0.0), health=100, enemies=(aside, ahead)
+    )
+
+    def error(o: Observation) -> tuple[float, float]:
+        brain = PuppetBrain(model.sim_map, model, 7, knobs=AimKnobs(aim_spread=2.0))
+        (command,) = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, (o,)))))
+        return command.aim_error
+
+    alone = error(replace(seen, enemies=(ahead,)))
+    assert alone != (0.0, 0.0)
+    assert error(seen) == alone
+    assert error(replace(seen, view=(80.0, 0.0))) == error(replace(seen, enemies=(aside,))) != alone
+    assert error(replace(seen, enemies=())) == (0.0, 0.0)
 
 
 def test_the_brain_sends_the_bipod_and_an_order_without_it() -> None:
