@@ -2,13 +2,14 @@ import json
 import re
 import subprocess
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import pytest
 
 from mapgen.build.remote import RemoteBuildError
+from mapgen.generate.brief import Brief
 from mapgen.generate.gate import GateResult, git_commit, run_gate, streak_length
 from mapgen.generate.llm import LLMError, LLMResponse
 from mapgen.generate.loop import BuildOutcome, RecordedBuilds
@@ -44,11 +45,31 @@ def tagged(tag: str) -> BuildOutcome:
     return BuildOutcome({**PASS.summary, "builder_tag": tag}, PASS.validation)
 
 
-def gate(out: Path, llm: Script | Router, builds: Sequence[BuildOutcome], **options: object) -> GateResult:
+class Recorded(TypedDict, total=False):
+    """The keywords of ``run_gate`` whose values the streak records."""
+
+    baselines: Sequence[Mapping[str, Any]]
+    model: str
+    claude_version: str
+    commit: str | None
+
+
+class GateOptions(Recorded, total=False):
+    """The keywords of ``run_gate`` that these tests set."""
+
+    from_seed: int
+    target: int
+    max_maps: int
+    brief_for: Callable[[int], Brief]
+    clock: Callable[[], float]
+    parallel: int
+
+
+def gate(out: Path, llm: Script | Router, builds: Sequence[BuildOutcome], **options: Unpack[GateOptions]) -> GateResult:
     options.setdefault("commit", "abc")
     options.setdefault("clock", lambda: 100.0)
     options.setdefault("brief_for", lambda seed: brief().model_copy(update={"seed": seed}))
-    return run_gate(llm, RecordedBuilds(builds), out, **options)  # type: ignore[arg-type]
+    return run_gate(llm, RecordedBuilds(builds), out, **options)
 
 
 def read(out: Path) -> dict[str, Any]:
@@ -114,7 +135,7 @@ def test_from_seed_continues_after_a_reset(tmp_path: Path) -> None:
     "change",
     [{"commit": "def"}, {"model": "other-model"}, {"claude_version": "9.9"}, {"baselines": [{"map": "x"}]}],
 )
-def test_a_changed_recorded_value_starts_a_new_streak(tmp_path: Path, change: dict[str, object]) -> None:
+def test_a_changed_recorded_value_starts_a_new_streak(tmp_path: Path, change: Recorded) -> None:
     gate(tmp_path, Script(passing(1)), [PASS], target=9, max_maps=1)
     gate(tmp_path, Script(passing(1)), [PASS], target=9, max_maps=1, **change)
     document = read(tmp_path)
@@ -196,14 +217,14 @@ class Gated:
         return COMPILE_ERROR if seed in self.failing else tagged("tag")
 
 
-def run_in_thread(out: Path, runner: Gated, **options: object) -> tuple[threading.Thread, dict[str, Any]]:
+def run_in_thread(out: Path, runner: Gated, **options: Unpack[GateOptions]) -> tuple[threading.Thread, dict[str, Any]]:
     holder: dict[str, Any] = {}
 
     def target() -> None:
         options.setdefault("commit", "abc")
         options.setdefault("clock", lambda: 100.0)
         options.setdefault("brief_for", lambda seed: brief().model_copy(update={"seed": seed, "name": f"s{seed}"}))
-        holder["result"] = run_gate(Router(), runner, out, **options)  # type: ignore[arg-type]
+        holder["result"] = run_gate(Router(), runner, out, **options)
 
     thread = threading.Thread(target=target)
     thread.start()

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from temporalio import activity
@@ -167,10 +167,8 @@ def test_game_server_crash_mid_round_is_retried_and_completes() -> None:
 
 
 @pytest.mark.parametrize("status", ["compile_error", "leak"])
-def test_compile_results_are_not_retried(status: str) -> None:
-    fakes = Fakes(
-        compile_results=[CompileResult(status=status, errors=["**** leaked ****"])]  # type: ignore[arg-type]
-    )
+def test_compile_results_are_not_retried(status: Literal["compile_error", "leak"]) -> None:
+    fakes = Fakes(compile_results=[CompileResult(status=status, errors=["**** leaked ****"])])
     summary, _ = run(fakes)
     assert fakes.compile_calls == 1
     assert fakes.playtest_calls == 0
@@ -181,8 +179,8 @@ def test_compile_results_are_not_retried(status: str) -> None:
 
 
 @pytest.mark.parametrize("status", ["nav_failed", "bot_round_failed"])
-def test_playtest_results_are_not_retried(status: str) -> None:
-    fakes = Fakes(playtest_results=[PlaytestResult(status=status, errors=["x"])])  # type: ignore[arg-type]
+def test_playtest_results_are_not_retried(status: Literal["nav_failed", "bot_round_failed"]) -> None:
+    fakes = Fakes(playtest_results=[PlaytestResult(status=status, errors=["x"])])
     summary, _ = run(fakes)
     assert fakes.playtest_calls == 1
     assert summary.failure == status
@@ -284,8 +282,10 @@ def test_map_result_raised_as_non_retryable_error_is_not_retried_and_is_the_fail
         ("map_load_crashed", 2, "map_load_failed"),
     ],
 )
-def test_playtest_map_results_raised_as_errors_give_their_failure(status: str, calls: int, failure: str) -> None:
-    played = PlaytestResult(status=status, errors=["x"], files=["server.log"])  # type: ignore[arg-type]
+def test_playtest_map_results_raised_as_errors_give_their_failure(
+    status: Literal["nav_failed", "bot_round_failed", "map_load_crashed"], calls: int, failure: str
+) -> None:
+    played = PlaytestResult(status=status, errors=["x"], files=["server.log"])
     fakes = Fakes(playtest_results=[map_result_error(played)])
     summary, _ = run(fakes)
     assert fakes.playtest_calls == calls

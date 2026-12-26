@@ -239,7 +239,8 @@ def test_fixture_navs_round_trip_byte_for_byte(path: Path) -> None:
 
 
 def _same_fields(a: object, b: object, skip: frozenset[str] = frozenset()) -> bool:
-    for field in dataclasses.fields(a):  # type: ignore[arg-type]
+    assert dataclasses.is_dataclass(a)
+    for field in dataclasses.fields(a):
         if field.name in skip:
             continue
         x, y = getattr(a, field.name), getattr(b, field.name)

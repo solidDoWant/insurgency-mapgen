@@ -52,7 +52,7 @@ def room_areas(mesh: NavMesh, room: str) -> list[NavArea]:
 
 def main() -> None:
     mesh = load_nav(NAV)
-    lights = {a.id: (value,) * 4 for room, value in ROOM_LIGHT.items() for a in room_areas(mesh, room)}
+    lights = {a.id: (value, value, value, value) for room, value in ROOM_LIGHT.items() for a in room_areas(mesh, room)}
     NAV.write_bytes(write_nav(with_light_intensity(mesh, lights)))
 
 

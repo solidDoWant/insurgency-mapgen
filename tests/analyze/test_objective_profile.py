@@ -16,7 +16,7 @@ FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
 def area(area_id: int, x: float, y: float, links: dict[int, tuple[int, ...]]) -> NavArea:
-    connections = tuple(links.get(direction, ()) for direction in range(4))
+    connections = (links.get(0, ()), links.get(1, ()), links.get(2, ()), links.get(3, ()))
     return NavArea(
         id=area_id,
         attributes=0,
@@ -24,7 +24,7 @@ def area(area_id: int, x: float, y: float, links: dict[int, tuple[int, ...]]) ->
         south_east=(x + 100.0, y + 100.0, 0.0),
         north_east_z=0.0,
         south_west_z=0.0,
-        connections=connections,  # type: ignore[arg-type]
+        connections=connections,
         hiding_spots=(),
         encounter_paths=(),
         place_index=0,

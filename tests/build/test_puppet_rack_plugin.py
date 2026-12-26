@@ -156,7 +156,7 @@ def test_a_puppet_round_writes_the_rack_option_into_the_puppet_config(
     async def sim_map(request: PlaytestInput, root: Path) -> Any:
         return two_route_map()
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
     req = PlaytestInput(
         build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=6, puppet_rack=rack
     )

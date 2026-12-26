@@ -9,6 +9,7 @@ import json
 import tarfile
 import urllib.error
 import urllib.request
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -227,7 +228,7 @@ def test_http_503_and_connection_errors_are_transient_and_401_and_404_are_not(mo
 
     gateway = Gateway("http://x", "t")
     for code, transient in ((502, True), (503, True), (504, True), (401, False), (404, False), (500, False)):
-        err = urllib.error.HTTPError("http://x", code, "m", {}, io.BytesIO(b"x"))  # type: ignore[arg-type]
+        err = urllib.error.HTTPError("http://x", code, "m", Message(), io.BytesIO(b"x"))
         monkeypatch.setattr(urllib.request, "urlopen", raiser(err))
         with pytest.raises(RemoteBuildError) as info:
             gateway.json("/p")

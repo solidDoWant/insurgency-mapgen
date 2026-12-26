@@ -152,7 +152,7 @@ def test_a_worker_hands_its_cache_hits_to_the_controller(fresh_state: None, monk
     monkeypatch.setattr(compile_budget, "_current_test", "t::a")
     compile_budget.record_hit()
     output: dict[str, object] = {}
-    compile_budget.pytest_sessionfinish(_Session(_Config(output)), 0)  # type: ignore[arg-type]
+    compile_budget.pytest_sessionfinish(_Session(_Config(output)), 0)
     assert output["test_cache_hits"] == 1
 
 
@@ -168,6 +168,6 @@ def test_the_controller_saves_the_summed_hits_and_misses_in_the_gate_format(
     compile_budget.pytest_testnodedown(
         _Node({"test_cache_hits": 5, "test_compile_counts": {"b": 1}, "test_compile_seconds": {"b": 1.0}}), None
     )
-    compile_budget.pytest_sessionfinish(_Session(_Config()), 0)  # type: ignore[arg-type]
+    compile_budget.pytest_sessionfinish(_Session(_Config()), 0)
     saved = (tmp_path / "compile-misses" / "sim-9.stats.json").read_text()
     assert saved == '{"hits": 12, "misses": 3}\n'

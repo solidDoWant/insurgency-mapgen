@@ -19,7 +19,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from srctools.vpk import VPK
@@ -117,7 +117,7 @@ def paths(tmp_path: Path, seconds_per_minute: float = 0.05, **kw: Any) -> Worker
     wineboot = write_tool(tmp_path / "bin" / "wineboot", FAKE_WINEBOOT)
     wineserver = write_tool(tmp_path / "bin" / "wineserver", FAKE_WINESERVER)
     os.environ["WINE_ENV_LOG"] = str(tmp_path / "wine-env.log")
-    return WorkerPaths(
+    defaults = WorkerPaths(
         wineboot=str(wineboot),
         wineserver=str(wineserver),
         wine_prefix=tmp_path / "wine" / "prefix",
@@ -125,8 +125,10 @@ def paths(tmp_path: Path, seconds_per_minute: float = 0.05, **kw: Any) -> Worker
         server_root=tmp_path / "server",
         client_root=tmp_path / "client",
         seconds_per_minute=seconds_per_minute,
-        **{"x11_socket_dir": tmp_path / "x11", "display_wait_seconds": 5.0, **kw},
+        x11_socket_dir=tmp_path / "x11",
+        display_wait_seconds=5.0,
     )
+    return replace(defaults, **kw)
 
 
 def run(fn: Any, arg: Any) -> Any:
@@ -1522,7 +1524,7 @@ def test_a_puppet_round_starts_the_brain_with_the_round_server_and_keeps_its_rec
     async def sim_map(request: PlaytestInput, root: Path) -> Any:
         return two_route_map()
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
     req = PlaytestInput(build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=3)
 
     result = play(acts, folder, req)
@@ -1537,14 +1539,14 @@ def test_a_puppet_round_starts_the_brain_with_the_round_server_and_keeps_its_rec
 
 @pytest.mark.parametrize(("intents", "path"), [(False, "commands"), (True, "intents")])
 def test_a_puppet_round_sets_the_aim_knobs_and_records_them_with_its_aim_path(
-    tmp_path: Path, intents: bool, path: str
+    tmp_path: Path, intents: bool, path: Literal["intents", "commands"]
 ) -> None:
     acts, folder = server_setup(tmp_path, {"round": [*bot_lines(0, 4), KILL]})
 
     async def sim_map(request: PlaytestInput, root: Path) -> Any:
         return two_route_map()
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
     req = PlaytestInput(
         build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=3, puppet_intents=intents
     )
@@ -1553,7 +1555,7 @@ def test_a_puppet_round_sets_the_aim_knobs_and_records_them_with_its_aim_path(
 
     assert result.status == "ok", result.errors
     assert result.puppet_aim == PuppetAim(
-        path=path,  # type: ignore[arg-type]
+        path=path,
         reaction_time=0.3,
         aim_spread=1.42,
         tracking_lag=0.05,
@@ -1589,8 +1591,8 @@ def test_a_puppet_round_with_a_model_gives_its_brain_the_model_and_its_aim_error
         assert request.puppet_model == "run-1"
         return Model()
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
-    acts._puppet_model = model  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
+    acts._puppet_model = model
     req = PlaytestInput(
         build_id=BUILD,
         map_name=MAP,
@@ -1672,7 +1674,7 @@ def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fi
     async def sim_map(request: PlaytestInput, root: Path) -> Any:
         return two_route_map()
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
     req = PlaytestInput(
         build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=6, puppets_insurgent=2
     )
@@ -1942,7 +1944,7 @@ def test_baseline_puppet_stuck_next_to_a_door_names_it_and_the_summary_keeps_the
     async def sim_map(request: PlaytestInput, root: Path) -> Any:
         return sim
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
     lines = [
         *bot_lines(0, 6),
         f"{STAMP}mapgen_puppet input uid=8 move=forward t=1.00",

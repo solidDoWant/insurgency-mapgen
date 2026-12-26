@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from srctools import VMF, Vec
-from srctools.bsp import Plane, VisLeaf, VisLeafFlags, VisTree
+from srctools.bsp import BSP, Plane, VisLeaf, VisLeafFlags, VisTree
 from srctools.const import BSPContents
 from srctools.vmf import Entity
 
@@ -35,17 +36,17 @@ def test_points_in_a_solid_leaf_are_outside() -> None:
     assert world([(-50, 0, 0), (50, 0, 0)]).tolist() == [True, False]
 
 
-def _bsp(**keys: str) -> SimpleNamespace:
+def _bsp(**keys: str) -> BSP:
     entity = Entity(VMF(), {"classname": "trigger_hurt", "damage": "1000", **keys})
-    return SimpleNamespace(bmodels={entity: SimpleNamespace(mins=Vec(-10, -20, -5), maxes=Vec(10, 20, 5))})
+    return mock.Mock(spec=BSP, bmodels={entity: SimpleNamespace(mins=Vec(-10, -20, -5), maxes=Vec(10, 20, 5))})
 
 
 def test_hurt_volume_is_placed_by_the_entity_origin() -> None:
-    assert hurt_volumes(_bsp(origin="100 200 300")) == [((90.0, 180.0, 295.0), (110.0, 220.0, 305.0))]  # type: ignore[arg-type]
+    assert hurt_volumes(_bsp(origin="100 200 300")) == [((90.0, 180.0, 295.0), (110.0, 220.0, 305.0))]
 
 
 def test_hurt_volume_is_turned_by_the_entity_angles() -> None:
-    ((low, high),) = hurt_volumes(_bsp(angles="0 90 0"))  # type: ignore[arg-type]
+    ((low, high),) = hurt_volumes(_bsp(angles="0 90 0"))
     assert low == pytest.approx((-20.0, -10.0, -5.0), abs=1e-3)
     assert high == pytest.approx((20.0, 10.0, 5.0), abs=1e-3)
 
@@ -55,4 +56,4 @@ def test_hurt_volume_is_turned_by_the_entity_angles() -> None:
     [({"damage": "99"}, False), ({"damage": "100"}, True), ({"startdisabled": "1"}, False), ({"damage": "x"}, False)],
 )
 def test_only_lethal_enabled_hurt_volumes_are_listed(keys: dict[str, str], kept: bool) -> None:
-    assert bool(hurt_volumes(_bsp(**keys))) is kept  # type: ignore[arg-type]
+    assert bool(hurt_volumes(_bsp(**keys))) is kept

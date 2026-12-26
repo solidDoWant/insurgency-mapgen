@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -1482,14 +1483,6 @@ class _FakeHandle:
         yield
 
 
-class _FakeClient:
-    def __init__(self, pending_state: int | None) -> None:
-        self._handle = _FakeHandle(pending_state)
-
-    def get_workflow_handle(self, _build_id: str, **_kwargs: Any) -> _FakeHandle:
-        return self._handle
-
-
 @pytest.mark.parametrize(
     ("pending_state", "expected"),
     [
@@ -1499,7 +1492,9 @@ class _FakeClient:
     ],
 )
 def test_build_state_is_running_while_its_first_activity_runs(pending_state: int | None, expected: str) -> None:
-    known = asyncio.run(_workflow_state(_FakeClient(pending_state), "build-x"))  # type: ignore[arg-type]
+    client = mock.Mock(spec=Client)
+    client.get_workflow_handle.return_value = _FakeHandle(pending_state)
+    known = asyncio.run(_workflow_state(client, "build-x"))
     assert known == (expected, None)
 
 
