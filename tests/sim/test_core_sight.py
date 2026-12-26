@@ -7,11 +7,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim.core import RAY_KINDS as CORE_RAY_KINDS
+from mapgen.sim.core import RayKind as CoreRayKind
+from mapgen.sim.core import ray_open as core_ray_open
 from mapgen.sim.core.sight import (
     DEFAULT_FLASH_FULL_TICKS,
     DEFAULT_SDF_STEPS,
+    LONG_LINE_RANGE,
+    RAY_KINDS,
+    RayKind,
     bake_clearance_sdf,
     cast_ray_ring_sdf,
+    ray_open,
     step_perception,
 )
 from mapgen.sim.core.state import (
@@ -258,3 +265,233 @@ def test_staggered_ray_refresh_jit_parity_and_no_callbacks() -> None:
     lane1_nonzero = np.nonzero(np.asarray(out_jit.ray_ring[1, 0, :, 0]) > 0.0)[0]
     np.testing.assert_array_equal(lane0_nonzero, np.asarray([0, 4, 8, 12]))
     np.testing.assert_array_equal(lane1_nonzero, np.asarray([1, 5, 9, 13]))
+
+
+def test_ray_open_requires_valid_keyword_kind_and_exports_match() -> None:
+    assert CORE_RAY_KINDS == RAY_KINDS
+    assert core_ray_open is ray_open
+    assert CoreRayKind is RayKind
+    assert RAY_KINDS == ("view", "walk", "bullet", "blast", "thing", "sound")
+
+    sdf = jnp.asarray(bake_clearance_sdf(np.ones((16, 16), dtype=bool), cell_size=16.0))
+    start = jnp.asarray([32.0, 128.0], dtype=jnp.float32)
+    end = jnp.asarray([192.0, 128.0], dtype=jnp.float32)
+
+    with pytest.raises(TypeError):
+        ray_open(sdf, start, end)  # ty: ignore[missing-argument]
+
+    with pytest.raises(ValueError, match="Unknown ray kind"):
+        ray_open(sdf, start, end, kind="invalid")  # ty: ignore[invalid-argument-type]
+
+    with pytest.raises(ValueError, match="cell_size must be > 0"):
+        ray_open(sdf, start, end, kind="view", cell_size=0.0)
+
+    bad_mask = jnp.zeros((8, 8), dtype=jnp.bool_)
+    with pytest.raises(ValueError, match="glass_mask shape"):
+        ray_open(sdf, start, end, kind="blast", glass_mask=bad_mask)
+    with pytest.raises(ValueError, match="grate_mask shape"):
+        ray_open(sdf, start, end, kind="thing", grate_mask=bad_mask)
+
+
+@pytest.mark.parametrize(
+    ("kind", "passes_wall", "passes_glass", "passes_grate"),
+    [
+        ("view", False, True, True),
+        ("walk", False, False, False),
+        ("bullet", False, False, True),
+        ("blast", False, False, True),
+        ("thing", False, False, False),
+        ("sound", False, False, True),
+    ],
+)
+def test_ray_open_respects_wall_glass_and_grate_masks_per_kind(
+    kind: RayKind,
+    passes_wall: bool,
+    passes_glass: bool,
+    passes_grate: bool,
+) -> None:
+    cell_size = 16.0
+    shape = (24, 16)
+    open_grid = np.ones(shape, dtype=bool)
+    wall_grid = open_grid.copy()
+    wall_grid[12, :] = False
+
+    sdf_open = jnp.asarray(bake_clearance_sdf(open_grid, cell_size=cell_size))
+    sdf_wall = jnp.asarray(bake_clearance_sdf(wall_grid, cell_size=cell_size))
+    glass_mask = jnp.zeros(shape, dtype=jnp.bool_).at[12, :].set(True)
+    grate_mask = jnp.zeros(shape, dtype=jnp.bool_).at[12, :].set(True)
+    empty_mask = jnp.zeros(shape, dtype=jnp.bool_)
+
+    # Endpoints sit well inside open space on opposite sides of x = 12 cells.
+    start = jnp.asarray([48.0, 128.0], dtype=jnp.float32)
+    end = jnp.asarray([336.0, 128.0], dtype=jnp.float32)
+
+    fn_jit = jax.jit(
+        lambda sdf, g, r: ray_open(sdf, start, end, kind=kind, cell_size=cell_size, glass_mask=g, grate_mask=r)
+    )
+    assert bool(fn_jit(sdf_open, empty_mask, empty_mask)) is True
+    assert bool(fn_jit(sdf_wall, empty_mask, empty_mask)) is passes_wall
+    assert bool(fn_jit(sdf_open, glass_mask, empty_mask)) is passes_glass
+    assert bool(fn_jit(sdf_open, empty_mask, grate_mask)) is passes_grate
+
+    if kind in {"view", "thing"}:
+        with jax.disable_jit():
+            assert bool(ray_open(sdf_open, start, end, kind=kind, cell_size=cell_size, glass_mask=glass_mask)) is (
+                passes_glass
+            )
+            assert bool(ray_open(sdf_open, start, end, kind=kind, cell_size=cell_size, grate_mask=grate_mask)) is (
+                passes_grate
+            )
+
+
+def test_ray_open_walk_hull_clearance_and_batched_endpoints() -> None:
+    cell_size = 16.0
+    # Two horizontal corridors: y=3 (1 cell = 16u wide) and y=9..12 (3 cells = 48u wide).
+    grid = np.zeros((32, 16), dtype=bool)
+    grid[2:30, 3] = True
+    grid[2:30, 9:12] = True
+    sdf = jnp.asarray(bake_clearance_sdf(grid, cell_size=cell_size))
+
+    narrow_y = 3.5 * cell_size
+    wide_y = 10.5 * cell_size
+    starts = jnp.asarray([[64.0, narrow_y, 0.0], [64.0, wide_y, 0.0]], dtype=jnp.float32)
+    ends = jnp.asarray([[448.0, narrow_y, 0.0], [448.0, wide_y, 0.0]], dtype=jnp.float32)
+
+    view_out = jax.jit(lambda s, a, b: ray_open(s, a, b, kind="view", cell_size=cell_size))(sdf, starts, ends)
+    walk_out = jax.jit(lambda s, a, b: ray_open(s, a, b, kind="walk", cell_size=cell_size))(sdf, starts, ends)
+
+    np.testing.assert_array_equal(np.asarray(view_out), np.asarray([True, True]))
+    np.testing.assert_array_equal(np.asarray(walk_out), np.asarray([False, True]))
+    assert view_out.dtype == jnp.bool_
+    assert walk_out.dtype == jnp.bool_
+
+    # Zero-length rays reflect local clearance.
+    zero_open = bool(ray_open(sdf, starts[1], starts[1], kind="view", cell_size=cell_size))
+    solid_pt = jnp.asarray([48.0, 0.0], dtype=jnp.float32)
+    zero_solid = bool(ray_open(sdf, solid_pt, solid_pt, kind="view", cell_size=cell_size))
+    assert zero_open is True
+    assert zero_solid is False
+
+
+def test_long_line_corridors_and_grazing_walls_jit_and_eager() -> None:
+    cell_size = 16.0
+    width = 180  # 2880u long.
+    height = 24
+    # Three isolated corridors:
+    # - 1-cell wide (16u) at y=3
+    # - 2-cell wide (32u) at y=8..10
+    # - 4-cell wide (64u) at y=15..19
+    grid = np.zeros((width, height), dtype=bool)
+    grid[2 : width - 2, 3] = True
+    grid[2 : width - 2, 8:10] = True
+    grid[2 : width - 2, 15:19] = True
+    sdf = jnp.asarray(bake_clearance_sdf(grid, cell_size=cell_size))
+
+    # Clear spans from 800u to 2500u across narrow corridors and grazing a wall at +0.25u/+1.0u.
+    lengths = [850.0, 1200.0, 1800.0, 2500.0]
+    start_x = 64.0
+    starts_list: list[list[float]] = []
+    ends_list: list[list[float]] = []
+    for length in lengths:
+        for y in (
+            3.5 * cell_size,  # 1-cell center
+            9.0 * cell_size,  # 2-cell center
+            17.0 * cell_size,  # 4-cell center
+            15.0 * cell_size + 0.25,  # grazing 0.25u off wall
+            19.0 * cell_size - 1.0,  # grazing 1.0u off wall
+        ):
+            starts_list.append([start_x, y])
+            ends_list.append([start_x + length, y])
+
+    starts = jnp.asarray(starts_list, dtype=jnp.float32)
+    ends = jnp.asarray(ends_list, dtype=jnp.float32)
+
+    # Confirm the legacy fixed 8-step budget falsely blocks most long narrow lines.
+    legacy_open = jax.jit(lambda s, a, b: ray_open(s, a, b, kind="view", cell_size=cell_size, steps=DEFAULT_SDF_STEPS))(
+        sdf, starts, ends
+    )
+    legacy_false_block_rate = 1.0 - float(np.mean(np.asarray(legacy_open)))
+    assert legacy_false_block_rate > 0.7
+
+    # Adaptive pure-JAX long-line tracing passes all clear corridors and grazing lines.
+    jaxpr = jax.make_jaxpr(lambda s, a, b: ray_open(s, a, b, kind="view", cell_size=cell_size))(sdf, starts, ends)
+    text = str(jaxpr)
+    assert "while" not in text
+    assert "pure_callback" not in text
+    assert "io_callback" not in text
+    assert "float64" not in text
+
+    adaptive_jit = jax.jit(lambda s, a, b: ray_open(s, a, b, kind="view", cell_size=cell_size))(sdf, starts, ends)
+    with jax.disable_jit():
+        adaptive_eager = ray_open(sdf, starts, ends, kind="view", cell_size=cell_size)
+
+    np.testing.assert_array_equal(np.asarray(adaptive_jit), np.asarray(adaptive_eager))
+    assert float(np.mean(np.asarray(adaptive_jit))) == 1.0
+
+    # A single 1-cell transverse wall in the middle must still block every corridor.
+    blocked_grid = grid.copy()
+    blocked_grid[90, :] = False
+    sdf_blocked = jnp.asarray(bake_clearance_sdf(blocked_grid, cell_size=cell_size))
+    blocked_out = jax.jit(lambda s, a, b: ray_open(s, a, b, kind="view", cell_size=cell_size))(
+        sdf_blocked,
+        jnp.asarray([[64.0, 3.5 * cell_size], [64.0, 9.0 * cell_size], [64.0, 17.0 * cell_size]], dtype=jnp.float32),
+        jnp.asarray(
+            [[2564.0, 3.5 * cell_size], [2564.0, 9.0 * cell_size], [2564.0, 17.0 * cell_size]], dtype=jnp.float32
+        ),
+    )
+    np.testing.assert_array_equal(np.asarray(blocked_out), np.asarray([False, False, False]))
+
+
+def test_long_line_cast_ray_ring_sdf_reaches_2500u() -> None:
+    cell_size = 16.0
+    width = 180
+    height = 16
+    grid = np.zeros((width, height), dtype=bool)
+    grid[2 : width - 2, 6:10] = True  # 4-cell (64u) corridor
+    sdf = jnp.asarray(bake_clearance_sdf(grid, cell_size=cell_size))
+    floor_grid = jnp.zeros((width, height), dtype=jnp.float32)
+    origin = jnp.asarray([0.0, 0.0], dtype=jnp.float32)
+    pos = jnp.asarray([64.0, 8.0 * cell_size, 0.0], dtype=jnp.float32)
+    max_range = 2500.0
+    assert max_range > LONG_LINE_RANGE
+
+    # With fixed 8 steps, the 64u corridor stops far short of 2500u.
+    short_ring = cast_ray_ring_sdf(
+        sdf,
+        floor_grid,
+        origin,
+        cell_size,
+        pos,
+        jnp.float32(0.0),
+        num_rays=4,
+        max_range=max_range,
+        steps=DEFAULT_SDF_STEPS,
+    )
+    assert float(short_ring[0, 0]) * max_range < 500.0
+
+    # Adaptive default tracing reaches full 2500u under both JIT and eager mode.
+    long_jit = jax.jit(
+        lambda s, fl, p: cast_ray_ring_sdf(
+            s, fl, origin, cell_size, p, jnp.float32(0.0), num_rays=4, max_range=max_range
+        )
+    )(sdf, floor_grid, pos)
+    with jax.disable_jit():
+        long_eager = cast_ray_ring_sdf(
+            sdf, floor_grid, origin, cell_size, pos, jnp.float32(0.0), num_rays=4, max_range=max_range
+        )
+    assert float(long_jit[0, 0]) * max_range == pytest.approx(max_range, abs=1.0)
+    np.testing.assert_allclose(np.asarray(long_jit), np.asarray(long_eager), atol=1e-5, rtol=1e-5)
+
+
+def test_ray_open_dda_catches_diagonal_thin_glass_and_grate() -> None:
+    cell_size = 16.0
+    shape = (32, 32)
+    sdf_open = jnp.asarray(bake_clearance_sdf(np.ones(shape, dtype=bool), cell_size=cell_size))
+    diag_mask = jnp.zeros(shape, dtype=jnp.bool_).at[np.arange(shape[0]), shape[1] - 1 - np.arange(shape[0])].set(True)
+    start = jnp.asarray([32.0, 32.0], dtype=jnp.float32)
+    end = jnp.asarray([464.0, 464.0], dtype=jnp.float32)
+
+    assert bool(ray_open(sdf_open, start, end, kind="view", cell_size=cell_size, glass_mask=diag_mask)) is True
+    assert bool(ray_open(sdf_open, start, end, kind="blast", cell_size=cell_size, glass_mask=diag_mask)) is False
+    assert bool(ray_open(sdf_open, start, end, kind="bullet", cell_size=cell_size, grate_mask=diag_mask)) is True
+    assert bool(ray_open(sdf_open, start, end, kind="thing", cell_size=cell_size, grate_mask=diag_mask)) is False
