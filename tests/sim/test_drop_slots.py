@@ -25,7 +25,7 @@ from mapgen.sim.jaxdrops import (
     no_items,
     pickup_taking,
 )
-from mapgen.sim.jaxguns import gun_list, gun_tables
+from mapgen.sim.jaxguns import gun_list, gun_tables, takes_spares
 
 SLOTS = weapon_slots.load()
 NAMES = ("weapon_m4a1", "weapon_akm", "weapon_mp5", "weapon_m9", "weapon_toz", "weapon_mk18", "weapon_m249")
@@ -205,6 +205,21 @@ def test_the_agents_that_use_take_turns_and_the_others_take_nothing() -> None:
     held = [_after({k: v[i : i + 1] for k, v in g.items()}) for i in range(3)]
     assert held == [{RIFLE: 30}, {AKM: 9}, {RIFLE: 11, PISTOL: 12}]
     assert _lying(items) == []
+
+
+def test_magazines_of_another_size_load_into_a_gun_of_the_same_ammunition() -> None:
+    guns = [
+        stat_row(n)
+        for n in ("weapon_mp5", "weapon_sterling", "weapon_m4a1", "weapon_mk18", "weapon_m249", "weapon_m590")
+    ]
+    mp5, sterling = guns[:2]
+    assert (mp5.magazine, sterling.magazine) == (30, 34)
+    assert takes_magazines_of(mp5, sterling)
+    assert not takes_magazines_of(guns[2], guns[4])
+    fits = gun_tables(guns).fits
+    for i, one in enumerate(guns):
+        for k, other in enumerate(guns):
+            assert bool(takes_spares(fits, i, k)) is takes_magazines_of(one, other)
 
 
 def test_the_magazines_of_the_dropped_gun_stay_only_when_they_load_into_the_new_one() -> None:
