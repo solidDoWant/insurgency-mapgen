@@ -20,6 +20,7 @@ import re
 import statistics
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -199,7 +200,16 @@ def _max_ticks(model: CoreModel | None, spec: MapSpec) -> int:
     return spec.rules.round_time_ticks * spec.rules.num_stages
 
 
-def _tick(model: CoreModel | None, spec: MapSpec, c: _Carry, _: None) -> tuple[_Carry, None]:
+@dataclass(frozen=True, eq=False)
+class _Game:
+    """What stays the same in all ticks. Compared by identity, so that it can be a static argument."""
+
+    model: CoreModel | None
+    spec: MapSpec
+
+
+def _tick(game: _Game, c: _Carry, _: None) -> tuple[_Carry, None]:
+    model, spec = game.model, game.spec
     key, k_bots, k_step = jax.random.split(c.key, 3)
     before = c.state
     params = server_bot_scripted_params(spec.tables, spec.rules)
@@ -235,6 +245,11 @@ def _tick(model: CoreModel | None, spec: MapSpec, c: _Carry, _: None) -> tuple[_
     return c._replace(key=key, state=after, tally=tally), None
 
 
+@partial(jax.jit, static_argnums=0)
+def _chunk(game: _Game, c: _Carry) -> _Carry:
+    return jax.lax.scan(partial(_tick, game), c, None, length=CHUNK)[0]
+
+
 def _team_sizes(state: SimState, spec: MapSpec, attackers: int, defenders: int) -> SimState:
     agents = state.agents
     attack = agents.team == spec.rules.attacking_team
@@ -263,11 +278,10 @@ def simulate(
     tally = _Tally(jnp.zeros((rounds, 2), jnp.int32), zero - 1, zero, zero)
     actions = jnp.zeros((rows, 14), jnp.float32)
     carry = _Carry(key, state, memory(model), memory(None if model is None else model.lower), actions, tally)
-    step = partial(_tick, model, spec)
-    run = jax.jit(lambda c: jax.lax.scan(step, c, None, length=CHUNK)[0])
+    game = _Game(model, spec)
     # Each objective has its own clock, so every round ends within this.
     for _ in range(math.ceil(spec.rules.round_time_ticks * spec.rules.num_stages / CHUNK) + 1):
-        carry = run(carry)
+        carry = _chunk(game, carry)
         if bool((carry.state.objectives.outcome != 0).all()):
             break
     else:
