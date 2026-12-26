@@ -26,7 +26,6 @@ from mapgen.build.puppet_level0 import (
     PITCH_LIMIT,
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
-    SHOTGUNS,
     SPRINT_SPEED,
     STUCK_SECONDS,
     STUCK_SPEED,
@@ -405,9 +404,6 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
     shotgun = re.search(r"#define SHOTGUN_LINE_OF_FIRE_RADIUS (\S+)", source)
     assert shotgun is not None
     assert float(shotgun.group(1)) == SHOTGUN_LINE_OF_FIRE_RADIUS
-    names = re.search(r"SHOTGUN_NAMES(?:\[\])+\s*=\s*\{([^}]*)\}", source)
-    assert names is not None
-    assert frozenset(re.findall(r'"(\w+)"', names.group(1))) == SHOTGUNS
     margin = re.search(r"#define LINE_OF_FIRE_RELEASE_MARGIN (\S+)", source)
     assert margin is not None
     assert float(margin.group(1)) == LINE_OF_FIRE_RELEASE_MARGIN
@@ -446,6 +442,31 @@ def test_the_plugin_holds_fire_while_the_engine_trace_or_the_radius_finds_a_team
     # The fire button is pressed in one place only, after the check.
     assert run.count("TriggerButtons(") == 1
     assert "INS_ATTACK1;" not in run
+
+
+def test_the_plugin_knows_a_shotgun_by_the_pellets_that_the_game_gives_its_round() -> None:
+    source = puppet_source()
+    radius = _function(source, "LineOfFireRadius")
+    assert "PelletsOf(weapon) > 1 ? SHOTGUN_LINE_OF_FIRE_RADIUS : LINE_OF_FIRE_RADIUS;" in radius
+    assert '"m_hActiveWeapon"' in radius
+    pellets = _function(source, "PelletsOf")
+    assert "SDKCall(g_ammoRow, table, SDKCall(g_primaryAmmoType, weapon))" in pellets
+    assert "LoadFromAddress(row + view_as<Address>(g_ammoPellets), NumberType_Int32)" in pellets
+    # A weapon without ammunition has no row, and nothing is read then.
+    assert "row == Address_Null ? 1 :" in pellets
+    assert "PelletsPrepare(conf);" in source
+    assert "SHOTGUN_NAMES" not in source
+
+    prepare = _function(source, "PelletsPrepare")
+    games = Keyvalues.parse((PLUGIN.parent / "mapgen_director.games.txt").read_text())
+    game = games.find_key("Games").find_key("insurgency")
+    signatures = {entry.real_name for entry in game.find_key("Signatures")}
+    asked = set(re.findall(r'SDKConf_Signature, "([^"]+)"', prepare))
+    assert len(asked) == 3
+    assert asked <= signatures
+    (offset,) = re.findall(r'conf\.GetOffset\("([^"]+)"\)', prepare)
+    (entry,) = [e for e in game.find_key("Offsets") if e.real_name == offset]
+    assert entry.find_key("linux").value == "16"
 
 
 def test_the_plugin_logs_a_line_each_time_a_teammate_starts_to_block_the_shot() -> None:

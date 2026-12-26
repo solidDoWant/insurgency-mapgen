@@ -266,6 +266,7 @@ class CarriedGun:
     place: int = -1  # the place in the gun list that `Intent.weapon_place` names; -1: no such order takes it out
     under_barrel: bool = False  # a launcher under the barrel of another gun, a weapon of its own
     held: bool = False  # in the hands
+    pellets: int = 1  # that one round of its ammunition fires: more than one for a shotgun
 
     @property
     def loaded(self) -> bool:
@@ -273,7 +274,7 @@ class CarriedGun:
         return self.count.rounds + self.count.chambered + self.count.magazines > 0
 
     def to_dict(self) -> dict[str, object]:
-        own = {"weapon": self.weapon, "place": self.place, "under_barrel": self.under_barrel, "held": self.held}
+        own = {name: getattr(self, name) for name in ("weapon", "place", "under_barrel", "held", "pellets")}
         return {**self.count.to_dict(), **own}
 
     @classmethod
@@ -289,6 +290,7 @@ class CarriedGun:
             place=_int(d.get("place"), f"{where}.place"),
             under_barrel=bool(flags["under_barrel"]),
             held=bool(flags["held"]),
+            pellets=_int(d.get("pellets", 1), f"{where}.pellets"),
         )
 
 

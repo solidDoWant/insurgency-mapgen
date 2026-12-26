@@ -217,7 +217,8 @@
 #define STUCK_SECONDS 1.0
 #define RECOVER_SECONDS 0.5
 // Line of fire, the same values as mapgen.build.puppet_level0: a teammate closer than this many units
-// to the line from the eye to the target, before the target, blocks the shot; a shotgun's is wider.
+// to the line from the eye to the target, before the target, blocks the shot; that of a gun whose round is more
+// than one pellet is wider.
 #define LINE_OF_FIRE_RADIUS 32.0
 #define SHOTGUN_LINE_OF_FIRE_RADIUS 64.0
 // A puppet that a teammate blocked holds fire until every teammate is this many units further from the
@@ -264,8 +265,6 @@ char STANCE_NAMES[][] = {"stand", "crouch", "prone"};
 char PRIMITIVE_NAMES[][] = {"pie_corner", "peek", "strafe_shoot"};
 // In AIM_NONE, AIM_AGENT, AIM_POINT order, for the diagnostic line.
 char AIM_NAMES[][] = {"none", "agent", "point"};
-// The game's shotguns, by weapon name without the "weapon_" prefix, as mapgen.build.puppet_level0.SHOTGUNS.
-char SHOTGUN_NAMES[][] = {"ksg", "m590", "spas12", "toz"};
 // Unit vectors on the map plane, in DIRECTION_NAMES order: +x is east, +y is north.
 float DIRECTION_X[] = {0.0, 0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678};
 float DIRECTION_Y[] = {0.0, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678};
@@ -293,6 +292,12 @@ Handle g_forceChangeTeam = null;
 Handle g_processUsercmds = null;
 // CINSWeapon::FindMuzzle: where the bullets of a weapon leave from and which way they go.
 Handle g_findMuzzle = null;
+// What PelletsOf asks the game: the ammunition a weapon fires, the table of all ammunition, one row of it, and
+// where the row has its pellets.
+Handle g_primaryAmmoType = null;
+Handle g_ammoTable = null;
+Handle g_ammoRow = null;
+int g_ammoPellets = -1;
 // MD5_PseudoRandom(unsigned int): the random seed a network client's command gets from its number.
 Handle g_md5PseudoRandom = null;
 // The user command each puppet gets every frame; the game copies it, so it stays zero except for
@@ -593,6 +598,7 @@ public void OnPluginStart()
         DamagePrepare(conf);
         CombatPrepare(conf);
         OrdersPrepare(conf);
+        PelletsPrepare(conf);
         delete conf;
     }
     if (g_md5PseudoRandom == null)
@@ -602,6 +608,10 @@ public void OnPluginStart()
     if (g_findMuzzle == null)
     {
         LogError("Could not prepare CINSWeapon::FindMuzzle: the line-of-fire check traces from the eye along the view");
+    }
+    if (!PelletsKnown())
+    {
+        LogError("Could not prepare the read of the pellets of a round: a shotgun's line of fire is as narrow as a rifle's");
     }
     CreateTimer(DECISION_STEP, Timer_Step, _, TIMER_REPEAT);
     CreateTimer(DIAGNOSTIC_SECONDS, Timer_Diagnostic, _, TIMER_REPEAT);
@@ -1279,6 +1289,7 @@ void AddGuns(JSONObject observation, int client)
         gun.SetString("weapon", name);
         gun.SetInt("place", OrderPlaceOf(client, weapon));
         gun.SetBool("under_barrel", OrderUnderBarrel(weapon));
+        gun.SetInt("pellets", PelletsOf(weapon));
         gun.SetBool("held", weapon == held);
         guns.Push(gun);
         delete gun;

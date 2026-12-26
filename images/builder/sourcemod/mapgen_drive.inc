@@ -596,20 +596,56 @@ public bool TraceSkipShooter(int entity, int mask, any shooter)
     return entity != shooter;
 }
 
-// The line-of-fire radius of the weapon `client` holds: wider for a shotgun.
+// Prepares what PelletsOf asks the game.
+void PelletsPrepare(GameData conf)
+{
+    StartPrepSDKCall(SDKCall_Entity);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSWeapon::GetPrimaryAmmoType"))
+    {
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_primaryAmmoType = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Static);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "GetAmmoDef"))
+    {
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_ammoTable = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Raw);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CAmmoDef::GetAmmoOfIndex"))
+    {
+        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_ammoRow = EndPrepSDKCall();
+    }
+    g_ammoPellets = conf.GetOffset("Ammo_t::bulletcount");
+}
+
+bool PelletsKnown()
+{
+    return g_primaryAmmoType != null && g_ammoTable != null && g_ammoRow != null && g_ammoPellets != -1;
+}
+
+// How many pellets one round of `weapon` fires: the `bulletcount` that the theater gives the ammunition the weapon
+// loads now, found as CINSWeaponBallistic::FireBullet finds it. 1 for a bullet and for a weapon without ammunition.
+int PelletsOf(int weapon)
+{
+    if (!PelletsKnown() || weapon <= MaxClients || !IsValidEntity(weapon))
+    {
+        return 1;
+    }
+    Address table = view_as<Address>(SDKCall(g_ammoTable));
+    Address row = view_as<Address>(SDKCall(g_ammoRow, table, SDKCall(g_primaryAmmoType, weapon)));
+    int pellets = row == Address_Null ? 1 : LoadFromAddress(row + view_as<Address>(g_ammoPellets), NumberType_Int32);
+    return pellets > 1 ? pellets : 1;
+}
+
+// The line-of-fire radius of the weapon `client` holds: wider when its round is more than one pellet, as
+// mapgen.build.puppet_level0.line_of_fire_radius.
 float LineOfFireRadius(int client)
 {
-    char weapon[64];
-    GetClientWeapon(client, weapon, sizeof(weapon));
-    ReplaceStringEx(weapon, sizeof(weapon), "weapon_", "");
-    for (int i = 0; i < sizeof(SHOTGUN_NAMES); i++)
-    {
-        if (StrEqual(weapon, SHOTGUN_NAMES[i]))
-        {
-            return SHOTGUN_LINE_OF_FIRE_RADIUS;
-        }
-    }
-    return LINE_OF_FIRE_RADIUS;
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    return PelletsOf(weapon) > 1 ? SHOTGUN_LINE_OF_FIRE_RADIUS : LINE_OF_FIRE_RADIUS;
 }
 
 // The distance from `point` to the segment from `start` to `end`, its ends included, as
