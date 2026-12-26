@@ -22,7 +22,13 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    PICKUP_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
+    decode_flat_action,
+    pickup_order_obs_dim,
+)
 from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME, LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.sight import cast_ray_ring_sdf
@@ -259,6 +265,45 @@ def _load_lower(path: Path, level: str, rays: int, dt: float) -> CoreModel:
     return lower
 
 
+def _without_pickup_orders(policy: LoadedCorePolicy) -> LoadedCorePolicy:
+    """A level-0 model with pick-up orders, which then takes and gives the same numbers as one without them.
+
+    Core puts the inputs of the order last and leaves them at zero when there is none. The last action only says "pick
+    it up now". It is cut off after the model has made its actions, so the others keep their values."""
+
+    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        no_order = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM), obs.dtype)
+        actions, hidden, raw = policy.act_fn(jnp.concatenate([obs, no_order], axis=-1), *args, **kwargs)
+        return actions[..., :FLAT_ACTION_DIM], hidden, raw
+
+    return policy._replace(act_fn=act)
+
+
+def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) -> LoadedCorePolicy:
+    """The model with the inputs and outputs of a puppet. Refuses numbers of them that core doesn't write."""
+    caps, meta = BucketCaps(rays=rays), policy.meta
+    # The outputs by the inputs. Core trains only level 0 with pick-up orders.
+    sizes = {obs_dim(caps): FLAT_ACTION_DIM}
+    if level == "level0":
+        sizes[pickup_order_obs_dim(caps)] = PICKUP_ACTION_DIM
+    saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
+    if len(saved) != 1 or not saved <= sizes.keys():
+        expected = " or ".join(map(str, sizes))
+        raise CoreModelError(f"{path}: the model has {sorted(saved)} inputs, expected {expected} for {level}")
+    (inputs,) = saved
+    # A beta model has two numbers for each output.
+    heads = 2 if _setting(meta, "action_dist") == "beta" else 1
+    saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1]) // heads}
+    if saved != {sizes[inputs]}:
+        raise CoreModelError(
+            f"{path}: the model has {sorted(saved)} outputs, expected {sizes[inputs]} for its {inputs} inputs"
+        )
+    if sizes[inputs] == FLAT_ACTION_DIM:
+        return policy
+    log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
+    return _without_pickup_orders(policy)
+
+
 def load_core_model(path: Path) -> CoreModel:
     """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet."""
     try:
@@ -275,15 +320,7 @@ def load_core_model(path: Path) -> CoreModel:
     rays = DEFAULT_RAYS if rays is None else rays
     if isinstance(rays, bool) or not isinstance(rays, int) or rays < 0:
         raise CoreModelError(f"{path}: num_rays is {rays!r}, expected a whole number from 0")
-    width = obs_dim(BucketCaps(rays=rays))
-    saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
-    if saved != {width}:
-        raise CoreModelError(f"{path}: the model has {sorted(saved)} inputs, a puppet gives {width}")
-    # A beta model has two numbers for each output.
-    heads = 2 if _setting(meta, "action_dist") == "beta" else 1
-    saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1]) // heads}
-    if saved != {FLAT_ACTION_DIM}:
-        raise CoreModelError(f"{path}: the model has {sorted(saved)} outputs, a puppet takes {FLAT_ACTION_DIM}")
+    policy = _fit_to_puppet(path, policy, level, rays)
     _check_layout(meta)
     dt = _positive("dt", _named(meta, "dt"))
     if dt is None:
