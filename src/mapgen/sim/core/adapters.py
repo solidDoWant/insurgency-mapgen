@@ -28,6 +28,7 @@ JAX array allocation at import time.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 import jax
@@ -35,6 +36,7 @@ import jax.numpy as jnp
 
 if TYPE_CHECKING:
     from mapgen.sim.core.map_bridge import MapSpec
+    from mapgen.sim.core.scripted_policy import ScriptedPolicyParams
 
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.explosives import (
@@ -69,6 +71,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     SimAction,
+    _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
     obs_dim,
@@ -653,11 +656,76 @@ def _finalize_step_info(
     return info
 
 
+def _validate_defender_range(
+    min_defenders: int | None,
+    max_defenders: int | None,
+) -> bool:
+    """Validate optional variable defender bounds and return True when randomization is enabled."""
+    if min_defenders is None and max_defenders is None:
+        return False
+    if min_defenders is not None and min_defenders < 1:
+        raise ValueError(f"min_defenders must be >= 1, got {min_defenders}")
+    if max_defenders is not None and max_defenders < 1:
+        raise ValueError(f"max_defenders must be >= 1, got {max_defenders}")
+    if min_defenders is not None and max_defenders is not None and min_defenders > max_defenders:
+        raise ValueError(f"min_defenders ({min_defenders}) must be <= max_defenders ({max_defenders})")
+    return True
+
+
+def _apply_variable_defenders(
+    key: PRNGKey,
+    state: SimState,
+    *,
+    attacking_team: int,
+    min_defenders: int | None,
+    max_defenders: int | None,
+) -> SimState:
+    """Randomize active defender count per lane by masking excess defender slots on reset.
+
+    Keeps the fixed padded agent axis ``A`` unchanged so XLA never recompiles across counts.
+    """
+    agents = state.agents
+    batch_size = int(agents.alive.shape[0])
+    is_def = agents.active_mask & (agents.team != jnp.int8(attacking_team)) & (agents.team != jnp.int8(TEAM_NONE))
+    def_rank = jnp.cumsum(is_def.astype(jnp.int32), axis=1) - jnp.int32(1)
+    avail_def = jnp.sum(is_def.astype(jnp.int32), axis=1)
+
+    lo_raw = jnp.int32(1) if min_defenders is None else jnp.int32(min_defenders)
+    hi_raw = avail_def if max_defenders is None else jnp.minimum(jnp.int32(max_defenders), avail_def)
+    hi = jnp.maximum(hi_raw, jnp.int32(1))
+    lo = jnp.minimum(jnp.maximum(lo_raw, jnp.int32(1)), hi)
+    span = jnp.maximum(hi - lo + jnp.int32(1), jnp.int32(1))
+    u = jax.random.uniform(key, (batch_size,), dtype=jnp.float32, minval=0.0, maxval=1.0)
+    sampled = lo + jnp.floor(u * span.astype(jnp.float32)).astype(jnp.int32)
+    target_count = jnp.minimum(jnp.minimum(sampled, hi), avail_def)
+
+    drop_def = is_def & (def_rank >= target_count[:, None])
+    new_active = agents.active_mask & (~drop_def)
+    new_alive = agents.alive & new_active
+    return state._replace(agents=agents._replace(active_mask=new_active, alive=new_alive))
+
+
+def _resolve_level1_npc_policy(
+    npc_policy: NpcPolicyFn | None,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None,
+    opponent_mix_weights: Sequence[float] | None,
+) -> NpcPolicyFn | None:
+    """Resolve an L1 ``npc_policy`` from an explicit callable or optional ``opponent_mix`` profiles."""
+    if opponent_mix is None:
+        return npc_policy
+    if npc_policy is not None:
+        raise ValueError("Provide at most one of npc_policy and opponent_mix")
+    from mapgen.sim.core.scripted_policy import make_opponent_mix_npc_policy  # noqa: PLC0415
+
+    return make_opponent_mix_npc_policy(opponent_mix, weights=opponent_mix_weights)
+
+
 def _make_reset_fn(
     config: SimConfig,
     *,
     resolved_batch: int,
     active_rules: ObjectiveRules,
+    resolved_max_ticks: int,
     num_agents: int,
     controlled_agent: int,
     static_mask: jax.Array | None,
@@ -666,13 +734,25 @@ def _make_reset_fn(
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     gear_toggles: bool = False,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
 ) -> ResetFn[SimState, jax.Array, SimStaticTables]:
-    """Build the flat-adapter reset closure handling optional mask, pickup-order, and gear-toggle setup."""
+    """Build the flat-adapter reset closure handling mask, pickup, gear, and defender-count setup."""
     enable_pickups = pickup_order_prob > 0.0
+    var_defenders = _validate_defender_range(min_defenders, max_defenders)
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
-        k_reset, k_mask, k_pickup = jax.random.split(key, 3)
+        k_reset, k_def, k_mask, k_pickup = jax.random.split(key, 4)
         state, full_obs = sim_reset(k_reset, params, config, batch_size=resolved_batch, rules=active_rules)
+        if var_defenders:
+            state = _apply_variable_defenders(
+                k_def,
+                state,
+                attacking_team=active_rules.attacking_team,
+                min_defenders=min_defenders,
+                max_defenders=max_defenders,
+            )
+            full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
         if controlled_mask_fn is not None:
             sampled = _resolve_controlled_mask_tensor(
                 controlled_mask_fn(k_mask, state, params, config),
@@ -920,12 +1000,15 @@ def _make_flat_env(
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
     gear_toggles: bool = False,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
     if controlled_mask is not None and controlled_mask_fn is not None:
         raise ValueError("Provide at most one of controlled_mask and controlled_mask_fn")
+    _validate_defender_range(min_defenders, max_defenders)
     enable_pickups = _validate_pickup_config(
         config,
         decision_stride=decision_stride,
@@ -968,6 +1051,7 @@ def _make_flat_env(
         config,
         resolved_batch=resolved_batch,
         active_rules=active_rules,
+        resolved_max_ticks=resolved_max_ticks,
         num_agents=num_agents,
         controlled_agent=controlled_agent,
         static_mask=static_mask,
@@ -976,6 +1060,8 @@ def _make_flat_env(
         pickup_grenade_prob=pickup_grenade_prob,
         pickup_spawn_radius=pickup_spawn_radius,
         gear_toggles=gear_toggles,
+        min_defenders=min_defenders,
+        max_defenders=max_defenders,
     )
 
     _raw_single_step = _make_single_step_fn(
@@ -1174,10 +1260,13 @@ def make_level1_env(
     controlled_agent: int = 0,
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
+    opponent_mix_weights: Sequence[float] | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a 10 Hz (default 6-tick stride) flat-action environment with inner ``lax.scan``."""
+    resolved_npc = _resolve_level1_npc_policy(npc_policy, opponent_mix, opponent_mix_weights)
     return _make_flat_env(
         tables,
         config,
@@ -1187,7 +1276,7 @@ def make_level1_env(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
-        npc_policy=npc_policy,
+        npc_policy=resolved_npc,
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
     )
@@ -1209,6 +1298,8 @@ def make_level2_env(
     controlled_mask_fn: ControlledMaskFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a 1 Hz (default 60-tick stride) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -1226,6 +1317,8 @@ def make_level2_env(
         controlled_mask_fn=controlled_mask_fn,
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
+        min_defenders=min_defenders,
+        max_defenders=max_defenders,
     )
 
 
@@ -1270,6 +1363,8 @@ def make_level1_env_from_map_spec(
     controlled_agent: int = 0,
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
+    opponent_mix_weights: Sequence[float] | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
@@ -1284,6 +1379,8 @@ def make_level1_env_from_map_spec(
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
         npc_policy=npc_policy,
+        opponent_mix=opponent_mix,
+        opponent_mix_weights=opponent_mix_weights,
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
     )
@@ -1303,6 +1400,8 @@ def make_level2_env_from_map_spec(
     controlled_mask_fn: ControlledMaskFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
@@ -1320,6 +1419,8 @@ def make_level2_env_from_map_spec(
         controlled_mask_fn=controlled_mask_fn,
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
+        min_defenders=min_defenders,
+        max_defenders=max_defenders,
     )
 
 
