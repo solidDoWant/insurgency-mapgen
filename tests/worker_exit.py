@@ -17,6 +17,7 @@ import re
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,9 @@ LEFTOVER_EXIT_STATUS = 3
 ALLOW_ENV = "MAPGEN_LEFTOVER_ALLOW"
 # The helpers multiprocessing starts for spawn and forkserver contexts; they end when their parent ends.
 HELPER_MARKERS = ("multiprocessing.resource_tracker", "multiprocessing.forkserver")
+
+# How long to wait for the command line of a child that has only just started.
+COMMAND_WAIT_SECONDS = 0.5
 
 _state = {"status": 0, "leftovers": False}
 
@@ -58,10 +62,17 @@ def is_allowed(text: str) -> bool:
 
 
 def child_command(pid: int) -> str:
-    try:
-        return (Path("/proc") / str(pid) / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
-    except OSError:
-        return "?"
+    """The command line of `pid`. It is empty for a moment while the kernel starts the program, so an empty one is
+    read again for a short time; it stays empty for a child that has ended."""
+    deadline = time.monotonic() + COMMAND_WAIT_SECONDS
+    while True:
+        try:
+            raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+        except OSError:
+            return "?"
+        if raw or time.monotonic() >= deadline:
+            return raw.replace(b"\0", b" ").decode(errors="replace").strip()
+        time.sleep(0.01)
 
 
 def leftover_children() -> dict[int, str]:
