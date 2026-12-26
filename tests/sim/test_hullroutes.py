@@ -339,7 +339,7 @@ def test_a_link_only_a_detour_leads_over_stays_blocked_because_the_mover_goes_st
 
 def test_a_link_the_mover_gets_over_only_in_the_field_stays_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
     sim, mesh = _pair_of_areas((-60.0, -40.0, 0.0, -8.0, 40.0, 60.0))
-    monkeypatch.setattr(boxwalk, "box_walks", lambda *_: False)
+    monkeypatch.setattr(boxwalk, "box_walks", lambda *_, **__: False)
     assert (0, 1) in with_hull_links(sim, mesh).blocked_links
 
 

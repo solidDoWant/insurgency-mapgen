@@ -6,23 +6,34 @@ pair qualifies when the areas' edges lie at most `TOUCH_GAP` units apart horizon
 border, and the areas' heights at the middle of that stretch differ by at most `STEP_HEIGHT`. Inferred links
 are marked `inferred`, are not used by stock bots (the engine's bots follow nav connections only) and never
 replace a link the nav mesh has.
+
+Some parts of a nav mesh have no way out at all: every link that leaves them is one no hull walks, or there is none.
+A player walks out over a gap wider than `TOUCH_GAP` or steps down off a ledge. `with_ways_out` adds those links.
 """
 
 from __future__ import annotations
 
+import math
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Final
 
+import networkx as nx
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.model.navgraph import STEP_HEIGHT
+from mapgen.model.navgraph import GRAVITY, STEP_HEIGHT
+from mapgen.sim import borderledges, boxwalk, hullfield, hullroutes
+from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import _plane_height, blocked_links
 from mapgen.sim.map import SimArea, SimEdge, SimMap
 from mapgen.sim.movement import RUN_SPEED
 
 # Largest horizontal gap (units) between two edges that still counts as touching.
 TOUCH_GAP: Final = 32.0
+# Largest horizontal gap (units) between an area without a way out and the area its added link leads to.
+WAY_OUT_GAP: Final = 64.0
 
 
 def _touching_height_gap(source: SimArea, target: SimArea) -> tuple[float, float] | None:
@@ -80,4 +91,113 @@ def with_inferred_walk_links(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     return replace(sim, edges=(*sim.edges, *kept)) if kept else sim
 
 
-__all__ = ["TOUCH_GAP", "with_inferred_walk_links"]
+def _without_way_out(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> frozenset[int]:
+    """The areas of `sim` from which no walk leads to its main part, the largest one whose areas all lead to each
+    other. `blocked` are the links no hull walks."""
+    graph: nx.DiGraph[int] = nx.DiGraph()
+    graph.add_nodes_from(area.id for area in sim.areas)
+    graph.add_edges_from(
+        (e.source, e.target) for e in sim.edges if e.kind == "ladder" or (e.source, e.target) not in blocked
+    )
+    main = max(nx.strongly_connected_components(graph), key=lambda part: (len(part), -min(part)))
+    return frozenset(graph.nodes - main - nx.ancestors(graph, min(main)))
+
+
+def _near_pairs(sim: SimMap, closed: frozenset[int]) -> list[tuple[SimArea, SimArea]]:
+    """Each area of `closed` with every other area within `WAY_OUT_GAP` of it that has a way out, is at most a step
+    higher and at most a safe fall lower, and to which it has no link."""
+    linked = {(e.source, e.target) for e in sim.edges}
+    ends = sorted((a for a in sim.areas if a.id not in closed), key=lambda a: a.id)
+    corners = np.array([a.corners for a in ends], np.float64).reshape(len(ends), 4, 3)
+    lo, hi = corners.min(axis=1), corners.max(axis=1)
+    out: list[tuple[SimArea, SimArea]] = []
+    for area in sorted((a for a in sim.areas if a.id in closed), key=lambda a: a.id):
+        low, high = np.min(area.corners, axis=0), np.max(area.corners, axis=0)
+        gap = np.maximum(lo[:, :2] - high[:2], low[:2] - hi[:, :2]).max(axis=1)
+        near = (gap <= WAY_OUT_GAP) & (lo[:, 2] <= high[2] + STEP_HEIGHT) & (hi[:, 2] >= low[2] - hullfield.SAFE_DROP)
+        out.extend((area, ends[k]) for k in np.flatnonzero(near).tolist() if (area.id, ends[k].id) not in linked)
+    return out
+
+
+def _walked_out(
+    sim: SimMap, mesh: CollisionMesh, pairs: Sequence[tuple[SimArea, SimArea]]
+) -> list[tuple[SimArea, SimArea]]:
+    """The `pairs` that a standing player walks from centre to centre without a fall that hurts: the step mover does,
+    straight, on the field of the whole map and on small fields at each place of the grid, and so does the player's
+    exact box."""
+    triangles = hullfield.mesh_triangles(mesh)
+    ways = np.array([[a.center, b.center] for a, b in pairs], np.float32)
+
+    def walked(field: hullfield.HullField, at: Iterable[int]) -> list[int]:
+        grid, rows = hullroutes._bucketed((field.floors, field.free, field.origin)), np.array(list(at))
+        moved = hullroutes.mover_passes(
+            grid,
+            ways[rows, 0],
+            ways[rows, 1],
+            step=RUN_SPEED * hullroutes.MOVER_DT,
+            reach=hullroutes._EXACT_REACH,
+            least=hullroutes._LINK_ROWS,
+            most_fall=hullfield.SAFE_DROP,
+        )
+        return rows[moved & hullroutes._standing(grid, ways[rows, 0])].tolist()
+
+    left = walked(hullfield.build_field(triangles, *hullroutes.map_extent(sim)), range(len(pairs)))
+    for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):
+        if left:
+            fields = hullroutes._fields_about(triangles, ways[left].astype(np.float64), shift)
+            left = [k for at, field in zip(left, fields, strict=True) for k in walked(field, [at])]
+    return [
+        (a, b)
+        for a, b in (pairs[k] for k in left)
+        if boxwalk.box_walks(
+            triangles.tri,
+            np.asarray(a.corners, np.float64),
+            np.asarray(b.corners, np.float64),
+            most_fall=hullfield.SAFE_DROP,
+        )
+    ]
+
+
+def _way_out(source: SimArea, target: SimArea) -> SimEdge:
+    distance = float(np.linalg.norm(np.asarray(source.center) - np.asarray(target.center)))
+    fall = source.center[2] - target.center[2]
+    drops = fall > STEP_HEIGHT
+    seconds = distance / RUN_SPEED + (math.sqrt(2 * fall / GRAVITY) if drops else 0.0)
+    return SimEdge(source.id, target.id, distance, seconds, "drop" if drops else "walk", False, True, True)
+
+
+def with_ways_out(sim: SimMap, mesh: CollisionMesh, blocked: frozenset[tuple[int, int]]) -> SimMap:
+    """The map with one-way links out of the areas from which no walk leads to the main part of the map: to each area
+    near them that has such a walk and that a standing player reaches on `mesh` over the gap or down the drop between
+    them. They come after the other links, in id order. An area with a way out gets none. `blocked` are the links of
+    `sim` that nobody walks."""
+    if not sim.edges:
+        return sim
+    pairs = _near_pairs(sim, _without_way_out(sim, blocked))
+    if not pairs:
+        return sim
+    doors = hullroutes._through_shut_doors(sim, [(a.id, b.id) for a, b in pairs])
+    pairs = [(a, b) for a, b in pairs if (a.id, b.id) not in doors]
+    added = tuple(_way_out(a, b) for a, b in _walked_out(sim, mesh, pairs)) if pairs else ()
+    return replace(sim, edges=(*sim.edges, *added)) if added else sim
+
+
+def with_exported_links(sim: SimMap, mesh: CollisionMesh, folder: Path) -> SimMap:
+    """`sim`, a map with its climbs still aside, with its ways out (`with_ways_out`), and the links that its routes
+    leave out written into `folder`: those of the hull (`hullroutes.hull_links_path`) and those up a ledge
+    (`borderledges.border_ledges_path`). The ways out are found here and not when the map is built, for they need the
+    exact walk of every link, which takes longer than all the rest of an export and is made once."""
+    climbs = ClimbFeatures(ladders=True, surfaces=True)
+    climbed = apply_climbs(sim, climbs)
+    walked = blocked_links(climbed, mesh)
+    ledges = borderledges._ledges(replace(climbed, blocked_links=walked), mesh)
+    # A route of a map without its climbs has only the links of the nav, so the climbs are no way out.
+    linked = with_ways_out(sim, mesh, walked | ledges)
+    full = apply_climbs(linked, climbs)
+    # A part that has a way out now is no dead end, so the links into it are judged after it got one.
+    routes = hullroutes.keep_hull_links(full, mesh, folder, walked | hullroutes.dead_end_links(full, walked))
+    borderledges.keep_border_ledges(routes, mesh, folder, ledges - routes.blocked_links)
+    return linked
+
+
+__all__ = ["TOUCH_GAP", "WAY_OUT_GAP", "with_exported_links", "with_inferred_walk_links", "with_ways_out"]

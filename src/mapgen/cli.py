@@ -1641,7 +1641,8 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         "--no-hull-links",
         action="store_true",
         help="do not write the hull links (<map>.simhull.json): building them on the CPU takes minutes for each "
-        "map. The first training run builds them (on the GPU) and keeps them in the folder",
+        "map. The first training run builds them (on the GPU) and keeps them in the folder. The map then gets no "
+        "links out of the parts of its nav mesh that no walk leaves",
     )
     parser.add_argument(
         "--jobs",

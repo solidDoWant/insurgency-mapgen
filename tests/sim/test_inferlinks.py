@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullroutes
-from mapgen.sim.inferlinks import with_inferred_walk_links
-from mapgen.sim.map import SimArea, SimEdge, SimMap, build_sim_map, sim_map_document, visibility_matrix
+from mapgen.sim.borderledges import rising_links, without_border_ledges
+from mapgen.sim.inferlinks import with_exported_links, with_inferred_walk_links, with_ways_out
+from mapgen.sim.map import (
+    SimArea,
+    SimEdge,
+    SimMap,
+    build_sim_map,
+    read_sim_map,
+    sim_map_document,
+    visibility_matrix,
+    write_sim_map,
+)
 from tests.sim.test_hull_clip import _box_mesh
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -109,3 +121,107 @@ def test_a_prop_or_player_clip_between_touching_areas_leaves_them_unlinked(kind:
     marks = {kind: (solid.vertices[solid.faces][:, :, 2] > 0).any(axis=1)}
     mesh = CollisionMesh(solid.vertices, solid.faces, **marks)
     assert _links(with_inferred_walk_links(_map(_area(1, 0), _area(2, 100)), mesh)) == set()
+
+
+def _edge(source: int, target: int) -> SimEdge:
+    return SimEdge(source, target, 100.0, 0.5, "walk")
+
+
+# Areas 2 and 3 lead to each other: the main part. Area 1 is alone.
+MAIN = (_edge(2, 3), _edge(3, 2))
+
+
+def _with_ways_out(sim: SimMap, mesh: CollisionMesh) -> SimMap:
+    return with_ways_out(sim, mesh, hullroutes.blocked_links(sim, mesh))
+
+
+def _out(*extra: tuple[float, ...], z: float = 0.0, gap: float = 50.0, edges: tuple[SimEdge, ...] = ()) -> SimMap:
+    """The map of area 1 at height `z`, on a block of that height, and the main part `gap` units beside it."""
+    x = 100.0 + gap
+    block = [(-60.0, -300.0, 0.0, 60.0, 300.0, z)] if z > 0 else []
+    sim = _map(_area(1, 0, z), _area(2, x), _area(3, x + 100), edges=(*MAIN, *edges))
+    return _with_ways_out(sim, _mesh(*block, *extra))
+
+
+@pytest.mark.parametrize(("gap", "linked"), [(0.0, True), (50.0, True), (64.0, True), (65.0, False)])
+def test_an_area_without_a_way_out_gets_a_link_over_a_gap(gap: float, linked: bool) -> None:
+    sim = _out(gap=gap)
+    assert _links(sim) == ({(1, 2)} if linked else set())
+
+
+@pytest.mark.parametrize(("height", "linked"), [(100.0, True), (190.0, True), (200.0, False)])
+def test_a_drop_is_a_way_out_unless_the_fall_hurts(height: float, linked: bool) -> None:
+    sim = _out(z=height)
+    assert _links(sim) == ({(1, 2)} if linked else set())
+    assert all(e.kind == "drop" and not e.stock_bots for e in sim.edges if e.inferred)
+
+
+def test_a_fall_that_hurts_is_no_way_out_even_when_the_floor_rises_again_behind_it() -> None:
+    # The far centre is only 100 lower, but between the two is a trench 250 deep.
+    ground = (-400.0, -400.0, -20.0, 60.0, 400.0, 250.0)
+    far = (130.0, -400.0, -20.0, 600.0, 400.0, 150.0)
+    sim = _map(_area(1, 0, 250.0), _area(2, 160, 150.0), _area(3, 260, 150.0), edges=MAIN)
+    assert _links(_with_ways_out(sim, _box_mesh([ground, far, (-400.0, -400.0, -40.0, 600.0, 400.0, 0.0)]))) == set()
+
+
+def test_a_post_in_the_straight_way_leaves_the_area_without_a_link() -> None:
+    assert _links(_out((70.0, -10.0, 0.0, 80.0, 10.0, 120.0))) == set()
+
+
+def test_an_area_with_a_way_out_gets_no_more_links() -> None:
+    assert _links(_out(edges=(_edge(1, 3),))) == set()
+
+
+def test_a_link_no_hull_walks_is_no_way_out() -> None:
+    # The nav leads from area 1 to area 4 behind a wall, and from there to the main part.
+    wall = (-75.0, -300.0, 0.0, -65.0, 300.0, 120.0)
+    sim = _map(_area(1, 0), _area(2, 150), _area(3, 250), _area(4, -150), edges=(*MAIN, _edge(1, 4), _edge(4, 2)))
+    assert _links(_with_ways_out(sim, _mesh())) == set()
+    assert (1, 2) in _links(_with_ways_out(sim, _mesh(wall)))
+
+
+def test_the_tests_of_the_other_links_leave_a_way_out_open() -> None:
+    # They ask for more, a walk from each corner of the area too, so they could shut a way out again.
+    sim = _out()
+    wall = _mesh((70.0, -300.0, 0.0, 80.0, 300.0, 120.0))
+    plain = replace(sim, edges=tuple(replace(e, way_out=False) for e in sim.edges))
+    assert (1, 2) in hullroutes.route_blocks(plain, wall)
+    assert (1, 2) not in hullroutes.route_blocks(sim, wall)
+    stairs = replace(sim, areas=(sim.areas[0], _area(2, 100, 15.0), sim.areas[2]))
+    assert (1, 2) not in rising_links(stairs)
+    assert (1, 2) in rising_links(replace(stairs, edges=plain.edges))
+
+
+def test_the_export_opens_the_way_into_a_part_that_got_a_way_out(tmp_path: Path) -> None:
+    mesh = _mesh()
+    before = _map(_area(1, 0), _area(2, 150), _area(3, 250), edges=(*MAIN, _edge(2, 1)))
+    assert hullroutes.route_blocks(before, mesh) == {(2, 1)}
+    after = with_exported_links(before, mesh, tmp_path)
+    assert _links(after) == {(1, 2)}
+    assert json.loads(hullroutes.hull_links_path(tmp_path, "code_map").read_text())["blocked"] == []
+
+
+def test_the_files_of_the_export_are_those_the_loader_would_make(tmp_path: Path) -> None:
+    # Area 2 lies on a ledge that is no step up, so its link from the main part is shut; area 1 has no way out.
+    ledge = (150.0, -300.0, 0.0, 260.0, 300.0, 30.0)
+    mesh = _mesh(ledge)
+    links = [(2, 3), (3, 2), (3, 4), (4, 3), (2, 4), (4, 2)]
+    areas = (_area(1, 0), _area(2, 100), _area(3, 200, 30.0), _area(4, 300))
+    sim = _map(*areas, edges=tuple(_edge(a, b) for a, b in links))
+    after = with_exported_links(sim, mesh, tmp_path / "export")
+    made = without_border_ledges(hullroutes.with_hull_links(after, mesh, tmp_path / "load"), mesh, tmp_path / "load")
+    files = sorted(p.name for p in (tmp_path / "export").iterdir())
+    assert files == ["code_map.borderledges.json", "code_map.simhull.json"]
+    assert (2, 3) in made.blocked_links
+    for name in files:
+        assert (tmp_path / "export" / name).read_bytes() == (tmp_path / "load" / name).read_bytes()
+
+
+def test_a_way_out_survives_the_map_file(tmp_path: Path) -> None:
+    sim = _out()
+    read = read_sim_map(write_sim_map(sim, tmp_path))
+    assert [(e.source, e.target, e.inferred, e.way_out) for e in read.edges] == [
+        (2, 3, False, False),
+        (3, 2, False, False),
+        (1, 2, True, True),
+    ]

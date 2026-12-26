@@ -80,11 +80,17 @@ def _stand(spans: npt.NDArray[np.float64], feet: float) -> float | None:
     return float(under.max()) if len(under) else None
 
 
-def box_walks(tri: npt.NDArray[np.float64], source: npt.NDArray[np.float64], target: npt.NDArray[np.float64]) -> bool:
+def box_walks(
+    tri: npt.NDArray[np.float64],
+    source: npt.NDArray[np.float64],
+    target: npt.NDArray[np.float64],
+    *,
+    most_fall: float = FATAL_DROP,
+) -> bool:
     """Whether a standing player walks from the area with the corners `source` (4 x 3) to the one with the corners
     `target` on the triangles `tri` of the whole map: from the centre of the one to the centre of the other, in moves
-    of `MOVE` along x or y, each up by at most a step and down by less than a deadly drop, by any way that stays
-    within `_DETOUR` of the two areas. An area whose centre has no room for the box is entered or left at any
+    of `MOVE` along x or y, each up by at most a step and down by less than `most_fall`, by any way that stays within
+    `_DETOUR` of the two areas. An area whose centre has no room for the box is entered or left at any
     place in it."""
     both = np.concatenate([source, target])
     low, high = both.min(axis=0) - _DETOUR, both.max(axis=0) + _DETOUR
@@ -129,7 +135,7 @@ def box_walks(tri: npt.NDArray[np.float64], source: npt.NDArray[np.float64], tar
             if step in reached or not (low[0] <= x <= high[0] and low[1] <= y <= high[1]):
                 continue
             there = stand(step, feet)
-            if there is not None and feet - there < FATAL_DROP:
+            if there is not None and feet - there < most_fall:
                 reached[step] = there
                 waiting.append(step)
     return False

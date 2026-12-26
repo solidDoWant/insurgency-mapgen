@@ -52,7 +52,7 @@ from mapgen.geometry.collision import CollisionMesh, Openings
 from mapgen.hashing import file_sha256
 from mapgen.model.mapscript import read_map_script
 from mapgen.sim import foliage, hullroutes, setuptiming
-from mapgen.sim.borderledges import without_border_ledges
+from mapgen.sim.borderledges import border_ledges_path, without_border_ledges
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import (
@@ -60,9 +60,9 @@ from mapgen.sim.hullroutes import (
     hull_links_path,
     is_device_out_of_memory,
     pool_environment,
-    with_hull_links,
     with_hull_links_many,
 )
+from mapgen.sim.inferlinks import with_exported_links
 from mapgen.sim.map import (
     SimArea,
     SimMap,
@@ -1184,6 +1184,9 @@ def _export_one(
     report["built_on"] = processor_name()
     lap("export check")
     out.mkdir(parents=True, exist_ok=True)
+    if hull_links:
+        sim = with_exported_links(sim, mesh, out)
+        lap("hull links")
     map_path = write_sim_map(sim, out)
     write_mesh(mesh_path, mesh)
     check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
@@ -1194,11 +1197,9 @@ def _export_one(
     keys_path = _map_file(out, name, KEYS_SUFFIX)
     write_keys(sim, keys_path)
     written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path, spawns_path, keys_path]
-    lap("write map files")
     if hull_links:
-        with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
-        written.append(hull_links_path(out, name))
-        lap("hull links")
+        written += [hull_links_path(out, name), border_ledges_path(out, name)]
+    lap("write map files")
     if sim.ray_visibility is not None:
         written.append(ray_visibility_path(map_path))
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024  # Linux counts it in KiB
@@ -1305,7 +1306,8 @@ def export_sources(
     `load_exported_sources` reads into `out`: the simulator map files
     (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
     props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), the links the hull
-    cannot pass (`<map>.simhull.json`), the export check's report (`<map>.simcheck.json`,
+    cannot pass and those up a ledge (`<map>.simhull.json`, `<map>.borderledges.json`), the export check's report
+    (`<map>.simcheck.json`,
     `mapgen.sim.export_check`), the spawn points of each zone (`<map>.simspawns.json`, `mapgen.sim.spawnpoints`), and
     the hashes of the BSP, the nav and the builder's code
     (`<map>.simmap.simsrc.json`). Copies no file of the corpus or of the maps. Returns the files written, sorted.
@@ -1316,8 +1318,9 @@ def export_sources(
     (`mapgen.geometry.materials`); without it every face is unknown. With `missing_models`, a solid prop whose model is
     neither in the corpus nor in the map is only counted in the report; otherwise the export stops before it builds or
     writes anything, and names the models of every map.
-    A name given twice is refused before anything is written. With `hull_links` false, no
-    `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
+    A name given twice is refused before anything is written. With `hull_links` false, neither
+    of the two files of links is written (the CPU build is slow), and `load_exported_sources` builds them when they are
+    missing; the map then has no ways out (`mapgen.sim.inferlinks.with_ways_out`).
     With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
     memory and, on an accelerator, its memory allow); the files are the same as with one. A map whose worker
     runs out of device memory is exported again alone. The seconds each part took are logged per map as it ends
