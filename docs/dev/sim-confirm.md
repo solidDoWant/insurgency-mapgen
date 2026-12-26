@@ -54,7 +54,7 @@ The steps above replay a strategy. To compare a trained model of `mapgen.sim.cor
 3. Do the same for each baseline. Without `--model`, the scripted policy attacks. An untrained model is a model folder like any other.
 4. Write the table: `python -m mapgen.sim.livematch table --game RUN... --sim model=model.json scripted=scripted.json`
 
-`METRICS` in the module names the numbers. The table counts the first full round of each server log. It refuses rounds with other team sizes or of another map.
+`METRICS` in the module names the numbers. The table counts the first full round of each server log. It refuses rounds with other team sizes or of another map. The times count from the end of the 15 seconds in which the players stand still.
 
 The game plays few rounds, so its mean moves a lot by chance. The band of chance shows where the mean of the same number of simulated rounds lies. The band is wide enough that a table without a real difference shows one in at most 5% of the cases. A mean outside of the band is a difference. A mean inside of it proves nothing. The last column says how many rounds of the game show a difference of 25%.
 

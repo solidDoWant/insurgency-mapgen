@@ -39,6 +39,7 @@ from mapgen.sim.core.scripted_policy import scripted_sim_action, server_bot_scri
 from mapgen.sim.core.state import DEFAULT_RAYS, SimState
 from mapgen.sim.core.step import SimAction, build_obs, sim_reset, sim_step
 from mapgen.sim.map import read_sim_map
+from mapgen.sim.settings import GameSettings
 from mapgen_trace.record import SAMPLE_SECONDS
 
 SCHEMA: Final = "mapgen-live-match"
@@ -46,6 +47,8 @@ VERSION: Final = 1
 ATTACK: Final = 2
 DEFEND: Final = 3
 ATTACK_WIN: Final = 1
+# The players stand still for this time after the round's first line. The simulator's rounds start after it.
+PREROUND: Final = GameSettings().preround_time
 
 METRICS: Final = {
     "seconds": "game seconds of the round",
@@ -113,17 +116,17 @@ def game_round(lines: Sequence[str], stages: int) -> tuple[Round, int, int] | No
         back = sorted(c.t for c in span.captures)[: -1 if won else None]
         last = back[-1] if back else -1.0
         alive = attackers - sum(1 for t in fallen if t > last)
-        lived = sum(1 for s in told.samples if s.team == ATTACK) * SAMPLE_SECONDS / 60.0
+        lived = sum(1 for s in told.samples if s.team == ATTACK and s.t > PREROUND) * SAMPLE_SECONDS / 60.0
         fired = sum(max(1, int(m[1]) - int(m[2])) for line in own if (m := _SHOT.search(line)) is not None)
         return (
             {
-                "seconds": seconds,
+                "seconds": seconds - PREROUND,
                 "attackers_won": float(won),
                 "objectives": min(1.0, span.stages_reached / stages),
                 "defender_deaths": float(len(deaths) - len(fallen)),
                 "attacker_deaths": float(len(fallen)),
                 "attackers_alive": max(0, alive) / attackers if attackers else None,
-                "first_death": min((d.t for d in deaths), default=None),
+                "first_death": min((d.t - PREROUND for d in deaths), default=None),
                 "rounds_fired": fired / lived if lived else None,
             },
             attackers,
