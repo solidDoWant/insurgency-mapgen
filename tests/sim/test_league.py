@@ -23,8 +23,8 @@ from mapgen.sim.league import (
 N = 10_000
 
 
-def _league(checkpoints: int = 3, **config: float) -> League:
-    league = League(LeagueConfig(**config), seed=4)  # type: ignore[arg-type]
+def _league(checkpoints: int = 3, *, history_rows: int = LeagueConfig.history_rows) -> League:
+    league = League(LeagueConfig(history_rows=history_rows), seed=4)
     for i in range(checkpoints):
         league.add_checkpoint(f"c{i}")
     return league

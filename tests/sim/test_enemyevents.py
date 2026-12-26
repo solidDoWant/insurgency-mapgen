@@ -203,7 +203,7 @@ def _hides_values(env: Level1Env) -> None:
 
     assert all(np.asarray(state[key])[:, enemies].any() for key in ("health", "ammo_estimate"))
     hide()
-    env.batch.step = step  # type: ignore[method-assign]
+    env.batch.step = step
 
 
 def _differing(one: Any, other: Any) -> dict[str, list[list[int]]]:

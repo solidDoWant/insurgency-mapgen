@@ -37,7 +37,7 @@ def _area(area_id: int) -> SimArea:
 
 def _door(**changes: object) -> SimDoor:
     door = SimDoor(1, "door", DOOR_BOX[0], DOOR_BOX[1], "touch", False, True, ((1, 2),))
-    return replace(door, **changes)  # type: ignore[arg-type]
+    return replace(door, **changes)
 
 
 def _map(*doors: SimDoor) -> SimMap:

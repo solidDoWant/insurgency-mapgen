@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import aimexam, positionalexam, trainer
+from mapgen.sim import aimexam, level0env, positionalexam, trainer
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_POSITIONAL
 from mapgen.sim.level0env import Level0Config, Level0State, reset, scripted_policy, step
 from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
@@ -25,11 +25,11 @@ SMALL = Level0Config(
 )
 
 
-def _rollout(state: Level0State, obs: object, steps: int = 6) -> list[np.ndarray]:
+def _rollout(state: Level0State, obs: level0env.Observation, steps: int = 6) -> list[np.ndarray]:
     """The observations' policy inputs and the rewards of `steps` scripted steps from `state`, as host arrays."""
     out = []
     for k in range(steps):
-        result = step(state, scripted_policy(obs, jax.random.key(k)))  # type: ignore[arg-type]
+        result = step(state, scripted_policy(obs, jax.random.key(k)))
         out += [np.asarray(trainer.features(result.observation)), np.asarray(result.reward)]
         state, obs = result.state, result.observation
     return out

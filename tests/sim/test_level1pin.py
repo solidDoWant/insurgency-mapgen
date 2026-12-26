@@ -65,7 +65,8 @@ def test_a_checkpoint_that_matches_the_code_is_kept_without_exams_and_recorded(t
     pinned = pin_level0(spec, examiner=_no_exams)
     assert pinned.record["check"] == "ok"
     assert pinned.record["sha256"] == spec.sha256
-    assert pinned.record["fingerprint"] == fingerprint.read_sidecar(spec.path)  # type: ignore[arg-type]
+    assert spec.path is not None
+    assert pinned.record["fingerprint"] == fingerprint.read_sidecar(spec.path)
     record_level0(tmp_path, pinned)
     assert json.loads((tmp_path / "run.json").read_text())["level0"]["sha256"] == spec.sha256
 

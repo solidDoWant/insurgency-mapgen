@@ -184,4 +184,4 @@ def test_a_stage_exam_runs_with_the_stage_switches() -> None:
     assert not examined.settings.capture_respawns
     assert [s.objective for s in examined.sim_map.stages] == [s.objective for s in trained.sim_map.stages]
     assert all(s.objective is None for s in examined.sim_map.stages)
-    assert np.array_equal(examined.sim_map.ray_visibility, trained.sim_map.ray_visibility)  # type: ignore[arg-type]
+    assert np.array_equal(np.asarray(examined.sim_map.ray_visibility), np.asarray(trained.sim_map.ray_visibility))

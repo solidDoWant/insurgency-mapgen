@@ -543,7 +543,7 @@ def _stage_exam(learner: grenadeenv.Policy, episodes: int = EPISODES) -> dict[st
     def table(policy: grenadeenv.Policy, holdout: bool, seed: int) -> Any:
         return own(policy if policy is reference else learner, holdout, seed)
 
-    env._table = table  # type: ignore[method-assign]
+    env._table = table
     return env.exam(env.start(None))
 
 

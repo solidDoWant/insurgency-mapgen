@@ -7,7 +7,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import jax.numpy as jnp
 import networkx as nx
@@ -326,7 +326,7 @@ def test_the_sides_of_a_step_are_paid_the_opposite_and_the_score_counts_on() -> 
         return owns
 
     clear_loop_cache()
-    env.memory.after = after  # type: ignore[method-assign]
+    env.memory.after = after
     try:
         for _ in range(2):
             before = env._score()
@@ -397,7 +397,7 @@ def _first_order(env: Level2Env, seconds: int) -> float:
                     given.append(env.time)
                 yield tick
 
-    env.batch.frames = watched  # type: ignore[method-assign]
+    env.batch.frames = watched
     for _ in range(seconds):
         env.step(_walker)
         if given:
@@ -567,7 +567,7 @@ def test_a_death_that_a_wave_undoes_in_the_same_tick_is_rewarded() -> None:
             core = {**core, "respawns": core["respawns"].at[victim].add(1)}
         return core, own
 
-    env.rules.tick = tick  # type: ignore[method-assign]
+    env.rules.tick = tick
     env.tick()
     assert done
     assert np.asarray(env.batch.state["alive"])[:, victim].all()
@@ -598,7 +598,9 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
     fired = np.asarray(env.batch.hook_state[env._engage]["gun_clip"])
     assert (fired < clip).any()
     # A reload of a gun with a round in the chamber leaves the magazine plus that round.
-    assert (fired <= clip + np.array([int(g.chamber) for g in guns])).all()
+    chambers = [g.chamber for g in guns if g.chamber is not None]
+    assert len(chambers) == len(guns)
+    assert (fired <= clip + np.array([int(c) for c in chambers])).all()
 
 
 def test_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
@@ -702,11 +704,13 @@ def _expected_host(table: dict[str, Any], gun: Any) -> dict[str, float]:
 
 
 @pytest.mark.parametrize("side", ["attack", "defend"])
-def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_else(side: str) -> None:
-    config = replace(CONFIG, kit_stats=True, learner=side)  # type: ignore[arg-type]
+def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_else(
+    side: Literal["attack", "defend"],
+) -> None:
+    config = replace(CONFIG, kit_stats=True, learner=side)
     env = Level2Env(_sim(), config, 3)
     table = weapon_stats.load()
-    kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
+    kit = np.asarray(env.observation(side).kit)
     assert kit.shape == (CONFIG.rounds, 3, weapon_stats.KIT_WIDTH)
     weapons = attacker_weapons(3) if side == "attack" else defender_weapons(3)
     # The spare magazines include those of the worn vest.
@@ -746,7 +750,7 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
 
 @pytest.mark.parametrize("side", ["attack", "defend"])
 def test_the_commander_reads_which_attachment_each_of_its_bots_carries(
-    monkeypatch: pytest.MonkeyPatch, side: str
+    monkeypatch: pytest.MonkeyPatch, side: Literal["attack", "defend"]
 ) -> None:
     # In each team of three: a flashlight, then a laser, then a silencer.
     on = ({"flashlight": True}, {"laser": True}, {"silenced": True})
@@ -755,8 +759,8 @@ def test_the_commander_reads_which_attachment_each_of_its_bots_carries(
         return [replace(gun, **on[i % 3]) for i, gun in enumerate(kit_guns(*args, **kw))]
 
     monkeypatch.setattr(level2env, "kit_guns", fitted)
-    config = replace(CONFIG, kit_stats=True, learner=side)  # type: ignore[arg-type]
-    kit = np.asarray(Level2Env(_sim(), config, 3).observation(side).kit)  # type: ignore[arg-type]
+    config = replace(CONFIG, kit_stats=True, learner=side)
+    kit = np.asarray(Level2Env(_sim(), config, 3).observation(side).kit)
     columns = [
         1 + weapon_stats.LAYOUT.index(name) for name in ("ability_flashlight", "ability_laser", "ability_silencer")
     ]

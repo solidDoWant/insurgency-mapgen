@@ -96,8 +96,8 @@ def _game(urgency: float, contract: bool, *, dies: bool = False, seconds: float 
     episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
     config = replace(LEVEL1, contract=contract, rounds=4, episode_seconds=seconds)
 
-    def other(env: object, task: Task) -> Level1Policy:
-        return ScriptedLevel1Policy(env, task.area)  # type: ignore[arg-type]
+    def other(env: Level1Env, task: Task) -> Level1Policy:
+        return ScriptedLevel1Policy(env, task.area)
 
     with pytest.MonkeyPatch.context() as patch:
         if dies:

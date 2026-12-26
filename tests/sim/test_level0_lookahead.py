@@ -5,12 +5,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env, trainer
+from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxskills import FOLLOW_ROUTE, jax_skill_params, no_goals, skill_state, skills
 from mapgen.sim.level0hook import Level0Hook, _order_of
@@ -143,9 +145,9 @@ def test_a_movement_episode_without_a_route_order_has_no_lookahead() -> None:
 def _hook_lookaheads(centers: np.ndarray, positions: np.ndarray, move_next: np.ndarray) -> np.ndarray:
     """What the level-1 hook builds for bots at `positions` whose order names the area `move_next` after its move
     area, on a map whose area `i` has the id `i` and the centre `centers[i]`."""
-    hook = SimpleNamespace(policies=SimpleNamespace(_ids=jnp.arange(centers.shape[0])))
-    batch = SimpleNamespace(_centers=jnp.asarray(centers))
-    built = Level0Hook._lookaheads(hook, batch, jnp.asarray(positions), jnp.asarray(move_next, jnp.int32))  # type: ignore[arg-type]
+    hook = mock.Mock(spec=Level0Hook, policies=SimpleNamespace(_ids=jnp.arange(centers.shape[0])))
+    batch = mock.Mock(spec=JaxBatch, _centers=jnp.asarray(centers))
+    built = Level0Hook._lookaheads(hook, batch, jnp.asarray(positions), jnp.asarray(move_next, jnp.int32))
     return np.asarray(built)
 
 

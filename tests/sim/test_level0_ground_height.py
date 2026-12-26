@@ -252,7 +252,7 @@ def test_one_region_on_two_meshes_gets_its_own_route_links() -> None:
 
     def links(field: Any) -> list[list[int]]:
         hulls = (field.floors[None], field.free[None], field.origin[None], np.array([True]))
-        return route_links((region,), neighbors, hulls)[0].tolist()  # type: ignore[no-any-return]
+        return route_links((region,), neighbors, hulls)[0].tolist()
 
     assert links(open_field) == [[1], [0]]
     assert links(walled) == [[-1], [-1]]

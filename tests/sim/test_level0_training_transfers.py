@@ -21,9 +21,9 @@ def test_training_steps_upload_nothing_from_the_host() -> None:
     trainer = env.trainer
     key = jax.random.key(1)
     state, _, _ = trainer.train_steps(env.start(None), key, 2)
-    jax.block_until_ready(trainer.train_steps(state, key, 2)[0].params)  # type: ignore[no-untyped-call]
+    jax.block_until_ready(trainer.train_steps(state, key, 2)[0].params)
     with jax.transfer_guard("disallow"):
-        jax.block_until_ready(trainer.train_steps(state, key, 2)[0].params)  # type: ignore[no-untyped-call]
+        jax.block_until_ready(trainer.train_steps(state, key, 2)[0].params)
 
 
 @pytest.mark.parametrize("orders", [False, True])

@@ -278,7 +278,7 @@ def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_paral
 ) -> None:
     maps = build(tmp_path)[1:3]
     clear_loop_cache()
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     capsys.readouterr()
     ahead = fit_loss(maps, _spreads(maps), rounds=2, seed=2, budget=lambda: 2**60)(THREE)
     assert [float(v) for v in ahead] == whole_losses  # compiled when they ran

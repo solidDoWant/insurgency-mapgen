@@ -67,7 +67,7 @@ def _after_a_throw(seconds: float) -> Level0Carry:
     own = _own()._replace(draw_seconds=jnp.float32(seconds))
     _, carry = ruled(None, level0_carry(), own._replace(now=jnp.float32(0.0)), throw)
     _, carry = ruled(None, carry, own._replace(now=jnp.float32(0.1)), fire)
-    return carry  # type: ignore[no-any-return]
+    return carry
 
 
 @pytest.mark.parametrize("seconds", [0.6562, 0.9375])

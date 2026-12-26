@@ -73,7 +73,8 @@ def test_a_level1_checkpoint_that_matches_the_code_is_kept_without_exams_and_rec
     records = pin_lower_levels(LowerLevels(level1=spec), level1_examiner=_no_exams)
     assert records["level1"]["check"] == "ok"
     assert records["level1"]["sha256"] == spec.sha256
-    assert records["level1"]["fingerprint"] == fingerprint.read_sidecar(spec.path)  # type: ignore[arg-type]
+    assert spec.path is not None
+    assert records["level1"]["fingerprint"] == fingerprint.read_sidecar(spec.path)
     assert records["level0"] == {"source": "scripted"}
     record_lower_levels(tmp_path, records)
     stored = json.loads((tmp_path / "run.json").read_text())

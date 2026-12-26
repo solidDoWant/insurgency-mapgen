@@ -7,12 +7,13 @@ import math
 import os
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 from mapgen.cli import main
 from mapgen.sim.inferbench import InferBenchError
-from mapgen.sim.inferlearned import _level0_report, _run_loops
+from mapgen.sim.inferlearned import _Level0, _level0_report, _run_loops
 from mapgen.sim.map import write_sim_map
 from tests.sim.jax_support import corridor_map
 
@@ -111,13 +112,10 @@ def test_a_tick_over_the_budget_exits_non_zero(sim_map_file: Path, tmp_path: Pat
 
 def test_a_paced_loop_that_cannot_keep_its_interval_fails_the_run() -> None:
     # A worker whose call takes 50 ms on a 10 ms interval finishes far fewer cycles than the interval allows.
-    class _Stub:
-        def live(self) -> None:
-            pass
-
+    stub = mock.Mock(spec=_Level0, **{"live.return_value": None})
     slow = [lambda: time.sleep(0.05)]
     with pytest.raises(InferBenchError, match="cycles"):
-        _run_loops(_Stub(), {"level1": (slow, 10.0)}, 0.2, 0, paced=True)  # type: ignore[arg-type]
+        _run_loops(stub, {"level1": (slow, 10.0)}, 0.2, 0, paced=True)
 
 
 def test_a_tick_exactly_at_the_budget_is_not_a_miss() -> None:

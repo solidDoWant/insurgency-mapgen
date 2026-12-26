@@ -10,7 +10,7 @@ import networkx as nx
 import pytest
 
 from mapgen.sim.level1env import Level1Env, Observation
-from mapgen.sim.level1exam import PROGRESS_KEY, Task, pass_rules
+from mapgen.sim.level1exam import PROGRESS_KEY, PolicyFactory, Task, pass_rules
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1progress import bootstrap_lower, progress_under_fire, rules
 from mapgen.sim.settings import ROUND_SERVER
@@ -53,9 +53,9 @@ def _hurried(env: Level1Env, task: Task) -> Level1Policy:
     return Changed(away, before=_hide_order)
 
 
-def _cell(policy: object, games: int = 4) -> dict[str, Any]:
+def _cell(policy: PolicyFactory, games: int = 4) -> dict[str, Any]:
     return progress_under_fire(
-        policy,  # type: ignore[arg-type]
+        policy,
         [_sim()],
         CONTRACT,
         settings=ROUND_SERVER,

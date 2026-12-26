@@ -32,7 +32,7 @@ def _config(environment: Any, episodes: int, folder: Path) -> Any:
 def _whiles(config: Any) -> int:
     state, obs = level0env.reset(jax.random.key(0), config)
     action = level0env.scripted_policy(obs, jax.random.key(1))
-    jax.clear_caches()  # type: ignore[no-untyped-call]  # the nav budget is read when the step is traced
+    jax.clear_caches()  # the nav budget is read when the step is traced
     program = jax.jit(level0env.step).trace(state, action).lower(lowering_platforms=("cuda",)).as_text()
     return int(program.count("stablehlo.while"))
 

@@ -39,7 +39,7 @@ def _with_goal_for(state: level0env.Level0State, speed: float, crouch: bool) -> 
     return state._replace(goal=jax.vmap(level0env._route_point)(state.route, state.route_arc, distance))
 
 
-def _ordered(speed: float, crouch: bool, fire: bool = False) -> tuple[level0env.Level0State, object]:
+def _ordered(speed: float, crouch: bool, fire: bool = False) -> tuple[level0env.Level0State, level0env.Observation]:
     state, obs = reset(jax.random.key(3), SMALL)
     shape = state.step.shape
     state = _with_goal_for(state, speed, crouch)
@@ -51,8 +51,8 @@ def _ordered(speed: float, crouch: bool, fire: bool = False) -> tuple[level0env.
     return state._replace(order=order), obs
 
 
-def _time_paid(state: level0env.Level0State, obs: object) -> np.ndarray:
-    action = scripted_policy(obs, jax.random.key(0))  # type: ignore[arg-type]
+def _time_paid(state: level0env.Level0State, obs: level0env.Observation) -> np.ndarray:
+    action = scripted_policy(obs, jax.random.key(0))
     free = state._replace(weights=state.weights.at[:, 3].set(0.0))
     return np.asarray(step(free, action).reward - step(state, action).reward)
 
@@ -112,8 +112,8 @@ def test_the_time_term_reads_the_order_and_not_the_urgency() -> None:
     assert level0env.ideal_seconds(state) is None
 
 
-def _shot_paid(state: level0env.Level0State, obs: object) -> np.ndarray:
-    action = scripted_policy(obs, jax.random.key(0))._replace(fire=jnp.ones(state.step.shape, jnp.bool_))  # type: ignore[arg-type]
+def _shot_paid(state: level0env.Level0State, obs: level0env.Observation) -> np.ndarray:
+    action = scripted_policy(obs, jax.random.key(0))._replace(fire=jnp.ones(state.step.shape, jnp.bool_))
     free = state._replace(weights=state.weights.at[:, 6].set(0.0))
     return np.asarray(step(free, action).reward - step(state, action).reward)
 

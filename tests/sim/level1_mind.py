@@ -77,4 +77,4 @@ def sees_an_enemy(env: Level1Env, who: Callable[[tuple[int, int], int], np.ndarr
         seen[:, np.arange(shape[1]), first] = np.where(who(shape, tick), tick, level1memory.NEVER)
         return seen
 
-    env._last_seen = last_seen  # type: ignore[method-assign]
+    env._last_seen = last_seen

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -10,8 +11,8 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import positionalexam
-from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.level0env import EPISODE_AXES, Level0Config, Level0State, Rollout, seen_from
+from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.sim.level0env import EPISODE_AXES, Level0Config, Level0State, Observation, Rollout, seen_from
 from mapgen.sim.regions import SIGHT_GRID, Region
 
 G = SIGHT_GRID
@@ -79,7 +80,8 @@ def _stand(bot_at: np.ndarray) -> tuple[Rollout, Level0Config]:
         infos.append(jax.tree.map(np.asarray, result.info))
         rewards.append(np.asarray(result.reward))
     info = jax.tree.map(lambda *xs: np.stack(xs), *infos)
-    return Rollout(None, None, np.stack(rewards), info), config  # type: ignore[arg-type]
+    observations, actions = mock.Mock(spec=Observation), mock.Mock(spec=IntentArrays)
+    return Rollout(observations, actions, np.stack(rewards), info), config
 
 
 def test_a_bot_that_stays_in_cover_inside_a_seen_area_is_never_exposed() -> None:

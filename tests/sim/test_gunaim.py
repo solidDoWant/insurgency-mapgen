@@ -25,7 +25,7 @@ def _still(table: gunaim.GunAimTable, sights: float, seconds: float, **how: obje
     ) -> tuple[tuple[gunaim.GunAim, jax.Array], tuple[jax.Array, jax.Array]]:
         aim, view = carry
         far = gunaim.reach(table, sights)
-        radius, wander = gunaim.sway(table, sights=sights, **said)  # type: ignore[arg-type]
+        radius, wander = gunaim.sway(table, sights=sights, **said)
         aim, turn = gunaim.swayed(table, aim, radius, wander, sights, far, 0.1)
         return (aim, view + turn), (aim.free, view + turn)
 
@@ -88,8 +88,8 @@ def test_sway_turns_the_gun_from_the_hip_and_the_view_in_the_sights() -> None:
 def test_what_changes_the_size_of_the_sway(how: dict[str, object], factor: float) -> None:
     table = gunaim.table_of(GUN)
     said = {"stance": 0, "speed": 0.0, "stamina": 100.0, "suppression": 0.0, "sights": 0.0, "lean": 0.0}
-    still = gunaim.sway(table, **said, deployed=False)[0]  # type: ignore[arg-type]
-    changed = gunaim.sway(table, **({**said, "deployed": False} | how))[0]  # type: ignore[arg-type]
+    still = gunaim.sway(table, **said, deployed=False)[0]
+    changed = gunaim.sway(table, **({**said, "deployed": False} | how))[0]
     assert still == pytest.approx(0.8)
     assert changed / still == pytest.approx(factor, rel=1e-4)
 

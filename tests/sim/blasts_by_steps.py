@@ -67,7 +67,7 @@ def follow(env: Level1Env, team: int, *, calls: bool = True) -> BlastSteps:
         steps.after_tick()
         end(*args)
 
-    env.start_step, env.tick_end = start_step, tick_end  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+    env.start_step, env.tick_end = start_step, tick_end  # ty: ignore[invalid-assignment]
     return steps
 
 

@@ -7,6 +7,7 @@ import copy
 import functools
 import json
 import math
+import operator
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import Any
@@ -163,8 +164,8 @@ def _recorded(rewards: Rewards, utility: str | None) -> np.ndarray[Any, Any]:
     episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
     config = replace(LEVEL1, contract=True, heads=True, combat=False, rounds=2, episode_seconds=5.0)
 
-    def other(env: object, task: Task) -> Level1Policy:
-        return ScriptedLevel1Policy(env, task.area)  # type: ignore[arg-type]
+    def other(env: Level1Env, task: Task) -> Level1Policy:
+        return ScriptedLevel1Policy(env, task.area)
 
     return np.asarray(
         play_recorded(sim, config, Demonstrator, other, tasks, episode, 5, _trainer_tables(), rewards).reward
@@ -503,4 +504,4 @@ def test_orders_that_mix_single_orders_and_rows_are_refused() -> None:
     one = GoalOrder("hold", start)
     for bad in ([one, [one, one]], [[one, one]], [[one], [one]], [[one, one]] * 3):
         with pytest.raises(OrderError, match="orders must be"):
-            env.set_order(bad)  # type: ignore[arg-type]
+            operator.methodcaller("set_order", bad)(env)
