@@ -35,6 +35,23 @@ The length of the sighting line is not read. The simulator uses 1.5 seconds, and
 
 `JaxEngagement` takes a reaction time (`reactions`) and a kill-rate multiplier (`rate_scales`) for each agent. The fit uses them for `defender_reaction` and `defender_rate_scale`. These values are inputs of the compiled loop, so a new value does not compile the loop again.
 
+## Why the game's bots miss late in a burst
+
+The aim error of a bot is a distance at the target. It shrinks while the bot sees its enemy and keeps its head still. These causes make the game's bots miss after that error is gone, or keep them from firing. They come from the server library, and recordings of the game agree with them. Row `stock_bot.aim` of the ledger has the numbers.
+
+- A fast turn of the head brings the error back. The limit is 100 degrees a second. The error is then 50 units again, and it takes 1 second to fade.
+- A crouched bot that wants to sprint stands up for a moment every 2.11 seconds. Its eye rises, its head turns fast to stay on the target, and the error comes back. The recordings show this for bots that retreat, chase, reload or guard.
+- A standing bot has more recoil than a crouched one. For the AKS-74U the ratio is 4 to 3.
+- A retreating bot that stands still and does not see its enemy looks at its cover spot. It does not fire while it looks there. The fire test holds the bots in place, so this occurs more frequently in the test than in play.
+
+Three questions are open:
+
+- Does a bot in an attack also stand up every 2.11 seconds? The recorded attacks were too short to show it.
+- Why does a retreating bot crouch?
+- Why do some standing bots in the dark miss late without a fast turn?
+
+The simulator plays the first three causes, but it gives the brief rise to every crouched bot that fights. It does not play the look at the cover spot.
+
 ## Fit vector
 
 `FIT_PARAMETERS` lists the 3 fitted parameters and their bounds, in vector order. `fit_inputs` turns a vector into the engagement params, the attackers' params, the defenders' params and the reaction and rate multiplier of each side. The defenders' params are inputs of the compiled loop, so one compiled loop plays every vector.
