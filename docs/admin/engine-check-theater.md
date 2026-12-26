@@ -81,7 +81,7 @@ For example:
 - `measure_grenades` lists the grenades of the `sprint_release_throw` step, from 1 to 8. This step needs the list.
 - `measure_weapons` lists the rifles of the `underbarrel_reload` step. This step needs the list. The four rifles of the example are the only ones that the step knows. They do not have to be in `weapons`.
 
-The worker looks for each name in the theater that the server plays. If a name is not there, the check stops at once with the error `NAME: not in the theater the server plays`. The stock theater has no `weapon_enfield`. If you leave out `"theater"`, remove that rifle from the list.
+The worker looks for each name in the theater that the server plays. If a name is not there, the check stops at once with the error `NAME: not in the theater the server plays`. A name in `measure_grenades` must also be a grenade there. If it is not, the error is `NAME: not a grenade in the theater the server plays`. The stock theater has no `weapon_enfield`. If you leave out `"theater"`, remove that rifle from the list.
 
 The check does all its usual runs too. Each grenade adds one run: `sprint-throw-1`, `sprint-throw-2` and so on, in the order of the names. A run takes about 2 minutes for a frag or a stun grenade, and about 5 minutes for a fire grenade. The rifles add one run, `underbarrel`, of about 1 minute.
 
