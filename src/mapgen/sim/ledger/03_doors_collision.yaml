@@ -162,3 +162,12 @@ rows:
     parity_case: wire_health
     used_by: [level0, level1, level2]
     owner: "#5177"
+  - id: map.terrain_diagonals
+    rule: "Terrain is a grid of cells of two triangles each. The cut alternates by the cell number, row x size + column. An even cell is cut from its first corner to the opposite one. An odd cell is cut along the other diagonal."
+    source: engine
+    value: "Static read of `engine.dll`. The loop over the cells tests the lowest bit of the number. The collision tree takes the same triangles."
+    implemented_at: [mapgen.geometry.displacement.Displacement.triangles]
+    engine_check: none
+    parity_case: none
+    used_by: [level0, level1, level2]
+    owner: "#5273: the floor check"
