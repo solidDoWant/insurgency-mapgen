@@ -579,8 +579,12 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
 - The model decides every `stride` ticks of its training. The puppet repeats the action in between.
 - A model that decides more often than every 0.1 s is refused.
 - The brain takes the most likely action. The training draws the action at random.
-- The movement helpers are off. A puppet does not leave the blast of a planted charge by itself, and it presses no use at
-  a door.
+- The movement helpers are off. A puppet does not leave the blast of a planted charge by itself.
+- In core, a door opens for a player who is near it. The model has no order for it, so the brain presses use while the
+  puppet walks at a closed door that opens on use, at most 64 units (`USE_REACH`) away. The walk and the view stay those
+  of the model. The game opens the door only for a puppet that looks toward it. In a test, a view 50 degrees beside the
+  walk still opened it, and a view 70 degrees beside it did not. A door that opens on touch needs no press. A locked door, and one that only the map opens, stay closed in
+  the game. In core they open too.
 - A shot goes along the view, also with no enemy in sight. A teammate in the line of fire holds it.
 
 The option `puppet_model_aim_spread` sets the aim error in degrees. The default is 0, because the training has no aim
