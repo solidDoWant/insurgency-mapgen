@@ -1,0 +1,600 @@
+"""Regression tests for hierarchical L0 -> L1 -> L2 execution, Team Commander, and partial control."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen import cli
+from mapgen.sim.core import (
+    COMMANDER_ACTION_DIM,
+    COMMANDER_TEAMMATE_STRIDE,
+    FLAT_ACTION_DIM,
+    GOAL_LEAVE,
+    GOAL_TAKE,
+    CoreTrainConfig,
+    CoreTrainResult,
+    HierarchicalEnvState,
+    commander_obs_dim,
+    decode_commander_action,
+    default_training_map_spec,
+    extract_commander_obs,
+    load_core_policy,
+    make_level1_hierarchical_env,
+    make_level2_commander_env_from_map_spec,
+    train_level0_core,
+    train_level1_core,
+    train_level2_core,
+)
+from mapgen.sim.core.ballistics import CombatAction
+from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
+from mapgen.sim.core.movement import MoveAction, idle_move_action
+from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY, SimConfig, SimState, SimStaticTables
+from mapgen.sim.core.step import SimAction
+from mapgen.sim.core.train_runner import DEFAULT_STRIDES
+
+FORBIDDEN_ENV_PRIMITIVES = frozenset({"cond", "while"})
+
+
+def _assert_no_64bit_leaves(tree: Any) -> None:
+    for leaf in jax.tree_util.tree_leaves(tree):
+        if isinstance(leaf, jax.Array):
+            assert leaf.dtype not in (jnp.float64, jnp.int64, jnp.uint64), f"Found 64-bit leaf {leaf.dtype}"
+
+
+def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
+    names: set[str] = set()
+    for eqn in closed_jaxpr.jaxpr.eqns:
+        names.add(eqn.primitive.name)
+        for val in eqn.params.values():
+            if hasattr(val, "jaxpr"):
+                names |= _collect_primitive_names(val)
+            elif isinstance(val, tuple):
+                for item in val:
+                    if hasattr(item, "jaxpr"):
+                        names |= _collect_primitive_names(item)
+    return names
+
+
+def _make_fixed_npc_policy(*, move_x: float = 0.0, move_y: float = -1.0) -> Any:
+    """Return a pure-JAX NPC policy that drives every agent along a fixed XY vector."""
+
+    def _npc(
+        key: jax.Array,
+        state: SimState,
+        tables: SimStaticTables,
+        config: SimConfig,
+        *,
+        rules: Any = None,
+    ) -> SimAction:
+        del key, tables, config, rules
+        batch_size, num_agents = state.agents.alive.shape
+        base = idle_move_action(batch_size, num_agents)
+        move_xy = jnp.broadcast_to(
+            jnp.asarray([[[move_x, move_y]]], dtype=jnp.float32),
+            (batch_size, num_agents, 2),
+        )
+        move = MoveAction(
+            move_xy=move_xy,
+            yaw_delta=base.yaw_delta,
+            pitch_delta=base.pitch_delta,
+            want_stance=base.want_stance,
+            want_sprint=base.want_sprint,
+            want_jump=base.want_jump,
+            want_slide=base.want_slide,
+            want_lean=base.want_lean,
+        )
+        combat = CombatAction(
+            fire=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+            reload=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+            switch_slot=jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+            sights_up=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+            aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+        )
+        ordnance = OrdnanceAction(
+            throw_kind=jnp.full((batch_size, num_agents), ORD_NONE, dtype=jnp.int8),
+            throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+            detonate_c4=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        )
+        return SimAction(move=move, combat=combat, ordnance=ordnance)
+
+    return _npc
+
+
+def _build_commander_action(
+    batch_size: int,
+    *,
+    keep_change: float = 1.0,
+    goal_kind_scalar: float = 0.8,
+    target_x_offset: float = 0.0,
+    target_y_offset: float = 0.0,
+    urgency: float = 1.0,
+    utility_intent: float = -1.0,
+) -> jax.Array:
+    """Build a uniform Team Commander action vector in ``[-1, 1]`` assigning all bots to group 0."""
+    act = jnp.zeros((batch_size, COMMANDER_ACTION_DIM), dtype=jnp.float32)
+    act = act.at[:, 0].set(keep_change)
+    # Group 0 order fields at indices [1..5].
+    act = act.at[:, 1].set(goal_kind_scalar)
+    act = act.at[:, 2].set(target_x_offset)
+    act = act.at[:, 3].set(target_y_offset)
+    act = act.at[:, 4].set(urgency)
+    act = act.at[:, 5].set(utility_intent)
+    # Assign all slots to group 0 (-1.0 maps to group index 0).
+    act = act.at[:, 21:].set(-1.0)
+    return act
+
+
+def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> None:
+    """Train tiny L0 checkpoint, load into L1 under jit and eager, mutate L0 to verify coupling, keep L0 frozen."""
+    l0_dir = tmp_path / "l0"
+    l0_cfg = CoreTrainConfig(
+        iterations=2,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        seed=3,
+    )
+    l0_res = train_level0_core(None, l0_dir, l0_cfg)
+    assert l0_res.checkpoint_path is not None
+
+    l0_before = load_core_policy(l0_res.checkpoint_path)
+    l0_pi_w_before = np.array(jax.device_get(l0_before.params.pi_w), copy=True)
+
+    # Train L1 on top of the frozen L0 checkpoint.
+    l1_dir = tmp_path / "l1"
+    l1_cfg = CoreTrainConfig(
+        iterations=2,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=3,
+        lower_checkpoint=l0_res.checkpoint_path,
+        seed=5,
+    )
+    l1_res = train_level1_core(None, l1_dir, l1_cfg)
+    assert l1_res.steps_completed == 2
+    assert l1_res.checkpoint_path is not None
+
+    # Frozen L0 weights on disk must remain untouched.
+    l0_after = load_core_policy(l0_res.checkpoint_path)
+    np.testing.assert_array_equal(l0_pi_w_before, np.asarray(jax.device_get(l0_after.params.pi_w)))
+
+    # Verify hierarchical L1 env runs identically under jax.jit and jax.disable_jit(),
+    # with zero 64-bit leaves and zero forbidden primitives.
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    env_spec, reset_fn, step_fn = make_level1_hierarchical_env(
+        spec.tables,
+        spec.config,
+        lower_policy=l0_before,
+        decision_stride=3,
+        batch_size=2,
+        rules=spec.rules,
+        auto_reset=True,
+    )
+    assert env_spec.action_spec.shape == (FLAT_ACTION_DIM,)
+    l1_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    def _rollout(r_fn: Any, s_fn: Any) -> tuple[HierarchicalEnvState, jax.Array]:
+        k0, k1 = jax.random.split(jax.random.key(19))
+        st0, _ = r_fn(k0, spec.tables)
+        st1, out1 = s_fn(k1, st0, l1_act, spec.tables)
+        return st1, out1.obs
+
+    with jax.disable_jit():
+        st_eager, obs_eager = _rollout(reset_fn, step_fn)
+    st_jit, obs_jit = jax.jit(lambda: _rollout(reset_fn, step_fn))()
+
+    np.testing.assert_allclose(np.asarray(obs_eager), np.asarray(obs_jit), rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(
+        np.asarray(st_eager.sim_state.agents.pos),
+        np.asarray(st_jit.sim_state.agents.pos),
+        rtol=1e-5,
+        atol=1e-4,
+    )
+    _assert_no_64bit_leaves(st_jit)
+    _assert_no_64bit_leaves(obs_jit)
+
+    st0_probe, _ = reset_fn(jax.random.key(19), spec.tables)
+    step_jaxpr = jax.make_jaxpr(step_fn)(jax.random.key(20), st0_probe, l1_act, spec.tables)
+    assert not (_collect_primitive_names(step_jaxpr) & FORBIDDEN_ENV_PRIMITIVES)
+
+    # Mutating L0 policy weights must demonstrably change L1 rollout outputs.
+    mutated_params = l0_before.params._replace(
+        pi_b=l0_before.params.pi_b + jnp.float32(3.0),
+    )
+    mutated_l0 = l0_before._replace(params=mutated_params)
+    _, reset_mut, step_mut = make_level1_hierarchical_env(
+        spec.tables,
+        spec.config,
+        lower_policy=mutated_l0,
+        decision_stride=3,
+        batch_size=2,
+        rules=spec.rules,
+        auto_reset=True,
+    )
+    st_mut, _ = jax.jit(lambda: _rollout(reset_mut, step_mut))()
+    pos_diff = float(np.max(np.abs(np.asarray(st_mut.sim_state.agents.pos) - np.asarray(st_jit.sim_state.agents.pos))))
+    yaw_diff = float(np.max(np.abs(np.asarray(st_mut.sim_state.agents.yaw) - np.asarray(st_jit.sim_state.agents.yaw))))
+    assert max(pos_diff, yaw_diff) > 1e-3
+
+
+def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoints(tmp_path: Path) -> None:
+    """L2 uses team commander obs/actions, default stride 10, drives multiple teammates, and loads frozen lower."""
+    assert DEFAULT_STRIDES["level2"] == 10
+
+    spec = default_training_map_spec(num_agents=6, num_rays=8, enable_rays=True)
+    batch_size = 2
+    env_spec, reset_fn, step_fn = make_level2_commander_env_from_map_spec(
+        spec,
+        decision_stride=10,
+        batch_size=batch_size,
+        auto_reset=False,
+        npc_policy=None,
+    )
+    assert env_spec.obs_spec.shape == (commander_obs_dim(spec.config.caps),)
+    assert env_spec.action_spec.shape == (COMMANDER_ACTION_DIM,)
+
+    # Order all controlled teammates to push aggressively toward +X target offset.
+    cmd_action = _build_commander_action(
+        batch_size,
+        keep_change=1.0,
+        goal_kind_scalar=0.8,  # GOAL_TAKE
+        target_x_offset=0.2,
+        target_y_offset=0.0,
+        urgency=1.0,
+    )
+
+    state0, obs0 = reset_fn(jax.random.key(21), spec.tables)
+    assert obs0.shape == (batch_size, commander_obs_dim(spec.config.caps))
+    decoded = decode_commander_action(cmd_action, state0.sim_state, spec.tables)
+    assert bool(jnp.all(decoded.goal_kind == jnp.int8(GOAL_TAKE)))
+
+    # Leak check: moving an unseen enemy (sight_matrix all False) must not change commander obs.
+    sim_no_sight = state0.sim_state._replace(
+        perception=state0.sim_state.perception._replace(
+            sight_matrix=jnp.zeros_like(state0.sim_state.perception.sight_matrix)
+        )
+    )
+    obs_base = extract_commander_obs(
+        jnp.zeros((batch_size, 6, 1), dtype=jnp.float32),
+        sim_no_sight,
+        controlled_agent=0,
+        controlled_mask=sim_no_sight.controlled_mask,
+        team_commander=True,
+        max_ticks=100,
+        attacking_team=TEAM_SECURITY,
+        tables=spec.tables,
+    )
+    # Perturb enemy slots (team != TEAM_SECURITY) positions and health.
+    is_enemy = sim_no_sight.agents.team != jnp.int8(TEAM_SECURITY)
+    perturbed_pos = jnp.where(
+        is_enemy[..., None],
+        sim_no_sight.agents.pos + jnp.asarray([123.0, -77.0, 0.0], dtype=jnp.float32),
+        sim_no_sight.agents.pos,
+    )
+    sim_perturbed = sim_no_sight._replace(
+        agents=sim_no_sight.agents._replace(
+            pos=perturbed_pos,
+            health=jnp.where(is_enemy, jnp.float32(12.0), sim_no_sight.agents.health),
+        )
+    )
+    obs_perturbed = extract_commander_obs(
+        jnp.zeros((batch_size, 6, 1), dtype=jnp.float32),
+        sim_perturbed,
+        controlled_agent=0,
+        controlled_mask=sim_perturbed.controlled_mask,
+        team_commander=True,
+        max_ticks=100,
+        attacking_team=TEAM_SECURITY,
+        tables=spec.tables,
+    )
+    np.testing.assert_array_equal(np.asarray(obs_base), np.asarray(obs_perturbed))
+
+    # Step 10 ticks (1.0 s) and verify MULTIPLE controlled teammates moved simultaneously!
+    next_state, out = jax.jit(step_fn)(jax.random.key(22), state0, cmd_action, spec.tables)
+    _assert_no_64bit_leaves(next_state)
+    _assert_no_64bit_leaves(out.obs)
+    ctrl_mask = np.asarray(out.info["controlled_mask"])
+    assert int(np.sum(ctrl_mask[0])) >= 2
+
+    delta_xy = np.linalg.norm(
+        np.asarray(next_state.sim_state.agents.pos[..., :2] - state0.sim_state.agents.pos[..., :2]),
+        axis=-1,
+    )
+    moved_controlled = delta_xy[0, ctrl_mask[0]] > 5.0
+    assert int(np.sum(moved_controlled)) >= 2, f"Expected multiple controlled teammates to move, got {delta_xy[0]}"
+
+    # Train tiny L0 + L1 checkpoints, then train L2 commander with scripted lower AND with frozen L1 + L0 checkpoints.
+    l0_res = train_level0_core(
+        None,
+        tmp_path / "l0",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    l1_res = train_level1_core(
+        None,
+        tmp_path / "l1",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            decision_stride=2,
+            lower_checkpoint=l0_res.checkpoint_path,
+        ),
+    )
+    assert l1_res.checkpoint_path is not None
+
+    l2_scripted = train_level2_core(
+        None,
+        tmp_path / "l2_scripted",
+        CoreTrainConfig(
+            iterations=2,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+        ),
+    )
+    assert l2_scripted.steps_completed == 2
+    assert l2_scripted.checkpoint_path is not None
+    l2_scripted_policy = load_core_policy(l2_scripted.checkpoint_path)
+    assert int(l2_scripted_policy.meta["action_dim"]) == COMMANDER_ACTION_DIM
+
+    l2_hier = train_level2_core(
+        None,
+        tmp_path / "l2_hier",
+        CoreTrainConfig(
+            iterations=2,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            decision_stride=4,
+            lower_checkpoint=l1_res.checkpoint_path,
+            l0_checkpoint=l0_res.checkpoint_path,
+        ),
+    )
+    assert l2_hier.steps_completed == 2
+    assert l2_hier.checkpoint_path is not None
+
+
+def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammates(tmp_path: Path) -> None:
+    """With partial_control_prob=1.0, uncontrolled teammates ignore commander orders and follow NPC policy."""
+    spec = default_training_map_spec(num_agents=6, num_rays=8, enable_rays=True)
+    batch_size = 2
+    npc_policy = _make_fixed_npc_policy(move_x=0.0, move_y=-1.0)
+
+    _, reset_fn, step_fn = make_level2_commander_env_from_map_spec(
+        spec,
+        decision_stride=6,
+        batch_size=batch_size,
+        auto_reset=False,
+        npc_policy=npc_policy,
+        partial_control_prob=1.0,
+        min_controlled_bots=1,
+    )
+    state0, obs0 = reset_fn(jax.random.key(41), spec.tables)
+    assert state0.sim_state.controlled_mask is not None
+    ctrl_mask = np.asarray(state0.sim_state.controlled_mask)
+    team = np.asarray(state0.sim_state.agents.team)
+    active = np.asarray(state0.sim_state.agents.active_mask)
+
+    cap_agents = spec.config.caps.agents
+    for b in range(batch_size):
+        cmd_team = team[b, 0]
+        is_tm = active[b] & (team[b] == cmd_team)
+        n_tm = int(np.sum(is_tm))
+        n_ctrl = int(np.sum(ctrl_mask[b]))
+        assert 1 <= n_ctrl < n_tm, f"Expected partial subset in [1, {n_tm - 1}], got {n_ctrl}"
+        # Verify controlled_mask is exposed in the per-teammate commander observation (offset 6 in each stride-8 block).
+        for slot in range(cap_agents):
+            obs_flag = float(obs0[b, slot * COMMANDER_TEAMMATE_STRIDE + 6])
+            expected_flag = 1.0 if ctrl_mask[b, slot] else 0.0
+            assert obs_flag == pytest.approx(expected_flag)
+
+    # Space all agents well apart (no player-player push) with team 2 on -X side of objective (+200, 0).
+    pts = [
+        [-400.0, -450.0, 0.0],
+        [-400.0, -150.0, 0.0],
+        [-400.0, 150.0, 0.0],
+        [-400.0, 450.0, 0.0],
+        [600.0, -450.0, 0.0],
+        [600.0, -150.0, 0.0],
+        [600.0, 150.0, 0.0],
+        [600.0, 450.0, 0.0],
+    ]
+    spaced_pos = jnp.broadcast_to(jnp.asarray([pts[:cap_agents]], dtype=jnp.float32), (batch_size, cap_agents, 3))
+    state_spaced = state0._replace(
+        sim_state=state0.sim_state._replace(
+            agents=state0.sim_state.agents._replace(
+                pos=spaced_pos,
+                yaw=jnp.zeros_like(state0.sim_state.agents.yaw),
+                vel=jnp.zeros_like(state0.sim_state.agents.vel),
+            )
+        )
+    )
+
+    # Commander orders GOAL_LEAVE (retreat away from objective at x=+200, y=0); NPC moves purely -Y.
+    cmd_leave = _build_commander_action(
+        batch_size,
+        keep_change=1.0,
+        goal_kind_scalar=-0.9,  # GOAL_LEAVE
+        target_x_offset=0.0,
+        target_y_offset=0.0,
+        urgency=1.0,
+    )
+    decoded = decode_commander_action(cmd_leave, state_spaced.sim_state, spec.tables)
+    assert bool(jnp.all(decoded.goal_kind == jnp.int8(GOAL_LEAVE)))
+
+    next_state, _out = jax.jit(step_fn)(jax.random.key(42), state_spaced, cmd_leave, spec.tables)
+    delta = np.asarray(next_state.sim_state.agents.pos - state_spaced.sim_state.agents.pos, dtype=np.float32)
+
+    for b in range(batch_size):
+        cmd_team = team[b, 0]
+        for slot in range(cap_agents):
+            if not (active[b, slot] and team[b, slot] == cmd_team):
+                continue
+            if ctrl_mask[b, slot]:
+                # Controlled teammate followed commander GOAL_LEAVE -> moved in -X away from objective at x=+200.
+                assert delta[b, slot, 0] < -10.0
+            else:
+                # Uncontrolled teammate ignored commander and ran NPC policy -> moved purely in -Y.
+                assert delta[b, slot, 1] < -10.0
+                assert abs(delta[b, slot, 0]) < 1e-3
+
+    # Also verify train_level2_core runs cleanly with partial_control_prob=1.0.
+    l2_res = train_level2_core(
+        None,
+        tmp_path / "l2_partial",
+        CoreTrainConfig(
+            iterations=2,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=6,
+            num_rays=8,
+            decision_stride=4,
+            partial_control_prob=1.0,
+            min_controlled_bots=1,
+        ),
+    )
+    assert l2_res.steps_completed == 2
+    assert l2_res.checkpoint_path is not None
+
+
+def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checkpoint extra_meta records hierarchy fields and CLI parses lower-checkpoint and partial-control-prob."""
+    l0_res = train_level0_core(
+        None,
+        tmp_path / "l0",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    l0_meta = json.loads((l0_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
+    l0_extra = l0_meta["extra_meta"]
+    assert l0_extra["commander_mode"] is False
+    assert l0_extra["lower_checkpoint"] is None
+    assert l0_extra["l0_checkpoint"] is None
+    assert l0_extra["partial_control_prob"] == 0.0
+    assert l0_extra["action_space"] == "flat_bot"
+
+    l2_res = train_level2_core(
+        None,
+        tmp_path / "l2",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            lower_checkpoint=l0_res.checkpoint_path,
+            partial_control_prob=0.5,
+        ),
+    )
+    assert l2_res.checkpoint_path is not None
+    l2_meta = json.loads((l2_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
+    l2_extra = l2_meta["extra_meta"]
+    assert l2_extra["commander_mode"] is True
+    assert l2_extra["lower_checkpoint"] == str(l0_res.checkpoint_path)
+    assert l2_extra["l0_checkpoint"] is None
+    assert l2_extra["partial_control_prob"] == 0.5
+    assert l2_extra["action_space"] == "commander_orders"
+    assert l2_extra["stride"] == 10
+
+    # Verify CLI wires --lower-checkpoint, --l0-checkpoint, and --partial-control-prob into CoreTrainConfig.
+    captured: list[CoreTrainConfig] = []
+
+    def _fake_l2(maps: Any, run_dir: Path, cfg: CoreTrainConfig) -> CoreTrainResult:
+        del maps
+        captured.append(cfg)
+        return CoreTrainResult(
+            level="level2",
+            run_dir=run_dir,
+            steps_completed=1,
+            final_metrics={"mean_reward": 0.0},
+            run_info_path=run_dir / "run.json",
+            metrics_path=run_dir / "metrics.jsonl",
+            elapsed_seconds=0.01,
+        )
+
+    from mapgen.sim.core import train_runner  # noqa: PLC0415
+
+    monkeypatch.setattr(train_runner, "train_level2_core", _fake_l2)
+    monkeypatch.setattr(cli, "_require_checks", lambda run_dir, curriculum: None)
+
+    cfg_path = tmp_path / "l2.yaml"
+    cfg_path.write_text("seed: 1\ncurriculum: level2\nppo_iterations: 1\nrollout_episodes: 2\n", encoding="utf-8")
+    lower_dir = tmp_path / "ckpt_l1"
+    l0_dir = tmp_path / "ckpt_l0"
+
+    rc = cli.main(
+        [
+            "sim",
+            "train",
+            "--config",
+            str(cfg_path),
+            "--run-dir",
+            str(tmp_path / "cli_run"),
+            "--lower-checkpoint",
+            str(lower_dir),
+            "--l0-checkpoint",
+            str(l0_dir),
+            "--partial-control-prob",
+            "0.75",
+        ]
+    )
+    assert rc == 0
+    assert len(captured) == 1
+    assert captured[0].lower_checkpoint == lower_dir
+    assert captured[0].l0_checkpoint == l0_dir
+    assert captured[0].partial_control_prob == 0.75
+    assert captured[0].decision_stride == 10
