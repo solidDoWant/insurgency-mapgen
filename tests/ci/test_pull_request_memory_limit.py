@@ -99,3 +99,35 @@ def test_the_cpu_request_is_smaller_than_the_stages_cpu_budget() -> None:
     assert cpus == "4"
     assert dind["computeResources"]["requests"]["cpu"] == "2"
     assert "cpu" not in dind["computeResources"]["limits"]
+
+
+def _pull_request_plan_mib(label: str) -> int:
+    text = (ROOT / "scripts" / "ci" / "memory-gate.sh").read_text()
+    section = text.split("pull_request_mib() {", 1)[1].split("\n}", 1)[0]
+    match = re.search(rf"^\s*{re.escape(label)}\) echo (\d+) ;;", section, re.MULTILINE)
+    assert match, f"{label}: missing from pull_request_mib in scripts/ci/memory-gate.sh"
+    return int(match.group(1))
+
+
+def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    limit = _dind_limit_mib()
+    gated_stages = ("sim-unit", "sim-jit-smoke", "build-unit", "ci-tests")
+    budgets: set[int] = set()
+    for name in gated_stages:
+        command = stages[name]["run-pull-request"]
+        assert "sleep " not in command, f"{name}: must use memory-gate.sh instead of a fixed sleep"
+        assert f"./scripts/ci/memory-gate.sh {name} " in command, name
+        assert "MEMORY_GATE_PLAN=pull-request" in command, name
+        assert f"MEMORY_POD_LIMIT_MIB={limit}" in command, name
+        pct_match = re.search(r"MEMORY_BUDGET_PERCENT=(\d+)", command)
+        pct = int(pct_match.group(1)) if pct_match else 80
+        budgets.add(limit * pct // 100)
+    assert len(budgets) == 1, sorted(budgets)
+    budget = budgets.pop()
+    heavy = ("sim-unit", "sim-jit-smoke", "build-unit")
+    plans = {name: _pull_request_plan_mib(name) for name in heavy}
+    for i, first in enumerate(heavy):
+        for second in heavy[i + 1 :]:
+            assert plans[first] + plans[second] > budget, (first, second, plans, budget)
+    assert plans["sim-unit"] + _pull_request_plan_mib("ci-tests") > budget

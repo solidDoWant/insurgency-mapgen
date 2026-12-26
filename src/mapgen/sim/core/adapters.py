@@ -10,7 +10,7 @@ Tier wrappers:
   with ray ring required.
 - :func:`make_level1_env`: multi-tick inner ``jax.lax.scan`` (default 6 ticks, 0.6 s at default
   ``SimConfig.dt = 0.1`` s / 10 Hz).
-- :func:`make_level2_env`: multi-tick inner ``jax.lax.scan`` (default 60 ticks, 6.0 s at default
+- :func:`make_level2_env`: multi-tick inner ``jax.lax.scan`` (default 10 ticks, 1.0 s at default
   ``SimConfig.dt = 0.1`` s / 10 Hz).
 
 Optional extensions:
@@ -64,6 +64,7 @@ from mapgen.sim.core.state import (
     STANCE_PRONE,
     STANCE_STAND,
     TEAM_NONE,
+    TEAM_SECURITY,
     BucketCaps,
     PickupState,
     SimConfig,
@@ -119,6 +120,14 @@ _THROW_THRESHOLD: Final = 0.5
 # Per-slot teammate observation block appended when partial control is active:
 # [pos_x, pos_y, pos_z, alive, is_controlled].
 TEAMMATE_OBS_STRIDE: Final = 5
+# Team commander observation block widths (leak-free team view for Level 2):
+# per-teammate [pos_x, pos_y, pos_z, area_norm, health_norm, alive, is_controlled, sees_enemies_norm]
+COMMANDER_TEAMMATE_STRIDE: Final = 8
+# reported visible enemies [count_norm, has_any, mean_x, mean_y, mean_z, min_dist_norm]
+COMMANDER_ENEMY_SUMMARY_DIM: Final = 6
+# team/objective/clock/side summary
+COMMANDER_GLOBAL_DIM: Final = 12
+_COMMANDER_POS_SCALE: Final = 4096.0
 # Action and observation widths appended when light/laser/NVG orders are enabled:
 # action [light_on, laser_on, nvg_on] (> 0.5 sets ON if equipped, <= 0.5 sets OFF),
 # obs [light_on, laser_on, nvg_on].
@@ -204,6 +213,16 @@ def partial_control_obs_dim(caps: BucketCaps) -> int:
     ``[pos_x, pos_y, pos_z, alive, is_controlled]``. Non-teammate and inactive slots are zeroed.
     """
     return obs_dim(caps) + caps.agents * TEAMMATE_OBS_STRIDE
+
+
+def commander_obs_dim(caps: BucketCaps) -> int:
+    """Return observation width for the Level 2 team commander view.
+
+    Includes per-teammate status blocks (``caps.agents * COMMANDER_TEAMMATE_STRIDE``),
+    a reported/visible enemy summary (``COMMANDER_ENEMY_SUMMARY_DIM``), and a team,
+    objective, clock, and side summary (``COMMANDER_GLOBAL_DIM``) with zero unseen enemy leak.
+    """
+    return caps.agents * COMMANDER_TEAMMATE_STRIDE + COMMANDER_ENEMY_SUMMARY_DIM + COMMANDER_GLOBAL_DIM
 
 
 def pickup_order_obs_dim(caps: BucketCaps) -> int:
@@ -370,6 +389,168 @@ def _build_teammate_obs(
     return jnp.nan_to_num(flat, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
 
 
+def _commander_global_summary(
+    state: SimState,
+    *,
+    cmd_team: jax.Array,
+    ctrl_mask: jax.Array,
+    live_tm_count: jax.Array,
+    any_tm_count: jax.Array,
+    team_centroid: jax.Array,
+    max_ticks: int,
+    attacking_team: int,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Build objective, counts, clock, and side summary for the team commander view."""
+    batch_size = int(state.agents.alive.shape[0])
+    pos_scale = jnp.float32(_COMMANDER_POS_SCALE)
+    ctrl_count = jnp.maximum(jnp.sum(ctrl_mask.astype(jnp.float32), axis=-1), jnp.float32(1.0))
+    ctrl_alive = jnp.sum((ctrl_mask & state.agents.alive).astype(jnp.float32), axis=-1)
+    obj = state.objectives
+    obj_rel_x = jnp.zeros((batch_size,), dtype=jnp.float32)
+    obj_rel_y = jnp.zeros((batch_size,), dtype=jnp.float32)
+    obj_is_cache = jnp.zeros((batch_size,), dtype=jnp.float32)
+    stage_denom = jnp.float32(1.0)
+    if tables is not None and tables.objective_zones is not None:
+        zones = tables.objective_zones
+        if zones.ndim == 3:
+            num_stages = int(zones.shape[1])
+            safe_stage = jnp.clip(obj.stage.astype(jnp.int32), 0, num_stages - 1)
+            row = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :]
+        else:
+            num_stages = int(zones.shape[0])
+            safe_stage = jnp.clip(obj.stage.astype(jnp.int32), 0, num_stages - 1)
+            row = zones[safe_stage, :]
+        stage_denom = jnp.float32(max(num_stages, 1))
+        obj_rel_x = (row[:, 0].astype(jnp.float32) - team_centroid[:, 0]) / pos_scale
+        obj_rel_y = (row[:, 1].astype(jnp.float32) - team_centroid[:, 1]) / pos_scale
+        if int(row.shape[-1]) >= 5:
+            obj_is_cache = (row[:, 4] > jnp.float32(0.5)).astype(jnp.float32)
+
+    clock_rem = jnp.clip(
+        jnp.float32(1.0) - state.tick.astype(jnp.float32) / jnp.float32(max(max_ticks, 1)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    is_att_side = jnp.where(
+        cmd_team[:, 0] == jnp.int8(attacking_team),
+        jnp.float32(1.0),
+        jnp.float32(-1.0),
+    )
+    return jnp.stack(
+        [
+            live_tm_count / any_tm_count,
+            ctrl_alive / ctrl_count,
+            team_centroid[:, 0] / pos_scale,
+            team_centroid[:, 1] / pos_scale,
+            obj.stage.astype(jnp.float32) / stage_denom,
+            jnp.clip(obj.capture_progress.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+            obj.counterattack.astype(jnp.float32),
+            clock_rem,
+            is_att_side,
+            obj_rel_x,
+            obj_rel_y,
+            obj_is_cache,
+        ],
+        axis=-1,
+    )
+
+
+def _build_team_commander_obs(
+    state: SimState,
+    *,
+    controlled_agent: int,
+    controlled_mask: jax.Array | None,
+    max_ticks: int,
+    attacking_team: int,
+    tables: SimStaticTables | None = None,
+) -> jax.Array:
+    """Build leak-free ``float32[B, commander_obs_dim]`` team-level commander observation."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    pos_scale = jnp.float32(_COMMANDER_POS_SCALE)
+    cmd_team = agents.team[:, controlled_agent : controlled_agent + 1]
+    is_teammate = agents.active_mask & (agents.team == cmd_team) & (agents.team != TEAM_NONE)
+    live_teammate = is_teammate & agents.alive
+    ctrl_mask = is_teammate if controlled_mask is None else (controlled_mask & is_teammate)
+
+    is_enemy = agents.active_mask & (agents.team != cmd_team) & (agents.team != TEAM_NONE)
+    live_enemy = is_enemy & agents.alive
+    # Sight matrix filtered strictly to living teammates seeing living enemies.
+    vis_pair = state.perception.sight_matrix & live_teammate[:, :, None] & live_enemy[:, None, :]
+    teammate_vis_count = jnp.sum(vis_pair.astype(jnp.float32), axis=-1) / jnp.float32(max(num_agents, 1))
+
+    max_area_idx = int(tables.area_centers.shape[-2]) - 1 if tables is not None else 63
+    area_denom = jnp.float32(max(max_area_idx, 1))
+    area_norm = jnp.clip(agents.area_idx.astype(jnp.float32), jnp.float32(0.0), area_denom) / area_denom
+    teammate_feats = jnp.stack(
+        [
+            agents.pos[..., 0].astype(jnp.float32) / pos_scale,
+            agents.pos[..., 1].astype(jnp.float32) / pos_scale,
+            agents.pos[..., 2].astype(jnp.float32) / pos_scale,
+            area_norm,
+            jnp.clip(agents.health.astype(jnp.float32) / jnp.float32(100.0), jnp.float32(0.0), jnp.float32(1.0)),
+            agents.alive.astype(jnp.float32),
+            ctrl_mask.astype(jnp.float32),
+            teammate_vis_count,
+        ],
+        axis=-1,
+    )
+    teammate_block = jnp.where(is_teammate[..., None], teammate_feats, jnp.float32(0.0)).reshape(batch_size, -1)
+
+    # Team centroid from living teammates (falls back to all active teammates if none alive).
+    live_tm_f = live_teammate.astype(jnp.float32)
+    live_tm_count = jnp.sum(live_tm_f, axis=-1)
+    any_tm_f = is_teammate.astype(jnp.float32)
+    any_tm_count = jnp.maximum(jnp.sum(any_tm_f, axis=-1), jnp.float32(1.0))
+    use_live = live_tm_count > jnp.float32(0.0)
+    cent_weights = jnp.where(use_live[:, None], live_tm_f, any_tm_f)
+    cent_denom = jnp.where(use_live, live_tm_count, any_tm_count)
+    team_centroid = jnp.sum(agents.pos.astype(jnp.float32) * cent_weights[..., None], axis=1) / cent_denom[:, None]
+
+    # Reported enemies: ONLY enemies currently visible to at least one living teammate.
+    reported_enemy = jnp.any(vis_pair, axis=1)  # bool[B, A]
+    rep_f = reported_enemy.astype(jnp.float32)
+    rep_count = jnp.sum(rep_f, axis=-1)
+    has_rep = rep_count > jnp.float32(0.0)
+    rep_denom = jnp.maximum(rep_count, jnp.float32(1.0))
+    rep_mean_pos = jnp.where(
+        has_rep[:, None],
+        jnp.sum(agents.pos.astype(jnp.float32) * rep_f[..., None], axis=1) / rep_denom[:, None],
+        jnp.zeros((batch_size, 3), dtype=jnp.float32),
+    )
+    enemy_dists = jnp.linalg.norm(agents.pos.astype(jnp.float32) - team_centroid[:, None, :], axis=-1)
+    min_rep_dist = jnp.where(
+        has_rep,
+        jnp.min(jnp.where(reported_enemy, enemy_dists, jnp.float32(jnp.inf)), axis=-1),
+        jnp.float32(0.0),
+    )
+    enemy_summary = jnp.stack(
+        [
+            rep_count / jnp.float32(max(num_agents, 1)),
+            has_rep.astype(jnp.float32),
+            rep_mean_pos[:, 0] / pos_scale,
+            rep_mean_pos[:, 1] / pos_scale,
+            rep_mean_pos[:, 2] / pos_scale,
+            min_rep_dist / pos_scale,
+        ],
+        axis=-1,
+    )
+    global_summary = _commander_global_summary(
+        state,
+        cmd_team=cmd_team,
+        ctrl_mask=ctrl_mask,
+        live_tm_count=live_tm_count,
+        any_tm_count=any_tm_count,
+        team_centroid=team_centroid,
+        max_ticks=max_ticks,
+        attacking_team=attacking_team,
+        tables=tables,
+    )
+    combined = jnp.concatenate([teammate_block, enemy_summary, global_summary], axis=-1)
+    return jnp.nan_to_num(combined, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
+
+
 def extract_commander_obs(
     full_obs: jax.Array,
     state: SimState,
@@ -378,8 +559,21 @@ def extract_commander_obs(
     controlled_mask: jax.Array | None,
     include_pickup_obs: bool = False,
     include_gear_obs: bool = False,
+    team_commander: bool = False,
+    max_ticks: int = 1,
+    attacking_team: int = TEAM_SECURITY,
+    tables: SimStaticTables | None = None,
 ) -> jax.Array:
-    """Extract commander observation, appending optional teammate, pickup-order, and gear features."""
+    """Extract commander observation, supporting both flat-bot and team-commander views."""
+    if team_commander:
+        return _build_team_commander_obs(
+            state,
+            controlled_agent=controlled_agent,
+            controlled_mask=controlled_mask,
+            max_ticks=max_ticks,
+            attacking_team=attacking_team,
+            tables=tables,
+        )
     parts = [full_obs[:, controlled_agent, :]]
     if controlled_mask is not None:
         parts.append(_build_teammate_obs(state, controlled_agent, controlled_mask))
@@ -1292,7 +1486,7 @@ def make_level2_env(
     tables: SimStaticTables,
     config: SimConfig,
     *,
-    decision_stride: int = 60,
+    decision_stride: int = 10,
     batch_size: int | None = None,
     rules: ObjectiveRules | None = None,
     max_ticks: int | None = None,
@@ -1307,7 +1501,7 @@ def make_level2_env(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
-    """Build a multi-tick (default 60 ticks, 6.0 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
+    """Build a multi-tick (default 10 ticks, 1.0 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
         tables,
         config,
@@ -1395,7 +1589,7 @@ def make_level1_env_from_map_spec(
 def make_level2_env_from_map_spec(
     spec: MapSpec,
     *,
-    decision_stride: int = 60,
+    decision_stride: int = 10,
     batch_size: int | None = None,
     max_ticks: int | None = None,
     controlled_agent: int = 0,
@@ -1431,6 +1625,9 @@ def make_level2_env_from_map_spec(
 
 
 __all__ = [
+    "COMMANDER_ENEMY_SUMMARY_DIM",
+    "COMMANDER_GLOBAL_DIM",
+    "COMMANDER_TEAMMATE_STRIDE",
     "DEFAULT_PICKUP_GRENADE_PROB",
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
@@ -1445,6 +1642,7 @@ __all__ = [
     "ControlledMaskFn",
     "NpcPolicyFn",
     "ThrowPolicyFn",
+    "commander_obs_dim",
     "decode_flat_action",
     "extract_commander_obs",
     "gear_toggle_obs_dim",
