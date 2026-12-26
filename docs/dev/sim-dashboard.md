@@ -122,26 +122,26 @@ A unified-core training run logs these values for each iteration. They come from
 
 | Key | Label | Better | What it measures |
 | --- | --- | --- | --- |
-| `mean_reward` | Mean reward per step | ↑ | Reward per step of the iteration's rollout, as the environment paid it, before any HER relabelling |
-| `explained_variance` | Explained variance | ↑ | Share of the variance of the return targets that the value network predicted; 1 is exact, and 0 also means that the targets did not vary |
-| `value_loss` | Value loss | none | Loss of the value network over the iteration's PPO updates; it is also small when there is little reward to predict |
-| `policy_loss` | Policy loss | none | PPO clipped surrogate loss over the iteration's updates; its size says nothing about how well the policy plays |
-| `entropy` | Entropy | none | Randomness of the policy's action distribution, summed over the action dimensions |
-| `approx_kl` | Policy change (KL) | none | Approximate KL divergence between the policy before and after the updates; the trainer stops the iteration's epochs early when it passes a limit |
-| `clip_fraction` | Clip fraction | none | Share of the samples whose probability ratio left the PPO clip range |
-| `epochs_run` | Epochs run | none | PPO epochs the iteration ran before the KL limit or the epoch count ended them |
-| `her_mean_reward` | Reward after HER relabelling | none | Reward per step that PPO learnt from, after HER replaced goals; a relabelled step pays 1 when its new goal is met and 0 when not |
-| `her_relabeled_frac` | Steps relabelled by HER | none | Share of the rollout's steps whose goal HER replaced with one reached later in the same episode |
-| `pickup_completion_rate` | Pickup orders completed, share | ↑ | Completed pickup orders over given ones since the training process started (a resumed run starts again); 0 while none was given |
-| `pickup_ordered` | Pickup orders given | none | Pickup orders given in the iteration's rollout |
-| `pickup_completed` | Pickup orders completed | none | Pickup orders completed in the iteration's rollout |
-| `pickup_ordered_total` | Pickup orders given, total | none | Pickup orders given since the training process started |
-| `pickup_completed_total` | Pickup orders completed, total | none | Pickup orders completed since the training process started |
-| `pfsp_opponent_win_rate` | Win rate against the opponent | none | Running average of the policy's win rate against this iteration's opponent, 0.5 before its first finished episode; the opponent changes from iteration to iteration |
-| `pfsp_opponent_idx` | Opponent slot | none | Slot of the opponent pool that the iteration played against; slot 0 is the scripted opponent |
-| `pfsp_pool_size` | Opponents in the pool | none | Number of opponents the iteration could be matched against |
-| `pfsp_episodes` | Finished episodes | none | Episodes that ended in the iteration's rollout and count for the win rate |
-| `pfsp_use_learned` | Learned opponent | none | 1 when the iteration's opponent was an earlier snapshot of the policy, 0 when it was scripted |
+| `mean_reward` | Mean reward per step | ↑ | Reward per rollout step as the environment paid it, before HER relabelling |
+| `explained_variance` | Explained variance | ↑ | Share of the return variance that the value network predicted, 1 is exact |
+| `value_loss` | Value loss | none | Loss of the value network, small also with little reward to predict |
+| `policy_loss` | Policy loss | none | PPO clipped surrogate loss, not a measure of how well the policy plays |
+| `entropy` | Entropy | none | Randomness of the action distribution, summed over the action dimensions |
+| `approx_kl` | Policy change (KL) | none | Approximate KL divergence of the policy update, a high value ends the epochs early |
+| `clip_fraction` | Clip fraction | none | Share of samples whose probability ratio left the PPO clip range |
+| `epochs_run` | Epochs run | none | PPO epochs that ran in the iteration |
+| `her_mean_reward` | Reward after HER relabelling | none | Reward per step after HER, a relabelled step pays 1 for a met goal, else 0 |
+| `her_relabeled_frac` | Steps relabelled by HER | none | Share of rollout steps whose goal HER replaced with a later one |
+| `pickup_completion_rate` | Pickup orders completed, share | ↑ | Completed over given pickup orders since the process started, 0 with none given |
+| `pickup_ordered` | Pickup orders given | none | Pickup orders given in the iteration |
+| `pickup_completed` | Pickup orders completed | none | Pickup orders completed in the iteration |
+| `pickup_ordered_total` | Pickup orders given, total | none | Pickup orders given since the process started |
+| `pickup_completed_total` | Pickup orders completed, total | none | Pickup orders completed since the process started |
+| `pfsp_opponent_win_rate` | Win rate against the opponent | none | Running win rate against this iteration's opponent, which changes between iterations |
+| `pfsp_opponent_idx` | Opponent slot | none | Pool slot of the opponent, slot 0 is the scripted one |
+| `pfsp_pool_size` | Opponents in the pool | none | Number of opponents in the pool |
+| `pfsp_episodes` | Finished episodes | none | Episodes that ended in the iteration and count for the win rate |
+| `pfsp_use_learned` | Learned opponent | none | 1 for an earlier snapshot of the policy as opponent, 0 for the scripted one |
 
 The exams of the aim, move-and-shoot, positional and movement stages also report their results for each range bucket (`mapgen.sim.ranges`): `close` under 300 units, `mid` 300 to 1000, `long` 1000 to 3000. The range of an episode is the distance from the bot to its target at the start (for movement, to its goal). The keys are `hit_rate_<bucket>`, `time_to_first_hit_<bucket>`, `reach_rate_<bucket>` and `episodes_<bucket>`, where they apply. The aim exam also reports `range_episodes_drawn_<bucket>` and `range_fallbacks_<bucket>`: the setups drawn for each bucket and those that found no area in it and took another range. The range table shows both as the Drawn and Fell back columns; a bucket with fallbacks reads "N of M fell back to another range", so a share that cannot be met is never silent. A bucket with no episode has a count of 0 and no rates, and the stage page shows "not measured" for them, not 0. The stage page lists the buckets with their counts in a section after the replays.
 
