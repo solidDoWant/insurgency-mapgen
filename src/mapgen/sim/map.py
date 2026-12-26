@@ -169,6 +169,9 @@ class SimEdge:
     stock_bots: bool = True
     # True for a walk link the export inferred between touching areas (`mapgen.sim.inferlinks`).
     inferred: bool = False
+    # True for an inferred link that is the way out of a closed part (`mapgen.sim.inferlinks.with_ways_out`). It was
+    # walked by a rule of its own when it was added, so the hull tests of the other links leave it open.
+    way_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -1044,6 +1047,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             "kind": e.kind,
             "stock_bots": e.stock_bots,
             **({"inferred": True} if e.inferred else {}),
+            **({"way_out": True} if e.way_out else {}),
         }
 
     return {
@@ -1209,6 +1213,7 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 e["kind"],
                 bool(e["stock_bots"]),
                 bool(e.get("inferred", False)),
+                bool(e.get("way_out", False)),
             )
 
         areas = tuple(area(a) for a in doc["areas"])

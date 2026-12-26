@@ -126,7 +126,7 @@ def _shut(sim: SimMap, mesh: CollisionMesh, links: Sequence[tuple[int, int]]) ->
 def rising_links(sim: SimMap) -> list[tuple[int, int]]:
     """The open links of `sim` whose far floor is over `RISE` higher at the border of the two areas."""
     areas = {a.id: a for a in sim.areas}
-    links = {(e.source, e.target) for e in sim.edges if e.kind != "ladder"} - sim.blocked_links
+    links = {(e.source, e.target) for e in sim.edges if e.kind != "ladder" and not e.way_out} - sim.blocked_links
     return [
         (a, b)
         for a, b in sorted(links)
@@ -159,6 +159,15 @@ def _ledges(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
     return frozenset(shut)
 
 
+def _document(stamp: dict[str, object], shut: frozenset[tuple[int, int]]) -> dict[str, object]:
+    return {**stamp, "blocked": [list(link) for link in sorted(shut)]}
+
+
+def keep_border_ledges(sim: SimMap, mesh: CollisionMesh, folder: Path, shut: frozenset[tuple[int, int]]) -> None:
+    """Write `shut`, the links of `sim` up a ledge, into `folder`, where `without_border_ledges` finds them."""
+    _keep(border_ledges_path(folder, sim.map_name), _document(_stamp(sim, mesh), shut))
+
+
 def _keep(path: Path, document: dict[str, object]) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -182,8 +191,7 @@ def without_border_ledges(sim: SimMap, mesh: CollisionMesh, cache: Path | None =
     if shut is None:
         with setuptiming.timed("border_ledges", sim.map_name):
             shut = _ledges(sim, mesh)
-        document = {**stamp, "blocked": [list(link) for link in sorted(shut)]}
-        if paths and not any(_keep(path, document) for path in paths):
+        if paths and not any(_keep(path, _document(stamp, shut)) for path in paths):
             logger.warning("the border ledges of %s are kept nowhere: each run walks them again", sim.map_name)
     logger.info("border ledges of %s: %d links closed", sim.map_name, len(shut))
     if not shut:
@@ -194,4 +202,4 @@ def without_border_ledges(sim: SimMap, mesh: CollisionMesh, cache: Path | None =
     return closed
 
 
-__all__ = ["RISE", "border_ledges_path", "rising_links", "without_border_ledges"]
+__all__ = ["RISE", "border_ledges_path", "keep_border_ledges", "rising_links", "without_border_ledges"]
