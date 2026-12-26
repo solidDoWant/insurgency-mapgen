@@ -389,10 +389,10 @@ def _select_policy_action(
         alpha = jax.nn.softplus(a_raw) + 1.0
         beta = jax.nn.softplus(b_raw) + 1.0
         if deterministic:
-            return alpha / (alpha + beta)
+            return jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
         if key is None:
             raise ValueError("key must be provided when deterministic=False")
-        return beta_sample(key, alpha, beta)
+        return jnp.float32(2.0) * beta_sample(key, alpha, beta) - jnp.float32(1.0)
     if log_std is None:
         if deterministic:
             return jnp.argmax(pi_raw_b, axis=-1).astype(jnp.int32)

@@ -6,9 +6,12 @@ uncontrolled slots to ``npc_policy`` or idle) and returns ``(EnvSpec, ResetFn, S
 compatible with :mod:`mapgen.sim.rl_trainer_core` without any legacy shim.
 
 Tier wrappers:
-- :func:`make_level0_env`: 1-tick control stride with ray ring required.
-- :func:`make_level1_env`: multi-tick inner ``jax.lax.scan`` (default 6 ticks, 10 Hz at 60 Hz).
-- :func:`make_level2_env`: multi-tick inner ``jax.lax.scan`` (default 60 ticks, 1 Hz at 60 Hz).
+- :func:`make_level0_env`: 1-tick control stride (0.1 s at default ``SimConfig.dt = 0.1`` s / 10 Hz)
+  with ray ring required.
+- :func:`make_level1_env`: multi-tick inner ``jax.lax.scan`` (default 6 ticks, 0.6 s at default
+  ``SimConfig.dt = 0.1`` s / 10 Hz).
+- :func:`make_level2_env`: multi-tick inner ``jax.lax.scan`` (default 60 ticks, 6.0 s at default
+  ``SimConfig.dt = 0.1`` s / 10 Hz).
 
 Optional extensions:
 - Partial control (``partial_control=True``, ``controlled_mask``, or per-episode
@@ -367,7 +370,7 @@ def _build_teammate_obs(
     return jnp.nan_to_num(flat, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
 
 
-def _extract_commander_obs(
+def extract_commander_obs(
     full_obs: jax.Array,
     state: SimState,
     *,
@@ -385,6 +388,9 @@ def _extract_commander_obs(
     if include_gear_obs:
         parts.append(_build_gear_obs(state, controlled_agent))
     return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
+
+
+_extract_commander_obs = extract_commander_obs
 
 
 def decode_flat_action(
@@ -1265,7 +1271,7 @@ def make_level1_env(
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
-    """Build a 10 Hz (default 6-tick stride) flat-action environment with inner ``lax.scan``."""
+    """Build a multi-tick (default 6-tick stride, 0.6 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     resolved_npc = _resolve_level1_npc_policy(npc_policy, opponent_mix, opponent_mix_weights)
     return _make_flat_env(
         tables,
@@ -1301,7 +1307,7 @@ def make_level2_env(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
-    """Build a 1 Hz (default 60-tick stride) flat-action environment with inner ``lax.scan``."""
+    """Build a multi-tick (default 60 ticks, 6.0 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
         tables,
         config,
@@ -1440,6 +1446,7 @@ __all__ = [
     "NpcPolicyFn",
     "ThrowPolicyFn",
     "decode_flat_action",
+    "extract_commander_obs",
     "gear_toggle_obs_dim",
     "make_level0_env",
     "make_level0_env_from_map_spec",

@@ -15,19 +15,27 @@ import pytest
 from mapgen import cli
 from mapgen.sim.core import (
     CHECKPOINT_SCHEMA_VERSION,
+    FLAT_ACTION_DIM,
     META_NAME,
+    OBS_LAYOUT_VERSION,
     WEIGHTS_NAME,
     CoreTrainConfig,
     CoreTrainResult,
+    build_obs,
+    decode_flat_action,
     default_training_map_spec,
+    extract_commander_obs,
     load_core_checkpoint,
     load_core_policy,
+    make_level0_env_from_map_spec,
     save_core_checkpoint,
     train_level0_core,
 )
+from mapgen.sim.core.adapters import _extract_commander_obs
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.step import _build_obs
 from mapgen.sim.core.train_runner import (
     _build_pfsp_env,
     _clone_tree,
@@ -256,7 +264,12 @@ def test_load_core_policy_matches_in_memory_inference(tmp_path: Path, action_dis
     if action_dist == "tanh_gaussian":
         np.testing.assert_allclose(np.asarray(det_act), np.asarray(jnp.tanh(ref_raw)), atol=1e-6, rtol=1e-6)
     else:
-        assert np.all((np.asarray(det_act) >= 0.0) & (np.asarray(det_act) <= 1.0))
+        a_raw, b_raw = jnp.split(ref_raw, 2, axis=-1)
+        alpha = jax.nn.softplus(a_raw) + 1.0
+        beta = jax.nn.softplus(b_raw) + 1.0
+        expected_det = 2.0 * (alpha / (alpha + beta)) - 1.0
+        np.testing.assert_allclose(np.asarray(det_act), np.asarray(expected_det), atol=1e-6, rtol=1e-6)
+        assert np.all((np.asarray(det_act) >= -1.0) & (np.asarray(det_act) <= 1.0))
 
     # Batched stochastic check with identical PRNG key.
     stoch_act, stoch_h, stoch_raw = loaded.act_fn(
@@ -564,3 +577,157 @@ def test_checkpoint_and_train_runner_ast_constraints() -> None:
                 )
             elif isinstance(node, ast.Name):
                 assert node.id not in {"float64", "int64"}, f"Forbidden name {node.id!r} in {path.name}:{node.lineno}"
+
+
+def test_public_loader_hooks_and_aliases() -> None:
+    """Public observation builder hooks and layout version are exported with private aliases preserved."""
+    assert isinstance(OBS_LAYOUT_VERSION, int)
+    assert OBS_LAYOUT_VERSION >= 1
+    assert build_obs is _build_obs
+    assert extract_commander_obs is _extract_commander_obs
+
+
+def test_beta_actions_scale_to_signed_unit_interval_and_preserve_ppo_density(tmp_path: Path) -> None:
+    """Beta policies on [-1, 1] emit negative actions when u < 0.5 during rollout and checkpoint inference."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    spec, reset_fn, step_fn = make_level0_env_from_map_spec(map_spec, batch_size=2, controlled_agent=0)
+    cfg = TrainerConfig(
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        action_dist="beta",
+        use_obs_norm=False,
+    )
+    model = RecurrentActorCritic.from_spec(spec, cfg)
+    assert model.beta_signed is True
+    params = model.init_params(jax.random.key(101))
+    # Bias alpha near 1 and beta high so beta samples concentrate well below 0.5.
+    low_alpha_high_beta = jnp.concatenate(
+        [jnp.full((FLAT_ACTION_DIM,), -6.0), jnp.full((FLAT_ACTION_DIM,), 20.0)],
+        axis=0,
+    ).astype(jnp.float32)
+    params = params._replace(
+        pi_w=jnp.zeros_like(params.pi_w),
+        pi_b=low_alpha_high_beta,
+    )
+    obs_norm = init_running_stats(cast(ArraySpec, spec.obs_spec).shape)
+    state = init_train_state(jax.random.key(102), spec, reset_fn, map_spec.tables, cfg)
+    state = state._replace(params=params, obs_stats=obs_norm)
+
+    # Rollout path: model.step yields negative actions and decode_flat_action preserves negative yaw/move.
+    obs = state.carry.obs
+    hidden = jnp.zeros((2, cfg.hidden_dim), dtype=jnp.float32)
+    done = jnp.zeros((2,), dtype=jnp.bool_)
+    rollout_act, _, aux = model.step(
+        jax.random.key(103),
+        (params, obs_norm, state.popart_state),
+        RecurrentPolicyState(hidden, done),
+        obs,
+    )
+    assert np.all((np.asarray(rollout_act) >= -1.0) & (np.asarray(rollout_act) < 0.0))
+    decoded = decode_flat_action(rollout_act, batch_size=2, num_agents=4, controlled_agent=0)
+    assert float(jnp.max(decoded.move.move_xy[:, 0, 1])) < 0.0
+    assert float(jnp.max(decoded.move.yaw_delta[:, 0])) < 0.0
+
+    # PPO log_prob consistency: eval_sequence matches rollout log_prob exactly at step 0.
+    eval_lp, _, eval_ent = model.eval_sequence(
+        params,
+        hidden,
+        obs[None, ...],
+        rollout_act[None, ...],
+        done[None, ...],
+    )
+    np.testing.assert_allclose(np.asarray(eval_lp[0]), np.asarray(aux["log_prob"]), atol=1e-6, rtol=1e-6)
+    assert bool(jnp.all(jnp.isfinite(eval_ent)))
+
+    # Signed Beta density over [-1, 1] integrates to 1.0 on a 1D probe env.
+    one_d_spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(4,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(1,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=1,
+        num_agents=1,
+        max_episode_steps=4,
+    )
+    one_d_model = RecurrentActorCritic.from_spec(one_d_spec, cfg)
+    one_d_params = one_d_model.init_params(jax.random.key(104))
+    grid = jnp.linspace(-0.998, 0.998, 8001, dtype=jnp.float32)
+    h1 = jnp.zeros((1, cfg.hidden_dim), dtype=jnp.float32)
+    o1 = jnp.zeros((1, 4), dtype=jnp.float32)
+    d1 = jnp.zeros((1,), dtype=jnp.bool_)
+    lps = jax.vmap(
+        lambda a: one_d_model.eval_sequence(one_d_params, h1, o1[None, ...], a.reshape((1, 1, 1)), d1[None, ...])[0][
+            0, 0
+        ]
+    )(grid)
+    integral = float(np.trapezoid(np.exp(np.asarray(lps)), np.asarray(grid)))
+    assert integral == pytest.approx(1.0, abs=3e-3)
+
+    # Checkpoint inference path: load_core_policy returns negative actions for both deterministic & stochastic.
+    ckpt_dir = tmp_path / "beta_signed_policy"
+    save_core_checkpoint(
+        ckpt_dir,
+        state,
+        level="level0",
+        obs_dim=int(cast(ArraySpec, spec.obs_spec).shape[0]),
+        action_dim=FLAT_ACTION_DIM,
+        config=cfg,
+        step=1,
+        prng_key=jax.random.key(105),
+    )
+    loaded = load_core_policy(ckpt_dir)
+    det_act, _, _ = loaded.act_fn(obs, hidden, prev_done=done, deterministic=True)
+    stoch_act, _, _ = loaded.act_fn(obs, hidden, key=jax.random.key(103), prev_done=done, deterministic=False)
+    assert np.all((np.asarray(det_act) >= -1.0) & (np.asarray(det_act) < 0.0))
+    np.testing.assert_allclose(np.asarray(stoch_act), np.asarray(rollout_act), atol=1e-6, rtol=1e-6)
+
+    # Stepping the core env with rollout_act produces finite updated state.
+    next_state, _ = step_fn(jax.random.key(106), state.carry.env_state, rollout_act, map_spec.tables)
+    assert bool(jnp.all(jnp.isfinite(next_state.agents.pos)))
+
+
+def test_train_core_populates_checkpoint_extra_meta(tmp_path: Path) -> None:
+    """_train_core populates checkpoint extra_meta with loader compatibility fields and deterministic digest."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    map_spec = map_spec._replace(origin_xy=jnp.asarray([128.0, -64.0], dtype=jnp.float32))
+    cfg = CoreTrainConfig(
+        iterations=2,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=1,
+        max_ticks=50,
+        checkpoint_every=1,
+        seed=17,
+    )
+    res1 = train_level0_core(map_spec, tmp_path / "run_a", cfg)
+    res2 = train_level0_core(map_spec, tmp_path / "run_b", cfg)
+    assert res1.checkpoint_path is not None
+    assert res2.checkpoint_path is not None
+
+    meta_latest = load_core_policy(res1.checkpoint_path).meta
+    meta_periodic = load_core_policy(tmp_path / "run_a" / "checkpoints" / "step_000001").meta
+    meta_repeat = load_core_policy(res2.checkpoint_path).meta
+
+    extra = meta_latest["extra_meta"]
+    assert extra == meta_periodic["extra_meta"]
+    assert extra["obs_layout_version"] == OBS_LAYOUT_VERSION
+    assert extra["maps"] == [map_spec.map_name]
+    assert isinstance(extra["map_digest"], str)
+    assert len(extra["map_digest"]) == 64
+    assert extra["map_digest"] == meta_repeat["extra_meta"]["map_digest"]
+    assert extra["origin"] == [128.0, -64.0]
+    assert extra["stride"] == 1
+    assert extra["max_ticks"] == 50
+    assert extra["dt"] == pytest.approx(float(map_spec.config.dt))
+    assert extra["caps"] == {
+        "areas": int(map_spec.config.caps.areas),
+        "edges": int(map_spec.config.caps.edges),
+        "agents": int(map_spec.config.caps.agents),
+        "rays": int(map_spec.config.caps.rays),
+    }
+    assert extra["team"] == int(map_spec.rules.attacking_team)
