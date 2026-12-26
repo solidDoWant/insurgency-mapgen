@@ -278,6 +278,19 @@ def test_the_openings_found_part_by_part_are_those_found_at_once(monkeypatch: py
         assert np.array_equal(column, getattr(parts, name)), name
 
 
+def test_the_openings_over_and_under_a_very_thin_solid_never_touch() -> None:
+    # Touching, they would open nothing: a line that leaves one solid where it enters the next stays in a solid. The
+    # last of many cells is asked for, for heights once lost digits in later columns.
+    top = 100.0 + 1e-5
+    solids = [_planes(GROUND), _planes((-50.0, -50.0, 100.0, 50.0, 50.0, top))]
+    alone = np.array([[0, 0]])
+    many = np.concatenate([np.stack([np.full(16000, -100), np.arange(16000)], axis=1), alone])
+    for cells in (alone, many):
+        _, low, high = openings_among(solids, [], cells).of(np.array([[4.5, 3.5]]), clip=False)
+        assert low.tolist() == [-np.inf, 0.0, 100.0 + collision.OPENING_STEP]
+        assert high.tolist() == [-20.0, 100.0, np.inf]
+
+
 def test_a_column_opens_the_gaps_between_its_solids_and_no_more() -> None:
     assert _open_at(None) == (False, False, False)
     assert _open_at(_openings(_MIDDLE, _HIGH)) == (True, False, True)
