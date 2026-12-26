@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import itertools
+import os
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple
 
@@ -291,7 +293,11 @@ def tile_hits(mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64],
 
 
 def tile_hits_many(
-    mesh: CollisionMesh | MeshTriangles, boxes: Sequence[npt.NDArray[np.float64]], cell: float = CELL
+    mesh: CollisionMesh | MeshTriangles,
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float = CELL,
+    *,
+    workers: int | None = None,
 ) -> list[TileHits]:
     """`tile_hits` of each of `boxes`, the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
@@ -310,12 +316,18 @@ def tile_hits_many(
         ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
         prepared.append((box, corner, nx, ny, ids, nz))
         items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
+    hits_list = _vertical_hits_many(items, cell, workers=workers)
+    wall_workers = min(_raster_workers(workers), len(boxes))
+    if wall_workers > 1:
+        with ThreadPoolExecutor(max_workers=wall_workers) as pool:
+            walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
+    else:
+        walls_list = [_upright_walls(triangles, box, cell) for box in boxes]
     out = []
-    for (box, corner, nx, ny, ids, nz), (rays, faces, heights, inner) in zip(
-        prepared, _vertical_hits_many(items, cell), strict=True
+    for (box, corner, nx, ny, ids, nz), (rays, faces, heights, inner), walls in zip(
+        prepared, hits_list, walls_list, strict=True
     ):
         key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-        walls = _upright_walls(triangles, box, cell)
         out.append(TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights, inner, walls))
     return out
 
@@ -918,6 +930,35 @@ def _row_grids(
     return box, rows, last
 
 
+# Environment variable that caps hull-link worker processes and raster threads.
+_WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
+# Environment variable set by the export pool to partition CPU cores across worker processes.
+_RAY_THREADS_ENV: Final = "MAPGEN_RAY_THREADS"
+# Default upper bound on threads used by a lone process during chunked rasterization.
+_DEFAULT_MAX_RASTER_WORKERS: Final = 8
+
+
+def _raster_workers(workers: int | None = None) -> int:
+    """Thread count for chunked tile rasterization.
+
+    Honors explicit `workers`, then `MAPGEN_HULL_LINK_WORKERS` (so setting it to `1` keeps rasterization
+    single-threaded with no thread pool overhead). When neither is set, uses `MAPGEN_RAY_THREADS` when
+    running inside an export pool, otherwise a bounded share of available CPUs.
+    """
+    if workers is not None:
+        return max(1, workers)
+    cap = os.environ.get(_WORKERS_CAP_ENV, "")
+    budget = os.environ.get(_RAY_THREADS_ENV, "")
+    if cap.isdigit():
+        cap_n = max(1, int(cap))
+        if budget.isdigit():
+            return max(1, min(cap_n, int(budget)))
+        return max(1, min(cap_n, os.cpu_count() or 1))
+    if budget.isdigit():
+        return max(1, int(budget))
+    return max(1, min(_DEFAULT_MAX_RASTER_WORKERS, os.cpu_count() or 1))
+
+
 def _hits_chunk_np(
     part: npt.NDArray[np.int64],
     *,
@@ -941,40 +982,61 @@ def _hits_chunk_np(
     v1x, v1y = b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]
     den_tri = v0x * v1y - v1x * v0y
     ok_tri = np.abs(den_tri) > 1e-9
-    den_safe = np.where(ok_tri, den_tri, 1.0)
+    if not np.any(ok_tri):
+        return None
+    # Degenerate triangles never produce a hit (even when flagged thin), so drop them before expanding pairs.
+    if not np.all(ok_tri):
+        part = part[ok_tri]
+        part_counts = part_counts[ok_tri]
+        a, b, c = a[ok_tri], b[ok_tri], c[ok_tri]
+        v0x, v0y = v0x[ok_tri], v0y[ok_tri]
+        v1x, v1y = v1x[ok_tri], v1y[ok_tri]
+        den_tri = den_tri[ok_tri]
+    a0, a1 = np.ascontiguousarray(a[:, 0]), np.ascontiguousarray(a[:, 1])
+    part_lo0, part_lo1 = np.ascontiguousarray(lo[part, 0]), np.ascontiguousarray(lo[part, 1])
+    part_box0, part_box1 = np.ascontiguousarray(box[part, 0]), np.ascontiguousarray(box[part, 1])
+    part_w, part_thin, part_rows = width[part], thin_face[part], rows_i64[part]
     local = np.repeat(np.arange(len(part), dtype=np.int64), part_counts)
     starts = np.cumsum(part_counts) - part_counts
     offset = np.arange(len(local), dtype=np.int64) - np.repeat(starts, part_counts)
-    owner = part[local]
-    w = width[owner]
-    i = lo[owner, 0] + offset // w
-    j = lo[owner, 1] + offset % w
-    px = box[owner, 0] + i * cell_f
-    py = box[owner, 1] + j * cell_f
-    v2x = px - a[local, 0]
-    v2y = py - a[local, 1]
-    ok = ok_tri[local]
-    den = den_safe[local]
+    q, r = np.divmod(offset, part_w[local])
+    i, j = part_lo0[local] + q, part_lo1[local] + r
+    px, py = part_box0[local] + i * cell_f, part_box1[local] + j * cell_f
+    v2x, v2y = px - a0[local], py - a1[local]
+    den = den_tri[local]
     u = (v2x * v1y[local] - v1x[local] * v2y) / den
     v = (v0x[local] * v2y - v2x * v0y[local]) / den
-    hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1.0 + 1e-9)
-    within = ok & ~thin_face[owner] & (u > _EDGE) & (v > _EDGE) & (u + v < 1.0 - _EDGE)
-    inside = (px >= low[owner, 0] - thin_margin[owner, 0]) & (px <= high[owner, 0] + thin_margin[owner, 0])
-    inside &= (py >= low[owner, 1] - thin_margin[owner, 1]) & (py <= high[owner, 1] + thin_margin[owner, 1])
-    hit |= ok & thin_face[owner] & inside
-    if not np.any(hit):
+    hit = (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1.0 + 1e-9)
+    if np.any(part_thin):
+        tf = np.flatnonzero(part_thin[local] & ~hit)
+        if len(tf):
+            tf_owner = part[local[tf]]
+            tf_px, tf_py = px[tf], py[tf]
+            inside = (tf_px >= low[tf_owner, 0] - thin_margin[tf_owner, 0]) & (
+                tf_px <= high[tf_owner, 0] + thin_margin[tf_owner, 0]
+            )
+            inside &= (tf_py >= low[tf_owner, 1] - thin_margin[tf_owner, 1]) & (
+                tf_py <= high[tf_owner, 1] + thin_margin[tf_owner, 1]
+            )
+            hit[tf[inside]] = True
+    hit_idx = np.flatnonzero(hit)
+    if len(hit_idx) == 0:
         return None
-    hit_local, hit_owner = local[hit], owner[hit]
-    u_hit, v_hit = u[hit], v[hit]
+    hit_local = local[hit_idx]
+    hit_owner = part[hit_local]
+    u_hit, v_hit = u[hit_idx], v[hit_idx]
+    within = (~part_thin[hit_local]) & (u_hit > _EDGE) & (v_hit > _EDGE) & (u_hit + v_hit < 1.0 - _EDGE)
     z = a[hit_local, 2] + u_hit * (c[hit_local, 2] - a[hit_local, 2]) + v_hit * (b[hit_local, 2] - a[hit_local, 2])
     # Rounded to a millionth of a unit: devices round the last bit of a product or a quotient
     # differently, and the field must not depend on the device it was built on.
-    return i[hit] * rows_i64[hit_owner] + j[hit], hit_owner, np.round(z, _HEIGHT_DIGITS), within[hit]
+    return i[hit_idx] * part_rows[hit_local] + j[hit_idx], hit_owner, np.round(z, _HEIGHT_DIGITS), within
 
 
 def _vertical_hits_many(
     items: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], int, int, npt.NDArray[np.bool_]]],
     cell: float,
+    *,
+    workers: int | None = None,
 ) -> list[_Hits]:
     """`_vertical_hits` of each item (triangles, box, nx, ny, flat), evaluated in pure NumPy float64 chunks so
     runtime JAX never enables x64. A hit's triangle is numbered within its own item."""
@@ -1004,17 +1066,18 @@ def _vertical_hits_many(
             (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
             for _ in items
         ]
-    cells: list[npt.NDArray[np.int64]] = []
-    owners: list[npt.NDArray[np.int64]] = []
-    heights: list[npt.NDArray[np.float64]] = []
-    inner: list[npt.NDArray[np.bool_]] = []
     cum_counts = np.cumsum(counts[active])
+    ranges: list[tuple[int, int]] = []
     pos = 0
     while pos < len(active):
         base = int(cum_counts[pos - 1]) if pos > 0 else 0
         end = max(pos + 1, int(np.searchsorted(cum_counts, base + _HITS_BLOCK, side="right")))
-        chunk = _hits_chunk_np(
-            active[pos:end],
+        ranges.append((pos, end))
+        pos = end
+
+    def run_range(bounds: tuple[int, int]) -> _Hits | None:
+        return _hits_chunk_np(
+            active[bounds[0] : bounds[1]],
             tri=tri,
             low=low,
             high=high,
@@ -1027,19 +1090,25 @@ def _vertical_hits_many(
             rows_i64=rows_i64,
             cell_f=cell_f,
         )
-        if chunk is not None:
-            cells.append(chunk[0])
-            owners.append(chunk[1])
-            heights.append(chunk[2])
-            inner.append(chunk[3])
-        pos = end
-    if not cells:
+
+    n_workers = min(_raster_workers(workers), len(ranges))
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            results = list(pool.map(run_range, ranges))
+    else:
+        results = [run_range(bounds) for bounds in ranges]
+    chunks = [chunk for chunk in results if chunk is not None]
+    if not chunks:
         return [
             (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
             for _ in items
         ]
     return _split_hits(
-        np.concatenate(cells), np.concatenate(owners), np.concatenate(heights), np.concatenate(inner), tris
+        np.concatenate([c[0] for c in chunks]),
+        np.concatenate([c[1] for c in chunks]),
+        np.concatenate([c[2] for c in chunks]),
+        np.concatenate([c[3] for c in chunks]),
+        tris,
     )
 
 

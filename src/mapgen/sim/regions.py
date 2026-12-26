@@ -1216,6 +1216,18 @@ def _run_exports(
         results[name] = (result[1], result[2])
         for part, taken in result[3]:
             _EXPORT_LOG.info("export %s: %s %.1f s", name, part, taken)
+        parts = dict(result[3])
+        map_files_s = parts.get("read map", 0.0) + parts.get("export check", 0.0) + parts.get("write map files", 0.0)
+        hull_links_s = parts.get("hull links", 0.0)
+        total_s = sum(taken for _, taken in result[3])
+        _EXPORT_LOG.info(
+            "export %s: total %.1f s (map_files_s=%.2f hull_links_s=%.2f total_s=%.2f)",
+            name,
+            total_s,
+            map_files_s,
+            hull_links_s,
+            total_s,
+        )
         _EXPORT_LOG.info("export %s: process peak %.2f GiB", name, result[4] / 1024**3)
 
     if processes == 1:
@@ -1306,7 +1318,14 @@ def export_sources(
         name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir, missing_models)
         for name in names_sorted
     }
+    started = time.monotonic()
     results, broken = _run_exports(work, processes, device)
+    _EXPORT_LOG.info(
+        "export summary: maps=%d jobs=%d wall_s=%.2f",
+        len(names_sorted),
+        processes,
+        time.monotonic() - started,
+    )
     written: list[Path] = []
     reasons: list[str] = []
     for name in sorted(results):
