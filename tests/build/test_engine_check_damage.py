@@ -31,19 +31,28 @@ def theater_text(
     rpm: dict[str, int] | None = None,
     *,
     gear_only: bool = False,
+    grenades: dict[str, bool] | None = None,
 ) -> str:
     """A theater: each weapon with its ammo type, one rifleman class that can carry them all, the armour.
     With ``gear_only`` the class lists one gear item and no weapon.
 
     An ammo type in ``thrown`` has no damage curve, as a grenade's has none. ``rpm`` gives the
-    ``rounds_per_minute`` of a weapon; by default every weapon has 600, the others none.
+    ``rounds_per_minute`` of a weapon; by default every weapon has 600, the others none. ``grenades`` makes
+    each weapon it names a grenade, and ``True`` gives its explosive a burning area.
     """
     rates = dict.fromkeys(weapons, 600) if rpm is None else rpm
+    thrown_items = grenades or {}
     guns = "".join(
         _block(
             name,
             f'        "ammo_clip"\n        {{\n            "ammo_type" "{ammo}"\n        }}'
-            + (f'\n        "rounds_per_minute" "{rates[name]}"' if name in rates else ""),
+            + (f'\n        "rounds_per_minute" "{rates[name]}"' if name in rates else "")
+            + (
+                '\n        "weapon_class" "grenade_any"'
+                f'\n        "explosives"\n        {{\n            "entity" "blast_{name}"\n        }}'
+                if name in thrown_items
+                else ""
+            ),
         )
         for name, ammo in weapons.items()
     )
@@ -62,6 +71,13 @@ def theater_text(
     return (
         '"theater"\n{\n'
         + _block("weapons", guns)
+        + _block(
+            "explosives",
+            "".join(
+                _block(f"blast_{name}", f'        "AreaDamageTime" "{15 if burns else 0}"')
+                for name, burns in thrown_items.items()
+            ),
+        )
         + _block("ammo", ammo)
         + _block("player_gear", gear)
         + _block(
