@@ -44,6 +44,12 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 | `player.html` | The replay player (see below). Open it with `?a=STEP`, and `&b=STEP` to compare two checkpoints. |
 | `run.html` | Config, commit, device, rate history, resume command. |
 
+### Core training runs
+
+A run folder is a core run exactly when its `run.json` has the schema `core_train_run`. The site does not read a `curriculum.json` or `phase.json` in such a folder. The pages are the overview, the checkpoints and the run info (`mapgen.report.core_site`). The overview shows the stages, the learning curves of `metrics.jsonl` and the exams. For a folder with several core runs, such as `l0`, `l1` and `l2`, give the folder above them. Its top page lists the state of each run.
+
+A stage shows as passed only with an exam result in `exams.json`. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
+
 ### Where the stages come from
 
 `src/mapgen/sim/curriculum.py` holds the curriculum definition. Each stage declares its `level`, its `metrics` (key, label and which direction is better), its pass `rules` and the inspector `fields` it carries. A rule compares one metric of the policy with the scripted benchmark, the warm start (the first exam of the stage) or a fixed value, with a margin; the stage passes when every rule holds. The trainer writes the definition to `curriculum.json` in the run folder; without that file the page uses the code. A new stage appears on the site with no dashboard change, and a stage page shows only the metrics that stage declares.
