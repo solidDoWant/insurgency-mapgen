@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -14,8 +16,16 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
 )
+from mapgen.sim.core.ballistics import CombatAction, default_ballistics_tables, step_ballistics
 from mapgen.sim.core.explosives import ORD_C4
-from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.state import (
+    OUTCOME_ATTACK_WIN,
+    STANCE_CROUCH,
+    STANCE_STAND,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    SimState,
+)
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 
 
@@ -225,3 +235,130 @@ def test_stale_settled_c4_from_previous_stage_is_cleared_and_re_thrown() -> None
     # Tick 1: lane is clear, so an attacker immediately throws a fresh C4 at stage 1's cache.
     act1 = scripted_sim_action(jax.random.key(23), state1, spec.tables, spec.config, rules=spec.rules, params=params)
     assert bool(jnp.any(act1.ordnance.throw_kind[0] == ORD_C4))
+
+
+def test_scripted_aim_targets_chest_from_shooter_eye_with_zero_error() -> None:
+    sim_map = _two_cache_simmap()
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    state, _ = sim_reset(jax.random.key(30), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    zero_err_params = default_scripted_params(spec.tables, spec.rules)._replace(aim_error_deg=0.0)
+    sight = jnp.asarray([[[False, True], [False, False]]], dtype=jnp.bool_)
+
+    # Crouched shooter (eye z=44) aiming at standing target chest (z=45) at 300u -> slight upward pitch.
+    st_crouch = state._replace(
+        agents=state.agents._replace(
+            pos=jnp.asarray([[[100.0, 75.0, 0.0], [400.0, 75.0, 0.0]]], dtype=jnp.float32),
+            yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+            pitch=jnp.zeros((1, 2), dtype=jnp.float32),
+            stance=jnp.asarray([[STANCE_CROUCH, STANCE_STAND]], dtype=jnp.int8),
+            motor=state.agents.motor._replace(eye_height=jnp.asarray([[44.0, 64.0]], dtype=jnp.float32)),
+        ),
+        perception=state.perception._replace(sight_matrix=sight),
+    )
+    act_crouch = scripted_sim_action(
+        jax.random.key(31), st_crouch, spec.tables, spec.config, rules=spec.rules, params=zero_err_params
+    )
+    expected_crouch_pitch = math.degrees(math.atan2(45.0 - 44.0, 300.0))
+    np.testing.assert_allclose(float(act_crouch.move.pitch_delta[0, 0]), expected_crouch_pitch, atol=1e-4)
+
+    # Standing shooter (eye z=64) aiming at standing target chest (z=45) at 300u -> downward pitch.
+    st_stand = st_crouch._replace(
+        agents=st_crouch.agents._replace(
+            stance=jnp.asarray([[STANCE_STAND, STANCE_STAND]], dtype=jnp.int8),
+            motor=st_crouch.agents.motor._replace(eye_height=jnp.asarray([[64.0, 64.0]], dtype=jnp.float32)),
+        )
+    )
+    act_stand = scripted_sim_action(
+        jax.random.key(32), st_stand, spec.tables, spec.config, rules=spec.rules, params=zero_err_params
+    )
+    expected_stand_pitch = math.degrees(math.atan2(45.0 - 64.0, 300.0))
+    np.testing.assert_allclose(float(act_stand.move.pitch_delta[0, 0]), expected_stand_pitch, atol=1e-4)
+
+
+def test_scripted_bot_hit_rate_at_300u_under_jit_and_eager() -> None:
+    sim_map = _two_cache_simmap()
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    batch_size = 512
+    state, _ = sim_reset(jax.random.key(40), spec.tables, spec.config, batch_size=batch_size, rules=spec.rules)
+    sight = jnp.broadcast_to(jnp.asarray([[[False, True], [False, False]]], dtype=jnp.bool_), (batch_size, 2, 2))
+    pos = jnp.broadcast_to(
+        jnp.asarray([[[100.0, 75.0, 0.0], [400.0, 75.0, 0.0]]], dtype=jnp.float32),
+        (batch_size, 2, 3),
+    )
+    base_state = state._replace(
+        agents=state.agents._replace(
+            pos=pos,
+            vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+            yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+            pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+            stance=jnp.broadcast_to(jnp.asarray([[STANCE_CROUCH, STANCE_STAND]], dtype=jnp.int8), (batch_size, 2)),
+            motor=state.agents.motor._replace(
+                eye_height=jnp.broadcast_to(jnp.asarray([[44.0, 64.0]], dtype=jnp.float32), (batch_size, 2)),
+            ),
+            weapon=state.agents.weapon._replace(
+                weapon_id=jnp.zeros((batch_size, 2), dtype=jnp.int32),
+                ammo_in_clip=jnp.full((batch_size, 2), 30, dtype=jnp.int16),
+                ammo_reserve=jnp.full((batch_size, 2), 60, dtype=jnp.int16),
+                sights_up=jnp.ones((batch_size, 2), dtype=jnp.float32),
+            ),
+        ),
+        perception=state.perception._replace(sight_matrix=sight),
+    )
+    tables = spec.tables._replace(weapon_tables=default_ballistics_tables())
+    params = default_scripted_params(tables, spec.rules)
+
+    def _shoot_once(
+        key: jax.Array, st: SimState, pol_params: ScriptedPolicyParams
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        k_act, k_shot = jax.random.split(key)
+        act = scripted_sim_action(k_act, st, tables, spec.config, rules=spec.rules, params=pol_params)
+        aimed = st.agents._replace(
+            yaw=st.agents.yaw + act.move.yaw_delta,
+            pitch=st.agents.pitch + act.move.pitch_delta,
+        )
+        combat = CombatAction(
+            fire=act.combat.fire,
+            reload=jnp.zeros_like(act.combat.reload),
+            switch_slot=act.combat.switch_slot,
+            sights_up=jnp.ones_like(act.combat.sights_up),
+            aim_group=act.combat.aim_group,
+        )
+        out = step_ballistics(k_shot, aimed, st.perception, combat, tables, spec.config)
+        return out.damage_dealt[:, 0], act.move.yaw_delta[:, 0], act.move.pitch_delta[:, 0]
+
+    jitted_shoot = jax.jit(_shoot_once)
+    dmg_jit, _, _ = jitted_shoot(jax.random.key(41), base_state, params)
+    hit_rate = float(jnp.mean(dmg_jit > 0.0))
+    assert 0.25 <= hit_rate <= 0.50, f"unexpected crouched 300u hit rate: {hit_rate:.3f}"
+
+    # Verify exact parity under jax.disable_jit() on a slice.
+    small_state = jax.tree_util.tree_map(lambda x: x[:32], base_state)
+    with jax.disable_jit():
+        dmg_eager, yaw_eager, pitch_eager = _shoot_once(jax.random.key(42), small_state, params)
+    dmg_small_jit, yaw_small_jit, pitch_small_jit = jitted_shoot(jax.random.key(42), small_state, params)
+    np.testing.assert_allclose(np.asarray(yaw_small_jit), np.asarray(yaw_eager), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(pitch_small_jit), np.asarray(pitch_eager), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(dmg_small_jit), np.asarray(dmg_eager), atol=1e-5)
+
+    # Zero aim error and zero weapon spread -> 100% torso/chest hit rate at 300u.
+    zero_wt = default_ballistics_tables()._replace(
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    zero_tables = tables._replace(weapon_tables=zero_wt)
+    zero_params = params._replace(aim_error_deg=0.0)
+    det_state = small_state._replace(
+        agents=small_state.agents._replace(
+            weapon=small_state.agents.weapon._replace(
+                spread=jnp.zeros_like(small_state.agents.weapon.spread),
+            ),
+        ),
+    )
+    k_act, k_shot = jax.random.split(jax.random.key(43))
+    act_det = scripted_sim_action(k_act, det_state, zero_tables, spec.config, rules=spec.rules, params=zero_params)
+    aimed_det = det_state.agents._replace(
+        yaw=det_state.agents.yaw + act_det.move.yaw_delta,
+        pitch=det_state.agents.pitch + act_det.move.pitch_delta,
+    )
+    out_det = step_ballistics(k_shot, aimed_det, det_state.perception, act_det.combat, zero_tables, spec.config)
+    assert float(jnp.mean(out_det.damage_dealt[:, 0] == 45.0)) == 1.0
