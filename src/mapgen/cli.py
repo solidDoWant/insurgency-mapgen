@@ -448,6 +448,8 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             puppet_rack=not arguments.no_puppet_rack,
             puppet_intents=arguments.puppet_intents,
             puppet_strategy=read_genome(arguments.puppet_strategy) if arguments.puppet_strategy else None,
+            puppet_model=arguments.puppet_model,
+            puppet_model_aim_spread=arguments.puppet_model_aim_spread,
         )
         result = remote_build(
             gateway,
@@ -543,6 +545,8 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         no_puppet_rack=False,
         puppet_intents=False,
         puppet_strategy=None,
+        puppet_model=None,
+        puppet_model_aim_spread=0.0,
     )
     report = argparse.Namespace(
         map=name,
@@ -1121,6 +1125,20 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
             "with --puppets, replay this attackers' genome (a `strategy-N.genome.json` of `mapgen sim confirm plan`) "
             "through the layered skills; it implies --puppet-intents"
         ),
+    )
+    remote.add_argument(
+        "--puppet-model",
+        default=None,
+        metavar="NAME",
+        help="with --puppets, this saved model of the simulator's core plays the puppets; "
+        "the service must hold it in its folder of models",
+    )
+    remote.add_argument(
+        "--puppet-model-aim-spread",
+        type=float,
+        default=0.0,
+        metavar="DEGREES",
+        help="with --puppet-model, the aim error of its puppets; 0, the default, is that of its training",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")

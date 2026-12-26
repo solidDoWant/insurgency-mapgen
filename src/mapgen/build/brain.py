@@ -40,7 +40,7 @@ from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Protocol, cast
+from typing import Protocol, cast, runtime_checkable
 
 import jax
 import networkx as nx
@@ -125,6 +125,23 @@ class JaxPolicyFactory(Protocol):
     """A JAX policy in batch form (`mapgen.sim.jaxscripted.JaxScriptedAttackerFactory` and its kind)."""
 
     def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy: ...
+
+
+class ModelTeam(Protocol):
+    """One team's puppets that a trained model plays. It keeps their memories by user id."""
+
+    def restart(self) -> None: ...
+
+    def intents(self, observations: Sequence[Observation]) -> list[Intent]: ...
+
+
+@runtime_checkable
+class ModelPlayers(Protocol):
+    """A trained model that plays puppets (`mapgen.build.core_players`)."""
+
+    digest: str
+
+    def team(self, team: int) -> ModelTeam: ...
 
 
 def recording_name(number: int) -> str:
@@ -419,7 +436,7 @@ class PuppetBrain:
     def __init__(
         self,
         sim_map: SimMap,
-        factory: JaxPolicyFactory,
+        factory: JaxPolicyFactory | ModelPlayers,
         seed: int,
         *,
         fire: bool = True,
@@ -441,6 +458,8 @@ class PuppetBrain:
         self._stage_graphs: dict[int, nx.DiGraph[int]] = {}
         self._locate = area_locator(sim_map)
         self._policies: dict[int, JaxTeamPolicy] = {}
+        self._model = factory if isinstance(factory, ModelPlayers) else None
+        self._model_teams: dict[int, ModelTeam] = {}
         self._started = False
         self._round_base = seed
         self._restarted: set[int] = set()
@@ -458,11 +477,13 @@ class PuppetBrain:
         self._aim_errors: dict[int, AimErrors] = {}
         self._last_time = -1.0
         self._rounds: list[_Round] = []
-        # Compile the attackers' policy now, so the first request of a round is not late.
-        brain_step(self._policy(ATTACK), [])
+        # Compile the attackers' policy now, so the first request of a round is not late. A model is compiled already.
+        if self._model is None:
+            brain_step(self._policy(ATTACK), [])
 
     def _policy(self, team: int) -> JaxTeamPolicy:
         if team not in self._policies:
+            assert not isinstance(self._factory, ModelPlayers)
             self._policies[team] = self._factory.batch(self.sim_map, StageState(0), [self.seed], team)
         return self._policies[team]
 
@@ -481,6 +502,8 @@ class PuppetBrain:
             self._walks = {}
             self._aim_errors = {}
             self._throws = {}
+            for model_team in self._model_teams.values():
+                model_team.restart()
             for team, policy in self._policies.items():
                 policy.restart([derive_seed(self._round_base, team)])
                 self._restarted.add(team)
@@ -490,7 +513,8 @@ class PuppetBrain:
         for team in sorted({step.team_of(i) for i in range(len(step.observations))}):
             rows = [i for i in range(len(step.observations)) if step.team_of(i) == team]
             for i, command in zip(rows, self._team_commands(step, team, rows), strict=True):
-                if team == SECURITY_TEAM and step.charge is not None and not self._hold:
+                # A puppet that a model plays moves only as the model decides.
+                if team == SECURITY_TEAM and step.charge is not None and not self._hold and self._model is None:
                     wire[i] = self._clear_blast(command, step.observations[i], step.charge)
                 else:
                     wire[i] = command
@@ -580,26 +604,34 @@ class PuppetBrain:
         """`_spaced`, with `movement_helpers` only."""
         return _spaced(intent, observation) if self.movement_helpers else intent
 
-    def _team_commands(self, step: PuppetStep, team: int, rows: Sequence[int]) -> list[WireCommand]:
-        """The wire commands of one team's puppets, the observations `rows`, from that team's own policy and slots."""
-        observations = [step.observations[i] for i in rows]
+    def _decided(self, team: int, observations: Sequence[Observation]) -> tuple[list[Command], list[Intent] | None]:
+        """What one team's policy or model decides, with the game's user ids."""
+        if self._model is not None:
+            if team not in self._model_teams:
+                self._model_teams[team] = self._model.team(team)
+            return [Command() for _ in observations], self._model_teams[team].intents(observations)
         policy = self._policy(team)
         if team not in self._restarted:
             policy.restart([derive_seed(self._round_base, team)])
             self._restarted.add(team)
         slots = self._slots.setdefault(team, _Slots())
+        commands, intents = brain_step(policy, slots.observations(observations))
+        if intents is not None:
+            intents = [replace(i, aim_at=None if i.aim_at is None else slots.user[i.aim_at]) for i in intents]
+        return [self._user_ids(slots, c) for c in commands], intents
+
+    def _team_commands(self, step: PuppetStep, team: int, rows: Sequence[int]) -> list[WireCommand]:
+        """The wire commands of one team's puppets, the observations `rows`, from that team's own policy and slots."""
+        observations = [step.observations[i] for i in rows]
         if team not in self._aim_errors:
             self._aim_errors[team] = AimErrors(derive_seed(self._round_base, team) + 2, self.knobs.aim_spread)
         aim_errors = self._aim_errors[team]
-        slotted = slots.observations(observations)
-        commands, intents = brain_step(policy, slotted)
-        commands = [self._user_ids(slots, c) for c in commands]
+        commands, intents = self._decided(team, observations)
         commands = [
             _fire_command(c, self._decide(_aim_agent(c), o) if c.fire and self._fire else FireDecision(False))
             for o, c in zip(observations, commands, strict=True)
         ]
         if intents is not None:
-            intents = [replace(i, aim_at=None if i.aim_at is None else slots.user[i.aim_at]) for i in intents]
             intents = [
                 _fire_intent(i, self._decide(i.aim_at, o) if i.fire and self._fire else FireDecision(False), o.position)
                 for o, i in zip(observations, intents, strict=True)
@@ -736,8 +768,10 @@ class PuppetBrain:
 
         A request is kept as the text the plugin sent, so a replay sees the same bytes.
         """
+        model = {} if self._model is None else {"aim_spread": self.knobs.aim_spread, "model": self._model.digest}
         return dumps(
             {
+                **model,
                 "rounds": [
                     {"steps": [{"request": request, "response": json.loads(response)} for request, response in r.steps]}
                     for r in self._rounds
@@ -749,16 +783,23 @@ class PuppetBrain:
 
 
 def replay_recording(
-    data: bytes, sim_map: SimMap, factory: JaxPolicyFactory, *, movement_helpers: bool = True
+    data: bytes, sim_map: SimMap, factory: JaxPolicyFactory | ModelPlayers, *, movement_helpers: bool = True
 ) -> list[list[bytes]]:
     """Feed the requests of a recording to a new brain; the answers per round, as the brain wrote them.
 
-    `movement_helpers` is that of the brain that recorded: `attacker_brain`'s by default.
+    `movement_helpers` is that of the brain that recorded: `attacker_brain`'s by default. A model has none, and its
+    recording names the model and its aim error.
     """
     document = json.loads(data)
     if not isinstance(document, Mapping) or document.get("schema_version") != RECORDING_SCHEMA_VERSION:
         raise PolicyFormatError(f"recording: schema_version must be {RECORDING_SCHEMA_VERSION}")
-    brain = PuppetBrain(sim_map, factory, int(document["seed"]), movement_helpers=movement_helpers)
+    model = factory.digest if isinstance(factory, ModelPlayers) else None
+    if document.get("model") != model:
+        raise PolicyFormatError(f"recording: it is of the model {document.get('model')}, not of {model}")
+    knobs = None if model is None else AimKnobs(aim_spread=float(document["aim_spread"]))
+    brain = PuppetBrain(
+        sim_map, factory, int(document["seed"]), knobs=knobs, movement_helpers=movement_helpers and model is None
+    )
     answers: list[list[bytes]] = []
     for round_ in document["rounds"]:
         steps: Sequence[Mapping[str, object]] = round_["steps"]
@@ -831,18 +872,22 @@ def attacker_brain(
     intents: bool = False,
     strategy: Mapping[str, float] | None = None,
     knobs: AimKnobs | None = None,
+    model: ModelPlayers | None = None,
 ) -> PuppetBrain:
     """The brain the build worker runs: the JAX scripted attackers with the default parameters.
 
     With `intents`, the attackers play through the JAX layered skills (`mapgen.sim.jaxlayered`) and the brain
     sends their level-0 intents, which the plugin carries out every tick. A `strategy` (an attackers' genome
     of the co-evolution, by parameter name) sets the level-1 and level-2 parameters of those layered attackers
-    and so implies `intents`; it replays a simulated strategy in the engine with the same code.
+    and so implies `intents`; it replays a simulated strategy in the engine with the same code. A trained `model`
+    plays in place of all these, without the movement helpers.
     """
+    if model is not None:
+        return PuppetBrain(sim_map, model, seed, fire=fire, hold=hold, knobs=knobs)
     factory: JaxPolicyFactory
     if strategy is not None:
         factory = JaxLayeredAttackerFactory(*decode(ATTACK, genome_vector(ATTACK, strategy)))
     else:
         factory = JaxLayeredAttackerFactory() if intents else JaxScriptedAttackerFactory()
-    # Every factory here is scripted.
+    # Every factory from here on is scripted.
     return PuppetBrain(sim_map, factory, seed, fire=fire, hold=hold, knobs=knobs, movement_helpers=True)

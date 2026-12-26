@@ -57,6 +57,7 @@ from mapgen.build import plugin_source as ps
 from mapgen.build.metrics import request_metrics, trace_metrics
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
+    CORE_MODELS_DIR,
     DIRECTOR_CACHE_RANGE,
     DIRECTOR_CACHE_RANGE_MAX,
     DIRECTOR_CACHE_RANGE_MIN,
@@ -156,6 +157,11 @@ _STARTED_ACTIVITY = EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED
 _STARTED_PENDING = PendingActivityState.PENDING_ACTIVITY_STATE_STARTED
 
 
+# The folder of a saved model. It starts with a letter or a digit, so it is never a path out of the models' folder.
+CORE_MODEL_NAME = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+PUPPET_AIM_SPREAD_MAX = 10.0
+
+
 def _checked_strategy(value: dict[str, float] | None) -> dict[str, float] | None:
     """A strategy must be a full attackers' genome inside the parameter bounds."""
     if value is not None:
@@ -174,6 +180,19 @@ def _merged_puppet_counts(options: BuildOptions | BaselineRequest) -> None:
         options.puppets = options.puppets_security
     if options.puppets_insurgent >= options.bots_per_team:
         raise ValueError("puppets_insurgent must be less than bots_per_team: the bots fill the other places")
+    if options.puppet_model is None:
+        if options.puppet_model_aim_spread:
+            raise ValueError("puppet_model_aim_spread needs puppet_model")
+    elif not options.puppets or options.puppets_insurgent:
+        raise ValueError("puppet_model plays Security puppets only: it needs puppets_security and no puppets_insurgent")
+    elif options.puppet_intents or options.puppet_strategy is not None:
+        raise ValueError("puppet_model, puppet_intents and puppet_strategy each choose who plays: send one of them")
+
+
+def check_core_model(root: Path, name: str | None) -> None:
+    """Raises `UploadError` when the artifacts volume holds no saved model of this name."""
+    if name is not None and not (root / CORE_MODELS_DIR / name / "meta.json").is_file():
+        raise UploadError(f"puppet_model: there is no model {name!r} in the folder {CORE_MODELS_DIR}")
 
 
 class BuildOptions(pydantic.BaseModel):
@@ -214,6 +233,8 @@ class BuildOptions(pydantic.BaseModel):
     puppet_rack: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
+    puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
+    puppet_model_aim_spread: float = pydantic.Field(default=0.0, ge=0.0, le=PUPPET_AIM_SPREAD_MAX)
 
     @pydantic.field_validator("puppet_strategy")
     @classmethod
@@ -276,6 +297,8 @@ class BaselineRequest(pydantic.BaseModel):
     puppet_rack: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
+    puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
+    puppet_model_aim_spread: float = pydantic.Field(default=0.0, ge=0.0, le=PUPPET_AIM_SPREAD_MAX)
 
     @pydantic.field_validator("puppet_strategy")
     @classmethod
@@ -750,11 +773,12 @@ async def _post_build(request: web.Request) -> web.Response:
     except UploadError as exc:
         return _error(400, str(exc))
 
-    if options.from_build is not None:
-        try:
+    try:
+        check_core_model(request.app[_ROOT], options.puppet_model)
+        if options.from_build is not None:
             check_reusable(request.app[_ROOT], options)
-        except UploadError as exc:
-            return _error(400, str(exc))
+    except UploadError as exc:
+        return _error(400, str(exc))
     build_id = new_build_id()
     folder = request.app[_ROOT] / build_id
     try:
@@ -771,6 +795,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         return _error(413, f"request is larger than {MAX_UPLOAD_BYTES} bytes")
     try:
         baseline = read_baseline_request(data)
+        check_core_model(request.app[_ROOT], baseline.puppet_model)
     except UploadError as exc:
         return _error(400, str(exc))
     build_id = new_build_id()
@@ -797,6 +822,8 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_rack=baseline.puppet_rack,
         puppet_intents=baseline.puppet_intents,
         puppet_strategy=baseline.puppet_strategy,
+        puppet_model=baseline.puppet_model,
+        puppet_model_aim_spread=baseline.puppet_model_aim_spread,
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -894,6 +921,9 @@ def _puppet_record(build: BuildInput) -> dict[str, object]:
         stored["puppet_intents"] = True
     if build.puppet_strategy is not None:
         stored["puppet_strategy"] = build.puppet_strategy
+    if build.puppet_model is not None:
+        stored["puppet_model"] = build.puppet_model
+        stored["puppet_model_aim_spread"] = build.puppet_model_aim_spread
     return stored
 
 
