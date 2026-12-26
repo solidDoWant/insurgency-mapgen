@@ -360,6 +360,7 @@ class SimState(NamedTuple):
     perception: PerceptionState
     world: WorldDynamicState
     objectives: ObjectiveState
+    controlled_mask: jax.Array | None = None  # optional bool[B, A] per-episode control mask
 
 
 class SimStaticTables(NamedTuple):
