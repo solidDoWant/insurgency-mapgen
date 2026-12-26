@@ -1279,16 +1279,19 @@ def _compute_maps_digest(map_specs: Sequence[MapSpec]) -> str:
 def _build_checkpoint_extra_meta(
     map_specs: Sequence[MapSpec],
     *,
-    level: CoreLevel,
-    cfg: CoreTrainConfig,
     stride: int,
     max_ticks: int,
+    level: CoreLevel = "level0",
+    cfg: CoreTrainConfig | None = None,
 ) -> dict[str, Any]:
     """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
     primary = map_specs[0]
     origin_xy = np.asarray(jax.device_get(primary.origin_xy), dtype=np.float32).reshape(-1)
     caps = primary.config.caps
     is_commander = level == "level2"
+    lower_checkpoint = None if cfg is None or cfg.lower_checkpoint is None else str(cfg.lower_checkpoint)
+    l0_checkpoint = None if cfg is None or cfg.l0_checkpoint is None else str(cfg.l0_checkpoint)
+    partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     return {
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "maps": [spec.map_name for spec in map_specs],
@@ -1305,9 +1308,9 @@ def _build_checkpoint_extra_meta(
         },
         "team": int(primary.rules.attacking_team),
         "commander_mode": is_commander,
-        "lower_checkpoint": None if cfg.lower_checkpoint is None else str(cfg.lower_checkpoint),
-        "l0_checkpoint": None if cfg.l0_checkpoint is None else str(cfg.l0_checkpoint),
-        "partial_control_prob": float(cfg.partial_control_prob),
+        "lower_checkpoint": lower_checkpoint,
+        "l0_checkpoint": l0_checkpoint,
+        "partial_control_prob": partial_control_prob,
         "action_space": "commander_orders" if is_commander else "flat_bot",
     }
 
