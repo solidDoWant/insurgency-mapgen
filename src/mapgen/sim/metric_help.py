@@ -1,4 +1,4 @@
-"""The plain-English label, description and better direction of every exam metric, in one table.
+"""The plain-English label, description and better direction of every metric, in one table.
 
 The dashboard and `docs/dev/sim-dashboard.md` read this table, so they say the same thing. A metric key is a
 family name, optionally followed by the kind of exam episode it was measured on (`reach_rate_flat`,
@@ -16,7 +16,7 @@ from mapgen.sim.ranges import RANGE_BUCKETS
 RANGE_SPANS: Final = {
     name: f"under {high:g}" if low == 0 else f"{low:g} to {high:g}" for name, low, high in RANGE_BUCKETS
 }
-ARROW: Final = {"higher": "↑", "lower": "↓"}
+ARROW: Final = {"higher": "↑", "lower": "↓", "": ""}  # "": neither direction is better
 
 
 @dataclass(frozen=True)
@@ -329,6 +329,28 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "higher",
     ),
     Family("win_rate", "Round win rate", "Share of exam rounds the bots won", "higher"),
+    # What a unified-core training run logs for each iteration (`metrics.jsonl`). A key with no better
+    # direction gets no arrow: it is a setting, a count, or a number that is good or bad only in context.
+    Family("mean_reward", "Mean reward per step", "Reward per step of the iteration's rollout, as the environment paid it, before any HER relabelling", "higher"),
+    Family("explained_variance", "Explained variance", "Share of the variance of the return targets that the value network predicted; 1 is exact, and 0 also means that the targets did not vary", "higher"),
+    Family("value_loss", "Value loss", "Loss of the value network over the iteration's PPO updates; it is also small when there is little reward to predict", ""),
+    Family("policy_loss", "Policy loss", "PPO clipped surrogate loss over the iteration's updates; its size says nothing about how well the policy plays", ""),
+    Family("entropy", "Entropy", "Randomness of the policy's action distribution, summed over the action dimensions", ""),
+    Family("approx_kl", "Policy change (KL)", "Approximate KL divergence between the policy before and after the updates; the trainer stops the iteration's epochs early when it passes a limit", ""),
+    Family("clip_fraction", "Clip fraction", "Share of the samples whose probability ratio left the PPO clip range", ""),
+    Family("epochs_run", "Epochs run", "PPO epochs the iteration ran before the KL limit or the epoch count ended them", ""),
+    Family("her_mean_reward", "Reward after HER relabelling", "Reward per step that PPO learnt from, after HER replaced goals; a relabelled step pays 1 when its new goal is met and 0 when not", ""),
+    Family("her_relabeled_frac", "Steps relabelled by HER", "Share of the rollout's steps whose goal HER replaced with one reached later in the same episode", ""),
+    Family("pickup_completion_rate", "Pickup orders completed, share", "Completed pickup orders over given ones since the training process started (a resumed run starts again); 0 while none was given", "higher"),
+    Family("pickup_ordered", "Pickup orders given", "Pickup orders given in the iteration's rollout", ""),
+    Family("pickup_completed", "Pickup orders completed", "Pickup orders completed in the iteration's rollout", ""),
+    Family("pickup_ordered_total", "Pickup orders given, total", "Pickup orders given since the training process started", ""),
+    Family("pickup_completed_total", "Pickup orders completed, total", "Pickup orders completed since the training process started", ""),
+    Family("pfsp_opponent_win_rate", "Win rate against the opponent", "Running average of the policy's win rate against this iteration's opponent, 0.5 before its first finished episode; the opponent changes from iteration to iteration", ""),
+    Family("pfsp_opponent_idx", "Opponent slot", "Slot of the opponent pool that the iteration played against; slot 0 is the scripted opponent", ""),
+    Family("pfsp_pool_size", "Opponents in the pool", "Number of opponents the iteration could be matched against", ""),
+    Family("pfsp_episodes", "Finished episodes", "Episodes that ended in the iteration's rollout and count for the win rate", ""),
+    Family("pfsp_use_learned", "Learned opponent", "1 when the iteration's opponent was an earlier snapshot of the policy, 0 when it was scripted", ""),
 )
 
 

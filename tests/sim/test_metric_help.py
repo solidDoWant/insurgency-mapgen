@@ -40,3 +40,34 @@ def test_the_developer_doc_lists_every_label_and_description() -> None:
         assert f"`{family.key}`" in doc
         assert family.label in doc
         assert family.description.replace("{scope}", "") in doc
+
+
+CORE_HIGHER = ("mean_reward", "explained_variance", "pickup_completion_rate")
+CORE_NEITHER = (
+    "value_loss",
+    "policy_loss",
+    "entropy",
+    "approx_kl",
+    "clip_fraction",
+    "epochs_run",
+    "her_mean_reward",
+    "her_relabeled_frac",
+    "pickup_ordered",
+    "pickup_completed",
+    "pickup_ordered_total",
+    "pickup_completed_total",
+    "pfsp_opponent_win_rate",
+    "pfsp_opponent_idx",
+    "pfsp_pool_size",
+    "pfsp_episodes",
+    "pfsp_use_learned",
+)
+
+
+@pytest.mark.parametrize("key", CORE_HIGHER + CORE_NEITHER)
+def test_every_value_a_core_run_logs_has_its_own_help(key: str) -> None:
+    found = help_for(key)
+    assert found is not None, key
+    assert (found.family, found.kind) == (key, "")  # not read as a variant of a shorter key
+    assert found.better == ("higher" if key in CORE_HIGHER else "")
+    assert found.arrow == ("↑" if key in CORE_HIGHER else "")
