@@ -643,9 +643,10 @@ def test_sloped_nav_area_ramp_is_smooth_and_walkable() -> None:
     spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0)
     assert spec.tables.hull_grid is not None
     grid = np.asarray(spec.tables.hull_grid)
-    # Adjacent finite cells along the ramp axis must never jump by STEP_HEIGHT or more.
-    diffs = np.abs(np.diff(grid, axis=0))
-    both_finite = np.isfinite(grid[:-1, :]) & np.isfinite(grid[1:, :])
+    assert grid.ndim == 3
+    # Adjacent finite cells along the ramp axis on layer 0 must never jump by STEP_HEIGHT or more.
+    diffs = np.abs(np.diff(grid[0], axis=0))
+    both_finite = np.isfinite(grid[0, :-1, :]) & np.isfinite(grid[0, 1:, :])
     assert bool(np.any(both_finite))
     assert float(np.max(diffs[both_finite])) < float(STEP_HEIGHT)
     # area_heights continues to record (min_z, max_z).
@@ -662,7 +663,8 @@ def test_sloped_nav_area_ramp_is_smooth_and_walkable() -> None:
         place="sliver",
     )
     walk_deg, _, grid_deg, _ = _rasterize_areas_grid((collinear,), CELL)
-    assert np.allclose(grid_deg[walk_deg], 10.0)
+    assert np.allclose(grid_deg[0][walk_deg], 10.0)
+    assert bool(np.all(np.isnan(grid_deg[1:])))
 
     # An agent walking straight along +x climbs the full 25u ramp without stalling.
     state, _ = sim_reset(jax.random.key(30), spec.tables, spec.config, batch_size=1, rules=spec.rules)
@@ -872,15 +874,17 @@ def test_narrow_nav_corridor_traversed_and_hull_grids_raw() -> None:
         sight=None,
     )
     walk_stand, walk_crouch, floor_grid, _ = _extract_hull_grids(hull_narrow, cell_size=24.0)
+    assert floor_grid.ndim == 3
     assert bool(np.all(walk_stand[:, 2]))
     assert bool(np.all(walk_crouch[:, 2]))
     assert not bool(np.any(walk_stand[:, :2]))
     assert not bool(np.any(walk_stand[:, 3:]))
     assert not bool(np.any(walk_crouch[:, :2]))
     assert not bool(np.any(walk_crouch[:, 3:]))
-    assert bool(np.all(np.isfinite(floor_grid[walk_stand])))
-    assert np.allclose(floor_grid[walk_stand], 12.0)
-    assert bool(np.all(np.isnan(floor_grid[~walk_stand])))
+    assert bool(np.all(np.isfinite(floor_grid[0][walk_stand])))
+    assert np.allclose(floor_grid[0][walk_stand], 12.0)
+    assert bool(np.all(np.isnan(floor_grid[1:, walk_stand])))
+    assert bool(np.all(np.isnan(floor_grid[:, ~walk_stand])))
 
     # Empty (all-False) and full (all-True) HullFields preserve raw masks cleanly.
     empty_hull = HullField(
@@ -903,7 +907,8 @@ def test_narrow_nav_corridor_traversed_and_hull_grids_raw() -> None:
     f_stand, f_crouch, f_floor, _ = _extract_hull_grids(full_hull, cell_size=24.0)
     assert bool(np.all(f_stand))
     assert bool(np.all(f_crouch))
-    assert np.allclose(f_floor, 5.0)
+    assert np.allclose(f_floor[0], 5.0)
+    assert bool(np.all(np.isnan(f_floor[1:])))
 
 
 def test_disconnected_roof_above_objective_routes_to_reachable_floor_area() -> None:

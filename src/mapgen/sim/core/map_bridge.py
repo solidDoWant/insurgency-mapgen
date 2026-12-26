@@ -34,6 +34,7 @@ from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
     DEFAULT_RAYS,
+    MAX_FLOOR_LAYERS,
     NO_INDEX,
     TEAM_SECURITY,
     BucketCaps,
@@ -64,6 +65,10 @@ _EDGE_KIND_BITS: Final[dict[str, int]] = {
 
 # Fallback grid border padding (cells) when rasterizing nav areas without a HullField.
 _FALLBACK_BORDER_CELLS: Final = 4
+# Vertical merge threshold (world units) for collapsing same-storey floor surfaces.
+FLOOR_LAYER_MERGE_Z: Final[float] = 28.0
+# Vertical match tolerance (world units) when verifying spawn/objective floor coverage.
+_STOREY_MATCH_TOL_Z: Final[float] = 40.0
 # Default cap on area count for full next-hop matrix reconstruction.
 DEFAULT_MAX_ALL_PAIRS_AREAS: Final = 256
 # Vertical error multiplier for Z-weighted 3D nav-area lookup so floors above/below are penalized.
@@ -108,17 +113,205 @@ class MapSpec(NamedTuple):
     valid_breakable_count: int
 
 
+def _insert_floor_patch(
+    layers: npt.NDArray[np.float32],
+    z_patch: npt.NDArray[np.float32],
+    *,
+    ix0: int,
+    ix1: int,
+    iy0: int,
+    iy1: int,
+) -> None:
+    """Insert ``z_patch`` heights into ``layers[:, ix0:ix1, iy0:iy1]`` keeping sorted storeys.
+
+    Heights within ``FLOOR_LAYER_MERGE_Z`` of an existing finite layer merge into the
+    closest layer (taking the minimum elevation). Otherwise they occupy the first empty
+    (``NaN``) slot and layers are re-sorted ascending with ``NaN`` entries last.
+    """
+    sub = layers[:, ix0:ix1, iy0:iy1]
+    finite_z = np.isfinite(z_patch)
+    if not bool(np.any(finite_z)):
+        return
+
+    n_layers = sub.shape[0]
+    finite_sub = np.isfinite(sub)
+    dist = np.where(finite_sub & finite_z[None, :, :], np.abs(sub - z_patch[None, :, :]), np.float32(np.inf))
+    best_l = np.argmin(dist, axis=0)
+    best_d = np.take_along_axis(dist, best_l[None, :, :], axis=0)[0]
+    should_merge = finite_z & (best_d < np.float32(FLOOR_LAYER_MERGE_Z))
+    for k in range(n_layers):
+        m = should_merge & (best_l == k)
+        if bool(np.any(m)):
+            sub[k] = np.where(m, np.minimum(sub[k], z_patch), sub[k])
+
+    need_new = finite_z & (~should_merge)
+    if not bool(np.any(need_new)):
+        return
+    has_empty = np.any(~finite_sub, axis=0)
+    first_empty = np.argmax(~finite_sub, axis=0)
+    insert_mask = need_new & has_empty
+    if bool(np.any(insert_mask)):
+        for k in range(n_layers):
+            m = insert_mask & (first_empty == k)
+            if bool(np.any(m)):
+                sub[k] = np.where(m, z_patch, sub[k])
+        sub[:] = np.sort(sub, axis=0)
+
+
+def _fit_area_plane(
+    area: SimArea,
+) -> tuple[float, float, float, float, float, tuple[float, float, float] | None]:
+    """Return ``(z_min, z_max, z_mean, mx, my, coeffs)`` for evaluating elevation on ``area``."""
+    c_xs = np.asarray([float(c[0]) for c in area.corners], dtype=np.float64)
+    c_ys = np.asarray([float(c[1]) for c in area.corners], dtype=np.float64)
+    c_zs = np.asarray([float(c[2]) for c in area.corners], dtype=np.float64)
+    z_min, z_max, z_mean = float(np.min(c_zs)), float(np.max(c_zs)), float(np.mean(c_zs))
+    mx = float(np.mean(c_xs))
+    my = float(np.mean(c_ys))
+    coeffs: tuple[float, float, float] | None = None
+    if c_xs.size >= 3:
+        design = np.column_stack([c_xs - mx, c_ys - my, np.ones_like(c_xs)])
+        solved, _, rank, _ = np.linalg.lstsq(design, c_zs, rcond=None)
+        if rank >= 3:
+            coeffs = (float(solved[0]), float(solved[1]), float(solved[2]))
+    return z_min, z_max, z_mean, mx, my, coeffs
+
+
+def _eval_area_z(area: SimArea, x: float, y: float) -> float:
+    """Evaluate clamped planar elevation of ``area`` at world ``(x, y)``."""
+    z_min, z_max, z_mean, mx, my, coeffs = _fit_area_plane(area)
+    if coeffs is None:
+        return z_mean
+    raw = coeffs[0] * (x - mx) + coeffs[1] * (y - my) + coeffs[2]
+    return float(max(z_min, min(z_max, raw)))
+
+
+def _area_bounds_xy(area: SimArea) -> tuple[float, float, float, float]:
+    xs = [float(c[0]) for c in area.corners]
+    ys = [float(c[1]) for c in area.corners]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _stamp_box_floor(
+    layers: npt.NDArray[np.float32],
+    walkable: npt.NDArray[np.bool_],
+    *,
+    cx: float,
+    cy: float,
+    z: float,
+    min_x: float,
+    min_y: float,
+    cell_size: float,
+    half_width: float = HULL_HALF_WIDTH,
+) -> None:
+    """Stamp an axis-aligned walkable square centered at ``(cx, cy)`` at elevation ``z``."""
+    _, nx, ny = layers.shape
+    ix0 = max(0, min(nx - 1, math.floor((cx - half_width - min_x) / cell_size)))
+    ix1 = max(ix0 + 1, min(nx, math.ceil((cx + half_width - min_x) / cell_size)))
+    iy0 = max(0, min(ny - 1, math.floor((cy - half_width - min_y) / cell_size)))
+    iy1 = max(iy0 + 1, min(ny, math.ceil((cy + half_width - min_y) / cell_size)))
+    walkable[ix0:ix1, iy0:iy1] = True
+    patch = np.full((ix1 - ix0, iy1 - iy0), np.float32(z), dtype=np.float32)
+    _insert_floor_patch(layers, patch, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
+
+
+def _rasterize_link_strip(
+    layers: npt.NDArray[np.float32],
+    walkable: npt.NDArray[np.bool_],
+    *,
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    min_x: float,
+    min_y: float,
+    cell_size: float,
+) -> None:
+    """Rasterize one linearly interpolated walkable strip swept by ``±HULL_HALF_WIDTH``."""
+    p0x, p0y, z0 = p0
+    p1x, p1y, z1 = p1
+    vx, vy = p1x - p0x, p1y - p0y
+    seg_len_sq = vx * vx + vy * vy
+    if seg_len_sq <= 1e-6:
+        return
+    _, nx, ny = layers.shape
+    reach = float(HULL_HALF_WIDTH) + 0.5 * float(cell_size)
+    ix0 = max(0, min(nx - 1, math.floor((min(p0x, p1x) - reach - min_x) / cell_size)))
+    ix1 = max(ix0 + 1, min(nx, math.ceil((max(p0x, p1x) + reach - min_x) / cell_size)))
+    iy0 = max(0, min(ny - 1, math.floor((min(p0y, p1y) - reach - min_y) / cell_size)))
+    iy1 = max(iy0 + 1, min(ny, math.ceil((max(p0y, p1y) + reach - min_y) / cell_size)))
+
+    cell_x = (min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size)[:, None]
+    cell_y = (min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size)[None, :]
+    t = np.clip(((cell_x - p0x) * vx + (cell_y - p0y) * vy) / seg_len_sq, 0.0, 1.0)
+    covered = (np.abs(cell_x - (p0x + t * vx)) <= reach) & (np.abs(cell_y - (p0y + t * vy)) <= reach)
+    if not bool(np.any(covered)):
+        return
+    z_patch = np.where(covered, (z0 + t * (z1 - z0)).astype(np.float32), np.float32(np.nan)).astype(np.float32)
+    walkable[ix0:ix1, iy0:iy1] |= covered
+    _insert_floor_patch(layers, z_patch, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
+
+
+def _bridge_open_nav_links(
+    layers: npt.NDArray[np.float32],
+    walkable: npt.NDArray[np.bool_],
+    areas: Sequence[SimArea],
+    edges: Sequence[SimEdge],
+    blocked_links: frozenset[tuple[int, int]],
+    *,
+    min_x: float,
+    min_y: float,
+    cell_size: float,
+) -> None:
+    """Rasterize walkable floor strips across gaps between open linked nav areas."""
+    if not edges or not areas:
+        return
+    area_by_id = {area.id: area for area in areas}
+    bounds_by_id = {area.id: _area_bounds_xy(area) for area in areas}
+    bridged_pairs: set[tuple[int, int]] = set()
+
+    for edge in edges:
+        if (edge.kind != "ladder" and (edge.source, edge.target) in blocked_links) or edge.source == edge.target:
+            continue
+        src = area_by_id.get(edge.source)
+        dst = area_by_id.get(edge.target)
+        if src is None or dst is None:
+            continue
+        pair = (min(edge.source, edge.target), max(edge.source, edge.target))
+        if pair in bridged_pairs:
+            continue
+        bridged_pairs.add(pair)
+
+        sx0, sy0, sx1, sy1 = bounds_by_id[edge.source]
+        dx0, dy0, dx1, dy1 = bounds_by_id[edge.target]
+        p0x = max(sx0, min(sx1, float(dst.center[0])))
+        p0y = max(sy0, min(sy1, float(dst.center[1])))
+        p1x = max(dx0, min(dx1, p0x))
+        p1y = max(dy0, min(dy1, p0y))
+        _rasterize_link_strip(
+            layers,
+            walkable,
+            p0=(p0x, p0y, _eval_area_z(src, p0x, p0y)),
+            p1=(p1x, p1y, _eval_area_z(dst, p1x, p1y)),
+            min_x=min_x,
+            min_y=min_y,
+            cell_size=cell_size,
+        )
+
+
 def _extract_hull_grids(
     hull_field: HullField,
     cell_size: float = CELL,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
-    """Derive stand/crouch walkability masks, floor height grid, and world origin from ``HullField``.
+    """Derive stand/crouch walkability masks, multi-floor height grid, and world origin from ``HullField``.
 
     Preserves raw obstacle-space cells from ``HullField`` without dilation because
     ``HullField`` stores raw obstacle geometry and applies ``±HULL_HALF_WIDTH`` at move time.
+    Returns ``floor_grid`` of shape ``(MAX_FLOOR_LAYERS, nx, ny)`` with distinct floor
+    heights sorted ascending per cell (merging surfaces within ``FLOOR_LAYER_MERGE_Z``) and
+    unused slots padded with ``NaN``.
     """
     floors = np.asarray(hull_field.floors, dtype=np.float32)
     free = np.asarray(hull_field.free, dtype=np.float32)
+    nx, ny = int(floors.shape[0]), int(floors.shape[1])
     finite_floor = np.isfinite(floors)
     stand_ok_layer = finite_floor & (free >= np.float32(_STAND_CLEARANCE))
     crouch_ok_layer = finite_floor & (free >= np.float32(_CROUCH_CLEARANCE))
@@ -126,11 +319,24 @@ def _extract_hull_grids(
     walkable_stand = np.any(stand_ok_layer, axis=-1)
     walkable_crouch = np.any(crouch_ok_layer, axis=-1)
 
-    # Pick lowest finite standable (or crouchable) floor z; NaN marks solid walls.
-    fallback_layer = np.where(crouch_ok_layer, floors, np.float32(np.inf))
-    stand_floors = np.where(stand_ok_layer, floors, fallback_layer)
-    min_floor = np.min(stand_floors, axis=-1).astype(np.float32)
-    floor_grid = np.where(np.isfinite(min_floor), min_floor, np.float32(np.nan)).astype(np.float32)
+    floor_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
+    if floors.ndim >= 3 and floors.shape[-1] > 0:
+        cand = np.where(crouch_ok_layer, floors, np.float32(np.inf))
+        cand_sorted = np.sort(cand, axis=-1)
+        n_in = int(cand_sorted.shape[-1])
+        first = cand_sorted[..., 0]
+        has_first = np.isfinite(first)
+        floor_grid[0] = np.where(has_first, first, np.float32(np.nan))
+        last_kept = np.where(has_first, first, np.float32(-np.inf))
+        write_idx = np.where(has_first, np.int32(1), np.int32(0))
+        for k in range(1, n_in):
+            val = cand_sorted[..., k]
+            distinct = np.isfinite(val) & ((val - last_kept) >= np.float32(FLOOR_LAYER_MERGE_Z))
+            for dst_l in range(1, MAX_FLOOR_LAYERS):
+                slot_mask = distinct & (write_idx == dst_l)
+                floor_grid[dst_l] = np.where(slot_mask, val, floor_grid[dst_l])
+            last_kept = np.where(distinct, val, last_kept)
+            write_idx = np.where(distinct, np.minimum(write_idx + 1, MAX_FLOOR_LAYERS), write_idx)
 
     raw_origin = np.asarray(hull_field.origin, dtype=np.float32).reshape(-1)
     origin_xy = raw_origin[:2].copy() if raw_origin.size >= 2 else np.zeros((2,), dtype=np.float32)
@@ -140,16 +346,23 @@ def _extract_hull_grids(
 def _rasterize_areas_grid(
     areas: Sequence[SimArea],
     cell_size: float,
+    *,
+    edges: Sequence[SimEdge] = (),
+    blocked_links: frozenset[tuple[int, int]] = frozenset(),
+    extra_points: Sequence[tuple[float, float, float]] = (),
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
-    """Rasterize nav area rectangles into a floor/walkability grid when no ``HullField`` is present.
+    """Rasterize nav area rectangles into a multi-floor grid when no ``HullField`` is present.
 
     Expands each nav area outward by ``HULL_HALF_WIDTH`` on all four sides because nav
     tiles already encode player-center C-space; this prevents double-erosion under
-    ``movement.py``'s ``±HULL_HALF_WIDTH`` footprint checks.
+    ``movement.py``'s ``±HULL_HALF_WIDTH`` footprint checks. Preserves up to
+    ``MAX_FLOOR_LAYERS`` distinct storeys per cell (merging surfaces within
+    ``FLOOR_LAYER_MERGE_Z``) and bridges open nav links across gaps wider than ``2 * HULL_HALF_WIDTH``.
     """
     if not areas:
         empty_mask = np.ones((16, 16), dtype=np.bool_)
-        empty_floor = np.zeros((16, 16), dtype=np.float32)
+        empty_floor = np.full((MAX_FLOOR_LAYERS, 16, 16), np.float32(np.nan), dtype=np.float32)
+        empty_floor[0] = np.float32(0.0)
         return empty_mask, empty_mask.copy(), empty_floor, np.zeros((2,), dtype=np.float32)
 
     xs = [float(c[0]) for a in areas for c in a.corners]
@@ -164,17 +377,15 @@ def _rasterize_areas_grid(
     nx = max(4, math.ceil((max_x - min_x) / cell_size))
     ny = max(4, math.ceil((max_y - min_y) / cell_size))
     walkable = np.zeros((nx, ny), dtype=np.bool_)
-    floor_grid = np.full((nx, ny), np.float32(np.nan), dtype=np.float32)
+    floor_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
 
     for area in areas:
-        c_xs = np.asarray([float(c[0]) for c in area.corners], dtype=np.float64)
-        c_ys = np.asarray([float(c[1]) for c in area.corners], dtype=np.float64)
-        c_zs = np.asarray([float(c[2]) for c in area.corners], dtype=np.float64)
-        ax0 = float(np.min(c_xs)) - HULL_HALF_WIDTH
-        ax1 = float(np.max(c_xs)) + HULL_HALF_WIDTH
-        ay0 = float(np.min(c_ys)) - HULL_HALF_WIDTH
-        ay1 = float(np.max(c_ys)) + HULL_HALF_WIDTH
-        z_min, z_max, z_mean = float(np.min(c_zs)), float(np.max(c_zs)), float(np.mean(c_zs))
+        ax0, ay0, ax1, ay1 = _area_bounds_xy(area)
+        ax0 -= HULL_HALF_WIDTH
+        ax1 += HULL_HALF_WIDTH
+        ay0 -= HULL_HALF_WIDTH
+        ay1 += HULL_HALF_WIDTH
+        z_min, z_max, z_mean, mx, my, coeffs = _fit_area_plane(area)
 
         ix0 = max(0, min(nx - 1, math.floor((ax0 - min_x) / cell_size)))
         ix1 = max(ix0 + 1, min(nx, math.ceil((ax1 - min_x) / cell_size)))
@@ -184,22 +395,41 @@ def _rasterize_areas_grid(
         cell_x = min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size
         cell_y = min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size
         z_cell = np.full((ix1 - ix0, iy1 - iy0), np.float32(z_mean), dtype=np.float32)
-        if c_xs.size >= 3:
-            mx = float(np.mean(c_xs))
-            my = float(np.mean(c_ys))
-            design = np.column_stack([c_xs - mx, c_ys - my, np.ones_like(c_xs)])
-            coeffs, _, rank, _ = np.linalg.lstsq(design, c_zs, rcond=None)
-            if rank >= 3:
-                z_raw = (
-                    float(coeffs[0]) * (cell_x[:, None] - mx)
-                    + float(coeffs[1]) * (cell_y[None, :] - my)
-                    + float(coeffs[2])
-                )
-                z_cell = np.clip(z_raw, z_min, z_max).astype(np.float32)
+        if coeffs is not None:
+            z_raw = coeffs[0] * (cell_x[:, None] - mx) + coeffs[1] * (cell_y[None, :] - my) + coeffs[2]
+            z_cell = np.clip(z_raw, z_min, z_max).astype(np.float32)
 
         walkable[ix0:ix1, iy0:iy1] = True
-        existing = floor_grid[ix0:ix1, iy0:iy1]
-        floor_grid[ix0:ix1, iy0:iy1] = np.where(np.isfinite(existing), np.minimum(existing, z_cell), z_cell)
+        _insert_floor_patch(floor_grid, z_cell, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
+
+    _bridge_open_nav_links(
+        floor_grid,
+        walkable,
+        areas,
+        edges,
+        blocked_links,
+        min_x=min_x,
+        min_y=min_y,
+        cell_size=cell_size,
+    )
+
+    for px, py, pz in extra_points:
+        ix = math.floor((float(px) - min_x) / cell_size)
+        iy = math.floor((float(py) - min_y) / cell_size)
+        if 0 <= ix < nx and 0 <= iy < ny:
+            col = floor_grid[:, ix, iy]
+            finite_col = np.isfinite(col)
+            if not bool(np.any(finite_col & (np.abs(col - np.float32(pz)) < np.float32(_STOREY_MATCH_TOL_Z)))):
+                _stamp_box_floor(
+                    floor_grid,
+                    walkable,
+                    cx=float(px),
+                    cy=float(py),
+                    z=float(pz),
+                    min_x=min_x,
+                    min_y=min_y,
+                    cell_size=cell_size,
+                )
 
     origin_xy = np.asarray([min_x, min_y], dtype=np.float32)
     return walkable, walkable.copy(), floor_grid, origin_xy
@@ -477,11 +707,14 @@ def _walkable_mask_for_local_points(
     origin_shift: npt.NDArray[np.float32],
     cell_size: float,
 ) -> npt.NDArray[np.bool_]:
-    """Return boolean mask marking shifted XY points that land on finite ``floor_grid`` cells."""
+    """Return boolean mask marking shifted XY points that land on finite ``floor_grid`` cells.
+
+    Supports both 2D ``(W, H)`` and 3D ``(L, W, H)`` multi-floor grids.
+    """
     n = int(pts_local.shape[0])
-    if n == 0 or floor_grid is None or floor_grid.ndim != 2 or floor_grid.size == 0 or cell_size <= 0.0:
+    if n == 0 or floor_grid is None or floor_grid.ndim not in (2, 3) or floor_grid.size == 0 or cell_size <= 0.0:
         return np.zeros((n,), dtype=np.bool_)
-    w, h = floor_grid.shape
+    w, h = int(floor_grid.shape[-2]), int(floor_grid.shape[-1])
     ox = float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0
     oy = float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0
     sx, sy = float(origin_shift[0]), float(origin_shift[1])
@@ -490,6 +723,10 @@ def _walkable_mask_for_local_points(
     in_bounds = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
     safe_ix = np.clip(ix, 0, w - 1)
     safe_iy = np.clip(iy, 0, h - 1)
+    if floor_grid.ndim == 3:
+        vals = floor_grid[:, safe_ix, safe_iy]
+        has_floor = np.any(np.isfinite(vals), axis=0)
+        return in_bounds & has_floor
     return in_bounds & np.isfinite(floor_grid[safe_ix, safe_iy])
 
 
@@ -865,6 +1102,21 @@ def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | No
     )
 
 
+def _collect_stage_floor_points(sim_map: SimMap) -> list[tuple[float, float, float]]:
+    """Collect spawn points and objective positions that must have matching storey floors."""
+    pts: list[tuple[float, float, float]] = []
+    for stage in sim_map.stages:
+        if stage.objective is not None:
+            pos = stage.objective.position
+            pts.append((float(pos[0]), float(pos[1]), float(pos[2])))
+        for zone in (stage.attacker_spawn, stage.defender_spawn):
+            if zone is None:
+                continue
+            for sp in zone.spawn_points:
+                pts.append((float(sp[0]), float(sp[1]), float(sp[2])))
+    return pts
+
+
 def map_spec_from_world(
     sim_map: SimMap,
     *,
@@ -894,7 +1146,13 @@ def map_spec_from_world(
     if resolved_hull is not None:
         walk_stand, walk_crouch, floor_grid, raw_origin = _extract_hull_grids(resolved_hull, cell_size=cell_size)
     else:
-        walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(sim_map.areas, cell_size)
+        walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(
+            sim_map.areas,
+            cell_size,
+            edges=sim_map.edges,
+            blocked_links=sim_map.blocked_links,
+            extra_points=_collect_stage_floor_points(sim_map),
+        )
 
     origin_shift = raw_origin if shift_to_origin else np.zeros((2,), dtype=np.float32)
 
@@ -1050,6 +1308,7 @@ __all__ = [
     "EDGE_FLAG_LADDER",
     "EDGE_FLAG_STOCK_BOTS",
     "EDGE_FLAG_WALK",
+    "FLOOR_LAYER_MERGE_Z",
     "MapSpec",
     "map_spec_from_simmap",
     "map_spec_from_world",

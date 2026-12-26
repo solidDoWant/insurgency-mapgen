@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
     TEAM_NONE,
     TEAM_SECURITY,
@@ -172,15 +173,24 @@ def _sample_local_floor_z(
     pos_xy: jax.Array,
     hull_grid: jax.Array | None,
     fallback_z: jax.Array,
+    *,
+    cur_z: jax.Array | None = None,
 ) -> jax.Array:
     """Sample local floor elevation at projectile XY positions from ``hull_grid``.
 
     Uses ``CELL`` spacing with origin ``(0, 0)`` when ``hull_grid`` is a floating-point
-    height grid (2D ``[W, H]`` or 3D ``[B, W, H]``), falling back to ``fallback_z`` for
-    out-of-bounds coordinates, non-finite cells, or mask/absent grids.
+    height grid:
+    - 2D ``[W, H]``: single floor layer.
+    - 3D ``[L, W, H]``: multi-floor layers; selects the highest finite floor
+      ``<= cur_z + MAX_STEP_UP`` (or the lowest finite floor when ``cur_z`` is ``None``).
+    - 4D ``[B, L, W, H]``: batched multi-floor layers.
+
+    Falls back to ``fallback_z`` for out-of-bounds coordinates, non-finite cells, or
+    mask/absent grids.
     """
+    fallback = fallback_z.astype(jnp.float32)
     if hull_grid is None or not bool(jnp.issubdtype(hull_grid.dtype, jnp.floating)):
-        return jnp.broadcast_to(fallback_z.astype(jnp.float32), pos_xy.shape[:-1])
+        return jnp.broadcast_to(fallback, pos_xy.shape[:-1])
 
     grid_w = int(hull_grid.shape[-2])
     grid_h = int(hull_grid.shape[-1])
@@ -191,14 +201,25 @@ def _sample_local_floor_z(
     gx = jnp.clip(gx_f, 0, grid_w - 1)
     gy = jnp.clip(gy_f, 0, grid_h - 1)
 
-    if hull_grid.ndim == 3:
-        b_idx = jnp.arange(pos_xy.shape[0], dtype=jnp.int32)[:, None]
-        raw = hull_grid[b_idx, gx, gy].astype(jnp.float32)
-    else:
-        raw = hull_grid[gx, gy].astype(jnp.float32)
+    if hull_grid.ndim >= 3:
+        if hull_grid.ndim == 4:
+            layers = jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(hull_grid, gx, gy).astype(
+                jnp.float32
+            )
+        else:
+            layers = jnp.moveaxis(hull_grid[:, gx, gy], 0, -1).astype(jnp.float32)
+        valid_layer = inside[..., None] & jnp.isfinite(layers)
+        if cur_z is None:
+            picked = jnp.min(jnp.where(valid_layer, layers, jnp.float32(jnp.inf)), axis=-1)
+        else:
+            limit_z = (cur_z.astype(jnp.float32) + jnp.float32(MAX_STEP_UP))[..., None]
+            reachable = valid_layer & (layers <= limit_z)
+            picked = jnp.max(jnp.where(reachable, layers, jnp.float32(-jnp.inf)), axis=-1)
+        return jnp.where(jnp.isfinite(picked), picked, fallback).astype(jnp.float32)
 
+    raw = hull_grid[gx, gy].astype(jnp.float32)
     valid = inside & jnp.isfinite(raw)
-    return jnp.where(valid, raw, fallback_z.astype(jnp.float32)).astype(jnp.float32)
+    return jnp.where(valid, raw, fallback).astype(jnp.float32)
 
 
 def _advance_ballistics(
@@ -229,7 +250,7 @@ def _advance_ballistics(
         pos_next = jnp.where(active[..., None], pos + vel_step * sub_dt, pos)
 
         # Floor collision and damping (C4 sticks on contact; rockets explode on contact).
-        local_floor = _sample_local_floor_z(pos_next[..., :2], hull_grid, et.floor_z)
+        local_floor = _sample_local_floor_z(pos_next[..., :2], hull_grid, et.floor_z, cur_z=pos[..., 2])
         below_floor = active & (pos_next[..., 2] < local_floor)
         z_reflected = local_floor + (local_floor - pos_next[..., 2]) * et.bounce_restitution
         z_clamped = jnp.maximum(jnp.where(is_c4 | is_rocket, local_floor, z_reflected), local_floor)
