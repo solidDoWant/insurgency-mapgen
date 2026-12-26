@@ -80,9 +80,7 @@ def _curve(rows: list[dict[str, Any]], key: str) -> str:
     points = tuple((float(r["step"]), float(r[key])) for r in rows if core_run.is_number(r.get(key)))
     info = help_for(key)
     better = info.better if info else ""
-    title = label_of(key)
-    if better:
-        title += f" {site._trend([p[1] for p in points], better)}" if points else ""
+    title = label_of(key)  # no trend words: one row is one noisy iteration, so they would follow the last one
     left_out = sum(1 for r in rows if isinstance(r.get(key), float) and not core_run.is_number(r[key]))
     sub = [info.description + "."] if info else []
     if left_out:
