@@ -1126,6 +1126,24 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
 _EXPORT_LOG = logging.getLogger("mapgen.export")
 
 
+def _refuse_missing_models(corpus: Path, bsps: Mapping[str, Path]) -> None:
+    """Raise `RegionError` when a solid prop of a map in `bsps` has its model neither in the corpus nor in the map. The
+    mesh, the added links and the openings would be made without it, and the files would not look broken."""
+    from mapgen.geometry.collision import prop_shapes  # noqa: PLC0415 - only the export reads the BSP
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
+
+    reasons = [
+        f"{name}: {model} ({count} solid props)"
+        for name, bsp in sorted(bsps.items())
+        for model, count in prop_shapes(open_bsp(bsp), corpus)["missing"].items()
+    ]
+    if reasons:
+        raise RegionError(
+            f"{corpus} lacks the models of solid props, so nothing was exported: use a complete corpus, import it "
+            "again from a game install, or allow it with --allow-missing-models:\n" + "\n".join(reasons)
+        )
+
+
 def _export_one(
     corpus: Path,
     out: Path,
@@ -1155,6 +1173,8 @@ def _export_one(
 
     mesh_path = _map_file(out, name, MESH_SUFFIX)
     check_path = _map_file(out, name, CHECK_SUFFIX)
+    if not missing_models:
+        _refuse_missing_models(corpus, {name: bsp})
     sim, mesh = _outside_source(bsp, corpus, game_dir) if is_outside else _corpus_source(corpus, name, game_dir)
     lap("read map")
     if sim.map_name != name:
@@ -1294,7 +1314,8 @@ def export_sources(
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
     `game_dir` is the game install: each face of the mesh then holds the code of its material, read from it
     (`mapgen.geometry.materials`); without it every face is unknown. With `missing_models`, a solid prop whose model is
-    neither in the corpus nor in the map is only counted in the report; otherwise it fails the check.
+    neither in the corpus nor in the map is only counted in the report; otherwise the export stops before it builds or
+    writes anything, and names the models of every map.
     A name given twice is refused before anything is written. With `hull_links` false, no
     `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
     With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
@@ -1313,6 +1334,9 @@ def export_sources(
         outside[name] = bsp
     bsps.update(outside)
     names_sorted = sorted(bsps)
+    if not missing_models:
+        # A map that is not there is named by its own export.
+        _refuse_missing_models(corpus, {name: bsp for name, bsp in bsps.items() if bsp.is_file()})
     processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
     work = {
         name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir, missing_models)
