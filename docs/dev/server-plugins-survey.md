@@ -8,7 +8,7 @@ Marks: **(read)** means read in the source or a config. **(inferred)** means con
 
 ## Summary
 
-"Impact" is how much the plugin would change what bots have to learn.
+"Impact" is how much the plugin changes what bots have to learn.
 
 | Plugin | Servers | What it changes | Impact | Reason |
 | --- | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ Values are from `plugin.respawn.cfg`, else the default in the source. Names with
 | `respawn_final_counterattack_type` | main 1 (default), test 2 | the same for the last objective |
 | `respawn_min_counter_dur_sec`, `_max_` | 40, 150 | counterattack length |
 | `respawn_final_counter_dur_sec` | 180 (default) | last counterattack length |
-| `respawn_counterattack_vanilla` | 0 (default) | 1 would leave the stock logic |
+| `respawn_counterattack_vanilla` | 0 (default) | 1 leaves the stock logic |
 | `respawn_check_static_enemy`, `_counter` | 25, 15 (default) | idle bot check, seconds |
 | `botspawn_objmax`, `_next`, `_capped`, `_counterfix`, `_secdist` | 400, 0.25, 500, 400, 400 (default) | bot spawn placement |
 | `revive_enabled` | 1 | revive on |
@@ -130,7 +130,7 @@ In the source, the delayed bomber respawn (`sm_respawn_delay_team_ins_special`, 
 
 ### Player deaths and extra lives
 
-Each human has 1 free life. It is set at connect (line 2018) and at each round end (line 2236). The stock game has no respawn inside an objective (inferred; `server.cfg` sets `mp_roundlives 2`, not checked).
+Each human has 1 free life. It is set at connect (line 2018) and at each round end (line 2236). The stock game has no respawn inside an objective (inferred). `server.cfg` sets `mp_roundlives 2`, which was not checked.
 
 On death of a player, while the round is live (lines 2743 to 2752):
 
@@ -144,7 +144,7 @@ A class change while dead removes the body and makes the death fatal (line 2475)
 
 ### Fatal and wound classes
 
-This runs in `player_hurt` for human victims, when `dmg_health >= health` (line 2573). `health` is what is left after the hit (inferred), so every lethal hit passes. A large hit that does not kill also passes. Its fatal mark stays until the next spawn.
+This runs in `player_hurt` for human victims. The test is `dmg_health >= health` (line 2573). `health` is what is left after the hit (inferred), so every lethal hit passes. A large hit that does not kill also passes. Its fatal mark stays until the next spawn.
 
 One random number `r` in 0 to 1 is drawn per such hit. The hit is fatal by the first branch that fits:
 
@@ -216,9 +216,9 @@ The pool size is `5 x humans on the player team` (line 750). The plugin keeps `r
 
 A bot respawn waits `1.0 + uniform(0, 1)` s (line 3172). Only **one bot respawns per second** of server time (line 3260). A later one waits 1.0 s more.
 
-The countdown (line 1343) runs down by 1 each second while `remaining <= pool / 3 + 18`, with integer division. It does not stop or reset when the pool rises again. At 0, if `remaining < pool / 3 + 18`, `pool / 4` is added and the countdown becomes 300. Then each dead bot adds 1 to `remaining` and gets a respawn.
+The countdown (line 1343) runs down by 1 each second while `remaining <= pool / 3 + 18`, with integer division. A rise of the pool does not stop or reset it. At 0, the test is `remaining < pool / 3 + 18`. On success, `pool / 4` is added and the countdown becomes 300. Then each dead bot adds 1 to `remaining` and gets a respawn.
 
-For up to 5 humans the pool is below the threshold from the start (inferred by arithmetic). The stock game keeps 25 bots alive (`ins_bot_count_checkpoint 25`); no plugin changes that number.
+For up to 5 humans the pool is below the threshold from the start (inferred by arithmetic). The stock game keeps 25 bots alive (`ins_bot_count_checkpoint 25`). No plugin changes that number.
 
 ### Counterattack
 
@@ -229,18 +229,18 @@ At a capture or destroy (lines 2264 and 2366), in this order:
 3. Else the counterattack is disabled.
 4. With a counterattack, dead players respawn, and a timer of duration plus 1 s is set to reset the pool.
 
-Read oddity: the destroy path tests `active + 1 == count` where the capture path tests `active == count` (lines 2281 and 2383). So a last objective that is a cache may get another duration. Not checked in the engine.
+Read oddity: the destroy path tests `active + 1 == count` where the capture path tests `active == count` (lines 2281 and 2383). So a last objective that is a cache can get another duration. Not checked in the engine.
 
 ### Bot spawns
 
 Outside a counterattack, each spawning bot is moved (lines 1668 and 1791):
 
-- To a spawn of the next objective when a human is within 400 units of the active objective.
-- Also with chance 0.25, or for a bomber or tank when fewer than 10 bots live.
+- A human within 400 units of the active objective sends it to a spawn of the next objective.
+- Chance 0.25 does the same. A bomber or tank also goes there with fewer than 10 bots alive.
 - Else to a spawn of the active objective.
 - A point within 1000 units of a human is rejected, and a next-objective spawn is taken without that test (line 1731).
 
-Candidate points lie within 400 units of the objective, widened by 50 up to 750 when none fits. They are at least 500 from the captured objective, or 400 from the player start (lines 1594 to 1615). In a counterattack, a bot that spawns within 400 units of the previous objective moves to a next-objective spawn (line 1744). `launch_control_coop_ws` and `iron_express` have special rules at the end.
+Candidate points lie within 400 units of the objective, widened by 50 up to 750 until one fits. They are at least 500 from the captured objective, or 400 from the player start (lines 1594 to 1615). In a counterattack, a bot that spawns within 400 units of the previous objective moves to a next-objective spawn (line 1744). `launch_control_coop_ws` and `iron_express` have special rules at the end.
 
 A bot that moved at most 150 units since the last check, and is over 1000 from the objective, is killed (line 1470). The check runs every 25 s, or 15 s in a counterattack.
 
@@ -252,7 +252,7 @@ This file of engine bot cvars is loaded only by this plugin, so it belongs to th
 | --- | --- |
 | damage and recoil | `bot_recoil_multiplier 0.3`, `bot_damage 0.25` |
 | reaction | `bot_attackdelay_base .75`, difficulty fractions 0.5, 0.4, 0.2 |
-| sight | `bot_vis_recognizetime_base 0.8`, fractions 0.7, 0.5, 0.4; `bot_silhouette_range_movement 4000` |
+| sight | `bot_vis_recognizetime_base 0.8`, fractions 0.7, 0.5, 0.4, `bot_silhouette_range_movement 4000` |
 | aim | `bot_aim_aimtracking_base 0.4`, `bot_attack_aimpenalty_amt_close 25`, `_far 45` |
 | suppression | `ins_bot_suppressing_fire_duration 5.0`, `ins_bot_suppress_visible_requirement 0.25` |
 | teamwork | `ins_bot_radio_range 1500`, `ins_bot_enemy_seen_notify_distance 400` |
@@ -337,7 +337,7 @@ sv_vote_issue_botcount_allowed 0
 sv_vote_issue_botdifficulty_allowed 0
 ```
 
-`ins_bot_rpg_minimum_player_cluster` is 5 here and 1 in `server_checkpoint.cfg`. Which one wins depends on engine order, which this survey did not check. An earlier static reading says 1 wins (inferred). `bot_damage` may be read only in single player (inferred from the same reading), so check before modelling it.
+`ins_bot_rpg_minimum_player_cluster` is 5 here and 1 in `server_checkpoint.cfg`. Which one wins depends on engine order, which this survey did not check. An earlier static reading says 1 wins (inferred). An inference from the same reading: `bot_damage` is read only in single player. Check it before modelling it.
 
 ### What it overrides in the stock game
 
@@ -381,10 +381,10 @@ Shell facts from the theater files:
 
 | Shell | Damage, radius | Other |
 | --- | --- | --- |
-| HE, both teams | 230, 1000; penetration radius 200 | impact fuse, speed 3000 |
+| HE, both teams | 230, 1000, penetration radius 200 | impact fuse, speed 3000 |
 | white phosphorus | 50, 300 on impact | area 200 growing to 280, 17 per 0.44 s, for 20 s |
 
-Bot classes `template_coop_specialist` may carry `m18_ins` (main checkpoint theater, line 44 and others). So **bots can call artillery**, when they throw that smoke. How often they do was not checked. Player smoke is in the class `template_recon_security_coop`.
+Bot classes `template_coop_specialist` can carry `m18_ins` (main checkpoint theater, line 44 and others). So **bots can call artillery** by throwing that smoke. How often they do was not checked. Player smoke is in the class `template_recon_security_coop`.
 
 State: per team counts and ready times, per player call count and ready time, live barrages. Draws: shell angle, distance and interval.
 
@@ -419,10 +419,10 @@ State: burn time left per player.
 
 ## gg2_bomber (test only)
 
-Hooks: `player_pick_squad`, `player_spawn`, `player_hurt`, `player_death` (lines 176 to 179), `OnTakeDamage` (line 284), a repeating loop (line 271). The cfg sets only `gg_bomber_roam_interval 7`; the rest are defaults.
+Hooks: `player_pick_squad`, `player_spawn`, `player_hurt`, `player_death` (lines 176 to 179), `OnTakeDamage` (line 284), a repeating loop (line 271). The cfg sets only `gg_bomber_roam_interval 7`. The rest are defaults.
 
 - A bot of a bomber class is armed with chance 1.0 and drops its guns. The stock melee behaviour then runs it at players.
-- It may light the fuse after 3.0 s from spawn, when a player is visible within 250 units.
+- From 3.0 s after spawn, a visible player within 250 units makes it light the fuse.
 - It explodes 1.0 s later as a real `grenade_ied`, so the falloff of `gg2_damage` applies.
 - A hit before that can set it off: chest 0.5, limb 0.25, explosive 0.75, fire 0.15.
 - A headshot or a melee kill never sets it off.
@@ -444,7 +444,7 @@ On a shot (line 421), a ray from the shooter finds the impact point (line 467). 
 
 - An enemy within 500 units of the impact is suppressed, with or without cover (line 516).
 - Beyond the splash radius, or without a clear line from the impact, nothing more happens (line 520).
-- Damage is `max x (1 - distance / radius)`, applied if at least 1 (line 522).
+- Damage is `max x (1 - distance / radius)`. A value under 1 is dropped (line 522).
 - Within the burn radius, the victim is also ignited for the burn time (line 535).
 
 Teammates are hit because `mp_friendlyfire` is 1. The shooter can hit himself.
@@ -453,7 +453,7 @@ Teammates are hit because `mp_friendlyfire` is 1. The shooter can hit himself.
 
 Hooks: `weapon_fire`, `round_start` (lines 458, 459) and engine detours from `gamedata/tug2.games.txt`. It seeds a bot's vision so that the stock suppressing fire shoots into smoke.
 
-Cfg: enabled 1, chance 0.25 per 2.0 s, classes `grenade_m18,grenade_smoke`, radius 250, range 1500, smoke life 18 s, arousal cap 6.5, reseed cooldown 8 s, no pursuit 6 s, line of fire required. Each sweep takes the players inside a smoke cloud and the bots in range (`gg2_bot_smoke_suppress.md`). It marks the player as glimpsed and then lost. The stock code aims and adds its own scatter. The engine gates, for example a minimum arousal, were **not** read in the code. Read them before building this one.
+Cfg: enabled 1. Chance 0.25 per 2.0 s, classes `grenade_m18,grenade_smoke`, radius 250, range 1500. Smoke life 18 s, arousal cap 6.5, reseed cooldown 8 s, no pursuit 6 s. A line of fire is required. Each sweep takes the players inside a smoke cloud and the bots in range (`gg2_bot_smoke_suppress.md`). It marks the player as glimpsed and then lost. The stock code aims and adds its own scatter. The engine gates, for example a minimum arousal, were **not** read in the code. Read them before building this one.
 
 ## Small plugins
 
