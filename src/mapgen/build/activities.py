@@ -50,7 +50,7 @@ from mapgen.build import theater_compare as tcmp
 from mapgen.build.aim import to_json as aim_json
 from mapgen.build.aim_burst import to_json as aim_burst_json
 from mapgen.build.aim_range import to_json as aim_range_json
-from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
+from mapgen.build.brain import BrainServer, ModelPlayers, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.counterattack import missing_cases as missing_counterattacks
 from mapgen.build.counterattack import read_counterattacks
@@ -58,6 +58,7 @@ from mapgen.build.counterattack import to_json as counterattack_json
 from mapgen.build.measure import to_json as measure_json
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
+    CORE_MODELS_DIR,
     ENGINE_CHECK_OPTION_KEYS,
     CompileInput,
     CompileResult,
@@ -386,12 +387,19 @@ def _security_bots(request: PlaytestInput) -> int:
     return request.director_security_bots if request.director else request.bots_per_team
 
 
+def puppet_knobs(request: PlaytestInput) -> AimKnobs:
+    """The aim knobs of the puppets: those of the simulator, for a trained model with the aim error of the request."""
+    if request.puppet_model is None:
+        return PUPPET_AIM_KNOBS
+    return replace(PUPPET_AIM_KNOBS, aim_spread=request.puppet_model_aim_spread)
+
+
 def puppet_aim(request: PlaytestInput) -> PuppetAim:
-    """The aim knobs the puppets of `request` run with, and their aim path; a strategy implies intents."""
-    intents = request.puppet_intents or request.puppet_strategy is not None
+    """The aim knobs the puppets of `request` run with, and their aim path; a strategy and a model imply intents."""
+    intents = request.puppet_intents or request.puppet_strategy is not None or request.puppet_model is not None
     return PuppetAim(
         path="intents" if intents else "commands",
-        **PUPPET_AIM_KNOBS.to_dict(),
+        **puppet_knobs(request).to_dict(),
         turn_limits=theater_turn_limits(),
         sprint_speed=SPRINT_SPEED,
     )
@@ -961,6 +969,19 @@ class BuildActivities:
         except (OSError, ValueError, LookupError) as exc:
             raise infrastructure(f"could not build the simulator map for the puppets: {exc}") from exc
 
+    async def _puppet_model(self, request: PlaytestInput, sim_map: SimMap | None) -> ModelPlayers | None:
+        """The saved model that plays the puppets of every round; ``None`` without one."""
+        if request.puppet_model is None or sim_map is None:
+            return None
+        # The simulator's core is large, and a build without a model doesn't need it.
+        from mapgen.build.core_players import load_players  # noqa: PLC0415
+
+        folder = self.paths.artifacts_root / CORE_MODELS_DIR / request.puppet_model
+        try:
+            return await asyncio.to_thread(load_players, folder, sim_map)
+        except (OSError, ValueError, LookupError) as exc:
+            raise ApplicationError(f"puppet_model {request.puppet_model}: {exc}", non_retryable=True) from exc
+
     async def play_rounds(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> None:
         """Every requested round at the same time, each on its own ``srcds_linux`` and port.
 
@@ -985,12 +1006,13 @@ class BuildActivities:
             nav = pt.stock_nav(root, request.map_name) or pt.maps_dir(root) / f"{request.map_name}.nav"
         locator = telemetry.locate(nav)
         sim_map = await self._puppet_sim_map(request, root)
+        model = await self._puppet_model(request, sim_map)
         outcomes = [PlaytestResult(status="ok") for _ in roots]
         try:
             async with heartbeating():
                 tasks = [
                     asyncio.create_task(
-                        self._play_round(request, folder, number, round_root, outcome, locator, sim_map),
+                        self._play_round(request, folder, number, round_root, outcome, locator, sim_map, model),
                         name=f"round-{number}",
                     )
                     for number, (round_root, outcome) in enumerate(zip(roots, outcomes, strict=True), start=1)
@@ -1034,6 +1056,7 @@ class BuildActivities:
         result: PlaytestResult,
         locator: AreaLocator | None,
         sim_map: SimMap | None = None,
+        model: ModelPlayers | None = None,
     ) -> None:
         """One round on its own server in ``root``; writes its files and fills ``result`` with its outcome.
 
@@ -1050,7 +1073,8 @@ class BuildActivities:
                         hold=request.puppet_hold,
                         intents=request.puppet_intents,
                         strategy=request.puppet_strategy,
-                        knobs=PUPPET_AIM_KNOBS,
+                        knobs=puppet_knobs(request),
+                        model=model,
                     ),
                     brain_port(number),
                     folder / recording_name(number),
@@ -1063,7 +1087,7 @@ class BuildActivities:
                     root,
                     request.puppets,
                     brain.url,
-                    PUPPET_AIM_KNOBS.convar_lines(),
+                    puppet_knobs(request).convar_lines(),
                     insurgent_count=request.puppets_insurgent,
                     rack=request.puppet_rack,
                     movement_helpers=brain.brain.movement_helpers,

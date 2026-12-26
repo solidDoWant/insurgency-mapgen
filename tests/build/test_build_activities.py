@@ -17,6 +17,7 @@ import textwrap
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1568,6 +1569,64 @@ def test_a_puppet_round_sets_the_aim_knobs_and_records_them_with_its_aim_path(
     assert "mapgen_puppet_turn_limit_sprint 493.0\n" in config
     assert "mapgen_puppet_turn_limit_crawl 290.0\n" in config
     assert "mapgen_puppet_sprint_speed 170.17\n" in config
+
+
+def test_a_puppet_round_with_a_model_gives_its_brain_the_model_and_its_aim_error(tmp_path: Path) -> None:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(0, 4), KILL]})
+
+    class Model:
+        digest = "abc"
+
+        def team(self, team: int) -> Any:
+            raise AssertionError("nobody asks in this round")
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        return two_route_map()
+
+    async def model(request: PlaytestInput, sim_map: Any) -> Any:
+        assert request.puppet_model == "run-1"
+        return Model()
+
+    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_model = model  # type: ignore[method-assign]
+    req = PlaytestInput(
+        build_id=BUILD,
+        map_name=MAP,
+        rounds=1,
+        round_minutes=1,
+        bots_per_team=6,
+        puppets=3,
+        puppet_model="run-1",
+        puppet_model_aim_spread=0.5,
+    )
+
+    result = play(acts, folder, req)
+
+    assert result.status == "ok", result.errors
+    assert result.puppet_aim is not None
+    assert (result.puppet_aim.path, result.puppet_aim.aim_spread) == ("intents", 0.5)
+    recording = json.loads((folder / "puppets-round-1.json").read_text())
+    assert (recording["model"], recording["aim_spread"]) == ("abc", 0.5)
+
+
+def test_a_model_that_does_not_load_ends_the_build_without_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acts, _ = server_setup(tmp_path, {})
+    asked: list[Path] = []
+
+    def load_players(folder: Path, sim_map: Any) -> Any:
+        asked.append(folder)
+        raise ValueError("another layout")
+
+    # The real module loads the simulator's core, which this group of tests runs without.
+    monkeypatch.setitem(sys.modules, "mapgen.build.core_players", SimpleNamespace(load_players=load_players))
+    request = PlaytestInput(BUILD, MAP, 1, 5, 6, puppets=2, puppet_model="run-1")
+    with pytest.raises(ApplicationError, match="run-1: another layout") as refused:
+        asyncio.run(acts._puppet_model(request, two_route_map()))
+    assert refused.value.non_retryable
+    assert asked == [acts.paths.artifacts_root / "core-models" / "run-1"]
+    assert asyncio.run(acts._puppet_model(replace(request, puppet_model=None), two_route_map())) is None
 
 
 def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fill_the_rest(tmp_path: Path) -> None:

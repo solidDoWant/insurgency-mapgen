@@ -34,6 +34,7 @@ from mapgen.build.gateway import (
     MAX_UPLOAD_BYTES,
     UploadError,
     _workflow_state,
+    check_core_model,
     create_app,
     prune_builds,
     read_baseline_request,
@@ -1070,6 +1071,39 @@ def test_the_puppet_strategy_option_defaults_to_off_and_takes_a_full_genome_insi
             read_upload(make_tar(good_files(puppet_strategy=bad)))
         with pytest.raises(UploadError):
             read_baseline_request(baseline_body(map="ministry", puppet_strategy=bad))
+
+
+def test_the_puppet_model_option_plays_security_puppets_and_excludes_the_other_policies() -> None:
+    plain = read_upload(make_tar(good_files()))[0]
+    assert (plain.puppet_model, plain.puppet_model_aim_spread) == (None, 0.0)
+    good: dict[str, Any] = {"puppets_security": 8, "puppet_model": "run-1.latest", "puppet_model_aim_spread": 1.5}
+    for options in (
+        read_upload(make_tar(good_files(**good)))[0],
+        read_baseline_request(baseline_body(map="ministry", **good)),
+    ):
+        assert (options.puppet_model, options.puppet_model_aim_spread) == ("run-1.latest", 1.5)
+    for bad in (
+        {"puppets_security": 0},
+        {"puppets_insurgent": 1},
+        {"puppet_intents": True},
+        {"puppet_model": "../run"},
+        {"puppet_model": None},
+        {"puppet_model_aim_spread": -0.1},
+        {"puppet_model_aim_spread": 10.1},
+    ):
+        with pytest.raises(UploadError):
+            read_upload(make_tar(good_files(**{**good, **bad})))
+        with pytest.raises(UploadError):
+            read_baseline_request(baseline_body(map="ministry", **{**good, **bad}))
+
+
+def test_a_puppet_model_must_be_in_the_folder_of_models(tmp_path: Path) -> None:
+    check_core_model(tmp_path, None)
+    with pytest.raises(UploadError, match="run-1"):
+        check_core_model(tmp_path, "run-1")
+    (tmp_path / "core-models" / "run-1").mkdir(parents=True)
+    (tmp_path / "core-models" / "run-1" / "meta.json").write_text("{}")
+    check_core_model(tmp_path, "run-1")
 
 
 def test_a_gateway_without_its_token_answers_503_and_is_not_ready(tmp_path: Path) -> None:
