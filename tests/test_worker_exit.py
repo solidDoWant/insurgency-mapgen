@@ -6,6 +6,10 @@ import textwrap
 import time
 from pathlib import Path
 
+import pytest
+
+from tests import worker_exit
+
 ROOT = Path(__file__).resolve().parent.parent
 
 STUCK_THREAD_TEST = textwrap.dedent(
@@ -127,3 +131,10 @@ def test_an_allowed_pattern_is_not_a_leftover(tmp_path: Path) -> None:
     result = run_pytest(tmp_path, "-p", "no:xdist", env_extra={"MAPGEN_LEFTOVER_ALLOW": "time.sleep\\(600\\), Thread-"})
     assert result.returncode == 0, result.stdout + result.stderr
     assert "LEFTOVERS" not in result.stderr
+
+
+def test_the_command_line_of_a_child_that_only_just_started_is_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = [b"", b"", b"python\0-c\0pass\0"]
+    monkeypatch.setattr(Path, "read_bytes", lambda _path: answers.pop(0))
+    assert worker_exit.child_command(1) == "python -c pass"
+    assert answers == []
