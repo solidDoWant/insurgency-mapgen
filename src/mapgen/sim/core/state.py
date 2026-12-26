@@ -390,6 +390,20 @@ class PickupState(NamedTuple):
     order_announced: jax.Array  # bool[B]  True once pickup_ordered was emitted
 
 
+class GearToggleState(NamedTuple):
+    """Per-agent weapon light, laser, and night-vision equipped and active state.
+
+    All leaves carry leading axes ``[B, A]`` with dtype ``bool``.
+    """
+
+    light_on: jax.Array  # bool[B, A]  weapon flashlight active
+    laser_on: jax.Array  # bool[B, A]  weapon laser active
+    nvg_on: jax.Array  # bool[B, A]  night-vision goggles active
+    has_light: jax.Array  # bool[B, A]  agent has a weapon flashlight equipped
+    has_laser: jax.Array  # bool[B, A]  agent has a weapon laser equipped
+    has_nvg: jax.Array  # bool[B, A]  agent has night-vision goggles equipped
+
+
 class SimState(NamedTuple):
     """Complete mutable GPU simulator state across ``B`` parallel lanes."""
 
@@ -402,6 +416,7 @@ class SimState(NamedTuple):
     objectives: ObjectiveState
     controlled_mask: jax.Array | None = None  # optional bool[B, A] per-episode control mask
     pickups: PickupState | None = None  # optional ground pickup items and orders
+    gear: GearToggleState | None = None  # optional per-agent light, laser, and NVG toggles
 
 
 class SimStaticTables(NamedTuple):
@@ -460,6 +475,7 @@ class SimConfig:
     enable_explosives: bool = True
     enable_rays: bool = True
     enable_sound_perception: bool = True
+    is_night_map: bool = False
 
     def __post_init__(self) -> None:
         if self.dt <= 0.0:
@@ -642,6 +658,38 @@ def init_pickup_state(
         order_ordnance_kind=jnp.zeros((b,), dtype=jnp.int8),
         order_completed=jnp.zeros((b,), dtype=jnp.bool_),
         order_announced=jnp.zeros((b,), dtype=jnp.bool_),
+    )
+
+
+def init_gear_state(
+    batch_size: int,
+    caps: BucketCaps,
+    *,
+    has_light: jax.Array | bool | None = None,
+    has_laser: jax.Array | bool | None = None,
+    has_nvg: jax.Array | bool | None = None,
+) -> GearToggleState:
+    """Allocate a default-off ``GearToggleState`` with leading axis ``batch_size``.
+
+    Ownership flags default to ``True`` for every agent unless explicitly passed
+    as a scalar bool or a broadcastable boolean array.
+    """
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    shape = (batch_size, caps.agents)
+
+    def _resolve_has(val: jax.Array | bool | None) -> jax.Array:
+        if val is None:
+            return jnp.ones(shape, dtype=jnp.bool_)
+        return jnp.broadcast_to(jnp.asarray(val, dtype=jnp.bool_), shape)
+
+    return GearToggleState(
+        light_on=jnp.zeros(shape, dtype=jnp.bool_),
+        laser_on=jnp.zeros(shape, dtype=jnp.bool_),
+        nvg_on=jnp.zeros(shape, dtype=jnp.bool_),
+        has_light=_resolve_has(has_light),
+        has_laser=_resolve_has(has_laser),
+        has_nvg=_resolve_has(has_nvg),
     )
 
 

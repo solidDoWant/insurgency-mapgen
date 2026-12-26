@@ -872,6 +872,20 @@ def _nav_goal_direction(
     return move_dir, need_move, want_jump
 
 
+def _scripted_gear_toggles(
+    state: SimState,
+    live: jax.Array,
+    *,
+    is_night_map: bool,
+) -> jax.Array | None:
+    """Keep flashlight, laser, and NVG off for scripted bots on night and day maps."""
+    del is_night_map
+    if state.gear is None:
+        return None
+    batch_size, num_agents = live.shape
+    return jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_)
+
+
 def scripted_sim_action(
     key: PRNGKey,
     state: SimState,
@@ -888,13 +902,13 @@ def scripted_sim_action(
     objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
     to crouch, lean, and reload under fire.
     """
-    del config
     cfg = default_scripted_params(tables, rules) if params is None else params
     agents = state.agents
     perc = state.perception
     batch_size, num_agents = agents.alive.shape
     live = agents.alive & agents.active_mask
     att_team = TEAM_SECURITY if rules is None else rules.attacking_team
+    gear_toggles = _scripted_gear_toggles(state, live, is_night_map=config.is_night_map)
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
     sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist = _nearest_visible_enemy_aim(state)
@@ -992,6 +1006,7 @@ def scripted_sim_action(
             aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
         ),
         ordnance=ordnance,
+        gear_toggles=gear_toggles,
     )
 
 

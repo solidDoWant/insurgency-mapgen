@@ -40,6 +40,7 @@ from mapgen.sim.core.rays_pallas import (
 )
 from mapgen.sim.core.state import (
     AgentState,
+    GearToggleState,
     PerceptionState,
     SimConfig,
     SimStaticTables,
@@ -62,6 +63,8 @@ from mapgen.sim.sight import IDLE_CONE, LOOK_TICKS
 
 DEFAULT_FIRE_RADIUS: Final = 128.0
 DEFAULT_FLASH_FULL_TICKS: Final = max(1, round(FLASH_SECONDS / TICK))
+DEFAULT_NIGHT_DARK_RANGE_SCALE: Final = 0.25
+DEFAULT_NIGHT_LIGHT_SPOT_SCALE: Final = 1.0
 
 
 def _bake_sdf_2d(
@@ -549,6 +552,28 @@ def _refresh_ray_rings(
     return jax.vmap(cast_lane)(agents.pos, orig, slots, ray_ring).astype(jnp.float32)
 
 
+def _night_pair_range(
+    diff: jax.Array,
+    yaw: jax.Array,
+    sight_range: float,
+    gear: GearToggleState | None,
+) -> jax.Array:
+    """Compute per-pair ``[B, viewer, target]`` visibility range on night maps."""
+    dark_range = jnp.float32(sight_range * DEFAULT_NIGHT_DARK_RANGE_SCALE)
+    if gear is None:
+        return dark_range
+    full_range = jnp.float32(sight_range * DEFAULT_NIGHT_LIGHT_SPOT_SCALE)
+    viewer_aided = gear.light_on.astype(jnp.bool_) | gear.nvg_on.astype(jnp.bool_)
+    # A flashlight only reveals its carrier at full range from the front
+    # hemisphere (dot(target_forward_xy, target_to_viewer_xy) > 0); NVG
+    # never reveals the wearer.
+    target_yaw_rad = jnp.deg2rad(yaw.astype(jnp.float32))
+    target_fwd_xy = jnp.stack([jnp.cos(target_yaw_rad), jnp.sin(target_yaw_rad)], axis=-1)
+    facing_viewer = jnp.sum(target_fwd_xy[:, None, :, :] * (-diff[..., :2]), axis=-1) > jnp.float32(0.0)
+    target_lit = gear.light_on.astype(jnp.bool_)[:, None, :] & facing_viewer
+    return jnp.where(viewer_aided[:, :, None] | target_lit, full_range, dark_range)
+
+
 def step_perception(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -567,6 +592,7 @@ def step_perception(  # noqa: PLR0917
     ray_refresh_stride: int = 1,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
+    gear: GearToggleState | None = None,
 ) -> PerceptionState:
     """Update visibility matrix, obscurants, timers, sight memory, and optional SDF ray rings.
 
@@ -592,7 +618,11 @@ def step_perception(  # noqa: PLR0917
 
     diff = eyes[:, None, :, :] - eyes[:, :, None, :]
     dist_sq = jnp.sum(diff * diff, axis=-1)
-    in_range = dist_sq <= jnp.float32(sight_range * sight_range)
+    if config.is_night_map:
+        pair_range = _night_pair_range(diff, agents.yaw, sight_range, gear)
+        in_range = dist_sq <= (pair_range * pair_range)
+    else:
+        in_range = dist_sq <= jnp.float32(sight_range * sight_range)
     in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg)
 
     # Smoke and fire line-of-sight blocking.
@@ -662,6 +692,8 @@ __all__ = [
     "DEFAULT_FIRE_RADIUS",
     "DEFAULT_FLASH_FULL_TICKS",
     "DEFAULT_LONG_SDF_STEPS",
+    "DEFAULT_NIGHT_DARK_RANGE_SCALE",
+    "DEFAULT_NIGHT_LIGHT_SPOT_SCALE",
     "DEFAULT_SDF_EPS",
     "DEFAULT_SDF_MIN_STEP",
     "DEFAULT_SDF_STEPS",
