@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import gc
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim.core import (
     DEFAULT_PARAM_SPECS,
@@ -15,12 +19,16 @@ from mapgen.sim.core import (
     MapSpec,
     calibrate_maps_gpu,
     compute_kendall_tau,
+    discover_map_paths_from_cache,
     load_engine_dataset,
     load_engine_map_stats,
+    load_map_spec_from_path,
     load_map_specs_from_cache,
     map_spec_from_simmap,
+    read_cache_num_stages,
 )
-from mapgen.sim.core.calibrator import _JIT_EVAL_MAP, _build_parser, main
+from mapgen.sim.core import calibrator as core_calibrator
+from mapgen.sim.core.calibrator import _JIT_EVAL_MAP, OptimizerKind, _build_parser, main
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.map import (
     SimArea,
@@ -316,3 +324,180 @@ def test_cache_loader_and_cli_roundtrip(tmp_path: Path) -> None:
         ["--engine-dir", str(engine_dir), "--sim-cache", str(cache_dir), "--out", str(out_file)]
     )
     assert parsed_defaults.num_agents == 12
+    assert parsed_defaults.fit_maps_at_once is None
+
+
+def _synthetic_engine_stats(specs: dict[str, MapSpec]) -> dict[str, EngineMapStats]:
+    target_theta = jnp.asarray([2.2, 0.5, 0.6, 0.6, 1.8, 36.0, 0.25, 36.0, 0.6, 2.2], dtype=jnp.float32)
+    keys = jax.random.split(jax.random.key(41), len(specs))
+    engine_stats: dict[str, EngineMapStats] = {}
+    for idx, name in enumerate(sorted(specs)):
+        spec = specs[name]
+        metrics = _JIT_EVAL_MAP(target_theta, keys[idx], spec.tables, spec.config, spec.rules, 2, 5)
+        dur = tuple(float(v) for v in np.asarray(metrics.durations_s))
+        engine_stats[name] = EngineMapStats(
+            map_name=name,
+            num_runs=1,
+            num_rounds=len(dur),
+            durations_s=dur,
+            attacker_survival=tuple(float(v) for v in np.asarray(metrics.attacker_survival)),
+            attacker_kills=tuple(float(v) for v in np.asarray(metrics.attacker_kills)),
+            objective_progress=tuple(float(v) for v in np.asarray(metrics.objective_progress)),
+            win_rate=float(metrics.win_rate),
+        )
+    return engine_stats
+
+
+@pytest.mark.parametrize("optimizer", ["cma", "sep_cma"])
+def test_lazy_path_calibration_peak_resident_maps_and_score_parity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    optimizer: OptimizerKind,
+) -> None:
+    """Lazy path-based calibration with fit_maps_at_once=1 keeps <=1 MapSpec resident and matches eager."""
+    cache_dir = tmp_path / "cache"
+    obj_positions = {"map_a": 160.0, "map_b": 220.0, "map_c": 280.0, "map_d": 340.0}
+    for name, pos in obj_positions.items():
+        write_sim_map(_synthetic_simmap(name, obj_x=pos), cache_dir)
+
+    map_paths = discover_map_paths_from_cache(cache_dir)
+    assert sorted(map_paths) == ["map_a", "map_b", "map_c", "map_d"]
+    assert read_cache_num_stages(map_paths) == dict.fromkeys(obj_positions, 1)
+
+    eager_specs = load_map_specs_from_cache(cache_dir, num_agents=4, num_rays=0)
+    engine_stats = _synthetic_engine_stats(eager_specs)
+    eager_report = calibrate_maps_gpu(
+        eager_specs,
+        engine_stats,
+        fit_maps=["map_a", "map_b"],
+        held_out_maps=["map_c", "map_d"],
+        optimizer=optimizer,
+        generations=2,
+        popsize=4,
+        batch_size=2,
+        horizon=5,
+        seed=13,
+    )
+    del eager_specs
+    gc.collect()
+
+    created_ids: set[int] = set()
+    peak_resident = 0
+    load_calls = 0
+    clear_cache_calls = 0
+    orig_clear_caches = jax.clear_caches
+
+    def _counting_clear_caches() -> None:
+        nonlocal clear_cache_calls
+        clear_cache_calls += 1
+        orig_clear_caches()
+
+    def _tracking_load(map_path: Path, **_kwargs: Any) -> MapSpec:
+        nonlocal peak_resident, load_calls
+        gc.collect()
+        currently_alive = sum(1 for obj in gc.get_objects() if isinstance(obj, MapSpec) and id(obj) in created_ids)
+        spec = load_map_spec_from_path(map_path, num_agents=4, num_rays=0)
+        created_ids.add(id(spec))
+        load_calls += 1
+        peak_resident = max(peak_resident, currently_alive + 1)
+        return spec
+
+    monkeypatch.setattr(jax, "clear_caches", _counting_clear_caches)
+    monkeypatch.setattr(core_calibrator, "load_map_spec_from_path", _tracking_load)
+
+    lazy_report = calibrate_maps_gpu(
+        map_paths,
+        engine_stats,
+        fit_maps=["map_a", "map_b"],
+        held_out_maps=["map_c", "map_d"],
+        optimizer=optimizer,
+        generations=2,
+        popsize=4,
+        batch_size=2,
+        horizon=5,
+        seed=13,
+        fit_maps_at_once=1,
+    )
+
+    gc.collect()
+    still_alive = sum(1 for obj in gc.get_objects() if isinstance(obj, MapSpec) and id(obj) in created_ids)
+    assert peak_resident == 1
+    assert still_alive == 0
+    assert load_calls >= 6
+    assert clear_cache_calls > 0
+
+    np.testing.assert_allclose(lazy_report["fit"]["initial_loss"], eager_report["fit"]["initial_loss"], atol=1e-5)
+    np.testing.assert_allclose(lazy_report["fit"]["best_loss"], eager_report["fit"]["best_loss"], atol=1e-5)
+    for param_name in eager_report["fit"]["params"]:
+        np.testing.assert_allclose(
+            lazy_report["fit"]["params"][param_name],
+            eager_report["fit"]["params"][param_name],
+            atol=1e-5,
+            rtol=1e-5,
+        )
+    for split in ("fit", "held_out"):
+        for map_name, eager_row in eager_report["per_map"][split].items():
+            lazy_row = lazy_report["per_map"][split][map_name]
+            assert eager_row["loss"] is not None
+            assert lazy_row["loss"] is not None
+            np.testing.assert_allclose(lazy_row["loss"], eager_row["loss"], atol=1e-5)
+
+
+def test_lazy_calibration_chunk_size_two_and_validation() -> None:
+    """Chunk size 2 loads at most 2 fit maps simultaneously and invalid fit_maps_at_once raises."""
+    names = ("m1", "m2", "m3")
+    engine_stats = {
+        name: EngineMapStats(
+            map_name=name,
+            num_runs=1,
+            num_rounds=2,
+            durations_s=(1.0, 2.0),
+            attacker_survival=(0.5, 1.0),
+            attacker_kills=(1.0, 2.0),
+            objective_progress=(0.5, 1.0),
+            win_rate=0.5,
+        )
+        for name in names
+    }
+    created_ids: set[int] = set()
+    peak_resident = 0
+
+    def _make_loader(name: str, pos: float) -> Callable[[], MapSpec]:
+        def _load() -> MapSpec:
+            nonlocal peak_resident
+            gc.collect()
+            currently_alive = sum(1 for obj in gc.get_objects() if isinstance(obj, MapSpec) and id(obj) in created_ids)
+            spec = _synthetic_map_spec(name, obj_x=pos)
+            created_ids.add(id(spec))
+            peak_resident = max(peak_resident, currently_alive + 1)
+            return spec
+
+        return _load
+
+    loaders = {
+        "m1": _make_loader("m1", 160.0),
+        "m2": _make_loader("m2", 240.0),
+        "m3": _make_loader("m3", 320.0),
+    }
+
+    with pytest.raises(ValueError, match="fit_maps_at_once"):
+        calibrate_maps_gpu(loaders, engine_stats, fit_maps=names, held_out_maps=[], fit_maps_at_once=0)
+
+    report = calibrate_maps_gpu(
+        loaders,
+        engine_stats,
+        fit_maps=names,
+        held_out_maps=[],
+        optimizer="sep_cma",
+        generations=1,
+        popsize=4,
+        batch_size=2,
+        horizon=4,
+        seed=5,
+        fit_maps_at_once=2,
+    )
+    gc.collect()
+    still_alive = sum(1 for obj in gc.get_objects() if isinstance(obj, MapSpec) and id(obj) in created_ids)
+    assert peak_resident <= 2
+    assert still_alive == 0
+    assert np.isfinite(report["fit"]["best_loss"])

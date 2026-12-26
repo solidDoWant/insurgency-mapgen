@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from srctools.keyvalues import KeyValError
@@ -1283,35 +1283,42 @@ def _sim_render(arguments: argparse.Namespace) -> int:
 def _sim_calibrate_core(arguments: argparse.Namespace) -> int:
     """Dispatch `mapgen sim calibrate` onto the unified GPU core calibrator."""
     from mapgen.sim.core.calibrator import (  # noqa: PLC0415
+        MapSpecSource,
         OptimizerKind,
         calibrate_maps_gpu,
+        discover_map_paths_from_cache,
         load_engine_dataset,
-        load_map_specs_from_cache,
+        read_cache_num_stages,
     )
-    from mapgen.sim.core.map_bridge import map_spec_from_simmap  # noqa: PLC0415
+    from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap  # noqa: PLC0415
+
+    def _lazy_input_loader(item: MapInput) -> Callable[[], MapSpec]:
+        def _load() -> MapSpec:
+            return map_spec_from_simmap(
+                item.sim_map,
+                num_agents=max(2, item.attackers + item.defenders),
+            )
+
+        return _load
 
     try:
         if getattr(arguments, "sim_cache", None) is not None:
-            map_specs = load_map_specs_from_cache(arguments.sim_cache)
+            map_paths = discover_map_paths_from_cache(arguments.sim_cache)
+            num_stages_by_map = read_cache_num_stages(map_paths)
+            map_sources: Mapping[str, MapSpecSource] = map_paths
         else:
             inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
-            map_specs = {
-                item.name: map_spec_from_simmap(
-                    item.sim_map,
-                    num_agents=max(2, item.attackers + item.defenders),
-                )
-                for item in inputs
-            }
-        num_stages_by_map = {name: spec.rules.num_stages for name, spec in map_specs.items()}
+            num_stages_by_map = {item.name: max(len(item.sim_map.stages), 1) for item in inputs}
+            map_sources = {item.name: _lazy_input_loader(item) for item in inputs}
         engine_stats = load_engine_dataset(
             arguments.engine_dir,
-            list(map_specs),
+            list(map_sources),
             num_stages_by_map=num_stages_by_map,
         )
         core_opt: OptimizerKind = "sep_cma" if arguments.optimizer in ("sep_cmaes", "sep_cma") else "cma"
         generations = 8 if arguments.max_iterations is None else int(arguments.max_iterations)
         report = calibrate_maps_gpu(
-            map_specs,
+            map_sources,
             engine_stats,
             held_out_count=arguments.held_out,
             split_seed=arguments.split_seed,
@@ -1320,6 +1327,7 @@ def _sim_calibrate_core(arguments: argparse.Namespace) -> int:
             popsize=arguments.population,
             batch_size=max(1, int(arguments.fit_rounds)),
             seed=arguments.seed,
+            fit_maps_at_once=arguments.fit_maps_at_once,
             out_path=arguments.out,
         )
     except (CalibrationError, ValueError, *INPUT_ERRORS, OSError) as error:

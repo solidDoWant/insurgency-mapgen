@@ -144,7 +144,7 @@ def test_cli_sim_calibrate_backend_parsing_and_dispatch(tmp_path: Path, monkeypa
 
     from mapgen.sim.core import calibrator as core_cal  # noqa: PLC0415
 
-    monkeypatch.setattr(core_cal, "load_map_specs_from_cache", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(core_cal, "discover_map_paths_from_cache", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(core_cal, "load_engine_dataset", lambda *args, **kwargs: {})
     monkeypatch.setattr(core_cal, "calibrate_maps_gpu", fake_core_calibrate)
     monkeypatch.setattr(cli, "load_inputs", lambda *_: [])
@@ -160,11 +160,14 @@ def test_cli_sim_calibrate_backend_parsing_and_dispatch(tmp_path: Path, monkeypa
     sim_cache.mkdir()
     out = tmp_path / "cal.json"
 
-    # Default backend is core.
-    rc_core = cli.main(["sim", "calibrate", str(engine), "--sim-cache", str(sim_cache), "--out", str(out)])
+    # Default backend is core and forwards --fit-maps-at-once.
+    rc_core = cli.main(
+        ["sim", "calibrate", str(engine), "--sim-cache", str(sim_cache), "--fit-maps-at-once", "1", "--out", str(out)]
+    )
     assert rc_core == 0
     assert called[-1][0] == "core"
     assert called[-1][1]["out_path"] == out
+    assert called[-1][1]["fit_maps_at_once"] == 1
 
     # Explicit legacy backend routes to calibrate_maps.
     def fake_legacy_with_timing(inputs: Any, **kwargs: Any) -> dict[str, Any]:
