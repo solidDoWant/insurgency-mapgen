@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -29,12 +30,14 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
 )
+from mapgen.sim.core.calibrator import load_map_specs_from_cache
 from mapgen.sim.core.map_bridge import (
     _collect_nav_target_indices,
     _compute_walk_matrices,
     _extract_hull_grids,
     _rasterize_areas_grid,
     _zone_center,
+    load_blocked_links_sidecar,
 )
 from mapgen.sim.core.movement import idle_move_action, step_movement
 from mapgen.sim.core.state import (
@@ -46,7 +49,17 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.env_contract import RolloutCarry, rollout_scan
 from mapgen.sim.hullfield import CELL, LAYERS, STEP_HEIGHT, HullField
-from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.map import (
+    SimArea,
+    SimDoor,
+    SimEdge,
+    SimMap,
+    SimObjective,
+    SimStage,
+    SimZone,
+    visibility_matrix,
+    write_sim_map,
+)
 from mapgen.sim.sightfield import SightField
 
 
@@ -1005,3 +1018,204 @@ def test_disconnected_roof_above_objective_routes_to_reachable_floor_area() -> N
         edge_dst=edge_dst_np,
     )
     assert targets == [0, 2]
+
+
+def _detour_simmap(name: str = "test_detour", *, nav_sha256: str | None = "abc123") -> SimMap:
+    """Build a 4-area loop with shortcut 10 -> 13, reverse 13 -> 10, and detour 10 -> 11 -> 12 -> 13."""
+    coords = {
+        10: (0.0, 0.0),
+        11: (0.0, 160.0),
+        12: (160.0, 160.0),
+        13: (160.0, 0.0),
+    }
+    areas = tuple(
+        SimArea(
+            id=aid,
+            center=(x + 80.0, y + 80.0, 0.0),
+            attributes=0,
+            corners=((x, y, 0.0), (x + 160.0, y, 0.0), (x + 160.0, y + 160.0, 0.0), (x, y + 160.0, 0.0)),
+            place=f"area_{aid}",
+        )
+        for aid, (x, y) in coords.items()
+    )
+    edges = (
+        SimEdge(source=10, target=13, distance=100.0, seconds=0.5, kind="walk"),
+        SimEdge(source=13, target=10, distance=100.0, seconds=0.5, kind="walk"),
+        SimEdge(source=10, target=11, distance=160.0, seconds=1.0, kind="walk"),
+        SimEdge(source=11, target=12, distance=160.0, seconds=1.0, kind="walk"),
+        SimEdge(source=12, target=13, distance=160.0, seconds=1.0, kind="walk"),
+        SimEdge(source=11, target=10, distance=160.0, seconds=1.0, kind="walk"),
+    )
+    ids = [a.id for a in areas]
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=areas[3].center, nav_areas=(13,)),
+            attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=(areas[0].center,), nav_areas=(10,)),
+            defender_spawn=SimZone(name="def", team=TEAM_INSURGENT, spawn_points=(areas[3].center,), nav_areas=(13,)),
+        ),
+    )
+    return SimMap(
+        map_name=name,
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=stages,
+        nav_sha256=nav_sha256,
+    )
+
+
+def test_explicit_blocked_links_route_around_and_preserve_reverse() -> None:
+    sim_map = _detour_simmap()
+
+    baseline = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    assert int(np.asarray(baseline.tables.walk_next)[0, 3]) == 3
+    assert np.isclose(float(np.asarray(baseline.tables.walk_dist)[0, 3]), 100.0)
+
+    blocked_spec = map_spec_from_simmap(
+        sim_map,
+        num_agents=2,
+        num_rays=0,
+        shift_to_origin=False,
+        blocked_links={(10, 13)},
+    )
+    wn = np.asarray(blocked_spec.tables.walk_next)
+    wd = np.asarray(blocked_spec.tables.walk_dist)
+    # Forward shortcut (10 -> 13) is blocked, so routing detours through 10 -> 11 -> 12 -> 13.
+    assert int(wn[0, 3]) == 1
+    assert int(wn[1, 3]) == 2
+    assert int(wn[2, 3]) == 3
+    assert np.isclose(float(wd[0, 3]), 480.0)
+    # Unblocked reverse link (13 -> 10) remains directly walkable.
+    assert int(wn[3, 0]) == 0
+    assert np.isclose(float(wd[3, 0]), 100.0)
+    assert blocked_spec.valid_edge_count == baseline.valid_edge_count - 1
+
+
+def test_blocked_links_sidecar_excludes_edges_and_keeps_ladder_and_reverse(tmp_path: Path) -> None:
+    sim_map = replace(
+        _detour_simmap("sidecar_map"),
+        edges=(
+            *_detour_simmap("sidecar_map").edges,
+            SimEdge(source=10, target=12, distance=220.0, seconds=1.2, kind="ladder"),
+        ),
+    )
+    # Hull-links sidecar blocks (10 -> 13) and lists ladder (10 -> 12), which remains exempt.
+    (tmp_path / "sidecar_map.simhull.json").write_text(
+        json.dumps(
+            {
+                "schema": "mapgen.sim.hull-links",
+                "version": 13,
+                "map": "sidecar_map",
+                "nav_sha256": "abc123",
+                "blocked": [[10, 13]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Border-ledges sidecar blocks (10 -> 11) too, forcing route via ladder 10 -> 12 -> 13.
+    (tmp_path / "sidecar_map.borderledges.json").write_text(
+        json.dumps(
+            {
+                "schema": "mapgen-border-ledges",
+                "version": 1,
+                "map": "sidecar_map",
+                "nav_sha256": "abc123",
+                "blocked": [[10, 11], [10, 12]],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_blocked_links_sidecar(tmp_path, "sidecar_map", nav_sha256="abc123")
+    assert loaded == frozenset({(10, 13), (10, 11), (10, 12)})
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False, sim_cache=tmp_path)
+    wn = np.asarray(spec.tables.walk_next)
+    wd = np.asarray(spec.tables.walk_dist)
+    # Both walk edges (10 -> 13) and (10 -> 11) are excluded; ladder (10 -> 12) stays usable.
+    assert int(wn[0, 3]) == 2
+    assert np.isclose(float(wd[0, 3]), 380.0)
+    # Reverse link (13 -> 10) is untouched.
+    assert int(wn[3, 0]) == 0
+    assert np.isclose(float(wd[3, 0]), 100.0)
+
+
+def test_blocked_links_sidecar_ignores_missing_mismatched_or_malformed(tmp_path: Path) -> None:
+    assert load_blocked_links_sidecar(tmp_path, "missing_map") == frozenset()
+
+    # Mismatched map name
+    (tmp_path / "bad_map.simhull.json").write_text(
+        json.dumps({"map": "other_map", "blocked": [[10, 13]]}),
+        encoding="utf-8",
+    )
+    assert load_blocked_links_sidecar(tmp_path, "bad_map") == frozenset()
+
+    # Mismatched nav_sha256
+    (tmp_path / "stale_map.simhull.json").write_text(
+        json.dumps({"map": "stale_map", "nav_sha256": "old", "blocked": [[10, 13]]}),
+        encoding="utf-8",
+    )
+    assert load_blocked_links_sidecar(tmp_path, "stale_map", nav_sha256="new") == frozenset()
+
+    # Malformed entry (bool is not an area id)
+    (tmp_path / "malformed_map.simhull.json").write_text(
+        json.dumps({"map": "malformed_map", "blocked": [[True, 13]]}),
+        encoding="utf-8",
+    )
+    assert load_blocked_links_sidecar(tmp_path, "malformed_map") == frozenset()
+
+
+def test_load_map_specs_from_cache_applies_blocked_links_sidecar(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    sim_map = _detour_simmap("cached_detour", nav_sha256="0" * 64)
+    write_sim_map(sim_map, cache_dir)
+    (cache_dir / "cached_detour.simhull.json").write_text(
+        json.dumps(
+            {
+                "schema": "mapgen.sim.hull-links",
+                "version": 13,
+                "map": "cached_detour",
+                "nav_sha256": "0" * 64,
+                "blocked": [[10, 13]],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    specs = load_map_specs_from_cache(cache_dir, ["cached_detour"], num_agents=2, num_rays=0)
+    spec = specs["cached_detour"]
+    wn = np.asarray(spec.tables.walk_next)
+    wd = np.asarray(spec.tables.walk_dist)
+    assert int(wn[0, 3]) == 1
+    assert np.isclose(float(wd[0, 3]), 480.0)
+    assert int(wn[3, 0]) == 0
+    assert np.isclose(float(wd[3, 0]), 100.0)
+
+
+def test_blocked_sole_link_disconnects_area_in_both_routing_modes() -> None:
+    sim_map = _detour_simmap("island_block")
+    # Remove the detour path so (10 -> 13) is the only forward link to area 13.
+    sparse_edges = (
+        SimEdge(source=10, target=13, distance=100.0, seconds=0.5, kind="walk"),
+        SimEdge(source=10, target=11, distance=160.0, seconds=1.0, kind="walk"),
+        SimEdge(source=11, target=10, distance=160.0, seconds=1.0, kind="walk"),
+        SimEdge(source=11, target=12, distance=160.0, seconds=1.0, kind="walk"),
+        SimEdge(source=12, target=11, distance=160.0, seconds=1.0, kind="walk"),
+    )
+    sim_map = replace(sim_map, edges=sparse_edges)
+
+    for max_all_pairs in (2, 256):
+        spec = map_spec_from_simmap(
+            sim_map,
+            num_agents=2,
+            num_rays=0,
+            shift_to_origin=False,
+            max_all_pairs_areas=max_all_pairs,
+            blocked_links={(10, 13)},
+        )
+        wn = np.asarray(spec.tables.walk_next)
+        wd = np.asarray(spec.tables.walk_dist)
+        assert int(wn[0, 3]) == NO_INDEX
+        assert np.isinf(float(wd[0, 3]))

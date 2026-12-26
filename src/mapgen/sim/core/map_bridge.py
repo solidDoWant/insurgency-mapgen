@@ -13,9 +13,12 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import json
+import logging
 import math
-from collections.abc import Mapping, Sequence
-from typing import Any, Final, NamedTuple
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final, NamedTuple, TypeGuard
 
 import jax
 import jax.numpy as jnp
@@ -46,6 +49,13 @@ from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, HullFiel
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
+
+logger = logging.getLogger(__name__)
+
+# Sidecar JSON files emitted alongside <map>.simmap.json containing unwalkable directed nav links.
+_HULL_LINKS_SUFFIX: Final = ".simhull.json"
+_BORDER_LEDGES_SUFFIX: Final = ".borderledges.json"
+_BLOCKED_LINKS_SUFFIXES: Final[tuple[str, ...]] = (_HULL_LINKS_SUFFIX, _BORDER_LEDGES_SUFFIX)
 
 # Edge flag bit positions matching SimEdge attributes.
 EDGE_FLAG_WALK: Final = 1 << 0
@@ -865,6 +875,88 @@ def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | No
     )
 
 
+def _is_exact_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_blocked_document(
+    document: object,
+    path: Path,
+    *,
+    map_name: str | None,
+    nav_sha256: str | None,
+) -> list[object] | None:
+    if not isinstance(document, dict):
+        logger.warning("blocked links sidecar %s is not a JSON object; ignoring", path)
+        return None
+    doc_map = document.get("map")
+    if map_name is not None and isinstance(doc_map, str) and doc_map != map_name:
+        logger.warning("blocked links sidecar %s is for map %r, expected %r; ignoring", path, doc_map, map_name)
+        return None
+    doc_nav = document.get("nav_sha256")
+    if nav_sha256 is not None and doc_nav is not None and doc_nav != nav_sha256:
+        logger.warning("blocked links sidecar %s has mismatched nav_sha256; ignoring", path)
+        return None
+    raw_blocked = document.get("blocked")
+    if not isinstance(raw_blocked, list):
+        logger.warning("blocked links sidecar %s is missing a 'blocked' list; ignoring", path)
+        return None
+    return raw_blocked
+
+
+def _read_blocked_links_file(
+    path: Path,
+    *,
+    map_name: str | None = None,
+    nav_sha256: str | None = None,
+) -> frozenset[tuple[int, int]]:
+    """Read directed ``(src, dst)`` blocked link pairs from a sidecar JSON file.
+
+    Returns an empty set when the file is absent, unreadable, malformed, or stamped for a
+    different map / nav digest.
+    """
+    if not path.is_file():
+        return frozenset()
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as error:
+        logger.warning("blocked links sidecar %s could not be read (%s); ignoring", path, error)
+        return frozenset()
+    raw_blocked = _validate_blocked_document(document, path, map_name=map_name, nav_sha256=nav_sha256)
+    if raw_blocked is None:
+        return frozenset()
+    pairs: set[tuple[int, int]] = set()
+    for entry in raw_blocked:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2 and _is_exact_int(entry[0]) and _is_exact_int(entry[1]):
+            pairs.add((int(entry[0]), int(entry[1])))
+        else:
+            logger.warning("blocked links sidecar %s contains malformed pair %r; ignoring file", path, entry)
+            return frozenset()
+    return frozenset(pairs)
+
+
+def load_blocked_links_sidecar(
+    sim_cache: Path,
+    map_name: str,
+    *,
+    nav_sha256: str | None = None,
+) -> frozenset[tuple[int, int]]:
+    """Load blocked directed nav links from sidecar files beside ``<map_name>.simmap.json``.
+
+    Reads ``<map_name>.simhull.json`` and ``<map_name>.borderledges.json`` when present in
+    ``sim_cache`` and returns the union of their ``blocked`` pairs. Returns an empty set when
+    no sidecar files exist.
+    """
+    if not map_name or Path(map_name).name != map_name or map_name in {".", ".."}:
+        return frozenset()
+    blocked: set[tuple[int, int]] = set()
+    for suffix in _BLOCKED_LINKS_SUFFIXES:
+        sidecar = sim_cache / f"{map_name}{suffix}"
+        if sidecar.is_file():
+            blocked.update(_read_blocked_links_file(sidecar, map_name=map_name, nav_sha256=nav_sha256))
+    return frozenset(blocked)
+
+
 def map_spec_from_world(
     sim_map: SimMap,
     *,
@@ -878,6 +970,8 @@ def map_spec_from_world(
     cell_size: float = CELL,
     shift_to_origin: bool = True,
     max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    blocked_links: Iterable[tuple[int, int]] | None = None,
+    sim_cache: Path | None = None,
 ) -> MapSpec:
     """Build a bucketed GPU-ready :class:`MapSpec` from a ``SimMap`` and optional fields.
 
@@ -885,6 +979,11 @@ def map_spec_from_world(
     time to bake stand and crouch 2D signed distance fields stored as ``float32`` arrays.
     When ``shift_to_origin`` is True (default), coordinates are shifted by ``-origin_xy`` so
     the grid starts at ``(0, 0)`` and runs directly in :func:`mapgen.sim.core.step.sim_step`.
+
+    Any directed ``(src_area, dst_area)`` pairs in ``sim_map.blocked_links``, explicit
+    ``blocked_links``, or sidecar files in ``sim_cache`` (``<map>.simhull.json`` and
+    ``<map>.borderledges.json``) are excluded from the nav adjacency graph before computing
+    reachable components and shortest-path routing matrices.
     """
     resolved_hull = sim_map.hull_field if hull_field is None else hull_field
     resolved_sight = (
@@ -920,6 +1019,15 @@ def map_spec_from_world(
         config if config is not None else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0)
     )
 
+    resolved_blocked_set = set(sim_map.blocked_links)
+    if blocked_links is not None:
+        resolved_blocked_set.update((int(src), int(dst)) for src, dst in blocked_links)
+    if sim_cache is not None:
+        resolved_blocked_set.update(
+            load_blocked_links_sidecar(sim_cache, sim_map.map_name, nav_sha256=sim_map.nav_sha256)
+        )
+    resolved_blocked = frozenset(resolved_blocked_set)
+
     (
         area_id_to_idx,
         centers_pad,
@@ -935,7 +1043,7 @@ def map_spec_from_world(
     ) = _build_nav_arrays(
         sim_map.areas,
         sim_map.edges,
-        sim_map.blocked_links,
+        resolved_blocked,
         resolved_caps,
         origin_shift,
     )
@@ -1025,6 +1133,8 @@ def map_spec_from_simmap(
     cell_size: float = CELL,
     shift_to_origin: bool = True,
     max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    blocked_links: Iterable[tuple[int, int]] | None = None,
+    sim_cache: Path | None = None,
 ) -> MapSpec:
     """Convenience wrapper converting a ``SimMap`` (using its attached hull/sight fields if any)."""
     return map_spec_from_world(
@@ -1039,6 +1149,8 @@ def map_spec_from_simmap(
         cell_size=cell_size,
         shift_to_origin=shift_to_origin,
         max_all_pairs_areas=max_all_pairs_areas,
+        blocked_links=blocked_links,
+        sim_cache=sim_cache,
     )
 
 
@@ -1051,6 +1163,7 @@ __all__ = [
     "EDGE_FLAG_STOCK_BOTS",
     "EDGE_FLAG_WALK",
     "MapSpec",
+    "load_blocked_links_sidecar",
     "map_spec_from_simmap",
     "map_spec_from_world",
 ]

@@ -449,12 +449,14 @@ def load_map_specs_from_cache(
         raise FileNotFoundError(f"no *{_MAP_SUFFIX} files found under {sim_cache}")
     specs: dict[str, MapSpec] = {}
     for name in selected:
-        sim_map = read_sim_map(available[name])
+        map_path = available[name]
+        sim_map = read_sim_map(map_path)
         specs[name] = map_spec_from_simmap(
             sim_map,
             weapon_stats_doc=weapon_stats_doc,
             num_agents=num_agents,
             num_rays=num_rays,
+            sim_cache=map_path.parent,
         )
     return specs
 
