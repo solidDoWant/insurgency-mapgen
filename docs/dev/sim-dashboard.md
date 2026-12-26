@@ -174,7 +174,7 @@ By default the server listens on 127.0.0.1 and answers only a `Host` header of `
 mapgen sim dashboard RUN_DIR --serve --host 0.0.0.0 --allow-host gpu-box --allow-host 192.168.1.20
 ```
 
-`--allow-host` alone is enough when something on the same machine passes the request on to 127.0.0.1 and keeps the name, such as a reverse proxy. Is the server in WSL and the browser in Windows? Then try `http://localhost:8000/` first: WSL normally forwards it to the loopback address, and it needs no flag. If that fails, use `--host` with the WSL address.
+Is there a reverse proxy or a forwarder on the same machine that passes requests to 127.0.0.1 and keeps the name? Then `--allow-host` alone is enough. Is the server in WSL and the browser in Windows? Then try `http://localhost:8000/` first: WSL normally forwards it to the loopback address, and it needs no flag. If that fails, use `--host` with the WSL address.
 
 A name matches only as a whole, in any case and with any port. Give it without a port. An IPv6 address works with or without brackets.
 
