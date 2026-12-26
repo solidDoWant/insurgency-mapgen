@@ -36,7 +36,6 @@ from mapgen.build.trace_ingest import (
 SCHEDULE_ID: Final = "trace-ingest"
 WORKFLOW_ID: Final = "trace-ingest"
 INTERVAL_MINUTES_DEFAULT: Final = 5
-GAUGES: Final = ("ingested", "pending", "rejected")
 HEARTBEAT_SECONDS: Final = 15.0
 
 
@@ -53,7 +52,7 @@ class IngestActivities:
 
     @activity.defn(name="ingest_traces")
     async def ingest_traces(self) -> dict[str, int]:
-        """One ingest pass; reports the three counts as metrics and returns them."""
+        """One ingest pass; returns its counts, which the gateway reports as metrics."""
         store = store_from_environment(self._environ)
         # The pass runs in a thread while this task sends a heartbeat every few seconds, so a lost pod fails the
         # activity at the heartbeat timeout and a long round does not. When the activity is cancelled (a timeout),
@@ -81,10 +80,7 @@ class IngestActivities:
         finally:
             stop.set()
             beating.cancel()
-        meter = activity.metric_meter()
-        for name in GAUGES:
-            meter.create_gauge(f"mapgen_trace_{name}", f"Human traces {name}").set(getattr(found, name))
-        return {name: getattr(found, name) for name in (*GAUGES, "unprocessed")}
+        return {name: getattr(found, name) for name in ("ingested", "pending", "rejected", "unprocessed")}
 
 
 async def ensure_schedule(client: Client, environ: Mapping[str, str]) -> bool:

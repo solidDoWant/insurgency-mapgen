@@ -26,7 +26,11 @@ Before a round converts, the worker writes `inprogress/<round>.json` with the nu
 
 ## Metrics and status
 
-Each pass sets the gauges `mapgen_trace_ingested`, `mapgen_trace_pending` and `mapgen_trace_rejected`. They appear when the worker runtime exports Temporal metrics. To read the counts by hand, run `mapgen trace ingest-status` with the same variables.
+The gateway reports the gauges `mapgen_trace_ingested`, `mapgen_trace_pending` and `mapgen_trace_rejected`. It reads them every minute from the result of the newest completed pass. A worker cannot report them, because it exits after its pass.
+
+The gauge `mapgen_trace_last_pass_timestamp_seconds` holds the end time of that pass. If passes stop or fail, the counts stay. Use this gauge to find old counts. While Temporal holds no completed pass, the gauges are absent.
+
+To read the counts by hand, run `mapgen trace ingest-status` with the same variables.
 
 A rejected round is a real error: read `rejected/<round>.json` in the bucket. A pending round waits for the next builder release. The service never deletes anything.
 
