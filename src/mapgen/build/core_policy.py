@@ -8,6 +8,7 @@ enemies that it sees. `CORE_INPUTS` and `CORE_OUTPUTS` name each number of the m
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 from collections.abc import Mapping, Sequence
@@ -22,7 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
-from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
+from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME, LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.sight import cast_ray_ring_sdf
 from mapgen.sim.core.state import (
@@ -37,8 +38,9 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.step import OBS_LAYOUT_VERSION, build_obs, obs_dim
+from mapgen.sim.core.step import OBS_LAYOUT_VERSION, SimAction, build_obs, obs_dim
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
+from mapgen.sim.guns import stat_row
 from mapgen.sim.intent import Intent
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
@@ -172,6 +174,9 @@ class CoreModel:
     dt: float  # seconds of a tick in its training
     stride: int  # ticks between two decisions
     max_ticks: int | None  # of a round in its training; None: the rules of the map
+    team: int  # that it played in its training
+    maps: tuple[str, ...]  # of its training; empty: the file names none
+    digest: str  # of its files, so that a recording can name the model
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
@@ -258,7 +263,22 @@ def load_core_model(path: Path) -> CoreModel:
         if output.gap:
             log.warning("output %s: %s", output.name, output.gap)
     max_ticks = _ticks("max_ticks", _named(meta, "max_ticks") or _setting(meta, "max_ticks"))
-    return CoreModel(policy, level, rays, dt, stride, max_ticks)
+    team = _ticks("team", _named(meta, "team"))
+    maps = _named(meta, "maps")
+    digest = hashlib.sha256()
+    for name in (META_NAME, WEIGHTS_NAME):
+        digest.update((path / name).read_bytes())
+    return CoreModel(
+        policy,
+        level,
+        rays,
+        dt,
+        stride,
+        max_ticks,
+        TEAM_SECURITY if team is None else team,
+        tuple(str(name) for name in maps) if isinstance(maps, list | tuple) else (),
+        digest.hexdigest(),
+    )
 
 
 def _view_cosine(o: Observation, contact: Contact) -> float:
@@ -290,6 +310,24 @@ def weapon_ids() -> Mapping[str, int]:
 
 def _held_weapon(o: Observation) -> str | None:
     return next((g.weapon for g in o.guns or () if g.held), None)
+
+
+@cache
+def _loads_single_rounds(weapon: str) -> bool:
+    try:
+        return stat_row(weapon).round_by_round
+    except KeyError:
+        return False
+
+
+def _spare_rounds(o: Observation) -> int:
+    """The loose rounds that the puppet carries for its gun. The plugin counts magazines, or rounds for a gun that loads
+    them one by one."""
+    if o.gun is None:
+        return 0
+    held = _held_weapon(o)
+    size = 1 if held is not None and _loads_single_rounds(held) else o.gun.magazine_size
+    return o.gun.magazines * size
 
 
 class _Known(NamedTuple):
@@ -326,7 +364,7 @@ def _known(observations: Sequence[Observation], origin: npt.NDArray[np.float64],
         health=np.asarray([o.health for o in observations], np.float32),
         weapon=np.asarray([weapon_ids().get(_held_weapon(o) or "", -1) for o in observations], np.int32),
         rounds=np.asarray([g.rounds + g.chambered for g in guns], np.int16),
-        spare_rounds=np.asarray([g.magazines * g.magazine_size for g in guns], np.int16),
+        spare_rounds=np.asarray([_spare_rounds(o) for o in observations], np.int16),
         reloading=np.asarray([g.reloading for g in guns], np.int8),
         stage=np.asarray([0 if o.objective is None else o.objective.index for o in observations], np.int16),
         # A round of the training ends at its last tick, so the model never saw a later time.
@@ -429,12 +467,19 @@ def _walk(o: Observation, move: npt.NDArray[np.float32], cap: float) -> tuple[Ve
     return point, cap * min(1.0, math.hypot(along, across * SIDE_MOVE_FRACTION))
 
 
-def core_intents(actions: jax.Array, observations: Sequence[Observation], ticks: float = 1.0) -> list[Intent]:
-    """The orders of the model's `actions`, one row per observation. A turn lasts `ticks` ticks of core: those until
-    the next answer of the brain."""
+@partial(jax.jit, static_argnames="rows")
+def _decoded(actions: jax.Array, rows: int) -> SimAction:
+    return decode_flat_action(actions, rows, 2)
+
+
+def core_intents(
+    actions: jax.Array | npt.NDArray[np.float32], observations: Sequence[Observation], ticks: float = 1.0
+) -> list[Intent]:
+    """The orders of the model's `actions`, whose first rows belong to the observations. Compiles once per number of
+    rows. A turn lasts `ticks` ticks of core: those until the next answer of the brain."""
     if not observations:
         return []
-    action = jax.device_get(decode_flat_action(actions, len(observations), 2))
+    action = jax.device_get(_decoded(jnp.asarray(actions), actions.shape[0]))
     move, combat = action.move, action.combat
     intents = []
     for row, o in enumerate(observations):

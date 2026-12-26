@@ -245,6 +245,18 @@ def test_a_puppet_walks_as_fast_as_in_core(spec: MapSpec, situation: SimState, m
     assert way / np.hypot(*way) == pytest.approx(np.asarray(move) / np.hypot(*move), abs=1e-4)
 
 
+def test_loose_rounds_count_one_by_one(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    place = sum(field.width for field in core_inputs(RAYS)[: [f.name for f in core_inputs(RAYS)].index("spare_rounds")])
+    gun = GunCount(5, 12, 8, False)
+    o = replace(reports(situation, spec)[0], gun=gun)
+    held = [
+        replace(o, guns=(CarriedGun("weapon_akm", gun), CarriedGun(name, gun, held=True)))
+        for name in ("weapon_m590", "weapon_akm", "weapon_of_a_mod")
+    ]
+    spares = input_vectors(held, TEAM_SECURITY, spec, model)[:, place] * 120.0
+    assert spares.tolist() == pytest.approx([12.0, 96.0, 96.0])
+
+
 def test_a_model_plays_from_the_reports(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
     seen = reports(situation, spec)
     actions, hidden, _ = model.policy.act_fn(input_vectors(seen, TEAM_SECURITY, spec, model))

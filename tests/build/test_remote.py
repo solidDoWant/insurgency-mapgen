@@ -481,6 +481,24 @@ def test_remote_build_sends_puppet_intents_only_when_asked(tmp_path: Path, monke
     assert "puppet_intents" not in sent
 
 
+def test_remote_build_sends_the_puppet_model_only_when_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(submit, "pack_request", capture)
+    args = ["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), "--puppets", "8"]
+    assert cli.main([*args, "--puppet-model", "run-1", "--puppet-model-aim-spread", "1.5"]) == 1
+    assert (sent["puppet_model"], sent["puppet_model_aim_spread"]) == ("run-1", 1.5)
+    sent.clear()
+    assert cli.main(args) == 1
+    assert not {"puppet_model", "puppet_model_aim_spread"} & set(sent)
+
+
 def test_remote_build_sends_the_puppet_strategy_genome_only_when_asked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

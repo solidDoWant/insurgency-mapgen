@@ -228,6 +228,8 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         puppet_rack=build.puppet_rack,
         puppet_intents=build.puppet_intents,
         puppet_strategy=build.puppet_strategy,
+        puppet_model=build.puppet_model,
+        puppet_model_aim_spread=build.puppet_model_aim_spread,
         from_build=build.from_build,
     )
     played: PlaytestResult | None = None

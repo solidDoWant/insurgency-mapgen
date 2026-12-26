@@ -34,6 +34,8 @@ def request_options(
     puppet_rack: bool = True,
     puppet_intents: bool = False,
     puppet_strategy: Mapping[str, float] | None = None,
+    puppet_model: str | None = None,
+    puppet_model_aim_spread: float = 0.0,
 ) -> dict[str, Any]:
     """The ``options.json`` members; optional ones are left out when unset."""
     options: dict[str, Any] = {"rounds": rounds, "round_minutes": round_minutes, "timescale": timescale}
@@ -60,6 +62,8 @@ def request_options(
         options["puppet_intents"] = True
     if puppet_strategy is not None:
         options["puppet_strategy"] = dict(puppet_strategy)
+    model = {"puppet_model": puppet_model, "puppet_model_aim_spread": puppet_model_aim_spread}
+    options |= {name: value for name, value in model.items() if value}
     return options
 
 
