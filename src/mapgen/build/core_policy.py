@@ -1,0 +1,437 @@
+"""A model trained in `mapgen.sim.core` for the puppets: load it, make its inputs, read its outputs.
+
+The inputs come from core's own function. This module only turns what the plugin reports into core's `SimState`, one
+batch row per puppet, because each puppet knows other things. Slot 0 of a row is the puppet, the other slots are the
+enemies that it sees. `CORE_INPUTS` and `CORE_OUTPUTS` name each number of the model and say what the plugin lacks.
+`tests/build/test_core_policy.py` compares both with core.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import partial
+from pathlib import Path
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.sim.core import step as core_step
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
+from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.sight import cast_ray_ring_sdf
+from mapgen.sim.core.state import (
+    DEFAULT_RAYS,
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    BucketCaps,
+    SimConfig,
+    SimState,
+    SimStaticTables,
+    init_empty_state,
+)
+from mapgen.sim.core.step import _build_obs as build_core_inputs  # core has no public name for it yet
+from mapgen.sim.core.step import obs_dim
+from mapgen.sim.core.train_runner import DEFAULT_STRIDES
+from mapgen.sim.intent import Intent
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
+from mapgen.sim.map import MAX_RANGE
+from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACTION
+from mapgen.sim.policy import Contact, GunCount, Observation, Vec3
+from mapgen.sim.sight import IDLE_CONE
+
+log = logging.getLogger(__name__)
+
+# Seconds of a tick of core when the model doesn't name them.
+DEFAULT_DT: Final = 0.1
+# The slots of a row: the puppet and the enemies that it sees. The model's inputs don't depend on this number.
+SLOTS: Final = 64
+# How far ahead of the puppet its walk point lies. The plugin stops a puppet within 16 units of the point.
+WALK_AHEAD: Final = 256.0
+
+
+class CoreModelError(ValueError):
+    """The saved model can't play a puppet."""
+
+
+class InputField(NamedTuple):
+    """One input of the model. With a `gap` the plugin doesn't report it, and the model reads `stand_in` instead."""
+
+    name: str
+    width: int = 1
+    gap: str = ""
+    stand_in: float = 0.0
+
+
+class OutputField(NamedTuple):
+    """One output of the model: the fields of the `Intent` that carry it (none: a puppet drops the order), and what a
+    puppet does otherwise than a player of the simulator."""
+
+    name: str
+    orders: tuple[str, ...]
+    gap: str = ""
+
+
+# In the order of the vector. The rays stand between `BODY_INPUTS` and `TACTICAL_INPUTS`.
+BODY_INPUTS: Final = (
+    InputField("position", 3),
+    InputField("velocity", 3, "the plugin doesn't report the velocity"),
+    InputField("view_yaw", 2),
+    InputField("view_pitch"),
+    InputField("stance", 1, "the plugin doesn't report the stance; the game may refuse the ordered one"),
+    InputField("health"),
+    InputField("alive"),
+    InputField("stamina", 1, "the plugin doesn't report the stamina", 1.0),
+    InputField("on_ground", 1, "the plugin doesn't report it", 1.0),
+    InputField("team"),
+    InputField("in_use"),
+    InputField("lean", 1, "the plugin doesn't report the lean"),
+    InputField("crouch_share", 1, "the plugin doesn't report how far a crouch is"),
+    InputField("sights", 1, "the plugin doesn't report how far the sights are up"),
+    InputField("rounds"),
+    InputField("spare_rounds"),
+    InputField("reloading"),
+    InputField("blind", 1, "the plugin doesn't report a flash"),
+    InputField("deaf", 1, "the plugin doesn't report a flash"),
+    InputField("suppression", 1, "the plugin reports it only in measurements"),
+    InputField("enemies_in_sight"),
+    InputField("stage"),
+    InputField("capture_progress", 1, "the plugin always reports 0"),
+    InputField("cache_health", 1, "the plugin doesn't report the health of a cache", 1.0),
+    InputField("counterattack", 1, "the plugin only logs a counterattack"),
+    InputField("round_time"),
+)
+TACTICAL_INPUTS: Final = (
+    InputField("enemy_direction", 3),
+    InputField("enemy_distance"),
+    InputField("enemy_yaw_error"),
+    InputField("enemy_pitch_error"),
+    InputField("enemy_stance", 1, "a contact has no stance"),
+    InputField("objective", 4),
+    InputField("way_point", 4),
+    InputField("loudest_shot", 3, "the plugin reports no sounds"),
+    InputField("loudest_footstep", 3, "the plugin reports no sounds"),
+)
+
+# In the order of the vector.
+CORE_OUTPUTS: Final = (
+    OutputField("move_x", ("move_point", "speed")),
+    OutputField("move_y", ("move_point", "speed")),
+    OutputField("turn_yaw", ("view_change",)),
+    OutputField("turn_pitch", ("view_change",)),
+    OutputField("stance", ("crouch", "prone")),
+    OutputField("lean", ("lean",)),
+    OutputField("sprint", ("speed",), "a puppet sprints only ahead and without a fire order"),
+    OutputField("jump", ("jump",)),
+    OutputField("slide", ("slide",)),
+    OutputField(
+        "fire",
+        ("fire", "aim_at"),
+        "the plugin fires only at an enemy in sight, so the puppet aims at the one nearest to its view; "
+        "without one it holds its fire",
+    ),
+    OutputField("reload", ("reload",)),
+    OutputField("sights", ("sights",)),
+    OutputField("throw_frag", (), "the plugin has no throw with a direction and a speed"),
+    OutputField("detonate", ("detonate",)),
+)
+
+
+def core_inputs(rays: int) -> tuple[InputField, ...]:
+    """Every input of a model with `rays` rays, in the order of the vector."""
+    return (*BODY_INPUTS, *((InputField("rays", 3 * rays),) if rays else ()), *TACTICAL_INPUTS)
+
+
+def missing_inputs(rays: int) -> dict[int, InputField]:
+    """The places in the vector that hold a stand-in value, with their inputs."""
+    places: dict[int, InputField] = {}
+    start = 0
+    for field in core_inputs(rays):
+        if field.gap:
+            places.update(dict.fromkeys(range(start, start + field.width), field))
+        start += field.width
+    return places
+
+
+@dataclass(frozen=True)
+class CoreModel:
+    """A saved model that fits the puppets."""
+
+    policy: LoadedCorePolicy
+    level: str
+    rays: int
+    dt: float  # seconds of a tick in its training
+    stride: int  # ticks between two decisions
+    max_ticks: int | None  # of a round in its training; None: the rules of the map
+
+
+def _named(meta: Mapping[str, object], name: str) -> object:
+    """The value that the model's file gives for `name`: from what the run adds, from the file, from the settings."""
+    for place in (meta.get("extra_meta"), meta, meta.get("config")):
+        if isinstance(place, Mapping) and place.get(name) is not None:
+            return place[name]
+    return None
+
+
+def _positive(meta: Mapping[str, object], name: str) -> float | None:
+    value = _named(meta, name)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        raise CoreModelError(f"the model's {name} is {value!r}, expected a number above 0")
+    return float(value)
+
+
+def _ticks(meta: Mapping[str, object], name: str) -> int | None:
+    value = _positive(meta, name)
+    if value is not None and value != int(value):
+        raise CoreModelError(f"the model's {name} is {value}, expected a whole number")
+    return None if value is None else int(value)
+
+
+def _check_layout(meta: Mapping[str, object]) -> None:
+    """Refuse a model whose inputs have another order or scale than core's function gives now."""
+    layout = _named(meta, "obs_layout_version")
+    ours = getattr(core_step, "OBS_LAYOUT_VERSION", None)
+    if layout is None:
+        log.warning("the model names no layout of its inputs: only their number is checked")
+    elif layout != ours:
+        raise CoreModelError(f"the model has layout {layout!r} of the inputs, this build makes {ours!r}")
+
+
+def load_core_model(path: Path) -> CoreModel:
+    """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet."""
+    try:
+        policy = load_core_policy(path)
+    except (ValueError, KeyError) as e:
+        raise CoreModelError(f"{path}: {e}") from e
+    meta = policy.meta
+    if _named(meta, "action_dist") == "beta":
+        raise CoreModelError(
+            f"{path}: action_dist is beta. Its actions lie in 0..1 but are read as -1..1, so the model could never "
+            "move to -x or -y. Train with tanh_gaussian"
+        )
+    level = str(meta.get("level"))
+    if level not in DEFAULT_STRIDES:
+        raise CoreModelError(f"{path}: level {level!r} is not one of {sorted(DEFAULT_STRIDES)}")
+    rays = _named(meta, "num_rays")
+    rays = DEFAULT_RAYS if rays is None else rays
+    if isinstance(rays, bool) or not isinstance(rays, int) or rays < 0:
+        raise CoreModelError(f"{path}: num_rays is {rays!r}, expected a whole number from 0")
+    width = obs_dim(BucketCaps(rays=rays))
+    saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
+    if saved != {width}:
+        raise CoreModelError(f"{path}: the model has {sorted(saved)} inputs, a puppet gives {width}")
+    saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1])}
+    if saved != {FLAT_ACTION_DIM}:
+        raise CoreModelError(f"{path}: the model has {sorted(saved)} outputs, a puppet takes {FLAT_ACTION_DIM}")
+    _check_layout(meta)
+    dt = _positive(meta, "dt")
+    if dt is None:
+        dt = DEFAULT_DT
+        log.warning("the model names no dt: %s s a tick", dt)
+    stride = _ticks(meta, "decision_stride")
+    if stride is None:
+        stride = DEFAULT_STRIDES[level]
+        log.warning("the model names no decision_stride: %d ticks, as %s has by default", stride, level)
+    for field in dict.fromkeys(missing_inputs(rays).values()):
+        log.warning("input %s is always %s: %s", field.name, field.stand_in, field.gap)
+    for output in CORE_OUTPUTS:
+        if output.gap:
+            log.warning("output %s: %s", output.name, output.gap)
+    return CoreModel(policy, level, rays, dt, stride, _ticks(meta, "max_ticks"))
+
+
+def _view_cosine(o: Observation, contact: Contact) -> float:
+    """The cosine of the angle between the view and a contact.
+
+    Without the stances both heads are at the same height above the feet, so the feet stand for the eyes."""
+    yaw, pitch = math.radians(o.view[0]), math.radians(-o.view[1])
+    look = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+    gap = [b - a for a, b in zip(o.position, contact.position, strict=True)]
+    return sum(a * b for a, b in zip(look, gap, strict=True)) / max(math.hypot(*gap), 1e-6)
+
+
+def _in_view(o: Observation) -> list[Contact]:
+    """The enemies in the simulator's view cone and sight range, nearest first. The plugin reports those behind too."""
+    edge = math.cos(math.radians(IDLE_CONE / 2))
+    seen = [c for c in o.enemies if math.dist(o.position, c.position) <= MAX_RANGE and _view_cosine(o, c) >= edge]
+    return sorted(seen, key=lambda c: math.dist(o.position, c.position))[: SLOTS - 1]
+
+
+class _Known(NamedTuple):
+    """What each puppet knows, one row per puppet. Of the slots only `position` and `used` have more than the puppet."""
+
+    position: npt.NDArray[np.float32]  # rows x SLOTS x 3, in the places of the map's tables
+    used: npt.NDArray[np.bool_]  # rows x SLOTS
+    yaw: npt.NDArray[np.float32]
+    pitch: npt.NDArray[np.float32]  # up
+    health: npt.NDArray[np.float32]
+    rounds: npt.NDArray[np.int16]
+    spare_rounds: npt.NDArray[np.int16]
+    reloading: npt.NDArray[np.int8]
+    stage: npt.NDArray[np.int16]
+    tick: npt.NDArray[np.int32]
+
+
+def _known(observations: Sequence[Observation], origin: npt.NDArray[np.float64], dt: float, last: int) -> _Known:
+    rows = len(observations)
+    position = np.zeros((rows, SLOTS, 3), np.float32)
+    used = np.zeros((rows, SLOTS), np.bool_)
+    for row, o in enumerate(observations):
+        places = [o.position, *(c.position for c in _in_view(o))]
+        position[row, : len(places)] = np.asarray(places) - (*origin, 0.0)
+        used[row, : len(places)] = True
+    guns = [GunCount(0, 0, 0, False) if o.gun is None else o.gun for o in observations]
+    return _Known(
+        position=position,
+        used=used,
+        yaw=np.asarray([o.view[0] for o in observations], np.float32),
+        # The plugin's pitch is the engine's, which grows downward.
+        pitch=np.asarray([-o.view[1] for o in observations], np.float32),
+        health=np.asarray([o.health for o in observations], np.float32),
+        rounds=np.asarray([g.rounds + g.chambered for g in guns], np.int16),
+        spare_rounds=np.asarray([g.magazines * g.magazine_size for g in guns], np.int16),
+        reloading=np.asarray([g.reloading for g in guns], np.int8),
+        stage=np.asarray([0 if o.objective is None else o.objective.index for o in observations], np.int16),
+        # A round of the training ends at its last tick, so the model never saw a later time.
+        tick=np.asarray([min(round(o.time / dt), last) for o in observations], np.int32),
+    )
+
+
+def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimConfig, cell_size: float) -> SimState:
+    """The rows as core's state. What `missing_inputs` names gets its stand-in value here."""
+    empty = init_empty_state(jax.random.key(0), known.yaw.shape[0], config.caps)
+    own = jnp.arange(SLOTS) == 0
+    enemy = TEAM_INSURGENT if team == TEAM_SECURITY else TEAM_SECURITY
+    position = jnp.asarray(known.position)
+    # Core takes the area with the nearest centre, not the one that holds the player.
+    far = jnp.arange(tables.area_centers.shape[0]) >= tables.num_areas
+    gaps = ((position[:, 0, None] - tables.area_centers) ** 2).sum(-1)
+    area = jnp.argmin(jnp.where(far, jnp.inf, gaps), axis=-1)
+
+    def mine(values: npt.NDArray[Any] | jax.Array, others: jax.Array) -> jax.Array:
+        """The puppet's own value in slot 0, core's empty value in the other slots."""
+        return others.at[:, 0].set(jnp.asarray(values, others.dtype))
+
+    a = empty.agents
+    agents = a._replace(
+        pos=position,
+        yaw=mine(known.yaw, a.yaw),
+        pitch=mine(known.pitch, a.pitch),
+        health=mine(known.health, jnp.full_like(a.health, 100.0)),
+        alive=mine(known.health > 0, jnp.asarray(known.used)),
+        stamina=jnp.ones_like(a.stamina),
+        on_ground=jnp.ones_like(a.on_ground),
+        area_idx=mine(area, a.area_idx),
+        team=jnp.broadcast_to(jnp.where(own, team, enemy), a.team.shape).astype(a.team.dtype),
+        active_mask=jnp.asarray(known.used),
+        motor=a.motor._replace(stamina_max=jnp.ones_like(a.stamina)),
+        weapon=a.weapon._replace(
+            ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
+            ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
+            reload_kind=mine(known.reloading, a.weapon.reload_kind),
+        ),
+    )
+    sight = empty.perception.sight_matrix.at[:, 0].set(jnp.asarray(known.used) & ~own)
+    perception = empty.perception._replace(sight_matrix=sight)
+    stand = tables.hull_sdf_stand
+    if config.caps.rays and stand is not None:
+
+        def ring(place: jax.Array) -> jax.Array:
+            return cast_ray_ring_sdf(
+                stand,
+                tables.hull_grid,
+                jnp.zeros(2, jnp.float32),
+                cell_size,
+                place,
+                jnp.float32(0.0),
+                config.caps.rays,
+                sdf_crouch=tables.hull_sdf_crouch,
+            )
+
+        perception = perception._replace(ray_ring=perception.ray_ring.at[:, 0].set(jax.vmap(ring)(position[:, 0])))
+    objectives = empty.objectives._replace(
+        stage=jnp.asarray(known.stage), cache_health=jnp.full_like(empty.objectives.cache_health, 100.0)
+    )
+    return empty._replace(tick=jnp.asarray(known.tick), agents=agents, perception=perception, objectives=objectives)
+
+
+@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks"))
+def _vectors(
+    known: _Known, tables: SimStaticTables, *, team: int, config: SimConfig, cell_size: float, max_ticks: int
+) -> jax.Array:
+    state = _core_state(known, team, tables, config, cell_size)
+    return build_core_inputs(state, config, max_ticks=max_ticks, tables=tables)[:, 0]
+
+
+def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:
+    """The model's inputs, one row per observation, from core's own function. Compiles once per number of rows."""
+    max_ticks = spec.rules.round_time_ticks if model.max_ticks is None else model.max_ticks
+    return _vectors(
+        _known(observations, np.asarray(spec.origin_xy, np.float64), model.dt, max_ticks),
+        spec.tables,
+        team=team,
+        config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=SLOTS, rays=model.rays)),
+        cell_size=spec.cell_size,
+        max_ticks=max_ticks,
+    )
+
+
+def _walk(o: Observation, move: npt.NDArray[np.float32], cap: float) -> tuple[Vec3 | None, float | None]:
+    """The point and the speed of a movement order, slower to the sides and back, as in the simulator."""
+    length = float(np.hypot(*move))
+    if length < 1e-3:
+        return None, None
+    x, y = (float(v) / max(length, 1.0) for v in move)
+    yaw = math.radians(o.view[0])
+    along = x * math.cos(yaw) + y * math.sin(yaw)
+    across = x * math.sin(yaw) - y * math.cos(yaw)
+    along *= BACK_MOVE_FRACTION if along < 0 else 1.0
+    ahead = WALK_AHEAD / length
+    point = (o.position[0] + float(move[0]) * ahead, o.position[1] + float(move[1]) * ahead, o.position[2])
+    return point, cap * min(1.0, math.hypot(along, across * SIDE_MOVE_FRACTION))
+
+
+def core_intents(actions: jax.Array, observations: Sequence[Observation], ticks: float = 1.0) -> list[Intent]:
+    """The orders of the model's `actions`, one row per observation. A turn lasts `ticks` ticks of core: those until
+    the next answer of the brain."""
+    if not observations:
+        return []
+    action = jax.device_get(decode_flat_action(actions, len(observations), 2))
+    move, combat = action.move, action.combat
+    intents = []
+    for row, o in enumerate(observations):
+        stance = int(move.want_stance[row, 0])
+        fast = MAX_SPEED if move.want_sprint[row, 0] else RUN_SPEED
+        cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
+        point, speed = _walk(o, move.move_xy[row, 0], cap)
+        target = None
+        if combat.fire[row, 0]:
+            target = max(_in_view(o), key=lambda c: _view_cosine(o, c), default=None)
+        intents.append(
+            Intent(
+                move_point=point,
+                speed=speed,
+                view_change=(float(move.yaw_delta[row, 0]) * ticks, float(move.pitch_delta[row, 0]) * ticks, 0.0),
+                crouch=stance == STANCE_CROUCH,
+                prone=stance == STANCE_PRONE,
+                lean=int(move.want_lean[row, 0]),
+                jump=bool(move.want_jump[row, 0]),
+                slide=bool(move.want_slide[row, 0]),
+                aim_at=None if target is None else target.id,
+                fire=target is not None,
+                reload=bool(combat.reload[row, 0]),
+                sights=bool(combat.sights_up[row, 0]),
+                detonate=bool(action.ordnance.detonate_c4[row, 0]),
+            )
+        )
+    return intents
