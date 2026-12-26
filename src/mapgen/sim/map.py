@@ -169,8 +169,8 @@ class SimEdge:
     stock_bots: bool = True
     # True for a walk link the export inferred between touching areas (`mapgen.sim.inferlinks`).
     inferred: bool = False
-    # True for an inferred link that is the way out of a closed part (`mapgen.sim.inferlinks.with_ways_out`). It was
-    # walked by a rule of its own when it was added, so the hull tests of the other links leave it open.
+    # True for a link that is the way out of a closed part (`mapgen.sim.inferlinks.with_ways_out`): an inferred one, or
+    # one of the nav down a steep face. It passed a rule of its own, so the hull tests of the other links leave it open.
     way_out: bool = False
 
 

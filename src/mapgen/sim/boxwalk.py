@@ -9,6 +9,7 @@ map build uses it for the few links that the field blocks.
 from __future__ import annotations
 
 import collections
+import math
 from typing import Final
 
 import numpy as np
@@ -86,12 +87,13 @@ def box_walks(
     target: npt.NDArray[np.float64],
     *,
     most_fall: float = FATAL_DROP,
+    most_rise: float = math.inf,
 ) -> bool:
     """Whether a standing player walks from the area with the corners `source` (4 x 3) to the one with the corners
     `target` on the triangles `tri` of the whole map: from the centre of the one to the centre of the other, in moves
     of `MOVE` along x or y, each up by at most a step and down by less than `most_fall`, by any way that stays within
-    `_DETOUR` of the two areas. An area whose centre has no room for the box is entered or left at any
-    place in it."""
+    `_DETOUR` of the two areas and nowhere rises more than `most_rise` over the lowest place before it. An area whose
+    centre has no room for the box is entered or left at any place in it."""
     both = np.concatenate([source, target])
     low, high = both.min(axis=0) - _DETOUR, both.max(axis=0) + _DETOUR
     pad = np.array([HULL_HALF_WIDTH, HULL_HALF_WIDTH, STANCE_HEIGHTS[0]])
@@ -123,6 +125,8 @@ def box_walks(
 
     ends = places(target)
     reached = places(source)
+    # The lowest feet height on the way to each place; of two ways there, the one that stayed higher may rise more.
+    lowest = dict(reached)
     waiting = collections.deque(reached)
     while waiting and ends:
         place = waiting.popleft()
@@ -132,11 +136,15 @@ def box_walks(
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             step = (place[0] + di, place[1] + dj)
             x, y = origin[0] + step[0] * MOVE, origin[1] + step[1] * MOVE
-            if step in reached or not (low[0] <= x <= high[0] and low[1] <= y <= high[1]):
+            better = step not in reached or (math.isfinite(most_rise) and lowest[place] > lowest[step])
+            if not better or not (low[0] <= x <= high[0] and low[1] <= y <= high[1]):
                 continue
             there = stand(step, feet)
-            if there is not None and feet - there < most_fall:
-                reached[step] = there
+            if there is None or feet - there >= most_fall or there - lowest[place] > most_rise:
+                continue
+            bottom = min(lowest[place], there)
+            if step not in reached or bottom > lowest[step]:
+                reached[step], lowest[step] = there, bottom
                 waiting.append(step)
     return False
 
