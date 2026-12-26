@@ -267,6 +267,7 @@ def _resolve_map_spec(
             sim_map,
             num_agents=num_agents,
             num_rays=num_rays,
+            sim_cache=item.parent,
         )
     return map_spec_from_simmap(
         item,

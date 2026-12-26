@@ -249,3 +249,34 @@ def test_cli_sim_train_backend_parsing_and_dispatch(tmp_path: Path, monkeypatch:
     )
     assert res_l2.level == "level2"
     assert dispatched[-1] == "core:level2"
+
+
+def test_train_runner_resolve_map_spec_passes_sim_cache_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loading a SimMap from disk in train_runner passes sim_cache=path.parent to map_spec_from_simmap."""
+    from mapgen.sim.core import train_runner  # noqa: PLC0415
+
+    cache_dir = tmp_path / "sim_cache"
+    cache_dir.mkdir()
+    simmap_path = cache_dir / "demo.simmap.json"
+    simmap_path.write_text("{}", encoding="utf-8")
+
+    sentinel_map = object()
+    captured: dict[str, Any] = {}
+
+    def fake_read_sim_map(path: Path) -> Any:
+        captured["read_path"] = path
+        return sentinel_map
+
+    def fake_map_spec_from_simmap(sim_map: Any, **kwargs: Any) -> Any:
+        captured["sim_map"] = sim_map
+        captured["kwargs"] = kwargs
+        return default_training_map_spec(num_agents=kwargs["num_agents"], num_rays=kwargs["num_rays"])
+
+    monkeypatch.setattr(train_runner, "read_sim_map", fake_read_sim_map)
+    monkeypatch.setattr(train_runner, "map_spec_from_simmap", fake_map_spec_from_simmap)
+
+    spec = train_runner._resolve_map_spec(simmap_path, num_agents=4, num_rays=8, enable_rays=True)
+    assert captured["read_path"] == simmap_path
+    assert captured["sim_map"] is sentinel_map
+    assert captured["kwargs"]["sim_cache"] == cache_dir
+    assert spec.map_name == "synthetic_arena"

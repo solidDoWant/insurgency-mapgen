@@ -11,6 +11,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.core import (
@@ -1142,29 +1143,53 @@ def test_blocked_links_sidecar_excludes_edges_and_keeps_ladder_and_reverse(tmp_p
     assert np.isclose(float(wd[3, 0]), 100.0)
 
 
-def test_blocked_links_sidecar_ignores_missing_mismatched_or_malformed(tmp_path: Path) -> None:
+def test_blocked_links_sidecar_allows_missing_and_rejects_invalid(tmp_path: Path) -> None:
     assert load_blocked_links_sidecar(tmp_path, "missing_map") == frozenset()
 
+    # Invalid JSON
+    corrupt = tmp_path / "corrupt_map.simhull.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"corrupt_map\.simhull\.json"):
+        load_blocked_links_sidecar(tmp_path, "corrupt_map")
+
+    # Non-object JSON
+    non_object = tmp_path / "list_map.borderledges.json"
+    non_object.write_text(json.dumps([[10, 13]]), encoding="utf-8")
+    with pytest.raises(ValueError, match="not a JSON object"):
+        load_blocked_links_sidecar(tmp_path, "list_map")
+
+    # Missing 'blocked' list
+    missing_key = tmp_path / "schema_map.simhull.json"
+    missing_key.write_text(json.dumps({"map": "schema_map"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing a 'blocked' list"):
+        load_blocked_links_sidecar(tmp_path, "schema_map")
+
     # Mismatched map name
-    (tmp_path / "bad_map.simhull.json").write_text(
+    wrong_map = tmp_path / "bad_map.simhull.json"
+    wrong_map.write_text(
         json.dumps({"map": "other_map", "blocked": [[10, 13]]}),
         encoding="utf-8",
     )
-    assert load_blocked_links_sidecar(tmp_path, "bad_map") == frozenset()
+    with pytest.raises(ValueError, match="expected 'bad_map'"):
+        load_blocked_links_sidecar(tmp_path, "bad_map")
 
     # Mismatched nav_sha256
-    (tmp_path / "stale_map.simhull.json").write_text(
+    stale = tmp_path / "stale_map.simhull.json"
+    stale.write_text(
         json.dumps({"map": "stale_map", "nav_sha256": "old", "blocked": [[10, 13]]}),
         encoding="utf-8",
     )
-    assert load_blocked_links_sidecar(tmp_path, "stale_map", nav_sha256="new") == frozenset()
+    with pytest.raises(ValueError, match="mismatched nav_sha256"):
+        load_blocked_links_sidecar(tmp_path, "stale_map", nav_sha256="new")
 
     # Malformed entry (bool is not an area id)
-    (tmp_path / "malformed_map.simhull.json").write_text(
+    malformed = tmp_path / "malformed_map.simhull.json"
+    malformed.write_text(
         json.dumps({"map": "malformed_map", "blocked": [[True, 13]]}),
         encoding="utf-8",
     )
-    assert load_blocked_links_sidecar(tmp_path, "malformed_map") == frozenset()
+    with pytest.raises(ValueError, match="malformed pair"):
+        load_blocked_links_sidecar(tmp_path, "malformed_map")
 
 
 def test_load_map_specs_from_cache_applies_blocked_links_sidecar(tmp_path: Path) -> None:

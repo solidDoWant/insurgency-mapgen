@@ -14,7 +14,6 @@ This module performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import json
-import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -49,8 +48,6 @@ from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, HullFiel
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
-
-logger = logging.getLogger(__name__)
 
 # Sidecar JSON files emitted alongside <map>.simmap.json containing unwalkable directed nav links.
 _HULL_LINKS_SUFFIX: Final = ".simhull.json"
@@ -885,22 +882,18 @@ def _validate_blocked_document(
     *,
     map_name: str | None,
     nav_sha256: str | None,
-) -> list[object] | None:
+) -> list[object]:
     if not isinstance(document, dict):
-        logger.warning("blocked links sidecar %s is not a JSON object; ignoring", path)
-        return None
+        raise ValueError(f"blocked links sidecar {path} is not a JSON object")
     doc_map = document.get("map")
     if map_name is not None and isinstance(doc_map, str) and doc_map != map_name:
-        logger.warning("blocked links sidecar %s is for map %r, expected %r; ignoring", path, doc_map, map_name)
-        return None
+        raise ValueError(f"blocked links sidecar {path} is for map {doc_map!r}, expected {map_name!r}")
     doc_nav = document.get("nav_sha256")
     if nav_sha256 is not None and doc_nav is not None and doc_nav != nav_sha256:
-        logger.warning("blocked links sidecar %s has mismatched nav_sha256; ignoring", path)
-        return None
+        raise ValueError(f"blocked links sidecar {path} has mismatched nav_sha256 ({doc_nav!r} != {nav_sha256!r})")
     raw_blocked = document.get("blocked")
     if not isinstance(raw_blocked, list):
-        logger.warning("blocked links sidecar %s is missing a 'blocked' list; ignoring", path)
-        return None
+        raise ValueError(f"blocked links sidecar {path} is missing a 'blocked' list")
     return raw_blocked
 
 
@@ -912,26 +905,23 @@ def _read_blocked_links_file(
 ) -> frozenset[tuple[int, int]]:
     """Read directed ``(src, dst)`` blocked link pairs from a sidecar JSON file.
 
-    Returns an empty set when the file is absent, unreadable, malformed, or stamped for a
-    different map / nav digest.
+    Returns an empty set when the file is absent. Raises :class:`ValueError` when an
+    existing sidecar file is unreadable, invalid JSON, malformed, or stamped for a
+    different map or nav digest.
     """
     if not path.is_file():
         return frozenset()
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
-        logger.warning("blocked links sidecar %s could not be read (%s); ignoring", path, error)
-        return frozenset()
+        raise ValueError(f"blocked links sidecar {path} could not be read: {error}") from error
     raw_blocked = _validate_blocked_document(document, path, map_name=map_name, nav_sha256=nav_sha256)
-    if raw_blocked is None:
-        return frozenset()
     pairs: set[tuple[int, int]] = set()
     for entry in raw_blocked:
         if isinstance(entry, (list, tuple)) and len(entry) == 2 and _is_exact_int(entry[0]) and _is_exact_int(entry[1]):
             pairs.add((int(entry[0]), int(entry[1])))
         else:
-            logger.warning("blocked links sidecar %s contains malformed pair %r; ignoring file", path, entry)
-            return frozenset()
+            raise ValueError(f"blocked links sidecar {path} contains malformed pair {entry!r}")
     return frozenset(pairs)
 
 
@@ -945,7 +935,8 @@ def load_blocked_links_sidecar(
 
     Reads ``<map_name>.simhull.json`` and ``<map_name>.borderledges.json`` when present in
     ``sim_cache`` and returns the union of their ``blocked`` pairs. Returns an empty set when
-    no sidecar files exist.
+    no sidecar files exist. Raises :class:`ValueError` if an existing sidecar file is
+    unreadable, invalid, or mismatched to ``map_name`` / ``nav_sha256``.
     """
     if not map_name or Path(map_name).name != map_name or map_name in {".", ".."}:
         return frozenset()
