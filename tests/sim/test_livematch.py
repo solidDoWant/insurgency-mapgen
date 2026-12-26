@@ -27,19 +27,21 @@ def _position(uid: int, team: int, t: float) -> str:
 
 
 def _full_round() -> list[str]:
-    """Two attackers against one defender: the first attacker dies, comes back with the objective, and dies again."""
+    """Two attackers against one defender: the first attacker dies, comes back with the objective, and dies again.
+    In the first 15 seconds nobody can move."""
     return _log(
         "mapgen_telemetry stage_start i=0",
-        *(_position(uid, team, 1.0) for uid, team in ((4, 2), (5, 2), (9, 3))),
-        "mapgen_puppet shot uid=4 weapon=weapon_m4a1 clip_before=30 clip_after=27 sprint=0 t=1.5",
-        "mapgen_telemetry death uid=4 team=2 t=2.00",
-        "mapgen_telemetry captured i=0 team=2 t=10.00",
+        _position(4, 2, 5.0),  # the players still stand in the time before the round
+        *(_position(uid, team, 16.0) for uid, team in ((4, 2), (5, 2), (9, 3))),
+        "mapgen_puppet shot uid=4 weapon=weapon_m4a1 clip_before=30 clip_after=27 sprint=0 t=16.5",
+        "mapgen_telemetry death uid=4 team=2 t=17.00",
+        "mapgen_telemetry captured i=0 team=2 t=25.00",
         "mapgen_telemetry stage_start i=1",
-        *(_position(uid, team, 11.0) for uid, team in ((4, 2), (5, 2), (9, 3))),
-        "mapgen_telemetry death uid=9 team=3 t=12.00",
-        "mapgen_telemetry death uid=4 team=2 t=13.00",
-        _position(5, 2, 19.0),
-        "mapgen_telemetry captured i=1 team=2 t=20.00",
+        *(_position(uid, team, 26.0) for uid, team in ((4, 2), (5, 2), (9, 3))),
+        "mapgen_telemetry death uid=9 team=3 t=27.00",
+        "mapgen_telemetry death uid=4 team=2 t=28.00",
+        _position(5, 2, 34.0),
+        "mapgen_telemetry captured i=1 team=2 t=35.00",
         'Team "#Team_Security" triggered "Round_Win"',
     )
 
