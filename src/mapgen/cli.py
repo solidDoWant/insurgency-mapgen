@@ -1,6 +1,7 @@
 """The mapgen command line."""
 
 import argparse
+import dataclasses
 import io
 import json
 import logging
@@ -1908,6 +1909,9 @@ def _sim_train_core(arguments: argparse.Namespace, run_dir: Path) -> int:
         else:
             level = "level0"
         core_cfg = core_config_from_train_config(cfg, level=level)
+        resume_from: Path | None = getattr(arguments, "resume", None)
+        if resume_from is not None:
+            core_cfg = dataclasses.replace(core_cfg, resume_from=resume_from)
         sim_cache = getattr(arguments, "sim_cache", None)
         maps: list[Path] | None = None
         if sim_cache is not None:
@@ -1989,6 +1993,12 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         type=Path,
         default=None,
         help="directory of pre-exported *.simmap.json files for the core backend",
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        help="checkpoint directory to resume core training from",
     )
     parser.set_defaults(handler=_sim_train)
 
