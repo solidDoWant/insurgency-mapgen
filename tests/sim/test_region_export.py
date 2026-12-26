@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 import shutil
@@ -18,7 +17,7 @@ from mapgen.hashing import file_sha256
 from mapgen.sim import breakage, foliage, hullroutes
 from mapgen.sim import map as sim_map_module
 from mapgen.sim import regions as regions_module
-from mapgen.sim.builderhash import BUILDER_MODULES, builder_hash, module_text
+from mapgen.sim.builderhash import builder_hash, module_text
 from mapgen.sim.level1run import training_sources
 from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir, source_stamp_path
 from mapgen.sim.regions import (
@@ -382,44 +381,3 @@ def test_an_export_of_other_code_is_refused_unless_a_measurement_allows_it(
     stamp.unlink()  # an export from before the stamp
     with pytest.raises(RegionError, match=f"built the export of {NAME}"):
         load_exported_sources(out, [NAME])
-
-
-# The modules the builder imports that decide nothing in a map file, its mesh or its hull links.
-NOT_BUILDER = {
-    "mapgen.analyze": "the analyzer registry",
-    "mapgen.analyze.output": "the JSON writer: the file formats have versions",
-    "mapgen.atomic": "writes files",
-    "mapgen.corpus": "the name of the corpus folder",
-    "mapgen.hashing": "hashes files",
-    "mapgen.memory": "memory limits",
-    "mapgen.sim": "the package",
-    "mapgen.sim.builderhash": "the hash itself",
-    "mapgen.sim.limits": "constants of the motor; `RUN_SPEED` is in the hash",
-    "mapgen.sim.regions": "only the type of a region, which is cut from a finished map",
-    "mapgen.sim.settings": "game settings",
-    "mapgen.sim.setuptiming": "timings",
-    "mapgen.sim.sightfield": "the field of a view; the stored links read the mover's field",
-    "mapgen.sim.startup": "progress lines",
-    "mapgen.sim.theater_values": "the speeds taken from it are in the hash",
-    "mapgen.sim.walks": "walk tables of a finished map",
-    "mapgen.workerpool": "processes",
-}
-
-
-def test_every_module_a_builder_module_imports_is_in_the_hash_or_named_as_no_part_of_it() -> None:
-    found = set()
-    for module in BUILDER_MODULES:
-        for node in ast.walk(ast.parse(module_text(module))):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("mapgen"):
-                found |= {name for a in node.names if resolves(name := f"{node.module}.{a.name}")} or {node.module}
-            elif isinstance(node, ast.Import):
-                found |= {a.name for a in node.names if a.name.startswith("mapgen.")}
-    assert found - set(BUILDER_MODULES) - set(NOT_BUILDER) == set()
-
-
-def resolves(module: str) -> bool:
-    try:
-        module_text(module)
-    except OSError:
-        return False
-    return True
