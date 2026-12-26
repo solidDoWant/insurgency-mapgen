@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import json
 import os
 import stat
@@ -1576,14 +1577,15 @@ def test_a_puppet_round_with_a_model_gives_its_brain_the_model_and_its_aim_error
 
     class Model:
         digest = "abc"
+        sim_map = two_route_map()
 
         def team(self, team: int) -> Any:
             raise AssertionError("nobody asks in this round")
 
     async def sim_map(request: PlaytestInput, root: Path) -> Any:
-        return two_route_map()
+        raise AssertionError("the model brings the map")
 
-    async def model(request: PlaytestInput, sim_map: Any) -> Any:
+    async def model(request: PlaytestInput, root: Path) -> Any:
         assert request.puppet_model == "run-1"
         return Model()
 
@@ -1613,20 +1615,55 @@ def test_a_model_that_does_not_load_ends_the_build_without_a_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     acts, _ = server_setup(tmp_path, {})
+    root = acts.paths.server_root
+    bsp = pt.maps_dir(root) / f"{MAP}.bsp"
+    bsp.parent.mkdir(parents=True, exist_ok=True)
+    bsp.write_bytes(b"not a map")
+    bsp.with_suffix(".nav").write_bytes(b"nav")
     asked: list[Path] = []
 
-    def load_players(folder: Path, sim_map: Any) -> Any:
+    def load_players(folder: Path, game: Any) -> Any:
         asked.append(folder)
+        assert (game.name, game.bsp_sha256) == (MAP, hashlib.sha256(b"not a map").hexdigest())
+        assert game.nav_sha256 == hashlib.sha256(b"nav").hexdigest()
+        if len(asked) > 1:
+            game.build()
         raise ValueError("another layout")
 
     # The real module loads the simulator's core, which this group of tests runs without.
     monkeypatch.setitem(sys.modules, "mapgen.build.core_players", SimpleNamespace(load_players=load_players))
     request = PlaytestInput(BUILD, MAP, 1, 5, 6, puppets=2, puppet_model="run-1")
     with pytest.raises(ApplicationError, match="run-1: another layout") as refused:
-        asyncio.run(acts._puppet_model(request, two_route_map()))
+        asyncio.run(acts._puppet_model(request, root))
     assert refused.value.non_retryable
     assert asked == [acts.paths.artifacts_root / "core-models" / "run-1"]
-    assert asyncio.run(acts._puppet_model(replace(request, puppet_model=None), two_route_map())) is None
+    # A map that can't be made is not the model's fault.
+    with pytest.raises(ApplicationError, match="could not build the simulator map") as failed:
+        asyncio.run(acts._puppet_model(request, root))
+    assert not failed.value.non_retryable
+    assert asyncio.run(acts._puppet_model(replace(request, puppet_model=None), root)) is None
+
+
+def test_the_worker_heartbeats_while_it_makes_the_map_for_the_puppets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(6, 6), KILL]})
+    monkeypatch.setattr("mapgen.build.activities.HEARTBEAT_SECONDS", 0.01)
+    beats: list[None] = []
+    during: list[int] = []
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        before = len(beats)
+        await asyncio.sleep(0.2)
+        during.append(len(beats) - before)
+        return two_route_map()
+
+    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    environment = ActivityEnvironment()
+    environment.on_heartbeat = lambda *_: beats.append(None)
+    req = PlaytestInput(build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=3)
+    asyncio.run(environment.run(acts.play_rounds, req, folder, PlaytestResult(status="ok")))
+    assert during[0] > 1
 
 
 def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fill_the_rest(tmp_path: Path) -> None:
