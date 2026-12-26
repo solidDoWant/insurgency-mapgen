@@ -186,8 +186,8 @@ _Side = tuple[Any, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
 class BrushPlanes:
     """A convex brush: the points x with ``normals @ x <= dists`` for every plane.
 
-    ``drawn`` marks the planes whose faces go into the mesh; the others (sky,
-    bevels) still bound the brush. ``glass`` and ``grate`` say that sight passes the
+    ``drawn`` marks the planes whose faces go into the mesh; the others (sky)
+    still bound the brush. ``glass`` and ``grate`` say that sight passes the
     brush, and which of the two it is."""
 
     normals: NDArray[np.float64]
@@ -208,16 +208,18 @@ def brush_planes(
     """The planes of a brush whose contents include one of `contents` (by default: it blocks sight) and none of
     `exclude`, or None.
 
+    The planes that the compiler adds for the traces of boxes (bevels) are left out. They repeat the brush's own
+    planes with rounding of their own, so the corners of a thin or slanted brush lie up to a few hundredths of a unit
+    outside of some of them, and a side would lose its corners there, or its whole face.
+
     ``transform`` and ``offset`` place a brush entity's brushes in the world
     (rotation first, then translation)."""
     if not brush.contents & contents or brush.contents & exclude or not brush.sides:
         return None
-    normals = np.array([tuple(side.plane.normal) for side in brush.sides], dtype=np.float64)
-    dists = np.array([side.plane.dist for side in brush.sides], dtype=np.float64)
-    drawn = np.array(
-        [not side.is_bevel_plane and not side.texinfo.flags & SKIPPED_SIDE_FLAGS for side in brush.sides],
-        dtype=np.bool_,
-    )
+    sides = [side for side in brush.sides if not side.is_bevel_plane]
+    normals = np.array([tuple(side.plane.normal) for side in sides], dtype=np.float64)
+    dists = np.array([side.plane.dist for side in sides], dtype=np.float64)
+    drawn = np.array([not side.texinfo.flags & SKIPPED_SIDE_FLAGS for side in sides], dtype=np.bool_)
     if transform is not None or offset is not None:
         basis = [Vec(1, 0, 0), Vec(0, 1, 0), Vec(0, 0, 1)]
         rotation = np.array(

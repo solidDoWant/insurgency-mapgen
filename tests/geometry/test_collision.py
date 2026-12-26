@@ -1,5 +1,7 @@
 """The collision mesh built from brushes, and the segment visibility tests on it."""
 
+from collections.abc import Sequence
+
 import numpy as np
 import pytest
 from hypothesis import given, settings
@@ -23,9 +25,9 @@ def box_planes(mins: tuple[float, float, float], maxs: tuple[float, float, float
 def srctools_box(
     contents: BSPContents,
     top_flags: SurfFlags = SurfFlags.NONE,
-    bevel_top: bool = False,
+    bevels: Sequence[tuple[tuple[float, float, float], float]] = (),
 ) -> Brush:
-    """A 0..64 cube as a srctools brush, as the BSP reader gives it."""
+    """A 0..64 cube as a srctools brush, as the BSP reader gives it, with `bevels` as further planes."""
     planes = box_planes((0, 0, 0), (64, 64, 64))
     sides = []
     for index, (normal, dist) in enumerate(zip(planes.normals, planes.dists, strict=True)):
@@ -42,7 +44,9 @@ def srctools_box(
             top_flags if is_top else SurfFlags.NONE,
             TexData("tools/test", Vec(), 64, 64),
         )
-        sides.append(BrushSide(Plane(Vec(*normal), float(dist)), info, -1, bevel_top and is_top))  # ty: ignore[not-iterable]
+        sides.append(BrushSide(Plane(Vec(*normal), float(dist)), info, -1, False))  # ty: ignore[not-iterable]
+    for normal, dist in bevels:
+        sides.append(BrushSide(Plane(Vec(*normal), dist), sides[0].texinfo, -1, True))
     return Brush(contents, sides)
 
 
@@ -164,10 +168,14 @@ def test_sky_sides_stay_out_of_the_mesh(flag: SurfFlags) -> None:
     assert not mesh.visible((-10, 32, 32), (100, 32, 32))
 
 
-def test_bevel_planes_add_no_faces() -> None:
-    planes = brush_planes(srctools_box(BSPContents.SOLID, bevel_top=True))
+def test_bevel_planes_neither_add_a_face_nor_take_one_away() -> None:
+    """The compiler's copy of the top, tilted by rounding, runs 0.03 units below the corners at x 64."""
+    tilt = 0.03 / 64
+    planes = brush_planes(srctools_box(BSPContents.SOLID, bevels=[((tilt, 0.0, 1.0), 64.0)]))
     assert planes is not None
-    assert mesh_from_brushes([planes]).faces.shape == (10, 3)
+    mesh = mesh_from_brushes([planes])
+    assert mesh.faces.shape == (12, 3)
+    assert not mesh.visible((60, 32, 100), (60, 32, 32))
 
 
 def test_brush_entities_are_moved_to_their_origin() -> None:
