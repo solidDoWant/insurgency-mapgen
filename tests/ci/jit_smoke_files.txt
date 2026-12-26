@@ -8,9 +8,20 @@
 
 tests/sim/test_chain_b_prod_trainers.py  # compiled chain B prod trainer E2E checks
 tests/sim/test_core.py  # core simulation rules
+tests/sim/test_core_ballistics.py  # compiled core ballistics checks
+tests/sim/test_core_calibrator.py  # compiled core calibrator checks
+tests/sim/test_core_explosives.py  # compiled core explosives checks
+tests/sim/test_core_map_bridge.py  # compiled core map bridge checks
+tests/sim/test_core_movement.py  # compiled core movement checks
 tests/sim/test_core_rl_e2e.py  # compiled core RL end-to-end checks
+tests/sim/test_core_scripted_policy.py  # compiled core scripted policy checks
+tests/sim/test_core_sight.py  # compiled core sight checks
+tests/sim/test_core_step.py  # compiled core step checks
 tests/sim/test_doors.py  # includes AOT compiled seed-determinism check
+tests/sim/test_env_contract.py  # compiled environment contract checks
 tests/sim/test_explosives.py  # fast explosive damage/blast rules
 tests/sim/test_fingerprint.py  # deterministic run fingerprinting
 tests/sim/test_health.py  # health and damage rules
+tests/sim/test_rays_pallas.py  # compiled Pallas raycast checks
+tests/sim/test_rl_blocks.py  # compiled RL building block checks
 tests/sim/test_rl_trainer_core.py  # compiled core RL trainer checks
