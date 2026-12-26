@@ -126,6 +126,7 @@ class CombatStepOut(NamedTuple):
     kills: jax.Array  # int32[B, A]
     deaths: jax.Array  # int32[B, A]
     suppression_added: jax.Array  # float32[B, A]
+    fired: jax.Array  # bool[B, A]  True for agents that discharged a round this tick
 
 
 def default_ballistics_tables() -> BallisticsTables:
@@ -699,6 +700,7 @@ def step_ballistics(  # noqa: PLR0917
         kills=kills,
         deaths=deaths,
         suppression_added=supp_added,
+        fired=fired,
     )
 
 
