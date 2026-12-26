@@ -105,6 +105,19 @@ HEARING_OBS_DIM: Final = 6
 TACTICAL_OBS_DIM: Final = ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
 # Normalized scalar stat features for each agent's equipped weapon appended after the tactical block.
 WEAPON_OBS_DIM: Final = 10
+# Column names corresponding to the normalized weapon features appended by ``_build_weapon_obs``.
+WEAPON_OBS_COLUMNS: Final[tuple[str, ...]] = (
+    "base_damage",
+    "fire_interval",
+    "clip_size",
+    "reload_time_tactical",
+    "reload_time_dry",
+    "spread_hip",
+    "spread_ads",
+    "recoil_pitch_per_shot",
+    "falloff_start",
+    "falloff_end",
+)
 # Directional footstep attenuation curve: half volume at 500u, zero at 1500u, speed-independent above threshold.
 FOOTSTEP_HALF_DIST: Final = 500.0
 FOOTSTEP_MAX_DIST: Final = 1500.0
@@ -1399,6 +1412,7 @@ __all__ = [
     "OBJECTIVE_OBS_DIM",
     "OBS_LAYOUT_VERSION",
     "TACTICAL_OBS_DIM",
+    "WEAPON_OBS_COLUMNS",
     "WEAPON_OBS_DIM",
     "PickupStepOut",
     "SimAction",
