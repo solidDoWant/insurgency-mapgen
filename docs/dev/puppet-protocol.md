@@ -520,6 +520,23 @@ The loader reads what the training run writes into `extra_meta`: `obs_layout_ver
 `max_ticks`. For a missing `stride` or `max_ticks` it reads the settings of the run, then it takes the value of today. The
 log names a missing layout, `dt` or `stride`.
 
+### The folder of a model
+
+The option `puppet_model` names a folder in `core-models` on the artifacts volume. It holds copies of these files:
+
+- `meta.json` and `weights.npz`: the checkpoint that the training run wrote.
+- `maps`: from the map folder of the training, all files `<map>.sim*` and `<map>.borderledges.json` of each map to play.
+  On a map of its training, the model is refused without them. The map that a build makes for itself does not know which
+  links no player can walk. So the way points differ from those of the training.
+- `lower`: only for a level-1 model that was trained above a level-0 model. It is the checkpoint folder of that
+  level-0 model. The file of the level-1 model names it as `lower_checkpoint`, with a path on the trainer's machine.
+
+A level-1 model above a level-0 model gives no actions of its own. It shifts the actions of the level-0 model. That one
+decides at each request, with a memory of its own, and core's function puts both together. Without the folder `lower`,
+the model is refused.
+
+A level-2 model is refused too. Its outputs are orders for groups of bots, not the actions of one bot.
+
 ### How the brain plays a model
 
 - All puppets share one copy of the model. Each puppet has its own memory (the hidden state).
