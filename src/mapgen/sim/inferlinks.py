@@ -145,7 +145,18 @@ def _walked_out(
     for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):
         if left:
             fields = hullroutes._fields_about(triangles, ways[left].astype(np.float64), shift)
-            left = [k for at, field in zip(left, fields, strict=True) for k in walked(field, [at])]
+            grids = [(f.floors, f.free, f.origin) for f in fields]
+            moved = hullroutes.mover_passes_jobs(
+                [
+                    (g, ways[k : k + 1, 0], ways[k : k + 1, 1], hullroutes._EXACT_REACH)
+                    for g, k in zip(grids, left, strict=True)
+                ],
+                step=RUN_SPEED * hullroutes.MOVER_DT,
+                least=hullroutes._LINK_ROWS,
+                most_fall=hullfield.SAFE_DROP,
+            )
+            stood = hullroutes._standing_jobs([(g, ways[k : k + 1, 0]) for g, k in zip(grids, left, strict=True)])
+            left = [k for k, m, s in zip(left, moved, stood, strict=True) if bool(m[0] and s[0])]
     return [
         (a, b)
         for a, b in (pairs[k] for k in left)

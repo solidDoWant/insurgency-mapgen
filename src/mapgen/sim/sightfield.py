@@ -300,11 +300,16 @@ def _face_plates(
     if len(tri) == 0:
         return []
     faces = np.asarray(mesh.faces)[chosen]
-    caster = trimesh.ray.ray_pyembree.RayMeshIntersector(
-        trimesh.Trimesh(mesh.vertices, faces, process=False, validate=False)
-    )
     start = tri.mean(axis=1) - _FLUSH * normals
-    met = caster.intersects_first(start, -normals)
+    from mapgen.sim.gpu_raytrace import JaxRayIntersector, gpu_raytrace_enabled  # noqa: PLC0415
+
+    if gpu_raytrace_enabled(ray_count=len(start)):
+        met = JaxRayIntersector(mesh.vertices, faces).intersects_first(start, -normals)
+    else:
+        caster = trimesh.ray.ray_pyembree.RayMeshIntersector(
+            trimesh.Trimesh(mesh.vertices, faces, process=False, validate=False)
+        )
+        met = caster.intersects_first(start, -normals)
     behind, _ = _normals(np.asarray(mesh.vertices, np.float64)[faces[met]])
     behind /= np.maximum(np.linalg.norm(behind, axis=1, keepdims=True), 1e-12)
     leaves = -np.einsum("ij,ij->i", behind, normals)

@@ -203,6 +203,116 @@ def mover_passes(
     return out
 
 
+@functools.partial(jax.jit, static_argnames=("ticks",))
+def _mover_walk_stacked(  # noqa: PLR0917
+    floors: jax.Array,
+    free: jax.Array,
+    origins: jax.Array,
+    fields: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    step: jax.Array,
+    reach: jax.Array,
+    most_fall: jax.Array,
+    *,
+    ticks: int,
+) -> jax.Array:
+    """`_mover_walk_links` of links on several fields of one shape stacked field first: link k is walked on field
+    `fields[k]`, whose origin is `origins[k]`."""
+
+    def one(origin: jax.Array, field: jax.Array, start: jax.Array, end: jax.Array, reach_i: jax.Array) -> jax.Array:
+        grid = (floors, free, origin, field)
+
+        def tick(here: jax.Array, _: None) -> tuple[jax.Array, jax.Array]:
+            offset = end[:2] - here[:2]
+            move = offset * jnp.minimum(1.0, step / jnp.maximum(jnp.linalg.norm(offset), 1e-6))
+            target = here.at[:2].add(move)
+            moved = hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0])
+            return moved, here[2] - moved[2]
+
+        there, falls = jax.lax.scan(tick, start, None, length=ticks)
+        close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach_i) & (jnp.abs(there[2] - end[2]) < reach_i)
+        return close & (falls.max() <= most_fall)
+
+    result: jax.Array = jax.vmap(one)(origins, fields, starts, ends, reach)
+    return result
+
+
+def mover_passes_jobs(
+    jobs: Sequence[
+        tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
+    ],
+    *,
+    step: float,
+    least: int = _MIN_BATCH,
+    most_fall: float = math.inf,
+) -> list[npt.NDArray[np.bool_]]:
+    """`mover_passes` of each job ``(grid, starts, ends, reach)``, with fields of one padded shape and the same
+    compiled tick bucket stacked into few device calls (`_stack_bytes` of fields each)."""
+    out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
+    padded: list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]] = []
+    reaches_list: list[npt.NDArray[np.float32]] = []
+    groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
+    for j, (grid, starts, ends, reach) in enumerate(jobs):
+        floors, free, origin = (np.asarray(g) for g in grid)
+        nx, ny = floors.shape[:2]
+        pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
+        padded.append((np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin))
+        reaches_list.append(np.broadcast_to(np.asarray(reach, np.float32), len(starts)).copy())
+        if len(starts):
+            longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
+            ticks = _SLACK * math.ceil(longest / step) + 2
+            ticks = 1 << (ticks - 1).bit_length()
+            groups.setdefault((ticks, padded[-1][0].shape), []).append(j)
+    step_f32 = jnp.float32(step)
+    fall_f32 = jnp.float32(most_fall)
+    for (ticks, shape), members in sorted(groups.items()):
+        size = 2 * int(np.prod(shape)) * 4
+        most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
+        for first in range(0, len(members), most):
+            stack = members[first : first + most]
+            count = 1 << (len(stack) - 1).bit_length()
+            empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
+            floors, free = jax.device_put(
+                (
+                    np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))),
+                    np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))),
+                )
+            )
+            which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
+            origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
+            starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
+            ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
+            reaches = np.concatenate([reaches_list[j] for j in stack]).astype(np.float32)
+            passes = np.zeros(len(starts), np.bool_)
+            for begin in range(0, len(starts), _CHUNK):
+                n = min(_CHUNK, len(starts) - begin)
+                links = max(least, 1 << max(n - 1, 0).bit_length())
+                part = slice(begin, begin + n)
+
+                def padded_rows(
+                    a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                ) -> npt.NDArray[Any]:
+                    return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+
+                put = jax.device_put(
+                    (
+                        padded_rows(origins),
+                        padded_rows(which),
+                        padded_rows(starts),
+                        padded_rows(ends),
+                        padded_rows(reaches),
+                    )
+                )
+                result = _mover_walk_stacked(floors, free, *put[:4], step_f32, put[4], fall_f32, ticks=ticks)
+                passes[part] = np.asarray(result)[:n]
+            at = 0
+            for j in stack:
+                out[j] = passes[at : at + len(jobs[j][1])]
+                at += len(jobs[j][1])
+    return out
+
+
 def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
     """The field `grid` with its sides padded up to a multiple of `_GRID_BUCKET` cells. Padding cells hold no
     floor, which a hull cannot stand on, as it cannot beyond the field's edge. A field that was padded here before
@@ -799,10 +909,8 @@ _STAND_STEP: Final = 4.0
 _LINK_ROWS: Final = 16
 
 
-def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.float32] | None:
-    """The point of `area` nearest its centre where a standing hull fits on the field `grid`, at the centre's height, or
-    None. It is at most `MOVER_REACH - _EXACT_REACH` from the centre, so a bot that comes within `_EXACT_REACH` of it
-    has reached the area's waypoint."""
+def _standing_points_candidates(area: SimArea) -> tuple[npt.NDArray[np.float32], int]:
+    """Candidate feet points inside `area` ordered by distance from its centre, and the full offset count."""
     centre = np.asarray(area.center, np.float64)
     corners = np.asarray(area.corners, np.float64)[:, :2]
     most = MOVER_REACH - _EXACT_REACH
@@ -813,10 +921,19 @@ def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.flo
     inside = ((at >= corners.min(axis=0)) & (at <= corners.max(axis=0))).all(axis=1) & (away > 0) & (away <= most)
     order = np.flatnonzero(inside)[np.argsort(away[inside], kind="stable")]
     if len(order) == 0:
-        return None
+        return np.zeros((0, 3), np.float32), len(offset)
     points = np.column_stack([at[order], np.full(len(order), centre[2])]).astype(np.float32)
+    return points, len(offset)
+
+
+def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.float32] | None:
+    """The point of `area` nearest its centre where a standing hull fits on the field `grid`, at the centre's height, or
+    None. It is at most `MOVER_REACH - _EXACT_REACH` from the centre, so a bot that comes within `_EXACT_REACH` of it
+    has reached the area's waypoint."""
+    points, size = _standing_points_candidates(area)
+    if len(points) == 0:
+        return None
     # One shape for every area, so the test is compiled once.
-    size = len(offset)
     stands = _standing(grid, np.pad(points, ((0, size - len(points)), (0, 0)), mode="edge"))[: len(points)]
     return points[np.argmax(stands)] if stands.any() else None
 
@@ -859,6 +976,76 @@ def _arrive(grid: tuple[Any, ...], links: Sequence[tuple[SimArea, SimArea]]) -> 
         least=_LINK_ROWS,
     )
     good[np.concatenate(of)[~moved]] = False
+    return good
+
+
+def _room_points_jobs(
+    grids: Sequence[tuple[Any, ...]],
+    links: Sequence[tuple[SimArea, SimArea]],
+    leg_stood: Sequence[npt.NDArray[np.bool_]],
+    n_starts: int,
+) -> dict[tuple[int, int], npt.NDArray[np.float32]]:
+    """Find nearest standing off-centre point for every link endpoint whose centre does not stand."""
+    room_jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32]]] = []
+    room_keys: list[tuple[int, int]] = []
+    room_points: list[npt.NDArray[np.float32]] = []
+    for k, (grid, (near, far)) in enumerate(zip(grids, links, strict=True)):
+        for side, area, stands in ((0, near, leg_stood[k][:n_starts]), (1, far, leg_stood[k][n_starts:])):
+            if not stands[0]:
+                pts, _ = _standing_points_candidates(area)
+                if len(pts):
+                    room_jobs.append((grid, pts))
+                    room_keys.append((k, side))
+                    room_points.append(pts)
+    if not room_jobs:
+        return {}
+    room_stood = _standing_jobs(room_jobs)
+    return {
+        key: pts[np.argmax(stands)]
+        for key, pts, stands in zip(room_keys, room_points, room_stood, strict=True)
+        if stands.any()
+    }
+
+
+def _arrive_jobs(grids: Sequence[tuple[Any, ...]], links: Sequence[tuple[SimArea, SimArea]]) -> npt.NDArray[np.bool_]:
+    """Batched `_arrive` for one link per field: stacks all fields into shared `_standing_jobs` and
+    `mover_passes_jobs` device calls instead of launching one call per link."""
+    if not links:
+        return np.zeros(0, np.bool_)
+    leg_jobs = [
+        (grid, np.concatenate([_leg_starts(near), _leg_starts(far)]))
+        for grid, (near, far) in zip(grids, links, strict=True)
+    ]
+    leg_stood = _standing_jobs(leg_jobs)
+    n_starts = len(_leg_starts(links[0][0]))
+    rooms = _room_points_jobs(grids, links, leg_stood, n_starts)
+
+    good = np.zeros(len(links), np.bool_)
+    mover_jobs: list[
+        tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
+    ] = []
+    mover_owner: list[int] = []
+    for k, (grid, (near, far)) in enumerate(zip(grids, links, strict=True)):
+        own = _leg_starts(near)
+        on = leg_stood[k][:n_starts].copy()
+        if (point := rooms.get((k, 0))) is not None:
+            own[0], on[0] = point, True
+        good[k] = bool(on.any())
+        if not good[k]:
+            continue
+        beside = rooms.get((k, 1))
+        goals = [(far.center, _EXACT_REACH)] if beside is None else [(beside, _EXACT_REACH), (far.center, MOVER_REACH)]
+        n_on = int(on.sum())
+        starts_k = [own[on] for _ in goals]
+        ends_k = [np.tile(np.asarray(goal, np.float32), (n_on, 1)) for goal, _ in goals]
+        reach_k = [np.full(n_on, close, np.float32) for _, close in goals]
+        mover_jobs.append((grid, np.concatenate(starts_k), np.concatenate(ends_k), np.concatenate(reach_k)))
+        mover_owner.append(k)
+
+    if mover_jobs:
+        moved_list = mover_passes_jobs(mover_jobs, step=RUN_SPEED * MOVER_DT, least=_LINK_ROWS)
+        for k, moved in zip(mover_owner, moved_list, strict=True):
+            good[k] = bool(moved.all())
     return good
 
 
@@ -972,9 +1159,10 @@ def _part_walked_exactly(
         if len(left) == 0:
             break
         ends = np.concatenate([starts[left], centers[left, 1:]], axis=1).astype(np.float64)
-        for k, field in zip(left, _fields_about(triangles, ends, shift), strict=True):
-            a, b = blocked[int(k)]
-            good[k] = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b])])[0]
+        fields = _fields_about(triangles, ends, shift)
+        grids = [(field.floors, field.free, field.origin) for field in fields]
+        links = [(areas[blocked[int(k)][0]], areas[blocked[int(k)][1]]) for k in left]
+        good[left] = _arrive_jobs(grids, links)
     return frozenset(
         (a, b)
         for (a, b), moved in zip(blocked, good, strict=True)

@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import functools
 import itertools
+import os
 import struct
 import weakref
 import zipfile
@@ -1493,6 +1494,7 @@ class CollisionMesh:
         self._sight_faces = self.faces[~self.clip_faces & ~self.see_through_faces]
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
+        self._gpu_intersector: Any = None
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         ground_faces = self.faces[~self.no_floor_faces]
@@ -1612,9 +1614,34 @@ class CollisionMesh:
         result[rays] = locations[:, 2]
         return result
 
+    def _use_gpu_sight(self, ray_count: int) -> bool:
+        """Whether batched JAX BVH raytracing should handle a sight query of ``ray_count`` rays."""
+        if len(self._sight_faces) == 0 or ray_count == 0:
+            return False
+        raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
+        if raw in ("0", "false", "off", "no"):
+            return False
+        try:
+            from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled  # noqa: PLC0415
+        except ImportError:
+            return False
+        return gpu_raytrace_enabled(ray_count=ray_count)
+
+    def _get_gpu_intersector(self) -> Any:
+        """Lazily build and cache the device-resident BVH intersector for sight faces."""
+        if self._gpu_intersector is None:
+            from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+            self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
+        return self._gpu_intersector
+
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""
-        return self._clear_many(segments, self._intersector)
+        pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
+        if self._use_gpu_sight(len(pairs)):
+            result: NDArray[np.bool_] = self._get_gpu_intersector().visible_many(pairs)
+            return result
+        return self._clear_many(pairs, self._intersector)
 
     def open_many(self, segments: ArrayLike, what: Stops) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3)), whether each crosses no part of the mesh that stops `what`."""

@@ -281,17 +281,73 @@ def ray_threads() -> int:
     return container_limits()[0]
 
 
-def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
-    """Packed rows of the ray visibility of every area pair within `max_range`; the source areas are cast on
-    `ray_threads()` threads."""
-    count = len(sim.areas)
+# Area pairs batched into one GPU ray-visibility call (~51k rays at 5x5 samples, <3 MiB host RAM).
+_GPU_PAIR_BATCH: Final = 2048
+
+
+def _ray_matrix_gpu(
+    centers: npt.NDArray[np.float64],
+    points: npt.NDArray[np.float64],
+    mesh: CollisionMesh,
+    max_range: float,
+) -> npt.NDArray[np.bool_]:
+    """Compute the symmetric ray-visibility matrix in memory-bounded GPU batches."""
+    count = len(centers)
+    samples = points.shape[1]
     rows = np.zeros((count, count), dtype=bool)
+    src_parts: list[npt.NDArray[np.intp]] = []
+    dst_parts: list[npt.NDArray[np.intp]] = []
+    queued = 0
+
+    def flush() -> None:
+        nonlocal queued
+        if queued == 0:
+            return
+        src = np.concatenate(src_parts)
+        dst = np.concatenate(dst_parts)
+        src_parts.clear()
+        dst_parts.clear()
+        queued = 0
+        segments = np.empty((len(src), samples, samples, 2, 3), dtype=np.float64)
+        segments[:, :, :, 0] = points[src][:, :, None, :]
+        segments[:, :, :, 1] = points[dst][:, None, :, :]
+        clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(src), -1).any(axis=1)
+        if clear.any():
+            rows[src[clear], dst[clear]] = True
+
+    for i in range(count - 1):
+        near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
+        if len(near) == 0:
+            continue
+        for start in range(0, len(near), _GPU_PAIR_BATCH):
+            part = near[start : start + _GPU_PAIR_BATCH]
+            src_parts.append(np.full(len(part), i, dtype=np.intp))
+            dst_parts.append(part)
+            queued += len(part)
+            if queued >= _GPU_PAIR_BATCH:
+                flush()
+    flush()
+    rows |= rows.T
+    return rows
+
+
+def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
+    """Packed rows of the ray visibility of every area pair within `max_range`; cast in GPU batches when
+    JAX GPU raytracing is active, otherwise on `ray_threads()` CPU threads."""
+    count = len(sim.areas)
     if count == 0:
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
     points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
     points[:, :, 2] += sim.eye_heights[:, None]
     samples = points.shape[1]
+
+    from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled  # noqa: PLC0415
+
+    if gpu_raytrace_enabled():
+        return np.packbits(_ray_matrix_gpu(centers, points, mesh, max_range), axis=1)
+
+    rows = np.zeros((count, count), dtype=bool)
 
     def cast_from(i: int) -> tuple[int, npt.NDArray[np.intp]]:
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1

@@ -1,0 +1,364 @@
+"""CPU-vs-JAX parity tests for GPU-accelerated raytracing, SightField, and stacked hull-link walking."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from contextlib import contextmanager
+
+import jax
+import numpy as np
+import numpy.typing as npt
+import pytest
+import trimesh
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.nav import AreaAttribute
+from mapgen.sim import borderledges, hullfield, hullroutes, sightfield
+from mapgen.sim.gpu_raytrace import (
+    AUTO_MIN_RAYS,
+    GPU_RAYTRACE_ENV,
+    JaxRayIntersector,
+    gpu_raytrace_enabled,
+    gpu_raytrace_mode,
+)
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.movement import RUN_SPEED
+
+
+def _box_mesh(
+    low: tuple[float, float, float], high: tuple[float, float, float]
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """Outward-wound triangle mesh of an axis-aligned box."""
+    x0, y0, z0 = low
+    x1, y1, z1 = high
+    verts = np.array(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ],
+        dtype=np.int64,
+    )
+    return verts, faces
+
+
+def _merge_boxes(
+    boxes: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+) -> tuple[
+    npt.NDArray[np.float64],
+    npt.NDArray[np.int64],
+]:
+    verts_list: list[npt.NDArray[np.float64]] = []
+    faces_list: list[npt.NDArray[np.int64]] = []
+    offset = 0
+    for low, high in boxes:
+        v, f = _box_mesh(low, high)
+        verts_list.append(v)
+        faces_list.append(f + offset)
+        offset += len(v)
+    return np.vstack(verts_list), np.vstack(faces_list)
+
+
+def _multi_room_mesh() -> CollisionMesh:
+    """Synthetic two-story multi-room building with a doorway, pillar, stairwell, and glass window."""
+    solid_boxes = [
+        # Ground floor slab
+        ((-256.0, -256.0, -16.0), (256.0, 256.0, 0.0)),
+        # Second floor slab over east half (leaving west half open as atrium / stairwell)
+        ((16.0, -256.0, 128.0), (256.0, 256.0, 144.0)),
+        # Outer perimeter walls
+        ((-256.0, -256.0, 0.0), (-240.0, 256.0, 256.0)),
+        ((240.0, -256.0, 0.0), (256.0, 256.0, 256.0)),
+        ((-256.0, -256.0, 0.0), (256.0, -240.0, 256.0)),
+        ((-256.0, 240.0, 0.0), (256.0, 256.0, 256.0)),
+        # Partition wall at x in [0, 16] with a doorway in y in [-48, 48] and transom above z=96
+        ((0.0, -240.0, 0.0), (16.0, -48.0, 128.0)),
+        ((0.0, 48.0, 0.0), (16.0, 240.0, 128.0)),
+        ((0.0, -48.0, 96.0), (16.0, 48.0, 128.0)),
+        # Cover pillar in west room
+        ((-140.0, -32.0, 0.0), (-108.0, 32.0, 88.0)),
+        # Low chest-high crate in east room
+        ((100.0, -40.0, 0.0), (148.0, 40.0, 44.0)),
+        # Second-floor dividing wall with a window opening
+        ((120.0, -240.0, 144.0), (136.0, -64.0, 256.0)),
+        ((120.0, 64.0, 144.0), (136.0, 240.0, 256.0)),
+        ((120.0, -64.0, 144.0), (136.0, 64.0, 180.0)),
+        ((120.0, -64.0, 224.0), (136.0, 64.0, 256.0)),
+        # Steps from west room up toward east room
+        ((-48.0, -160.0, 0.0), (-16.0, -96.0, 12.0)),
+    ]
+    glass_boxes = [
+        # Glass pane inside the second-floor window opening
+        ((126.0, -64.0, 180.0), (130.0, 64.0, 224.0)),
+    ]
+    verts_s, faces_s = _merge_boxes(solid_boxes)
+    verts_g, faces_g = _merge_boxes(glass_boxes)
+    verts = np.vstack([verts_s, verts_g])
+    faces = np.vstack([faces_s, faces_g + len(verts_s)])
+    glass_mask = np.zeros(len(faces), dtype=np.bool_)
+    glass_mask[len(faces_s) :] = True
+    return CollisionMesh(verts, faces, glass_faces=glass_mask)
+
+
+def _area(area_id: int, x: float, y: float, z: float, *, half: float = 32.0, attrs: int = 0) -> SimArea:
+    corners = (
+        (x - half, y - half, z),
+        (x + half, y - half, z),
+        (x + half, y + half, z),
+        (x - half, y + half, z),
+    )
+    return SimArea(id=area_id, center=(x, y, z), attributes=attrs, corners=corners, place=None)
+
+
+def _multi_room_sim() -> SimMap:
+    areas = (
+        _area(1, -192.0, -128.0, 0.0),
+        _area(2, -192.0, 0.0, 0.0),
+        _area(3, -192.0, 128.0, 0.0),
+        _area(4, -64.0, 0.0, 0.0),
+        _area(5, 64.0, 0.0, 0.0),
+        _area(6, 192.0, -128.0, 0.0),
+        _area(7, 192.0, 128.0, 0.0, attrs=int(AreaAttribute.CROUCH)),
+        _area(8, 64.0, 0.0, 144.0),
+        _area(9, 192.0, 0.0, 144.0),
+        _area(10, -124.0, 0.0, 0.0),  # overlaps cover pillar center
+    )
+    pairs = [
+        (1, 2),
+        (2, 1),
+        (2, 3),
+        (3, 2),
+        (2, 4),
+        (4, 2),
+        (4, 5),
+        (5, 4),
+        (5, 6),
+        (6, 5),
+        (5, 7),
+        (7, 5),
+        (1, 6),  # blocked by partition wall
+        (3, 7),  # blocked by partition wall
+        (8, 9),  # blocked by second-floor wall/glass
+        (2, 10),  # pillar overlap
+    ]
+    by_id = {a.id: a for a in areas}
+    edges = tuple(
+        SimEdge(
+            source=a,
+            target=b,
+            distance=float(np.linalg.norm(np.array(by_id[b].center) - np.array(by_id[a].center))),
+            seconds=float(np.linalg.norm(np.array(by_id[b].center) - np.array(by_id[a].center))) / RUN_SPEED,
+            kind="walk",
+        )
+        for a, b in pairs
+    )
+    all_ids = [a.id for a in areas]
+    vis = visibility_matrix(all_ids, dict.fromkeys(all_ids, all_ids))
+    return SimMap(map_name="synthetic_multiroom", attacking_team=0, areas=areas, edges=edges, visibility=vis, stages=())
+
+
+@contextmanager
+def _raytrace_env(monkeypatch: pytest.MonkeyPatch, value: str) -> Generator[None]:
+    monkeypatch.setenv(GPU_RAYTRACE_ENV, value)
+    yield
+
+
+def test_gpu_raytrace_mode_and_auto_detection() -> None:
+    assert gpu_raytrace_mode({}) == "auto"
+    assert gpu_raytrace_mode({GPU_RAYTRACE_ENV: "auto"}) == "auto"
+    for val in ("1", "true", "ON", "yes"):
+        assert gpu_raytrace_mode({GPU_RAYTRACE_ENV: val}) == "on"
+        assert gpu_raytrace_enabled(ray_count=1, environ={GPU_RAYTRACE_ENV: val}) is True
+    for val in ("0", "false", "OFF", "no"):
+        assert gpu_raytrace_mode({GPU_RAYTRACE_ENV: val}) == "off"
+        assert gpu_raytrace_enabled(ray_count=100_000, environ={GPU_RAYTRACE_ENV: val}) is False
+    with pytest.raises(ValueError, match=GPU_RAYTRACE_ENV):
+        gpu_raytrace_mode({GPU_RAYTRACE_ENV: "maybe"})
+    assert gpu_raytrace_enabled(ray_count=AUTO_MIN_RAYS, environ={"MAPGEN_SIM_DEVICE": "cpu"}) is False
+    assert gpu_raytrace_enabled(ray_count=AUTO_MIN_RAYS - 1, environ={}) is False
+
+
+def test_jax_bvh_visible_many_matches_cpu_embree(monkeypatch: pytest.MonkeyPatch) -> None:
+    mesh = _multi_room_mesh()
+    rng = np.random.default_rng(42)
+    starts = rng.uniform([-230.0, -230.0, 8.0], [230.0, 230.0, 240.0], size=(600, 3))
+    ends = rng.uniform([-230.0, -230.0, 8.0], [230.0, 230.0, 240.0], size=(600, 3))
+    # Include deterministic doorway, glass window, solid wall, and zero-length edge cases.
+    special = np.array(
+        [
+            [[-64.0, 0.0, 64.0], [64.0, 0.0, 64.0]],  # clear through doorway
+            [[-64.0, -128.0, 64.0], [64.0, -128.0, 64.0]],  # blocked by partition wall
+            [[64.0, 0.0, 200.0], [192.0, 0.0, 200.0]],  # clear through glass window
+            [[64.0, 0.0, 160.0], [192.0, 0.0, 160.0]],  # blocked by window sill
+            [[10.0, 10.0, 10.0], [10.0, 10.0, 10.0]],  # zero-length segment
+        ],
+        dtype=np.float64,
+    )
+    segments = np.concatenate([np.stack([starts, ends], axis=1), special], axis=0)
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_vis = mesh.visible_many(segments)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_vis = mesh.visible_many(segments)
+
+    np.testing.assert_array_equal(gpu_vis, cpu_vis)
+    # Chunk size must not change results.
+    intersector = JaxRayIntersector(mesh.vertices, mesh._sight_faces)
+    chunked_vis = intersector.visible_many(segments, chunk_size=37)
+    np.testing.assert_array_equal(chunked_vis, cpu_vis)
+    # Verify float32-only device storage and zero x64 requirement.
+    assert not jax.config.jax_enable_x64
+    assert intersector.bvh.bmin.dtype == np.float32
+    assert intersector.bvh.leaf_v0.dtype == np.float32
+
+
+def test_jax_bvh_intersects_first_matches_embree() -> None:
+    mesh = _multi_room_mesh()
+    faces = mesh._sight_faces
+    embree = trimesh.ray.ray_pyembree.RayMeshIntersector(
+        trimesh.Trimesh(mesh.vertices, faces, process=False, validate=False)
+    )
+    gpu = JaxRayIntersector(mesh.vertices, faces)
+
+    rng = np.random.default_rng(7)
+    origins = rng.uniform([-220.0, -220.0, 16.0], [220.0, 220.0, 230.0], size=(256, 3))
+    dirs = rng.normal(size=(256, 3))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+
+    cpu_hits = embree.intersects_first(origins, dirs)
+    gpu_hits = gpu.intersects_first(origins, dirs, chunk_size=64)
+    # Hit vs miss must match everywhere, and hit distances must agree within float32 tolerance.
+    np.testing.assert_array_equal(gpu_hits >= 0, cpu_hits >= 0)
+    both_hit = (cpu_hits >= 0) & (gpu_hits >= 0)
+    assert both_hit.any()
+    # Where faces differ (e.g. coplanar diagonal edge tie), hit planes must be at identical distance.
+    mismatch = np.flatnonzero(both_hit & (cpu_hits != gpu_hits))
+    for k in mismatch:
+        v_cpu = mesh.vertices[faces[cpu_hits[k]]]
+        v_gpu = mesh.vertices[faces[gpu_hits[k]]]
+        n_cpu = np.cross(v_cpu[1] - v_cpu[0], v_cpu[2] - v_cpu[0])
+        n_gpu = np.cross(v_gpu[1] - v_gpu[0], v_gpu[2] - v_gpu[0])
+        t_cpu = float(np.dot(v_cpu[0] - origins[k], n_cpu) / np.dot(dirs[k], n_cpu))
+        t_gpu = float(np.dot(v_gpu[0] - origins[k], n_gpu) / np.dot(dirs[k], n_gpu))
+        assert abs(t_cpu - t_gpu) < 1e-2
+
+
+def test_jax_bvh_empty_mesh() -> None:
+    empty = JaxRayIntersector(np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64))
+    segs = np.array([[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]], dtype=np.float64)
+    np.testing.assert_array_equal(empty.visible_many(segs), np.array([True]))
+    np.testing.assert_array_equal(empty.intersects_first([[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]]), np.array([-1]))
+
+
+def test_ray_visibility_matrix_cpu_vs_jax_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    mesh = _multi_room_mesh()
+    sim = _multi_room_sim()
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_sim = sim.with_ray_visibility(mesh)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_sim = sim.with_ray_visibility(mesh)
+
+    assert cpu_sim.ray_visibility is not None
+    assert gpu_sim.ray_visibility is not None
+    np.testing.assert_array_equal(gpu_sim.ray_visibility, cpu_sim.ray_visibility)
+
+
+def test_sight_field_build_cpu_vs_jax_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    mesh = _multi_room_mesh()
+    # Add an open single-quad upright panel so `_face_plates` + `intersects_first` executes.
+    extra_v = np.array(
+        [
+            [-80.0, 80.0, 0.0],
+            [-80.0, 140.0, 0.0],
+            [-80.0, 140.0, 72.0],
+            [-80.0, 80.0, 72.0],
+        ],
+        dtype=np.float64,
+    )
+    base_v = len(mesh.vertices)
+    verts = np.vstack([mesh.vertices, extra_v])
+    extra_f = np.array([[base_v, base_v + 1, base_v + 2], [base_v, base_v + 2, base_v + 3]], dtype=np.int64)
+    faces = np.vstack([mesh.faces, extra_f])
+    glass = np.concatenate([mesh.glass_faces, np.zeros(2, dtype=np.bool_)])
+    mesh_open = CollisionMesh(verts, faces, glass_faces=glass)
+
+    triangles = hullfield.mesh_triangles(mesh_open)
+    box = np.array([-256.0, -256.0, 256.0, 256.0], dtype=np.float64)
+    z_span = (-16.0, 256.0)
+
+    sightfield._PLATES.clear()
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_sf = sightfield.build_sight_field(triangles, box, z_span)
+
+    sightfield._PLATES.clear()
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_sf = sightfield.build_sight_field(triangles, box, z_span)
+
+    np.testing.assert_array_equal(gpu_sf.origin, cpu_sf.origin)
+    np.testing.assert_array_equal(gpu_sf.solid, cpu_sf.solid)
+    assert (cpu_sf.glass is None) == (gpu_sf.glass is None)
+    if cpu_sf.glass is not None and gpu_sf.glass is not None:
+        np.testing.assert_array_equal(gpu_sf.glass, cpu_sf.glass)
+
+
+def test_stacked_mover_and_arrive_jobs_match_single_link_reference() -> None:
+    mesh = _multi_room_mesh()
+    sim = _multi_room_sim()
+    triangles = hullfield.mesh_triangles(mesh)
+    areas = {a.id: a for a in sim.areas}
+    links = [(areas[e.source], areas[e.target]) for e in sim.edges]
+
+    centers = np.array([[a.center, b.center] for a, b in links], dtype=np.float64)
+    fields = hullroutes._fields_about(triangles, centers, (0.0, 0.0))
+    grids = [(f.floors, f.free, f.origin) for f in fields]
+
+    # Compare mover_passes_jobs against per-grid mover_passes.
+    jobs = [
+        (g, np.array([a.center], dtype=np.float32), np.array([b.center], dtype=np.float32), hullroutes._EXACT_REACH)
+        for g, (a, b) in zip(grids, links, strict=True)
+    ]
+    batched_moved = hullroutes.mover_passes_jobs(
+        jobs, step=RUN_SPEED * hullroutes.MOVER_DT, least=hullroutes._LINK_ROWS
+    )
+    ref_moved = [
+        hullroutes.mover_passes(g, s, e, step=RUN_SPEED * hullroutes.MOVER_DT, reach=r, least=hullroutes._LINK_ROWS)
+        for g, s, e, r in jobs
+    ]
+    for got, expected in zip(batched_moved, ref_moved, strict=True):
+        np.testing.assert_array_equal(got, expected)
+
+    # Compare _arrive_jobs against per-link _arrive.
+    batched_arrive = hullroutes._arrive_jobs(grids, links)
+    ref_arrive = np.array([bool(hullroutes._arrive(g, [link])[0]) for g, link in zip(grids, links, strict=True)])
+    np.testing.assert_array_equal(batched_arrive, ref_arrive)
+
+    # End-to-end blocked_links and borderledges._ledges run cleanly with stacked exact walking.
+    blocked = hullroutes.blocked_links(sim, mesh, exact=True)
+    assert (1, 6) in blocked
+    assert (3, 7) in blocked
+    assert (4, 5) not in blocked
+    ledges = borderledges._ledges(sim, mesh)
+    assert isinstance(ledges, frozenset)
