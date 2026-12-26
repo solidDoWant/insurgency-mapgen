@@ -12,7 +12,8 @@ A displacement turns one four-sided face into a grid of ``(2**power + 1)``
 squared vertices. The grid spans the face between its corners, starting at the
 corner nearest the displacement's start position and following the face's
 winding; each grid point then moves along its offset direction by its offset
-distance. Each grid cell becomes two triangles.
+distance. Each grid cell becomes two triangles, cut along the diagonal that the
+engine takes: the two directions alternate from cell to cell.
 """
 
 from __future__ import annotations
@@ -58,12 +59,18 @@ class Displacement:
     flags: int = 0
 
     def triangles(self) -> NDArray[np.int64]:
-        """Vertex indices of the grid's triangles, two per cell."""
+        """Vertex indices of the grid's triangles, two per cell: the first of every cell, then the second.
+
+        The engine cuts cell ``row * size + column`` by whether that number is even or odd (static read of the
+        collision tree's builder in ``engine.dll``), so neighbours are cut in opposite directions."""
         n = self.size
         rows, cols = np.meshgrid(np.arange(n - 1), np.arange(n - 1), indexing="ij")
         a = (rows * n + cols).ravel()
         b, c, d = a + n, a + n + 1, a + 1
-        return np.concatenate([np.stack([a, b, c], axis=1), np.stack([a, c, d], axis=1)]).astype(np.int64)
+        even = (a % 2 == 0)[:, None]
+        first = np.where(even, np.stack([a, b, c], axis=1), np.stack([a, b, d], axis=1))
+        second = np.where(even, np.stack([a, c, d], axis=1), np.stack([d, b, c], axis=1))
+        return np.concatenate([first, second]).astype(np.int64)
 
 
 def read_displacements(bsp: BSP) -> list[Displacement]:
