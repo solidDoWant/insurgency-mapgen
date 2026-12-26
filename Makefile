@@ -112,6 +112,8 @@ SIM_SLOW_3_TESTS += tests/sim/test_movementstage.py
 SIM_SLOW_3_TESTS += tests/sim/test_network_shape.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
+# Multi-revision generate loop and gate tests also run in the 2-worker `solve` stage to keep `unit` fast.
+GENERATE_FLOW_TESTS := tests/generate/test_gate.py tests/generate/test_loop.py
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
 # The smoke test runs alone in its process, so its peak memory is the peak of its own run.
 SMOKE_TESTS := tests/smoke
@@ -169,7 +171,7 @@ NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_pup
 .PHONY: test-unit-core
 test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 --ignore=tests/sim --ignore=tests/build --ignore=tests/ci $(foreach t,$(SOLVE_TESTS) $(GENERATE_FLOW_TESTS) $(NON_SIM_JAX_UNIT_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
 
 .PHONY: test-build-unit
 test-build-unit: ## Run build-service unit tests in a single process without JAX.
@@ -227,9 +229,9 @@ test-paused-models: ## Run the model and training tests that CI leaves out for n
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(PAUSED_MODEL_TESTS)
 
 .PHONY: test-solve-py
-test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).
+test-solve-py: ## Run the slow solver property and generate flow tests (the CI `solve` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SOLVE_TESTS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SOLVE_TESTS) $(GENERATE_FLOW_TESTS)
 
 .PHONY: perf
 perf: ## Time each sim path on a small fixed workload and print the rates (PERF_ARGS="--compare" gates them against perf-baseline.json, as the CI `perf` stage does).
