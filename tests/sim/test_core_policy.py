@@ -1,0 +1,298 @@
+"""A model of the simulator's core reads the same inputs in the game as in its training, except the named ones."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.build.core_policy import (
+    CORE_OUTPUTS,
+    CoreModel,
+    CoreModelError,
+    core_inputs,
+    core_intents,
+    input_vectors,
+    load_core_model,
+    missing_inputs,
+    weapon_ids,
+)
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.checkpoint import META_NAME, save_core_checkpoint
+from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc, map_spec_from_simmap
+from mapgen.sim.core.movement import _apply_view_fractions
+from mapgen.sim.core.sight import step_perception
+from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
+from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
+from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreTrainConfig, _build_checkpoint_extra_meta
+from mapgen.sim.env_contract import ArraySpec, EnvSpec
+from mapgen.sim.limits import RUN_SPEED
+from mapgen.sim.policy import CarriedGun, Contact, GunCount, ObjectiveState, Observation
+from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig, init_train_state
+from tests.sim.test_core_map_bridge import _corridor_simmap
+
+RAYS = 16
+MAGAZINE = 30
+# In the hands of player 0 in each round.
+GUNS = ("weapon_akm", "weapon_svd", "weapon_m249")
+WIDTH = obs_dim(BucketCaps(rays=RAYS))
+
+
+ENV = EnvSpec(
+    obs_spec=ArraySpec(shape=(WIDTH,), dtype=jnp.float32),
+    action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+    batch_size=1,
+    num_agents=1,
+    max_episode_steps=2,
+)
+
+
+def save_model(path: Path, extra: dict[str, Any] | None = None, dist: ActionDistMode = "tanh_gaussian") -> Path:
+    """A tiny untrained model in core's own format."""
+
+    def reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
+        return jnp.zeros(1), jnp.zeros((1, WIDTH), jnp.float32)
+
+    state = init_train_state(jax.random.key(0), ENV, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
+    return save_core_checkpoint(
+        path,
+        state,
+        level="level1",
+        obs_dim=WIDTH,
+        action_dim=FLAT_ACTION_DIM,
+        config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8, action_dist=dist),
+        step=1,
+        prng_key=jax.random.key(1),
+        extra_meta=extra,
+    )
+
+
+@pytest.fixture(scope="module")
+def saved(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return save_model(tmp_path_factory.mktemp("model") / "latest")
+
+
+@pytest.fixture(scope="module")
+def model(saved: Path) -> CoreModel:
+    return load_core_model(saved)
+
+
+@pytest.fixture(scope="module")
+def spec() -> MapSpec:
+    return map_spec_from_simmap(replace(_corridor_simmap(), doors=()), num_agents=4, num_rays=RAYS)
+
+
+@pytest.fixture(scope="module")
+def situation(spec: MapSpec) -> SimState:
+    return jax.jit(lambda: rounds(spec))()
+
+
+def rounds(spec: MapSpec) -> SimState:
+    """Three rounds of core with its own sight and rays, where each input that the plugin lacks has its own value.
+
+    Slots 0 and 1 attack. Player 0 looks at the enemies in the first two rounds and away from them in the third."""
+    state, _ = sim_reset(jax.random.key(3), spec.tables, spec.config, batch_size=3, rules=spec.rules)
+    state = state._replace(tick=jnp.asarray([5, 700, 8000], jnp.int32))
+    a = state.agents
+    own, enemies = jnp.asarray([True, False, False, False]), jnp.asarray([False, False, True, True])
+    agents = a._replace(
+        pos=a.pos.at[:, 2:].set(jnp.asarray([[400.0, 40.0, 24.0], [560.0, 120.0, 0.0]])),
+        vel=jnp.where(own[:, None], jnp.asarray([90.0, -40.0, 12.0]), jnp.asarray([150.0, 20.0, 0.0]))
+        * jnp.ones_like(a.vel),
+        yaw=a.yaw.at[:, 0].set(jnp.asarray([10.0, -30.0, 170.0])),
+        pitch=a.pitch.at[:, 0].set(jnp.asarray([5.0, -12.0, 3.0])),
+        health=a.health.at[:, 0].set(64.0),
+        alive=jnp.ones_like(a.alive),
+        stance=jnp.where(own, STANCE_PRONE, STANCE_CROUCH).astype(jnp.int8) * jnp.ones_like(a.stance),
+        stamina=a.motor.stamina_max * 0.4,
+        on_ground=jnp.broadcast_to(~own, a.on_ground.shape),
+        motor=a.motor._replace(
+            lean=jnp.full_like(a.motor.lean, 0.5), crouch_frac=jnp.full_like(a.motor.crouch_frac, 0.7)
+        ),
+        weapon=a.weapon._replace(
+            weapon_id=a.weapon.weapon_id.at[:, 0].set(jnp.asarray([weapon_ids()[name] for name in GUNS])),
+            sights_up=jnp.full_like(a.weapon.sights_up, 0.6),
+            ammo_in_clip=jnp.full_like(a.weapon.ammo_in_clip, 17),
+            ammo_reserve=jnp.full_like(a.weapon.ammo_reserve, 2 * MAGAZINE),
+            reload_kind=a.weapon.reload_kind.at[:, 0].set(jnp.asarray([0, 1, 0], jnp.int8)),
+            fire_cooldown=jnp.where(enemies, 0.05, 0.0) * jnp.ones_like(a.weapon.fire_cooldown),
+        ),
+    )
+    seen = step_perception(
+        jax.random.key(9), agents, state.perception, state.world, spec.tables, spec.config, tick=state.tick
+    )
+    return state._replace(
+        agents=agents,
+        perception=seen._replace(
+            blind_ticks=jnp.full_like(seen.blind_ticks, 5),
+            # A deaf player hears nothing, so one round only.
+            deaf_ticks=seen.deaf_ticks.at[1].set(5),
+            suppression=jnp.full_like(seen.suppression, 40.0),
+        ),
+        objectives=state.objectives._replace(
+            stage=jnp.asarray([0, 1, 1], jnp.int16),
+            capture_progress=jnp.full(3, 0.5, jnp.float32),
+            cache_health=jnp.full(3, 30.0, jnp.float32),
+            counterattack=jnp.ones(3, jnp.bool_),
+        ),
+    )
+
+
+def reports(state: SimState, spec: MapSpec) -> list[Observation]:
+    """What the plugin would report of player 0 of each round: world places, and enemies on all sides."""
+    a = jax.device_get(state.agents)
+    shift = np.append(np.asarray(spec.origin_xy, np.float64), 0.0)
+
+    def place(row: int, slot: int) -> tuple[float, float, float]:
+        x, y, z = (float(v) for v in a.pos[row, slot] + shift)
+        return (x, y, z)
+
+    return [
+        Observation(
+            time=int(state.tick[row]) * spec.config.dt,
+            player=5 + row,
+            position=place(row, 0),
+            nav_area=0,
+            view=(float(a.yaw[row, 0]), -float(a.pitch[row, 0])),
+            health=int(a.health[row, 0]),
+            enemies=tuple(Contact(slot, place(row, slot)) for slot in (2, 3)),
+            allies=(Contact(1, place(row, 1)),),
+            objective=ObjectiveState(int(state.objectives.stage[row]), (0.0, 0.0, 0.0), 0.0, False),
+            gun=gun,
+            guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
+        )
+        for row in range(3)
+        for gun in (GunCount(16, 2, MAGAZINE, bool(a.weapon.reload_kind[row, 0]), chambered=True),)
+    ]
+
+
+def test_the_table_names_each_input_of_core() -> None:
+    assert sum(field.width for field in core_inputs(RAYS)) == WIDTH
+    assert sum(field.width for field in core_inputs(0)) == obs_dim(replace(BucketCaps(), rays=0))
+
+
+def test_each_weapon_has_the_row_of_core(spec: MapSpec) -> None:
+    table = spec.tables.weapon_tables
+    weapons = default_game_weapon_stats_doc()["weapons"]
+    assert len(weapon_ids()) == len(table.clip_size)
+    for name, row in weapon_ids().items():
+        rpm = weapons[name]["values"]["rounds_per_minute"]
+        assert float(table.fire_interval[row]) == pytest.approx(max(1 / 64, 60 / rpm)), name
+
+
+def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    ticks = spec.rules.round_time_ticks
+    inputs = jax.jit(lambda state: build_obs(state, spec.config, max_ticks=ticks, tables=spec.tables))
+    core = np.asarray(inputs(situation))[:, 0]
+    game = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, spec, model))
+    missing = missing_inputs(RAYS)
+    differs = {int(i) for i in np.flatnonzero((np.abs(core - game) > 1e-4).any(axis=0))}
+    assert differs == set(missing)
+    for place, field in missing.items():
+        # Without an enemy in sight, core gives no stance either.
+        assert set(game[:, place].tolist()) == {field.stand_in}, field.name
+    # An input that is 0 on both sides would prove nothing.
+    start = 0
+    for field in core_inputs(RAYS):
+        assert field.gap or core[:, start : start + field.width].any(), field.name
+        start += field.width
+
+
+def test_each_output_gives_the_orders_of_the_table(spec: MapSpec, situation: SimState) -> None:
+    assert len(CORE_OUTPUTS) == FLAT_ACTION_DIM
+    seen = reports(situation, spec)[:1]
+    for place, output in enumerate(CORE_OUTPUTS):
+        idle = np.zeros((1, FLAT_ACTION_DIM), np.float32)
+        if output.name == "sprint":
+            idle[0, 0] = 1.0
+        before = core_intents(jnp.asarray(idle), seen)[0]
+        changed = set()
+        for value in (-1.0, 1.0):
+            action = idle.copy()
+            action[0, place] = value
+            after = core_intents(jnp.asarray(action), seen)[0]
+            changed |= {name for name in vars(before) if getattr(before, name) != getattr(after, name)}
+        assert changed == set(output.orders), output.name
+        assert output.orders or output.gap, output.name
+
+
+def test_the_puppet_fires_only_at_an_enemy_in_its_view(spec: MapSpec, situation: SimState) -> None:
+    action = np.zeros((3, FLAT_ACTION_DIM), np.float32)
+    action[:, 9] = 1.0
+    ahead, right, away = core_intents(jnp.asarray(action), reports(situation, spec))
+    assert (ahead.fire, right.fire, away.fire) == (True, True, False)
+    assert ahead.aim_at in {2, 3}
+    assert away.aim_at is None
+
+
+@pytest.mark.parametrize("move", [(1.0, 0.0), (-1.0, 0.0), (0.0, 0.5), (0.6, -0.8)])
+def test_a_puppet_walks_as_fast_as_in_core(spec: MapSpec, situation: SimState, move: tuple[float, float]) -> None:
+    o = replace(reports(situation, spec)[0], view=(30.0, 0.0))
+    action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
+    action[0, :2] = move
+    intent = core_intents(jnp.asarray(action), [o])[0]
+    share = float(jnp.linalg.norm(_apply_view_fractions(jnp.asarray(move), jnp.float32(30.0))))
+    assert intent.speed == pytest.approx(share * RUN_SPEED, rel=1e-4)
+    assert intent.move_point is not None
+    way = np.subtract(intent.move_point, o.position)[:2]
+    assert way / np.hypot(*way) == pytest.approx(np.asarray(move) / np.hypot(*move), abs=1e-4)
+
+
+def test_a_model_plays_from_the_reports(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    seen = reports(situation, spec)
+    actions, hidden, _ = model.policy.act_fn(input_vectors(seen, TEAM_SECURITY, spec, model))
+    assert hidden.shape == (3, 8)
+    assert len(core_intents(actions, seen)) == 3
+
+
+def test_a_model_without_names_takes_the_values_of_today(model: CoreModel, spec: MapSpec) -> None:
+    assert (model.dt, model.stride, model.max_ticks) == (spec.config.dt, DEFAULT_STRIDES["level1"], None)
+
+
+def test_the_values_that_core_writes_are_read(tmp_path: Path, spec: MapSpec) -> None:
+    extra = _build_checkpoint_extra_meta([spec], stride=4, max_ticks=1200)
+    own = load_core_model(save_model(tmp_path / "own", {**extra, "dt": 0.05}))
+    assert (own.dt, own.stride, own.max_ticks, own.rays) == (0.05, 4, 1200, RAYS)
+
+
+def test_a_beta_model_loads_only_with_a_layout(tmp_path: Path, spec: MapSpec) -> None:
+    with pytest.raises(CoreModelError, match="beta"):
+        load_core_model(save_model(tmp_path / "old", dist="beta"))
+    extra = _build_checkpoint_extra_meta([spec], stride=4, max_ticks=1200)
+    model = load_core_model(save_model(tmp_path / "new", extra, "beta"))
+    # The trainer samples from -1..1 and the loaded model answers there too.
+    assert RecurrentActorCritic.from_spec(ENV, TrainerConfig(action_dist="beta")).beta_signed
+    actions, _, raw = model.policy.act_fn(jnp.linspace(-3.0, 3.0, 4 * WIDTH).reshape(4, WIDTH))
+    assert raw.shape == (4, 2 * FLAT_ACTION_DIM)
+    assert float(actions.min()) < 0.0 < float(actions.max())
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda m: m.update(schema_version=99), "schema_version"),
+        (lambda m: m.update(level="level7"), "level7"),
+        (lambda m: m.update(obs_dim=WIDTH + 7), "inputs"),
+        (lambda m: m.update(action_dim=FLAT_ACTION_DIM + 1), "outputs"),
+        (lambda m: m["config"].update(num_rays=32), "inputs"),
+        (lambda m: m.update(extra_meta={"obs_layout_version": 99}), "layout"),
+        (lambda m: m.update(extra_meta={"dt": 0}), "dt"),
+    ],
+)
+def test_a_model_that_does_not_fit_is_refused(
+    saved: Path, tmp_path: Path, change: Callable[[dict[str, Any]], None], message: str
+) -> None:
+    for file in saved.iterdir():
+        (tmp_path / file.name).write_bytes(file.read_bytes())
+    meta = json.loads((saved / META_NAME).read_text())
+    change(meta)
+    (tmp_path / META_NAME).write_text(json.dumps(meta))
+    with pytest.raises(CoreModelError, match=message):
+        load_core_model(tmp_path)

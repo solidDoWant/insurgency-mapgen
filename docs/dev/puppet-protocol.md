@@ -493,6 +493,32 @@ A puppet whose next step on the route crosses a closed door waits at it. Each do
 
 The recording holds `schema_version`, the brain's `seed` and a list of `rounds`. Each round has `steps`, and each step has the `request` (the text that the plugin sent) and the `response` (the answer of the brain). `replay_recording` feeds the requests to a new brain and must give the same answers, byte for byte.
 
+## A model of the simulator's core
+
+`mapgen.build.core_policy` turns a request into the inputs of a model that `mapgen.sim.core` trained. It turns the
+model's outputs into an intent. No build plays such a model yet.
+
+The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
+the plugin does not report is named in `BODY_INPUTS` and `TACTICAL_INPUTS`, with the value that the model reads
+instead. At the load of a model, the log lists them. A test compares both ways on the same situation. All
+other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
+
+Some differences lie in how the game reports a value that both sides have:
+
+- Smoke, fire and a flash hide no enemy from a puppet.
+- A spare magazine counts as full.
+- Core's weapon table leaves out the launchers and the guns without a rate of fire, for example the bolt-action rifles
+  and the pump shotguns. For these the model reads zeros. The training never shows it zeros.
+- A gun that loads single rounds gets a wrong number of spare rounds: a request does not say how a gun loads.
+
+The loader refuses a model with another schema, level, input layout or number of inputs or outputs. If a
+file names no input layout, the loader also refuses the action distribution `beta`. Such a file is from a trainer that
+kept the actions in 0..1, and core reads them as -1..1.
+
+The loader reads what the training run writes into `extra_meta`: `obs_layout_version`, `caps`, `dt`, `stride` and
+`max_ticks`. For a missing `stride` or `max_ticks` it reads the settings of the run, then it takes the value of today. The
+log names a missing layout, `dt` or `stride`.
+
 ## Measurement lines
 
 In a measurement run (the map `fixture_measure`, built by `tests/fixtures/src/build_fixtures.py`), the plugin writes one game-log line for each try. `mapgen.build.measure` reads them. These lines are the contract: the plugin must write them as shown. Every field is `key=value`, and a line has exactly these fields:
