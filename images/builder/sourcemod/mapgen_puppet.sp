@@ -1225,18 +1225,17 @@ void AddEvents(JSONObject observation, int client)
     delete events;
 }
 
-// The state of the firearm in the hands, which a reload order depends on: the rounds in the clip, whether one is in the
-// chamber, the spares that hold a round (loose rounds for a gun without magazines), the size of a magazine and whether
-// it reloads. Nothing without a firearm, and nothing when a value cannot be read.
-void AddGun(JSONObject observation, int client)
+// The state of the firearm `weapon`, which a reload order depends on: the rounds in the clip, whether one is in the
+// chamber, the spares of its ammunition that hold a round (loose rounds for a gun without magazines), the size of a magazine and whether
+// it reloads. Null for a weapon that is no firearm, and when a value cannot be read.
+JSONObject GunState(int client, int weapon)
 {
-    int clip;
-    int weapon = ActiveWeapon(client, clip);
-    int size = weapon == -1 ? -1 : MeasureMaxClip(weapon);
-    int spares = weapon == -1 ? -1 : SpareMagazines(client, weapon);
-    if (clip < 0 || size <= 0 || spares < 0)
+    int size = MeasureMaxClip(weapon);
+    int clip = size <= 0 ? -1 : MeasureClip(weapon);
+    int spares = size <= 0 ? -1 : SpareMagazines(client, weapon);
+    if (clip < 0 || spares < 0)
     {
-        return;
+        return null;
     }
     JSONObject gun = new JSONObject();
     gun.SetInt("rounds", clip);
@@ -1244,8 +1243,48 @@ void AddGun(JSONObject observation, int client)
     gun.SetInt("magazines", spares);
     gun.SetInt("magazine_size", size);
     gun.SetBool("reloading", InReload(weapon));
-    observation.Set("gun", gun);
-    delete gun;
+    return gun;
+}
+
+void AddGun(JSONObject observation, int client)
+{
+    int clip;
+    int held = ActiveWeapon(client, clip);
+    JSONObject gun = held == -1 ? null : GunState(client, held);
+    if (gun != null)
+    {
+        observation.Set("gun", gun);
+        delete gun;
+    }
+}
+
+// The firearms that `client` holds at this moment, from the game's own weapon list at every step. So a pickup, a dropped
+// gun and a refused pickup need no message of their own. No gun is known by its name: the server may have new ones.
+void AddGuns(JSONObject observation, int client)
+{
+    int clip;
+    int held = ActiveWeapon(client, clip);
+    JSONArray guns = new JSONArray();
+    char name[64];
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        JSONObject gun = weapon > 0 && IsValidEntity(weapon) ? GunState(client, weapon) : null;
+        if (gun == null)
+        {
+            continue;
+        }
+        GetEntityClassname(weapon, name, sizeof(name));
+        gun.SetString("weapon", name);
+        gun.SetInt("place", OrderPlaceOf(client, weapon));
+        gun.SetBool("under_barrel", OrderUnderBarrel(weapon));
+        gun.SetBool("held", weapon == held);
+        guns.Push(gun);
+        delete gun;
+    }
+    observation.Set("guns", guns);
+    delete guns;
 }
 
 JSONObject Observe(int client, float t)
@@ -1269,6 +1308,7 @@ JSONObject Observe(int client, float t)
     delete view;
     observation.SetInt("health", GetClientHealth(client));
     AddGun(observation, client);
+    AddGuns(observation, client);
     char throwing[16];
     if (ThrowStateName(client, throwing, sizeof(throwing)))
     {

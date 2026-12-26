@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -12,10 +15,18 @@ import pytest
 from srctools import Keyvalues
 
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
-from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request, write_response
+from mapgen.build.puppet_protocol import (
+    PuppetStep,
+    WireCommand,
+    read_request,
+    read_response,
+    write_request,
+    write_response,
+)
 from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders
+from mapgen.sim.jaxguns import best_gun
 from mapgen.sim.jaxmotor import (
     FIRE_AUTO,
     FIRE_BURST,
@@ -30,7 +41,17 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.launchers import TABLE_FILE, launcher_weapons
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import DECISION_STEP, Observation, PolicyFormatError, StageState
+from mapgen.sim.policy import (
+    DECISION_STEP,
+    CarriedGun,
+    GunCount,
+    Observation,
+    PolicyFormatError,
+    StageState,
+    gun_to_take,
+    team_observations,
+    team_step,
+)
 from tests.build.puppet_source import SOURCEMOD, puppet_source
 from tests.sim.test_scripted import ATTACK, two_route_map
 
@@ -424,3 +445,136 @@ def test_a_switch_that_stands_for_many_answers_is_one_change() -> None:
     # An order waits for busy hands, also when the next answers do not repeat it.
     assert "g_orderPlaceWaits[client] >= 0 && OrderSwap(client, g_orderPlaceWaits[client])" in source
     assert source.count("OrderSwap(client,") == 2
+
+
+SEEN = Observation(time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(0.0, 0.0), health=100)
+
+
+def _gun(place: int, rounds: int, spares: int, held: bool = False, chambered: bool = False) -> CarriedGun:
+    return CarriedGun(f"weapon_{place}", GunCount(rounds, spares, 30, False, chambered), place, held=held)
+
+
+LAUNCHER = CarriedGun("weapon_m203_he", GunCount(1, 2, 1, False), under_barrel=True)
+
+
+def test_the_guns_that_a_puppet_holds_reach_the_brain() -> None:
+    guns = (_gun(0, 5, 0, held=True, chambered=True), LAUNCHER, _gun(1, 15, 2))
+    body = write_request(PuppetStep(ATTACK, 0.1, (replace(SEEN, guns=guns), replace(SEEN, player=8, guns=()))))
+    wire = [o.get("guns") for o in json.loads(body)["observations"]]
+    assert wire[0][0] == {
+        "weapon": "weapon_0",
+        "place": 0,
+        "under_barrel": False,
+        "held": True,
+        "rounds": 5,
+        "chambered": True,
+        "magazines": 0,
+        "magazine_size": 30,
+        "reloading": False,
+    }
+    assert wire[1] == []
+    # A puppet that holds no gun is not one whose plugin lists none.
+    assert [o.guns for o in read_request(body, lambda position: 0).observations] == [guns, ()]
+    old = write_request(PuppetStep(ATTACK, 0.1, (SEEN,)))
+    assert "guns" not in json.loads(old)["observations"][0]
+    assert read_request(old, lambda position: 0).observations[0].guns is None
+
+
+@pytest.mark.parametrize(
+    "bad", [{"weapon": 3}, {"place": "0"}, {"place": None}, {"under_barrel": 1}, {"held": "yes"}, {"rounds": "5"}]
+)
+def test_a_gun_with_a_wrong_value_is_refused(bad: dict[str, object]) -> None:
+    document = json.loads(write_request(PuppetStep(ATTACK, 0.1, (replace(SEEN, guns=(_gun(0, 5, 0),)),))))
+    document["observations"][0]["guns"][0].update(bad)
+    with pytest.raises(PolicyFormatError, match=rf"guns\.{next(iter(bad))}"):
+        read_request(json.dumps(document).encode(), lambda position: 0)
+
+
+@pytest.mark.parametrize(
+    ("guns", "place"),
+    [
+        ((_gun(0, 0, 0, held=True), _gun(1, 15, 2)), 1),  # the first is dry
+        ((_gun(0, 0, 0, held=True, chambered=True), _gun(1, 15, 2)), -1),  # one round is left in the chamber
+        ((_gun(0, 0, 1, held=True), _gun(1, 15, 2)), -1),  # a spare is left: that is a reload
+        ((_gun(1, 15, 2, held=True), _gun(0, 5, 0)), 0),  # the order of the report does not matter
+        ((_gun(0, 0, 0), _gun(1, 15, 2, held=True)), -1),  # in the hands already
+        ((_gun(0, 0, 0, held=True), _gun(1, 0, 0)), -1),  # nothing has a round
+        ((replace(LAUNCHER, held=True), _gun(0, 0, 0), _gun(1, 15, 2)), -1),  # the launcher's order ends by itself
+        ((_gun(0, 0, 0), _gun(1, 15, 2)), -1),  # a grenade or nothing is in the hands
+        ((_gun(0, 0, 0, held=True), LAUNCHER), -1),  # no place takes the launcher out
+        ((_gun(0, 0, 0, held=True), _gun(-1, 30, 3), _gun(1, 15, 2)), 1),  # nor a second gun of one slot
+        ((), -1),
+    ],
+)
+def test_the_brain_takes_the_first_gun_with_a_round(guns: tuple[CarriedGun, ...], place: int) -> None:
+    assert gun_to_take(guns) == place
+
+
+@pytest.mark.parametrize("hand", [0, 1])
+@pytest.mark.parametrize("clips", [(0, 0), (0, 9), (9, 0), (9, 9)])
+@pytest.mark.parametrize("spares", [(0, 0), (2, 0), (0, 2)])
+def test_a_puppet_and_a_bot_of_the_simulator_take_the_same_gun(
+    hand: int, clips: tuple[int, int], spares: tuple[int, int]
+) -> None:
+    state = {
+        "hand": jnp.asarray([hand]),
+        "clip": jnp.asarray([clips[hand]]),
+        "mags": jnp.asarray([[spares[hand]]]),
+        "list_kit": jnp.asarray([[3, 5]]),
+        "list_clip": jnp.asarray([clips]),
+        "list_mags": jnp.asarray([[[n] for n in spares]]),
+    }
+    catalogue: Any = SimpleNamespace(melee=None)
+    simulated = int(best_gun(catalogue, state)[0])
+    guns = [_gun(p, clips[p], spares[p], held=p == hand) for p in (0, 1)]
+    # -1 is no order, so the gun in the hands stays there.
+    assert gun_to_take(guns) == (-1 if simulated == hand else simulated)
+
+
+def test_a_policy_knows_the_gun_to_take_of_each_puppet_only_where_guns_are_listed() -> None:
+    dry = replace(SEEN, player=0, guns=(_gun(0, 0, 0, held=True), _gun(1, 15, 2)))
+    other = replace(SEEN, player=1)
+    listed = team_step([[dry, other]], (0, 1), 4)
+    assert listed.best_gun is not None
+    assert listed.best_gun.tolist() == [[1, -1]]
+    arrays = team_observations(listed)
+    assert arrays.best_gun.tolist() == [[1, -1]]
+    # No knife is in the hands, so no puppet runs at an enemy with one.
+    assert arrays.swing_reach.tolist() == [[0.0, 0.0]]
+    assert arrays.agent_area.shape == (1, 4)
+    unlisted = team_step([[replace(SEEN, player=0), other]], (0, 1), 4)
+    assert unlisted.best_gun is None
+    assert team_observations(unlisted).best_gun is None
+
+
+def test_the_plugin_lists_every_gun_of_the_game_s_own_list_at_each_step() -> None:
+    source = puppet_source()
+    assert "AddGuns(observation, client);" in _body(source, "\nJSONObject Observe(")
+    guns = _body(source, "\nvoid AddGuns(")
+    assert '"m_hMyWeapons", i)' in guns
+    written = re.findall(r'gun\.Set\w+\("(\w+)"', _body(source, "\nJSONObject GunState(") + guns)
+    assert sorted(written) == sorted(LAUNCHER.to_dict())
+    # The same count for each gun, from the weapon itself and not from the one in the hands.
+    assert "GunState(client, weapon)" in guns
+    assert 'gun.SetInt("place", OrderPlaceOf(client, weapon));' in guns
+    assert 'gun.SetBool("under_barrel", OrderUnderBarrel(weapon));' in guns
+    assert 'gun.SetBool("held", weapon == held);' in guns
+    # No gun is known by its name.
+    assert "weapon_" not in guns
+    # An empty list is sent: the puppet holds no gun.
+    assert guns.rstrip().endswith('observation.Set("guns", guns);\n    delete guns;')
+
+
+def test_the_report_names_the_place_that_the_order_takes_out() -> None:
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert "OrderGunAt(client, place) == weapon" in _body(source, "\nint OrderPlaceOf(")
+    assert "int to = OrderGunAt(client, place);" in _body(source, "\nbool OrderSwap(")
+
+
+def test_a_launcher_under_the_barrel_never_stands_for_its_rifle() -> None:
+    # In the game the launcher can come before its rifle in the slot that both share.
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    slot = _body(source, "\nint OrderSlotGun(")
+    assert "int over = weapon > 0 ? OrderGunOver(weapon) : -1;" in slot
+    assert "return over > 0 ? over : weapon;" in slot
+    assert "int primary = OrderSlotGun(client, ORDER_SLOT_PRIMARY);" in _body(source, "\nint OrderGunAt(")

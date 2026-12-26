@@ -258,6 +258,51 @@ class GunCount:
 
 
 @dataclass(frozen=True)
+class CarriedGun:
+    """A firearm that a player holds, in its hands or not. The world tells it, so a gun picked up is there at once."""
+
+    weapon: str  # the class name in the game
+    count: GunCount
+    place: int = -1  # the place in the gun list that `Intent.weapon_place` names; -1: no such order takes it out
+    under_barrel: bool = False  # a launcher under the barrel of another gun, a weapon of its own
+    held: bool = False  # in the hands
+
+    @property
+    def loaded(self) -> bool:
+        """It has a round, in the gun or in a spare that loads into it."""
+        return self.count.rounds + self.count.chambered + self.count.magazines > 0
+
+    def to_dict(self) -> dict[str, object]:
+        own = {"weapon": self.weapon, "place": self.place, "under_barrel": self.under_barrel, "held": self.held}
+        return {**self.count.to_dict(), **own}
+
+    @classmethod
+    def from_dict(cls, data: object, where: str = "guns") -> "CarriedGun":
+        d = _mapping(data, where)
+        flags = {name: d.get(name, False) for name in ("under_barrel", "held")}
+        for name, value in flags.items():
+            if not isinstance(value, bool):
+                raise PolicyFormatError(f"{where}.{name}: expected a boolean")
+        return cls(
+            weapon=_str(d.get("weapon"), f"{where}.weapon"),
+            count=GunCount.from_dict(d, where),
+            place=_int(d.get("place"), f"{where}.place"),
+            under_barrel=bool(flags["under_barrel"]),
+            held=bool(flags["held"]),
+        )
+
+
+def gun_to_take(guns: Sequence[CarriedGun]) -> int:
+    """The place of the gun that a bot of the server takes in a fight (`mapgen.sim.jaxguns.best_gun`): the first of its
+    list with a round. -1 when it has that one in its hands, when no gun has a round, and while its hands hold a
+    launcher or no gun: the order that took a launcher or a grenade out ends by itself."""
+    if not any(g.held and g.place >= 0 for g in guns):
+        return -1
+    first = min((g for g in guns if g.place >= 0 and g.loaded), key=lambda g: g.place, default=None)
+    return -1 if first is None or first.held else first.place
+
+
+@dataclass(frozen=True)
 class Observation:
     """What one player knows at one decision step."""
 
@@ -276,11 +321,13 @@ class Observation:
     # end and density are not given.
     fog_present: bool = False
     gun: GunCount | None = None  # None where the world does not count the rounds, or with no gun in the hands
+    guns: tuple[CarriedGun, ...] | None = None  # None where the world does not list them
 
     def to_dict(self) -> dict[str, object]:
-        """The JSON form. `gun` appears only when it is known."""
+        """The JSON form. `gun` and `guns` appear only when they are known."""
         return {
             **({} if self.gun is None else {"gun": self.gun.to_dict()}),
+            **({} if self.guns is None else {"guns": [g.to_dict() for g in self.guns]}),
             "allies": [c.to_dict() for c in self.allies],
             "enemies": [c.to_dict() for c in self.enemies],
             "events": [e.to_dict() for e in self.events],
@@ -321,6 +368,9 @@ class Observation:
             loadout=None if loadout is None else LoadoutView.from_dict(loadout, f"{where}.loadout"),
             fog_present=bool(d.get("fog_present", False)),
             gun=None if d.get("gun") is None else GunCount.from_dict(d["gun"], f"{where}.gun"),
+            guns=None
+            if d.get("guns") is None
+            else tuple(CarriedGun.from_dict(g, f"{where}.guns") for g in _list(d["guns"], f"{where}.guns")),
         )
 
 
@@ -592,6 +642,7 @@ class TeamStep:
     health: Floats | None = None  # R x P: 0 to 100; None where the batch gives none
     loadout: LoadoutArrays | None = None  # R x P each; None when no player has a known kit
     gun: GunCounts | None = None  # R x P each; None when no player knows the count of its gun
+    best_gun: Ints | None = None  # R x P: `gun_to_take`; None when no player's guns are known
 
 
 @dataclass(frozen=True)
@@ -642,6 +693,8 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
     counter = np.zeros(rounds, dtype=np.bool_)
     views: list[list[LoadoutView | None]] = [[None] * count for _ in steps]
     guns: list[list[GunCount | None]] = [[None] * count for _ in steps]
+    takes = np.full((rounds, count), -1, dtype=np.int64)
+    listed = any(o.guns is not None for step in steps for o in step)
     times = {o.time for step in steps for o in step}
     if len(times) > 1:
         raise PolicyFormatError("the observations of one step have different times")
@@ -663,6 +716,7 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
             counter[r] |= any(e.kind == "counterattack" for e in o.events)
             views[r][p] = o.loadout
             guns[r][p] = o.gun
+            takes[r, p] = gun_to_take(o.guns or ())
     known = any(v is not None for row in views for v in row)
     rows = [loadout_arrays(row) for row in views]
     return TeamStep(
@@ -682,6 +736,7 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
         if known
         else None,
         gun=gun_counts(guns) if any(g is not None for row in guns for g in row) else None,
+        best_gun=takes if listed else None,
     )
 
 
@@ -940,7 +995,18 @@ def team_observations(step: TeamStep) -> TeamObservations:
         health=None if step.health is None else np.asarray(step.health, dtype=np.float32),
         loadout=None if step.loadout is None else device_loadout(step.loadout),
         **({} if step.gun is None else step.gun._asdict()),
+        **({} if step.best_gun is None else _arms(step.best_gun, step.positions.shape[1])),
     )
+
+
+def _arms(best_gun: Ints, agents: int) -> dict[str, Any]:
+    """What a scripted bot reads of its weapons (`mapgen.sim.jaxmotor.armed_orders`). No knife is listed among the guns,
+    so none is in the hands, and nobody reads the areas of a run at an enemy with one."""
+    return {
+        "best_gun": np.asarray(best_gun, dtype=np.int32),
+        "swing_reach": np.zeros(best_gun.shape, dtype=np.float32),
+        "agent_area": np.zeros((len(best_gun), agents), dtype=np.int32),
+    }
 
 
 def device_loadout(arrays: LoadoutArrays) -> LoadoutArrays:
