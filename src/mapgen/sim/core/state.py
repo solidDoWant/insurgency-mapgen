@@ -434,6 +434,7 @@ class SimState(NamedTuple):
     controlled_mask: jax.Array | None = None  # optional bool[B, A] per-episode control mask
     pickups: PickupState | None = None  # optional ground pickup items and orders
     gear: GearToggleState | None = None  # optional per-agent light, laser, and NVG toggles
+    ext_state: Any = None  # optional ExtensionState PyTree when server-plugin extensions are enabled
 
 
 class SimStaticTables(NamedTuple):

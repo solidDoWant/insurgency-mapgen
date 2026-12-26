@@ -20,11 +20,30 @@ from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import (
     BallisticsTables,
     CombatAction,
+    CombatStepOut,
     default_ballistics_tables,
     step_ballistics,
 )
 from mapgen.sim.core.doors import initial_breakable_hp, step_doors_and_breakables
-from mapgen.sim.core.explosives import OrdnanceAction, step_explosives
+from mapgen.sim.core.explosives import ExplosivesStepOut, OrdnanceAction, step_explosives
+from mapgen.sim.core.extensions import (
+    ComposedExtensions,
+    DamageEvent,
+    DeathEvent,
+    ExtensionState,
+    PluginExtensionSpec,
+    SpawnEvent,
+    TickEvent,
+    apply_damage_event,
+    compose_extensions,
+    ensure_extension_state,
+    init_extension_state,
+    run_on_damage,
+    run_on_death,
+    run_on_round_start,
+    run_on_spawn,
+    run_on_tick,
+)
 from mapgen.sim.core.movement import (
     DEFAULT_LOADOUT_WEIGHT,
     STAND_EYE_HEIGHT,
@@ -49,10 +68,13 @@ from mapgen.sim.core.state import (
     AgentState,
     BucketCaps,
     GearToggleState,
+    ObjectiveState,
+    PerceptionState,
     PickupState,
     SimConfig,
     SimState,
     SimStaticTables,
+    WorldDynamicState,
     init_empty_state,
     init_gear_state,
     valid_mask,
@@ -730,11 +752,14 @@ def sim_reset(
     *,
     batch_size: int | None = None,
     rules: ObjectiveRules | None = None,
+    extensions: tuple[PluginExtensionSpec, ...] = (),
 ) -> tuple[SimState, jax.Array]:
     """Allocate and populate a fresh batched ``SimState`` and initial observation.
 
     Every leaf array in the returned ``SimState`` is a distinct allocated buffer so
     subsequent calls to ``jax.jit(sim_step, donate_argnums=(1,))`` never alias donations.
+    When ``extensions`` is empty, ``SimState.ext_state`` remains ``None`` with zero
+    extra arrays, RNG splits, or operations.
     """
     b = _resolve_batch_size(tables, batch_size)
     active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, None)
@@ -808,6 +833,25 @@ def sim_reset(
         else empty.world._replace(breakable_hp=initial_breakable_hp(tables, b, caps.breakables))
     )
     state = empty._replace(agents=agents, world=world, objectives=objectives)
+    if extensions:
+        composed_ext = compose_extensions(extensions)
+        k_ext_init, k_ext_round, k_ext_spawn = jax.random.split(jax.random.split(k_state, 2)[1], 3)
+        ext_state = init_extension_state(composed_ext, k_ext_init, b, config=config, tables=tables)
+        if composed_ext.has_on_round_start:
+            state, ext_state = run_on_round_start(
+                composed_ext, k_ext_round, state, ext_state, tables=tables, config=config
+            )
+        if composed_ext.has_on_spawn:
+            spawn_ev = SpawnEvent(
+                spawned=state.agents.active_mask & state.agents.alive,
+                is_round_start=jnp.ones((b,), dtype=jnp.bool_),
+                stage=state.objectives.stage,
+                counterattack=state.objectives.counterattack,
+            )
+            state, ext_state = run_on_spawn(
+                composed_ext, k_ext_spawn, state, spawn_ev, ext_state, tables=tables, config=config
+            )
+        state = state._replace(ext_state=ext_state)
     obs = _build_obs(state, config, max_ticks=resolved_max, tables=tables)
     return state, obs
 
@@ -845,6 +889,156 @@ def _outcome_reward(
     ).astype(jnp.float32)
 
 
+def _freeze_base_state(
+    state: SimState,
+    *,
+    gear_before: GearToggleState | None,
+    ext_before: ExtensionState | None,
+) -> SimState:
+    """Ensure ``state`` shares PyTree structure with ``stepped_state`` before freezing terminal lanes."""
+    base = state if (state.gear is not None or gear_before is None) else state._replace(gear=gear_before)
+    if base.ext_state is None and ext_before is not None:
+        base = base._replace(ext_state=ext_before)
+    return base
+
+
+def _prepare_step_extensions(
+    extensions: tuple[PluginExtensionSpec, ...],
+    state_ext: ExtensionState | None,
+    k_next: jax.Array,
+    batch_size: int,
+    *,
+    config: SimConfig,
+    tables: SimStaticTables,
+) -> tuple[ComposedExtensions | None, ExtensionState | None, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]:
+    """Compose optional extensions and prepare initial state and phase PRNG subkeys."""
+    if not extensions:
+        return None, state_ext, (k_next, k_next, k_next, k_next)
+    composed = compose_extensions(extensions)
+    k_init, k_dmg, k_death, k_spawn, k_tick = jax.random.split(jax.random.split(k_next, 2)[1], 5)
+    ext_before = ensure_extension_state(state_ext, composed, k_init, batch_size, config=config, tables=tables)
+    return composed, ext_before, (k_dmg, k_death, k_spawn, k_tick)
+
+
+def _run_post_combat_ext_hooks(
+    composed_ext: ComposedExtensions | None,
+    *,
+    k_dmg: jax.Array,
+    k_death: jax.Array,
+    state: SimState,
+    agents_moved: AgentState,
+    combat_out: CombatStepOut,
+    expl_out: ExplosivesStepOut,
+    gear_before: GearToggleState | None,
+    cur_ext: ExtensionState | None,
+    next_rng_keys: jax.Array,
+    was_terminal: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+) -> tuple[AgentState, PerceptionState, WorldDynamicState, ObjectiveState, jax.Array, ExtensionState | None]:
+    """Run ``on_damage`` and ``on_death`` hooks and return reconciled post-combat state."""
+    if composed_ext is None or not (composed_ext.has_on_damage or composed_ext.has_on_death):
+        return expl_out.agents, expl_out.perception, expl_out.world, state.objectives, expl_out.cache_damage, cur_ext
+    work_state = SimState(
+        tick=state.tick,
+        episode_return=state.episode_return,
+        rng_key=next_rng_keys,
+        agents=expl_out.agents,
+        perception=expl_out.perception,
+        world=expl_out.world,
+        objectives=state.objectives,
+        controlled_mask=state.controlled_mask,
+        pickups=state.pickups,
+        gear=gear_before,
+        ext_state=cur_ext,
+    )
+    eff_cache_damage = expl_out.cache_damage
+    if composed_ext.has_on_damage:
+        orig_total_damage = combat_out.damage_taken + expl_out.blast_damage
+        dmg_ev = DamageEvent(
+            damage=orig_total_damage,
+            bullet_damage=combat_out.damage_taken,
+            blast_damage=expl_out.blast_damage,
+            cache_damage=eff_cache_damage,
+            pre_health=agents_moved.health,
+            team_damage=combat_out.team_damage,
+            damage_dealt=combat_out.damage_dealt,
+        )
+        dmg_ev, cur_ext = run_on_damage(composed_ext, k_dmg, work_state, dmg_ev, cur_ext, tables=tables, config=config)
+        agents_reconciled = apply_damage_event(
+            work_state.agents,
+            dmg_ev,
+            orig_total_damage=orig_total_damage,
+            pre_alive=agents_moved.alive,
+        )
+        work_state = work_state._replace(agents=agents_reconciled, ext_state=cur_ext)
+        eff_cache_damage = jnp.maximum(dmg_ev.cache_damage.astype(jnp.float32), jnp.float32(0.0))
+    if composed_ext.has_on_death:
+        died_mask = (
+            (~was_terminal)[:, None] & state.agents.alive & work_state.agents.active_mask & (~work_state.agents.alive)
+        )
+        death_ev = DeathEvent(
+            died=died_mask,
+            bullet_kills=combat_out.kills,
+            bullet_damage=combat_out.damage_taken,
+            blast_damage=expl_out.blast_damage,
+        )
+        work_state, cur_ext = run_on_death(
+            composed_ext, k_death, work_state, death_ev, cur_ext, tables=tables, config=config
+        )
+    return (
+        work_state.agents,
+        work_state.perception,
+        work_state.world,
+        work_state.objectives,
+        eff_cache_damage,
+        cur_ext,
+    )
+
+
+def _run_post_step_ext_hooks(
+    composed_ext: ComposedExtensions,
+    *,
+    k_spawn: jax.Array,
+    k_tick: jax.Array,
+    work_state: SimState,
+    pre_obj_alive: jax.Array,
+    active_lane: jax.Array,
+    stage_captured: jax.Array,
+    eff_cache_damage: jax.Array,
+    active_fired: jax.Array,
+    cur_ext: ExtensionState | None,
+    tables: SimStaticTables,
+    config: SimConfig,
+) -> tuple[SimState, ExtensionState | None]:
+    """Run ``on_spawn`` and ``on_tick`` hooks after objective, door, pickup, and gear updates."""
+    batch_size = int(work_state.tick.shape[0])
+    if composed_ext.has_on_spawn:
+        spawned_mask = active_lane[:, None] & (~pre_obj_alive) & work_state.agents.active_mask & work_state.agents.alive
+        spawn_ev = SpawnEvent(
+            spawned=spawned_mask,
+            is_round_start=jnp.zeros((batch_size,), dtype=jnp.bool_),
+            stage=work_state.objectives.stage,
+            counterattack=work_state.objectives.counterattack,
+        )
+        work_state, cur_ext = run_on_spawn(
+            composed_ext, k_spawn, work_state, spawn_ev, cur_ext, tables=tables, config=config
+        )
+    if composed_ext.has_on_tick:
+        tick_ev = TickEvent(
+            tick=work_state.tick,
+            dt=config.dt,
+            active_lane=active_lane,
+            stage_captured=active_lane & stage_captured,
+            cache_damage=jnp.where(active_lane, eff_cache_damage, jnp.float32(0.0)),
+            fired=active_fired,
+        )
+        work_state, cur_ext = run_on_tick(
+            composed_ext, k_tick, work_state, tick_ev, cur_ext, tables=tables, config=config
+        )
+    return work_state, cur_ext
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -854,12 +1048,15 @@ def sim_step(
     *,
     rules: ObjectiveRules | None = None,
     max_ticks: int | None = None,
+    extensions: tuple[PluginExtensionSpec, ...] = (),
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
 
     Executes movement, perception, ballistics, explosives, and objectives in sequence
     without ``while_loop``, ``lax.cond``, 64-bit arithmetic, or host callbacks. Lanes
     whose ``objectives.outcome`` was already non-zero before the step remain frozen.
+    When ``extensions`` is empty, an exact zero-overhead fast path runs with no extra
+    extension buffers, RNG splits, or operations.
     """
     active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
     batch_size = int(state.tick.shape[0])
@@ -873,6 +1070,11 @@ def sim_step(
         gear_before = init_gear_state(batch_size, config.caps)
     else:
         gear_before = None
+
+    composed_ext, ext_before, (k_ext_dmg, k_ext_death, k_ext_spawn, k_ext_tick) = _prepare_step_extensions(
+        extensions, state.ext_state, k_next, batch_size, config=config, tables=tables
+    )
+    cur_ext: ExtensionState | None = ext_before
 
     # 1. Kinematic movement and wall-slide collision (including closed doors and intact breakables).
     agents_moved = step_movement(state.agents, action.move, tables, config, world=state.world)
@@ -919,11 +1121,30 @@ def sim_step(
         attacking_team=active_rules.attacking_team,
     )
 
+    # 4a. Optional plugin damage and death hooks (zero overhead when extensions is empty).
+    agents_post_combat, perc_post_combat, world_post_combat, obj_post_combat, eff_cache_damage, cur_ext = (
+        _run_post_combat_ext_hooks(
+            composed_ext,
+            k_dmg=k_ext_dmg,
+            k_death=k_ext_death,
+            state=state,
+            agents_moved=agents_moved,
+            combat_out=combat_out,
+            expl_out=expl_out,
+            gear_before=gear_before,
+            cur_ext=cur_ext,
+            next_rng_keys=next_rng_keys,
+            was_terminal=was_terminal,
+            tables=tables,
+            config=config,
+        )
+    )
+
     # 5. Checkpoint objectives, respawns, counterattack clock, and round outcome.
     obj_out = step_objectives(
-        expl_out.agents,
-        state.objectives,
-        expl_out.cache_damage,
+        agents_post_combat,
+        obj_post_combat,
+        eff_cache_damage,
         tables,
         config,
         active_rules,
@@ -932,7 +1153,7 @@ def sim_step(
     # 5a. Dynamic door opening (proximity / stage advance) and breakable HP updates.
     next_world = step_doors_and_breakables(
         obj_out.agents,
-        expl_out.world,
+        world_post_combat,
         tables,
         stage_advanced=obj_out.stage_captured,
         bullet_breakable_damage=combat_out.breakable_damage,
@@ -951,36 +1172,57 @@ def sim_step(
         step_gear_toggles(obj_out.agents, gear_before, action.gear_toggles) if gear_before is not None else None
     )
 
-    # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
-    stepped_tick = state.tick + jnp.int32(1)
-    reward = _outcome_reward(
-        was_terminal=was_terminal,
-        next_outcome=obj_out.objectives.outcome,
-        active_mask=obj_out.agents.active_mask,
-        team=obj_out.agents.team,
-        attacking_team=active_rules.attacking_team,
-    )
-    stepped_return = state.episode_return + reward
-
-    stepped_state = SimState(
-        tick=stepped_tick,
-        episode_return=stepped_return,
+    # 5d. Optional plugin spawn and tick hooks (zero overhead when extensions is empty).
+    active_lane = ~was_terminal
+    active_fired = jnp.where(active_lane[:, None], combat_out.fired, jnp.bool_(False))
+    work_state = SimState(
+        tick=state.tick,
+        episode_return=state.episode_return,
         rng_key=next_rng_keys,
         agents=obj_out.agents,
-        perception=expl_out.perception,
+        perception=perc_post_combat,
         world=next_world,
         objectives=obj_out.objectives,
         controlled_mask=state.controlled_mask,
         pickups=next_pickups,
         gear=next_gear,
+        ext_state=cur_ext,
     )
-    prev_for_freeze = state if (state.gear is not None or gear_before is None) else state._replace(gear=gear_before)
+    if composed_ext is not None and (composed_ext.has_on_spawn or composed_ext.has_on_tick):
+        work_state, cur_ext = _run_post_step_ext_hooks(
+            composed_ext,
+            k_spawn=k_ext_spawn,
+            k_tick=k_ext_tick,
+            work_state=work_state,
+            pre_obj_alive=agents_post_combat.alive,
+            active_lane=active_lane,
+            stage_captured=obj_out.stage_captured,
+            eff_cache_damage=eff_cache_damage,
+            active_fired=active_fired,
+            cur_ext=cur_ext,
+            tables=tables,
+            config=config,
+        )
+
+    # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
+    reward = _outcome_reward(
+        was_terminal=was_terminal,
+        next_outcome=work_state.objectives.outcome,
+        active_mask=work_state.agents.active_mask,
+        team=work_state.agents.team,
+        attacking_team=active_rules.attacking_team,
+    )
+    stepped_state = work_state._replace(
+        tick=state.tick + jnp.int32(1),
+        episode_return=state.episode_return + reward,
+        rng_key=next_rng_keys,
+        ext_state=cur_ext,
+    )
+    prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
     next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
-    active_lane = ~was_terminal
-    active_fired = jnp.where(active_lane[:, None], combat_out.fired, jnp.bool_(False))
     obs = _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
     info = {
         "outcome": next_state.objectives.outcome,
@@ -990,7 +1232,7 @@ def sim_step(
         "deaths": jnp.where(active_lane[:, None], combat_out.deaths, jnp.int32(0)),
         "damage_dealt": jnp.where(active_lane[:, None], combat_out.damage_dealt, jnp.float32(0.0)),
         "blast_damage": jnp.where(active_lane[:, None], expl_out.blast_damage, jnp.float32(0.0)),
-        "cache_damage": jnp.where(active_lane, expl_out.cache_damage, jnp.float32(0.0)),
+        "cache_damage": jnp.where(active_lane, eff_cache_damage, jnp.float32(0.0)),
         "episode_return": next_state.episode_return,
     }
     if pickup_out is not None:
