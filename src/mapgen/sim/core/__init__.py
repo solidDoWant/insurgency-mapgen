@@ -47,6 +47,7 @@ from mapgen.sim.core.checkpoint import (
     WEIGHTS_NAME,
     LoadedCoreCheckpoint,
     LoadedCorePolicy,
+    compute_checkpoint_digest,
     load_core_checkpoint,
     load_core_policy,
     save_core_checkpoint,
@@ -102,6 +103,7 @@ from mapgen.sim.core.hierarchy import (
     make_partial_control_mask_fn,
     modulate_l0_action_with_l1,
     order_following_sim_action,
+    validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.map_bridge import (
     DEFAULT_WEAPON_STATS_PATH,
@@ -287,6 +289,7 @@ __all__ = [
     "calibrate_maps_gpu",
     "commander_obs_dim",
     "compose_extensions",
+    "compute_checkpoint_digest",
     "compute_kendall_tau",
     "core_config_from_train_config",
     "decode_commander_action",
@@ -353,4 +356,5 @@ __all__ = [
     "train_level1_core",
     "train_level2_core",
     "valid_mask",
+    "validate_lower_policy_obs_dim",
 ]

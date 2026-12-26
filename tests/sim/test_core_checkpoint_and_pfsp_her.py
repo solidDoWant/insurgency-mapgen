@@ -22,6 +22,7 @@ from mapgen.sim.core import (
     CoreTrainConfig,
     CoreTrainResult,
     build_obs,
+    compute_checkpoint_digest,
     decode_flat_action,
     default_training_map_spec,
     extract_commander_obs,
@@ -37,8 +38,11 @@ from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import TEAM_SECURITY
 from mapgen.sim.core.step import _build_obs
 from mapgen.sim.core.train_runner import (
+    STAGES_NAME,
+    STAGES_SCHEMA_VERSION,
     _build_pfsp_env,
     _clone_tree,
+    _compute_single_map_digest,
     update_pfsp_win_rate,
 )
 from mapgen.sim.env_contract import (
@@ -48,6 +52,8 @@ from mapgen.sim.env_contract import (
     StepOut,
     make_step_out,
 )
+from mapgen.sim.heartbeat import HEARTBEAT_NAME
+from mapgen.sim.heartbeat import SCHEMA as HEARTBEAT_SCHEMA
 from mapgen.sim.rl_norm import init_running_stats
 from mapgen.sim.rl_trainer_core import (
     RecurrentActorCritic,
@@ -720,6 +726,11 @@ def test_train_core_populates_checkpoint_extra_meta(tmp_path: Path) -> None:
     assert isinstance(extra["map_digest"], str)
     assert len(extra["map_digest"]) == 64
     assert extra["map_digest"] == meta_repeat["extra_meta"]["map_digest"]
+    expected_single_digest = _compute_single_map_digest(map_spec)
+    assert extra["map_digests"] == {map_spec.map_name: expected_single_digest}
+    assert extra["map_digest"] == expected_single_digest
+    assert extra["lower_checkpoint_digest"] is None
+    assert extra["l0_checkpoint_digest"] is None
     assert extra["origin"] == [128.0, -64.0]
     assert extra["stride"] == 1
     assert extra["max_ticks"] == 50
@@ -731,3 +742,73 @@ def test_train_core_populates_checkpoint_extra_meta(tmp_path: Path) -> None:
         "rays": int(map_spec.config.caps.rays),
     }
     assert extra["team"] == int(map_spec.rules.attacking_team)
+
+    run_info = json.loads(res1.run_info_path.read_text(encoding="utf-8"))
+    assert run_info["map_digests"] == {map_spec.map_name: expected_single_digest}
+    assert run_info["lower_checkpoint_digest"] is None
+    assert run_info["l0_checkpoint_digest"] is None
+
+
+def test_compute_checkpoint_digest_and_multi_map_digests_and_live_status(tmp_path: Path) -> None:
+    """Checkpoint digest changes on metadata/weight edits; multi-map runs emit per-map digests, stages, heartbeat."""
+    map_a = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)._replace(map_name="arena_a")
+    map_b = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)._replace(
+        map_name="arena_b",
+        origin_xy=jnp.asarray([64.0, 32.0], dtype=jnp.float32),
+    )
+    run_dir = tmp_path / "multimap_run"
+    cfg = CoreTrainConfig(
+        iterations=2,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        seed=23,
+    )
+    res = train_level0_core([map_a, map_b], run_dir, cfg)
+    assert res.checkpoint_path is not None
+
+    digest_a = _compute_single_map_digest(map_a)
+    digest_b = _compute_single_map_digest(map_b)
+    assert digest_a != digest_b
+
+    meta = load_core_policy(res.checkpoint_path).meta
+    extra = meta["extra_meta"]
+    assert extra["maps"] == ["arena_a", "arena_b"]
+    assert extra["map_digests"] == {"arena_a": digest_a, "arena_b": digest_b}
+    assert len(extra["map_digest"]) == 64
+
+    # Live dashboard status files emitted atomically in run_dir.
+    stages_doc = json.loads((run_dir / STAGES_NAME).read_text(encoding="utf-8"))
+    assert stages_doc["schema"] == STAGES_SCHEMA_VERSION
+    assert stages_doc["current"] == "level0"
+    assert stages_doc["step"] == 2
+    assert stages_doc["stages"]["level0"]["state"] == "passed"
+
+    beat_doc = json.loads((run_dir / HEARTBEAT_NAME).read_text(encoding="utf-8"))
+    assert beat_doc["schema"] == HEARTBEAT_SCHEMA
+    assert beat_doc["state"] == "stopped"
+    assert beat_doc["reason"] == "finished"
+    assert beat_doc["step"] == 2
+
+    # compute_checkpoint_digest is deterministic and sensitive to meta.json and weights.npz edits.
+    d1 = compute_checkpoint_digest(res.checkpoint_path)
+    d2 = compute_checkpoint_digest(res.checkpoint_path)
+    assert len(d1) == 64
+    assert d1 == d2
+
+    meta_path = res.checkpoint_path / META_NAME
+    original_meta_text = meta_path.read_text(encoding="utf-8")
+    edited_meta = json.loads(original_meta_text)
+    edited_meta["step"] = 999
+    meta_path.write_text(json.dumps(edited_meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    assert compute_checkpoint_digest(res.checkpoint_path) != d1
+    meta_path.write_text(original_meta_text, encoding="utf-8")
+    assert compute_checkpoint_digest(res.checkpoint_path) == d1
+
+    weights_path = res.checkpoint_path / WEIGHTS_NAME
+    weights_path.write_bytes(weights_path.read_bytes() + b"\x00")
+    assert compute_checkpoint_digest(res.checkpoint_path) != d1

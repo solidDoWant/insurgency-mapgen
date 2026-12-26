@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
@@ -45,13 +46,20 @@ from mapgen.sim.core.adapters import (
     make_level1_env_from_map_spec,
     pickup_order_obs_dim,
 )
-from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_checkpoint, load_core_policy, save_core_checkpoint
+from mapgen.sim.core.checkpoint import (
+    LoadedCorePolicy,
+    compute_checkpoint_digest,
+    load_core_checkpoint,
+    load_core_policy,
+    save_core_checkpoint,
+)
 from mapgen.sim.core.hierarchy import (
     eval_frozen_policy_single,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
     modulate_l0_action_with_l1,
     policy_hidden_dim,
+    validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
@@ -97,6 +105,7 @@ from mapgen.sim.env_contract import (
     StepOut,
     make_step_out,
 )
+from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
@@ -119,6 +128,8 @@ type MapSource = SimMap | MapSpec | Path | Sequence[SimMap | MapSpec | Path]
 
 RUN_INFO_NAME: Final = "run.json"
 METRICS_NAME: Final = "metrics.jsonl"
+STAGES_NAME: Final = "stages.json"
+STAGES_SCHEMA_VERSION: Final = 1
 CHECKPOINTS_DIR_NAME: Final = "checkpoints"
 LATEST_CHECKPOINT_NAME: Final = "latest"
 RUN_SCHEMA: Final = "core_train_run"
@@ -909,6 +920,8 @@ def _build_pfsp_env(
 ) -> tuple[EnvSpec, ResetFn[_PfspCarry, jax.Array, SimStaticTables], StepFn[_PfspCarry, jax.Array, SimStaticTables]]:
     """Build a PFSP-capable flat core env whose opponent policy switches without recompilation."""
     caps = map_spec.config.caps
+    if lower_policy is not None:
+        validate_lower_policy_obs_dim(lower_policy, caps, role="lower policy")
     num_agents = int(caps.agents)
     active_rules, resolved_max = _resolve_rules_and_max_ticks(map_spec.rules, cfg.max_ticks)
     enable_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
@@ -1245,7 +1258,18 @@ def _prepare_core_env(
     )
 
 
-def _compute_map_digest(map_spec: MapSpec) -> str:
+def _write_stages_status(run_dir: Path, stage: str, state: str, step: int) -> None:
+    """Atomically write ``stages.json`` so the live dashboard tracks run progress."""
+    doc: dict[str, Any] = {
+        "schema": STAGES_SCHEMA_VERSION,
+        "current": stage,
+        "step": int(step),
+        "stages": {stage: {"state": state}},
+    }
+    write_text_atomic(run_dir / STAGES_NAME, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+
+
+def _compute_single_map_digest(map_spec: MapSpec) -> str:
     """Compute a deterministic SHA-256 hex digest covering ``map_spec`` metadata and static tables."""
     hasher = hashlib.sha256()
     header = {
@@ -1269,15 +1293,20 @@ def _compute_map_digest(map_spec: MapSpec) -> str:
     return hasher.hexdigest()
 
 
-def _compute_maps_digest(map_specs: Sequence[MapSpec]) -> str:
-    """Compute a deterministic SHA-256 hex digest covering one or more ``MapSpec`` entries in order."""
-    if len(map_specs) == 1:
-        return _compute_map_digest(map_specs[0])
+def _combine_map_digests(digests: Sequence[str]) -> str:
+    """Combine ordered per-map SHA-256 hex digests into one deterministic digest."""
+    if len(digests) == 1:
+        return digests[0]
     hasher = hashlib.sha256()
-    for spec in map_specs:
-        hasher.update(_compute_map_digest(spec).encode("utf-8"))
+    for digest in digests:
+        hasher.update(digest.encode("utf-8"))
         hasher.update(b"\n")
     return hasher.hexdigest()
+
+
+def _compute_maps_digest(map_specs: Sequence[MapSpec]) -> str:
+    """Compute a deterministic SHA-256 hex digest covering one or more ``MapSpec`` entries in order."""
+    return _combine_map_digests([_compute_single_map_digest(spec) for spec in map_specs])
 
 
 def _build_checkpoint_extra_meta(
@@ -1287,6 +1316,8 @@ def _build_checkpoint_extra_meta(
     max_ticks: int,
     level: CoreLevel = "level0",
     cfg: CoreTrainConfig | None = None,
+    lower_checkpoint_digest: str | None = None,
+    l0_checkpoint_digest: str | None = None,
 ) -> dict[str, Any]:
     """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
     primary = map_specs[0]
@@ -1295,11 +1326,20 @@ def _build_checkpoint_extra_meta(
     is_commander = level == "level2"
     lower_checkpoint = None if cfg is None or cfg.lower_checkpoint is None else str(cfg.lower_checkpoint)
     l0_checkpoint = None if cfg is None or cfg.l0_checkpoint is None else str(cfg.l0_checkpoint)
+    resolved_lower_digest = lower_checkpoint_digest
+    if resolved_lower_digest is None and cfg is not None and cfg.lower_checkpoint is not None:
+        resolved_lower_digest = compute_checkpoint_digest(cfg.lower_checkpoint)
+    resolved_l0_digest = l0_checkpoint_digest
+    if resolved_l0_digest is None and cfg is not None and cfg.l0_checkpoint is not None:
+        resolved_l0_digest = compute_checkpoint_digest(cfg.l0_checkpoint)
+    per_map_digests = [_compute_single_map_digest(spec) for spec in map_specs]
+    map_digests = {spec.map_name: digest for spec, digest in zip(map_specs, per_map_digests, strict=True)}
     partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     return {
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "maps": [spec.map_name for spec in map_specs],
-        "map_digest": _compute_maps_digest(map_specs),
+        "map_digest": _combine_map_digests(per_map_digests),
+        "map_digests": map_digests,
         "origin": [float(origin_xy[0]), float(origin_xy[1])],
         "stride": int(stride),
         "max_ticks": int(max_ticks),
@@ -1313,7 +1353,9 @@ def _build_checkpoint_extra_meta(
         "team": int(primary.rules.attacking_team),
         "commander_mode": is_commander,
         "lower_checkpoint": lower_checkpoint,
+        "lower_checkpoint_digest": resolved_lower_digest,
         "l0_checkpoint": l0_checkpoint,
+        "l0_checkpoint_digest": resolved_l0_digest,
         "partial_control_prob": partial_control_prob,
         "action_space": "commander_orders" if is_commander else "flat_bot",
     }
@@ -1326,6 +1368,9 @@ def _build_run_info(
     *,
     stride: int,
     map_digest: str,
+    map_digests: Mapping[str, str],
+    lower_checkpoint_digest: str | None = None,
+    l0_checkpoint_digest: str | None = None,
     resolved_npc: NpcPolicyFn | None,
     opponent_mix_count: int = 0,
 ) -> dict[str, Any]:
@@ -1339,6 +1384,7 @@ def _build_run_info(
         "map_name": primary.map_name,
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": map_digest,
+        "map_digests": dict(map_digests),
         "seed": cfg.seed,
         "iterations": cfg.iterations,
         "batch_size": cfg.batch_size,
@@ -1361,7 +1407,9 @@ def _build_run_info(
         "commander_mode": level == "level2",
         "action_space": "commander_orders" if level == "level2" else "flat_bot",
         "lower_checkpoint": None if cfg.lower_checkpoint is None else str(cfg.lower_checkpoint),
+        "lower_checkpoint_digest": lower_checkpoint_digest,
         "l0_checkpoint": None if cfg.l0_checkpoint is None else str(cfg.l0_checkpoint),
+        "l0_checkpoint_digest": l0_checkpoint_digest,
         "partial_control_prob": float(cfg.partial_control_prob),
         "min_controlled_bots": int(cfg.min_controlled_bots),
         "npc_policy": (
@@ -1470,8 +1518,10 @@ def _run_training_loop(
     act_width: int,
     ckpt_extra_meta: dict[str, Any],
     track_pickups: bool,
+    heartbeat: Heartbeat | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
     """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints."""
+    run_dir = metrics_path.parent
     num_maps = len(train_steps)
     league = _PfspLeagueState.create(cfg, num_maps=num_maps) if cfg.use_pfsp else None
     final_metrics: dict[str, float] = {}
@@ -1516,9 +1566,38 @@ def _run_training_loop(
                     prng_key=loop_key,
                     extra_meta=ckpt_extra_meta,
                 )
+            if heartbeat is not None:
+                heartbeat.update(phase="training", step=step_idx)
+            _write_stages_status(run_dir, level, "training", step_idx)
             final_metrics = row
             mf.write(json.dumps(row, sort_keys=True) + "\n")
     return train_state, loop_key, final_metrics
+
+
+def _set_stage_phase(
+    beat: Heartbeat,
+    run_dir: Path,
+    level: CoreLevel,
+    phase: str,
+    step: int,
+    *,
+    state: str = "training",
+) -> None:
+    """Synchronize heartbeat phase/step and atomic ``stages.json`` status."""
+    beat.update(phase=phase, step=step)
+    beat.set_phase(level, phase, step)
+    _write_stages_status(run_dir, level, state, step)
+
+
+def _load_lower_policies(
+    cfg: CoreTrainConfig,
+) -> tuple[LoadedCorePolicy | None, str | None, LoadedCorePolicy | None, str | None]:
+    """Load optional frozen lower/l0 checkpoints and compute their deterministic SHA-256 digests."""
+    lower_policy = load_core_policy(cfg.lower_checkpoint) if cfg.lower_checkpoint is not None else None
+    lower_digest = None if cfg.lower_checkpoint is None else compute_checkpoint_digest(cfg.lower_checkpoint)
+    l0_policy = load_core_policy(cfg.l0_checkpoint) if cfg.l0_checkpoint is not None else None
+    l0_digest = None if cfg.l0_checkpoint is None else compute_checkpoint_digest(cfg.l0_checkpoint)
+    return lower_policy, lower_digest, l0_policy, l0_digest
 
 
 def _train_core(
@@ -1549,8 +1628,7 @@ def _train_core(
     num_maps = len(map_specs)
 
     rl_cfg = cfg.to_rl_trainer_config()
-    lower_policy = load_core_policy(cfg.lower_checkpoint) if cfg.lower_checkpoint is not None else None
-    l0_policy = load_core_policy(cfg.l0_checkpoint) if cfg.l0_checkpoint is not None else None
+    lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
     env_specs, reset_fns, step_fns = _prepare_map_envs(
         level,
@@ -1578,6 +1656,8 @@ def _train_core(
         cfg=cfg,
         stride=stride,
         max_ticks=resolved_max_ticks,
+        lower_checkpoint_digest=lower_checkpoint_digest,
+        l0_checkpoint_digest=l0_checkpoint_digest,
     )
     run_info = _build_run_info(
         level,
@@ -1585,67 +1665,86 @@ def _train_core(
         cfg,
         stride=stride,
         map_digest=str(ckpt_extra_meta["map_digest"]),
+        map_digests=cast(Mapping[str, str], ckpt_extra_meta["map_digests"]),
+        lower_checkpoint_digest=lower_checkpoint_digest,
+        l0_checkpoint_digest=l0_checkpoint_digest,
         resolved_npc=resolved_npc,
         opponent_mix_count=opponent_mix_count,
     )
-    run_info_path.write_text(json.dumps(run_info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_text_atomic(run_info_path, json.dumps(run_info, indent=2, sort_keys=True) + "\n")
 
     t0 = time.perf_counter()
-    train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
-    start_step = 0
-    if cfg.resume_from is not None:
-        loaded = load_core_checkpoint(cfg.resume_from, train_state)
-        train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+    last_step = 0
+    with Heartbeat(run_dir) as beat:
+        try:
+            _set_stage_phase(beat, run_dir, level, "setup", 0)
 
-    train_steps = [
-        make_train_step(
-            env_specs[i],
-            step_fns[i],
-            reset_fns[i],
-            map_specs[i].tables,
-            rl_cfg,
-            auto_reset=False,
-            use_her=cfg.use_her,
-            her_strategy=cfg.her_strategy,
-        )
-        for i in range(num_maps)
-    ]
-    map_carries: list[RolloutCarry] | None = None
-    if num_maps > 1:
-        map_carries = [train_state.carry] + [
-            _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, cfg)
-            for i in range(1, num_maps)
-        ]
+            train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
+            start_step = 0
+            if cfg.resume_from is not None:
+                loaded = load_core_checkpoint(cfg.resume_from, train_state)
+                train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+                last_step = start_step
 
-    end_step = start_step + cfg.iterations
-    train_state, loop_key, final_metrics = _run_training_loop(
-        train_state,
-        train_steps,
-        map_carries,
-        level=level,
-        cfg=cfg,
-        start_step=start_step,
-        end_step=end_step,
-        loop_key=loop_key,
-        metrics_path=metrics_path,
-        checkpoints_dir=checkpoints_dir,
-        obs_width=obs_width,
-        act_width=act_width,
-        ckpt_extra_meta=ckpt_extra_meta,
-        track_pickups=track_pickups,
-    )
+            train_steps = [
+                make_train_step(
+                    env_specs[i],
+                    step_fns[i],
+                    reset_fns[i],
+                    map_specs[i].tables,
+                    rl_cfg,
+                    auto_reset=False,
+                    use_her=cfg.use_her,
+                    her_strategy=cfg.her_strategy,
+                )
+                for i in range(num_maps)
+            ]
+            map_carries: list[RolloutCarry] | None = None
+            if num_maps > 1:
+                map_carries = [train_state.carry] + [
+                    _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, cfg)
+                    for i in range(1, num_maps)
+                ]
 
-    latest_ckpt_path = save_core_checkpoint(
-        checkpoints_dir / LATEST_CHECKPOINT_NAME,
-        train_state,
-        level=level,
-        obs_dim=obs_width,
-        action_dim=act_width,
-        config=cfg,
-        step=end_step,
-        prng_key=loop_key,
-        extra_meta=ckpt_extra_meta,
-    )
+            end_step = start_step + cfg.iterations
+            _set_stage_phase(beat, run_dir, level, "training", start_step)
+
+            train_state, loop_key, final_metrics = _run_training_loop(
+                train_state,
+                train_steps,
+                map_carries,
+                level=level,
+                cfg=cfg,
+                start_step=start_step,
+                end_step=end_step,
+                loop_key=loop_key,
+                metrics_path=metrics_path,
+                checkpoints_dir=checkpoints_dir,
+                obs_width=obs_width,
+                act_width=act_width,
+                ckpt_extra_meta=ckpt_extra_meta,
+                track_pickups=track_pickups,
+                heartbeat=beat,
+            )
+            last_step = end_step
+
+            latest_ckpt_path = save_core_checkpoint(
+                checkpoints_dir / LATEST_CHECKPOINT_NAME,
+                train_state,
+                level=level,
+                obs_dim=obs_width,
+                action_dim=act_width,
+                config=cfg,
+                step=end_step,
+                prng_key=loop_key,
+                extra_meta=ckpt_extra_meta,
+            )
+            beat.update(phase="training", step=end_step)
+            _write_stages_status(run_dir, level, "passed", end_step)
+            beat.stop_reason(FINISHED)
+        except BaseException:
+            _write_stages_status(run_dir, level, "failed", last_step)
+            raise
     return CoreTrainResult(
         level=level,
         run_dir=run_dir,
@@ -1714,6 +1813,8 @@ __all__ = [
     "RUN_INFO_NAME",
     "RUN_SCHEMA",
     "RUN_SCHEMA_VERSION",
+    "STAGES_NAME",
+    "STAGES_SCHEMA_VERSION",
     "CoreLevel",
     "CoreTrainConfig",
     "CoreTrainResult",

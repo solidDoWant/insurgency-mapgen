@@ -12,6 +12,7 @@ All ``jax.jit`` wrappers are hoisted to module scope so no nested compilation oc
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import time
@@ -451,6 +452,8 @@ def load_map_specs_from_cache(
     for name in selected:
         map_path = available[name]
         sim_map = read_sim_map(map_path)
+        hull_field = sim_map.hull_field
+        sight_field = None if hull_field is None else hull_field.sight
         specs[name] = map_spec_from_simmap(
             sim_map,
             weapon_stats_doc=weapon_stats_doc,
@@ -458,6 +461,9 @@ def load_map_specs_from_cache(
             num_rays=num_rays,
             sim_cache=map_path.parent,
         )
+        # Drop references to large intermediate map and field buffers before loading the next map.
+        del sight_field, hull_field, sim_map
+        gc.collect()
     return specs
 
 

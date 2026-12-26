@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
     ControlledMaskFn,
     NpcPolicyFn,
     ThrowPolicyFn,
@@ -48,6 +49,7 @@ from mapgen.sim.core.adapters import (
     commander_obs_dim,
     decode_flat_action,
     extract_commander_obs,
+    pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
@@ -71,12 +73,14 @@ from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_STAND,
     TEAM_NONE,
+    BucketCaps,
     SimConfig,
     SimState,
     SimStaticTables,
     valid_mask,
 )
 from mapgen.sim.core.step import (
+    OBS_LAYOUT_VERSION,
     SimAction,
     _build_obs,
     _resolve_batch_size,
@@ -180,15 +184,55 @@ def empty_bot_order(batch_size: int, num_agents: int) -> BotOrder:
     )
 
 
-def _pad_or_slice_obs(obs: jax.Array, target_dim: int) -> jax.Array:
-    """Match trailing observation width to ``target_dim`` via static zero-padding or slicing."""
+def validate_lower_policy_obs_dim(
+    policy: LoadedCorePolicy,
+    caps: BucketCaps,
+    *,
+    role: str = "lower policy",
+) -> int:
+    """Validate that a frozen lower-level checkpoint matches ``caps`` and observation layout.
+
+    Allows an exact match to ``obs_dim(caps)`` or an exact match to ``pickup_order_obs_dim(caps)``
+    (for lower checkpoints trained with pickup-order inputs appended). Any other mismatch raises
+    :class:`ValueError`.
+    """
+    extra = policy.meta.get("extra_meta")
+    if isinstance(extra, dict) and "obs_layout_version" in extra:
+        ckpt_layout = extra["obs_layout_version"]
+        if ckpt_layout != OBS_LAYOUT_VERSION:
+            raise ValueError(
+                f"Incompatible {role} checkpoint obs_layout_version: checkpoint has {ckpt_layout!r}, "
+                f"but environment expects {OBS_LAYOUT_VERSION!r}"
+            )
+    base_dim = obs_dim(caps)
+    pickup_dim = pickup_order_obs_dim(caps)
+    raw_dim = policy.meta.get("obs_dim")
+    if raw_dim is None or isinstance(raw_dim, bool) or not isinstance(raw_dim, int):
+        raise ValueError(f"Invalid {role} checkpoint obs_dim {raw_dim!r} (expected {base_dim} or {pickup_dim})")
+    if raw_dim not in (base_dim, pickup_dim):
+        raise ValueError(
+            f"Incompatible {role} checkpoint obs_dim: checkpoint has obs_dim={raw_dim}, "
+            f"but environment expects obs_dim={base_dim} (or {pickup_dim} with pickup orders; "
+            f"agents={caps.agents}, rays={caps.rays})"
+        )
+    return raw_dim
+
+
+def _align_lower_obs(obs: jax.Array, target_dim: int) -> jax.Array:
+    """Align environment observations to a lower policy's ``target_dim``, refusing width mismatches.
+
+    Zero-pads only the trailing pickup-order suffix when ``target_dim == cur_dim + PICKUP_ORDER_OBS_DIM``.
+    """
     cur_dim = int(obs.shape[-1])
     if cur_dim == target_dim:
         return obs.astype(jnp.float32)
-    if cur_dim > target_dim:
-        return obs[..., :target_dim].astype(jnp.float32)
-    pad_w = target_dim - cur_dim
-    return jnp.pad(obs.astype(jnp.float32), [(0, 0)] * (obs.ndim - 1) + [(0, pad_w)])
+    if target_dim == cur_dim + PICKUP_ORDER_OBS_DIM:
+        return jnp.pad(obs.astype(jnp.float32), [(0, 0)] * (obs.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
+    raise ValueError(
+        f"Incompatible lower policy observation width: checkpoint expects obs_dim={target_dim}, "
+        f"but environment produced obs_dim={cur_dim} (expected exact match or +{PICKUP_ORDER_OBS_DIM} "
+        "pickup-order suffix)"
+    )
 
 
 def policy_hidden_dim(policy: LoadedCorePolicy | None) -> int:
@@ -216,7 +260,7 @@ def _eval_frozen_forward(
     obs_norm = jax.lax.stop_gradient(policy.obs_norm)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
-    flat_obs = _pad_or_slice_obs(obs_b, target_obs_dim)
+    flat_obs = _align_lower_obs(obs_b, target_obs_dim)
     normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
@@ -824,6 +868,7 @@ def make_level1_hierarchical_env(
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
+    validate_lower_policy_obs_dim(lower_policy, config.caps, role="lower policy")
     resolved_batch = _resolve_batch_size(tables, batch_size)
     active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
     step_obs_dim = obs_dim(config.caps)
@@ -1024,6 +1069,21 @@ def _commander_tick_ctrl_action(
     return blend_order_and_lower_action(order_act, l0_act), next_lower_h, next_l0_h
 
 
+def _validate_commander_lower_policies(
+    caps: BucketCaps,
+    *,
+    controlled_agent: int,
+    lower_policy: LoadedCorePolicy | None,
+    l0_policy: LoadedCorePolicy | None,
+) -> None:
+    """Validate controlled agent index and optional frozen lower policies for Level-2 Team Commander."""
+    _validate_controlled_agent(controlled_agent, caps.agents)
+    if lower_policy is not None:
+        validate_lower_policy_obs_dim(lower_policy, caps, role="lower policy")
+    if l0_policy is not None:
+        validate_lower_policy_obs_dim(l0_policy, caps, role="l0 policy")
+
+
 def make_level2_commander_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -1053,7 +1113,12 @@ def make_level2_commander_env(
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
     var_defenders = _validate_defender_range(min_defenders, max_defenders)
     num_agents = config.caps.agents
-    _validate_controlled_agent(controlled_agent, num_agents)
+    _validate_commander_lower_policies(
+        config.caps,
+        controlled_agent=controlled_agent,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+    )
     resolved_batch = _resolve_batch_size(tables, batch_size)
     active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
     step_obs_dim = commander_obs_dim(config.caps)
@@ -1326,4 +1391,5 @@ __all__ = [
     "modulate_l0_action_with_l1",
     "order_following_sim_action",
     "policy_hidden_dim",
+    "validate_lower_policy_obs_dim",
 ]
