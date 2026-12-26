@@ -489,15 +489,25 @@ THEME_SCRIPT: Final = (
 )
 
 
-def _crumb(run: Run) -> str:
-    if run.crumb is None:
+def _crumb(crumb: tuple[str, str] | None) -> str:
+    if crumb is None:
         return ""
-    link, text = run.crumb
+    link, text = crumb
     return f'<p class="crumb"><a href="{escape(link, quote=True)}">{escape(text)}</a> &rsaquo;</p>'
 
 
-def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
-    links = NAV + ((("map3d.html", "3D map"),) if run.viewer else ())
+def shell(
+    name: str,
+    crumb: tuple[str, str] | None,
+    title: str,
+    active: str,
+    body: str,
+    *,
+    viewer: bool = False,
+    head: str = "",
+) -> str:
+    """A whole page: the header with the run's name and the links, then `body`."""
+    links = NAV + ((("map3d.html", "3D map"),) if viewer else ())
     nav = "".join(
         f'<a href="{href}"{' aria-current="page"' if href == active else ""}>{label}</a>' for href, label in links
     )
@@ -506,11 +516,16 @@ def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title>{head}{ICON_LINKS}{THEME_SCRIPT}"
         '<link rel="stylesheet" href="site.css"></head><body>'
-        f'<header class="top"><span class="brand">{escape(str(run.config.get("name", run.folder.resolve().name)))}'
+        f'<header class="top"><span class="brand">{escape(name)}'
         f'</span><nav>{nav}</nav><button class="theme-toggle" type="button">Theme: auto</button></header>'
-        f"<main>{_crumb(run)}{body}</main>"
+        f"<main>{_crumb(crumb)}{body}</main>"
         '<script src="site.js"></script></body></html>\n'
     )
+
+
+def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
+    name = str(run.config.get("name", run.folder.resolve().name))
+    return shell(name, run.crumb, title, active, body, viewer=run.viewer, head=head)
 
 
 def _section(tag: str, title: str, inner: str) -> str:
@@ -1949,9 +1964,13 @@ def write_site(
 
     `maps_dir` is a folder of `sim export-regions`: the 3D viewer of those maps is written into `out` and the
     nav links to it. Its data files come from game content, so such a site stays on this machine."""
-    run = replace(_load(folder, out, crumb=crumb), viewer=maps_dir is not None)
+    from mapgen.report import core_run, core_site  # noqa: PLC0415  (core_site draws with this module)
+
+    if core_run.is_core_run(folder):
+        files = core_site.build_pages(folder, crumb, viewer=maps_dir is not None)
+    else:
+        files = build_pages(replace(_load(folder, out, crumb=crumb), viewer=maps_dir is not None))
     out.mkdir(parents=True, exist_ok=True)
-    files = build_pages(run)
     written = []
     for name, text in sorted(files.items()):
         (out / name).write_text(text, encoding="utf-8")
