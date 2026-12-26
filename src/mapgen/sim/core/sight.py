@@ -40,6 +40,7 @@ from mapgen.sim.core.rays_pallas import (
 )
 from mapgen.sim.core.state import (
     AgentState,
+    GearToggleState,
     PerceptionState,
     SimConfig,
     SimStaticTables,
@@ -62,6 +63,8 @@ from mapgen.sim.sight import IDLE_CONE, LOOK_TICKS
 
 DEFAULT_FIRE_RADIUS: Final = 128.0
 DEFAULT_FLASH_FULL_TICKS: Final = max(1, round(FLASH_SECONDS / TICK))
+DEFAULT_NIGHT_DARK_RANGE_SCALE: Final = 0.25
+DEFAULT_NIGHT_LIGHT_SPOT_SCALE: Final = 1.0
 
 
 def _bake_sdf_2d(
@@ -567,6 +570,7 @@ def step_perception(  # noqa: PLR0917
     ray_refresh_stride: int = 1,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
+    gear: GearToggleState | None = None,
 ) -> PerceptionState:
     """Update visibility matrix, obscurants, timers, sight memory, and optional SDF ray rings.
 
@@ -592,7 +596,22 @@ def step_perception(  # noqa: PLR0917
 
     diff = eyes[:, None, :, :] - eyes[:, :, None, :]
     dist_sq = jnp.sum(diff * diff, axis=-1)
-    in_range = dist_sq <= jnp.float32(sight_range * sight_range)
+    if config.is_night_map:
+        dark_range = jnp.float32(sight_range * DEFAULT_NIGHT_DARK_RANGE_SCALE)
+        full_range = jnp.float32(sight_range * DEFAULT_NIGHT_LIGHT_SPOT_SCALE)
+        if gear is not None:
+            viewer_aided = gear.light_on.astype(jnp.bool_) | gear.nvg_on.astype(jnp.bool_)
+            target_lit = gear.light_on.astype(jnp.bool_)
+            pair_range = jnp.where(
+                viewer_aided[:, :, None] | target_lit[:, None, :],
+                full_range,
+                dark_range,
+            )
+        else:
+            pair_range = dark_range
+        in_range = dist_sq <= (pair_range * pair_range)
+    else:
+        in_range = dist_sq <= jnp.float32(sight_range * sight_range)
     in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg)
 
     # Smoke and fire line-of-sight blocking.
@@ -662,6 +681,8 @@ __all__ = [
     "DEFAULT_FIRE_RADIUS",
     "DEFAULT_FLASH_FULL_TICKS",
     "DEFAULT_LONG_SDF_STEPS",
+    "DEFAULT_NIGHT_DARK_RANGE_SCALE",
+    "DEFAULT_NIGHT_LIGHT_SPOT_SCALE",
     "DEFAULT_SDF_EPS",
     "DEFAULT_SDF_MIN_STEP",
     "DEFAULT_SDF_STEPS",

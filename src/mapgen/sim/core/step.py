@@ -46,11 +46,13 @@ from mapgen.sim.core.state import (
     TEAM_SECURITY,
     AgentState,
     BucketCaps,
+    GearToggleState,
     PickupState,
     SimConfig,
     SimState,
     SimStaticTables,
     init_empty_state,
+    init_gear_state,
     valid_mask,
 )
 from mapgen.sim.env_contract import (
@@ -89,6 +91,24 @@ class SimAction(NamedTuple):
     combat: CombatAction
     ordnance: OrdnanceAction
     pickup: jax.Array | None = None  # optional bool[B, A] pickup trigger
+    gear_toggles: jax.Array | None = None  # optional bool[B, A, 3] (light, laser, nvg) toggles
+
+
+def step_gear_toggles(
+    agents: AgentState,
+    gear: GearToggleState,
+    gear_toggles: jax.Array | None,
+) -> GearToggleState:
+    """Apply branchless per-agent weapon light, laser, and NVG toggles for live agents."""
+    if gear_toggles is None:
+        return gear
+    toggles = jnp.asarray(gear_toggles, dtype=jnp.bool_)
+    live = agents.alive & agents.active_mask
+    return GearToggleState(
+        light_on=jnp.where(live & toggles[..., 0], ~gear.light_on, gear.light_on),
+        laser_on=jnp.where(live & toggles[..., 1], ~gear.laser_on, gear.laser_on),
+        nvg_on=jnp.where(live & toggles[..., 2], ~gear.nvg_on, gear.nvg_on),
+    )
 
 
 def step_pickups(
@@ -518,6 +538,12 @@ def sim_step(
     next_rng_keys = jax.random.split(k_next, batch_size)
 
     was_terminal = state.objectives.outcome != OUTCOME_ONGOING
+    if state.gear is not None:
+        gear_before: GearToggleState | None = state.gear
+    elif action.gear_toggles is not None:
+        gear_before = init_gear_state(batch_size, config.caps)
+    else:
+        gear_before = None
 
     # 1. Kinematic movement and wall-slide collision.
     agents_moved = step_movement(state.agents, action.move, tables, config)
@@ -531,6 +557,7 @@ def sim_step(
         tables,
         config,
         tick=state.tick,
+        gear=gear_before,
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
@@ -579,6 +606,11 @@ def sim_step(
         pickup_out = step_pickups(obj_out.agents, state.pickups, action.pickup)
         next_pickups = pickup_out.pickups
 
+    # 5c. Optional weapon light, laser, and NVG toggles (alive agents only).
+    next_gear: GearToggleState | None = (
+        step_gear_toggles(obj_out.agents, gear_before, action.gear_toggles) if gear_before is not None else None
+    )
+
     # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
     stepped_tick = state.tick + jnp.int32(1)
     reward = _outcome_reward(
@@ -600,8 +632,10 @@ def sim_step(
         objectives=obj_out.objectives,
         controlled_mask=state.controlled_mask,
         pickups=next_pickups,
+        gear=next_gear,
     )
-    next_state = _freeze_terminal_lanes(was_terminal, state, stepped_state)
+    prev_for_freeze = state if (state.gear is not None or gear_before is None) else state._replace(gear=gear_before)
+    next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
@@ -706,5 +740,6 @@ __all__ = [
     "obs_dim",
     "sim_reset",
     "sim_step",
+    "step_gear_toggles",
     "step_pickups",
 ]

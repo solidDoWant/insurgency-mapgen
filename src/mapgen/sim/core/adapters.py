@@ -64,6 +64,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    init_gear_state,
     init_pickup_state,
 )
 from mapgen.sim.core.step import (
@@ -112,6 +113,10 @@ _THROW_THRESHOLD: Final = 0.5
 # Per-slot teammate observation block appended when partial control is active:
 # [pos_x, pos_y, pos_z, alive, is_controlled].
 TEAMMATE_OBS_STRIDE: Final = 5
+# Action and observation widths appended when light/laser/NVG toggles are enabled:
+# action [toggle_light, toggle_laser, toggle_nvg] (> 0.0 toggles), obs [light_on, laser_on, nvg_on].
+GEAR_TOGGLE_DIM: Final = 3
+GEAR_OBS_DIM: Final = 3
 # Action width when L0 pickup orders are enabled (index 14 triggers pickup when > 0.0).
 PICKUP_ACTION_DIM: Final = FLAT_ACTION_DIM + 1
 # Observation features appended when L0 pickup orders are enabled:
@@ -197,6 +202,27 @@ def partial_control_obs_dim(caps: BucketCaps) -> int:
 def pickup_order_obs_dim(caps: BucketCaps) -> int:
     """Return observation width with L0 pickup-order target features appended after ``obs_dim(caps)``."""
     return obs_dim(caps) + PICKUP_ORDER_OBS_DIM
+
+
+def gear_toggle_obs_dim(caps: BucketCaps) -> int:
+    """Return observation width with ``[light_on, laser_on, nvg_on]`` flags appended after ``obs_dim(caps)``."""
+    return obs_dim(caps) + GEAR_OBS_DIM
+
+
+def _build_gear_obs(state: SimState, controlled_agent: int) -> jax.Array:
+    """Build ``float32[B, GEAR_OBS_DIM]`` flags ``[light_on, laser_on, nvg_on]``."""
+    batch_size = int(state.tick.shape[0])
+    gear = state.gear
+    if gear is None:
+        return jnp.zeros((batch_size, GEAR_OBS_DIM), dtype=jnp.float32)
+    return jnp.stack(
+        [
+            gear.light_on[:, controlled_agent].astype(jnp.float32),
+            gear.laser_on[:, controlled_agent].astype(jnp.float32),
+            gear.nvg_on[:, controlled_agent].astype(jnp.float32),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
 
 
 def _sample_l0_pickup_state(
@@ -344,13 +370,16 @@ def _extract_commander_obs(
     controlled_agent: int,
     controlled_mask: jax.Array | None,
     include_pickup_obs: bool = False,
+    include_gear_obs: bool = False,
 ) -> jax.Array:
-    """Extract commander observation, appending optional teammate and pickup-order features."""
+    """Extract commander observation, appending optional teammate, pickup-order, and gear features."""
     parts = [full_obs[:, controlled_agent, :]]
     if controlled_mask is not None:
         parts.append(_build_teammate_obs(state, controlled_agent, controlled_mask))
     if include_pickup_obs:
         parts.append(_build_pickup_order_obs(state, controlled_agent))
+    if include_gear_obs:
+        parts.append(_build_gear_obs(state, controlled_agent))
     return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
 
 
@@ -477,7 +506,11 @@ def _merge_controlled_action(
         expanded = slot_mask.reshape(lead_shape + (1,) * (ctrl_leaf.ndim - 2))
         return jnp.where(expanded, ctrl_leaf, npc_leaf)
 
-    merged_core = jax.tree.map(_pick_slot, ctrl_action._replace(pickup=None), npc_action._replace(pickup=None))
+    merged_core = jax.tree.map(
+        _pick_slot,
+        ctrl_action._replace(pickup=None, gear_toggles=None),
+        npc_action._replace(pickup=None, gear_toggles=None),
+    )
     ctrl_pickup = ctrl_action.pickup
     npc_pickup = npc_action.pickup
     if ctrl_pickup is None and npc_pickup is None:
@@ -489,7 +522,18 @@ def _merge_controlled_action(
         c_p = zeros if ctrl_pickup is None else ctrl_pickup.astype(jnp.bool_)
         n_p = zeros if npc_pickup is None else npc_pickup.astype(jnp.bool_)
         merged_pickup = jnp.where(slot_mask, c_p, n_p)
-    return merged_core._replace(pickup=merged_pickup)
+    ctrl_gear = ctrl_action.gear_toggles
+    npc_gear = npc_action.gear_toggles
+    if ctrl_gear is None and npc_gear is None:
+        merged_gear: jax.Array | None = None
+    else:
+        ref_g = ctrl_gear if ctrl_gear is not None else npc_gear
+        assert ref_g is not None
+        zeros_g = jnp.zeros_like(ref_g, dtype=jnp.bool_)
+        c_g = zeros_g if ctrl_gear is None else ctrl_gear.astype(jnp.bool_)
+        n_g = zeros_g if npc_gear is None else npc_gear.astype(jnp.bool_)
+        merged_gear = jnp.where(slot_mask[..., None], c_g, n_g)
+    return merged_core._replace(pickup=merged_pickup, gear_toggles=merged_gear)
 
 
 def _apply_throw_policy(
@@ -620,8 +664,9 @@ def _make_reset_fn(
     pickup_order_prob: float = 0.0,
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
+    gear_toggles: bool = False,
 ) -> ResetFn[SimState, jax.Array, SimStaticTables]:
-    """Build the flat-adapter reset closure handling optional mask and pickup-order sampling."""
+    """Build the flat-adapter reset closure handling optional mask, pickup-order, and gear-toggle setup."""
     enable_pickups = pickup_order_prob > 0.0
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
@@ -648,12 +693,15 @@ def _make_reset_fn(
                 pickup_spawn_radius=pickup_spawn_radius,
             )
             state = state._replace(pickups=pickups)
+        if gear_toggles:
+            state = state._replace(gear=init_gear_state(resolved_batch, config.caps))
         obs = _extract_commander_obs(
             full_obs,
             state,
             controlled_agent=controlled_agent,
             controlled_mask=mask,
             include_pickup_obs=enable_pickups,
+            include_gear_obs=gear_toggles,
         )
         return state, obs
 
@@ -728,8 +776,9 @@ def _decode_step_action(
     controlled_agent: int,
     active_mask: jax.Array | None,
     enable_pickups: bool,
+    enable_gear_toggles: bool = False,
 ) -> SimAction:
-    """Validate and decode a flat policy action (with optional pickup trigger) into ``SimAction``."""
+    """Validate and decode a flat policy action (with optional pickup and gear toggles) into ``SimAction``."""
     act_arr = jnp.asarray(action, dtype=jnp.float32)
     if act_arr.shape != (resolved_batch, step_action_dim):
         raise ValueError(f"Expected action shape {(resolved_batch, step_action_dim)}, got {act_arr.shape}")
@@ -740,16 +789,32 @@ def _decode_step_action(
         controlled_agent=controlled_agent,
         controlled_mask=active_mask,
     )
-    if not enable_pickups:
+    if not enable_pickups and not enable_gear_toggles:
         return ctrl_action
-    pickup_flag = jnp.clip(act_arr[:, FLAT_ACTION_DIM], jnp.float32(-1.0), jnp.float32(1.0)) > jnp.float32(0.0)
     slot_mask = (
         (jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent))[None, :]
         if active_mask is None
         else active_mask
     )
-    pickup_mask = jnp.where(slot_mask, pickup_flag[:, None], jnp.zeros((resolved_batch, num_agents), jnp.bool_))
-    return ctrl_action._replace(pickup=pickup_mask)
+    offset = FLAT_ACTION_DIM
+    if enable_pickups:
+        pickup_flag = jnp.clip(act_arr[:, offset], jnp.float32(-1.0), jnp.float32(1.0)) > jnp.float32(0.0)
+        pickup_mask = jnp.where(slot_mask, pickup_flag[:, None], jnp.zeros((resolved_batch, num_agents), jnp.bool_))
+        ctrl_action = ctrl_action._replace(pickup=pickup_mask)
+        offset += 1
+    if enable_gear_toggles:
+        gear_flags = jnp.clip(
+            act_arr[:, offset : offset + GEAR_TOGGLE_DIM],
+            jnp.float32(-1.0),
+            jnp.float32(1.0),
+        ) > jnp.float32(0.0)
+        gear_mask = jnp.where(
+            slot_mask[..., None],
+            gear_flags[:, None, :],
+            jnp.zeros((resolved_batch, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_),
+        )
+        ctrl_action = ctrl_action._replace(gear_toggles=gear_mask)
+    return ctrl_action
 
 
 def _make_single_step_fn(
@@ -768,8 +833,9 @@ def _make_single_step_fn(
     throw_policy: ThrowPolicyFn | None,
     enable_pickups: bool,
     pickup_reward: float,
+    enable_gear_toggles: bool = False,
 ) -> StepFn[SimState, jax.Array, SimStaticTables]:
-    """Build the single-tick flat step closure with optional pickup-order tracking."""
+    """Build the single-tick flat step closure with optional pickup-order and gear-toggle tracking."""
 
     def _raw_single_step(
         key: PRNGKey,
@@ -788,6 +854,7 @@ def _make_single_step_fn(
             controlled_agent=controlled_agent,
             active_mask=active_mask,
             enable_pickups=enable_pickups,
+            enable_gear_toggles=enable_gear_toggles,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -817,6 +884,7 @@ def _make_single_step_fn(
             controlled_agent=controlled_agent,
             controlled_mask=active_mask,
             include_pickup_obs=enable_pickups,
+            include_gear_obs=enable_gear_toggles,
         )
         ctrl_reward = out.reward[:, controlled_agent]
         info = _finalize_step_info(out.info, ctrl_obs, active_mask)
@@ -854,6 +922,7 @@ def _make_flat_env(
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -885,7 +954,9 @@ def _make_flat_env(
     step_obs_dim = partial_control_obs_dim(config.caps) if is_partial else obs_dim(config.caps)
     if enable_pickups:
         step_obs_dim += PICKUP_ORDER_OBS_DIM
-    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    if gear_toggles:
+        step_obs_dim += GEAR_OBS_DIM
+    step_action_dim = FLAT_ACTION_DIM + (1 if enable_pickups else 0) + (GEAR_TOGGLE_DIM if gear_toggles else 0)
     max_decision_steps = max(1, math.ceil(resolved_max_ticks / decision_stride))
 
     spec = EnvSpec(
@@ -907,6 +978,7 @@ def _make_flat_env(
         pickup_order_prob=pickup_order_prob,
         pickup_grenade_prob=pickup_grenade_prob,
         pickup_spawn_radius=pickup_spawn_radius,
+        gear_toggles=gear_toggles,
     )
 
     _raw_single_step = _make_single_step_fn(
@@ -924,6 +996,7 @@ def _make_flat_env(
         throw_policy=throw_policy,
         enable_pickups=enable_pickups,
         pickup_reward=pickup_reward,
+        enable_gear_toggles=gear_toggles,
     )
 
     def _raw_strided_step(
@@ -935,12 +1008,15 @@ def _make_flat_env(
         active_mask = _resolve_step_control_mask(
             state, is_partial=is_partial, uses_mask_fn=uses_mask_fn, static_mask=static_mask
         )
-        ctrl_action = decode_flat_action(
+        ctrl_action = _decode_step_action(
             action,
-            resolved_batch,
-            num_agents,
+            resolved_batch=resolved_batch,
+            step_action_dim=step_action_dim,
+            num_agents=num_agents,
             controlled_agent=controlled_agent,
-            controlled_mask=active_mask,
+            active_mask=active_mask,
+            enable_pickups=enable_pickups,
+            enable_gear_toggles=gear_toggles,
         )
         sub_keys = jax.random.split(key, decision_stride)
 
@@ -989,6 +1065,7 @@ def _make_flat_env(
                 stepped_state,
                 controlled_agent=controlled_agent,
                 controlled_mask=active_mask,
+                include_gear_obs=gear_toggles,
             )
             step_reward = out.reward[:, controlled_agent]
             next_state = _select_lane_mask(was_done, carry.state, stepped_state)
@@ -1063,6 +1140,7 @@ def make_level0_env(
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a single-tick flat-action environment with local ray ring enabled."""
     if not config.enable_rays or config.caps.rays < 1:
@@ -1084,6 +1162,7 @@ def make_level0_env(
         pickup_grenade_prob=pickup_grenade_prob,
         pickup_spawn_radius=pickup_spawn_radius,
         pickup_reward=pickup_reward,
+        gear_toggles=gear_toggles,
     )
 
 
@@ -1099,6 +1178,7 @@ def make_level1_env(
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a 10 Hz (default 6-tick stride) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -1112,6 +1192,7 @@ def make_level1_env(
         auto_reset=auto_reset,
         npc_policy=npc_policy,
         throw_policy=throw_policy,
+        gear_toggles=gear_toggles,
     )
 
 
@@ -1130,6 +1211,7 @@ def make_level2_env(
     controlled_mask: jax.Array | None = None,
     controlled_mask_fn: ControlledMaskFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a 1 Hz (default 60-tick stride) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -1146,6 +1228,7 @@ def make_level2_env(
         controlled_mask=controlled_mask,
         controlled_mask_fn=controlled_mask_fn,
         throw_policy=throw_policy,
+        gear_toggles=gear_toggles,
     )
 
 
@@ -1161,6 +1244,7 @@ def make_level0_env_from_map_spec(
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level0_env(
@@ -1176,6 +1260,7 @@ def make_level0_env_from_map_spec(
         pickup_grenade_prob=pickup_grenade_prob,
         pickup_spawn_radius=pickup_spawn_radius,
         pickup_reward=pickup_reward,
+        gear_toggles=gear_toggles,
     )
 
 
@@ -1189,6 +1274,7 @@ def make_level1_env_from_map_spec(
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
@@ -1202,6 +1288,7 @@ def make_level1_env_from_map_spec(
         auto_reset=auto_reset,
         npc_policy=npc_policy,
         throw_policy=throw_policy,
+        gear_toggles=gear_toggles,
     )
 
 
@@ -1218,6 +1305,7 @@ def make_level2_env_from_map_spec(
     controlled_mask: jax.Array | None = None,
     controlled_mask_fn: ControlledMaskFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
+    gear_toggles: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
@@ -1234,6 +1322,7 @@ def make_level2_env_from_map_spec(
         controlled_mask=controlled_mask,
         controlled_mask_fn=controlled_mask_fn,
         throw_policy=throw_policy,
+        gear_toggles=gear_toggles,
     )
 
 
@@ -1242,6 +1331,8 @@ __all__ = [
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
     "FLAT_ACTION_DIM",
+    "GEAR_OBS_DIM",
+    "GEAR_TOGGLE_DIM",
     "MAX_PITCH_DELTA_DEG",
     "MAX_YAW_DELTA_DEG",
     "PICKUP_ACTION_DIM",
@@ -1251,6 +1342,7 @@ __all__ = [
     "NpcPolicyFn",
     "ThrowPolicyFn",
     "decode_flat_action",
+    "gear_toggle_obs_dim",
     "make_level0_env",
     "make_level0_env_from_map_spec",
     "make_level1_env",

@@ -872,6 +872,26 @@ def _nav_goal_direction(
     return move_dir, need_move, want_jump
 
 
+def _scripted_gear_toggles(
+    state: SimState,
+    live: jax.Array,
+    *,
+    is_night_map: bool,
+) -> jax.Array | None:
+    """Compute desired weapon light, laser, and NVG toggles for live agents."""
+    batch_size, num_agents = live.shape
+    if state.gear is not None:
+        want_on = jnp.bool_(is_night_map)
+        toggle_light = live & (state.gear.light_on != want_on)
+        toggle_laser = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+        toggle_nvg = live & (state.gear.nvg_on != want_on)
+        return jnp.stack([toggle_light, toggle_laser, toggle_nvg], axis=-1).astype(jnp.bool_)
+    if is_night_map:
+        toggle_laser = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+        return jnp.stack([live, toggle_laser, live], axis=-1).astype(jnp.bool_)
+    return None
+
+
 def scripted_sim_action(
     key: PRNGKey,
     state: SimState,
@@ -888,13 +908,13 @@ def scripted_sim_action(
     objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
     to crouch, lean, and reload under fire.
     """
-    del config
     cfg = default_scripted_params(tables, rules) if params is None else params
     agents = state.agents
     perc = state.perception
     batch_size, num_agents = agents.alive.shape
     live = agents.alive & agents.active_mask
     att_team = TEAM_SECURITY if rules is None else rules.attacking_team
+    gear_toggles = _scripted_gear_toggles(state, live, is_night_map=config.is_night_map)
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
     sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist = _nearest_visible_enemy_aim(state)
@@ -992,6 +1012,7 @@ def scripted_sim_action(
             aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
         ),
         ordnance=ordnance,
+        gear_toggles=gear_toggles,
     )
 
 
