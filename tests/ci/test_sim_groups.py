@@ -65,13 +65,13 @@ def test_the_master_simulator_run_has_the_files_of_every_simulator_stage() -> No
 
 def test_every_paused_file_exists_and_no_stage_runs_it() -> None:
     paused = sg.paused()
-    assert paused
     for path in sorted(paused):
         assert (sc.ROOT / path).is_file(), path
         assert st._is_test(path), path
         assert st.file_stage(path) is None, path
-    assert not paused & set(st.affected(sorted(paused)))
-    assert not paused & set(st.pull_request_plan(sorted(paused))[0])
+    if paused:
+        assert not paused & set(st.affected(sorted(paused)))
+        assert not paused & set(st.pull_request_plan(sorted(paused))[0])
     assert not paused & set(rc.unit_tests())
 
 

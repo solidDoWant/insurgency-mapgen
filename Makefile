@@ -225,8 +225,12 @@ test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"):
 
 .PHONY: test-paused-models
 test-paused-models: ## Run the model and training tests that CI leaves out for now (tests/paused_model_tests.txt), to fix them before the model work resumes.
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(PAUSED_MODEL_TESTS)
+	@if [ -n "$(strip $(PAUSED_MODEL_TESTS))" ]; then \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh && \
+		./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(PAUSED_MODEL_TESTS); \
+	else \
+		echo "No paused model tests."; \
+	fi
 
 .PHONY: test-solve-py
 test-solve-py: ## Run the slow solver property and generate flow tests (the CI `solve` stage).

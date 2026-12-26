@@ -97,6 +97,7 @@ tests/sim/test_declared_metrics_movement.py  # 132.5s
 tests/sim/test_declared_metrics_positional.py  # 240.5s
 tests/sim/test_declared_metrics_shooting.py  # 320.0s
 tests/sim/test_declared_metrics_walking.py  # 148.7s
+tests/sim/test_degenerate_aim_gate.py  # 25.3s
 tests/sim/test_degenerate_movement.py  # 163.4s
 tests/sim/test_degenerate_paired_episodes.py  # 36.8s
 tests/sim/test_directhit.py  # 29.1s
