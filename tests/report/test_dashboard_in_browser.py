@@ -21,6 +21,7 @@ from mapgen.report import site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from mapgen.report.site_charts import HLine, Series, line_chart
 from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
+from tests.report.test_site import full_gate_run
 from tests.report.test_stage_verdicts import NAME, STAGE, _tie_exam
 
 pytestmark = pytest.mark.browser
@@ -110,6 +111,53 @@ def test_a_run_of_130_checkpoints_keeps_its_stage_in_view_and_never_scrolls_side
         # The line that names the stage stays on the screen, below the page's own bar.
         seen = f"document.elementFromPoint({width // 2}, 70).closest('summary')?.title"
         assert page.evaluate(seen) == stage
+
+
+@pytest.fixture(scope="module")
+def gate_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("gate")
+    site.write_site(full_gate_run(root / "run"), root / "site")
+    return root / "site"
+
+
+@pytest.mark.parametrize("width", [1280, 1920])
+def test_the_stage_line_takes_one_line_and_the_column_names_stay_in_view(
+    browser: Browser, gate_site: Path, width: int
+) -> None:
+    with browser.open((gate_site / "checkpoints.html").as_uri(), width, 900) as page:
+        page.evaluate("document.querySelectorAll('.stage-group').forEach(d => d.open = true)")
+        heights = "[...document.querySelectorAll('.stage-group > summary')].map(s => s.getBoundingClientRect().height)"
+        assert max(page.evaluate(heights)) <= 46
+        aim = "document.querySelectorAll('.stage-group')[1]"
+        page.evaluate(f"{aim}.querySelectorAll('tbody tr')[25].scrollIntoView({{block: 'center'}})")
+        page.settle(200)
+        below = f"{aim}.querySelector('summary').getBoundingClientRect().bottom + 8"
+        assert page.evaluate(f"document.elementFromPoint(400, {below}).closest('thead') !== null") is True
+        assert page.evaluate("document.elementFromPoint(400, 70).closest('summary')?.title") == "level0-2-aim"
+
+
+@pytest.mark.parametrize("width", [1280, 1920])
+def test_six_compared_checkpoints_wrap_no_label_and_keep_their_step_in_view(
+    browser: Browser, gate_site: Path, width: int
+) -> None:
+    with browser.open((gate_site / "checkpoints.html").as_uri(), width, 900) as page:
+        page.evaluate("[...document.querySelectorAll('input.pick')].slice(30, 36).forEach(p => p.click())")
+        page.settle(200)
+        cards = "[...document.querySelectorAll('.ckpt:not(.hidden)')]"
+        assert page.evaluate(f"{cards}.length") == 6
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") is True
+        assert page.evaluate("(g => g.scrollWidth <= g.clientWidth)(document.querySelector('.ckpts'))") is True
+        spill = "c => c.querySelector('table').getBoundingClientRect().right > c.getBoundingClientRect().right"
+        assert page.evaluate(f"{cards}.filter({spill}).length") == 0
+        labels = f"{cards}.flatMap(c => [...c.querySelectorAll('td.metric')].map(e => e.offsetHeight))"
+        assert max(page.evaluate(labels)) < 40  # one line
+        page.evaluate(f"{cards}[0].scrollIntoView(); window.scrollBy(0, 500)")
+        page.settle(200)
+        left = page.evaluate(f"{cards}[0].getBoundingClientRect().left") + 100
+        head = f"document.elementFromPoint({left}, 70).closest('.ckpt-head')"
+        assert str(2750 * 31) in page.evaluate(f"{head}?.innerText || ''")
+        under = f"document.elementFromPoint({left + 250}, {head}.getBoundingClientRect().bottom + 8)"
+        assert page.evaluate(f"{under}.closest('thead') !== null") is True
 
 
 @pytest.mark.parametrize("width", [1440, 1920])

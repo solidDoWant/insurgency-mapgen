@@ -391,12 +391,13 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 /* ---------- checkpoint explorer ---------- */
 .stage-group { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); margin: 0 0 .7rem; box-shadow: var(--shadow); }
 .stage-group > summary {
-  position: sticky; top: 52px; z-index: 9; display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .8rem;
+  position: sticky; top: 49px; z-index: 9; display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .8rem;
   padding: .6rem .85rem; cursor: pointer; background: var(--panel-2); border-radius: var(--r);
 }
 .stage-group > summary::before { content: "▸"; font-size: 1rem; }
+.stage-group[open] > summary { border-radius: var(--r) var(--r) 0 0; }
 .stage-group[open] > summary::before { content: "▾"; }
-.stage-group .facts { font: .82rem var(--f-mono); color: var(--ink-2); }
+.stage-group .facts { display: block; margin: 0; font: .82rem var(--f-mono); color: var(--ink-2); }
 .stage-group .table-wrap { padding: 0 .6rem; }
 .stage-group > p { margin: .5rem .85rem .8rem; }
 .stage-group td { white-space: nowrap; padding: .22rem .6rem; }
@@ -417,9 +418,7 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 }
 .compare-bar.on { border-color: var(--ink-2); background: color-mix(in srgb, var(--signal) 14%, var(--panel)); }
 .compare-bar .status { font: .82rem var(--f-mono); flex: 1 1 200px; }
-.ckpts { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); }
-.ckpts.comparing { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: minmax(min(86vw, 330px), 1fr); overflow-x: auto; padding-bottom: .4rem; scroll-snap-type: x proximity; }
-.ckpts.comparing .ckpt { scroll-snap-align: start; }
+.ckpts { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 34rem), 1fr)); }
 .ckpt { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: .85rem .95rem; box-shadow: var(--shadow); min-width: 0; scroll-margin-top: 120px; }
 .ckpt.regression { border: 2px solid var(--bad); background: linear-gradient(var(--bad-bg), var(--panel) 90px); }
 .ckpt.hidden { display: none; }
@@ -605,6 +604,21 @@ figure.view { margin: 0; }
 .ckpt .table-wrap { overflow-x: auto; }
 .ckpt th, .ckpt td { white-space: nowrap; overflow-wrap: normal; word-break: keep-all; }
 .ckpt td.metric { white-space: normal; min-width: 6rem; }
+
+/* Wide screens: no label of the checkpoint page wraps, and the stage, the step and the column names stay on the
+   screen. A sticky element needs a fixed offset and no scrolling box around it, so the heads have a fixed height
+   and the tables, which fit at these widths, do not scroll by themselves. */
+@media (min-width: 1100px) {
+  .stage-group > summary { flex-wrap: nowrap; height: 2.75rem; white-space: nowrap; }
+  .stage-group .table-wrap, .ckpt .table-wrap { overflow: visible; }
+  .stage-group th, .ckpt td.metric { white-space: nowrap; }
+  /* A collapsed border stays behind when its head sticks. */
+  .stage-group table, .ckpt table { border-collapse: separate; border-spacing: 0; }
+  .stage-group thead { position: sticky; top: calc(49px + 2.75rem - 1px); z-index: 8; background: var(--panel); }
+  .ckpt-head { position: sticky; top: 49px; z-index: 2; height: 5rem; margin-bottom: 0; padding-top: .4rem; background: var(--panel); }
+  .ckpt thead { position: sticky; top: calc(49px + 5rem - 1px); z-index: 1; background: var(--panel); }
+  .ckpt.regression { background: var(--panel); }
+}
 svg .better-label { fill: var(--muted, currentColor); font-size: 10px; letter-spacing: .04em; }
 .metric-group { margin: 0 0 1.5rem; }
 .metric-head { margin: 0 0 .25rem; }
