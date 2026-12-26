@@ -40,7 +40,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     valid_mask,
 )
-from mapgen.sim.core.step import BASE_OBS_DIM, SimAction
+from mapgen.sim.core.step import BASE_OBS_DIM, TACTICAL_OBS_DIM, SimAction
 from mapgen.sim.env_contract import PolicyFn, PRNGKey
 
 # Scalar observation channel indices matching mapgen.sim.core.step._build_obs.
@@ -283,13 +283,13 @@ def _ray_steering(
     wall_avoid_dist: float,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Compute ``(open_dir_xy, avoid_vec_xy, cover_dir_xy)`` from trailing ray ring channels."""
-    extra = int(obs.shape[-1]) - BASE_OBS_DIM
+    extra = int(obs.shape[-1]) - BASE_OBS_DIM - TACTICAL_OBS_DIM
     if extra < 3 or extra % 3 != 0:
         zeros = jnp.zeros((*obs.shape[:-1], 2), dtype=jnp.float32)
         return zeros, zeros, zeros
 
     num_rays = extra // 3
-    rays = obs[..., BASE_OBS_DIM:].reshape((*obs.shape[:-1], num_rays, 3)).astype(jnp.float32)
+    rays = obs[..., BASE_OBS_DIM : BASE_OBS_DIM + extra].reshape((*obs.shape[:-1], num_rays, 3)).astype(jnp.float32)
     dists = jnp.clip(rays[..., 0], jnp.float32(0.0), jnp.float32(1.0))
     low_cover = jnp.clip(rays[..., 2], jnp.float32(0.0), jnp.float32(1.0))
 

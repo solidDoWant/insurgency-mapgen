@@ -10,6 +10,7 @@ This module performs no JAX array allocation at import time and uses strictly
 
 from __future__ import annotations
 
+import math
 from typing import Final, NamedTuple, cast
 
 import jax
@@ -65,10 +66,27 @@ from mapgen.sim.env_contract import (
     make_step_out,
 )
 from mapgen.sim.jaxsuppression import MAX_LEVEL
+from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.stamina import stamina_max
 
 # Fixed count of non-ray scalar features emitted per agent in the flat observation.
 BASE_OBS_DIM: Final = 31
+# Appended ego-relative tactical and directional hearing feature block widths (placed after the ray ring
+# so existing scalar indices and ray-ring start offset remain unchanged).
+ENEMY_OBS_DIM: Final = 7
+OBJECTIVE_OBS_DIM: Final = 8
+HEARING_OBS_DIM: Final = 6
+TACTICAL_OBS_DIM: Final = ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
+# Directional footstep attenuation curve: half volume at 500u, zero at 1500u, speed-independent above threshold.
+FOOTSTEP_HALF_DIST: Final = 500.0
+FOOTSTEP_MAX_DIST: Final = 1500.0
+FOOTSTEP_ATTEN_EXP: Final = math.log(0.5) / math.log(1.0 - FOOTSTEP_HALF_DIST / FOOTSTEP_MAX_DIST)
+FOOTSTEP_MIN_SPEED: Final = 10.0
+# Directional gunshot attenuation curve (linear falloff to zero at GUNSHOT_MAX_DIST; shorter when suppressed).
+GUNSHOT_MAX_DIST: Final = 2800.0
+GUNSHOT_SUPPRESSED_SCALE: Final = 0.35
+# Vertical error multiplier for Z-weighted 3D nav-area lookup.
+_Z_DISTANCE_WEIGHT: Final = 2.0
 # Small spawn XY jitter (world units) so teammates do not stack on identical coordinates.
 _SPAWN_JITTER_UNITS: Final = 8.0
 # Per-ordnance-kind carry limits indexed by ORD_* codes (none, frag, smoke, flash, incendiary, c4, rocket).
@@ -257,17 +275,307 @@ def idle_sim_action(batch_size: int, num_agents: int) -> SimAction:
 
 def obs_dim(caps: BucketCaps) -> int:
     """Return the flattened per-agent observation vector width for ``caps``."""
-    return BASE_OBS_DIM + caps.rays * 3
+    return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM
 
 
-def _build_obs(state: SimState, config: SimConfig, *, max_ticks: int) -> jax.Array:
+def _ego_dir_and_dist(
+    diff: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Rotate 3D world offset ``diff[..., 3]`` into ego ``(fwd, right, up, dist, dist_xy)``."""
+    dx = diff[..., 0].astype(jnp.float32)
+    dy = diff[..., 1].astype(jnp.float32)
+    dz = diff[..., 2].astype(jnp.float32)
+    dist_xy_sq = dx * dx + dy * dy
+    dist_sq = dist_xy_sq + dz * dz
+    dist_xy = jnp.sqrt(jnp.maximum(dist_xy_sq, jnp.float32(0.0)))
+    dist = jnp.sqrt(jnp.maximum(dist_sq, jnp.float32(0.0)))
+    safe_dist = jnp.maximum(dist, jnp.float32(1e-4))
+    has_dir = dist > jnp.float32(1e-4)
+    ux = jnp.where(has_dir, dx / safe_dist, jnp.float32(0.0))
+    uy = jnp.where(has_dir, dy / safe_dist, jnp.float32(0.0))
+    uz = jnp.where(has_dir, dz / safe_dist, jnp.float32(0.0))
+    dir_fwd = ux * fwd_xy[..., 0] + uy * fwd_xy[..., 1]
+    dir_right = ux * right_xy[..., 0] + uy * right_xy[..., 1]
+    return dir_fwd, dir_right, uz, dist, dist_xy
+
+
+def _build_visible_enemy_obs(
+    state: SimState,
+    *,
+    enemy_pair: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, A, ENEMY_OBS_DIM]`` for the nearest currently visible living enemy.
+
+    Strictly gated by ``perception.sight_matrix`` so occluded enemies emit all zeros.
+    Layout: ``[dir_fwd, dir_right, dir_up, dist_norm, yaw_err_norm, pitch_err_norm, stance_norm]``.
+    """
+    agents = state.agents
+    batch_size = int(agents.alive.shape[0])
+    vis_enemy = state.perception.sight_matrix & enemy_pair
+    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
+    masked_d2 = jnp.where(vis_enemy, dist_sq_aa, jnp.float32(jnp.inf))
+    has_enemy = jnp.any(vis_enemy, axis=-1)
+    nearest_idx = jnp.argmin(masked_d2, axis=-1).astype(jnp.int32)
+
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    target_pos = agents.pos[b_idx, nearest_idx, :].astype(jnp.float32)
+    target_stance = agents.stance[b_idx, nearest_idx].astype(jnp.float32)
+    diff = target_pos - agents.pos.astype(jnp.float32)
+    dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(diff, fwd_xy, right_xy)
+
+    range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
+    dist_norm = jnp.clip(dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+    target_yaw_deg = jnp.rad2deg(jnp.arctan2(diff[..., 1], diff[..., 0]))
+    yaw_err_norm = wrap_yaw(target_yaw_deg - agents.yaw.astype(jnp.float32)) / jnp.float32(180.0)
+    target_pitch_deg = jnp.rad2deg(jnp.arctan2(diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4))))
+    pitch_err_norm = jnp.clip(
+        (target_pitch_deg - agents.pitch.astype(jnp.float32)) / jnp.float32(90.0),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    stance_norm = target_stance / jnp.float32(2.0)
+
+    packed = jnp.stack(
+        [dir_fwd, dir_right, dir_up, dist_norm, yaw_err_norm, pitch_err_norm, stance_norm],
+        axis=-1,
+    ).astype(jnp.float32)
+    return jnp.where(has_enemy[..., None], packed, jnp.float32(0.0))
+
+
+def _next_waypoint_obs(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    safe_obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+    range_denom: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, A, 4]`` ego-relative direction and distance to next ``walk_next`` waypoint."""
+    batch_size, num_agents = agents.alive.shape
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    if area_cap == 0:
+        return jnp.zeros((batch_size, num_agents, 4), dtype=jnp.float32)
+
+    area_valid = valid_mask(tables.num_areas.astype(jnp.int32), area_cap)
+    zw = jnp.float32(_Z_DISTANCE_WEIGHT)
+    if centers.ndim == 3:
+        c_diff = safe_obj_xyz[:, None, :] - centers
+        valid_b = area_valid
+    else:
+        c_diff = safe_obj_xyz[:, None, :] - centers[None, :, :]
+        valid_b = jnp.broadcast_to(area_valid[None, :], (batch_size, area_cap))
+
+    c_d2 = c_diff[..., 0] ** 2 + c_diff[..., 1] ** 2 + (zw * c_diff[..., 2]) ** 2
+    masked_c_d2 = jnp.where(valid_b, c_d2, jnp.float32(jnp.inf))
+    goal_area = jnp.where(
+        jnp.any(valid_b, axis=-1),
+        jnp.argmin(masked_c_d2, axis=-1).astype(jnp.int32),
+        jnp.int32(NO_INDEX),
+    )
+
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    cur_area = agents.area_idx.astype(jnp.int32)
+    cur_valid = (cur_area >= 0) & (cur_area < area_cap)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < area_cap)
+    safe_cur = jnp.clip(cur_area, 0, area_cap - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, area_cap - 1)
+
+    if tables.walk_next.ndim == 3:
+        raw_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
+    else:
+        raw_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+
+    next_valid = (raw_next >= 0) & (raw_next < area_cap)
+    safe_next = jnp.clip(raw_next, 0, area_cap - 1)
+    at_goal = safe_cur == safe_goal
+    wp_center = centers[b_idx, safe_next, :] if centers.ndim == 3 else centers[safe_next, :]
+    wp_xyz = jnp.where(at_goal[..., None], safe_obj_xyz[:, None, :], wp_center)
+    has_wp = has_obj[:, None] & cur_valid & goal_valid & (next_valid | at_goal)
+
+    wp_diff = wp_xyz - agents.pos.astype(jnp.float32)
+    wp_fwd, wp_right, wp_up, wp_dist, _ = _ego_dir_and_dist(wp_diff, fwd_xy, right_xy)
+    wp_dist_norm = jnp.clip(wp_dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+    return jnp.where(
+        has_wp[..., None],
+        jnp.stack([wp_fwd, wp_right, wp_up, wp_dist_norm], axis=-1),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+
+
+def _build_objective_waypoint_obs(
+    state: SimState,
+    tables: SimStaticTables | None,
+    *,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, A, OBJECTIVE_OBS_DIM]`` for the active objective and next nav waypoint.
+
+    Layout: ``[obj_fwd, obj_right, obj_up, obj_dist_norm, wp_fwd, wp_right, wp_up, wp_dist_norm]``.
+    Safely emits zeros when objective zones or nav tables are absent or disconnected.
+    """
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    if tables is None or tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0:
+        return jnp.zeros((batch_size, num_agents, OBJECTIVE_OBS_DIM), dtype=jnp.float32)
+
+    zones = tables.objective_zones
+    stage_idx = state.objectives.stage.astype(jnp.int32)
+    if zones.ndim == 3:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[1]) - 1)
+        obj_xyz = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :3].astype(jnp.float32)
+    else:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[0]) - 1)
+        obj_xyz = zones[safe_stage, :3].astype(jnp.float32)
+
+    has_obj = jnp.all(jnp.isfinite(obj_xyz), axis=-1)
+    safe_obj_xyz = jnp.where(has_obj[:, None], obj_xyz, jnp.float32(0.0))
+    range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
+
+    obj_diff = safe_obj_xyz[:, None, :] - agents.pos.astype(jnp.float32)
+    obj_fwd, obj_right, obj_up, obj_dist, _ = _ego_dir_and_dist(obj_diff, fwd_xy, right_xy)
+    obj_dist_norm = jnp.clip(obj_dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+    obj_feats = jnp.where(
+        has_obj[:, None, None],
+        jnp.stack([obj_fwd, obj_right, obj_up, obj_dist_norm], axis=-1),
+        jnp.float32(0.0),
+    )
+    wp_feats = _next_waypoint_obs(
+        agents,
+        tables,
+        safe_obj_xyz=safe_obj_xyz,
+        has_obj=has_obj,
+        fwd_xy=fwd_xy,
+        right_xy=right_xy,
+        range_denom=range_denom,
+    )
+    return jnp.concatenate([obj_feats, wp_feats], axis=-1).astype(jnp.float32)
+
+
+def _build_hearing_obs(
+    state: SimState,
+    config: SimConfig,
+    *,
+    fired: jax.Array | None,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, A, HEARING_OBS_DIM]`` for the loudest enemy gunshot and footstep.
+
+    Layout: ``[shot_fwd, shot_right, shot_intensity, step_fwd, step_right, step_intensity]``.
+    Returns all zeros when ``config.enable_sound_perception`` is ``False``, when the listener
+    is flash-deafened, or when no enemy sound source is audible.
+    """
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    zeros = jnp.zeros((batch_size, num_agents, HEARING_OBS_DIM), dtype=jnp.float32)
+    if not config.enable_sound_perception:
+        return zeros
+
+    is_enemy_active = (
+        (agents.team[:, :, None] != agents.team[:, None, :])
+        & (agents.team[:, :, None] != TEAM_NONE)
+        & (agents.team[:, None, :] != TEAM_NONE)
+        & agents.active_mask[:, None, :]
+    )
+    not_deaf = state.perception.deaf_ticks <= jnp.int16(0)
+    listener_ok = agents.active_mask & agents.alive & not_deaf
+
+    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dx = diff_aa[..., 0]
+    dy = diff_aa[..., 1]
+    dz = diff_aa[..., 2]
+    dist_aa = jnp.sqrt(jnp.maximum(dx * dx + dy * dy + dz * dz, jnp.float32(0.0)))
+    dist_xy_aa = jnp.sqrt(jnp.maximum(dx * dx + dy * dy, jnp.float32(0.0)))
+    safe_xy = jnp.maximum(dist_xy_aa, jnp.float32(1e-4))
+    has_xy = dist_xy_aa > jnp.float32(1e-4)
+    ux_aa = jnp.where(has_xy, dx / safe_xy, jnp.float32(0.0))
+    uy_aa = jnp.where(has_xy, dy / safe_xy, jnp.float32(0.0))
+    dir_fwd_aa = ux_aa * fwd_xy[:, :, None, 0] + uy_aa * fwd_xy[:, :, None, 1]
+    dir_right_aa = ux_aa * right_xy[:, :, None, 0] + uy_aa * right_xy[:, :, None, 1]
+
+    # Gunshots: agents that discharged this tick or remain within their post-shot cooldown window.
+    recent_fire = agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)
+    if fired is not None:
+        fired_mask = jnp.asarray(fired, dtype=jnp.bool_)
+        src_shooting = fired_mask | (agents.alive & recent_fire)
+    else:
+        src_shooting = agents.alive & recent_fire
+    shot_max_per_src = jnp.where(
+        agents.weapon.suppressed_weapon,
+        jnp.float32(GUNSHOT_MAX_DIST * GUNSHOT_SUPPRESSED_SCALE),
+        jnp.float32(GUNSHOT_MAX_DIST),
+    )
+    shot_raw = jnp.clip(
+        jnp.float32(1.0) - dist_aa / jnp.maximum(shot_max_per_src[:, None, :], jnp.float32(1.0)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    shot_valid = is_enemy_active & src_shooting[:, None, :] & listener_ok[:, :, None]
+    shot_intensity_aa = jnp.where(shot_valid, shot_raw, jnp.float32(0.0))
+    loudest_shot = jnp.argmax(shot_intensity_aa, axis=-1).astype(jnp.int32)
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    a_idx = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+    shot_int = shot_intensity_aa[b_idx, a_idx, loudest_shot]
+    has_shot = shot_int > jnp.float32(0.0)
+    shot_fwd = jnp.where(has_shot, dir_fwd_aa[b_idx, a_idx, loudest_shot], jnp.float32(0.0))
+    shot_right = jnp.where(has_shot, dir_right_aa[b_idx, a_idx, loudest_shot], jnp.float32(0.0))
+
+    # Footsteps: living grounded moving enemies, half volume at 500u and zero at 1500u.
+    vel_xy = agents.vel[..., :2].astype(jnp.float32)
+    horiz_speed = jnp.sqrt(jnp.maximum(jnp.sum(vel_xy * vel_xy, axis=-1), jnp.float32(0.0)))
+    src_stepping = agents.alive & agents.on_ground & (horiz_speed > jnp.float32(FOOTSTEP_MIN_SPEED))
+    step_lin = jnp.clip(
+        jnp.float32(1.0) - dist_aa / jnp.float32(FOOTSTEP_MAX_DIST),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    step_raw = jnp.where(
+        dist_aa < jnp.float32(FOOTSTEP_MAX_DIST),
+        jnp.power(jnp.maximum(step_lin, jnp.float32(1e-6)), jnp.float32(FOOTSTEP_ATTEN_EXP)),
+        jnp.float32(0.0),
+    )
+    step_valid = is_enemy_active & src_stepping[:, None, :] & listener_ok[:, :, None]
+    step_intensity_aa = jnp.where(step_valid, step_raw, jnp.float32(0.0))
+    loudest_step = jnp.argmax(step_intensity_aa, axis=-1).astype(jnp.int32)
+    step_int = step_intensity_aa[b_idx, a_idx, loudest_step]
+    has_step = step_int > jnp.float32(0.0)
+    step_fwd = jnp.where(has_step, dir_fwd_aa[b_idx, a_idx, loudest_step], jnp.float32(0.0))
+    step_right = jnp.where(has_step, dir_right_aa[b_idx, a_idx, loudest_step], jnp.float32(0.0))
+
+    return jnp.stack(
+        [shot_fwd, shot_right, shot_int, step_fwd, step_right, step_int],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def _build_obs(
+    state: SimState,
+    config: SimConfig,
+    *,
+    max_ticks: int,
+    tables: SimStaticTables | None = None,
+    fired: jax.Array | None = None,
+) -> jax.Array:
     """Build a finite ``float32[B, A, obs_dim]`` observation array with fresh buffers."""
     agents = state.agents
     perc = state.perception
     obj = state.objectives
     batch_size, num_agents = agents.alive.shape
 
-    yaw_rad = jnp.deg2rad(agents.yaw)
+    yaw_rad = jnp.deg2rad(agents.yaw.astype(jnp.float32))
+    sin_yaw = jnp.sin(yaw_rad)
+    cos_yaw = jnp.cos(yaw_rad)
+    fwd_xy = jnp.stack([cos_yaw, sin_yaw], axis=-1)
+    right_xy = jnp.stack([sin_yaw, -cos_yaw], axis=-1)
     stam_denom = jnp.maximum(agents.motor.stamina_max, jnp.float32(1.0))
     team_code = jnp.where(
         agents.team == TEAM_SECURITY,
@@ -296,8 +604,8 @@ def _build_obs(state: SimState, config: SimConfig, *, max_ticks: int) -> jax.Arr
 
     scalars = jnp.stack(
         [
-            jnp.sin(yaw_rad),
-            jnp.cos(yaw_rad),
+            sin_yaw,
+            cos_yaw,
             agents.pitch / jnp.float32(90.0),
             agents.stance.astype(jnp.float32) / jnp.float32(2.0),
             agents.health / jnp.float32(FULL_HEALTH),
@@ -329,6 +637,10 @@ def _build_obs(state: SimState, config: SimConfig, *, max_ticks: int) -> jax.Arr
     if config.caps.rays > 0:
         rays_flat = perc.ray_ring.reshape(batch_size, num_agents, config.caps.rays * 3).astype(jnp.float32)
         parts.append(rays_flat)
+
+    parts.append(_build_visible_enemy_obs(state, enemy_pair=enemy_pair, fwd_xy=fwd_xy, right_xy=right_xy))
+    parts.append(_build_objective_waypoint_obs(state, tables, fwd_xy=fwd_xy, right_xy=right_xy))
+    parts.append(_build_hearing_obs(state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy))
 
     obs = jnp.concatenate(parts, axis=-1)
     obs = jnp.where(agents.active_mask[..., None], obs, jnp.float32(0.0))
@@ -490,7 +802,7 @@ def sim_reset(
         counter_ticks=jnp.full((b,), active_rules.round_time_ticks, dtype=jnp.int32),
     )
     state = empty._replace(agents=agents, objectives=objectives)
-    obs = _build_obs(state, config, max_ticks=resolved_max)
+    obs = _build_obs(state, config, max_ticks=resolved_max, tables=tables)
     return state, obs
 
 
@@ -650,9 +962,9 @@ def sim_step(
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
-    obs = _build_obs(next_state, config, max_ticks=resolved_max)
-
     active_lane = ~was_terminal
+    active_fired = jnp.where(active_lane[:, None], combat_out.fired, jnp.bool_(False))
+    obs = _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
     info = {
         "outcome": next_state.objectives.outcome,
         "tick": next_state.tick,
@@ -744,6 +1056,16 @@ def make_sim_env(
 __all__ = [
     "BASE_OBS_DIM",
     "DEFAULT_GRENADE_CARRY_LIMITS",
+    "ENEMY_OBS_DIM",
+    "FOOTSTEP_ATTEN_EXP",
+    "FOOTSTEP_HALF_DIST",
+    "FOOTSTEP_MAX_DIST",
+    "FOOTSTEP_MIN_SPEED",
+    "GUNSHOT_MAX_DIST",
+    "GUNSHOT_SUPPRESSED_SCALE",
+    "HEARING_OBS_DIM",
+    "OBJECTIVE_OBS_DIM",
+    "TACTICAL_OBS_DIM",
     "PickupStepOut",
     "SimAction",
     "idle_sim_action",
