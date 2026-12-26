@@ -675,17 +675,26 @@ def unended_columns(
     return np.unique(np.concatenate(found), axis=0)
 
 
+class _Suspects(NamedTuple):
+    """The columns of one grid that hold a solid down to the bottom which is none of the map's and no displacement, so
+    only a crack can explain it: where each of the grid's own points lies and its column, those columns, and the solid
+    stretches and what is known to be real in them."""
+
+    clip: bool
+    grid: int | None
+    places: npt.NDArray[np.float64]
+    column: npt.NDArray[np.int64]
+    held: Spans
+    real: Spans
+
+
 def _unended_of_part(searched: _Searched, part: _Part) -> npt.NDArray[np.float64]:
     """The columns of `unended_columns` that are `part`'s own."""
     whole, _, windows, solids = searched
     grids = searched.grids_of(part)
     count = int(grids.size.prod()) * len(grids.shifts)
-    cracks, all_cracks = crack_spans(*solids, grids.cells, grids.corners % OPENING_CELL)
-    found: list[npt.NDArray[np.float64]] = []
-    for triangles, kinds in (
-        (whole, (grids.seen, grids.clipped, all_cracks)),
-        (sight_triangles(whole), (grids.seen, cracks)),
-    ):
+    suspects: list[_Suspects] = []
+    for triangles, kinds in ((whole, (grids.seen, grids.clipped)), (sight_triangles(whole), (grids.seen,))):
         for cell, shift, k in grids.rasters():
             if k is None and triangles is whole:
                 continue
@@ -697,13 +706,37 @@ def _unended_of_part(searched: _Searched, part: _Part) -> npt.NDArray[np.float64
                 rays, high, low = _to_the_bottom(*solid_stretches(hits, heights[0]), heights[0])
                 real = column[sheets.rays], sheets.low - _SAME, sheets.high + _SAME
                 for spans in kinds:
-                    # An opening is stored a little smaller than it is, so a gap of about `_SAME` stays.
-                    at, bottom, top = grids.spans_of(k, spans)
-                    real = both_spans(real, (at, bottom - OPENING_STEP, top + OPENING_STEP))
-                bad = np.isin(column, _more_than(count, (column[rays], low, high), real)) & part.owns(hits, cell)
-                where = np.stack(np.divmod(np.flatnonzero(bad), hits.ny), axis=1)
-                found.append(hits.origin.astype(np.float64)[:2] + where * cell)
+                    real = both_spans(real, _as_stored(grids.spans_of(k, spans)))
+                held = column[rays], low, high
+                bad = np.flatnonzero(np.isin(column, _more_than(count, held, real)) & part.owns(hits, cell))
+                if len(bad):
+                    places = hits.origin.astype(np.float64)[:2] + np.stack(np.divmod(bad, hits.ny), axis=1) * cell
+                    some = column[bad]
+                    known = _in_columns(held, some), _in_columns(real, some)
+                    suspects.append(_Suspects(triangles is whole, k, places, some, *known))
+    if not suspects:
+        return np.zeros((0, 2))
+    # Cracks take most of the time, and they only ever explain a column: so they are looked for in these alone.
+    cells = np.unique(np.concatenate([one.column for one in suspects]) // len(grids.shifts))
+    cracks = [
+        (cells[at // len(grids.shifts)] * len(grids.shifts) + at % len(grids.shifts), bottom, top)
+        for at, bottom, top in crack_spans(*solids, grids.cells[cells], grids.corners % OPENING_CELL)
+    ]
+    found = [np.zeros((0, 2))]
+    for one in suspects:
+        real = both_spans(one.real, _as_stored(grids.spans_of(one.grid, cracks[one.clip])))
+        found.append(one.places[np.isin(one.column, _more_than(count, one.held, real))])
     return np.unique(np.concatenate(found), axis=0)
+
+
+def _as_stored(spans: Spans) -> Spans:
+    """`spans` a little larger: an opening is stored a little smaller than it is, so a gap of about `_SAME` stays."""
+    return spans[0], spans[1] - OPENING_STEP, spans[2] + OPENING_STEP
+
+
+def _in_columns(spans: Spans, columns: npt.NDArray[np.int64]) -> Spans:
+    some = np.isin(spans[0], columns)
+    return spans[0][some], spans[1][some], spans[2][some]
 
 
 def _to_the_bottom(
