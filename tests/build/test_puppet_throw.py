@@ -4,6 +4,7 @@ throws the first one that nothing blocks."""
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 from collections.abc import Sequence
@@ -14,6 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.build import puppet_throw
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain
 from mapgen.build.plugin_source import MAX_PLUGIN_FILES, SOURCE_NAME
 from mapgen.build.puppet_protocol import (
@@ -35,10 +37,13 @@ from mapgen.build.puppet_throw import (
     ThrowArc,
     ThrowOrders,
     WireThrow,
+    charges,
     launcher_to_fire,
+    throwables,
     wire_throw,
 )
 from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.sim import theater_reads
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.explosives import ARC_SEGMENTS, LAND_HEIGHT, START_FORWARD, explosive_facts
 from mapgen.sim.grenadeenv import CHARGE_THROW_SPEED, PLANT_SECONDS, THROW_SPEED, TRIGGER_READY
@@ -122,9 +127,13 @@ def test_the_plugin_plants_and_takes_back_a_charge_as_the_simulator_does() -> No
     press = re.search(r"#define PLANT_PRESS_SECONDS ([\d.]+)", source)
     assert press is not None
     assert float(press[1]) > PLANT_SECONDS
-    # Only a C4 sticks to a surface, and only one charge of a puppet can be out.
+    # The game says which charge sticks to a surface, and only one charge of a puppet can be out.
     plant = source[source.index("void PlantOrder(") : source.index("void TakeBackOrder(")]
-    assert '!StrEqual(name, "weapon_c4_clicker")' in plant
+    assert "g_throwAllowsPlant == null || !SDKCall(g_throwAllowsPlant, charge)" in plant
+    prepare = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert 'g_throwAllowsPlant = OrderWeaponCall(conf, "CINSRemoteBase::AllowPlant");' in prepare
+    games = (SOURCEMOD / "mapgen_director.games.txt").read_text()
+    assert re.search(r'"CINSRemoteBase::AllowPlant"\s*\{[^}]*"@_ZNK14CINSRemoteBase10AllowPlantEv"', games)
     assert "ChargeOwned(client) != -1" in plant
     orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
     for name, call in (("plant", "PlantOrder"), ("take_back", "TakeBackOrder")):
@@ -195,6 +204,52 @@ def test_the_puppet_fires_its_own_launcher_before_the_one_under_its_gun() -> Non
     assert launcher_to_fire((rifle,)) is None
     assert launcher_to_fire(None) is None
     assert wire_throw(LAUNCHER, HERE, THERE, (rifle,)) is None
+
+
+def test_a_new_grenade_of_the_theater_is_thrown_without_a_change_of_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    items = copy.deepcopy(theater_reads.load_items())
+    items["weapons"]["weapon_new"] = items["weapons"]["weapon_m67"]
+    items["weapons"]["weapon_new_charge"] = {**items["weapons"]["weapon_c4_clicker"], "entity": "grenade_new_charge"}
+    items["explosives"]["grenade_new_charge"] = items["explosives"]["grenade_c4"]
+    monkeypatch.setattr(theater_reads, "load_items", lambda: items)
+    monkeypatch.setattr(puppet_throw, "load_items", lambda: items)
+    throwables.cache_clear()
+    charges.cache_clear()
+    try:
+        assert [kind for kind, names in throwables().items() if "weapon_new" in names] == ["frag"]
+        assert [kind for kind, names in throwables().items() if "weapon_new_charge" in names] == ["c4"]
+        assert "grenade_new_charge" in charges()
+    finally:
+        monkeypatch.undo()
+        throwables.cache_clear()
+        charges.cache_clear()
+    assert all(throwables().values())
+
+
+def test_the_plugin_has_no_throwable_of_its_own_and_takes_those_of_the_answer() -> None:
+    answer = json.loads(write_response([], throwables=throwables(), charges=charges()))
+    assert answer["charges"] == list(charges())
+    assert answer["throwables"] == {kind: list(names) for kind, names in throwables().items()}
+    assert "throwables" not in json.loads(write_response([]))
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    names = {name for group in throwables().values() for name in group}
+    assert not [name for name in (*names, *charges()) if name in source]
+    kinds = re.search(r"char THROW_KINDS\[\]\[\] = \{(.*)\};", source)
+    assert kinds is not None
+    assert set(re.findall(r'"(\w+)"', kinds[1])) == {*throwables(), LAUNCHER}
+    room = re.search(r"char g_throwClasses\[sizeof\(THROW_KINDS\)\]\[(\d+)\];", source)
+    assert room is not None
+    assert max(len(f" {' '.join(group)} ") for group in throwables().values()) < int(room[1])
+    out = re.search(r"char g_throwCharges\[(\d+)\];", source)
+    assert out is not None
+    assert len(f" {' '.join(charges())} ") < int(out[1])
+    assert "ThrowNamed(g_throwCharges, name)" in source[source.index("int ChargeOwned(") :]
+    find = source[source.index("int ThrowFind(") : source.index("int ChargeOwned(")]
+    assert "ThrowIsKind(name, kind) && MeasureReserve(client, weapon) > 0" in find
+    assert "trigger = ThrowIsKind(name, THROW_CHARGE) ? weapon : -1;" in source
+    # The names are there before the first order of the same answer.
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert puppet.index("    ThrowReadClasses(answer);") < puppet.index("ApplyCommand(command, field")
 
 
 def test_the_plugin_fires_the_launcher_that_the_order_names() -> None:
@@ -288,7 +343,10 @@ def test_the_brain_turns_an_ordered_throw_into_the_throw_of_the_command(kind: st
     area = max(n for n in nodes if n != here and wire_throw(kind, position, nodes[n]["position"], guns) is not None)
     brain = PuppetBrain(sim, _Throws([*KINDS, *FIRE_KINDS].index(kind), area), 7)
     seen = Observation(time=0.1, player=7, position=position, nav_area=here, view=(0.0, 0.0), health=100, guns=guns)
-    (command,) = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, (seen,)))))
+    answer = brain.handle(write_request(PuppetStep(ATTACK, 0.1, (seen,))))
+    assert kind in {*json.loads(answer)["throwables"], LAUNCHER}
+    assert json.loads(answer)["charges"] == list(charges())
+    (command,) = read_response(answer)
     assert command.throw == wire_throw(kind, position, nodes[area]["position"], guns)
     assert command.throw is not None
     assert command.intent is not None

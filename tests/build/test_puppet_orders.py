@@ -195,7 +195,8 @@ def test_the_light_key_is_pressed_only_for_a_gun_with_a_light_that_is_not_as_ord
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
     signatures = games.find_key("Games").find_key("insurgency").find_key("Signatures")
     asked = set(re.findall(r'OrderWeaponCall\(conf, "([\w:]+)"', orders))
-    assert len(asked) == 5
+    # Five about the light of a gun, and whether a charge sticks to a surface.
+    assert len(asked) == 6
     assert asked <= {entry.real_name for entry in signatures}
     assert "OrdersPrepare(conf);" in puppet_source()
 

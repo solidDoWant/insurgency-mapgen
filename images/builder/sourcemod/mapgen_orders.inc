@@ -244,20 +244,26 @@ void OrderReadLaunchers(JSONObject answer)
     {
         return;
     }
+    OrderKeepNames(names, g_orderLaunchers, sizeof(g_orderLaunchers));
+    delete names;
+}
+
+// Writes the classnames of `names` to `list`, each between two spaces.
+void OrderKeepNames(JSONArray names, char[] list, int size)
+{
     char name[64];
-    strcopy(g_orderLaunchers, sizeof(g_orderLaunchers), " ");
+    strcopy(list, size, " ");
     for (int i = 0; i < names.Length; i++)
     {
         names.GetString(i, name, sizeof(name));
-        if (strlen(g_orderLaunchers) + strlen(name) + 2 > sizeof(g_orderLaunchers))
+        if (strlen(list) + strlen(name) + 2 > size)
         {
-            LogError("mapgen_puppet launchers: no room for %s and those after it", name);
+            LogError("mapgen_puppet names: no room for %s and those after it", name);
             break;
         }
-        StrCat(g_orderLaunchers, sizeof(g_orderLaunchers), name);
-        StrCat(g_orderLaunchers, sizeof(g_orderLaunchers), " ");
+        StrCat(list, size, name);
+        StrCat(list, size, " ");
     }
-    delete names;
 }
 
 bool OrderIsLauncher(int weapon)
@@ -399,7 +405,7 @@ Handle OrderWeaponCall(GameData conf, const char[] name, SDKType type = SDKType_
     StartPrepSDKCall(SDKCall_Entity);
     if (!PrepSDKCall_SetFromConf(conf, SDKConf_Signature, name))
     {
-        LogError("Could not prepare %s: a puppet leaves the light of its gun as it is", name);
+        LogError("Could not prepare %s: the orders that ask it do nothing", name);
         return null;
     }
     PrepSDKCall_SetReturnInfo(type, pass);
@@ -415,6 +421,7 @@ void OrdersPrepare(GameData conf)
     g_orderFlashlightOn = OrderWeaponCall(conf, "CINSWeapon::IsFlashlightOn");
     g_orderLaserOn = OrderWeaponCall(conf, "CINSWeapon::IsLasersightsOn");
     g_orderParentWeapon = OrderWeaponCall(conf, "CINSWeapon::GetParentWeapon", SDKType_CBaseEntity, SDKPass_Pointer);
+    g_throwAllowsPlant = OrderWeaponCall(conf, "CINSRemoteBase::AllowPlant");
 }
 
 // The key of the light or laser in this command: one press when it is not as ordered.

@@ -1751,6 +1751,7 @@ public void OnAnswer(HTTPResponse response, any value, const char[] error)
     KeepBrainView();
     WatchReadDoorMap(answer);
     OrderReadLaunchers(answer);
+    ThrowReadClasses(answer);
     int bad = -1;
     char badField[16];
     for (int i = 0; i < commands.Length; i++)

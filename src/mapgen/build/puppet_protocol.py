@@ -296,10 +296,15 @@ def to_wire(player: int, command: Command, waypoint: Callable[[int, PathToArea],
 
 
 def write_response(
-    commands: Sequence[WireCommand], door_map: Sequence[DoorMapEntry] = (), launchers: Sequence[str] = ()
+    commands: Sequence[WireCommand],
+    door_map: Sequence[DoorMapEntry] = (),
+    launchers: Sequence[str] = (),
+    throwables: Mapping[str, Sequence[str]] | None = None,
+    charges: Sequence[str] = (),
 ) -> bytes:
     """The brain's answer to one request, as deterministic JSON bytes. `launchers`: the classnames of the theater's
-    launchers, which the plugin has no list of."""
+    launchers, and `throwables`: those of its throwables by kind. `charges`: those of its charges out of the
+    hand. The plugin has no list of its own."""
     out = []
     for c in commands:
         aim: object = None
@@ -325,8 +330,9 @@ def write_response(
     document: dict[str, object] = {"commands": out, "schema_version": WIRE_SCHEMA_VERSION}
     if door_map:
         document["door_map"] = [{"lump": e.lump, "origin": list(e.origin)} for e in door_map]
-    if launchers:
-        document["launchers"] = list(launchers)
+    kinds = {kind: list(names) for kind, names in (throwables or {}).items()}
+    named = {"launchers": list(launchers), "throwables": kinds, "charges": list(charges)}
+    document.update({key: names for key, names in named.items() if names})
     return dumps(document)
 
 
