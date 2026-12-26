@@ -45,7 +45,7 @@ The report also counts `ladder_defects`: the ladder edges that nobody can climb.
 
 The report also holds `in_solid_sources`: the `in_solid` count split by the source of the face that holds the point (`world`, the class of a brush entity, `displacement`, `displacement_no_ray`, `static_prop`, `player_clip`, or `unattributed` for a point it cannot name), so the split adds up to the count. A failed `in_solid` line prints the same split. Use it to find which part of a map makes the count too high.
 
-The report also counts the solid `props` of the map, for static props and for entities that place a model: how many have a shape in the mesh, how many have a model without a shape, and how many have no model in the corpus or in the map. A prop with no model is missing from the mesh, so bots see, shoot and walk through it. The check then fails and names the model, unless the export has `--allow-missing-models`.
+The report also counts the solid `props` of the map, for static props and for entities that place a model: how many have a shape in the mesh, how many have a model without a shape, and how many have no model in the corpus or in the map. A prop with no model is missing from the mesh, so bots see, shoot and walk through it. The export looks for such models first, in all its maps. If it finds one, it names it and stops before it builds a map. `--allow-missing-models` lets it go on. A model without a shape (no `.phy` file) does not stop it. The game lets everything through such a prop too.
 
 The report also names the processor that built the files (`built_on`), because two kinds of processor give slightly different files.
 

@@ -14,7 +14,7 @@ from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.sim import export_check
 from mapgen.sim.export_check import check_export, failures, processor_name
 from mapgen.sim.map import SimArea, SimMap, visibility_matrix
-from mapgen.sim.regions import CHECK_SUFFIX, export_sources
+from mapgen.sim.regions import CHECK_SUFFIX, RegionError, _export_one, export_sources
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 NAME = "fixture_checkpoint"
@@ -191,6 +191,44 @@ def test_every_export_writes_the_check_report(tmp_path: Path, corpus: Path) -> N
     assert report["areas"] > 0
     assert report["built_on"] == processor_name() != ""
     assert failures(report) == []
+
+
+def _lacks_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    missing = {"static": {}, "entity": {}, "missing": {"models/props/boat.mdl": 3}}
+    monkeypatch.setattr("mapgen.geometry.collision.prop_shapes", lambda *_: missing)
+
+
+def test_an_export_whose_corpus_lacks_a_model_stops_before_it_builds_a_map(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _lacks_a_model(monkeypatch)
+    monkeypatch.setattr("mapgen.sim.regions.build_sim_map", lambda *_, **__: pytest.fail("a map was built"))
+    out = tmp_path / "out"
+    assert main(["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME]) == 1
+    error = capsys.readouterr().err
+    assert f"{NAME}: models/props/boat.mdl (3 solid props)" in error
+    assert str(corpus) in error
+    assert not out.exists()
+
+
+def test_the_export_of_one_map_refuses_a_missing_model_by_itself(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lacks_a_model(monkeypatch)
+    out = tmp_path / "out"
+    bsp = corpus / NAME / f"{NAME}.bsp"
+    with pytest.raises(RegionError, match=r"boat\.mdl"):
+        _export_one(corpus, out, NAME, bsp, is_outside=False, hull_links=False, game_dir=None)
+    assert not out.exists()
+
+
+def test_an_export_that_allows_missing_models_writes_the_map_and_names_them(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lacks_a_model(monkeypatch)
+    export_sources(corpus, tmp_path / "out", [NAME], hull_links=False, missing_models=True)
+    report = json.loads((tmp_path / "out" / f"{NAME}{CHECK_SUFFIX}").read_text(encoding="utf-8"))
+    assert report["props"]["missing"] == {"models/props/boat.mdl": 3}
 
 
 def test_a_failing_export_exits_non_zero_and_says_why(

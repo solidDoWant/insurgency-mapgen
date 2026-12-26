@@ -1656,7 +1656,7 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         "--allow-missing-models",
         action="store_true",
         help="export a map although the model of a solid prop is neither in the corpus nor in the map: the prop "
-        "is then missing from the mesh (the export check names it)",
+        "is then missing from the mesh (the export check names it). Without it the export stops before it builds",
     )
     parser.set_defaults(handler=_sim_export_regions)
 
