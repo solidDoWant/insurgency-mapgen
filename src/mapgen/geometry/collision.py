@@ -1280,9 +1280,14 @@ def _empty_rows(
     column, low, high = spans
     order = np.lexsort((low, column))
     column, low, high = column[order], low[order], high[order]
-    # The highest top so far in the same column: each column's heights are lifted over those of the column before it.
-    lift = column * 1e6
-    top = np.maximum.accumulate(high + lift) - lift
+    # The highest top so far in the same column, found among the ranks of the tops, those of each column lifted over
+    # those of the column before it. Lifted heights lose their last digits, more in a later column. The top of a thin
+    # solid could then round to its bottom, and the intervals over and under the solid would touch.
+    by_height = np.argsort(high, kind="stable")
+    rank = np.empty(len(high), np.int64)
+    rank[by_height] = np.arange(len(high))
+    lift = column * len(high)
+    top = high[by_height[np.maximum.accumulate(rank + lift) - lift]]
     start = np.ones(len(column), np.bool_)
     start[1:] = column[1:] != column[:-1]
     end = np.ones(len(column), np.bool_)
