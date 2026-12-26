@@ -26,7 +26,13 @@ from mapgen.build.core_policy import (
 )
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.checkpoint import META_NAME, save_core_checkpoint
-from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import (
+    MapSpec,
+    default_game_weapon_stats_doc,
+    default_game_weapon_timings_doc,
+    extract_weapon_row,
+    map_spec_from_simmap,
+)
 from mapgen.sim.core.movement import _apply_view_fractions
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
@@ -180,11 +186,20 @@ def test_the_table_names_each_input_of_core() -> None:
 
 def test_each_weapon_has_the_row_of_core(spec: MapSpec) -> None:
     table = spec.tables.weapon_tables
-    weapons = default_game_weapon_stats_doc()["weapons"]
+    doc = default_game_weapon_stats_doc()
+    cocking = default_game_weapon_timings_doc()["cocking"]
+    weapons = doc["weapons"]
+    ammo = doc["ammo"]
     assert len(weapon_ids()) == len(table.clip_size)
     for name, row in weapon_ids().items():
-        rpm = weapons[name]["values"]["rounds_per_minute"]
-        assert float(table.fire_interval[row]) == pytest.approx(max(1 / 64, 60 / rpm)), name
+        vals = weapons[name]["values"]
+        if "rounds_per_minute" in vals:
+            rpm = vals["rounds_per_minute"]
+            assert float(table.fire_interval[row]) == pytest.approx(max(1 / 64, 60 / rpm)), name
+        else:
+            parsed = extract_weapon_row(weapons[name], ammo, weapon_name=name, cocking_map=cocking)
+            assert parsed is not None, name
+            assert float(table.fire_interval[row]) == pytest.approx(float(parsed["interval"])), name
 
 
 def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
