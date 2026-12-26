@@ -496,7 +496,7 @@ The recording holds `schema_version`, the brain's `seed` and a list of `rounds`.
 ## A model of the simulator's core
 
 `mapgen.build.core_policy` turns a request into the inputs of a model that `mapgen.sim.core` trained. It turns the
-model's outputs into an intent. No build plays such a model yet.
+model's outputs into an intent. The build option `puppet_model` lets such a model play the Security puppets.
 
 The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
 the plugin does not report is named in `BODY_INPUTS` and `TACTICAL_INPUTS`, with the value that the model reads
@@ -509,7 +509,8 @@ Some differences lie in how the game reports a value that both sides have:
 - A spare magazine counts as full.
 - Core's weapon table leaves out the launchers and the guns without a rate of fire, for example the bolt-action rifles
   and the pump shotguns. For these the model reads zeros. The training never shows it zeros.
-- A gun that loads single rounds gets a wrong number of spare rounds: a request does not say how a gun loads.
+- For a gun that loads single rounds, the brain takes the loading from the stat table. A weapon that is not in the table
+  counts as one with magazines.
 
 The loader refuses a model with another schema, level, input layout or number of inputs or outputs. If a
 file names no input layout, the loader also refuses the action distribution `beta`. Such a file is from a trainer that
@@ -518,6 +519,31 @@ kept the actions in 0..1, and core reads them as -1..1.
 The loader reads what the training run writes into `extra_meta`: `obs_layout_version`, `caps`, `dt`, `stride` and
 `max_ticks`. For a missing `stride` or `max_ticks` it reads the settings of the run, then it takes the value of today. The
 log names a missing layout, `dt` or `stride`.
+
+### How the brain plays a model
+
+- All puppets share one copy of the model. Each puppet has its own memory (the hidden state).
+- As in the training, the memory starts empty in a new round. A death or a new stage does not clear it.
+- The plugin does not report a dead puppet. The model then goes on with the last report, with no health and nobody in
+  sight.
+- A new player starts with an empty memory. When all 32 places are taken, it gets the place that was silent for the
+  longest time.
+- The model decides every `stride` ticks of its training. The puppet repeats the action in between.
+- A model that decides more often than every 0.1 s is refused.
+- The brain takes the most likely action. The training draws the action at random.
+- The movement helpers are off. A puppet does not leave the blast of a planted charge by itself, and it presses no use at
+  a door.
+- The brain still drops a shot with a teammate in the line of fire.
+
+The option `puppet_model_aim_spread` sets the aim error in degrees. The default is 0, because the training has no aim
+error. With 0, the puppets shoot better than people do. The plugin still holds the view for the reaction time at each new
+target. The training has no such wait.
+
+If the model was trained on another map, the log warns. If the game's objective index does not belong to the stage with
+the same number, the log warns too.
+
+A recording also holds the `aim_spread` and the sha256 of the model's files (`model`). `replay_recording` refuses another
+model.
 
 ## Measurement lines
 

@@ -35,6 +35,8 @@ def task_queue_for(kind: str, environ: Mapping[str, str]) -> str:
 
 
 ARTIFACTS_ROOT = "/artifacts"
+# In the artifacts volume: one folder per saved model of the simulator's core, as its trainer wrote it.
+CORE_MODELS_DIR = "core-models"
 # Game seconds between the director's reinforcement waves of Security bots, and its limits.
 DIRECTOR_WAVE_SECONDS = 30
 DIRECTOR_WAVE_SECONDS_MIN = 5
@@ -109,6 +111,10 @@ class BuildInput:
     puppet_intents: bool = False
     # An attackers' genome of the co-evolution, by parameter name; the puppets replay that strategy (layered skills).
     puppet_strategy: dict[str, float] | None = None
+    # A model of the simulator's core, by its folder in `CORE_MODELS_DIR`; it plays the Security puppets.
+    puppet_model: str | None = None
+    # The aim error of that model's puppets, in degrees; 0 as in its training.
+    puppet_model_aim_spread: float = 0.0
     mode: RoundMode = "checkpoint"
     # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
     spec_sha256: str | None = None
@@ -161,6 +167,8 @@ class PlaytestInput:
     puppet_rack: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
+    puppet_model: str | None = None
+    puppet_model_aim_spread: float = 0.0
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 
