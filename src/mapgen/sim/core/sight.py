@@ -552,6 +552,28 @@ def _refresh_ray_rings(
     return jax.vmap(cast_lane)(agents.pos, orig, slots, ray_ring).astype(jnp.float32)
 
 
+def _night_pair_range(
+    diff: jax.Array,
+    yaw: jax.Array,
+    sight_range: float,
+    gear: GearToggleState | None,
+) -> jax.Array:
+    """Compute per-pair ``[B, viewer, target]`` visibility range on night maps."""
+    dark_range = jnp.float32(sight_range * DEFAULT_NIGHT_DARK_RANGE_SCALE)
+    if gear is None:
+        return dark_range
+    full_range = jnp.float32(sight_range * DEFAULT_NIGHT_LIGHT_SPOT_SCALE)
+    viewer_aided = gear.light_on.astype(jnp.bool_) | gear.nvg_on.astype(jnp.bool_)
+    # A flashlight only reveals its carrier at full range from the front
+    # hemisphere (dot(target_forward_xy, target_to_viewer_xy) > 0); NVG
+    # never reveals the wearer.
+    target_yaw_rad = jnp.deg2rad(yaw.astype(jnp.float32))
+    target_fwd_xy = jnp.stack([jnp.cos(target_yaw_rad), jnp.sin(target_yaw_rad)], axis=-1)
+    facing_viewer = jnp.sum(target_fwd_xy[:, None, :, :] * (-diff[..., :2]), axis=-1) > jnp.float32(0.0)
+    target_lit = gear.light_on.astype(jnp.bool_)[:, None, :] & facing_viewer
+    return jnp.where(viewer_aided[:, :, None] | target_lit, full_range, dark_range)
+
+
 def step_perception(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -597,18 +619,7 @@ def step_perception(  # noqa: PLR0917
     diff = eyes[:, None, :, :] - eyes[:, :, None, :]
     dist_sq = jnp.sum(diff * diff, axis=-1)
     if config.is_night_map:
-        dark_range = jnp.float32(sight_range * DEFAULT_NIGHT_DARK_RANGE_SCALE)
-        full_range = jnp.float32(sight_range * DEFAULT_NIGHT_LIGHT_SPOT_SCALE)
-        if gear is not None:
-            viewer_aided = gear.light_on.astype(jnp.bool_) | gear.nvg_on.astype(jnp.bool_)
-            target_lit = gear.light_on.astype(jnp.bool_)
-            pair_range = jnp.where(
-                viewer_aided[:, :, None] | target_lit[:, None, :],
-                full_range,
-                dark_range,
-            )
-        else:
-            pair_range = dark_range
+        pair_range = _night_pair_range(diff, agents.yaw, sight_range, gear)
         in_range = dist_sq <= (pair_range * pair_range)
     else:
         in_range = dist_sq <= jnp.float32(sight_range * sight_range)

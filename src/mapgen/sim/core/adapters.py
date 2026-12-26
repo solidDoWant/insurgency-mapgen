@@ -113,8 +113,9 @@ _THROW_THRESHOLD: Final = 0.5
 # Per-slot teammate observation block appended when partial control is active:
 # [pos_x, pos_y, pos_z, alive, is_controlled].
 TEAMMATE_OBS_STRIDE: Final = 5
-# Action and observation widths appended when light/laser/NVG toggles are enabled:
-# action [toggle_light, toggle_laser, toggle_nvg] (> 0.0 toggles), obs [light_on, laser_on, nvg_on].
+# Action and observation widths appended when light/laser/NVG orders are enabled:
+# action [light_on, laser_on, nvg_on] (> 0.5 sets ON if equipped, <= 0.5 sets OFF),
+# obs [light_on, laser_on, nvg_on].
 GEAR_TOGGLE_DIM: Final = 3
 GEAR_OBS_DIM: Final = 3
 # Action width when L0 pickup orders are enabled (index 14 triggers pickup when > 0.0).
@@ -803,11 +804,7 @@ def _decode_step_action(
         ctrl_action = ctrl_action._replace(pickup=pickup_mask)
         offset += 1
     if enable_gear_toggles:
-        gear_flags = jnp.clip(
-            act_arr[:, offset : offset + GEAR_TOGGLE_DIM],
-            jnp.float32(-1.0),
-            jnp.float32(1.0),
-        ) > jnp.float32(0.0)
+        gear_flags = act_arr[:, offset : offset + GEAR_TOGGLE_DIM] > jnp.float32(0.5)
         gear_mask = jnp.where(
             slot_mask[..., None],
             gear_flags[:, None, :],

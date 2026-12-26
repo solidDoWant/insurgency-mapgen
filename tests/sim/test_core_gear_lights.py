@@ -94,20 +94,60 @@ def test_step_gear_toggles_alive_dead_and_none() -> None:
     assert not bool(jnp.any(unchanged.laser_on))
     assert not bool(jnp.any(unchanged.nvg_on))
 
-    # Toggle all channels: only live and active agents flip.
-    toggles = jnp.ones((2, 4, 3), dtype=jnp.bool_)
-    after_on = step_gear_toggles(agents, gear, toggles)
+    # Explicit ON orders: only live and active agents turn on.
+    all_on = jnp.ones((2, 4, 3), dtype=jnp.float32)
+    after_on = step_gear_toggles(agents, gear, all_on)
     expected = alive & active
     assert jnp.array_equal(after_on.light_on, expected)
     assert jnp.array_equal(after_on.laser_on, expected)
     assert jnp.array_equal(after_on.nvg_on, expected)
 
-    # Toggling only laser flips laser back off while leaving light and NVG on.
-    laser_only = jnp.zeros((2, 4, 3), dtype=jnp.bool_).at[..., 1].set(True)
-    after_laser_off = step_gear_toggles(agents, after_on, laser_only)
+    # Sending 1.0 a second time keeps gear ON (idempotent, not a flip).
+    after_on_again = step_gear_toggles(agents, after_on, all_on)
+    assert jnp.array_equal(after_on_again.light_on, expected)
+    assert jnp.array_equal(after_on_again.laser_on, expected)
+    assert jnp.array_equal(after_on_again.nvg_on, expected)
+
+    # Sending <= 0.5 for laser turns only laser OFF while light and NVG stay ON.
+    laser_off = jnp.ones((2, 4, 3), dtype=jnp.float32).at[..., 1].set(0.5)
+    after_laser_off = step_gear_toggles(agents, after_on_again, laser_off)
     assert jnp.array_equal(after_laser_off.light_on, expected)
     assert not bool(jnp.any(after_laser_off.laser_on))
     assert jnp.array_equal(after_laser_off.nvg_on, expected)
+
+    # Dead/inactive agents keep their previous state frozen even on explicit OFF.
+    frozen_on = after_on_again._replace(light_on=jnp.ones((2, 4), dtype=jnp.bool_))
+    after_all_off = step_gear_toggles(agents, frozen_on, jnp.zeros((2, 4, 3), dtype=jnp.float32))
+    assert jnp.array_equal(after_all_off.light_on, ~expected)
+
+
+def test_step_gear_toggles_requires_equipped_ownership() -> None:
+    caps = BucketCaps(areas=64, edges=256, doors=16, breakables=16, agents=3, rays=16)
+    state = init_empty_state(jax.random.PRNGKey(5), 1, caps)
+    agents = state.agents._replace(
+        alive=jnp.ones((1, 3), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 3), dtype=jnp.bool_),
+    )
+    has_light = jnp.asarray([[False, True, True]], dtype=jnp.bool_)
+    has_laser = jnp.asarray([[True, False, True]], dtype=jnp.bool_)
+    has_nvg = jnp.asarray([[True, True, False]], dtype=jnp.bool_)
+    gear = init_gear_state(1, caps, has_light=has_light, has_laser=has_laser, has_nvg=has_nvg)
+
+    after = step_gear_toggles(agents, gear, jnp.ones((1, 3, 3), dtype=jnp.float32))
+    assert jnp.array_equal(after.light_on, has_light)
+    assert jnp.array_equal(after.laser_on, has_laser)
+    assert jnp.array_equal(after.nvg_on, has_nvg)
+    # Ownership flags are preserved through the step.
+    assert jnp.array_equal(after.has_light, has_light)
+    assert jnp.array_equal(after.has_laser, has_laser)
+    assert jnp.array_equal(after.has_nvg, has_nvg)
+
+    # Scalar False disables a slot for all agents.
+    no_light = init_gear_state(1, caps, has_light=False)
+    after_no_light = step_gear_toggles(agents, no_light, jnp.ones((1, 3, 3), dtype=jnp.float32))
+    assert not bool(jnp.any(after_no_light.light_on))
+    assert bool(jnp.all(after_no_light.laser_on))
+    assert bool(jnp.all(after_no_light.nvg_on))
 
 
 def test_sim_step_toggles_gear_from_none_and_initialized() -> None:
@@ -174,11 +214,18 @@ def test_night_map_sight_nvg_and_weapon_light() -> None:
     assert bool(perc_nvg.sight_matrix[0, 0, 1])
     assert not bool(perc_nvg.sight_matrix[0, 1, 0])
 
-    # Night, agent 0 turns on weapon light: agent 0 sees agent 1 AND agent 1 spots lit agent 0.
+    # Night, agent 0 turns on weapon light while facing agent 1:
+    # agent 0 sees agent 1 AND agent 1 spots lit agent 0 from the front cone.
     gear_light = gear_off._replace(light_on=jnp.asarray([[True, False]], dtype=jnp.bool_))
     perc_light = step_perception(key, agents, state.perception, state.world, tables, night_cfg, gear=gear_light)
     assert bool(perc_light.sight_matrix[0, 0, 1])
     assert bool(perc_light.sight_matrix[0, 1, 0])
+
+    # Night, agent 0 turns away (facing -x while agent 1 is at +x) with flashlight on:
+    # agent 1 looking at agent 0's back cannot spot them at long range.
+    agents_back = agents._replace(yaw=jnp.asarray([[180.0, 180.0]], dtype=jnp.float32))
+    perc_back = step_perception(key, agents_back, state.perception, state.world, tables, night_cfg, gear=gear_light)
+    assert not bool(perc_back.sight_matrix[0, 1, 0])
 
     # Night, laser alone does not change detection range.
     gear_laser = gear_off._replace(laser_on=jnp.asarray([[True, False]], dtype=jnp.bool_))
@@ -211,31 +258,38 @@ def test_adapters_gear_toggles_flag_and_backward_compat(use_jit: bool) -> None:
     assert spec_on.obs_spec.shape == (gear_toggle_obs_dim(caps),)
     assert gear_toggle_obs_dim(caps) == obs_dim(caps) + GEAR_OBS_DIM
 
-    def _run_two_steps(key: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-        k0, k1, k2 = jax.random.split(key, 3)
+    def _run_three_steps(key: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        k0, k1, k2, k3 = jax.random.split(key, 4)
         st0, o0 = reset_on(k0, tables)
-        # Toggle light and NVG on lane 0, laser on lane 1.
+        # Order light and NVG ON on lane 0, laser ON on lane 1.
         act = jnp.zeros((2, FLAT_ACTION_DIM + GEAR_TOGGLE_DIM), dtype=jnp.float32)
         act = act.at[0, FLAT_ACTION_DIM].set(1.0)
         act = act.at[0, FLAT_ACTION_DIM + 2].set(1.0)
         act = act.at[1, FLAT_ACTION_DIM + 1].set(1.0)
         st1, out1 = step_on(k1, st0, act, tables)
-        # Toggle light back off on lane 0 only.
-        act2 = jnp.zeros((2, FLAT_ACTION_DIM + GEAR_TOGGLE_DIM), dtype=jnp.float32)
-        act2 = act2.at[0, FLAT_ACTION_DIM].set(1.0)
-        _, out2 = step_on(k2, st1, act2, tables)
+        # Sending the exact same ON orders a second time keeps gear ON (no flip).
+        st2, out2 = step_on(k2, st1, act, tables)
+        # Sending 0.0 for light on lane 0 turns light OFF while keeping NVG ON.
+        act3 = act.at[0, FLAT_ACTION_DIM].set(0.0)
+        _, out3 = step_on(k3, st2, act3, tables)
         assert st1.gear is not None
-        return o0[:, -GEAR_OBS_DIM:], out1.obs[:, -GEAR_OBS_DIM:], out2.obs[:, -GEAR_OBS_DIM:]
+        return (
+            o0[:, -GEAR_OBS_DIM:],
+            out1.obs[:, -GEAR_OBS_DIM:],
+            out2.obs[:, -GEAR_OBS_DIM:],
+            out3.obs[:, -GEAR_OBS_DIM:],
+        )
 
     if use_jit:
-        g0, g1, g2 = jax.jit(_run_two_steps)(jax.random.PRNGKey(30))
+        g0, g1, g2, g3 = jax.jit(_run_three_steps)(jax.random.PRNGKey(30))
     else:
         with jax.disable_jit():
-            g0, g1, g2 = _run_two_steps(jax.random.PRNGKey(30))
+            g0, g1, g2, g3 = _run_three_steps(jax.random.PRNGKey(30))
 
     assert jnp.array_equal(g0, jnp.zeros((2, 3), dtype=jnp.float32))
     assert jnp.array_equal(g1, jnp.asarray([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=jnp.float32))
-    assert jnp.array_equal(g2, jnp.asarray([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=jnp.float32))
+    assert jnp.array_equal(g2, jnp.asarray([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=jnp.float32))
+    assert jnp.array_equal(g3, jnp.asarray([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=jnp.float32))
 
 
 def test_adapters_level1_and_level2_gear_toggles_shapes() -> None:
@@ -278,33 +332,48 @@ def test_scripted_policy_night_and_day_toggles() -> None:
         gear=init_gear_state(1, caps),
     )
 
-    # Night map: live agent requests light and NVG on; dead agent stays unchanged.
+    # Night map: scripted/stock bots keep flashlight, laser, and NVG off.
     night_act = scripted_sim_action(jax.random.PRNGKey(51), state, tables, night_cfg)
     assert night_act.gear_toggles is not None
-    assert jnp.array_equal(night_act.gear_toggles[0, 0], jnp.asarray([True, False, True], dtype=jnp.bool_))
-    assert jnp.array_equal(night_act.gear_toggles[0, 1], jnp.asarray([False, False, False], dtype=jnp.bool_))
+    assert not bool(jnp.any(night_act.gear_toggles))
 
-    # Apply one tick on night map, then verify policy stops toggling once gear is already on.
     after_night, _ = sim_step(jax.random.PRNGKey(52), state, night_act, tables, night_cfg, max_ticks=64)
     assert after_night.gear is not None
-    assert bool(after_night.gear.light_on[0, 0])
-    assert bool(after_night.gear.nvg_on[0, 0])
-    assert not bool(after_night.gear.light_on[0, 1])
-    assert not bool(after_night.gear.nvg_on[0, 1])
+    assert not bool(jnp.any(after_night.gear.light_on))
+    assert not bool(jnp.any(after_night.gear.laser_on))
+    assert not bool(jnp.any(after_night.gear.nvg_on))
 
-    night_act2 = scripted_sim_action(jax.random.PRNGKey(53), after_night, tables, night_cfg)
-    assert night_act2.gear_toggles is not None
-    assert not bool(jnp.any(night_act2.gear_toggles))
+    # Even if a live bot starts with gear on, scripted policy orders all gear off on night and day maps.
+    assert state.gear is not None
+    lit_state = state._replace(
+        gear=state.gear._replace(
+            light_on=jnp.ones((1, 2), dtype=jnp.bool_),
+            laser_on=jnp.ones((1, 2), dtype=jnp.bool_),
+            nvg_on=jnp.ones((1, 2), dtype=jnp.bool_),
+        )
+    )
+    night_off_act = scripted_sim_action(jax.random.PRNGKey(53), lit_state, tables, night_cfg)
+    assert night_off_act.gear_toggles is not None
+    assert not bool(jnp.any(night_off_act.gear_toggles))
+    after_off, _ = sim_step(jax.random.PRNGKey(54), lit_state, night_off_act, tables, night_cfg, max_ticks=64)
+    assert after_off.gear is not None
+    assert not bool(after_off.gear.light_on[0, 0])
+    assert not bool(after_off.gear.laser_on[0, 0])
+    assert not bool(after_off.gear.nvg_on[0, 0])
+    # Dead agent stays frozen.
+    assert bool(after_off.gear.light_on[0, 1])
 
-    # Day map: live agent with light and NVG on toggles them back off.
-    day_act = scripted_sim_action(jax.random.PRNGKey(54), after_night, tables, day_cfg)
+    # Day map also orders all gear off.
+    day_act = scripted_sim_action(jax.random.PRNGKey(55), lit_state, tables, day_cfg)
     assert day_act.gear_toggles is not None
-    assert jnp.array_equal(day_act.gear_toggles[0, 0], jnp.asarray([True, False, True], dtype=jnp.bool_))
+    assert not bool(jnp.any(day_act.gear_toggles))
 
-    # Day map with gear=None leaves gear_toggles=None for backward compatibility.
+    # Day and night maps with gear=None leave gear_toggles=None for backward compatibility.
     state_no_gear = state._replace(gear=None)
-    day_none_act = scripted_sim_action(jax.random.PRNGKey(55), state_no_gear, tables, day_cfg)
+    day_none_act = scripted_sim_action(jax.random.PRNGKey(56), state_no_gear, tables, day_cfg)
+    night_none_act = scripted_sim_action(jax.random.PRNGKey(57), state_no_gear, tables, night_cfg)
     assert day_none_act.gear_toggles is None
+    assert night_none_act.gear_toggles is None
 
 
 def test_core_modules_no_forbidden_primitives_or_x64() -> None:

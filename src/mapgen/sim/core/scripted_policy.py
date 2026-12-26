@@ -878,18 +878,12 @@ def _scripted_gear_toggles(
     *,
     is_night_map: bool,
 ) -> jax.Array | None:
-    """Compute desired weapon light, laser, and NVG toggles for live agents."""
+    """Keep flashlight, laser, and NVG off for scripted bots on night and day maps."""
+    del is_night_map
+    if state.gear is None:
+        return None
     batch_size, num_agents = live.shape
-    if state.gear is not None:
-        want_on = jnp.bool_(is_night_map)
-        toggle_light = live & (state.gear.light_on != want_on)
-        toggle_laser = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-        toggle_nvg = live & (state.gear.nvg_on != want_on)
-        return jnp.stack([toggle_light, toggle_laser, toggle_nvg], axis=-1).astype(jnp.bool_)
-    if is_night_map:
-        toggle_laser = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-        return jnp.stack([live, toggle_laser, live], axis=-1).astype(jnp.bool_)
-    return None
+    return jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_)
 
 
 def scripted_sim_action(

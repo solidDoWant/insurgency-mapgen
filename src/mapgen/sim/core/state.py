@@ -391,7 +391,7 @@ class PickupState(NamedTuple):
 
 
 class GearToggleState(NamedTuple):
-    """Per-agent toggleable weapon light, laser, and night-vision state.
+    """Per-agent weapon light, laser, and night-vision equipped and active state.
 
     All leaves carry leading axes ``[B, A]`` with dtype ``bool``.
     """
@@ -399,6 +399,9 @@ class GearToggleState(NamedTuple):
     light_on: jax.Array  # bool[B, A]  weapon flashlight active
     laser_on: jax.Array  # bool[B, A]  weapon laser active
     nvg_on: jax.Array  # bool[B, A]  night-vision goggles active
+    has_light: jax.Array  # bool[B, A]  agent has a weapon flashlight equipped
+    has_laser: jax.Array  # bool[B, A]  agent has a weapon laser equipped
+    has_nvg: jax.Array  # bool[B, A]  agent has night-vision goggles equipped
 
 
 class SimState(NamedTuple):
@@ -658,15 +661,35 @@ def init_pickup_state(
     )
 
 
-def init_gear_state(batch_size: int, caps: BucketCaps) -> GearToggleState:
-    """Allocate a default-off ``GearToggleState`` with leading axis ``batch_size``."""
+def init_gear_state(
+    batch_size: int,
+    caps: BucketCaps,
+    *,
+    has_light: jax.Array | bool | None = None,
+    has_laser: jax.Array | bool | None = None,
+    has_nvg: jax.Array | bool | None = None,
+) -> GearToggleState:
+    """Allocate a default-off ``GearToggleState`` with leading axis ``batch_size``.
+
+    Ownership flags default to ``True`` for every agent unless explicitly passed
+    as a scalar bool or a broadcastable boolean array.
+    """
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     shape = (batch_size, caps.agents)
+
+    def _resolve_has(val: jax.Array | bool | None) -> jax.Array:
+        if val is None:
+            return jnp.ones(shape, dtype=jnp.bool_)
+        return jnp.broadcast_to(jnp.asarray(val, dtype=jnp.bool_), shape)
+
     return GearToggleState(
         light_on=jnp.zeros(shape, dtype=jnp.bool_),
         laser_on=jnp.zeros(shape, dtype=jnp.bool_),
         nvg_on=jnp.zeros(shape, dtype=jnp.bool_),
+        has_light=_resolve_has(has_light),
+        has_laser=_resolve_has(has_laser),
+        has_nvg=_resolve_has(has_nvg),
     )
 
 

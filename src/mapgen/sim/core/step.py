@@ -91,7 +91,7 @@ class SimAction(NamedTuple):
     combat: CombatAction
     ordnance: OrdnanceAction
     pickup: jax.Array | None = None  # optional bool[B, A] pickup trigger
-    gear_toggles: jax.Array | None = None  # optional bool[B, A, 3] (light, laser, nvg) toggles
+    gear_toggles: jax.Array | None = None  # optional bool/float[B, A, 3] desired (light, laser, nvg) states
 
 
 def step_gear_toggles(
@@ -99,15 +99,26 @@ def step_gear_toggles(
     gear: GearToggleState,
     gear_toggles: jax.Array | None,
 ) -> GearToggleState:
-    """Apply branchless per-agent weapon light, laser, and NVG toggles for live agents."""
+    """Apply explicit per-agent weapon light, laser, and NVG on/off orders for live agents.
+
+    When ``gear_toggles`` is ``None``, existing gear state is left unchanged.
+    Otherwise, entries with value ``> 0.5`` (or ``True`` for boolean tensors)
+    request the gear ON and ``<= 0.5`` (or ``False``) request it OFF. Activation
+    is gated on ownership (``has_light``, ``has_laser``, ``has_nvg``), and dead
+    or inactive agents keep their previous state frozen.
+    """
     if gear_toggles is None:
         return gear
-    toggles = jnp.asarray(gear_toggles, dtype=jnp.bool_)
+    raw = jnp.asarray(gear_toggles)
+    desired = raw if raw.dtype == jnp.bool_ else (raw > jnp.asarray(0.5, dtype=raw.dtype))
     live = agents.alive & agents.active_mask
     return GearToggleState(
-        light_on=jnp.where(live & toggles[..., 0], ~gear.light_on, gear.light_on),
-        laser_on=jnp.where(live & toggles[..., 1], ~gear.laser_on, gear.laser_on),
-        nvg_on=jnp.where(live & toggles[..., 2], ~gear.nvg_on, gear.nvg_on),
+        light_on=jnp.where(live, desired[..., 0] & gear.has_light, gear.light_on),
+        laser_on=jnp.where(live, desired[..., 1] & gear.has_laser, gear.laser_on),
+        nvg_on=jnp.where(live, desired[..., 2] & gear.has_nvg, gear.nvg_on),
+        has_light=gear.has_light,
+        has_laser=gear.has_laser,
+        has_nvg=gear.has_nvg,
     )
 
 
