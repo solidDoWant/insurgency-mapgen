@@ -19,6 +19,13 @@
 			{
 				"linux"		"324"
 			}
+			// Read by mapgen_puppet: where an Ammo_t has the theater's `bulletcount`, the pellets of one round.
+			// Ammo_t::InitFromKV writes it there, and CINSWeaponBallistic::FireBullet reads it for the `shots` of
+			// its weapon_fire event.
+			"Ammo_t::bulletcount"
+			{
+				"linux"		"16"
+			}
 		}
 		"Signatures"
 		{
@@ -156,6 +163,24 @@
 			{
 				"library"	"server"
 				"linux"		"@_ZN10CINSWeapon10FindMuzzleER6VectorS1_b"
+			}
+			// Called with SDKCall by mapgen_puppet, not detoured: the ammunition that a weapon fires (an upgrade can
+			// change it), the server's table of all ammunition, and one row of it (null for no such row). FireBullet
+			// finds the pellets of a round the same way. Local symbols of server_srv.so.
+			"CINSWeapon::GetPrimaryAmmoType"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon18GetPrimaryAmmoTypeEv"
+			}
+			"GetAmmoDef"
+			{
+				"library"	"server"
+				"linux"		"@_Z10GetAmmoDefv"
+			}
+			"CAmmoDef::GetAmmoOfIndex"
+			{
+				"library"	"server"
+				"linux"		"@_ZN8CAmmoDef14GetAmmoOfIndexEi"
 			}
 			// Called with SDKCall by mapgen_puppet's measurement mode, not detoured: the RoundCount of
 			// a CINSWeaponMagazines object, which the plugin reads from the player's magazine map. The

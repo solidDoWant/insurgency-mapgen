@@ -466,6 +466,7 @@ def test_the_guns_that_a_puppet_holds_reach_the_brain() -> None:
         "place": 0,
         "under_barrel": False,
         "held": True,
+        "pellets": 1,
         "rounds": 5,
         "chambered": True,
         "magazines": 0,
@@ -480,8 +481,24 @@ def test_the_guns_that_a_puppet_holds_reach_the_brain() -> None:
     assert read_request(old, lambda position: 0).observations[0].guns is None
 
 
+def test_a_gun_of_a_plugin_that_tells_no_pellets_fires_bullets() -> None:
+    document = json.loads(write_request(PuppetStep(ATTACK, 0.1, (replace(SEEN, guns=(_gun(0, 5, 0),)),))))
+    del document["observations"][0]["guns"][0]["pellets"]
+    (seen,) = read_request(json.dumps(document).encode(), lambda position: 0).observations
+    assert seen.guns == (_gun(0, 5, 0),)
+
+
 @pytest.mark.parametrize(
-    "bad", [{"weapon": 3}, {"place": "0"}, {"place": None}, {"under_barrel": 1}, {"held": "yes"}, {"rounds": "5"}]
+    "bad",
+    [
+        {"weapon": 3},
+        {"place": "0"},
+        {"place": None},
+        {"under_barrel": 1},
+        {"held": "yes"},
+        {"pellets": "9"},
+        {"rounds": "5"},
+    ],
 )
 def test_a_gun_with_a_wrong_value_is_refused(bad: dict[str, object]) -> None:
     document = json.loads(write_request(PuppetStep(ATTACK, 0.1, (replace(SEEN, guns=(_gun(0, 5, 0),)),))))
@@ -559,6 +576,7 @@ def test_the_plugin_lists_every_gun_of_the_game_s_own_list_at_each_step() -> Non
     assert 'gun.SetInt("place", OrderPlaceOf(client, weapon));' in guns
     assert 'gun.SetBool("under_barrel", OrderUnderBarrel(weapon));' in guns
     assert 'gun.SetBool("held", weapon == held);' in guns
+    assert 'gun.SetInt("pellets", PelletsOf(weapon));' in guns
     # No gun is known by its name.
     assert "weapon_" not in guns
     # An empty list is sent: the puppet holds no gun.

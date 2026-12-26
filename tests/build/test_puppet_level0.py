@@ -21,7 +21,6 @@ from mapgen.build.puppet_level0 import (
     LINE_OF_FIRE_RELEASE_MARGIN,
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
-    SHOTGUNS,
     SPACING_AHEAD,
     STUCK_SECONDS,
     STUCK_SPEED,
@@ -46,10 +45,11 @@ from mapgen.build.puppet_level0 import (
     view_frame_move,
     wrap,
 )
+from mapgen.sim import weapon_stats
 from mapgen.sim.intent import PEEK, Intent, Primitive
 from mapgen.sim.limits import AIM_TAIL_DF, MIN_REACTION, TURN_RATE, aim_hold_at
 from mapgen.sim.lookat import look_at
-from mapgen.sim.policy import Contact, Observation
+from mapgen.sim.policy import CarriedGun, Contact, GunCount, Observation
 
 TICK = 1.0 / 64.0
 DECISION = 0.1
@@ -374,8 +374,18 @@ def test_a_recovering_puppet_walks_half_ahead_and_half_aside() -> None:
     assert view_frame_move(*right, 90.0) == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
 
 
-def _aiming(ally: tuple[float, float, float]) -> Observation:
-    """A puppet at the origin that sees enemy 90 at (500, 0) and teammate 13 at `ally`."""
+def _aiming(ally: tuple[float, float, float], pellets: int | None = None) -> Observation:
+    """A puppet at the origin that sees enemy 90 at (500, 0) and teammate 13 at `ally`. With `pellets` it holds a gun
+    of a made-up name that fires so many in a round, and has one of the other kind on its back."""
+    full = GunCount(5, 2, 6, False)
+    guns = (
+        None
+        if pellets is None
+        else (
+            CarriedGun("weapon_of_tomorrow", full, 1, pellets=1 if pellets > 1 else 9),
+            CarriedGun("weapon_never_seen", full, 0, held=True, pellets=pellets),
+        )
+    )
     return Observation(
         time=1.0,
         player=12,
@@ -385,11 +395,12 @@ def _aiming(ally: tuple[float, float, float]) -> Observation:
         health=100,
         enemies=(Contact(90, (500.0, 0.0, 0.0)),),
         allies=(Contact(13, ally),),
+        guns=guns,
     )
 
 
 def test_a_teammate_on_the_line_of_fire_stops_the_shot_and_the_puppet_steps_sideways_away_from_it() -> None:
-    decision = fire_decision(90, _aiming((200.0, 10.0, 0.0)), "m16a4")
+    decision = fire_decision(90, _aiming((200.0, 10.0, 0.0)))
 
     assert not decision.fire
     assert decision.step is not None
@@ -399,21 +410,21 @@ def test_a_teammate_on_the_line_of_fire_stops_the_shot_and_the_puppet_steps_side
 
 
 @pytest.mark.parametrize(
-    ("offset", "weapon", "fires"),
+    ("offset", "pellets", "fires"),
     [
-        (LINE_OF_FIRE_RADIUS - 0.5, "m16a4", False),
-        (LINE_OF_FIRE_RADIUS, "m16a4", True),
-        (LINE_OF_FIRE_RADIUS + 0.5, "m16a4", True),
-        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, "m590", False),
-        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, "weapon_toz", False),
-        (SHOTGUN_LINE_OF_FIRE_RADIUS, "m590", True),
-        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, "m16a4", True),
+        (LINE_OF_FIRE_RADIUS - 0.5, 1, False),
+        (LINE_OF_FIRE_RADIUS, 1, True),
+        (LINE_OF_FIRE_RADIUS + 0.5, 1, True),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, 2, False),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, 25, False),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS, 25, True),
+        (SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5, 1, True),
     ],
 )
 def test_a_teammate_outside_the_weapons_line_of_fire_radius_lets_the_puppet_fire(
-    offset: float, weapon: str, fires: bool
+    offset: float, pellets: int, fires: bool
 ) -> None:
-    decision = fire_decision(90, _aiming((200.0, -offset, 0.0)), weapon)
+    decision = fire_decision(90, _aiming((200.0, -offset, 0.0), pellets))
 
     assert decision.fire is fires
     assert (decision.step is None) is fires
@@ -491,15 +502,21 @@ def test_a_shotgun_holds_fire_past_its_wider_radius_plus_the_margin() -> None:
     hold = LineOfFireHold()
     eye, target = (0.0, 0.0, 64.0), (800.0, 0.0, 64.0)
 
-    assert hold.check(eye, target, _beside_the_shot(SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5), "m590") is not None
+    assert hold.check(eye, target, _beside_the_shot(SHOTGUN_LINE_OF_FIRE_RADIUS - 0.5), 25) is not None
     release = SHOTGUN_LINE_OF_FIRE_RADIUS + LINE_OF_FIRE_RELEASE_MARGIN
-    assert hold.check(eye, target, _beside_the_shot(release - 0.5), "m590") is not None
-    assert hold.check(eye, target, _beside_the_shot(release), "m590") is None
+    assert hold.check(eye, target, _beside_the_shot(release - 0.5), 25) is not None
+    assert hold.check(eye, target, _beside_the_shot(release), 25) is None
 
 
 def test_a_shotgun_has_a_wider_line_of_fire_than_a_rifle() -> None:
     assert SHOTGUN_LINE_OF_FIRE_RADIUS > LINE_OF_FIRE_RADIUS
-    assert {"m590", "toz"} <= SHOTGUNS
+
+
+def test_the_theater_gives_more_than_one_pellet_to_its_shotguns_and_to_no_other_gun() -> None:
+    table = weapon_stats.load()
+    several = {w for w, row in table["weapons"].items() if weapon_stats.pellets_of(table, row["ammo"]) > 1}
+    assert several == {w for w, row in table["weapons"].items() if row["class"] == "shotgun"}
+    assert {"weapon_ksg", "weapon_m590", "weapon_spas12", "weapon_toz"} < several
 
 
 def _lateral(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:

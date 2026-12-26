@@ -148,7 +148,7 @@ Then the plugin looks for a teammate in the line of fire. The plugin checks two 
 - The same two checks run a second time along the path of the bullet: the trace from the eye along the aim direction of the command, and the line from the eye along that direction.
 - The body of a living teammate is closer to one of the two lines than the radius. The body is three points: the feet, the eyes, and the point between them. So a crouched teammate counts, and so does a low shot through the chest. The ends of the lines count too. A teammate that stands against the shooter, even a step behind its eyes, blocks the shot, because the bullets leave the gun there.
 
-The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun (`ksg`, `m590`, `spas12`, `toz`), it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. When a teammate blocks the shot, the puppet does not fire, and tries again in the next tick.
+The radius is 32 units (`LINE_OF_FIRE_RADIUS`). For a shotgun it is 64 units (`SHOTGUN_LINE_OF_FIRE_RADIUS`), because the pellets spread. A shotgun is a gun whose round has more than one pellet. No list of names says so: the plugin reads the `bulletcount` of the loaded ammunition from the game (`PelletsOf`). The brain gets the number in `guns`. When a teammate blocks the shot, the puppet does not fire, and tries again in the next tick.
 
 The setting `mapgen_puppet_movement_helpers` (default 0) turns on three helpers that move a puppet by themselves. The build worker turns it on for its scripted brain. It stays off for bots that a model plays: how they move is what the model decides, and the simulator gives a learned level 0 none of them.
 
@@ -361,7 +361,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
  "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
-   "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "rounds": 29, ...}],
+   "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
   "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
@@ -377,11 +377,12 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
 - `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The game keeps the magazines of a gun that the puppet gave away, by ammunition type. They count for a picked-up gun of the same type. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
-- `guns` lists every gun that the puppet holds, at each step, from the weapon list of the game (`m_hMyWeapons`). A gun that the puppet picked up is in the next request, and the gun that it gave away is not. An entry has the five values of `gun` and four more:
+- `guns` lists every gun that the puppet holds, at each step, from the weapon list of the game (`m_hMyWeapons`). A gun that the puppet picked up is in the next request, and the gun that it gave away is not. An entry has the five values of `gun` and five more:
   - `weapon`: the classname.
   - `place`: the `weapon_place` that takes the gun out. A launcher under a barrel and a second gun of the same slot have -1, because no such order takes them out.
   - `under_barrel`: `true` for a launcher under the barrel of another gun. The game holds it as a weapon of its own.
   - `held`: `true` for the gun in the hands.
+  - `pellets`: how many pellets one round of the loaded ammunition has. A bullet has 1. If the value is missing, the brain takes 1.
 
   Knives and grenades are not in the list. An empty list means that the puppet holds no gun. If the field is missing, the brain orders no change of the gun by itself. With an enemy in sight, a scripted puppet takes the first gun of the list that has a round. The rule is `mapgen.sim.policy.gun_to_take`, the same as for the bots of the simulator. So a puppet with a dry gun and no spare takes its second gun.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.

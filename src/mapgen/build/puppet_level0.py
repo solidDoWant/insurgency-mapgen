@@ -102,13 +102,12 @@ AimKey = tuple[str, object] | None
 # A teammate whose body comes closer than this many units to the shot, from the eye to the target,
 # blocks the shot. A body is about 32 units wide; the rest is room for the aim error.
 LINE_OF_FIRE_RADIUS = 32.0
-# A shotgun's pellets spread wider, so its line of fire is wider.
+# The pellets of a shotgun spread wider, so its line of fire is wider. A gun counts as one by the pellets of the round
+# that it fires, which the theater says, and never by its name: the server may have new ones.
 SHOTGUN_LINE_OF_FIRE_RADIUS = 64.0
 # A puppet that a teammate blocked holds fire until every teammate is this many units further from the
 # shot than the radius, so a teammate at the edge of the radius does not let it fire every other tick.
 LINE_OF_FIRE_RELEASE_MARGIN = 32.0
-# The game's shotguns, by the weapon name of the kill log (`weapon_` prefix removed).
-SHOTGUNS = frozenset({"ksg", "m590", "spas12", "toz"})
 # How far a blocked puppet steps sideways, in units, before it tries the shot again.
 SIDESTEP_DISTANCE = 64.0
 # A puppet walking within SPACING_AHEAD units behind a teammate keeps LATERAL_SPACING units to its side.
@@ -474,13 +473,13 @@ def fire_allowed(aim_at: int | None, observation: Observation) -> bool:
     return aim_at is not None and any(c.id == aim_at for c in observation.enemies)
 
 
-def line_of_fire_radius(weapon: str, held: bool = False) -> float:
-    """The line-of-fire radius of `weapon` (a kill-log name, with or without the `weapon_` prefix).
+def line_of_fire_radius(pellets: int, held: bool = False) -> float:
+    """The line-of-fire radius of a gun whose round fires `pellets` pellets (1 for a bullet).
 
     `held` is whether a teammate blocked the puppet's last check: the radius then grows by
     `LINE_OF_FIRE_RELEASE_MARGIN` until no teammate blocks.
     """
-    radius = SHOTGUN_LINE_OF_FIRE_RADIUS if weapon.removeprefix("weapon_") in SHOTGUNS else LINE_OF_FIRE_RADIUS
+    radius = SHOTGUN_LINE_OF_FIRE_RADIUS if pellets > 1 else LINE_OF_FIRE_RADIUS
     return radius + LINE_OF_FIRE_RELEASE_MARGIN if held else radius
 
 
@@ -499,11 +498,11 @@ class LineOfFireHold:
         eye: Vec3,
         target: Vec3,
         allies: Iterable[Contact],
-        weapon: str = "",
+        pellets: int = 1,
         eyes: Mapping[int, Vec3] | None = None,
     ) -> Contact | None:
         """The teammate that blocks this tick's shot, or None when the puppet may fire."""
-        blocker = line_of_fire_blocker(eye, target, allies, line_of_fire_radius(weapon, self._held), eyes)
+        blocker = line_of_fire_blocker(eye, target, allies, line_of_fire_radius(pellets, self._held), eyes)
         self._held = blocker is not None
         return blocker
 
@@ -566,13 +565,15 @@ class FireDecision:
     step: tuple[float, float] | None = None
 
 
-def fire_decision(aim_at: int | None, observation: Observation, weapon: str = "") -> FireDecision:
-    """Fire only at an enemy in sight with no teammate in the line of fire; a blocked puppet steps aside."""
+def fire_decision(aim_at: int | None, observation: Observation) -> FireDecision:
+    """Fire only at an enemy in sight with no teammate in the line of fire of the gun in the hands; a blocked puppet
+    steps aside. A world that does not list the guns gives every gun the line of a bullet."""
     if not fire_allowed(aim_at, observation):
         return FireDecision(fire=False)
     target = next(c for c in observation.enemies if c.id == aim_at)
+    pellets = next((g.pellets for g in observation.guns or () if g.held), 1)
     blocker = line_of_fire_blocker(
-        observation.position, target.position, observation.allies, line_of_fire_radius(weapon)
+        observation.position, target.position, observation.allies, line_of_fire_radius(pellets)
     )
     if blocker is None:
         return FireDecision(fire=True)
