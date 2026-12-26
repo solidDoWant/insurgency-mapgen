@@ -27,8 +27,9 @@ import numpy as np
 from mapgen.build.brain import GameMap
 from mapgen.build.core_policy import CoreModel, CoreModelError, core_intents, input_vectors, load_core_model
 from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
-from mapgen.sim.core.map_bridge import load_blocked_links_sidecar, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.train_runner import _compute_single_map_digest
 from mapgen.sim.intent import Intent
 from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path
 from mapgen.sim.policy import Observation, PolicyFormatError
@@ -61,6 +62,7 @@ class CorePlayers:
         self.sim_map = sim_map
         with jax.default_device(jax.devices("cpu")[0]):
             self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays, sim_cache=sim_cache)
+            _check_map(model, self.spec)
             self._act = jax.jit(model.policy.act_fn)
             self._act_lower = None if model.lower is None else jax.jit(model.lower.policy.act_fn)
             self._modulate = jax.jit(modulate_l0_action_with_l1)
@@ -116,6 +118,23 @@ class CorePlayers:
             vectors = input_vectors(observations, self.model.team, self.spec, self.model)
             actions, after, _ = self._act_lower(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(self._modulate(actions, jnp.asarray(orders))), np.asarray(after)
+
+
+def _check_map(model: CoreModel, spec: MapSpec) -> None:
+    """Refuse the tables of a map of the training that are others than those of the training.
+
+    The model may name more maps than its folder holds: only the played map is compared.
+    """
+    if spec.map_name not in model.maps:
+        return
+    trained = model.map_digests.get(spec.map_name)
+    if trained is None:
+        log.warning("the model names no digest of %s: its map files may be others than in the training", spec.map_name)
+    elif _compute_single_map_digest(spec) != trained:
+        raise CoreModelError(
+            f"the tables of {spec.map_name} are not those that the model was trained on. Either its files in "
+            f"{MAPS_DIR} are others, or this build reads maps or weapons in another way than the trainer did"
+        )
 
 
 def load_players(folder: Path, game: GameMap) -> CorePlayers:

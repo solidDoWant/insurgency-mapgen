@@ -29,7 +29,13 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
     pickup_order_obs_dim,
 )
-from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME, LoadedCorePolicy, load_core_policy
+from mapgen.sim.core.checkpoint import (
+    META_NAME,
+    WEIGHTS_NAME,
+    LoadedCorePolicy,
+    compute_checkpoint_digest,
+    load_core_policy,
+)
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.sight import cast_ray_ring_sdf
 from mapgen.sim.core.state import (
@@ -179,6 +185,7 @@ class CoreModel:
     max_ticks: int | None  # of a round in its training; None: the rules of the map
     team: int  # that it played in its training
     maps: tuple[str, ...]  # of its training; empty: the file names none
+    map_digests: Mapping[str, str]  # core's digest of each of these maps; empty: the file names none
     digest: str  # of its files and of those of `lower`, so that a recording can name the model
     lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
 
@@ -240,15 +247,22 @@ def _check_level(meta: Mapping[str, object], level: str) -> None:
         raise CoreModelError(f"the model's action_space is {space!r}, a puppet takes 'flat_bot'")
 
 
-def _load_lower(path: Path, level: str, rays: int, dt: float) -> CoreModel:
+def _load_lower(path: Path, level: str, rays: int, dt: float, digest: object) -> CoreModel:
     """The level-0 model that a level-1 model was trained on. The file names it with a path on the trainer's machine,
-    so it lies in the folder `lower` of the model."""
+    so it lies in the folder `lower` of the model. `digest` is what the file says of it."""
     if level != "level1":
         raise CoreModelError(f"the model is of {level} and names a lower model, which only level 1 has")
     if not (path / LOWER_DIR / META_NAME).is_file():
         raise CoreModelError(
             f"the model was trained to steer a level-0 model, and alone its outputs mean nothing. Copy the level-0 "
             f"model to {path / LOWER_DIR}"
+        )
+    if digest is None:
+        log.warning("the model names no digest of its level-0 model: the one in `lower` may be another")
+    elif compute_checkpoint_digest(path / LOWER_DIR) != digest:
+        raise CoreModelError(
+            f"{path / LOWER_DIR} is not the level-0 model that this model was trained on. Copy the checkpoint with the "
+            f"digest {digest}"
         )
     lower = load_core_model(path / LOWER_DIR)
     if lower.level != "level0" or lower.lower is not None:
@@ -321,7 +335,9 @@ def load_core_model(path: Path) -> CoreModel:
     if dt is None:
         dt = DEFAULT_DT
         log.warning("the model names no dt: %s s a tick", dt)
-    lower = None if _named(meta, "lower_checkpoint") is None else _load_lower(path, level, rays, dt)
+    lower = None
+    if _named(meta, "lower_checkpoint") is not None:
+        lower = _load_lower(path, level, rays, dt, _named(meta, "lower_checkpoint_digest"))
     stride = _ticks("stride", _named(meta, "stride") or _setting(meta, "decision_stride"))
     if stride is None:
         stride = DEFAULT_STRIDES[level]
@@ -334,6 +350,7 @@ def load_core_model(path: Path) -> CoreModel:
     max_ticks = _ticks("max_ticks", _named(meta, "max_ticks") or _setting(meta, "max_ticks"))
     team = _ticks("team", _named(meta, "team"))
     maps = _named(meta, "maps")
+    map_digests = _named(meta, "map_digests")
     digest = hashlib.sha256()
     for name in (META_NAME, WEIGHTS_NAME):
         digest.update((path / name).read_bytes())
@@ -348,6 +365,7 @@ def load_core_model(path: Path) -> CoreModel:
         max_ticks,
         TEAM_SECURITY if team is None else team,
         tuple(str(name) for name in maps) if isinstance(maps, list | tuple) else (),
+        {str(name): str(value) for name, value in map_digests.items()} if isinstance(map_digests, Mapping) else {},
         digest.hexdigest(),
         lower,
     )

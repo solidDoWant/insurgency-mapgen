@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -26,8 +27,9 @@ from mapgen.build.core_policy import (
     missing_inputs,
     weapon_ids,
 )
+from mapgen.sim.core import train_runner
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
-from mapgen.sim.core.checkpoint import META_NAME, load_core_policy, save_core_checkpoint
+from mapgen.sim.core.checkpoint import META_NAME, compute_checkpoint_digest, load_core_policy, save_core_checkpoint
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single
 from mapgen.sim.core.map_bridge import (
     MapSpec,
@@ -423,3 +425,27 @@ def test_a_lower_model_that_does_not_fit_is_refused(
     save_model(folder / LOWER_DIR, extra, level=level)
     with pytest.raises(CoreModelError, match=message):
         load_core_model(folder)
+
+
+def test_a_lower_model_of_another_training_is_refused(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    trained = save_model(tmp_path / "l0", level="level0", seed=1)
+    named = {"lower_checkpoint": str(trained), "lower_checkpoint_digest": compute_checkpoint_digest(trained)}
+    folder = save_model(tmp_path / "latest", named)
+    shutil.copytree(trained, folder / LOWER_DIR)
+    load_core_model(folder)
+    assert "digest" not in caplog.text
+    # It has the same shape and settings, only other weights.
+    save_model(folder / LOWER_DIR, level="level0", seed=2)
+    with pytest.raises(CoreModelError, match=f"lower is not the level-0 model .* {named['lower_checkpoint_digest']}"):
+        load_core_model(folder)
+    save_model(folder, {"lower_checkpoint": str(trained)})
+    load_core_model(folder)
+    assert "names no digest of its level-0 model" in caplog.text
+
+
+def test_core_still_has_the_digest_of_one_map() -> None:
+    # Core gives it no public name. `build.core_players` imports it, so without it the brain can't load any model.
+    assert callable(getattr(train_runner, "_compute_single_map_digest", None)), (
+        "mapgen.sim.core.train_runner._compute_single_map_digest is gone. mapgen.build.core_players checks the map "
+        "files of a model with it: import core's new function there"
+    )
