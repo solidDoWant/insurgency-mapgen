@@ -29,6 +29,7 @@ from urllib.parse import quote
 
 from mapgen.report import dashboard as base
 from mapgen.report import site, sweep_charts
+from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.sim import sweep_choice
 
@@ -673,16 +674,18 @@ class SweepServer(ThreadingHTTPServer):
     """Serves the built sweep site on 127.0.0.1 (or `host`), rebuilt in the background when the folder changes.
 
     The site is rebuilt into a new folder under a temporary one and swapped in, so a request reads a whole
-    build. Only GET and HEAD are answered, and a request is answered only when its Host header names the
-    loopback address, `localhost` or `host`. `/api/revision` tells `sweep.js` when to reload.
+    build. Only GET and HEAD are answered, and a request is answered only when `hosts` allows its Host header
+    (by default the loopback address, `localhost` or `host`). `/api/revision` tells `sweep.js` when to reload.
     """
 
     daemon_threads = True
 
-    def __init__(self, folder: Path, port: int, host: str = "127.0.0.1", interval: float = 2.0) -> None:
+    def __init__(
+        self, folder: Path, port: int, host: str = "127.0.0.1", interval: float = 2.0, hosts: HostRule | None = None
+    ) -> None:
+        self.hosts = hosts if hosts is not None else HostRule(host)
         self.folder = folder
         self.interval = interval
-        self.allowed_hosts = {"127.0.0.1", "localhost", host}
         self.temporary = Path(tempfile.mkdtemp(prefix="sweep-site-"))
         self.cache: dict[Path, str] = {}
         self.revision = ""
@@ -747,8 +750,7 @@ class _SweepHandler(SimpleHTTPRequestHandler):
         return None
 
     def do_GET(self) -> None:
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-        if host not in self.server.allowed_hosts:
+        if not self.server.hosts.allows(self.headers.get("Host")):
             self.send_error(HTTPStatus.FORBIDDEN)
             return
         if self.path.split("?")[0] == "/api/revision":
@@ -766,11 +768,17 @@ class _SweepHandler(SimpleHTTPRequestHandler):
         self.do_GET()
 
 
-def serve(folder: Path, port: int, announce: Callable[[str], None], host: str = "127.0.0.1") -> None:
+def serve(
+    folder: Path,
+    port: int,
+    announce: Callable[[str], None],
+    host: str = "127.0.0.1",
+    hosts: HostRule | None = None,
+) -> None:
     """Serve the sweep site until Ctrl-C."""
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
-    server = SweepServer(folder, port, host)
+    server = SweepServer(folder, port, host, hosts=hosts)
     announce(f"http://{host}:{server.server_address[1]}/")
     try:
         server.serve_forever()

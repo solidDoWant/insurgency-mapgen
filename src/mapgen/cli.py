@@ -2300,10 +2300,11 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     from mapgen.report import dashboard  # noqa: PLC0415
 
     try:
-        from mapgen.report import sweep_site  # noqa: PLC0415
+        from mapgen.report import host_rule, sweep_site  # noqa: PLC0415
 
         if arguments.maps is not None and not (arguments.site or arguments.serve):
             raise dashboard.DashboardError("--maps needs --site or --serve")
+        hosts = host_rule.for_command(arguments.serve, arguments.host, arguments.allow_host, arguments.allow_all_hosts)
         above_runs = sweep_site.is_sweep(arguments.run_dir) or sweep_site.is_root(arguments.run_dir)
         if arguments.maps is not None and above_runs:
             raise dashboard.DashboardError("--maps works on one run folder, not on a sweep")
@@ -2313,6 +2314,7 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
                 arguments.port,
                 lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True),
                 arguments.host,
+                hosts=hosts,
             )
             return 0
         if arguments.site and above_runs:
@@ -2330,6 +2332,7 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
                 lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True),
                 arguments.host,
                 arguments.maps,
+                hosts=hosts,
             )
             return 0
         if arguments.site:
@@ -2560,8 +2563,22 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
     parser.add_argument(
         "--host",
         default="127.0.0.1",
-        help="the address --serve binds to and accepts in the Host header (default 127.0.0.1; "
-        "use the WSL address to open the page from Windows)",
+        help="the address --serve listens on and accepts in the Host header (default 127.0.0.1, which only this "
+        "machine reaches; the WSL or LAN address, or 0.0.0.0 for all, lets others connect)",
+    )
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="another host name or address --serve accepts in the Host header (repeatable): exact match, "
+        "any case, any port. It does not change where the server listens (see --host)",
+    )
+    parser.add_argument(
+        "--allow-all-hosts",
+        action="store_true",
+        help="--serve accepts every Host header. This gives up the DNS rebinding protection: any web page open "
+        "in a browser that can reach the server can then read the run folder's pages, replays and checkpoints",
     )
     parser.add_argument(
         "--maps",

@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from mapgen.report import dashboard as base
 from mapgen.report import map3d, player, site
+from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
 from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
@@ -48,7 +49,6 @@ _ICON_PATHS: Final = {
 HOST: Final = "127.0.0.1"
 SCHEMA: Final = 1
 FILE_FOLDERS: Final = ("replays", "checkpoints")
-ALLOWED_HOSTS: Final = frozenset({"127.0.0.1", "localhost"})
 LIVE_SECONDS: Final = 30.0  # a run that wrote nothing for longer than this (and 3 log intervals) has stopped
 POLL_SECONDS: Final = 1.0  # how often the page cache looks for a changed run folder
 # What the trainer writes when it computes it; the page says "not recorded" for the ones a folder lacks.
@@ -434,8 +434,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self) -> None:
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-        if host not in self.server.allowed_hosts:
+        if not self.server.hosts.allows(self.headers.get("Host")):
             self._send(HTTPStatus.FORBIDDEN, b"forbidden\n", "text/plain; charset=utf-8")
             return
         path = unquote(urlsplit(self.path).path)
@@ -523,7 +522,10 @@ class _Handler(BaseHTTPRequestHandler):
 class LiveServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, folder: Path, port: int, host: str = HOST, maps_dir: Path | None = None) -> None:
+    def __init__(
+        self, folder: Path, port: int, host: str = HOST, maps_dir: Path | None = None, hosts: HostRule | None = None
+    ) -> None:
+        self.hosts = hosts if hosts is not None else HostRule(host)
         super().__init__((host, port), _Handler)
         self.folder = folder
         # The viewer files hold data derived from game content: they live in a temporary folder of this machine.
@@ -536,7 +538,6 @@ class LiveServer(ThreadingHTTPServer):
                 self.server_close()
                 raise
         self.cache = PageCache(folder, viewer=maps_dir is not None)
-        self.allowed_hosts = ALLOWED_HOSTS | {host}
 
     def server_close(self) -> None:
         super().server_close()
@@ -551,21 +552,30 @@ class LiveServer(ThreadingHTTPServer):
             self.cache.stop()
 
 
-def make_server(folder: Path, port: int = 8000, host: str = HOST, maps_dir: Path | None = None) -> LiveServer:
+def make_server(
+    folder: Path, port: int = 8000, host: str = HOST, maps_dir: Path | None = None, hosts: HostRule | None = None
+) -> LiveServer:
     """A server for the run folder, on 127.0.0.1 unless `host` says otherwise; port 0 picks a free port.
 
-    A request is answered only when its Host header names the loopback address, `localhost` or `host`.
+    A request is answered only when `hosts` allows its Host header; by default it names the loopback address,
+    `localhost` or `host`.
     """
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
-    return LiveServer(folder, port, host, maps_dir)
+    return LiveServer(folder, port, host, maps_dir, hosts)
 
 
 def serve(
-    folder: Path, port: int, announce: Callable[[str], None], host: str = HOST, maps_dir: Path | None = None
+    folder: Path,
+    port: int,
+    announce: Callable[[str], None],
+    host: str = HOST,
+    maps_dir: Path | None = None,
+    *,
+    hosts: HostRule | None = None,
 ) -> None:
     """Serve until Ctrl-C, then close the socket. `maps_dir` (the folder of `sim export-regions`) adds the 3D viewer."""
-    server = make_server(folder, port, host, maps_dir)
+    server = make_server(folder, port, host, maps_dir, hosts)
     announce(f"http://{host}:{server.server_address[1]}/")
     try:
         server.serve_forever()
