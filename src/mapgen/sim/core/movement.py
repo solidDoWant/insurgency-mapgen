@@ -20,6 +20,11 @@ from mapgen.model.navgraph import LADDER_SPEED
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jumping, settings, stamina, turning, weightmotion
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.doors import (
+    active_breakable_blocks,
+    active_door_blocks,
+    footprint_overlaps_aabb,
+)
 from mapgen.sim.core.state import (
     NO_INDEX,
     STANCE_CROUCH,
@@ -28,10 +33,11 @@ from mapgen.sim.core.state import (
     AgentState,
     SimConfig,
     SimStaticTables,
+    WorldDynamicState,
     valid_mask,
 )
 from mapgen.sim.flash import GOLDEN_FILE
-from mapgen.sim.hullfield import CELL, GRAVITY, HULL_HALF_WIDTH, STEP_HEIGHT
+from mapgen.sim.hullfield import CELL, GRAVITY, HULL_HALF_WIDTH, STANCE_HEIGHTS, STEP_HEIGHT
 from mapgen.sim.keepapart import PUSH as KEEPAPART_PUSH
 from mapgen.sim.keepapart import REACH as KEEPAPART_REACH
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
@@ -329,6 +335,38 @@ def _sample_sdf_clearance(
     return jnp.where(inside, vals, jnp.float32(-1.0))
 
 
+def _dynamic_footprint_blocked(
+    xy: jax.Array,
+    cur_z: jax.Array,
+    tables: SimStaticTables,
+    *,
+    world: WorldDynamicState | None,
+    body_radius: float,
+    body_height: jax.Array | None,
+) -> jax.Array:
+    """Return ``bool[B, A]`` marking positions overlapping closed doors or intact breakables."""
+    batch_size = int(xy.shape[0])
+    blocked = jnp.zeros(xy.shape[:-1], dtype=jnp.bool_)
+    if world is None or (tables.door_bounds is None and tables.breakable_bounds is None):
+        return blocked
+    z_lo = cur_z.astype(jnp.float32) + jnp.float32(1.0)
+    h = (
+        jnp.float32(STANCE_HEIGHTS[0])
+        if body_height is None
+        else jnp.maximum(body_height.astype(jnp.float32), jnp.float32(2.0))
+    )
+    z_hi = cur_z.astype(jnp.float32) + h
+    if tables.door_bounds is not None:
+        door_bounds, door_blocking = active_door_blocks(world, tables, batch_size)
+        hits = footprint_overlaps_aabb(xy, z_lo, z_hi, body_radius, door_bounds[:, None, :, :])
+        blocked = blocked | jnp.any(hits & door_blocking[:, None, :], axis=-1)
+    if tables.breakable_bounds is not None:
+        brk_bounds, _, brk_intact = active_breakable_blocks(world, tables, batch_size)
+        hits = footprint_overlaps_aabb(xy, z_lo, z_hi, body_radius, brk_bounds[:, None, :, :])
+        blocked = blocked | jnp.any(hits & brk_intact[:, None, :], axis=-1)
+    return blocked
+
+
 def _check_footprint(
     xy: jax.Array,
     cur_z: jax.Array,
@@ -338,6 +376,8 @@ def _check_footprint(
     origin_xy: jax.Array,
     cell_size: float,
     body_radius: float,
+    world: WorldDynamicState | None = None,
+    body_height: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Return ``(fits, support_z)`` for candidate XY coordinates against available geometry."""
     if tables.hull_grid is not None:
@@ -356,11 +396,23 @@ def _check_footprint(
             max_step_up=max_rise,
         )
         height_ok = support_z <= cur_z + max_rise
-        return cells_ok & height_ok, support_z
-    if tables.hull_sdf_stand is not None:
+        base_ok = cells_ok & height_ok
+    elif tables.hull_sdf_stand is not None:
         clearance = _sample_sdf_clearance(tables.hull_sdf_stand, xy, origin_xy, cell_size)
-        return clearance > jnp.float32(0.0), cur_z.astype(jnp.float32)
-    return jnp.ones(xy.shape[:-1], dtype=jnp.bool_), cur_z.astype(jnp.float32)
+        base_ok = clearance > jnp.float32(0.0)
+        support_z = cur_z.astype(jnp.float32)
+    else:
+        base_ok = jnp.ones(xy.shape[:-1], dtype=jnp.bool_)
+        support_z = cur_z.astype(jnp.float32)
+    dyn_blocked = _dynamic_footprint_blocked(
+        xy,
+        cur_z,
+        tables,
+        world=world,
+        body_radius=body_radius,
+        body_height=body_height,
+    )
+    return base_ok & (~dyn_blocked), support_z
 
 
 def _wall_slide_step(
@@ -373,6 +425,8 @@ def _wall_slide_step(
     origin_xy: jax.Array,
     cell_size: float,
     body_radius: float,
+    world: WorldDynamicState | None = None,
+    body_height: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Attempt full move, X-axis slide, Y-axis slide, or stay without branching."""
     cand_full = xy + delta_xy
@@ -380,13 +434,37 @@ def _wall_slide_step(
     cand_y = jnp.stack([xy[..., 0], xy[..., 1] + delta_xy[..., 1]], axis=-1)
 
     ok_full, z_full = _check_footprint(
-        cand_full, cur_z, on_ground, tables, origin_xy=origin_xy, cell_size=cell_size, body_radius=body_radius
+        cand_full,
+        cur_z,
+        on_ground,
+        tables,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        world=world,
+        body_height=body_height,
     )
     ok_x, z_x = _check_footprint(
-        cand_x, cur_z, on_ground, tables, origin_xy=origin_xy, cell_size=cell_size, body_radius=body_radius
+        cand_x,
+        cur_z,
+        on_ground,
+        tables,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        world=world,
+        body_height=body_height,
     )
     ok_y, z_y = _check_footprint(
-        cand_y, cur_z, on_ground, tables, origin_xy=origin_xy, cell_size=cell_size, body_radius=body_radius
+        cand_y,
+        cur_z,
+        on_ground,
+        tables,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        world=world,
+        body_height=body_height,
     )
 
     # Prefer full move, then X slide, then Y slide, otherwise stay put.
@@ -704,6 +782,8 @@ def _integrate_substeps(
     h: float,
     init_on_ground: jax.Array,
     init_airborne_jump: jax.Array,
+    world: WorldDynamicState | None = None,
+    body_height: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Run statically unrolled movement substeps with wall-slide, gravity, and fall damage."""
     h_f = jnp.float32(h)
@@ -723,6 +803,8 @@ def _integrate_substeps(
             origin_xy=origin,
             cell_size=cell_size,
             body_radius=body_radius,
+            world=world,
+            body_height=body_height,
         )
         vel_xy = jnp.where(live[..., None], (new_xy - xy) / h_f, jnp.zeros_like(vel_xy))
         new_xy = jnp.where(live[..., None], new_xy, xy)
@@ -847,6 +929,7 @@ def step_movement(
     tables: SimStaticTables,
     config: SimConfig,
     *,
+    world: WorldDynamicState | None = None,
     weight_factor: jax.Array | None = None,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
@@ -957,6 +1040,16 @@ def step_movement(
         jnp.where(init_on_ground | on_ladder, jnp.float32(jnp.nan), motor.fall_start_z),
     )
 
+    body_height = jnp.where(
+        next_stance == STANCE_PRONE,
+        jnp.float32(STANCE_HEIGHTS[2]),
+        jnp.where(
+            next_stance == STANCE_CROUCH,
+            jnp.float32(STANCE_HEIGHTS[1]),
+            jnp.float32(STANCE_HEIGHTS[0]),
+        ),
+    )
+
     pos, vel_xy, vz, on_ground, airborne_jump, fall_start_z, total_fall_dmg = _integrate_substeps(
         agents.pos.astype(jnp.float32),
         init_vel_xy,
@@ -978,6 +1071,8 @@ def step_movement(
         h=h,
         init_on_ground=agents.on_ground,
         init_airborne_jump=motor.airborne_jump,
+        world=world,
+        body_height=body_height,
     )
 
     health = agents.health.astype(jnp.float32)
@@ -995,6 +1090,8 @@ def step_movement(
         origin_xy=origin,
         cell_size=cell_size,
         body_radius=body_radius,
+        world=world,
+        body_height=body_height,
     )
     pos = jnp.concatenate([jnp.where(sep_live[..., None], sep_xy, pos[..., :2]), pos[..., 2:3]], axis=-1)
 

@@ -16,7 +16,15 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.doors import (
+    active_breakable_blocks,
+    active_door_blocks,
+    ray_hits_aabb,
+)
 from mapgen.sim.core.state import (
+    BREAKABLE_CRATE,
+    CLOSED_DOOR_DAMAGE_SCALE,
+    INTACT_CRATE_DAMAGE_SCALE,
     STANCE_CROUCH,
     STANCE_PRONE,
     TEAM_NONE,
@@ -26,6 +34,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     WeaponSubState,
+    WorldDynamicState,
 )
 from mapgen.sim.hullfield import STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
@@ -127,6 +136,7 @@ class CombatStepOut(NamedTuple):
     deaths: jax.Array  # int32[B, A]
     suppression_added: jax.Array  # float32[B, A]
     fired: jax.Array  # bool[B, A]  True for agents that discharged a round this tick
+    breakable_damage: jax.Array | None = None  # optional float32[B, K_br] bullet damage to breakables
 
 
 def default_ballistics_tables() -> BallisticsTables:
@@ -414,6 +424,7 @@ def _compute_damage_matrix(
     hit_mask: jax.Array,
     same_team: jax.Array,
     attacking_team: int = TEAM_SECURITY,
+    pen_scale: jax.Array | None = None,
 ) -> jax.Array:
     """Compute rounded ``(B, A, A)`` bullet damage matrix with falloff, armour, and friendly fire."""
     raw_dist_dmg = _distance_falloff(
@@ -433,6 +444,8 @@ def _compute_damage_matrix(
         jnp.float32(1.0),
     )
     raw_dmg = raw_dist_dmg * hg_mult * armour_factor
+    if pen_scale is not None:
+        raw_dmg = raw_dmg * pen_scale
     if wt.defender_damage_scale is not None:
         is_defender = (agents.team != jnp.int8(attacking_team))[:, :, None]
         raw_dmg = jnp.where(is_defender, raw_dmg * wt.defender_damage_scale.astype(jnp.float32), raw_dmg)
@@ -533,6 +546,86 @@ def _intersect_body_cylinders(
     return body_hit, t_safe, hit_group
 
 
+def _resolve_dynamic_obstacle_effects(
+    eyes: jax.Array,
+    shot_dir: jax.Array,
+    hit_dist: jax.Array,
+    eligible: jax.Array,
+    *,
+    fired: jax.Array,
+    wid: jax.Array,
+    wt: BallisticsTables,
+    world: WorldDynamicState | None,
+    tables: SimStaticTables,
+) -> tuple[jax.Array | None, jax.Array | None]:
+    """Compute bullet penetration attenuation and breakable HP damage from dynamic obstacles."""
+    if world is None or (tables.door_bounds is None and tables.breakable_bounds is None):
+        return None, None
+
+    batch_size = int(fired.shape[0])
+    pen_scale: jax.Array | None = None
+    breakable_damage: jax.Array | None = None
+
+    if tables.door_bounds is not None:
+        door_bounds, door_blocking = active_door_blocks(world, tables, batch_size)
+        door_hit, _ = ray_hits_aabb(
+            eyes[:, :, None, None, :],
+            shot_dir[:, :, None, None, :],
+            hit_dist[:, :, :, None],
+            door_bounds[:, None, None, :, :],
+        )
+        crosses_closed = jnp.any(door_hit & door_blocking[:, None, None, :], axis=-1)
+        pen_scale = jnp.where(
+            crosses_closed,
+            jnp.float32(CLOSED_DOOR_DAMAGE_SCALE),
+            jnp.float32(1.0),
+        )
+
+    if tables.breakable_bounds is not None:
+        brk_bounds, brk_kind, brk_intact = active_breakable_blocks(world, tables, batch_size)
+        # Intact opaque crates attenuate bullets; glass windows let shots through cleanly.
+        crate_intact = brk_intact & (brk_kind == jnp.int8(BREAKABLE_CRATE))
+        crate_hit, _ = ray_hits_aabb(
+            eyes[:, :, None, None, :],
+            shot_dir[:, :, None, None, :],
+            hit_dist[:, :, :, None],
+            brk_bounds[:, None, None, :, :],
+        )
+        crosses_crate = jnp.any(crate_hit & crate_intact[:, None, None, :], axis=-1)
+        crate_scale = jnp.where(
+            crosses_crate,
+            jnp.float32(INTACT_CRATE_DAMAGE_SCALE),
+            jnp.float32(1.0),
+        )
+        pen_scale = crate_scale if pen_scale is None else (pen_scale * crate_scale)
+
+        # Fired shots damage the nearest intact breakable along the ray even with no enemy behind it.
+        has_agent_hit = jnp.any(eligible, axis=-1)
+        agent_hit_dist = jnp.min(jnp.where(eligible, hit_dist, jnp.float32(_MAX_BALLISTIC_RANGE)), axis=-1)
+        max_ray_dist = jnp.where(has_agent_hit, agent_hit_dist, jnp.float32(_MAX_BALLISTIC_RANGE))
+        brk_hit, brk_t = ray_hits_aabb(
+            eyes[:, :, None, :],
+            shot_dir[:, :, None, :],
+            max_ray_dist[:, :, None],
+            brk_bounds[:, None, :, :],
+        )
+        valid_brk_hit = fired[:, :, None] & brk_intact[:, None, :] & brk_hit
+        best_k = jnp.argmin(jnp.where(valid_brk_hit, brk_t, jnp.float32(jnp.inf)), axis=-1)
+        any_brk_hit = jnp.any(valid_brk_hit, axis=-1)
+        k_idx = jnp.arange(int(brk_bounds.shape[1]), dtype=jnp.int32)[None, None, :]
+        nearest_mask = any_brk_hit[:, :, None] & (k_idx == best_k[:, :, None])
+        raw_brk_dmg = _distance_falloff(
+            jnp.where(valid_brk_hit, brk_t, jnp.float32(0.0)),
+            wt.base_damage[wid][:, :, None],
+            wt.min_damage[wid][:, :, None],
+            wt.falloff_start[wid][:, :, None],
+            wt.falloff_end[wid][:, :, None],
+        )
+        breakable_damage = jnp.sum(jnp.where(nearest_mask, raw_brk_dmg, jnp.float32(0.0)), axis=1).astype(jnp.float32)
+
+    return pen_scale, breakable_damage
+
+
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -543,9 +636,22 @@ def _resolve_pairwise_hits(
     wt: BallisticsTables,
     wid: jax.Array,
     fired: jax.Array,
+    world: WorldDynamicState | None = None,
+    tables: SimStaticTables | None = None,
     attacking_team: int = TEAM_SECURITY,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Resolve hits, damage, kills, deaths, suppression, and shot recoil kicks."""
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array | None,
+]:
+    """Resolve hits, damage, kills, deaths, suppression, shot recoil kicks, and breakable damage."""
     del action
     batch_size, num_agents = agents.alive.shape
     k_yaw, k_shot = jax.random.split(key)
@@ -607,6 +713,22 @@ def _resolve_pairwise_hits(
     hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
     same_team = not_self & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
 
+    pen_scale, breakable_damage = (
+        (None, None)
+        if tables is None
+        else _resolve_dynamic_obstacle_effects(
+            eyes,
+            shot_dir,
+            hit_dist,
+            eligible,
+            fired=fired,
+            wid=wid,
+            wt=wt,
+            world=world,
+            tables=tables,
+        )
+    )
+
     dmg_matrix = _compute_damage_matrix(
         agents,
         wt,
@@ -616,6 +738,7 @@ def _resolve_pairwise_hits(
         hit_mask=hit_mask,
         same_team=same_team,
         attacking_team=attacking_team,
+        pen_scale=pen_scale,
     )
     damage_dealt = jnp.sum(dmg_matrix, axis=2)
     damage_taken = jnp.sum(dmg_matrix, axis=1)
@@ -646,7 +769,18 @@ def _resolve_pairwise_hits(
     supp_matrix = jnp.where(hit_mask & ~same_team, supp_inc, jnp.where(near_miss, near_supp, jnp.float32(0.0)))
     suppression_added = jnp.minimum(jnp.sum(supp_matrix, axis=1), jnp.float32(MAX_LEVEL))
 
-    return new_health, new_alive, damage_dealt, damage_taken, team_damage, kills, deaths, suppression_added, kick_pack
+    return (
+        new_health,
+        new_alive,
+        damage_dealt,
+        damage_taken,
+        team_damage,
+        kills,
+        deaths,
+        suppression_added,
+        kick_pack,
+        breakable_damage,
+    )
 
 
 def step_ballistics(  # noqa: PLR0917
@@ -657,6 +791,7 @@ def step_ballistics(  # noqa: PLR0917
     tables: SimStaticTables,
     config: SimConfig,
     *,
+    world: WorldDynamicState | None = None,
     attacking_team: int = TEAM_SECURITY,
 ) -> CombatStepOut:
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
@@ -668,7 +803,7 @@ def step_ballistics(  # noqa: PLR0917
     wt = _resolve_tables(tables)
 
     weapon_mid, wid, fired, _ = _update_weapon_lifecycle(agents, action, wt, dt, config)
-    new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, deaths, supp_added, kick_pack = (
+    new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, deaths, supp_added, kick_pack, brk_dmg = (
         _resolve_pairwise_hits(
             key,
             agents,
@@ -678,6 +813,8 @@ def step_ballistics(  # noqa: PLR0917
             wt=wt,
             wid=wid,
             fired=fired,
+            world=world,
+            tables=tables,
             attacking_team=attacking_team,
         )
     )
@@ -701,6 +838,7 @@ def step_ballistics(  # noqa: PLR0917
         deaths=deaths,
         suppression_added=supp_added,
         fired=fired,
+        breakable_damage=brk_dmg,
     )
 
 

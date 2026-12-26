@@ -23,6 +23,7 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
     step_ballistics,
 )
+from mapgen.sim.core.doors import initial_breakable_hp, step_doors_and_breakables
 from mapgen.sim.core.explosives import OrdnanceAction, step_explosives
 from mapgen.sim.core.movement import (
     DEFAULT_LOADOUT_WEIGHT,
@@ -801,7 +802,12 @@ def sim_reset(
         cache_health=jnp.full((b,), active_rules.initial_cache_health, dtype=jnp.float32),
         counter_ticks=jnp.full((b,), active_rules.round_time_ticks, dtype=jnp.int32),
     )
-    state = empty._replace(agents=agents, objectives=objectives)
+    world = (
+        empty.world
+        if tables.breakable_bounds is None
+        else empty.world._replace(breakable_hp=initial_breakable_hp(tables, b, caps.breakables))
+    )
+    state = empty._replace(agents=agents, world=world, objectives=objectives)
     obs = _build_obs(state, config, max_ticks=resolved_max, tables=tables)
     return state, obs
 
@@ -868,8 +874,8 @@ def sim_step(
     else:
         gear_before = None
 
-    # 1. Kinematic movement and wall-slide collision.
-    agents_moved = step_movement(state.agents, action.move, tables, config)
+    # 1. Kinematic movement and wall-slide collision (including closed doors and intact breakables).
+    agents_moved = step_movement(state.agents, action.move, tables, config, world=state.world)
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
     perc_updated = step_perception(
@@ -891,6 +897,7 @@ def sim_step(
         action.combat,
         tables,
         config,
+        world=state.world,
         attacking_team=active_rules.attacking_team,
     )
     perc_after_combat = perc_updated._replace(
@@ -922,6 +929,16 @@ def sim_step(
         active_rules,
     )
 
+    # 5a. Dynamic door opening (proximity / stage advance) and breakable HP updates.
+    next_world = step_doors_and_breakables(
+        obj_out.agents,
+        expl_out.world,
+        tables,
+        stage_advanced=obj_out.stage_captured,
+        bullet_breakable_damage=combat_out.breakable_damage,
+        blast_breakable_damage=expl_out.breakable_damage,
+    )
+
     # 5b. Optional ground item pickups and per-episode pickup-order tracking.
     pickup_out: PickupStepOut | None = None
     next_pickups: PickupState | None = state.pickups
@@ -951,7 +968,7 @@ def sim_step(
         rng_key=next_rng_keys,
         agents=obj_out.agents,
         perception=expl_out.perception,
-        world=expl_out.world,
+        world=next_world,
         objectives=obj_out.objectives,
         controlled_mask=state.controlled_mask,
         pickups=next_pickups,
@@ -1073,6 +1090,7 @@ __all__ = [
     "obs_dim",
     "sim_reset",
     "sim_step",
+    "step_doors_and_breakables",
     "step_gear_toggles",
     "step_pickups",
 ]
