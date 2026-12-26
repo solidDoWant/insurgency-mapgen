@@ -29,6 +29,7 @@ MIN_ORDNANCE_CAP: Final = 8
 MIN_SMOKE_CAP: Final = 4
 MIN_FIRE_CAP: Final = 4
 MIN_RAY_CAP: Final = 16
+MIN_PICKUP_CAP: Final = 4
 
 # Default fixed pool sizes for dynamic world entities and rays.
 DEFAULT_AGENTS: Final = 16
@@ -36,6 +37,17 @@ DEFAULT_ORDNANCE: Final = 16
 DEFAULT_SMOKE: Final = 8
 DEFAULT_FIRE: Final = 8
 DEFAULT_RAYS: Final = 32
+DEFAULT_PICKUPS: Final = 4
+
+# Ground pickup item kind codes shared by PickupState.item_kind.
+PICKUP_NONE: Final = 0
+PICKUP_FIREARM: Final = 1
+PICKUP_GRENADE: Final = 2
+
+# Default reach distance (world units) for picking up a ground item.
+PICKUP_RANGE: Final = 64.0
+# Default width of per-agent ordnance stock vector matching ordnance kind codes.
+DEFAULT_ORD_STOCK_KINDS: Final = 7
 
 # Stance codes shared by AgentState.stance and MotorSubState.stance_from.
 STANCE_STAND: Final = 0
@@ -79,6 +91,7 @@ class BucketCaps:
     smoke: int = DEFAULT_SMOKE
     fire: int = DEFAULT_FIRE
     rays: int = DEFAULT_RAYS
+    pickups: int = DEFAULT_PICKUPS
 
     def __post_init__(self) -> None:
         positive_fields = (
@@ -96,6 +109,8 @@ class BucketCaps:
                 raise ValueError(f"BucketCaps.{name} must be >= 1, got {value}")
         if self.rays < 0:
             raise ValueError(f"BucketCaps.rays must be >= 0, got {self.rays}")
+        if self.pickups < 0:
+            raise ValueError(f"BucketCaps.pickups must be >= 0, got {self.pickups}")
 
     def feature_mask_dims(self) -> tuple[tuple[str, int], ...]:
         """Return axis name and padded capacity pairs for observation masking."""
@@ -119,11 +134,15 @@ def bucket_caps_for(
     smoke: int = DEFAULT_SMOKE,
     fire: int = DEFAULT_FIRE,
     rays: int = DEFAULT_RAYS,
+    pickups: int = DEFAULT_PICKUPS,
 ) -> BucketCaps:
     """Compute power-of-two padded bucket capacities with floor minimums."""
     if rays < 0:
         raise ValueError(f"rays must be >= 0, got {rays}")
+    if pickups < 0:
+        raise ValueError(f"pickups must be >= 0, got {pickups}")
     ray_cap = 0 if rays == 0 else max(MIN_RAY_CAP, _next_power_of_two(rays))
+    pickup_cap = 0 if pickups == 0 else max(MIN_PICKUP_CAP, _next_power_of_two(pickups))
     return BucketCaps(
         areas=max(MIN_AREA_CAP, _next_power_of_two(areas)),
         edges=max(MIN_EDGE_CAP, _next_power_of_two(edges)),
@@ -134,6 +153,7 @@ def bucket_caps_for(
         smoke=max(MIN_SMOKE_CAP, _next_power_of_two(smoke)),
         fire=max(MIN_FIRE_CAP, _next_power_of_two(fire)),
         rays=ray_cap,
+        pickups=pickup_cap,
     )
 
 
@@ -350,6 +370,26 @@ class ObjectiveState(NamedTuple):
     outcome: jax.Array  # int8[B]  0=ongoing, 1=attack_win, 2=defend_win, 3=timeout
 
 
+class PickupState(NamedTuple):
+    """Fixed-capacity ground pickup items, per-agent ordnance stock, and pickup orders.
+
+    All leaves carry leading batch axis ``B`` and use strictly 32-bit or narrower dtypes.
+    """
+
+    item_pos: jax.Array  # float32[B, K_pick, 3]  ground item position in world units
+    item_kind: jax.Array  # int8[B, K_pick]  0=none, 1=firearm, 2=grenade
+    item_ordnance_kind: jax.Array  # int8[B, K_pick]  ORD_* code for grenade items (0 otherwise)
+    item_active: jax.Array  # bool[B, K_pick]  True while item lies on the ground
+    grenade_stock: jax.Array  # int16[B, A, K_ord_kinds]  carried stock per ordnance kind
+    order_active: jax.Array  # bool[B]  True when lane has a pickup order
+    order_item_idx: jax.Array  # int32[B]  target slot in item_* (-1 if unset)
+    order_pos: jax.Array  # float32[B, 3]  ordered pickup target position
+    order_item_kind: jax.Array  # int8[B]  ordered item kind code
+    order_ordnance_kind: jax.Array  # int8[B]  ordered ordnance kind code
+    order_completed: jax.Array  # bool[B]  True once the ordered pickup succeeded
+    order_announced: jax.Array  # bool[B]  True once pickup_ordered was emitted
+
+
 class SimState(NamedTuple):
     """Complete mutable GPU simulator state across ``B`` parallel lanes."""
 
@@ -361,6 +401,7 @@ class SimState(NamedTuple):
     world: WorldDynamicState
     objectives: ObjectiveState
     controlled_mask: jax.Array | None = None  # optional bool[B, A] per-episode control mask
+    pickups: PickupState | None = None  # optional ground pickup items and orders
 
 
 class SimStaticTables(NamedTuple):
@@ -571,6 +612,36 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         perception=perception,
         world=world,
         objectives=objectives,
+    )
+
+
+def init_pickup_state(
+    batch_size: int,
+    caps: BucketCaps,
+    *,
+    num_ord_kinds: int = DEFAULT_ORD_STOCK_KINDS,
+) -> PickupState:
+    """Allocate an empty ``PickupState`` with leading axis ``batch_size``."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    if num_ord_kinds < 1:
+        raise ValueError(f"num_ord_kinds must be >= 1, got {num_ord_kinds}")
+    b = batch_size
+    k_pick = caps.pickups
+    a = caps.agents
+    return PickupState(
+        item_pos=jnp.zeros((b, k_pick, 3), dtype=jnp.float32),
+        item_kind=jnp.full((b, k_pick), PICKUP_NONE, dtype=jnp.int8),
+        item_ordnance_kind=jnp.zeros((b, k_pick), dtype=jnp.int8),
+        item_active=jnp.zeros((b, k_pick), dtype=jnp.bool_),
+        grenade_stock=jnp.zeros((b, a, num_ord_kinds), dtype=jnp.int16),
+        order_active=jnp.zeros((b,), dtype=jnp.bool_),
+        order_item_idx=jnp.full((b,), NO_INDEX, dtype=jnp.int32),
+        order_pos=jnp.zeros((b, 3), dtype=jnp.float32),
+        order_item_kind=jnp.full((b,), PICKUP_NONE, dtype=jnp.int8),
+        order_ordnance_kind=jnp.zeros((b,), dtype=jnp.int8),
+        order_completed=jnp.zeros((b,), dtype=jnp.bool_),
+        order_announced=jnp.zeros((b,), dtype=jnp.bool_),
     )
 
 
