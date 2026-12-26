@@ -1,0 +1,450 @@
+"""Regression tests for multi-map unified-core training, real weapon tables, and weapon observations."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen import cli
+from mapgen.sim.core import (
+    OBS_LAYOUT_VERSION,
+    WEAPON_OBS_DIM,
+    CoreTrainConfig,
+    MapSpec,
+    SimConfig,
+    SimStaticTables,
+    bucket_caps_for,
+    build_obs,
+    default_game_weapon_stats_doc,
+    default_training_map_spec,
+    load_core_policy,
+    map_spec_from_simmap,
+    obs_dim,
+    sim_reset,
+    sim_step,
+    train_level0_core,
+)
+from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
+from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats
+from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.step import BASE_OBS_DIM, TACTICAL_OBS_DIM, idle_sim_action
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+
+
+def _make_two_area_spec(
+    name: str,
+    *,
+    num_agents: int = 4,
+    num_rays: int = 8,
+    extra_areas: int = 0,
+    obj_x: float = 200.0,
+    origin_xy: tuple[float, float] = (0.0, 0.0),
+    weapon_stats_doc: dict[str, Any] | None = None,
+) -> MapSpec:
+    """Build a minimal walkable MapSpec with configurable area count and objective position."""
+    n_areas = 2 + extra_areas
+    n_edges = 2
+    caps = bucket_caps_for(areas=n_areas, edges=n_edges, agents=num_agents, rays=num_rays)
+    centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
+    centers = centers.at[0].set(jnp.asarray([-obj_x, 0.0, 0.0], dtype=jnp.float32))
+    centers = centers.at[1].set(jnp.asarray([obj_x, 0.0, 0.0], dtype=jnp.float32))
+    rects = jnp.zeros((caps.areas, 4), dtype=jnp.float32)
+    rects = rects.at[0].set(jnp.asarray([-obj_x - 100.0, -100.0, -obj_x + 100.0, 100.0], dtype=jnp.float32))
+    rects = rects.at[1].set(jnp.asarray([obj_x - 100.0, -100.0, obj_x + 100.0, 100.0], dtype=jnp.float32))
+    for i in range(2, n_areas):
+        centers = centers.at[i].set(jnp.asarray([0.0, 100.0 * float(i), 0.0], dtype=jnp.float32))
+    edge_src = jnp.zeros((caps.edges,), dtype=jnp.int32).at[0].set(0).at[1].set(1)
+    edge_dst = jnp.zeros((caps.edges,), dtype=jnp.int32).at[0].set(1).at[1].set(0)
+    edge_flags = jnp.zeros((caps.edges,), dtype=jnp.int16).at[0].set(1).at[1].set(1)
+    walk_next = jnp.full((caps.areas, caps.areas), -1, dtype=jnp.int32)
+    walk_next = walk_next.at[0, 0].set(0).at[0, 1].set(1).at[1, 0].set(0).at[1, 1].set(1)
+    walk_dist = jnp.full((caps.areas, caps.areas), jnp.inf, dtype=jnp.float32)
+    walk_dist = walk_dist.at[0, 0].set(0.0).at[0, 1].set(2.0 * obj_x).at[1, 0].set(2.0 * obj_x).at[1, 1].set(0.0)
+    wt = _build_ballistics_from_weapon_stats(weapon_stats_doc)
+    tables = SimStaticTables(
+        area_centers=centers,
+        area_rects=rects,
+        area_heights=jnp.zeros((caps.areas, 2), dtype=jnp.float32),
+        edge_src=edge_src,
+        edge_dst=edge_dst,
+        edge_flags=edge_flags,
+        walk_next=walk_next,
+        walk_dist=walk_dist,
+        num_areas=jnp.asarray(n_areas, dtype=jnp.int32),
+        num_edges=jnp.asarray(n_edges, dtype=jnp.int32),
+        num_doors=jnp.asarray(0, dtype=jnp.int32),
+        num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        weapon_tables=wt,
+        objective_zones=jnp.asarray([[obj_x, 0.0, 0.0, 96.0, 0.0]], dtype=jnp.float32),
+        spawn_zones=jnp.asarray([[[-obj_x, 0.0, 0.0], [obj_x, 0.0, 0.0]]], dtype=jnp.float32),
+    )
+    config = SimConfig(caps=caps, enable_rays=True)
+    rules = ObjectiveRules(num_stages=1, stage_is_cache=(False,), attacking_team=TEAM_SECURITY)
+    return MapSpec(
+        map_name=name,
+        tables=tables,
+        config=config,
+        rules=rules,
+        origin_xy=jnp.asarray(origin_xy, dtype=jnp.float32),
+        cell_size=16.0,
+        wall_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        cover_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        valid_area_count=n_areas,
+        valid_edge_count=n_edges,
+        valid_door_count=0,
+        valid_breakable_count=0,
+    )
+
+
+def _minimal_simmap(name: str) -> SimMap:
+    """Build a minimal valid SimMap suitable for map_spec_from_simmap tests."""
+    a0 = SimArea(
+        id=0,
+        center=(-160.0, 0.0, 0.0),
+        attributes=0,
+        corners=((-260.0, -80.0, 0.0), (-60.0, -80.0, 0.0), (-60.0, 80.0, 0.0), (-260.0, 80.0, 0.0)),
+        place="room_0",
+    )
+    a1 = SimArea(
+        id=1,
+        center=(160.0, 0.0, 0.0),
+        attributes=0,
+        corners=((60.0, -80.0, 0.0), (260.0, -80.0, 0.0), (260.0, 80.0, 0.0), (60.0, 80.0, 0.0)),
+        place="room_1",
+    )
+    vis = visibility_matrix([0, 1], {0: [0, 1], 1: [0, 1]})
+    return SimMap(
+        map_name=name,
+        areas=(a0, a1),
+        edges=(
+            SimEdge(source=0, target=1, distance=320.0, seconds=1.0, kind="walk"),
+            SimEdge(source=1, target=0, distance=320.0, seconds=1.0, kind="walk"),
+        ),
+        visibility=vis,
+        attacking_team=TEAM_SECURITY,
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(160.0, 0.0, 0.0), nav_areas=(1,)),
+                attacker_spawn=SimZone(
+                    name="att", team=TEAM_SECURITY, spawn_points=((-160.0, 0.0, 0.0),), nav_areas=(0,)
+                ),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((160.0, 0.0, 0.0),), nav_areas=(1,)
+                ),
+            ),
+        ),
+    )
+
+
+def _two_gun_weapon_doc(*, gun_b_damage: float, gun_b_rpm: float = 400.0, gun_b_clip: float = 12.0) -> dict[str, Any]:
+    """Build a minimal two-gun weapon_stats mapping where gun B is parameterized."""
+    return {
+        "ammo": {
+            "ammo_a": {
+                "damage/100": 40.0,
+                "damage/2000": 20.0,
+                "damagehitgroups/hitgroup_chest": 1.0,
+                "damagehitgroups/hitgroup_head": 4.0,
+                "damagehitgroups/hitgroup_leftarm": 0.7,
+                "penetrationpower/10": 150.0,
+                "suppressionincrement": 25.0,
+                "magsize": 30.0,
+            },
+            "ammo_b": {
+                "damage/250": gun_b_damage,
+                "damage/4000": max(1.0, gun_b_damage * 0.5),
+                "damagehitgroups/hitgroup_chest": 1.0,
+                "damagehitgroups/hitgroup_head": 3.0,
+                "damagehitgroups/hitgroup_leftarm": 0.8,
+                "penetrationpower/10": 600.0,
+                "suppressionincrement": 75.0,
+                "magsize": gun_b_clip,
+            },
+        },
+        "weapons": {
+            "weapon_alpha": {
+                "ammo": "ammo_a",
+                "values": {
+                    "rounds_per_minute": 700.0,
+                    "ammo_clip/clip_max_rounds": 30.0,
+                    "ballistics/spread": [0.15, 0.15, 0.15],
+                    "recoil/recoil_vertical_range": [1.5, 2.5],
+                    "recoil/recoil_lateral_range": [-0.6, 0.8],
+                    "recoil/recoil_rest_rate": 5.0,
+                },
+            },
+            "weapon_beta": {
+                "ammo": "ammo_b",
+                "values": {
+                    "rounds_per_minute": gun_b_rpm,
+                    "ammo_clip/clip_max_rounds": gun_b_clip,
+                    "ballistics/spread": [0.5, 0.5, 0.5],
+                    "recoil/recoil_vertical_range": [4.0, 6.0],
+                    "recoil/recoil_lateral_range": [-1.5, 2.0],
+                    "recoil/recoil_rest_rate": 8.0,
+                },
+            },
+        },
+    }
+
+
+def _flat_params_vector(params: Any) -> np.ndarray:
+    """Flatten all array leaves of a parameter PyTree into one float32 vector."""
+    leaves = jax.tree.leaves(params)
+    return np.concatenate([np.asarray(leaf, dtype=np.float32).reshape(-1) for leaf in leaves])
+
+
+def test_multimap_training_uses_all_maps_and_records_metadata(tmp_path: Path) -> None:
+    """Training on [map_a, map_b] (with distinct bucket sizes) uses both maps and records both names."""
+    map_a = _make_two_area_spec("alpha_arena", num_agents=4, num_rays=8, extra_areas=0, obj_x=150.0)
+    map_b = _make_two_area_spec("bravo_arena", num_agents=4, num_rays=8, extra_areas=70, obj_x=1400.0)
+    assert map_a.config.caps.areas != map_b.config.caps.areas
+
+    cfg = CoreTrainConfig(
+        iterations=4,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=1,
+        checkpoint_every=0,
+        seed=23,
+    )
+    res_single = train_level0_core([map_a], tmp_path / "single", cfg)
+    res_multi = train_level0_core([map_a, map_b], tmp_path / "multi", cfg)
+    res_multi_repeat = train_level0_core([map_a, map_b], tmp_path / "multi_repeat", cfg)
+    res_reversed = train_level0_core([map_b, map_a], tmp_path / "reversed", cfg)
+
+    assert res_single.checkpoint_path is not None
+    assert res_multi.checkpoint_path is not None
+    assert res_multi_repeat.checkpoint_path is not None
+    assert res_reversed.checkpoint_path is not None
+
+    pol_single = load_core_policy(res_single.checkpoint_path)
+    pol_multi = load_core_policy(res_multi.checkpoint_path)
+    pol_repeat = load_core_policy(res_multi_repeat.checkpoint_path)
+    pol_rev = load_core_policy(res_reversed.checkpoint_path)
+
+    # Second map must measurably alter trained weights and metrics (not ignored after map_a).
+    w_single = _flat_params_vector(pol_single.params)
+    w_multi = _flat_params_vector(pol_multi.params)
+    assert float(np.max(np.abs(w_multi - w_single))) > 1e-6
+
+    rows_multi = [
+        json.loads(line) for line in res_multi.metrics_path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    assert [int(r["map_idx"]) for r in rows_multi] == [0, 1, 0, 1]
+
+    # Checkpoint extra_meta and run.json record all trained maps and deterministic combined digest.
+    extra_single = pol_single.meta["extra_meta"]
+    extra_multi = pol_multi.meta["extra_meta"]
+    extra_repeat = pol_repeat.meta["extra_meta"]
+    extra_rev = pol_rev.meta["extra_meta"]
+    assert extra_single["maps"] == ["alpha_arena"]
+    assert extra_multi["maps"] == ["alpha_arena", "bravo_arena"]
+    assert extra_multi["map_digest"] == extra_repeat["map_digest"]
+    assert extra_multi["map_digest"] != extra_single["map_digest"]
+    assert extra_multi["map_digest"] != extra_rev["map_digest"]
+
+    run_info = json.loads(res_multi.run_info_path.read_text(encoding="utf-8"))
+    assert run_info["maps"] == ["alpha_arena", "bravo_arena"]
+    assert run_info["map_digest"] == extra_multi["map_digest"]
+
+
+def test_multimap_training_rejects_mismatched_agent_or_ray_caps(tmp_path: Path) -> None:
+    """Mixing maps with different agent/ray capacities raises a clear ValueError."""
+    map_r16 = _make_two_area_spec("r16_map", num_agents=4, num_rays=16)
+    map_r32 = _make_two_area_spec("r32_map", num_agents=4, num_rays=32)
+    cfg = CoreTrainConfig(iterations=1, batch_size=2, horizon=2, hidden_dim=8, num_minibatches=1, num_epochs=1)
+    with pytest.raises(ValueError, match="agent/ray capacities"):
+        train_level0_core([map_r16, map_r32], tmp_path / "mismatch", cfg)
+
+
+def test_cli_sim_train_passes_all_sim_cache_maps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """mapgen sim train --sim-cache DIR forwards every sorted *.simmap.json file to core train_runner."""
+    captured_maps: list[list[Path]] = []
+
+    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim.core import CoreTrainResult, train_runner  # noqa: PLC0415
+
+    def _fake_train(maps: Any, run_dir: Path, cfg: Any) -> CoreTrainResult:
+        captured_maps.append(list(maps))
+        return CoreTrainResult(
+            level="level0",
+            run_dir=run_dir,
+            steps_completed=1,
+            final_metrics={"mean_reward": 0.0},
+            run_info_path=run_dir / "run.json",
+            metrics_path=run_dir / "metrics.jsonl",
+            elapsed_seconds=0.01,
+        )
+
+    monkeypatch.setattr(train_runner, "train_level0_core", _fake_train)
+    monkeypatch.setattr(cli, "_require_checks", lambda run_dir, curriculum: None)
+    monkeypatch.setattr(trainer, "read_config", trainer.read_config)
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "zeta.simmap.json").write_text("{}", encoding="utf-8")
+    (cache_dir / "alpha.simmap.json").write_text("{}", encoding="utf-8")
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text("seed: 1\nppo_iterations: 1\nrollout_episodes: 2\n", encoding="utf-8")
+
+    rc = cli.main(
+        ["sim", "train", "--config", str(cfg_path), "--run-dir", str(tmp_path / "run"), "--sim-cache", str(cache_dir)]
+    )
+    assert rc == 0
+    assert len(captured_maps) == 1
+    assert [p.name for p in captured_maps[0]] == ["alpha.simmap.json", "zeta.simmap.json"]
+
+
+def test_real_weapon_table_loaded_by_default_and_fallback_when_none() -> None:
+    """default_training_map_spec and map_spec_from_simmap load the real multi-gun game table by default."""
+    doc = default_game_weapon_stats_doc()
+    assert len(doc["weapons"]) > 1
+
+    train_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    wt = train_spec.tables.weapon_tables
+    assert isinstance(wt, BallisticsTables)
+    assert int(wt.clip_size.shape[0]) > 10
+    assert len(np.unique(np.asarray(wt.base_damage))) > 1
+    assert len(np.unique(np.asarray(wt.spread_hip))) > 1
+    assert len(np.unique(np.asarray(wt.spread_ads))) > 1
+    assert len(np.unique(np.asarray(wt.recoil_pitch_per_shot))) > 1
+    assert len(np.unique(np.asarray(wt.falloff_start))) > 1
+    assert len(np.unique(np.asarray(wt.falloff_end))) > 1
+    for leaf in jax.tree.leaves(wt):
+        arr = np.asarray(leaf)
+        assert arr.dtype not in (np.dtype("float64"), np.dtype("int64"), np.dtype("uint64"))
+        assert bool(np.all(np.isfinite(arr)))
+
+    sim_spec = map_spec_from_simmap(_minimal_simmap("gun_check"), num_agents=4, num_rays=8)
+    assert isinstance(sim_spec.tables.weapon_tables, BallisticsTables)
+    assert int(sim_spec.tables.weapon_tables.clip_size.shape[0]) == int(wt.clip_size.shape[0])
+
+    # Explicit weapon_stats_doc=None falls back cleanly to the single synthetic default table.
+    synth_spec = default_training_map_spec(num_agents=4, num_rays=8, weapon_stats_doc=None)
+    assert isinstance(synth_spec.tables.weapon_tables, BallisticsTables)
+    assert int(synth_spec.tables.weapon_tables.clip_size.shape[0]) == int(
+        default_ballistics_tables().clip_size.shape[0]
+    )
+    assert int(synth_spec.tables.weapon_tables.clip_size.shape[0]) == 1
+
+
+def test_sim_reset_assigns_distinct_weapons_across_agents() -> None:
+    """When multiple weapons exist, sim_reset assigns distinct guns per lane from the real table."""
+    spec = default_training_map_spec(num_agents=8, num_rays=8, enable_rays=True)
+    state, obs = sim_reset(jax.random.key(9), spec.tables, spec.config, batch_size=4, rules=spec.rules)
+    wids = np.asarray(state.agents.weapon.weapon_id)
+    assert wids.shape == (4, 8)
+    for b in range(4):
+        assert len({int(x) for x in wids[b]}) == 8
+    # Different lanes rotate across the arsenal instead of all starting at index 0.
+    assert len({int(wids[b, 0]) for b in range(4)}) > 1
+    wt = spec.tables.weapon_tables
+    assert isinstance(wt, BallisticsTables)
+    expected_clips = np.asarray(wt.clip_size)[wids]
+    np.testing.assert_array_equal(np.asarray(state.agents.weapon.ammo_in_clip), expected_clips)
+    assert obs.dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(obs)))
+
+
+def test_weapon_stats_in_obs_and_second_gun_mutation_changes_rollout_and_training(tmp_path: Path) -> None:
+    """Changing the second gun's stats measurably changes obs, rollout behavior, and trained weights."""
+    assert OBS_LAYOUT_VERSION == 2
+    assert WEAPON_OBS_DIM == 10
+
+    doc_low = _two_gun_weapon_doc(gun_b_damage=35.0, gun_b_rpm=300.0, gun_b_clip=10.0)
+    doc_high = _two_gun_weapon_doc(gun_b_damage=180.0, gun_b_rpm=900.0, gun_b_clip=60.0)
+    spec_low = _make_two_area_spec("arena_w", num_agents=4, num_rays=8, weapon_stats_doc=doc_low)
+    spec_high = _make_two_area_spec("arena_w", num_agents=4, num_rays=8, weapon_stats_doc=doc_high)
+
+    w_sl = slice(BASE_OBS_DIM + spec_low.config.caps.rays * 3 + TACTICAL_OBS_DIM, obs_dim(spec_low.config.caps))
+    state_low, obs_low = sim_reset(
+        jax.random.key(5), spec_low.tables, spec_low.config, batch_size=2, rules=spec_low.rules
+    )
+    state_high, obs_high = sim_reset(
+        jax.random.key(5), spec_high.tables, spec_high.config, batch_size=2, rules=spec_high.rules
+    )
+    assert obs_low.shape[-1] == obs_dim(spec_low.config.caps)
+
+    wids = np.asarray(state_low.agents.weapon.weapon_id)
+    has_gun_b = wids == 1
+    assert bool(np.any(has_gun_b))
+    assert bool(np.any(wids == 0))
+
+    # Gun 0 observation features match; gun 1 features change according to exact normalization formulas.
+    obs_low_np = np.asarray(obs_low)
+    obs_high_np = np.asarray(obs_high)
+    np.testing.assert_allclose(obs_low_np[wids == 0][:, w_sl], obs_high_np[wids == 0][:, w_sl], atol=1e-6)
+    wt_high = spec_high.tables.weapon_tables
+    assert isinstance(wt_high, BallisticsTables)
+    expected_b_feats = np.asarray(
+        [
+            float(wt_high.base_damage[1]) / 100.0,
+            float(wt_high.fire_interval[1]),
+            float(wt_high.clip_size[1]) / 100.0,
+            float(wt_high.reload_time_tactical[1]) / 5.0,
+            float(wt_high.reload_time_dry[1]) / 5.0,
+            float(wt_high.spread_hip[1]) * 10.0,
+            float(wt_high.spread_ads[1]) * 100.0,
+            float(wt_high.recoil_pitch_per_shot[1]) / 5.0,
+            float(wt_high.falloff_start[1]) / 2500.0,
+            float(wt_high.falloff_end[1]) / 5000.0,
+        ],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(obs_high_np[has_gun_b][0, w_sl], expected_b_feats, atol=1e-5)
+
+    # Agents with weapon_id < 0 emit all-zero weapon features.
+    unarmed_state = state_high._replace(
+        agents=state_high.agents._replace(
+            weapon=state_high.agents.weapon._replace(weapon_id=jnp.full_like(state_high.agents.weapon.weapon_id, -1))
+        )
+    )
+    unarmed_obs = np.asarray(build_obs(unarmed_state, spec_high.config, max_ticks=100, tables=spec_high.tables))
+    np.testing.assert_array_equal(unarmed_obs[:, :, w_sl], np.zeros((2, 4, WEAPON_OBS_DIM), dtype=np.float32))
+
+    # Firing one tick produces different cooldowns/obs for gun 1 holders.
+    act = idle_sim_action(2, 4)
+    act = act._replace(combat=act.combat._replace(fire=jnp.ones((2, 4), dtype=jnp.bool_)))
+    next_low, out_low = sim_step(jax.random.key(6), state_low, act, spec_low.tables, spec_low.config)
+    next_high, out_high = sim_step(jax.random.key(6), state_high, act, spec_high.tables, spec_high.config)
+    cd_diff = np.abs(
+        np.asarray(next_high.agents.weapon.fire_cooldown) - np.asarray(next_low.agents.weapon.fire_cooldown)
+    )
+    assert float(np.max(cd_diff[has_gun_b])) > 0.05
+    assert float(np.max(np.abs(np.asarray(out_high.obs) - np.asarray(out_low.obs)))) > 0.1
+
+    # Training on the two tables produces different learned parameters.
+    cfg = CoreTrainConfig(
+        iterations=2,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=1,
+        checkpoint_every=0,
+        seed=31,
+    )
+    res_low = train_level0_core(spec_low, tmp_path / "train_low", cfg)
+    res_high = train_level0_core(spec_high, tmp_path / "train_high", cfg)
+    assert res_low.checkpoint_path is not None
+    assert res_high.checkpoint_path is not None
+    w_low = _flat_params_vector(load_core_policy(res_low.checkpoint_path).params)
+    w_high = _flat_params_vector(load_core_policy(res_high.checkpoint_path).params)
+    assert float(np.max(np.abs(w_high - w_low))) > 1e-6

@@ -27,7 +27,7 @@ from scipy.stats import kendalltau
 
 from mapgen.sim import gpu_calibrate
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
-from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import USE_DEFAULT_WEAPON_STATS, MapSpec, map_spec_from_simmap
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import (
     ScriptedPolicyParams,
@@ -432,7 +432,7 @@ def load_map_specs_from_cache(
     *,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
-    weapon_stats_doc: Mapping[str, Any] | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
 ) -> dict[str, MapSpec]:
     """Load real :class:`MapSpec` objects directly from a pre-exported ``*.simmap.json`` cache."""
     if not sim_cache.is_dir():
