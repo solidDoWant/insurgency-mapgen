@@ -385,6 +385,7 @@ class TrainConfig(BaseModel):
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
     # Optional RL upgrade controls (defaults preserve legacy checkpoints and training behavior).
+    sim_backend: Literal["core", "legacy"] = "legacy"
     use_bf16: bool = False
     donate_buffers: bool = False
     gru_hidden: int = Field(default=0, ge=0)

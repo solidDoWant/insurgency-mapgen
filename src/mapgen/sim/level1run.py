@@ -35,7 +35,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import numpy as np
 from ruamel.yaml import YAML
@@ -460,11 +460,29 @@ def _check_level0(
     return pinned_plug(pinned)
 
 
-def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.Event | None = None) -> TrainResult:
+def train_level1(
+    run_dir: Path,
+    *,
+    config: Path | None = None,
+    stop: threading.Event | None = None,
+    sim_backend: Literal["core", "legacy"] | None = None,
+) -> TrainResult:
     """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it. Each startup
     step prints its seconds on stderr (`mapgen.sim.startup`) and goes to `timing.jsonl`."""
     prepare_run(run_dir, config)
-    if STAGES_KEY in read_config(run_dir / "config.yaml").level1:
+    settings = read_config(run_dir / "config.yaml")
+    backend = settings.sim_backend if sim_backend is None else sim_backend
+    if backend == "core":
+        from mapgen.sim.core.train_runner import (  # noqa: PLC0415
+            core_config_from_train_config,
+            train_level1_core,
+        )
+
+        core_cfg = core_config_from_train_config(settings, level="level1")
+        core_result = train_level1_core(None, run_dir, core_cfg)
+        metrics = [core_result.final_metrics] if core_result.final_metrics else []
+        return TrainResult(params=None, initial=None, episodes=[], metrics=metrics, stopped=False)
+    if STAGES_KEY in settings.level1:
         return _train_chain(run_dir, stop)
     with setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", stage="level1", step=0):
         return _train_level1(run_dir, stop)

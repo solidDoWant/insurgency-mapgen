@@ -76,7 +76,7 @@ def test_the_train_command_refuses_and_names_the_guesses_when_it_starts(
     monkeypatch.setattr(preflight, "code_state", lambda root=None: ("abc", True))
     monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
     monkeypatch.setattr(curriculum_run, "train_curriculum", train)
-    command = ["sim", "train", "--config", str(GATE_CONFIG), "--run-dir", str(tmp_path)]
+    command = ["sim", "train", "--sim-backend", "legacy", "--config", str(GATE_CONFIG), "--run-dir", str(tmp_path)]
     assert main(command) == USAGE_ERROR
     assert not started
     assert "preflight" in capsys.readouterr().err

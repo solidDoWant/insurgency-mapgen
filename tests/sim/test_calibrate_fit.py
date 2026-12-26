@@ -392,10 +392,25 @@ def test_the_calibrate_command_passes_the_maps_scored_at_once_to_the_fit(
     engine = tmp_path / "engine"
     engine.mkdir()
     assert (
-        cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json"), "--fit-maps-at-once", "1"]) == 1
+        cli.main(
+            [
+                "sim",
+                "calibrate",
+                str(engine),
+                "--sim-backend",
+                "legacy",
+                "--out",
+                str(tmp_path / "r.json"),
+                "--fit-maps-at-once",
+                "1",
+            ]
+        )
+        == 1
     )
     assert seen["fit_concurrency"] == 1
-    assert cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json")]) == 1
+    assert (
+        cli.main(["sim", "calibrate", str(engine), "--sim-backend", "legacy", "--out", str(tmp_path / "r.json")]) == 1
+    )
     assert seen["fit_concurrency"] is None
 
 

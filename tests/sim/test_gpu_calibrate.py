@@ -437,7 +437,19 @@ def test_calibrate_cli_accepts_optimizer_choices(
     monkeypatch.setattr(cli, "set_parallel_codegen", lambda: None)
     engine = tmp_path / "engine"
     engine.mkdir()
-    rc = cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json"), "--optimizer", optimizer])
+    rc = cli.main(
+        [
+            "sim",
+            "calibrate",
+            str(engine),
+            "--sim-backend",
+            "legacy",
+            "--out",
+            str(tmp_path / "r.json"),
+            "--optimizer",
+            optimizer,
+        ]
+    )
     assert rc == 1
     assert seen["optimizer"] == optimizer
 
@@ -456,7 +468,9 @@ def test_calibrate_cli_default_and_invalid_optimizer(tmp_path: Path, monkeypatch
     monkeypatch.setattr(cli, "set_parallel_codegen", lambda: None)
     engine = tmp_path / "engine"
     engine.mkdir()
-    assert cli.main(["sim", "calibrate", str(engine), "--out", str(tmp_path / "r.json")]) == 1
+    assert (
+        cli.main(["sim", "calibrate", str(engine), "--sim-backend", "legacy", "--out", str(tmp_path / "r.json")]) == 1
+    )
     assert seen["optimizer"] == DEFAULT_OPTIMIZER
 
     with pytest.raises(SystemExit) as exc_info:

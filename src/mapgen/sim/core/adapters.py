@@ -18,7 +18,7 @@ JAX array allocation at import time.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 import jax
 import jax.numpy as jnp
@@ -99,6 +99,20 @@ class _StrideCarry(NamedTuple):
     damage_dealt: jax.Array
     blast_damage: jax.Array
     cache_damage: jax.Array
+
+
+class NpcPolicyFn(Protocol):
+    """Pure-JAX policy producing full multi-agent :class:`SimAction` for non-controlled slots."""
+
+    def __call__(
+        self,
+        key: PRNGKey,
+        state: SimState,
+        tables: SimStaticTables,
+        config: SimConfig,
+        *,
+        rules: ObjectiveRules | None = None,
+    ) -> SimAction: ...
 
 
 def _validate_controlled_agent(controlled_agent: int, num_agents: int) -> None:
@@ -204,6 +218,42 @@ def _select_lane_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -
     return jax.tree.map(_pick, on_true, on_false)
 
 
+def _merge_controlled_action(
+    ctrl_action: SimAction,
+    npc_action: SimAction,
+    num_agents: int,
+    controlled_agent: int,
+) -> SimAction:
+    """Select ``ctrl_action`` for ``controlled_agent`` and ``npc_action`` for all other slots."""
+    slot_mask = (jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent))[None, :]
+
+    def _pick_slot(ctrl_leaf: jax.Array, npc_leaf: jax.Array) -> jax.Array:
+        expanded = slot_mask.reshape((1, num_agents) + (1,) * (ctrl_leaf.ndim - 2))
+        return jnp.where(expanded, ctrl_leaf, npc_leaf)
+
+    return jax.tree.map(_pick_slot, ctrl_action, npc_action)
+
+
+def _resolve_tick_action(
+    key: PRNGKey,
+    state: SimState,
+    ctrl_action: SimAction,
+    params: SimStaticTables,
+    *,
+    config: SimConfig,
+    active_rules: ObjectiveRules | None,
+    num_agents: int,
+    controlled_agent: int,
+    npc_policy: NpcPolicyFn | None,
+) -> tuple[PRNGKey, SimAction]:
+    """Return ``(step_key, merged_action)`` combining controlled RL action with optional NPC policy."""
+    if npc_policy is None:
+        return key, ctrl_action
+    npc_key, step_key = jax.random.split(key)
+    npc_action = npc_policy(npc_key, state, params, config, rules=active_rules)
+    return step_key, _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
+
+
 def _make_flat_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -214,6 +264,7 @@ def _make_flat_env(
     max_ticks: int | None,
     controlled_agent: int,
     auto_reset: bool,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -245,9 +296,20 @@ def _make_flat_env(
         action: jax.Array,
         params: SimStaticTables,
     ) -> tuple[SimState, StepOut]:
-        sim_action = decode_flat_action(action, resolved_batch, num_agents, controlled_agent=controlled_agent)
-        next_state, out = sim_step(
+        ctrl_action = decode_flat_action(action, resolved_batch, num_agents, controlled_agent=controlled_agent)
+        step_key, sim_action = _resolve_tick_action(
             key,
+            state,
+            ctrl_action,
+            params,
+            config=config,
+            active_rules=active_rules,
+            num_agents=num_agents,
+            controlled_agent=controlled_agent,
+            npc_policy=npc_policy,
+        )
+        next_state, out = sim_step(
+            step_key,
             state,
             sim_action,
             params,
@@ -267,7 +329,7 @@ def _make_flat_env(
         action: jax.Array,
         params: SimStaticTables,
     ) -> tuple[SimState, StepOut]:
-        sim_action = decode_flat_action(action, resolved_batch, num_agents, controlled_agent=controlled_agent)
+        ctrl_action = decode_flat_action(action, resolved_batch, num_agents, controlled_agent=controlled_agent)
         sub_keys = jax.random.split(key, decision_stride)
 
         init_carry = _StrideCarry(
@@ -286,10 +348,21 @@ def _make_flat_env(
         )
 
         def _body(carry: _StrideCarry, tick_key: PRNGKey) -> tuple[_StrideCarry, None]:
-            stepped_state, out = sim_step(
+            step_key, tick_action = _resolve_tick_action(
                 tick_key,
                 carry.state,
-                sim_action,
+                ctrl_action,
+                params,
+                config=config,
+                active_rules=active_rules,
+                num_agents=num_agents,
+                controlled_agent=controlled_agent,
+                npc_policy=npc_policy,
+            )
+            stepped_state, out = sim_step(
+                step_key,
+                carry.state,
+                tick_action,
                 params,
                 config,
                 rules=active_rules,
@@ -366,6 +439,7 @@ def make_level0_env(
     max_ticks: int | None = None,
     controlled_agent: int = 0,
     auto_reset: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a single-tick flat-action environment with local ray ring enabled."""
     if not config.enable_rays or config.caps.rays < 1:
@@ -382,6 +456,7 @@ def make_level0_env(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
+        npc_policy=npc_policy,
     )
 
 
@@ -395,6 +470,7 @@ def make_level1_env(
     max_ticks: int | None = None,
     controlled_agent: int = 0,
     auto_reset: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a 10 Hz (default 6-tick stride) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -406,6 +482,7 @@ def make_level1_env(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
+        npc_policy=npc_policy,
     )
 
 
@@ -419,6 +496,7 @@ def make_level2_env(
     max_ticks: int | None = None,
     controlled_agent: int = 0,
     auto_reset: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a 1 Hz (default 60-tick stride) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -430,6 +508,7 @@ def make_level2_env(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
+        npc_policy=npc_policy,
     )
 
 
@@ -440,6 +519,7 @@ def make_level0_env_from_map_spec(
     max_ticks: int | None = None,
     controlled_agent: int = 0,
     auto_reset: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level0_env(
@@ -450,6 +530,7 @@ def make_level0_env_from_map_spec(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
+        npc_policy=npc_policy,
     )
 
 
@@ -461,6 +542,7 @@ def make_level1_env_from_map_spec(
     max_ticks: int | None = None,
     controlled_agent: int = 0,
     auto_reset: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
@@ -472,6 +554,7 @@ def make_level1_env_from_map_spec(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
+        npc_policy=npc_policy,
     )
 
 
@@ -483,6 +566,7 @@ def make_level2_env_from_map_spec(
     max_ticks: int | None = None,
     controlled_agent: int = 0,
     auto_reset: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
@@ -494,6 +578,7 @@ def make_level2_env_from_map_spec(
         max_ticks=max_ticks,
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
+        npc_policy=npc_policy,
     )
 
 
@@ -501,6 +586,7 @@ __all__ = [
     "FLAT_ACTION_DIM",
     "MAX_PITCH_DELTA_DEG",
     "MAX_YAW_DELTA_DEG",
+    "NpcPolicyFn",
     "decode_flat_action",
     "make_level0_env",
     "make_level0_env_from_map_spec",

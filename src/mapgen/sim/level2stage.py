@@ -1635,6 +1635,26 @@ class Level2Environment:
         }
 
 
+def train_level2_stage(
+    run_dir: Path,
+    config: TrainConfig,
+    *,
+    maps: Any = None,
+    sim_backend: Literal["core", "legacy"] | None = None,
+) -> Any:
+    """Dispatch level-2 training onto the unified ``core`` backend when requested."""
+    backend = config.sim_backend if sim_backend is None else sim_backend
+    if backend != "core":
+        raise ValueError("legacy level-2 stages run through curriculum_run.train_curriculum")
+    from mapgen.sim.core.train_runner import (  # noqa: PLC0415
+        core_config_from_train_config,
+        train_level2_core,
+    )
+
+    core_cfg = core_config_from_train_config(config, level="level2")
+    return train_level2_core(maps, run_dir, core_cfg)
+
+
 __all__ = [
     "LEVEL2",
     "Level2Environment",
@@ -1643,4 +1663,5 @@ __all__ = [
     "co_finetune_lower_level",
     "commander_of",
     "level2_minibatch_ppo_update",
+    "train_level2_stage",
 ]

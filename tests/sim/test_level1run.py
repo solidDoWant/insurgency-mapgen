@@ -112,7 +112,7 @@ def _direct(run: Path, config_path: Path) -> None:
 
 def test_the_command_writes_the_files_of_a_direct_run(tmp_path: Path) -> None:
     config = _config(tmp_path / "cli")
-    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(config)]) == 0
     _direct(tmp_path / "direct", config)
     cli, direct = _files(tmp_path / "cli"), _files(tmp_path / "direct")
     assert sorted(cli) == sorted(direct)
@@ -127,7 +127,7 @@ def test_the_command_resumes_a_stopped_run_to_the_bytes_of_an_unbroken_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     unbroken = tmp_path / "unbroken"
-    assert main(["sim", "train", "--config", str(_config(unbroken))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(unbroken))]) == 0
     broken = tmp_path / "broken"
     config = _config(broken)
     stop = threading.Event()
@@ -142,7 +142,7 @@ def test_the_command_resumes_a_stopped_run_to_the_bytes_of_an_unbroken_one(
     first = level1run.train_level1(broken, config=config, stop=stop)
     assert first.stopped
     assert (broken / RESUME_FILE).is_file()
-    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(config)]) == 0
     resumed, whole = _files(broken), _files(unbroken)
     assert sorted(resumed) == sorted(whole)
     for name in whole:
@@ -165,7 +165,7 @@ def _fake_peak(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_run_writes_the_peak_memory_read_after_the_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_peak(monkeypatch)
     config = _config(tmp_path, memory_every=1)
-    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(config)]) == 0
     peak = json.loads((tmp_path / "peak_memory.json").read_text())
     assert peak["schema"] == "level1_peak_memory"
     assert peak["iteration"] == 1
@@ -189,7 +189,7 @@ def test_an_unknown_level1_key_is_refused(tmp_path: Path) -> None:
     path.write_text(json.dumps(document))
     with pytest.raises(TrainerError, match=r"unknown keys.*bc_epoch"):
         level1run.settings_of(document["level1"])
-    assert main(["sim", "train", "--config", str(path)]) == 2
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(path)]) == 2
 
 
 def test_level1_settings_need_the_level1_curriculum(tmp_path: Path) -> None:
@@ -254,7 +254,7 @@ def test_sigterm_stops_the_run_and_the_heartbeat_says_so(tmp_path: Path, monkeyp
 
 def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_path: Path) -> None:
     run = tmp_path / "run"
-    assert main(["sim", "train", "--config", str(_config(run))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(run))]) == 0
     page = dashboard.dashboard_html(run)
     for metric in ("policy_loss", "value_loss", "entropy"):
         assert f"<title>{metric}" in page or f">{metric}<" in page, metric
@@ -316,7 +316,7 @@ def test_a_removed_warm_start_key_is_refused_by_name(tmp_path: Path, key: str) -
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(TrainerError, match=rf"{key}.*warm start was removed"):
         level1run.train_level1(tmp_path, config=path)
-    assert main(["sim", "train", "--config", str(path)]) == 2
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(path)]) == 2
 
 
 def test_the_removed_bullet_damage_key_is_refused_by_name(tmp_path: Path) -> None:
@@ -329,7 +329,7 @@ def test_the_removed_bullet_damage_key_is_refused_by_name(tmp_path: Path) -> Non
 
 
 def test_a_run_without_removed_keys_writes_no_warm_start_checkpoint(tmp_path: Path) -> None:
-    assert main(["sim", "train", "--config", str(_config(tmp_path))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(tmp_path))]) == 0
     written = {p.name for p in (tmp_path / "checkpoints").iterdir()}
     assert not [n for n in written if "warm_start" in n]
     assert "level1-00002.msgpack" in written
@@ -438,7 +438,7 @@ def _small_exam(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _trained_run(folder: Path) -> Path:
     config = _config(folder)
-    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(config)]) == 0
     return sorted((folder / "checkpoints").glob("level1-*.msgpack"))[-1]
 
 
@@ -515,7 +515,7 @@ def test_the_exam_of_a_run_over_a_pinned_level0_raises_the_intent_alert_over_its
     _small_exam(monkeypatch)
     folder = tmp_path / "run"
     config = _pinned_level0_run(folder, tmp_path / "level0")
-    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(config)]) == 0
     assert json.loads((folder / "run.json").read_text(encoding="utf-8"))["level0"]["check"] == "ok"
     checkpoint = sorted((folder / "checkpoints").glob("level1-*.msgpack"))[-1]
     level2pin.examine_level1(checkpoint)

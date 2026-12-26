@@ -71,7 +71,18 @@ def _whole_run(root: Path) -> tuple[Path, CurriculumRun, int]:
 
     curriculum_run.train_curriculum = train  # ty: ignore[invalid-assignment]
     try:
-        code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
+        code = main(
+            [
+                "sim",
+                "train",
+                "--sim-backend",
+                "legacy",
+                "--config",
+                str(folder / "source.yaml"),
+                "--run-dir",
+                str(folder),
+            ]
+        )
     finally:
         curriculum_run.train_curriculum = original
     assert len(played) == 1, "the command plays the curriculum once"

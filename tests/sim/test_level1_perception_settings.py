@@ -246,7 +246,7 @@ def test_a_training_run_saves_the_settings_and_its_checkpoint_is_pinned_with_the
     small = {"rounds": 2, "episode_seconds": 1.0, "area_rows": 6, "kit_stats": True, "live_grenades": True}
     trainer = {"seed": 5, "iterations": 1, "episodes_per_iteration": 2, "checkpoint_every": 1}
     config = _written(tmp_path, {**small, **trainer, **FULL}, region_count=1)
-    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(config)]) == 0
 
     checkpoint = tmp_path / "checkpoints" / "level1-00001.msgpack"
     stored = fingerprint.read_sidecar(checkpoint)
