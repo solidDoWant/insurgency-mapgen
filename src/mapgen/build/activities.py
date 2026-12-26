@@ -50,7 +50,15 @@ from mapgen.build import theater_compare as tcmp
 from mapgen.build.aim import to_json as aim_json
 from mapgen.build.aim_burst import to_json as aim_burst_json
 from mapgen.build.aim_range import to_json as aim_range_json
-from mapgen.build.brain import BrainServer, ModelPlayers, attacker_brain, brain_port, brain_seed, recording_name
+from mapgen.build.brain import (
+    BrainServer,
+    GameMap,
+    ModelPlayers,
+    attacker_brain,
+    brain_port,
+    brain_seed,
+    recording_name,
+)
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.counterattack import missing_cases as missing_counterattacks
 from mapgen.build.counterattack import read_counterattacks
@@ -82,6 +90,7 @@ from mapgen.build.round_rules import to_json as round_rules_json
 from mapgen.build.summary import write_summary
 from mapgen.build.view_kick import read_view_kick
 from mapgen.build.view_kick import to_json as view_kick_json
+from mapgen.hashing import file_sha256
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
@@ -944,13 +953,19 @@ class BuildActivities:
         return None
 
     @staticmethod
-    def _build_puppet_sim_map(map_name: str, root: Path) -> SimMap:
-        """The simulator map of a map in the clone; a stock map's script may only be inside a VPK."""
+    def _puppet_map_files(map_name: str, root: Path) -> tuple[Path, Path]:
+        """The BSP and the nav that the round servers play."""
         maps = pt.maps_dir(root)
-        bsp = maps / f"{map_name}.bsp"
         nav = maps / f"{map_name}.nav"
         if not nav.is_file():
             nav = pt.stock_nav(root, map_name) or nav
+        return maps / f"{map_name}.bsp", nav
+
+    @staticmethod
+    def _build_puppet_sim_map(map_name: str, root: Path) -> SimMap:
+        """The simulator map of a map in the clone; a stock map's script may only be inside a VPK."""
+        maps = pt.maps_dir(root)
+        bsp, nav = BuildActivities._puppet_map_files(map_name, root)
         script = maps / f"{map_name}.txt"
         with tempfile.TemporaryDirectory() as scratch:
             if not script.is_file():
@@ -960,25 +975,34 @@ class BuildActivities:
                     script.write_bytes(packed)
             return build_sim_map(bsp, nav, script)
 
+    def _checked_puppet_sim_map(self, map_name: str, root: Path) -> SimMap:
+        try:
+            return self._build_puppet_sim_map(map_name, root)
+        except (OSError, ValueError, LookupError) as exc:
+            raise infrastructure(f"could not build the simulator map for the puppets: {exc}") from exc
+
     async def _puppet_sim_map(self, request: PlaytestInput, root: Path) -> SimMap | None:
         """The simulator map the puppet brains play on; ``None`` without puppets."""
         if not _has_puppets(request):
             return None
-        try:
-            return await asyncio.to_thread(self._build_puppet_sim_map, request.map_name, root)
-        except (OSError, ValueError, LookupError) as exc:
-            raise infrastructure(f"could not build the simulator map for the puppets: {exc}") from exc
+        return await asyncio.to_thread(self._checked_puppet_sim_map, request.map_name, root)
 
-    async def _puppet_model(self, request: PlaytestInput, sim_map: SimMap | None) -> ModelPlayers | None:
+    async def _puppet_model(self, request: PlaytestInput, root: Path) -> ModelPlayers | None:
         """The saved model that plays the puppets of every round; ``None`` without one."""
-        if request.puppet_model is None or sim_map is None:
+        if request.puppet_model is None or not _has_puppets(request):
             return None
         # The simulator's core is large, and a build without a model doesn't need it.
         from mapgen.build.core_players import load_players  # noqa: PLC0415
 
         folder = self.paths.artifacts_root / CORE_MODELS_DIR / request.puppet_model
+        bsp, nav = self._puppet_map_files(request.map_name, root)
+        build = functools.partial(self._checked_puppet_sim_map, request.map_name, root)
         try:
-            return await asyncio.to_thread(load_players, folder, sim_map)
+            game = GameMap(request.map_name, file_sha256(bsp), file_sha256(nav), build)
+        except OSError as exc:
+            raise infrastructure(f"could not read the map for the puppets: {exc}") from exc
+        try:
+            return await asyncio.to_thread(load_players, folder, game)
         except (OSError, ValueError, LookupError) as exc:
             raise ApplicationError(f"puppet_model {request.puppet_model}: {exc}", non_retryable=True) from exc
 
@@ -1005,8 +1029,10 @@ class BuildActivities:
         if not nav.is_file():
             nav = pt.stock_nav(root, request.map_name) or pt.maps_dir(root) / f"{request.map_name}.nav"
         locator = telemetry.locate(nav)
-        sim_map = await self._puppet_sim_map(request, root)
-        model = await self._puppet_model(request, sim_map)
+        # The simulator map of a large map takes longer than the workflow waits for a heartbeat.
+        async with heartbeating():
+            model = await self._puppet_model(request, root)
+            sim_map = await self._puppet_sim_map(request, root) if model is None else model.sim_map
         outcomes = [PlaytestResult(status="ok") for _ in roots]
         try:
             async with heartbeating():

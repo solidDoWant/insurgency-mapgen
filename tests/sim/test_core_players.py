@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.build import core_players
-from mapgen.build.brain import PuppetBrain, attacker_brain, recorded_answers, replay_recording
+from mapgen.build.brain import GameMap, PuppetBrain, attacker_brain, recorded_answers, replay_recording
 from mapgen.build.core_players import MAPS_DIR, CorePlayers, load_players
 from mapgen.build.core_policy import LOWER_DIR, CoreModelError, core_intents, input_vectors, load_core_model
 from mapgen.build.puppet_level0 import AimKnobs
@@ -21,7 +21,7 @@ from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response,
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single, modulate_l0_action_with_l1, policy_hidden_dim
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
-from mapgen.sim.map import SimMap, write_sim_map
+from mapgen.sim.map import SimMap, source_stamp_path, write_sim_map
 from mapgen.sim.policy import Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
 from tests.sim.test_core_map_bridge import _corridor_simmap, _detour_simmap
 from tests.sim.test_core_policy import save_model
@@ -45,7 +45,12 @@ def players(saved: Path, sim: SimMap) -> Iterator[CorePlayers]:
     # Two rows compile faster than 32, and a third puppet has to take the place of another one.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(core_players, "ROWS", 2)
-        yield load_players(saved, sim)
+        yield load_players(saved, game_of(sim))
+
+
+def game_of(sim: SimMap, build: Callable[[], SimMap] | None = None) -> GameMap:
+    """The map in the game, whose simulator map is `sim`."""
+    return GameMap(sim.map_name, "game-bsp", sim.nav_sha256 or "", (lambda: sim) if build is None else build)
 
 
 def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 60.0) -> Observation:
@@ -147,7 +152,7 @@ def test_a_level_1_model_shifts_the_actions_of_its_level_0_model(
     folder = save_model(tmp_path / "latest", {**extra, "lower_checkpoint": "/runs/level0/latest"})
     # Another length of the round: the level-0 model reads the inputs of the level-1 training.
     save_model(folder / LOWER_DIR, {"dt": 0.1, "stride": 1, "max_ticks": 500}, level="level0", seed=5)
-    players = load_players(folder, sim)
+    players = load_players(folder, game_of(sim))
     upper, lower = players.model.policy, players.model.lower
     assert lower is not None
     brain = attacker_brain(sim, SEED, model=players)
@@ -241,18 +246,37 @@ def test_on_a_map_of_its_training_a_model_walks_with_the_files_of_the_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(core_players, "ROWS", 1)
-    game = _detour_simmap()
-    folder = save_model(tmp_path / "latest", {"dt": 0.1, "stride": STRIDE, "maps": [game.map_name]})
+    sim = _detour_simmap()
+    built: list[SimMap] = []
+
+    def build() -> SimMap:
+        built.append(sim)
+        return sim
+
+    game = game_of(sim, build)
+    folder = save_model(tmp_path / "latest", {"dt": 0.1, "stride": STRIDE, "maps": [sim.map_name]})
     with pytest.raises(CoreModelError, match=r"Copy the map files of the training to .*maps"):
         load_players(folder, game)
     maps = folder / MAPS_DIR
-    write_sim_map(game, maps)
-    hull = {"map": game.map_name, "nav_sha256": game.nav_sha256, "blocked": [[10, 13]]}
-    (maps / f"{game.map_name}.simhull.json").write_text(json.dumps(hull))
+    file = write_sim_map(sim, maps)
+    hull = {"map": sim.map_name, "nav_sha256": sim.nav_sha256, "blocked": [[10, 13]]}
+    (maps / f"{sim.map_name}.simhull.json").write_text(json.dumps(hull))
     with pytest.raises(CoreModelError, match="another nav mesh"):
         load_players(folder, replace(game, nav_sha256="other"))
+    source_stamp_path(file).write_text(json.dumps({"bsp_sha256": game.bsp_sha256}))
     # From area 10 the short way to area 13 is blocked: the way point is area 11.
-    assert int(load_players(folder, game).spec.tables.walk_next[0, 3]) == 1
+    players = load_players(folder, game)
+    assert int(players.spec.tables.walk_next[0, 3]) == 1
+    assert [d.entity for d in players.sim_map.doors] == [d.entity for d in sim.doors]
+    # The slow map of the build was not made for any of these.
+    assert not built
+    # A file of another BSP, or of an unknown one, may name other doors.
+    for stamp in ('{"bsp_sha256": "other"}', "[]", "no json"):
+        source_stamp_path(file).write_text(stamp)
+        players = load_players(folder, game)
+        assert int(players.spec.tables.walk_next[0, 3]) == 1
+        assert built.pop() is players.sim_map
     # A model that never saw this map plays on the build's own map.
     other = save_model(tmp_path / "other", {"dt": 0.1, "stride": STRIDE, "maps": ["elsewhere"]})
     assert int(load_players(other, game).spec.tables.walk_next[0, 3]) == 3
+    assert built.pop() is sim

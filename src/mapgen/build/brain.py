@@ -140,8 +140,19 @@ class ModelPlayers(Protocol):
     """A trained model that plays puppets (`mapgen.build.core_players`)."""
 
     digest: str
+    sim_map: SimMap
 
     def team(self, team: int) -> ModelTeam: ...
+
+
+@dataclass(frozen=True)
+class GameMap:
+    """The map that the round servers play. `build` makes its simulator map, which can take many minutes."""
+
+    name: str
+    bsp_sha256: str
+    nav_sha256: str
+    build: Callable[[], SimMap]
 
 
 def recording_name(number: int) -> str:

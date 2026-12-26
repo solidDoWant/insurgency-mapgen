@@ -12,6 +12,7 @@ at each request with a memory of its own, and core's `modulate_l0_action_with_l1
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from collections.abc import Sequence
@@ -23,12 +24,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.build.brain import GameMap
 from mapgen.build.core_policy import CoreModel, CoreModelError, core_intents, input_vectors, load_core_model
 from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
 from mapgen.sim.core.map_bridge import load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_SECURITY
 from mapgen.sim.intent import Intent
-from mapgen.sim.map import SimMap, read_sim_map
+from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path
 from mapgen.sim.policy import Observation, PolicyFormatError
 
 log = logging.getLogger(__name__)
@@ -55,6 +57,8 @@ class CorePlayers:
             raise CoreModelError(f"the model plays team {model.team}; the puppets of a model are Security players")
         self.model = model
         self.digest = model.digest
+        # The map of the brain: doors, stages and areas.
+        self.sim_map = sim_map
         with jax.default_device(jax.devices("cpu")[0]):
             self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays, sim_cache=sim_cache)
             self._act = jax.jit(model.policy.act_fn)
@@ -114,27 +118,39 @@ class CorePlayers:
             return np.asarray(self._modulate(actions, jnp.asarray(orders))), np.asarray(after)
 
 
-def load_players(folder: Path, sim_map: SimMap) -> CorePlayers:
-    """The model that a trainer saved in `folder`, ready to play on the map. `CoreModelError` when it can't.
+def load_players(folder: Path, game: GameMap) -> CorePlayers:
+    """The model that a trainer saved in `folder`, ready to play on the game's map. `CoreModelError` when it can't.
 
     On a map of its training the model plays with the files of the training. The map that a build makes for itself lacks
-    the lists of the links that a player can't walk, and so the way points of the model would be others.
+    the lists of the links that a player can't walk, and so the way points of the model would be others. It also takes
+    many minutes to make, so the brain gets the file of the training too when that is of the same BSP and nav mesh.
     """
     model = load_core_model(folder)
     maps = folder / MAPS_DIR
-    file = maps / f"{sim_map.map_name}.simmap.json"
+    file = maps / f"{game.name}.simmap.json"
     if not file.is_file():
-        if sim_map.map_name in model.maps:
-            raise CoreModelError(
-                f"the model was trained on {sim_map.map_name}. Copy the map files of the training to {maps}"
-            )
-        return CorePlayers(model, sim_map)
+        if game.name in model.maps:
+            raise CoreModelError(f"the model was trained on {game.name}. Copy the map files of the training to {maps}")
+        return CorePlayers(model, game.build())
     trained = read_sim_map(file)
-    if trained.nav_sha256 != sim_map.nav_sha256:
+    if trained.nav_sha256 != game.nav_sha256:
         raise CoreModelError(f"{file} is of another nav mesh than the map in the game")
     if not load_blocked_links_sidecar(maps, trained.map_name, nav_sha256=trained.nav_sha256):
         log.warning("%s has no list of links that a player can't walk: the way points may lead through walls", maps)
-    return CorePlayers(model, trained, maps)
+    players = CorePlayers(model, trained, maps)
+    if _bsp_of(file) != game.bsp_sha256:
+        log.warning("%s is not known to be of the game's BSP: the brain makes its own map for the doors", file)
+        players.sim_map = game.build()
+    return players
+
+
+def _bsp_of(file: Path) -> str | None:
+    """The hash of the BSP that the map file was made from, or None when the file beside it does not tell."""
+    try:
+        stamp = json.loads(source_stamp_path(file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return stamp.get("bsp_sha256") if isinstance(stamp, dict) else None
 
 
 class CoreTeam:

@@ -528,6 +528,8 @@ The option `puppet_model` names a folder in `core-models` on the artifacts volum
 - `maps`: from the map folder of the training, all files `<map>.sim*` and `<map>.borderledges.json` of each map to play.
   On a map of its training, the model is refused without them. The map that a build makes for itself does not know which
   links no player can walk. So the way points differ from those of the training.
+  If these files are of the same BSP and nav mesh as the game's map, the brain takes its doors and stages from them too.
+  If not, the build makes its own map first. That took over 15 minutes for `embassy_coop` on a busy runner.
 - `lower`: only for a level-1 model that was trained above a level-0 model. It is the checkpoint folder of that
   level-0 model. The file of the level-1 model names it as `lower_checkpoint`, with a path on the trainer's machine.
 
