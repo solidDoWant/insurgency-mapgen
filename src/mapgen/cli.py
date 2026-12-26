@@ -1911,8 +1911,16 @@ def _sim_train_core(arguments: argparse.Namespace, run_dir: Path) -> int:
             level = "level0"
         core_cfg = core_config_from_train_config(cfg, level=level)
         resume_from: Path | None = getattr(arguments, "resume", None)
-        if resume_from is not None:
-            core_cfg = dataclasses.replace(core_cfg, resume_from=resume_from)
+        lower_ckpt: Path | None = getattr(arguments, "lower_checkpoint", None)
+        l0_ckpt: Path | None = getattr(arguments, "l0_checkpoint", None)
+        partial_ctrl_prob = float(getattr(arguments, "partial_control_prob", 0.0) or 0.0)
+        core_cfg = dataclasses.replace(
+            core_cfg,
+            resume_from=resume_from if resume_from is not None else core_cfg.resume_from,
+            lower_checkpoint=lower_ckpt,
+            l0_checkpoint=l0_ckpt,
+            partial_control_prob=partial_ctrl_prob,
+        )
         sim_cache = getattr(arguments, "sim_cache", None)
         maps: list[Path] | None = None
         if sim_cache is not None:
@@ -2000,6 +2008,24 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         type=Path,
         default=None,
         help="checkpoint directory to resume core training from",
+    )
+    parser.add_argument(
+        "--lower-checkpoint",
+        type=Path,
+        default=None,
+        help="frozen lower-level checkpoint directory (L0 for L1 training, or L1/L0 for L2 commander training)",
+    )
+    parser.add_argument(
+        "--l0-checkpoint",
+        type=Path,
+        default=None,
+        help="optional frozen L0 checkpoint directory used beneath a frozen L1 checkpoint in L2 commander training",
+    )
+    parser.add_argument(
+        "--partial-control-prob",
+        type=float,
+        default=0.0,
+        help="per-episode probability of partial team control in L2 commander training (0.0 to 1.0)",
     )
     parser.set_defaults(handler=_sim_train)
 

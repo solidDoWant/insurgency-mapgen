@@ -43,10 +43,16 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
-    make_level2_env_from_map_spec,
     pickup_order_obs_dim,
 )
-from mapgen.sim.core.checkpoint import load_core_checkpoint, save_core_checkpoint
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_checkpoint, load_core_policy, save_core_checkpoint
+from mapgen.sim.core.hierarchy import (
+    eval_frozen_policy_single,
+    make_level1_hierarchical_env,
+    make_level2_commander_env_from_map_spec,
+    modulate_l0_action_with_l1,
+    policy_hidden_dim,
+)
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
     MapSpec,
@@ -122,7 +128,7 @@ DEFAULT_PFSP_EMA_ALPHA: Final = 0.2
 DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
     "level0": 1,
     "level1": 6,
-    "level2": 60,
+    "level2": 10,
 }
 
 _USE_DEFAULT_NPC: Final = object()
@@ -181,9 +187,19 @@ class CoreTrainConfig:
     pickup_reward: float = DEFAULT_PICKUP_REWARD
     checkpoint_every: int = 50
     resume_from: Path | None = None
+    lower_checkpoint: Path | None = None
+    l0_checkpoint: Path | None = None
+    partial_control_prob: float = 0.0
+    min_controlled_bots: int = 1
     min_defenders: int | None = None
     max_defenders: int | None = None
     l1_opponent_mix_weights: tuple[float, ...] | None = None
+
+    def _validate_hierarchy(self) -> None:
+        if not (0.0 <= self.partial_control_prob <= 1.0):
+            raise ValueError(f"partial_control_prob must be in [0.0, 1.0], got {self.partial_control_prob}")
+        if self.min_controlled_bots < 1:
+            raise ValueError(f"min_controlled_bots must be >= 1, got {self.min_controlled_bots}")
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -210,6 +226,7 @@ class CoreTrainConfig:
             raise ValueError(f"pickup_spawn_radius must be >= 0.0, got {self.pickup_spawn_radius}")
         if self.checkpoint_every < 0:
             raise ValueError(f"checkpoint_every must be >= 0, got {self.checkpoint_every}")
+        self._validate_hierarchy()
         _validate_defender_range(self.min_defenders, self.max_defenders)
         _validate_mix_weights(self.l1_opponent_mix_weights)
 
@@ -478,6 +495,7 @@ class _PfspCarry(NamedTuple):
     opp_obs_stats: RunningStats
     use_learned_opp: jax.Array
     opp_hidden: jax.Array
+    lower_hidden: jax.Array
     wins: jax.Array
     episodes: jax.Array
 
@@ -487,6 +505,7 @@ class _PfspStrideCarry(NamedTuple):
 
     state: SimState
     opp_hidden: jax.Array
+    lower_hidden: jax.Array
     final_obs: jax.Array
     reward: jax.Array
     terminated: jax.Array
@@ -591,6 +610,7 @@ class _PfspEnvCtx:
     model: RecurrentActorCritic
     all_agents_mask: jax.Array
     npc_policy: NpcPolicyFn | None = None
+    lower_policy: LoadedCorePolicy | None = None
     min_defenders: int | None = None
     max_defenders: int | None = None
 
@@ -676,6 +696,7 @@ def _pfsp_finalize_reset(
     final_obs: jax.Array,
     done: jax.Array,
     next_opp_hidden: jax.Array,
+    next_lower_hidden: jax.Array,
     delta_wins: jax.Array,
     delta_episodes: jax.Array,
 ) -> tuple[_PfspCarry, jax.Array]:
@@ -684,12 +705,14 @@ def _pfsp_finalize_reset(
     next_sim_state = _select_lane_mask(done, reset_sim_state, post_state)
     next_obs = jnp.where(done[:, None], reset_obs, final_obs)
     next_hidden = jnp.where(done[:, None, None], jnp.float32(0.0), next_opp_hidden)
+    next_lower = jnp.where(done[:, None], jnp.float32(0.0), next_lower_hidden)
     next_carry = _PfspCarry(
         env_state=next_sim_state,
         opp_params=state.opp_params,
         opp_obs_stats=state.opp_obs_stats,
         use_learned_opp=state.use_learned_opp,
         opp_hidden=next_hidden,
+        lower_hidden=next_lower,
         wins=state.wins + delta_wins,
         episodes=state.episodes + delta_episodes,
     )
@@ -755,6 +778,7 @@ def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, Si
             final_obs=final_obs,
             done=term | trunc,
             next_opp_hidden=next_opp_hidden,
+            next_lower_hidden=state.lower_hidden,
             delta_wins=jnp.where(term, scores, jnp.float32(0.0)),
             delta_episodes=term.astype(jnp.float32),
         )
@@ -770,7 +794,7 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
         key: PRNGKey, state: _PfspCarry, action: jax.Array, params: SimStaticTables
     ) -> tuple[_PfspCarry, StepOut]:
         k_scan, k_rst = jax.random.split(key)
-        ctrl_action = _decode_step_action(
+        static_ctrl_action = _decode_step_action(
             action,
             resolved_batch=ctx.batch_size,
             step_action_dim=ctx.step_action_dim,
@@ -782,6 +806,7 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
         init_sc = _PfspStrideCarry(
             state=state.env_state,
             opp_hidden=state.opp_hidden,
+            lower_hidden=state.lower_hidden,
             final_obs=jnp.zeros((ctx.batch_size, ctx.step_obs_dim), dtype=jnp.float32),
             reward=jnp.zeros((ctx.batch_size,), dtype=jnp.float32),
             terminated=jnp.zeros((ctx.batch_size,), dtype=jnp.bool_),
@@ -793,11 +818,26 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
 
         def _body(sc: _PfspStrideCarry, tick_key: PRNGKey) -> tuple[_PfspStrideCarry, None]:
             k_npc, k_sim = jax.random.split(tick_key)
+            if ctx.lower_policy is not None:
+                obs_all = _build_obs(sc.state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
+                l0_act, tick_lower_h = eval_frozen_policy_single(
+                    ctx.lower_policy, obs_all[:, ctx.controlled_agent, :], sc.lower_hidden, sc.done
+                )
+                blended_flat = modulate_l0_action_with_l1(l0_act, action)
+                tick_ctrl_action = decode_flat_action(
+                    blended_flat,
+                    ctx.batch_size,
+                    ctx.num_agents,
+                    controlled_agent=ctx.controlled_agent,
+                )
+            else:
+                tick_ctrl_action = static_ctrl_action
+                tick_lower_h = sc.lower_hidden
             opp_action, tick_hidden = _pfsp_compute_opp_action(
                 ctx, k_npc, state, sc.state, params, opp_hidden=sc.opp_hidden
             )
             merged = _merge_controlled_action(
-                ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
+                tick_ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
             )
             stepped_state, out = sim_step(
                 k_sim, sc.state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
@@ -815,6 +855,7 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
             next_sc = _PfspStrideCarry(
                 state=_select_lane_mask(was_done, sc.state, stepped_state),
                 opp_hidden=jnp.where(was_done[:, None, None], sc.opp_hidden, tick_hidden),
+                lower_hidden=jnp.where(was_done[:, None], sc.lower_hidden, tick_lower_h),
                 final_obs=jnp.where(was_done[:, None], sc.final_obs, step_obs),
                 reward=jnp.where(was_done, sc.reward, sc.reward + out.reward[:, ctx.controlled_agent]),
                 terminated=jnp.where(was_done, sc.terminated, out.terminated),
@@ -841,6 +882,7 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
             final_obs=final_sc.final_obs,
             done=final_sc.done,
             next_opp_hidden=final_sc.opp_hidden,
+            next_lower_hidden=final_sc.lower_hidden,
             delta_wins=final_sc.wins,
             delta_episodes=final_sc.episodes,
         )
@@ -860,6 +902,7 @@ def _build_pfsp_env(
     init_opp_obs_stats: RunningStats,
     track_pickups: bool,
     resolved_npc: NpcPolicyFn | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
 ) -> tuple[EnvSpec, ResetFn[_PfspCarry, jax.Array, SimStaticTables], StepFn[_PfspCarry, jax.Array, SimStaticTables]]:
     """Build a PFSP-capable flat core env whose opponent policy switches without recompilation."""
     caps = map_spec.config.caps
@@ -868,6 +911,7 @@ def _build_pfsp_env(
     enable_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
     step_obs_dim = pickup_order_obs_dim(caps) if enable_pickups else obs_dim(caps)
     step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    lower_h_dim = policy_hidden_dim(lower_policy)
     env_spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
         action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
@@ -894,6 +938,7 @@ def _build_pfsp_env(
         model=RecurrentActorCritic.from_spec(env_spec, rl_cfg),
         all_agents_mask=jnp.ones((cfg.batch_size, num_agents), dtype=jnp.bool_),
         npc_policy=resolved_npc,
+        lower_policy=lower_policy,
         min_defenders=cfg.min_defenders if level == "level2" else None,
         max_defenders=cfg.max_defenders if level == "level2" else None,
     )
@@ -906,6 +951,7 @@ def _build_pfsp_env(
             opp_obs_stats=_clone_tree(init_opp_obs_stats),
             use_learned_opp=jnp.bool_(False),
             opp_hidden=jnp.zeros((cfg.batch_size, num_agents, cfg.hidden_dim), dtype=jnp.float32),
+            lower_hidden=jnp.zeros((cfg.batch_size, lower_h_dim), dtype=jnp.float32),
             wins=jnp.zeros((cfg.batch_size,), dtype=jnp.float32),
             episodes=jnp.zeros((cfg.batch_size,), dtype=jnp.float32),
         )
@@ -974,8 +1020,10 @@ def _build_level_env(
     stride: int,
     resolved_npc: NpcPolicyFn | None,
     track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[Any, Any, Any]:
-    """Construct ``(env_spec, reset_fn, step_fn)`` for ``level`` with optional pickup tracking."""
+    """Construct ``(env_spec, reset_fn, step_fn)`` for ``level`` with optional hierarchy and pickup tracking."""
     if level == "level0":
         env_spec, raw_reset_fn, raw_step_fn = make_level0_env_from_map_spec(
             map_spec,
@@ -990,17 +1038,31 @@ def _build_level_env(
             pickup_reward=cfg.pickup_reward,
         )
     elif level == "level1":
-        env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
-            map_spec,
-            decision_stride=stride,
-            batch_size=cfg.batch_size,
-            max_ticks=cfg.max_ticks,
-            controlled_agent=cfg.controlled_agent,
-            auto_reset=True,
-            npc_policy=resolved_npc,
-        )
+        if lower_policy is not None:
+            env_spec, raw_reset_fn, raw_step_fn = make_level1_hierarchical_env(
+                map_spec.tables,
+                map_spec.config,
+                lower_policy=lower_policy,
+                decision_stride=stride,
+                batch_size=cfg.batch_size,
+                rules=map_spec.rules,
+                max_ticks=cfg.max_ticks,
+                controlled_agent=cfg.controlled_agent,
+                auto_reset=True,
+                npc_policy=resolved_npc,
+            )
+        else:
+            env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
+                map_spec,
+                decision_stride=stride,
+                batch_size=cfg.batch_size,
+                max_ticks=cfg.max_ticks,
+                controlled_agent=cfg.controlled_agent,
+                auto_reset=True,
+                npc_policy=resolved_npc,
+            )
     else:
-        env_spec, raw_reset_fn, raw_step_fn = make_level2_env_from_map_spec(
+        env_spec, raw_reset_fn, raw_step_fn = make_level2_commander_env_from_map_spec(
             map_spec,
             decision_stride=stride,
             batch_size=cfg.batch_size,
@@ -1008,11 +1070,19 @@ def _build_level_env(
             controlled_agent=cfg.controlled_agent,
             auto_reset=True,
             npc_policy=resolved_npc,
+            partial_control_prob=cfg.partial_control_prob,
+            min_controlled_bots=cfg.min_controlled_bots,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
             min_defenders=cfg.min_defenders,
             max_defenders=cfg.max_defenders,
         )
     if track_pickups:
-        reset_fn, step_fn = _wrap_pickup_metrics(raw_reset_fn, raw_step_fn, cfg.batch_size)
+        reset_fn, step_fn = _wrap_pickup_metrics(
+            cast(ResetFn[Any, jax.Array, SimStaticTables], raw_reset_fn),
+            cast(StepFn[Any, jax.Array, SimStaticTables], raw_step_fn),
+            cfg.batch_size,
+        )
         return env_spec, reset_fn, step_fn
     return env_spec, raw_reset_fn, raw_step_fn
 
@@ -1128,13 +1198,33 @@ def _prepare_core_env(
     k_opp: PRNGKey,
     resolved_npc: NpcPolicyFn | None,
     track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[Any, Any, Any]:
     """Construct the standard or PFSP-enabled env tuple for ``_train_core``."""
     if not cfg.use_pfsp:
         return _build_level_env(
-            level, map_spec, cfg, stride=stride, resolved_npc=resolved_npc, track_pickups=track_pickups
+            level,
+            map_spec,
+            cfg,
+            stride=stride,
+            resolved_npc=resolved_npc,
+            track_pickups=track_pickups,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
         )
-    probe_spec, _, _ = _build_level_env(level, map_spec, cfg, stride=stride, resolved_npc=None, track_pickups=False)
+    if level == "level2":
+        raise ValueError("use_pfsp is only supported for flat level0/level1 policies, not level2 Team Commander")
+    probe_spec, _, _ = _build_level_env(
+        level,
+        map_spec,
+        cfg,
+        stride=stride,
+        resolved_npc=None,
+        track_pickups=False,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+    )
     probe_model = RecurrentActorCritic.from_spec(probe_spec, rl_cfg)
     init_opp_params = probe_model.init_params(k_opp)
     init_opp_obs_stats = init_running_stats(cast(ArraySpec, probe_spec.obs_spec).shape)
@@ -1148,6 +1238,7 @@ def _prepare_core_env(
         init_opp_obs_stats=init_opp_obs_stats,
         track_pickups=track_pickups,
         resolved_npc=resolved_npc,
+        lower_policy=lower_policy,
     )
 
 
@@ -1191,11 +1282,17 @@ def _build_checkpoint_extra_meta(
     *,
     stride: int,
     max_ticks: int,
+    level: CoreLevel = "level0",
+    cfg: CoreTrainConfig | None = None,
 ) -> dict[str, Any]:
     """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
     primary = map_specs[0]
     origin_xy = np.asarray(jax.device_get(primary.origin_xy), dtype=np.float32).reshape(-1)
     caps = primary.config.caps
+    is_commander = level == "level2"
+    lower_checkpoint = None if cfg is None or cfg.lower_checkpoint is None else str(cfg.lower_checkpoint)
+    l0_checkpoint = None if cfg is None or cfg.l0_checkpoint is None else str(cfg.l0_checkpoint)
+    partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     return {
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "maps": [spec.map_name for spec in map_specs],
@@ -1211,6 +1308,11 @@ def _build_checkpoint_extra_meta(
             "rays": int(caps.rays),
         },
         "team": int(primary.rules.attacking_team),
+        "commander_mode": is_commander,
+        "lower_checkpoint": lower_checkpoint,
+        "l0_checkpoint": l0_checkpoint,
+        "partial_control_prob": partial_control_prob,
+        "action_space": "commander_orders" if is_commander else "flat_bot",
     }
 
 
@@ -1253,6 +1355,12 @@ def _build_run_info(
         "her_strategy": cfg.her_strategy,
         "checkpoint_every": cfg.checkpoint_every,
         "resume_from": None if cfg.resume_from is None else str(cfg.resume_from),
+        "commander_mode": level == "level2",
+        "action_space": "commander_orders" if level == "level2" else "flat_bot",
+        "lower_checkpoint": None if cfg.lower_checkpoint is None else str(cfg.lower_checkpoint),
+        "l0_checkpoint": None if cfg.l0_checkpoint is None else str(cfg.l0_checkpoint),
+        "partial_control_prob": float(cfg.partial_control_prob),
+        "min_controlled_bots": int(cfg.min_controlled_bots),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
         ),
@@ -1315,6 +1423,8 @@ def _prepare_map_envs(
     k_opp: PRNGKey,
     resolved_npc: NpcPolicyFn | None,
     track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[list[Any], list[Any], list[Any]]:
     """Build per-map ``(env_specs, reset_fns, step_fns)`` lists sharing the same policy contract."""
     num_maps = len(map_specs)
@@ -1332,6 +1442,8 @@ def _prepare_map_envs(
             k_opp=k_opp_i,
             resolved_npc=resolved_npc,
             track_pickups=track_pickups,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
         )
         env_specs.append(es_i)
         reset_fns.append(rfn_i)
@@ -1434,6 +1546,8 @@ def _train_core(
     num_maps = len(map_specs)
 
     rl_cfg = cfg.to_rl_trainer_config()
+    lower_policy = load_core_policy(cfg.lower_checkpoint) if cfg.lower_checkpoint is not None else None
+    l0_policy = load_core_policy(cfg.l0_checkpoint) if cfg.l0_checkpoint is not None else None
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
     env_specs, reset_fns, step_fns = _prepare_map_envs(
         level,
@@ -1444,6 +1558,8 @@ def _train_core(
         k_opp=k_opp,
         resolved_npc=resolved_npc,
         track_pickups=track_pickups,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
     )
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1453,7 +1569,13 @@ def _train_core(
     obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
     act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
     _, resolved_max_ticks = _resolve_rules_and_max_ticks(map_specs[0].rules, cfg.max_ticks)
-    ckpt_extra_meta = _build_checkpoint_extra_meta(map_specs, stride=stride, max_ticks=resolved_max_ticks)
+    ckpt_extra_meta = _build_checkpoint_extra_meta(
+        map_specs,
+        level=level,
+        cfg=cfg,
+        stride=stride,
+        max_ticks=resolved_max_ticks,
+    )
     run_info = _build_run_info(
         level,
         map_specs,
@@ -1576,7 +1698,7 @@ def train_level2_core(
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
 ) -> CoreTrainResult:
-    """Train a level-2 (default 60-tick stride, 6.0 s at default dt=0.1 s) policy on the unified JAX core."""
+    """Train a level-2 Team Commander (default 10-tick stride, 1.0 s at default dt=0.1 s) on the unified JAX core."""
     return _train_core("level2", maps, run_dir, config, npc_policy=npc_policy, weapon_stats_doc=weapon_stats_doc)
 
 
