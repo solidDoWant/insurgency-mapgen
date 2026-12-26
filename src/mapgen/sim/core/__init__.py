@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
+    NpcPolicyFn,
     decode_flat_action,
     make_level0_env,
     make_level0_env_from_map_spec,
@@ -68,6 +69,16 @@ from mapgen.sim.core.step import (
     sim_reset,
     sim_step,
 )
+from mapgen.sim.core.train_runner import (
+    CoreLevel,
+    CoreTrainConfig,
+    CoreTrainResult,
+    core_config_from_train_config,
+    default_training_map_spec,
+    train_level0_core,
+    train_level1_core,
+    train_level2_core,
+)
 
 __all__ = [
     "DEFAULT_PARAM_SPECS",
@@ -77,12 +88,16 @@ __all__ = [
     "CalibrationParamSpec",
     "CombatAction",
     "CombatStepOut",
+    "CoreLevel",
+    "CoreTrainConfig",
+    "CoreTrainResult",
     "EngineMapStats",
     "ExplosivesStepOut",
     "LossWeights",
     "MapSpec",
     "MotorSubState",
     "MoveAction",
+    "NpcPolicyFn",
     "ObjectiveRules",
     "ObjectiveState",
     "ObjectiveStepOut",
@@ -99,8 +114,10 @@ __all__ = [
     "bucket_caps_for",
     "calibrate_maps_gpu",
     "compute_kendall_tau",
+    "core_config_from_train_config",
     "decode_flat_action",
     "default_scripted_params",
+    "default_training_map_spec",
     "idle_move_action",
     "idle_sim_action",
     "init_empty_state",
@@ -131,5 +148,8 @@ __all__ = [
     "step_movement",
     "step_objectives",
     "step_perception",
+    "train_level0_core",
+    "train_level1_core",
+    "train_level2_core",
     "valid_mask",
 ]

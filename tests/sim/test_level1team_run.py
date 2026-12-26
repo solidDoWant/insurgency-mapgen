@@ -44,7 +44,7 @@ def _config(folder: Path, mode: str) -> Path:
 
 def test_the_command_labels_the_report_with_the_runs_share_mode(tmp_path: Path) -> None:
     run = tmp_path / "run"
-    assert main(["sim", "train", "--config", str(_config(run, "local"))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(run, "local"))]) == 0
     out = tmp_path / "team.json"
     args = ["sim", "team-exam", str(run), "--training-regions", "--games", "4", "--regions", "1", "--out", str(out)]
     assert main(args) == 0
@@ -68,7 +68,7 @@ def test_the_command_refuses_a_run_folder_without_checkpoints(
 @pytest.fixture
 def trained(tmp_path: Path) -> Path:
     run = tmp_path / "trained"
-    assert main(["sim", "train", "--config", str(_config(run, "team"))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(run, "team"))]) == 0
     return run
 
 
@@ -109,7 +109,7 @@ def test_a_pool_of_spawn_workers_gives_the_serial_reports_bytes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run = tmp_path / "run"
-    assert main(["sim", "train", "--config", str(_config(run, "team"))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(run, "team"))]) == 0
     serial, pooled = tmp_path / "serial.json", tmp_path / "pooled.json"
     base = ["sim", "team-exam", str(run), "--training-regions", "--games", "16", "--regions", "2"]
     assert main([*base, "--workers", "1", "--out", str(serial)]) == 0
@@ -124,6 +124,6 @@ def test_the_command_refuses_a_worker_count_below_one(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], count: str
 ) -> None:
     run = tmp_path / "run"
-    assert main(["sim", "train", "--config", str(_config(run, "team"))]) == 0
+    assert main(["sim", "train", "--sim-backend", "legacy", "--config", str(_config(run, "team"))]) == 0
     assert _team_exam(run, "--workers", count) == 1
     assert "workers must be at least 1" in capsys.readouterr().err

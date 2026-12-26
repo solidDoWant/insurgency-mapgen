@@ -661,10 +661,40 @@ def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
             }
         )
     )
-    assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
+    assert (
+        main(
+            [
+                "sim",
+                "calibrate",
+                str(tmp_path),
+                "--sim-backend",
+                "legacy",
+                "--fit-from",
+                str(fit),
+                "--out",
+                str(tmp_path / "r.json"),
+            ]
+        )
+        == 1
+    )
     assert "parameter list changed" in capsys.readouterr().err
     fit.write_text("{")
-    assert main(["sim", "calibrate", str(tmp_path), "--fit-from", str(fit), "--out", str(tmp_path / "r.json")]) == 1
+    assert (
+        main(
+            [
+                "sim",
+                "calibrate",
+                str(tmp_path),
+                "--sim-backend",
+                "legacy",
+                "--fit-from",
+                str(fit),
+                "--out",
+                str(tmp_path / "r.json"),
+            ]
+        )
+        == 1
+    )
 
 
 @pytest.mark.parametrize(

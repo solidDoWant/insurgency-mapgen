@@ -1261,6 +1261,56 @@ def _sim_render(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_calibrate_core(arguments: argparse.Namespace) -> int:
+    """Dispatch `mapgen sim calibrate` onto the unified GPU core calibrator."""
+    from mapgen.sim.core.calibrator import (  # noqa: PLC0415
+        OptimizerKind,
+        calibrate_maps_gpu,
+        load_engine_dataset,
+        load_map_specs_from_cache,
+    )
+    from mapgen.sim.core.map_bridge import map_spec_from_simmap  # noqa: PLC0415
+
+    try:
+        if getattr(arguments, "sim_cache", None) is not None:
+            map_specs = load_map_specs_from_cache(arguments.sim_cache)
+        else:
+            inputs = load_inputs(arguments.engine_dir, arguments.corpus or default_corpus_dir())
+            map_specs = {
+                item.name: map_spec_from_simmap(
+                    item.sim_map,
+                    num_agents=max(2, item.attackers + item.defenders),
+                )
+                for item in inputs
+            }
+        num_stages_by_map = {name: spec.rules.num_stages for name, spec in map_specs.items()}
+        engine_stats = load_engine_dataset(
+            arguments.engine_dir,
+            list(map_specs),
+            num_stages_by_map=num_stages_by_map,
+        )
+        core_opt: OptimizerKind = "sep_cma" if arguments.optimizer in ("sep_cmaes", "sep_cma") else "cma"
+        generations = 8 if arguments.max_iterations is None else int(arguments.max_iterations)
+        report = calibrate_maps_gpu(
+            map_specs,
+            engine_stats,
+            held_out_count=arguments.held_out,
+            split_seed=arguments.split_seed,
+            optimizer=core_opt,
+            generations=generations,
+            popsize=arguments.population,
+            batch_size=max(1, int(arguments.fit_rounds)),
+            seed=arguments.seed,
+            out_path=arguments.out,
+        )
+    except (CalibrationError, ValueError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(arguments.out)
+    print(f"mapgen: the fit took {report['elapsed_seconds']:.1f} s", file=sys.stderr)
+    return 0
+
+
 def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
     if arguments.status is not None:
         return _sim_calibrate_status(arguments)
@@ -1281,6 +1331,8 @@ def _sim_calibrate(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
     if arguments.neutral and (arguments.fit_from is not None or arguments.warm_start is not None):
         print("mapgen: --neutral cannot be used with --fit-from or --warm-start", file=sys.stderr)
         return 2
+    if getattr(arguments, "sim_backend", "core") == "core":
+        return _sim_calibrate_core(arguments)
     # Before the first JAX call: XLA reads its flags when the backend starts. Only the fit command sets them,
     # so other runs and tests keep their compile cache keys.
     set_parallel_codegen()
@@ -1834,7 +1886,49 @@ def _require_checks(run_dir: Path, curriculum: str | None) -> None:
             print(f"placeholder {line}")
 
 
-def _sim_train(arguments: argparse.Namespace) -> int:
+def _sim_train_core(arguments: argparse.Namespace, run_dir: Path) -> int:
+    """Dispatch `mapgen sim train` onto the unified JAX core trainer."""
+    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim.core.train_runner import (  # noqa: PLC0415
+        CoreLevel,
+        core_config_from_train_config,
+        train_level0_core,
+        train_level1_core,
+        train_level2_core,
+    )
+
+    try:
+        cfg = trainer.read_config(arguments.config)
+        _require_checks(run_dir, cfg.curriculum)
+        level: CoreLevel
+        if cfg.curriculum == "level1":
+            level = "level1"
+        elif cfg.curriculum == "level2":
+            level = "level2"
+        else:
+            level = "level0"
+        core_cfg = core_config_from_train_config(cfg, level=level)
+        sim_cache = getattr(arguments, "sim_cache", None)
+        maps: list[Path] | None = None
+        if sim_cache is not None:
+            found = sorted(sim_cache.glob("*.simmap.json"))
+            if not found:
+                raise trainer.TrainerError(f"no *.simmap.json files found in {sim_cache}")
+            maps = found
+        if level == "level1":
+            result = train_level1_core(maps, run_dir, core_cfg)
+        elif level == "level2":
+            result = train_level2_core(maps, run_dir, core_cfg)
+        else:
+            result = train_level0_core(maps, run_dir, core_cfg)
+    except (trainer.TrainerError, *INPUT_ERRORS, ValueError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1 if isinstance(error, OSError) else USAGE_ERROR
+    print(f"trained to step {result.steps_completed} in {run_dir}")
+    return 0
+
+
+def _sim_train(arguments: argparse.Namespace) -> int:  # noqa: PLR0911
     from mapgen.sim import curriculum_trainer, trainer  # noqa: PLC0415
 
     if arguments.action == "end-stage":
@@ -1848,6 +1942,8 @@ def _sim_train(arguments: argparse.Namespace) -> int:
         print("mapgen: train needs --config", file=sys.stderr)
         return USAGE_ERROR
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
+    if getattr(arguments, "sim_backend", "core") == "core":
+        return _sim_train_core(arguments, run_dir)
     try:
         _require_checks(run_dir, trainer.read_config(arguments.config).curriculum)
         message = _train_curriculum(arguments.config, run_dir)
@@ -1882,6 +1978,18 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.add_argument("--config", type=Path, default=None, help="the run settings (config.yaml)")
     parser.add_argument("--run-dir", type=Path, default=None, help="the run folder (default: the folder of the config)")
     parser.add_argument("--stage", default=None, help="end-stage: only when this is the stage being trained")
+    parser.add_argument(
+        "--sim-backend",
+        choices=("core", "legacy"),
+        default="core",
+        help="simulator backend: unified GPU core (default) or legacy simulator",
+    )
+    parser.add_argument(
+        "--sim-cache",
+        type=Path,
+        default=None,
+        help="directory of pre-exported *.simmap.json files for the core backend",
+    )
     parser.set_defaults(handler=_sim_train)
 
 
@@ -2568,6 +2676,18 @@ def _add_calibrate_fit_options(calibrate: argparse.ArgumentParser) -> None:
         choices=OPTIMIZERS,
         default=DEFAULT_OPTIMIZER,
         help="optimization strategy for the fit (default: sep_cmaes; de uses legacy scipy differential_evolution)",
+    )
+    calibrate.add_argument(
+        "--sim-backend",
+        choices=("core", "legacy"),
+        default="core",
+        help="simulator backend: unified GPU core (default) or legacy simulator",
+    )
+    calibrate.add_argument(
+        "--sim-cache",
+        type=Path,
+        default=None,
+        help="directory of pre-exported *.simmap.json files for the core backend (optional; falls back to --corpus)",
     )
 
 
