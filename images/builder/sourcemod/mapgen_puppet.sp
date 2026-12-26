@@ -1226,7 +1226,7 @@ void AddEvents(JSONObject observation, int client)
 }
 
 // The state of the firearm `weapon`, which a reload order depends on: the rounds in the clip, whether one is in the
-// chamber, the spares that load into it (loose rounds for a gun without magazines), the size of a magazine and whether
+// chamber, the spares of its ammunition that hold a round (loose rounds for a gun without magazines), the size of a magazine and whether
 // it reloads. Null for a weapon that is no firearm, and when a value cannot be read.
 JSONObject GunState(int client, int weapon)
 {

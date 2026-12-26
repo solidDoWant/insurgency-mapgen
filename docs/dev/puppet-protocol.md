@@ -361,6 +361,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
  "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
+   "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "rounds": 29, ...}],
   "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
@@ -375,7 +376,14 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 - `objective` is the active point of `ins_objective_resource`. The plugin reads no capture progress, so `captured_fraction` is always 0 and `contested` is always false.
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
-- `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
+- `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The game keeps the magazines of a gun that the puppet gave away, by ammunition type. They count for a picked-up gun of the same type. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
+- `guns` lists every gun that the puppet holds, at each step, from the weapon list of the game (`m_hMyWeapons`). A gun that the puppet picked up is in the next request, and the gun that it gave away is not. An entry has the five values of `gun` and four more:
+  - `weapon`: the classname.
+  - `place`: the `weapon_place` that takes the gun out. A launcher under a barrel and a second gun of the same slot have -1, because no such order takes them out.
+  - `under_barrel`: `true` for a launcher under the barrel of another gun. The game holds it as a weapon of its own.
+  - `held`: `true` for the gun in the hands.
+
+  Knives and grenades are not in the list. An empty list means that the puppet holds no gun. If the field is missing, the brain orders no change of the gun by itself. With an enemy in sight, a scripted puppet takes the first gun of the list that has a round. The rule is `mapgen.sim.policy.gun_to_take`, the same as for the bots of the simulator. So a puppet with a dry gun and no spare takes its second gun.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
 

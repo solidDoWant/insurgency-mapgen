@@ -58,6 +58,7 @@ from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,
+    CarriedGun,
     Command,
     Contact,
     GunCount,
@@ -512,6 +513,31 @@ def test_the_brain_orders_a_reload_by_the_rule_of_the_simulator(
     wire = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, pair))))
     assert [c.reload for c in wire] == [reloads, False]
     assert [c.intent is not None and c.intent.reload for c in wire] == [intents and reloads, False]
+
+
+@pytest.mark.parametrize(
+    ("rounds", "seen", "listed", "place"),
+    [
+        (0, True, True, 1),  # dry without a spare, with an enemy in sight: the second gun
+        (0, False, True, None),  # nobody in sight
+        (5, True, True, None),  # the first gun has rounds
+        (0, True, False, None),  # a plugin that lists no guns
+    ],
+)
+def test_a_puppet_with_a_dry_gun_takes_its_next_one_in_a_fight(
+    rounds: int, seen: bool, listed: bool, place: int | None
+) -> None:
+    first, second = GunCount(rounds, 0, 30, False), GunCount(15, 2, 15, False)
+    guns = (CarriedGun("weapon_ak74", first, 0, held=True), CarriedGun("weapon_m9", second, 1))
+    full = (CarriedGun("weapon_m4a1", GunCount(30, 3, 30, False), 0, held=True), guns[1])
+    pair = (
+        replace(_observation(12, 0.1, 50.0, seen), gun=first, guns=guns if listed else None),
+        # The other puppet sees the same enemy with a full gun: the order is each puppet's own.
+        replace(_observation(13, 0.1, 60.0, seen), gun=full[0].count, guns=full if listed else None),
+    )
+    brain = attacker_brain(two_route_map(), SEED, intents=True)
+    wire = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, pair))))
+    assert [c.intent is not None and c.intent.weapon_place for c in wire] == [place, None]
 
 
 @pytest.mark.parametrize("movement_helpers", [True, False])
