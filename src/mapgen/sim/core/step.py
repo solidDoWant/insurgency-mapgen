@@ -460,6 +460,7 @@ def sim_step(
         perception=expl_out.perception,
         world=expl_out.world,
         objectives=obj_out.objectives,
+        controlled_mask=state.controlled_mask,
     )
     next_state = _freeze_terminal_lanes(was_terminal, state, stepped_state)
 

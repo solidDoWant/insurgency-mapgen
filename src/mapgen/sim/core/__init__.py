@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
+    TEAMMATE_OBS_STRIDE,
+    ControlledMaskFn,
     NpcPolicyFn,
+    ThrowPolicyFn,
     decode_flat_action,
     make_level0_env,
     make_level0_env_from_map_spec,
@@ -12,6 +15,7 @@ from mapgen.sim.core.adapters import (
     make_level1_env_from_map_spec,
     make_level2_env,
     make_level2_env_from_map_spec,
+    partial_control_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction, CombatStepOut, step_ballistics
 from mapgen.sim.core.calibrator import (
@@ -83,11 +87,13 @@ from mapgen.sim.core.train_runner import (
 __all__ = [
     "DEFAULT_PARAM_SPECS",
     "FLAT_ACTION_DIM",
+    "TEAMMATE_OBS_STRIDE",
     "AgentState",
     "BucketCaps",
     "CalibrationParamSpec",
     "CombatAction",
     "CombatStepOut",
+    "ControlledMaskFn",
     "CoreLevel",
     "CoreTrainConfig",
     "CoreTrainResult",
@@ -109,6 +115,7 @@ __all__ = [
     "SimMapMetrics",
     "SimState",
     "SimStaticTables",
+    "ThrowPolicyFn",
     "WeaponSubState",
     "WorldDynamicState",
     "bucket_caps_for",
@@ -137,6 +144,7 @@ __all__ = [
     "map_spec_from_world",
     "obs_dim",
     "pad_to_cap",
+    "partial_control_obs_dim",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
     "scripted_sim_action",
