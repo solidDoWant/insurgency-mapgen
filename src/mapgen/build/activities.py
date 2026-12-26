@@ -1826,7 +1826,7 @@ class BuildActivities:
                 raise ec.EngineCheckError("the measure steps need the server's theater, and the server has none")
             sections = th.records(found)
             weapons = [record.name for record in sections["weapons"]]
-            reload_press.check_theater(weapons)
+            reload_press = reload_press.check_theater(found)
             combat.check_theater(weapons, [record.name for record in sections["player_gear"]])
         if request.ammo:
             if found is None:

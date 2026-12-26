@@ -16,6 +16,7 @@ from temporalio.testing import ActivityEnvironment
 from mapgen.build import engine_check as ec
 from mapgen.build.gateway import UploadError, read_engine_check_upload
 from mapgen.build.models import EngineCheckInput, EngineCheckResult
+from mapgen.build.theater import Theater, load
 from tests.build.test_engine_check_activity import BUILD, DONE, MAP, RUNS, STAMP, WEAPONS, _setup, _step
 from tests.build.test_engine_check_damage import theater_text
 from tests.build.test_gateway import AUTH, ENGINE_REQUESTS, engine_check_files, finished, gateway, make_tar
@@ -48,7 +49,19 @@ def _underbarrel_line(rifle: str) -> str:
 
 
 def _work() -> ec.ReloadPressWork:
-    return ec.ReloadPressWork(*(tuple(names) for names in BOTH.values()))
+    steps, grenades, weapons = (tuple(names) for names in BOTH.values())
+    return ec.ReloadPressWork(steps, grenades, weapons)
+
+
+# The grenades of the test theaters, each with whether it leaves a fire.
+GRENADES = {"weapon_m67": False, "weapon_molotov": True}
+
+
+def _theater(grenades: dict[str, bool]) -> Theater:
+    """A theater with the two rifles of ``BOTH``, which are no grenades, and ``grenades``."""
+    names = [*BOTH["measure_weapons"], *grenades]
+    text = theater_text(dict.fromkeys(names, "ammo_a"), [], grenades=grenades)
+    return load(lambda _name: text.encode("latin-1"), "t.theater")
 
 
 def _added(work: ec.ReloadPressWork) -> dict[str, ec.EngineRun]:
@@ -122,9 +135,24 @@ def test_a_check_with_every_grenade_and_rifle_serves_the_files_of_each_run() -> 
 
 
 def test_the_planned_time_of_the_added_runs_is_the_measured_time_of_their_steps() -> None:
-    planned = {name: ec.planned_seconds([run], WEAPON_TABLE) - 8 for name, run in _added(_work()).items()}
+    work = _work().check_theater(_theater(GRENADES))
+    planned = {name: ec.planned_seconds([run], WEAPON_TABLE) - 8 for name, run in _added(work).items()}
     # Measured game seconds at timescale 4: a frag 456, a molotov 1052, and a rifle at most 44.
     assert planned == {"sprint-throw-1": 456 / 4, "sprint-throw-2": 1052 / 4, "underbarrel": 2 * 44 / 4}
+
+
+@pytest.mark.parametrize(("name", "burns"), [("weapon_Molotov", True), ("weapon_new", True), ("weapon_f9", False)])
+def test_the_theater_says_which_grenade_burns_whatever_its_name_and_case(name: str, burns: bool) -> None:
+    work = ec.ReloadPressWork(("sprint_release_throw",), (name,))
+    checked = work.check_theater(_theater({name.lower(): burns}))
+    (run,) = _added(checked).values()
+    assert ec.planned_seconds([run], WEAPON_TABLE) - 8 == (1052 if burns else 456) / 4
+
+
+def test_a_weapon_that_is_no_grenade_in_the_theater_is_refused() -> None:
+    work = ec.ReloadPressWork(("sprint_release_throw",), ("weapon_m67", "weapon_m4a1"))
+    with pytest.raises(ec.EngineCheckError, match=r"^weapon_m4a1: not a grenade in the theater"):
+        work.check_theater(_theater(GRENADES))
 
 
 def test_the_plugin_does_the_underbarrel_step_for_the_rifles_a_check_accepts() -> None:
@@ -148,7 +176,7 @@ def _check(tmp_path: Path, runs: dict[str, Any], *, step_seconds: float = 30.0) 
     names = [*WEAPONS, "weapon_akm", "weapon_m67", "weapon_molotov"]
     archive.add_file(
         "scripts/theaters/default_checkpoint.theater",
-        theater_text(dict.fromkeys(names, "ammo_a"), []).encode("latin-1"),
+        theater_text(dict.fromkeys(names, "ammo_a"), [], grenades=GRENADES).encode("latin-1"),
     )
     archive.write_dirfile()
     request = _request(BOTH)

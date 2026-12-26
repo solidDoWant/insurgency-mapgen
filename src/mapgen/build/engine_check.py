@@ -137,6 +137,7 @@ from mapgen.build.measure_movement import STEP as MOVEMENT_STEP
 from mapgen.build.measure_stock_fire import STEP as STOCK_FIRE_STEP
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
 from mapgen.build.puppet_level0 import AimErrors
+from mapgen.build.theater import Node, Theater, records, resolve_imports
 
 MAP_NAME = MEASURE_FIXTURE
 MEASURE_FILE = "measure.json"
@@ -194,6 +195,9 @@ GRENADE_RUN = "grenade"
 THROWABLES = ("weapon_anm14", "weapon_f1", "weapon_m18", "weapon_m67", "weapon_m84", "weapon_molotov")
 FIRE_THROWABLES = ("weapon_anm14", "weapon_molotov")
 GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
+# How the theater names the ``weapon_class`` of a grenade, and the key of an explosive that leaves a burning area.
+GRENADE_CLASS_PREFIX = "grenade_"
+BURNING_KEY = "AreaDamageTime"
 # The explosive the flash step sets off: the theater's name of the M84 stun grenade.
 FLASHBANG = "grenade_m84"
 # The death tries need a teammate puppet next to the body.
@@ -559,6 +563,8 @@ class EngineRun:
     bots: int = 0
     # Insurgent puppets, beside the ``puppets`` on Security.
     insurgents: int = 0
+    # The run throws a grenade that leaves a fire, and waits for each fire to burn out.
+    burns: bool = False
 
     def __post_init__(self) -> None:
         if not 0 <= self.bots <= MAX_BOTS:
@@ -795,6 +801,32 @@ class MagazineSequence:
         )
 
 
+def grenades_of(theater: Theater) -> dict[str, bool]:
+    """The grenades of the theater: each weapon, by name in lower case, whose ``weapon_class`` is a grenade's,
+    with whether its explosive leaves a burning area."""
+
+    def definitions(section_name: str) -> list[Node]:
+        section = theater.root.child(section_name)
+        return [] if section is None or section.value is not None else resolve_imports(section)
+
+    burning: set[str] = set()
+    for explosive in definitions("explosives"):
+        try:
+            seconds = float(explosive.leaf(BURNING_KEY) or 0.0)
+        except ValueError:
+            seconds = 0.0
+        if seconds > 0.0:
+            burning.add(explosive.name.lower())
+    found: dict[str, bool] = {}
+    for weapon in definitions("weapons"):
+        if not (weapon.leaf("weapon_class") or "").lower().startswith(GRENADE_CLASS_PREFIX):
+            continue
+        block = weapon.child("explosives")
+        entity = block.leaf("entity") if block is not None else None
+        found[weapon.name.lower()] = (entity or "").lower() in burning
+    return found
+
+
 @dataclass(frozen=True)
 class ReloadPressWork:
     """The steps of ``RELOAD_PRESS_STEPS`` a check adds: ``grenades`` are the throwables of the
@@ -803,6 +835,8 @@ class ReloadPressWork:
     steps: tuple[str, ...]
     grenades: tuple[str, ...] = ()
     weapons: tuple[str, ...] = ()
+    # Those of ``grenades`` that leave a fire by the server's theater; ``check_theater`` finds them.
+    fire: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         unknown = [step for step in self.steps if step not in RELOAD_PRESS_STEPS]
@@ -829,13 +863,19 @@ class ReloadPressWork:
                 f"no underbarrel launcher is known for {', '.join(others)}; the rifles are {UNDERBARREL_HOSTS}"
             )
 
-    def check_theater(self, weapons: Sequence[str]) -> None:
-        """Raise ``EngineCheckError`` when the theater the server plays, with these weapon names, lacks a
-        named grenade or rifle: each of its tries would fail after minutes of play."""
-        known = {name.lower() for name in weapons}
+    def check_theater(self, theater: Theater) -> ReloadPressWork:
+        """This work with the grenades that burn by the theater the server plays. Raises ``EngineCheckError``
+        when the theater lacks a named grenade or rifle, or a named grenade is not one: each of its tries would
+        fail after minutes of play."""
+        known = {record.name.lower() for record in records(theater)["weapons"]}
         unknown = [name for name in (*self.grenades, *self.weapons) if name.lower() not in known]
         if unknown:
             raise EngineCheckError(f"{', '.join(unknown)}: not in the theater the server plays")
+        burns = grenades_of(theater)
+        others = [name for name in self.grenades if name.lower() not in burns]
+        if others:
+            raise EngineCheckError(f"{', '.join(others)}: not a grenade in the theater the server plays")
+        return replace(self, fire=frozenset(name for name in self.grenades if burns[name.lower()]))
 
     def runs(self) -> list[EngineRun]:
         """One sprint-throw run for each grenade by name, then the underbarrel run of every rifle."""
@@ -851,6 +891,7 @@ class ReloadPressWork:
                 name=name,
                 puppets=MEASURE_PUPPETS,
                 convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", step), (setting, value)),
+                burns=value in self.fire,
             )
             for name, step, setting, value in planned
         ]
@@ -1354,8 +1395,7 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
             upgrades = [name for name in convars["mapgen_puppet_measure_sequence_upgrades"].split(",") if name]
             total += (1 + len(upgrades)) * STEP_COST_SECONDS[MAGAZINE_STEP]
         elif run.name.startswith(f"{SPRINT_THROW_RUN}-"):
-            fire = convars["mapgen_puppet_measure_grenades"] in FIRE_THROWABLES
-            total += STEP_COST_SECONDS["sprint_release_throw_fire" if fire else SPRINT_THROW_STEP]
+            total += STEP_COST_SECONDS["sprint_release_throw_fire" if run.burns else SPRINT_THROW_STEP]
         elif run.name == UNDERBARREL_RUN:
             rifles = convars["mapgen_puppet_measure_weapons"].split(",")
             total += len(rifles) * STEP_COST_SECONDS[UNDERBARREL_STEP]
