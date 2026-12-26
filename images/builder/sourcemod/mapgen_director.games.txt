@@ -29,6 +29,12 @@
 		}
 		"Signatures"
 		{
+			// Called by mapgen_puppet with a puppet: its full stamina bar, by the weight that it carries.
+			"CINSPlayer::GetStaminaMax"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSPlayer13GetStaminaMaxEv"
+			}
 			// Called with the bot in CINSBotActionCheckpoint::Update after the team gate and before
 			// the objective actions are constructed, so it marks which bot the next one is for.
 			"CINSNextBotManager::GetDesiredPushTypeObjective"

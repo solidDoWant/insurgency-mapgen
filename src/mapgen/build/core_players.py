@@ -25,7 +25,14 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.build.brain import GameMap
-from mapgen.build.core_policy import CoreModel, CoreModelError, core_intents, input_vectors, load_core_model
+from mapgen.build.core_policy import (
+    CoreModel,
+    CoreModelError,
+    core_intents,
+    input_vectors,
+    load_core_model,
+    unreported,
+)
 from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
 from mapgen.sim.core.map_bridge import load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_SECURITY
@@ -76,6 +83,13 @@ class CorePlayers:
 
         self._places = {s.index: s.objective.position for s in sim_map.stages if s.objective is not None}
         self._checked: set[int] = set()
+        self._unreported: set[str] = set()
+
+    def check_reports(self, observations: Sequence[Observation]) -> None:
+        """Warn once for each input that the plugin could report and does not."""
+        for name in sorted(unreported(observations) - self._unreported):
+            self._unreported.add(name)
+            log.warning("the plugin reports no %s: the model reads its stand-in value", name)
 
     def check_stage(self, o: Observation) -> None:
         """Warn once for each stage when the game's objective index is not the index of the map's stage: the model takes
@@ -198,6 +212,7 @@ class CoreTeam:
             return []
         now = observations[0].time
         self._players.check_stage(observations[0])
+        self._players.check_reports(observations)
         present = {o.player for o in observations}
         rows = [self._row(o.player, present) for o in observations]
         reports = dict(zip(rows, observations, strict=True))

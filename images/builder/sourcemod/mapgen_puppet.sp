@@ -512,6 +512,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_fire_control.inc"
 #include "mapgen_throw.inc"
 #include "mapgen_orders.inc"
+#include "mapgen_body.inc"
 #include "mapgen_door_state.inc"
 
 public void OnPluginStart()
@@ -601,6 +602,7 @@ public void OnPluginStart()
         CombatPrepare(conf);
         OrdersPrepare(conf);
         PelletsPrepare(conf);
+        BodyPrepare(conf);
         delete conf;
     }
     if (g_md5PseudoRandom == null)
@@ -1184,8 +1186,8 @@ void AddContacts(JSONObject observation, int puppet)
     delete allies;
 }
 
-// The active objective from ins_objective_resource, as mapgen_director reads it. The plugin
-// reads no capture progress, so captured_fraction is 0 and contested is false.
+// The active objective from ins_objective_resource, as mapgen_director reads it. Nothing reads who else is in the zone, so
+// contested is false.
 void AddObjective(JSONObject observation)
 {
     int resource = FindEntityByClassname(-1, "ins_objective_resource");
@@ -1208,8 +1210,9 @@ void AddObjective(JSONObject observation)
     JSONArray v = Vector(position);
     objective.Set("position", v);
     delete v;
-    objective.SetFloat("captured_fraction", 0.0);
+    objective.SetFloat("captured_fraction", BodyCapture(resource, active));
     objective.SetBool("contested", false);
+    objective.SetBool("counterattack", GameRules_GetProp("m_bCounterAttack") != 0);
     observation.Set("objective", objective);
     delete objective;
 }
@@ -1322,6 +1325,7 @@ JSONObject Observe(int client, float t)
     observation.SetInt("health", GetClientHealth(client));
     AddGun(observation, client);
     AddGuns(observation, client);
+    AddBody(observation, client);
     char throwing[16];
     if (ThrowStateName(client, throwing, sizeof(throwing)))
     {

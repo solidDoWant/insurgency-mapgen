@@ -42,6 +42,7 @@
 !images/builder/sourcemod/mapgen_ladder.inc
 !images/builder/sourcemod/mapgen_magazine.inc
 !images/builder/sourcemod/mapgen_lean.inc
+!images/builder/sourcemod/mapgen_body.inc
 !images/builder/sourcemod/mapgen_hitgroup.inc
 **/*.bsp
 **/*.nav

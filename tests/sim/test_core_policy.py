@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -24,6 +25,7 @@ from mapgen.build.core_policy import (
     input_vectors,
     load_core_model,
     missing_inputs,
+    unreported,
     weapon_ids,
 )
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
@@ -42,7 +44,7 @@ from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig, _build_checkpoint_extra_meta
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.limits import RUN_SPEED
-from mapgen.sim.policy import CarriedGun, Contact, GunCount, ObjectiveState, Observation
+from mapgen.sim.policy import BodyState, CarriedGun, Contact, GunCount, ObjectiveState, Observation
 from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig, init_train_state
 from tests.sim.test_core_map_bridge import _corridor_simmap
 
@@ -178,7 +180,22 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
             health=int(a.health[row, 0]),
             enemies=tuple(Contact(slot, place(row, slot)) for slot in (2, 3)),
             allies=(Contact(1, place(row, 1)),),
-            objective=ObjectiveState(int(state.objectives.stage[row]), (0.0, 0.0, 0.0), 0.0, False),
+            objective=ObjectiveState(
+                int(state.objectives.stage[row]),
+                (0.0, 0.0, 0.0),
+                float(state.objectives.capture_progress[row]),
+                contested=False,
+                counterattack=bool(state.objectives.counterattack[row]),
+            ),
+            body=BodyState(
+                velocity=(float(a.vel[row, 0, 0]), float(a.vel[row, 0, 1]), float(a.vel[row, 0, 2])),
+                stance=int(a.stance[row, 0]),
+                on_ground=bool(a.on_ground[row, 0]),
+                stamina=float(a.stamina[row, 0] / a.motor.stamina_max[row, 0]),
+                lean=float(a.motor.lean[row, 0]),
+                crouch_share=float(a.motor.crouch_frac[row, 0]),
+                sights=float(a.weapon.sights_up[row, 0]),
+            ),
             gun=gun,
             guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
         )
@@ -224,8 +241,46 @@ def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: Co
     # An input that is 0 on both sides would prove nothing.
     start = 0
     for field in core_inputs(RAYS):
-        assert field.gap or core[:, start : start + field.width].any(), field.name
+        # The players of the situation are in the air, so that a wrong stand-in shows.
+        assert field.gap or field.name == "on_ground" or core[:, start : start + field.width].any(), field.name
         start += field.width
+
+
+def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
+    spec: MapSpec, model: CoreModel, situation: SimState
+) -> None:
+    seen = reports(situation, spec)
+    assert unreported(seen) == set()
+    full = np.asarray(input_vectors(seen, TEAM_SECURITY, spec, model))
+    places, start = {}, 0
+    for field in core_inputs(RAYS):
+        places[field.name] = (slice(start, start + field.width), field)
+        start += field.width
+    names = [name for name, (_, field) in places.items() if field.reported]
+    assert set(names) == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack"}
+    # A rested puppet on the ground, not an exhausted one in the air.
+    assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground"}
+    assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {"stamina", "on_ground"}
+    for name in names:
+        less = [
+            replace(o, objective=replace(o.objective, counterattack=None))
+            if name == "counterattack" and o.objective is not None
+            else replace(o, body=replace(o.body or BodyState(), **{name: None}))
+            for o in seen
+        ]
+        assert unreported(less) == {name}
+        vectors = np.asarray(input_vectors(less, TEAM_SECURITY, spec, model))
+        place, field = places[name]
+        assert set(vectors[:, place].ravel().tolist()) == {field.stand_in}, name
+        assert np.flatnonzero((vectors != full).any(axis=0)).tolist() == list(range(place.start, place.stop)), name
+    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack"}
+    # Between two objectives there is no counterattack to report.
+    assert unreported([replace(o, objective=None) for o in seen]) == set()
+
+
+def test_a_dead_puppet_stands_still(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    dead = [replace(o, health=0) for o in reports(situation, spec)]
+    assert not np.asarray(input_vectors(dead, TEAM_SECURITY, spec, model))[:, 3:6].any()
 
 
 def test_each_output_gives_the_orders_of_the_table(spec: MapSpec, situation: SimState) -> None:
