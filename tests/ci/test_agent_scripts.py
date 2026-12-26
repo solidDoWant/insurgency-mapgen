@@ -127,7 +127,6 @@ def test_precheck_runs_every_file_when_none_is_paused() -> None:
 
 def test_precheck_reads_the_paused_list_from_the_shared_file() -> None:
     listed = precheck.sim_groups.paused(precheck.ROOT)
-    assert listed
     assert precheck.split_paused(sorted(listed), listed) == ([], sorted(listed))
 
 

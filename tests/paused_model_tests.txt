@@ -10,8 +10,5 @@
 #
 # Format: one test file per line, from the repository root. `#` starts a comment. Each group of lines starts with the
 # reason why its files are paused (tests/ci/test_test_places.py checks that it has one).
-
-# Red on 2026-12-25: the aim stage's warm-start hit-share check now passes, but `hesitate` earns 0.23246 vs
-# scripted aim's 0.23494 (difference 0.00248 < MARGIN 0.1). Re-enable once the aim reward margin or balance is
-# updated for warm-start hit rates.
-tests/sim/test_degenerate_aim_gate.py
+#
+# Currently empty: all model, training, and report tests are unpaused and run in CI.
