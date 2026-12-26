@@ -14,6 +14,7 @@ simulator modules are imported.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import shutil
@@ -278,6 +279,20 @@ def _read_checkpoint_meta(ckpt_dir: Path) -> dict[str, Any]:
     return meta
 
 
+def compute_checkpoint_digest(checkpoint_dir: Path) -> str:
+    """Compute a deterministic SHA-256 hex digest over ``meta.json`` (sorted keys) and ``weights.npz``."""
+    ckpt_dir = Path(checkpoint_dir)
+    meta = _read_checkpoint_meta(ckpt_dir)
+    weights_path = ckpt_dir / WEIGHTS_NAME
+    hasher = hashlib.sha256()
+    hasher.update(json.dumps(meta, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    hasher.update(b"\n")
+    with weights_path.open("rb") as wf:
+        while chunk := wf.read(65536):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def save_core_checkpoint(
     path: Path,
     train_state: TrainState,
@@ -490,6 +505,7 @@ __all__ = [
     "WEIGHTS_NAME",
     "LoadedCoreCheckpoint",
     "LoadedCorePolicy",
+    "compute_checkpoint_digest",
     "load_core_checkpoint",
     "load_core_policy",
     "save_core_checkpoint",

@@ -18,22 +18,27 @@ from mapgen.sim.core import (
     FLAT_ACTION_DIM,
     GOAL_LEAVE,
     GOAL_TAKE,
+    PICKUP_ORDER_OBS_DIM,
     CoreTrainConfig,
     CoreTrainResult,
     HierarchicalEnvState,
     commander_obs_dim,
+    compute_checkpoint_digest,
     decode_commander_action,
     default_training_map_spec,
     extract_commander_obs,
     load_core_policy,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
+    obs_dim,
+    pickup_order_obs_dim,
     train_level0_core,
     train_level1_core,
     train_level2_core,
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
+from mapgen.sim.core.hierarchy import eval_frozen_policy_single
 from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import SimAction
@@ -520,7 +525,9 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeyp
     l0_extra = l0_meta["extra_meta"]
     assert l0_extra["commander_mode"] is False
     assert l0_extra["lower_checkpoint"] is None
+    assert l0_extra["lower_checkpoint_digest"] is None
     assert l0_extra["l0_checkpoint"] is None
+    assert l0_extra["l0_checkpoint_digest"] is None
     assert l0_extra["partial_control_prob"] == 0.0
     assert l0_extra["action_space"] == "flat_bot"
 
@@ -545,10 +552,17 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeyp
     l2_extra = l2_meta["extra_meta"]
     assert l2_extra["commander_mode"] is True
     assert l2_extra["lower_checkpoint"] == str(l0_res.checkpoint_path)
+    expected_l0_digest = compute_checkpoint_digest(l0_res.checkpoint_path)
+    assert len(expected_l0_digest) == 64
+    assert l2_extra["lower_checkpoint_digest"] == expected_l0_digest
     assert l2_extra["l0_checkpoint"] is None
+    assert l2_extra["l0_checkpoint_digest"] is None
     assert l2_extra["partial_control_prob"] == 0.5
     assert l2_extra["action_space"] == "commander_orders"
     assert l2_extra["stride"] == 10
+    l2_run = json.loads(l2_res.run_info_path.read_text(encoding="utf-8"))
+    assert l2_run["lower_checkpoint_digest"] == expected_l0_digest
+    assert l2_run["l0_checkpoint_digest"] is None
 
     # Verify CLI wires --lower-checkpoint, --l0-checkpoint, and --partial-control-prob into CoreTrainConfig.
     captured: list[CoreTrainConfig] = []
@@ -598,3 +612,124 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeyp
     assert captured[0].l0_checkpoint == l0_dir
     assert captured[0].partial_control_prob == 0.75
     assert captured[0].decision_stride == 10
+
+
+def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(tmp_path: Path) -> None:
+    """Mismatched ray count, obs_dim, or obs_layout_version raises ValueError; pickup suffix is zero-padded."""
+    l0_res = train_level0_core(
+        None,
+        tmp_path / "l0_rays8",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            seed=7,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    l0_pol = load_core_policy(l0_res.checkpoint_path)
+    l0_obs_dim = int(l0_pol.meta["obs_dim"])
+
+    # Loading a 16-ray-bucket lower policy into a 32-ray L1 env must fail with ValueError naming both widths.
+    spec_32 = default_training_map_spec(num_agents=4, num_rays=32, enable_rays=True)
+    expected_32 = obs_dim(spec_32.config.caps)
+    assert expected_32 != l0_obs_dim
+    with pytest.raises(ValueError, match=rf"obs_dim={l0_obs_dim}.*obs_dim={expected_32}"):
+        make_level1_hierarchical_env(
+            spec_32.tables,
+            spec_32.config,
+            lower_policy=l0_pol,
+            decision_stride=3,
+            batch_size=2,
+            rules=spec_32.rules,
+        )
+
+    with pytest.raises(ValueError, match=rf"obs_dim={l0_obs_dim}.*obs_dim={expected_32}"):
+        train_level1_core(
+            spec_32,
+            tmp_path / "l1_mismatch",
+            CoreTrainConfig(
+                iterations=1,
+                batch_size=2,
+                horizon=4,
+                hidden_dim=16,
+                num_minibatches=2,
+                num_epochs=1,
+                num_agents=4,
+                num_rays=32,
+                decision_stride=3,
+                lower_checkpoint=l0_res.checkpoint_path,
+            ),
+        )
+
+    with pytest.raises(ValueError, match=rf"obs_dim={l0_obs_dim}.*obs_dim={expected_32}"):
+        make_level2_commander_env_from_map_spec(
+            spec_32,
+            decision_stride=4,
+            batch_size=2,
+            lower_policy=l0_pol,
+        )
+
+    # Incompatible obs_layout_version in extra_meta must also raise ValueError.
+    spec_8 = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    bad_layout_pol = l0_pol._replace(
+        meta={**l0_pol.meta, "extra_meta": {**l0_pol.meta["extra_meta"], "obs_layout_version": 999}}
+    )
+    with pytest.raises(ValueError, match="obs_layout_version"):
+        make_level1_hierarchical_env(
+            spec_8.tables,
+            spec_8.config,
+            lower_policy=bad_layout_pol,
+            decision_stride=3,
+            batch_size=2,
+            rules=spec_8.rules,
+        )
+
+    # Direct frozen evaluation refuses incompatible observation widths instead of slicing or padding arbitrarily.
+    bad_obs = jnp.zeros((2, l0_obs_dim + 3), dtype=jnp.float32)
+    h0 = jnp.zeros((2, 16), dtype=jnp.float32)
+    d0 = jnp.zeros((2,), dtype=jnp.bool_)
+    with pytest.raises(ValueError, match="observation width"):
+        eval_frozen_policy_single(l0_pol, bad_obs, h0, d0)
+
+    # L0 trained with pickup_order_prob > 0 has obs_dim == pickup_order_obs_dim(caps) and IS accepted under L1.
+    l0_pickup_res = train_level0_core(
+        None,
+        tmp_path / "l0_pickup",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            pickup_order_prob=0.5,
+            seed=9,
+        ),
+    )
+    assert l0_pickup_res.checkpoint_path is not None
+    l0_pickup_pol = load_core_policy(l0_pickup_res.checkpoint_path)
+    expected_pickup_dim = pickup_order_obs_dim(spec_8.config.caps)
+    assert int(l0_pickup_pol.meta["obs_dim"]) == expected_pickup_dim
+    assert expected_pickup_dim == obs_dim(spec_8.config.caps) + PICKUP_ORDER_OBS_DIM
+
+    _, rst_p, step_p = make_level1_hierarchical_env(
+        spec_8.tables,
+        spec_8.config,
+        lower_policy=l0_pickup_pol,
+        decision_stride=2,
+        batch_size=2,
+        rules=spec_8.rules,
+    )
+    st_p, _ = rst_p(jax.random.key(1), spec_8.tables)
+    zero_l1 = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
+    st_p_next, out_p = step_p(jax.random.key(2), st_p, zero_l1, spec_8.tables)
+    assert bool(jnp.all(jnp.isfinite(out_p.obs)))
+    assert bool(jnp.all(jnp.isfinite(st_p_next.sim_state.agents.pos)))
