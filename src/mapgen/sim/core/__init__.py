@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from mapgen.sim.core.adapters import (
+    DEFAULT_PICKUP_GRENADE_PROB,
+    DEFAULT_PICKUP_REWARD,
+    DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
+    PICKUP_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
     TEAMMATE_OBS_STRIDE,
     ControlledMaskFn,
     NpcPolicyFn,
@@ -16,6 +21,7 @@ from mapgen.sim.core.adapters import (
     make_level2_env,
     make_level2_env_from_map_spec,
     partial_control_obs_dim,
+    pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction, CombatStepOut, step_ballistics
 from mapgen.sim.core.calibrator import (
@@ -49,11 +55,18 @@ from mapgen.sim.core.scripted_policy import (
 )
 from mapgen.sim.core.sight import RAY_KINDS, RayKind, ray_open, step_perception
 from mapgen.sim.core.state import (
+    DEFAULT_PICKUPS,
+    MIN_PICKUP_CAP,
+    PICKUP_FIREARM,
+    PICKUP_GRENADE,
+    PICKUP_NONE,
+    PICKUP_RANGE,
     AgentState,
     BucketCaps,
     MotorSubState,
     ObjectiveState,
     PerceptionState,
+    PickupState,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -61,17 +74,21 @@ from mapgen.sim.core.state import (
     WorldDynamicState,
     bucket_caps_for,
     init_empty_state,
+    init_pickup_state,
     pad_to_cap,
     state_nbytes,
     valid_mask,
 )
 from mapgen.sim.core.step import (
+    DEFAULT_GRENADE_CARRY_LIMITS,
+    PickupStepOut,
     SimAction,
     idle_sim_action,
     make_sim_env,
     obs_dim,
     sim_reset,
     sim_step,
+    step_pickups,
 )
 from mapgen.sim.core.train_runner import (
     CoreLevel,
@@ -85,8 +102,20 @@ from mapgen.sim.core.train_runner import (
 )
 
 __all__ = [
+    "DEFAULT_GRENADE_CARRY_LIMITS",
     "DEFAULT_PARAM_SPECS",
+    "DEFAULT_PICKUPS",
+    "DEFAULT_PICKUP_GRENADE_PROB",
+    "DEFAULT_PICKUP_REWARD",
+    "DEFAULT_PICKUP_SPAWN_RADIUS",
     "FLAT_ACTION_DIM",
+    "MIN_PICKUP_CAP",
+    "PICKUP_ACTION_DIM",
+    "PICKUP_FIREARM",
+    "PICKUP_GRENADE",
+    "PICKUP_NONE",
+    "PICKUP_ORDER_OBS_DIM",
+    "PICKUP_RANGE",
     "RAY_KINDS",
     "TEAMMATE_OBS_STRIDE",
     "AgentState",
@@ -110,6 +139,8 @@ __all__ = [
     "ObjectiveStepOut",
     "OrdnanceAction",
     "PerceptionState",
+    "PickupState",
+    "PickupStepOut",
     "RayKind",
     "ScriptedPolicyParams",
     "SimAction",
@@ -130,6 +161,7 @@ __all__ = [
     "idle_move_action",
     "idle_sim_action",
     "init_empty_state",
+    "init_pickup_state",
     "load_engine_dataset",
     "load_engine_map_stats",
     "load_map_specs_from_cache",
@@ -147,6 +179,7 @@ __all__ = [
     "obs_dim",
     "pad_to_cap",
     "partial_control_obs_dim",
+    "pickup_order_obs_dim",
     "ray_open",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
@@ -159,6 +192,7 @@ __all__ = [
     "step_movement",
     "step_objectives",
     "step_perception",
+    "step_pickups",
     "train_level0_core",
     "train_level1_core",
     "train_level2_core",

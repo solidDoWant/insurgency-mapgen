@@ -38,10 +38,15 @@ from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
+    PICKUP_GRENADE,
+    PICKUP_NONE,
+    PICKUP_RANGE,
     TEAM_INSURGENT,
     TEAM_NONE,
     TEAM_SECURITY,
+    AgentState,
     BucketCaps,
+    PickupState,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -64,6 +69,17 @@ from mapgen.sim.stamina import stamina_max
 BASE_OBS_DIM: Final = 31
 # Small spawn XY jitter (world units) so teammates do not stack on identical coordinates.
 _SPAWN_JITTER_UNITS: Final = 8.0
+# Per-ordnance-kind carry limits indexed by ORD_* codes (none, frag, smoke, flash, incendiary, c4, rocket).
+DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 2, 1, 1)
+
+
+class PickupStepOut(NamedTuple):
+    """Outputs produced by ``step_pickups`` for a single simulator tick."""
+
+    pickups: PickupState
+    picked_up: jax.Array  # bool[B, A]  True for agents that picked up an item this tick
+    pickup_ordered: jax.Array  # bool[B]  True once when a lane's pickup order is first emitted
+    pickup_completed: jax.Array  # bool[B]  True once when a lane's ordered pickup succeeds
 
 
 class SimAction(NamedTuple):
@@ -72,6 +88,121 @@ class SimAction(NamedTuple):
     move: MoveAction
     combat: CombatAction
     ordnance: OrdnanceAction
+    pickup: jax.Array | None = None  # optional bool[B, A] pickup trigger
+
+
+def step_pickups(
+    agents: AgentState,
+    pickups: PickupState,
+    want_pickup: jax.Array | None,
+    *,
+    pickup_range: float = PICKUP_RANGE,
+    carry_limits: tuple[int, ...] = DEFAULT_GRENADE_CARRY_LIMITS,
+) -> PickupStepOut:
+    """Resolve one tick of branchless ground-item pickups and pickup-order tracking.
+
+    Each live, active agent requesting pickup selects its nearest active eligible item
+    within ``pickup_range``. Contested items go deterministically to the lowest agent index
+    so an item can never be double-picked. Grenade pickups increment per-kind
+    ``grenade_stock`` up to ``carry_limits``.
+    """
+    batch_size, num_agents = agents.alive.shape
+    k_pick = int(pickups.item_active.shape[1])
+    num_ord = int(pickups.grenade_stock.shape[2])
+
+    order_announced_now = pickups.order_active & (~pickups.order_announced)
+    next_order_announced = pickups.order_announced | order_announced_now
+
+    if want_pickup is None or k_pick == 0:
+        return PickupStepOut(
+            pickups=pickups._replace(order_announced=next_order_announced),
+            picked_up=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+            pickup_ordered=order_announced_now,
+            pickup_completed=jnp.zeros((batch_size,), dtype=jnp.bool_),
+        )
+
+    want_agent = agents.active_mask & agents.alive & jnp.asarray(want_pickup, dtype=jnp.bool_)
+    item_avail = pickups.item_active & (pickups.item_kind != jnp.int8(PICKUP_NONE))
+
+    diff = pickups.item_pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dist_sq = jnp.sum(diff * diff, axis=-1)
+    in_range = dist_sq <= jnp.float32(pickup_range * pickup_range)
+
+    # Enforce per-kind grenade carry limits before matching so full agents do not consume items.
+    if len(carry_limits) < num_ord:
+        raise ValueError(f"carry_limits must have at least {num_ord} entries, got {len(carry_limits)}")
+    limit_arr = jnp.asarray(carry_limits[:num_ord], dtype=jnp.int16)
+    safe_item_ord = jnp.clip(pickups.item_ordnance_kind.astype(jnp.int32), 0, num_ord - 1)
+    item_limit = limit_arr[safe_item_ord]  # int16[B, K]
+    agent_stock_for_item = jnp.take_along_axis(
+        pickups.grenade_stock,
+        jnp.broadcast_to(safe_item_ord[:, None, :], (batch_size, num_agents, k_pick)),
+        axis=2,
+    )
+    is_grenade_item = pickups.item_kind == jnp.int8(PICKUP_GRENADE)
+    can_carry = (~is_grenade_item[:, None, :]) | (agent_stock_for_item < item_limit[:, None, :])
+
+    candidate = want_agent[:, :, None] & item_avail[:, None, :] & in_range & can_carry
+    masked_dist_sq = jnp.where(candidate, dist_sq, jnp.float32(jnp.inf))
+    agent_has_cand = jnp.any(candidate, axis=2)
+    chosen_item = jnp.argmin(masked_dist_sq, axis=2).astype(jnp.int32)
+
+    item_idx_grid = jnp.arange(k_pick, dtype=jnp.int32)[None, None, :]
+    agent_claims = agent_has_cand[:, :, None] & (chosen_item[:, :, None] == item_idx_grid)
+    item_claimed = jnp.any(agent_claims, axis=1)
+    winning_agent = jnp.argmax(agent_claims.astype(jnp.int32), axis=1).astype(jnp.int32)
+    agent_idx_grid = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
+    win_matrix = item_claimed[:, None, :] & (winning_agent[:, None, :] == agent_idx_grid)
+
+    picked_item_mask = jnp.any(win_matrix, axis=1)
+    next_item_active = pickups.item_active & (~picked_item_mask)
+
+    agent_picked = jnp.any(win_matrix, axis=2)
+    picked_kind = jnp.sum(
+        jnp.where(win_matrix, pickups.item_kind[:, None, :].astype(jnp.int32), jnp.int32(0)),
+        axis=2,
+    ).astype(jnp.int8)
+    picked_ord_kind = jnp.sum(
+        jnp.where(win_matrix, pickups.item_ordnance_kind[:, None, :].astype(jnp.int32), jnp.int32(0)),
+        axis=2,
+    ).astype(jnp.int8)
+    picked_item_idx = jnp.where(
+        agent_picked,
+        jnp.argmax(win_matrix.astype(jnp.int32), axis=2).astype(jnp.int32),
+        jnp.int32(NO_INDEX),
+    )
+
+    is_picked_grenade = agent_picked & (picked_kind == jnp.int8(PICKUP_GRENADE))
+    safe_picked_ord = jnp.clip(picked_ord_kind.astype(jnp.int32), 0, num_ord - 1)
+    ord_one_hot = jax.nn.one_hot(safe_picked_ord, num_ord, dtype=jnp.int16)
+    delta_stock = jnp.where(is_picked_grenade[..., None], ord_one_hot, jnp.int16(0))
+    next_grenade_stock = jnp.minimum(
+        pickups.grenade_stock + delta_stock,
+        limit_arr[None, None, :],
+    ).astype(jnp.int16)
+
+    order_match = (
+        pickups.order_active[:, None]
+        & (~pickups.order_completed[:, None])
+        & (pickups.order_item_idx[:, None] >= jnp.int32(0))
+        & agent_picked
+        & (picked_item_idx == pickups.order_item_idx[:, None])
+    )
+    just_completed = jnp.any(order_match, axis=1)
+    next_order_completed = pickups.order_completed | just_completed
+
+    next_pickups = pickups._replace(
+        item_active=next_item_active,
+        grenade_stock=next_grenade_stock,
+        order_completed=next_order_completed,
+        order_announced=next_order_announced,
+    )
+    return PickupStepOut(
+        pickups=next_pickups,
+        picked_up=agent_picked,
+        pickup_ordered=order_announced_now,
+        pickup_completed=just_completed,
+    )
 
 
 def idle_sim_action(batch_size: int, num_agents: int) -> SimAction:
@@ -441,6 +572,13 @@ def sim_step(
         active_rules,
     )
 
+    # 5b. Optional ground item pickups and per-episode pickup-order tracking.
+    pickup_out: PickupStepOut | None = None
+    next_pickups: PickupState | None = state.pickups
+    if state.pickups is not None:
+        pickup_out = step_pickups(obj_out.agents, state.pickups, action.pickup)
+        next_pickups = pickup_out.pickups
+
     # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
     stepped_tick = state.tick + jnp.int32(1)
     reward = _outcome_reward(
@@ -461,6 +599,7 @@ def sim_step(
         world=expl_out.world,
         objectives=obj_out.objectives,
         controlled_mask=state.controlled_mask,
+        pickups=next_pickups,
     )
     next_state = _freeze_terminal_lanes(was_terminal, state, stepped_state)
 
@@ -480,6 +619,10 @@ def sim_step(
         "cache_damage": jnp.where(active_lane, expl_out.cache_damage, jnp.float32(0.0)),
         "episode_return": next_state.episode_return,
     }
+    if pickup_out is not None:
+        info["pickup_ordered"] = active_lane & pickup_out.pickup_ordered
+        info["pickup_completed"] = active_lane & pickup_out.pickup_completed
+        info["item_picked_up"] = active_lane[:, None] & pickup_out.picked_up
     step_out = make_step_out(obs=obs, reward=reward, terminated=terminated, truncated=truncated, info=info)
     return next_state, step_out
 
@@ -555,10 +698,13 @@ def make_sim_env(
 
 __all__ = [
     "BASE_OBS_DIM",
+    "DEFAULT_GRENADE_CARRY_LIMITS",
+    "PickupStepOut",
     "SimAction",
     "idle_sim_action",
     "make_sim_env",
     "obs_dim",
     "sim_reset",
     "sim_step",
+    "step_pickups",
 ]

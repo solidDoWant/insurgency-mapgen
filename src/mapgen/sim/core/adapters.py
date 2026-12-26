@@ -37,19 +37,34 @@ if TYPE_CHECKING:
     from mapgen.sim.core.map_bridge import MapSpec
 
 from mapgen.sim.core.ballistics import CombatAction
-from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import (
+    NUM_ORD_KINDS,
+    ORD_C4,
+    ORD_FLASH,
+    ORD_FRAG,
+    ORD_INCENDIARY,
+    ORD_NONE,
+    ORD_SMOKE,
+    OrdnanceAction,
+)
 from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     NO_INDEX,
+    PICKUP_FIREARM,
+    PICKUP_GRENADE,
+    PICKUP_NONE,
+    PICKUP_RANGE,
     STANCE_CROUCH,
     STANCE_PRONE,
     STANCE_STAND,
     TEAM_NONE,
     BucketCaps,
+    PickupState,
     SimConfig,
     SimState,
     SimStaticTables,
+    init_pickup_state,
 )
 from mapgen.sim.core.step import (
     SimAction,
@@ -97,6 +112,17 @@ _THROW_THRESHOLD: Final = 0.5
 # Per-slot teammate observation block appended when partial control is active:
 # [pos_x, pos_y, pos_z, alive, is_controlled].
 TEAMMATE_OBS_STRIDE: Final = 5
+# Action width when L0 pickup orders are enabled (index 14 triggers pickup when > 0.0).
+PICKUP_ACTION_DIM: Final = FLAT_ACTION_DIM + 1
+# Observation features appended when L0 pickup orders are enabled:
+# [has_active_order, rel_x, rel_y, rel_z, is_grenade, ord_kind_norm, in_pickup_range].
+PICKUP_ORDER_OBS_DIM: Final = 7
+# Default L0 pickup-order sampling and outcome-only completion reward parameters.
+DEFAULT_PICKUP_GRENADE_PROB: Final = 0.75
+DEFAULT_PICKUP_SPAWN_RADIUS: Final = 160.0
+DEFAULT_PICKUP_REWARD: Final = 1.0
+_PICKUP_REL_POS_SCALE: Final = 512.0
+_PICKUP_GRENADE_KINDS: Final[tuple[int, ...]] = (ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_INCENDIARY, ORD_C4)
 
 
 class _StrideCarry(NamedTuple):
@@ -168,6 +194,102 @@ def partial_control_obs_dim(caps: BucketCaps) -> int:
     return obs_dim(caps) + caps.agents * TEAMMATE_OBS_STRIDE
 
 
+def pickup_order_obs_dim(caps: BucketCaps) -> int:
+    """Return observation width with L0 pickup-order target features appended after ``obs_dim(caps)``."""
+    return obs_dim(caps) + PICKUP_ORDER_OBS_DIM
+
+
+def _sample_l0_pickup_state(
+    key: PRNGKey,
+    state: SimState,
+    caps: BucketCaps,
+    *,
+    controlled_agent: int,
+    pickup_order_prob: float,
+    pickup_grenade_prob: float,
+    pickup_spawn_radius: float,
+) -> PickupState:
+    """Sample a per-lane ground item and optional L0 pickup order near ``controlled_agent``."""
+    batch_size = int(state.tick.shape[0])
+    base = init_pickup_state(batch_size, caps, num_ord_kinds=NUM_ORD_KINDS)
+    k_order, k_kind, k_ord, k_angle, k_dist = jax.random.split(key, 5)
+
+    has_order = jax.random.uniform(k_order, (batch_size,), dtype=jnp.float32) < jnp.float32(pickup_order_prob)
+    is_grenade = jax.random.uniform(k_kind, (batch_size,), dtype=jnp.float32) < jnp.float32(pickup_grenade_prob)
+    ord_choices = jnp.asarray(_PICKUP_GRENADE_KINDS, dtype=jnp.int8)
+    ord_idx = jax.random.randint(k_ord, (batch_size,), 0, len(_PICKUP_GRENADE_KINDS), dtype=jnp.int32)
+    sampled_ord = ord_choices[ord_idx]
+
+    item_kind = jnp.where(
+        has_order,
+        jnp.where(is_grenade, jnp.int8(PICKUP_GRENADE), jnp.int8(PICKUP_FIREARM)),
+        jnp.int8(PICKUP_NONE),
+    )
+    item_ord_kind = jnp.where(has_order & is_grenade, sampled_ord, jnp.int8(ORD_NONE))
+
+    angle = jax.random.uniform(k_angle, (batch_size,), dtype=jnp.float32, minval=0.0, maxval=2.0 * math.pi)
+    radius = jax.random.uniform(k_dist, (batch_size,), dtype=jnp.float32, minval=0.0, maxval=pickup_spawn_radius)
+    agent_pos = state.agents.pos[:, controlled_agent, :].astype(jnp.float32)
+    offset = jnp.stack(
+        [jnp.cos(angle) * radius, jnp.sin(angle) * radius, jnp.zeros((batch_size,), dtype=jnp.float32)],
+        axis=-1,
+    )
+    target_pos = jnp.where(has_order[:, None], agent_pos + offset, jnp.zeros((batch_size, 3), dtype=jnp.float32))
+
+    item_pos = base.item_pos.at[:, 0, :].set(target_pos)
+    item_kinds = base.item_kind.at[:, 0].set(item_kind)
+    item_ord_kinds = base.item_ordnance_kind.at[:, 0].set(item_ord_kind)
+    item_active = base.item_active.at[:, 0].set(has_order)
+    order_idx = jnp.where(has_order, jnp.int32(0), jnp.int32(NO_INDEX))
+
+    return base._replace(
+        item_pos=item_pos,
+        item_kind=item_kinds,
+        item_ordnance_kind=item_ord_kinds,
+        item_active=item_active,
+        order_active=has_order,
+        order_item_idx=order_idx,
+        order_pos=target_pos,
+        order_item_kind=item_kind,
+        order_ordnance_kind=item_ord_kind,
+    )
+
+
+def _build_pickup_order_obs(state: SimState, controlled_agent: int) -> jax.Array:
+    """Build local ``float32[B, PICKUP_ORDER_OBS_DIM]`` pickup-order target features."""
+    pickups = state.pickups
+    batch_size = int(state.tick.shape[0])
+    if pickups is None:
+        return jnp.zeros((batch_size, PICKUP_ORDER_OBS_DIM), dtype=jnp.float32)
+
+    active = pickups.order_active & (~pickups.order_completed)
+    agent_pos = state.agents.pos[:, controlled_agent, :].astype(jnp.float32)
+    rel = pickups.order_pos.astype(jnp.float32) - agent_pos
+    dist_sq = jnp.sum(rel * rel, axis=-1)
+    is_grenade = pickups.order_item_kind == jnp.int8(PICKUP_GRENADE)
+    ord_norm = jnp.where(
+        is_grenade,
+        pickups.order_ordnance_kind.astype(jnp.float32) / jnp.float32(max(NUM_ORD_KINDS - 1, 1)),
+        jnp.float32(0.0),
+    )
+    in_range = dist_sq <= jnp.float32(PICKUP_RANGE * PICKUP_RANGE)
+
+    feats = jnp.stack(
+        [
+            active.astype(jnp.float32),
+            rel[:, 0] / jnp.float32(_PICKUP_REL_POS_SCALE),
+            rel[:, 1] / jnp.float32(_PICKUP_REL_POS_SCALE),
+            rel[:, 2] / jnp.float32(_PICKUP_REL_POS_SCALE),
+            is_grenade.astype(jnp.float32),
+            ord_norm,
+            in_range.astype(jnp.float32),
+        ],
+        axis=-1,
+    )
+    masked = jnp.where(active[:, None], feats, jnp.float32(0.0))
+    return jnp.nan_to_num(masked, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
+
+
 def _validate_controlled_agent(controlled_agent: int, num_agents: int) -> None:
     if controlled_agent < 0 or controlled_agent >= num_agents:
         raise ValueError(f"controlled_agent must be in [0, {num_agents}), got {controlled_agent}")
@@ -221,13 +343,15 @@ def _extract_commander_obs(
     *,
     controlled_agent: int,
     controlled_mask: jax.Array | None,
+    include_pickup_obs: bool = False,
 ) -> jax.Array:
-    """Extract commander observation, appending teammate flags when ``controlled_mask`` is set."""
-    base_obs = full_obs[:, controlled_agent, :]
-    if controlled_mask is None:
-        return base_obs
-    teammate_obs = _build_teammate_obs(state, controlled_agent, controlled_mask)
-    return jnp.concatenate([base_obs, teammate_obs], axis=-1)
+    """Extract commander observation, appending optional teammate and pickup-order features."""
+    parts = [full_obs[:, controlled_agent, :]]
+    if controlled_mask is not None:
+        parts.append(_build_teammate_obs(state, controlled_agent, controlled_mask))
+    if include_pickup_obs:
+        parts.append(_build_pickup_order_obs(state, controlled_agent))
+    return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
 
 
 def decode_flat_action(
@@ -353,7 +477,19 @@ def _merge_controlled_action(
         expanded = slot_mask.reshape(lead_shape + (1,) * (ctrl_leaf.ndim - 2))
         return jnp.where(expanded, ctrl_leaf, npc_leaf)
 
-    return jax.tree.map(_pick_slot, ctrl_action, npc_action)
+    merged_core = jax.tree.map(_pick_slot, ctrl_action._replace(pickup=None), npc_action._replace(pickup=None))
+    ctrl_pickup = ctrl_action.pickup
+    npc_pickup = npc_action.pickup
+    if ctrl_pickup is None and npc_pickup is None:
+        merged_pickup: jax.Array | None = None
+    else:
+        ref = ctrl_pickup if ctrl_pickup is not None else npc_pickup
+        assert ref is not None
+        zeros = jnp.zeros_like(ref, dtype=jnp.bool_)
+        c_p = zeros if ctrl_pickup is None else ctrl_pickup.astype(jnp.bool_)
+        n_p = zeros if npc_pickup is None else npc_pickup.astype(jnp.bool_)
+        merged_pickup = jnp.where(slot_mask, c_p, n_p)
+    return merged_core._replace(pickup=merged_pickup)
 
 
 def _apply_throw_policy(
@@ -481,13 +617,17 @@ def _make_reset_fn(
     controlled_agent: int,
     static_mask: jax.Array | None,
     controlled_mask_fn: ControlledMaskFn | None,
+    pickup_order_prob: float = 0.0,
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
 ) -> ResetFn[SimState, jax.Array, SimStaticTables]:
-    """Build the flat-adapter reset closure handling optional per-episode mask sampling."""
+    """Build the flat-adapter reset closure handling optional mask and pickup-order sampling."""
+    enable_pickups = pickup_order_prob > 0.0
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
+        k_reset, k_mask, k_pickup = jax.random.split(key, 3)
+        state, full_obs = sim_reset(k_reset, params, config, batch_size=resolved_batch, rules=active_rules)
         if controlled_mask_fn is not None:
-            k_reset, k_mask = jax.random.split(key)
-            state, full_obs = sim_reset(k_reset, params, config, batch_size=resolved_batch, rules=active_rules)
             sampled = _resolve_controlled_mask_tensor(
                 controlled_mask_fn(k_mask, state, params, config),
                 resolved_batch,
@@ -496,75 +636,140 @@ def _make_reset_fn(
             mask: jax.Array | None = sampled & state.agents.active_mask
             state = state._replace(controlled_mask=mask)
         else:
-            state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
             mask = None if static_mask is None else (static_mask & state.agents.active_mask)
+        if enable_pickups:
+            pickups = _sample_l0_pickup_state(
+                k_pickup,
+                state,
+                config.caps,
+                controlled_agent=controlled_agent,
+                pickup_order_prob=pickup_order_prob,
+                pickup_grenade_prob=pickup_grenade_prob,
+                pickup_spawn_radius=pickup_spawn_radius,
+            )
+            state = state._replace(pickups=pickups)
         obs = _extract_commander_obs(
             full_obs,
             state,
             controlled_agent=controlled_agent,
             controlled_mask=mask,
+            include_pickup_obs=enable_pickups,
         )
         return state, obs
 
     return reset_fn
 
 
-def _make_flat_env(
-    tables: SimStaticTables,
+def _validate_pickup_config(
     config: SimConfig,
     *,
     decision_stride: int,
-    batch_size: int | None,
-    rules: ObjectiveRules | None,
-    max_ticks: int | None,
+    pickup_order_prob: float,
+    pickup_grenade_prob: float,
+    pickup_spawn_radius: float,
+) -> bool:
+    """Validate pickup-order arguments and return True when pickup orders are enabled."""
+    if not (0.0 <= pickup_order_prob <= 1.0):
+        raise ValueError(f"pickup_order_prob must be in [0.0, 1.0], got {pickup_order_prob}")
+    if not (0.0 <= pickup_grenade_prob <= 1.0):
+        raise ValueError(f"pickup_grenade_prob must be in [0.0, 1.0], got {pickup_grenade_prob}")
+    if pickup_spawn_radius < 0.0:
+        raise ValueError(f"pickup_spawn_radius must be >= 0.0, got {pickup_spawn_radius}")
+    enabled = pickup_order_prob > 0.0
+    if enabled and decision_stride != 1:
+        raise ValueError(f"pickup_order_prob > 0 requires decision_stride=1, got {decision_stride}")
+    if enabled and config.caps.pickups < 1:
+        raise ValueError(f"pickup_order_prob > 0 requires caps.pickups >= 1, got {config.caps.pickups}")
+    return enabled
+
+
+def _attach_pickup_reward_and_info(
+    ctrl_reward: jax.Array,
+    info: dict[str, Any],
+    *,
+    step_info: dict[str, Any],
+    pre_state: SimState,
+    next_state: SimState,
+    resolved_batch: int,
+    pickup_reward: float,
+) -> jax.Array:
+    """Add outcome-only pickup completion reward and emit pickup metrics in ``info``."""
+    pickup_ordered = step_info.get("pickup_ordered", jnp.zeros((resolved_batch,), dtype=jnp.bool_))
+    pickup_completed = step_info.get("pickup_completed", jnp.zeros((resolved_batch,), dtype=jnp.bool_))
+    updated_reward = ctrl_reward + jnp.where(pickup_completed, jnp.float32(pickup_reward), jnp.float32(0.0)).astype(
+        jnp.float32
+    )
+    pre_pickups = pre_state.pickups
+    is_grenade_order = (
+        (pre_pickups.order_item_kind == jnp.int8(PICKUP_GRENADE))
+        if pre_pickups is not None
+        else jnp.zeros((resolved_batch,), dtype=jnp.bool_)
+    )
+    next_pickups = next_state.pickups
+    pickup_active = (
+        (next_pickups.order_active & (~next_pickups.order_completed))
+        if next_pickups is not None
+        else jnp.zeros((resolved_batch,), dtype=jnp.bool_)
+    )
+    info["pickup_ordered"] = pickup_ordered
+    info["pickup_completed"] = pickup_completed
+    info["pickup_active"] = pickup_active
+    info["pickup_grenade_ordered"] = pickup_ordered & is_grenade_order
+    info["pickup_grenade_completed"] = pickup_completed & is_grenade_order
+    return updated_reward
+
+
+def _decode_step_action(
+    action: jax.Array,
+    *,
+    resolved_batch: int,
+    step_action_dim: int,
+    num_agents: int,
     controlled_agent: int,
-    auto_reset: bool,
-    npc_policy: NpcPolicyFn | None = None,
-    partial_control: bool = False,
-    controlled_mask: jax.Array | None = None,
-    controlled_mask_fn: ControlledMaskFn | None = None,
-    throw_policy: ThrowPolicyFn | None = None,
-) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
-    """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
-    if decision_stride < 1:
-        raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
-    if controlled_mask is not None and controlled_mask_fn is not None:
-        raise ValueError("Provide at most one of controlled_mask and controlled_mask_fn")
-    num_agents = config.caps.agents
-    _validate_controlled_agent(controlled_agent, num_agents)
-
-    resolved_batch = _resolve_batch_size(tables, batch_size)
-    active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
-    is_partial = partial_control or (controlled_mask is not None) or (controlled_mask_fn is not None)
-    uses_mask_fn = controlled_mask_fn is not None
-    static_mask = _resolve_static_control_mask(
-        is_partial=is_partial,
-        controlled_mask=controlled_mask,
-        controlled_mask_fn=controlled_mask_fn,
-        resolved_batch=resolved_batch,
-        num_agents=num_agents,
+    active_mask: jax.Array | None,
+    enable_pickups: bool,
+) -> SimAction:
+    """Validate and decode a flat policy action (with optional pickup trigger) into ``SimAction``."""
+    act_arr = jnp.asarray(action, dtype=jnp.float32)
+    if act_arr.shape != (resolved_batch, step_action_dim):
+        raise ValueError(f"Expected action shape {(resolved_batch, step_action_dim)}, got {act_arr.shape}")
+    ctrl_action = decode_flat_action(
+        act_arr[:, :FLAT_ACTION_DIM],
+        resolved_batch,
+        num_agents,
         controlled_agent=controlled_agent,
+        controlled_mask=active_mask,
     )
-    step_obs_dim = partial_control_obs_dim(config.caps) if is_partial else obs_dim(config.caps)
-    max_decision_steps = max(1, math.ceil(resolved_max_ticks / decision_stride))
+    if not enable_pickups:
+        return ctrl_action
+    pickup_flag = jnp.clip(act_arr[:, FLAT_ACTION_DIM], jnp.float32(-1.0), jnp.float32(1.0)) > jnp.float32(0.0)
+    slot_mask = (
+        (jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent))[None, :]
+        if active_mask is None
+        else active_mask
+    )
+    pickup_mask = jnp.where(slot_mask, pickup_flag[:, None], jnp.zeros((resolved_batch, num_agents), jnp.bool_))
+    return ctrl_action._replace(pickup=pickup_mask)
 
-    spec = EnvSpec(
-        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
-        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
-        batch_size=resolved_batch,
-        num_agents=1,
-        max_episode_steps=max_decision_steps,
-        feature_mask_dims=config.caps.feature_mask_dims(),
-    )
-    reset_fn = _make_reset_fn(
-        config,
-        resolved_batch=resolved_batch,
-        active_rules=active_rules,
-        num_agents=num_agents,
-        controlled_agent=controlled_agent,
-        static_mask=static_mask,
-        controlled_mask_fn=controlled_mask_fn,
-    )
+
+def _make_single_step_fn(
+    config: SimConfig,
+    *,
+    resolved_batch: int,
+    step_action_dim: int,
+    active_rules: ObjectiveRules,
+    resolved_max_ticks: int,
+    num_agents: int,
+    controlled_agent: int,
+    is_partial: bool,
+    uses_mask_fn: bool,
+    static_mask: jax.Array | None,
+    npc_policy: NpcPolicyFn | None,
+    throw_policy: ThrowPolicyFn | None,
+    enable_pickups: bool,
+    pickup_reward: float,
+) -> StepFn[SimState, jax.Array, SimStaticTables]:
+    """Build the single-tick flat step closure with optional pickup-order tracking."""
 
     def _raw_single_step(
         key: PRNGKey,
@@ -575,12 +780,14 @@ def _make_flat_env(
         active_mask = _resolve_step_control_mask(
             state, is_partial=is_partial, uses_mask_fn=uses_mask_fn, static_mask=static_mask
         )
-        ctrl_action = decode_flat_action(
+        ctrl_action = _decode_step_action(
             action,
-            resolved_batch,
-            num_agents,
+            resolved_batch=resolved_batch,
+            step_action_dim=step_action_dim,
+            num_agents=num_agents,
             controlled_agent=controlled_agent,
-            controlled_mask=active_mask,
+            active_mask=active_mask,
+            enable_pickups=enable_pickups,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -609,10 +816,115 @@ def _make_flat_env(
             next_state,
             controlled_agent=controlled_agent,
             controlled_mask=active_mask,
+            include_pickup_obs=enable_pickups,
         )
         ctrl_reward = out.reward[:, controlled_agent]
         info = _finalize_step_info(out.info, ctrl_obs, active_mask)
+        if enable_pickups:
+            ctrl_reward = _attach_pickup_reward_and_info(
+                ctrl_reward,
+                info,
+                step_info=out.info,
+                pre_state=state,
+                next_state=next_state,
+                resolved_batch=resolved_batch,
+                pickup_reward=pickup_reward,
+            )
         return next_state, make_step_out(ctrl_obs, ctrl_reward, out.terminated, out.truncated, info=info)
+
+    return _raw_single_step
+
+
+def _make_flat_env(
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    decision_stride: int,
+    batch_size: int | None,
+    rules: ObjectiveRules | None,
+    max_ticks: int | None,
+    controlled_agent: int,
+    auto_reset: bool,
+    npc_policy: NpcPolicyFn | None = None,
+    partial_control: bool = False,
+    controlled_mask: jax.Array | None = None,
+    controlled_mask_fn: ControlledMaskFn | None = None,
+    throw_policy: ThrowPolicyFn | None = None,
+    pickup_order_prob: float = 0.0,
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
+    pickup_reward: float = DEFAULT_PICKUP_REWARD,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
+    if decision_stride < 1:
+        raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    if controlled_mask is not None and controlled_mask_fn is not None:
+        raise ValueError("Provide at most one of controlled_mask and controlled_mask_fn")
+    enable_pickups = _validate_pickup_config(
+        config,
+        decision_stride=decision_stride,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+    )
+    num_agents = config.caps.agents
+    _validate_controlled_agent(controlled_agent, num_agents)
+
+    resolved_batch = _resolve_batch_size(tables, batch_size)
+    active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
+    is_partial = partial_control or (controlled_mask is not None) or (controlled_mask_fn is not None)
+    uses_mask_fn = controlled_mask_fn is not None
+    static_mask = _resolve_static_control_mask(
+        is_partial=is_partial,
+        controlled_mask=controlled_mask,
+        controlled_mask_fn=controlled_mask_fn,
+        resolved_batch=resolved_batch,
+        num_agents=num_agents,
+        controlled_agent=controlled_agent,
+    )
+    step_obs_dim = partial_control_obs_dim(config.caps) if is_partial else obs_dim(config.caps)
+    if enable_pickups:
+        step_obs_dim += PICKUP_ORDER_OBS_DIM
+    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    max_decision_steps = max(1, math.ceil(resolved_max_ticks / decision_stride))
+
+    spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=resolved_batch,
+        num_agents=1,
+        max_episode_steps=max_decision_steps,
+        feature_mask_dims=config.caps.feature_mask_dims(),
+    )
+    reset_fn = _make_reset_fn(
+        config,
+        resolved_batch=resolved_batch,
+        active_rules=active_rules,
+        num_agents=num_agents,
+        controlled_agent=controlled_agent,
+        static_mask=static_mask,
+        controlled_mask_fn=controlled_mask_fn,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+    )
+
+    _raw_single_step = _make_single_step_fn(
+        config,
+        resolved_batch=resolved_batch,
+        step_action_dim=step_action_dim,
+        active_rules=active_rules,
+        resolved_max_ticks=resolved_max_ticks,
+        num_agents=num_agents,
+        controlled_agent=controlled_agent,
+        is_partial=is_partial,
+        uses_mask_fn=uses_mask_fn,
+        static_mask=static_mask,
+        npc_policy=npc_policy,
+        throw_policy=throw_policy,
+        enable_pickups=enable_pickups,
+        pickup_reward=pickup_reward,
+    )
 
     def _raw_strided_step(
         key: PRNGKey,
@@ -747,6 +1059,10 @@ def make_level0_env(
     controlled_agent: int = 0,
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
+    pickup_order_prob: float = 0.0,
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
+    pickup_reward: float = DEFAULT_PICKUP_REWARD,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a single-tick flat-action environment with local ray ring enabled."""
     if not config.enable_rays or config.caps.rays < 1:
@@ -764,6 +1080,10 @@ def make_level0_env(
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
         npc_policy=npc_policy,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+        pickup_reward=pickup_reward,
     )
 
 
@@ -837,6 +1157,10 @@ def make_level0_env_from_map_spec(
     controlled_agent: int = 0,
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
+    pickup_order_prob: float = 0.0,
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
+    pickup_reward: float = DEFAULT_PICKUP_REWARD,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level0_env(
@@ -848,6 +1172,10 @@ def make_level0_env_from_map_spec(
         controlled_agent=controlled_agent,
         auto_reset=auto_reset,
         npc_policy=npc_policy,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+        pickup_reward=pickup_reward,
     )
 
 
@@ -910,9 +1238,14 @@ def make_level2_env_from_map_spec(
 
 
 __all__ = [
+    "DEFAULT_PICKUP_GRENADE_PROB",
+    "DEFAULT_PICKUP_REWARD",
+    "DEFAULT_PICKUP_SPAWN_RADIUS",
     "FLAT_ACTION_DIM",
     "MAX_PITCH_DELTA_DEG",
     "MAX_YAW_DELTA_DEG",
+    "PICKUP_ACTION_DIM",
+    "PICKUP_ORDER_OBS_DIM",
     "TEAMMATE_OBS_STRIDE",
     "ControlledMaskFn",
     "NpcPolicyFn",
@@ -925,4 +1258,5 @@ __all__ = [
     "make_level2_env",
     "make_level2_env_from_map_spec",
     "partial_control_obs_dim",
+    "pickup_order_obs_dim",
 ]

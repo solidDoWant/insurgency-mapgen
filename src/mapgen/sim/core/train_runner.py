@@ -17,12 +17,16 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.core.adapters import (
+    DEFAULT_PICKUP_GRENADE_PROB,
+    DEFAULT_PICKUP_REWARD,
+    DEFAULT_PICKUP_SPAWN_RADIUS,
     NpcPolicyFn,
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
@@ -36,9 +40,11 @@ from mapgen.sim.core.state import (
     DEFAULT_RAYS,
     TEAM_SECURITY,
     SimConfig,
+    SimState,
     SimStaticTables,
     bucket_caps_for,
 )
+from mapgen.sim.env_contract import PRNGKey, ResetFn, StepFn, StepOut
 from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
 from mapgen.sim.rl_trainer_core import (
@@ -105,6 +111,10 @@ class CoreTrainConfig:
     pfsp_pool_size: int = 4
     use_her: bool = False
     her_strategy: HERStrategy = "future"
+    pickup_order_prob: float = 0.0
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS
+    pickup_reward: float = DEFAULT_PICKUP_REWARD
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -123,6 +133,12 @@ class CoreTrainConfig:
             raise ValueError(f"controlled_agent must be in [0, {self.num_agents}), got {self.controlled_agent}")
         if self.pfsp_pool_size < 1:
             raise ValueError(f"pfsp_pool_size must be >= 1, got {self.pfsp_pool_size}")
+        if not (0.0 <= self.pickup_order_prob <= 1.0):
+            raise ValueError(f"pickup_order_prob must be in [0.0, 1.0], got {self.pickup_order_prob}")
+        if not (0.0 <= self.pickup_grenade_prob <= 1.0):
+            raise ValueError(f"pickup_grenade_prob must be in [0.0, 1.0], got {self.pickup_grenade_prob}")
+        if self.pickup_spawn_radius < 0.0:
+            raise ValueError(f"pickup_spawn_radius must be >= 0.0, got {self.pickup_spawn_radius}")
 
     def to_rl_trainer_config(self) -> TrainerConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
@@ -306,6 +322,126 @@ def core_config_from_train_config(
     )
 
 
+class _PickupMetricsCarry(NamedTuple):
+    """Per-lane cumulative pickup order counters carried across rollout steps."""
+
+    env_state: SimState
+    ordered: jax.Array  # float32[B]
+    completed: jax.Array  # float32[B]
+
+
+def _wrap_pickup_metrics(
+    reset_fn: ResetFn[SimState, jax.Array, SimStaticTables],
+    step_fn: StepFn[SimState, jax.Array, SimStaticTables],
+    batch_size: int,
+) -> tuple[
+    ResetFn[_PickupMetricsCarry, jax.Array, SimStaticTables],
+    StepFn[_PickupMetricsCarry, jax.Array, SimStaticTables],
+]:
+    """Accumulate ``info['pickup_ordered']`` and ``info['pickup_completed']`` inside the rollout carry."""
+
+    def tracked_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PickupMetricsCarry, jax.Array]:
+        state, obs = reset_fn(key, params)
+        zeros = jnp.zeros((batch_size,), dtype=jnp.float32)
+        return _PickupMetricsCarry(env_state=state, ordered=zeros, completed=zeros), obs
+
+    def tracked_step(
+        key: PRNGKey,
+        state: _PickupMetricsCarry,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[_PickupMetricsCarry, StepOut]:
+        next_state, out = step_fn(key, state.env_state, action, params)
+        ordered_raw = out.info.get("pickup_ordered")
+        completed_raw = out.info.get("pickup_completed")
+        delta_ord = (
+            jnp.zeros((batch_size,), dtype=jnp.float32)
+            if ordered_raw is None
+            else jnp.asarray(ordered_raw, dtype=jnp.float32)
+        )
+        delta_comp = (
+            jnp.zeros((batch_size,), dtype=jnp.float32)
+            if completed_raw is None
+            else jnp.asarray(completed_raw, dtype=jnp.float32)
+        )
+        next_carry = _PickupMetricsCarry(
+            env_state=next_state,
+            ordered=state.ordered + delta_ord,
+            completed=state.completed + delta_comp,
+        )
+        return next_carry, out
+
+    return tracked_reset, tracked_step
+
+
+def _build_level_env(
+    level: CoreLevel,
+    map_spec: MapSpec,
+    cfg: CoreTrainConfig,
+    *,
+    stride: int,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+) -> tuple[Any, Any, Any]:
+    """Construct ``(env_spec, reset_fn, step_fn)`` for ``level`` with optional pickup tracking."""
+    if level == "level0":
+        env_spec, raw_reset_fn, raw_step_fn = make_level0_env_from_map_spec(
+            map_spec,
+            batch_size=cfg.batch_size,
+            max_ticks=cfg.max_ticks,
+            controlled_agent=cfg.controlled_agent,
+            auto_reset=True,
+            npc_policy=resolved_npc,
+            pickup_order_prob=cfg.pickup_order_prob,
+            pickup_grenade_prob=cfg.pickup_grenade_prob,
+            pickup_spawn_radius=cfg.pickup_spawn_radius,
+            pickup_reward=cfg.pickup_reward,
+        )
+    elif level == "level1":
+        env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
+            map_spec,
+            decision_stride=stride,
+            batch_size=cfg.batch_size,
+            max_ticks=cfg.max_ticks,
+            controlled_agent=cfg.controlled_agent,
+            auto_reset=True,
+            npc_policy=resolved_npc,
+        )
+    else:
+        env_spec, raw_reset_fn, raw_step_fn = make_level2_env_from_map_spec(
+            map_spec,
+            decision_stride=stride,
+            batch_size=cfg.batch_size,
+            max_ticks=cfg.max_ticks,
+            controlled_agent=cfg.controlled_agent,
+            auto_reset=True,
+            npc_policy=resolved_npc,
+        )
+    if track_pickups:
+        reset_fn, step_fn = _wrap_pickup_metrics(raw_reset_fn, raw_step_fn, cfg.batch_size)
+        return env_spec, reset_fn, step_fn
+    return env_spec, raw_reset_fn, raw_step_fn
+
+
+def _record_pickup_metrics(
+    row: dict[str, float],
+    env_state: Any,
+    *,
+    prev_ordered: float,
+    prev_completed: float,
+) -> tuple[float, float]:
+    """Populate per-iteration and cumulative pickup completion fields in ``row``."""
+    pickup_carry = cast(_PickupMetricsCarry, env_state)
+    total_ordered = float(np.sum(jax.device_get(pickup_carry.ordered)))
+    total_completed = float(np.sum(jax.device_get(pickup_carry.completed)))
+    row["pickup_ordered"] = total_ordered - prev_ordered
+    row["pickup_completed"] = total_completed - prev_completed
+    row["pickup_ordered_total"] = total_ordered
+    row["pickup_completed_total"] = total_completed
+    row["pickup_completion_rate"] = (total_completed / total_ordered) if total_ordered > 0.0 else 0.0
+    return total_ordered, total_completed
+
+
 def _train_core(
     level: CoreLevel,
     maps: MapSource | None,
@@ -321,6 +457,7 @@ def _train_core(
     )
     stride = DEFAULT_STRIDES[level] if cfg.decision_stride is None else cfg.decision_stride
     enable_rays = level == "level0" or cfg.num_rays > 0
+    track_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
     map_spec = _resolve_map_spec(
         maps,
         num_agents=cfg.num_agents,
@@ -328,35 +465,14 @@ def _train_core(
         enable_rays=enable_rays,
     )
 
-    if level == "level0":
-        env_spec, reset_fn, step_fn = make_level0_env_from_map_spec(
-            map_spec,
-            batch_size=cfg.batch_size,
-            max_ticks=cfg.max_ticks,
-            controlled_agent=cfg.controlled_agent,
-            auto_reset=True,
-            npc_policy=resolved_npc,
-        )
-    elif level == "level1":
-        env_spec, reset_fn, step_fn = make_level1_env_from_map_spec(
-            map_spec,
-            decision_stride=stride,
-            batch_size=cfg.batch_size,
-            max_ticks=cfg.max_ticks,
-            controlled_agent=cfg.controlled_agent,
-            auto_reset=True,
-            npc_policy=resolved_npc,
-        )
-    else:
-        env_spec, reset_fn, step_fn = make_level2_env_from_map_spec(
-            map_spec,
-            decision_stride=stride,
-            batch_size=cfg.batch_size,
-            max_ticks=cfg.max_ticks,
-            controlled_agent=cfg.controlled_agent,
-            auto_reset=True,
-            npc_policy=resolved_npc,
-        )
+    env_spec, reset_fn, step_fn = _build_level_env(
+        level,
+        map_spec,
+        cfg,
+        stride=stride,
+        resolved_npc=resolved_npc,
+        track_pickups=track_pickups,
+    )
 
     run_dir.mkdir(parents=True, exist_ok=True)
     run_info_path = run_dir / RUN_INFO_NAME
@@ -388,6 +504,8 @@ def _train_core(
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
         ),
     }
+    if level == "level0":
+        run_info["pickup_order_prob"] = cfg.pickup_order_prob
     run_info_path.write_text(json.dumps(run_info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     t0 = time.perf_counter()
@@ -399,6 +517,8 @@ def _train_core(
 
     pfsp_rates = jnp.full((cfg.pfsp_pool_size,), 0.5, dtype=jnp.float32)
     final_metrics: dict[str, float] = {}
+    prev_ordered = 0.0
+    prev_completed = 0.0
 
     with metrics_path.open("w", encoding="utf-8") as mf:
         for step_idx in range(1, cfg.iterations + 1):
@@ -408,13 +528,26 @@ def _train_core(
             row: dict[str, float] = {k: float(v) for k, v in host_metrics.items()}
             row["step"] = float(step_idx)
 
+            if track_pickups:
+                prev_ordered, prev_completed = _record_pickup_metrics(
+                    row,
+                    train_state.carry.env_state,
+                    prev_ordered=prev_ordered,
+                    prev_completed=prev_completed,
+                )
+
             if cfg.use_pfsp:
                 opp_idx, _ = pfsp_select_opponent(aux_key, pfsp_rates, mode=cfg.pfsp_mode)
                 row["pfsp_opponent_idx"] = float(jax.device_get(opp_idx))
 
             if cfg.use_her:
                 # Exercise sparse outcome relabeling on the controlled agent's final-step positions.
-                pos = train_state.carry.env_state.agents.pos[:, cfg.controlled_agent, :][None, :, :]
+                env_st: SimState = (
+                    cast(_PickupMetricsCarry, train_state.carry.env_state).env_state
+                    if track_pickups
+                    else train_state.carry.env_state
+                )
+                pos = env_st.agents.pos[:, cfg.controlled_agent, :][None, :, :]
                 reset_m = jnp.zeros((1, cfg.batch_size), dtype=jnp.bool_)
                 _, her_r, relabeled = apply_her_outcome_relabel(
                     aux_key,
