@@ -649,7 +649,10 @@ class PuppetBrain:
             states = [step.throw_states[i] if step.throw_states else None for i in rows]
             wire = [
                 replace(
-                    w, throw=throws.step(o.player, i, state, time=o.time, position=o.position, center=self._area_center)
+                    w,
+                    throw=throws.step(
+                        o.player, i, state, time=o.time, position=o.position, center=self._area_center, guns=o.guns
+                    ),
                 )
                 for o, i, w, state in zip(observations, intents, wire, states, strict=True)
             ]

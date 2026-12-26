@@ -59,7 +59,8 @@ char THROW_CLASSES[][] = {
     " weapon_molotov ",
     " weapon_anm14 ",
     " weapon_c4_clicker weapon_c4_ied ",
-    " weapon_rpg7 weapon_at4 "
+    // The order names the launcher.
+    ""
 };
 
 int g_throwState[MAXPLAYERS + 1];
@@ -115,8 +116,9 @@ bool ThrowStateName(int client, char[] name, int size)
     return g_throwState[client] != THROW_NONE;
 }
 
-// The first throwable of `kind` that `client` holds with one left to throw, or -1.
-int ThrowFind(int client, int kind)
+// The first throwable of `kind` that `client` holds with one left to throw, or -1. A launcher goes by its class name
+// `launcher`. It counts with a spare round too, which it loads before the shot.
+int ThrowFind(int client, int kind, const char[] launcher = "")
 {
     int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
     for (int i = 0; i < slots; i++)
@@ -128,10 +130,16 @@ int ThrowFind(int client, int kind)
         }
         char name[66];
         GetEntityClassname(weapon, name, 64);
+        if (kind == THROW_LAUNCHER)
+        {
+            if (StrEqual(name, launcher) && (MeasureClip(weapon) > 0 || SpareMagazines(client, weapon) > 0))
+            {
+                return weapon;
+            }
+            continue;
+        }
         Format(name, sizeof(name), " %s ", name);
-        // A launcher counts with a round loaded; it does not reload first.
-        int left = kind == THROW_LAUNCHER ? MeasureClip(weapon) : MeasureReserve(client, weapon);
-        if (StrContains(THROW_CLASSES[kind], name) != -1 && left > 0)
+        if (StrContains(THROW_CLASSES[kind], name) != -1 && MeasureReserve(client, weapon) > 0)
         {
             return weapon;
         }
@@ -381,6 +389,11 @@ bool ReadThrow(JSONObject command, int client)
     float gravity = order.GetFloat("gravity");
     float arcs[THROW_ARCS][4];
     int count = 0;
+    char launcher[64];
+    if (kind == THROW_LAUNCHER)
+    {
+        ok = ok && order.GetString("weapon", launcher, sizeof(launcher));
+    }
     JSONArray list = view_as<JSONArray>(order.Get("arcs"));
     delete order;
     if (list != null)
@@ -407,11 +420,17 @@ bool ReadThrow(JSONObject command, int client)
     }
     if (g_throwState[client] == THROW_NONE)
     {
-        int weapon = kind == THROW_CHARGE && ChargeOwned(client) != -1 ? -1 : ThrowFind(client, kind);
+        int weapon = kind == THROW_CHARGE && ChargeOwned(client) != -1 ? -1 : ThrowFind(client, kind, launcher);
         g_throwKind[client] = kind;
         int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
         g_throwOld[client] = held > 0 && IsValidEntity(held) ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
-        if (weapon == -1 || MeasureSwitch(client, weapon) == -1)
+        if (weapon != -1 && held == weapon && OrderUnderBarrel(weapon))
+        {
+            // The launcher is out already: after the shot its gun comes back.
+            g_throwOld[client] = EntIndexToEntRef(OrderGunOver(weapon));
+        }
+        // The game refuses a change to the weapon in the hands.
+        if (weapon == -1 || (held != weapon && MeasureSwitch(client, weapon) == -1))
         {
             ThrowEnd(client, weapon == -1 ? "none_held" : "no_switch");
             return true;
@@ -531,6 +550,19 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
             ThrowEnd(client, weapon == INVALID_ENT_REFERENCE ? "grenade_gone" : "not_drawn");
             return true;
         }
+        if (g_throwKind[client] == THROW_LAUNCHER && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon)
+        {
+            if (!MeasureRackReady(client, weapon))
+            {
+                // Its draw and its reload take as long as the game says: the limit counts from their end.
+                g_throwSince[client] = now;
+            }
+            else if (MeasureClip(weapon) == 0)
+            {
+                // Taps: the game takes the key only when the player's hands are free too.
+                buttons |= GetGameTickCount() % 4 < 2 ? INS_RELOAD : 0;
+            }
+        }
         int arc = 0;
         while (arc < g_throwArcs[client] && !ThrowClear(client, arc, eye))
         {
@@ -546,6 +578,7 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
         float velocity[3];
         GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
         if (GetVectorLength(velocity) > THROW_STILL_SPEED || !MeasureRackReady(client, weapon)
+            || (g_throwKind[client] == THROW_LAUNCHER && MeasureClip(weapon) == 0)
             || GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
         {
             return true;
@@ -557,6 +590,12 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
         }
         if (FloatAbs(view[0] - g_throwArc[client][arc][0]) > THROW_AIM_DEGREES
             || FloatAbs(TurnToward(0.0, g_throwArc[client][arc][1] - view[1], 180.0)) > THROW_AIM_DEGREES)
+        {
+            return true;
+        }
+        // A round leaves along the view of the command before (`g_cmdAim`), so a launcher waits until that is on the line.
+        if (g_throwKind[client] == THROW_LAUNCHER && (FloatAbs(view[0] - g_cmdAim[client][0]) > THROW_AIM_DEGREES
+            || FloatAbs(TurnToward(0.0, view[1] - g_cmdAim[client][1], 180.0)) > THROW_AIM_DEGREES))
         {
             return true;
         }

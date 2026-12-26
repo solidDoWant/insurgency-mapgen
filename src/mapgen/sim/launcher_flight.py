@@ -344,6 +344,21 @@ def open_share(solid: tuple[Any, ...], starts: Any, ends: Any, passed: Callable[
     return clear / STEP_PARTS
 
 
+def travelled(xp: Any, values: Any, times: Any) -> tuple[Any, Any]:
+    """How far a round with the `values` of `fly` has flown along its line at `times` (seconds since it appeared), and
+    its speed there."""
+    start, accel, top, drag = values[0], values[1], values[2], values[5]
+    to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
+    climbing = times < to_top
+    along = xp.where(
+        climbing,
+        start * times + 0.5 * accel * times**2,
+        start * to_top + 0.5 * accel * to_top**2 + top * (times - to_top),
+    )
+    along = along - 0.5 * drag * times**2
+    return along, xp.where(climbing, start + accel * times, top) - drag * times
+
+
 def fly(  # noqa: PLR0917
     xp: Any,
     origin: Any,
@@ -367,17 +382,9 @@ def fly(  # noqa: PLR0917
     With the field `solid` (`sightfield.solid_grid_of`, JAX only) the round stops at the first solid place on its way:
     a wall, a pane, a fence. `passed` says which places are open all the same, because what stood there broke.
     Without a field it stops where no nav area is under it, or one that the launch area does not see."""
-    start, accel, top, gravity, arm, drag, appear = (values[i] for i in range(7))
+    gravity, arm, appear = values[3], values[4], values[6]
     times = xp.maximum(times - appear, 0.0)
-    to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
-    climbing = times < to_top
-    along = xp.where(
-        climbing,
-        start * times + 0.5 * accel * times**2,
-        start * to_top + 0.5 * accel * to_top**2 + top * (times - to_top),
-    )
-    along = along - 0.5 * drag * times**2
-    speed = xp.where(climbing, start + accel * times, top) - drag * times
+    along, speed = travelled(xp, values, times)
     points = origin[None, :] + along[:, None] * direction[None, :]
     points = points - xp.stack([0.0 * times, 0.0 * times, 0.5 * gravity * times**2], axis=-1)
     if turns is not None:
@@ -444,6 +451,7 @@ __all__ = [
     "rounds_held",
     "row_of",
     "spread_degrees",
+    "travelled",
     "turned",
     "under_gun",
     "under_launchers",

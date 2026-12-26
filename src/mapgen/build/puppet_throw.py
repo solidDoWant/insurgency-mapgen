@@ -14,7 +14,7 @@ and sends new arcs with every answer until the plugin says that the pin is out (
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -35,8 +35,9 @@ from mapgen.sim.grenadeenv import (
     throw_speeds,
 )
 from mapgen.sim.intent import Intent
-from mapgen.sim.launcher_flight import round_values
-from mapgen.sim.policy import Vec3
+from mapgen.sim.launcher_flight import flight_times, round_values, travelled
+from mapgen.sim.launchers import load_table
+from mapgen.sim.policy import CarriedGun, Vec3
 
 # The kinds of `mapgen.sim.explosive_use` that a puppet throws, and their names in `grenadeenv.ENTITIES`.
 THROWN: Final[dict[str, str]] = {
@@ -48,11 +49,10 @@ THROWN: Final[dict[str, str]] = {
     # A charge (C4 or IED) lies where it was thrown until `Intent.detonate` sets it off.
     "c4": "c4",
 }
-# The kind that is fired and not thrown: a rocket, which flies straight at the middle of the area (`launcher_flight`).
+# The kind that is fired and not thrown: the round of a launcher, at the middle of the area. Each launcher has its row
+# in the launcher table (`mapgen.sim.launchers`), and its round flies as in the simulator (`launcher_flight.travelled`).
 LAUNCHER: Final = "launcher"
-# The start speed of the rocket (`rocket_rpg7`). The plugin checks the line with it; the rocket speeds up on its way.
-ROCKET_SPEED: Final = round_values("rocket_rpg7").start_speed
-# The plugin checks the line up to this far before the middle of the area, which lies on the floor (units).
+# The plugin checks the flight up to this far before the middle of the area, which lies on the floor (units).
 FLOOR_MARGIN: Final = 32.0
 # What the plugin says of a puppet's throw: the grenade comes out, or the pin is out.
 DRAWING, ARMED = "drawing", "armed"
@@ -80,9 +80,11 @@ class WireThrow:
     arcs: tuple[ThrowArc, ...]
     speed: float
     gravity: float = 0.0
+    weapon: str | None = None  # the class name of the launcher to fire, for the kind `LAUNCHER` alone
 
     def to_dict(self) -> dict[str, object]:
         return {
+            **({} if self.weapon is None else {"weapon": self.weapon}),
             "arcs": [{"cook": a.cook, "flight": a.flight, "pitch": a.pitch, "yaw": a.yaw} for a in self.arcs],
             "gravity": self.gravity,
             "kind": self.kind,
@@ -90,11 +92,20 @@ class WireThrow:
         }
 
 
-def wire_throw(kind: str, position: Vec3, target: Vec3) -> WireThrow | None:
+def launcher_to_fire(guns: Sequence[CarriedGun] | None) -> str | None:
+    """The launcher that a player with `guns` fires next, or None. As in the simulator (`launcher_in_use`), the rounds
+    of a launcher of its own go before those of one under a barrel. An empty one with a spare round reloads first."""
+    known = {row["weapon"] for row in load_table().values()}
+    held = [g for g in guns or () if g.weapon in known and g.loaded]
+    return min(held, key=lambda g: g.under_barrel).weapon if held else None
+
+
+def wire_throw(kind: str, position: Vec3, target: Vec3, guns: Sequence[CarriedGun] | None = None) -> WireThrow | None:
     """The throw of `kind` by a puppet that stands at `position` at the area whose centre is `target`; None when no
-    throw carries that far or the kind is not thrown."""
+    throw carries that far or the kind is not thrown. `guns` is what the puppet holds: its launcher is among them."""
     if kind == LAUNCHER:
-        return _rocket(position, target)
+        weapon = launcher_to_fire(guns)
+        return None if weapon is None else _shot(weapon, position, target)
     if kind not in THROWN:
         return None
     index = list(ENTITIES).index(THROWN[kind])
@@ -130,18 +141,37 @@ def wire_throw(kind: str, position: Vec3, target: Vec3) -> WireThrow | None:
     return WireThrow(kind, arcs, speed=speed, gravity=gravity) if arcs else None
 
 
-def _rocket(position: Vec3, target: Vec3) -> WireThrow | None:
+def _shot(weapon: str, position: Vec3, target: Vec3) -> WireThrow | None:
+    """The shot of the launcher `weapon`: the lowest line whose round, with its own drop, drag and thrust, comes down on
+    the middle of the area."""
+    entity = next(row["entity"] for _, row in sorted(load_table().items()) if row["weapon"] == weapon)
+    v = round_values(entity)
     way = np.asarray(target, np.float64) - np.asarray(position, np.float64) - np.array([0.0, 0.0, EYE_HEIGHT])
-    distance = float(np.linalg.norm(way))
-    if distance > DEFAULT_LAUNCHER_RANGE:
+    if np.linalg.norm(way) > DEFAULT_LAUNCHER_RANGE:
         return None
+    times = np.concatenate([[0.0], np.asarray(flight_times(), np.float64)])
+    along, _ = travelled(np, (v.start_speed, v.acceleration, v.top_speed, v.gravity, v.arm_delay, v.drag), times)
+    # The line points above the target by the drop of the flight. It fits where the round has flown just that far.
+    rise = way[2] + 0.5 * v.gravity * times**2
+    short = np.hypot(np.hypot(way[0], way[1]), rise) - along
+    if not (short <= 0.0).any():
+        return None
+    after = max(int(np.argmax(short <= 0.0)), 1)
+    share = short[after - 1] / (short[after - 1] - short[after])
+    flight = float(times[after - 1] + share * (times[after] - times[after - 1]))
+    if flight <= 0.0:
+        return None
+    ahead, up = math.hypot(way[0], way[1]), float(way[2] + 0.5 * v.gravity * flight**2)
+    length = math.hypot(ahead, up)
+    # The plugin checks the flight at one speed: the mean one from where it starts to look.
+    speed = max(length - START_FORWARD, 1.0) / flight
     line = ThrowArc(
         yaw=round(math.degrees(math.atan2(way[1], way[0])), FLOAT_PLACES),
-        pitch=round(math.degrees(math.atan2(way[2], np.hypot(way[0], way[1]))), FLOAT_PLACES),
+        pitch=round(math.degrees(math.atan2(up, ahead)), FLOAT_PLACES),
         cook=0.0,
-        flight=round(max(distance - FLOOR_MARGIN - START_FORWARD, 0.0) / ROCKET_SPEED, FLOAT_PLACES),
+        flight=round(max(flight - FLOOR_MARGIN / speed, 0.0), FLOAT_PLACES),
     )
-    return WireThrow(LAUNCHER, (line,), speed=ROCKET_SPEED)
+    return WireThrow(LAUNCHER, (line,), speed=round(speed, FLOAT_PLACES), gravity=v.gravity, weapon=weapon)
 
 
 @dataclass
@@ -169,8 +199,10 @@ class ThrowOrders:
         time: float,
         position: Vec3,
         center: Callable[[int], Vec3],
+        guns: Sequence[CarriedGun] | None = None,
     ) -> WireThrow | None:
-        """The throw to send to `player` now; `state` is what the plugin says of its throw, None for no throw."""
+        """The throw to send to `player` now; `state` is what the plugin says of its throw, None for no throw. `guns` is
+        what the player holds (`Observation.guns`)."""
         kind, area = intent.throw_kind, intent.throw_area
         order = None if kind is None or area is None else (kind, area)
         before = self._last.get(player)
@@ -187,4 +219,4 @@ class ThrowOrders:
                 del self._open[player]
         if running is None and order is not None and order != before and state is None:
             running = self._open[player] = _Open(*order, since=time)
-        return None if running is None else wire_throw(running.kind, position, center(running.area))
+        return None if running is None else wire_throw(running.kind, position, center(running.area), guns)

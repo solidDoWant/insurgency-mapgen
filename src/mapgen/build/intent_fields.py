@@ -27,7 +27,7 @@ READ: Final[dict[str, str]] = {
     "primitive_side": "primitive",
     "reload": "reload",
     # `mapgen.build.puppet_throw` turns the kind and the area into view angles.
-    # An underbarrel launcher is not fired yet: `switch` takes out an RPG-7 or an AT4 only.
+    # The brain picks the launcher, one under a barrel too, from the guns that the puppet reports.
     "throw_kind": "throw",
     "throw_area": "throw",
     # A press of use is a key of the command, which a door also sets.
@@ -78,6 +78,5 @@ MISSING: Final[dict[str, str]] = {
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {
     "suicide": "`suicide_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
-    "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
-    "a throw order for a grenade launcher": "a puppet fires only rockets so; `switch` and `fire` work for all",
+    "shouts": "the game itself makes them, for a puppet too, when it reloads near a teammate or throws",
 }

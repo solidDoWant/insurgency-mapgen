@@ -3,10 +3,12 @@ throws the first one that nothing blocks."""
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
@@ -30,8 +32,10 @@ from mapgen.build.puppet_throw import (
     REFUSED_AFTER,
     THROW_STATES,
     THROWN,
+    ThrowArc,
     ThrowOrders,
     WireThrow,
+    launcher_to_fire,
     wire_throw,
 )
 from mapgen.model.spawnsafety import EYE_HEIGHT
@@ -41,15 +45,23 @@ from mapgen.sim.grenadeenv import CHARGE_THROW_SPEED, PLANT_SECONDS, THROW_SPEED
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxTeamPolicy
+from mapgen.sim.launcher_flight import RoundValues, round_values, row_of
+from mapgen.sim.launchers import launcher_weapons, load_table
 from mapgen.sim.level0order import TAKE_BACK_REACH
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import Observation, PolicyFormatError, StageState
+from mapgen.sim.policy import CarriedGun, GunCount, Observation, PolicyFormatError, StageState, Vec3
 from tests.build.puppet_source import SOURCEMOD
 from tests.sim.test_scripted import ATTACK, two_route_map
 
 HERE, THERE = (100.0, 50.0, 0.0), (500.0, 350.0, 40.0)
 # A charge is thrown much slower than a grenade, so it does not get as far as `THERE`.
 NEAR = (220.0, 140.0, 0.0)
+
+
+def _held(weapon: str, rounds: int = 1, spares: int = 0, under: bool = False) -> tuple[CarriedGun, ...]:
+    """A rifle in the hands and the launcher `weapon`, as the plugin reports them."""
+    rifle = CarriedGun("weapon_m4a1", GunCount(30, 3, 30, False, True), place=0, held=True)
+    return rifle, CarriedGun(weapon, GunCount(rounds, spares, 1, False), under_barrel=under)
 
 
 @pytest.mark.parametrize("kind", THROWN)
@@ -70,7 +82,7 @@ def test_each_arc_passes_over_the_centre_of_the_area(kind: str) -> None:
 
 def test_a_target_out_of_reach_and_a_kind_the_plugin_does_not_know_give_no_throw() -> None:
     assert wire_throw("frag", HERE, (9000.0, 0.0, 0.0)) is None
-    assert wire_throw(LAUNCHER, HERE, (9000.0, 0.0, 0.0)) is None
+    assert wire_throw(LAUNCHER, HERE, (9000.0, 0.0, 0.0), _held("weapon_rpg7")) is None
     assert wire_throw("c4", HERE, THERE) is None
     # The plugin has no order for a bundle charge yet.
     assert {*KINDS, *FIRE_KINDS} == {*THROWN, LAUNCHER, "bundle"}
@@ -123,15 +135,84 @@ def test_the_plugin_plants_and_takes_back_a_charge_as_the_simulator_does() -> No
     assert drive.index("    buttons |= throwButtons;") < drive.index("    if (throwing || triggering)")
 
 
-def test_a_rocket_goes_straight_at_the_middle_of_the_area() -> None:
-    throw = wire_throw(LAUNCHER, HERE, THERE)
-    assert throw is not None
-    (line,) = throw.arcs
-    assert throw.gravity == 0
+def _flown(line: ThrowArc, v: RoundValues, floor: float) -> np.ndarray:
+    """Where a round of `v` comes down on the height `floor`: flown in small steps, apart from the brain's formula."""
     yaw, pitch = math.radians(line.yaw), math.radians(line.pitch)
     way = np.array([math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
-    reach = START_FORWARD + throw.speed * line.flight + FLOOR_MARGIN
-    assert np.array(HERE) + np.array([0.0, 0.0, EYE_HEIGHT]) + way * reach == pytest.approx(np.array(THERE), abs=0.5)
+    at, speed, fall, step = np.array(HERE) + np.array([0.0, 0.0, EYE_HEIGHT]), v.start_speed, 0.0, 1e-4
+    while at[2] > floor or fall < v.gravity * line.flight / 2:
+        at = at + step * (way * speed - np.array([0.0, 0.0, fall]))
+        speed += step * ((v.acceleration if speed < v.top_speed else 0.0) - v.drag)
+        fall += step * v.gravity
+    return at
+
+
+@pytest.mark.parametrize("weapon", launcher_weapons())
+@pytest.mark.parametrize("there", [(500.0, 350.0, 0.0), (-1500.0, 900.0, 40.0), (100.0, 3050.0, 20.0)])
+def test_the_round_of_each_launcher_comes_down_on_the_middle_of_the_area(weapon: str, there: Vec3) -> None:
+    throw = wire_throw(LAUNCHER, HERE, there, _held(weapon))
+    assert throw is not None
+    assert throw.weapon == weapon
+    (line,) = throw.arcs
+    values = round_values(next(r["entity"] for r in load_table().values() if r["weapon"] == weapon))
+    # A flat line comes down far from where it is a little too high, so the height over the middle counts.
+    end = _flown(line, values, there[2])
+    slope = math.hypot(*(np.array(there[:2]) - HERE[:2])) / 64.0
+    assert end[:2] == pytest.approx(np.array(there[:2]), abs=1.0 + 0.1 * slope)
+    # The flight that the plugin checks ends `FLOOR_MARGIN` before that point, at its mean speed.
+    yaw, pitch = math.radians(line.yaw), math.radians(line.pitch)
+    way = np.array([math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
+    last = np.array(HERE) + np.array([0.0, 0.0, EYE_HEIGHT]) + way * (START_FORWARD + throw.speed * line.flight)
+    last[2] -= throw.gravity * line.flight**2 / 2
+    assert np.linalg.norm(last - np.array(there)) == pytest.approx(FLOOR_MARGIN, abs=2.0)
+    assert last[2] > there[2]
+
+
+def test_a_launcher_of_a_new_theater_needs_no_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    old: dict[str, Any] = copy.deepcopy(load_table()[row_of("grenade_m203_he")])
+    row: dict[str, Any] = {**old, "weapon": "weapon_new_tube", "entity": "grenade_new"}
+    row["projectile"]["rocketstartspeed"]["value"] = 1000
+    table = {**load_table(), "weapon_new_tube": row}
+    monkeypatch.setattr("mapgen.build.puppet_throw.load_table", lambda: table)
+    monkeypatch.setattr("mapgen.sim.launcher_flight.load_table", lambda: table)
+    slow = wire_throw(LAUNCHER, HERE, THERE, _held("weapon_new_tube"))
+    fast = wire_throw(LAUNCHER, HERE, THERE, _held("weapon_m203_he"))
+    assert slow is not None
+    assert fast is not None
+    assert slow.weapon == "weapon_new_tube"
+    assert slow.arcs[0].pitch > fast.arcs[0].pitch
+
+
+def test_the_puppet_fires_its_own_launcher_before_the_one_under_its_gun() -> None:
+    rifle, tube = _held("weapon_m203_he", under=True)
+    _, rocket = _held("weapon_rpg7")
+    assert launcher_to_fire((rifle, tube, rocket)) == "weapon_rpg7"
+    spent = replace(rocket, count=GunCount(0, 0, 1, False))
+    assert launcher_to_fire((rifle, tube, spent)) == "weapon_m203_he"
+    # An empty one with a spare round reloads before the shot.
+    assert launcher_to_fire(_held("weapon_m203_he", rounds=0, spares=2)) == "weapon_m203_he"
+    assert launcher_to_fire(_held("weapon_m203_he", rounds=0)) is None
+    assert launcher_to_fire((rifle,)) is None
+    assert launcher_to_fire(None) is None
+    assert wire_throw(LAUNCHER, HERE, THERE, (rifle,)) is None
+
+
+def test_the_plugin_fires_the_launcher_that_the_order_names() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    assert not any(weapon in source for weapon in launcher_weapons())
+    read = source[source.index("bool ReadThrow(") : source.index("bool ThrowClear(")]
+    assert 'order.GetString("weapon", launcher, sizeof(launcher))' in read
+    assert "ThrowFind(client, kind, launcher)" in read
+    # The game refuses a change to the weapon in the hands.
+    assert "(held != weapon && MeasureSwitch(client, weapon) == -1)" in read
+    # A launcher under the barrel that is out already gives the hands back to its gun.
+    assert "g_throwOld[client] = EntIndexToEntRef(OrderGunOver(weapon));" in read
+    step = source[source.index("bool ThrowStep(") :]
+    assert step.index("INS_RELOAD : 0;") < step.index("buttons |= INS_ATTACK1;")
+    assert "(g_throwKind[client] == THROW_LAUNCHER && MeasureClip(weapon) == 0)" in step
+    # The round leaves along the view of the command before the press.
+    assert step.index("- g_cmdAim[client][0]) > THROW_AIM_DEGREES") < step.index("g_throwState[client] = THROW_HOLD;")
+    assert step.index("- g_cmdAim[client][1], 180.0)) > THROW_AIM_DEGREES") < step.index("= THROW_HOLD;")
 
 
 def _step(
@@ -170,9 +251,11 @@ def test_an_order_the_plugin_refuses_ends() -> None:
 
 
 def test_a_throw_and_its_state_survive_the_wire() -> None:
-    throw = wire_throw("smoke", HERE, THERE)
-    command = WireCommand(7, "stop", "stand", None, False, throw=throw)
-    assert read_response(write_response([command])) == [command]
+    for throw in (wire_throw("smoke", HERE, THERE), wire_throw(LAUNCHER, HERE, THERE, _held("weapon_m203_he"))):
+        assert throw is not None
+        command = WireCommand(7, "stop", "stand", None, False, throw=throw)
+        assert read_response(write_response([command])) == [command]
+        assert ("weapon" in throw.to_dict()) == (throw.kind == LAUNCHER)
     seen = Observation(time=1.0, player=7, position=HERE, nav_area=0, view=(0.0, 0.0), health=100)
     step = PuppetStep(ATTACK, 1.0, (seen, replace(seen, player=8)), throw_states=(None, DRAWING))
     assert read_request(write_request(step), lambda _: 0) == step
@@ -200,12 +283,13 @@ def test_the_brain_turns_an_ordered_throw_into_the_throw_of_the_command(kind: st
     nodes = sim.graph().nodes
     here = min(nodes)
     position = nodes[here]["position"]
+    guns = _held("weapon_m203_he", under=True)
     # The last area that the kind reaches: a charge flies less far than a grenade.
-    area = max(n for n in nodes if n != here and wire_throw(kind, position, nodes[n]["position"]) is not None)
+    area = max(n for n in nodes if n != here and wire_throw(kind, position, nodes[n]["position"], guns) is not None)
     brain = PuppetBrain(sim, _Throws([*KINDS, *FIRE_KINDS].index(kind), area), 7)
-    seen = Observation(time=0.1, player=7, position=position, nav_area=here, view=(0.0, 0.0), health=100)
+    seen = Observation(time=0.1, player=7, position=position, nav_area=here, view=(0.0, 0.0), health=100, guns=guns)
     (command,) = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, (seen,)))))
-    assert command.throw == wire_throw(kind, position, nodes[area]["position"])
+    assert command.throw == wire_throw(kind, position, nodes[area]["position"], guns)
     assert command.throw is not None
     assert command.intent is not None
     assert command.intent.throw_kind is None  # the plugin has no nav mesh to read the area with
