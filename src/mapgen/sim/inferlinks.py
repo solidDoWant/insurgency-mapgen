@@ -158,6 +158,45 @@ def _walked_out(
     ]
 
 
+def _shut_ways_out(sim: SimMap, blocked: frozenset[tuple[int, int]], closed: frozenset[int]) -> list[SimEdge]:
+    """The nav's own links among `blocked` that lead from an area of `closed` to one that has a way out, but for those
+    that a shut door stops."""
+    shut = [
+        e
+        for e in sim.edges
+        if (e.source, e.target) in blocked and e.source in closed and e.target not in closed and not e.inferred
+    ]
+    doors = hullroutes._through_shut_doors(sim, [(e.source, e.target) for e in shut]) if shut else frozenset()
+    return [e for e in shut if (e.source, e.target) not in doors]
+
+
+def _slides(sim: SimMap, mesh: CollisionMesh, links: Iterable[SimEdge]) -> frozenset[tuple[int, int]]:
+    """The `links` that lead down and that a player gets over with his exact box, on faces too steep to stand on too: he
+    slides down those. Nobody walks up such a face, so the way never rises more than a step over its lowest place."""
+    areas = {a.id: a for a in sim.areas}
+    down = [(areas[e.source], areas[e.target]) for e in links]
+    down = [(a, b) for a, b in down if a.center[2] > b.center[2]]
+    if not down:
+        return frozenset()
+    # The walk of the box meets the faces of a solid, not its inside, so a body that starts in one would get about.
+    middle = np.array([[a.center, b.center] for a, b in down], np.float64)
+    middle[:, :, 2] += STEP_HEIGHT + (hullfield.STANCE_HEIGHTS[0] - STEP_HEIGHT) / 2
+    held = np.stack(mesh.solid_faces(middle.reshape(-1, 3))).max(axis=0).reshape(-1, 2).max(axis=1) >= 0
+    triangles = hullfield.mesh_triangles(mesh).tri
+    return frozenset(
+        (a.id, b.id)
+        for (a, b), inside in zip(down, held.tolist(), strict=True)
+        if not inside
+        and boxwalk.box_walks(
+            triangles,
+            np.asarray(a.corners, np.float64),
+            np.asarray(b.corners, np.float64),
+            most_fall=hullfield.SAFE_DROP,
+            most_rise=STEP_HEIGHT,
+        )
+    )
+
+
 def _way_out(source: SimArea, target: SimArea) -> SimEdge:
     distance = float(np.linalg.norm(np.asarray(source.center) - np.asarray(target.center)))
     fall = source.center[2] - target.center[2]
@@ -167,13 +206,19 @@ def _way_out(source: SimArea, target: SimArea) -> SimEdge:
 
 
 def with_ways_out(sim: SimMap, mesh: CollisionMesh, blocked: frozenset[tuple[int, int]]) -> SimMap:
-    """The map with one-way links out of the areas from which no walk leads to the main part of the map: to each area
-    near them that has such a walk and that a standing player reaches on `mesh` over the gap or down the drop between
-    them. They come after the other links, in id order. An area with a way out gets none. `blocked` are the links of
-    `sim` that nobody walks."""
+    """The map with one-way links out of the areas from which no walk leads to the main part of the map. First those of
+    the nav's own links in `blocked`, the links of `sim` that nobody walks, that a player slides down (`_slides`): they
+    are marked as ways out in their place. Then a new link to each area near a part that is still closed that has such
+    a walk and that a standing player reaches on `mesh` over the gap or down the drop between them. These come after the
+    other links, in id order. An area with a way out gets none."""
     if not sim.edges:
         return sim
-    pairs = _near_pairs(sim, _without_way_out(sim, blocked))
+    closed = _without_way_out(sim, blocked)
+    slides = _slides(sim, mesh, _shut_ways_out(sim, blocked, closed))
+    if slides:
+        edges = tuple(replace(e, way_out=True) if (e.source, e.target) in slides else e for e in sim.edges)
+        sim, closed = replace(sim, edges=edges), _without_way_out(sim, blocked - slides)
+    pairs = _near_pairs(sim, closed)
     if not pairs:
         return sim
     doors = hullroutes._through_shut_doors(sim, [(a.id, b.id) for a, b in pairs])
@@ -193,6 +238,8 @@ def with_exported_links(sim: SimMap, mesh: CollisionMesh, folder: Path) -> SimMa
     ledges = borderledges._ledges(replace(climbed, blocked_links=walked), mesh)
     # A route of a map without its climbs has only the links of the nav, so the climbs are no way out.
     linked = with_ways_out(sim, mesh, walked | ledges)
+    ways = {(e.source, e.target) for e in linked.edges if e.way_out}
+    walked, ledges = walked - ways, ledges - ways
     full = apply_climbs(linked, climbs)
     # A part that has a way out now is no dead end, so the links into it are judged after it got one.
     routes = hullroutes.keep_hull_links(full, mesh, folder, walked | hullroutes.dead_end_links(full, walked))
