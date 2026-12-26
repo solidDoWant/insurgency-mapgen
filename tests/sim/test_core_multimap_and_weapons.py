@@ -31,10 +31,18 @@ from mapgen.sim.core import (
     train_level0_core,
 )
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
-from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats
+from mapgen.sim.core.map_bridge import (
+    WEAPON_OBS_COLUMNS as MAP_BRIDGE_WEAPON_OBS_COLUMNS,
+)
+from mapgen.sim.core.map_bridge import (
+    _build_ballistics_from_weapon_stats,
+    _extract_weapon_row,
+    default_game_weapon_timings_doc,
+    extract_weapon_row,
+)
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
-from mapgen.sim.core.step import BASE_OBS_DIM, TACTICAL_OBS_DIM, idle_sim_action
+from mapgen.sim.core.step import BASE_OBS_DIM, TACTICAL_OBS_DIM, WEAPON_OBS_COLUMNS, idle_sim_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 
 
@@ -448,3 +456,71 @@ def test_weapon_stats_in_obs_and_second_gun_mutation_changes_rollout_and_trainin
     w_low = _flat_params_vector(load_core_policy(res_low.checkpoint_path).params)
     w_high = _flat_params_vector(load_core_policy(res_high.checkpoint_path).params)
     assert float(np.max(np.abs(w_high - w_low))) > 1e-6
+
+
+def test_bolt_action_and_pump_shotguns_included_with_positive_intervals() -> None:
+    """All bolt-action rifles and pump shotguns appear in core's weapon table with full cycle intervals."""
+    assert extract_weapon_row is _extract_weapon_row
+    assert len(WEAPON_OBS_COLUMNS) == WEAPON_OBS_DIM
+    assert len(set(WEAPON_OBS_COLUMNS)) == WEAPON_OBS_DIM
+    assert MAP_BRIDGE_WEAPON_OBS_COLUMNS == WEAPON_OBS_COLUMNS
+
+    doc = default_game_weapon_stats_doc()
+    timings = default_game_weapon_timings_doc()
+    cocking = timings["cocking"]
+    weapons = doc["weapons"]
+    ammo_map = doc["ammo"]
+
+    expected_manual_weapons = (
+        "weapon_doi2ins_m1897",
+        "weapon_enfield",
+        "weapon_gol",
+        "weapon_kar98",
+        "weapon_ksg",
+        "weapon_m40a1",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_mosin",
+        "weapon_nova",
+        "weapon_remingtonmsr",
+        "weapon_spas12",
+        "weapon_toz",
+    )
+
+    loaded_names = [
+        name
+        for name in sorted(weapons)
+        if isinstance(weapons[name], dict)
+        and extract_weapon_row(weapons[name], ammo_map, weapon_name=name, cocking_map=cocking) is not None
+    ]
+    for name in expected_manual_weapons:
+        assert name in loaded_names, f"{name} missing from core weapon table"
+
+    # Melee weapons and launchers stay excluded.
+    for excluded in ("weapon_kabar", "weapon_gurkha", "weapon_defib", "weapon_rpg7", "weapon_at4"):
+        assert excluded not in loaded_names
+
+    wt = _build_ballistics_from_weapon_stats(doc)
+    assert int(wt.clip_size.shape[0]) == len(loaded_names)
+    name_to_idx = {name: i for i, name in enumerate(loaded_names)}
+
+    for name in expected_manual_weapons:
+        idx = name_to_idx[name]
+        interval = float(wt.fire_interval[idx])
+        damage = float(wt.base_damage[idx])
+        clip = int(wt.clip_size[idx])
+        assert np.isfinite(interval)
+        assert interval > 0.5, f"{name} interval too short: {interval}"
+        assert np.isfinite(damage)
+        assert damage > 0.0
+        assert clip > 0
+
+    # Weapons with committed cocking timings combine fire_cycle + cocking time.
+    for name in ("weapon_mosin", "weapon_kar98", "weapon_m40a1", "weapon_m590"):
+        idx = name_to_idx[name]
+        expected_interval = float(weapons[name]["values"]["fire_cycle"]) + float(cocking[name][""])
+        assert np.isclose(float(wt.fire_interval[idx]), expected_interval, atol=1e-5)
+
+    # Fallback when cocking timing is absent (weapon_ksg has fire_cycle and pump mode only).
+    ksg_idx = name_to_idx["weapon_ksg"]
+    assert float(wt.fire_interval[ksg_idx]) > float(weapons["weapon_ksg"]["values"]["fire_cycle"])

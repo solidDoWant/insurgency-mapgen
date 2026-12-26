@@ -48,6 +48,7 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
     pad_to_cap,
 )
+from mapgen.sim.core.step import WEAPON_OBS_COLUMNS
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, HullField
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
@@ -106,8 +107,13 @@ _DEFAULT_RECOIL_YAW: Final = 0.5
 _DEFAULT_RECOIL_RECOVER: Final = 6.0
 # Multiplier converting base ADS cone spread (tan half-angle) to hip spread when only one cone is given.
 _HIP_SPREAD_SCALE: Final = 4.0
+# Fallback cocking durations (seconds) when a bolt-action or pump-action firearm lacks
+# both ``rounds_per_minute`` and a ``weapon_timings.json`` cocking entry.
+_DEFAULT_BOLT_COCKING_TIME: Final = 1.55
+_DEFAULT_PUMP_COCKING_TIME: Final = 0.75
 
 DEFAULT_WEAPON_STATS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_stats.json"
+DEFAULT_WEAPON_TIMINGS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_timings.json"
 USE_DEFAULT_WEAPON_STATS: Final = object()
 
 
@@ -119,6 +125,16 @@ def _load_default_weapon_stats_cached(path_str: str) -> dict[str, Any]:
 def default_game_weapon_stats_doc(path: Path = DEFAULT_WEAPON_STATS_PATH) -> dict[str, Any]:
     """Load the committed game ``weapon_stats.json`` mapping without legacy simulator imports."""
     return _load_default_weapon_stats_cached(str(path))
+
+
+@cache
+def _load_default_weapon_timings_cached(path_str: str) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads(Path(path_str).read_text(encoding="utf-8")))
+
+
+def default_game_weapon_timings_doc(path: Path = DEFAULT_WEAPON_TIMINGS_PATH) -> dict[str, Any]:
+    """Load the committed game ``weapon_timings.json`` mapping without legacy simulator imports."""
+    return _load_default_weapon_timings_cached(str(path))
 
 
 def resolve_weapon_stats_doc(weapon_stats_doc: Mapping[str, Any] | object | None) -> Mapping[str, Any] | None:
@@ -1165,8 +1181,65 @@ def _sorted_distance_values(mapping: Mapping[str, Any], prefix: str) -> list[tup
     return pairs
 
 
-def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Parse one firearm entry from a ``weapon_stats`` document, or return ``None`` if unusable."""
+def _cocking_seconds_for(
+    weapon_name: str | None,
+    w_entry: Mapping[str, Any],
+    cocking_map: Mapping[str, Any] | None,
+) -> float | None:
+    """Return the cocking cycle duration (seconds) for a bolt-action or pump-action firearm."""
+    if weapon_name is not None and isinstance(cocking_map, Mapping):
+        entry = cocking_map.get(weapon_name)
+        if isinstance(entry, Mapping):
+            base = _safe_float(entry.get(""), 0.0)
+            if base > 0.0:
+                return base
+    raw_modes = w_entry.get("fire_modes")
+    if isinstance(raw_modes, Sequence) and not isinstance(raw_modes, (str, bytes)):
+        mode_set = {str(m).lower() for m in raw_modes}
+        if "bolt" in mode_set:
+            return _DEFAULT_BOLT_COCKING_TIME
+        if "pump" in mode_set:
+            return _DEFAULT_PUMP_COCKING_TIME
+    return None
+
+
+def _resolve_fire_interval(
+    weapon_name: str | None,
+    w_entry: Mapping[str, Any],
+    vals: Mapping[str, Any],
+    cocking_map: Mapping[str, Any] | None,
+) -> float | None:
+    """Resolve shot-to-shot interval (seconds) from RPM, or ``fire_cycle`` plus cocking time."""
+    rpm = _safe_float(vals.get("rounds_per_minute"), 0.0)
+    if rpm > 0.0:
+        return max(1.0 / 64.0, 60.0 / rpm)
+    w_type = w_entry.get("type")
+    if w_type is not None and w_type != "ballistic":
+        return None
+    fire_cycle = _safe_float(vals.get("fire_cycle"), 0.0)
+    cocking = _cocking_seconds_for(weapon_name, w_entry, cocking_map)
+    if fire_cycle > 0.0 and cocking is not None:
+        return max(1.0 / 64.0, fire_cycle + cocking)
+    if cocking is not None:
+        return max(1.0 / 64.0, cocking)
+    if fire_cycle > 0.0:
+        return max(1.0 / 64.0, fire_cycle)
+    return None
+
+
+def extract_weapon_row(
+    w_entry: Mapping[str, Any],
+    ammo_map: Mapping[str, Any],
+    *,
+    weapon_name: str | None = None,
+    cocking_map: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Parse one firearm entry from a ``weapon_stats`` document, or return ``None`` if unusable.
+
+    Supports both automatic/semi-automatic firearms defined via ``rounds_per_minute`` and
+    bolt-action rifles / pump shotguns defined via ``fire_cycle`` (combined with the matching
+    cocking duration from ``cocking_map`` when available, or a class-appropriate fallback).
+    """
     vals = w_entry.get("values")
     ammo_name = w_entry.get("ammo")
     if not isinstance(vals, Mapping) or not isinstance(ammo_name, str):
@@ -1174,8 +1247,8 @@ def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any])
     ammo = ammo_map.get(ammo_name)
     if not isinstance(ammo, Mapping):
         return None
-    rpm = _safe_float(vals.get("rounds_per_minute"), 0.0)
-    if rpm <= 0.0:
+    interval = _resolve_fire_interval(weapon_name, w_entry, vals, cocking_map)
+    if interval is None:
         return None
     raw_clip = _safe_float(vals.get("ammo_clip/clip_max_rounds"), _safe_float(ammo.get("magsize"), 30.0))
     dmg_pairs = [(d, v) for d, v in _sorted_distance_values(ammo, "damage/") if v >= 0.0]
@@ -1206,7 +1279,7 @@ def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any])
         reload_speed = 1.0
     return {
         "clip": min(int(max(1, round(raw_clip))), 32767),
-        "interval": max(1.0 / 64.0, 60.0 / rpm),
+        "interval": interval,
         "reload_tactical": max(0.1, _DEFAULT_TACTICAL_RELOAD / reload_speed),
         "reload_dry": max(0.1, _DEFAULT_DRY_RELOAD / reload_speed),
         "base_dmg": dmg_near,
@@ -1228,7 +1301,14 @@ def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any])
     }
 
 
-def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | None) -> BallisticsTables:
+_extract_weapon_row = extract_weapon_row
+
+
+def _build_ballistics_from_weapon_stats(
+    weapon_stats_doc: Mapping[str, Any] | None,
+    *,
+    weapon_timings_doc: Mapping[str, Any] | None = None,
+) -> BallisticsTables:
     """Convert a ``weapon_stats`` JSON mapping into float32/int ``BallisticsTables``."""
     if not weapon_stats_doc:
         return default_ballistics_tables()
@@ -1237,10 +1317,17 @@ def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | No
     if not isinstance(weapons, Mapping) or not isinstance(ammo_map, Mapping):
         return default_ballistics_tables()
 
+    resolved_timings = weapon_timings_doc
+    if resolved_timings is None and DEFAULT_WEAPON_TIMINGS_PATH.is_file():
+        resolved_timings = default_game_weapon_timings_doc()
+    raw_cocking = resolved_timings.get("cocking") if isinstance(resolved_timings, Mapping) else None
+    cocking_map = raw_cocking if isinstance(raw_cocking, Mapping) else None
+
     rows = [
         row
         for name in sorted(weapons)
-        if isinstance((entry := weapons[name]), Mapping) and (row := _extract_weapon_row(entry, ammo_map)) is not None
+        if isinstance((entry := weapons[name]), Mapping)
+        and (row := extract_weapon_row(entry, ammo_map, weapon_name=name, cocking_map=cocking_map)) is not None
     ]
     if not rows:
         return default_ballistics_tables()
@@ -1581,6 +1668,7 @@ def map_spec_from_simmap(
 __all__ = [
     "DEFAULT_MAX_ALL_PAIRS_AREAS",
     "DEFAULT_WEAPON_STATS_PATH",
+    "DEFAULT_WEAPON_TIMINGS_PATH",
     "EDGE_FLAG_DROP",
     "EDGE_FLAG_INFERRED",
     "EDGE_FLAG_JUMP",
@@ -1589,8 +1677,11 @@ __all__ = [
     "EDGE_FLAG_WALK",
     "FLOOR_LAYER_MERGE_Z",
     "USE_DEFAULT_WEAPON_STATS",
+    "WEAPON_OBS_COLUMNS",
     "MapSpec",
     "default_game_weapon_stats_doc",
+    "default_game_weapon_timings_doc",
+    "extract_weapon_row",
     "load_blocked_links_sidecar",
     "map_spec_from_simmap",
     "map_spec_from_world",
