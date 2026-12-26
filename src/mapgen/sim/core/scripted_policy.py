@@ -18,6 +18,7 @@ This module performs no JAX array allocation at import time and contains zero ``
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Sequence
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -25,7 +26,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, MAX_PITCH_DELTA_DEG, MAX_YAW_DELTA_DEG
 from mapgen.sim.core.ballistics import CombatAction, agent_eye_heights, stance_chest_heights
-from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_C4, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_C4, ORD_FLASH, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
@@ -86,6 +87,27 @@ _CACHE_DETONATE_RADIUS: Final = 80.0
 _CACHE_SETTLE_SPEED: Final = 15.0
 # Vertical error multiplier for Z-weighted 3D nav-area lookup matching map_bridge.
 _Z_DISTANCE_WEIGHT: Final = 2.0
+# Low-arc flashbang throw geometry matching core explosives launch height and gravity.
+_FLASH_THROW_SPEED: Final = 1150.0
+_FLASH_THROW_HEIGHT: Final = 52.0
+_FLASH_TARGET_HEIGHT: Final = 45.0
+_FLASH_COVER_MARGIN: Final = 12.0
+_FLASH_FUSE_S: Final = 1.4
+_MIN_BALLISTIC_DIST: Final = 1e-3
+# Aggressive and defensive server-bot opponent mix presets.
+_AGGRESSIVE_ARRIVE_RADIUS: Final = 48.0
+_AGGRESSIVE_COVER_HEALTH: Final = 0.25
+_AGGRESSIVE_COVER_SUPPRESSION: Final = 0.65
+_AGGRESSIVE_RELOAD_FRAC: Final = 0.15
+_AGGRESSIVE_MAX_YAW_STEP: Final = 18.0
+_AGGRESSIVE_FIRE_ANGLE_DEG: Final = 30.0
+_AGGRESSIVE_AIM_ERROR_DEG: Final = 6.0
+_DEFENSIVE_ARRIVE_RADIUS: Final = 140.0
+_DEFENSIVE_COVER_HEALTH: Final = 0.65
+_DEFENSIVE_COVER_SUPPRESSION: Final = 0.25
+_DEFENSIVE_RELOAD_FRAC: Final = 0.35
+_DEFENSIVE_FIRE_ANGLE_DEG: Final = 20.0
+_DEFENSIVE_AIM_ERROR_DEG: Final = 4.5
 # Base angular aim error (deg) calibrated for crouched shots against standing targets at 300u.
 _DEFAULT_AIM_ERROR_DEG: Final = 5.2
 _AIM_ERR_STAND_MULT: Final = 1.25
@@ -114,6 +136,9 @@ class ScriptedPolicyParams(NamedTuple):
     fire_angle_deg: float = _DEFAULT_FIRE_ANGLE_DEG
     objective_areas: jax.Array | None = None  # int32[S] or [B, S] reachable nav area per stage
     aim_error_deg: float = _DEFAULT_AIM_ERROR_DEG  # 1-sigma angular aim error (deg), 0 disables jitter
+    flash_throw_speed: float = _FLASH_THROW_SPEED
+    flash_cover_margin: float = _FLASH_COVER_MARGIN
+    flash_fuse_s: float = _FLASH_FUSE_S
 
 
 def _weighted_d2_3d(centers: jax.Array, points: jax.Array) -> jax.Array:
@@ -1010,12 +1035,363 @@ def scripted_sim_action(
     )
 
 
+def _quadratic_pitch_roots(
+    d_xy: jax.Array,
+    dz: jax.Array,
+    speed: jax.Array,
+    gravity: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return ``(pitch_low_rad, pitch_high_rad, reachable)`` for ballistic flight over ``(d_xy, dz)``.
+
+    Uses strictly 32-bit arithmetic without dynamic control flow. When the target is
+    unreachable at ``speed``, both returned angles fall back to the maximum-range pitch.
+    """
+    d_safe = jnp.maximum(d_xy.astype(jnp.float32), jnp.float32(_MIN_BALLISTIC_DIST))
+    dz_f = dz.astype(jnp.float32)
+    v_f = jnp.maximum(speed.astype(jnp.float32), jnp.float32(_MIN_BALLISTIC_DIST))
+    g_f = jnp.maximum(gravity.astype(jnp.float32), jnp.float32(_MIN_BALLISTIC_DIST))
+
+    v2 = v_f * v_f
+    v4 = v2 * v2
+    disc = v4 - g_f * (g_f * d_safe * d_safe + jnp.float32(2.0) * dz_f * v2)
+    reachable = disc >= jnp.float32(0.0)
+    sqrt_disc = jnp.sqrt(jnp.maximum(disc, jnp.float32(0.0)))
+    denom = g_f * d_safe
+
+    tan_low = (v2 - sqrt_disc) / denom
+    tan_high = (v2 + sqrt_disc) / denom
+    tan_max_range = v2 / denom
+
+    pitch_low = jnp.arctan(jnp.where(reachable, tan_low, tan_max_range)).astype(jnp.float32)
+    pitch_high = jnp.arctan(jnp.where(reachable, tan_high, tan_max_range)).astype(jnp.float32)
+    return pitch_low, pitch_high, reachable
+
+
+def _arc_height_at_x(
+    origin_z: jax.Array,
+    x: jax.Array,
+    pitch_rad: jax.Array,
+    speed: jax.Array,
+    gravity: jax.Array,
+) -> jax.Array:
+    """Evaluate ballistic projectile Z elevation at horizontal distance ``x`` from launch."""
+    x_f = x.astype(jnp.float32)
+    cos_p = jnp.cos(pitch_rad.astype(jnp.float32))
+    safe_cos_sq = jnp.maximum(cos_p * cos_p, jnp.float32(1e-6))
+    v_f = jnp.maximum(speed.astype(jnp.float32), jnp.float32(_MIN_BALLISTIC_DIST))
+    g_f = gravity.astype(jnp.float32)
+    drop = (g_f * x_f * x_f) / (jnp.float32(2.0) * v_f * v_f * safe_cos_sq)
+    return (origin_z.astype(jnp.float32) + x_f * jnp.tan(pitch_rad.astype(jnp.float32)) - drop).astype(jnp.float32)
+
+
+def solve_low_arc_pitch(
+    origin: jax.Array,
+    target: jax.Array,
+    *,
+    speed: float | jax.Array = _FLASH_THROW_SPEED,
+    gravity: float | jax.Array = DEFAULT_GRAVITY,
+    cover_dist: float | jax.Array | None = None,
+    cover_z: float | jax.Array | None = None,
+    cover_margin: float | jax.Array = _FLASH_COVER_MARGIN,
+) -> tuple[jax.Array, jax.Array]:
+    """Select the lowest ballistic pitch (radians) reaching ``target`` while clearing cover.
+
+    Prefers the lower quadratic pitch root so a flashbang arrives near eye/chest height
+    instead of lobbing on the high arc. When the direct low root would clip the optional
+    cover wall at horizontal distance ``cover_dist`` and top height ``cover_z``, selects
+    the lower root that clears ``cover_z + cover_margin``, falling back to the high root
+    only when no lower clearing root exists.
+
+    Returns ``(pitch_rad, reachable)`` matching the leading batch shape of ``origin``/``target``.
+    """
+    orig = jnp.asarray(origin, dtype=jnp.float32)
+    tgt = jnp.asarray(target, dtype=jnp.float32)
+    speed_f = jnp.asarray(speed, dtype=jnp.float32)
+    grav_f = jnp.asarray(gravity, dtype=jnp.float32)
+    margin_f = jnp.asarray(cover_margin, dtype=jnp.float32)
+
+    delta = tgt - orig
+    d_xy = jnp.linalg.norm(delta[..., :2], axis=-1)
+    dz = delta[..., 2]
+    low_target, high_target, reach_target = _quadratic_pitch_roots(d_xy, dz, speed_f, grav_f)
+
+    if cover_dist is None or cover_z is None:
+        return low_target, reach_target
+
+    cd_f = jnp.asarray(cover_dist, dtype=jnp.float32)
+    cz_f = jnp.asarray(cover_z, dtype=jnp.float32)
+    req_z = cz_f + margin_f
+    cover_in_span = (cd_f > jnp.float32(0.0)) & (cd_f < d_xy)
+
+    z_low_at_cover = _arc_height_at_x(orig[..., 2], cd_f, low_target, speed_f, grav_f)
+    low_clears = (~cover_in_span) | (z_low_at_cover >= req_z)
+
+    clear_low, _, reach_cover = _quadratic_pitch_roots(cd_f, req_z - orig[..., 2], speed_f, grav_f)
+    use_clear_low = cover_in_span & (~low_clears) & reach_cover & (clear_low <= high_target)
+
+    chosen = jnp.where(
+        low_clears & reach_target,
+        low_target,
+        jnp.where(use_clear_low, clear_low, high_target),
+    )
+    ok = jnp.where(low_clears, reach_target, use_clear_low | (reach_target & (cover_in_span & ~reach_cover)))
+    return chosen.astype(jnp.float32), ok.astype(jnp.bool_)
+
+
+def low_arc_throw_velocity(
+    origin: jax.Array,
+    target: jax.Array,
+    *,
+    speed: float | jax.Array = _FLASH_THROW_SPEED,
+    gravity: float | jax.Array = DEFAULT_GRAVITY,
+    cover_dist: float | jax.Array | None = None,
+    cover_z: float | jax.Array | None = None,
+    cover_margin: float | jax.Array = _FLASH_COVER_MARGIN,
+) -> jax.Array:
+    """Compute initial 3D throw velocity ``float32[..., 3]`` along the low ballistic arc."""
+    orig = jnp.asarray(origin, dtype=jnp.float32)
+    tgt = jnp.asarray(target, dtype=jnp.float32)
+    speed_f = jnp.asarray(speed, dtype=jnp.float32)
+
+    dir_xy, _ = _normalize_xy(tgt[..., :2] - orig[..., :2])
+    pitch_rad, _ = solve_low_arc_pitch(
+        orig,
+        tgt,
+        speed=speed_f,
+        gravity=gravity,
+        cover_dist=cover_dist,
+        cover_z=cover_z,
+        cover_margin=cover_margin,
+    )
+    v_xy = speed_f * jnp.cos(pitch_rad)
+    vz = speed_f * jnp.sin(pitch_rad)
+    vx = dir_xy[..., 0] * v_xy
+    vy = dir_xy[..., 1] * v_xy
+    return jnp.stack([vx, vy, vz], axis=-1).astype(jnp.float32)
+
+
+def low_arc_flash_throw_velocity(
+    thrower_pos: jax.Array,
+    target_pos: jax.Array,
+    *,
+    speed: float | jax.Array = _FLASH_THROW_SPEED,
+    gravity: float | jax.Array = DEFAULT_GRAVITY,
+    cover_dist: float | jax.Array | None = None,
+    cover_z: float | jax.Array | None = None,
+    cover_margin: float | jax.Array = _FLASH_COVER_MARGIN,
+) -> jax.Array:
+    """Compute low-arc flashbang launch velocity from thrower feet to target eye/chest height."""
+    launch_offset = jnp.asarray([0.0, 0.0, _FLASH_THROW_HEIGHT], dtype=jnp.float32)
+    target_offset = jnp.asarray([0.0, 0.0, _FLASH_TARGET_HEIGHT], dtype=jnp.float32)
+    return low_arc_throw_velocity(
+        jnp.asarray(thrower_pos, dtype=jnp.float32) + launch_offset,
+        jnp.asarray(target_pos, dtype=jnp.float32) + target_offset,
+        speed=speed,
+        gravity=gravity,
+        cover_dist=cover_dist,
+        cover_z=cover_z,
+        cover_margin=cover_margin,
+    )
+
+
+def build_low_arc_flash_action(
+    thrower_pos: jax.Array,
+    target_pos: jax.Array,
+    throw_mask: jax.Array,
+    *,
+    speed: float | jax.Array = _FLASH_THROW_SPEED,
+    gravity: float | jax.Array = DEFAULT_GRAVITY,
+    cover_dist: float | jax.Array | None = None,
+    cover_z: float | jax.Array | None = None,
+    cover_margin: float | jax.Array = _FLASH_COVER_MARGIN,
+) -> OrdnanceAction:
+    """Build an :class:`OrdnanceAction` emitting low-arc flashbang throws where ``throw_mask`` is True."""
+    mask = jnp.asarray(throw_mask, dtype=jnp.bool_)
+    vel = low_arc_flash_throw_velocity(
+        thrower_pos,
+        target_pos,
+        speed=speed,
+        gravity=gravity,
+        cover_dist=cover_dist,
+        cover_z=cover_z,
+        cover_margin=cover_margin,
+    )
+    throw_kind = jnp.where(mask, jnp.int8(ORD_FLASH), jnp.int8(ORD_NONE))
+    throw_vel = jnp.where(mask[..., None], vel, jnp.float32(0.0))
+    return OrdnanceAction(
+        throw_kind=throw_kind.astype(jnp.int8),
+        throw_vel=throw_vel.astype(jnp.float32),
+        detonate_c4=jnp.zeros_like(mask, dtype=jnp.bool_),
+    )
+
+
+def server_bot_scripted_params(
+    tables: SimStaticTables | None = None,
+    rules: ObjectiveRules | None = None,
+    *,
+    aim_error_deg: float = _DEFAULT_AIM_ERROR_DEG,
+) -> ScriptedPolicyParams:
+    """Build :class:`ScriptedPolicyParams` calibrated to realistic server-bot combat behavior."""
+    base = default_scripted_params(tables, rules)
+    return base._replace(aim_error_deg=float(aim_error_deg))
+
+
+def aggressive_bot_scripted_params(
+    tables: SimStaticTables | None = None,
+    rules: ObjectiveRules | None = None,
+) -> ScriptedPolicyParams:
+    """Build an aggressive server-bot profile that pushes closer and holds fire longer under pressure."""
+    base = default_scripted_params(tables, rules)
+    return base._replace(
+        arrive_radius=_AGGRESSIVE_ARRIVE_RADIUS,
+        cover_health_threshold=_AGGRESSIVE_COVER_HEALTH,
+        cover_suppression_threshold=_AGGRESSIVE_COVER_SUPPRESSION,
+        tactical_reload_clip_frac=_AGGRESSIVE_RELOAD_FRAC,
+        max_yaw_step_deg=_AGGRESSIVE_MAX_YAW_STEP,
+        fire_angle_deg=_AGGRESSIVE_FIRE_ANGLE_DEG,
+        aim_error_deg=_AGGRESSIVE_AIM_ERROR_DEG,
+    )
+
+
+def defensive_bot_scripted_params(
+    tables: SimStaticTables | None = None,
+    rules: ObjectiveRules | None = None,
+) -> ScriptedPolicyParams:
+    """Build a defensive server-bot profile that holds angles, seeks cover early, and aims steadily."""
+    base = default_scripted_params(tables, rules)
+    return base._replace(
+        arrive_radius=_DEFENSIVE_ARRIVE_RADIUS,
+        cover_health_threshold=_DEFENSIVE_COVER_HEALTH,
+        cover_suppression_threshold=_DEFENSIVE_COVER_SUPPRESSION,
+        tactical_reload_clip_frac=_DEFENSIVE_RELOAD_FRAC,
+        fire_angle_deg=_DEFENSIVE_FIRE_ANGLE_DEG,
+        aim_error_deg=_DEFENSIVE_AIM_ERROR_DEG,
+    )
+
+
+def default_l1_opponent_mix() -> tuple[ScriptedPolicyParams, ScriptedPolicyParams]:
+    """Return ``(aggressive, defensive)`` server-bot profiles for mixed L1 opponent training."""
+    return (aggressive_bot_scripted_params(), defensive_bot_scripted_params())
+
+
+def _fill_policy_map_fields(params: ScriptedPolicyParams, base: ScriptedPolicyParams) -> ScriptedPolicyParams:
+    """Populate unset map-bound zone and objective fields from ``base``."""
+    return params._replace(
+        objective_zones=base.objective_zones if params.objective_zones is None else params.objective_zones,
+        spawn_zones=base.spawn_zones if params.spawn_zones is None else params.spawn_zones,
+        attacking_team_code=(
+            base.attacking_team_code if params.attacking_team_code is None else params.attacking_team_code
+        ),
+        objective_areas=base.objective_areas if params.objective_areas is None else params.objective_areas,
+    )
+
+
+def make_opponent_mix_npc_policy(
+    policies: Sequence[ScriptedPolicyParams],
+    *,
+    weights: Sequence[float] | None = None,
+) -> Callable[..., SimAction]:
+    """Build a branchless ``NpcPolicyFn`` mixing scripted server-bot profiles across batch lanes.
+
+    Each batch lane is deterministically assigned one profile according to normalized ``weights``
+    so opponents remain behaviorally consistent within an episode while exposing the learner to
+    diverse server-bot styles (e.g., aggressive vs defensive) in parallel via ``jnp.where``.
+    """
+    policy_tuple = tuple(policies)
+    if len(policy_tuple) == 0:
+        raise ValueError("policies must be non-empty")
+    if weights is None:
+        raw_weights = tuple(1.0 for _ in policy_tuple)
+    else:
+        raw_weights = tuple(float(w) for w in weights)
+        if len(raw_weights) != len(policy_tuple):
+            raise ValueError(f"weights length ({len(raw_weights)}) must match policies length ({len(policy_tuple)})")
+    if any(w < 0.0 for w in raw_weights):
+        raise ValueError(f"weights must be non-negative, got {raw_weights}")
+    total_weight = sum(raw_weights)
+    if total_weight <= 0.0:
+        raise ValueError(f"weights must have positive sum, got {raw_weights}")
+
+    cum_list: list[float] = []
+    running = 0.0
+    for w in raw_weights:
+        running += w / total_weight
+        cum_list.append(running)
+    cum_probs = tuple(cum_list)
+
+    def opponent_mix_npc_policy(
+        key: PRNGKey,
+        state: SimState,
+        tables: SimStaticTables,
+        config: SimConfig,
+        *,
+        rules: ObjectiveRules | None = None,
+    ) -> SimAction:
+        base = default_scripted_params(tables, rules)
+        if len(policy_tuple) == 1:
+            return scripted_sim_action(
+                key,
+                state,
+                tables,
+                config,
+                rules=rules,
+                params=_fill_policy_map_fields(policy_tuple[0], base),
+            )
+
+        batch_size = int(state.agents.alive.shape[0])
+        lane_frac = (jnp.arange(batch_size, dtype=jnp.float32) + jnp.float32(0.5)) / jnp.float32(max(batch_size, 1))
+        lane_choice = jnp.zeros((batch_size,), dtype=jnp.int32)
+        for idx in range(len(cum_probs) - 1):
+            lane_choice = jnp.where(lane_frac >= jnp.float32(cum_probs[idx]), jnp.int32(idx + 1), lane_choice)
+
+        sub_keys = jax.random.split(key, len(policy_tuple))
+        acc_action = scripted_sim_action(
+            sub_keys[0],
+            state,
+            tables,
+            config,
+            rules=rules,
+            params=_fill_policy_map_fields(policy_tuple[0], base),
+        )
+        for idx in range(1, len(policy_tuple)):
+            cand_action = scripted_sim_action(
+                sub_keys[idx],
+                state,
+                tables,
+                config,
+                rules=rules,
+                params=_fill_policy_map_fields(policy_tuple[idx], base),
+            )
+            pick = lane_choice == jnp.int32(idx)
+            acc_action = jax.tree.map(
+                lambda cur, cand, p=pick: jnp.where(
+                    p.reshape((batch_size,) + (1,) * (cur.ndim - 1)),
+                    cand,
+                    cur,
+                ),
+                acc_action,
+                cand_action,
+            )
+        return acc_action
+
+    return opponent_mix_npc_policy
+
+
 __all__ = [
     "ScriptedPolicyParams",
+    "aggressive_bot_scripted_params",
+    "build_low_arc_flash_action",
+    "default_l1_opponent_mix",
     "default_scripted_params",
+    "defensive_bot_scripted_params",
+    "low_arc_flash_throw_velocity",
+    "low_arc_throw_velocity",
+    "make_opponent_mix_npc_policy",
     "make_scripted_flat_policy",
     "make_scripted_sim_policy",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
     "scripted_sim_action",
+    "server_bot_scripted_params",
+    "solve_low_arc_pitch",
 ]

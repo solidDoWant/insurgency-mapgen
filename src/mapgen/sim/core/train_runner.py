@@ -30,6 +30,7 @@ from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
     NpcPolicyFn,
+    _apply_variable_defenders,
     _attach_pickup_reward_and_info,
     _decode_step_action,
     _extract_commander_obs,
@@ -37,6 +38,7 @@ from mapgen.sim.core.adapters import (
     _merge_controlled_action,
     _sample_l0_pickup_state,
     _select_lane_mask,
+    _validate_defender_range,
     decode_flat_action,
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
@@ -46,7 +48,12 @@ from mapgen.sim.core.adapters import (
 from mapgen.sim.core.checkpoint import load_core_checkpoint, save_core_checkpoint
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.objectives import ObjectiveRules
-from mapgen.sim.core.scripted_policy import scripted_sim_action
+from mapgen.sim.core.scripted_policy import (
+    ScriptedPolicyParams,
+    default_l1_opponent_mix,
+    make_opponent_mix_npc_policy,
+    scripted_sim_action,
+)
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
     DEFAULT_RAYS,
@@ -96,6 +103,16 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
 _USE_DEFAULT_NPC: Final = object()
 
 
+def _validate_mix_weights(weights: tuple[float, ...] | None) -> None:
+    """Validate optional L1 opponent-mix weights."""
+    if weights is None:
+        return
+    if len(weights) == 0:
+        raise ValueError("l1_opponent_mix_weights must be non-empty")
+    if any(w < 0.0 for w in weights) or sum(weights) <= 0.0:
+        raise ValueError(f"l1_opponent_mix_weights must be non-negative with positive sum, got {weights}")
+
+
 @dataclass(frozen=True, slots=True)
 class CoreTrainConfig:
     """Configuration for a unified-core L0/L1/L2 recurrent PPO training run."""
@@ -139,6 +156,9 @@ class CoreTrainConfig:
     pickup_reward: float = DEFAULT_PICKUP_REWARD
     checkpoint_every: int = 50
     resume_from: Path | None = None
+    min_defenders: int | None = None
+    max_defenders: int | None = None
+    l1_opponent_mix_weights: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -165,6 +185,8 @@ class CoreTrainConfig:
             raise ValueError(f"pickup_spawn_radius must be >= 0.0, got {self.pickup_spawn_radius}")
         if self.checkpoint_every < 0:
             raise ValueError(f"checkpoint_every must be >= 0, got {self.checkpoint_every}")
+        _validate_defender_range(self.min_defenders, self.max_defenders)
+        _validate_mix_weights(self.l1_opponent_mix_weights)
 
     def to_rl_trainer_config(self) -> TrainerConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
@@ -513,12 +535,24 @@ class _PfspEnvCtx:
     pickup_reward: float
     model: RecurrentActorCritic
     all_agents_mask: jax.Array
+    npc_policy: NpcPolicyFn | None = None
+    min_defenders: int | None = None
+    max_defenders: int | None = None
 
 
 def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
     """Reset the underlying ``SimState`` and return ``(sim_state, controlled_obs)``."""
-    k_sim, k_pickup = jax.random.split(key)
+    k_sim, k_def, k_pickup = jax.random.split(key, 3)
     sim_state, full_obs = sim_reset(k_sim, params, ctx.config, batch_size=ctx.batch_size, rules=ctx.active_rules)
+    if ctx.min_defenders is not None or ctx.max_defenders is not None:
+        sim_state = _apply_variable_defenders(
+            k_def,
+            sim_state,
+            attacking_team=ctx.active_rules.attacking_team,
+            min_defenders=ctx.min_defenders,
+            max_defenders=ctx.max_defenders,
+        )
+        full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
     if ctx.enable_pickups:
         pickups = _sample_l0_pickup_state(
             k_pickup,
@@ -550,7 +584,11 @@ def _pfsp_compute_opp_action(
     opp_hidden: jax.Array,
 ) -> tuple[Any, jax.Array]:
     """Compute branchlessly blended learned-vs-scripted opponent actions for all slots."""
-    scripted_act = scripted_sim_action(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
+    scripted_act = (
+        scripted_sim_action(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
+        if ctx.npc_policy is None
+        else ctx.npc_policy(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
+    )
     obs_all = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
     flat_opp, next_hidden = _eval_pfsp_opponent_actions(
         ctx.model, pfsp_state.opp_params, pfsp_state.opp_obs_stats, opp_hidden, obs_all
@@ -766,6 +804,7 @@ def _build_pfsp_env(
     init_opp_params: ActorCriticParams,
     init_opp_obs_stats: RunningStats,
     track_pickups: bool,
+    resolved_npc: NpcPolicyFn | None = None,
 ) -> tuple[EnvSpec, ResetFn[_PfspCarry, jax.Array, SimStaticTables], StepFn[_PfspCarry, jax.Array, SimStaticTables]]:
     """Build a PFSP-capable flat core env whose opponent policy switches without recompilation."""
     caps = map_spec.config.caps
@@ -799,6 +838,9 @@ def _build_pfsp_env(
         pickup_reward=cfg.pickup_reward,
         model=RecurrentActorCritic.from_spec(env_spec, rl_cfg),
         all_agents_mask=jnp.ones((cfg.batch_size, num_agents), dtype=jnp.bool_),
+        npc_policy=resolved_npc,
+        min_defenders=cfg.min_defenders if level == "level2" else None,
+        max_defenders=cfg.max_defenders if level == "level2" else None,
     )
 
     def pfsp_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PfspCarry, jax.Array]:
@@ -911,6 +953,8 @@ def _build_level_env(
             controlled_agent=cfg.controlled_agent,
             auto_reset=True,
             npc_policy=resolved_npc,
+            min_defenders=cfg.min_defenders,
+            max_defenders=cfg.max_defenders,
         )
     if track_pickups:
         reset_fn, step_fn = _wrap_pickup_metrics(raw_reset_fn, raw_step_fn, cfg.batch_size)
@@ -1040,6 +1084,7 @@ def _prepare_core_env(
         init_opp_params=init_opp_params,
         init_opp_obs_stats=init_opp_obs_stats,
         track_pickups=track_pickups,
+        resolved_npc=resolved_npc,
     )
 
 
@@ -1050,6 +1095,7 @@ def _build_run_info(
     *,
     stride: int,
     resolved_npc: NpcPolicyFn | None,
+    opponent_mix_count: int = 0,
 ) -> dict[str, Any]:
     """Build the JSON metadata dict written to ``run.json``."""
     run_info: dict[str, Any] = {
@@ -1083,7 +1129,35 @@ def _build_run_info(
     }
     if level == "level0":
         run_info["pickup_order_prob"] = cfg.pickup_order_prob
+    elif level == "level1" and opponent_mix_count > 0:
+        run_info["opponent_mix_count"] = opponent_mix_count
+    elif level == "level2":
+        run_info["min_defenders"] = cfg.min_defenders
+        run_info["max_defenders"] = cfg.max_defenders
     return run_info
+
+
+def _resolve_train_npc_policy(
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    npc_policy: NpcPolicyFn | object | None,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None,
+    opponent_mix_weights: Sequence[float] | None,
+) -> tuple[NpcPolicyFn | None, int]:
+    """Resolve the active NPC policy and optional L1 opponent-mix profile count."""
+    if opponent_mix is not None:
+        if npc_policy is not _USE_DEFAULT_NPC and npc_policy is not None:
+            raise ValueError("Provide at most one of npc_policy and opponent_mix")
+        mix_profiles = tuple(opponent_mix)
+        weights = cfg.l1_opponent_mix_weights if opponent_mix_weights is None else opponent_mix_weights
+        return make_opponent_mix_npc_policy(mix_profiles, weights=weights), len(mix_profiles)
+    if level == "level1" and npc_policy is _USE_DEFAULT_NPC and cfg.l1_opponent_mix_weights is not None:
+        mix_profiles = default_l1_opponent_mix()
+        return make_opponent_mix_npc_policy(mix_profiles, weights=cfg.l1_opponent_mix_weights), len(mix_profiles)
+    resolved: NpcPolicyFn | None = (
+        scripted_sim_action if npc_policy is _USE_DEFAULT_NPC else cast(NpcPolicyFn | None, npc_policy)
+    )
+    return resolved, 0
 
 
 def _train_core(
@@ -1093,11 +1167,13 @@ def _train_core(
     config: CoreTrainConfig | None,
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
+    opponent_mix_weights: Sequence[float] | None = None,
 ) -> CoreTrainResult:
     """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
     cfg = CoreTrainConfig() if config is None else config
-    resolved_npc: NpcPolicyFn | None = (
-        scripted_sim_action if npc_policy is _USE_DEFAULT_NPC else cast(NpcPolicyFn | None, npc_policy)
+    resolved_npc, opponent_mix_count = _resolve_train_npc_policy(
+        level, cfg, npc_policy, opponent_mix, opponent_mix_weights
     )
     stride = DEFAULT_STRIDES[level] if cfg.decision_stride is None else cfg.decision_stride
     track_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
@@ -1120,7 +1196,14 @@ def _train_core(
     checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
     obs_width = int(np.prod(cast(ArraySpec, env_spec.obs_spec).shape))
     act_width = int(np.prod(cast(ArraySpec, env_spec.action_spec).shape))
-    run_info = _build_run_info(level, map_spec, cfg, stride=stride, resolved_npc=resolved_npc)
+    run_info = _build_run_info(
+        level,
+        map_spec,
+        cfg,
+        stride=stride,
+        resolved_npc=resolved_npc,
+        opponent_mix_count=opponent_mix_count,
+    )
     run_info_path.write_text(json.dumps(run_info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     t0 = time.perf_counter()
@@ -1215,9 +1298,19 @@ def train_level1_core(
     config: CoreTrainConfig | None = None,
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
+    opponent_mix_weights: Sequence[float] | None = None,
 ) -> CoreTrainResult:
     """Train a level-1 (10 Hz, default 6-tick stride) policy on the unified JAX core."""
-    return _train_core("level1", maps, run_dir, config, npc_policy=npc_policy)
+    return _train_core(
+        "level1",
+        maps,
+        run_dir,
+        config,
+        npc_policy=npc_policy,
+        opponent_mix=opponent_mix,
+        opponent_mix_weights=opponent_mix_weights,
+    )
 
 
 def train_level2_core(
