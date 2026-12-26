@@ -583,7 +583,7 @@ def _eval_pfsp_opponent_actions(
     obs_ab = jnp.swapaxes(obs_in, 0, 1)
     hidden_ab = jnp.swapaxes(opp_hidden, 0, 1)
     act_ab, next_h_ab = jax.vmap(_one_agent)(obs_ab, hidden_ab)
-    flat_act = jnp.swapaxes(act_ab, 0, 1).reshape((batch_size, num_agents, FLAT_ACTION_DIM))
+    flat_act = jnp.swapaxes(act_ab, 0, 1)[:, :, :FLAT_ACTION_DIM].reshape((batch_size, num_agents, FLAT_ACTION_DIM))
     next_hidden = jnp.swapaxes(next_h_ab, 0, 1).reshape((batch_size, num_agents, hidden_dim))
     return flat_act, next_hidden
 
@@ -665,6 +665,9 @@ def _pfsp_compute_opp_action(
         else ctx.npc_policy(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
     )
     obs_all = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
+    if ctx.enable_pickups:
+        pad = jnp.zeros((ctx.batch_size, ctx.num_agents, pickup_order_obs_dim(ctx.config.caps)), dtype=jnp.float32)
+        obs_all = jnp.concatenate([obs_all, pad], axis=-1)
     flat_opp, next_hidden = _eval_pfsp_opponent_actions(
         ctx.model, pfsp_state.opp_params, pfsp_state.opp_obs_stats, opp_hidden, obs_all
     )
