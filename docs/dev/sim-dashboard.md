@@ -168,17 +168,17 @@ By default the server listens on 127.0.0.1 and answers only a `Host` header of `
 | `--allow-host HOST` | One more name or address accepted in the `Host` header. Repeat it for more. |
 | `--allow-all-hosts` | Every `Host` header is accepted. |
 
-`--allow-host` and `--allow-all-hosts` do not change where the server listens. A browser on the LAN can't connect to 127.0.0.1, so it needs both flags:
+`--allow-host` and `--allow-all-hosts` do not change where the server listens. A browser on the LAN cannot connect to 127.0.0.1, so it needs both flags:
 
 ```sh
 mapgen sim dashboard RUN_DIR --serve --host 0.0.0.0 --allow-host gpu-box --allow-host 192.168.1.20
 ```
 
-`--allow-host` alone is enough when something on the same machine passes the request on to 127.0.0.1 and keeps the name, such as a reverse proxy. For Windows with the server in WSL, try `http://localhost:8000/` first: WSL normally forwards it to the loopback address, and it needs no flag. If it doesn't, use `--host` with the WSL address.
+`--allow-host` alone is enough when something on the same machine passes the request on to 127.0.0.1 and keeps the name, such as a reverse proxy. Is the server in WSL and the browser in Windows? Then try `http://localhost:8000/` first: WSL normally forwards it to the loopback address, and it needs no flag. If that fails, use `--host` with the WSL address.
 
 A name matches only as a whole, in any case and with any port. Give it without a port. An IPv6 address works with or without brackets.
 
-The server has no login. With `--host` on a network address, everyone who can reach it can read the run folder's pages, replays and checkpoints. The `Host` check doesn't stop that, because a program other than a browser can send any name.
+The server has no login. With `--host` on a network address, everyone who can reach it can read the run folder's pages, replays and checkpoints. The `Host` check does not stop that, because a program other than a browser can send any name.
 
 The check protects your browser against DNS rebinding: a web page that points its own domain name at the server and then reads it. `--allow-all-hosts` gives that protection up. Then any web page you have open can read the dashboard, also one that listens on 127.0.0.1 only. Prefer `--allow-host`.
 
