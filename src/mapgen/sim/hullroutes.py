@@ -45,6 +45,7 @@ from mapgen.sim import boxwalk, hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
+from mapgen.sim.mapparts import in_parts
 from mapgen.sim.startup import Ticker
 from mapgen.workerpool import trim_heap, worker_pool
 
@@ -878,6 +879,15 @@ def walked_areas(sim: SimMap) -> npt.NDArray[np.float64]:
     return np.array([a.corners for a in (*sim.areas, *sim.climb_areas)], np.float64).reshape(-1, 4, 3)
 
 
+def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tuple[Any, ...]) -> list[Any]:
+    """`collision.openings_among`'s parts among the processes of `mapparts.map_workers`."""
+    return in_parts(work, parts, _as_given, (given,))
+
+
+def _as_given(given: Any) -> Any:
+    return given
+
+
 def with_openings(sim: SimMap, mesh: CollisionMesh, bsp: Path, models_root: Path | None) -> CollisionMesh:
     """`mesh` of the map at `bsp` with the empty intervals that its fields may open, from the map's brushes and prop
     pieces (`collision.Openings`). A field that still holds a solid that nothing ends is a fault of the build."""
@@ -890,7 +900,7 @@ def with_openings(sim: SimMap, mesh: CollisionMesh, bsp: Path, models_root: Path
     solids = map_solids(open_bsp(bsp), models_root)
     opened = copy.copy(mesh)
     opened.walked = walked_areas(sim)
-    opened.openings = openings_among(*solids, hullfield.opening_cells(mesh, box, windows, solids))
+    opened.openings = openings_among(*solids, hullfield.opening_cells(mesh, box, windows, solids), each=_shared_out)
     left = hullfield.unended_columns(opened, box, windows, solids)
     if len(left):
         raise HullLinksError(
@@ -933,9 +943,27 @@ def _walked_exactly(
     where a hull stands, for a bot begins a leg at any of them. Where no hull fits at a centre, the point of its area
     nearest it where one does (`_standing_points`) is a start too, or the goal; a bot still walks at the centre, so
     that walk must come within `MOVER_REACH` of it. A link that only the box walks stays blocked: a bot sent over it
-    would stand still."""
-    if not blocked:
-        return frozenset()
+    would stand still. The links are walked `_EXACT_PART` at a time, each by itself, so the processes of
+    `mapparts.map_workers` can share them."""
+    parts = [blocked[k : k + _EXACT_PART] for k in range(0, len(blocked), _EXACT_PART)]
+    return frozenset().union(*in_parts(_part_walked_exactly, parts, _exact_ground, (triangles, dict(areas))))
+
+
+# The links that `_walked_exactly` walks together: the fields about all of them are in memory at once.
+_EXACT_PART: Final = 256
+
+
+def _exact_ground(
+    triangles: hullfield.MeshTriangles, areas: Mapping[int, SimArea]
+) -> tuple[hullfield.MeshTriangles, Mapping[int, SimArea]]:
+    return triangles, areas
+
+
+def _part_walked_exactly(
+    ground: tuple[hullfield.MeshTriangles, Mapping[int, SimArea]], blocked: Sequence[tuple[int, int]]
+) -> frozenset[tuple[int, int]]:
+    """`_walked_exactly` of some links."""
+    triangles, areas = ground
     centers = np.array([[areas[a].center, areas[b].center] for a, b in blocked], np.float32)
     starts = np.stack([_leg_starts(areas[a]) for a, _ in blocked])
     good = np.ones(len(blocked), np.bool_)

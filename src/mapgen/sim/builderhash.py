@@ -47,6 +47,7 @@ BUILDER_MODULES: Final = (
     "mapgen.sim.inferlinks",
     "mapgen.sim.lighting",
     "mapgen.sim.map",
+    "mapgen.sim.mapparts",
     "mapgen.sim.movement",
     "mapgen.sim.reach",
     "mapgen.sim.water",
