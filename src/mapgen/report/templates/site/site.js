@@ -510,12 +510,11 @@
         card.classList.toggle("hidden", steps.indexOf(card.getAttribute("data-step")) < 0);
       });
       picks.forEach(function (p) { p.closest("tr").classList.toggle("picked", p.checked); });
-      grid.classList.toggle("comparing", steps.length > 1);
       if (bar) bar.classList.toggle("on", steps.length > 0);
       if (status) {
         status.textContent = steps.length === 0 ? "Tick a checkpoint to see all its scores."
           : steps.length === 1 ? "Showing step " + steps[0] + " below. Tick another to compare them."
-          : "Comparing " + steps.length + " side by side below: steps " + steps.join(" · ") + ".";
+          : "Comparing " + steps.length + " below: steps " + steps.join(" · ") + ".";
       }
     }
     // A link to a checkpoint (from this page or from another) ticks it, opens its stage and goes to its scores.

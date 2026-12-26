@@ -39,6 +39,70 @@ def _curriculum() -> list[dict[str, Any]]:
     return stages
 
 
+GATE_STAGES = {
+    "level0-1-movement": 24,
+    "level0-2-aim": 40,
+    "level0-3-move-and-shoot": 40,
+    "level0-4-positional-primitives": 26,
+}
+
+
+def full_gate_run(folder: Path) -> Path:
+    """A run the size of a full gate run: 130 checkpoints in four stages. The replays of the first stage open in the
+    player, all the others are over its size limit. The first checkpoint of each stage has training scores of zero."""
+    curriculum = curriculum_json(CURRICULUM)
+    declared = {d["name"]: d for d in curriculum["stages"]}  # ty: ignore[not-iterable]
+    replays = folder / "replays"
+    replays.mkdir(parents=True)
+    exams: list[dict[str, Any]] = []
+    for stage, count in GATE_STAGES.items():
+        for index in range(count):
+            step = 2750 * (len(exams) + 1)
+            exam: dict[str, Any] = {"stage": stage, "step": step, "phase": "ppo"}
+            for split in ("training", "holdout"):
+                share = 0.2 + 0.6 * index / count + (0.08 if index % 3 else -0.08)
+                policy = {
+                    m["key"]: share if m["better"] == "higher" else 6 - 4 * share for m in declared[stage]["metrics"]
+                }
+                if split == "training" and index == 0:
+                    policy = dict.fromkeys(policy, 0.0)
+                counts = {r["count_key"]: 200 for r in declared[stage]["rules"] if r.get("count_key")}
+                exam[split] = {
+                    "policy": policy | counts,
+                    "scripted": dict.fromkeys(policy, 0.75),
+                    "spread": dict.fromkeys(policy, 0.01),
+                }
+            exams.append(exam)
+            replay = replays / f"step-{step:08d}.json"
+            if stage == "level0-1-movement":
+                track = [[[float(t), 0.0, 0.0] for t in range(5)]]
+                replay.write_text(json.dumps({"step": step, "time_step": 0.1, "bot": track, "hits": [[0] * 5]}))
+            else:
+                with replay.open("wb") as large:
+                    large.truncate(player.MAX_BYTES + 1)  # sparse: it takes no disk
+    (folder / "curriculum.json").write_text(json.dumps(curriculum), encoding="utf-8")
+    (folder / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
+    states = dict(zip(GATE_STAGES, ("passed", "failed", "passed", "training"), strict=True))
+    (folder / "stages.json").write_text(json.dumps({"stages": {k: {"state": v} for k, v in states.items()}}))
+    return folder
+
+
+def test_the_checkpoint_page_of_a_full_gate_run_wraps_no_label_on_a_wide_screen(tmp_path: Path) -> None:
+    site.write_site(full_gate_run(tmp_path / "run"), tmp_path / "site")
+    html = _text(tmp_path / "site" / "checkpoints.html")
+    assert len(re.findall(r'data-row="\d+"', html)) == 130
+    assert html.count('<details class="stage-group"') == len(GATE_STAGES)
+    assert html.count(">too large (64 MiB)<") == 106
+    assert "4 checkpoints have no gap (n/a)" in _plain(html)
+    css = _text(tmp_path / "site" / "site.css")
+    wide = css.partition("@media (min-width: 1100px) {")[2].partition("\n}\n")[0]
+    assert re.search(r"\.stage-group th, \.ckpt td\.metric \{ white-space: nowrap", wide)
+    for head in (".stage-group thead", ".ckpt-head", ".ckpt thead"):
+        assert re.search(re.escape(head) + r" \{ position: sticky", wide), head
+    # A sideways strip of cards, narrower than their score tables, is what made labels wrap.
+    assert "comparing" not in css + _text(tmp_path / "site" / "site.js").replace('"Comparing "', "")
+
+
 def test_site_builds_every_page_from_the_synthetic_folder(built: Path) -> None:
     names = {p.name for p in built.iterdir()}
     assert {"index.html", "checkpoints.html", "run.html", "site.css", "site.js"} <= names
