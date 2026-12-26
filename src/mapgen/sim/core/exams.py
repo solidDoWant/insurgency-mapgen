@@ -115,6 +115,9 @@ class CoreExamConfig:
             raise ValueError(f"pass_reward_margin must be >= 0.0, got {self.pass_reward_margin}")
 
 
+DEFAULT_EXAM_CONFIG: Final = CoreExamConfig()
+
+
 @dataclass(frozen=True, slots=True)
 class CoreExamMetrics:
     """Aggregated episode metrics returned by hold-out exam evaluation."""
@@ -414,7 +417,7 @@ def evaluate_policy_on_map(
     map_spec: MapSpec,
     policy: LoadedCorePolicy | None,
     *,
-    cfg: CoreExamConfig = CoreExamConfig(),
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
     lower_policy: LoadedCorePolicy | None = None,
     mode: ExamMode = "policy",
     controlled_agent: int = 0,
@@ -547,7 +550,7 @@ def run_core_exam(
     map_specs: Sequence[MapSpec],
     *,
     stage: str,
-    cfg: CoreExamConfig = CoreExamConfig(),
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
     lower_checkpoint: Path | None = None,
     out_path: Path | None = None,
     controlled_agent: int = 0,
