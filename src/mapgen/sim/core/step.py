@@ -92,6 +92,8 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.stamina import stamina_max
 
+# Observation layout version; increment whenever observation channel order, width, or semantics change.
+OBS_LAYOUT_VERSION: Final[int] = 1
 # Fixed count of non-ray scalar features emitted per agent in the flat observation.
 BASE_OBS_DIM: Final = 31
 # Appended ego-relative tactical and directional hearing feature block widths (placed after the ray ring
@@ -580,7 +582,7 @@ def _build_hearing_obs(
     ).astype(jnp.float32)
 
 
-def _build_obs(
+def build_obs(
     state: SimState,
     config: SimConfig,
     *,
@@ -668,6 +670,9 @@ def _build_obs(
     obs = jnp.concatenate(parts, axis=-1)
     obs = jnp.where(agents.active_mask[..., None], obs, jnp.float32(0.0))
     return jnp.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
+
+
+_build_obs = build_obs
 
 
 def _select_spawn_centers(
@@ -1324,9 +1329,11 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
+    "OBS_LAYOUT_VERSION",
     "TACTICAL_OBS_DIM",
     "PickupStepOut",
     "SimAction",
+    "build_obs",
     "idle_sim_action",
     "make_sim_env",
     "obs_dim",
