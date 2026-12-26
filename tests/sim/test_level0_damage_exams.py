@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import jax
 import jax.numpy as jnp
@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimexam, bullet_damage, shootexam
+from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
     Level0Config,
@@ -27,20 +28,35 @@ from tests.sim.test_level0_target_health import GUN, NO_ERROR, STEPS
 HEAVY = "ins_heavy_armor"
 
 
-def _config(health: bool = True, **extra: Any) -> Level0Config:
-    return Level0Config(
-        **{
-            "batch": 8,
-            "episode_seconds": STEPS / 10,
-            "knob_ranges": NO_ERROR,
-            "guns": "full",
-            "gun": GUN,
-            "map_seeds": 1,
-            "target_health": health,
-            "reward_weights": {"path_error": 0.0, "hit": 1.0},
-            **extra,
-        }
-    )
+class _Extra(TypedDict, total=False):
+    batch: int
+    episode_seconds: float
+    reward_weights: dict[str, float]
+    aim_group: str
+    guns: str
+    target_armour: str
+
+
+class _Options(_Extra):
+    knob_ranges: dict[str, tuple[float, float]]
+    gun: Gun
+    map_seeds: int
+    target_health: bool
+
+
+def _config(health: bool = True, **extra: Unpack[_Extra]) -> Level0Config:
+    options: _Options = {
+        "batch": 8,
+        "episode_seconds": STEPS / 10,
+        "knob_ranges": NO_ERROR,
+        "guns": "full",
+        "gun": GUN,
+        "map_seeds": 1,
+        "target_health": health,
+        "reward_weights": {"path_error": 0.0, "hit": 1.0},
+        **extra,
+    }
+    return Level0Config(**options)
 
 
 def test_the_hit_reward_pays_the_health_removed_as_a_share_of_full_health() -> None:

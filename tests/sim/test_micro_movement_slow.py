@@ -442,8 +442,8 @@ def test_less_room_drops_the_steps_past_it_at_once() -> None:
 # --- test_trainer_falling ---
 
 
-def _trainer(tmp_path: Path, **changes: object) -> Trainer:
-    return Trainer(tmp_path, TrainConfig(stage="movement", exam_episodes=4, **changes))
+def _trainer(tmp_path: Path, *, falling: bool) -> Trainer:
+    return Trainer(tmp_path, TrainConfig(stage="movement", exam_episodes=4, falling=falling))
 
 
 def test_falling_is_off_by_default() -> None:

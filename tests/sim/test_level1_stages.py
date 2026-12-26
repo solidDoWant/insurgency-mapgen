@@ -33,32 +33,28 @@ def test_one_v_one_stage_has_a_single_bot_per_team_and_no_waves_or_objectives() 
 
 
 def test_many_v_many_stage_adds_only_teammates() -> None:
-    assert _features("level1-2-many-v-many") == Features(**{**_BASE.__dict__, "teammates": True})
+    assert _features("level1-2-many-v-many") == replace(_BASE, teammates=True)
 
 
 def test_respawn_stage_adds_respawns_and_class_mix_but_no_counterattacks() -> None:
-    expected = Features(
-        **{
-            **_BASE.__dict__,
-            "teammates": True,
-            "respawns": True,
-            "training_waves": True,
-            "loadout_variety": True,
-        }
+    expected = replace(
+        _BASE,
+        teammates=True,
+        respawns=True,
+        training_waves=True,
+        loadout_variety=True,
     )
     assert _features("level1-3-many-v-many-respawns") == expected
 
 
 def test_fire_stage_is_the_respawn_stage_with_fire_and_launchers_switched_on() -> None:
-    expected = Features(
-        **{
-            **_BASE.__dict__,
-            "teammates": True,
-            "respawns": True,
-            "training_waves": True,
-            "loadout_variety": True,
-            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, c4=True, fuse_timing=True),
-        }
+    expected = replace(
+        _BASE,
+        teammates=True,
+        respawns=True,
+        training_waves=True,
+        loadout_variety=True,
+        explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, c4=True, fuse_timing=True),
     )
     assert _features("level1-4-many-v-many-fire") == expected
     assert not _features("level1-3-many-v-many-respawns").explosives.fire

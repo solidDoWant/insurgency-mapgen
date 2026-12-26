@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -136,10 +137,8 @@ class _Config:
             self.workeroutput = workeroutput
 
 
-class _Session:
-    def __init__(self, config: _Config) -> None:
-        self.config = config
-        self.exitstatus = 0
+def _session(config: _Config) -> pytest.Session:
+    return mock.Mock(spec=pytest.Session, config=config, exitstatus=0)
 
 
 def test_the_controller_adds_up_the_cache_hits_of_every_worker(fresh_state: None) -> None:
@@ -152,7 +151,7 @@ def test_a_worker_hands_its_cache_hits_to_the_controller(fresh_state: None, monk
     monkeypatch.setattr(compile_budget, "_current_test", "t::a")
     compile_budget.record_hit()
     output: dict[str, object] = {}
-    compile_budget.pytest_sessionfinish(_Session(_Config(output)), 0)
+    compile_budget.pytest_sessionfinish(_session(_Config(output)), 0)
     assert output["test_cache_hits"] == 1
 
 
@@ -168,6 +167,6 @@ def test_the_controller_saves_the_summed_hits_and_misses_in_the_gate_format(
     compile_budget.pytest_testnodedown(
         _Node({"test_cache_hits": 5, "test_compile_counts": {"b": 1}, "test_compile_seconds": {"b": 1.0}}), None
     )
-    compile_budget.pytest_sessionfinish(_Session(_Config()), 0)
+    compile_budget.pytest_sessionfinish(_session(_Config()), 0)
     saved = (tmp_path / "compile-misses" / "sim-9.stats.json").read_text()
     assert saved == '{"hits": 12, "misses": 3}\n'

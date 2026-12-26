@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import TypedDict, Unpack
 
 import jax
 import jax.numpy as jnp
@@ -16,7 +17,11 @@ from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_hullfall import _ledge_yard
 
 
-def _config(**extra: object) -> Level0Config:
+class _Extra(TypedDict, total=False):
+    episode_seconds: float
+
+
+def _config(**extra: Unpack[_Extra]) -> Level0Config:
     return Level0Config(
         stage=LEVEL0_MOVEMENT.stage,
         batch=16,
@@ -25,7 +30,7 @@ def _config(**extra: object) -> Level0Config:
         goal_ranges=True,
         with_target=False,
         terrain_shares={"ladder": 1.0},
-        **extra,  # type: ignore[arg-type]
+        **extra,
     )
 
 

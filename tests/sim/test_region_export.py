@@ -23,6 +23,7 @@ from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir,
 from mapgen.sim.regions import (
     Region,
     RegionError,
+    RegionSource,
     export_sources,
     load_exported_maps,
     load_exported_sources,
@@ -40,8 +41,8 @@ def _signature(regions: tuple[Region, ...]) -> list[tuple[object, ...]]:
     return [(r.name, r.area_ids, r.centers.tobytes(), r.neighbors, r.visible.tobytes()) for r in regions]
 
 
-def _regions(sources: dict[str, object]) -> tuple[Region, ...]:
-    return sample_regions(sources, 8, 5, holdout=False, held_out=())  # type: ignore[arg-type]
+def _regions(sources: dict[str, RegionSource]) -> tuple[Region, ...]:
+    return sample_regions(sources, 8, 5, holdout=False, held_out=())
 
 
 @pytest.fixture
@@ -77,7 +78,7 @@ def test_an_export_with_plants_loads_with_them_unless_the_caller_says_not(tmp_pa
 
 def test_regions_from_the_export_alone_equal_regions_from_the_map(tmp_path: Path, corpus: Path) -> None:
     original = load_sources(corpus, [NAME])
-    expected = _signature(_regions(original))  # type: ignore[arg-type]
+    expected = _signature(_regions(original))
     original_mesh = original[NAME].mesh
     assert original_mesh is not None
     out = tmp_path / "export"
@@ -90,16 +91,20 @@ def test_regions_from_the_export_alone_equal_regions_from_the_map(tmp_path: Path
     assert len(mesh.faces) > 0
     assert mesh.vertices.tobytes() == original_mesh.vertices.tobytes()
     assert mesh.faces.tobytes() == original_mesh.faces.tobytes()
-    assert _signature(_regions(exported)) == expected  # type: ignore[arg-type]
+    assert _signature(_regions(exported)) == expected
 
 
 def test_a_level1_run_reads_the_named_maps_of_an_export_that_lacks_others(tmp_path: Path, corpus: Path) -> None:
     out = tmp_path / "export"
     export_sources(corpus, out, [NAME])
-    level1 = {"curriculum": "level1", "level1": {"kit_stats": True}, "region_files": str(out)}
-    assert list(training_sources(TrainConfig(**level1, region_maps=(NAME,)))) == [NAME]
+
+    def config(*region_maps: str) -> TrainConfig:
+        options = {"kit_stats": True}
+        return TrainConfig(curriculum="level1", level1=options, region_files=str(out), region_maps=region_maps)
+
+    assert list(training_sources(config(NAME))) == [NAME]
     with pytest.raises(RegionError, match=r"absent_a, absent_b missing from the exported region files.*region_maps"):
-        training_sources(TrainConfig(**level1, region_maps=("absent_b", NAME, "absent_a")))
+        training_sources(config("absent_b", NAME, "absent_a"))
 
 
 def test_the_export_holds_no_game_file_and_the_same_bytes_twice(tmp_path: Path, corpus: Path) -> None:
