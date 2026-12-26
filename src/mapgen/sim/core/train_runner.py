@@ -355,6 +355,7 @@ def _resolve_map_specs(
                 weapon_stats_doc=weapon_stats_doc,
                 num_agents=num_agents,
                 num_rays=num_rays,
+                sim_cache=item.parent,
             )
         else:
             spec = map_spec_from_simmap(
