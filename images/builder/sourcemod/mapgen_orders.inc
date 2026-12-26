@@ -288,8 +288,40 @@ int OrderLauncherFind(int client)
     return -1;
 }
 
-// Takes out the gun at `place`, or for ORDER_PLACE_LAUNCHER the launcher or the gun before it. The gun list has the primary
-// first, so a player without one has the secondary there.
+// CINSWeapon::GetParentWeapon: the gun over a launcher under the barrel.
+Handle g_orderParentWeapon = null;
+
+// The gun at `place` of the gun list, or -1. The list has the primary first, so a player without one has the secondary there.
+int OrderGunAt(int client, int place)
+{
+    int primary = GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY);
+    if (place == ORDER_SLOT_PRIMARY && primary > 0)
+    {
+        return primary;
+    }
+    return place > ORDER_SLOT_SECONDARY ? -1 : GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY);
+}
+
+// The place at which an order takes `weapon` out, or -1 when none does: a launcher, and a second gun of one slot.
+int OrderPlaceOf(int client, int weapon)
+{
+    for (int place = ORDER_SLOT_PRIMARY; place <= ORDER_SLOT_SECONDARY; place++)
+    {
+        if (OrderGunAt(client, place) == weapon)
+        {
+            return place;
+        }
+    }
+    return -1;
+}
+
+// Whether `weapon` is a launcher under the barrel of a gun: a weapon of its own, which names that gun as its parent.
+bool OrderUnderBarrel(int weapon)
+{
+    return g_orderParentWeapon != null && HasEntProp(weapon, Prop_Send, "m_bFlashlightOn") && SDKCall(g_orderParentWeapon, weapon) > 0;
+}
+
+// Takes out the gun at `place`, or for ORDER_PLACE_LAUNCHER the launcher or the gun before it.
 // False while the hands are busy, so that the order waits: in a throw, and with a launcher in it. From gun to gun nothing
 // waits: the game changes at once in a reload, which stops and leaves the rounds in the gun as they were.
 // A launcher that has fired its round is not busy: the game puts
@@ -307,13 +339,12 @@ bool OrderSwap(int client, int place)
     {
         return false;
     }
-    int primary = GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY);
-    int to = place > ORDER_SLOT_SECONDARY ? -1 : place == ORDER_SLOT_PRIMARY && primary > 0 ? primary : GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY);
+    int to = OrderGunAt(client, place);
     if (launcher)
     {
         int before = EntRefToEntIndex(g_orderBefore[client]);
         // By its class and not by its rounds: the launcher in the hands is empty after its shot.
-        to = !OrderIsLauncher(held) ? OrderLauncherFind(client) : before != INVALID_ENT_REFERENCE ? before : primary;
+        to = !OrderIsLauncher(held) ? OrderLauncherFind(client) : before != INVALID_ENT_REFERENCE ? before : GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY);
     }
     if (to <= 0 || to == held)
     {
@@ -348,7 +379,6 @@ Handle g_orderHasFlashlight = null;
 Handle g_orderHasLaser = null;
 Handle g_orderFlashlightOn = null;
 Handle g_orderLaserOn = null;
-Handle g_orderParentWeapon = null;
 
 Handle OrderWeaponCall(GameData conf, const char[] name, SDKType type = SDKType_Bool, SDKPassMethod pass = SDKPass_Plain)
 {

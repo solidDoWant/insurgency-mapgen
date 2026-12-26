@@ -1148,7 +1148,7 @@ def test_a_reload_order_comes_from_the_intent_or_from_a_command_without_one() ->
 def test_an_observation_tells_what_a_reload_depends_on() -> None:
     source = puppet_source()
     assert "AddGun(observation, client);" in _function(source, "Observe")
-    gun = _function(source, "AddGun")
+    gun = _function(source, "GunState")
     assert re.findall(r'gun\.Set\w+\("(\w+)"', gun) == [
         "rounds",
         "chambered",
@@ -1157,7 +1157,7 @@ def test_an_observation_tells_what_a_reload_depends_on() -> None:
         "reloading",
     ]
     # A value that cannot be read leaves the whole key out.
-    assert gun.index("clip < 0 || size <= 0 || spares < 0") < gun.index("new JSONObject()")
+    assert gun.index("clip < 0 || spares < 0") < gun.index("return null;") < gun.index("new JSONObject()")
 
 
 def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:

@@ -224,7 +224,9 @@ int MagazineChambered(int weapon)
     return GetEntProp(weapon, Prop_Send, "m_bChamberedRound") != 0 ? 1 : 0;
 }
 
-// The carried magazines of `weapon` that hold a round, without the one in the gun. A gun whose ammunition has no
+// The carried magazines of `weapon` that hold a round and load into it, without the one in the gun. The game keeps the
+// magazines of a gun that the player gave away, by ammunition type. One of the same type that holds more rounds than this
+// gun takes does not load (measured: an MP5 picked up with only Sterling magazines). A gun whose ammunition has no
 // magazine list (one that loads round by round) counts its loose rounds. -1 when neither can be read.
 int SpareMagazines(int client, int weapon)
 {
@@ -235,10 +237,12 @@ int SpareMagazines(int client, int weapon)
     }
     char rounds[MEASURE_LIST_MAGAZINES][5];
     int count = ExplodeString(list, "_", rounds, sizeof(rounds), sizeof(rounds[]));
+    int size = MeasureMaxClip(weapon);
     int full = 0;
     for (int i = 0; i < count; i++)
     {
-        full += StringToInt(rounds[i]) > 0 ? 1 : 0;
+        int holds = StringToInt(rounds[i]);
+        full += holds > 0 && (size <= 0 || holds <= size) ? 1 : 0;
     }
     return full;
 }

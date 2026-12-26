@@ -113,6 +113,19 @@ def layered_defender_intents(tables: DefendTables, looks: Any) -> IntentFn:
     return functools.partial(_layered_defend_intents, (tables, looks))
 
 
+def armed_intents(intent_fn: IntentFn) -> IntentFn:
+    """The intents of a scripted team with the order for the gun that it takes in a fight, by the rule that
+    `scripted_command` has for its commands: a puppet's level 0 plays the intents and never sees the commands."""
+
+    def act(obs: TeamObservations, state: Any, params: Any, key: jax.Array) -> tuple[IntentArrays, Any]:
+        intents, new = intent_fn(obs, state, params, key)
+        if obs.best_gun is None:
+            return intents, new
+        return intents._replace(switch_to=scripted_command(intents, obs).switch_to), new
+
+    return act
+
+
 def _layered_attack(
     tables: AttackTables, obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
 ) -> tuple[Any, LayeredState]:
@@ -232,7 +245,11 @@ class JaxLayeredAttackerFactory:
             return LayeredState(attack_state(players, stages), skill_state(players, agents, width))
 
         return JaxTeamPolicy(
-            layered_attacker_intents(tables), init, layered_params(self.params, self.skills), seeds, intents=True
+            armed_intents(layered_attacker_intents(tables)),
+            init,
+            layered_params(self.params, self.skills),
+            seeds,
+            intents=True,
         )
 
 
