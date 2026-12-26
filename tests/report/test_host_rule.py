@@ -190,6 +190,9 @@ def test_the_host_flags_without_serve_are_an_error(
     assert not (tmp_path / "dashboard.html").exists()
 
 
-def test_a_host_with_a_port_is_refused_by_the_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_host_with_a_port_is_refused_by_the_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(live, "serve", lambda *args, **kwargs: None)  # a command that got this far would serve forever
     assert main(["sim", "dashboard", str(tmp_path), "--serve", "--allow-host", "gpu-box:8000"]) == 1
     assert "without a port" in capsys.readouterr().err
