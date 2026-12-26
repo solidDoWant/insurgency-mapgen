@@ -84,7 +84,7 @@ rows:
   - id: collision.inferred_links
     rule: A player walks between two nav areas that touch, even if the nav mesh has no connection there. The game's own bots walk only the connections of the nav mesh.
     source: model_choice
-    value: "Operator decision: on for every map. Two areas get a walk link each way if their edges are at most 32 units apart, their heights differ by at most 18 units at the shared edge, and a standing hull passes on the mesh with props and player clip. Stock-bot opponents never take such a link."
+    value: "Operator decision: on for every map. Two areas get a walk link each way if their edges are at most 32 units apart, their heights differ by at most 18 units at the shared edge, and a standing hull passes on the mesh with props and player clip. If no walk leads from an area to the main part of the map, the area is closed. It gets one-way links to areas with such a walk. They are at most 64 units away and at most a step higher. No fall on the way is over 196 units. The bot's mover and the player's exact box both get from centre to centre. Stock bots never take these links."
     implemented_at: [mapgen.sim.inferlinks.with_inferred_walk_links]
     engine_check: none
     parity_case: inferred_link

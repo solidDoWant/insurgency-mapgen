@@ -138,21 +138,23 @@ def _mover_walk_links(  # noqa: PLR0917
     ends: jax.Array,
     step: jax.Array,
     reach: jax.Array,
+    most_fall: jax.Array,
     *,
     ticks: int,
 ) -> jax.Array:
     def one(start: jax.Array, end: jax.Array, reach: jax.Array) -> jax.Array:
         grid = (floors, free, origin)
 
-        def tick(here: jax.Array, _: None) -> tuple[jax.Array, None]:
+        def tick(here: jax.Array, _: None) -> tuple[jax.Array, jax.Array]:
             offset = end[:2] - here[:2]
             move = offset * jnp.minimum(1.0, step / jnp.maximum(jnp.linalg.norm(offset), 1e-6))
             target = here.at[:2].add(move)
-            return hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0]), None
+            moved = hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0])
+            return moved, here[2] - moved[2]
 
-        there, _ = jax.lax.scan(tick, start, None, length=ticks)
+        there, falls = jax.lax.scan(tick, start, None, length=ticks)
         close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach) & (jnp.abs(there[2] - end[2]) < reach)
-        return close
+        return close & (falls.max() <= most_fall)
 
     result: jax.Array = jax.vmap(one)(starts, ends, reach)
     return result
@@ -166,11 +168,12 @@ def mover_passes(
     step: float,
     reach: float | npt.NDArray[np.float32],
     least: int = _MIN_BATCH,
+    most_fall: float = math.inf,
 ) -> npt.NDArray[np.bool_]:
     """Whether the step mover (`hullfield.hull_move_substeps`, moving `step` units a tick straight at the end,
-    as a bot does) gets from each of `starts` to within `reach` of `ends` on the field `grid`. The walk of
-    `hullfield.link_passable` takes moves of `hullfield.STRIDE`, so it can pass a corner the mover cannot. A call
-    walks at least `least` rows, empty ones included."""
+    as a bot does) gets from each of `starts` to within `reach` of `ends` on the field `grid`, with no tick that takes
+    it down by more than `most_fall`. The walk of `hullfield.link_passable` takes moves of `hullfield.STRIDE`, so it
+    can pass a corner the mover cannot. A call walks at least `least` rows, empty ones included."""
     if len(starts) == 0:
         return np.zeros(0, np.bool_)
     floors, free, origin = _bucketed(grid)
@@ -192,6 +195,7 @@ def mover_passes(
             jax.device_put(np.pad(ends[part], pad)),
             jnp.float32(step),
             jax.device_put(np.pad(reaches[part], (0, size - count))),
+            jnp.float32(most_fall),
             ticks=ticks,
         )
         out[part] = np.asarray(result)[:count]
@@ -710,8 +714,8 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
     on fields over tiles of the map. With `exact`, a link that fails on the field is walked again with the player's
     exact box (`_walked_exactly`), which takes about half a second for each."""
     # A ladder is climbed, not walked: the hull walk would always fail it, so its cost stays the measured
-    # climb time on the edge and only the walk, jump and drop links are checked.
-    pairs = sorted({(e.source, e.target) for e in sim.edges if e.kind != "ladder"})
+    # climb time on the edge and only the walk, jump and drop links are checked. A way out was walked when it was added.
+    pairs = sorted({(e.source, e.target) for e in sim.edges if e.kind != "ladder" and not e.way_out})
     if not pairs:
         return frozenset()
     index = {area.id: i for i, area in enumerate(sim.areas)}
@@ -909,6 +913,17 @@ def _walked_on_map(
     return frozenset(pair for pair, walked in zip(pairs, good, strict=True) if walked)
 
 
+def _fields_about(
+    triangles: hullfield.MeshTriangles, points: npt.NDArray[np.float64], shift: tuple[float, float]
+) -> list[hullfield.HullField]:
+    """For each row of `points` (walks x points x 3) the field around these points, its grid moved by `shift`."""
+    low, high = points.min(axis=1), points.max(axis=1)
+    around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1) + np.tile(shift, 2)
+    spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
+    requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
+    return _fields(hullfield.field_hits_many(triangles, requests))
+
+
 def _walked_exactly(
     triangles: hullfield.MeshTriangles, areas: Mapping[int, SimArea], blocked: Sequence[tuple[int, int]]
 ) -> frozenset[tuple[int, int]]:
@@ -929,11 +944,7 @@ def _walked_exactly(
         if len(left) == 0:
             break
         ends = np.concatenate([starts[left], centers[left, 1:]], axis=1).astype(np.float64)
-        low, high = ends.min(axis=1), ends.max(axis=1)
-        around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1) + np.tile(shift, 2)
-        spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
-        requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
-        for k, field in zip(left, _fields(hullfield.field_hits_many(triangles, requests)), strict=True):
+        for k, field in zip(left, _fields_about(triangles, ends, shift), strict=True):
             a, b = blocked[int(k)]
             good[k] = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b])])[0]
     return frozenset(
@@ -1137,6 +1148,13 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
     if blocked is None:
         blocked = route_blocks(sim, mesh)
         _store_links(sim, path, stamp, blocked)
+    return _apply_links(sim, blocked)
+
+
+def keep_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path, blocked: frozenset[tuple[int, int]]) -> SimMap:
+    """`sim` as `with_hull_links` gives it when the links its routes leave out are `blocked`, which are written into
+    `cache` for it."""
+    _store_links(sim, hull_links_path(cache, sim.map_name), _stamp(sim, mesh), blocked)
     return _apply_links(sim, blocked)
 
 

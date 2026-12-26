@@ -164,6 +164,7 @@ def test_export_without_hull_links_writes_no_hull_file_and_the_loader_builds_it(
 def test_export_writes_hull_links_by_default(tmp_path: Path, corpus: Path) -> None:
     written = export_sources(corpus, tmp_path / "out", [NAME])
     assert (tmp_path / "out" / f"{NAME}.simhull.json") in written
+    assert (tmp_path / "out" / f"{NAME}.borderledges.json") in written
     assert not [p for p in export_sources(corpus, tmp_path / "out2", [NAME], hull_links=False) if "simhull" in p.name]
 
 
