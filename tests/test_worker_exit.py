@@ -27,23 +27,31 @@ STUCK_THREAD_TEST = textwrap.dedent(
 )
 
 
-def test_a_worker_with_a_thread_that_never_ends_does_not_hang_the_run(tmp_path: Path) -> None:
-    (tmp_path / "test_stuck.py").write_text(STUCK_THREAD_TEST)
+def timed_run(folder: Path, test: str) -> tuple[float, "subprocess.CompletedProcess[str]"]:
+    """The seconds and the result of a run of the test file `test` with two workers."""
+    folder.mkdir()
+    (folder / "test_file.py").write_text(test)
     start = time.monotonic()
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-n", "2", "-p", "tests.worker_exit", "-p", "no:cacheprovider", str(tmp_path)],
+        [sys.executable, "-m", "pytest", "-n", "2", "-p", "tests.worker_exit", "-p", "no:cacheprovider", str(folder)],
         check=False,
-        cwd=tmp_path,
+        cwd=folder,
         env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
         timeout=120,
     )
-    elapsed = time.monotonic() - start
+    return time.monotonic() - start, result
+
+
+def test_a_worker_with_a_thread_that_never_ends_does_not_hang_the_run(tmp_path: Path) -> None:
+    plain, _ = timed_run(tmp_path / "plain", "def test_one():\n    pass\n\n\ndef test_two():\n    pass\n")
+    stuck, result = timed_run(tmp_path / "stuck", STUCK_THREAD_TEST)
     assert result.returncode == 0, result.stdout
-    # xdist waits 10 s for a worker that does not exit; a worker that leaves at once costs far less.
-    assert elapsed < 8, elapsed
     assert "2 passed" in result.stdout
+    # xdist waits 10 s for a worker that does not exit; a worker that leaves at once costs far less. The start of the
+    # run takes seconds on a busy machine, so the same run without the thread tells what it costs.
+    assert stuck - plain < 8, (stuck, plain)
 
 
 LEFTOVER_CHILD_TEST = textwrap.dedent(
