@@ -8,11 +8,14 @@ from dataclasses import replace
 from typing import Any
 
 import numpy as np
+import pytest
 import trimesh
 
 from mapgen.analyze.climbs import (
     MAX_SAMPLES,
     SAMPLE_SPACING,
+    _cut,
+    _on_triangles,
     _standing_points,
     describe_ladder,
     match_nav_ladders,
@@ -20,6 +23,8 @@ from mapgen.analyze.climbs import (
 )
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder, NavMesh
+from mapgen.sim.map import SimArea
+from mapgen.sim.spawnplaces import areas_of
 from tests.analyze.test_doors import area, mesh
 
 
@@ -187,7 +192,7 @@ def _l_shaped_top() -> CollisionMesh:
 def test_hurt_volume_over_the_notch_of_an_l_shaped_top_does_not_drop_it() -> None:
     top = _l_shaped_top()
     over_notch = [((160.0, 70.0, 30.0), (600.0, 310.0, 60.0))]
-    assert len(reachable_surfaces(top, NAV, over_notch)) == 1
+    assert len(reachable_surfaces(top, NAV, over_notch)) == 2  # the arm and the leg
     # A volume over the arm's own faces still drops it.
     assert reachable_surfaces(top, NAV, [((100.0, 0.0, 30.0), (600.0, 310.0, 60.0))]) == []
 
@@ -207,7 +212,7 @@ def test_outside_test_is_asked_only_about_points_on_the_faces_of_an_l_shaped_top
 
 def test_l_shaped_top_with_a_wall_over_the_notch_corner_is_still_listed() -> None:
     wall = box((160, 70, 41), (600, 310, 200))
-    assert len(reachable_surfaces(_with_extra(_l_shaped_top(), wall), NAV)) == 1
+    assert len(reachable_surfaces(_with_extra(_l_shaped_top(), wall), NAV)) == 2
 
 
 def test_top_under_a_clip_roof_over_most_of_its_faces_is_not_listed() -> None:
@@ -216,6 +221,100 @@ def test_top_under_a_clip_roof_over_most_of_its_faces_is_not_listed() -> None:
     assert reachable_surfaces(collision(top, roof), NAV) == []
     small_roof = box((110, 20, 41), (200, 60, 60))
     assert len(reachable_surfaces(collision(top, small_roof), NAV)) == 1
+
+
+def _ring_top() -> CollisionMesh:
+    """One flat patch at z 40: a rim 40 wide around a hole x 150..470, y 60..380."""
+    outer = [(110, 20), (510, 20), (510, 420), (110, 420)]
+    inner = [(150, 60), (470, 60), (470, 380), (150, 380)]
+    vertices = np.array([(x, y, 40.0) for x, y in outer + inner])
+    faces = [face for i in range(4) for j in [(i + 1) % 4] for face in ((i, j, 4 + j), (i, 4 + j, 4 + i))]
+    return CollisionMesh(vertices, np.array(faces))
+
+
+@pytest.mark.parametrize(
+    ("top", "notch", "area_of_faces"),
+    [(_l_shaped_top(), (250.0, 150.0), 480 * 40 + 40 * 240), (_ring_top(), (310.0, 220.0), 400 * 400 - 320 * 320)],
+    ids=["l_shape", "ring"],
+)
+def test_no_surface_holds_a_spawn_point_in_the_notch_of_a_top(
+    top: CollisionMesh, notch: tuple[float, float], area_of_faces: float
+) -> None:
+    # Area 2 is the floor of the notch, 40 under the top.
+    nav = mesh(area(1, 0.0), area(2, 200.0))
+    sim = [
+        SimArea(
+            a.id,
+            (a.north_west[0] + 50.0, 50.0, 0.0),
+            0,
+            _corners(a.north_west[0], 0.0, a.south_east[0], 100.0, 0.0),
+            None,
+        )
+        for a in nav.areas
+    ]
+    floor = SimArea(
+        3, (notch[0], notch[1], 0.0), 0, _corners(notch[0] - 20, notch[1] - 20, notch[0] + 20, notch[1] + 20, 0.0), None
+    )
+    surfaces = reachable_surfaces(top, nav)
+    for k, surface in enumerate(surfaces):
+        (x, y, z), (w, h) = surface["position"], surface["size"]
+        assert min(w, h) >= 32
+        sim.append(SimArea(10 + k, (x, y, z), 0, _corners(x - w / 2, y - h / 2, x + w / 2, y + h / 2, z), None))
+    assert areas_of([*sim, floor], [(*notch, 0.0)]) == [3]
+    # The rectangles lie on the faces, and none lies on another.
+    tri = top.vertices[top.faces]
+    boxes = [(s["position"][0], s["position"][1], s["size"][0] / 2, s["size"][1] / 2) for s in surfaces]
+    for x, y, hx, hy in boxes:
+        grid = np.array([(a, b) for a in np.linspace(x - hx, x + hx, 41) for b in np.linspace(y - hy, y + hy, 41)])
+        assert _on_triangles(grid, tri).all()
+    for i, (x, y, hx, hy) in enumerate(boxes):
+        for u, v, gx, gy in boxes[i + 1 :]:
+            assert abs(x - u) >= hx + gx or abs(y - v) >= hy + gy
+    # The cut leaves nothing of them out (a part that no nav area reaches is no surface).
+    assert sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in _cut(tri)) == area_of_faces
+
+
+def _corners(x0: float, y0: float, x1: float, y1: float, z: float) -> Any:
+    return ((x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z))
+
+
+def test_turned_square_top_keeps_its_box() -> None:
+    # Turned by 30 degrees, a square of 200 fills 54% of its box.
+    turn = np.radians(30.0)
+    rotation = np.array([(np.cos(turn), -np.sin(turn)), (np.sin(turn), np.cos(turn))])
+    xy = np.array([(-100, -100), (100, -100), (100, 100), (-100, 100)]) @ rotation.T + (250, 150)
+    top = CollisionMesh(np.column_stack([xy, np.full(4, 40.0)]), np.array([(0, 1, 2), (0, 2, 3)]))
+    (surface,) = reachable_surfaces(top, NAV)
+    assert surface["size"] == pytest.approx([273.205, 273.205], abs=0.01)
+
+
+def test_cut_covers_a_square_however_its_faces_lie() -> None:
+    # A fan around an inner point: no single face holds the cells that the inner edges cross.
+    corners = [(110, 20), (350, 20), (350, 260), (110, 260), (199, 101)]
+    vertices = np.array([(x, y, 40.0) for x, y in corners])
+    top = CollisionMesh(vertices, np.array([(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]))
+    assert _cut(top.vertices[top.faces]) == [(110.0, 20.0, 350.0, 260.0)]
+
+
+def test_slanted_strip_is_cut_into_rectangles_on_its_faces_and_the_same_each_time() -> None:
+    # A strip 96 wide at 45 degrees from the nav.
+    half = 96 / 2**0.5
+    corners = [(110 + half, 20), (410 + half, 320), (410 - half, 320), (110 - half, 20)]
+    vertices = np.array([(x, y, 40.0) for x, y in corners])
+    top = CollisionMesh(vertices, np.array([(0, 1, 2), (0, 2, 3)]))
+    surfaces = reachable_surfaces(top, NAV)
+    assert surfaces
+    assert surfaces == reachable_surfaces(top, NAV)
+    tri = top.vertices[top.faces]
+    for surface in surfaces:
+        (x, y, _), (w, h) = surface["position"], surface["size"]
+        assert min(w, h) >= 32
+        grid = np.array(
+            [(a, b) for a in np.linspace(x - w / 2, x + w / 2, 21) for b in np.linspace(y - h / 2, y + h / 2, 21)]
+        )
+        # The faces' edges are read to hundredths of a unit.
+        inward = grid + np.sign(np.array([x, y]) - grid) * 0.05
+        assert _on_triangles(inward, tri).all()
 
 
 def _with_extra(mesh_: CollisionMesh, extra: trimesh.Trimesh) -> CollisionMesh:
