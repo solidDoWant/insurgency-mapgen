@@ -3,7 +3,7 @@
 The inputs come from core's own function. This module only turns what the plugin reports into core's `SimState`, one
 batch row per puppet, because each puppet knows other things. Slot 0 of a row is the puppet, the other slots are the
 enemies that it sees. `CORE_INPUTS` and `CORE_OUTPUTS` name each number of the model and say what the plugin lacks.
-`tests/build/test_core_policy.py` compares both with core.
+`tests/sim/test_core_policy.py` compares both with core.
 """
 
 from __future__ import annotations

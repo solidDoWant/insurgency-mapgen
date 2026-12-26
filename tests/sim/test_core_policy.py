@@ -24,13 +24,13 @@ from mapgen.build.core_policy import (
     load_core_model,
     missing_inputs,
 )
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.checkpoint import META_NAME, save_core_checkpoint
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.movement import _apply_view_fractions
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
-from mapgen.sim.core.step import obs_dim, sim_reset, sim_step
+from mapgen.sim.core.step import obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreTrainConfig
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.limits import RUN_SPEED
@@ -87,22 +87,15 @@ def spec() -> MapSpec:
 
 @pytest.fixture(scope="module")
 def situation(spec: MapSpec) -> SimState:
-    return jax.jit(lambda: played(spec))()
+    return jax.jit(lambda: rounds(spec))()
 
 
-def played(spec: MapSpec) -> SimState:
-    """Three rounds a few ticks after their start, in which each input that the plugin lacks has a value of its own.
+def rounds(spec: MapSpec) -> SimState:
+    """Three rounds of core with its own sight and rays, where each input that the plugin lacks has its own value.
 
     Slots 0 and 1 attack. Player 0 looks at the enemies in the first two rounds and away from them in the third."""
     state, _ = sim_reset(jax.random.key(3), spec.tables, spec.config, batch_size=3, rules=spec.rules)
-    # Player 0 walks and turns; the others stand.
-    action = decode_flat_action(jnp.full((3, FLAT_ACTION_DIM), 0.3), 3, spec.config.caps.agents)
-
-    def step(tick: int, state: SimState) -> SimState:
-        key = jax.random.key(tick)
-        return sim_step(key, state, action, spec.tables, spec.config, rules=spec.rules)[0]
-
-    state = jax.lax.fori_loop(0, 5, step, state)
+    state = state._replace(tick=jnp.asarray([5, 700, 8000], jnp.int32))
     a = state.agents
     own, enemies = jnp.asarray([True, False, False, False]), jnp.asarray([False, False, True, True])
     agents = a._replace(
