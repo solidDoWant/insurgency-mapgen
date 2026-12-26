@@ -55,6 +55,8 @@ _DEFENDER_WINNER_NAMES: Final = frozenset(
 )
 
 OptimizerKind = Literal["cma", "sep_cma"]
+MapSpecLoader = Callable[[], MapSpec]
+MapSpecSource = MapSpec | Path | MapSpecLoader
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,15 +429,11 @@ def load_engine_dataset(
     return dataset
 
 
-def load_map_specs_from_cache(
+def discover_map_paths_from_cache(
     sim_cache: Path,
     map_names: Sequence[str] | None = None,
-    *,
-    num_agents: int = DEFAULT_AGENTS,
-    num_rays: int = DEFAULT_RAYS,
-    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
-) -> dict[str, MapSpec]:
-    """Load real :class:`MapSpec` objects directly from a pre-exported ``*.simmap.json`` cache."""
+) -> dict[str, Path]:
+    """Discover ``*.simmap.json`` paths in ``sim_cache`` without loading any map buffers."""
     if not sim_cache.is_dir():
         raise FileNotFoundError(f"sim cache directory not found: {sim_cache}")
     available = {p.name.removesuffix(_MAP_SUFFIX): p for p in sorted(sim_cache.glob(f"*{_MAP_SUFFIX}")) if p.is_file()}
@@ -448,23 +446,119 @@ def load_map_specs_from_cache(
         selected = sorted(available)
     if not selected:
         raise FileNotFoundError(f"no *{_MAP_SUFFIX} files found under {sim_cache}")
-    specs: dict[str, MapSpec] = {}
-    for name in selected:
-        map_path = available[name]
-        sim_map = read_sim_map(map_path)
-        hull_field = sim_map.hull_field
-        sight_field = None if hull_field is None else hull_field.sight
-        specs[name] = map_spec_from_simmap(
-            sim_map,
-            weapon_stats_doc=weapon_stats_doc,
+    return {name: available[name] for name in selected}
+
+
+def read_cache_num_stages(map_paths: Mapping[str, Path]) -> dict[str, int]:
+    """Read stage counts from ``*.simmap.json`` metadata without loading sidecar arrays."""
+    counts: dict[str, int] = {}
+    for name, map_path in map_paths.items():
+        try:
+            doc = json.loads(map_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            stages = doc.get("stages")
+            if isinstance(stages, list):
+                counts[name] = max(len(stages), 1)
+    return counts
+
+
+def load_map_spec_from_path(
+    map_path: Path,
+    *,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> MapSpec:
+    """Load a single :class:`MapSpec` from one ``*.simmap.json`` file and drop intermediates."""
+    sim_map = read_sim_map(map_path)
+    hull_field = sim_map.hull_field
+    sight_field = None if hull_field is None else hull_field.sight
+    spec = map_spec_from_simmap(
+        sim_map,
+        weapon_stats_doc=weapon_stats_doc,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        sim_cache=map_path.parent,
+    )
+    # Drop references to large intermediate map and field buffers immediately.
+    del sight_field, hull_field, sim_map
+    gc.collect()
+    return spec
+
+
+def _make_path_loader(
+    map_path: Path,
+    *,
+    num_agents: int,
+    num_rays: int,
+    weapon_stats_doc: Mapping[str, Any] | object | None,
+) -> MapSpecLoader:
+    def _load() -> MapSpec:
+        return load_map_spec_from_path(
+            map_path,
             num_agents=num_agents,
             num_rays=num_rays,
-            sim_cache=map_path.parent,
+            weapon_stats_doc=weapon_stats_doc,
         )
-        # Drop references to large intermediate map and field buffers before loading the next map.
-        del sight_field, hull_field, sim_map
-        gc.collect()
-    return specs
+
+    return _load
+
+
+def make_map_spec_loaders_from_cache(
+    sim_cache: Path,
+    map_names: Sequence[str] | None = None,
+    *,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> dict[str, MapSpecLoader]:
+    """Build lazy zero-argument :class:`MapSpec` loaders for a ``*.simmap.json`` cache."""
+    paths = discover_map_paths_from_cache(sim_cache, map_names)
+    return {
+        name: _make_path_loader(
+            map_path,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            weapon_stats_doc=weapon_stats_doc,
+        )
+        for name, map_path in paths.items()
+    }
+
+
+def load_map_specs_from_cache(
+    sim_cache: Path,
+    map_names: Sequence[str] | None = None,
+    *,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> dict[str, MapSpec]:
+    """Load real :class:`MapSpec` objects directly from a pre-exported ``*.simmap.json`` cache."""
+    paths = discover_map_paths_from_cache(sim_cache, map_names)
+    return {
+        name: load_map_spec_from_path(
+            map_path,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            weapon_stats_doc=weapon_stats_doc,
+        )
+        for name, map_path in paths.items()
+    }
+
+
+def _is_lazy_source(source: MapSpecSource) -> bool:
+    return not isinstance(source, MapSpec)
+
+
+def _resolve_map_spec(source: MapSpecSource) -> tuple[MapSpec, bool]:
+    """Return ``(spec, owned)`` where ``owned`` is True when loaded from a lazy source."""
+    if isinstance(source, MapSpec):
+        return source, False
+    if isinstance(source, Path):
+        return load_map_spec_from_path(source), True
+    return source(), True
 
 
 def _apply_params_to_tables(tables: SimStaticTables, theta: jax.Array) -> SimStaticTables:
@@ -616,7 +710,38 @@ def _sep_cma_minimize_entry(  # noqa: PLR0917 - positional for jax.jit static/do
     return final_state
 
 
+def _eval_pop_map_loss_entry(  # noqa: PLR0917 - positional for jax.jit static_argnums
+    candidates: jax.Array,
+    map_key: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    target: _MapTargetArrays,
+    batch_size: int,
+    horizon: int,
+    weights: LossWeights,
+) -> jax.Array:
+    def _one(theta: jax.Array) -> jax.Array:
+        metrics = _rollout_map_metrics(
+            theta,
+            map_key,
+            tables,
+            config,
+            rules,
+            batch_size=batch_size,
+            horizon=horizon,
+        )
+        return _map_loss_jax(metrics, target, weights)
+
+    return jax.vmap(_one)(candidates)
+
+
 _JIT_EVAL_MAP = jax.jit(_eval_map_metrics_entry, static_argnums=(3, 4, 5, 6))
+_JIT_EVAL_POP_MAP_LOSS = jax.jit(_eval_pop_map_loss_entry, static_argnums=(3, 4, 6, 7, 8))
+_JIT_CMA_ASK = jax.jit(gpu_calibrate.cma_ask, static_argnames=("popsize",))
+_JIT_CMA_TELL = jax.jit(gpu_calibrate.cma_tell)
+_JIT_SEP_CMA_ASK = jax.jit(gpu_calibrate.sep_cma_ask, static_argnames=("popsize",))
+_JIT_SEP_CMA_TELL = jax.jit(gpu_calibrate.sep_cma_tell)
 _JIT_SEP_CMA_DONATED = jax.jit(_sep_cma_minimize_entry, donate_argnums=(1,), static_argnums=(0, 5, 6))
 _JIT_SEP_CMA_KEPT = jax.jit(_sep_cma_minimize_entry, static_argnums=(0, 5, 6))
 
@@ -727,12 +852,60 @@ def _split_map_names(
     return sorted(perm[count:]), sorted(perm[:count])
 
 
+def _evaluate_single_map_row(
+    theta: jax.Array,
+    map_key: jax.Array,
+    source: MapSpecSource,
+    stats: EngineMapStats,
+    target: _MapTargetArrays,
+    *,
+    batch_size: int,
+    horizon: int,
+    weights: LossWeights,
+) -> tuple[dict[str, float | None], bool]:
+    spec, owned = _resolve_map_spec(source)
+    metrics = _JIT_EVAL_MAP(theta, map_key, spec.tables, spec.config, spec.rules, batch_size, horizon)
+    loss_val = float(_map_loss_jax(metrics, target, weights))
+
+    s_dur_m = float(jnp.mean(metrics.durations_s))
+    e_dur_m = float(np.mean(stats.durations_s)) if stats.durations_s else None
+    s_surv_m = float(jnp.mean(metrics.attacker_survival))
+    e_surv_m = float(np.mean(stats.attacker_survival)) if stats.attacker_survival else None
+    s_kills_m = float(jnp.mean(metrics.attacker_kills))
+    e_kills_m = float(np.mean(stats.attacker_kills)) if stats.attacker_kills else None
+    s_prog_m = float(jnp.mean(metrics.objective_progress))
+    e_prog_m = float(np.mean(stats.objective_progress)) if stats.objective_progress else None
+    s_win_m = float(metrics.win_rate)
+    e_win_m = stats.win_rate
+
+    row: dict[str, float | None] = {
+        "loss": loss_val,
+        "sim_mean_duration_s": s_dur_m,
+        "engine_mean_duration_s": e_dur_m,
+        "emd_duration_s": _emd_1d_optional(metrics.durations_s, stats.durations_s),
+        "sim_mean_survival": s_surv_m,
+        "engine_mean_survival": e_surv_m,
+        "emd_survival": _emd_1d_optional(metrics.attacker_survival, stats.attacker_survival),
+        "sim_mean_kills": s_kills_m,
+        "engine_mean_kills": e_kills_m,
+        "emd_kills": _emd_1d_optional(metrics.attacker_kills, stats.attacker_kills),
+        "sim_mean_objective_progress": s_prog_m,
+        "engine_mean_objective_progress": e_prog_m,
+        "emd_objective_progress": _emd_1d_optional(metrics.objective_progress, stats.objective_progress),
+        "sim_win_rate": s_win_m,
+        "engine_win_rate": e_win_m,
+        "win_rate_abs_err": None if e_win_m is None else abs(s_win_m - e_win_m),
+    }
+    del metrics, spec
+    return row, owned
+
+
 def _evaluate_map_report(
     theta: jax.Array,
     eval_key: jax.Array,
     names: Sequence[str],
     *,
-    map_specs: Mapping[str, MapSpec],
+    map_specs: Mapping[str, MapSpecSource],
     engine_stats: Mapping[str, EngineMapStats],
     targets: Mapping[str, _MapTargetArrays],
     batch_size: int,
@@ -753,50 +926,30 @@ def _evaluate_map_report(
     eng_win: list[float | None] = []
 
     for idx, name in enumerate(names):
-        spec = map_specs[name]
-        metrics = _JIT_EVAL_MAP(theta, keys[idx], spec.tables, spec.config, spec.rules, batch_size, horizon)
-        stats = engine_stats[name]
-        loss_val = float(_map_loss_jax(metrics, targets[name], weights))
-
-        s_dur_m = float(jnp.mean(metrics.durations_s))
-        e_dur_m = float(np.mean(stats.durations_s)) if stats.durations_s else None
-        s_surv_m = float(jnp.mean(metrics.attacker_survival))
-        e_surv_m = float(np.mean(stats.attacker_survival)) if stats.attacker_survival else None
-        s_kills_m = float(jnp.mean(metrics.attacker_kills))
-        e_kills_m = float(np.mean(stats.attacker_kills)) if stats.attacker_kills else None
-        s_prog_m = float(jnp.mean(metrics.objective_progress))
-        e_prog_m = float(np.mean(stats.objective_progress)) if stats.objective_progress else None
-        s_win_m = float(metrics.win_rate)
-        e_win_m = stats.win_rate
-
-        per_map[name] = {
-            "loss": loss_val,
-            "sim_mean_duration_s": s_dur_m,
-            "engine_mean_duration_s": e_dur_m,
-            "emd_duration_s": _emd_1d_optional(metrics.durations_s, stats.durations_s),
-            "sim_mean_survival": s_surv_m,
-            "engine_mean_survival": e_surv_m,
-            "emd_survival": _emd_1d_optional(metrics.attacker_survival, stats.attacker_survival),
-            "sim_mean_kills": s_kills_m,
-            "engine_mean_kills": e_kills_m,
-            "emd_kills": _emd_1d_optional(metrics.attacker_kills, stats.attacker_kills),
-            "sim_mean_objective_progress": s_prog_m,
-            "engine_mean_objective_progress": e_prog_m,
-            "emd_objective_progress": _emd_1d_optional(metrics.objective_progress, stats.objective_progress),
-            "sim_win_rate": s_win_m,
-            "engine_win_rate": e_win_m,
-            "win_rate_abs_err": None if e_win_m is None else abs(s_win_m - e_win_m),
-        }
-        sim_dur.append(s_dur_m)
-        eng_dur.append(e_dur_m)
-        sim_surv.append(s_surv_m)
-        eng_surv.append(e_surv_m)
-        sim_kills.append(s_kills_m)
-        eng_kills.append(e_kills_m)
-        sim_prog.append(s_prog_m)
-        eng_prog.append(e_prog_m)
-        sim_win.append(s_win_m)
-        eng_win.append(e_win_m)
+        row, owned = _evaluate_single_map_row(
+            theta,
+            keys[idx],
+            map_specs[name],
+            engine_stats[name],
+            targets[name],
+            batch_size=batch_size,
+            horizon=horizon,
+            weights=weights,
+        )
+        if owned:
+            jax.clear_caches()
+            gc.collect()
+        per_map[name] = row
+        sim_dur.append(row["sim_mean_duration_s"])
+        eng_dur.append(row["engine_mean_duration_s"])
+        sim_surv.append(row["sim_mean_survival"])
+        eng_surv.append(row["engine_mean_survival"])
+        sim_kills.append(row["sim_mean_kills"])
+        eng_kills.append(row["engine_mean_kills"])
+        sim_prog.append(row["sim_mean_objective_progress"])
+        eng_prog.append(row["engine_mean_objective_progress"])
+        sim_win.append(row["sim_win_rate"])
+        eng_win.append(row["engine_win_rate"])
 
     tau_summary: dict[str, float | None] = {
         "duration_s": compute_kendall_tau(sim_dur, eng_dur),
@@ -806,6 +959,106 @@ def _evaluate_map_report(
         "win_rate": compute_kendall_tau(sim_win, eng_win),
     }
     return per_map, tau_summary
+
+
+def _eval_population_chunk(
+    candidates: jax.Array,
+    *,
+    chunk_indices: Sequence[int],
+    fit_names: Sequence[str],
+    map_specs: Mapping[str, MapSpecSource],
+    targets: Mapping[str, _MapTargetArrays],
+    map_keys: Sequence[jax.Array],
+    batch_size: int,
+    horizon: int,
+    weights: LossWeights,
+) -> tuple[list[jax.Array], bool]:
+    loaded: list[tuple[int, MapSpec]] = []
+    any_owned = False
+    for m_idx in chunk_indices:
+        spec, owned = _resolve_map_spec(map_specs[fit_names[m_idx]])
+        any_owned = any_owned or owned
+        loaded.append((m_idx, spec))
+    chunk_losses: list[jax.Array] = []
+    for m_idx, spec in loaded:
+        raw_losses = _JIT_EVAL_POP_MAP_LOSS(
+            candidates,
+            map_keys[m_idx],
+            spec.tables,
+            spec.config,
+            spec.rules,
+            targets[fit_names[m_idx]],
+            batch_size,
+            horizon,
+            weights,
+        )
+        chunk_losses.append(jnp.asarray(np.asarray(jax.device_get(raw_losses), dtype=np.float32), dtype=jnp.float32))
+    loaded.clear()
+    return chunk_losses, any_owned
+
+
+def _run_optimizer_chunked(
+    fit_names: Sequence[str],
+    map_specs: Mapping[str, MapSpecSource],
+    targets: Mapping[str, _MapTargetArrays],
+    map_keys: Sequence[jax.Array],
+    bounds: gpu_calibrate.BoundSpec,
+    *,
+    optimizer: OptimizerKind,
+    key: jax.Array,
+    generations: int,
+    lam: int,
+    sigma0: float,
+    batch_size: int,
+    horizon: int,
+    weights: LossWeights,
+    chunk_size: int,
+) -> tuple[jax.Array, float]:
+    """Run CMA-ES / Sep-CMA-ES while keeping at most ``chunk_size`` fit maps loaded at once."""
+    chunks = [
+        list(range(start, min(start + chunk_size, len(fit_names)))) for start in range(0, len(fit_names), chunk_size)
+    ]
+    rotating = len(chunks) > 1
+
+    def _eval_candidates(candidates: jax.Array) -> jax.Array:
+        per_map_losses: list[jax.Array] = []
+        for chunk_indices in chunks:
+            chunk_losses, any_owned = _eval_population_chunk(
+                candidates,
+                chunk_indices=chunk_indices,
+                fit_names=fit_names,
+                map_specs=map_specs,
+                targets=targets,
+                map_keys=map_keys,
+                batch_size=batch_size,
+                horizon=horizon,
+                weights=weights,
+            )
+            per_map_losses.extend(chunk_losses)
+            if rotating:
+                jax.clear_caches()
+            if rotating or any_owned:
+                gc.collect()
+        return jnp.mean(jnp.stack(per_map_losses, axis=0), axis=0)
+
+    k = key
+    if optimizer == "cma":
+        cma_state = gpu_calibrate.init_cma(bounds.low, bounds.high, popsize=lam, sigma0=sigma0)
+        for _ in range(generations):
+            k, k_ask = jax.random.split(k)
+            candidates = _JIT_CMA_ASK(k_ask, cma_state, bounds.low, bounds.high, popsize=lam)
+            losses = _eval_candidates(candidates)
+            cma_state = _JIT_CMA_TELL(cma_state, candidates, losses, bounds.low, bounds.high)
+        return cma_state.best_x, float(cma_state.best_loss)
+    if optimizer == "sep_cma":
+        sep_state = gpu_calibrate.init_sep_cma(bounds.low, bounds.high, popsize=lam, sigma0=sigma0)
+        for _ in range(generations):
+            k, k_ask = jax.random.split(k)
+            candidates = _JIT_SEP_CMA_ASK(k_ask, sep_state, bounds.low, bounds.high, popsize=lam)
+            losses = _eval_candidates(candidates)
+            sep_state = _JIT_SEP_CMA_TELL(sep_state, candidates, losses, bounds.low, bounds.high)
+        return sep_state.best_x, float(sep_state.best_loss)
+    raise ValueError(f"unsupported optimizer {optimizer!r}; expected 'cma' or 'sep_cma'")
 
 
 def _run_optimizer(
@@ -839,67 +1092,36 @@ def _run_optimizer(
     raise ValueError(f"unsupported optimizer {optimizer!r}; expected 'cma' or 'sep_cma'")
 
 
-def calibrate_maps_gpu(
-    map_specs: Mapping[str, MapSpec],
+def _fit_and_eval_single_chunk(
+    fit_names: Sequence[str],
+    map_specs: Mapping[str, MapSpecSource],
     engine_stats: Mapping[str, EngineMapStats],
+    targets: Mapping[str, _MapTargetArrays],
     *,
-    fit_maps: Sequence[str] | None = None,
-    held_out_maps: Sequence[str] | None = None,
-    held_out_count: int | None = None,
-    split_seed: int = 0,
-    param_specs: Sequence[CalibrationParamSpec] = DEFAULT_PARAM_SPECS,
-    weights: LossWeights = DEFAULT_LOSS_WEIGHTS,
-    optimizer: OptimizerKind = "cma",
-    generations: int = 8,
-    popsize: int | None = None,
-    sigma0: float = 0.3,
-    batch_size: int = 8,
-    horizon: int = 300,
-    seed: int = 0,
-    donate_state: bool = False,
-    out_path: Path | None = None,
-) -> dict[str, Any]:
-    """Fit combat and scripted-policy scalars on GPU across multiple real ``MapSpec``s.
-
-    Executes the entire CMA-ES / separable CMA-ES optimization inside a single ``jax.jit``
-    + ``jax.lax.scan`` with zero host syncs during optimization, then evaluates held-out maps
-    and reports per-metric EMD and Kendall tau ranking agreement.
-    """
-    if generations < 0:
-        raise ValueError(f"generations must be non-negative, got {generations}")
-    if batch_size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
-    if horizon < 1:
-        raise ValueError(f"horizon must be >= 1, got {horizon}")
-    if len(param_specs) != len(DEFAULT_PARAM_SPECS):
-        raise ValueError(f"expected {len(DEFAULT_PARAM_SPECS)} parameter specs, got {len(param_specs)}")
-
-    common = sorted(set(map_specs) & set(engine_stats))
-    if not common:
-        raise ValueError("no overlapping maps between map_specs and engine_stats")
-    fit_names, held_names = _split_map_names(
-        common,
-        fit_maps=fit_maps,
-        held_out_maps=held_out_maps,
-        held_out_count=held_out_count,
-        split_seed=split_seed,
-    )
-
-    t0 = time.perf_counter()
-    targets = {name: _prepare_target_arrays(engine_stats[name]) for name in (*fit_names, *held_names)}
-    fit_specs_tuple = tuple(map_specs[n] for n in fit_names)
+    init_theta: jax.Array,
+    bounds: gpu_calibrate.BoundSpec,
+    k_opt: jax.Array,
+    k_eval_init: jax.Array,
+    k_eval_fit: jax.Array,
+    map_keys: Sequence[jax.Array],
+    optimizer: OptimizerKind,
+    generations: int,
+    lam: int,
+    sigma0: float,
+    batch_size: int,
+    horizon: int,
+    weights: LossWeights,
+    donate_state: bool,
+) -> tuple[float, jax.Array, float, dict[str, dict[str, float | None]], dict[str, float | None], bool]:
+    loaded_fit: dict[str, MapSpec] = {}
+    any_fit_owned = False
+    for name in fit_names:
+        spec, owned = _resolve_map_spec(map_specs[name])
+        any_fit_owned = any_fit_owned or owned
+        loaded_fit[name] = spec
+        del spec
+    fit_specs_tuple = tuple(loaded_fit[n] for n in fit_names)
     fit_targets_tuple = tuple(targets[n] for n in fit_names)
-
-    low = jnp.asarray([p.low for p in param_specs], dtype=jnp.float32)
-    high = jnp.asarray([p.high for p in param_specs], dtype=jnp.float32)
-    bounds = gpu_calibrate.BoundSpec.from_arrays(low, high)
-    lam = gpu_calibrate.default_popsize(bounds.dim) if popsize is None else int(popsize)
-    if lam < 2:
-        raise ValueError(f"popsize must be at least 2, got {lam}")
-
-    root_key = jax.random.key(seed)
-    k_opt, k_eval_init, k_eval_fit, k_eval_held = jax.random.split(root_key, 4)
-    map_keys = tuple(jax.random.split(k_eval_init, len(fit_names)))
 
     def _fit_loss(theta: jax.Array) -> jax.Array:
         per_map_losses = [
@@ -914,12 +1136,11 @@ def calibrate_maps_gpu(
         ]
         return jnp.mean(jnp.stack(per_map_losses))
 
-    init_theta = bounds.from_unit(jnp.full((bounds.dim,), 0.5, dtype=jnp.float32))
     init_per_map, _ = _evaluate_map_report(
         init_theta,
         k_eval_init,
         fit_names,
-        map_specs=map_specs,
+        map_specs=loaded_fit,
         engine_stats=engine_stats,
         targets=targets,
         batch_size=batch_size,
@@ -938,9 +1159,70 @@ def calibrate_maps_gpu(
         sigma0=sigma0,
         donate_state=donate_state,
     )
-    best_x_np = np.asarray(jax.device_get(best_x), dtype=np.float32)
-    best_loss = best_loss_raw if math.isfinite(best_loss_raw) else initial_loss
+    fit_per_map, fit_tau = _evaluate_map_report(
+        best_x,
+        k_eval_fit,
+        fit_names,
+        map_specs=loaded_fit,
+        engine_stats=engine_stats,
+        targets=targets,
+        batch_size=batch_size,
+        horizon=horizon,
+        weights=weights,
+    )
+    loaded_fit.clear()
+    return initial_loss, best_x, best_loss_raw, fit_per_map, fit_tau, any_fit_owned
 
+
+def _fit_and_eval_chunked(
+    fit_names: Sequence[str],
+    map_specs: Mapping[str, MapSpecSource],
+    engine_stats: Mapping[str, EngineMapStats],
+    targets: Mapping[str, _MapTargetArrays],
+    *,
+    init_theta: jax.Array,
+    bounds: gpu_calibrate.BoundSpec,
+    k_opt: jax.Array,
+    k_eval_init: jax.Array,
+    k_eval_fit: jax.Array,
+    map_keys: Sequence[jax.Array],
+    optimizer: OptimizerKind,
+    generations: int,
+    lam: int,
+    sigma0: float,
+    batch_size: int,
+    horizon: int,
+    weights: LossWeights,
+    chunk_size: int,
+) -> tuple[float, jax.Array, float, dict[str, dict[str, float | None]], dict[str, float | None]]:
+    init_per_map, _ = _evaluate_map_report(
+        init_theta,
+        k_eval_init,
+        fit_names,
+        map_specs=map_specs,
+        engine_stats=engine_stats,
+        targets=targets,
+        batch_size=batch_size,
+        horizon=horizon,
+        weights=weights,
+    )
+    initial_loss = float(np.mean([row["loss"] for row in init_per_map.values() if row["loss"] is not None]))
+    best_x, best_loss_raw = _run_optimizer_chunked(
+        fit_names,
+        map_specs,
+        targets,
+        map_keys,
+        bounds,
+        optimizer=optimizer,
+        key=k_opt,
+        generations=generations,
+        lam=lam,
+        sigma0=sigma0,
+        batch_size=batch_size,
+        horizon=horizon,
+        weights=weights,
+        chunk_size=chunk_size,
+    )
     fit_per_map, fit_tau = _evaluate_map_report(
         best_x,
         k_eval_fit,
@@ -952,6 +1234,147 @@ def calibrate_maps_gpu(
         horizon=horizon,
         weights=weights,
     )
+    return initial_loss, best_x, best_loss_raw, fit_per_map, fit_tau
+
+
+def _validate_calibrate_args(
+    *,
+    generations: int,
+    batch_size: int,
+    horizon: int,
+    fit_maps_at_once: int | None,
+    param_specs: Sequence[CalibrationParamSpec],
+) -> None:
+    if generations < 0:
+        raise ValueError(f"generations must be non-negative, got {generations}")
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    if fit_maps_at_once is not None and fit_maps_at_once < 1:
+        raise ValueError(f"fit_maps_at_once must be >= 1, got {fit_maps_at_once}")
+    if len(param_specs) != len(DEFAULT_PARAM_SPECS):
+        raise ValueError(f"expected {len(DEFAULT_PARAM_SPECS)} parameter specs, got {len(param_specs)}")
+
+
+def calibrate_maps_gpu(
+    map_specs: Mapping[str, MapSpecSource],
+    engine_stats: Mapping[str, EngineMapStats],
+    *,
+    fit_maps: Sequence[str] | None = None,
+    held_out_maps: Sequence[str] | None = None,
+    held_out_count: int | None = None,
+    split_seed: int = 0,
+    param_specs: Sequence[CalibrationParamSpec] = DEFAULT_PARAM_SPECS,
+    weights: LossWeights = DEFAULT_LOSS_WEIGHTS,
+    optimizer: OptimizerKind = "cma",
+    generations: int = 8,
+    popsize: int | None = None,
+    sigma0: float = 0.3,
+    batch_size: int = 8,
+    horizon: int = 300,
+    seed: int = 0,
+    donate_state: bool = False,
+    fit_maps_at_once: int | None = None,
+    out_path: Path | None = None,
+) -> dict[str, Any]:
+    """Fit combat and scripted-policy scalars on GPU across multiple real ``MapSpec``s.
+
+    Accepts either pre-loaded :class:`MapSpec` instances or lazy ``Path`` / loader callables.
+    When ``fit_maps_at_once`` is smaller than the number of fit maps (or defaults to 1 for lazy
+    sources), loads at most ``fit_maps_at_once`` maps at a time and clears JAX caches and Python
+    garbage when rotating maps. When all fit maps fit in one chunk, executes the entire CMA-ES /
+    separable CMA-ES loop inside a single ``jax.jit`` + ``jax.lax.scan`` with zero host syncs.
+    """
+    _validate_calibrate_args(
+        generations=generations,
+        batch_size=batch_size,
+        horizon=horizon,
+        fit_maps_at_once=fit_maps_at_once,
+        param_specs=param_specs,
+    )
+
+    common = sorted(set(map_specs) & set(engine_stats))
+    if not common:
+        raise ValueError("no overlapping maps between map_specs and engine_stats")
+    fit_names, held_names = _split_map_names(
+        common,
+        fit_maps=fit_maps,
+        held_out_maps=held_out_maps,
+        held_out_count=held_out_count,
+        split_seed=split_seed,
+    )
+
+    t0 = time.perf_counter()
+    targets = {name: _prepare_target_arrays(engine_stats[name]) for name in (*fit_names, *held_names)}
+
+    low = jnp.asarray([p.low for p in param_specs], dtype=jnp.float32)
+    high = jnp.asarray([p.high for p in param_specs], dtype=jnp.float32)
+    bounds = gpu_calibrate.BoundSpec.from_arrays(low, high)
+    lam = gpu_calibrate.default_popsize(bounds.dim) if popsize is None else int(popsize)
+    if lam < 2:
+        raise ValueError(f"popsize must be at least 2, got {lam}")
+
+    root_key = jax.random.key(seed)
+    k_opt, k_eval_init, k_eval_fit, k_eval_held = jax.random.split(root_key, 4)
+    map_keys = tuple(jax.random.split(k_eval_init, len(fit_names)))
+
+    any_lazy = any(_is_lazy_source(map_specs[n]) for n in (*fit_names, *held_names))
+    if fit_maps_at_once is not None:
+        effective_chunk = min(int(fit_maps_at_once), len(fit_names))
+    else:
+        effective_chunk = 1 if any_lazy else len(fit_names)
+
+    init_theta = bounds.from_unit(jnp.full((bounds.dim,), 0.5, dtype=jnp.float32))
+    if effective_chunk >= len(fit_names):
+        initial_loss, best_x, best_loss_raw, fit_per_map, fit_tau, any_fit_owned = _fit_and_eval_single_chunk(
+            fit_names,
+            map_specs,
+            engine_stats,
+            targets,
+            init_theta=init_theta,
+            bounds=bounds,
+            k_opt=k_opt,
+            k_eval_init=k_eval_init,
+            k_eval_fit=k_eval_fit,
+            map_keys=map_keys,
+            optimizer=optimizer,
+            generations=generations,
+            lam=lam,
+            sigma0=sigma0,
+            batch_size=batch_size,
+            horizon=horizon,
+            weights=weights,
+            donate_state=donate_state,
+        )
+        if any_fit_owned:
+            jax.clear_caches()
+            gc.collect()
+    else:
+        initial_loss, best_x, best_loss_raw, fit_per_map, fit_tau = _fit_and_eval_chunked(
+            fit_names,
+            map_specs,
+            engine_stats,
+            targets,
+            init_theta=init_theta,
+            bounds=bounds,
+            k_opt=k_opt,
+            k_eval_init=k_eval_init,
+            k_eval_fit=k_eval_fit,
+            map_keys=map_keys,
+            optimizer=optimizer,
+            generations=generations,
+            lam=lam,
+            sigma0=sigma0,
+            batch_size=batch_size,
+            horizon=horizon,
+            weights=weights,
+            chunk_size=effective_chunk,
+        )
+
+    best_x_np = np.asarray(jax.device_get(best_x), dtype=np.float32)
+    best_loss = best_loss_raw if math.isfinite(best_loss_raw) else initial_loss
+
     held_per_map, held_tau = _evaluate_map_report(
         best_x,
         k_eval_held,
@@ -1023,6 +1446,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--horizon", type=int, default=600, help="Rollout length in simulator ticks")
     parser.add_argument("--num-agents", type=int, default=12, help="Agent pool capacity per map (default 6v6)")
     parser.add_argument("--num-rays", type=int, default=DEFAULT_RAYS, help="SDF ray ring capacity per agent")
+    parser.add_argument(
+        "--fit-maps-at-once",
+        type=int,
+        default=None,
+        help="Maximum fit maps resident in memory at once",
+    )
     parser.add_argument("--seed", type=int, default=0, help="PRNG seed for rollouts and optimization")
     return parser
 
@@ -1034,21 +1463,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     held_maps = _parse_csv(args.held_out_maps)
     selected_maps = sorted(set(fit_maps) | set(held_maps)) if (fit_maps and held_maps) else None
 
-    map_specs = load_map_specs_from_cache(
+    map_paths = discover_map_paths_from_cache(args.sim_cache, selected_maps)
+    num_stages_by_map = read_cache_num_stages(map_paths)
+    map_loaders = make_map_spec_loaders_from_cache(
         args.sim_cache,
-        selected_maps,
+        list(map_paths),
         num_agents=args.num_agents,
         num_rays=args.num_rays,
     )
-    num_stages_by_map = {name: spec.rules.num_stages for name, spec in map_specs.items()}
     engine_stats = load_engine_dataset(
         args.engine_dir,
-        list(map_specs),
+        list(map_paths),
         num_stages_by_map=num_stages_by_map,
     )
 
     report = calibrate_maps_gpu(
-        map_specs,
+        map_loaders,
         engine_stats,
         fit_maps=fit_maps,
         held_out_maps=held_maps,
@@ -1061,6 +1491,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         batch_size=args.batch_size,
         horizon=args.horizon,
         seed=args.seed,
+        fit_maps_at_once=args.fit_maps_at_once,
         out_path=args.out,
     )
     print(
@@ -1076,14 +1507,20 @@ __all__ = [
     "CalibrationParamSpec",
     "EngineMapStats",
     "LossWeights",
+    "MapSpecLoader",
+    "MapSpecSource",
     "OptimizerKind",
     "SimMapMetrics",
     "calibrate_maps_gpu",
     "compute_kendall_tau",
+    "discover_map_paths_from_cache",
     "load_engine_dataset",
     "load_engine_map_stats",
+    "load_map_spec_from_path",
     "load_map_specs_from_cache",
     "main",
+    "make_map_spec_loaders_from_cache",
+    "read_cache_num_stages",
 ]
 
 
