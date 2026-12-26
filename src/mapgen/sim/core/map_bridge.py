@@ -13,9 +13,12 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Final, NamedTuple
+from functools import cache
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -96,6 +99,30 @@ _DEFAULT_SUPPRESSION: Final = 35.0
 _DEFAULT_RECOIL_PITCH: Final = 1.2
 _DEFAULT_RECOIL_YAW: Final = 0.5
 _DEFAULT_RECOIL_RECOVER: Final = 6.0
+# Multiplier converting base ADS cone spread (tan half-angle) to hip spread when only one cone is given.
+_HIP_SPREAD_SCALE: Final = 4.0
+
+DEFAULT_WEAPON_STATS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_stats.json"
+USE_DEFAULT_WEAPON_STATS: Final = object()
+
+
+@cache
+def _load_default_weapon_stats_cached(path_str: str) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads(Path(path_str).read_text(encoding="utf-8")))
+
+
+def default_game_weapon_stats_doc(path: Path = DEFAULT_WEAPON_STATS_PATH) -> dict[str, Any]:
+    """Load the committed game ``weapon_stats.json`` mapping without legacy simulator imports."""
+    return _load_default_weapon_stats_cached(str(path))
+
+
+def resolve_weapon_stats_doc(weapon_stats_doc: Mapping[str, Any] | object | None) -> Mapping[str, Any] | None:
+    """Resolve an optional ``weapon_stats_doc`` argument, loading the built-in table by default."""
+    if weapon_stats_doc is USE_DEFAULT_WEAPON_STATS:
+        if DEFAULT_WEAPON_STATS_PATH.is_file():
+            return default_game_weapon_stats_doc()
+        return None
+    return cast(Mapping[str, Any] | None, weapon_stats_doc)
 
 
 class MapSpec(NamedTuple):
@@ -1091,6 +1118,48 @@ def _safe_float(value: Any, default: float) -> float:
     return out if math.isfinite(out) else default
 
 
+def _extract_range_mean(value: Any, default: float) -> float:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        nums = [_safe_float(item, float("nan")) for item in value]
+        finite = [n for n in nums if math.isfinite(n)]
+        if finite:
+            return sum(finite) / len(finite)
+        return default
+    return _safe_float(value, default)
+
+
+def _extract_range_max_abs(value: Any, default: float) -> float:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        nums = [abs(_safe_float(item, float("nan"))) for item in value]
+        finite = [n for n in nums if math.isfinite(n)]
+        if finite:
+            return max(finite)
+        return default
+    return abs(_safe_float(value, default))
+
+
+def _extract_spread_deg(value: Any) -> float | None:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        nums = [abs(_safe_float(item, float("nan"))) for item in value[:2]]
+        finite = [n for n in nums if math.isfinite(n)]
+        return max(finite) if finite else None
+    out = _safe_float(value, float("nan"))
+    return abs(out) if math.isfinite(out) else None
+
+
+def _sorted_distance_values(mapping: Mapping[str, Any], prefix: str) -> list[tuple[float, float]]:
+    pairs: list[tuple[float, float]] = []
+    for key, raw_val in mapping.items():
+        if not key.startswith(prefix):
+            continue
+        dist = _safe_float(key[len(prefix) :], float("nan"))
+        val = _safe_float(raw_val, float("nan"))
+        if math.isfinite(dist) and math.isfinite(val):
+            pairs.append((dist, val))
+    pairs.sort(key=lambda item: item[0])
+    return pairs
+
+
 def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any]) -> dict[str, Any] | None:
     """Parse one firearm entry from a ``weapon_stats`` document, or return ``None`` if unusable."""
     vals = w_entry.get("values")
@@ -1104,23 +1173,52 @@ def _extract_weapon_row(w_entry: Mapping[str, Any], ammo_map: Mapping[str, Any])
     if rpm <= 0.0:
         return None
     raw_clip = _safe_float(vals.get("ammo_clip/clip_max_rounds"), _safe_float(ammo.get("magsize"), 30.0))
-    dmg_near = max(1.0, _safe_float(ammo.get("damage/10"), 45.0))
-    dmg_mid = _safe_float(ammo.get("damage/2700"), dmg_near * 0.5)
-    dmg_far = _safe_float(ammo.get("damage/12000"), dmg_mid)
-    spread = max(0.0, _safe_float(vals.get("ballistics/spread"), _DEFAULT_SPREAD_HIP))
+    dmg_pairs = [(d, v) for d, v in _sorted_distance_values(ammo, "damage/") if v >= 0.0]
+    if dmg_pairs:
+        falloff_start = max(0.0, dmg_pairs[0][0])
+        dmg_near = max(1.0, dmg_pairs[0][1])
+        falloff_end = max(falloff_start + 1.0, dmg_pairs[-1][0])
+        dmg_far = max(1.0, min(dmg_near, dmg_pairs[-1][1]))
+    else:
+        falloff_start = _DEFAULT_FALLOFF_START
+        dmg_near = 45.0
+        falloff_end = _DEFAULT_FALLOFF_END
+        dmg_far = 20.0
+    pen_pairs = [(d, v) for d, v in _sorted_distance_values(ammo, "penetrationpower/") if v >= 0.0]
+    pen = pen_pairs[0][1] if pen_pairs else 100.0
+    spread_deg = _extract_spread_deg(vals.get("ballistics/spread"))
+    if spread_deg is not None:
+        spread_ads = max(0.0, math.tan(math.radians(min(spread_deg, 89.0))))
+        spread_hip = max(spread_ads, spread_ads * _HIP_SPREAD_SCALE)
+    else:
+        spread_hip = _DEFAULT_SPREAD_HIP
+        spread_ads = _DEFAULT_SPREAD_ADS
+    recoil_pitch = max(0.0, _extract_range_mean(vals.get("recoil/recoil_vertical_range"), _DEFAULT_RECOIL_PITCH))
+    recoil_yaw = max(0.0, _extract_range_max_abs(vals.get("recoil/recoil_lateral_range"), _DEFAULT_RECOIL_YAW))
+    recoil_recover = max(0.1, _safe_float(vals.get("recoil/recoil_rest_rate"), _DEFAULT_RECOIL_RECOVER))
+    reload_speed = _safe_float(vals.get("reload_speed"), 1.0)
+    if reload_speed <= 0.0:
+        reload_speed = 1.0
     return {
         "clip": min(int(max(1, round(raw_clip))), 32767),
         "interval": max(1.0 / 64.0, 60.0 / rpm),
+        "reload_tactical": max(0.1, _DEFAULT_TACTICAL_RELOAD / reload_speed),
+        "reload_dry": max(0.1, _DEFAULT_DRY_RELOAD / reload_speed),
         "base_dmg": dmg_near,
-        "min_dmg": max(1.0, min(dmg_near, dmg_far)),
+        "min_dmg": dmg_far,
+        "falloff_start": falloff_start,
+        "falloff_end": falloff_end,
         "hitgroup": (
             _safe_float(ammo.get("damagehitgroups/hitgroup_chest"), 1.0),
             _safe_float(ammo.get("damagehitgroups/hitgroup_head"), 4.0),
             _safe_float(ammo.get("damagehitgroups/hitgroup_leftarm"), 0.7),
         ),
-        "pen": max(0.0, _safe_float(ammo.get("penetrationpower/10"), 100.0)),
-        "spread_hip": spread,
-        "spread_ads": min(spread, _DEFAULT_SPREAD_ADS),
+        "pen": pen,
+        "recoil_pitch": recoil_pitch,
+        "recoil_yaw": recoil_yaw,
+        "recoil_recover": recoil_recover,
+        "spread_hip": spread_hip,
+        "spread_ads": spread_ads,
         "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
     }
 
@@ -1136,8 +1234,8 @@ def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | No
 
     rows = [
         row
-        for entry in weapons.values()
-        if isinstance(entry, Mapping) and (row := _extract_weapon_row(entry, ammo_map)) is not None
+        for name in sorted(weapons)
+        if isinstance((entry := weapons[name]), Mapping) and (row := _extract_weapon_row(entry, ammo_map)) is not None
     ]
     if not rows:
         return default_ballistics_tables()
@@ -1146,19 +1244,19 @@ def _build_ballistics_from_weapon_stats(weapon_stats_doc: Mapping[str, Any] | No
     return BallisticsTables(
         clip_size=jnp.asarray([r["clip"] for r in rows], dtype=jnp.int16),
         fire_interval=jnp.asarray([r["interval"] for r in rows], dtype=jnp.float32),
-        reload_time_tactical=jnp.full((n,), _DEFAULT_TACTICAL_RELOAD, dtype=jnp.float32),
-        reload_time_dry=jnp.full((n,), _DEFAULT_DRY_RELOAD, dtype=jnp.float32),
+        reload_time_tactical=jnp.asarray([r["reload_tactical"] for r in rows], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([r["reload_dry"] for r in rows], dtype=jnp.float32),
         draw_time=jnp.full((n,), _DEFAULT_DRAW_TIME, dtype=jnp.float32),
         sights_time=jnp.full((n,), _DEFAULT_SIGHTS_TIME, dtype=jnp.float32),
         base_damage=jnp.asarray([r["base_dmg"] for r in rows], dtype=jnp.float32),
         min_damage=jnp.asarray([r["min_dmg"] for r in rows], dtype=jnp.float32),
-        falloff_start=jnp.full((n,), _DEFAULT_FALLOFF_START, dtype=jnp.float32),
-        falloff_end=jnp.full((n,), _DEFAULT_FALLOFF_END, dtype=jnp.float32),
+        falloff_start=jnp.asarray([r["falloff_start"] for r in rows], dtype=jnp.float32),
+        falloff_end=jnp.asarray([r["falloff_end"] for r in rows], dtype=jnp.float32),
         hitgroup_mult=jnp.asarray([r["hitgroup"] for r in rows], dtype=jnp.float32),
         penetration_power=jnp.asarray([r["pen"] for r in rows], dtype=jnp.float32),
-        recoil_pitch_per_shot=jnp.full((n,), _DEFAULT_RECOIL_PITCH, dtype=jnp.float32),
-        recoil_yaw_per_shot=jnp.full((n,), _DEFAULT_RECOIL_YAW, dtype=jnp.float32),
-        recoil_recover_rate=jnp.full((n,), _DEFAULT_RECOIL_RECOVER, dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.asarray([r["recoil_pitch"] for r in rows], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([r["recoil_yaw"] for r in rows], dtype=jnp.float32),
+        recoil_recover_rate=jnp.asarray([r["recoil_recover"] for r in rows], dtype=jnp.float32),
         spread_hip=jnp.asarray([r["spread_hip"] for r in rows], dtype=jnp.float32),
         spread_ads=jnp.asarray([r["spread_ads"] for r in rows], dtype=jnp.float32),
         spread_per_shot=jnp.full((n,), _DEFAULT_SPREAD_PER_SHOT, dtype=jnp.float32),
@@ -1191,7 +1289,7 @@ def map_spec_from_world(
     *,
     hull_field: HullField | None = None,
     sight_field: SightField | None = None,
-    weapon_stats_doc: Mapping[str, Any] | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
     caps: BucketCaps | None = None,
@@ -1299,7 +1397,7 @@ def map_spec_from_world(
         max_all_pairs_areas=max_all_pairs_areas,
         target_indices=target_indices,
     )
-    weapon_tables = _build_ballistics_from_weapon_stats(weapon_stats_doc)
+    weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
     door_bounds, door_valid, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
         sim_map.doors,
         resolved_caps,
@@ -1354,7 +1452,7 @@ def map_spec_from_world(
 def map_spec_from_simmap(
     sim_map: SimMap,
     *,
-    weapon_stats_doc: Mapping[str, Any] | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
     caps: BucketCaps | None = None,
@@ -1381,6 +1479,7 @@ def map_spec_from_simmap(
 
 __all__ = [
     "DEFAULT_MAX_ALL_PAIRS_AREAS",
+    "DEFAULT_WEAPON_STATS_PATH",
     "EDGE_FLAG_DROP",
     "EDGE_FLAG_INFERRED",
     "EDGE_FLAG_JUMP",
@@ -1388,7 +1487,10 @@ __all__ = [
     "EDGE_FLAG_STOCK_BOTS",
     "EDGE_FLAG_WALK",
     "FLOOR_LAYER_MERGE_Z",
+    "USE_DEFAULT_WEAPON_STATS",
     "MapSpec",
+    "default_game_weapon_stats_doc",
     "map_spec_from_simmap",
     "map_spec_from_world",
+    "resolve_weapon_stats_doc",
 ]

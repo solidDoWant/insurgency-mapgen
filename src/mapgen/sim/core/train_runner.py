@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
@@ -47,7 +47,13 @@ from mapgen.sim.core.adapters import (
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.checkpoint import load_core_checkpoint, save_core_checkpoint
-from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import (
+    USE_DEFAULT_WEAPON_STATS,
+    MapSpec,
+    _build_ballistics_from_weapon_stats,
+    map_spec_from_simmap,
+    resolve_weapon_stats_doc,
+)
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import (
     ScriptedPolicyParams,
@@ -75,15 +81,26 @@ from mapgen.sim.core.step import (
     sim_reset,
     sim_step,
 )
-from mapgen.sim.env_contract import ArraySpec, EnvSpec, PRNGKey, ResetFn, StepFn, StepOut, make_step_out
+from mapgen.sim.env_contract import (
+    ArraySpec,
+    EnvSpec,
+    PRNGKey,
+    ResetFn,
+    RolloutCarry,
+    StepFn,
+    StepOut,
+    make_step_out,
+)
 from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
 from mapgen.sim.rl_norm import RunningStats, init_running_stats
+from mapgen.sim.rl_rnn import init_gru_carry
 from mapgen.sim.rl_trainer_core import (
     ActionDistMode,
     ActorCriticParams,
     RecurrentActorCritic,
+    RecurrentPolicyState,
     TrainerConfig,
     ValueMode,
     init_train_state,
@@ -241,6 +258,7 @@ def default_training_map_spec(
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
     enable_rays: bool = True,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
 ) -> MapSpec:
     """Build a minimal walkable two-area :class:`MapSpec` for synthetic/smoke training runs."""
     caps = bucket_caps_for(areas=2, edges=2, agents=num_agents, rays=num_rays)
@@ -257,6 +275,7 @@ def default_training_map_spec(
     walk_next = walk_next.at[0, 0].set(0).at[0, 1].set(1).at[1, 0].set(0).at[1, 1].set(1)
     walk_dist = jnp.full((caps.areas, caps.areas), jnp.inf, dtype=jnp.float32)
     walk_dist = walk_dist.at[0, 0].set(0.0).at[0, 1].set(400.0).at[1, 0].set(400.0).at[1, 1].set(0.0)
+    weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
     tables = SimStaticTables(
         area_centers=centers,
         area_rects=rects,
@@ -270,6 +289,7 @@ def default_training_map_spec(
         num_edges=jnp.asarray(2, dtype=jnp.int32),
         num_doors=jnp.asarray(0, dtype=jnp.int32),
         num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        weapon_tables=weapon_tables,
         objective_zones=jnp.asarray([[200.0, 0.0, 0.0, 96.0, 0.0]], dtype=jnp.float32),
         spawn_zones=jnp.asarray([[[-200.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
     )
@@ -295,41 +315,67 @@ def default_training_map_spec(
     )
 
 
-def _resolve_map_spec(
+def _resolve_map_specs(
     maps: MapSource | None,
     *,
     num_agents: int,
     num_rays: int,
     enable_rays: bool,
-) -> MapSpec:
-    """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a single :class:`MapSpec`."""
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> list[MapSpec]:
+    """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
     if maps is None:
-        return default_training_map_spec(num_agents=num_agents, num_rays=num_rays, enable_rays=enable_rays)
+        return [
+            default_training_map_spec(
+                num_agents=num_agents,
+                num_rays=num_rays,
+                enable_rays=enable_rays,
+                weapon_stats_doc=weapon_stats_doc,
+            )
+        ]
 
-    item: SimMap | MapSpec | Path
+    items: list[SimMap | MapSpec | Path]
     if isinstance(maps, (SimMap, MapSpec, Path)):
-        item = maps
+        items = [maps]
     else:
         if len(maps) == 0:
             raise ValueError("maps sequence must be non-empty")
-        item = maps[0]
+        items = list(maps)
 
-    if isinstance(item, MapSpec):
-        if enable_rays and (not item.config.enable_rays or item.config.caps.rays < 1):
-            raise ValueError("MapSpec passed to level0 training must have enable_rays=True and caps.rays >= 1")
-        return item
-    if isinstance(item, Path):
-        sim_map = read_sim_map(item)
-        return map_spec_from_simmap(
-            sim_map,
-            num_agents=num_agents,
-            num_rays=num_rays,
-        )
-    return map_spec_from_simmap(
-        item,
-        num_agents=num_agents,
-        num_rays=num_rays,
-    )
+    resolved: list[MapSpec] = []
+    for item in items:
+        if isinstance(item, MapSpec):
+            if enable_rays and (not item.config.enable_rays or item.config.caps.rays < 1):
+                raise ValueError("MapSpec passed to level0 training must have enable_rays=True and caps.rays >= 1")
+            spec = item
+        elif isinstance(item, Path):
+            sim_map = read_sim_map(item)
+            spec = map_spec_from_simmap(
+                sim_map,
+                weapon_stats_doc=weapon_stats_doc,
+                num_agents=num_agents,
+                num_rays=num_rays,
+            )
+        else:
+            spec = map_spec_from_simmap(
+                item,
+                weapon_stats_doc=weapon_stats_doc,
+                num_agents=num_agents,
+                num_rays=num_rays,
+            )
+        resolved.append(spec)
+
+    ref_caps = resolved[0].config.caps
+    ref_obs = obs_dim(ref_caps)
+    for spec in resolved[1:]:
+        cur_caps = spec.config.caps
+        if obs_dim(cur_caps) != ref_obs or cur_caps.agents != ref_caps.agents or cur_caps.rays != ref_caps.rays:
+            raise ValueError(
+                f"All maps in a training run must share agent/ray capacities; "
+                f"expected agents={ref_caps.agents}, rays={ref_caps.rays} ({resolved[0].map_name}), "
+                f"got agents={cur_caps.agents}, rays={cur_caps.rays} ({spec.map_name})"
+            )
+    return resolved
 
 
 def core_config_from_train_config(
@@ -974,19 +1020,25 @@ def _record_pickup_metrics(
     row: dict[str, float],
     env_state: Any,
     *,
-    prev_ordered: float,
-    prev_completed: float,
-) -> tuple[float, float]:
+    prev_ordered: list[float],
+    prev_completed: list[float],
+    map_idx: int,
+) -> None:
     """Populate per-iteration and cumulative pickup completion fields in ``row``."""
     pickup_carry = cast(_PickupMetricsCarry, env_state)
-    total_ordered = float(np.sum(jax.device_get(pickup_carry.ordered)))
-    total_completed = float(np.sum(jax.device_get(pickup_carry.completed)))
-    row["pickup_ordered"] = total_ordered - prev_ordered
-    row["pickup_completed"] = total_completed - prev_completed
+    map_ordered = float(np.sum(jax.device_get(pickup_carry.ordered)))
+    map_completed = float(np.sum(jax.device_get(pickup_carry.completed)))
+    delta_ord = map_ordered - prev_ordered[map_idx]
+    delta_comp = map_completed - prev_completed[map_idx]
+    prev_ordered[map_idx] = map_ordered
+    prev_completed[map_idx] = map_completed
+    total_ordered = sum(prev_ordered)
+    total_completed = sum(prev_completed)
+    row["pickup_ordered"] = delta_ord
+    row["pickup_completed"] = delta_comp
     row["pickup_ordered_total"] = total_ordered
     row["pickup_completed_total"] = total_completed
     row["pickup_completion_rate"] = (total_completed / total_ordered) if total_ordered > 0.0 else 0.0
-    return total_ordered, total_completed
 
 
 @dataclass(slots=True)
@@ -999,14 +1051,14 @@ class _PfspLeagueState:
     rates: jax.Array
     # Slot 0 always represents the scripted baseline; slots 1..pool_size-1 hold learned snapshots.
     pool: list[tuple[ActorCriticParams, RunningStats] | None]
+    prev_wins: list[float]
+    prev_eps: list[float]
     next_write: int = 1
-    prev_wins: float = 0.0
-    prev_eps: float = 0.0
     active_idx: int = 0
     using_learned: bool = False
 
     @classmethod
-    def create(cls, cfg: CoreTrainConfig) -> _PfspLeagueState:
+    def create(cls, cfg: CoreTrainConfig, *, num_maps: int = 1) -> _PfspLeagueState:
         """Create an initial PFSP league state with slot 0 reserved for the scripted baseline."""
         auto_every = max(1, cfg.iterations // max(1, cfg.pfsp_pool_size))
         snapshot_every = max(1, min(cfg.checkpoint_every, auto_every)) if cfg.checkpoint_every > 0 else auto_every
@@ -1016,6 +1068,8 @@ class _PfspLeagueState:
             snapshot_every=snapshot_every,
             rates=jnp.full((cfg.pfsp_pool_size,), 0.5, dtype=jnp.float32),
             pool=[None],
+            prev_wins=[0.0] * num_maps,
+            prev_eps=[0.0] * num_maps,
         )
 
     def inject_opponent(self, aux_key: PRNGKey, train_state: Any) -> Any:
@@ -1039,15 +1093,15 @@ class _PfspLeagueState:
             carry=train_state.carry._replace(env_state=_replace_pfsp_carry(train_state.carry.env_state, updated_pfsp))
         )
 
-    def record_and_snapshot(self, row: dict[str, float], train_state: Any, step_idx: int) -> None:
+    def record_and_snapshot(self, row: dict[str, float], train_state: Any, step_idx: int, *, map_idx: int = 0) -> None:
         """Update EMA win rate from rollout outcomes, log PFSP fields, and periodically snapshot."""
         pfsp_after = _unwrap_pfsp_carry(train_state.carry.env_state)
         total_wins = float(np.sum(jax.device_get(pfsp_after.wins)))
         total_eps = float(np.sum(jax.device_get(pfsp_after.episodes)))
-        delta_wins = total_wins - self.prev_wins
-        delta_eps = total_eps - self.prev_eps
-        self.prev_wins = total_wins
-        self.prev_eps = total_eps
+        delta_wins = total_wins - self.prev_wins[map_idx]
+        delta_eps = total_eps - self.prev_eps[map_idx]
+        self.prev_wins[map_idx] = total_wins
+        self.prev_eps[map_idx] = total_eps
         self.rates = update_pfsp_win_rate(self.rates, self.active_idx, delta_wins, delta_eps)
         row["pfsp_opponent_idx"] = float(self.active_idx)
         row["pfsp_pool_size"] = float(len(self.pool))
@@ -1120,57 +1174,73 @@ def _compute_map_digest(map_spec: MapSpec) -> str:
     return hasher.hexdigest()
 
 
+def _compute_maps_digest(map_specs: Sequence[MapSpec]) -> str:
+    """Compute a deterministic SHA-256 hex digest covering one or more ``MapSpec`` entries in order."""
+    if len(map_specs) == 1:
+        return _compute_map_digest(map_specs[0])
+    hasher = hashlib.sha256()
+    for spec in map_specs:
+        hasher.update(_compute_map_digest(spec).encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
 def _build_checkpoint_extra_meta(
-    map_spec: MapSpec,
+    map_specs: Sequence[MapSpec],
     *,
     stride: int,
     max_ticks: int,
 ) -> dict[str, Any]:
     """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
-    origin_xy = np.asarray(jax.device_get(map_spec.origin_xy), dtype=np.float32).reshape(-1)
-    caps = map_spec.config.caps
+    primary = map_specs[0]
+    origin_xy = np.asarray(jax.device_get(primary.origin_xy), dtype=np.float32).reshape(-1)
+    caps = primary.config.caps
     return {
         "obs_layout_version": OBS_LAYOUT_VERSION,
-        "maps": [map_spec.map_name],
-        "map_digest": _compute_map_digest(map_spec),
+        "maps": [spec.map_name for spec in map_specs],
+        "map_digest": _compute_maps_digest(map_specs),
         "origin": [float(origin_xy[0]), float(origin_xy[1])],
         "stride": int(stride),
         "max_ticks": int(max_ticks),
-        "dt": float(map_spec.config.dt),
+        "dt": float(primary.config.dt),
         "caps": {
             "areas": int(caps.areas),
             "edges": int(caps.edges),
             "agents": int(caps.agents),
             "rays": int(caps.rays),
         },
-        "team": int(map_spec.rules.attacking_team),
+        "team": int(primary.rules.attacking_team),
     }
 
 
 def _build_run_info(
     level: CoreLevel,
-    map_spec: MapSpec,
+    map_specs: Sequence[MapSpec],
     cfg: CoreTrainConfig,
     *,
     stride: int,
+    map_digest: str,
     resolved_npc: NpcPolicyFn | None,
     opponent_mix_count: int = 0,
 ) -> dict[str, Any]:
     """Build the JSON metadata dict written to ``run.json``."""
+    primary = map_specs[0]
     run_info: dict[str, Any] = {
         "schema": RUN_SCHEMA,
         "version": RUN_SCHEMA_VERSION,
         "backend": "core",
         "level": level,
-        "map_name": map_spec.map_name,
+        "map_name": primary.map_name,
+        "maps": [spec.map_name for spec in map_specs],
+        "map_digest": map_digest,
         "seed": cfg.seed,
         "iterations": cfg.iterations,
         "batch_size": cfg.batch_size,
         "horizon": cfg.horizon,
         "decision_stride": stride,
         "hidden_dim": cfg.hidden_dim,
-        "num_agents": int(map_spec.config.caps.agents),
-        "num_rays": int(map_spec.config.caps.rays),
+        "num_agents": int(primary.config.caps.agents),
+        "num_rays": int(primary.config.caps.rays),
         "use_bf16": cfg.use_bf16,
         "value_mode": cfg.value_mode,
         "action_dist": cfg.action_dist,
@@ -1219,93 +1289,105 @@ def _resolve_train_npc_policy(
     return resolved, 0
 
 
-def _train_core(
+def _init_map_carry(
+    key: PRNGKey,
+    reset_fn: Any,
+    tables: SimStaticTables,
+    cfg: CoreTrainConfig,
+) -> RolloutCarry:
+    """Allocate a fresh distinct-buffer :class:`RolloutCarry` for an additional training map."""
+    env_state, obs = reset_fn(key, tables)
+    policy_state = RecurrentPolicyState(
+        init_gru_carry(cfg.batch_size, cfg.hidden_dim, jnp.float32),
+        jnp.zeros((cfg.batch_size,), dtype=jnp.bool_),
+    )
+    return _clone_tree(RolloutCarry(env_state, obs, policy_state))
+
+
+def _prepare_map_envs(
     level: CoreLevel,
-    maps: MapSource | None,
-    run_dir: Path,
-    config: CoreTrainConfig | None,
+    map_specs: Sequence[MapSpec],
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
     *,
-    npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
-    opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
-    opponent_mix_weights: Sequence[float] | None = None,
-) -> CoreTrainResult:
-    """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
-    cfg = CoreTrainConfig() if config is None else config
-    resolved_npc, opponent_mix_count = _resolve_train_npc_policy(
-        level, cfg, npc_policy, opponent_mix, opponent_mix_weights
-    )
-    stride = DEFAULT_STRIDES[level] if cfg.decision_stride is None else cfg.decision_stride
-    track_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
-    map_spec = _resolve_map_spec(
-        maps,
-        num_agents=cfg.num_agents,
-        num_rays=cfg.num_rays,
-        enable_rays=level == "level0" or cfg.num_rays > 0,
-    )
+    stride: int,
+    k_opp: PRNGKey,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Build per-map ``(env_specs, reset_fns, step_fns)`` lists sharing the same policy contract."""
+    num_maps = len(map_specs)
+    env_specs: list[Any] = []
+    reset_fns: list[Any] = []
+    step_fns: list[Any] = []
+    for map_idx, map_spec in enumerate(map_specs):
+        k_opp_i = k_opp if num_maps == 1 else jax.random.fold_in(k_opp, map_idx)
+        es_i, rfn_i, sfn_i = _prepare_core_env(
+            level,
+            map_spec,
+            cfg,
+            rl_cfg,
+            stride=stride,
+            k_opp=k_opp_i,
+            resolved_npc=resolved_npc,
+            track_pickups=track_pickups,
+        )
+        env_specs.append(es_i)
+        reset_fns.append(rfn_i)
+        step_fns.append(sfn_i)
+    return env_specs, reset_fns, step_fns
 
-    rl_cfg = cfg.to_rl_trainer_config()
-    k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
-    env_spec, reset_fn, step_fn = _prepare_core_env(
-        level, map_spec, cfg, rl_cfg, stride=stride, k_opp=k_opp, resolved_npc=resolved_npc, track_pickups=track_pickups
-    )
 
-    run_dir.mkdir(parents=True, exist_ok=True)
-    run_info_path = run_dir / RUN_INFO_NAME
-    metrics_path = run_dir / METRICS_NAME
-    checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
-    obs_width = int(np.prod(cast(ArraySpec, env_spec.obs_spec).shape))
-    act_width = int(np.prod(cast(ArraySpec, env_spec.action_spec).shape))
-    _, resolved_max_ticks = _resolve_rules_and_max_ticks(map_spec.rules, cfg.max_ticks)
-    ckpt_extra_meta = _build_checkpoint_extra_meta(map_spec, stride=stride, max_ticks=resolved_max_ticks)
-    run_info = _build_run_info(
-        level,
-        map_spec,
-        cfg,
-        stride=stride,
-        resolved_npc=resolved_npc,
-        opponent_mix_count=opponent_mix_count,
-    )
-    run_info_path.write_text(json.dumps(run_info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-    t0 = time.perf_counter()
-    train_state = init_train_state(k_init, env_spec, reset_fn, map_spec.tables, rl_cfg)
-    start_step = 0
-    if cfg.resume_from is not None:
-        loaded = load_core_checkpoint(cfg.resume_from, train_state)
-        train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
-
-    train_step = make_train_step(
-        env_spec,
-        step_fn,
-        reset_fn,
-        map_spec.tables,
-        rl_cfg,
-        auto_reset=False,
-        use_her=cfg.use_her,
-        her_strategy=cfg.her_strategy,
-    )
-
-    league = _PfspLeagueState.create(cfg) if cfg.use_pfsp else None
+def _run_training_loop(
+    train_state: Any,
+    train_steps: Sequence[Any],
+    map_carries: list[RolloutCarry] | None,
+    *,
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    start_step: int,
+    end_step: int,
+    loop_key: PRNGKey,
+    metrics_path: Path,
+    checkpoints_dir: Path,
+    obs_width: int,
+    act_width: int,
+    ckpt_extra_meta: dict[str, Any],
+    track_pickups: bool,
+) -> tuple[Any, PRNGKey, dict[str, float]]:
+    """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints."""
+    num_maps = len(train_steps)
+    league = _PfspLeagueState.create(cfg, num_maps=num_maps) if cfg.use_pfsp else None
     final_metrics: dict[str, float] = {}
-    prev_ordered = 0.0
-    prev_completed = 0.0
+    prev_ordered = [0.0] * num_maps
+    prev_completed = [0.0] * num_maps
     metrics_mode = "a" if (cfg.resume_from is not None and metrics_path.is_file()) else "w"
-    end_step = start_step + cfg.iterations
 
     with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
         for step_idx in range(start_step + 1, end_step + 1):
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
+            map_idx = 0 if num_maps == 1 else (step_idx - 1) % num_maps
+            if map_carries is not None:
+                train_state = train_state._replace(carry=map_carries[map_idx])
             if league is not None:
                 train_state = league.inject_opponent(aux_key, train_state)
-            train_state, raw_metrics = train_step(step_key, train_state)
+            train_state, raw_metrics = train_steps[map_idx](step_key, train_state)
+            if map_carries is not None:
+                map_carries[map_idx] = train_state.carry
             row: dict[str, float] = {k: float(v) for k, v in jax.device_get(raw_metrics).items()}
             row["step"] = float(step_idx)
+            if num_maps > 1:
+                row["map_idx"] = float(map_idx)
             if track_pickups:
-                prev_ordered, prev_completed = _record_pickup_metrics(
-                    row, train_state.carry.env_state, prev_ordered=prev_ordered, prev_completed=prev_completed
+                _record_pickup_metrics(
+                    row,
+                    train_state.carry.env_state,
+                    prev_ordered=prev_ordered,
+                    prev_completed=prev_completed,
+                    map_idx=map_idx,
                 )
             if league is not None:
-                league.record_and_snapshot(row, train_state, step_idx)
+                league.record_and_snapshot(row, train_state, step_idx, map_idx=map_idx)
             if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
                 save_core_checkpoint(
                     checkpoints_dir / f"step_{step_idx:06d}",
@@ -1320,6 +1402,112 @@ def _train_core(
                 )
             final_metrics = row
             mf.write(json.dumps(row, sort_keys=True) + "\n")
+    return train_state, loop_key, final_metrics
+
+
+def _train_core(
+    level: CoreLevel,
+    maps: MapSource | None,
+    run_dir: Path,
+    config: CoreTrainConfig | None,
+    *,
+    npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
+    opponent_mix_weights: Sequence[float] | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> CoreTrainResult:
+    """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
+    cfg = CoreTrainConfig() if config is None else config
+    resolved_npc, opponent_mix_count = _resolve_train_npc_policy(
+        level, cfg, npc_policy, opponent_mix, opponent_mix_weights
+    )
+    stride = DEFAULT_STRIDES[level] if cfg.decision_stride is None else cfg.decision_stride
+    track_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
+    map_specs = _resolve_map_specs(
+        maps,
+        num_agents=cfg.num_agents,
+        num_rays=cfg.num_rays,
+        enable_rays=level == "level0" or cfg.num_rays > 0,
+        weapon_stats_doc=weapon_stats_doc,
+    )
+    num_maps = len(map_specs)
+
+    rl_cfg = cfg.to_rl_trainer_config()
+    k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
+    env_specs, reset_fns, step_fns = _prepare_map_envs(
+        level,
+        map_specs,
+        cfg,
+        rl_cfg,
+        stride=stride,
+        k_opp=k_opp,
+        resolved_npc=resolved_npc,
+        track_pickups=track_pickups,
+    )
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    run_info_path = run_dir / RUN_INFO_NAME
+    metrics_path = run_dir / METRICS_NAME
+    checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
+    obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
+    act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
+    _, resolved_max_ticks = _resolve_rules_and_max_ticks(map_specs[0].rules, cfg.max_ticks)
+    ckpt_extra_meta = _build_checkpoint_extra_meta(map_specs, stride=stride, max_ticks=resolved_max_ticks)
+    run_info = _build_run_info(
+        level,
+        map_specs,
+        cfg,
+        stride=stride,
+        map_digest=str(ckpt_extra_meta["map_digest"]),
+        resolved_npc=resolved_npc,
+        opponent_mix_count=opponent_mix_count,
+    )
+    run_info_path.write_text(json.dumps(run_info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    t0 = time.perf_counter()
+    train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
+    start_step = 0
+    if cfg.resume_from is not None:
+        loaded = load_core_checkpoint(cfg.resume_from, train_state)
+        train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+
+    train_steps = [
+        make_train_step(
+            env_specs[i],
+            step_fns[i],
+            reset_fns[i],
+            map_specs[i].tables,
+            rl_cfg,
+            auto_reset=False,
+            use_her=cfg.use_her,
+            her_strategy=cfg.her_strategy,
+        )
+        for i in range(num_maps)
+    ]
+    map_carries: list[RolloutCarry] | None = None
+    if num_maps > 1:
+        map_carries = [train_state.carry] + [
+            _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, cfg)
+            for i in range(1, num_maps)
+        ]
+
+    end_step = start_step + cfg.iterations
+    train_state, loop_key, final_metrics = _run_training_loop(
+        train_state,
+        train_steps,
+        map_carries,
+        level=level,
+        cfg=cfg,
+        start_step=start_step,
+        end_step=end_step,
+        loop_key=loop_key,
+        metrics_path=metrics_path,
+        checkpoints_dir=checkpoints_dir,
+        obs_width=obs_width,
+        act_width=act_width,
+        ckpt_extra_meta=ckpt_extra_meta,
+        track_pickups=track_pickups,
+    )
 
     latest_ckpt_path = save_core_checkpoint(
         checkpoints_dir / LATEST_CHECKPOINT_NAME,
@@ -1350,9 +1538,10 @@ def train_level0_core(
     config: CoreTrainConfig | None = None,
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
 ) -> CoreTrainResult:
     """Train a level-0 (1-tick stride, 0.1 s at default dt=0.1 s) policy on the unified JAX core."""
-    return _train_core("level0", maps, run_dir, config, npc_policy=npc_policy)
+    return _train_core("level0", maps, run_dir, config, npc_policy=npc_policy, weapon_stats_doc=weapon_stats_doc)
 
 
 def train_level1_core(
@@ -1363,6 +1552,7 @@ def train_level1_core(
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
     opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
     opponent_mix_weights: Sequence[float] | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
 ) -> CoreTrainResult:
     """Train a level-1 (default 6-tick stride, 0.6 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core(
@@ -1373,6 +1563,7 @@ def train_level1_core(
         npc_policy=npc_policy,
         opponent_mix=opponent_mix,
         opponent_mix_weights=opponent_mix_weights,
+        weapon_stats_doc=weapon_stats_doc,
     )
 
 
@@ -1382,9 +1573,10 @@ def train_level2_core(
     config: CoreTrainConfig | None = None,
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
 ) -> CoreTrainResult:
     """Train a level-2 (default 60-tick stride, 6.0 s at default dt=0.1 s) policy on the unified JAX core."""
-    return _train_core("level2", maps, run_dir, config, npc_policy=npc_policy)
+    return _train_core("level2", maps, run_dir, config, npc_policy=npc_policy, weapon_stats_doc=weapon_stats_doc)
 
 
 __all__ = [

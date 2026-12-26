@@ -29,7 +29,9 @@ from mapgen.sim.core.step import (
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
     OBJECTIVE_OBS_DIM,
+    OBS_LAYOUT_VERSION,
     TACTICAL_OBS_DIM,
+    WEAPON_OBS_DIM,
     _build_obs,
     idle_sim_action,
     obs_dim,
@@ -107,11 +109,13 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
 
 
 def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
+    assert OBS_LAYOUT_VERSION == 2
     assert BASE_OBS_DIM == 31
+    assert WEAPON_OBS_DIM == 10
     assert TACTICAL_OBS_DIM == ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
     for rays in (0, 16, 32):
         caps = BucketCaps(agents=4, rays=rays)
-        assert obs_dim(caps) == BASE_OBS_DIM + rays * 3 + TACTICAL_OBS_DIM
+        assert obs_dim(caps) == BASE_OBS_DIM + rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
 
 
 def test_visible_enemy_ego_direction_distance_and_stance() -> None:

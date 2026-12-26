@@ -79,9 +79,13 @@ from mapgen.sim.core.extensions import (
     run_on_tick,
 )
 from mapgen.sim.core.map_bridge import (
+    DEFAULT_WEAPON_STATS_PATH,
+    USE_DEFAULT_WEAPON_STATS,
     MapSpec,
+    default_game_weapon_stats_doc,
     map_spec_from_simmap,
     map_spec_from_world,
+    resolve_weapon_stats_doc,
 )
 from mapgen.sim.core.movement import MoveAction, idle_move_action, step_movement
 from mapgen.sim.core.objectives import ObjectiveRules, ObjectiveStepOut, step_objectives
@@ -130,6 +134,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     DEFAULT_GRENADE_CARRY_LIMITS,
     OBS_LAYOUT_VERSION,
+    WEAPON_OBS_DIM,
     PickupStepOut,
     SimAction,
     build_obs,
@@ -165,6 +170,7 @@ __all__ = [
     "DEFAULT_PICKUP_GRENADE_PROB",
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
+    "DEFAULT_WEAPON_STATS_PATH",
     "DOOR_INTERACT_RANGE",
     "FLAT_ACTION_DIM",
     "INTACT_CRATE_DAMAGE_SCALE",
@@ -179,7 +185,9 @@ __all__ = [
     "PICKUP_RANGE",
     "RAY_KINDS",
     "TEAMMATE_OBS_STRIDE",
+    "USE_DEFAULT_WEAPON_STATS",
     "VALID_EXTENSION_HOOKS",
+    "WEAPON_OBS_DIM",
     "WEIGHTS_NAME",
     "AgentState",
     "BucketCaps",
@@ -241,6 +249,7 @@ __all__ = [
     "compute_kendall_tau",
     "core_config_from_train_config",
     "decode_flat_action",
+    "default_game_weapon_stats_doc",
     "default_scripted_params",
     "default_training_map_spec",
     "ensure_extension_state",
@@ -272,6 +281,7 @@ __all__ = [
     "partial_control_obs_dim",
     "pickup_order_obs_dim",
     "ray_open",
+    "resolve_weapon_stats_doc",
     "run_on_damage",
     "run_on_death",
     "run_on_round_start",
