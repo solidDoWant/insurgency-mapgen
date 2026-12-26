@@ -12,6 +12,7 @@ simulator modules.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Sequence
@@ -66,7 +67,14 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     bucket_caps_for,
 )
-from mapgen.sim.core.step import _build_obs, _resolve_rules_and_max_ticks, obs_dim, sim_reset, sim_step
+from mapgen.sim.core.step import (
+    OBS_LAYOUT_VERSION,
+    _build_obs,
+    _resolve_rules_and_max_ticks,
+    obs_dim,
+    sim_reset,
+    sim_step,
+)
 from mapgen.sim.env_contract import ArraySpec, EnvSpec, PRNGKey, ResetFn, StepFn, StepOut, make_step_out
 from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_dist import tanh_gaussian_mode
@@ -1088,6 +1096,57 @@ def _prepare_core_env(
     )
 
 
+def _compute_map_digest(map_spec: MapSpec) -> str:
+    """Compute a deterministic SHA-256 hex digest covering ``map_spec`` metadata and static tables."""
+    hasher = hashlib.sha256()
+    header = {
+        "map_name": map_spec.map_name,
+        "cell_size": float(map_spec.cell_size),
+        "origin_xy": [float(v) for v in np.asarray(jax.device_get(map_spec.origin_xy), dtype=np.float32).reshape(-1)],
+        "valid_area_count": int(map_spec.valid_area_count),
+        "valid_edge_count": int(map_spec.valid_edge_count),
+        "valid_door_count": int(map_spec.valid_door_count),
+        "valid_breakable_count": int(map_spec.valid_breakable_count),
+    }
+    hasher.update(json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    for path, leaf in jax.tree_util.tree_leaves_with_path(map_spec.tables):
+        hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
+        if isinstance(leaf, (jax.Array, np.ndarray)):
+            arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
+            hasher.update(f"{arr.dtype}:{arr.shape}".encode())
+            hasher.update(arr.tobytes())
+        else:
+            hasher.update(repr(leaf).encode("utf-8"))
+    return hasher.hexdigest()
+
+
+def _build_checkpoint_extra_meta(
+    map_spec: MapSpec,
+    *,
+    stride: int,
+    max_ticks: int,
+) -> dict[str, Any]:
+    """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
+    origin_xy = np.asarray(jax.device_get(map_spec.origin_xy), dtype=np.float32).reshape(-1)
+    caps = map_spec.config.caps
+    return {
+        "obs_layout_version": OBS_LAYOUT_VERSION,
+        "maps": [map_spec.map_name],
+        "map_digest": _compute_map_digest(map_spec),
+        "origin": [float(origin_xy[0]), float(origin_xy[1])],
+        "stride": int(stride),
+        "max_ticks": int(max_ticks),
+        "dt": float(map_spec.config.dt),
+        "caps": {
+            "areas": int(caps.areas),
+            "edges": int(caps.edges),
+            "agents": int(caps.agents),
+            "rays": int(caps.rays),
+        },
+        "team": int(map_spec.rules.attacking_team),
+    }
+
+
 def _build_run_info(
     level: CoreLevel,
     map_spec: MapSpec,
@@ -1196,6 +1255,8 @@ def _train_core(
     checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
     obs_width = int(np.prod(cast(ArraySpec, env_spec.obs_spec).shape))
     act_width = int(np.prod(cast(ArraySpec, env_spec.action_spec).shape))
+    _, resolved_max_ticks = _resolve_rules_and_max_ticks(map_spec.rules, cfg.max_ticks)
+    ckpt_extra_meta = _build_checkpoint_extra_meta(map_spec, stride=stride, max_ticks=resolved_max_ticks)
     run_info = _build_run_info(
         level,
         map_spec,
@@ -1255,6 +1316,7 @@ def _train_core(
                     config=cfg,
                     step=step_idx,
                     prng_key=loop_key,
+                    extra_meta=ckpt_extra_meta,
                 )
             final_metrics = row
             mf.write(json.dumps(row, sort_keys=True) + "\n")
@@ -1268,6 +1330,7 @@ def _train_core(
         config=cfg,
         step=end_step,
         prng_key=loop_key,
+        extra_meta=ckpt_extra_meta,
     )
     return CoreTrainResult(
         level=level,
@@ -1288,7 +1351,7 @@ def train_level0_core(
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
 ) -> CoreTrainResult:
-    """Train a level-0 (60 Hz, 1-tick stride) policy on the unified JAX core."""
+    """Train a level-0 (1-tick stride, 0.1 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core("level0", maps, run_dir, config, npc_policy=npc_policy)
 
 
@@ -1301,7 +1364,7 @@ def train_level1_core(
     opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
     opponent_mix_weights: Sequence[float] | None = None,
 ) -> CoreTrainResult:
-    """Train a level-1 (10 Hz, default 6-tick stride) policy on the unified JAX core."""
+    """Train a level-1 (default 6-tick stride, 0.6 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core(
         "level1",
         maps,
@@ -1320,7 +1383,7 @@ def train_level2_core(
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
 ) -> CoreTrainResult:
-    """Train a level-2 (1 Hz, default 60-tick stride) policy on the unified JAX core."""
+    """Train a level-2 (default 60-tick stride, 6.0 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core("level2", maps, run_dir, config, npc_policy=npc_policy)
 
 

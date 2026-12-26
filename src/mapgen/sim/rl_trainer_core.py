@@ -202,6 +202,7 @@ class RecurrentActorCritic:
     action_dtype: Any
     is_discrete: bool
     action_low: int = 0
+    beta_signed: bool = False
 
     @classmethod
     def from_spec(cls, spec: EnvSpec, config: TrainerConfig) -> RecurrentActorCritic:
@@ -216,9 +217,19 @@ class RecurrentActorCritic:
             low, dim = int(act.low), int(act.high) - int(act.low) + 1
             if dim < 2:
                 raise ValueError(f"Discrete action count must be >= 2, got {dim}")
+            beta_signed = False
         else:
             low, dim = 0, max(1, math.prod(act.shape))
-        return cls(config, obs_shape, max(1, math.prod(obs_shape)), dim, act.shape, act.dtype, is_disc, low)
+            beta_signed = (
+                config.action_dist == "beta"
+                and act.low is not None
+                and act.high is not None
+                and float(act.low) == -1.0
+                and float(act.high) == 1.0
+            )
+        return cls(
+            config, obs_shape, max(1, math.prod(obs_shape)), dim, act.shape, act.dtype, is_disc, low, beta_signed
+        )
 
     @property
     def _gru(self) -> GRUCellBlock:
@@ -290,8 +301,15 @@ class RecurrentActorCritic:
             )
         else:
             alpha, beta = self._beta_params(pi_raw)
-            flat_act = beta_sample(key, alpha, beta)
-            lp = beta_log_prob(alpha, beta, flat_act)
+            u = beta_sample(key, alpha, beta)
+            if self.beta_signed:
+                flat_act = jnp.float32(2.0) * u - jnp.float32(1.0)
+                # Re-map via the same float32 round-trip used in _action_stats so PPO log_ratio is exact.
+                u_eval = jnp.float32(0.5) * (flat_act + jnp.float32(1.0))
+                lp = beta_log_prob(alpha, beta, u_eval) - jnp.float32(self.action_dim * math.log(2.0))
+            else:
+                flat_act = u
+                lp = beta_log_prob(alpha, beta, u)
         return flat_act.astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp
 
     def _action_stats(
@@ -311,6 +329,10 @@ class RecurrentActorCritic:
             ls = jnp.broadcast_to(params.pi_log_std.astype(jnp.float32), mean.shape)
             return tanh_gaussian_log_prob(mean, ls, flat_act), tanh_gaussian_entropy_proxy(mean, ls)
         alpha, beta = self._beta_params(pi_raw)
+        if self.beta_signed:
+            u = jnp.float32(0.5) * (flat_act + jnp.float32(1.0))
+            log_jac = jnp.float32(self.action_dim * math.log(2.0))
+            return beta_log_prob(alpha, beta, u) - log_jac, _beta_entropy(alpha, beta) + log_jac
         return beta_log_prob(alpha, beta, flat_act), _beta_entropy(alpha, beta)
 
     def step(
