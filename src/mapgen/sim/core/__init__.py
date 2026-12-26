@@ -47,7 +47,7 @@ from mapgen.sim.core.scripted_policy import (
     scripted_flat_action_from_obs,
     scripted_sim_action,
 )
-from mapgen.sim.core.sight import step_perception
+from mapgen.sim.core.sight import RAY_KINDS, RayKind, ray_open, step_perception
 from mapgen.sim.core.state import (
     AgentState,
     BucketCaps,
@@ -87,6 +87,7 @@ from mapgen.sim.core.train_runner import (
 __all__ = [
     "DEFAULT_PARAM_SPECS",
     "FLAT_ACTION_DIM",
+    "RAY_KINDS",
     "TEAMMATE_OBS_STRIDE",
     "AgentState",
     "BucketCaps",
@@ -109,6 +110,7 @@ __all__ = [
     "ObjectiveStepOut",
     "OrdnanceAction",
     "PerceptionState",
+    "RayKind",
     "ScriptedPolicyParams",
     "SimAction",
     "SimConfig",
@@ -145,6 +147,7 @@ __all__ = [
     "obs_dim",
     "pad_to_cap",
     "partial_control_obs_dim",
+    "ray_open",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
     "scripted_sim_action",

@@ -8,20 +8,41 @@ pair vectorized across all ``R_rays`` (power of 2, ``>= 16``) in registers.
 from __future__ import annotations
 
 import importlib
+import math
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.experimental import pallas as pl
 
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
 from mapgen.sim.rays import FLOOR_SCALE
 from mapgen.sim.rays import RANGE as DEFAULT_RAY_RANGE
 
+RayKind = Literal["view", "walk", "bullet", "blast", "thing", "sound"]
+RAY_KINDS: Final[tuple[RayKind, ...]] = ("view", "walk", "bullet", "blast", "thing", "sound")
+
+# Per-kind collision policy: (blocks_glass, blocks_grate, uses_hull_clearance).
+_RAY_KIND_POLICY: Final[dict[str, tuple[bool, bool, bool]]] = {
+    "view": (False, False, False),
+    "walk": (True, True, True),
+    "bullet": (True, False, False),
+    "blast": (True, False, False),
+    "thing": (True, True, False),
+    "sound": (True, False, False),
+}
+
 DEFAULT_SDF_STEPS: Final = 8
+LONG_LINE_RANGE: Final = 800.0
+DEFAULT_LONG_SDF_STEPS: Final = 64
+MAX_ADAPTIVE_SDF_STEPS: Final = 256
+MAX_RAY_OPEN_STEPS: Final = 512
 DEFAULT_SDF_MIN_STEP: Final = 1.0
 DEFAULT_SDF_EPS: Final = 0.5
+LONG_LINE_EPS: Final = 0.05
+SDF_OVER_RELAX: Final = 1.6
 MIN_PALLAS_RAYS: Final = 16
 
 
@@ -40,6 +61,18 @@ class _TraceCfg:
     steps: int
     min_step: float
     eps: float
+    long_refine: bool
+
+
+def effective_sdf_steps(steps: int | None, max_range: float, cell_size: float) -> int:
+    """Resolve sphere-tracing step count, expanding budget for long lines when omitted."""
+    if steps is not None:
+        return max(0, int(steps))
+    if max_range <= LONG_LINE_RANGE:
+        return DEFAULT_SDF_STEPS
+    probe_stride = max(float(cell_size) * 0.75, 1.0)
+    needed = math.ceil(float(max_range) / probe_stride) + 2
+    return max(DEFAULT_LONG_SDF_STEPS, min(MAX_ADAPTIVE_SDF_STEPS, needed))
 
 
 def is_valid_pallas_ray_count(num_rays: int) -> bool:
@@ -61,6 +94,19 @@ def pallas_triton_available() -> bool:
 def _as_2d_f32(grid: jax.Array) -> jax.Array:
     """Extract layer 0 if 3D and cast to ``float32``."""
     return (grid[0] if grid.ndim == 3 else grid).astype(jnp.float32)
+
+
+def _as_2d_bool(grid: jax.Array) -> jax.Array:
+    """Extract layer 0 if 3D and cast to ``bool``."""
+    return (grid[0] if grid.ndim == 3 else grid).astype(jnp.bool_)
+
+
+def _validate_ray_kind(kind: str) -> tuple[bool, bool, bool]:
+    """Validate ray kind and return ``(blocks_glass, blocks_grate, uses_hull_clearance)``."""
+    policy = _RAY_KIND_POLICY.get(kind)
+    if policy is None:
+        raise ValueError(f"Unknown ray kind {kind!r}; expected one of {RAY_KINDS}")
+    return policy
 
 
 def _prepare_optional_grid(grid: jax.Array | None) -> tuple[bool, jax.Array, tuple[int, int]]:
@@ -142,12 +188,21 @@ def _trace_ring_vec(
     x0, y0, z0 = origin_xyz
     dx, dy = dir_xy
     ox, oy = grid_origin
-    max_r, min_s, eps_f = jnp.float32(cfg.max_range), jnp.float32(cfg.min_step), jnp.float32(cfg.eps)
-    t = jnp.full((cfg.num_rays,), jnp.float32(0.0), dtype=jnp.float32)
-    alive = jnp.full((cfg.num_rays,), True, dtype=jnp.bool_)
-    low_floor = jnp.full((cfg.num_rays,), z0, dtype=jnp.float32)
+    max_r = jnp.float32(cfg.max_range)
+    min_s = jnp.float32(cfg.min_step)
+    eff_eps = jnp.float32(min(cfg.eps, LONG_LINE_EPS) if cfg.long_refine else cfg.eps)
+    over_relax = jnp.float32(SDF_OVER_RELAX)
+    probe_stride = jnp.float32(max(cfg.cell_size * 0.75, cfg.min_step))
+    half = jnp.float32(0.5)
+    t_init = jnp.full((cfg.num_rays,), jnp.float32(0.0), dtype=jnp.float32)
+    alive_init = jnp.full((cfg.num_rays,), True, dtype=jnp.bool_)
+    low_floor_init = jnp.full((cfg.num_rays,), z0, dtype=jnp.float32)
 
-    for _ in range(cfg.steps):
+    def body(
+        carry: tuple[jax.Array, jax.Array, jax.Array],
+        _: None,
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], None]:
+        t, alive, low_floor = carry
         px, py = x0 + dx * t, y0 + dy * t
         d = _sample_sdf_bilinear_vec(sdf_ref, px, py, ox, oy, shape=sdf_shape, cell_size=cfg.cell_size)
         if floor_ref is not None:
@@ -155,12 +210,31 @@ def _trace_ring_vec(
                 floor_ref, px, py, ox, oy, fallback_z=z0, shape=cfg.floor_shape, cell_size=cfg.cell_size
             )
             low_floor = jnp.where(alive, jnp.minimum(low_floor, sample_z), low_floor)
-        moving = alive & (d > eps_f) & (t < max_r)
-        next_t = jnp.where(moving, jnp.minimum(max_r, t + jnp.maximum(min_s, d)), t)
-        alive = moving & (next_t < max_r)
-        t = next_t
+        moving = alive & (d > eff_eps) & (t < max_r)
+        safe_t = jnp.minimum(max_r, t + jnp.maximum(min_s, d))
+        if cfg.long_refine:
+            over_step = jnp.maximum(min_s, d * over_relax)
+            is_grazing = d < probe_stride
+            cand_step = jnp.where(is_grazing, jnp.maximum(over_step, probe_stride), over_step)
+            cand_t = jnp.minimum(max_r, t + cand_step)
+            mid_t = half * (t + cand_t)
+            d_cand = _sample_sdf_bilinear_vec(
+                sdf_ref, x0 + dx * cand_t, y0 + dy * cand_t, ox, oy, shape=sdf_shape, cell_size=cfg.cell_size
+            )
+            d_mid = _sample_sdf_bilinear_vec(
+                sdf_ref, x0 + dx * mid_t, y0 + dy * mid_t, ox, oy, shape=sdf_shape, cell_size=cfg.cell_size
+            )
+            or_ok = (d_cand > eff_eps) & (d_mid > eff_eps) & (d + d_cand >= (cand_t - t))
+            probe_ok = (d_cand > eff_eps) & (d_mid > eff_eps)
+            accept = jnp.where(is_grazing, probe_ok, or_ok)
+            next_t = jnp.where(moving, jnp.where(accept, cand_t, safe_t), t)
+        else:
+            next_t = jnp.where(moving, safe_t, t)
+        next_alive = moving & (next_t < max_r)
+        return (next_t, next_alive, low_floor), None
 
-    return t, low_floor - z0
+    (t_out, _, low_floor_out), _ = jax.lax.scan(body, (t_init, alive_init, low_floor_init), xs=None, length=cfg.steps)
+    return t_out, low_floor_out - z0
 
 
 def _validate_inputs(pos: jax.Array, yaw: jax.Array, origin_xy: jax.Array, num_rays: int) -> tuple[int, int]:
@@ -258,7 +332,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     yaw: jax.Array,
     num_rays: int,
     max_range: float = DEFAULT_RAY_RANGE,
-    steps: int = DEFAULT_SDF_STEPS,
+    steps: int | None = None,
     *,
     min_step: float = DEFAULT_SDF_MIN_STEP,
     eps: float = DEFAULT_SDF_EPS,
@@ -279,6 +353,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     has_crouch, crouch_2d, crouch_shape = _prepare_optional_grid(sdf_crouch)
     total_agents = batch * num_agents
     orig_f32 = origin_xy.astype(jnp.float32)
+    resolved_steps = effective_sdf_steps(steps, float(max_range), float(cell_size))
     cfg = _TraceCfg(
         num_agents=num_agents,
         num_rays=num_rays,
@@ -290,9 +365,10 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         crouch_shape=crouch_shape,
         cell_size=float(cell_size),
         max_range=float(max_range),
-        steps=max(0, int(steps)),
+        steps=resolved_steps,
         min_step=float(min_step),
         eps=float(eps),
+        long_refine=float(max_range) > LONG_LINE_RANGE,
     )
     out_spec = jax.ShapeDtypeStruct((total_agents, num_rays), jnp.float32)
     norm_dist, norm_floor, norm_low = pl.pallas_call(
@@ -313,12 +389,268 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     return jnp.stack([norm_dist, norm_floor, norm_low], axis=-1).reshape(batch, num_agents, num_rays, 3)
 
 
+def _sample_sdf_bilinear_scalar(
+    sdf_2d: jax.Array,
+    px: jax.Array,
+    py: jax.Array,
+    origin_xy: jax.Array,
+    cell_size: float,
+) -> jax.Array:
+    """Bilinearly interpolate a 2D clearance SDF at scalar world coordinates."""
+    width, height = int(sdf_2d.shape[0]), int(sdf_2d.shape[1])
+    cs = jnp.float32(cell_size)
+    half, zero, one = jnp.float32(0.5), jnp.float32(0.0), jnp.float32(1.0)
+    ox, oy = origin_xy[0], origin_xy[1]
+    u = (px - ox) / cs - half
+    v = (py - oy) / cs - half
+    inside = (
+        (px >= ox)
+        & (px <= ox + jnp.float32(width * cell_size))
+        & (py >= oy)
+        & (py <= oy + jnp.float32(height * cell_size))
+    )
+    u_floor, v_floor = jnp.floor(u), jnp.floor(v)
+    i0 = jnp.clip(u_floor.astype(jnp.int32), 0, width - 1)
+    j0 = jnp.clip(v_floor.astype(jnp.int32), 0, height - 1)
+    i1, j1 = jnp.clip(i0 + 1, 0, width - 1), jnp.clip(j0 + 1, 0, height - 1)
+    fu, fv = jnp.clip(u - u_floor, zero, one), jnp.clip(v - v_floor, zero, one)
+    val = (
+        (one - fu) * (one - fv) * sdf_2d[i0, j0]
+        + fu * (one - fv) * sdf_2d[i1, j0]
+        + (one - fu) * fv * sdf_2d[i0, j1]
+        + fu * fv * sdf_2d[i1, j1]
+    )
+    return jnp.where(inside, val, jnp.float32(-cell_size)).astype(jnp.float32)
+
+
+def _segment_hits_mask_dda(
+    mask_2d: jax.Array,
+    start_xy: jax.Array,
+    end_xy: jax.Array,
+    origin_xy: jax.Array,
+    cell_size: float,
+) -> jax.Array:
+    """Return ``True`` if a 2D segment intersects any ``True`` cell via exact grid DDA."""
+    width, height = int(mask_2d.shape[0]), int(mask_2d.shape[1])
+    cs = jnp.float32(cell_size)
+    zero, one, inf = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(1e30)
+    gx0 = (start_xy[0] - origin_xy[0]) / cs
+    gy0 = (start_xy[1] - origin_xy[1]) / cs
+    g_dx = (end_xy[0] - start_xy[0]) / cs
+    g_dy = (end_xy[1] - start_xy[1]) / cs
+
+    ix0 = jnp.floor(gx0).astype(jnp.int32)
+    iy0 = jnp.floor(gy0).astype(jnp.int32)
+    step_x = jnp.where(g_dx > zero, 1, jnp.where(g_dx < zero, -1, 0)).astype(jnp.int32)
+    step_y = jnp.where(g_dy > zero, 1, jnp.where(g_dy < zero, -1, 0)).astype(jnp.int32)
+    safe_dx = jnp.where(step_x != 0, g_dx, one)
+    safe_dy = jnp.where(step_y != 0, g_dy, one)
+    next_bx = jnp.where(step_x > 0, (ix0 + 1).astype(jnp.float32), ix0.astype(jnp.float32))
+    next_by = jnp.where(step_y > 0, (iy0 + 1).astype(jnp.float32), iy0.astype(jnp.float32))
+    t_max_x = jnp.where(step_x != 0, (next_bx - gx0) / safe_dx, inf)
+    t_max_y = jnp.where(step_y != 0, (next_by - gy0) / safe_dy, inf)
+    t_delta_x = jnp.where(step_x != 0, jnp.abs(one / safe_dx), inf)
+    t_delta_y = jnp.where(step_y != 0, jnp.abs(one / safe_dy), inf)
+
+    def body(
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        _: None,
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array], None]:
+        ix, iy, tmx, tmy, t_cur, blocked = carry
+        active = t_cur <= one
+        inside = (ix >= 0) & (ix < width) & (iy >= 0) & (iy < height)
+        cell_hit = mask_2d[jnp.clip(ix, 0, width - 1), jnp.clip(iy, 0, height - 1)]
+        blocked = blocked | (active & inside & cell_hit)
+        go_x = tmx <= tmy
+        next_ix = jnp.where(active & go_x, ix + step_x, ix)
+        next_iy = jnp.where(active & (~go_x), iy + step_y, iy)
+        next_t = jnp.where(active, jnp.minimum(tmx, tmy), t_cur)
+        next_tmx = jnp.where(active & go_x, tmx + t_delta_x, tmx)
+        next_tmy = jnp.where(active & (~go_x), tmy + t_delta_y, tmy)
+        return (next_ix, next_iy, next_tmx, next_tmy, next_t, blocked), None
+
+    init = (ix0, iy0, t_max_x, t_max_y, zero, jnp.bool_(False))
+    (_, _, _, _, _, blocked), _ = jax.lax.scan(body, init, xs=None, length=width + height + 2)
+    return blocked
+
+
+def _segment_open_sdf(
+    sdf_2d: jax.Array,
+    start_xy: jax.Array,
+    end_xy: jax.Array,
+    origin_xy: jax.Array,
+    cell_size: float,
+    *,
+    clearance: float,
+    eps: float,
+    min_step: float,
+    steps: int,
+) -> jax.Array:
+    """Return ``True`` when the 2D segment clears ``sdf_2d > clearance + eps`` end to end."""
+    delta = end_xy - start_xy
+    dist = jnp.sqrt(jnp.sum(delta * delta))
+    safe_dist = jnp.maximum(dist, jnp.float32(1e-6))
+    dx = delta[0] / safe_dist
+    dy = delta[1] / safe_dist
+    thresh = jnp.float32(clearance + eps)
+    over_relax = jnp.float32(SDF_OVER_RELAX)
+    probe_stride = jnp.float32(max(cell_size * 0.5, min_step))
+    min_s = jnp.float32(min_step)
+    half = jnp.float32(0.5)
+
+    def sample_margin(t_val: jax.Array) -> jax.Array:
+        return (
+            _sample_sdf_bilinear_scalar(
+                sdf_2d, start_xy[0] + dx * t_val, start_xy[1] + dy * t_val, origin_xy, cell_size
+            )
+            - thresh
+        )
+
+    def body(
+        carry: tuple[jax.Array, jax.Array],
+        _: None,
+    ) -> tuple[tuple[jax.Array, jax.Array], None]:
+        t, blocked = carry
+        active = (~blocked) & (t < dist)
+        margin = sample_margin(t)
+        hit = active & (margin <= jnp.float32(0.0))
+        over_step = jnp.maximum(min_s, margin * over_relax)
+        is_grazing = margin < probe_stride
+        cand_step = jnp.where(is_grazing, jnp.maximum(over_step, probe_stride), over_step)
+        cand_t = jnp.minimum(dist, t + cand_step)
+        mid_t = half * (t + cand_t)
+        m_cand = sample_margin(cand_t)
+        m_mid = sample_margin(mid_t)
+        or_ok = (m_cand > jnp.float32(0.0)) & (m_mid > jnp.float32(0.0)) & (margin + m_cand >= (cand_t - t))
+        probe_ok = (m_cand > jnp.float32(0.0)) & (m_mid > jnp.float32(0.0))
+        accept = jnp.where(is_grazing, probe_ok, or_ok)
+        safe_t = jnp.minimum(dist, t + jnp.maximum(min_s, margin))
+        next_t = jnp.where(active & (~hit), jnp.where(accept, cand_t, safe_t), t)
+        return (next_t, blocked | hit), None
+
+    start_ok = sample_margin(jnp.float32(0.0)) > jnp.float32(0.0)
+    end_ok = sample_margin(dist) > jnp.float32(0.0)
+    init = (jnp.float32(0.0), ~(start_ok & end_ok))
+    (final_t, blocked), _ = jax.lax.scan(body, init, xs=None, length=steps)
+    reached = final_t >= dist - jnp.float32(1e-3)
+    return (~blocked) & reached
+
+
+def _build_extra_block_mask(
+    sdf_shape: tuple[int, int],
+    *,
+    blocks_glass: bool,
+    blocks_grate: bool,
+    glass_mask: jax.Array | None,
+    grate_mask: jax.Array | None,
+) -> jax.Array | None:
+    """Combine active optional glass/grate boolean masks into a single 2D blocking grid."""
+    combined: jax.Array | None = None
+    for active, mask, name in (
+        (blocks_glass, glass_mask, "glass_mask"),
+        (blocks_grate, grate_mask, "grate_mask"),
+    ):
+        if not active or mask is None:
+            continue
+        mask_2d = _as_2d_bool(mask)
+        if mask_2d.shape != sdf_shape:
+            raise ValueError(f"{name} shape {mask_2d.shape} must match sdf_grid shape {sdf_shape}")
+        combined = mask_2d if combined is None else (combined | mask_2d)
+    return combined
+
+
+def ray_open(
+    sdf_grid: jax.Array,
+    start_xy: jax.Array,
+    end_xy: jax.Array,
+    *,
+    kind: RayKind,
+    origin_xy: jax.Array | None = None,
+    cell_size: float = CELL,
+    glass_mask: jax.Array | None = None,
+    grate_mask: jax.Array | None = None,
+    walk_clearance: float = HULL_HALF_WIDTH,
+    steps: int | None = None,
+    min_step: float = DEFAULT_SDF_MIN_STEP,
+    eps: float = LONG_LINE_EPS,
+) -> jax.Array:
+    """Test whether the straight line from ``start_xy`` to ``end_xy`` is open for ``kind``.
+
+    Requires an explicit keyword-only ``kind`` naming what travels along the ray:
+    - ``"view"``: ignores ``glass_mask`` and ``grate_mask``.
+    - ``"walk"``: blocked by walls, glass, and grates, requiring ``walk_clearance`` SDF margin.
+    - ``"bullet"``, ``"blast"``, ``"sound"``: blocked by walls and glass; pass grates.
+    - ``"thing"``: blocked by walls, glass, and grates.
+
+    Supports single ``(2,)``/``(3,)`` endpoints and arbitrarily batched ``(..., 2)``/``(..., 3)``
+    endpoints under ``jax.jit``, ``jax.vmap``, and ``jax.disable_jit()``.
+    """
+    blocks_glass, blocks_grate, uses_hull_clearance = _validate_ray_kind(kind)
+    cs = float(cell_size)
+    if cs <= 0.0:
+        raise ValueError(f"cell_size must be > 0, got {cell_size}")
+
+    sdf_2d = _as_2d_f32(sdf_grid)
+    sdf_shape = (int(sdf_2d.shape[0]), int(sdf_2d.shape[1]))
+    extra_mask = _build_extra_block_mask(
+        sdf_shape,
+        blocks_glass=blocks_glass,
+        blocks_grate=blocks_grate,
+        glass_mask=glass_mask,
+        grate_mask=grate_mask,
+    )
+    orig = jnp.zeros((2,), dtype=jnp.float32) if origin_xy is None else origin_xy.astype(jnp.float32)[:2]
+    clearance = float(walk_clearance) if uses_hull_clearance else 0.0
+    eff_eps = 0.0 if uses_hull_clearance else float(eps)
+
+    if steps is None:
+        grid_diag = math.hypot(sdf_shape[0], sdf_shape[1]) * cs
+        diag_steps = math.ceil(grid_diag / max(cs * 0.5, 1.0)) + 2
+        resolved_steps = max(DEFAULT_LONG_SDF_STEPS, min(MAX_RAY_OPEN_STEPS, diag_steps))
+    else:
+        resolved_steps = max(1, int(steps))
+
+    s_xy = start_xy.astype(jnp.float32)[..., :2]
+    e_xy = end_xy.astype(jnp.float32)[..., :2]
+    batch_shape = jnp.broadcast_shapes(s_xy.shape[:-1], e_xy.shape[:-1])
+    s_flat = jnp.broadcast_to(s_xy, (*batch_shape, 2)).reshape(-1, 2)
+    e_flat = jnp.broadcast_to(e_xy, (*batch_shape, 2)).reshape(-1, 2)
+
+    def check_one(a: jax.Array, b: jax.Array) -> jax.Array:
+        sdf_clear = _segment_open_sdf(
+            sdf_2d,
+            a,
+            b,
+            orig,
+            cs,
+            clearance=clearance,
+            eps=eff_eps,
+            min_step=float(min_step),
+            steps=resolved_steps,
+        )
+        if extra_mask is None:
+            return sdf_clear
+        return sdf_clear & (~_segment_hits_mask_dda(extra_mask, a, b, orig, cs))
+
+    out = jax.vmap(check_one)(s_flat, e_flat)
+    return out.reshape(batch_shape)
+
+
 __all__ = [
+    "DEFAULT_LONG_SDF_STEPS",
     "DEFAULT_SDF_EPS",
     "DEFAULT_SDF_MIN_STEP",
     "DEFAULT_SDF_STEPS",
+    "LONG_LINE_EPS",
+    "LONG_LINE_RANGE",
+    "MAX_ADAPTIVE_SDF_STEPS",
     "MIN_PALLAS_RAYS",
+    "RAY_KINDS",
+    "SDF_OVER_RELAX",
+    "RayKind",
     "cast_ray_ring_pallas",
+    "effective_sdf_steps",
     "is_valid_pallas_ray_count",
     "pallas_triton_available",
+    "ray_open",
 ]

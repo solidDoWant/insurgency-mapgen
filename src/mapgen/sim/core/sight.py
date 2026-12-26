@@ -23,9 +23,20 @@ from scipy.ndimage import distance_transform_edt
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.rays_pallas import (
+    DEFAULT_LONG_SDF_STEPS,
+    DEFAULT_SDF_EPS,
+    DEFAULT_SDF_MIN_STEP,
+    DEFAULT_SDF_STEPS,
+    LONG_LINE_EPS,
+    LONG_LINE_RANGE,
+    RAY_KINDS,
+    SDF_OVER_RELAX,
+    RayKind,
     cast_ray_ring_pallas,
+    effective_sdf_steps,
     is_valid_pallas_ray_count,
     pallas_triton_available,
+    ray_open,
 )
 from mapgen.sim.core.state import (
     AgentState,
@@ -49,9 +60,6 @@ from mapgen.sim.rays import FLOOR_SCALE
 from mapgen.sim.rays import RANGE as DEFAULT_RAY_RANGE
 from mapgen.sim.sight import IDLE_CONE, LOOK_TICKS
 
-DEFAULT_SDF_STEPS: Final = 8
-DEFAULT_SDF_MIN_STEP: Final = 1.0
-DEFAULT_SDF_EPS: Final = 0.5
 DEFAULT_FIRE_RADIUS: Final = 128.0
 DEFAULT_FLASH_FULL_TICKS: Final = max(1, round(FLASH_SECONDS / TICK))
 
@@ -168,12 +176,16 @@ def _sphere_trace_ray(
     steps: int,
     min_step: float,
     eps: float,
+    long_refine: bool = False,
 ) -> tuple[jax.Array, jax.Array]:
     """Trace a single ray with fixed-iteration SDF sphere tracing via ``jax.lax.scan``."""
     start_z = pos[2].astype(jnp.float32)
     max_r = jnp.float32(max_range)
     min_s = jnp.float32(min_step)
-    eps_f = jnp.float32(eps)
+    eff_eps = jnp.float32(min(eps, LONG_LINE_EPS) if long_refine else eps)
+    over_relax = jnp.float32(SDF_OVER_RELAX)
+    probe_stride = jnp.float32(max(cell_size * 0.75, min_step))
+    half = jnp.float32(0.5)
     xy0 = pos[:2].astype(jnp.float32)
 
     def body(
@@ -186,9 +198,22 @@ def _sphere_trace_ray(
         if floor_2d is not None:
             sample_z = _sample_floor_nearest(floor_2d, xy, origin_xy, cell_size, start_z)
             low_floor = jnp.where(alive, jnp.minimum(low_floor, sample_z), low_floor)
-        moving = alive & (d > eps_f) & (t < max_r)
-        step = jnp.maximum(min_s, d)
-        next_t = jnp.where(moving, jnp.minimum(max_r, t + step), t)
+        moving = alive & (d > eff_eps) & (t < max_r)
+        safe_t = jnp.minimum(max_r, t + jnp.maximum(min_s, d))
+        if long_refine:
+            over_step = jnp.maximum(min_s, d * over_relax)
+            is_grazing = d < probe_stride
+            cand_step = jnp.where(is_grazing, jnp.maximum(over_step, probe_stride), over_step)
+            cand_t = jnp.minimum(max_r, t + cand_step)
+            mid_t = half * (t + cand_t)
+            d_cand = _sample_sdf_bilinear(sdf_2d, xy0 + direction * cand_t, origin_xy, cell_size)
+            d_mid = _sample_sdf_bilinear(sdf_2d, xy0 + direction * mid_t, origin_xy, cell_size)
+            or_ok = (d_cand > eff_eps) & (d_mid > eff_eps) & (d + d_cand >= (cand_t - t))
+            probe_ok = (d_cand > eff_eps) & (d_mid > eff_eps)
+            accept = jnp.where(is_grazing, probe_ok, or_ok)
+            next_t = jnp.where(moving, jnp.where(accept, cand_t, safe_t), t)
+        else:
+            next_t = jnp.where(moving, safe_t, t)
         next_alive = moving & (next_t < max_r)
         return (next_t, next_alive, low_floor), None
 
@@ -206,7 +231,7 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
     yaw: jax.Array,
     num_rays: int,
     max_range: float = DEFAULT_RAY_RANGE,
-    steps: int = DEFAULT_SDF_STEPS,
+    steps: int | None = None,
     *,
     min_step: float = DEFAULT_SDF_MIN_STEP,
     eps: float = DEFAULT_SDF_EPS,
@@ -222,6 +247,11 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
     kernel on GPU for power-of-two ``num_rays >= 16`` when casting a full ring; ``False``
     forces the pure-JAX reference and ``True`` forces Pallas-Triton (raising ``ValueError``
     for invalid ``num_rays``).
+
+    When ``steps`` is ``None``, expands the step budget automatically for long ranges
+    exceeding ``LONG_LINE_RANGE`` and enables conservative over-relaxation with midpoint
+    grazing refinement so narrow corridors and grazing rays remain accurate without static
+    lookup tables.
     """
     if use_pallas is True:
         if num_rays == 0:
@@ -237,6 +267,9 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
     if num_rays <= 0:
         return jnp.zeros((0, 3), dtype=jnp.float32)
 
+    resolved_steps = effective_sdf_steps(steps, float(max_range), float(cell_size))
+    long_refine = float(max_range) > LONG_LINE_RANGE
+
     if should_use_pallas:
         ring = cast_ray_ring_pallas(
             sdf_grid,
@@ -247,7 +280,7 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
             jnp.reshape(yaw.astype(jnp.float32), (1, 1)),
             num_rays,
             max_range=max_range,
-            steps=steps,
+            steps=resolved_steps,
             min_step=min_step,
             eps=eps,
             sdf_crouch=sdf_crouch,
@@ -274,9 +307,10 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
             pos,
             direction=d,
             max_range=max_range,
-            steps=steps,
+            steps=resolved_steps,
             min_step=min_step,
             eps=eps,
+            long_refine=long_refine,
         )
 
     stand_dist, floor_delta = jax.vmap(lambda d: trace_one(sdf_2d, d))(directions)
@@ -627,10 +661,16 @@ def step_perception(  # noqa: PLR0917
 __all__ = [
     "DEFAULT_FIRE_RADIUS",
     "DEFAULT_FLASH_FULL_TICKS",
+    "DEFAULT_LONG_SDF_STEPS",
     "DEFAULT_SDF_EPS",
     "DEFAULT_SDF_MIN_STEP",
     "DEFAULT_SDF_STEPS",
+    "LONG_LINE_EPS",
+    "LONG_LINE_RANGE",
+    "RAY_KINDS",
+    "RayKind",
     "bake_clearance_sdf",
     "cast_ray_ring_sdf",
+    "ray_open",
     "step_perception",
 ]

@@ -12,7 +12,13 @@ import pytest
 from jax._src.pallas.triton import lowering as triton_lowering
 from jax._src.state.types import AbstractRef
 
-from mapgen.sim.core.rays_pallas import cast_ray_ring_pallas, pallas_triton_available
+from mapgen.sim.core.rays_pallas import (
+    RAY_KINDS,
+    RayKind,
+    cast_ray_ring_pallas,
+    pallas_triton_available,
+    ray_open,
+)
 from mapgen.sim.core.sight import DEFAULT_SDF_STEPS, bake_clearance_sdf, cast_ray_ring_sdf
 
 
@@ -338,3 +344,74 @@ def test_kernel_jaxpr_satisfies_triton_lowering_invariants() -> None:
     assert not has_f64
     assert non_pow2 == []
     assert sorted(seen_prims - supported) == []
+
+
+def test_pallas_long_line_parity_and_triton_lowering() -> None:
+    cell_size = 16.0
+    width, height = 180, 16
+    grid = np.zeros((width, height), dtype=bool)
+    grid[2 : width - 2, 6:10] = True
+    grid[120, 6:8] = False  # Partial pillar narrowing corridor far downrange.
+    sdf = jnp.asarray(bake_clearance_sdf(grid, cell_size=cell_size))
+    origin = jnp.asarray([0.0, 0.0], dtype=jnp.float32)
+    pos = jnp.asarray([[[64.0, 8.5 * cell_size, 0.0]]], dtype=jnp.float32)
+    yaw = jnp.asarray([[0.0]], dtype=jnp.float32)
+    max_range = 2500.0
+
+    got = cast_ray_ring_pallas(
+        sdf,
+        None,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=16,
+        max_range=max_range,
+        interpret=True,
+    )
+    expected = cast_ray_ring_sdf(
+        sdf,
+        None,
+        origin,
+        cell_size,
+        pos[0, 0],
+        yaw[0, 0],
+        num_rays=16,
+        max_range=max_range,
+        use_pallas=False,
+    )
+    assert float(got[0, 0, 0, 0]) * max_range == pytest.approx(max_range, abs=1.0)
+    np.testing.assert_allclose(np.asarray(got[0, 0]), np.asarray(expected), atol=1e-3, rtol=1e-3)
+
+    outer = jax.make_jaxpr(
+        lambda s, o, p, y: cast_ray_ring_pallas(
+            s,
+            None,
+            o,
+            cell_size,
+            p,
+            y,
+            num_rays=16,
+            max_range=max_range,
+            interpret=False,
+        )
+    )(sdf, origin, pos, yaw)
+    pallas_eqns = [eqn for eqn in outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
+    assert len(pallas_eqns) == 1
+    inner = pallas_eqns[0].params["jaxpr"]
+    supported = {str(key) for key in triton_lowering.triton_lowering_rules}
+    seen_prims: set[str] = set()
+    for eqn in inner.eqns:
+        seen_prims.add(eqn.primitive.name)
+    assert sorted(seen_prims - supported) == []
+
+
+def test_pallas_ray_open_kind_exports() -> None:
+    assert "view" in RAY_KINDS
+    assert "sound" in RAY_KINDS
+    cell_size = 16.0
+    sdf = jnp.asarray(bake_clearance_sdf(np.ones((16, 16), dtype=bool), cell_size=cell_size))
+    kind: RayKind = "view"
+    start = jnp.asarray([32.0, 32.0], dtype=jnp.float32)
+    end = jnp.asarray([192.0, 192.0], dtype=jnp.float32)
+    assert bool(ray_open(sdf, start, end, kind=kind, cell_size=cell_size)) is True
