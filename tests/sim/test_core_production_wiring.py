@@ -144,7 +144,7 @@ def test_cli_sim_calibrate_backend_parsing_and_dispatch(tmp_path: Path, monkeypa
 
     from mapgen.sim.core import calibrator as core_cal  # noqa: PLC0415
 
-    monkeypatch.setattr(core_cal, "load_map_specs_from_cache", lambda _: {})
+    monkeypatch.setattr(core_cal, "load_map_specs_from_cache", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(core_cal, "load_engine_dataset", lambda *args, **kwargs: {})
     monkeypatch.setattr(core_cal, "calibrate_maps_gpu", fake_core_calibrate)
     monkeypatch.setattr(cli, "load_inputs", lambda *_: [])
