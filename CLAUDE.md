@@ -38,13 +38,21 @@ The corpus is `/workspace/corpus` (`MAPGEN_CORPUS` overrides it): read-only, nev
 - **uv** manages `.venv` from `pyproject.toml` and `uv.lock`. **ruff** (lint and format), **ty** (types; `make lint` runs it through `scripts/ty.py`; accept one finding with `# ty: ignore[<rule>]`, never `# type: ignore`), **pytest** with **hypothesis**.
 - **Nix flake** dev shell (Python, uv, ruff, shellcheck, jq, lychee). CI is Tekton (Pipelines-as-Code) on the shared Pipelines of infra-mk3's `container images/ci-tools`: `ci.yaml` says what the stages are, and `.tekton/` only points at the Pipelines. `images/` holds the operator's `compile` and `client` images, built by `.tekton/images/`.
 
+## Simulator Architecture (Unified Core)
+
+- **Canonical stack:** `src/mapgen/sim/core/` (`state.py`, `movement.py`, `ballistics.py`, `explosives.py`, `sight.py`, `objectives.py`, `rays_pallas.py`, `step.py`, `adapters.py`, `scripted_policy.py`, `map_bridge.py`, `calibrator.py`) + `src/mapgen/sim/rl_trainer_core.py` is the canonical GPU-native simulator, RL trainer, and calibrator stack.
+- **Legacy envs are frozen:** Never add new mechanics, features, or tests targeting legacy `jaxbatch.py`, `level0env.py`, `level1env.py`, `level2env.py`, `level0hook.py`, `jaxstock.py`, `jaxmotor.py`, `jaxexplosives.py`, or `level1loop.py` (except bugfixes required to keep existing protected tests green). Every new mechanic and ledger port **must** land in `src/mapgen/sim/core/` so every mechanic exists in one place.
+- **Unpaused training & GPU default:** Training is active, not frozen. 22 of 23 model/training test suites are unpaused and run in CI; only `tests/sim/test_degenerate_aim_gate.py` remains paused in `tests/paused_model_tests.txt`. `src/mapgen/sim/simdevice.py` uses GPU by default (`jax.devices()[0]`, falling back to CPU only when no accelerator is present or `MAPGEN_SIM_DEVICE=cpu` is set). CI enforces zero nested `jax.jit` calls and zero runtime `jax.enable_x64` toggles.
+- **Sharded ledger & split docs:** The mechanics ledger is split into 10 shards under `src/mapgen/sim/ledger/*.yaml` (there is no single `src/mapgen/sim/ledger.yaml`). `docs/dev/sim-trainer.md` is split into 5 sub-pages (`sim-trainer-level0.md`, `sim-trainer-level1.md`, `sim-trainer-level2.md`, `sim-trainer-regions.md`, `sim-trainer-stages.md`).
+- **Issue hygiene:** Never implement giant kitchen-sink issues (10–62 mechanics) in one PR — split them into focused `core/` PRs. Skip pure client cosmetic/UI items (HUD text, ragdolls, dustmotes, breath clouds, soundscapes).
+
 ## Commands
 
 `make help` lists every target; keep it and this list current:
 
 - `make fmt` / `make lint`: format; run ruff, ty, shellcheck, the image-reference and tracking-ID checks, reporting all failures before exiting non-zero.
 - `make test`: unit and property tests (corpus tests excluded), plus the tests of the agent and CI scripts.
-- `make test-paused-models`: the model and training tests that CI leaves out while the simulator comes first (`tests/paused_model_tests.txt`, which says why). Run them, and fix or drop each, before the model work resumes.
+- `make test-paused-models`: runs any test files listed in `tests/paused_model_tests.txt`. Training is unpaused (22/23 model test suites run in CI); only `tests/sim/test_degenerate_aim_gate.py` remains paused.
 - `make corpus-check [MAPS="ministry_coop market_coop"]`: corpus tests on the VM (run it as `MAPGEN_LIVE_TESTS=1 make corpus-check`; `corpus` and `service` tests skip without that variable, and agents never set it for `service` tests); they skip with a message when the corpus is missing. CI never runs them.
 - `make corpus-ranges`: regenerate `src/mapgen/generate/corpus_ranges.json` from the corpus on the VM; commit it.
 - `make scoreboard [PHASE=N]`: run every test named on a checklist `Tests:` line and print the scoreboard.
@@ -64,7 +72,7 @@ Provisioned through `flake.nix`; Python packages come from uv into `.venv`, neve
 
 ## CI time is a cost
 
-CI time is a cost on every change, not a fixed cap (`SPEC.md`, CI time). Phase 1 has no game in CI, so a pull request run should stay under 5 minutes. Every stage you add or slow down is paid on every PR by every agent waiting behind it. Run locally only the tests that cover your change; CI runs the rest. Put fixed-time work (long hypothesis runs) in its own stage, never serially in `unit`. Report a noticeable change in CI time in the PR. Only the owner sets a hard limit.
+CI time is a cost on every change, not a fixed cap (`SPEC.md`, CI time). PR CI is fast (`<5–7 min`) and **must pass before every merge** — never skip PR CI. Every stage you add or slow down is paid on every PR by every agent waiting behind it. Run locally only the tests that cover your change; CI runs the rest. Put fixed-time work (long hypothesis runs) in its own stage, never serially in `unit`. Report a noticeable change in CI time in the PR. Only the owner sets a hard limit.
 
 ## Acceptance Criteria Rules
 
