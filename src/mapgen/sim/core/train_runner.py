@@ -27,31 +27,50 @@ from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
     DEFAULT_PICKUP_SPAWN_RADIUS,
+    FLAT_ACTION_DIM,
+    PICKUP_ACTION_DIM,
     NpcPolicyFn,
+    _attach_pickup_reward_and_info,
+    _decode_step_action,
+    _extract_commander_obs,
+    _finalize_step_info,
+    _merge_controlled_action,
+    _sample_l0_pickup_state,
+    _select_lane_mask,
+    decode_flat_action,
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
     make_level2_env_from_map_spec,
+    pickup_order_obs_dim,
 )
+from mapgen.sim.core.checkpoint import load_core_checkpoint, save_core_checkpoint
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
     DEFAULT_RAYS,
+    OUTCOME_ATTACK_WIN,
+    OUTCOME_DEFEND_WIN,
+    OUTCOME_TIMEOUT,
     TEAM_SECURITY,
     SimConfig,
     SimState,
     SimStaticTables,
     bucket_caps_for,
 )
-from mapgen.sim.env_contract import PRNGKey, ResetFn, StepFn, StepOut
+from mapgen.sim.core.step import _build_obs, _resolve_rules_and_max_ticks, obs_dim, sim_reset, sim_step
+from mapgen.sim.env_contract import ArraySpec, EnvSpec, PRNGKey, ResetFn, StepFn, StepOut, make_step_out
 from mapgen.sim.map import SimMap, read_sim_map
+from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
+from mapgen.sim.rl_norm import RunningStats, init_running_stats
 from mapgen.sim.rl_trainer_core import (
     ActionDistMode,
+    ActorCriticParams,
+    RecurrentActorCritic,
     TrainerConfig,
     ValueMode,
-    apply_her_outcome_relabel,
     init_train_state,
     make_train_step,
     pfsp_select_opponent,
@@ -62,8 +81,11 @@ type MapSource = SimMap | MapSpec | Path | Sequence[SimMap | MapSpec | Path]
 
 RUN_INFO_NAME: Final = "run.json"
 METRICS_NAME: Final = "metrics.jsonl"
+CHECKPOINTS_DIR_NAME: Final = "checkpoints"
+LATEST_CHECKPOINT_NAME: Final = "latest"
 RUN_SCHEMA: Final = "core_train_run"
 RUN_SCHEMA_VERSION: Final = 1
+DEFAULT_PFSP_EMA_ALPHA: Final = 0.2
 
 DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
     "level0": 1,
@@ -115,6 +137,8 @@ class CoreTrainConfig:
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS
     pickup_reward: float = DEFAULT_PICKUP_REWARD
+    checkpoint_every: int = 50
+    resume_from: Path | None = None
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -139,6 +163,8 @@ class CoreTrainConfig:
             raise ValueError(f"pickup_grenade_prob must be in [0.0, 1.0], got {self.pickup_grenade_prob}")
         if self.pickup_spawn_radius < 0.0:
             raise ValueError(f"pickup_spawn_radius must be >= 0.0, got {self.pickup_spawn_radius}")
+        if self.checkpoint_every < 0:
+            raise ValueError(f"checkpoint_every must be >= 0, got {self.checkpoint_every}")
 
     def to_rl_trainer_config(self) -> TrainerConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
@@ -177,6 +203,7 @@ class CoreTrainResult:
     run_info_path: Path
     metrics_path: Path
     elapsed_seconds: float
+    checkpoint_path: Path | None = None
 
 
 def default_training_map_spec(
@@ -322,17 +349,485 @@ def core_config_from_train_config(
     )
 
 
+def _clone_tree[T](tree: T) -> T:
+    """Copy every JAX array leaf in ``tree`` so donated updates never alias pool snapshots."""
+    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
+
+
+def _select_tree[T](flag: jax.Array, on_true: T, on_false: T) -> T:
+    """Branchlessly select between two PyTrees based on a scalar boolean array."""
+    return jax.tree.map(lambda a, b: jnp.where(flag, a, b), on_true, on_false)
+
+
+def update_pfsp_win_rate(
+    win_rates: jax.Array,
+    opponent_idx: int,
+    wins: float,
+    episodes: float,
+    *,
+    ema_alpha: float = DEFAULT_PFSP_EMA_ALPHA,
+) -> jax.Array:
+    """Update one opponent's EMA win rate from observed completed rollout outcomes."""
+    if episodes <= 0.0:
+        return win_rates
+    observed = float(np.clip(wins / episodes, 0.0, 1.0))
+    prev = float(jax.device_get(win_rates[opponent_idx]))
+    updated = (1.0 - ema_alpha) * prev + ema_alpha * observed
+    return win_rates.at[opponent_idx].set(jnp.float32(updated))
+
+
+def _score_pfsp_outcome(outcome: jax.Array, ctrl_team: jax.Array, attacking_team: int) -> jax.Array:
+    """Score terminal round outcome in ``[0.0, 1.0]`` from the controlled agent's perspective."""
+    is_att = ctrl_team == jnp.int8(attacking_team)
+    att_win = outcome == jnp.int8(OUTCOME_ATTACK_WIN)
+    def_win = outcome == jnp.int8(OUTCOME_DEFEND_WIN)
+    timeout = outcome == jnp.int8(OUTCOME_TIMEOUT)
+    return jnp.where(
+        att_win,
+        jnp.where(is_att, jnp.float32(1.0), jnp.float32(0.0)),
+        jnp.where(
+            def_win | timeout,
+            jnp.where(is_att, jnp.float32(0.0), jnp.float32(1.0)),
+            jnp.float32(0.5),
+        ),
+    )
+
+
+class _PfspCarry(NamedTuple):
+    """Per-rollout carry holding the active PFSP opponent snapshot and cumulative outcome counts."""
+
+    env_state: SimState
+    opp_params: ActorCriticParams
+    opp_obs_stats: RunningStats
+    use_learned_opp: jax.Array
+    opp_hidden: jax.Array
+    wins: jax.Array
+    episodes: jax.Array
+
+
+class _PfspStrideCarry(NamedTuple):
+    """Inner stride loop carry for multi-tick PFSP rollouts."""
+
+    state: SimState
+    opp_hidden: jax.Array
+    final_obs: jax.Array
+    reward: jax.Array
+    terminated: jax.Array
+    truncated: jax.Array
+    done: jax.Array
+    wins: jax.Array
+    episodes: jax.Array
+
+
 class _PickupMetricsCarry(NamedTuple):
     """Per-lane cumulative pickup order counters carried across rollout steps."""
 
-    env_state: SimState
+    env_state: Any
     ordered: jax.Array  # float32[B]
     completed: jax.Array  # float32[B]
 
 
-def _wrap_pickup_metrics(
-    reset_fn: ResetFn[SimState, jax.Array, SimStaticTables],
-    step_fn: StepFn[SimState, jax.Array, SimStaticTables],
+def _unwrap_pfsp_carry(env_state: Any) -> _PfspCarry:
+    """Extract the :class:`_PfspCarry` wrapper from an outer carry (e.g. pickup metrics)."""
+    if isinstance(env_state, _PfspCarry):
+        return env_state
+    if isinstance(env_state, _PickupMetricsCarry) and isinstance(env_state.env_state, _PfspCarry):
+        return env_state.env_state
+    raise TypeError(f"Expected _PfspCarry inside env_state, got {type(env_state).__name__}")
+
+
+def _replace_pfsp_carry(env_state: Any, new_pfsp: _PfspCarry) -> Any:
+    """Return ``env_state`` with its :class:`_PfspCarry` replaced."""
+    if isinstance(env_state, _PfspCarry):
+        return new_pfsp
+    if isinstance(env_state, _PickupMetricsCarry) and isinstance(env_state.env_state, _PfspCarry):
+        return env_state._replace(env_state=new_pfsp)
+    raise TypeError(f"Expected _PfspCarry inside env_state, got {type(env_state).__name__}")
+
+
+def _pad_or_slice_obs(obs: jax.Array, target_dim: int) -> jax.Array:
+    """Match trailing observation width to ``target_dim`` statically via zero-padding or slicing."""
+    cur_dim = int(obs.shape[-1])
+    if cur_dim == target_dim:
+        return obs
+    if cur_dim > target_dim:
+        return obs[..., :target_dim]
+    pad_w = target_dim - cur_dim
+    return jnp.pad(obs, [(0, 0)] * (obs.ndim - 1) + [(0, pad_w)])
+
+
+def _eval_pfsp_opponent_actions(
+    model: RecurrentActorCritic,
+    opp_params: ActorCriticParams,
+    opp_obs_stats: RunningStats,
+    opp_hidden: jax.Array,
+    obs_all: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute deterministic flat actions ``[-1, 1]`` for all agents in parallel via ``vmap``."""
+    obs_in = _pad_or_slice_obs(obs_all, model.obs_dim)
+    batch_size = int(obs_in.shape[0])
+    num_agents = int(obs_in.shape[1])
+    hidden_dim = int(opp_hidden.shape[-1])
+
+    def _one_agent(obs_a: jax.Array, hidden_a: jax.Array) -> tuple[jax.Array, jax.Array]:
+        normed = model._norm_obs(obs_a, opp_obs_stats)
+        enc = model.encode(opp_params, normed)
+        no_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
+        next_h, feat = model.gru_step(opp_params.gru, hidden_a, enc, no_done)
+        pi_raw = (feat @ opp_params.pi_w + opp_params.pi_b).astype(jnp.float32)
+        if model.config.action_dist == "beta":
+            a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
+            alpha = jax.nn.softplus(a_raw) + 1.0
+            beta = jax.nn.softplus(b_raw) + 1.0
+            act = 2.0 * (alpha / (alpha + beta)) - 1.0
+        else:
+            act = tanh_gaussian_mode(pi_raw)
+        return act, next_h
+
+    obs_ab = jnp.swapaxes(obs_in, 0, 1)
+    hidden_ab = jnp.swapaxes(opp_hidden, 0, 1)
+    act_ab, next_h_ab = jax.vmap(_one_agent)(obs_ab, hidden_ab)
+    flat_act = jnp.swapaxes(act_ab, 0, 1).reshape((batch_size, num_agents, FLAT_ACTION_DIM))
+    next_hidden = jnp.swapaxes(next_h_ab, 0, 1).reshape((batch_size, num_agents, hidden_dim))
+    return flat_act, next_hidden
+
+
+@dataclass(frozen=True, slots=True)
+class _PfspEnvCtx:
+    """Immutable configuration context shared by PFSP reset/step closures."""
+
+    config: SimConfig
+    active_rules: ObjectiveRules
+    resolved_max: int
+    batch_size: int
+    num_agents: int
+    controlled_agent: int
+    enable_pickups: bool
+    step_obs_dim: int
+    step_action_dim: int
+    hidden_dim: int
+    stride: int
+    pickup_order_prob: float
+    pickup_grenade_prob: float
+    pickup_spawn_radius: float
+    pickup_reward: float
+    model: RecurrentActorCritic
+    all_agents_mask: jax.Array
+
+
+def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
+    """Reset the underlying ``SimState`` and return ``(sim_state, controlled_obs)``."""
+    k_sim, k_pickup = jax.random.split(key)
+    sim_state, full_obs = sim_reset(k_sim, params, ctx.config, batch_size=ctx.batch_size, rules=ctx.active_rules)
+    if ctx.enable_pickups:
+        pickups = _sample_l0_pickup_state(
+            k_pickup,
+            sim_state,
+            ctx.config.caps,
+            controlled_agent=ctx.controlled_agent,
+            pickup_order_prob=ctx.pickup_order_prob,
+            pickup_grenade_prob=ctx.pickup_grenade_prob,
+            pickup_spawn_radius=ctx.pickup_spawn_radius,
+        )
+        sim_state = sim_state._replace(pickups=pickups)
+    ctrl_obs = _extract_commander_obs(
+        full_obs,
+        sim_state,
+        controlled_agent=ctx.controlled_agent,
+        controlled_mask=None,
+        include_pickup_obs=ctx.enable_pickups,
+    )
+    return sim_state, ctrl_obs
+
+
+def _pfsp_compute_opp_action(
+    ctx: _PfspEnvCtx,
+    npc_key: PRNGKey,
+    pfsp_state: _PfspCarry,
+    sim_state: SimState,
+    params: SimStaticTables,
+    *,
+    opp_hidden: jax.Array,
+) -> tuple[Any, jax.Array]:
+    """Compute branchlessly blended learned-vs-scripted opponent actions for all slots."""
+    scripted_act = scripted_sim_action(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
+    obs_all = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
+    flat_opp, next_hidden = _eval_pfsp_opponent_actions(
+        ctx.model, pfsp_state.opp_params, pfsp_state.opp_obs_stats, opp_hidden, obs_all
+    )
+    per_agent_acts = jax.vmap(
+        lambda flat_a: decode_flat_action(
+            flat_a,
+            batch_size=ctx.batch_size,
+            num_agents=ctx.num_agents,
+            controlled_agent=ctx.controlled_agent,
+            controlled_mask=ctx.all_agents_mask,
+        ),
+        in_axes=1,
+        out_axes=0,
+    )(flat_opp)
+    agent_idx = jnp.arange(ctx.num_agents, dtype=jnp.int32)
+    learned_act = jax.tree.map(lambda leaf: jnp.swapaxes(leaf[agent_idx, :, agent_idx], 0, 1), per_agent_acts)
+    blended = _select_tree(pfsp_state.use_learned_opp, learned_act, scripted_act)
+    chosen_hidden = jnp.where(pfsp_state.use_learned_opp, next_hidden, opp_hidden)
+    return blended, chosen_hidden
+
+
+def _pfsp_finalize_reset(
+    ctx: _PfspEnvCtx,
+    k_rst: PRNGKey,
+    params: SimStaticTables,
+    state: _PfspCarry,
+    post_state: SimState,
+    *,
+    final_obs: jax.Array,
+    done: jax.Array,
+    next_opp_hidden: jax.Array,
+    delta_wins: jax.Array,
+    delta_episodes: jax.Array,
+) -> tuple[_PfspCarry, jax.Array]:
+    """Auto-reset done lanes while preserving PFSP opponent weights and cumulative counters."""
+    reset_sim_state, reset_obs = _pfsp_reset_sim(ctx, k_rst, params)
+    next_sim_state = _select_lane_mask(done, reset_sim_state, post_state)
+    next_obs = jnp.where(done[:, None], reset_obs, final_obs)
+    next_hidden = jnp.where(done[:, None, None], jnp.float32(0.0), next_opp_hidden)
+    next_carry = _PfspCarry(
+        env_state=next_sim_state,
+        opp_params=state.opp_params,
+        opp_obs_stats=state.opp_obs_stats,
+        use_learned_opp=state.use_learned_opp,
+        opp_hidden=next_hidden,
+        wins=state.wins + delta_wins,
+        episodes=state.episodes + delta_episodes,
+    )
+    return next_carry, next_obs
+
+
+def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, SimStaticTables]:
+    """Build single-tick (level-0) PFSP step function."""
+
+    def _step(
+        key: PRNGKey, state: _PfspCarry, action: jax.Array, params: SimStaticTables
+    ) -> tuple[_PfspCarry, StepOut]:
+        k_npc, k_sim, k_rst = jax.random.split(key, 3)
+        ctrl_action = _decode_step_action(
+            action,
+            resolved_batch=ctx.batch_size,
+            step_action_dim=ctx.step_action_dim,
+            num_agents=ctx.num_agents,
+            controlled_agent=ctx.controlled_agent,
+            active_mask=None,
+            enable_pickups=ctx.enable_pickups,
+        )
+        opp_action, next_opp_hidden = _pfsp_compute_opp_action(
+            ctx, k_npc, state, state.env_state, params, opp_hidden=state.opp_hidden
+        )
+        merged = _merge_controlled_action(
+            ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
+        )
+        post_state, out = sim_step(
+            k_sim, state.env_state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
+        )
+        final_obs = _extract_commander_obs(
+            out.obs,
+            post_state,
+            controlled_agent=ctx.controlled_agent,
+            controlled_mask=None,
+            include_pickup_obs=ctx.enable_pickups,
+        )
+        ctrl_reward = out.reward[:, ctx.controlled_agent]
+        info = _finalize_step_info(out.info, final_obs, None)
+        if ctx.enable_pickups:
+            ctrl_reward = _attach_pickup_reward_and_info(
+                ctrl_reward,
+                info,
+                step_info=out.info,
+                pre_state=state.env_state,
+                next_state=post_state,
+                resolved_batch=ctx.batch_size,
+                pickup_reward=ctx.pickup_reward,
+            )
+        term, trunc = out.terminated, out.truncated
+        scores = _score_pfsp_outcome(
+            post_state.objectives.outcome,
+            post_state.agents.team[:, ctx.controlled_agent],
+            ctx.active_rules.attacking_team,
+        )
+        next_carry, next_obs = _pfsp_finalize_reset(
+            ctx,
+            k_rst,
+            params,
+            state,
+            post_state,
+            final_obs=final_obs,
+            done=term | trunc,
+            next_opp_hidden=next_opp_hidden,
+            delta_wins=jnp.where(term, scores, jnp.float32(0.0)),
+            delta_episodes=term.astype(jnp.float32),
+        )
+        return next_carry, make_step_out(next_obs, ctrl_reward, term, trunc, info=info)
+
+    return _step
+
+
+def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, SimStaticTables]:
+    """Build multi-tick strided (level-1/level-2) PFSP step function."""
+
+    def _step(
+        key: PRNGKey, state: _PfspCarry, action: jax.Array, params: SimStaticTables
+    ) -> tuple[_PfspCarry, StepOut]:
+        k_scan, k_rst = jax.random.split(key)
+        ctrl_action = _decode_step_action(
+            action,
+            resolved_batch=ctx.batch_size,
+            step_action_dim=ctx.step_action_dim,
+            num_agents=ctx.num_agents,
+            controlled_agent=ctx.controlled_agent,
+            active_mask=None,
+            enable_pickups=False,
+        )
+        init_sc = _PfspStrideCarry(
+            state=state.env_state,
+            opp_hidden=state.opp_hidden,
+            final_obs=jnp.zeros((ctx.batch_size, ctx.step_obs_dim), dtype=jnp.float32),
+            reward=jnp.zeros((ctx.batch_size,), dtype=jnp.float32),
+            terminated=jnp.zeros((ctx.batch_size,), dtype=jnp.bool_),
+            truncated=jnp.zeros((ctx.batch_size,), dtype=jnp.bool_),
+            done=jnp.zeros((ctx.batch_size,), dtype=jnp.bool_),
+            wins=jnp.zeros((ctx.batch_size,), dtype=jnp.float32),
+            episodes=jnp.zeros((ctx.batch_size,), dtype=jnp.float32),
+        )
+
+        def _body(sc: _PfspStrideCarry, tick_key: PRNGKey) -> tuple[_PfspStrideCarry, None]:
+            k_npc, k_sim = jax.random.split(tick_key)
+            opp_action, tick_hidden = _pfsp_compute_opp_action(
+                ctx, k_npc, state, sc.state, params, opp_hidden=sc.opp_hidden
+            )
+            merged = _merge_controlled_action(
+                ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
+            )
+            stepped_state, out = sim_step(
+                k_sim, sc.state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
+            )
+            was_done = sc.done
+            step_obs = _extract_commander_obs(
+                out.obs, stepped_state, controlled_agent=ctx.controlled_agent, controlled_mask=None
+            )
+            scores = _score_pfsp_outcome(
+                stepped_state.objectives.outcome,
+                stepped_state.agents.team[:, ctx.controlled_agent],
+                ctx.active_rules.attacking_team,
+            )
+            just_term = (~was_done) & out.terminated
+            next_sc = _PfspStrideCarry(
+                state=_select_lane_mask(was_done, sc.state, stepped_state),
+                opp_hidden=jnp.where(was_done[:, None, None], sc.opp_hidden, tick_hidden),
+                final_obs=jnp.where(was_done[:, None], sc.final_obs, step_obs),
+                reward=jnp.where(was_done, sc.reward, sc.reward + out.reward[:, ctx.controlled_agent]),
+                terminated=jnp.where(was_done, sc.terminated, out.terminated),
+                truncated=jnp.where(was_done, sc.truncated, out.truncated),
+                done=was_done | out.terminated | out.truncated,
+                wins=sc.wins + jnp.where(just_term, scores, jnp.float32(0.0)),
+                episodes=sc.episodes + just_term.astype(jnp.float32),
+            )
+            return next_sc, None
+
+        final_sc, _ = jax.lax.scan(_body, init_sc, jax.random.split(k_scan, ctx.stride))
+        base_info: dict[str, Any] = {
+            "outcome": final_sc.state.objectives.outcome,
+            "tick": final_sc.state.tick,
+            "episode_return": final_sc.state.episode_return,
+        }
+        info = _finalize_step_info(base_info, final_sc.final_obs, None)
+        next_carry, next_obs = _pfsp_finalize_reset(
+            ctx,
+            k_rst,
+            params,
+            state,
+            final_sc.state,
+            final_obs=final_sc.final_obs,
+            done=final_sc.done,
+            next_opp_hidden=final_sc.opp_hidden,
+            delta_wins=final_sc.wins,
+            delta_episodes=final_sc.episodes,
+        )
+        return next_carry, make_step_out(next_obs, final_sc.reward, final_sc.terminated, final_sc.truncated, info=info)
+
+    return _step
+
+
+def _build_pfsp_env(
+    level: CoreLevel,
+    map_spec: MapSpec,
+    cfg: CoreTrainConfig,
+    *,
+    stride: int,
+    rl_cfg: TrainerConfig,
+    init_opp_params: ActorCriticParams,
+    init_opp_obs_stats: RunningStats,
+    track_pickups: bool,
+) -> tuple[EnvSpec, ResetFn[_PfspCarry, jax.Array, SimStaticTables], StepFn[_PfspCarry, jax.Array, SimStaticTables]]:
+    """Build a PFSP-capable flat core env whose opponent policy switches without recompilation."""
+    caps = map_spec.config.caps
+    num_agents = int(caps.agents)
+    active_rules, resolved_max = _resolve_rules_and_max_ticks(map_spec.rules, cfg.max_ticks)
+    enable_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
+    step_obs_dim = pickup_order_obs_dim(caps) if enable_pickups else obs_dim(caps)
+    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    env_spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=cfg.batch_size,
+        num_agents=1,
+        max_episode_steps=max(1, (resolved_max + stride - 1) // stride),
+    )
+    ctx = _PfspEnvCtx(
+        config=map_spec.config,
+        active_rules=active_rules,
+        resolved_max=resolved_max,
+        batch_size=cfg.batch_size,
+        num_agents=num_agents,
+        controlled_agent=cfg.controlled_agent,
+        enable_pickups=enable_pickups,
+        step_obs_dim=step_obs_dim,
+        step_action_dim=step_action_dim,
+        hidden_dim=cfg.hidden_dim,
+        stride=stride,
+        pickup_order_prob=cfg.pickup_order_prob,
+        pickup_grenade_prob=cfg.pickup_grenade_prob,
+        pickup_spawn_radius=cfg.pickup_spawn_radius,
+        pickup_reward=cfg.pickup_reward,
+        model=RecurrentActorCritic.from_spec(env_spec, rl_cfg),
+        all_agents_mask=jnp.ones((cfg.batch_size, num_agents), dtype=jnp.bool_),
+    )
+
+    def pfsp_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PfspCarry, jax.Array]:
+        sim_state, ctrl_obs = _pfsp_reset_sim(ctx, key, params)
+        carry = _PfspCarry(
+            env_state=sim_state,
+            opp_params=_clone_tree(init_opp_params),
+            opp_obs_stats=_clone_tree(init_opp_obs_stats),
+            use_learned_opp=jnp.bool_(False),
+            opp_hidden=jnp.zeros((cfg.batch_size, num_agents, cfg.hidden_dim), dtype=jnp.float32),
+            wins=jnp.zeros((cfg.batch_size,), dtype=jnp.float32),
+            episodes=jnp.zeros((cfg.batch_size,), dtype=jnp.float32),
+        )
+        return carry, ctrl_obs
+
+    pfsp_step = _make_pfsp_single_step(ctx) if stride == 1 else _make_pfsp_strided_step(ctx)
+    if track_pickups:
+        wrapped_reset, wrapped_step = _wrap_pickup_metrics(pfsp_reset, pfsp_step, cfg.batch_size)
+        return (
+            env_spec,
+            cast(ResetFn[_PfspCarry, jax.Array, SimStaticTables], wrapped_reset),
+            cast(StepFn[_PfspCarry, jax.Array, SimStaticTables], wrapped_step),
+        )
+    return env_spec, pfsp_reset, pfsp_step
+
+
+def _wrap_pickup_metrics[StateT](
+    reset_fn: ResetFn[StateT, jax.Array, SimStaticTables],
+    step_fn: StepFn[StateT, jax.Array, SimStaticTables],
     batch_size: int,
 ) -> tuple[
     ResetFn[_PickupMetricsCarry, jax.Array, SimStaticTables],
@@ -442,42 +937,121 @@ def _record_pickup_metrics(
     return total_ordered, total_completed
 
 
-def _train_core(
-    level: CoreLevel,
-    maps: MapSource | None,
-    run_dir: Path,
-    config: CoreTrainConfig | None,
-    *,
-    npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
-) -> CoreTrainResult:
-    """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
-    cfg = CoreTrainConfig() if config is None else config
-    resolved_npc: NpcPolicyFn | None = (
-        scripted_sim_action if npc_policy is _USE_DEFAULT_NPC else cast(NpcPolicyFn | None, npc_policy)
-    )
-    stride = DEFAULT_STRIDES[level] if cfg.decision_stride is None else cfg.decision_stride
-    enable_rays = level == "level0" or cfg.num_rays > 0
-    track_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
-    map_spec = _resolve_map_spec(
-        maps,
-        num_agents=cfg.num_agents,
-        num_rays=cfg.num_rays,
-        enable_rays=enable_rays,
-    )
+@dataclass(slots=True)
+class _PfspLeagueState:
+    """Mutable host-side PFSP opponent snapshot pool and per-slot EMA win rates."""
 
-    env_spec, reset_fn, step_fn = _build_level_env(
+    pool_size: int
+    mode: PFSPMode
+    snapshot_every: int
+    rates: jax.Array
+    # Slot 0 always represents the scripted baseline; slots 1..pool_size-1 hold learned snapshots.
+    pool: list[tuple[ActorCriticParams, RunningStats] | None]
+    next_write: int = 1
+    prev_wins: float = 0.0
+    prev_eps: float = 0.0
+    active_idx: int = 0
+    using_learned: bool = False
+
+    @classmethod
+    def create(cls, cfg: CoreTrainConfig) -> _PfspLeagueState:
+        """Create an initial PFSP league state with slot 0 reserved for the scripted baseline."""
+        auto_every = max(1, cfg.iterations // max(1, cfg.pfsp_pool_size))
+        snapshot_every = max(1, min(cfg.checkpoint_every, auto_every)) if cfg.checkpoint_every > 0 else auto_every
+        return cls(
+            pool_size=cfg.pfsp_pool_size,
+            mode=cfg.pfsp_mode,
+            snapshot_every=snapshot_every,
+            rates=jnp.full((cfg.pfsp_pool_size,), 0.5, dtype=jnp.float32),
+            pool=[None],
+        )
+
+    def inject_opponent(self, aux_key: PRNGKey, train_state: Any) -> Any:
+        """Select an opponent via PFSP and inject its snapshot into ``train_state``."""
+        opp_idx, _ = pfsp_select_opponent(aux_key, self.rates[: len(self.pool)], mode=self.mode)
+        self.active_idx = int(jax.device_get(opp_idx))
+        entry = self.pool[self.active_idx]
+        pfsp_carry = _unwrap_pfsp_carry(train_state.carry.env_state)
+        if entry is None:
+            self.using_learned = False
+            updated_pfsp = pfsp_carry._replace(use_learned_opp=jnp.bool_(False))
+        else:
+            snap_params, snap_obs_stats = entry
+            self.using_learned = True
+            updated_pfsp = pfsp_carry._replace(
+                opp_params=_clone_tree(snap_params),
+                opp_obs_stats=_clone_tree(snap_obs_stats),
+                use_learned_opp=jnp.bool_(True),
+            )
+        return train_state._replace(
+            carry=train_state.carry._replace(env_state=_replace_pfsp_carry(train_state.carry.env_state, updated_pfsp))
+        )
+
+    def record_and_snapshot(self, row: dict[str, float], train_state: Any, step_idx: int) -> None:
+        """Update EMA win rate from rollout outcomes, log PFSP fields, and periodically snapshot."""
+        pfsp_after = _unwrap_pfsp_carry(train_state.carry.env_state)
+        total_wins = float(np.sum(jax.device_get(pfsp_after.wins)))
+        total_eps = float(np.sum(jax.device_get(pfsp_after.episodes)))
+        delta_wins = total_wins - self.prev_wins
+        delta_eps = total_eps - self.prev_eps
+        self.prev_wins = total_wins
+        self.prev_eps = total_eps
+        self.rates = update_pfsp_win_rate(self.rates, self.active_idx, delta_wins, delta_eps)
+        row["pfsp_opponent_idx"] = float(self.active_idx)
+        row["pfsp_pool_size"] = float(len(self.pool))
+        row["pfsp_opponent_win_rate"] = float(jax.device_get(self.rates[self.active_idx]))
+        row["pfsp_episodes"] = float(delta_eps)
+        row["pfsp_use_learned"] = float(self.using_learned)
+        if self.pool_size > 1 and step_idx % self.snapshot_every == 0:
+            snapshot = (_clone_tree(train_state.params), _clone_tree(train_state.obs_stats))
+            if len(self.pool) < self.pool_size:
+                self.pool.append(snapshot)
+            else:
+                self.pool[self.next_write] = snapshot
+                self.next_write = 1 + (self.next_write % (self.pool_size - 1))
+
+
+def _prepare_core_env(
+    level: CoreLevel,
+    map_spec: MapSpec,
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
+    *,
+    stride: int,
+    k_opp: PRNGKey,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+) -> tuple[Any, Any, Any]:
+    """Construct the standard or PFSP-enabled env tuple for ``_train_core``."""
+    if not cfg.use_pfsp:
+        return _build_level_env(
+            level, map_spec, cfg, stride=stride, resolved_npc=resolved_npc, track_pickups=track_pickups
+        )
+    probe_spec, _, _ = _build_level_env(level, map_spec, cfg, stride=stride, resolved_npc=None, track_pickups=False)
+    probe_model = RecurrentActorCritic.from_spec(probe_spec, rl_cfg)
+    init_opp_params = probe_model.init_params(k_opp)
+    init_opp_obs_stats = init_running_stats(cast(ArraySpec, probe_spec.obs_spec).shape)
+    return _build_pfsp_env(
         level,
         map_spec,
         cfg,
         stride=stride,
-        resolved_npc=resolved_npc,
+        rl_cfg=rl_cfg,
+        init_opp_params=init_opp_params,
+        init_opp_obs_stats=init_opp_obs_stats,
         track_pickups=track_pickups,
     )
 
-    run_dir.mkdir(parents=True, exist_ok=True)
-    run_info_path = run_dir / RUN_INFO_NAME
-    metrics_path = run_dir / METRICS_NAME
 
+def _build_run_info(
+    level: CoreLevel,
+    map_spec: MapSpec,
+    cfg: CoreTrainConfig,
+    *,
+    stride: int,
+    resolved_npc: NpcPolicyFn | None,
+) -> dict[str, Any]:
+    """Build the JSON metadata dict written to ``run.json``."""
     run_info: dict[str, Any] = {
         "schema": RUN_SCHEMA,
         "version": RUN_SCHEMA_VERSION,
@@ -498,80 +1072,129 @@ def _train_core(
         "use_obs_norm": cfg.use_obs_norm,
         "use_pfsp": cfg.use_pfsp,
         "pfsp_mode": cfg.pfsp_mode,
+        "pfsp_pool_size": cfg.pfsp_pool_size,
         "use_her": cfg.use_her,
         "her_strategy": cfg.her_strategy,
+        "checkpoint_every": cfg.checkpoint_every,
+        "resume_from": None if cfg.resume_from is None else str(cfg.resume_from),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
         ),
     }
     if level == "level0":
         run_info["pickup_order_prob"] = cfg.pickup_order_prob
+    return run_info
+
+
+def _train_core(
+    level: CoreLevel,
+    maps: MapSource | None,
+    run_dir: Path,
+    config: CoreTrainConfig | None,
+    *,
+    npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
+) -> CoreTrainResult:
+    """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
+    cfg = CoreTrainConfig() if config is None else config
+    resolved_npc: NpcPolicyFn | None = (
+        scripted_sim_action if npc_policy is _USE_DEFAULT_NPC else cast(NpcPolicyFn | None, npc_policy)
+    )
+    stride = DEFAULT_STRIDES[level] if cfg.decision_stride is None else cfg.decision_stride
+    track_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
+    map_spec = _resolve_map_spec(
+        maps,
+        num_agents=cfg.num_agents,
+        num_rays=cfg.num_rays,
+        enable_rays=level == "level0" or cfg.num_rays > 0,
+    )
+
+    rl_cfg = cfg.to_rl_trainer_config()
+    k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
+    env_spec, reset_fn, step_fn = _prepare_core_env(
+        level, map_spec, cfg, rl_cfg, stride=stride, k_opp=k_opp, resolved_npc=resolved_npc, track_pickups=track_pickups
+    )
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    run_info_path = run_dir / RUN_INFO_NAME
+    metrics_path = run_dir / METRICS_NAME
+    checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
+    obs_width = int(np.prod(cast(ArraySpec, env_spec.obs_spec).shape))
+    act_width = int(np.prod(cast(ArraySpec, env_spec.action_spec).shape))
+    run_info = _build_run_info(level, map_spec, cfg, stride=stride, resolved_npc=resolved_npc)
     run_info_path.write_text(json.dumps(run_info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     t0 = time.perf_counter()
-    rl_cfg = cfg.to_rl_trainer_config()
-    root_key = jax.random.key(cfg.seed)
-    k_init, loop_key = jax.random.split(root_key)
     train_state = init_train_state(k_init, env_spec, reset_fn, map_spec.tables, rl_cfg)
-    train_step = make_train_step(env_spec, step_fn, reset_fn, map_spec.tables, rl_cfg, auto_reset=False)
+    start_step = 0
+    if cfg.resume_from is not None:
+        loaded = load_core_checkpoint(cfg.resume_from, train_state)
+        train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
 
-    pfsp_rates = jnp.full((cfg.pfsp_pool_size,), 0.5, dtype=jnp.float32)
+    train_step = make_train_step(
+        env_spec,
+        step_fn,
+        reset_fn,
+        map_spec.tables,
+        rl_cfg,
+        auto_reset=False,
+        use_her=cfg.use_her,
+        her_strategy=cfg.her_strategy,
+    )
+
+    league = _PfspLeagueState.create(cfg) if cfg.use_pfsp else None
     final_metrics: dict[str, float] = {}
     prev_ordered = 0.0
     prev_completed = 0.0
+    metrics_mode = "a" if (cfg.resume_from is not None and metrics_path.is_file()) else "w"
+    end_step = start_step + cfg.iterations
 
-    with metrics_path.open("w", encoding="utf-8") as mf:
-        for step_idx in range(1, cfg.iterations + 1):
+    with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
+        for step_idx in range(start_step + 1, end_step + 1):
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
+            if league is not None:
+                train_state = league.inject_opponent(aux_key, train_state)
             train_state, raw_metrics = train_step(step_key, train_state)
-            host_metrics = jax.device_get(raw_metrics)
-            row: dict[str, float] = {k: float(v) for k, v in host_metrics.items()}
+            row: dict[str, float] = {k: float(v) for k, v in jax.device_get(raw_metrics).items()}
             row["step"] = float(step_idx)
-
             if track_pickups:
                 prev_ordered, prev_completed = _record_pickup_metrics(
-                    row,
-                    train_state.carry.env_state,
-                    prev_ordered=prev_ordered,
-                    prev_completed=prev_completed,
+                    row, train_state.carry.env_state, prev_ordered=prev_ordered, prev_completed=prev_completed
                 )
-
-            if cfg.use_pfsp:
-                opp_idx, _ = pfsp_select_opponent(aux_key, pfsp_rates, mode=cfg.pfsp_mode)
-                row["pfsp_opponent_idx"] = float(jax.device_get(opp_idx))
-
-            if cfg.use_her:
-                # Exercise sparse outcome relabeling on the controlled agent's final-step positions.
-                env_st: SimState = (
-                    cast(_PickupMetricsCarry, train_state.carry.env_state).env_state
-                    if track_pickups
-                    else train_state.carry.env_state
+            if league is not None:
+                league.record_and_snapshot(row, train_state, step_idx)
+            if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
+                save_core_checkpoint(
+                    checkpoints_dir / f"step_{step_idx:06d}",
+                    train_state,
+                    level=level,
+                    obs_dim=obs_width,
+                    action_dim=act_width,
+                    config=cfg,
+                    step=step_idx,
+                    prng_key=loop_key,
                 )
-                pos = env_st.agents.pos[:, cfg.controlled_agent, :][None, :, :]
-                reset_m = jnp.zeros((1, cfg.batch_size), dtype=jnp.bool_)
-                _, her_r, relabeled = apply_her_outcome_relabel(
-                    aux_key,
-                    pos,
-                    pos,
-                    jnp.zeros((1, cfg.batch_size), dtype=jnp.float32),
-                    reset_m,
-                    strategy=cfg.her_strategy,
-                )
-                row["her_relabeled_frac"] = float(jax.device_get(jnp.mean(relabeled.astype(jnp.float32))))
-                row["her_mean_reward"] = float(jax.device_get(jnp.mean(her_r)))
-
             final_metrics = row
             mf.write(json.dumps(row, sort_keys=True) + "\n")
 
-    elapsed = time.perf_counter() - t0
+    latest_ckpt_path = save_core_checkpoint(
+        checkpoints_dir / LATEST_CHECKPOINT_NAME,
+        train_state,
+        level=level,
+        obs_dim=obs_width,
+        action_dim=act_width,
+        config=cfg,
+        step=end_step,
+        prng_key=loop_key,
+    )
     return CoreTrainResult(
         level=level,
         run_dir=run_dir,
-        steps_completed=cfg.iterations,
+        steps_completed=end_step,
         final_metrics=final_metrics,
         run_info_path=run_info_path,
         metrics_path=metrics_path,
-        elapsed_seconds=elapsed,
+        elapsed_seconds=time.perf_counter() - t0,
+        checkpoint_path=latest_ckpt_path,
     )
 
 
@@ -609,7 +1232,10 @@ def train_level2_core(
 
 
 __all__ = [
+    "CHECKPOINTS_DIR_NAME",
+    "DEFAULT_PFSP_EMA_ALPHA",
     "DEFAULT_STRIDES",
+    "LATEST_CHECKPOINT_NAME",
     "METRICS_NAME",
     "RUN_INFO_NAME",
     "RUN_SCHEMA",
@@ -623,4 +1249,5 @@ __all__ = [
     "train_level0_core",
     "train_level1_core",
     "train_level2_core",
+    "update_pfsp_win_rate",
 ]

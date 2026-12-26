@@ -36,6 +36,16 @@ from mapgen.sim.core.calibrator import (
     load_engine_map_stats,
     load_map_specs_from_cache,
 )
+from mapgen.sim.core.checkpoint import (
+    CHECKPOINT_SCHEMA_VERSION,
+    META_NAME,
+    WEIGHTS_NAME,
+    LoadedCoreCheckpoint,
+    LoadedCorePolicy,
+    load_core_checkpoint,
+    load_core_policy,
+    save_core_checkpoint,
+)
 from mapgen.sim.core.explosives import ExplosivesStepOut, OrdnanceAction, step_explosives
 from mapgen.sim.core.map_bridge import (
     MapSpec,
@@ -102,6 +112,7 @@ from mapgen.sim.core.train_runner import (
 )
 
 __all__ = [
+    "CHECKPOINT_SCHEMA_VERSION",
     "DEFAULT_GRENADE_CARRY_LIMITS",
     "DEFAULT_PARAM_SPECS",
     "DEFAULT_PICKUPS",
@@ -109,6 +120,7 @@ __all__ = [
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
     "FLAT_ACTION_DIM",
+    "META_NAME",
     "MIN_PICKUP_CAP",
     "PICKUP_ACTION_DIM",
     "PICKUP_FIREARM",
@@ -118,6 +130,7 @@ __all__ = [
     "PICKUP_RANGE",
     "RAY_KINDS",
     "TEAMMATE_OBS_STRIDE",
+    "WEIGHTS_NAME",
     "AgentState",
     "BucketCaps",
     "CalibrationParamSpec",
@@ -129,6 +142,8 @@ __all__ = [
     "CoreTrainResult",
     "EngineMapStats",
     "ExplosivesStepOut",
+    "LoadedCoreCheckpoint",
+    "LoadedCorePolicy",
     "LossWeights",
     "MapSpec",
     "MotorSubState",
@@ -162,6 +177,8 @@ __all__ = [
     "idle_sim_action",
     "init_empty_state",
     "init_pickup_state",
+    "load_core_checkpoint",
+    "load_core_policy",
     "load_engine_dataset",
     "load_engine_map_stats",
     "load_map_specs_from_cache",
@@ -181,6 +198,7 @@ __all__ = [
     "partial_control_obs_dim",
     "pickup_order_obs_dim",
     "ray_open",
+    "save_core_checkpoint",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
     "scripted_sim_action",

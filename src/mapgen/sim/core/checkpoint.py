@@ -1,0 +1,496 @@
+"""Versioned, pickle-free checkpoint save, resume, and standalone inference loaders for the unified core.
+
+Each checkpoint is a self-contained directory containing:
+- ``weights.npz``: uncompressed NumPy archive of flattened float32/int32/uint32/bool array leaves
+  covering ``params``, ``obs_norm``, ``popart_state``, ``opt_state``, and ``prng_key``.
+- ``meta.json``: JSON metadata holding ``schema_version``, ``level``, ``step``, ``obs_dim``,
+  ``action_dim``, serialized ``config``, optional ``extra_meta``, and explicit PyTree structure
+  specs so ``params``, ``obs_norm``, and ``popart_state`` reconstruct cleanly without pickle.
+
+No JAX array allocation occurs at import time, no pickle is used on save or load, and no legacy
+simulator modules are imported.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.env_contract import PRNGKey
+from mapgen.sim.rl_dist import beta_sample, tanh_gaussian_mode, tanh_gaussian_sample
+from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs
+from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
+from mapgen.sim.rl_trainer_core import ActorCriticParams, TrainState
+
+CHECKPOINT_SCHEMA_VERSION: Final[int] = 1
+WEIGHTS_NAME: Final[str] = "weights.npz"
+META_NAME: Final[str] = "meta.json"
+
+_NAMEDTUPLE_REGISTRY: Final[dict[str, type[Any]]] = {
+    "ActorCriticParams": ActorCriticParams,
+    "RunningStats": RunningStats,
+    "PopArtState": PopArtState,
+}
+
+_SCALAR_PARSERS: Final[dict[str, Callable[[Any], Any]]] = {
+    "bool": bool,
+    "int": int,
+    "float": float,
+    "str": str,
+}
+
+
+class LoadedCoreCheckpoint(NamedTuple):
+    """Full training state restored from a core checkpoint for seamless resume."""
+
+    train_state: TrainState
+    prng_key: jax.Array
+    step: int
+    meta: dict[str, Any]
+
+
+class LoadedCorePolicy(NamedTuple):
+    """Standalone inference policy bundle loaded without optimizer state."""
+
+    params: ActorCriticParams
+    obs_norm: RunningStats
+    popart_state: PopArtState
+    meta: dict[str, Any]
+    act_fn: Callable[..., tuple[jax.Array, jax.Array, jax.Array]]
+
+
+def _is_typed_prng_key(arr: Any) -> bool:
+    """Return True when ``arr`` is a JAX typed PRNG key array (``key<...>``)."""
+    return isinstance(arr, jax.Array) and bool(jnp.issubdtype(arr.dtype, jax.dtypes.prng_key))
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert dataclasses, Paths, NumPy/JAX scalars, and containers into JSON-safe values."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _json_safe(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (Path, np.generic)):
+        return str(value) if isinstance(value, Path) else value.item()
+    if isinstance(value, jax.Array) and value.ndim == 0:
+        return np.asarray(jax.device_get(value)).item()
+    raise TypeError(f"Cannot JSON-serialize value of type {type(value).__name__}")
+
+
+def _store_array_leaf(
+    node: jax.Array | np.ndarray,
+    prefix: str,
+    arrays: dict[str, np.ndarray],
+    counter: list[int],
+) -> dict[str, Any]:
+    """Store one array or PRNG key leaf in ``arrays`` and return its JSON descriptor."""
+    idx = counter[0]
+    counter[0] += 1
+    leaf_key = f"{prefix}_{idx}"
+    if isinstance(node, jax.Array) and _is_typed_prng_key(node):
+        arrays[leaf_key] = np.asarray(jax.device_get(jax.random.key_data(node)), dtype=np.uint32)
+        return {"$key": leaf_key}
+    host_arr = np.asarray(jax.device_get(node)) if isinstance(node, jax.Array) else node
+    arrays[leaf_key] = host_arr
+    return {"$leaf": leaf_key, "dtype": str(host_arr.dtype), "shape": list(host_arr.shape)}
+
+
+def _serialize_tree(
+    node: Any,
+    prefix: str,
+    arrays: dict[str, np.ndarray],
+    counter: list[int],
+) -> Any:
+    """Recursively encode a PyTree into a JSON spec while placing array leaves into ``arrays``."""
+    if node is None:
+        return {"$none": True}
+    if isinstance(node, (jax.Array, np.ndarray)):
+        return _store_array_leaf(node, prefix, arrays, counter)
+    if isinstance(node, (bool, int, float, str)):
+        return {"$scalar": node, "type": type(node).__name__}
+    if isinstance(node, dict):
+        return {"$dict": {str(k): _serialize_tree(v, prefix, arrays, counter) for k, v in node.items()}}
+    if isinstance(node, tuple) and hasattr(node, "_fields"):
+        cls_name = type(node).__name__
+        if cls_name not in _NAMEDTUPLE_REGISTRY:
+            raise TypeError(f"Unsupported NamedTuple type in checkpoint tree: {cls_name}")
+        fields: tuple[str, ...] = node._fields
+        encoded = {name: _serialize_tree(getattr(node, name), prefix, arrays, counter) for name in fields}
+        return {"$namedtuple": cls_name, "fields": encoded}
+    if isinstance(node, (tuple, list)):
+        tag = "$tuple" if isinstance(node, tuple) else "$list"
+        return {tag: [_serialize_tree(v, prefix, arrays, counter) for v in node]}
+    raise TypeError(f"Unsupported checkpoint leaf type: {type(node).__name__}")
+
+
+def _parse_scalar(type_name: str, value: Any) -> Any:
+    """Convert a JSON scalar back to its tagged Python primitive type."""
+    parser = _SCALAR_PARSERS.get(type_name)
+    if parser is None:
+        raise ValueError(f"Unsupported scalar type tag in checkpoint: {type_name!r}")
+    return parser(value)
+
+
+def _deserialize_container(spec: dict[str, Any], archive: np.lib.npyio.NpzFile) -> Any:
+    """Reconstruct a dict, NamedTuple, tuple, or list node from its JSON tree spec."""
+    if "$dict" in spec:
+        return {k: _deserialize_tree(v, archive) for k, v in spec["$dict"].items()}
+    if "$namedtuple" in spec:
+        cls_name = spec["$namedtuple"]
+        cls = _NAMEDTUPLE_REGISTRY.get(cls_name)
+        if cls is None:
+            raise ValueError(f"Unknown NamedTuple type in checkpoint: {cls_name!r}")
+        kwargs = {k: _deserialize_tree(v, archive) for k, v in spec["fields"].items()}
+        return cls(**kwargs)
+    if "$tuple" in spec:
+        return tuple(_deserialize_tree(v, archive) for v in spec["$tuple"])
+    if "$list" in spec:
+        return [_deserialize_tree(v, archive) for v in spec["$list"]]
+    raise ValueError(f"Unrecognized checkpoint tree spec node keys: {sorted(spec.keys())}")
+
+
+def _deserialize_tree(spec: Any, archive: np.lib.npyio.NpzFile) -> Any:
+    """Reconstruct a PyTree from a JSON spec and an open ``weights.npz`` archive (no pickle)."""
+    if not isinstance(spec, dict):
+        raise ValueError(f"Corrupt checkpoint tree spec node: expected dict, got {type(spec).__name__}")
+    if "$none" in spec:
+        return None
+    if "$key" in spec:
+        arr = np.asarray(archive[spec["$key"]], dtype=np.uint32)
+        return jax.random.wrap_key_data(jnp.array(arr, dtype=jnp.uint32, copy=True))
+    if "$leaf" in spec:
+        return jnp.array(np.asarray(archive[spec["$leaf"]]), copy=True)
+    if "$scalar" in spec:
+        return _parse_scalar(spec["type"], spec["$scalar"])
+    return _deserialize_container(spec, archive)
+
+
+def _serialize_flat_leaves(
+    tree: Any,
+    prefix: str,
+    arrays: dict[str, np.ndarray],
+) -> list[dict[str, Any]]:
+    """Flatten an arbitrary PyTree (e.g. ``opt_state``) into NPZ arrays and JSON descriptors."""
+    descriptors: list[dict[str, Any]] = []
+    for idx, leaf in enumerate(jax.tree_util.tree_leaves(tree)):
+        if isinstance(leaf, (jax.Array, np.ndarray)):
+            leaf_key = f"{prefix}_{idx}"
+            is_key = isinstance(leaf, jax.Array) and _is_typed_prng_key(leaf)
+            if is_key:
+                arr = np.asarray(jax.device_get(jax.random.key_data(leaf)), dtype=np.uint32)
+            else:
+                arr = np.asarray(jax.device_get(leaf)) if isinstance(leaf, jax.Array) else leaf
+            arrays[leaf_key] = arr
+            kind = "key" if is_key else "array"
+            descriptors.append({"kind": kind, "key": leaf_key, "dtype": str(arr.dtype), "shape": list(arr.shape)})
+        elif isinstance(leaf, (bool, int, float, str)):
+            descriptors.append({"kind": "scalar", "type": type(leaf).__name__, "value": leaf})
+        else:
+            raise TypeError(f"Unsupported opt_state leaf type: {type(leaf).__name__}")
+    return descriptors
+
+
+def _restore_one_leaf(idx: int, tmpl: Any, desc: dict[str, Any], archive: np.lib.npyio.NpzFile) -> Any:
+    """Restore one flattened ``opt_state`` leaf and validate its shape against ``tmpl``."""
+    kind = desc["kind"]
+    if kind == "key":
+        arr = np.asarray(archive[desc["key"]], dtype=np.uint32)
+        return jax.random.wrap_key_data(jnp.array(arr, dtype=jnp.uint32, copy=True))
+    if kind == "array":
+        arr = np.asarray(archive[desc["key"]])
+        expected_shape = tuple(int(d) for d in desc["shape"])
+        if arr.shape != expected_shape:
+            raise ValueError(f"opt_state leaf {idx} shape mismatch: {arr.shape} != {expected_shape}")
+        if isinstance(tmpl, jax.Array) and tuple(tmpl.shape) != arr.shape:
+            raise ValueError(f"opt_state leaf {idx} shape {arr.shape} does not match template {tmpl.shape}")
+        return jnp.array(arr, copy=True)
+    if kind == "scalar":
+        return _parse_scalar(desc["type"], desc["value"])
+    raise ValueError(f"Unsupported opt_state leaf kind: {kind!r}")
+
+
+def _restore_flat_leaves(
+    template: Any,
+    descriptors: list[dict[str, Any]],
+    archive: np.lib.npyio.NpzFile,
+) -> Any:
+    """Restore a flattened PyTree into ``template``'s exact treedef with distinct buffers."""
+    template_leaves, treedef = jax.tree_util.tree_flatten(template)
+    if len(template_leaves) != len(descriptors):
+        raise ValueError(
+            f"Checkpoint opt_state leaf count ({len(descriptors)}) does not match template ({len(template_leaves)})"
+        )
+    restored = [
+        _restore_one_leaf(idx, tmpl, desc, archive)
+        for idx, (tmpl, desc) in enumerate(zip(template_leaves, descriptors, strict=True))
+    ]
+    return jax.tree_util.tree_unflatten(treedef, restored)
+
+
+def _atomic_replace_dir(tmp_dir: Path, target_dir: Path) -> None:
+    """Atomically move ``tmp_dir`` into place at ``target_dir``, replacing any prior directory."""
+    backup_dir: Path | None = None
+    try:
+        if target_dir.exists():
+            backup_dir = target_dir.parent / f".{target_dir.name}.bak.{os.getpid()}.{time.time_ns()}"
+            target_dir.replace(backup_dir)
+        tmp_dir.replace(target_dir)
+    except Exception:
+        if backup_dir is not None and backup_dir.exists() and not target_dir.exists():
+            backup_dir.replace(target_dir)
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    if backup_dir is not None and backup_dir.exists():
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _read_checkpoint_meta(ckpt_dir: Path) -> dict[str, Any]:
+    """Read and validate ``meta.json`` from ``ckpt_dir``."""
+    meta_path = ckpt_dir / META_NAME
+    weights_path = ckpt_dir / WEIGHTS_NAME
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Checkpoint metadata not found: {meta_path}")
+    if not weights_path.is_file():
+        raise FileNotFoundError(f"Checkpoint weights archive not found: {weights_path}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError(f"Checkpoint metadata must be a JSON object: {meta_path}")
+    version = meta.get("schema_version")
+    if version != CHECKPOINT_SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported checkpoint schema_version {version!r} (expected {CHECKPOINT_SCHEMA_VERSION}): {meta_path}"
+        )
+    return meta
+
+
+def save_core_checkpoint(
+    path: Path,
+    train_state: TrainState,
+    *,
+    level: str,
+    obs_dim: int,
+    action_dim: int,
+    config: Any,
+    step: int,
+    prng_key: jax.Array,
+    extra_meta: dict[str, Any] | None = None,
+) -> Path:
+    """Atomically save a versioned, pickle-free unified-core training checkpoint directory."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = target.parent / f".{target.name}.tmp.{os.getpid()}.{time.time_ns()}"
+    tmp_dir.mkdir(parents=True, exist_ok=False)
+
+    try:
+        arrays: dict[str, np.ndarray] = {}
+        counter = [0]
+        params_tree = _serialize_tree(train_state.params, "params", arrays, counter)
+        obs_norm_tree = _serialize_tree(train_state.obs_stats, "obs_norm", arrays, counter)
+        popart_tree = _serialize_tree(train_state.popart_state, "popart", arrays, counter)
+        opt_leaves = _serialize_flat_leaves(train_state.opt_state, "opt_state", arrays)
+
+        key_typed = _is_typed_prng_key(prng_key)
+        raw_key = jax.random.key_data(prng_key) if key_typed else prng_key
+        arrays["prng_key"] = np.asarray(jax.device_get(raw_key), dtype=np.uint32)
+
+        meta: dict[str, Any] = {
+            "schema_version": CHECKPOINT_SCHEMA_VERSION,
+            "level": str(level),
+            "step": int(step),
+            "obs_dim": int(obs_dim),
+            "action_dim": int(action_dim),
+            "config": _json_safe(config),
+            "prng_key_typed": key_typed,
+            "trees": {
+                "params": params_tree,
+                "obs_norm": obs_norm_tree,
+                "popart_state": popart_tree,
+            },
+            "opt_state_leaves": opt_leaves,
+            "array_keys": sorted(arrays.keys()),
+        }
+        if extra_meta is not None:
+            meta["extra_meta"] = _json_safe(extra_meta)
+
+        with (tmp_dir / WEIGHTS_NAME).open("wb") as wf:
+            np.savez(wf, **cast(Any, arrays))
+        (tmp_dir / META_NAME).write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _atomic_replace_dir(tmp_dir, target)
+    except Exception:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+    return target
+
+
+def load_core_checkpoint(path: Path, template_train_state: TrainState) -> LoadedCoreCheckpoint:
+    """Load a full checkpoint into ``template_train_state`` for exact resume."""
+    ckpt_dir = Path(path)
+    meta = _read_checkpoint_meta(ckpt_dir)
+
+    with np.load(ckpt_dir / WEIGHTS_NAME, allow_pickle=False) as archive:
+        trees = meta["trees"]
+        params = cast(ActorCriticParams, _deserialize_tree(trees["params"], archive))
+        obs_stats = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
+        popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))
+        opt_state = _restore_flat_leaves(template_train_state.opt_state, meta["opt_state_leaves"], archive)
+        key_arr = np.asarray(archive["prng_key"], dtype=np.uint32)
+
+    key_jnp = jnp.array(key_arr, dtype=jnp.uint32, copy=True)
+    prng_key = jax.random.wrap_key_data(key_jnp) if bool(meta.get("prng_key_typed", False)) else key_jnp
+    step = int(meta["step"])
+    carry_cloned = jax.tree.map(
+        lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x,
+        template_train_state.carry,
+    )
+    restored_state = TrainState(
+        params=params,
+        opt_state=opt_state,
+        obs_stats=obs_stats,
+        popart_state=popart_state,
+        carry=carry_cloned,
+        step=jnp.int32(step),
+    )
+    return LoadedCoreCheckpoint(
+        train_state=restored_state,
+        prng_key=prng_key,
+        step=step,
+        meta=meta,
+    )
+
+
+def _select_policy_action(
+    pi_raw_b: jax.Array,
+    log_std: jax.Array | None,
+    *,
+    action_dist: str,
+    deterministic: bool,
+    key: PRNGKey | None,
+) -> jax.Array:
+    """Decode raw actor head output into a deterministic or sampled batched action."""
+    if action_dist == "beta":
+        a_raw, b_raw = jnp.split(pi_raw_b, 2, axis=-1)
+        alpha = jax.nn.softplus(a_raw) + 1.0
+        beta = jax.nn.softplus(b_raw) + 1.0
+        if deterministic:
+            return alpha / (alpha + beta)
+        if key is None:
+            raise ValueError("key must be provided when deterministic=False")
+        return beta_sample(key, alpha, beta)
+    if log_std is None:
+        if deterministic:
+            return jnp.argmax(pi_raw_b, axis=-1).astype(jnp.int32)
+        if key is None:
+            raise ValueError("key must be provided when deterministic=False")
+        return jax.random.categorical(key, pi_raw_b, axis=-1).astype(jnp.int32)
+    if deterministic:
+        return tanh_gaussian_mode(pi_raw_b)
+    if key is None:
+        raise ValueError("key must be provided when deterministic=False")
+    ls = jnp.broadcast_to(log_std.astype(jnp.float32), pi_raw_b.shape)
+    act_b, _ = tanh_gaussian_sample(key, pi_raw_b, ls)
+    return act_b
+
+
+def _make_policy_act_fn(
+    params: ActorCriticParams,
+    obs_norm: RunningStats,
+    meta: dict[str, Any],
+) -> Callable[..., tuple[jax.Array, jax.Array, jax.Array]]:
+    """Build the pure-JAX standalone inference closure for a loaded policy bundle."""
+    cfg = meta.get("config", {}) if isinstance(meta.get("config"), dict) else {}
+    obs_dim = int(meta["obs_dim"])
+    hidden_dim = int(params.enc_b1.shape[0])
+    use_obs_norm = bool(cfg.get("use_obs_norm", True))
+    obs_clip = float(cfg.get("obs_clip", 10.0))
+    action_dist = str(cfg.get("action_dist", "tanh_gaussian"))
+    gru = GRUCellBlock(hidden_size=hidden_dim)
+
+    def _act_fn(
+        obs: jax.Array,
+        hidden: jax.Array | None = None,
+        *,
+        key: PRNGKey | None = None,
+        prev_done: jax.Array | None = None,
+        deterministic: bool = True,
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        unbatched = obs.ndim == 1
+        obs_b = obs[None, :] if unbatched else obs
+        batch_size = int(obs_b.shape[0])
+        flat_obs = obs_b.reshape((batch_size, obs_dim))
+        normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs.astype(jnp.float32)
+
+        hidden_b = (
+            init_gru_carry(batch_size, hidden_dim, jnp.float32)
+            if hidden is None
+            else (hidden[None, :] if unbatched and hidden.ndim == 1 else hidden)
+        )
+        done_b = (
+            jnp.zeros((batch_size,), dtype=jnp.bool_)
+            if prev_done is None
+            else (prev_done[None] if unbatched and prev_done.ndim == 0 else prev_done.astype(jnp.bool_))
+        )
+
+        enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+        next_hidden_b, feat_b = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
+        pi_raw_b = (feat_b @ params.pi_w + params.pi_b).astype(jnp.float32)
+        act_b = _select_policy_action(
+            pi_raw_b,
+            params.pi_log_std,
+            action_dist=action_dist,
+            deterministic=deterministic,
+            key=key,
+        )
+        if unbatched:
+            return act_b[0], next_hidden_b[0], pi_raw_b[0]
+        return act_b, next_hidden_b, pi_raw_b
+
+    return _act_fn
+
+
+def load_core_policy(path: Path) -> LoadedCorePolicy:
+    """Load a standalone policy bundle for inference without optimizer state or templates."""
+    ckpt_dir = Path(path)
+    meta = _read_checkpoint_meta(ckpt_dir)
+
+    with np.load(ckpt_dir / WEIGHTS_NAME, allow_pickle=False) as archive:
+        trees = meta["trees"]
+        params = cast(ActorCriticParams, _deserialize_tree(trees["params"], archive))
+        obs_norm = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
+        popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))
+
+    return LoadedCorePolicy(
+        params=params,
+        obs_norm=obs_norm,
+        popart_state=popart_state,
+        meta=meta,
+        act_fn=_make_policy_act_fn(params, obs_norm, meta),
+    )
+
+
+__all__ = [
+    "CHECKPOINT_SCHEMA_VERSION",
+    "META_NAME",
+    "WEIGHTS_NAME",
+    "LoadedCoreCheckpoint",
+    "LoadedCorePolicy",
+    "load_core_checkpoint",
+    "load_core_policy",
+    "save_core_checkpoint",
+]

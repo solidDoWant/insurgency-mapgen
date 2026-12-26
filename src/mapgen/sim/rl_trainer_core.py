@@ -473,6 +473,30 @@ def make_rollout_fn[StateT, EnvParamsT](
     )
 
 
+def _resolve_her_goals(
+    traj: RolloutBatch,
+    achieved_key: str | None,
+    desired_key: str | None,
+) -> tuple[jax.Array, jax.Array]:
+    """Extract ``(achieved_goals, desired_goals)`` of shape ``(T, B, G)`` from a rollout batch."""
+    info = traj.info
+    a_key = "achieved_goal" if achieved_key is None else achieved_key
+    d_key = "desired_goal" if desired_key is None else desired_key
+    if a_key in info and d_key in info:
+        achieved = info[a_key].astype(jnp.float32)
+        desired = info[d_key].astype(jnp.float32)
+    else:
+        obs_flat = traj.obs.astype(jnp.float32).reshape((traj.obs.shape[0], traj.obs.shape[1], -1))
+        goal_dim = min(3, int(obs_flat.shape[-1]))
+        achieved = obs_flat[..., :goal_dim]
+        desired = achieved
+    if achieved.ndim == 2:
+        achieved = achieved[..., None]
+    if desired.ndim == 2:
+        desired = desired[..., None]
+    return achieved, desired
+
+
 def make_train_step[StateT, EnvParamsT](
     spec: EnvSpec,
     step_fn: StepFn[StateT, jax.Array, EnvParamsT],
@@ -481,6 +505,12 @@ def make_train_step[StateT, EnvParamsT](
     config: TrainerConfig,
     *,
     auto_reset: bool = False,
+    use_her: bool = False,
+    her_strategy: HERStrategy = "future",
+    her_relabel_prob: float = 0.8,
+    her_goal_tolerance: float = 1e-3,
+    her_achieved_goal_key: str | None = None,
+    her_desired_goal_key: str | None = None,
 ) -> Callable[[PRNGKey, TrainState], tuple[TrainState, dict[str, jax.Array]]]:
     """Build a single ``jax.jit`` rollout+update step donating ``TrainState`` buffers."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
@@ -488,7 +518,11 @@ def make_train_step[StateT, EnvParamsT](
     wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
 
     def _train_step(key: PRNGKey, state: TrainState) -> tuple[TrainState, dict[str, jax.Array]]:
-        k_roll, k_upd = jax.random.split(key)
+        if use_her:
+            k_roll, k_her, k_upd = jax.random.split(key, 3)
+        else:
+            k_roll, k_upd = jax.random.split(key)
+            k_her = k_upd
         bundle: PolicyBundle = (state.params, state.obs_stats, state.popart_state)
         final_carry, traj = rollout_scan(
             k_roll,
@@ -500,13 +534,33 @@ def make_train_step[StateT, EnvParamsT](
             horizon=config.horizon,
             reset_policy_state_fn=_reset_recurrent_state,
         )
+        rewards_for_gae = traj.reward
+        her_metrics: dict[str, jax.Array] = {}
+        if use_her:
+            achieved_g, desired_g = _resolve_her_goals(traj, her_achieved_goal_key, her_desired_goal_key)
+            reset_mask = traj.terminated | traj.truncated
+            _, relabeled_r, relabeled_mask = apply_her_outcome_relabel(
+                k_her,
+                achieved_g,
+                desired_g,
+                traj.reward,
+                reset_mask,
+                strategy=her_strategy,
+                relabel_prob=her_relabel_prob,
+                goal_tolerance=her_goal_tolerance,
+            )
+            rewards_for_gae = relabeled_r
+            her_metrics = {
+                "her_relabeled_frac": jnp.mean(relabeled_mask.astype(jnp.float32)),
+                "her_mean_reward": jnp.mean(relabeled_r.astype(jnp.float32)),
+            }
         old_lp, old_v = traj.policy_aux["log_prob"].astype(jnp.float32), traj.policy_aux["value"].astype(jnp.float32)
         h_out = traj.policy_aux["hidden_out"].astype(jnp.float32)
         boot_v = jax.vmap(lambda h_t, o_t: model.predict_value(bundle, h_t, o_t))(
             h_out, traj.info.get("final_obs", traj.obs)
         )
         adv, returns = compute_gae(
-            traj.reward,
+            rewards_for_gae,
             old_v,
             boot_v,
             traj.terminated,
@@ -546,6 +600,7 @@ def make_train_step[StateT, EnvParamsT](
             "epochs_run": epochs_run,
             "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
         }
+        metrics |= her_metrics
         return TrainState(new_p, new_opt, new_obs_stats, new_pa, final_carry, state.step + jnp.int32(1)), metrics
 
     return make_donated_update(_train_step, donate_argnums=(1,))
