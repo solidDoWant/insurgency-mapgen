@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -9,8 +11,6 @@ import numpy as np
 import mapgen.sim.core.ballistics as ballistics_mod
 from mapgen.sim.core.ballistics import (
     GROUP_CHEST,
-    GROUP_HEAD,
-    GROUP_LIMB,
     RELOAD_DRY,
     RELOAD_NONE,
     RELOAD_TACTICAL,
@@ -20,6 +20,8 @@ from mapgen.sim.core.ballistics import (
     step_ballistics,
 )
 from mapgen.sim.core.state import (
+    STANCE_CROUCH,
+    STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     BucketCaps,
@@ -177,8 +179,13 @@ def test_tactical_and_dry_reload_completion_and_switch_cancel() -> None:
     assert np.isclose(float(d2.agents.weapon.draw_timer[0, 0]), 0.4)
 
 
+def _pitch_to_z(shooter_eye_z: float, target_z: float, dist_x: float) -> float:
+    """Return pitch degrees from shooter eye height to ``target_z`` at horizontal distance ``dist_x``."""
+    return math.degrees(math.atan2(target_z - shooter_eye_z, dist_x))
+
+
 def test_hit_kill_hitgroup_and_armour_scaling() -> None:
-    state, config = _setup_duel()
+    state, config = _setup_duel(target_pos_x=200.0)
     base_wt = default_ballistics_tables()._replace(
         base_damage=jnp.asarray([40.0], dtype=jnp.float32),
         spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
@@ -187,38 +194,39 @@ def test_hit_kill_hitgroup_and_armour_scaling() -> None:
     )
     key = jax.random.PRNGKey(3)
     fire_mask = jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True)
+    act = _zero_action(1, 4)._replace(fire=fire_mask)
 
-    # Chest hit: 40 damage.
-    chest_act = _zero_action(1, 4)._replace(fire=fire_mask, aim_group=jnp.full((1, 4), GROUP_CHEST, dtype=jnp.int8))
-    out_chest = step_ballistics(
-        key, state.agents, state.perception, chest_act, _make_tables(base_wt, config.caps), config
+    # Chest hit (aimed at z=45 from default standing eye z=64): 40 damage.
+    chest_agents = state.agents._replace(
+        pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, 45.0, 200.0)),
     )
+    out_chest = step_ballistics(key, chest_agents, state.perception, act, _make_tables(base_wt, config.caps), config)
     assert float(out_chest.damage_dealt[0, 0]) == 40.0
     assert float(out_chest.agents.health[0, 1]) == 60.0
     assert bool(out_chest.agents.alive[0, 1]) is True
 
-    # Headshot: 40 * 4 = 160 capped to 100 -> instant kill.
-    head_act = _zero_action(1, 4)._replace(fire=fire_mask, aim_group=jnp.full((1, 4), GROUP_HEAD, dtype=jnp.int8))
-    out_head = step_ballistics(
-        key, state.agents, state.perception, head_act, _make_tables(base_wt, config.caps), config
+    # Headshot (aimed at eye height z=64): 40 * 4 = 160 capped to 100 -> instant kill.
+    head_agents = state.agents._replace(
+        pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, 64.0, 200.0)),
     )
+    out_head = step_ballistics(key, head_agents, state.perception, act, _make_tables(base_wt, config.caps), config)
     assert float(out_head.damage_dealt[0, 0]) == 100.0
     assert float(out_head.agents.health[0, 1]) == 0.0
     assert bool(out_head.agents.alive[0, 1]) is False
     assert int(out_head.kills[0, 0]) == 1
     assert int(out_head.deaths[0, 1]) == 1
 
-    # Limb hit: 40 * 0.7 = 28 damage.
-    limb_act = _zero_action(1, 4)._replace(fire=fire_mask, aim_group=jnp.full((1, 4), GROUP_LIMB, dtype=jnp.int8))
-    out_limb = step_ballistics(
-        key, state.agents, state.perception, limb_act, _make_tables(base_wt, config.caps), config
+    # Limb hit (aimed at legs z=15): 40 * 0.7 = 28 damage.
+    limb_agents = state.agents._replace(
+        pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, 15.0, 200.0)),
     )
+    out_limb = step_ballistics(key, limb_agents, state.perception, act, _make_tables(base_wt, config.caps), config)
     assert float(out_limb.damage_dealt[0, 0]) == 28.0
 
     # Armour that stops the bullet (pen_power 50 <= loss 60).
     armour_stop_wt = base_wt._replace(armour_loss=jnp.asarray(60.0, dtype=jnp.float32))
     out_stop = step_ballistics(
-        key, state.agents, state.perception, chest_act, _make_tables(armour_stop_wt, config.caps), config
+        key, chest_agents, state.perception, act, _make_tables(armour_stop_wt, config.caps), config
     )
     assert float(out_stop.damage_taken[0, 1]) == 0.0
 
@@ -228,9 +236,87 @@ def test_hit_kill_hitgroup_and_armour_scaling() -> None:
         armour_hitgroup_mult=jnp.asarray([0.5, 1.0, 1.0], dtype=jnp.float32),
     )
     out_pen = step_ballistics(
-        key, state.agents, state.perception, chest_act, _make_tables(armour_pen_wt, config.caps), config
+        key, chest_agents, state.perception, act, _make_tables(armour_pen_wt, config.caps), config
     )
     assert float(out_pen.damage_taken[0, 1]) == 20.0
+
+
+def test_crouched_shooter_hits_standing_torso_at_300u() -> None:
+    state, config = _setup_duel(target_pos_x=300.0)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    # Shooter crouched (default eye z=44) firing horizontally at standing target (feet z=0, eye z=64).
+    agents = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(jnp.int8(STANCE_CROUCH)).at[:, 1].set(jnp.int8(STANCE_STAND)),
+        pitch=jnp.zeros_like(state.agents.pitch),
+    )
+    act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    out = step_ballistics(jax.random.PRNGKey(7), agents, state.perception, act, _make_tables(wt, config.caps), config)
+    assert float(out.damage_dealt[0, 0]) == 40.0
+    assert float(out.agents.health[0, 1]) == 60.0
+
+
+def test_body_cylinder_hitgroup_bands_and_misses() -> None:
+    state, config = _setup_duel(target_pos_x=300.0)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    key = jax.random.PRNGKey(8)
+
+    # Distance to the front edge of the 16u cylinder along +x.
+    hit_dist_x = 300.0 - 16.0
+    cases = (
+        # (target_z, expected_damage)
+        (74.0, 100.0),  # top of head band -> headshot kill (capped at 100)
+        (64.0, 100.0),  # eye Z -> headshot kill
+        (45.0, 40.0),  # mid-body chest band
+        (35.0, 40.0),  # lower chest band
+        (15.0, 28.0),  # legs band -> 0.7x
+        (2.0, 28.0),  # ankle/lower legs -> 0.7x
+        (77.0, 0.0),  # above head (standing top is 75u)
+        (-2.0, 0.0),  # below feet
+    )
+    for target_z, expected_dmg in cases:
+        agents = state.agents._replace(
+            pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, target_z, hit_dist_x)),
+        )
+        out = step_ballistics(key, agents, state.perception, act, tables, config)
+        assert float(out.damage_dealt[0, 0]) == expected_dmg, f"target_z={target_z}"
+
+    # Lateral radius checks at chest height (target cylinder radius is 16u).
+    chest_pitch = _pitch_to_z(64.0, 45.0, hit_dist_x)
+    yaw_inside = math.degrees(math.atan2(14.0, 300.0))
+    yaw_outside = math.degrees(math.atan2(18.0, 300.0))
+    ag_in = state.agents._replace(
+        yaw=state.agents.yaw.at[:, 0].set(yaw_inside),
+        pitch=state.agents.pitch.at[:, 0].set(chest_pitch),
+    )
+    ag_out = state.agents._replace(
+        yaw=state.agents.yaw.at[:, 0].set(yaw_outside),
+        pitch=state.agents.pitch.at[:, 0].set(chest_pitch),
+    )
+    assert float(step_ballistics(key, ag_in, state.perception, act, tables, config).damage_dealt[0, 0]) == 40.0
+    assert float(step_ballistics(key, ag_out, state.perception, act, tables, config).damage_dealt[0, 0]) == 0.0
+
+
+def test_crouch_reduces_recoil_compared_to_stand() -> None:
+    state, config = _setup_duel()
+    tables = _make_tables(default_ballistics_tables(), config.caps)
+    act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    key = jax.random.PRNGKey(9)
+    stand_ag = state.agents._replace(stance=state.agents.stance.at[:, 0].set(jnp.int8(STANCE_STAND)))
+    crouch_ag = state.agents._replace(stance=state.agents.stance.at[:, 0].set(jnp.int8(STANCE_CROUCH)))
+    out_stand = step_ballistics(key, stand_ag, state.perception, act, tables, config)
+    out_crouch = step_ballistics(key, crouch_ag, state.perception, act, tables, config)
+    ratio = float(out_crouch.agents.weapon.recoil_pitch[0, 0]) / float(out_stand.agents.weapon.recoil_pitch[0, 0])
+    assert np.isclose(ratio, 0.75, atol=1e-5)
 
 
 def test_friendly_fire_quarter_damage_and_suppression() -> None:
@@ -240,9 +326,11 @@ def test_friendly_fire_quarter_damage_and_suppression() -> None:
         spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
         spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
     )
+    chest_pitch = _pitch_to_z(64.0, 45.0, 200.0)
+    ff_agents = state.agents._replace(pitch=state.agents.pitch.at[:, 0].set(chest_pitch))
     act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
     out = step_ballistics(
-        jax.random.PRNGKey(4), state.agents, state.perception, act, _make_tables(wt, config.caps), config
+        jax.random.PRNGKey(4), ff_agents, state.perception, act, _make_tables(wt, config.caps), config
     )
     assert float(out.team_damage[0, 0]) == 10.0
     assert float(out.damage_taken[0, 1]) == 10.0
@@ -250,8 +338,9 @@ def test_friendly_fire_quarter_damage_and_suppression() -> None:
 
     # Enemy hit adds suppression.
     enemy_state, _ = _setup_duel(target_team=TEAM_INSURGENT)
+    enemy_agents = enemy_state.agents._replace(pitch=enemy_state.agents.pitch.at[:, 0].set(chest_pitch))
     out_enemy = step_ballistics(
-        jax.random.PRNGKey(4), enemy_state.agents, enemy_state.perception, act, _make_tables(wt, config.caps), config
+        jax.random.PRNGKey(4), enemy_agents, enemy_state.perception, act, _make_tables(wt, config.caps), config
     )
     assert float(out_enemy.team_damage[0, 0]) == 0.0
     assert float(out_enemy.suppression_added[0, 1]) > 0.0
@@ -305,9 +394,11 @@ def test_jit_donate_argnums_disable_jit_parity_and_no_while_loop() -> None:
 
 def test_defender_damage_and_spread_scaling_respects_attacking_team() -> None:
     # Duelists face each other across 200u: agent 0 (Security) at x=0 yaw=0, agent 1 (Insurgent) at x=200 yaw=180.
+    chest_pitch = _pitch_to_z(64.0, 45.0, 200.0)
     state, config = _setup_duel(batch_size=1, num_agents=4, target_team=TEAM_INSURGENT, target_pos_x=200.0)
     agents = state.agents._replace(
         yaw=jnp.asarray([[0.0, 180.0, 0.0, 0.0]], dtype=jnp.float32),
+        pitch=jnp.asarray([[chest_pitch, chest_pitch, 0.0, 0.0]], dtype=jnp.float32),
     )
     fire_both = jnp.asarray([[True, True, False, False]], dtype=jnp.bool_)
     act = _zero_action(1, 4)._replace(fire=fire_both, aim_group=jnp.full((1, 4), GROUP_CHEST, dtype=jnp.int8))
@@ -337,6 +428,7 @@ def test_defender_damage_and_spread_scaling_respects_attacking_team() -> None:
     b_state, b_config = _setup_duel(batch_size=b, num_agents=4, target_team=TEAM_INSURGENT, target_pos_x=200.0)
     b_agents = b_state.agents._replace(
         yaw=jnp.tile(jnp.asarray([[0.0, 180.0, 0.0, 0.0]], dtype=jnp.float32), (b, 1)),
+        pitch=jnp.tile(jnp.asarray([[chest_pitch, chest_pitch, 0.0, 0.0]], dtype=jnp.float32), (b, 1)),
         weapon=b_state.agents.weapon._replace(
             spread=jnp.full((b, 4), 0.05, dtype=jnp.float32),
         ),

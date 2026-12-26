@@ -27,6 +27,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     WeaponSubState,
 )
+from mapgen.sim.hullfield import STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
 
 # Aim hitgroup indices matching CombatAction.aim_group.
@@ -44,16 +45,25 @@ _DEFAULT_EYE_STAND: Final = 64.0
 _DEFAULT_EYE_CROUCH: Final = 44.0
 _DEFAULT_EYE_PRONE: Final = 18.0
 
-# Default target hit sphere radii (world units) for chest, head, and limb aim groups.
-_HIT_RADIUS_CHEST: Final = 16.0
-_HIT_RADIUS_HEAD: Final = 7.0
-_HIT_RADIUS_LIMB: Final = 12.0
+# Player body cylinder geometry matching Source Engine hull dimensions.
+_BODY_RADIUS: Final = 16.0
+_BODY_HEIGHT_STAND: Final = float(STANCE_HEIGHTS[0])
+_BODY_HEIGHT_CROUCH: Final = float(STANCE_HEIGHTS[1])
+_BODY_HEIGHT_PRONE: Final = float(STANCE_HEIGHTS[2])
+_HEAD_CLEARANCE: Final = 6.0
+_HEAD_BELOW_EYE: Final = 6.0
+_HEAD_MIN_FRAC: Final = 0.65
+_CHEST_MIN_FRAC: Final = 0.40
+_CHEST_AIM_FRAC_STAND: Final = 0.60
+_CHEST_AIM_FRAC_CROUCH: Final = 0.59
+_CHEST_AIM_FRAC_PRONE: Final = 0.525
 
 # Engine default friendly-fire damage scale (mp_friendlyfire_damage = 0.25).
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
 
-# Recoil and spread multipliers when aiming down sights or resting on a bipod.
+# Recoil and spread multipliers when aiming down sights, crouching, or resting on a bipod.
 _ADS_RECOIL_SCALE: Final = 0.45
+_CROUCH_RECOIL_SCALE: Final = 0.75
 _BIPOD_RECOIL_SCALE: Final = 0.35
 _BIPOD_SPREAD_SCALE: Final = 0.35
 _MAX_BALLISTIC_RANGE: Final = 4096.0
@@ -155,8 +165,8 @@ def _resolve_tables(tables: SimStaticTables) -> BallisticsTables:
     return default_ballistics_tables()
 
 
-def _eye_positions(agents: AgentState) -> jax.Array:
-    """Compute world-space eye coordinates ``float32[B, A, 3]``."""
+def agent_eye_heights(agents: AgentState) -> jax.Array:
+    """Return per-agent eye height above feet ``float32[B, A]``."""
     stance_eye = jnp.where(
         agents.stance == STANCE_PRONE,
         jnp.float32(_DEFAULT_EYE_PRONE),
@@ -166,7 +176,38 @@ def _eye_positions(agents: AgentState) -> jax.Array:
             jnp.float32(_DEFAULT_EYE_STAND),
         ),
     )
-    eye_h = jnp.where(agents.motor.eye_height > 0.0, agents.motor.eye_height, stance_eye)
+    return jnp.where(agents.motor.eye_height > 0.0, agents.motor.eye_height, stance_eye).astype(jnp.float32)
+
+
+def stance_body_heights(stance: jax.Array) -> jax.Array:
+    """Return full body cylinder height above feet for each stance code."""
+    return jnp.where(
+        stance == STANCE_PRONE,
+        jnp.float32(_BODY_HEIGHT_PRONE),
+        jnp.where(
+            stance == STANCE_CROUCH,
+            jnp.float32(_BODY_HEIGHT_CROUCH),
+            jnp.float32(_BODY_HEIGHT_STAND),
+        ),
+    ).astype(jnp.float32)
+
+
+def stance_chest_heights(stance: jax.Array) -> jax.Array:
+    """Return center-of-mass chest aim height above feet for each stance code."""
+    return jnp.where(
+        stance == STANCE_PRONE,
+        jnp.float32(_BODY_HEIGHT_PRONE * _CHEST_AIM_FRAC_PRONE),
+        jnp.where(
+            stance == STANCE_CROUCH,
+            jnp.float32(_BODY_HEIGHT_CROUCH * _CHEST_AIM_FRAC_CROUCH),
+            jnp.float32(_BODY_HEIGHT_STAND * _CHEST_AIM_FRAC_STAND),
+        ),
+    ).astype(jnp.float32)
+
+
+def _eye_positions(agents: AgentState) -> jax.Array:
+    """Compute world-space eye coordinates ``float32[B, A, 3]``."""
+    eye_h = agent_eye_heights(agents)
     return agents.pos + jnp.stack(
         [jnp.zeros_like(eye_h), jnp.zeros_like(eye_h), eye_h],
         axis=-1,
@@ -381,10 +422,10 @@ def _compute_damage_matrix(
         wt.falloff_start[wid][:, :, None],
         wt.falloff_end[wid][:, :, None],
     )
-    hg_mult = jnp.take_along_axis(wt.hitgroup_mult[wid], group_idx[:, :, None], axis=-1)
+    hg_mult = jnp.take_along_axis(wt.hitgroup_mult[wid], group_idx, axis=-1)
     target_loss = wt.agent_armour_loss[:, None, :] if wt.agent_armour_loss is not None else wt.armour_loss
     pen_power = wt.penetration_power[wid][:, :, None]
-    armour_hg = wt.armour_hitgroup_mult[group_idx][:, :, None]
+    armour_hg = wt.armour_hitgroup_mult[group_idx]
     armour_factor = jnp.where(
         target_loss > jnp.float32(0.0),
         jnp.where(pen_power > target_loss, armour_hg * wt.armour_pen_damage_scale, jnp.float32(0.0)),
@@ -412,6 +453,85 @@ def _effective_spread_rad(
     return jnp.arctan(eff_spread)
 
 
+def _intersect_body_cylinders(
+    eyes: jax.Array,
+    shot_dir: jax.Array,
+    target_pos: jax.Array,
+    target_stance: jax.Array,
+    target_eye_h: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Intersect pairwise rays ``(B, A, 3)`` against vertical target body cylinders.
+
+    Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])`` spanning
+    ``[target_feet_z, target_feet_z + body_height]`` with radius ``_BODY_RADIUS``.
+    """
+    radius = jnp.float32(_BODY_RADIUS)
+    ox = eyes[:, :, None, 0] - target_pos[:, None, :, 0]
+    oy = eyes[:, :, None, 1] - target_pos[:, None, :, 1]
+    oz = eyes[:, :, None, 2]
+    dx = shot_dir[:, :, None, 0]
+    dy = shot_dir[:, :, None, 1]
+    dz = shot_dir[:, :, None, 2]
+
+    a = dx * dx + dy * dy
+    b = ox * dx + oy * dy
+    c = ox * ox + oy * oy - radius * radius
+    has_xy = a > jnp.float32(1e-8)
+    a_safe = jnp.where(has_xy, a, jnp.float32(1.0))
+    disc = b * b - a * c
+    sqrt_disc = jnp.sqrt(jnp.maximum(disc, jnp.float32(0.0)))
+    t0 = (-b - sqrt_disc) / a_safe
+    t1 = (-b + sqrt_disc) / a_safe
+    in_xy_flat = c <= jnp.float32(0.0)
+    txy_lo = jnp.where(
+        has_xy,
+        jnp.maximum(t0, jnp.float32(0.0)),
+        jnp.where(in_xy_flat, jnp.float32(0.0), jnp.float32(jnp.inf)),
+    )
+    txy_hi = jnp.where(
+        has_xy,
+        t1,
+        jnp.where(in_xy_flat, jnp.float32(jnp.inf), jnp.float32(-jnp.inf)),
+    )
+    cyl_ok = jnp.where(has_xy, (disc >= jnp.float32(0.0)) & (t1 >= jnp.float32(0.0)), in_xy_flat)
+
+    feet_z = target_pos[:, None, :, 2]
+    eye_h = target_eye_h[:, None, :]
+    body_h = jnp.maximum(stance_body_heights(target_stance)[:, None, :], eye_h + jnp.float32(_HEAD_CLEARANCE))
+    top_z = feet_z + body_h
+
+    has_dz = jnp.abs(dz) > jnp.float32(1e-6)
+    safe_dz = jnp.where(has_dz, dz, jnp.float32(1.0))
+    tz0 = (feet_z - oz) / safe_dz
+    tz1 = (top_z - oz) / safe_dz
+    in_z_flat = (oz >= feet_z) & (oz <= top_z)
+    tz_lo = jnp.where(
+        has_dz,
+        jnp.minimum(tz0, tz1),
+        jnp.where(in_z_flat, jnp.float32(0.0), jnp.float32(jnp.inf)),
+    )
+    tz_hi = jnp.where(
+        has_dz,
+        jnp.maximum(tz0, tz1),
+        jnp.where(in_z_flat, jnp.float32(jnp.inf), jnp.float32(-jnp.inf)),
+    )
+
+    t_hit = jnp.maximum(txy_lo, tz_lo)
+    t_exit = jnp.minimum(txy_hi, tz_hi)
+    body_hit = cyl_ok & (t_hit <= t_exit) & (t_exit >= jnp.float32(0.0)) & (t_hit <= jnp.float32(_MAX_BALLISTIC_RANGE))
+
+    t_safe = jnp.maximum(t_hit, jnp.float32(0.0))
+    rel_z = jnp.clip(oz + t_safe * dz - feet_z, jnp.float32(0.0), body_h)
+    head_lo = jnp.maximum(eye_h - jnp.float32(_HEAD_BELOW_EYE), jnp.float32(_HEAD_MIN_FRAC) * body_h)
+    chest_lo = jnp.float32(_CHEST_MIN_FRAC) * body_h
+    hit_group = jnp.where(
+        rel_z >= head_lo,
+        jnp.int32(GROUP_HEAD),
+        jnp.where(rel_z >= chest_lo, jnp.int32(GROUP_CHEST), jnp.int32(GROUP_LIMB)),
+    )
+    return body_hit, t_safe, hit_group
+
+
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -425,13 +545,23 @@ def _resolve_pairwise_hits(
     attacking_team: int = TEAM_SECURITY,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Resolve hits, damage, kills, deaths, suppression, and shot recoil kicks."""
+    del action
     batch_size, num_agents = agents.alive.shape
     k_yaw, k_shot = jax.random.split(key)
 
-    recoil_scale = (jnp.float32(1.0) - jnp.float32(_ADS_RECOIL_SCALE) * weapon.sights_up) * jnp.where(
-        weapon.bipod_deployed,
-        jnp.float32(_BIPOD_RECOIL_SCALE),
+    stance_recoil_scale = jnp.where(
+        agents.stance == STANCE_CROUCH,
+        jnp.float32(_CROUCH_RECOIL_SCALE),
         jnp.float32(1.0),
+    )
+    recoil_scale = (
+        (jnp.float32(1.0) - jnp.float32(_ADS_RECOIL_SCALE) * weapon.sights_up)
+        * stance_recoil_scale
+        * jnp.where(
+            weapon.bipod_deployed,
+            jnp.float32(_BIPOD_RECOIL_SCALE),
+            jnp.float32(1.0),
+        )
     )
     yaw_draw = jax.random.uniform(k_yaw, (batch_size, num_agents), dtype=jnp.float32, minval=-1.0, maxval=1.0)
     kick_pack = jnp.stack(
@@ -453,24 +583,26 @@ def _resolve_pairwise_hits(
         eff_pitch + jnp.rad2deg(jitter_angles[..., 1] * spread_rad),
     )
 
+    eye_h = agent_eye_heights(agents)
     eyes = _eye_positions(agents)
     delta = eyes[:, None, :, :] - eyes[:, :, None, :]
     dist = jnp.linalg.norm(delta, axis=-1)
-    unit_dir = delta / jnp.maximum(dist[..., None], jnp.float32(1e-6))
-    cos_ang = jnp.clip(jnp.sum(shot_dir[:, :, None, :] * unit_dir, axis=-1), jnp.float32(-1.0), jnp.float32(1.0))
-    ang_err = jnp.arccos(cos_ang)
 
-    group_idx = jnp.clip(action.aim_group.astype(jnp.int32), GROUP_CHEST, GROUP_LIMB)
-    hit_radii = jnp.asarray([_HIT_RADIUS_CHEST, _HIT_RADIUS_HEAD, _HIT_RADIUS_LIMB], dtype=jnp.float32)
-    target_ang_rad = jnp.arctan2(hit_radii[group_idx][:, :, None], jnp.maximum(dist, jnp.float32(1.0)))
+    body_hit, hit_dist, hit_group = _intersect_body_cylinders(
+        eyes,
+        shot_dir,
+        agents.pos,
+        agents.stance,
+        eye_h,
+    )
 
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
     not_self = agent_idx[None, :, None] != agent_idx[None, None, :]
     target_alive = (agents.active_mask & agents.alive)[:, None, :]
     visible = perception.sight_matrix
-    eligible = fired[:, :, None] & not_self & target_alive & visible & (ang_err <= target_ang_rad)
+    eligible = fired[:, :, None] & not_self & target_alive & visible & body_hit
 
-    best_target = jnp.argmin(jnp.where(eligible, dist, jnp.float32(jnp.inf)), axis=-1)
+    best_target = jnp.argmin(jnp.where(eligible, hit_dist, jnp.float32(jnp.inf)), axis=-1)
     hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
     same_team = not_self & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
 
@@ -479,7 +611,7 @@ def _resolve_pairwise_hits(
         wt,
         wid=wid,
         dist=dist,
-        group_idx=group_idx,
+        group_idx=hit_group,
         hit_mask=hit_mask,
         same_team=same_team,
         attacking_team=attacking_team,
@@ -581,6 +713,9 @@ __all__ = [
     "BallisticsTables",
     "CombatAction",
     "CombatStepOut",
+    "agent_eye_heights",
     "default_ballistics_tables",
+    "stance_body_heights",
+    "stance_chest_heights",
     "step_ballistics",
 ]

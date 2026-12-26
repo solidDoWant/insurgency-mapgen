@@ -24,13 +24,14 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, MAX_PITCH_DELTA_DEG, MAX_YAW_DELTA_DEG
-from mapgen.sim.core.ballistics import CombatAction
+from mapgen.sim.core.ballistics import CombatAction, agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_C4, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     NO_INDEX,
     STANCE_CROUCH,
+    STANCE_PRONE,
     STANCE_STAND,
     TEAM_NONE,
     TEAM_SECURITY,
@@ -85,6 +86,15 @@ _CACHE_DETONATE_RADIUS: Final = 80.0
 _CACHE_SETTLE_SPEED: Final = 15.0
 # Vertical error multiplier for Z-weighted 3D nav-area lookup matching map_bridge.
 _Z_DISTANCE_WEIGHT: Final = 2.0
+# Base angular aim error (deg) calibrated for crouched shots against standing targets at 300u.
+_DEFAULT_AIM_ERROR_DEG: Final = 5.2
+_AIM_ERR_STAND_MULT: Final = 1.25
+_AIM_ERR_PRONE_MULT: Final = 0.75
+_AIM_ERR_MOVE_SPEED_REF: Final = 250.0
+_AIM_ERR_MOVE_MAX_BONUS: Final = 0.50
+_AIM_ERR_DIST_REF: Final = 300.0
+_AIM_ERR_DIST_MIN_MULT: Final = 0.85
+_AIM_ERR_DIST_MAX_MULT: Final = 1.05
 
 
 class ScriptedPolicyParams(NamedTuple):
@@ -103,6 +113,7 @@ class ScriptedPolicyParams(NamedTuple):
     yaw_gain: float = _DEFAULT_YAW_GAIN
     fire_angle_deg: float = _DEFAULT_FIRE_ANGLE_DEG
     objective_areas: jax.Array | None = None  # int32[S] or [B, S] reachable nav area per stage
+    aim_error_deg: float = _DEFAULT_AIM_ERROR_DEG  # 1-sigma angular aim error (deg), 0 disables jitter
 
 
 def _weighted_d2_3d(centers: jax.Array, points: jax.Array) -> jax.Array:
@@ -524,8 +535,8 @@ def make_scripted_flat_policy(
 
 def _nearest_visible_enemy_aim(
     state: SimState,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Return ``(sees_enemy, aim_yaw_deg, aim_pitch_deg)`` targeting each agent's nearest visible enemy."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(sees_enemy, aim_yaw_deg, aim_pitch_deg, enemy_dist)`` aiming eye-to-chest."""
     agents = state.agents
     perc = state.perception
     batch_size = agents.alive.shape[0]
@@ -543,14 +554,46 @@ def _nearest_visible_enemy_aim(
     sees_enemy = jnp.any(enemy_pair, axis=-1)
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     target_pos = agents.pos[b_idx, nearest_idx, :]
+    target_stance = agents.stance[b_idx, nearest_idx]
+    shooter_eye_z = agents.pos[..., 2] + agent_eye_heights(agents)
+    target_chest_z = target_pos[..., 2] + stance_chest_heights(target_stance)
     to_enemy_xy = target_pos[..., :2] - agents.pos[..., :2]
-    to_enemy_z = target_pos[..., 2] - agents.pos[..., 2]
+    to_enemy_z = target_chest_z - shooter_eye_z
     enemy_dist_xy = jnp.maximum(jnp.linalg.norm(to_enemy_xy, axis=-1), jnp.float32(1e-4))
+    enemy_dist = jnp.sqrt(enemy_dist_xy * enemy_dist_xy + to_enemy_z * to_enemy_z)
     return (
         sees_enemy,
         jnp.rad2deg(jnp.arctan2(to_enemy_xy[..., 1], to_enemy_xy[..., 0])),
         jnp.rad2deg(jnp.arctan2(to_enemy_z, enemy_dist_xy)),
+        enemy_dist,
     )
+
+
+def _effective_aim_error_deg(
+    base_sigma_deg: float,
+    stance: jax.Array,
+    horiz_speed: jax.Array,
+    enemy_dist: jax.Array,
+) -> jax.Array:
+    """Scale angular aim error (deg) by stance, movement speed, and engagement distance."""
+    stance_mult = jnp.where(
+        stance == STANCE_PRONE,
+        jnp.float32(_AIM_ERR_PRONE_MULT),
+        jnp.where(
+            stance == STANCE_CROUCH,
+            jnp.float32(1.0),
+            jnp.float32(_AIM_ERR_STAND_MULT),
+        ),
+    )
+    move_frac = jnp.clip(horiz_speed / jnp.float32(_AIM_ERR_MOVE_SPEED_REF), jnp.float32(0.0), jnp.float32(1.0))
+    move_mult = jnp.float32(1.0) + move_frac * jnp.float32(_AIM_ERR_MOVE_MAX_BONUS)
+    dist_mult = jnp.clip(
+        jnp.float32(_AIM_ERR_DIST_MIN_MULT)
+        + jnp.float32(1.0 - _AIM_ERR_DIST_MIN_MULT) * (enemy_dist / jnp.float32(_AIM_ERR_DIST_REF)),
+        jnp.float32(_AIM_ERR_DIST_MIN_MULT),
+        jnp.float32(_AIM_ERR_DIST_MAX_MULT),
+    )
+    return jnp.asarray(base_sigma_deg, dtype=jnp.float32) * stance_mult * move_mult * dist_mult
 
 
 def _stage_objective_xyz_and_cache(
@@ -845,7 +888,7 @@ def scripted_sim_action(
     objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
     to crouch, lean, and reload under fire.
     """
-    del key, config
+    del config
     cfg = default_scripted_params(tables, rules) if params is None else params
     agents = state.agents
     perc = state.perception
@@ -854,7 +897,7 @@ def scripted_sim_action(
     att_team = TEAM_SECURITY if rules is None else rules.attacking_team
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
-    sees_enemy, aim_yaw_enemy, aim_pitch_enemy = _nearest_visible_enemy_aim(state)
+    sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist = _nearest_visible_enemy_aim(state)
     to_goal_dir, need_advance, want_jump = _nav_goal_direction(
         state,
         tables,
@@ -902,9 +945,16 @@ def scripted_sim_action(
     raw_move_xy = jnp.where(need_advance[..., None], steer_dir * move_scale[..., None], jnp.zeros_like(steer_dir))
     move_xy = jnp.where(live[..., None], raw_move_xy, jnp.zeros_like(raw_move_xy))
 
+    k_yaw, k_pitch = jax.random.split(key)
+    aim_err_deg = _effective_aim_error_deg(cfg.aim_error_deg, agents.stance, horiz_speed, enemy_dist)
+    yaw_noise = jax.random.normal(k_yaw, (batch_size, num_agents), dtype=jnp.float32) * aim_err_deg
+    pitch_noise = jax.random.normal(k_pitch, (batch_size, num_agents), dtype=jnp.float32) * aim_err_deg
+    noisy_aim_yaw = wrap_yaw(aim_yaw_enemy + yaw_noise)
+    noisy_aim_pitch = jnp.clip(aim_pitch_enemy + pitch_noise, jnp.float32(-89.0), jnp.float32(89.0))
+
     move_yaw = jnp.rad2deg(jnp.arctan2(steer_dir[..., 1], steer_dir[..., 0]))
-    yaw_err = wrap_yaw(jnp.where(sees_enemy, aim_yaw_enemy, move_yaw) - agents.yaw)
-    pitch_err = jnp.where(sees_enemy, aim_pitch_enemy, jnp.float32(0.0)) - agents.pitch
+    yaw_err = wrap_yaw(jnp.where(sees_enemy, noisy_aim_yaw, move_yaw) - agents.yaw)
+    pitch_err = jnp.where(sees_enemy, noisy_aim_pitch, jnp.float32(0.0)) - agents.pitch
     yaw_delta = jnp.where(
         live,
         jnp.clip(yaw_err, jnp.float32(-cfg.max_yaw_step_deg), jnp.float32(cfg.max_yaw_step_deg)),
