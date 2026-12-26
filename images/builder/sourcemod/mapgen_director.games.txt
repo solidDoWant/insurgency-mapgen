@@ -246,6 +246,33 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer13GetGearInSlotEi"
 			}
+			// The light and the laser of a gun (bool, no arguments but `this`): whether the gun has one, by the
+			// ability of its upgrades, and whether it is on. Called with SDKCall by mapgen_puppet's orders.
+			"CINSWeapon::HasFlashlight"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon13HasFlashlightEv"
+			}
+			"CINSWeapon::HasLasersights"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon14HasLasersightsEv"
+			}
+			"CINSWeapon::IsFlashlightOn"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon14IsFlashlightOnEv"
+			}
+			"CINSWeapon::IsLasersightsOn"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon15IsLasersightsOnEv"
+			}
+			"CINSWeapon::GetParentWeapon"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon15GetParentWeaponEv"
+			}
 		}
 		"Functions"
 		{

@@ -78,7 +78,7 @@ from mapgen.sim.bullet_hits import STANCES, committed_map
 from mapgen.sim.doors import PLAYER_MODES
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
-from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, Primitive
+from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
@@ -330,8 +330,8 @@ class _Slots:
         ]
 
 
-def _intent(row: IntentArrays, p: int) -> Intent:
-    """Player `p`'s intent in a batch of one round of intent arrays."""
+def _intent(row: IntentArrays, p: int, lights: LightOrders | None = None) -> Intent:
+    """Player `p`'s intent in a batch of one round of intent arrays, with the policy's `lights` beside them."""
 
     def vec(points: object) -> Vec3:
         x, y, z = (float(v) for v in np.asarray(points)[0, p])
@@ -370,6 +370,8 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         detonate=row.detonate is not None and flag(row.detonate),
         plant=row.plant is not None and flag(row.plant),
         take_back=row.take_back is not None and flag(row.take_back),
+        siderail=lights is not None and flag(lights.siderail),
+        night_vision=lights is not None and flag(lights.night_vision),
         sights=row.sights is not None and flag(row.sights),
         jump=None if row.jump is None else flag(row.jump),
         slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
@@ -407,7 +409,7 @@ def brain_step(policy: JaxTeamPolicy, observations: Sequence[Observation]) -> tu
     rows = [o.player for o in observations]
     intents = None
     if policy.intents is not None:
-        intents = [_intent(policy.intents, p) for p in rows]
+        intents = [_intent(policy.intents, p, policy.lights) for p in rows]
     return [commands.command(0, p) for p in rows], intents
 
 

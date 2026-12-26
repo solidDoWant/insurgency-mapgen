@@ -1465,7 +1465,8 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         side = 0.0;
     }
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
-        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT | INS_BIPOD | INS_AIM);
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT | INS_BIPOD | INS_AIM
+        | INS_SIDERAIL | INS_NIGHT_VISION);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -1515,6 +1516,8 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         buttons |= OrderLeanKey(client, prone || wantProne);
         buttons |= OrderBipodKey(client);
         buttons |= OrderAimKey(client, buttons);
+        buttons |= OrderLightKey(client);
+        buttons |= OrderGogglesKey(client);
     }
     // Also without busy hands: the use key that takes a charge back.
     buttons |= throwButtons;

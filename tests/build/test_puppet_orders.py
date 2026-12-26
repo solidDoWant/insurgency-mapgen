@@ -9,12 +9,13 @@ from collections.abc import Sequence
 import jax
 import jax.numpy as jnp
 import pytest
+from srctools import Keyvalues
 
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request, write_response
 from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent
+from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders
 from mapgen.sim.jaxmotor import (
     FIRE_AUTO,
     FIRE_BURST,
@@ -35,7 +36,9 @@ from tests.sim.test_scripted import ATTACK, two_route_map
 
 
 class _Orders:
-    """A JAX policy factory whose every puppet gets the idle intent with `orders` in it."""
+    """A JAX policy factory whose every puppet gets the idle intent with `orders` in it, and `lights` beside it."""
+
+    lights: LightOrders | None = None
 
     def __init__(self, **orders: float | bool | jax.Array) -> None:
         self.orders = orders
@@ -46,7 +49,10 @@ class _Orders:
                 name: value if isinstance(value, jax.Array) else jnp.full(PUPPET_SLOTS, value)
                 for name, value in self.orders.items()
             }
-            return idle_intents(PUPPET_SLOTS)._replace(**leaves), state
+            intents = idle_intents(PUPPET_SLOTS)._replace(**leaves)
+            if self.lights is None:
+                return intents, state
+            return (intents, LightOrders(*(jnp.full(PUPPET_SLOTS, on) for on in self.lights))), state
 
         return JaxTeamPolicy(fn, lambda players, agents: jnp.zeros(()), None, seeds, intents=True)
 
@@ -131,6 +137,69 @@ def test_the_brain_sends_the_bipod_and_an_order_without_it() -> None:
     assert (down.intent.bipod, up.intent.bipod) == (True, False)
 
 
+@pytest.mark.parametrize(("siderail", "night_vision"), [(True, False), (False, True)])
+def test_the_brain_sends_the_lights_that_the_policy_orders(siderail: bool, night_vision: bool) -> None:
+    seen = Observation(time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(0.0, 0.0), health=100)
+    policy = _Orders()
+    policy.lights = LightOrders(siderail, night_vision)
+    answer = PuppetBrain(two_route_map(), policy, 7).handle(write_request(PuppetStep(ATTACK, 0.1, (seen,))))
+    wire = json.loads(answer)["commands"][0]["intent"]
+    assert (wire.get("siderail", False), wire.get("night_vision", False)) == (siderail, night_vision)
+    dark = _command().intent
+    assert dark is not None
+    assert (dark.siderail, dark.night_vision) == (False, False)
+
+
+def _body(source: str, start: str) -> str:
+    body = source[source.index(start) :]
+    return body[: body.index("\n}\n")]
+
+
+def test_the_light_key_is_pressed_only_for_a_gun_with_a_light_that_is_not_as_ordered() -> None:
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    key = _body(orders, "int OrderLightKey(")
+    # In the game the same key takes out the launcher under the barrel of a gun without a light and a laser.
+    without = key.index("if (!light && !SDKCall(g_orderHasLaser, gun))")
+    state = key.index("bool on = SDKCall(light ? g_orderFlashlightOn : g_orderLaserOn, gun);")
+    # While the hands are busy the game takes the key for the launcher, with a light on the gun too.
+    busy = key.index('if (GetEntPropFloat(client, Prop_Send, "m_flNextAttack") > now)\n    {\n        return 0;')
+    assert busy < without
+    # The game reads the laser of the entity it is asked about: with the launcher in the hands that must be the gun.
+    parent = key.index("int gun = parent > 0 ? parent : held;")
+    assert key.index("int parent = SDKCall(g_orderParentWeapon, held);") < parent < without
+    assert without < state < key.index("if (on == g_orderSwitch[client][ORDER_LIGHT])") < key.index("INS_SIDERAIL")
+    assert key.count("return INS_SIDERAIL;") == 1
+    # The key goes up again before the next press, so that the game takes that one as new.
+    assert "g_orderSwitchAt[client][ORDER_LIGHT] = now + ORDER_SWITCH_WAIT;" in key
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    signatures = games.find_key("Games").find_key("insurgency").find_key("Signatures")
+    asked = set(re.findall(r'OrderWeaponCall\(conf, "([\w:]+)"', orders))
+    assert len(asked) == 5
+    assert asked <= {entry.real_name for entry in signatures}
+    assert "OrdersPrepare(conf);" in puppet_source()
+
+
+def test_the_goggles_are_found_by_the_class_of_the_game_and_not_by_the_name_of_an_item() -> None:
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert 'StrEqual(name, "CINSGearNVG")' in _body(orders, "int OrderGogglesFind(")
+    assert '(GetEntProp(goggles, Prop_Send, "m_bEnabled") != 0) == ordered' in _body(orders, "int OrderGogglesKey(")
+    assert "nightvision" not in orders
+
+
+def test_no_light_goes_on_without_an_order() -> None:
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    # The answer sets both anew each time, and nothing else but the reset, to off, writes them.
+    writes = re.findall(r"g_orderSwitch\[client\]\[(\w+)\] = (.*?);", orders)
+    assert writes == [
+        ("s", "false"),
+        ("ORDER_LIGHT", 'intent.HasKey("siderail") && intent.GetBool("siderail")'),
+        ("ORDER_GOGGLES", 'intent.HasKey("night_vision") && intent.GetBool("night_vision")'),
+    ]
+    command = puppet_source().split("public Action OnPlayerRunCmd(")[1]
+    before = command[: command.index("buttons |= OrderLightKey(client);")]
+    assert before.rstrip().rsplit("if (", 1)[1].startswith("!throwing)")
+
+
 def test_the_brain_holds_the_aim_button_only_while_the_policy_does() -> None:
     raised, lowered, unasked = _command(sights=True), _command(sights=False), _command()
     assert raised.intent is not None
@@ -198,7 +267,7 @@ def test_a_policy_that_can_jump_gets_no_jump_from_the_stuck_recovery() -> None:
 def test_each_press_of_an_ordered_key_is_logged() -> None:
     orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
     keys = re.search(r"ORDER_KEYS\[\] = \{(.*?)\}", orders, re.DOTALL)
-    names = re.search(r"ORDER_KEY_NAMES\[\]\[\] = \{(.*?)\}", orders)
+    names = re.search(r"ORDER_KEY_NAMES\[\]\[\] = \{(.*?)\}", orders, re.DOTALL)
     count = re.search(r"#define ORDER_KEY_COUNT (\d+)", orders)
     assert keys is not None
     assert names is not None
@@ -285,6 +354,8 @@ def test_a_stage_without_slides_sends_none() -> None:
 def test_an_intent_without_the_orders_has_none_of_their_keys() -> None:
     assert not {
         "bipod",
+        "siderail",
+        "night_vision",
         "jump",
         "sights",
         "primitive_hold",

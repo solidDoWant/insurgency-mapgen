@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.commander import DefendCommander
+from mapgen.sim.intent import LightOrders
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxmotor import IntentArrays, armed_orders, command, scripted_reload
 from mapgen.sim.map import SimMap
@@ -521,7 +522,8 @@ class JaxTeamPolicy:
     Each round has its own key from its seed; a step's key folds in the decision step's number, so a round
     plays the same in a batch of any size. The state is built on the first call, from the team's size and
     the number of agents. With `intents`, the function gives level-1 intents (`IntentArrays`); the commands
-    are level 0's for them, and `intents` holds the last step's intents (R x P).
+    are level 0's for them, and `intents` holds the last step's intents (R x P). A function that also orders the lights
+    of its bots gives the pair of its intents and `mapgen.sim.intent.LightOrders`, which `lights` then holds.
     """
 
     def __init__(
@@ -537,6 +539,7 @@ class JaxTeamPolicy:
         self.init = init
         self.state: Any = None
         self.intents: IntentArrays | None = None
+        self.lights: LightOrders | None = None
         self._intent_form = intents
         self._call = _BoundCall(_jit_batched_call, fn)
         self.restart(seeds)
@@ -546,6 +549,7 @@ class JaxTeamPolicy:
         self.keys = round_keys(seeds)
         self.state = None
         self.intents = None
+        self.lights = None
         self._rounds = len(seeds)
 
     def act_batch(self, step: TeamStep) -> TeamCommands:
@@ -556,6 +560,9 @@ class JaxTeamPolicy:
         keys = jax.vmap(jax.random.fold_in, in_axes=(0, None))(self.keys, number)
         out, self.state = self._call(team_observations(step), self.state, self.params, keys)
         if self._intent_form:
+            if not isinstance(out, IntentArrays):
+                out, lights = out
+                self.lights = jax.tree_util.tree_map(np.asarray, lights)
             self.intents = jax.tree_util.tree_map(np.asarray, out)
             out = command(out)._replace(reload=out.reload)
         return team_commands(out)

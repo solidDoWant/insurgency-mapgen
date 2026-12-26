@@ -56,6 +56,9 @@ READ: Final[dict[str, str]] = {
 # Field of the wire's `Intent` that the arrays lack: the field of the arrays that the brain makes it from.
 MADE_FROM: Final[dict[str, str]] = {"aim_heights": "aim_group", "weapon_place": "switch_to"}
 
+# Field of the wire's `Intent` that the policy gives beside the arrays (`mapgen.sim.intent.LightOrders`): its wire key.
+BESIDE: Final[dict[str, str]] = {"siderail": "siderail", "night_vision": "night_vision"}
+
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
 NOT_NEEDED: Final[dict[str, str]] = {
     "urgency": "a weight that level 0 reads as an input; the body does nothing with it",
@@ -74,8 +77,6 @@ MISSING: Final[dict[str, str]] = {
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {
-    "weapon light and laser": "`siderail_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
-    "night vision goggles": "`night_vision_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
     "suicide": "`suicide_order` of `mapgen.sim.jaxbatch`: only level 1 sets it; not in the intent",
     "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
     "a throw order for a grenade launcher": "a puppet fires only rockets so; `switch` and `fire` work for all",
