@@ -19,6 +19,7 @@ import numpy as np
 
 from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.core.bvh import SightBVH
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
 
 # Minimum bucket capacities to limit XLA executable proliferation across maps.
 MIN_AREA_CAP: Final = 64
@@ -68,6 +69,11 @@ DEFAULT_BREAKABLE_CRATE_HP: Final = 100.0
 PICKUP_RANGE: Final = 64.0
 # Default radius (world units) of a team's active spawn area when spawn_zones omits a 4th radius column.
 DEFAULT_SPAWN_ZONE_RADIUS: Final = 160.0
+# Minimum horizontal separation (world units) between per-agent spawn slots (2 * body_radius + 8).
+SPAWN_SLOT_MIN_SPACING: Final[float] = 2.0 * float(HULL_HALF_WIDTH) + 8.0
+# Vertical search band (world units) when snapping spawn positions to walkable floor_z storeys.
+SPAWN_FLOOR_MAX_ABOVE_Z: Final[float] = 16.0
+SPAWN_FLOOR_MAX_BELOW_Z: Final[float] = 64.0
 # Default width of per-agent ordnance stock vector matching ordnance kind codes.
 DEFAULT_ORD_STOCK_KINDS: Final = 7
 # Default starting frag grenade stock per agent matching standard kit loadout.
@@ -499,6 +505,8 @@ class SimStaticTables(NamedTuple):
     breakable_valid: jax.Array | None = None  # bool[K] or [B, K]
     # Optional static 3D collision-mesh BVH for exact eye-to-eye line-of-sight checks.
     sight_bvh: SightBVH | None = None
+    # Optional per-agent non-overlapping floor-snapped spawn slots: float32[S, 2, K, 3] or [B, S, 2, K, 3].
+    spawn_points: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -815,6 +823,128 @@ def in_team_spawn_area(
     own_radius = jnp.where(is_att, att_radius[:, None], def_radius[:, None])
     dist = jnp.linalg.norm(agents.pos.astype(jnp.float32) - own_center, axis=-1)
     return (has_team & (dist <= own_radius)).astype(jnp.bool_)
+
+
+def spawn_slot_grid_offsets(num_slots: int, spacing: float = SPAWN_SLOT_MIN_SPACING) -> jax.Array:
+    """Return ``float32[num_slots, 2]`` deterministic non-overlapping XY offsets around ``(0, 0)``.
+
+    Slot 0 sits at ``(0, 0)``; subsequent slots spiral outward on a square lattice with step
+    ``spacing`` so every pair of slots is separated horizontally by at least ``spacing`` units.
+    """
+    count = max(1, int(num_slots))
+    pts: list[tuple[float, float]] = [(0.0, 0.0)]
+    ring = 1
+    while len(pts) < count:
+        ring_pts: list[tuple[int, int]] = []
+        for ix in range(-ring, ring + 1):
+            for iy in range(-ring, ring + 1):
+                if max(abs(ix), abs(iy)) == ring:
+                    ring_pts.append((ix, iy))
+        ring_pts.sort(key=lambda p: (p[0] * p[0] + p[1] * p[1], abs(p[0]), p[0], p[1]))
+        for ix, iy in ring_pts:
+            pts.append((float(ix) * spacing, float(iy) * spacing))
+            if len(pts) >= count:
+                break
+        ring += 1
+    return jnp.asarray(pts[:count], dtype=jnp.float32)
+
+
+def select_stage_spawn_slots(
+    tables: SimStaticTables,
+    stage_idx: jax.Array,
+    is_attacker: jax.Array,
+) -> jax.Array | None:
+    """Return per-agent ``float32[B, A, 3]`` spawn slot positions from ``tables.spawn_points``.
+
+    Returns ``None`` when ``tables.spawn_points`` is absent or empty. Each agent on a team
+    receives a distinct team-local slot index (wrapping with a non-overlapping lattice shift
+    if team size exceeds the stored slot count).
+    """
+    sp = tables.spawn_points
+    if sp is None or sp.ndim not in (4, 5) or int(sp.shape[-4]) == 0 or int(sp.shape[-2]) == 0:
+        return None
+    batch_size, num_agents = is_attacker.shape
+    num_stages = int(sp.shape[-4])
+    num_slots = int(sp.shape[-2])
+    safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+    if sp.ndim == 5:
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+        stage_sp = sp[b_idx, safe_stage]
+    else:
+        stage_sp = sp[safe_stage]
+
+    att_mask = is_attacker.astype(jnp.bool_)
+    att_rank = jnp.cumsum(att_mask.astype(jnp.int32), axis=1) - jnp.int32(1)
+    def_rank = jnp.cumsum((~att_mask).astype(jnp.int32), axis=1) - jnp.int32(1)
+    rank = jnp.maximum(jnp.where(att_mask, att_rank, def_rank), jnp.int32(0))
+    slot_idx = rank % jnp.int32(num_slots)
+    wrap_idx = rank // jnp.int32(num_slots)
+
+    b_grid = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    team_axis = jnp.where(att_mask, jnp.int32(0), jnp.int32(1))
+    picked = stage_sp[b_grid, team_axis, slot_idx, :3].astype(jnp.float32)
+
+    max_wraps = max(1, (num_agents + num_slots - 1) // num_slots)
+    if max_wraps > 1:
+        wrap_offsets = spawn_slot_grid_offsets(max_wraps)
+        safe_wrap = jnp.clip(wrap_idx, 0, max_wraps - 1)
+        xy_shift = wrap_offsets[safe_wrap]
+        picked = jnp.concatenate([picked[..., :2] + xy_shift, picked[..., 2:3]], axis=-1).astype(jnp.float32)
+    return picked
+
+
+def snap_pos_to_floor_z(
+    pos: jax.Array,
+    tables: SimStaticTables,
+    *,
+    cell_size: float = CELL,
+) -> jax.Array:
+    """Snap ``pos[..., 2]`` onto the closest matching walkable storey in ``tables.hull_grid``.
+
+    Supports 2D ``[W, H]``, 3D ``[L, W, H]``, and batched 4D ``[B, L, W, H]`` float height
+    grids. Never snaps upward onto a roof (``> z + SPAWN_FLOOR_MAX_ABOVE_Z``) or downward
+    into a distant storey / void (``< z - SPAWN_FLOOR_MAX_BELOW_Z``). Leaves ``pos``
+    unchanged when ``tables.hull_grid`` is absent or non-floating.
+    """
+    hull_grid = tables.hull_grid
+    if hull_grid is None or hull_grid.ndim not in (2, 3, 4) or not bool(jnp.issubdtype(hull_grid.dtype, jnp.floating)):
+        return pos.astype(jnp.float32)
+    if hull_grid.size == 0 or cell_size <= 0.0:
+        return pos.astype(jnp.float32)
+
+    grid_w = int(hull_grid.shape[-2])
+    grid_h = int(hull_grid.shape[-1])
+    inv_cell = jnp.float32(1.0 / cell_size)
+    pos_f = pos.astype(jnp.float32)
+    gx_f = jnp.floor(pos_f[..., 0] * inv_cell).astype(jnp.int32)
+    gy_f = jnp.floor(pos_f[..., 1] * inv_cell).astype(jnp.int32)
+    inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+    gx = jnp.clip(gx_f, 0, grid_w - 1)
+    gy = jnp.clip(gy_f, 0, grid_h - 1)
+
+    raw_z = pos_f[..., 2]
+    lo_z = raw_z - jnp.float32(SPAWN_FLOOR_MAX_BELOW_Z)
+    hi_z = raw_z + jnp.float32(SPAWN_FLOOR_MAX_ABOVE_Z)
+
+    if hull_grid.ndim == 2:
+        fz = hull_grid[gx, gy].astype(jnp.float32)
+        ok = inside & jnp.isfinite(fz) & (fz >= lo_z) & (fz <= hi_z)
+        snapped_z = jnp.where(ok, fz, raw_z)
+    else:
+        if hull_grid.ndim == 4:
+            layers = jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(hull_grid, gx, gy).astype(
+                jnp.float32
+            )
+        else:
+            layers = jnp.moveaxis(hull_grid[:, gx, gy], 0, -1).astype(jnp.float32)
+        in_band = inside[..., None] & jnp.isfinite(layers) & (layers >= lo_z[..., None]) & (layers <= hi_z[..., None])
+        dist = jnp.where(in_band, jnp.abs(layers - raw_z[..., None]), jnp.float32(jnp.inf))
+        best_idx = jnp.argmin(dist, axis=-1)
+        best_z = jnp.take_along_axis(layers, best_idx[..., None], axis=-1)[..., 0]
+        has_match = jnp.any(in_band, axis=-1)
+        snapped_z = jnp.where(has_match, best_z, raw_z)
+
+    return jnp.concatenate([pos_f[..., :2], snapped_z[..., None]], axis=-1).astype(jnp.float32)
 
 
 def state_nbytes(state: object) -> int:

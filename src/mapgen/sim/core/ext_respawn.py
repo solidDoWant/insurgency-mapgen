@@ -30,7 +30,14 @@ from mapgen.sim.core.extensions import (
     TickEvent,
 )
 from mapgen.sim.core.scripted_policy import ScriptedPolicyParams
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, SimState, SimStaticTables
+from mapgen.sim.core.state import (
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    SimState,
+    SimStaticTables,
+    select_stage_spawn_slots,
+    snap_pos_to_floor_z,
+)
 
 # Plugin metadata matching the surveyed co-op server build.
 RESPAWN_PLUGIN_NAME: Final = "bm2_respawn"
@@ -372,6 +379,8 @@ def _select_bot_spawn_pos(
     prev_obj: jax.Array,
     active_def_spawn: jax.Array,
     next_def_spawn: jax.Array,
+    active_def_slots: jax.Array | None = None,
+    next_def_slots: jax.Array | None = None,
     ca_active: jax.Array,
     num_agents: int,
     settings: SettingsMap,
@@ -402,7 +411,9 @@ def _select_bot_spawn_pos(
         act_near_prev_obj[:, None],
         human_near_obj[:, None] | spawn_too_close_human[:, None] | use_next_roll,
     )
-    return jnp.where(use_next[..., None], next_def_spawn[:, None, :], active_def_spawn[:, None, :])
+    act_target = active_def_spawn[:, None, :] if active_def_slots is None else active_def_slots
+    nxt_target = next_def_spawn[:, None, :] if next_def_slots is None else next_def_slots
+    return jnp.where(use_next[..., None], nxt_target, act_target)
 
 
 def _step_reinforcement_and_counterattack(
@@ -604,17 +615,25 @@ def _respawn_on_tick(
     chosen_idx = jnp.argmax(eligible.astype(jnp.int32), axis=1)
     chosen = can_spawn[:, None] & (jnp.arange(num_agents, dtype=jnp.int32)[None, :] == chosen_idx[:, None])
 
-    spawn_pos = _select_bot_spawn_pos(
-        k_spawn_next,
-        att_pos=agent_pos,
-        alive_attacker=alive_attacker,
-        active_obj=active_obj,
-        prev_obj=prev_obj,
-        active_def_spawn=active_def_spawn,
-        next_def_spawn=next_def_spawn,
-        ca_active=ca_active,
-        num_agents=num_agents,
-        settings=ctx.settings,
+    stage_i32 = state.objectives.stage.astype(jnp.int32)
+    active_def_slots = select_stage_spawn_slots(ctx.tables, stage_i32, is_attacker)
+    next_def_slots = select_stage_spawn_slots(ctx.tables, stage_i32 + jnp.int32(1), is_attacker)
+    spawn_pos = snap_pos_to_floor_z(
+        _select_bot_spawn_pos(
+            k_spawn_next,
+            att_pos=agent_pos,
+            alive_attacker=alive_attacker,
+            active_obj=active_obj,
+            prev_obj=prev_obj,
+            active_def_spawn=active_def_spawn,
+            next_def_spawn=next_def_spawn,
+            active_def_slots=active_def_slots,
+            next_def_slots=next_def_slots,
+            ca_active=ca_active,
+            num_agents=num_agents,
+            settings=ctx.settings,
+        ),
+        ctx.tables,
     )
     fresh_frag_stock = sample_kit_frag_stock(k_kit, agents.team, ctx.tables, attacking_team=attacker_team)
     next_agents = agents._replace(

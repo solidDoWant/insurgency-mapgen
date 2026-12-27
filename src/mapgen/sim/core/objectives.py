@@ -38,6 +38,8 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     init_spare_mags,
+    select_stage_spawn_slots,
+    snap_pos_to_floor_z,
 )
 
 # Reload code for resetting active reload state on respawn.
@@ -407,13 +409,19 @@ def _apply_capture_heal_and_respawn(
         reload_kind=jnp.where(do_respawn, jnp.int8(_RELOAD_NONE), agents.weapon.reload_kind),
     )
 
-    spawn_centers = _extract_spawn_centers(tables, new_stage.astype(jnp.int32), agents.alive.shape[0], num_stages)
-    if spawn_centers is not None:
-        att_spawn, def_spawn = spawn_centers
-        team_spawn = jnp.where(is_attacker[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
-        respawn_pos = jnp.where(do_respawn[..., None], team_spawn, agents.pos)
+    slot_spawn = select_stage_spawn_slots(tables, new_stage.astype(jnp.int32), is_attacker)
+    if slot_spawn is not None:
+        snapped_spawn = snap_pos_to_floor_z(slot_spawn, tables)
+        respawn_pos = jnp.where(do_respawn[..., None], snapped_spawn, agents.pos)
     else:
-        respawn_pos = agents.pos
+        spawn_centers = _extract_spawn_centers(tables, new_stage.astype(jnp.int32), agents.alive.shape[0], num_stages)
+        if spawn_centers is not None:
+            att_spawn, def_spawn = spawn_centers
+            team_spawn = jnp.where(is_attacker[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
+            snapped_spawn = snap_pos_to_floor_z(team_spawn, tables)
+            respawn_pos = jnp.where(do_respawn[..., None], snapped_spawn, agents.pos)
+        else:
+            respawn_pos = agents.pos
 
     fresh_frag_stock = (
         sample_kit_frag_stock(key, agents.team, tables, attacking_team=rules.attacking_team)

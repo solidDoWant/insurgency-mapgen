@@ -89,6 +89,9 @@ from mapgen.sim.core.state import (
     init_empty_state,
     init_gear_state,
     init_spare_mags,
+    select_stage_spawn_slots,
+    snap_pos_to_floor_z,
+    spawn_slot_grid_offsets,
     valid_mask,
 )
 from mapgen.sim.env_contract import (
@@ -142,8 +145,6 @@ GUNSHOT_MAX_DIST: Final = 2800.0
 GUNSHOT_SUPPRESSED_SCALE: Final = 0.35
 # Vertical error multiplier for Z-weighted 3D nav-area lookup.
 _Z_DISTANCE_WEIGHT: Final = 2.0
-# Small spawn XY jitter (world units) so teammates do not stack on identical coordinates.
-_SPAWN_JITTER_UNITS: Final = 8.0
 # Per-ordnance-kind carry limits indexed by ORD_* codes (none, frag, smoke, flash, incendiary, c4, rocket).
 DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 2, 1, 1)
 
@@ -887,6 +888,31 @@ def _init_agent_weapons(
     )
 
 
+def _initial_spawn_positions(
+    tables: SimStaticTables,
+    *,
+    batch_size: int,
+    num_agents: int,
+    half: int,
+    idx: jax.Array,
+    is_att: jax.Array,
+    att_spawn: jax.Array,
+    def_spawn: jax.Array,
+) -> jax.Array:
+    """Resolve non-overlapping, floor-snapped initial agent positions ``float32[B, A, 3]``."""
+    is_att_b = jnp.broadcast_to(is_att[None, :], (batch_size, num_agents))
+    slot_pos = select_stage_spawn_slots(tables, jnp.zeros((batch_size,), dtype=jnp.int32), is_att_b)
+    if slot_pos is not None:
+        return snap_pos_to_floor_z(slot_pos, tables)
+    base_pos = jnp.where(is_att[None, :, None], att_spawn[:, None, :], def_spawn[:, None, :])
+    max_team = max(1, half, num_agents - half)
+    grid_xy = spawn_slot_grid_offsets(max_team)
+    team_slot = jnp.clip(jnp.where(is_att, idx, idx - half), 0, max_team - 1)
+    slot_xy = grid_xy[team_slot]
+    slot_xyz = jnp.concatenate([slot_xy, jnp.zeros((num_agents, 1), dtype=jnp.float32)], axis=-1)
+    return snap_pos_to_floor_z((base_pos + slot_xyz[None, :, :]).astype(jnp.float32), tables)
+
+
 def sim_reset(
     key: jax.Array,
     tables: SimStaticTables,
@@ -908,7 +934,7 @@ def sim_reset(
     caps = config.caps
     a = caps.agents
 
-    k_state, k_jitter, k_kit = jax.random.split(key, 3)
+    k_state, _k_spawn, k_kit = jax.random.split(key, 3)
     empty = init_empty_state(k_state, b, caps)
 
     att_team = active_rules.attacking_team
@@ -920,16 +946,16 @@ def sim_reset(
     team = jnp.tile(team_row[None, :], (b, 1)).astype(jnp.int8)
 
     att_spawn, def_spawn = _select_spawn_centers(tables, b)
-    base_pos = jnp.where(is_att[None, :, None], att_spawn[:, None, :], def_spawn[:, None, :])
-    jitter_xy = jax.random.uniform(
-        k_jitter,
-        (b, a, 2),
-        dtype=jnp.float32,
-        minval=-_SPAWN_JITTER_UNITS,
-        maxval=_SPAWN_JITTER_UNITS,
+    pos = _initial_spawn_positions(
+        tables,
+        batch_size=b,
+        num_agents=a,
+        half=half,
+        idx=idx,
+        is_att=is_att,
+        att_spawn=att_spawn,
+        def_spawn=def_spawn,
     )
-    jitter = jnp.concatenate([jitter_xy, jnp.zeros((b, a, 1), dtype=jnp.float32)], axis=-1)
-    pos = (base_pos + jitter).astype(jnp.float32)
 
     target_pos = jnp.where(is_att[None, :, None], def_spawn[:, None, :], att_spawn[:, None, :])
     look_xy = target_pos[..., :2] - pos[..., :2]
