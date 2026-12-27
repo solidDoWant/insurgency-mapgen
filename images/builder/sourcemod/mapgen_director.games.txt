@@ -30,6 +30,11 @@
 		"Signatures"
 		{
 			// Called by mapgen_puppet with a puppet: its full stamina bar, by the weight that it carries.
+			"CINSWeapon::HasSilencer"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon11HasSilencerEv"
+			}
 			"CINSPlayer::GetStaminaMax"
 			{
 				"library"	"server"

@@ -51,6 +51,8 @@ from mapgen.sim.policy import (
     ObjectiveState,
     Observation,
     PolicyFormatError,
+    Shot,
+    Sound,
     StageState,
     gun_to_take,
     team_observations,
@@ -239,6 +241,31 @@ def test_a_shot_along_the_view_has_the_aim_error_of_the_enemy_nearest_to_the_vie
     assert error(seen) == alone
     assert error(replace(seen, view=(80.0, 0.0))) == error(replace(seen, enemies=(aside,))) != alone
     assert error(replace(seen, enemies=())) == (0.0, 0.0)
+
+
+def test_the_plugin_reports_the_sounds_of_the_enemies() -> None:
+    source = puppet_source()
+    text = (SOURCEMOD / "mapgen_sound.inc").read_text()
+    assert "    AddSounds(request);" in _body(source, "public Action Timer_Step(")
+    assert 'SoundWeaponFire(GetClientOfUserId(event.GetInt("userid")));' in _body(source, "void Event_WeaponFire(")
+    for event in ("void OnClientDisconnect(", "void Event_PlayerSpawn("):
+        assert "    SoundForget(client);" in _body(source, event)
+    fired = _body(text, "void SoundWeaponFire(")
+    assert "MeasureMaxClip(weapon) <= 0" in fired
+    assert "g_soundSilencer != null && SDKCall(g_soundSilencer, weapon)" in fired
+    told = _body(text, "void AddSounds(")
+    assert set(re.findall(r'sound\.Set\w*\("(\w+)"', told)) == {f.name for f in fields(Sound)}
+    assert set(re.findall(r'gun\.Set\w*\("(\w+)"', told)) == {f.name for f in fields(Shot)}
+    assert 'gun.SetFloat("age", age > 0.0 ? age : 0.0);' in told
+    # A new shot is told once as new, also when its shooter is dead.
+    assert "bool shot = fresh || (alive && age < SOUND_SHOT_SECONDS);" in told
+    assert told.index("bool fresh = g_soundShotNew[client];") < told.index("g_soundShotNew[client] = false;")
+    # Nobody in the air makes steps, and a fall is no speed over the ground.
+    assert "(GetEntityFlags(client) & FL_ONGROUND) != 0" in told
+    assert "velocity[2] = 0.0;" in told
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    assert "@_ZNK10CINSWeapon11HasSilencerEv" in str(games)
+    assert '"CINSWeapon::HasSilencer"' in _body(text, "void SoundPrepare(")
 
 
 def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:

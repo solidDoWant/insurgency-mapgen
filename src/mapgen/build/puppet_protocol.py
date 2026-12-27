@@ -31,7 +31,7 @@ the plugin to press the use key. The first answer of a round may list the entiti
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 
@@ -49,6 +49,8 @@ from mapgen.sim.policy import (
     Observation,
     PathToArea,
     PolicyFormatError,
+    Shot,
+    Sound,
     Vec3,
 )
 from mapgen.sim.policy import (
@@ -186,6 +188,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
     """Parse a plugin request into policy observations; `locate_area` gives the nav area of a position."""
     document = _load(data, "request")
     team = _int(document.get("team"), "request.team")
+    sounds = _read_sounds(document.get("sounds"), "request.sounds")
     observations = []
     teams = []
     throws: list[str | None] = []
@@ -205,7 +208,8 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
             raise PolicyFormatError(f"{where}.throw: expected one of {THROW_STATES}")
         throws.append(None if throw is None else str(throw))
         full = {**raw, "nav_area": locate_area(position), "schema_version": POLICY_SCHEMA_VERSION}
-        observations.append(Observation.from_dict(full, where))
+        heard = None if sounds is None else tuple(s for s in sounds if s.team != own_team)
+        observations.append(replace(Observation.from_dict(full, where), sounds=heard))
     return PuppetStep(
         team=team,
         time=_number(document.get("time"), "request.time"),
@@ -245,6 +249,34 @@ def _read_doors(raw: object, where: str) -> tuple[DoorReport, ...]:
     return tuple(reports)
 
 
+def _read_sounds(raw: object, where: str) -> tuple[Sound, ...] | None:
+    """What the players do that can be heard; None from a plugin that reports no sounds."""
+    if raw is None:
+        return None
+    sounds = []
+    for i, item in enumerate(_list(raw, where)):
+        at = f"{where}[{i}]"
+        if not isinstance(item, Mapping):
+            raise PolicyFormatError(f"{at}: expected an object")
+        team = _int(item.get("team"), f"{at}.team")
+        if team not in TEAMS:
+            raise PolicyFormatError(f"{at}.team: expected one of {TEAMS}")
+        shot = item.get("shot")
+        if shot is not None:
+            if not isinstance(shot, Mapping) or not isinstance(shot.get("weapon"), str):
+                raise PolicyFormatError(f"{at}.shot: expected an object with a weapon")
+            shot = Shot(
+                weapon=str(shot["weapon"]),
+                age=_number(shot.get("age"), f"{at}.shot.age"),
+                new=_read_flag(shot, "new", f"{at}.shot", required=True),
+                silenced=_read_flag(shot, "silenced", f"{at}.shot", required=True),
+            )
+        sounds.append(
+            Sound(team, _vec(item.get("position"), f"{at}.position"), _number(item.get("speed"), f"{at}.speed"), shot)
+        )
+    return tuple(sounds)
+
+
 def _read_charge(raw: object, where: str) -> PlantedCharge | None:
     if raw is None:
         return None
@@ -275,6 +307,12 @@ def write_request(step: PuppetStep) -> bytes:
         "team": step.team,
         "time": step.time,
     }
+    told = [o.sounds for o in step.observations if o.sounds is not None]
+    if told:
+        document["sounds"] = [
+            {k: v for k, v in asdict(sound).items() if v is not None}
+            for sound in dict.fromkeys(sound for sounds in told for sound in sounds)
+        ]
     if step.charge is not None:
         document["charge"] = {"position": list(step.charge.position), "radius": step.charge.radius}
     if step.doors:

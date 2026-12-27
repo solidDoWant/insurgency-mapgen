@@ -71,6 +71,7 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
         objective=ObjectiveState(stage, objective.position, 0.0, contested=False, counterattack=False),
         gun=GunCount(20, 3, 30, False),
         body=BodyState((30.0, 0.0, 0.0), 0, on_ground=True, stamina=0.9, lean=0.0, crouch_share=0.0, sights=0.0),
+        sounds=(),
     )
 
 

@@ -47,7 +47,7 @@ from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig, _build_checkpoint_extra_meta
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.limits import RUN_SPEED
-from mapgen.sim.policy import BodyState, CarriedGun, Contact, GunCount, ObjectiveState, Observation
+from mapgen.sim.policy import BodyState, CarriedGun, Contact, GunCount, ObjectiveState, Observation, Shot, Sound
 from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig, init_train_state
 from tests.sim.test_core_map_bridge import _corridor_simmap
 
@@ -59,6 +59,7 @@ WIDTH = obs_dim(BucketCaps(rays=RAYS))
 # The inputs and outputs of a level-0 model without and with pick-up orders.
 PLAIN = (WIDTH, FLAT_ACTION_DIM)
 PICKUP = (WIDTH + PICKUP_ORDER_OBS_DIM, PICKUP_ACTION_DIM)
+HEARD = {"loudest_shot", "loudest_footstep"}
 
 
 ENV = EnvSpec(
@@ -215,6 +216,15 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
             ),
             gun=gun,
             guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
+            sounds=tuple(
+                Sound(
+                    3,
+                    place(row, slot),
+                    float(np.hypot(*a.vel[row, slot, :2])) if a.on_ground[row, slot] else 0.0,
+                    Shot("weapon_ak74", 5.0, new=bool(a.weapon.fire_cooldown[row, slot] > 0)),
+                )
+                for slot in (2, 3)
+            ),
         )
         for row in range(3)
         for gun in (GunCount(16, 2, MAGAZINE, bool(a.weapon.reload_kind[row, 0]), chambered=True),)
@@ -251,7 +261,11 @@ def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: Co
     game = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, spec, model))
     missing = missing_inputs(RAYS)
     differs = {int(i) for i in np.flatnonzero((np.abs(core - game) > 1e-4).any(axis=0))}
-    assert differs == set(missing)
+    # A deaf player of core hears nothing, and the plugin doesn't tell that a puppet is deaf.
+    heard = _places("loudest_shot") + _places("loudest_footstep")
+    assert differs == set(missing) | set(heard)
+    np.testing.assert_allclose(core[[0, 2]][:, heard], game[[0, 2]][:, heard], atol=1e-4)
+    assert not core[1, heard].any()
     for place, field in missing.items():
         # Without an enemy in sight, core gives no stance either.
         assert set(game[:, place].tolist()) == {field.stand_in}, field.name
@@ -261,6 +275,61 @@ def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: Co
         # The players of the situation are in the air, so that a wrong stand-in shows.
         assert field.gap or field.name == "on_ground" or core[:, start : start + field.width].any(), field.name
         start += field.width
+
+
+def _places(name: str) -> list[int]:
+    start = 0
+    for field in core_inputs(RAYS):
+        if field.name == name:
+            return list(range(start, start + field.width))
+        start += field.width
+    raise KeyError(name)
+
+
+def _hears(spec: MapSpec, model: CoreModel, o: Observation, *sounds: Sound) -> tuple[list[float], list[float]]:
+    """The inputs of the loudest shot and step: ahead, right, loudness. Nothing else of the vector may change."""
+    silent, vector = np.asarray(
+        input_vectors([replace(o, sounds=()), replace(o, sounds=sounds)], TEAM_SECURITY, spec, model)
+    )
+    shot, step = _places("loudest_shot"), _places("loudest_footstep")
+    assert not silent[shot + step].any()
+    assert set(np.flatnonzero(silent != vector)) <= {*shot, *step}
+    return vector[shot].tolist(), vector[step].tolist()
+
+
+def test_a_puppet_hears_by_the_rule_of_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    me = replace(reports(situation, spec)[0], view=(0.0, 0.0), enemies=())
+    x, y, z = me.position
+    ak, nothing = Shot("weapon_ak74", 0.05), [0.0, 0.0, 0.0]
+
+    def shot(distance: float, what: Shot = ak) -> list[float]:
+        # To the right of a view along +x.
+        return _hears(spec, model, me, Sound(3, (x, y - distance, z), shot=what))[0]
+
+    def step(distance: float, speed: float) -> list[float]:
+        return _hears(spec, model, me, Sound(3, (x + distance, y, z), speed))[1]
+
+    assert shot(1400.0) == pytest.approx([0.0, 1.0, 0.5], abs=1e-3)
+    assert shot(2900.0) == nothing
+    assert shot(490.0, replace(ak, silenced=True)) == pytest.approx([0.0, 1.0, 0.5], abs=1e-3)
+    assert shot(1000.0, replace(ak, silenced=True)) == nothing
+    assert step(500.0, 100.0) == pytest.approx([1.0, 0.0, 0.5], abs=1e-3)
+    assert step(1500.0, 300.0) == step(500.0, 9.0) == nothing
+    # A new shot is heard once however old it is, then until the gun can fire again.
+    interval = float(spec.tables.weapon_tables.fire_interval[weapon_ids()["weapon_ak74"]])
+    assert shot(100.0, replace(ak, age=9.0)) != nothing
+    assert shot(100.0, replace(ak, age=interval * 0.9, new=False)) != nothing
+    assert shot(100.0, replace(ak, age=interval * 1.1, new=False)) == nothing
+    # Of a gun that core doesn't know only the new shot, of a launcher none.
+    assert shot(100.0, Shot("weapon_new", 0.01)) != nothing
+    assert shot(100.0, Shot("weapon_new", 0.01, new=False)) == nothing
+    assert shot(100.0, Shot("weapon_rpg7", 0.01)) == nothing
+    # The loudest counts, and the two kinds are apart.
+    far, near = Sound(3, (x + 900.0, y, z), 90.0, ak), Sound(3, (x, y + 300.0, z), 90.0)
+    assert _hears(spec, model, me, near, far)[0][:2] == pytest.approx([1.0, 0.0], abs=1e-3)
+    assert _hears(spec, model, me, far, near)[1][:2] == pytest.approx([0.0, -1.0], abs=1e-3)
+    dead = np.asarray(input_vectors([replace(me, health=0, sounds=(near, far))], TEAM_SECURITY, spec, model))[0]
+    assert not dead[_places("loudest_shot") + _places("loudest_footstep")].any()
 
 
 def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
@@ -274,11 +343,15 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         places[field.name] = (slice(start, start + field.width), field)
         start += field.width
     names = [name for name, (_, field) in places.items() if field.reported]
-    assert set(names) == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack"}
+    assert set(names) == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack", *HEARD}
     # A rested puppet on the ground, not an exhausted one in the air.
     assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground"}
     assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {"stamina", "on_ground"}
-    for name in names:
+    mute = [replace(o, sounds=None) for o in seen]
+    assert unreported(mute) == HEARD
+    vectors = np.asarray(input_vectors(mute, TEAM_SECURITY, spec, model))
+    assert not vectors[:, [place for name in HEARD for place in _places(name)]].any()
+    for name in sorted(set(names) - HEARD):
         less = [
             replace(o, objective=replace(o.objective, counterattack=None))
             if name == "counterattack" and o.objective is not None
@@ -290,7 +363,7 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         place, field = places[name]
         assert set(vectors[:, place].ravel().tolist()) == {field.stand_in}, name
         assert np.flatnonzero((vectors != full).any(axis=0)).tolist() == list(range(place.start, place.stop)), name
-    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack"}
+    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack", *HEARD}
     # Between two objectives there is no counterattack to report.
     assert unreported([replace(o, objective=None) for o in seen]) == set()
 

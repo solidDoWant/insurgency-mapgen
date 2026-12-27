@@ -350,6 +350,26 @@ def gun_to_take(guns: Sequence[CarriedGun]) -> int:
 
 
 @dataclass(frozen=True)
+class Shot:
+    """The last shot of a player."""
+
+    weapon: str
+    age: float  # game seconds since it
+    new: bool = True  # no earlier step told it
+    silenced: bool = False
+
+
+@dataclass(frozen=True)
+class Sound:
+    """What another player does that can be heard, and where. A policy may use it only for what its player hears."""
+
+    team: int  # 2 or 3
+    position: Vec3
+    speed: float = 0.0  # over the ground, units a second; 0 in the air
+    shot: Shot | None = None
+
+
+@dataclass(frozen=True)
 class Observation:
     """What one player knows at one decision step."""
 
@@ -370,6 +390,9 @@ class Observation:
     gun: GunCount | None = None  # None where the world does not count the rounds, or with no gun in the hands
     guns: tuple[CarriedGun, ...] | None = None  # None where the world does not list them
     body: BodyState | None = None  # None where the world tells nothing of it
+    # What the enemies do that can be heard, None where the world tells no sounds. Not in the JSON form: a request holds
+    # one list for all its players.
+    sounds: tuple[Sound, ...] | None = None
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form. `gun`, `guns` and `body` appear only when they are known."""
