@@ -236,7 +236,7 @@ def _slot_filled_after(skills: TeamSkills) -> tuple[np.ndarray, np.ndarray, list
         env.batch.hook_state[env.batch.hooks.index(env._memory)] = {**kept, "last_tick": look.copy()}
         real(sees_mate)
 
-    real, env._record = env._record, record  # type: ignore[method-assign]
+    real, env._record = env._record, record
     env.step(None)
     seen_at = int(env.batch.tick) + 1
     look[:, speaker, enemy] = seen_at

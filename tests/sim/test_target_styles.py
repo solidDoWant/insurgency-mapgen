@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import aimexam, level0env, target_styles
-from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.level0env import Level0Config, Rollout
+from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.sim.level0env import Level0Config, Observation, Rollout
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.target_styles import (
     CROUCH,
@@ -102,7 +103,8 @@ def _play(kind: str, seconds: float = 6.0) -> tuple[np.ndarray, Rollout]:
         positions.append(np.asarray(state.motors.position[:, 1]))
         infos.append(result.info)
     info = jax.tree.map(lambda *xs: jnp.stack(xs), *infos)
-    return np.stack(positions), Rollout(None, None, None, info)  # type: ignore[arg-type]
+    observations, actions = mock.Mock(spec=Observation), mock.Mock(spec=IntentArrays)
+    return np.stack(positions), Rollout(observations, actions, None, info)
 
 
 def test_no_style_moves_the_target_faster_than_a_player() -> None:

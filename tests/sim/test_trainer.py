@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -17,6 +18,7 @@ import pytest
 from mapgen.report.dashboard import dashboard_html
 from mapgen.sim import exam_replays, level0env, regions, trainer
 from mapgen.sim.examcache import clear_shared_scores
+from mapgen.sim.jaxmotor import IntentArrays
 
 # The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
 # Each test compiles its own programs; kept until the module ends they pile up past the stage memory budget.
@@ -254,7 +256,7 @@ def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_pat
         _counted(run, name, calls)
     with jax.transfer_guard("disallow"):
         state, logged, played = run.train_steps(state, base, 6)
-        jax.block_until_ready((state.params, logged))  # type: ignore[no-untyped-call]
+        jax.block_until_ready((state.params, logged))
     assert calls == ["_ppo_steps"]
     assert played == 6 * run.config.rollout_episodes
     assert state.step == 7
@@ -576,7 +578,7 @@ def _short_limit_step(run: trainer.Trainer, limit: int, key: int = 6) -> dict[st
     state = run._initial()
     env_state, obs = level0env.reset(jax.random.key(5), run.env)
     short = env_state._replace(steps=jax.numpy.full_like(env_state.steps, limit))
-    return run._ppo_step(state.params, state.opt_state, short, obs, jax.random.key(key))[2]  # type: ignore[no-any-return]
+    return run._ppo_step(state.params, state.opt_state, short, obs, jax.random.key(key))[2]
 
 
 def test_ppo_logs_the_samples_and_episode_length_inside_each_episodes_limit(tmp_path: Path) -> None:
@@ -620,9 +622,11 @@ def test_the_weighted_variance_ignores_samples_without_weight() -> None:
 
 def test_the_exam_return_sums_each_episode_over_its_own_steps_only() -> None:
     rewards = jax.numpy.asarray([[1.0, 10.0], [2.0, 20.0], [4.0, 40.0], [8.0, 80.0]])
-    played = level0env.Rollout(None, None, rewards, None, jax.numpy.asarray([2, 3]))  # type: ignore[arg-type]
+    observations, actions = mock.Mock(spec=level0env.Observation), mock.Mock(spec=IntentArrays)
+    info = mock.Mock(spec=level0env.StepInfo)
+    played = level0env.Rollout(observations, actions, rewards, info, jax.numpy.asarray([2, 3]))
     np.testing.assert_allclose(trainer.episode_returns(played), [3.0, 70.0])
-    whole = level0env.Rollout(None, None, rewards, None)  # type: ignore[arg-type]
+    whole = level0env.Rollout(observations, actions, rewards, info)
     np.testing.assert_allclose(trainer.episode_returns(whole), [15.0, 150.0])
 
 

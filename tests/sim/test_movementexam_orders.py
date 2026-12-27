@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.sim import level0env, level0order, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy, walking_policy
+from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, Policy, scripted_policy, walking_policy
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 from tests.sim.test_movementexam import SEED, _maps, _stands_still
 
@@ -43,10 +43,10 @@ def _half_stand_still(obs: Observation, key: jax.Array) -> IntentArrays:
 
 
 @functools.cache
-def _episodes(policy: object) -> list[dict[str, Any]]:
+def _episodes(policy: Policy) -> list[dict[str, Any]]:
     # Enough episodes for about 30 of each ordered gait.
     config = movementexam.exam_config(TRAINING, _maps(), 192, holdout=True)
-    return movementexam.play(policy, config, SEED)  # type: ignore[arg-type]
+    return movementexam.play(policy, config, SEED)
 
 
 @functools.cache

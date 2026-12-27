@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import jax
 import numpy as np
@@ -142,7 +142,7 @@ EXAM_BATCH = 16
 
 
 def _config(**changes: object) -> Level0Config:
-    return replace(SMALL, region_sources=_sources(*NAMES), region_count=4, held_out=tuple(HELD), **changes)  # type: ignore[arg-type]
+    return replace(SMALL, region_sources=_sources(*NAMES), region_count=4, held_out=tuple(HELD), **changes)
 
 
 def test_a_region_stage_plays_the_same_bytes_twice() -> None:
@@ -178,11 +178,15 @@ def test_the_exam_targets_stand_on_other_floors_of_held_out_regions() -> None:
     assert (np.abs(learner - target) >= 48.0).all()
 
 
-def _fresh(tmp_path: Path, **kwargs: object) -> tuple[tuple[Any, ...], int]:
+class _Sampling(TypedDict, total=False):
+    min_height_span: float
+
+
+def _fresh(tmp_path: Path, **kwargs: Unpack[_Sampling]) -> tuple[tuple[Any, ...], int]:
     """Sample as a new process would: nothing in memory, the sources built again, the folder kept."""
     regions_module.clear_memory()
     before = regions_module.builds
-    regions = sample_regions(_sources(*NAMES), 6, 3, holdout=False, held_out=HELD, cache=tmp_path, **kwargs)  # type: ignore[arg-type]
+    regions = sample_regions(_sources(*NAMES), 6, 3, holdout=False, held_out=HELD, cache=tmp_path, **kwargs)
     return regions, regions_module.builds - before
 
 

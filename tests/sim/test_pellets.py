@@ -224,7 +224,7 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
         return None if model is None else model._replace(pellet_counts=None, pellet_axis=None, pellet_mask=None)
 
     monkeypatch.setattr(level0env, "_episode_hits", plain)
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     np.testing.assert_array_equal(lost(WEAPON, 150.0), rifle)
     assert shotgun.sum() > 5 * rifle.sum()
 

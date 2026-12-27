@@ -55,7 +55,7 @@ def _misread_rate(distance: float, most: float) -> float:
     keys = jax.random.split(jax.random.key(0), 4000)
 
     def read(key: jax.Array) -> jax.Array:
-        return level0loadout.glance(key, jnp.int32(2), jnp.float32(distance), jnp.bool_(True), jnp.float32(most))  # type: ignore[no-any-return]
+        return level0loadout.glance(key, jnp.int32(2), jnp.float32(distance), jnp.bool_(True), jnp.float32(most))
 
     return float(np.mean(np.asarray(jax.vmap(read)(keys)) != 2))
 

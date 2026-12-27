@@ -134,7 +134,7 @@ def test_a_fused_trace_needs_its_folder(tmp_path: Path) -> None:
 
 
 def _live_bytes() -> int:
-    return sum(a.nbytes for a in jax.live_arrays())  # type: ignore[no-untyped-call]
+    return sum(a.nbytes for a in jax.live_arrays())
 
 
 def test_the_profile_reads_the_region_cache_of_the_run_folder(tmp_path: Path) -> None:
@@ -212,10 +212,10 @@ def test_each_part_holds_one_batch_of_episodes_at_most_and_a_new_one_is_made_onl
     env_state, obs = level0env.reset(jax.random.key(0), trainer.env)
     batch = sum(a.nbytes for a in jax.tree_util.tree_leaves((env_state, obs)))
     del env_state, obs
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
 
     def batch_sized() -> list[Any]:
-        return [a for a in jax.live_arrays() if a.shape[:1] == (episodes,)]  # type: ignore[no-untyped-call]
+        return [a for a in jax.live_arrays() if a.shape[:1] == (episodes,)]
 
     # Live arrays belong to the whole test process: arrays that earlier tests keep alive are not the profile's
     # batches, so only arrays made after this point are counted.
@@ -231,7 +231,7 @@ def test_each_part_holds_one_batch_of_episodes_at_most_and_a_new_one_is_made_onl
         return real_reset(key, env, *rest)
 
     def watched_seconds(run: Callable[[], Any], repeat: int) -> float:
-        jax.block_until_ready(run())  # type: ignore[no-untyped-call]
+        jax.block_until_ready(run())
         seen.append(_live_bytes())
         return real_seconds(run, repeat)
 

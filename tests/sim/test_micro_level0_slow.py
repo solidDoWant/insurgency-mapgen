@@ -17,7 +17,7 @@ from mapgen.sim import aimexam, level0env, positionalexam, ranges, sightfield, t
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam, next_power_of_two
 from mapgen.sim.jaxdrops import FIREARM, GRENADE
-from mapgen.sim.jaxmotor import EYE_HEIGHT, idle_intents
+from mapgen.sim.jaxmotor import EYE_HEIGHT, IntentArrays, idle_intents
 from mapgen.sim.jaxskills import idle_skill_intents, jax_skill_params, skill_state
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0env import (
@@ -604,7 +604,7 @@ def test_the_target_appears_when_it_comes_into_sight_and_the_memory_holds_once_i
     assert not np.allclose(np.asarray(later[-1].target_position), last_seen)
 
 
-def _off_the_ground(obs: Observation, key: jax.Array) -> object:
+def _off_the_ground(obs: Observation, key: jax.Array) -> IntentArrays:
     batch = obs.time.shape[0]
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_), move_point=obs.position + jnp.asarray([0.0, 600.0, 0.0])

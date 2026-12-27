@@ -41,7 +41,9 @@ def _golden() -> dict[str, float]:
 
 
 def _theater(key: str) -> float:
-    return float(theater_values.stock_value(theater_values.load(), "player", "player_settings", key))  # type: ignore[arg-type]
+    value = theater_values.stock_value(theater_values.load(), "player", "player_settings", key)
+    assert isinstance(value, int | float | str)
+    return float(value)
 
 
 def _intent(**fields: Any) -> Any:
@@ -318,7 +320,7 @@ def test_a_crawl_lowers_the_weapon_and_the_trigger_stops_the_crawl() -> None:
         wall_blocked=jnp.bool_(False),
         wall_check_at=jnp.float32(NEVER),
     )
-    crawl = _settle(down, 16, **{**SHOOTS, **MOVES, "fire": jnp.bool_(False)})
+    crawl = _settle(down, 16, 0, **{**SHOOTS, **MOVES, "fire": jnp.bool_(False)})
     # A quarter of a second of crawling keeps the weapon up; one tick more lowers it.
     assert float(crawl.weapon_ready_at) < 0.0
     crawl = _settle(crawl, 1, 16, **{**SHOOTS, **MOVES, "fire": jnp.bool_(False)})

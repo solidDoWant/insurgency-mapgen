@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -73,10 +74,10 @@ def test_each_built_source_is_served_by_one_level0_stage() -> None:
     ],
 )
 def test_a_malformed_declaration_is_refused(
-    rewards: tuple[str, ...], stage: str | None, members: tuple[str, ...], kind: str
+    rewards: tuple[str, ...], stage: str | None, members: tuple[str, ...], kind: Literal["skill", "aggregate", "single"]
 ) -> None:
     with pytest.raises(ValueError, match="source 'x'"):
-        SkillSource("x", kind, "g", rewards, stage, members)  # type: ignore[arg-type]
+        SkillSource("x", kind, "g", rewards, stage, members)
 
 
 @pytest.mark.parametrize(

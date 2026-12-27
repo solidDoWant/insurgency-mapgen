@@ -1,4 +1,5 @@
 import json
+import operator
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -75,10 +76,12 @@ def test_command_survives_write_and_read(cmd: Command) -> None:
 
 
 def _sim_map() -> SimMap:
+    origin = (0, 0, 0)
+    corners = (origin, origin, origin, origin)
     return SimMap(
         "tiny",
         2,
-        (SimArea(1, (0, 0, 0), 0, ((0, 0, 0),) * 4, None), SimArea(2, (64, 0, 0), 0, ((0, 0, 0),) * 4, None)),
+        (SimArea(1, (0, 0, 0), 0, corners, None), SimArea(2, (64, 0, 0), 0, corners, None)),
         (SimEdge(1, 2, 64.0, 0.3, "walk"),),
         visibility_matrix([1, 2], {1: (2,), 2: ()}),
         (SimStage(0, SimObjective("cache", (64, 0, 0), (2,)), SimZone("a", 2, ((0, 0, 0),), (1,)), None),),
@@ -175,7 +178,8 @@ def test_move_outside_the_set_is_refused() -> None:
     with pytest.raises(PolicyFormatError):
         Command(move="up")
     with pytest.raises(PolicyFormatError):
-        Command(move=3)  # type: ignore[arg-type]
+        # Called by name, so the wrong type reaches the constructor.
+        operator.methodcaller("__call__", move=3)(Command)
 
 
 def test_unknown_stance_is_refused() -> None:

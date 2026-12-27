@@ -7,13 +7,14 @@ import json
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import jax
 import numpy as np
 
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
-from mapgen.sim.features import CurriculumStage
+from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.urgencyexam import URGENCIES, exam_at_urgencies
@@ -23,7 +24,7 @@ SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
 
 def _decl(main_metric: str | None = None) -> StageDeclaration:
     return StageDeclaration(
-        CurriculumStage(name="t", features=None),  # type: ignore[arg-type]
+        CurriculumStage(name="t", features=mock.Mock(spec=Features)),
         0,
         (StageMetric("error", "Error", "lower", " units"),),
         (ExamRule("error", "scripted", 0.0),),

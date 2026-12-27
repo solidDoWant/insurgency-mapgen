@@ -166,7 +166,7 @@ def test_a_dropped_item_in_a_smoke_or_flash_blocked_sight_is_not_seen(monkeypatc
 
 def _report(stage: object) -> dict[str, object]:
 
-    config = replace(CONTRACT, stage=stage)  # type: ignore[arg-type]
+    config = replace(CONTRACT, stage=stage)
     return repeated_pickups(
         scripted_benchmark,
         [_sim()],
