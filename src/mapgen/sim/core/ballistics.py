@@ -35,6 +35,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     WeaponSubState,
     WorldDynamicState,
+    init_spare_mags,
 )
 from mapgen.sim.hullfield import STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
@@ -113,6 +114,8 @@ class BallisticsTables(NamedTuple):
     agent_armour_loss: jax.Array | None = None  # float32[B, A]  optional per-agent armour loss
     defender_damage_scale: jax.Array | None = None  # float32[]  damage multiplier for non-attackers (default 1.0)
     defender_spread_scale: jax.Array | None = None  # float32[]  spread multiplier for non-attackers (default 1.0)
+    closed_bolt: jax.Array | None = None  # bool[W]  True when gun keeps a chambered round on tactical reload
+    single_round: jax.Array | None = None  # bool[W]  True for shell/round-by-round loaders using loose reserve
 
 
 class CombatAction(NamedTuple):
@@ -166,6 +169,8 @@ def default_ballistics_tables() -> BallisticsTables:
         armour_hitgroup_mult=jnp.asarray([1.0, 1.0, 1.0], dtype=jnp.float32),
         armour_pen_damage_scale=jnp.asarray(1.0, dtype=jnp.float32),
         friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
+        closed_bolt=jnp.asarray([True], dtype=jnp.bool_),
+        single_round=jnp.asarray([False], dtype=jnp.bool_),
     )
 
 
@@ -262,9 +267,24 @@ def _step_reload_state(
     draw_timer: jax.Array,
     reload_req: jax.Array,
     dt: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Tick reload timers, apply completion refills, and start newly requested reloads."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Tick reload timers, apply completion swaps or refills, and start newly requested reloads."""
     clip_cap = wt.clip_size[wid]
+    is_closed_bolt = (
+        jnp.ones_like(wid, dtype=jnp.bool_) if wt.closed_bolt is None else wt.closed_bolt[wid].astype(jnp.bool_)
+    )
+    is_single_round = (
+        jnp.zeros_like(wid, dtype=jnp.bool_) if wt.single_round is None else wt.single_round[wid].astype(jnp.bool_)
+    )
+
+    mags_sum = jnp.sum(w.spare_mags.astype(jnp.int32), axis=-1)
+    needs_mag_init = ~is_single_round & (mags_sum == jnp.int32(0)) & (w.ammo_reserve > jnp.int16(0))
+    effective_mags = jnp.where(
+        needs_mag_init[..., None],
+        init_spare_mags(w.ammo_reserve, clip_cap, max_mags=w.spare_mags.shape[-1]),
+        w.spare_mags,
+    )
+
     reloading_before = (w.reload_kind > RELOAD_NONE) & ~wants_switch
     timer_ticked = jnp.where(
         reloading_before,
@@ -273,19 +293,46 @@ def _step_reload_state(
     )
     reload_done = valid_alive & reloading_before & (timer_ticked <= jnp.float32(0.0))
 
-    missing = jnp.maximum(clip_cap.astype(jnp.int32) - w.ammo_in_clip.astype(jnp.int32), 0)
-    transfer = jnp.minimum(missing, jnp.maximum(w.ammo_reserve.astype(jnp.int32), 0))
-    clip_after = jnp.where(
-        reload_done,
-        (w.ammo_in_clip.astype(jnp.int32) + transfer).astype(jnp.int16),
-        w.ammo_in_clip,
+    # Magazine-fed completion: swap active magazine with the fullest spare magazine.
+    fullest_idx = jnp.argmax(effective_mags, axis=-1).astype(jnp.int32)
+    fullest_mag = jnp.take_along_axis(effective_mags, fullest_idx[..., None], axis=-1)[..., 0].astype(jnp.int32)
+    old_ammo = w.ammo_in_clip.astype(jnp.int32)
+    chambered = jnp.where(is_closed_bolt & (old_ammo > jnp.int32(0)), jnp.int32(1), jnp.int32(0))
+    returned_mag = jnp.maximum(old_ammo - chambered, jnp.int32(0))
+    mag_new_clip = (fullest_mag + chambered).astype(jnp.int16)
+    slot_idx = jnp.arange(effective_mags.shape[-1], dtype=jnp.int32)
+    swapped_mags = jnp.where(
+        slot_idx[None, None, :] == fullest_idx[..., None],
+        returned_mag[..., None].astype(jnp.int16),
+        effective_mags,
     )
-    reserve_after = jnp.where(
-        reload_done,
-        (w.ammo_reserve.astype(jnp.int32) - transfer).astype(jnp.int16),
-        w.ammo_reserve,
-    )
+    mag_new_reserve = jnp.sum(swapped_mags.astype(jnp.int32), axis=-1).astype(jnp.int16)
+
+    # Single-round / shell-by-shell completion: top up clip from loose reserve rounds.
+    missing = jnp.maximum(clip_cap.astype(jnp.int32) - old_ammo, jnp.int32(0))
+    transfer = jnp.minimum(missing, jnp.maximum(w.ammo_reserve.astype(jnp.int32), jnp.int32(0)))
+    loose_new_clip = (old_ammo + transfer).astype(jnp.int16)
+    loose_new_reserve = (w.ammo_reserve.astype(jnp.int32) - transfer).astype(jnp.int16)
+
+    clip_done = jnp.where(is_single_round, loose_new_clip, mag_new_clip)
+    reserve_done = jnp.where(is_single_round, loose_new_reserve, mag_new_reserve)
+    mags_done = jnp.where(is_single_round[..., None], effective_mags, swapped_mags)
+
+    clip_after = jnp.where(reload_done, clip_done, w.ammo_in_clip)
+    reserve_after = jnp.where(reload_done, reserve_done, w.ammo_reserve)
+    spare_mags_after = jnp.where(reload_done[..., None], mags_done, effective_mags)
     kind_after_done = jnp.where(wants_switch | reload_done, jnp.int8(RELOAD_NONE), w.reload_kind)
+
+    max_capacity = jnp.where(
+        ~is_single_round & is_closed_bolt,
+        clip_cap.astype(jnp.int32) + jnp.int32(1),
+        clip_cap.astype(jnp.int32),
+    )
+    has_spare = jnp.where(
+        is_single_round,
+        w.ammo_reserve > jnp.int16(0),
+        jnp.max(effective_mags, axis=-1) > jnp.int16(0),
+    )
 
     can_start = (
         valid_alive
@@ -293,11 +340,11 @@ def _step_reload_state(
         & ~wants_switch
         & (w.reload_kind == RELOAD_NONE)
         & (draw_timer <= jnp.float32(0.0))
-        & (w.ammo_reserve > 0)
-        & (w.ammo_in_clip < clip_cap)
+        & has_spare
+        & (old_ammo < max_capacity)
     )
     start_reload = can_start & reload_req
-    is_dry = w.ammo_in_clip <= 0
+    is_dry = w.ammo_in_clip <= jnp.int16(0)
     new_kind = jnp.where(
         start_reload,
         jnp.where(is_dry, jnp.int8(RELOAD_DRY), jnp.int8(RELOAD_TACTICAL)),
@@ -308,7 +355,7 @@ def _step_reload_state(
         jnp.where(is_dry, wt.reload_time_dry[wid], wt.reload_time_tactical[wid]),
         jnp.where(wants_switch | reload_done, jnp.float32(0.0), timer_ticked),
     )
-    return clip_after, reserve_after, new_timer, new_kind, start_reload
+    return clip_after, reserve_after, spare_mags_after, new_timer, new_kind, start_reload
 
 
 def _update_weapon_lifecycle(
@@ -340,7 +387,7 @@ def _update_weapon_lifecycle(
     draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     fire_cd_ticked = jnp.maximum(w.fire_cooldown - dt, jnp.float32(0.0))
 
-    clip_after, reserve_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
+    clip_after, reserve_after, spare_mags_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
         w,
         wt,
         wid,
@@ -400,6 +447,7 @@ def _update_weapon_lifecycle(
         weapon_id=new_weapon_id,
         ammo_in_clip=new_clip,
         ammo_reserve=reserve_after,
+        spare_mags=spare_mags_after,
         fire_cooldown=new_fire_cd,
         reload_timer=new_reload_timer,
         reload_kind=new_reload_kind,

@@ -1303,6 +1303,8 @@ def extract_weapon_row(
         "spread_hip": spread_hip,
         "spread_ads": spread_ads,
         "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
+        "closed_bolt": _safe_float(vals.get("closed_bolt"), 1.0) != 0.0,
+        "single_round": _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0,
     }
 
 
@@ -1363,6 +1365,8 @@ def _build_ballistics_from_weapon_stats(
         armour_hitgroup_mult=jnp.asarray([1.0, 1.0, 1.0], dtype=jnp.float32),
         armour_pen_damage_scale=jnp.asarray(1.0, dtype=jnp.float32),
         friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
+        closed_bolt=jnp.asarray([r["closed_bolt"] for r in rows], dtype=jnp.bool_),
+        single_round=jnp.asarray([r["single_round"] for r in rows], dtype=jnp.bool_),
     )
 
 

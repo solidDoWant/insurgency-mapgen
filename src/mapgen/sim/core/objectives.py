@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.ballistics import BallisticsTables
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
@@ -34,6 +35,7 @@ from mapgen.sim.core.state import (
     ObjectiveState,
     SimConfig,
     SimStaticTables,
+    init_spare_mags,
 )
 
 # Reload code for resetting active reload state on respawn.
@@ -146,6 +148,27 @@ def _extract_spawn_centers(
     return None
 
 
+def _weapon_reload_meta(
+    agents: AgentState,
+    tables: SimStaticTables,
+    fallback_clip: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(clip_cap[B, A], is_single_round[B, A])`` for resupply and respawn refills."""
+    fallback = jnp.full_like(agents.weapon.ammo_in_clip, jnp.int16(fallback_clip))
+    no_single = jnp.zeros_like(agents.alive, dtype=jnp.bool_)
+    if not isinstance(tables.weapon_tables, BallisticsTables):
+        return fallback, no_single
+    wt = tables.weapon_tables
+    num_weapons = int(wt.clip_size.shape[0])
+    has_weapon = agents.weapon.weapon_id >= 0
+    wid = jnp.clip(agents.weapon.weapon_id, 0, num_weapons - 1)
+    clip_cap = jnp.where(has_weapon, wt.clip_size[wid].astype(jnp.int16), fallback)
+    is_single = (
+        no_single if wt.single_round is None else jnp.where(has_weapon, wt.single_round[wid].astype(jnp.bool_), False)
+    )
+    return clip_cap, is_single
+
+
 def _apply_resupply(
     agents: AgentState,
     tables: SimStaticTables,
@@ -175,22 +198,42 @@ def _apply_resupply(
     dist = jnp.linalg.norm(agents.pos - own_center, axis=-1)
     in_own_resupply = agents.active_mask & agents.alive & (agents.team != TEAM_NONE) & (dist <= own_radius)
 
+    clip_cap, is_single_round = _weapon_reload_meta(agents, tables, rules.resupply_clip)
     new_clip = jnp.where(
         in_own_resupply,
-        jnp.maximum(agents.weapon.ammo_in_clip, jnp.int16(rules.resupply_clip)),
+        jnp.maximum(agents.weapon.ammo_in_clip, clip_cap),
         agents.weapon.ammo_in_clip,
     )
-    new_reserve = jnp.where(
+    raw_reserve = jnp.where(
         in_own_resupply,
         jnp.maximum(agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
         agents.weapon.ammo_reserve,
+    )
+    fresh_spares = init_spare_mags(
+        raw_reserve,
+        clip_cap,
+        max_mags=agents.weapon.spare_mags.shape[-1],
+    )
+    new_spare_mags = jnp.where(
+        (in_own_resupply & ~is_single_round)[..., None],
+        fresh_spares,
+        agents.weapon.spare_mags,
+    )
+    new_reserve = jnp.where(
+        in_own_resupply & ~is_single_round,
+        jnp.sum(new_spare_mags.astype(jnp.int32), axis=-1).astype(jnp.int16),
+        raw_reserve,
     )
     new_health = (
         jnp.where(in_own_resupply, jnp.float32(FULL_HEALTH), agents.health) if rules.resupply_heal else agents.health
     )
     return agents._replace(
         health=new_health,
-        weapon=agents.weapon._replace(ammo_in_clip=new_clip, ammo_reserve=new_reserve),
+        weapon=agents.weapon._replace(
+            ammo_in_clip=new_clip,
+            ammo_reserve=new_reserve,
+            spare_mags=new_spare_mags,
+        ),
     )
 
 
@@ -222,7 +265,32 @@ def _apply_capture_heal_and_respawn(
     respawn_hp = jnp.where(do_respawn, jnp.float32(FULL_HEALTH), healed_hp)
     respawn_alive = agents.alive | do_respawn
     respawn_vel = jnp.where(do_respawn[..., None], jnp.float32(0.0), agents.vel)
+    clip_cap, is_single_round = _weapon_reload_meta(agents, tables, rules.resupply_clip)
+    respawn_clip = jnp.where(do_respawn, clip_cap, agents.weapon.ammo_in_clip)
+    raw_respawn_reserve = jnp.where(do_respawn, jnp.int16(rules.resupply_reserve), agents.weapon.ammo_reserve)
+    fresh_respawn_spares = init_spare_mags(
+        raw_respawn_reserve,
+        clip_cap,
+        max_mags=agents.weapon.spare_mags.shape[-1],
+    )
+    respawn_spares = jnp.where(
+        (do_respawn & ~is_single_round)[..., None],
+        fresh_respawn_spares,
+        jnp.where(
+            (do_respawn & is_single_round)[..., None],
+            jnp.zeros_like(agents.weapon.spare_mags),
+            agents.weapon.spare_mags,
+        ),
+    )
+    respawn_reserve = jnp.where(
+        do_respawn & ~is_single_round,
+        jnp.sum(respawn_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
+        raw_respawn_reserve,
+    )
     respawn_weapon = agents.weapon._replace(
+        ammo_in_clip=respawn_clip,
+        ammo_reserve=respawn_reserve,
+        spare_mags=respawn_spares,
         fire_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.fire_cooldown),
         reload_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.reload_timer),
         reload_kind=jnp.where(do_respawn, jnp.int8(_RELOAD_NONE), agents.weapon.reload_kind),

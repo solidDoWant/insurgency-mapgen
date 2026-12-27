@@ -78,6 +78,7 @@ from mapgen.sim.core.state import (
     WorldDynamicState,
     init_empty_state,
     init_gear_state,
+    init_spare_mags,
     valid_mask,
 )
 from mapgen.sim.env_contract import (
@@ -825,10 +826,27 @@ def _init_agent_weapons(
         weapon_id = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
     init_clip = wt.clip_size[weapon_id].astype(jnp.int16)
     init_spread = wt.spread_hip[weapon_id].astype(jnp.float32)
+    raw_reserve = jnp.full((batch_size, num_agents), jnp.int16(resupply_reserve), dtype=jnp.int16)
+    is_single_round = (
+        jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+        if wt.single_round is None
+        else wt.single_round[weapon_id].astype(jnp.bool_)
+    )
+    init_spares = jnp.where(
+        is_single_round[..., None],
+        jnp.zeros((batch_size, num_agents, empty_weapon.spare_mags.shape[-1]), dtype=jnp.int16),
+        init_spare_mags(raw_reserve, init_clip, max_mags=empty_weapon.spare_mags.shape[-1]),
+    )
+    init_reserve = jnp.where(
+        is_single_round,
+        raw_reserve,
+        jnp.sum(init_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
+    )
     return empty_weapon._replace(
         weapon_id=weapon_id,
         ammo_in_clip=init_clip,
-        ammo_reserve=jnp.full((batch_size, num_agents), jnp.int16(resupply_reserve), dtype=jnp.int16),
+        ammo_reserve=init_reserve,
+        spare_mags=init_spares,
         ammo_estimate=init_clip.astype(jnp.float32),
         spread=init_spread,
     )
