@@ -179,8 +179,9 @@ _INSIDE_DIRECTIONS = tuple(
 _TOUCHING: Final = 0.01
 # The most touching solids that one ray goes through before it gives up on the point.
 _MOST_TOUCHING: Final = 16
-# Serializes lazy GPU BVH construction on CollisionMesh without attaching an unpicklable lock to instances.
+# Serializes lazy BVH/intersector construction on CollisionMesh without attaching unpicklable locks to instances.
 _GPU_LOCK: Final = threading.Lock()
+_INSIDE_LOCK: Final = threading.Lock()
 # The faces a ray may leave a solid by, or enter one by: their caster (None for no faces), their places in the mesh,
 # their normals and the part of each normal along the ray.
 _Side = tuple[Any, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
@@ -1500,7 +1501,6 @@ class CollisionMesh:
         self._gpu_intersector: Any = None
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
-        self._gpu_inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
         ground_faces = self.faces[~self.no_floor_faces]
         if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
@@ -1536,12 +1536,14 @@ class CollisionMesh:
     def _inside_bounds(self, *, clip: bool) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
         """Axis-aligned bounding box of all closed solid faces (or clip closed solids when `clip` is True), or None."""
         if clip not in self._inside_bounds_cache:
-            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
-            if len(faces) == 0:
-                self._inside_bounds_cache[clip] = None
-            else:
-                v = self.vertices[self.faces[faces]]
-                self._inside_bounds_cache[clip] = (v.min(axis=(0, 1)), v.max(axis=(0, 1)))
+            with _INSIDE_LOCK:
+                if clip not in self._inside_bounds_cache:
+                    faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                    if len(faces) == 0:
+                        self._inside_bounds_cache[clip] = None
+                    else:
+                        v = self.vertices[self.faces[faces]]
+                        self._inside_bounds_cache[clip] = (v.min(axis=(0, 1)), v.max(axis=(0, 1)))
         return self._inside_bounds_cache[clip]
 
     def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
@@ -1570,11 +1572,7 @@ class CollisionMesh:
         around the point; -1 when it starts in no solid. Where two solids touch, the ray leaves one and enters the next
         at one place. It then goes on behind that place, so the order of the two faces does not matter."""
         direction = _INSIDE_DIRECTIONS[n]
-        sides = (
-            self._gpu_inside_sides(n, clip=clip)
-            if self._use_gpu_rays(len(points))
-            else self._inside_sides(n, clip=clip)
-        )
+        sides = self._inside_sides(n, clip=clip)
         face = np.full(len(points), -1, dtype=np.int64)
         start, at = points.copy(), np.arange(len(points))
         for _ in range(_MOST_TOUCHING):
@@ -1595,44 +1593,34 @@ class CollisionMesh:
         """The faces of the closed solids (of player clip alone with `clip`) that a ray in direction `n` leaves a solid
         by, and those it enters one by."""
         if (n, clip) not in self._inside_casters:
-            # Displacements are open sheets wound either way, so they say nothing of which side is inside.
-            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
-            v = self.vertices[self.faces[faces]]
-            normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-            along = normals @ _INSIDE_DIRECTIONS[n]
+            with _INSIDE_LOCK:
+                if (n, clip) not in self._inside_casters:
+                    # Displacements are open sheets wound either way, so they say nothing of which side is inside.
+                    faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                    v = self.vertices[self.faces[faces]]
+                    normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+                    along = normals @ _INSIDE_DIRECTIONS[n]
 
-            def side(keep: NDArray[np.bool_]) -> _Side:
-                if not keep.any():
-                    return None, faces[keep], normals[keep], along[keep]
-                part = trimesh.Trimesh(self.vertices, self.faces[faces[keep]], process=False, validate=False)
-                return trimesh.ray.ray_pyembree.RayMeshIntersector(part), faces[keep], normals[keep], along[keep]
+                    def side(keep: NDArray[np.bool_]) -> _Side:
+                        if not keep.any():
+                            return None, faces[keep], normals[keep], along[keep]
+                        part = trimesh.Trimesh(self.vertices, self.faces[faces[keep]], process=False, validate=False)
+                        return (
+                            trimesh.ray.ray_pyembree.RayMeshIntersector(part),
+                            faces[keep],
+                            normals[keep],
+                            along[keep],
+                        )
 
-            self._inside_casters[n, clip] = side(along > 0), side(along < 0)
+                    self._inside_casters[n, clip] = side(along > 0), side(along < 0)
         return self._inside_casters[n, clip]
 
-    def _gpu_inside_sides(self, n: int, *, clip: bool) -> tuple[_Side, _Side]:
-        """Device-resident BVH counterpart of `_inside_sides` for batched `solid_faces` queries."""
-        with _GPU_LOCK:
-            if (n, clip) not in self._gpu_inside_casters:
-                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
-
-                faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
-                v = self.vertices[self.faces[faces]]
-                normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-                along = normals @ _INSIDE_DIRECTIONS[n]
-
-                def side(keep: NDArray[np.bool_]) -> _Side:
-                    if not keep.any():
-                        return None, faces[keep], normals[keep], along[keep]
-                    return (
-                        JaxRayIntersector(self.vertices, self.faces[faces[keep]]),
-                        faces[keep],
-                        normals[keep],
-                        along[keep],
-                    )
-
-                self._gpu_inside_casters[n, clip] = side(along > 0), side(along < 0)
-            return self._gpu_inside_casters[n, clip]
+    def warm_inside_casters(self, *, clip: bool = True) -> None:
+        """Build CPU Embree scenes for `solid_faces` once on the calling thread before parallel worker queries."""
+        for is_clip in (False, True) if clip else (False,):
+            self._inside_bounds(clip=is_clip)
+            for n in range(len(_INSIDE_DIRECTIONS)):
+                self._inside_sides(n, clip=is_clip)
 
     def _first_along(
         self, side: _Side, points: NDArray[np.float64], direction: NDArray[np.float64]

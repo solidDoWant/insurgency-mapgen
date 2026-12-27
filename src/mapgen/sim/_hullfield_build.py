@@ -809,79 +809,19 @@ def _maximal_windows(windows: Sequence[tuple[float, float]]) -> list[tuple[float
     return kept
 
 
-# Maximum parts whose `solid_faces` queries are batched on the main thread before NumPy work runs in parallel.
-_PART_BATCH: Final = 4
-# Triangle-count thresholds that bound concurrent parts so large meshes stay within host RAM limits.
+# Maximum parts processed concurrently by `_run_parts_batched` (bounded to keep peak RAM well under 18 GiB).
+_PART_BATCH: Final = 8
+# Triangle-count threshold above which concurrent parts are capped slightly lower for peak RAM headroom.
 _LARGE_MESH_TRIS: Final = 200_000
-_MEDIUM_MESH_TRIS: Final = 80_000
 
 _InsideCache = dict[tuple[int | None, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]
 
 
 def _part_batch_size(triangles: MeshTriangles) -> int:
     """Memory-safe number of parts held in flight simultaneously by `_run_parts_batched`."""
-    n_tris = len(triangles.tri)
-    if n_tris >= _LARGE_MESH_TRIS:
-        return 2
-    if n_tris >= _MEDIUM_MESH_TRIS:
-        return 3
+    if len(triangles.tri) >= _LARGE_MESH_TRIS:
+        return 6
     return _PART_BATCH
-
-
-def _half_grid_aligned(
-    half_origin: npt.NDArray[np.float32],
-    half_nx: int,
-    half_ny: int,
-    shift_grids: Sequence[tuple[npt.NDArray[np.float32], int, int]],
-) -> bool:
-    """Whether `_half_grid_inside` can gather every half-cell point from `shift_grids` without a mesh fallback."""
-    if half_nx * half_ny == 0:
-        return True
-    base = half_origin.astype(np.float64)
-    half_step = CELL / 2
-    for k, (origin, nx, ny) in enumerate(shift_grids):
-        ak, bk = divmod(k, 2)
-        expected = base + np.array([ak * half_step, bk * half_step], np.float64)
-        if not np.array_equal(origin.astype(np.float64), expected):
-            return False
-        if half_nx > ak and ((half_nx - 1 - ak) // 2) >= nx:
-            return False
-        if half_ny > bk and ((half_ny - 1 - bk) // 2) >= ny:
-            return False
-    return True
-
-
-def _batch_part_inside_caches(
-    whole: MeshTriangles,
-    parts: Sequence[_Part],
-    windows: Sequence[tuple[float, float]],
-) -> list[_InsideCache]:
-    """Compute `_part_inside_cache` for a batch of parts in one batched `solid_faces` call on the main thread."""
-    if whole.mesh is None or not parts or not windows:
-        return [{} for _ in parts]
-    shifts = np.array(list(itertools.product((0.0, CELL / 2), repeat=2)))
-    specs: list[tuple[npt.NDArray[np.float32], int, int, float, float]] = []
-    owners: list[tuple[int, int | None, tuple[float, float]]] = []
-    for p_idx, part in enumerate(parts):
-        shift_grids: list[tuple[npt.NDArray[np.float32], int, int]] = []
-        for k, shift in enumerate(shifts):
-            box = part.box + np.tile(shift, 2)
-            corner, nx, ny = _grid(box, CELL)
-            origin = corner.astype(np.float32)
-            shift_grids.append((origin, nx, ny))
-            for z_span in windows:
-                specs.append((origin, nx, ny, CELL, float(z_span[1])))
-                owners.append((p_idx, k, z_span))
-        half_corner, half_nx, half_ny = _grid(part.box, CELL / 2)
-        half_origin = half_corner.astype(np.float32)
-        if not _half_grid_aligned(half_origin, half_nx, half_ny, shift_grids):
-            specs.append((half_origin, half_nx, half_ny, CELL / 2, float(windows[-1][1])))
-            owners.append((p_idx, None, windows[-1]))
-    results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip)
-    caches: list[_InsideCache] = [{} for _ in parts]
-    for (p_idx, k, z_span), res in zip(owners, results, strict=True):
-        caches[p_idx][k, z_span] = res
-    return caches
 
 
 def _run_parts_batched(
@@ -889,30 +829,30 @@ def _run_parts_batched(
     parts: Sequence[_Part],
     searched: _Searched,
 ) -> list[npt.NDArray[Any]]:
-    """Run parts in memory-bounded batches: batched `solid_faces` on the main thread, pure NumPy across threads."""
+    """Run parts in memory-bounded batches across CPU threads (GIL-releasing NumPy + Embree, zero JAX in workers)."""
     if not parts:
         return []
     batch_size = _part_batch_size(searched.triangles)
-    n_workers = min(_raster_workers(), batch_size, len(parts))
+    n_workers = min(_DEFAULT_MAX_RASTER_WORKERS, _raster_workers(), batch_size, len(parts))
+    if searched.triangles.mesh is not None:
+        searched.triangles.mesh.warm_inside_casters(clip=searched.triangles.clip)
     out: list[npt.NDArray[Any]] = []
     if n_workers > 1:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             for start in range(0, len(parts), batch_size):
                 batch = parts[start : start + batch_size]
-                caches = _batch_part_inside_caches(searched.triangles, batch, searched.windows)
                 if len(batch) > 1:
-                    out.extend(pool.map(lambda pair: work(searched, pair[0], pair[1]), zip(batch, caches, strict=True)))
+                    out.extend(pool.map(lambda part: work(searched, part, None), batch))
                 else:
-                    out.append(work(searched, batch[0], caches[0]))
-                del caches, batch
+                    out.append(work(searched, batch[0], None))
+                del batch
                 gc.collect()
                 trim_heap()
     else:
         for start in range(0, len(parts), batch_size):
             batch = parts[start : start + batch_size]
-            caches = _batch_part_inside_caches(searched.triangles, batch, searched.windows)
-            out.extend(work(searched, part, cache) for part, cache in zip(batch, caches, strict=True))
-            del caches, batch
+            out.extend(work(searched, part, None) for part in batch)
+            del batch
             gc.collect()
             trim_heap()
     return out
@@ -957,6 +897,8 @@ def _part_inside_cache(
     whole: MeshTriangles,
     whole_tiles: Sequence[TileHits],
     windows: Sequence[tuple[float, float]],
+    *,
+    workers: int | None = None,
 ) -> _InsideCache:
     """Batch `solid_faces` once across all shifted grids and height windows of one part."""
     if whole.mesh is None:
@@ -967,7 +909,7 @@ def _part_inside_cache(
         for z_span in windows:
             specs.append((tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])))
             keys.append((k, z_span))
-    results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip)
+    results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip, workers=workers)
     return dict(zip(keys, results, strict=True))
 
 
@@ -1029,7 +971,7 @@ def _cells_of_part(
     sight_tiles = _derive_sight_tiles(whole, sight, whole_tiles, boxes, CELL, workers=raster_workers)
     half_tile = tile_hits_many(sight, [part.box], CELL / 2, workers=raster_workers)[0]
     if inside_cache is None:
-        inside_cache = _part_inside_cache(whole, whole_tiles, windows)
+        inside_cache = _part_inside_cache(whole, whole_tiles, windows, workers=raster_workers)
     half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
     over_windows = _maximal_windows(windows)
     found: list[npt.NDArray[np.int64]] = []
@@ -1125,7 +1067,7 @@ def _unended_of_part(
     sight_tiles = _derive_sight_tiles(whole, sight, whole_tiles, boxes, CELL, workers=raster_workers)
     half_tile = tile_hits_many(sight, [part.box], CELL / 2, workers=raster_workers)[0]
     if inside_cache is None:
-        inside_cache = _part_inside_cache(whole, whole_tiles, windows)
+        inside_cache = _part_inside_cache(whole, whole_tiles, windows, workers=raster_workers)
     half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
     suspects: list[_Suspects] = []
     for triangles, kinds, tiles in (
@@ -1270,10 +1212,27 @@ def _batch_solid_faces(
     specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float, float]],
     *,
     clip: bool,
+    workers: int | None = None,
 ) -> list[tuple[npt.NDArray[np.int64], ...]]:
-    """Run `mesh.solid_faces` (or `inside_solid_faces` when `clip` is False) across many grids in bounded batches."""
+    """Run `mesh.solid_faces` (or `inside_solid_faces` when `clip` is False) across many grids in parallel."""
     if not specs:
         return []
+    n_workers = min(_DEFAULT_MAX_RASTER_WORKERS, _raster_workers(workers), len(specs))
+
+    def eval_one(spec: tuple[npt.NDArray[np.float32], int, int, float, float]) -> tuple[npt.NDArray[np.int64], ...]:
+        origin, nx, ny, cell, top = spec
+        count = nx * ny
+        if count == 0:
+            return (np.zeros(0, np.int64), np.zeros(0, np.int64)) if clip else (np.zeros(0, np.int64),)
+        xy = origin.astype(np.float64) + np.stack(np.divmod(np.arange(count), ny), axis=1) * cell
+        pts = np.column_stack([xy, np.full(count, top)])
+        return mesh.solid_faces(pts) if clip else (mesh.inside_solid_faces(pts),)
+
+    if n_workers > 1:
+        mesh.warm_inside_casters(clip=clip)
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            return list(pool.map(eval_one, specs))
+
     out: list[tuple[npt.NDArray[np.int64], ...]] = [
         (np.zeros(0, np.int64), np.zeros(0, np.int64)) if clip else (np.zeros(0, np.int64),) for _ in specs
     ]

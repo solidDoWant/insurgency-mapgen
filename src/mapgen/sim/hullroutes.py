@@ -27,7 +27,7 @@ import multiprocessing
 import os
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
@@ -820,22 +820,43 @@ def _run_of_tiles(
     return end, run
 
 
-def _iter_run_hits(
+def _build_tile_field(
+    triangles: hullfield.MeshTriangles,
+    tile: hullfield.TileHits,
+    span: tuple[float, float],
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Build one tile's `(floors, free, origin)` from its `TileHits` and immediately drop `FieldHits`."""
+    hits = hullfield._hits_over_with_inside(triangles, tile, span)
+    field = hullfield._field_from_hits_one(hits)
+    return field.floors, field.free, field.origin
+
+
+def _iter_run_fields(
     triangles: hullfield.MeshTriangles,
     run: Mapping[tuple[float, float, float, float], int],
     plan_slice: Sequence[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
-) -> Generator[tuple[list[int], int, float, hullfield.FieldHits]]:
-    """Yield `(members, strides, reach, hits)` one tile at a time with batched `solid_faces` and bounded RAM."""
+) -> Generator[_Tile]:
+    """Build `_Tile` fields for `plan_slice` in memory-bounded batches across CPU threads (NumPy + Embree)."""
     shared_hits = hullfield.tile_hits_many(triangles, [np.array(key) for key in run])
-    inside_list = hullfield.batch_tile_inside(
-        triangles, [(shared_hits[run[_box_key(box)]], span) for _, _, _, box, span in plan_slice]
-    )
-    for idx, (members, strides, reach, box, span) in enumerate(plan_slice):
-        hits = hullfield._hits_over_with_inside(
-            triangles, shared_hits[run[_box_key(box)]], span, inside=inside_list[idx]
-        )
-        inside_list[idx] = None
-        yield members, strides, reach, hits
+    if triangles.mesh is not None:
+        triangles.mesh.warm_inside_casters(clip=triangles.clip)
+    n_workers = min(hullfield._DEFAULT_MAX_RASTER_WORKERS, hullfield._raster_workers(), len(plan_slice))
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            for start in range(0, len(plan_slice), n_workers):
+                batch = plan_slice[start : start + n_workers]
+                grids = list(
+                    pool.map(
+                        lambda item: _build_tile_field(triangles, shared_hits[run[_box_key(item[3])]], item[4]),
+                        batch,
+                    )
+                )
+                for (members, strides, reach, _, _), grid in zip(batch, grids, strict=True):
+                    yield _Tile(members, strides, reach, grid)
+    else:
+        for members, strides, reach, box, span in plan_slice:
+            grid = _build_tile_field(triangles, shared_hits[run[_box_key(box)]], span)
+            yield _Tile(members, strides, reach, grid)
 
 
 def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> frozenset[tuple[int, int]]:
@@ -865,41 +886,27 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
     passes = np.zeros(len(pairs), np.bool_)
     sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
     triangles = hullfield.mesh_triangles(mesh)
-    filling: list[tuple[list[int], int, float, hullfield.FieldHits]] = []
     pending: list[_Tile] = []
     held = 0
-
-    def fill() -> None:
-        fields = _fields([hits for *_, hits in filling])
-        pending.extend(
-            _Tile(members, strides, reach, (field.floors, field.free, field.origin))
-            for (members, strides, reach, _), field in zip(filling, fields, strict=True)
-        )
-        filling.clear()
-
     plan = _tile_plan(starts, ends, tiles)
     at = 0
     progress = Ticker(f"hull links of {sim.map_name}, tiles")
     while at < len(plan):
         progress(at, len(plan))
-        # The hits over the boxes of a run of tiles are found together, so the device gets few large calls. A
-        # run holds about `_stack_bytes` of fields. Tiles of one xy cell with several height bands share a box,
-        # so the mesh is rasterised once per box.
+        # The hits over the boxes of a run of tiles are found together; tiles of one xy cell with several
+        # height bands share a box, so the mesh is rasterised once per box and fields build in parallel across threads.
         end, run = _run_of_tiles(plan, at)
-        for members, strides, reach, hits in _iter_run_hits(triangles, run, plan[at:end]):
-            filling.append((members, strides, reach, hits))
-            if sum(len(h.rays) for *_, h in filling) >= _fill_hits():
-                fill()
-            held += 2 * hits.nx * hits.ny * hullfield.LAYERS * np.dtype(np.float32).itemsize
+        for tile in _iter_run_fields(triangles, run, plan[at:end]):
+            pending.append(tile)
+            floors = tile.grid[0]
+            held += 2 * floors.shape[0] * floors.shape[1] * hullfield.LAYERS * np.dtype(np.float32).itemsize
             # The links of several tiles are walked together, so the device gets few large calls.
             if held >= _stack_bytes():
-                fill()
                 _walk_tiles(
                     pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes
                 )
                 held = 0
         at = end
-    fill()
     if pending:
         _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
@@ -1082,7 +1089,15 @@ def walked_areas(sim: SimMap) -> npt.NDArray[np.float64]:
 
 
 def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tuple[Any, ...]) -> list[Any]:
-    """`collision.openings_among`'s parts among the processes of `mapparts.map_workers`."""
+    """`collision.openings_among`'s parts across `map_workers` processes, or CPU threads when single-process."""
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    if map_workers() <= 1:
+        n_workers = min(hullfield._DEFAULT_MAX_RASTER_WORKERS, hullfield._raster_workers(), len(parts))
+        if n_workers > 1:
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                return list(pool.map(lambda part: work(given, part), parts))
+        return [work(given, part) for part in parts]
     return in_parts(work, parts, _as_given, (given,))
 
 

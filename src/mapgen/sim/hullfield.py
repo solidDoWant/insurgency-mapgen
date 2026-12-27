@@ -30,6 +30,7 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 from mapgen.sim._hullfield_build import (
     _AREA_BLOCK,  # noqa: F401
     _CLIP_BLOCK,  # noqa: F401
+    _DEFAULT_MAX_RASTER_WORKERS,
     _EDGE,  # noqa: F401
     _FLAT_NZ,  # noqa: F401
     _HEIGHT_DIGITS,  # noqa: F401
@@ -93,6 +95,7 @@ from mapgen.sim._hullfield_build import (
     _open_undersides,  # noqa: F401
     _ordered,  # noqa: F401
     _ranked,  # noqa: F401
+    _raster_workers,
     _repeats,  # noqa: F401
     _row_grids,  # noqa: F401
     _scan_layers_np,  # noqa: F401
@@ -217,9 +220,15 @@ def _field_from_hits_one(p: FieldHits) -> HullField:
 
 
 def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
-    """The field of each of `parts`. Each part is sorted and scanned independently so large tile runs keep
-    memory bounded and sort keys compact."""
-    return [_field_from_hits_one(p) for p in parts]
+    """The field of each of `parts`. Each part is sorted and scanned independently in parallel across CPU threads
+    so large tile runs keep memory bounded, sort keys compact, and multi-core utilization high."""
+    if len(parts) <= 1:
+        return [_field_from_hits_one(p) for p in parts]
+    n_workers = min(_DEFAULT_MAX_RASTER_WORKERS, _raster_workers(), len(parts))
+    if n_workers <= 1:
+        return [_field_from_hits_one(p) for p in parts]
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        return list(pool.map(_field_from_hits_one, parts))
 
 
 def pack_fields(

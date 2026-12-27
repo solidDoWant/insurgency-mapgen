@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 
@@ -497,36 +496,22 @@ def test_gpu_bvh_pads_device_arrays_and_ray_chunks_for_single_compilation() -> N
     assert _ray_batch_size(17, RAY_CHUNK, fixed_chunk=False) == 64
 
 
-def test_part_batch_size_and_main_thread_only_solid_faces(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_part_batch_size_and_threaded_opening_and_field_parity(monkeypatch: pytest.MonkeyPatch) -> None:
     mesh = _multi_room_mesh()
     triangles = hullfield.mesh_triangles(mesh)
     assert hfb._part_batch_size(triangles) == hfb._PART_BATCH
 
-    # Synthetic triangle arrays at the medium and large thresholds bound concurrent parts.
+    # Synthetic triangle array at the large threshold bounds concurrent parts for peak RAM headroom.
     empty_b = np.zeros((0, 3), dtype=np.float64)
     empty_s = np.zeros(0, dtype=np.bool_)
-    medium = hfb.MeshTriangles(np.zeros((hfb._MEDIUM_MESH_TRIS, 3, 3)), empty_b, empty_b, empty_s)
     large = hfb.MeshTriangles(np.zeros((hfb._LARGE_MESH_TRIS, 3, 3)), empty_b, empty_b, empty_s)
-    assert hfb._part_batch_size(medium) == 3
-    assert hfb._part_batch_size(large) == 2
+    assert hfb._part_batch_size(large) == 6
 
-    # Ensure opening_cells and unended_columns NEVER invoke mesh.solid_faces / inside_solid_faces from worker threads.
-    orig_solid_faces = mesh.solid_faces
-    orig_inside_faces = mesh.inside_solid_faces
-    off_main_calls: list[str] = []
+    # Verify solid_faces uses CPU Embree (never JaxRayIntersector) even when MAPGEN_GPU_RAYTRACE=1.
+    def fail_if_called(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("solid_faces must stay on CPU Embree, not JaxRayIntersector")
 
-    def checked_solid_faces(points: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
-        if threading.current_thread() is not threading.main_thread():
-            off_main_calls.append("solid_faces")
-        return orig_solid_faces(points)
-
-    def checked_inside_faces(points: npt.ArrayLike) -> npt.NDArray[np.int64]:
-        if threading.current_thread() is not threading.main_thread():
-            off_main_calls.append("inside_solid_faces")
-        return orig_inside_faces(points)
-
-    monkeypatch.setattr(mesh, "solid_faces", checked_solid_faces)
-    monkeypatch.setattr(mesh, "inside_solid_faces", checked_inside_faces)
+    monkeypatch.setattr(JaxRayIntersector, "intersects_first", fail_if_called)
 
     normals = np.array([[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0]], dtype=np.float64)
     box_solid = Solid(
@@ -540,7 +525,27 @@ def test_part_batch_size_and_main_thread_only_solid_faces(monkeypatch: pytest.Mo
     solids: tuple[list[Solid], list[Solid]] = ([box_solid], [])
 
     with _raytrace_env(monkeypatch, "1"):
-        hfb.opening_cells(mesh, box, windows, solids, side=16)
-        hfb.unended_columns(mesh, box, windows, solids, side=16)
+        monkeypatch.setenv("MAPGEN_HULL_LINK_WORKERS", "1")
+        serial_cells = hfb.opening_cells(mesh, box, windows, solids, side=16)
+        serial_unended = hfb.unended_columns(mesh, box, windows, solids, side=16)
 
-    assert off_main_calls == []
+        monkeypatch.setenv("MAPGEN_HULL_LINK_WORKERS", "4")
+        threaded_cells = hfb.opening_cells(mesh, box, windows, solids, side=16)
+        threaded_unended = hfb.unended_columns(mesh, box, windows, solids, side=16)
+
+    np.testing.assert_array_equal(threaded_cells, serial_cells)
+    np.testing.assert_array_equal(threaded_unended, serial_unended)
+
+    # Verify threaded fields_from_hits matches serial fields_from_hits identically.
+    boxes = [
+        np.array([-256.0, -256.0, 0.0, 0.0], dtype=np.float64),
+        np.array([0.0, 0.0, 256.0, 256.0], dtype=np.float64),
+    ]
+    hits = hullfield.field_hits_many(triangles, [(b, (-32.0, 256.0)) for b in boxes])
+    monkeypatch.setenv("MAPGEN_HULL_LINK_WORKERS", "1")
+    serial_fields = hullfield.fields_from_hits(hits)
+    monkeypatch.setenv("MAPGEN_HULL_LINK_WORKERS", "4")
+    threaded_fields = hullfield.fields_from_hits(hits)
+    for got_f, ref_f in zip(threaded_fields, serial_fields, strict=True):
+        np.testing.assert_array_equal(got_f.floors, ref_f.floors)
+        np.testing.assert_array_equal(got_f.free, ref_f.free)

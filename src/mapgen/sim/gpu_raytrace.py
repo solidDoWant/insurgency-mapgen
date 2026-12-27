@@ -43,8 +43,8 @@ MIN_BVH_NODES: Final = 64
 MIN_BVH_LEAVES: Final = 64
 # Serializes JAX device uploads and kernel launches so worker threads never race on the accelerator.
 _JAX_LOCK: Final = threading.Lock()
-# Auto-mode minimum batch size to amortize BVH build and device launch latency.
-AUTO_MIN_RAYS: Final = 256
+# Auto-mode minimum batch size to amortize BVH build and device launch latency (large sight batches only).
+AUTO_MIN_RAYS: Final = 32_768
 # Segment endpoint inset matching `mapgen.geometry.collision._RAY_EPSILON`.
 RAY_EPSILON: Final = 1e-3
 # Conservative AABB inflation in world units to prevent float32 slab false-misses.
