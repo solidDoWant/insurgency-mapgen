@@ -513,6 +513,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_throw.inc"
 #include "mapgen_orders.inc"
 #include "mapgen_body.inc"
+#include "mapgen_sound.inc"
 #include "mapgen_door_state.inc"
 
 public void OnPluginStart()
@@ -603,6 +604,7 @@ public void OnPluginStart()
         OrdersPrepare(conf);
         PelletsPrepare(conf);
         BodyPrepare(conf);
+        SoundPrepare(conf);
         delete conf;
     }
     if (g_md5PseudoRandom == null)
@@ -735,6 +737,7 @@ public void OnClientPutInServer(int client)
 public void OnClientDisconnect(int client)
 {
     ForgetSquad(client);
+    SoundForget(client);
     MeasureForget(client);
     CacheForget(client);
     DropForget(client);
@@ -1058,6 +1061,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     {
         return;
     }
+    SoundForget(client);
     int want = PuppetTeam(client);
     g_spawned[client] = want != 0 && GetClientTeam(client) == want;
     if (g_spawned[client])
@@ -1078,6 +1082,7 @@ public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
     CombatActed(GetClientOfUserId(event.GetInt("userid")), PROTECTION_FIRE);
     StockFireWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     BotFireWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+    SoundWeaponFire(GetClientOfUserId(event.GetInt("userid")));
 }
 
 // A grenade the game threw or set off: the measurement times its release and its detonation from them.
@@ -1388,6 +1393,7 @@ public Action Timer_Step(Handle timer)
     AddSkill(request);
     AddCharge(request);
     AddDoors(request);
+    AddSounds(request);
     delete observations;
     char url[256];
     g_url.GetString(url, sizeof(url));

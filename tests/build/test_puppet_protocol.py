@@ -70,6 +70,8 @@ from mapgen.sim.policy import (
     Observation,
     PathToArea,
     PolicyFormatError,
+    Shot,
+    Sound,
 )
 from tests.build.puppet_source import puppet_source
 from tests.build.test_puppet_brain import _observation
@@ -2417,3 +2419,24 @@ def test_a_burst_try_holds_the_trigger_with_no_offset_and_logs_the_round_number_
     assert "g_measureShots + 1" in damage
     # The seeds come from the shared aim-range path, so each command has its own.
     assert "g_tryRange[g_measureTry]" in _function(measure, "MeasureAimRangeSeeds")
+
+
+def test_each_puppet_gets_the_sounds_of_its_enemies() -> None:
+    shot = Sound(3, (1.0, 2.0, 3.0), 0.0, Shot("weapon_ak74", 0.05, new=False, silenced=True))
+    steps = Sound(2, (4.0, 5.0, 6.0), 120.0)
+    a, b = (Observation(1.0, i, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100) for i in (1, 2))
+    step = PuppetStep(2, 1.0, (replace(a, sounds=(shot,)), replace(b, sounds=(steps,))), (2, 3))
+    wire = write_request(step)
+    assert len(json.loads(wire)["sounds"]) == 2
+    assert read_request(wire, lambda _: 0) == step
+    quiet = replace(step, observations=(replace(a, sounds=()), replace(b, sounds=())))
+    assert read_request(write_request(quiet), lambda _: 0) == quiet
+    # A plugin that reports no sounds is not one that hears nothing.
+    old = replace(step, observations=(a, b))
+    assert "sounds" not in json.loads(write_request(old))
+    assert read_request(write_request(old), lambda _: 0) == old
+    for key, value in (("team", 4), ("position", [1.0]), ("speed", None), ("shot", {"weapon": "x", "age": 1.0})):
+        document = json.loads(wire)
+        document["sounds"][0][key] = value
+        with pytest.raises(PolicyFormatError):
+            read_request(json.dumps(document).encode(), lambda _: 0)

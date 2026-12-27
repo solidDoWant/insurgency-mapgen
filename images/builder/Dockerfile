@@ -66,7 +66,8 @@ COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemet
      images/builder/sourcemod/mapgen_door.inc images/builder/sourcemod/mapgen_breakable.inc \
      images/builder/sourcemod/mapgen_door_state.inc images/builder/sourcemod/mapgen_pickup.inc \
      images/builder/sourcemod/mapgen_damage.inc images/builder/sourcemod/mapgen_ladder.inc \
-     images/builder/sourcemod/mapgen_body.inc images/builder/sourcemod/mapgen_lean.inc images/builder/sourcemod/mapgen_hitgroup.inc \
+     images/builder/sourcemod/mapgen_body.inc images/builder/sourcemod/mapgen_sound.inc \
+     images/builder/sourcemod/mapgen_lean.inc images/builder/sourcemod/mapgen_hitgroup.inc \
      images/builder/sourcemod/mapgen_magazine.inc images/builder/sourcemod/mapgen_bounce.inc \
      images/builder/sourcemod/mapgen_ammo.inc images/builder/sourcemod/mapgen_combat.inc \
      images/builder/sourcemod/mapgen_stock_fire.inc images/builder/sourcemod/mapgen_view_kick.inc \

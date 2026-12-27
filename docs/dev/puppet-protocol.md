@@ -412,6 +412,16 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 
 The request has a `charge` field when a charge is planted at the active cache and did not go off yet. Otherwise the field is `null` or not there. It holds the `position` of the cache and the `radius` of the blast in units, for example `"charge": {"position": [x, y, z], "radius": 600.0}`. In charge-only mode, the director plugin plants the charge with a fuse (see `images/builder/sourcemod/README.md`). It tells `mapgen_puppet` through the global forward `MapgenDirector_OnChargePlanted`. The plugin sends `charge` until the cache is destroyed, the round restarts, or 2 game seconds after the fuse ends. A `charge` that is not an object, or that has no 3 numbers for `position` or no positive `radius`, is refused with status 400.
 
+The request has a `sounds` list with what the enemies of the puppets do that can be heard (`mapgen_sound.inc`). There is
+one list for all puppets, so the request stays small. The brain gives each puppet the sounds of the other team.
+
+- `team`: 2 or 3. `position`: the feet of the player.
+- `speed`: units per second over the ground, for the steps. It is 0 in the air.
+- `shot`: the last shot of a gun, for 2 seconds. It has the `weapon`, its `age` in seconds and
+  `silenced`. `new` is true in the first request after the shot.
+
+When nobody makes a sound, the list is empty. Without the list, the brain logs that the plugin reports no sounds.
+
 The request has a `doors` list with the state of each door and window the plugin reports. Each item has `state` and a name for the entity: `hammerid` (the entity's `hammerid` key) or, for an entity that has none, `lump` (its index in the BSP entity lump; the plugin knows it from the `door_map` below). `state` is `closed`, `opening`, `open`, `closing` or `broken`. A window is `closed` until it is `broken`. The list is not there when nothing is reported. The brain keeps the last state of each entity for the round, and a window that was `broken` stays broken. An entity that the brain does not know is ignored. At each round start the plugin collects every `prop_door_rotating`, `func_door`, `func_door_rotating`, `func_breakable` and `func_breakable_surf`, the door and window classes that the brain keeps. Each request then carries the state of each of them that has a name. The plugin reads a door's state from `m_toggle_state` (`func_door`, `func_door_rotating`) or `m_eDoorState` (`prop_door_rotating`). A `prop_door_rotating` that stopped part open is `open`. A `func_breakable` is `broken` when the game removed it, and a `func_breakable_surf` is `broken` when `m_bIsBroken` is set. An item with no name, or with another state, is refused with status 400. The brain decides from these states when to press use and when to wait. The plugin only reports them and carries out the press.
 
 Times are game seconds since the start of the round.
@@ -524,16 +534,22 @@ model's outputs into an intent. The build option `puppet_model` lets such a mode
 
 The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
 the plugin does not report is named in `BODY_INPUTS` and `TACTICAL_INPUTS`, with the value that the model reads
-instead. At the load of a model, the log lists them. The values of `body` and `counterattack` also
+instead. At the load of a model, the log lists them. The values of `body`, `counterattack` and `sounds` also
 have such stand-ins, because a request can lack them. The log names each one at the first request without it. A test compares both ways on the same situation. All
 other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
 
 Some differences lie in how the game reports a value that both sides have:
 
 - Smoke, fire and a flash hide no enemy from a puppet.
+- The model hears by the rule of core: the direction and the loudness of the loudest shot and of the loudest step. It never
+  gets the place. A shot reaches 2800 units, with a silencer 980. Steps reach 1500 units. Walls change nothing.
+- Core hears the steps of all who move faster than 10 units per second on the ground. In a crouch,
+  the game makes softer steps. The model hears them as in its training.
+- No gun of the training has a silencer. The model hears one by core's rule, but it never met one.
+- A launcher makes no sound in core, so the model does not hear it.
+- The plugin does not report that a puppet is deaf. Such a puppet hears on, and a deaf player of core hears nothing.
 - A spare magazine counts as full.
-- Core's weapon table leaves out the launchers and the guns without a rate of fire, for example the bolt-action rifles
-  and the pump shotguns. For these the model reads zeros. The training never shows it zeros.
+- Core's weapon table leaves out the launchers. For these the model reads zeros. The training never shows it zeros.
 - For a gun that loads single rounds, the brain takes the loading from the stat table. A weapon that is not in the table
   counts as one with magazines.
 

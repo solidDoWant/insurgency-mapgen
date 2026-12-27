@@ -65,7 +65,7 @@ from mapgen.sim.intent import Intent
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACTION
-from mapgen.sim.policy import Contact, GunCount, Observation, Vec3
+from mapgen.sim.policy import Contact, GunCount, Observation, Sound, Vec3
 from mapgen.sim.sight import IDLE_CONE
 
 log = logging.getLogger(__name__)
@@ -149,8 +149,8 @@ TACTICAL_INPUTS: Final = (
     InputField("enemy_stance", 1, "a contact has no stance"),
     InputField("objective", 4),
     InputField("way_point", 4),
-    InputField("loudest_shot", 3, "the plugin reports no sounds"),
-    InputField("loudest_footstep", 3, "the plugin reports no sounds"),
+    InputField("loudest_shot", 3, reported=True),
+    InputField("loudest_footstep", 3, reported=True),
 )
 # After the tactical block.
 WEAPON_INPUTS: Final = (InputField("weapon_stats", 10),)
@@ -195,6 +195,8 @@ def _report(o: Observation, name: str) -> Any:
     """What the plugin says of a `reported` input, or None."""
     if name == "counterattack":
         return None if o.objective is None else o.objective.counterattack
+    if name in ("loudest_shot", "loudest_footstep"):
+        return o.sounds
     return None if o.body is None else getattr(o.body, name)
 
 
@@ -203,7 +205,7 @@ def unreported(observations: Sequence[Observation]) -> set[str]:
     objectives there is no counterattack to report."""
     return {
         field.name
-        for field in BODY_INPUTS
+        for field in (*BODY_INPUTS, *TACTICAL_INPUTS)
         if field.reported
         for o in observations
         if _report(o, field.name) is None and (field.name != "counterattack" or o.objective is not None)
@@ -435,6 +437,19 @@ def weapon_ids() -> Mapping[str, int]:
     return {name: row for row, name in enumerate(names)}
 
 
+def _heard_shot(sound: Sound, intervals: npt.NDArray[np.float32]) -> bool:
+    """Whether core still hears the shot: in the step after it, and until the gun can fire again. `intervals` is the
+    column of core's weapon table. Core has no sound for a launcher."""
+    shot = sound.shot
+    if shot is None or default_game_weapon_stats_doc()["weapons"].get(shot.weapon, {}).get("type") not in (
+        None,
+        "ballistic",
+    ):
+        return False
+    row = weapon_ids().get(shot.weapon)
+    return shot.new or (row is not None and shot.age < float(intervals[row]))
+
+
 def _held_weapon(o: Observation) -> str | None:
     return next((g.weapon for g in o.guns or () if g.held), None)
 
@@ -458,10 +473,15 @@ def _spare_rounds(o: Observation) -> int:
 
 
 class _Known(NamedTuple):
-    """What each puppet knows, one row per puppet. Of the slots only `position` and `used` have more than the puppet."""
+    """What each puppet knows, one row per puppet. The slots hold the puppet, then the enemies that it sees, then those
+    that make a sound. An enemy can be in both parts: core reads a sound and a sight apart."""
 
     position: npt.NDArray[np.float32]  # rows x SLOTS x 3, in the places of the map's tables
     used: npt.NDArray[np.bool_]  # rows x SLOTS
+    seen: npt.NDArray[np.bool_]  # rows x SLOTS
+    shooting: npt.NDArray[np.bool_]  # rows x SLOTS
+    silenced: npt.NDArray[np.bool_]  # rows x SLOTS
+    speed: npt.NDArray[np.float32]  # rows x SLOTS: over the ground, for the steps of an enemy
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
     health: npt.NDArray[np.float32]
@@ -488,18 +508,36 @@ def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]
     return values
 
 
-def _known(observations: Sequence[Observation], origin: npt.NDArray[np.float64], dt: float, last: int) -> _Known:
+def _known(
+    observations: Sequence[Observation],
+    origin: npt.NDArray[np.float64],
+    dt: float,
+    last: int,
+    intervals: npt.NDArray[np.float32],
+) -> _Known:
     rows = len(observations)
     position = np.zeros((rows, SLOTS, 3), np.float32)
-    used = np.zeros((rows, SLOTS), np.bool_)
+    used, seen, shooting, silenced = (np.zeros((rows, SLOTS), np.bool_) for _ in range(4))
+    speed = np.zeros((rows, SLOTS), np.float32)
     for row, o in enumerate(observations):
         places = [o.position, *(c.position for c in _in_view(o))]
+        seen[row, 1 : len(places)] = True
+        near = sorted(o.sounds or (), key=lambda s: math.dist(o.position, s.position))
+        for slot, sound in enumerate(near[: SLOTS - len(places)], len(places)):
+            shooting[row, slot] = _heard_shot(sound, intervals)
+            silenced[row, slot] = sound.shot is not None and sound.shot.silenced
+            speed[row, slot] = sound.speed
+            places.append(sound.position)
         position[row, : len(places)] = np.asarray(places) - (*origin, 0.0)
         used[row, : len(places)] = True
     guns = [GunCount(0, 0, 0, False) if o.gun is None else o.gun for o in observations]
     return _Known(
         position=position,
         used=used,
+        seen=seen,
+        shooting=shooting,
+        silenced=silenced,
+        speed=speed,
         yaw=np.asarray([o.view[0] for o in observations], np.float32),
         # The plugin's pitch is the engine's, which grows downward.
         pitch=np.asarray([-o.view[1] for o in observations], np.float32),
@@ -540,11 +578,12 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         pitch=mine(known.pitch, a.pitch),
         health=mine(known.health, jnp.full_like(a.health, 100.0)),
         alive=mine(known.health > 0, jnp.asarray(known.used)),
-        vel=mine(body["velocity"], a.vel),
+        vel=mine(body["velocity"], a.vel.at[..., 0].set(jnp.asarray(known.speed))),
         stance=mine(body["stance"], a.stance),
         # The share of a full bar of 1.
         stamina=mine(body["stamina"], a.stamina),
-        on_ground=mine(body["on_ground"], a.on_ground),
+        # The speed of an enemy is 0 in the air.
+        on_ground=mine(body["on_ground"], jnp.ones_like(a.on_ground)),
         area_idx=mine(area, a.area_idx),
         team=jnp.broadcast_to(jnp.where(own, team, enemy), a.team.shape).astype(a.team.dtype),
         active_mask=jnp.asarray(known.used),
@@ -555,13 +594,16 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         ),
         weapon=a.weapon._replace(
             sights_up=mine(body["sights"], a.weapon.sights_up),
+            # Core only asks whether it is above 0.
+            fire_cooldown=jnp.asarray(known.shooting).astype(a.weapon.fire_cooldown.dtype),
+            suppressed_weapon=jnp.asarray(known.silenced),
             weapon_id=mine(known.weapon, a.weapon.weapon_id),
             ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
             ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
             reload_kind=mine(known.reloading, a.weapon.reload_kind),
         ),
     )
-    sight = empty.perception.sight_matrix.at[:, 0].set(jnp.asarray(known.used) & ~own)
+    sight = empty.perception.sight_matrix.at[:, 0].set(jnp.asarray(known.seen))
     perception = empty.perception._replace(sight_matrix=sight)
     stand = tables.hull_sdf_stand
     if config.caps.rays and stand is not None:
@@ -600,7 +642,13 @@ def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec,
     """The model's inputs, one row per observation, from core's own function. Compiles once per number of rows."""
     max_ticks = spec.rules.round_time_ticks if model.max_ticks is None else model.max_ticks
     return _vectors(
-        _known(observations, np.asarray(spec.origin_xy, np.float64), model.dt, max_ticks),
+        _known(
+            observations,
+            np.asarray(spec.origin_xy, np.float64),
+            model.dt,
+            max_ticks,
+            np.asarray(spec.tables.weapon_tables.fire_interval),
+        ),
         spec.tables,
         team=team,
         config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=SLOTS, rays=model.rays)),
