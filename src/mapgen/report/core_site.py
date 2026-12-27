@@ -165,7 +165,9 @@ def _score(exam: core_run.Exam, key: str) -> str:
 
 def _condition(exam: core_run.Exam, key: str) -> str:
     value = exam.scores.get(key)
-    return {1.0: "yes", 0.0: "no"}.get(float(value), "not recorded") if core_run.is_number(value) else "not recorded"
+    if isinstance(value, int | float) and value in (0, 1):
+        return "yes" if value else "no"
+    return "not recorded"
 
 
 def _one_exam(exam: core_run.Exam) -> str:
