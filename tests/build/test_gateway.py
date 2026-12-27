@@ -1575,3 +1575,11 @@ def test_the_wall_option_reaches_the_request_record_and_the_worker_s_input(tmp_p
             assert (given["damage_walls"], given["damage_weapons"]) == (True, ["weapon_ak74=545x39"])
 
     asyncio.run(go())
+
+
+def test_the_insurgent_count_can_differ_from_bots_per_team() -> None:
+    options = read_upload(make_tar(good_files(bots_per_team=8, insurgent_bots=4, puppets_insurgent=3)))[0]
+    assert (options.bots_per_team, options.insurgent_bots) == (8, 4)
+    assert read_baseline_request(baseline_body(map="ministry", insurgent_bots=4)).insurgent_bots == 4
+    with pytest.raises(UploadError):
+        read_upload(make_tar(good_files(bots_per_team=8, insurgent_bots=4, puppets_insurgent=4)))

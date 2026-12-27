@@ -33,3 +33,16 @@ def suspect_reasons(rounds: Sequence[RoundResult], round_minutes: int) -> list[s
         if max(used) <= FAST_WIN_SHARE:
             reasons.append(f"attackers won every round, and none used more than {FAST_WIN_SHARE:.0%} of its time limit")
     return reasons
+
+
+def team_size_mismatches(rounds: Sequence[RoundResult], security: int, insurgents: int) -> list[str]:
+    """One line for each team of each round that did not play with the asked number of bots."""
+    return [
+        f"round {number}: asked for {asked} {team}, {played} played"
+        for number, result in enumerate(rounds, 1)
+        for team, asked, played in (
+            (ATTACKERS, security, result.security_bots),
+            ("insurgent", insurgents, result.insurgent_bots),
+        )
+        if played != asked
+    ]

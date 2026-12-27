@@ -6,7 +6,7 @@ volume, starts ``BuildMap`` and serves what the build produced.
 
 - ``POST /builds``: a tar (gzip allowed) of ``<map>.vmf``, ``<map>.txt`` and
   ``options.json``; returns the new build id.
-- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, timescale, tickrate, mode}``;
+- ``POST /baselines``: JSON ``{map, rounds, round_minutes, bots_per_team, insurgent_bots, timescale, tickrate, mode}``;
   plays a stock map with its shipped nav and returns the new build id.
 - ``POST /engine-checks``: a tar of ``<map>.vmf``, ``<map>.txt`` and ``options.json``
   (``{map_name, weapons}``) of the measurement fixture, and optionally the puppet plugin's source
@@ -178,8 +178,12 @@ def _merged_puppet_counts(options: BuildOptions | BaselineRequest) -> None:
         if options.puppets and options.puppets != options.puppets_security:
             raise ValueError("puppets and puppets_security give different counts; send only puppets_security")
         options.puppets = options.puppets_security
-    if options.puppets_insurgent >= options.bots_per_team:
-        raise ValueError("puppets_insurgent must be less than bots_per_team: the bots fill the other places")
+    insurgents = options.bots_per_team if options.insurgent_bots is None else options.insurgent_bots
+    if options.puppets_insurgent >= insurgents:
+        raise ValueError(
+            "puppets_insurgent must be less than the Insurgent count (insurgent_bots, else bots_per_team):"
+            " the bots fill the other places"
+        )
     if options.puppet_model is None:
         if options.puppet_model_aim_spread:
             raise ValueError("puppet_model_aim_spread needs puppet_model")
@@ -204,6 +208,7 @@ class BuildOptions(pydantic.BaseModel):
     rounds: int = pydantic.Field(default=3, ge=0, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
+    insurgent_bots: int | None = pydantic.Field(default=None, ge=1, le=16)
     timescale: int = pydantic.Field(default=4, ge=1, le=16)
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     objective_check: bool = False
@@ -272,6 +277,7 @@ class BaselineRequest(pydantic.BaseModel):
     rounds: int = pydantic.Field(default=3, ge=1, le=3)
     round_minutes: int = pydantic.Field(default=15, ge=5, le=30)
     bots_per_team: int = pydantic.Field(default=6, ge=1, le=16)
+    insurgent_bots: int | None = pydantic.Field(default=None, ge=1, le=16)
     timescale: int = pydantic.Field(default=4, ge=1, le=16)
     tickrate: int | None = pydantic.Field(default=None, ge=16, le=66)
     mode: RoundMode = "checkpoint"
@@ -807,6 +813,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         rounds=baseline.rounds,
         round_minutes=baseline.round_minutes,
         bots_per_team=baseline.bots_per_team,
+        insurgent_bots=baseline.insurgent_bots,
         timescale=baseline.timescale,
         tickrate=baseline.tickrate,
         mode=baseline.mode,
@@ -938,6 +945,8 @@ async def _start(
         "bots_per_team": build.bots_per_team,
         "timescale": build.timescale,
     }
+    if build.insurgent_bots is not None:
+        stored["insurgent_bots"] = build.insurgent_bots
     if build.spec_sha256 is not None:
         stored["spec_sha256"] = build.spec_sha256
     if build.from_build is not None:

@@ -3316,7 +3316,7 @@ Each row is a rule where the round-server profile (`src/mapgen/build/rules.py` a
 | `reinforcement_waves` | the director plugin, only when it runs | `true` with the director, else `false` | `sm_respawn_enabled`, `sm_respawn_type_team_ins` | 1 and 2 (the respawn plugin runs for Insurgents) | respawn cfg |
 | `wave_seconds` | director setting | set with the director, else not set | `sm_respawn_delay_team_ins` | 1.0 | respawn cfg |
 | `bots_per_team` | `ins_bot_add_t2`, `ins_bot_add` | the same count on both teams (default `security_bots` can differ) | `ins_bot_count_checkpoint`, `_min`, `_max` | 25, 10 and 24 | checkpoint cfg |
-| `bots_scale_with_players` | `ins_bot_count_checkpoint` | `false`: fixed at 4 | `ins_bot_count_checkpoint_default` | 0: scales between min and max with player count | checkpoint cfg |
+| `bots_scale_with_players` | `ins_bot_count_checkpoint` | `false`: fixed at the Insurgent count | `ins_bot_count_checkpoint_default` | 0: scales between min and max with player count | checkpoint cfg |
 | `round_seconds` | `mp_roundtime` | `round_minutes` times 60 (900 for 15) | `mp_roundtime` | 900 | checkpoint cfg |
 
 More differences that the baselines do not record:

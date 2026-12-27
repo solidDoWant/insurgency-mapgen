@@ -339,6 +339,7 @@ def _gate_round_options(arguments: argparse.Namespace) -> dict[str, int]:
         rounds=3,
         round_minutes=arguments.round_minutes,
         timescale=arguments.timescale,
+        insurgent_bots=gate.BASELINE_INSURGENT_BOTS,
         objective_check=True,
         director={
             "director_wave_seconds": DIRECTOR_WAVE_SECONDS,
@@ -439,6 +440,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             timescale=arguments.timescale,
             tickrate=arguments.tickrate,
             bots_per_team=arguments.bots_per_team,
+            insurgent_bots=arguments.insurgent_bots,
             objective_check=arguments.objective_check,
             director=director,
             puppets=arguments.puppets,
@@ -530,6 +532,8 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         timescale=arguments.timescale,
         tickrate=None,
         bots_per_team=arguments.bots_per_team,
+        # The loop's gate compares with the stored baselines, unless the caller chose the team size.
+        insurgent_bots=gate.BASELINE_INSURGENT_BOTS if arguments.bots_per_team is None else None,
         vmf=None,
         wait_minutes=arguments.wait_minutes,
         objective_check=False,
@@ -1035,6 +1039,9 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         "--tickrate", type=int, default=None, choices=range(16, 67), help="server tick rate, 16 to 66 (default: none)"
     )
     remote.add_argument("--bots-per-team", type=int, default=None, help="bots on each team (service default 6)")
+    remote.add_argument(
+        "--insurgent-bots", type=int, default=None, help="Insurgent bots, when not --bots-per-team of them"
+    )
     remote.add_argument(
         "--objective-check",
         action="store_true",

@@ -25,6 +25,7 @@ def request_options(
     timescale: int,
     tickrate: int | None = None,
     bots_per_team: int | None = None,
+    insurgent_bots: int | None = None,
     objective_check: bool = False,
     director: Mapping[str, int] | None = None,
     puppets: int = 0,
@@ -43,6 +44,8 @@ def request_options(
         options["tickrate"] = tickrate
     if bots_per_team is not None:
         options["bots_per_team"] = bots_per_team
+    if insurgent_bots is not None:
+        options["insurgent_bots"] = insurgent_bots
     if objective_check:
         options["objective_check"] = True
     if director is not None:

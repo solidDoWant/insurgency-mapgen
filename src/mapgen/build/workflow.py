@@ -38,7 +38,7 @@ from mapgen.build.models import (
     stuck_rate,
 )
 from mapgen.build.rules import sent_rules
-from mapgen.build.suspect import suspect_reasons
+from mapgen.build.suspect import suspect_reasons, team_size_mismatches
 
 COMPILE_MINUTES = 60
 PLAYTEST_EXTRA_MINUTES = 30
@@ -212,6 +212,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         rounds=build.rounds,
         round_minutes=build.round_minutes,
         bots_per_team=build.bots_per_team,
+        insurgent_bots=build.insurgent_bots,
         timescale=build.timescale,
         tickrate=build.tickrate,
         objective_check=build.objective_check,
@@ -253,6 +254,8 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
     summary.rounds = [
         replace(r, stuck_rate=stuck_rate(r), stuck_episode_rate=stuck_episode_rate(r)) for r in played.rounds
     ]
+    security = request.puppets or (request.director_security_bots if request.director else request.bots_per_team)
+    summary.team_size_mismatches = team_size_mismatches(summary.rounds, security, request.insurgents)
     summary.patch_version = played.patch_version
     summary.server_peak_rss_mib = played.server_peak_rss_mib
     summary.pod_peak_rss_mib = played.pod_peak_rss_mib

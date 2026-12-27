@@ -53,7 +53,7 @@ RECIPE = [
     "sv_logecho 1",
     "mp_roundtime 60",
     "mp_checkpoint_counterattack_disable 1",
-    "ins_bot_count_checkpoint 4",
+    "ins_bot_count_checkpoint 6",
     "mp_coop_ai_teammates 1",
     "mp_coop_ai_teammate_count 0",
     "ins_bot_add_t2 6",
@@ -1685,6 +1685,10 @@ def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fi
     config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
     assert "mapgen_puppet_count 6\n" in config
     assert "mapgen_puppet_insurgent_count 2\n" in config
+    # The game counts puppets in the team, so it is told the team's size and four bots are added.
+    console = (folder / pt.ROUND_CONSOLE).read_text()
+    assert "ins_bot_count_checkpoint 6" in console
+    assert "ins_bot_add_t2 4" in console
 
 
 def test_the_playtest_cfg_sets_zero_insurgent_puppets_by_default(tmp_path: Path) -> None:
@@ -1984,3 +1988,23 @@ def test_write_summary_keeps_the_builder_tag_of_the_worker_that_ran_the_game(
     run(acts.write_summary, SummaryInput(summary=summary))
     written = json.loads((tmp_path / "artifacts" / BUILD / "summary.json").read_text())
     assert written["builder_tag"] == "sha-oldoldoldold"
+
+
+def test_the_round_recipe_tells_the_game_the_size_of_the_insurgent_team() -> None:
+    assert "ins_bot_count_checkpoint 8" in pt.round_recipe(8)
+    split = pt.round_recipe(6, 8, insurgents=4)
+    assert "ins_bot_count_checkpoint 4" in split
+    assert "ins_bot_add 8" in split
+
+
+def test_a_bot_the_game_kicked_did_not_play() -> None:
+    lines = bot_lines(8, 8) + [
+        f'{STAMP}"BOT I{i}<{20 + i}><BOT><#Team_Insurgent>" disconnected (reason "Kicked by Console")' for i in range(4)
+    ]
+    result = pt.round_result(lines, lines, 1.0, "time")
+    assert (result.security_bots, result.insurgent_bots, result.bots) == (8, 4, 12)
+
+
+def test_the_bots_of_an_earlier_map_load_did_not_play() -> None:
+    lines = [*bot_lines(2, 2), f'{STAMP}Loading map "{MAP}"', *bot_lines(1, 1)]
+    assert pt.played_teams(lines) == {"security": 1, "insurgent": 1}

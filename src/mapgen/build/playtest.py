@@ -107,6 +107,9 @@ MEASURE_FIXTURE = "fixture_measure"
 STOCK_MAP_NAME = re.compile(r"(?!mg_)[a-z0-9_]{1,64}")
 _JOINED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" joined team "#Team_(?P<team>\w+)"')
 _ENTERED = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" entered the game')
+_LEFT = re.compile(r'^L [^"]*"(?P<name>[^"<]*)<\d+><BOT><[^>]*>" disconnected')
+# A map change ends every connection, with or without a line for each.
+_MAP_CHANGE = re.compile(r'^L [^"]*: Loading map "')
 # The puppet that mapgen_director adds as co-op's escort leader. It is not a measured bot, so it is
 # left out of bot counts, kills and stuck events.
 LEADER_NAME = "mapgen_leader"
@@ -169,17 +172,22 @@ def round_time_command(round_minutes: int) -> str:
     return f"mp_roundtime {round_minutes * 60}"
 
 
-def round_recipe(bots_per_team: int, security_bots: int | None = None, round_minutes: int = 15) -> list[str]:
+def round_recipe(
+    bots_per_team: int, security_bots: int | None = None, round_minutes: int = 15, insurgents: int | None = None
+) -> list[str]:
     """The console commands that start a bot round; sent one line at a time once the console is quiet.
 
     ``security_bots`` sets the Security count when it differs from ``bots_per_team``, the Insurgent count.
-    ``round_minutes`` becomes the game's own time limit for each objective."""
+    ``round_minutes`` becomes the game's own time limit for each objective.
+
+    The game kicks or adds bots until the Insurgent team has ``ins_bot_count_checkpoint`` players, puppets
+    included, so it is sent the team's size: ``insurgents``, or ``bots_per_team`` when unset."""
     return [
         "log on",
         "sv_logecho 1",
         round_time_command(round_minutes),
         "mp_checkpoint_counterattack_disable 1",
-        "ins_bot_count_checkpoint 4",
+        f"ins_bot_count_checkpoint {bots_per_team if insurgents is None else insurgents}",
         "mp_coop_ai_teammates 1",
         "mp_coop_ai_teammate_count 0",
         f"ins_bot_add_t2 {bots_per_team}",
@@ -646,6 +654,20 @@ def count_bots(lines: Iterable[str]) -> BotCounts:
     return BotCounts(entered=entered, teams=teams)
 
 
+def played_teams(lines: Iterable[str]) -> dict[str, int]:
+    """The bots on each team at the end of ``lines``: a bot the game kicked, or that left, does not count."""
+    team_of: dict[str, str] = {}
+    for line in without_leader(lines):
+        if _MAP_CHANGE.match(line):
+            team_of.clear()
+        elif (m := _JOINED.match(line)) is not None:
+            team_of[m["name"]] = m["team"].lower()
+        elif (m := _LEFT.match(line)) is not None:
+            team_of.pop(m["name"], None)
+    teams = list(team_of.values())
+    return {team: teams.count(team) for team in (SECURITY, INSURGENT)}
+
+
 def without_leader(lines: Iterable[str]) -> list[str]:
     """The log lines that do not name the director's puppet leader as a player."""
     return [line for line in lines if _LEADER_TAG not in line]
@@ -848,7 +870,7 @@ def round_result(
     obstacles: Sequence[Obstacle] = (),
     door_lines: Sequence[str] = (),
 ) -> RoundResult:
-    """Kills and stuck events of one round's log lines; bots from the log up to its end.
+    """Kills and stuck events of one round's log lines; the bots on the teams at the end of ``all_lines``.
 
     The log's timestamps are wall-clock, so the round's game minutes are wall minutes x timescale. A round the game won
     takes its wall minutes from the log's own stamps; ``wall_minutes`` (when we read the round's end from
@@ -858,7 +880,7 @@ def round_result(
     if span is not None:
         wall_minutes = span
     events = parse_log("\n".join(without_leader(round_lines)), {})
-    bots = count_bots(all_lines)
+    teams = played_teams(all_lines)
     telemetry = parse_round(round_lines)
     puppet_found, puppet_seconds, puppet_doors = read_puppet_lines([*round_lines, *door_lines], obstacles)
     return RoundResult(
@@ -880,9 +902,9 @@ def round_result(
         puppet_stuck=puppet_found,
         puppet_doors=puppet_doors,
         puppet_racks=count_puppet_racks(round_lines),
-        bots=sum(bots.teams.values()),
-        security_bots=bots.teams.get(SECURITY, 0),
-        insurgent_bots=bots.teams.get(INSURGENT, 0),
+        bots=sum(teams.values()),
+        security_bots=teams[SECURITY],
+        insurgent_bots=teams[INSURGENT],
         stages_reached=telemetry.stages_reached,
         game_rounds=game_rounds(round_lines, timescale, telemetry),
         captures=telemetry.captures,
