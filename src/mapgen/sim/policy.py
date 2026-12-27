@@ -134,9 +134,11 @@ class ObjectiveState:
     position: Vec3
     captured_fraction: float  # 0 to 1
     contested: bool
+    counterattack: bool | None = None  # the defenders try to take it back; None where the world does not tell
 
     def to_dict(self) -> dict[str, object]:
         return {
+            **({} if self.counterattack is None else {"counterattack": self.counterattack}),
             "captured_fraction": self.captured_fraction,
             "contested": self.contested,
             "index": self.index,
@@ -149,11 +151,15 @@ class ObjectiveState:
         contested = d.get("contested")
         if not isinstance(contested, bool):
             raise PolicyFormatError(f"{where}.contested: expected a boolean")
+        counterattack = d.get("counterattack")
+        if counterattack is not None and not isinstance(counterattack, bool):
+            raise PolicyFormatError(f"{where}.counterattack: expected a boolean")
         return cls(
             index=_int(d.get("index"), f"{where}.index"),
             position=_vec(d.get("position"), f"{where}.position"),
             captured_fraction=_number(d.get("captured_fraction"), f"{where}.captured_fraction"),
             contested=contested,
+            counterattack=counterattack,
         )
 
 
@@ -258,6 +264,45 @@ class GunCount:
 
 
 @dataclass(frozen=True)
+class BodyState:
+    """What the world says of the player's own body, in the simulator's units. None: the world does not tell it."""
+
+    velocity: Vec3 | None = None  # units a second along the map's axes
+    stance: int | None = None  # 0 standing, 1 crouched, 2 prone
+    on_ground: bool | None = None
+    stamina: float | None = None  # the share of the full bar
+    lean: float | None = None  # from -1, all the way to the left, to 1
+    crouch_share: float | None = None  # 0 standing to 1 down in the crouch, on the way too
+    sights: float | None = None  # 0 at the hip to 1 with the sights up, on the way too
+
+    def to_dict(self) -> dict[str, object]:
+        """The JSON form, with the known values only."""
+        known = {key: value for key, value in vars(self).items() if value is not None}
+        return known if self.velocity is None else {**known, "velocity": list(self.velocity)}
+
+    @classmethod
+    def from_dict(cls, data: object, where: str = "body") -> "BodyState":
+        d = _mapping(data, where)
+        stance, on_ground = d.get("stance"), d.get("on_ground")
+        if stance is not None and _int(stance, f"{where}.stance") not in {0, 1, 2}:
+            raise PolicyFormatError(f"{where}.stance: expected 0, 1 or 2")
+        if on_ground is not None and not isinstance(on_ground, bool):
+            raise PolicyFormatError(f"{where}.on_ground: expected a boolean")
+        shares: dict[str, float] = {}
+        for name, low in (("stamina", 0.0), ("lean", -1.0), ("crouch_share", 0.0), ("sights", 0.0)):
+            if d.get(name) is not None:
+                shares[name] = _number(d[name], f"{where}.{name}")
+                if not low <= shares[name] <= 1.0:
+                    raise PolicyFormatError(f"{where}.{name}: expected a number from {low:g} to 1")
+        return cls(
+            velocity=None if d.get("velocity") is None else _vec(d["velocity"], f"{where}.velocity"),
+            stance=None if stance is None else _int(stance, f"{where}.stance"),
+            on_ground=on_ground,
+            **shares,
+        )
+
+
+@dataclass(frozen=True)
 class CarriedGun:
     """A firearm that a player holds, in its hands or not. The world tells it, so a gun picked up is there at once."""
 
@@ -324,10 +369,12 @@ class Observation:
     fog_present: bool = False
     gun: GunCount | None = None  # None where the world does not count the rounds, or with no gun in the hands
     guns: tuple[CarriedGun, ...] | None = None  # None where the world does not list them
+    body: BodyState | None = None  # None where the world tells nothing of it
 
     def to_dict(self) -> dict[str, object]:
-        """The JSON form. `gun` and `guns` appear only when they are known."""
+        """The JSON form. `gun`, `guns` and `body` appear only when they are known."""
         return {
+            **({} if self.body is None else {"body": self.body.to_dict()}),
             **({} if self.gun is None else {"gun": self.gun.to_dict()}),
             **({} if self.guns is None else {"guns": [g.to_dict() for g in self.guns]}),
             "allies": [c.to_dict() for c in self.allies],
@@ -373,6 +420,7 @@ class Observation:
             guns=None
             if d.get("guns") is None
             else tuple(CarriedGun.from_dict(g, f"{where}.guns") for g in _list(d["guns"], f"{where}.guns")),
+            body=None if d.get("body") is None else BodyState.from_dict(d["body"], f"{where}.body"),
         )
 
 

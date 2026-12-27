@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import fields, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,9 +44,11 @@ from mapgen.sim.launchers import TABLE_FILE, launcher_weapons
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
+    BodyState,
     CarriedGun,
     Contact,
     GunCount,
+    ObjectiveState,
     Observation,
     PolicyFormatError,
     StageState,
@@ -237,6 +239,58 @@ def test_a_shot_along_the_view_has_the_aim_error_of_the_enemy_nearest_to_the_vie
     assert error(seen) == alone
     assert error(replace(seen, view=(80.0, 0.0))) == error(replace(seen, enemies=(aside,))) != alone
     assert error(replace(seen, enemies=())) == (0.0, 0.0)
+
+
+def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
+    source = puppet_source()
+    text = (SOURCEMOD / "mapgen_body.inc").read_text()
+    assert "AddBody(observation, client);" in _body(source, "\nJSONObject Observe(")
+    body = _body(text, "void AddBody(")
+    assert set(re.findall(r'body\.Set\w*\("(\w+)"', body)) == {f.name for f in fields(BodyState)}
+    # Measured: a lean to the right counts down to -1 in the game.
+    assert 'Clamp(-GetEntPropFloat(client, Prop_Send, "m_flLean"), -1.0, 1.0)' in body
+    assert "up ? changed : 1.0 - changed" in body
+    assert "/ full, 0.0, 1.0)" in body
+    # What the library lacks is left out, not sent as 0.
+    for value, known in (("stamina", "g_bodyStaminaMax != null"), ("sights", "g_bodySightsTimer > 0")):
+        assert body.index(f"if ({known}") < body.index(f'("{value}"')
+    objective = _body(source, "void AddObjective(")
+    assert 'SetFloat("captured_fraction", BodyCapture(resource, active));' in objective
+    assert 'SetBool("counterattack", GameRules_GetProp("m_bCounterAttack") != 0);' in objective
+    assert '"m_flLazyCapPerc", active)' in _body(text, "float BodyCapture(")
+
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    names = {e.real_name for e in games.find_key("Games").find_key("insurgency").find_key("Signatures")}
+    assert set(re.findall(r'SDKConf_Signature, "([^"]+)"', text)) == {"CINSPlayer::GetStaminaMax"} <= names
+
+
+def test_a_request_carries_the_body_of_the_puppet_and_the_state_of_the_capture() -> None:
+    body = BodyState((1.0, -2.0, 3.0), 2, on_ground=False, stamina=0.5, lean=-0.25, crouch_share=1.0, sights=0.75)
+    objective = ObjectiveState(1, (4.0, 5.0, 6.0), 0.5, contested=False, counterattack=True)
+    seen = Observation(0.1, 7, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, objective=objective, body=body)
+    (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (seen,))), lambda _: 0).observations
+    assert (read.body, read.objective) == (body, objective)
+    # A request may leave out each of them.
+    part = replace(seen, body=BodyState(lean=1.0), objective=replace(objective, counterattack=None))
+    (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (part,))), lambda _: 0).observations
+    assert (read.body, read.objective) == (part.body, part.objective)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("stance", 3),
+        ("stance", -1),
+        ("on_ground", 1),
+        ("stamina", 1.1),
+        ("lean", -1.1),
+        ("sights", -0.1),
+        ("velocity", [1.0]),
+    ],
+)
+def test_a_body_that_no_puppet_can_have_is_refused(name: str, value: object) -> None:
+    with pytest.raises(PolicyFormatError, match=name):
+        BodyState.from_dict({name: value})
 
 
 def test_the_brain_sends_the_bipod_and_an_order_without_it() -> None:

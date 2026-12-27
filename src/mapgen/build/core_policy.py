@@ -71,12 +71,15 @@ class CoreModelError(ValueError):
 
 
 class InputField(NamedTuple):
-    """One input of the model. With a `gap` the plugin doesn't report it, and the model reads `stand_in` instead."""
+    """One input of the model. With a `gap` the plugin doesn't report it, and the model reads `stand_in` instead. A
+    `reported` input is one that a request may leave out: the model then reads `stand_in` too, and `unreported` names
+    it."""
 
     name: str
     width: int = 1
     gap: str = ""
     stand_in: float = 0.0
+    reported: bool = False
 
 
 class OutputField(NamedTuple):
@@ -91,19 +94,19 @@ class OutputField(NamedTuple):
 # In the order of the vector. The rays stand between `BODY_INPUTS` and `TACTICAL_INPUTS`.
 BODY_INPUTS: Final = (
     InputField("position", 3),
-    InputField("velocity", 3, "the plugin doesn't report the velocity"),
+    InputField("velocity", 3, reported=True),
     InputField("view_yaw", 2),
     InputField("view_pitch"),
-    InputField("stance", 1, "the plugin doesn't report the stance; the game may refuse the ordered one"),
+    InputField("stance", reported=True),
     InputField("health"),
     InputField("alive"),
-    InputField("stamina", 1, "the plugin doesn't report the stamina", 1.0),
-    InputField("on_ground", 1, "the plugin doesn't report it", 1.0),
+    InputField("stamina", stand_in=1.0, reported=True),
+    InputField("on_ground", stand_in=1.0, reported=True),
     InputField("team"),
     InputField("in_use"),
-    InputField("lean", 1, "the plugin doesn't report the lean"),
-    InputField("crouch_share", 1, "the plugin doesn't report how far a crouch is"),
-    InputField("sights", 1, "the plugin doesn't report how far the sights are up"),
+    InputField("lean", reported=True),
+    InputField("crouch_share", reported=True),
+    InputField("sights", reported=True),
     InputField("rounds"),
     InputField("spare_rounds"),
     InputField("reloading"),
@@ -112,9 +115,9 @@ BODY_INPUTS: Final = (
     InputField("suppression", 1, "the plugin reports it only in measurements"),
     InputField("enemies_in_sight"),
     InputField("stage"),
-    InputField("capture_progress", 1, "the plugin always reports 0"),
+    InputField("capture_progress"),
     InputField("cache_health", 1, "the plugin doesn't report the health of a cache", 1.0),
-    InputField("counterattack", 1, "the plugin only logs a counterattack"),
+    InputField("counterattack", reported=True),
     InputField("round_time"),
 )
 TACTICAL_INPUTS: Final = (
@@ -165,6 +168,25 @@ def missing_inputs(rays: int) -> dict[int, InputField]:
             places.update(dict.fromkeys(range(start, start + field.width), field))
         start += field.width
     return places
+
+
+def _report(o: Observation, name: str) -> Any:
+    """What the plugin says of a `reported` input, or None."""
+    if name == "counterattack":
+        return None if o.objective is None else o.objective.counterattack
+    return None if o.body is None else getattr(o.body, name)
+
+
+def unreported(observations: Sequence[Observation]) -> set[str]:
+    """The `reported` inputs that a request leaves out, so that the model reads their stand-in value. Between two
+    objectives there is no counterattack to report."""
+    return {
+        field.name
+        for field in BODY_INPUTS
+        if field.reported
+        for o in observations
+        if _report(o, field.name) is None and (field.name != "counterattack" or o.objective is not None)
+    }
 
 
 @dataclass(frozen=True)
@@ -415,7 +437,22 @@ class _Known(NamedTuple):
     spare_rounds: npt.NDArray[np.int16]
     reloading: npt.NDArray[np.int8]
     stage: npt.NDArray[np.int16]
+    capture_progress: npt.NDArray[np.float32]
+    body: dict[str, npt.NDArray[Any]]  # the `reported` inputs by name
     tick: npt.NDArray[np.int32]
+
+
+def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]:
+    """The `reported` inputs by name, one row per puppet, with the stand-in value for what a request leaves out."""
+    values = {}
+    for field in BODY_INPUTS:
+        if field.reported:
+            stand_in = (field.stand_in,) * field.width if field.width > 1 else field.stand_in
+            rows = [_report(o, field.name) for o in observations]
+            values[field.name] = np.asarray([stand_in if v is None else v for v in rows], np.float32)
+    # A dead player of the simulator stands still.
+    values["velocity"][[o.health <= 0 for o in observations]] = 0.0
+    return values
 
 
 def _known(observations: Sequence[Observation], origin: npt.NDArray[np.float64], dt: float, last: int) -> _Known:
@@ -439,6 +476,10 @@ def _known(observations: Sequence[Observation], origin: npt.NDArray[np.float64],
         spare_rounds=np.asarray([_spare_rounds(o) for o in observations], np.int16),
         reloading=np.asarray([g.reloading for g in guns], np.int8),
         stage=np.asarray([0 if o.objective is None else o.objective.index for o in observations], np.int16),
+        capture_progress=np.asarray(
+            [0.0 if o.objective is None else o.objective.captured_fraction for o in observations], np.float32
+        ),
+        body=_reports(observations),
         # A round of the training ends at its last tick, so the model never saw a later time.
         tick=np.asarray([min(round(o.time / dt), last) for o in observations], np.int32),
     )
@@ -459,20 +500,28 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         """The puppet's own value in slot 0, core's empty value in the other slots."""
         return others.at[:, 0].set(jnp.asarray(values, others.dtype))
 
-    a = empty.agents
+    a, body = empty.agents, known.body
     agents = a._replace(
         pos=position,
         yaw=mine(known.yaw, a.yaw),
         pitch=mine(known.pitch, a.pitch),
         health=mine(known.health, jnp.full_like(a.health, 100.0)),
         alive=mine(known.health > 0, jnp.asarray(known.used)),
-        stamina=jnp.ones_like(a.stamina),
-        on_ground=jnp.ones_like(a.on_ground),
+        vel=mine(body["velocity"], a.vel),
+        stance=mine(body["stance"], a.stance),
+        # The share of a full bar of 1.
+        stamina=mine(body["stamina"], a.stamina),
+        on_ground=mine(body["on_ground"], a.on_ground),
         area_idx=mine(area, a.area_idx),
         team=jnp.broadcast_to(jnp.where(own, team, enemy), a.team.shape).astype(a.team.dtype),
         active_mask=jnp.asarray(known.used),
-        motor=a.motor._replace(stamina_max=jnp.ones_like(a.stamina)),
+        motor=a.motor._replace(
+            stamina_max=jnp.ones_like(a.stamina),
+            lean=mine(body["lean"], a.motor.lean),
+            crouch_frac=mine(body["crouch_share"], a.motor.crouch_frac),
+        ),
         weapon=a.weapon._replace(
+            sights_up=mine(body["sights"], a.weapon.sights_up),
             weapon_id=mine(known.weapon, a.weapon.weapon_id),
             ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
             ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
@@ -498,7 +547,10 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
 
         perception = perception._replace(ray_ring=perception.ray_ring.at[:, 0].set(jax.vmap(ring)(position[:, 0])))
     objectives = empty.objectives._replace(
-        stage=jnp.asarray(known.stage), cache_health=jnp.full_like(empty.objectives.cache_health, 100.0)
+        stage=jnp.asarray(known.stage),
+        cache_health=jnp.full_like(empty.objectives.cache_health, 100.0),
+        capture_progress=jnp.asarray(known.capture_progress),
+        counterattack=jnp.asarray(body["counterattack"]).astype(empty.objectives.counterattack.dtype),
     )
     return empty._replace(tick=jnp.asarray(known.tick), agents=agents, perception=perception, objectives=objectives)
 

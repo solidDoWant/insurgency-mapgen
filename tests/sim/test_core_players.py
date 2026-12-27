@@ -22,7 +22,7 @@ from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single, modulate_l0_action_with_l1, policy_hidden_dim
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.map import SimMap, source_stamp_path, write_sim_map
-from mapgen.sim.policy import Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
+from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
 from tests.sim.test_core_map_bridge import _corridor_simmap, _detour_simmap
 from tests.sim.test_core_policy import save_model
 
@@ -65,8 +65,9 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
         view=(20.0 * time, -5.0),
         health=100,
         enemies=(Contact(40, (-100.0, -180.0, 0.0)),),
-        objective=ObjectiveState(stage, objective.position, 0.0, False),
+        objective=ObjectiveState(stage, objective.position, 0.0, contested=False, counterattack=False),
         gun=GunCount(20, 3, 30, False),
+        body=BodyState((30.0, 0.0, 0.0), 0, on_ground=True, stamina=0.9, lean=0.0, crouch_share=0.0, sights=0.0),
     )
 
 
@@ -219,6 +220,22 @@ def test_the_aim_error_is_that_of_the_setting(
     assert not brain.movement_helpers
     recording = brain.recording()
     assert replay_recording(recording, sim, players) == recorded_answers(recording)
+
+
+def test_a_value_that_the_plugin_does_not_report_is_logged_once(
+    players: CorePlayers, sim: SimMap, caplog: pytest.LogCaptureFixture
+) -> None:
+    brain = attacker_brain(sim, SEED, model=players)
+    players._unreported.clear()
+    seen = report(sim, 5, 0.0)
+    assert seen.body is not None
+    less = replace(seen, body=replace(seen.body, sights=None))
+    with caplog.at_level(logging.WARNING):
+        turns(brain, 0.0, [seen])
+        assert not caplog.records
+        turns(brain, 0.1, [replace(less, time=0.1)])
+        turns(brain, 0.2, [replace(less, time=0.2)])
+    assert [r.message for r in caplog.records] == ["the plugin reports no sights: the model reads its stand-in value"]
 
 
 def test_an_objective_at_another_stage_of_the_map_is_logged(
