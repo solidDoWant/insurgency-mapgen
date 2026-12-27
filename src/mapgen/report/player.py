@@ -686,6 +686,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
         '<p id="header-result"></p></div>'
     )
+    many = any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
     legend = (
         '<div class="panel" id="legend"><h2>Legend</h2><ul>'
         + "".join(
@@ -697,7 +698,7 @@ def page_body(folder: Path, live: bool) -> str:
             f'<li title="{escape(text)}" data-needs-players hidden>'
             f'<span class="swatch" style="background:{colour};border:1px solid gray"></span> '
             f"{escape(name)}: {escape(text)}</li>"
-            for colour, name, text in PLAYER_LEGEND
+            for colour, name, text in (PLAYER_LEGEND if many else ())
         )
         + "</ul></div>"
     )
