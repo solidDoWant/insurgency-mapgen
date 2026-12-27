@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from mapgen.sim.core.exams import (
     CoreExamMetrics,
     EarlyStopConfig,
     EarlyStopTracker,
+    _aggregate_exam_metrics,
     _evaluate_exam_pass,
     evaluate_policy_on_map,
     make_l0_combat_env_from_map_spec,
@@ -320,6 +322,7 @@ def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward() -> N
         death_penalty=-1.0,
         off_axis_prob=0.0,
         occluded_prob=0.0,
+        low_ammo_prob=0.0,
     )
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
     assert spec.batch_size == batch_size
@@ -831,6 +834,7 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward() -> No
         death_penalty=-0.25,
         off_axis_prob=0.0,
         occluded_prob=0.0,
+        low_ammo_prob=0.0,
     )
     state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(303), map_spec.tables)
     fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
@@ -890,6 +894,7 @@ def test_combat_env_auto_resets_lane_on_defender_elimination() -> None:
         enemy_spawn_jitter=0.0,
         off_axis_prob=0.0,
         occluded_prob=0.0,
+        low_ammo_prob=0.0,
     )
     auto_state, _ = jax.jit(reset_auto)(jax.random.PRNGKey(303), map_spec.tables)
     fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
@@ -1262,3 +1267,179 @@ def test_extreme_pitch_frac_diagnostic_level_vs_floor_or_sky(
         occluded_prob=0.0,
     )
     assert sky_combat.extreme_pitch_frac > 0.5
+
+
+def test_l0_combat_low_ammo_prob_and_long_range_diversity() -> None:
+    """low_ammo_prob sets attacker clip to [0, 4] preserving spare mags; long-range LOS pairs are sampled."""
+    base = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+
+    with pytest.raises(ValueError, match="low_ammo_prob"):
+        make_l0_combat_env_from_map_spec(base, low_ammo_prob=-0.1)
+    with pytest.raises(ValueError, match="low_ammo_prob"):
+        make_l0_combat_env_from_map_spec(base, low_ammo_prob=1.5)
+    with pytest.raises(ValueError, match="long_range_prob"):
+        make_l0_combat_env_from_map_spec(base, long_range_prob=1.2)
+
+    batch_size = 32
+    _, reset_low, _ = make_l0_combat_env_from_map_spec(
+        base,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        low_ammo_prob=1.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+    )
+    _, reset_full, _ = make_l0_combat_env_from_map_spec(
+        base,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        low_ammo_prob=0.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+    )
+    state_low, _ = jax.jit(reset_low)(jax.random.PRNGKey(701), base.tables)
+    state_full, _ = jax.jit(reset_full)(jax.random.PRNGKey(701), base.tables)
+    _assert_no_64bit_leaves(state_low)
+
+    ctrl_clip_low = np.asarray(jax.device_get(state_low.agents.weapon.ammo_in_clip[:, 0]))
+    ctrl_clip_full = np.asarray(jax.device_get(state_full.agents.weapon.ammo_in_clip[:, 0]))
+    enemy_clip_low = np.asarray(jax.device_get(state_low.agents.weapon.ammo_in_clip[:, 2]))
+    assert np.all((ctrl_clip_low >= 0) & (ctrl_clip_low <= 4))
+    assert len(set(ctrl_clip_low.tolist())) >= 2
+    assert np.all(ctrl_clip_full > 4)
+    assert np.all(enemy_clip_low == ctrl_clip_full)
+    # Spare magazines and reserve remain untouched.
+    np.testing.assert_array_equal(
+        np.asarray(jax.device_get(state_low.agents.weapon.spare_mags[:, 0])),
+        np.asarray(jax.device_get(state_full.agents.weapon.spare_mags[:, 0])),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(jax.device_get(state_low.agents.weapon.ammo_reserve[:, 0])),
+        np.asarray(jax.device_get(state_full.agents.weapon.ammo_reserve[:, 0])),
+    )
+
+    # Map with both a close (400u) and a long-range (1200u) mutually visible pair.
+    area_cap = int(base.tables.area_centers.shape[0])
+    walk_dist = jnp.full((area_cap, area_cap), jnp.inf, dtype=jnp.float32)
+    walk_dist = walk_dist.at[jnp.arange(area_cap), jnp.arange(area_cap)].set(0.0)
+    walk_dist = walk_dist.at[0, 1].set(400.0).at[1, 0].set(400.0)
+    walk_dist = walk_dist.at[0, 2].set(1200.0).at[2, 0].set(1200.0)
+    walk_dist = walk_dist.at[1, 2].set(800.0).at[2, 1].set(800.0)
+    sight_table = jnp.zeros((area_cap, area_cap), dtype=jnp.bool_)
+    for i in range(3):
+        for j in range(3):
+            sight_table = sight_table.at[i, j].set(True)
+    long_spec = base._replace(
+        tables=base.tables._replace(walk_dist=walk_dist, sight_table=sight_table),
+        valid_area_count=3,
+    )
+    _, reset_long, _ = make_l0_combat_env_from_map_spec(
+        long_spec,
+        batch_size=16,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        long_range_prob=1.0,
+    )
+    state_long, _ = jax.jit(reset_long)(jax.random.PRNGKey(702), long_spec.tables)
+    ctrl_a = np.asarray(jax.device_get(state_long.agents.area_idx[:, 0]))
+    enemy_a = np.asarray(jax.device_get(state_long.agents.area_idx[:, 2]))
+    dist_np = np.asarray(jax.device_get(walk_dist))
+    for b in range(16):
+        assert 900.0 <= float(dist_np[ctrl_a[b], enemy_a[b]]) <= 1600.0
+
+    # Tiny map with only 400u pairs falls back gracefully even with long_range_prob=1.0.
+    short_dist = jnp.full((area_cap, area_cap), jnp.inf, dtype=jnp.float32)
+    short_dist = short_dist.at[jnp.arange(area_cap), jnp.arange(area_cap)].set(0.0)
+    short_dist = short_dist.at[0, 1].set(400.0).at[1, 0].set(400.0)
+    tiny_spec = base._replace(
+        tables=base.tables._replace(walk_dist=short_dist, sight_table=sight_table),
+        valid_area_count=2,
+    )
+    _, reset_tiny, _ = make_l0_combat_env_from_map_spec(
+        tiny_spec,
+        batch_size=8,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        long_range_prob=1.0,
+    )
+    state_tiny, _ = jax.jit(reset_tiny)(jax.random.PRNGKey(703), tiny_spec.tables)
+    assert np.all(np.asarray(jax.device_get(state_tiny.agents.alive[:, 0])))
+
+
+def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics() -> None:
+    """CoreExamMetrics serializes/aggregates aim error and empty-mag reload diagnostics cleanly."""
+    m1 = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=0.2,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=50.0,
+        episodes=10,
+        aim_yaw_error_deg=10.0,
+        aim_pitch_error_deg=4.0,
+        empty_mag_reload_frac=0.8,
+    )
+    m2 = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=0.2,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=50.0,
+        episodes=30,
+        aim_yaw_error_deg=30.0,
+        aim_pitch_error_deg=12.0,
+        empty_mag_reload_frac=0.4,
+    )
+    d1 = asdict(m1)
+    assert d1["aim_yaw_error_deg"] == 10.0
+    assert d1["aim_pitch_error_deg"] == 4.0
+    assert d1["empty_mag_reload_frac"] == 0.8
+
+    agg = _aggregate_exam_metrics([m1, m2])
+    assert np.isclose(agg.aim_yaw_error_deg, 25.0)
+    assert np.isclose(agg.aim_pitch_error_deg, 10.0)
+    assert np.isclose(agg.empty_mag_reload_frac, 0.5)
+
+    # Evaluate scripted vs idle in L0 combat with low_ammo_prob=1.0.
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=16, max_ticks=40, seed=808)
+    scripted_m = evaluate_l0_combat_on_map(
+        map_spec,
+        None,
+        cfg=cfg,
+        mode="scripted",
+        engagement_range=(200.0, 700.0),
+        max_ticks=40,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=1.0,
+    )
+    idle_m = evaluate_l0_combat_on_map(
+        map_spec,
+        None,
+        cfg=cfg,
+        mode="idle",
+        engagement_range=(200.0, 700.0),
+        max_ticks=40,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=1.0,
+    )
+    assert scripted_m.empty_mag_reload_frac > 0.5
+    assert idle_m.empty_mag_reload_frac == 0.0
+    assert 0.0 <= scripted_m.aim_yaw_error_deg <= 180.0
+    assert 0.0 <= scripted_m.aim_pitch_error_deg <= 180.0
+    assert idle_m.aim_yaw_error_deg >= 0.0
+    assert idle_m.aim_pitch_error_deg >= 0.0
+
+    # Also verify evaluate_policy_on_map populates finite diagnostics without 64-bit issues.
+    exam_m = evaluate_policy_on_map(
+        map_spec, None, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=25, seed=809), mode="scripted"
+    )
+    assert np.isfinite(exam_m.aim_yaw_error_deg)
+    assert np.isfinite(exam_m.aim_pitch_error_deg)
+    assert 0.0 <= exam_m.empty_mag_reload_frac <= 1.0

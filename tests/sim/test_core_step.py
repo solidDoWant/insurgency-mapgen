@@ -483,17 +483,17 @@ def test_sim_step_prone_crawl_lowering_and_transition_fire_gating() -> None:
     rules = ObjectiveRules(num_stages=1, capture_time=10.0, counterattack_disable=True, round_time_ticks=100)
     state, _ = sim_reset(jax.random.PRNGKey(50), tables, config, batch_size=1, rules=rules)
 
-    # Agent 0: crawling prone; Agent 1: stationary prone looking down at -89 deg; Agent 2: standing -> prone.
+    # Agent 0: crawling prone; Agent 1: stationary prone at -30 deg (unblocked); Agent 2: standing -> prone.
     agents = state.agents._replace(
         stance=jnp.asarray([[STANCE_PRONE, STANCE_PRONE, 0, 0]], dtype=jnp.int8),
-        pitch=jnp.asarray([[0.0, -89.0, 0.0, 0.0]], dtype=jnp.float32),
+        pitch=jnp.asarray([[0.0, -30.0, 0.0, 0.0]], dtype=jnp.float32),
     )
     state = state._replace(agents=agents)
     start_clip_0 = int(state.agents.weapon.ammo_in_clip[0, 0])
     start_clip_1 = int(state.agents.weapon.ammo_in_clip[0, 1])
     start_clip_2 = int(state.agents.weapon.ammo_in_clip[0, 2])
 
-    # Crawl agent 0 for 0.3s (>= 0.25s) while agent 1 fires stationary prone at -89 deg.
+    # Crawl agent 0 for 0.3s (>= 0.25s) while agent 1 fires stationary prone at -30 deg.
     crawl_act = idle_sim_action(1, 4)
     crawl_act = crawl_act._replace(
         move=crawl_act.move._replace(
@@ -508,7 +508,7 @@ def test_sim_step_prone_crawl_lowering_and_transition_fire_gating() -> None:
     for i in range(3):
         cur, _ = sim_step(jax.random.PRNGKey(51 + i), cur, crawl_act, tables, config, rules=rules)
 
-    # Agent 1 (stationary prone at -89 deg) fired normally; Agent 0 has lowered weapon from crawling.
+    # Agent 1 (stationary prone at -30 deg) fired normally; Agent 0 has lowered weapon from crawling.
     assert int(cur.agents.weapon.ammo_in_clip[0, 1]) < start_clip_1
     assert float(cur.agents.motor.weapon_ready_timer[0, 0]) > 0.0
 

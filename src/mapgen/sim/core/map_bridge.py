@@ -1310,7 +1310,20 @@ def extract_weapon_row(
         "closed_bolt": _safe_float(vals.get("closed_bolt"), 1.0) != 0.0,
         "single_round": _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0,
         "is_shotgun": (w_entry.get("class") == "shotgun") or (_safe_float(ammo.get("bulletcount"), 1.0) > 1.0),
+        "can_reload_crawl": _weapon_flag_enabled(vals, w_entry, "can_reload_crawl"),
+        "can_reload_sprint": _weapon_flag_enabled(vals, w_entry, "can_reload_sprint"),
+        "can_reload_jump": _weapon_flag_enabled(vals, w_entry, "can_reload_jump"),
     }
+
+
+def _weapon_flag_enabled(vals: Mapping[str, Any], entry: Mapping[str, Any], key: str) -> bool:
+    """Read an optional boolean/numeric per-weapon capability flag defaulting to False."""
+    raw = vals.get(key)
+    if raw is None:
+        raw = entry.get(key)
+    if isinstance(raw, bool):
+        return raw
+    return _safe_float(raw, 0.0) > 0.0
 
 
 _extract_weapon_row = extract_weapon_row
@@ -1374,6 +1387,9 @@ def _build_ballistics_from_weapon_stats(
         single_round=jnp.asarray([r["single_round"] for r in rows], dtype=jnp.bool_),
         friendly_fire_spawn_scale=jnp.asarray(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
         is_shotgun=jnp.asarray([r["is_shotgun"] for r in rows], dtype=jnp.bool_),
+        can_reload_crawl=jnp.asarray([r["can_reload_crawl"] for r in rows], dtype=jnp.bool_),
+        can_reload_sprint=jnp.asarray([r["can_reload_sprint"] for r in rows], dtype=jnp.bool_),
+        can_reload_jump=jnp.asarray([r["can_reload_jump"] for r in rows], dtype=jnp.bool_),
     )
 
 

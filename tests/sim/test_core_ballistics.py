@@ -10,7 +10,9 @@ import numpy as np
 
 import mapgen.sim.core.ballistics as ballistics_mod
 from mapgen.sim.core.ballistics import (
+    BARREL_BLOCK_DISTANCE,
     GROUP_CHEST,
+    PRONE_FLOOR_BLOCK_PITCH_DEG,
     RELOAD_DRY,
     RELOAD_NONE,
     RELOAD_TACTICAL,
@@ -19,6 +21,9 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
     step_ballistics,
 )
+from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
+from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_PRONE,
@@ -590,11 +595,219 @@ def test_weapon_lowering_blocks_fire_when_lowered_or_in_prone_transition() -> No
     assert not bool(out_leave.fired[0, 0])
     assert int(out_leave.agents.weapon.ammo_in_clip[0, 0]) == 30
 
-    # 3. Stationary prone agent looking straight down at -89 degrees fires normally.
+    # 3. Stationary prone agent looking level (0 deg) fires normally.
     ag_stationary_prone = state.agents._replace(
         stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
-        pitch=state.agents.pitch.at[:, 0].set(-89.0),
+        pitch=state.agents.pitch.at[:, 0].set(0.0),
     )
     out_stat = step_ballistics(key, ag_stationary_prone, state.perception, fire_0, tables, config)
     assert bool(out_stat.fired[0, 0])
     assert int(out_stat.agents.weapon.ammo_in_clip[0, 0]) == 29
+
+
+def test_prone_floor_pitch_blocks_fire_past_threshold() -> None:
+    """Prone looking down 0/15/30 deg fires, while 45/89 deg is blocked by floor obstruction."""
+    state, config = _setup_duel(batch_size=1, num_agents=4)
+    tables = _make_tables(default_ballistics_tables(), config.caps)
+    fire_0 = _zero_action(1, 4)._replace(
+        fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    key = jax.random.PRNGKey(91)
+    assert PRONE_FLOOR_BLOCK_PITCH_DEG == -38.0
+
+    # Prone looking level or moderately down (0, -15, -30 deg): fires normally.
+    for pitch_deg in (0.0, -15.0, -30.0):
+        ag = state.agents._replace(
+            stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
+            pitch=state.agents.pitch.at[:, 0].set(pitch_deg),
+        )
+        out = step_ballistics(key, ag, state.perception, fire_0, tables, config)
+        assert bool(out.fired[0, 0]), f"Expected prone pitch {pitch_deg} deg to fire"
+        assert int(out.agents.weapon.ammo_in_clip[0, 0]) == 29
+
+    # Prone looking steeply down (-45, -89 deg): blocked by barrel-floor lowering.
+    for pitch_deg in (-45.0, -89.0):
+        ag = state.agents._replace(
+            stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
+            pitch=state.agents.pitch.at[:, 0].set(pitch_deg),
+        )
+        out = step_ballistics(key, ag, state.perception, fire_0, tables, config)
+        assert not bool(out.fired[0, 0]), f"Expected prone pitch {pitch_deg} deg to be blocked"
+        assert int(out.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+    # Standing looking down -89 deg is not blocked by prone floor lowering.
+    ag_stand_down = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(STANCE_STAND),
+        pitch=state.agents.pitch.at[:, 0].set(-89.0),
+    )
+    out_stand = step_ballistics(key, ag_stand_down, state.perception, fire_0, tables, config)
+    assert bool(out_stand.fired[0, 0])
+
+    # Disabling weapon lowering bypasses prone floor block.
+    config_off = SimConfig(dt=config.dt, caps=config.caps, enable_weapon_lowering=False)
+    ag_prone_down = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
+        pitch=state.agents.pitch.at[:, 0].set(-89.0),
+    )
+    out_off = step_ballistics(key, ag_prone_down, state.perception, fire_0, tables, config_off)
+    assert bool(out_off.fired[0, 0])
+
+
+def test_barrel_wall_obstruction_blocks_fire_within_barrel_distance() -> None:
+    """Looking level at a solid wall <= 20u ahead blocks firing; away or > 22u fires normally."""
+    state, config = _setup_duel(batch_size=1, num_agents=4)
+    assert BARREL_BLOCK_DISTANCE == 22.0
+
+    # Walkable cells x in [0, 160), solid wall at x >= 160 (default 8u hullfield cells).
+    walkable = np.ones((32, 32), dtype=np.bool_)
+    walkable[20:, :] = False
+    sdf = jnp.asarray(bake_clearance_sdf(walkable), dtype=jnp.float32)
+    tables_sdf = _make_tables(default_ballistics_tables(), config.caps)._replace(hull_sdf_stand=sdf)
+    tables_grid = _make_tables(default_ballistics_tables(), config.caps)._replace(
+        hull_grid=jnp.asarray(np.where(walkable, 0.0, np.nan), dtype=jnp.float32),
+    )
+    fire_0 = _zero_action(1, 4)._replace(
+        fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    key = jax.random.PRNGKey(92)
+
+    for tables in (tables_sdf, tables_grid):
+        # 20u from wall face (x=140, wall at x=160), facing +X (yaw=0, pitch=0): BLOCKED.
+        ag_wall = state.agents._replace(
+            pos=state.agents.pos.at[:, 0].set(jnp.asarray([140.0, 128.0, 0.0], dtype=jnp.float32)),
+            yaw=state.agents.yaw.at[:, 0].set(0.0),
+            pitch=state.agents.pitch.at[:, 0].set(0.0),
+        )
+        out_wall = step_ballistics(key, ag_wall, state.perception, fire_0, tables, config)
+        assert not bool(out_wall.fired[0, 0])
+        assert int(out_wall.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+        # Same position facing away from wall (-X, yaw=180): FIRES.
+        ag_away = ag_wall._replace(yaw=state.agents.yaw.at[:, 0].set(180.0))
+        out_away = step_ballistics(key, ag_away, state.perception, fire_0, tables, config)
+        assert bool(out_away.fired[0, 0])
+
+        # 26u from wall (x=134 > 22u barrel length), facing +X: FIRES.
+        ag_clear = ag_wall._replace(
+            pos=state.agents.pos.at[:, 0].set(jnp.asarray([134.0, 128.0, 0.0], dtype=jnp.float32)),
+        )
+        out_clear = step_ballistics(key, ag_clear, state.perception, fire_0, tables, config)
+        assert bool(out_clear.fired[0, 0])
+
+        # Disabling weapon lowering bypasses wall barrel block.
+        config_off = SimConfig(dt=config.dt, caps=config.caps, enable_weapon_lowering=False)
+        out_off = step_ballistics(key, ag_wall, state.perception, fire_0, tables, config_off)
+        assert bool(out_off.fired[0, 0])
+
+        for leaf in jax.tree_util.tree_leaves(out_wall):
+            assert leaf.dtype not in FORBIDDEN_64BIT_DTYPES
+
+
+def test_reload_gating_crawl_airborne_sprint_and_weapon_overrides() -> None:
+    """Crawl, airborne, and sprint block reload start; sprint cancels active reload unless weapon allows it."""
+    state, config = _setup_duel(batch_size=1, num_agents=4)
+    base_wt = default_ballistics_tables()
+    tables_default = _make_tables(base_wt, config.caps)
+    reload_0 = _zero_action(1, 4)._replace(
+        reload=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    idle_act = _zero_action(1, 4)
+    key = jax.random.PRNGKey(95)
+
+    # Give agent 0 a partially depleted clip with spare ammo so reload would normally start.
+    ag_partial = state.agents._replace(
+        weapon=state.agents.weapon._replace(
+            ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(10),
+        ),
+    )
+
+    # 1. Crawling (crawl_time >= CRAWL_LOWER_SECONDS or weapon_ready_timer > 0 while prone) blocks reload start.
+    ag_crawl_time = ag_partial._replace(
+        stance=ag_partial.stance.at[:, 0].set(STANCE_PRONE),
+        motor=ag_partial.motor._replace(
+            crawl_time=ag_partial.motor.crawl_time.at[:, 0].set(CRAWL_LOWER_SECONDS),
+        ),
+    )
+    out_crawl = step_ballistics(key, ag_crawl_time, state.perception, reload_0, tables_default, config)
+    assert int(out_crawl.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+
+    ag_crawl_ready = ag_partial._replace(
+        stance=ag_partial.stance.at[:, 0].set(STANCE_PRONE),
+        motor=ag_partial.motor._replace(
+            weapon_ready_timer=ag_partial.motor.weapon_ready_timer.at[:, 0].set(0.2),
+        ),
+    )
+    out_crawl_ready = step_ballistics(key, ag_crawl_ready, state.perception, reload_0, tables_default, config)
+    assert int(out_crawl_ready.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+
+    tables_allow_crawl = _make_tables(
+        base_wt._replace(can_reload_crawl=jnp.asarray([True], dtype=jnp.bool_)),
+        config.caps,
+    )
+    out_crawl_ok = step_ballistics(key, ag_crawl_time, state.perception, reload_0, tables_allow_crawl, config)
+    assert int(out_crawl_ok.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
+
+    # 2. Airborne (~on_ground) blocks reload start unless can_reload_jump=True.
+    ag_air = ag_partial._replace(on_ground=ag_partial.on_ground.at[:, 0].set(False))
+    out_air = step_ballistics(key, ag_air, state.perception, reload_0, tables_default, config)
+    assert int(out_air.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+
+    tables_allow_jump = _make_tables(
+        base_wt._replace(can_reload_jump=jnp.asarray([True], dtype=jnp.bool_)),
+        config.caps,
+    )
+    out_air_ok = step_ballistics(key, ag_air, state.perception, reload_0, tables_allow_jump, config)
+    assert int(out_air_ok.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
+
+    # 3. Sprinting blocks reload start and cancels an active reload unless can_reload_sprint=True.
+    ag_sprint = ag_partial._replace(
+        motor=ag_partial.motor._replace(
+            sprint_time=ag_partial.motor.sprint_time.at[:, 0].set(0.3),
+        ),
+    )
+    out_sprint_start = step_ballistics(key, ag_sprint, state.perception, reload_0, tables_default, config)
+    assert int(out_sprint_start.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+
+    ag_reloading_sprint = ag_sprint._replace(
+        weapon=ag_sprint.weapon._replace(
+            reload_kind=ag_sprint.weapon.reload_kind.at[:, 0].set(RELOAD_TACTICAL),
+            reload_timer=ag_sprint.weapon.reload_timer.at[:, 0].set(0.05),
+        ),
+    )
+    out_cancel = step_ballistics(key, ag_reloading_sprint, state.perception, idle_act, tables_default, config)
+    assert int(out_cancel.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    assert float(out_cancel.agents.weapon.reload_timer[0, 0]) == 0.0
+    assert int(out_cancel.agents.weapon.ammo_in_clip[0, 0]) == 10
+
+    tables_allow_sprint = _make_tables(
+        base_wt._replace(can_reload_sprint=jnp.asarray([True], dtype=jnp.bool_)),
+        config.caps,
+    )
+    out_sprint_ok = step_ballistics(key, ag_reloading_sprint, state.perception, idle_act, tables_allow_sprint, config)
+    assert int(out_sprint_ok.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    assert int(out_sprint_ok.agents.weapon.ammo_in_clip[0, 0]) == 31
+
+    # 4. Weapon-stats loader reads per-weapon reload flags from theater data (defaulting to False).
+    doc = {
+        "ammo": {"a": {"damage": {"0": 40.0}}},
+        "weapons": {
+            "w_default": {"ammo": "a", "values": {"clip_max": 30, "rounds_per_minute": 600}},
+            "w_flags": {
+                "ammo": "a",
+                "values": {
+                    "clip_max": 30,
+                    "rounds_per_minute": 600,
+                    "can_reload_crawl": True,
+                    "can_reload_sprint": 1,
+                    "can_reload_jump": True,
+                },
+            },
+        },
+    }
+    loaded_wt = _build_ballistics_from_weapon_stats(doc)
+    assert loaded_wt.can_reload_crawl is not None
+    assert loaded_wt.can_reload_sprint is not None
+    assert loaded_wt.can_reload_jump is not None
+    np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_crawl), np.asarray([False, True]))
+    np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_sprint), np.asarray([False, True]))
+    np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_jump), np.asarray([False, True]))
