@@ -32,8 +32,8 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from mapgen.report import core_run, core_site, map3d, player, site
 from mapgen.report import dashboard as base
-from mapgen.report import map3d, player, site
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
 from mapgen.sim import heartbeat
@@ -70,6 +70,8 @@ _JS: Final = Path(__file__).parent / "templates" / "site" / "live.js"
 
 
 def _rows(folder: Path) -> list[dict[str, Any]]:
+    if core_run.is_core_run(folder):
+        return core_run.read_metrics(folder).rows
     return base._read_metrics(folder, partial_tail=True)
 
 
@@ -82,6 +84,8 @@ def _text(seconds: float) -> str:
 
 def progress(folder: Path, now: float) -> dict[str, Any]:
     """Where the run is: phase, step, total, ETA, episodes per minute, wall time, state and device."""
+    if core_run.is_core_run(folder):
+        return _core_progress(folder, now)
     config = base._read_config(folder)
     rows = _rows(folder)
     timing = site.timing(folder)
@@ -130,6 +134,24 @@ def progress(folder: Path, now: float) -> dict[str, Any]:
     }
     document["text"] = _texts(document)
     return document
+
+
+def _core_progress(folder: Path, now: float) -> dict[str, Any]:
+    """`progress` of a core run, which records no total, rate or device."""
+    rows = _rows(folder)
+    stages = core_run.stages(folder, now, rows)
+    active = next((s for s in stages if s.state == "training"), stages[-1])
+    step = int(rows[-1]["step"]) if rows else 0
+    target = "" if active.target_steps is None else f" of {active.target_steps}"
+    return {
+        "schema": SCHEMA,
+        "revision": _revision(folder),
+        "state": active.state,
+        "stage": active.name,
+        "step": step,
+        "total_steps": active.target_steps,
+        "text": {"state": active.state, "step": f"{step}{target}", "seen": core_site.seen_text(folder)},
+    }
 
 
 def _when(stamp: float) -> str:
@@ -190,6 +212,7 @@ def _revision(folder: Path) -> str:
         "exams.json",
         "run.json",
         heartbeat.PHASE_NAME,
+        *((heartbeat.HEARTBEAT_NAME,) if core_run.is_core_run(folder) else ()),
     ):
         path = folder / name
         stat = path.stat() if path.is_file() else None
@@ -197,6 +220,8 @@ def _revision(folder: Path) -> str:
     for name in FILE_FOLDERS:
         entries = sorted(p.name for p in (folder / name).iterdir()) if (folder / name).is_dir() else []
         digest.update(f"{name}:{entries}\n".encode())
+    if core_run.is_core_run(folder):  # a heartbeat that goes stale changes the state while no file changes
+        digest.update(f"{[s.state for s in core_run.stages(folder, time.time())]}\n".encode())
     return digest.hexdigest()[:16]
 
 
@@ -204,17 +229,18 @@ def metrics_document(folder: Path) -> dict[str, Any]:
     """Every numeric field of `metrics.jsonl` as a column, plus the expected ones the folder lacks."""
     rows = _rows(folder)
     keys = sorted({k for r in rows for k, v in r.items() if k not in base._SPECIAL_METRICS and base._is_number(v)})
+    core = core_run.is_core_run(folder)
     return {
         "schema": SCHEMA,
         "keys": keys,
-        "missing": [k for k in EXPECTED_METRICS if k not in keys],
+        "missing": [] if core else [k for k in EXPECTED_METRICS if k not in keys],
         "steps": [r["step"] for r in rows],
         "stages": [r.get("stage") for r in rows],
         "series": {k: [r[k] if base._is_number(r.get(k)) else None for r in rows] for k in keys},
         "plateaus": [
             {"stage": s["stage"], "from": s["plateau"]["from"], "to": s["plateau"]["to"]}
             for s in stages_document(folder)["stages"]
-            if s["plateau"] is not None
+            if s.get("plateau") is not None
         ],
     }
 
@@ -225,6 +251,21 @@ def stages_document(folder: Path) -> dict[str, Any]:
     `stages.json` may hold `plateaued` (bool), `plateau_from` and `plateau_to` (steps) and `best_checkpoint`
     (step) per stage. A stage without them is "not recorded".
     """
+    if core_run.is_core_run(folder):
+        stages = core_run.stages(folder, time.time())
+        return {
+            "schema": SCHEMA,
+            "current": next((s.name for s in stages if s.state == "training"), stages[-1].name),
+            "stages": [
+                {
+                    "stage": s.name,
+                    "state": s.state,
+                    "passed": None if s.exam is None else s.exam.passed,
+                    "step": s.step,
+                }
+                for s in stages
+            ],
+        }
     curriculum = site._json(folder / "curriculum.json", curriculum_json(CURRICULUM))
     stages = curriculum.get("stages") if isinstance(curriculum, dict) else None
     names = [s["name"] for s in stages if isinstance(s, dict) and isinstance(s.get("name"), str)] if stages else []
@@ -261,17 +302,19 @@ def _yes_no(value: bool | None) -> str:
     return "not recorded" if value is None else ("yes" if value else "no")
 
 
-def _panel(doc: dict[str, Any]) -> str:
-    rows = [
-        ("Status", "state"),
-        ("Resumed", "resumes"),
-        ("Phase", "phase"),
-        ("Step", "step"),
-        ("Time left", "eta"),
-        ("Episodes per minute", "episodes_per_minute"),
-        ("Wall time", "wall"),
-        ("Device", "device"),
-    ]
+PANEL_ROWS: Final = (
+    ("Status", "state"),
+    ("Resumed", "resumes"),
+    ("Phase", "phase"),
+    ("Step", "step"),
+    ("Time left", "eta"),
+    ("Episodes per minute", "episodes_per_minute"),
+    ("Wall time", "wall"),
+    ("Device", "device"),
+)
+
+
+def _panel(doc: dict[str, Any], rows: tuple[tuple[str, str], ...] = PANEL_ROWS) -> str:
     cells = "".join(
         f'<dt>{label}</dt><dd data-field="{key}" data-when>{escape(doc["text"][key])}</dd>' for label, key in rows
     )
@@ -308,7 +351,7 @@ def _stage_facts(entry: dict[str, Any]) -> str:
     )
 
 
-def _metrics_page(run: site.Run) -> str:
+def _metrics_page(name: str, viewer: bool) -> str:
     body = (
         "<h1>Metrics</h1>"
         '<p class="muted">Tick the metrics to draw. A shaded band is a plateau of a stage.</p>'
@@ -317,14 +360,17 @@ def _metrics_page(run: site.Run) -> str:
         '<div id="metric-list"></div><div id="metric-missing" class="muted"></div>'
         '<div id="metric-charts"></div></div>'
     )
-    return site._page(run, "Metrics", "metrics.html", body)
+    return site.shell(name, None, "Metrics", "metrics.html", body, viewer=viewer)
 
 
 def render_pages(folder: Path, viewer: bool = False) -> dict[str, str]:
     """Every live page drawn from the folder now, by file name."""
+    if core_run.is_core_run(folder):
+        return _render_core(folder, viewer)
     run = replace(site._load(folder, folder / "_live", live=True), viewer=viewer)
     pages = site.build_pages(run)
-    pages["metrics.html"] = _metrics_page(run)
+    name = str(run.config.get("name", run.folder.resolve().name))
+    pages["metrics.html"] = _metrics_page(name, run.viewer)
     pages[player.PAGE] = site.player_page(run, live=True)
     panel = _panel(progress(folder, time.time()))
     entries = {site.slug(e["stage"]): e for e in stages_document(folder)["stages"]}
@@ -337,15 +383,33 @@ def render_pages(folder: Path, viewer: bool = False) -> dict[str, str]:
         elif name.startswith("stage-"):
             entry = entries.get(name.removeprefix("stage-").removesuffix(".html"))
             extra = _stage_facts(entry) if entry else ""
-        # The page revision covers what the page shows, not the progress panel (the script updates that one
-        # in place), so a page is redrawn only when its own content changes.
-        shown = page if live_panel else page.replace("<main>", f"<main>{extra}", 1)
-        revision = hashlib.sha256(shown.encode()).hexdigest()[:16]
-        html = page.replace("<main>", f'<main data-revision="{revision}">{extra}', 1)
-        out[name] = html.replace(
-            '<script src="site.js"></script>', '<script src="site.js"></script><script src="live.js"></script>', 1
-        )
+        out[name] = _live_page(page, extra, live_panel)
     return out
+
+
+def _live_page(page: str, extra: str, live_panel: bool) -> str:
+    """A site page with `extra` on top and the script that keeps it up to date."""
+    # The page revision covers what the page shows, not the progress panel (the script updates that one
+    # in place), so a page is redrawn only when its own content changes.
+    shown = page if live_panel else page.replace("<main>", f"<main>{extra}", 1)
+    revision = hashlib.sha256(shown.encode()).hexdigest()[:16]
+    html = page.replace("<main>", f'<main data-revision="{revision}">{extra}', 1)
+    return html.replace(
+        '<script src="site.js"></script>', '<script src="site.js"></script><script src="live.js"></script>', 1
+    )
+
+
+def _render_core(folder: Path, viewer: bool) -> dict[str, str]:
+    pages = core_site.build_pages(folder, viewer=viewer)
+    pages["metrics.html"] = _metrics_page(folder.resolve().name, viewer)
+    panel = _panel(
+        _core_progress(folder, time.time()),
+        (("Status", "state"), ("Step", "step"), ("Last sign of life", "seen")),
+    )
+    return {
+        name: _live_page(page, panel if name in ("index.html", "run.html") else "", name in ("index.html", "run.html"))
+        for name, page in pages.items()
+    }
 
 
 def render_page(folder: Path, name: str, viewer: bool = False) -> str | None:

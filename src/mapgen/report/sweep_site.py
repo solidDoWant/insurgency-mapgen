@@ -18,6 +18,7 @@ import shutil
 import statistics
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from html import escape
@@ -27,8 +28,8 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
+from mapgen.report import core_run, site, sweep_charts
 from mapgen.report import dashboard as base
-from mapgen.report import site, sweep_charts
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.sim import sweep_choice
@@ -60,7 +61,9 @@ def is_sweep(folder: Path) -> bool:
 
 
 def is_run(folder: Path) -> bool:
-    return any((folder / name).exists() for name in ("metrics.jsonl", "curriculum.json", "config.yaml"))
+    return core_run.is_core_run(folder) or any(
+        (folder / name).exists() for name in ("metrics.jsonl", "curriculum.json", "config.yaml")
+    )
 
 
 def read_status(folder: Path) -> dict[str, Any]:
@@ -625,6 +628,13 @@ def _root_page(rows: list[tuple[str, str, str]]) -> str:
     )
 
 
+def _core_detail(folder: Path) -> str:
+    return "; ".join(
+        f"{s.name}: {s.state}" + ("" if s.step is None else f", step {s.step}")
+        for s in core_run.stages(folder, time.time())
+    )
+
+
 def write_root_site(folder: Path, out: Path, cache: dict[Path, str] | None = None) -> list[Path]:
     """Write the top page and one site for each sweep and each standalone run below `folder`."""
     out.mkdir(parents=True, exist_ok=True)
@@ -638,7 +648,7 @@ def write_root_site(folder: Path, out: Path, cache: dict[Path, str] | None = Non
             detail = f"{status.get('stage', '')}: {counts['done']} done, {counts['running']} running"
             written += write_sweep_site(child, target, up="../index.html", cache=cache)
         else:
-            detail = ""
+            detail = _core_detail(child) if core_run.is_core_run(child) else ""
             written += site.write_site(child, target, crumb=("../index.html", "All runs"))
         rows.append((kind, name, detail))
     (out / "index.html").write_text(_root_page(rows), encoding="utf-8")
@@ -667,6 +677,15 @@ def _folder_revision(folder: Path) -> str:
     for path in sorted([*folder.glob("**/exams.json"), *folder.glob("**/metrics.jsonl")]):
         stat = path.stat()
         parts.append(f"{path}:{stat.st_size}:{stat.st_mtime_ns}")
+    # A core run also shows its other files and its checkpoints, and a stale heartbeat changes its state.
+    for run in [folder, *sorted(p for p in folder.iterdir() if p.is_dir())]:
+        if not core_run.is_core_run(run):
+            continue
+        for name in ("run.json", "stages.json", "heartbeat.json"):
+            stat = (run / name).stat() if (run / name).is_file() else None
+            parts.append(f"{run / name}:{stat and (stat.st_size, stat.st_mtime_ns)}")
+        states = [s.state for s in core_run.stages(run, time.time())]
+        parts.append(f"{run}:{states}:{core_run.checkpoints(run)}")
     return hashlib.sha256(";".join(parts).encode()).hexdigest()
 
 

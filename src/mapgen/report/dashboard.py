@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
@@ -21,7 +22,8 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from mapgen.report import level1_run
+from mapgen.report import core_run, level1_run
+from mapgen.sim.metric_help import help_for
 
 DASHBOARD_FILE: Final = "dashboard.html"
 VIDEO_SUFFIXES: Final = (".mp4", ".gif")
@@ -166,6 +168,22 @@ def _read_exams(folder: Path) -> list[dict[str, Any]]:
     return exams
 
 
+def _core_exams(folder: Path) -> list[dict[str, Any]]:
+    """The exam results of a core run as the rows of the page."""
+    verdicts = {True: "Passed. ", False: "Not passed. ", None: ""}
+    return [
+        {
+            "name": f"exam {number}",
+            "checkpoint": exam.checkpoint,
+            "stage": exam.stage,
+            "summary": verdicts[exam.passed] + exam.summary,
+            "scores": [(str(k), _number(v) if _is_number(v) else str(v)) for k, v in sorted(exam.scores.items())],
+            "elo": [] if exam.elo is None else [("elo", _number(exam.elo))],
+        }
+        for number, exam in enumerate(core_run.read_exams(folder), 1)
+    ]
+
+
 def _relative_link(target: Path, page_folder: Path) -> str:
     return quote(Path(os.path.relpath(target, page_folder)).as_posix())
 
@@ -279,13 +297,19 @@ def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
     if not folder.is_dir():
         raise DashboardError(f"{folder} is not a folder")
     where = page_folder if page_folder is not None else folder
-    config = _read_config(folder)
-    rows = _read_metrics(folder)
+    core = core_run.is_core_run(folder)
+    config = core_run.run_info(folder) if core else _read_config(folder)
+    rows = core_run.read_metrics(folder).rows if core else _read_metrics(folder)
     keys = sorted({k for r in rows for k, v in r.items() if k not in _SPECIAL_METRICS and _is_number(v)})
     curves = [c for c in (_curve(rows, key) for key in keys) if c is not None]
     speed = _curve(rows, "rounds_per_minute")
     last = rows[-1] if rows else {}
     stage = next((str(r["stage"]) for r in reversed(rows) if "stage" in r), str(config.get("stage", "")))
+    if core:
+        stage = "; ".join(f"{s.name}: {s.state}" for s in core_run.stages(folder, time.time(), rows))
+        for curve in curves:
+            info = help_for(curve["key"])
+            curve["key"] = info.variant_label if info else curve["key"]
     summary: Mapping[str, str] = {
         "stage": stage,
         "steps": _number(float(last["step"])) if rows else "",
@@ -295,13 +319,13 @@ def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
         "workers": _number(float(last["workers"])) if _is_number(last.get("workers")) else "",
     }
     return _ENVIRONMENT.get_template("dashboard.html").render(
-        title=str(config.get("name", folder.resolve().name)),
+        title=folder.resolve().name if core else str(config.get("name", folder.resolve().name)),
         summary=summary,
-        pins=_read_pins(folder),
+        pins=[] if core else _read_pins(folder),
         config=[(k, json.dumps(v, sort_keys=True, default=str)) for k, v in sorted(config.items())],
         curves=curves,
         speed=speed,
-        exams=_read_exams(folder),
+        exams=_core_exams(folder) if core else _read_exams(folder),
         checkpoints=_with_videos(_listing(folder / "checkpoints", where, None), folder, where),
         replays=_listing(folder / "replays", where, REPLAY_SUFFIXES),
     )
