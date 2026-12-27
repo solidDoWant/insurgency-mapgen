@@ -1,0 +1,482 @@
+"""Unit tests for the MapSpec disk cache, single-item prefetcher, and exam-gated early stopping."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim.core import (
+    DEFAULT_EARLY_STOP_CONFIG,
+    MAPSPEC_CACHE_ENV_VAR,
+    MAPSPEC_CACHE_SCHEMA_VERSION,
+    CoreTrainConfig,
+    EarlyStopConfig,
+    EarlyStopDecision,
+    EarlyStopTracker,
+    MapSpec,
+    MapSpecPrefetcher,
+    default_training_map_spec,
+    load_map_spec_cache,
+    load_or_build_map_spec,
+    map_spec_cache_key,
+    map_spec_from_simmap,
+    resolve_map_cache_dir,
+    save_map_spec_cache,
+    train_level0_core,
+)
+from mapgen.sim.core import map_cache as map_cache_mod
+from mapgen.sim.core.explosives import default_explosives_tables
+from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.map import (
+    SimArea,
+    SimDoor,
+    SimEdge,
+    SimMap,
+    SimObjective,
+    SimStage,
+    SimZone,
+    visibility_matrix,
+    write_sim_map,
+)
+
+
+def _make_synthetic_sim_map(name: str = "cache_corridor", *, offset_x: float = 0.0) -> SimMap:
+    """Build a small walkable 4-area SimMap with a door, breakable, and two stages."""
+    areas: list[SimArea] = []
+    for i in range(4):
+        x0 = offset_x + i * 160.0
+        x1 = x0 + 160.0
+        y0 = 0.0
+        y1 = 160.0
+        corners = (
+            (x0, y0, 0.0),
+            (x1, y0, 0.0),
+            (x1, y1, 0.0),
+            (x0, y1, 0.0),
+        )
+        areas.append(
+            SimArea(
+                id=100 + i,
+                center=(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.0),
+                attributes=0,
+                corners=corners,
+                place=f"hall_{i}",
+            )
+        )
+    edges = tuple(
+        edge
+        for i in range(3)
+        for edge in (
+            SimEdge(source=100 + i, target=100 + i + 1, distance=160.0, seconds=0.8, kind="walk"),
+            SimEdge(source=100 + i + 1, target=100 + i, distance=160.0, seconds=0.8, kind="walk"),
+        )
+    )
+    sees = {a.id: [b.id for b in areas if abs(a.id - b.id) < 3] for a in areas}
+    vis = visibility_matrix([a.id for a in areas], sees)
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=areas[2].center, nav_areas=(102,)),
+            attacker_spawn=SimZone(name="att1", team=TEAM_SECURITY, spawn_points=(areas[0].center,), nav_areas=(100,)),
+            defender_spawn=SimZone(name="def1", team=TEAM_INSURGENT, spawn_points=(areas[2].center,), nav_areas=(102,)),
+        ),
+        SimStage(
+            index=1,
+            objective=SimObjective(kind="cache", position=areas[3].center, nav_areas=(103,)),
+            attacker_spawn=SimZone(name="att2", team=TEAM_SECURITY, spawn_points=(areas[1].center,), nav_areas=(101,)),
+            defender_spawn=SimZone(name="def2", team=TEAM_INSURGENT, spawn_points=(areas[3].center,), nav_areas=(103,)),
+        ),
+    )
+    doors = (
+        SimDoor(
+            entity=42,
+            kind="door",
+            mins=(offset_x + 150.0, 40.0, 0.0),
+            maxs=(offset_x + 170.0, 120.0, 96.0),
+            opening_mode="touch",
+            locked=False,
+            closed=True,
+            crossings=((100, 101),),
+        ),
+        SimDoor(
+            entity=43,
+            kind="breakable",
+            mins=(offset_x + 310.0, 40.0, 0.0),
+            maxs=(offset_x + 330.0, 120.0, 96.0),
+            opening_mode="none",
+            locked=False,
+            closed=True,
+            crossings=((101, 102),),
+        ),
+    )
+    return SimMap(
+        map_name=name,
+        attacking_team=TEAM_SECURITY,
+        areas=tuple(areas),
+        edges=edges,
+        visibility=vis,
+        stages=stages,
+        doors=doors,
+    )
+
+
+def _assert_arrays_bit_exact(a: jax.Array, b: jax.Array, label: str) -> None:
+    arr_a = np.ascontiguousarray(np.asarray(jax.device_get(a)))
+    arr_b = np.ascontiguousarray(np.asarray(jax.device_get(b)))
+    assert arr_a.shape == arr_b.shape, f"{label}: shape {arr_a.shape} != {arr_b.shape}"
+    assert arr_a.dtype == arr_b.dtype, f"{label}: dtype {arr_a.dtype} != {arr_b.dtype}"
+    assert np.array_equal(arr_a.view(np.uint8), arr_b.view(np.uint8)), f"{label}: raw bytes differ"
+
+
+def _assert_map_specs_bit_exact(expected: MapSpec, actual: MapSpec) -> None:
+    assert actual.map_name == expected.map_name
+    assert actual.config == expected.config
+    assert actual.rules == expected.rules
+    assert actual.cell_size == expected.cell_size
+    assert actual.valid_area_count == expected.valid_area_count
+    assert actual.valid_edge_count == expected.valid_edge_count
+    assert actual.valid_door_count == expected.valid_door_count
+    assert actual.valid_breakable_count == expected.valid_breakable_count
+    _assert_arrays_bit_exact(expected.origin_xy, actual.origin_xy, "origin_xy")
+    _assert_arrays_bit_exact(expected.wall_flags, actual.wall_flags, "wall_flags")
+    _assert_arrays_bit_exact(expected.cover_flags, actual.cover_flags, "cover_flags")
+
+    exp_leaves, exp_treedef = jax.tree_util.tree_flatten_with_path(expected.tables)
+    act_leaves, act_treedef = jax.tree_util.tree_flatten_with_path(actual.tables)
+    assert act_treedef == exp_treedef
+    for (p_exp, v_exp), (p_act, v_act) in zip(exp_leaves, act_leaves, strict=True):
+        assert p_exp == p_act
+        if isinstance(v_exp, jax.Array):
+            assert isinstance(v_act, jax.Array)
+            _assert_arrays_bit_exact(v_exp, v_act, jax.tree_util.keystr(p_exp))
+        else:
+            assert v_act == v_exp
+
+
+def test_map_spec_npz_cache_roundtrip_is_bit_exact(tmp_path: Path) -> None:
+    """Round-tripping a full MapSpec through .mapspec.npz + .mapspec.json is bit-exact."""
+    sim_map = _make_synthetic_sim_map("bit_exact_map")
+    spec = map_spec_from_simmap(sim_map, num_agents=6, num_rays=16)
+    spec = spec._replace(tables=spec.tables._replace(explosive_tables=default_explosives_tables()))
+
+    prefix = tmp_path / "bit_exact_entry"
+    npz_path, meta_path = save_map_spec_cache(spec, prefix, cache_key="deadbeef")
+    assert npz_path.is_file()
+    assert meta_path.is_file()
+
+    loaded = load_map_spec_cache(prefix, expected_cache_key="deadbeef")
+    _assert_map_specs_bit_exact(spec, loaded)
+
+    # No 64-bit leaves are introduced on reload.
+    for leaf in jax.tree_util.tree_leaves(loaded.tables):
+        if isinstance(leaf, jax.Array):
+            assert leaf.dtype not in (jnp.float64, jnp.int64, jnp.uint64)
+
+
+def test_map_spec_cache_rejects_wrong_schema_and_key(tmp_path: Path) -> None:
+    """Schema version or expected cache key mismatches raise ValueError on direct load."""
+    spec = default_training_map_spec(num_agents=4, num_rays=16)
+    prefix = tmp_path / "schema_check"
+    _, meta_path = save_map_spec_cache(spec, prefix, cache_key="key-a")
+
+    with pytest.raises(ValueError, match="cache key mismatch"):
+        load_map_spec_cache(prefix, expected_cache_key="key-b")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["schema_version"] = MAPSPEC_CACHE_SCHEMA_VERSION + 99
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="schema_version"):
+        load_map_spec_cache(prefix)
+
+
+def test_load_or_build_map_spec_hits_cache_and_invalidates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Disk cache skips read_sim_map on hit and invalidates on mtime, sidecar, or caps change."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    sim_map = _make_synthetic_sim_map("invalidate_arena")
+    map_path = write_sim_map(sim_map, sim_dir)
+
+    # First call builds and writes the cache entry.
+    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    cached_npz = list(cache_dir.glob("*.mapspec.npz"))
+    assert len(cached_npz) == 1
+
+    # Second call must hit disk cache without invoking read_sim_map.
+    def _fail_read_sim_map(_path: Path) -> SimMap:
+        raise AssertionError("read_sim_map should not be called on a cache hit")
+
+    monkeypatch.setattr(map_cache_mod, "read_sim_map", _fail_read_sim_map)
+    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    _assert_map_specs_bit_exact(first, second)
+    monkeypatch.undo()
+
+    # Invalidation on mtime change produces a new cache key and rebuilds.
+    key_before = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    st = map_path.stat()
+    os.utime(map_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    key_after_mtime = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    assert key_after_mtime != key_before
+
+    # Invalidation on sidecar (.simvis.npy) modification.
+    vis_path = sim_dir / "invalidate_arena.simvis.npy"
+    assert vis_path.is_file()
+    vis_st = vis_path.stat()
+    os.utime(vis_path, ns=(vis_st.st_atime_ns, vis_st.st_mtime_ns + 5_000_000_000))
+    key_after_sidecar = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    assert key_after_sidecar != key_after_mtime
+
+    # Invalidation on num_agents, num_rays, enable_rays, and weapon_stats_doc changes.
+    assert map_spec_cache_key(map_path, num_agents=8, num_rays=16, enable_rays=True) != key_after_sidecar
+    assert map_spec_cache_key(map_path, num_agents=4, num_rays=32, enable_rays=True) != key_after_sidecar
+    assert map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=False) != key_after_sidecar
+    assert (
+        map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True, weapon_stats_doc=None)
+        != key_after_sidecar
+    )
+
+    rebuilt_no_rays = load_or_build_map_spec(
+        map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=False
+    )
+    assert rebuilt_no_rays.config.enable_rays is False
+
+
+def test_load_or_build_recovers_from_corrupt_cache_entry(tmp_path: Path) -> None:
+    """Corrupt cache metadata triggers a clean rebuild instead of crashing."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "cache"
+    map_path = write_sim_map(_make_synthetic_sim_map("corrupt_recovery"), sim_dir)
+
+    expected = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16)
+    meta_files = list(cache_dir.glob("*.mapspec.json"))
+    assert len(meta_files) == 1
+    meta_files[0].write_text("{not valid json", encoding="utf-8")
+
+    recovered = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16)
+    _assert_map_specs_bit_exact(expected, recovered)
+
+
+def test_env_var_cache_dir_resolution_and_train_runner_integration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MAPGEN_CORE_MAPSPEC_CACHE resolves automatically and integrates with train_level0_core."""
+    env_cache = tmp_path / "env_cache"
+    explicit_cache = tmp_path / "explicit_cache"
+    monkeypatch.delenv(MAPSPEC_CACHE_ENV_VAR, raising=False)
+    assert resolve_map_cache_dir(None) is None
+    assert resolve_map_cache_dir(explicit_cache) == explicit_cache
+
+    monkeypatch.setenv(MAPSPEC_CACHE_ENV_VAR, str(env_cache))
+    assert resolve_map_cache_dir(None) == env_cache
+    assert resolve_map_cache_dir(explicit_cache) == explicit_cache
+
+    sim_dir = tmp_path / "maps"
+    map_path = write_sim_map(_make_synthetic_sim_map("train_cached_map"), sim_dir)
+    run_dir = tmp_path / "run"
+    cfg = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=16,
+        checkpoint_every=0,
+        map_cache_dir=explicit_cache,
+    )
+    res = train_level0_core(map_path, run_dir, cfg)
+    assert res.steps_completed == 1
+    assert len(list(explicit_cache.glob("*.mapspec.npz"))) == 1
+    assert len(list(explicit_cache.glob("*.mapspec.json"))) == 1
+
+
+def test_map_spec_prefetcher_ram_safety_and_opt_in_prefetch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default prefetcher releases previous MapSpec before loading next; opt-in prefetch overlaps."""
+    sim_dir = tmp_path / "maps"
+    cache_dir = tmp_path / "cache"
+    paths = [
+        write_sim_map(_make_synthetic_sim_map(f"prefetch_map_{i}", offset_x=float(i * 100.0)), sim_dir)
+        for i in range(3)
+    ]
+
+    events: list[str] = []
+    orig_release = map_cache_mod.release_map_spec
+    orig_load = map_cache_mod.load_or_build_map_spec
+
+    def _tracked_release(prev_spec: MapSpec | None, *args: Any, **kwargs: Any) -> bool:
+        if prev_spec is not None:
+            events.append(f"release:{prev_spec.map_name}")
+        return orig_release(prev_spec, *args, **kwargs)
+
+    def _tracked_load(map_path: Path, *args: Any, **kwargs: Any) -> MapSpec:
+        spec = orig_load(map_path, *args, **kwargs)
+        events.append(f"load:{spec.map_name}")
+        return spec
+
+    monkeypatch.setattr(map_cache_mod, "release_map_spec", _tracked_release)
+    monkeypatch.setattr(map_cache_mod, "load_or_build_map_spec", _tracked_load)
+
+    # Default prefetch=False: strictly release previous before loading next.
+    with MapSpecPrefetcher(paths, cache_dir=cache_dir, num_agents=4, num_rays=16) as loader:
+        assert loader.prefetch_enabled is False
+        seen_names = [spec.map_name for spec in loader]
+    assert seen_names == ["prefetch_map_0", "prefetch_map_1", "prefetch_map_2"]
+    assert events == [
+        "load:prefetch_map_0",
+        "release:prefetch_map_0",
+        "load:prefetch_map_1",
+        "release:prefetch_map_1",
+        "load:prefetch_map_2",
+        "release:prefetch_map_2",
+    ]
+
+    # Opt-in prefetch=True yields identical specs in order and releases cleanly on exit.
+    monkeypatch.undo()
+    with MapSpecPrefetcher(paths, cache_dir=cache_dir, num_agents=4, num_rays=16, prefetch=True) as loader:
+        assert loader.prefetch_enabled is True
+        prefetched = [(spec.map_name, int(spec.valid_area_count)) for spec in loader]
+        assert loader.current is None or loader.current.map_name == "prefetch_map_2"
+    assert prefetched == [("prefetch_map_0", 4), ("prefetch_map_1", 4), ("prefetch_map_2", 4)]
+    assert loader.current is None
+
+
+def test_early_stop_config_validation() -> None:
+    """EarlyStopConfig rejects invalid patience, negative deltas, NaN/Inf, and negative min_steps."""
+    assert DEFAULT_EARLY_STOP_CONFIG.patience_exams == 2
+    assert DEFAULT_EARLY_STOP_CONFIG.min_reward_delta == 0.01
+    assert DEFAULT_EARLY_STOP_CONFIG.stop_on_pass_and_plateau is True
+    assert DEFAULT_EARLY_STOP_CONFIG.min_steps == 0
+
+    with pytest.raises(ValueError, match="patience_exams"):
+        EarlyStopConfig(patience_exams=0)
+    with pytest.raises(ValueError, match="min_reward_delta"):
+        EarlyStopConfig(min_reward_delta=-0.01)
+    with pytest.raises(ValueError, match="min_reward_delta"):
+        EarlyStopConfig(min_reward_delta=float("nan"))
+    with pytest.raises(ValueError, match="min_steps"):
+        EarlyStopConfig(min_steps=-1)
+    with pytest.raises(ValueError, match="min_win_rate_delta"):
+        EarlyStopConfig(min_win_rate_delta=-0.1)
+
+
+def test_early_stop_tracker_pass_and_plateau_flow() -> None:
+    """Tracker stops only once the exam passes AND reward plateaus for patience_exams."""
+    tracker = EarlyStopTracker(
+        EarlyStopConfig(
+            patience_exams=2,
+            min_reward_delta=0.05,
+            stop_on_pass_and_plateau=True,
+            min_steps=0,
+        )
+    )
+    assert tracker.should_stop is False
+    assert tracker.exams_seen == 0
+
+    # Failing exams never trigger stop even after plateauing.
+    d1 = tracker.record(passed=False, mean_reward=1.0, win_rate=0.2, step=100)
+    assert isinstance(d1, EarlyStopDecision)
+    assert d1.should_stop is False
+    assert d1.stale_exams == 0
+    assert d1.reason == "not_passed"
+
+    d2 = tracker.record(passed=False, mean_reward=1.01, win_rate=0.2, step=200)
+    assert d2.should_stop is False
+    assert d2.stale_exams == 1
+
+    d3 = tracker.record(passed=False, mean_reward=1.02, win_rate=0.2, step=300)
+    assert d3.should_stop is False
+    assert d3.stale_exams == 2
+    assert d3.reason == "not_passed"
+
+    # Passing with improvement resets stale_exams to 0 and keeps training.
+    d4 = tracker.record(passed=True, mean_reward=1.5, win_rate=0.6, step=400)
+    assert d4.should_stop is False
+    assert d4.stale_exams == 0
+    assert d4.reason == "passed_improving"
+    assert d4.best_mean_reward == pytest.approx(1.5)
+
+    # First stale passing exam waits for patience.
+    d5 = tracker.record(passed=True, mean_reward=1.52, win_rate=0.61, step=500)
+    assert d5.should_stop is False
+    assert d5.stale_exams == 1
+    assert d5.reason == "passed_waiting_patience"
+
+    # Second consecutive stale passing exam triggers early stop.
+    d6 = tracker.record(passed=True, mean_reward=1.54, win_rate=0.62, step=600)
+    assert d6.should_stop is True
+    assert d6.stale_exams == 2
+    assert d6.reason == "passed_and_plateaued"
+    assert tracker.should_stop is True
+
+    summary = tracker.to_dict()
+    assert summary["exams_seen"] == 6
+    assert summary["stale_exams"] == 2
+    assert summary["should_stop"] is True
+    assert summary["reason"] == "passed_and_plateaued"
+
+
+def test_early_stop_tracker_min_steps_and_plateau_only_mode() -> None:
+    """min_steps blocks early stop until reached; stop_on_pass_and_plateau=False stops on plateau alone."""
+    tracker = EarlyStopTracker(
+        EarlyStopConfig(
+            patience_exams=2,
+            min_reward_delta=0.01,
+            stop_on_pass_and_plateau=False,
+            min_steps=500,
+        )
+    )
+    tracker.record(passed=False, mean_reward=2.0, step=100)
+    tracker.record(passed=False, mean_reward=2.0, step=200)
+    d_early = tracker.record(passed=False, mean_reward=2.0, step=400)
+    assert d_early.stale_exams == 2
+    assert d_early.should_stop is False
+    assert d_early.reason == "below_min_steps"
+
+    d_stop = tracker.record(passed=False, mean_reward=2.0, step=500)
+    assert d_stop.stale_exams == 3
+    assert d_stop.should_stop is True
+    assert d_stop.reason == "plateaued"
+
+    tracker.reset()
+    assert tracker.exams_seen == 0
+    assert tracker.stale_exams == 0
+    assert tracker.should_stop is False
+
+
+def test_early_stop_tracker_record_exam_and_win_rate_delta() -> None:
+    """record_exam accepts run_core_exam entries and respects min_win_rate_delta."""
+    tracker = EarlyStopTracker(
+        EarlyStopConfig(
+            patience_exams=1,
+            min_reward_delta=0.1,
+            min_win_rate_delta=0.05,
+            stop_on_pass_and_plateau=True,
+        )
+    )
+    entry_1: dict[str, Any] = {"passed": True, "scores": {"mean_reward": 1.0, "win_rate": 0.50}}
+    entry_2: dict[str, Any] = {"passed": True, "scores": {"mean_reward": 1.02, "win_rate": 0.60}}
+    entry_3: dict[str, Any] = {"passed": True, "scores": {"mean_reward": 1.03, "win_rate": 0.61}}
+
+    assert tracker.record_exam(entry_1, step=100).should_stop is False
+    # Reward did not improve by 0.1, but win_rate improved by 0.10 >= 0.05 -> resets patience.
+    d2 = tracker.record_exam(entry_2, step=200)
+    assert d2.should_stop is False
+    assert d2.stale_exams == 0
+    # Neither reward nor win_rate improved enough -> stops with patience_exams=1.
+    d3 = tracker.record_exam(entry_3, step=300)
+    assert d3.should_stop is True
+    assert d3.reason == "passed_and_plateaued"

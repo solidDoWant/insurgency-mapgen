@@ -1,0 +1,657 @@
+"""Pickle-free ``.npz`` + JSON disk cache and single-item prefetcher for :class:`MapSpec`.
+
+Serializes resolved :class:`~mapgen.sim.core.map_bridge.MapSpec` instances into an
+uncompressed NumPy ``.npz`` archive paired with a JSON metadata descriptor so repeated
+map loads skip ``.simmap.json`` / ``.simvis.npy`` / ``.simray.npy`` parsing and SDF /
+shortest-path baking.
+
+RAM safety: by default, :class:`MapSpecPrefetcher` holds at most one full :class:`MapSpec`
+in memory at any time and releases the previous map via :func:`release_map_spec` before
+loading the next. Callers may explicitly opt into single-item background prefetch
+(``prefetch=True``) to overlap disk reload of the next map with GPU training on the
+current map while capping in-flight background loads to one item.
+
+This module performs no JAX array allocation at import time, uses no pickle, and contains
+zero imports of legacy simulator modules.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import gc
+import hashlib
+import json
+import os
+import re
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Final, cast
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.atomic import write_text_atomic
+from mapgen.sim.core.ballistics import BallisticsTables
+from mapgen.sim.core.explosives import ExplosivesTables
+from mapgen.sim.core.map_bridge import (
+    USE_DEFAULT_WEAPON_STATS,
+    MapSpec,
+    map_spec_from_simmap,
+    resolve_weapon_stats_doc,
+)
+from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.state import (
+    DEFAULT_AGENTS,
+    DEFAULT_RAYS,
+    BucketCaps,
+    SimConfig,
+    SimStaticTables,
+)
+from mapgen.sim.map import SimMap, read_sim_map
+
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 1
+MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
+MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
+MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
+
+_MAP_FILE_SUFFIX: Final[str] = ".simmap.json"
+_SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
+    ".simvis.npy",
+    ".simray.npy",
+    ".simhull.json",
+    ".borderledges.json",
+)
+_SAFE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
+
+_NAMEDTUPLE_REGISTRY: Final[dict[str, type[Any]]] = {
+    "SimStaticTables": SimStaticTables,
+    "BallisticsTables": BallisticsTables,
+    "ExplosivesTables": ExplosivesTables,
+}
+
+_SCALAR_PARSERS: Final[dict[str, Callable[[Any], Any]]] = {
+    "bool": bool,
+    "int": int,
+    "float": float,
+    "str": str,
+}
+
+
+def release_map_spec(
+    prev_spec: MapSpec | None,
+    next_caps: BucketCaps | None = None,
+    *,
+    force_clear_caches: bool = False,
+) -> bool:
+    """Release ``prev_spec`` host RAM via ``gc.collect()`` and only clear XLA caches on ``BucketCaps`` change.
+
+    Avoids redundant ``jax.clear_caches()`` calls when consecutive maps share the same
+    :class:`BucketCaps` so compiled PPO kernels stay warm across map rotations. Returns
+    ``True`` if ``jax.clear_caches()`` was invoked, ``False`` otherwise.
+    """
+    prev_caps = None if prev_spec is None else prev_spec.config.caps
+    should_clear = bool(
+        force_clear_caches or (prev_caps is not None and next_caps is not None and prev_caps != next_caps)
+    )
+    del prev_spec
+    gc.collect()
+    if should_clear:
+        jax.clear_caches()
+    return should_clear
+
+
+def resolve_map_cache_dir(map_cache_dir: Path | None = None) -> Path | None:
+    """Resolve explicit ``map_cache_dir`` or fall back to ``MAPGEN_CORE_MAPSPEC_CACHE``."""
+    if map_cache_dir is not None:
+        return Path(map_cache_dir)
+    raw = os.environ.get(MAPSPEC_CACHE_ENV_VAR, "").strip()
+    return Path(raw) if raw else None
+
+
+def _sanitize_stem(name: str) -> str:
+    """Sanitize a map stem for safe filename construction inside a cache directory."""
+    cleaned = _SAFE_STEM_RE.sub("_", name).strip("._")
+    return cleaned or "map"
+
+
+def _confined_cache_paths(cache_dir: Path, stem: str) -> tuple[Path, Path]:
+    """Return ``(npz_path, meta_path)`` confined strictly inside ``cache_dir``."""
+    root = cache_dir.resolve()
+    safe_stem = _sanitize_stem(stem)
+    npz_path = (root / f"{safe_stem}{MAPSPEC_NPZ_SUFFIX}").resolve()
+    meta_path = (root / f"{safe_stem}{MAPSPEC_META_SUFFIX}").resolve()
+    if npz_path.parent != root or meta_path.parent != root:
+        raise ValueError(f"Cache stem escapes cache directory: {stem!r}")
+    return npz_path, meta_path
+
+
+def _cache_paths_for_prefix(cache_prefix: Path) -> tuple[Path, Path]:
+    """Resolve ``(npz_path, meta_path)`` from a prefix path or existing ``.mapspec.*`` path."""
+    name = cache_prefix.name
+    if name.endswith(MAPSPEC_NPZ_SUFFIX):
+        base = name.removesuffix(MAPSPEC_NPZ_SUFFIX)
+        parent = cache_prefix.parent
+    elif name.endswith(MAPSPEC_META_SUFFIX):
+        base = name.removesuffix(MAPSPEC_META_SUFFIX)
+        parent = cache_prefix.parent
+    else:
+        base = name
+        parent = cache_prefix.parent
+    return parent / f"{base}{MAPSPEC_NPZ_SUFFIX}", parent / f"{base}{MAPSPEC_META_SUFFIX}"
+
+
+def _weapon_stats_digest(weapon_stats_doc: Mapping[str, Any] | object | None) -> str:
+    """Compute a deterministic SHA-256 digest of the resolved weapon stats mapping."""
+    resolved = resolve_weapon_stats_doc(weapon_stats_doc)
+    if resolved is None:
+        return "none"
+    payload = json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _source_map_stem(map_path: Path) -> str:
+    """Return the logical map stem for a ``*.simmap.json`` path."""
+    name = map_path.name
+    if name.endswith(_MAP_FILE_SUFFIX):
+        return name.removesuffix(_MAP_FILE_SUFFIX)
+    return map_path.stem
+
+
+def _collect_source_fingerprint(map_path: Path) -> dict[str, Any]:
+    """Collect path, mtime_ns, and size for ``map_path`` and any sibling sidecars."""
+    resolved = map_path.resolve()
+    st = resolved.stat()
+    stem = _source_map_stem(resolved)
+    sidecars: list[dict[str, Any]] = []
+    for suffix in _SIDECAR_SUFFIXES:
+        sidecar_path = resolved.parent / f"{stem}{suffix}"
+        if sidecar_path.is_file():
+            sc_stat = sidecar_path.stat()
+            sidecars.append(
+                {
+                    "suffix": suffix,
+                    "mtime_ns": int(sc_stat.st_mtime_ns),
+                    "size": int(sc_stat.st_size),
+                }
+            )
+    return {
+        "source_path": str(resolved),
+        "source_mtime_ns": int(st.st_mtime_ns),
+        "source_size": int(st.st_size),
+        "sidecars": sidecars,
+    }
+
+
+def map_spec_cache_key(
+    map_path: Path,
+    *,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    enable_rays: bool = True,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> str:
+    """Compute a deterministic SHA-256 cache key for a source ``*.simmap.json`` and build caps."""
+    key_doc = {
+        "schema_version": MAPSPEC_CACHE_SCHEMA_VERSION,
+        "source": _collect_source_fingerprint(map_path),
+        "num_agents": int(num_agents),
+        "num_rays": int(num_rays),
+        "enable_rays": bool(enable_rays),
+        "weapon_stats_digest": _weapon_stats_digest(weapon_stats_doc),
+    }
+    raw = json.dumps(key_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _store_array_leaf(
+    node: jax.Array | np.ndarray[Any, Any],
+    prefix: str,
+    arrays: dict[str, np.ndarray[Any, Any]],
+    counter: list[int],
+) -> dict[str, Any]:
+    """Store one array leaf in ``arrays`` and return its JSON descriptor."""
+    idx = counter[0]
+    counter[0] += 1
+    leaf_key = f"{prefix}_{idx}"
+    host_arr = np.asarray(jax.device_get(node)) if isinstance(node, jax.Array) else np.asarray(node)
+    arrays[leaf_key] = host_arr
+    return {"$leaf": leaf_key, "dtype": str(host_arr.dtype), "shape": list(host_arr.shape)}
+
+
+def _serialize_tree(
+    node: Any,
+    prefix: str,
+    arrays: dict[str, np.ndarray[Any, Any]],
+    counter: list[int],
+) -> Any:
+    """Recursively encode a static-table PyTree into a JSON spec and flat array dict."""
+    if node is None:
+        return {"$none": True}
+    if isinstance(node, (jax.Array, np.ndarray)):
+        return _store_array_leaf(node, prefix, arrays, counter)
+    if isinstance(node, (bool, int, float, str)):
+        return {"$scalar": node, "type": type(node).__name__}
+    if isinstance(node, dict):
+        return {"$dict": {str(k): _serialize_tree(v, prefix, arrays, counter) for k, v in node.items()}}
+    if isinstance(node, tuple) and hasattr(node, "_fields"):
+        cls_name = type(node).__name__
+        if cls_name not in _NAMEDTUPLE_REGISTRY:
+            raise TypeError(f"Unsupported NamedTuple type in MapSpec cache: {cls_name}")
+        fields: tuple[str, ...] = node._fields
+        encoded = {name: _serialize_tree(getattr(node, name), prefix, arrays, counter) for name in fields}
+        return {"$namedtuple": cls_name, "fields": encoded}
+    if isinstance(node, (tuple, list)):
+        tag = "$tuple" if isinstance(node, tuple) else "$list"
+        return {tag: [_serialize_tree(v, prefix, arrays, counter) for v in node]}
+    raise TypeError(f"Unsupported MapSpec cache leaf type: {type(node).__name__}")
+
+
+def _deserialize_container(spec: dict[str, Any], archive: np.lib.npyio.NpzFile) -> Any:
+    """Reconstruct a dict, NamedTuple, tuple, or list node from its JSON tree spec."""
+    if "$dict" in spec:
+        return {str(k): _deserialize_tree(v, archive) for k, v in spec["$dict"].items()}
+    if "$namedtuple" in spec:
+        cls_name = str(spec["$namedtuple"])
+        cls = _NAMEDTUPLE_REGISTRY.get(cls_name)
+        if cls is None:
+            raise ValueError(f"Unknown NamedTuple type in MapSpec cache: {cls_name!r}")
+        kwargs = {str(k): _deserialize_tree(v, archive) for k, v in spec["fields"].items()}
+        return cls(**kwargs)
+    if "$tuple" in spec:
+        return tuple(_deserialize_tree(v, archive) for v in spec["$tuple"])
+    if "$list" in spec:
+        return [_deserialize_tree(v, archive) for v in spec["$list"]]
+    raise ValueError(f"Unrecognized MapSpec cache node keys: {sorted(spec.keys())}")
+
+
+def _deserialize_tree(spec: Any, archive: np.lib.npyio.NpzFile) -> Any:
+    """Reconstruct a static-table PyTree from a JSON spec and an open ``.npz`` archive."""
+    if not isinstance(spec, dict):
+        raise ValueError(f"Corrupt MapSpec cache tree node: expected dict, got {type(spec).__name__}")
+    if "$none" in spec:
+        return None
+    if "$leaf" in spec:
+        key = str(spec["$leaf"])
+        arr = np.asarray(archive[key])
+        expected_dtype = spec.get("dtype")
+        expected_shape = spec.get("shape")
+        if expected_dtype is not None and str(arr.dtype) != str(expected_dtype):
+            raise ValueError(f"MapSpec cache dtype mismatch for {key}: expected {expected_dtype}, got {arr.dtype}")
+        if expected_shape is not None and list(arr.shape) != list(expected_shape):
+            raise ValueError(
+                f"MapSpec cache shape mismatch for {key}: expected {expected_shape}, got {list(arr.shape)}"
+            )
+        return jnp.array(arr, copy=True)
+    if "$scalar" in spec:
+        parser = _SCALAR_PARSERS.get(str(spec["type"]))
+        if parser is None:
+            raise ValueError(f"Unsupported scalar type tag in MapSpec cache: {spec['type']!r}")
+        return parser(spec["$scalar"])
+    return _deserialize_container(spec, archive)
+
+
+def _serialize_config(config: SimConfig) -> dict[str, Any]:
+    """Serialize :class:`SimConfig` and its :class:`BucketCaps` to a JSON dict."""
+    doc = dataclasses.asdict(config)
+    return doc
+
+
+def _deserialize_config(doc: Mapping[str, Any]) -> SimConfig:
+    """Reconstruct :class:`SimConfig` from a JSON dict."""
+    caps_raw = doc.get("caps")
+    if not isinstance(caps_raw, Mapping):
+        raise ValueError("Corrupt MapSpec cache: config.caps must be a mapping")
+    caps = BucketCaps(**{str(k): int(v) for k, v in caps_raw.items()})
+    kwargs = {str(k): v for k, v in doc.items() if k != "caps"}
+    return SimConfig(caps=caps, **kwargs)
+
+
+def _serialize_rules(rules: ObjectiveRules) -> dict[str, Any]:
+    """Serialize :class:`ObjectiveRules` to a JSON dict."""
+    doc = dataclasses.asdict(rules)
+    doc["stage_is_cache"] = [bool(v) for v in rules.stage_is_cache]
+    return doc
+
+
+def _deserialize_rules(doc: Mapping[str, Any]) -> ObjectiveRules:
+    """Reconstruct :class:`ObjectiveRules` from a JSON dict."""
+    kwargs = dict(doc)
+    raw_cache = kwargs.get("stage_is_cache", ())
+    if not isinstance(raw_cache, (list, tuple)):
+        raise ValueError("Corrupt MapSpec cache: rules.stage_is_cache must be a list")
+    kwargs["stage_is_cache"] = tuple(bool(v) for v in raw_cache)
+    return ObjectiveRules(**kwargs)
+
+
+def _write_npz_atomic(target: Path, arrays: Mapping[str, np.ndarray[Any, Any]]) -> None:
+    """Write an uncompressed ``.npz`` archive atomically via temp file + rename."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.parent / f".{target.name}.tmp.{os.getpid()}.{time.time_ns()}"
+    try:
+        with tmp_path.open("wb") as handle:
+            np.savez(handle, allow_pickle=False, **arrays)
+        tmp_path.replace(target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def save_map_spec_cache(
+    spec: MapSpec,
+    cache_prefix: Path,
+    *,
+    cache_key: str | None = None,
+) -> tuple[Path, Path]:
+    """Serialize ``spec`` to an uncompressed ``.mapspec.npz`` + ``.mapspec.json`` pair.
+
+    Writes the ``.npz`` archive atomically first, then writes the JSON metadata atomically
+    so concurrent readers never observe metadata pointing to a partial archive.
+    """
+    npz_path, meta_path = _cache_paths_for_prefix(cache_prefix)
+    arrays: dict[str, np.ndarray[Any, Any]] = {}
+    counter = [0]
+    tables_spec = _serialize_tree(spec.tables, "t", arrays, counter)
+    origin_spec = _store_array_leaf(spec.origin_xy, "m", arrays, counter)
+    wall_spec = _store_array_leaf(spec.wall_flags, "m", arrays, counter)
+    cover_spec = _store_array_leaf(spec.cover_flags, "m", arrays, counter)
+
+    meta: dict[str, Any] = {
+        "schema_version": MAPSPEC_CACHE_SCHEMA_VERSION,
+        "cache_key": cache_key,
+        "map_name": str(spec.map_name),
+        "cell_size": float(spec.cell_size),
+        "valid_area_count": int(spec.valid_area_count),
+        "valid_edge_count": int(spec.valid_edge_count),
+        "valid_door_count": int(spec.valid_door_count),
+        "valid_breakable_count": int(spec.valid_breakable_count),
+        "config": _serialize_config(spec.config),
+        "rules": _serialize_rules(spec.rules),
+        "tables": tables_spec,
+        "origin_xy": origin_spec,
+        "wall_flags": wall_spec,
+        "cover_flags": cover_spec,
+    }
+    _write_npz_atomic(npz_path, arrays)
+    write_text_atomic(meta_path, json.dumps(meta, indent=2, sort_keys=True) + "\n")
+    return npz_path, meta_path
+
+
+def load_map_spec_cache(
+    cache_prefix: Path,
+    *,
+    expected_cache_key: str | None = None,
+) -> MapSpec:
+    """Load a :class:`MapSpec` from a ``.mapspec.npz`` + ``.mapspec.json`` cache pair."""
+    npz_path, meta_path = _cache_paths_for_prefix(cache_prefix)
+    if not meta_path.is_file() or not npz_path.is_file():
+        raise FileNotFoundError(f"MapSpec cache entry missing: {meta_path} / {npz_path}")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError(f"Corrupt MapSpec cache metadata at {meta_path}")
+    version = meta.get("schema_version")
+    if version != MAPSPEC_CACHE_SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported MapSpec cache schema_version={version!r} (expected {MAPSPEC_CACHE_SCHEMA_VERSION})"
+        )
+    if expected_cache_key is not None and meta.get("cache_key") != expected_cache_key:
+        raise ValueError(f"MapSpec cache key mismatch at {meta_path}")
+
+    with np.load(npz_path, allow_pickle=False) as archive:
+        tables = cast(SimStaticTables, _deserialize_tree(meta["tables"], archive))
+        origin_xy = cast(jax.Array, _deserialize_tree(meta["origin_xy"], archive))
+        wall_flags = cast(jax.Array, _deserialize_tree(meta["wall_flags"], archive))
+        cover_flags = cast(jax.Array, _deserialize_tree(meta["cover_flags"], archive))
+
+    config = _deserialize_config(meta["config"])
+    rules = _deserialize_rules(meta["rules"])
+    return MapSpec(
+        map_name=str(meta["map_name"]),
+        tables=tables,
+        config=config,
+        rules=rules,
+        origin_xy=origin_xy,
+        cell_size=float(meta["cell_size"]),
+        wall_flags=wall_flags,
+        cover_flags=cover_flags,
+        valid_area_count=int(meta["valid_area_count"]),
+        valid_edge_count=int(meta["valid_edge_count"]),
+        valid_door_count=int(meta["valid_door_count"]),
+        valid_breakable_count=int(meta["valid_breakable_count"]),
+    )
+
+
+def _build_map_spec_from_path(
+    map_path: Path,
+    *,
+    num_agents: int,
+    num_rays: int,
+    enable_rays: bool,
+    weapon_stats_doc: Mapping[str, Any] | object | None,
+) -> MapSpec:
+    """Parse ``map_path``, build a :class:`MapSpec`, and immediately release intermediates."""
+    sim_map = read_sim_map(map_path)
+    spec = map_spec_from_simmap(
+        sim_map,
+        weapon_stats_doc=weapon_stats_doc,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        sim_cache=map_path.parent,
+    )
+    if spec.config.enable_rays != enable_rays:
+        spec = spec._replace(config=dataclasses.replace(spec.config, enable_rays=enable_rays))
+    del sim_map
+    gc.collect()
+    return spec
+
+
+def load_or_build_map_spec(
+    map_path: Path,
+    *,
+    cache_dir: Path | None = None,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    enable_rays: bool = True,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> MapSpec:
+    """Load a :class:`MapSpec` from disk cache when valid, otherwise build and cache it.
+
+    When ``cache_dir`` is ``None``, consults ``MAPGEN_CORE_MAPSPEC_CACHE``. If neither is
+    set, builds directly from ``map_path`` without writing cache files.
+    """
+    resolved_path = Path(map_path)
+    effective_cache = resolve_map_cache_dir(cache_dir)
+    if effective_cache is None:
+        return _build_map_spec_from_path(
+            resolved_path,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            enable_rays=enable_rays,
+            weapon_stats_doc=weapon_stats_doc,
+        )
+
+    key = map_spec_cache_key(
+        resolved_path,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        enable_rays=enable_rays,
+        weapon_stats_doc=weapon_stats_doc,
+    )
+    entry_stem = f"{_source_map_stem(resolved_path)}_{key[:16]}"
+    effective_cache.mkdir(parents=True, exist_ok=True)
+    npz_path, meta_path = _confined_cache_paths(effective_cache, entry_stem)
+    if meta_path.is_file() and npz_path.is_file():
+        try:
+            return load_map_spec_cache(meta_path, expected_cache_key=key)
+        except (OSError, ValueError, KeyError, TypeError):
+            # Corrupt or incompatible entry: rebuild cleanly and overwrite atomically.
+            pass
+
+    spec = _build_map_spec_from_path(
+        resolved_path,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        enable_rays=enable_rays,
+        weapon_stats_doc=weapon_stats_doc,
+    )
+    save_map_spec_cache(spec, meta_path, cache_key=key)
+    return spec
+
+
+class MapSpecPrefetcher(Iterator[MapSpec]):
+    """Sequential :class:`MapSpec` loader with strict single-map RAM safety and opt-in prefetch.
+
+    By default (``prefetch=False``), at most one :class:`MapSpec` is held in memory at a
+    time: advancing to the next map releases the previous map via :func:`release_map_spec`
+    before loading the next.
+
+    When ``prefetch=True`` is explicitly requested, a single-thread background executor
+    prefetches at most one upcoming map from disk while the caller trains on the current
+    map, releasing each previous map cleanly on advance and on :meth:`close`.
+    """
+
+    def __init__(
+        self,
+        items: Sequence[SimMap | MapSpec | Path],
+        *,
+        cache_dir: Path | None = None,
+        num_agents: int = DEFAULT_AGENTS,
+        num_rays: int = DEFAULT_RAYS,
+        enable_rays: bool = True,
+        weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+        prefetch: bool = False,
+    ) -> None:
+        self._items: list[SimMap | MapSpec | Path] = list(items)
+        self._cache_dir = resolve_map_cache_dir(cache_dir)
+        self._num_agents = int(num_agents)
+        self._num_rays = int(num_rays)
+        self._enable_rays = bool(enable_rays)
+        self._weapon_stats_doc = weapon_stats_doc
+        self._prefetch = bool(prefetch)
+        self._next_idx: int = 0
+        self._current: MapSpec | None = None
+        self._executor: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="mapspec-prefetch")
+            if self._prefetch and len(self._items) > 1
+            else None
+        )
+        self._future: Future[MapSpec] | None = None
+        self._closed: bool = False
+
+    @property
+    def current(self) -> MapSpec | None:
+        """Return the currently active :class:`MapSpec`, or ``None`` if none is loaded."""
+        return self._current
+
+    @property
+    def prefetch_enabled(self) -> bool:
+        """Return ``True`` when single-item background prefetch was explicitly enabled."""
+        return self._prefetch
+
+    def _load_item(self, item: SimMap | MapSpec | Path) -> MapSpec:
+        if isinstance(item, MapSpec):
+            return item
+        if isinstance(item, Path):
+            return load_or_build_map_spec(
+                item,
+                cache_dir=self._cache_dir,
+                num_agents=self._num_agents,
+                num_rays=self._num_rays,
+                enable_rays=self._enable_rays,
+                weapon_stats_doc=self._weapon_stats_doc,
+            )
+        spec = map_spec_from_simmap(
+            item,
+            weapon_stats_doc=self._weapon_stats_doc,
+            num_agents=self._num_agents,
+            num_rays=self._num_rays,
+        )
+        if spec.config.enable_rays != self._enable_rays:
+            spec = spec._replace(config=dataclasses.replace(spec.config, enable_rays=self._enable_rays))
+        return spec
+
+    def _submit_next(self) -> None:
+        if self._executor is None or self._future is not None or self._next_idx >= len(self._items):
+            return
+        idx = self._next_idx
+        self._next_idx += 1
+        self._future = self._executor.submit(self._load_item, self._items[idx])
+
+    def __iter__(self) -> MapSpecPrefetcher:
+        return self
+
+    def __next__(self) -> MapSpec:
+        if self._closed:
+            raise StopIteration
+        if self._future is not None:
+            fut = self._future
+            self._future = None
+            next_spec = fut.result()
+            prev = self._current
+            self._current = None
+            if prev is not None:
+                release_map_spec(prev, next_spec.config.caps)
+            self._current = next_spec
+            self._submit_next()
+            return next_spec
+
+        if self._next_idx >= len(self._items):
+            self.close()
+            raise StopIteration
+
+        prev = self._current
+        prev_caps = None if prev is None else prev.config.caps
+        self._current = None
+        if prev is not None:
+            # Release previous MapSpec BEFORE loading next when not prefetching to keep peak RAM <= 1 map.
+            release_map_spec(prev)
+
+        item = self._items[self._next_idx]
+        self._next_idx += 1
+        next_spec = self._load_item(item)
+        if prev_caps is not None and prev_caps != next_spec.config.caps:
+            jax.clear_caches()
+        self._current = next_spec
+        self._submit_next()
+        return next_spec
+
+    def close(self) -> None:
+        """Cancel/drain any pending prefetch, release the active :class:`MapSpec`, and shut down worker."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._future is not None:
+            fut = self._future
+            self._future = None
+            fut.cancel()
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
+        prev = self._current
+        self._current = None
+        if prev is not None:
+            release_map_spec(prev)
+
+    def __enter__(self) -> MapSpecPrefetcher:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+__all__ = [
+    "MAPSPEC_CACHE_ENV_VAR",
+    "MAPSPEC_CACHE_SCHEMA_VERSION",
+    "MAPSPEC_META_SUFFIX",
+    "MAPSPEC_NPZ_SUFFIX",
+    "MapSpecPrefetcher",
+    "load_map_spec_cache",
+    "load_or_build_map_spec",
+    "map_spec_cache_key",
+    "release_map_spec",
+    "resolve_map_cache_dir",
+    "save_map_spec_cache",
+]

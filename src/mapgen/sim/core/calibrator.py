@@ -28,7 +28,8 @@ from scipy.stats import kendalltau
 
 from mapgen.sim import gpu_calibrate
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
-from mapgen.sim.core.map_bridge import USE_DEFAULT_WEAPON_STATS, MapSpec, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import USE_DEFAULT_WEAPON_STATS, MapSpec
+from mapgen.sim.core.map_cache import load_or_build_map_spec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import (
     ScriptedPolicyParams,
@@ -44,7 +45,6 @@ from mapgen.sim.core.state import (
     SimStaticTables,
 )
 from mapgen.sim.core.step import sim_reset, sim_step
-from mapgen.sim.map import read_sim_map
 
 _MAP_SUFFIX: Final = ".simmap.json"
 _SURVIVAL_END_SLACK_S: Final = 10.0
@@ -470,22 +470,17 @@ def load_map_spec_from_path(
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    cache_dir: Path | None = None,
 ) -> MapSpec:
-    """Load a single :class:`MapSpec` from one ``*.simmap.json`` file and drop intermediates."""
-    sim_map = read_sim_map(map_path)
-    hull_field = sim_map.hull_field
-    sight_field = None if hull_field is None else hull_field.sight
-    spec = map_spec_from_simmap(
-        sim_map,
-        weapon_stats_doc=weapon_stats_doc,
+    """Load a single :class:`MapSpec` from one ``*.simmap.json`` file (using disk cache if enabled)."""
+    return load_or_build_map_spec(
+        map_path,
+        cache_dir=cache_dir,
         num_agents=num_agents,
         num_rays=num_rays,
-        sim_cache=map_path.parent,
+        enable_rays=num_rays > 0,
+        weapon_stats_doc=weapon_stats_doc,
     )
-    # Drop references to large intermediate map and field buffers immediately.
-    del sight_field, hull_field, sim_map
-    gc.collect()
-    return spec
 
 
 def _make_path_loader(

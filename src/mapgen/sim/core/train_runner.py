@@ -12,7 +12,6 @@ simulator modules.
 
 from __future__ import annotations
 
-import gc
 import hashlib
 import json
 import time
@@ -72,6 +71,7 @@ from mapgen.sim.core.map_bridge import (
     map_spec_from_simmap,
     resolve_weapon_stats_doc,
 )
+from mapgen.sim.core.map_cache import load_or_build_map_spec, release_map_spec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import (
     ScriptedPolicyParams,
@@ -86,7 +86,6 @@ from mapgen.sim.core.state import (
     OUTCOME_DEFEND_WIN,
     OUTCOME_TIMEOUT,
     TEAM_SECURITY,
-    BucketCaps,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -111,7 +110,7 @@ from mapgen.sim.env_contract import (
     make_step_out,
 )
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
-from mapgen.sim.map import SimMap, read_sim_map
+from mapgen.sim.map import SimMap
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
 from mapgen.sim.rl_norm import RunningStats, init_running_stats
@@ -213,6 +212,7 @@ class CoreTrainConfig:
     use_dense_shaping: bool = True
     dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
     map_rotate_every: int = 0
+    map_cache_dir: Path | None = None
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -360,6 +360,7 @@ def _resolve_map_specs(
     num_rays: int,
     enable_rays: bool,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    map_cache_dir: Path | None = None,
 ) -> list[MapSpec]:
     """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
     if maps is None:
@@ -387,13 +388,13 @@ def _resolve_map_specs(
                 raise ValueError("MapSpec passed to level0 training must have enable_rays=True and caps.rays >= 1")
             spec = item
         elif isinstance(item, Path):
-            sim_map = read_sim_map(item)
-            spec = map_spec_from_simmap(
-                sim_map,
-                weapon_stats_doc=weapon_stats_doc,
+            spec = load_or_build_map_spec(
+                item,
+                cache_dir=map_cache_dir,
                 num_agents=num_agents,
                 num_rays=num_rays,
-                sim_cache=item.parent,
+                enable_rays=enable_rays,
+                weapon_stats_doc=weapon_stats_doc,
             )
         else:
             spec = map_spec_from_simmap(
@@ -462,29 +463,6 @@ def core_config_from_train_config(
         decision_stride=DEFAULT_STRIDES[level],
         seed=int(getattr(train_cfg, "seed", 1)),
     )
-
-
-def release_map_spec(
-    prev_spec: MapSpec | None,
-    next_caps: BucketCaps | None = None,
-    *,
-    force_clear_caches: bool = False,
-) -> bool:
-    """Release ``prev_spec`` host RAM via ``gc.collect()`` and only clear XLA caches on ``BucketCaps`` change.
-
-    Avoids redundant ``jax.clear_caches()`` calls when consecutive maps share the same
-    :class:`BucketCaps` so compiled PPO kernels stay warm across map rotations. Returns
-    ``True`` if ``jax.clear_caches()`` was invoked, ``False`` otherwise.
-    """
-    prev_caps = None if prev_spec is None else prev_spec.config.caps
-    should_clear = bool(
-        force_clear_caches or (prev_caps is not None and next_caps is not None and prev_caps != next_caps)
-    )
-    del prev_spec
-    gc.collect()
-    if should_clear:
-        jax.clear_caches()
-    return should_clear
 
 
 def _tables_cache_signature(spec: MapSpec) -> tuple[Any, ...]:
@@ -1728,6 +1706,7 @@ def _train_core(
         num_rays=cfg.num_rays,
         enable_rays=level == "level0" or cfg.num_rays > 0,
         weapon_stats_doc=weapon_stats_doc,
+        map_cache_dir=cfg.map_cache_dir,
     )
     num_maps = len(map_specs)
 
