@@ -29,6 +29,9 @@ from mapgen.sim.core.exams import (
     DEFAULT_EXAM_MAX_TICKS,
     CoreExamConfig,
     CoreExamMetrics,
+    EarlyStopConfig,
+    EarlyStopTracker,
+    _evaluate_exam_pass,
     evaluate_policy_on_map,
     make_l0_combat_env_from_map_spec,
     run_core_exam,
@@ -49,8 +52,12 @@ _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
         "baseline.scripted.mean_reward",
         "baseline.random.win_rate",
         "baseline.random.mean_reward",
+        "baseline.idle.win_rate",
+        "baseline.idle.mean_reward",
         "pass.beats_random",
         "pass.beats_scripted",
+        "pass.beats_idle",
+        "pass.has_combat_skill",
     }
 )
 _FORBIDDEN_PRIMITIVES: frozenset[str] = frozenset({"cond", "while"})
@@ -212,6 +219,7 @@ def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
     for mode, pol, low in (
         ("scripted", None, None),
         ("random", None, None),
+        ("idle", None, None),
         ("policy", l0_policy, None),
         ("policy", l1_policy, l0_policy),
     ):
@@ -225,6 +233,9 @@ def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
         assert jit_metrics.damage_dealt_per_episode >= 0.0
         assert jit_metrics.kills_per_episode >= 0.0
         assert jit_metrics.deaths_per_episode >= 0.0
+        if mode == "idle":
+            assert jit_metrics.kills_per_episode == 0.0
+            assert jit_metrics.damage_dealt_per_episode == 0.0
 
 
 def test_evaluate_policy_on_map_validation() -> None:
@@ -489,3 +500,162 @@ def test_exam_default_max_ticks_and_kill_death_aggregation() -> None:
     # Random controlled agent facing scripted defenders at 160u dies reliably and reports deaths_per_episode > 0.
     random_m = evaluate_policy_on_map(arena, None, cfg=cfg, mode="random")
     assert random_m.deaths_per_episode > 0.0
+
+
+def test_strict_pass_rule_rejects_idle_and_hiding_policies_and_accepts_active_skill() -> None:
+    """Idle and passive hiding bots fail even with high survival reward; active skilled bots pass."""
+    cfg = CoreExamConfig()
+    assert cfg.min_kill_margin == 0.25
+    assert cfg.min_objective_margin == 0.05
+
+    with pytest.raises(ValueError, match="min_kill_margin"):
+        CoreExamConfig(min_kill_margin=-0.1)
+    with pytest.raises(ValueError, match="min_objective_margin"):
+        CoreExamConfig(min_objective_margin=-0.1)
+
+    scripted = CoreExamMetrics(
+        win_rate=0.40,
+        mean_reward=0.80,
+        kills_per_episode=1.20,
+        deaths_per_episode=0.80,
+        lives_ratio=1.50,
+        objectives_per_round=0.30,
+        damage_dealt_per_episode=150.0,
+        episodes=32,
+    )
+    random_m = CoreExamMetrics(
+        win_rate=0.05,
+        mean_reward=-0.60,
+        kills_per_episode=0.05,
+        deaths_per_episode=1.00,
+        lives_ratio=0.05,
+        objectives_per_round=0.00,
+        damage_dealt_per_episode=10.0,
+        episodes=32,
+    )
+    idle_m = CoreExamMetrics(
+        win_rate=0.00,
+        mean_reward=-0.20,
+        kills_per_episode=0.00,
+        deaths_per_episode=0.90,
+        lives_ratio=0.00,
+        objectives_per_round=0.00,
+        damage_dealt_per_episode=0.0,
+        episodes=32,
+    )
+
+    # Standing-still (idle) policy ALWAYS fails, even if all margins are set to zero.
+    for test_cfg in (
+        cfg,
+        CoreExamConfig(pass_win_margin=0.0, pass_reward_margin=0.0, min_kill_margin=0.0, min_objective_margin=0.0),
+    ):
+        passed, _, beats_idle, _, has_skill = _evaluate_exam_pass(idle_m, scripted, random_m, idle_m, test_cfg)
+        assert passed is False
+        assert beats_idle is False
+        assert has_skill is False
+
+    # Passive hiding bot with 0.02 kills/ep, 0.00 win_rate, 0.00 objectives, and inflated survival reward fails.
+    hiding_bot = CoreExamMetrics(
+        win_rate=0.00,
+        mean_reward=5.00,
+        kills_per_episode=0.02,
+        deaths_per_episode=0.01,
+        lives_ratio=2.00,
+        objectives_per_round=0.00,
+        damage_dealt_per_episode=2.0,
+        episodes=32,
+    )
+    passed, beats_rand, beats_idle, beats_scr, has_skill = _evaluate_exam_pass(
+        hiding_bot, scripted, random_m, idle_m, cfg
+    )
+    assert beats_rand is True
+    assert beats_idle is True
+    assert beats_scr is False
+    assert has_skill is False
+    assert passed is False
+
+    # Even if scripted had 0.0 win_rate and 0.0 margin, a hiding bot with 0 kills / 0 objectives still fails.
+    weak_scripted = CoreExamMetrics(
+        win_rate=0.00,
+        mean_reward=0.00,
+        kills_per_episode=0.00,
+        deaths_per_episode=1.00,
+        lives_ratio=0.00,
+        objectives_per_round=0.00,
+        damage_dealt_per_episode=0.0,
+        episodes=32,
+    )
+    passed_w, _, _, beats_scr_w, has_skill_w = _evaluate_exam_pass(
+        hiding_bot,
+        weak_scripted,
+        random_m,
+        idle_m,
+        CoreExamConfig(pass_win_margin=0.0),
+    )
+    assert beats_scr_w is True
+    assert has_skill_w is False
+    assert passed_w is False
+
+    # Active skilled policy beating all three baselines with kills and objectives passes.
+    skilled = CoreExamMetrics(
+        win_rate=0.60,
+        mean_reward=2.50,
+        kills_per_episode=1.50,
+        deaths_per_episode=0.50,
+        lives_ratio=3.00,
+        objectives_per_round=0.40,
+        damage_dealt_per_episode=220.0,
+        episodes=32,
+    )
+    passed_ok, beats_rand_ok, beats_idle_ok, beats_scr_ok, has_skill_ok = _evaluate_exam_pass(
+        skilled, scripted, random_m, idle_m, cfg
+    )
+    assert beats_rand_ok is True
+    assert beats_idle_ok is True
+    assert beats_scr_ok is True
+    assert has_skill_ok is True
+    assert passed_ok is True
+
+
+def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
+    """run_core_exam marks an idle-equivalent policy as failed and EarlyStopTracker refuses to stop."""
+    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=31)
+
+    real_eval = evaluate_policy_on_map
+
+    def _eval_with_idle_policy(
+        ms: MapSpec,
+        pol: Any,
+        *,
+        cfg: CoreExamConfig = cfg,
+        lower_policy: Any = None,
+        mode: Any = "policy",
+        controlled_agent: int = 0,
+    ) -> CoreExamMetrics:
+        effective_mode = "idle" if mode == "policy" else mode
+        return real_eval(
+            ms,
+            None,
+            cfg=cfg,
+            lower_policy=None,
+            mode=effective_mode,
+            controlled_agent=controlled_agent,
+        )
+
+    monkeypatch.setattr("mapgen.sim.core.exams.evaluate_policy_on_map", _eval_with_idle_policy)
+    entry = run_core_exam(l0_ckpt, [map_spec], stage="core-level0", cfg=cfg)
+    assert entry["passed"] is False
+    assert entry["scores"]["pass.beats_idle"] == 0.0
+    assert entry["scores"]["pass.has_combat_skill"] == 0.0
+
+    tracker = EarlyStopTracker(EarlyStopConfig(patience_exams=1, stop_on_pass_and_plateau=True))
+    d1 = tracker.record_exam(entry, step=100)
+    d2 = tracker.record_exam(entry, step=200)
+    assert d1.should_stop is False
+    assert d2.should_stop is False
+    assert d2.reason == "not_passed"
