@@ -25,7 +25,7 @@ from typing import Any, Final
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
+from mapgen.report.episode_schema import CORE_FIELDS, EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
 
 PAGE: Final = "player.html"
@@ -385,7 +385,8 @@ def _declared(folder: Path) -> dict[str, tuple[str, ...]]:
             return {str(s["name"]): tuple(s["fields"]) for s in stages}
     except (ValueError, KeyError, TypeError, OSError):
         pass
-    return {d.stage.name: tuple(d.fields) for d in CURRICULUM}
+    core = {f"core-level{n}": CORE_FIELDS for n in (0, 1)}
+    return core | {d.stage.name: tuple(d.fields) for d in CURRICULUM}
 
 
 def _full(

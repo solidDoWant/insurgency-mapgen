@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from typing import Any, Final
 
-from mapgen.report import core_run, site
+from mapgen.report import core_run, player, site
 from mapgen.report.site_charts import Series, line_chart, number
 from mapgen.sim.metric_help import help_for
 
@@ -256,7 +256,23 @@ def build_pages(folder: Path, crumb: tuple[str, str] | None = None, viewer: bool
         "checkpoints.html": ("Checkpoints", _checkpoint_page(folder)),
         "run.html": ("Run info", _run_page(folder)),
     }
-    return {
+    replays = player.replay_steps(folder)
+    if replays:
+        link = f'<p><a href="{player.PAGE}">Replays of the exam episodes</a></p>'
+        bodies["checkpoints.html"] = ("Checkpoints", _checkpoint_page(folder) + link)
+    pages = {
         name: site.shell(folder.resolve().name, crumb, title, name, body, viewer=viewer)
         for name, (title, body) in bodies.items()
     }
+    if replays:
+        page = site.shell(
+            folder.resolve().name,
+            crumb,
+            "Replay player",
+            "checkpoints.html",
+            player.page_body(folder, False),  # no re-simulation: a core replay already holds every field
+            viewer=viewer,
+        )
+        script = f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>'
+        pages[player.PAGE] = page.replace('<script src="site.js"></script>', script, 1)
+    return pages

@@ -50,6 +50,12 @@ The schema `core_train_run` in `run.json` alone makes a folder a core run. The s
 
 A stage shows as passed only with an exam result in `exams.json`. That result also wins over a "passed" in `stages.json`. The exam table shows the model beside the scripted and the random baseline, and the failed condition. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
 
+### Replays of a core run
+
+`python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR` plays the exam's held-out maps again from a saved checkpoint. RUN_DIR is a level folder or the folder above `l0` and `l1`. It plays the whole exam batch and records the first lanes. Use the exam's values for `--held-out`, `--episodes`, `--max-ticks` and `--seed` if they changed.
+
+Each level folder gets the files of the player in `replays/`. The core pages then include `player.html`. The player draws agent 0 only. The other agents are in the `players` list of `step-N.json`, and no page draws them yet. Level 2 is refused, because the core exam can't play a commander.
+
 ### Where the stages come from
 
 `src/mapgen/sim/curriculum.py` holds the curriculum definition. Each stage declares its `level`, its `metrics` (key, label and which direction is better), its pass `rules` and the inspector `fields` it carries. A rule compares one metric of the policy with the scripted benchmark, the warm start (the first exam of the stage) or a fixed value, with a margin; the stage passes when every rule holds. The trainer writes the definition to `curriculum.json` in the run folder; without that file the page uses the code. A new stage appears on the site with no dashboard change, and a stage page shows only the metrics that stage declares.
