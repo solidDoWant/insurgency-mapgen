@@ -284,7 +284,7 @@ def test_on_a_map_of_its_training_a_model_walks_with_the_files_of_the_training(
     assert built.pop() is sim
 
 
-def test_map_files_that_are_not_those_of_the_training_are_refused(
+def test_map_files_that_are_not_those_of_the_training_give_one_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(core_players, "ROWS", 1)
@@ -309,8 +309,11 @@ def test_map_files_that_are_not_those_of_the_training_are_refused(
     assert "digest" not in caplog.text
     # The same nav mesh, but the list of the links that a player can't walk is another.
     (maps / lists).write_text(json.dumps({**hull, "blocked": []}))
-    with pytest.raises(CoreModelError, match=f"tables of {sim.map_name} are not those"):
-        load_players(folder, game_of(sim))
+    load_players(folder, game_of(sim))
+    (warning,) = [r.getMessage() for r in caplog.records if "not those that the model was trained on" in r.getMessage()]
+    assert sim.map_name in warning
+    assert "files in its folder `maps` are others" in warning
+    assert "core has changed since the training" in warning
     del meta["map_digests"]
     save_model(folder, meta)
     load_players(folder, game_of(sim))

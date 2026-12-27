@@ -121,8 +121,10 @@ class CorePlayers:
 
 
 def _check_map(model: CoreModel, spec: MapSpec) -> None:
-    """Refuse the tables of a map of the training that are others than those of the training.
+    """Warn when the tables of a map of the training are others than those of the training.
 
+    That is no reason to refuse the model: core's digest also covers the weapon table and the way core reads a map, so
+    after a change of core it differs for each older model, also with the right files.
     The model may name more maps than its folder holds: only the played map is compared.
     """
     if spec.map_name not in model.maps:
@@ -131,9 +133,12 @@ def _check_map(model: CoreModel, spec: MapSpec) -> None:
     if trained is None:
         log.warning("the model names no digest of %s: its map files may be others than in the training", spec.map_name)
     elif _compute_single_map_digest(spec) != trained:
-        raise CoreModelError(
-            f"the tables of {spec.map_name} are not those that the model was trained on. Either its files in "
-            f"{MAPS_DIR} are others, or this build reads maps or weapons in another way than the trainer did"
+        log.warning(
+            "the tables of %s are not those that the model was trained on, so it may play worse. Either the files in "
+            "its folder `%s` are others, or core has changed since the training (its weapon table, or how it reads a "
+            "map)",
+            spec.map_name,
+            MAPS_DIR,
         )
 
 

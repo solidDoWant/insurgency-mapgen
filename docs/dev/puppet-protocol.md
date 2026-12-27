@@ -549,7 +549,8 @@ The option `puppet_model` names a folder in `core-models` on the artifacts volum
   If not, the build makes its own map first. That took over 15 minutes for `embassy_coop` on a busy runner.
   The model's file has a digest for each map of the training (`map_digests`). It covers the tables that core makes from
   the map files, and the weapon table of the build. The brain compares only the played map, so the folder can hold fewer
-  maps than the training had. If the digests differ, the model is refused.
+  maps than the training had. If the digests differ, the model still plays and the log of the build has a warning.
+  It names both causes: other map files, or a core that changed since the training.
 - `lower`: only for a level-1 model that was trained above a level-0 model. It is the checkpoint folder of that
   level-0 model. The file of the level-1 model names it as `lower_checkpoint`, with a path on the trainer's machine.
   It also has the digest of that checkpoint (`lower_checkpoint_digest`). A folder with another digest is refused.
