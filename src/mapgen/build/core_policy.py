@@ -36,9 +36,11 @@ from mapgen.sim.core.checkpoint import (
     compute_checkpoint_digest,
     load_core_policy,
 )
+from mapgen.sim.core.explosives import ORD_FRAG
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.sight import cast_ray_ring_sdf
 from mapgen.sim.core.state import (
+    DEFAULT_FRAG_STOCK,
     DEFAULT_RAYS,
     STANCE_CROUCH,
     STANCE_PRONE,
@@ -50,7 +52,13 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.step import OBS_LAYOUT_VERSION, SimAction, build_obs, obs_dim
+from mapgen.sim.core.step import (
+    DEFAULT_GRENADE_CARRY_LIMITS,
+    OBS_LAYOUT_VERSION,
+    SimAction,
+    build_obs,
+    obs_dim,
+)
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 from mapgen.sim.guns import stat_row
 from mapgen.sim.intent import Intent
@@ -125,6 +133,13 @@ BODY_INPUTS: Final = (
     InputField("cache_health", 1, "the plugin doesn't report the health of a cache", 1.0),
     InputField("counterattack", reported=True),
     InputField("round_time"),
+    InputField(
+        "frag_stock",
+        1,
+        "the plugin doesn't report frag stock",
+        DEFAULT_FRAG_STOCK / DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG],
+    ),
+    InputField("throw_busy", 1, "the plugin doesn't report throw hand-busy time"),
 )
 TACTICAL_INPUTS: Final = (
     InputField("enemy_direction", 3),

@@ -19,6 +19,7 @@ from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
 from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
+    STANCE_PRONE,
     TEAM_NONE,
     TEAM_SECURITY,
     AgentState,
@@ -50,6 +51,11 @@ DEFAULT_GRAVITY: Final = 800.0
 DEFAULT_RESTITUTION: Final = 0.45
 DEFAULT_FRICTION: Final = 0.65
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
+# Measured overhand frag pin pull + release (1.80 s) plus gun holster and redraw (~0.55 s each).
+DEFAULT_THROW_BUSY_SECONDS: Final = 2.90
+# Engine overhand throw speeds (world units/s): standing/crouch 1000, prone 620.
+DEFAULT_THROW_SPEED: Final = 1000.0
+PRONE_THROW_SPEED: Final = 620.0
 
 
 class ExplosivesTables(NamedTuple):
@@ -139,29 +145,70 @@ def _assign_free_slots(free_mask: jax.Array, want_mask: jax.Array) -> jax.Array:
     return free_mask[:, :, None] & want_mask[:, None, :] & (slot_rank[:, :, None] == req_rank[:, None, :])
 
 
+def view_throw_velocity(
+    yaw_deg: jax.Array,
+    pitch_deg: jax.Array,
+    stance: jax.Array | None = None,
+    *,
+    speed: float = DEFAULT_THROW_SPEED,
+    prone_speed: float = PRONE_THROW_SPEED,
+) -> jax.Array:
+    """Compute 3D grenade launch velocity ``float32[..., 3]`` along the agent's view direction."""
+    yaw_r = jnp.deg2rad(yaw_deg.astype(jnp.float32))
+    pitch_r = jnp.deg2rad(pitch_deg.astype(jnp.float32))
+    cos_p = jnp.cos(pitch_r)
+    view_dir = jnp.stack([cos_p * jnp.cos(yaw_r), cos_p * jnp.sin(yaw_r), jnp.sin(pitch_r)], axis=-1)
+    if stance is None:
+        launch_speed = jnp.float32(speed)
+    else:
+        launch_speed = jnp.where(
+            stance == jnp.int8(STANCE_PRONE),
+            jnp.float32(prone_speed),
+            jnp.float32(speed),
+        )[..., None]
+    return (view_dir * launch_speed).astype(jnp.float32)
+
+
 def _spawn_ordnance(
     world: WorldDynamicState,
     agents: AgentState,
     action: OrdnanceAction,
     et: ExplosivesTables,
-) -> WorldDynamicState:
-    """Insert newly thrown/launched ordnance into free ``ordnance_*`` pool slots."""
+) -> tuple[WorldDynamicState, jax.Array]:
+    """Insert newly thrown/launched ordnance into free ``ordnance_*`` pool slots.
+
+    Returns ``(updated_world, agent_threw[B, A])`` marking agents that spawned ordnance.
+    """
+    is_frag = action.throw_kind == jnp.int8(ORD_FRAG)
+    has_stock = (~is_frag) | (agents.frag_stock > jnp.int16(0))
+    not_busy = agents.throw_busy_timer <= jnp.float32(0.0)
     want_throw = (
-        agents.active_mask & agents.alive & (action.throw_kind > ORD_NONE) & (action.throw_kind < NUM_ORD_KINDS)
+        agents.active_mask
+        & agents.alive
+        & (action.throw_kind > ORD_NONE)
+        & (action.throw_kind < NUM_ORD_KINDS)
+        & has_stock
+        & not_busy
     )
     free_mask = ~world.ordnance_active
     assign = _assign_free_slots(free_mask, want_throw)  # [B, K_ord, A]
     slot_filled = jnp.any(assign, axis=2)  # [B, K_ord]
+    agent_threw = jnp.any(assign, axis=1)  # [B, A]
     src_agent = jnp.argmax(assign.astype(jnp.int32), axis=2)  # [B, K_ord]
+
+    # When throw_vel is zero (unspecified), derive launch velocity from the thrower's 3D view.
+    default_vel = view_throw_velocity(agents.yaw, agents.pitch, agents.stance)
+    vel_sq = jnp.sum(action.throw_vel * action.throw_vel, axis=-1)
+    resolved_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.throw_vel, default_vel)
 
     b_idx = jnp.arange(agents.alive.shape[0], dtype=jnp.int32)[:, None]
     spawn_pos = agents.pos[b_idx, src_agent] + jnp.asarray([0.0, 0.0, _THROW_HEIGHT], dtype=jnp.float32)
-    spawn_vel = action.throw_vel[b_idx, src_agent]
+    spawn_vel = resolved_vel[b_idx, src_agent]
     spawn_kind = action.throw_kind[b_idx, src_agent].astype(jnp.int8)
     spawn_fuse = et.fuse_ticks[jnp.clip(spawn_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)]
     spawn_owner = src_agent.astype(jnp.int16)
 
-    return world._replace(
+    new_world = world._replace(
         ordnance_active=world.ordnance_active | slot_filled,
         ordnance_pos=jnp.where(slot_filled[..., None], spawn_pos, world.ordnance_pos),
         ordnance_vel=jnp.where(slot_filled[..., None], spawn_vel, world.ordnance_vel),
@@ -169,6 +216,7 @@ def _spawn_ordnance(
         ordnance_fuse=jnp.where(slot_filled, spawn_fuse, world.ordnance_fuse),
         ordnance_owner=jnp.where(slot_filled, spawn_owner, world.ordnance_owner),
     )
+    return new_world, agent_threw
 
 
 def _sample_local_floor_z(
@@ -591,7 +639,7 @@ def step_explosives(  # noqa: PLR0917
     substeps = config.max_bounce_substeps
 
     # 1. Spawn newly thrown/launched ordnance into free pool slots.
-    world_spawned = _spawn_ordnance(world, agents, action, et)
+    world_spawned, agent_threw = _spawn_ordnance(world, agents, action, et)
 
     # 2. Bounded static-unroll ballistic integration and bounce damping.
     world_moved, rocket_impact = _advance_ballistics(
@@ -680,7 +728,25 @@ def step_explosives(  # noqa: PLR0917
         jnp.where(agents.active_mask, agents.health, jnp.float32(0.0)),
     )
     new_alive = agents.alive & (new_health > jnp.float32(0.0))
-    new_agents = agents._replace(health=new_health, alive=new_alive)
+    threw_frag = agent_threw & (action.throw_kind == jnp.int8(ORD_FRAG))
+    new_frag_stock = jnp.where(
+        threw_frag,
+        jnp.maximum(agents.frag_stock - jnp.int16(1), jnp.int16(0)),
+        agents.frag_stock,
+    ).astype(jnp.int16)
+    raw_decayed_busy = agents.throw_busy_timer - jnp.float32(config.dt)
+    decayed_busy = jnp.where(raw_decayed_busy <= jnp.float32(1e-4), jnp.float32(0.0), raw_decayed_busy)
+    new_throw_busy = jnp.where(
+        new_alive,
+        jnp.where(agent_threw, jnp.float32(DEFAULT_THROW_BUSY_SECONDS), decayed_busy),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+    new_agents = agents._replace(
+        health=new_health,
+        alive=new_alive,
+        frag_stock=new_frag_stock,
+        throw_busy_timer=new_throw_busy,
+    )
 
     # Decay existing flash timers when running standalone, and add new flash hits.
     if decay_timers:
@@ -709,6 +775,8 @@ __all__ = [
     "DEFAULT_FRICTION",
     "DEFAULT_GRAVITY",
     "DEFAULT_RESTITUTION",
+    "DEFAULT_THROW_BUSY_SECONDS",
+    "DEFAULT_THROW_SPEED",
     "NUM_ORD_KINDS",
     "ORD_C4",
     "ORD_FLASH",
@@ -717,9 +785,11 @@ __all__ = [
     "ORD_NONE",
     "ORD_ROCKET",
     "ORD_SMOKE",
+    "PRONE_THROW_SPEED",
     "ExplosivesStepOut",
     "ExplosivesTables",
     "OrdnanceAction",
     "default_explosives_tables",
     "step_explosives",
+    "view_throw_velocity",
 ]

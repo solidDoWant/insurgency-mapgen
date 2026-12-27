@@ -1139,6 +1139,8 @@ def step_movement(
         active_mask=agents.active_mask,
         motor=next_motor,
         weapon=agents.weapon,
+        frag_stock=agents.frag_stock,
+        throw_busy_timer=agents.throw_busy_timer,
     )
 
 

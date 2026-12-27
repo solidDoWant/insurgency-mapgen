@@ -67,6 +67,8 @@ DEFAULT_BREAKABLE_CRATE_HP: Final = 100.0
 PICKUP_RANGE: Final = 64.0
 # Default width of per-agent ordnance stock vector matching ordnance kind codes.
 DEFAULT_ORD_STOCK_KINDS: Final = 7
+# Default starting frag grenade stock per agent matching standard kit loadout.
+DEFAULT_FRAG_STOCK: Final = 1
 
 # Stance codes shared by AgentState.stance and MotorSubState.stance_from.
 STANCE_STAND: Final = 0
@@ -343,6 +345,8 @@ class AgentState(NamedTuple):
     active_mask: jax.Array  # bool[B, A]  False for padded/unused agent slots
     motor: MotorSubState
     weapon: WeaponSubState
+    frag_stock: jax.Array  # int16[B, A]  remaining frag grenades carried
+    throw_busy_timer: jax.Array  # float32[B, A]  seconds remaining while hands are busy throwing
 
 
 class PerceptionState(NamedTuple):
@@ -610,6 +614,8 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         active_mask=jnp.zeros((b, a), dtype=jnp.bool_),
         motor=motor,
         weapon=weapon,
+        frag_stock=jnp.full((b, a), DEFAULT_FRAG_STOCK, dtype=jnp.int16),
+        throw_busy_timer=jnp.zeros((b, a), dtype=jnp.float32),
     )
 
     perception = PerceptionState(
