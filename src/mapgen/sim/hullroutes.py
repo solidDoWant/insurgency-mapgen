@@ -870,8 +870,10 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
         end, run = _run_of_tiles(plan, at)
         boxes = [np.array(key) for key in run]
         shared_hits = hullfield.tile_hits_many(triangles, boxes)
-        for members, strides, reach, box, span in plan[at:end]:
-            hits = hullfield.hits_over(triangles, shared_hits[run[_box_key(box)]], span)
+        run_hits = hullfield.hits_over_many(
+            triangles, [(shared_hits[run[_box_key(box)]], span) for _, _, _, box, span in plan[at:end]]
+        )
+        for (members, strides, reach, _, _), hits in zip(plan[at:end], run_hits, strict=True):
             filling.append((members, strides, reach, hits))
             if sum(len(h.rays) for *_, h in filling) >= _fill_hits():
                 fill()

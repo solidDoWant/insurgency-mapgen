@@ -11,8 +11,9 @@ import numpy.typing as npt
 import pytest
 import trimesh
 
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import CollisionMesh, Solid
 from mapgen.model.nav import AreaAttribute
+from mapgen.sim import _hullfield_build as hfb
 from mapgen.sim import borderledges, hullfield, hullroutes, sightfield
 from mapgen.sim.gpu_raytrace import (
     AUTO_MIN_RAYS,
@@ -362,3 +363,107 @@ def test_stacked_mover_and_arrive_jobs_match_single_link_reference() -> None:
     assert (4, 5) not in blocked
     ledges = borderledges._ledges(sim, mesh)
     assert isinstance(ledges, frozenset)
+
+
+def test_solid_faces_gpu_bvh_and_aabb_culling_match_cpu_embree(monkeypatch: pytest.MonkeyPatch) -> None:
+    mesh = _multi_room_mesh()
+    rng = np.random.default_rng(77)
+    # Mix of interior points, exterior points inside AABB, and points strictly above the mesh AABB.
+    inside_aabb = rng.uniform(low=[-300.0, -300.0, -32.0], high=[300.0, 300.0, 200.0], size=(600, 3))
+    above_aabb = rng.uniform(low=[-300.0, -300.0, 300.0], high=[300.0, 300.0, 500.0], size=(100, 3))
+    pts = np.vstack([inside_aabb, above_aabb])
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_solid, cpu_clip = mesh.solid_faces(pts)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_solid, gpu_clip = mesh.solid_faces(pts)
+
+    np.testing.assert_array_equal(gpu_solid >= 0, cpu_solid >= 0)
+    np.testing.assert_array_equal(gpu_clip >= 0, cpu_clip >= 0)
+    assert not np.any(cpu_solid[600:] >= 0)
+    assert not np.any(gpu_solid[600:] >= 0)
+
+
+def test_hits_over_many_and_opening_cells_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    mesh = _multi_room_mesh()
+    triangles = hullfield.mesh_triangles(mesh)
+    boxes = [
+        np.array([-256.0, -256.0, 64.0, 64.0], dtype=np.float64),
+        np.array([-64.0, -64.0, 256.0, 256.0], dtype=np.float64),
+    ]
+    spans = [(-32.0, 128.0), (-32.0, 256.0)]
+    tiles = hullfield.tile_hits_many(triangles, boxes)
+
+    with _raytrace_env(monkeypatch, "0"):
+        batched_cpu = hullfield.hits_over_many(triangles, list(zip(tiles, spans, strict=True)))
+        single_cpu = [hullfield.hits_over(triangles, t, s) for t, s in zip(tiles, spans, strict=True)]
+    with _raytrace_env(monkeypatch, "1"):
+        batched_gpu = hullfield.hits_over_many(triangles, list(zip(tiles, spans, strict=True)))
+
+    for got, ref, gpu in zip(batched_cpu, single_cpu, batched_gpu, strict=True):
+        np.testing.assert_array_equal(got.rays, ref.rays)
+        np.testing.assert_array_equal(got.heights, ref.heights)
+        np.testing.assert_array_equal(got.crossing, ref.crossing)
+        np.testing.assert_array_equal(gpu.rays, ref.rays)
+        np.testing.assert_array_equal(gpu.heights, ref.heights)
+
+    # Verify _derive_sight_tiles matches direct tile_hits_many(sight, ...).
+    sight = hfb.sight_triangles(triangles)
+    derived = hfb._derive_sight_tiles(triangles, sight, tiles, boxes, hfb.CELL)
+    direct = hfb.tile_hits_many(sight, boxes, hfb.CELL)
+    for got_t, ref_t in zip(derived, direct, strict=True):
+        np.testing.assert_array_equal(got_t.ids, ref_t.ids)
+        np.testing.assert_array_equal(got_t.rays, ref_t.rays)
+        np.testing.assert_array_equal(got_t.faces, ref_t.faces)
+        np.testing.assert_array_equal(got_t.heights, ref_t.heights)
+
+    # Verify opening_cells and unended_columns parity between CPU Embree and GPU BVH.
+    normals = np.array([[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0]], dtype=np.float64)
+    box_solid = Solid(
+        normals,
+        np.array([16.0, 0.0, 256.0, 256.0, 256.0, 256.0], dtype=np.float64),
+        np.array([-256.0, -256.0, -16.0], dtype=np.float64),
+        np.array([256.0, 256.0, 0.0], dtype=np.float64),
+    )
+    box = np.array([-256.0, -256.0, 256.0, 256.0], dtype=np.float64)
+    windows = ((-32.0, 128.0), (-32.0, 256.0))
+    solids: tuple[list[Solid], list[Solid]] = ([box_solid], [])
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_cells = hfb.opening_cells(mesh, box, windows, solids, side=32)
+        cpu_unended = hfb.unended_columns(mesh, box, windows, solids, side=32)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_cells = hfb.opening_cells(mesh, box, windows, solids, side=32)
+        gpu_unended = hfb.unended_columns(mesh, box, windows, solids, side=32)
+
+    np.testing.assert_array_equal(gpu_cells, cpu_cells)
+    np.testing.assert_array_equal(gpu_unended, cpu_unended)
+
+
+def test_fast_hit_order_and_more_than_match_reference() -> None:
+    rng = np.random.default_rng(1234)
+    n = 5000
+    rays = rng.integers(0, 400, size=n, dtype=np.int64)
+    faces = rng.integers(0, 1000, size=n, dtype=np.int64)
+    steps = rng.choice(np.array([-1, 0, 1], dtype=np.int64), size=n)
+    heights = rng.choice(np.round(rng.uniform(-200.0, 200.0, size=100), 3), size=n)
+
+    got_order = hfb._hit_order(rays, faces, steps, heights)
+    depth = -np.round(heights, hfb._TIE) + 0.0
+    ref_order = np.lexsort((faces, steps, depth, rays)).astype(np.int64)
+    np.testing.assert_array_equal(got_order, ref_order)
+
+    count = 512
+    c1 = rng.integers(0, count, size=1500, dtype=np.int64)
+    l1 = rng.uniform(0.0, 100.0, size=1500)
+    h1 = l1 + rng.uniform(0.0, 30.0, size=1500)
+    c2 = rng.integers(0, count, size=2000, dtype=np.int64)
+    l2 = rng.uniform(0.0, 100.0, size=2000)
+    h2 = l2 + rng.uniform(0.0, 30.0, size=2000)
+    one = (c1, l1, h1)
+    other = (c2, l2, h2)
+    merged = hfb._merge_spans(other)
+
+    ref_cols = hfb._more_than(count, one, other, other_merged=False)
+    got_cols = hfb._more_than(count, one, merged, other_merged=True)
+    np.testing.assert_array_equal(got_cols, ref_cols)

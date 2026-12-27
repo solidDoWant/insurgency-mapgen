@@ -78,6 +78,40 @@ class MeshTriangles:
     width: npt.NDArray[np.float64] | None = None
     # Which faces of `mesh` these triangles are; None: all that bound a solid.
     own: npt.NDArray[np.bool_] | None = None
+    # Precomputed unit z-normals, non-wall triangle indices/bounds, and sheet indices (None: computed on demand).
+    nz: npt.NDArray[np.float64] | None = None
+    non_wall_ids: npt.NDArray[np.int64] | None = None
+    non_wall_lo: npt.NDArray[np.float64] | None = None
+    non_wall_hi: npt.NDArray[np.float64] | None = None
+    sheet_ids: npt.NDArray[np.int64] | None = None
+
+
+def _non_wall_index(
+    triangles: MeshTriangles,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Precomputed (ids, nz, lo, hi) of non-wall triangles of `triangles`."""
+    if (
+        triangles.non_wall_ids is not None
+        and triangles.nz is not None
+        and triangles.non_wall_lo is not None
+        and triangles.non_wall_hi is not None
+    ):
+        return (
+            triangles.non_wall_ids,
+            triangles.nz[triangles.non_wall_ids],
+            triangles.non_wall_lo,
+            triangles.non_wall_hi,
+        )
+    tri = triangles.tri
+    if len(tri) == 0:
+        empty_i = np.zeros(0, np.int64)
+        empty_f = np.zeros(0, np.float64)
+        empty_b = np.zeros((0, 3), np.float64)
+        return empty_i, empty_f, empty_b, empty_b
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    ids = np.flatnonzero(~_is_wall(tri, nz))
+    return ids, nz[ids], triangles.lo[ids], triangles.hi[ids]
 
 
 def sight_triangles(triangles: MeshTriangles) -> MeshTriangles:
@@ -117,10 +151,34 @@ def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = Non
     def taken(keep: npt.NDArray[np.bool_], **more: Any) -> MeshTriangles:
         faces = np.asarray(mesh.faces, np.int64)[keep]
         tri = np.asarray(mesh.vertices, np.float64)[faces]
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
         sheets = np.asarray(mesh.sheet_faces, np.bool_)[keep]
         known = None if codes is None else codes[keep]
         width = _side_widths(faces, tri)
-        return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets, known, mesh, width=width, own=keep, **more)
+        if len(tri):
+            normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+            non_wall_ids = np.flatnonzero(~_is_wall(tri, nz))
+        else:
+            nz = np.zeros(0, np.float64)
+            non_wall_ids = np.zeros(0, np.int64)
+        sheet_ids = np.flatnonzero(sheets)
+        return MeshTriangles(
+            tri,
+            lo,
+            hi,
+            sheets,
+            known,
+            mesh,
+            width=width,
+            own=keep,
+            nz=nz,
+            non_wall_ids=non_wall_ids,
+            non_wall_lo=lo[non_wall_ids],
+            non_wall_hi=hi[non_wall_ids],
+            sheet_ids=sheet_ids,
+            **more,
+        )
 
     sight = taken(~np.asarray(mesh.clip_faces | mesh.see_through_faces, np.bool_), clip=False)
     keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
@@ -190,15 +248,40 @@ def sheet_columns(
     """The displacement faces over the grid of `box`, each in every cell that its shadow crosses, over the heights it
     has in that cell. With `upright`, only those that the grid's vertical lines can miss: too steep to stand on, and
     either upright or with a shadow narrower than a cell."""
+    if triangles.sheet_ids is not None:
+        if len(triangles.sheet_ids) == 0:
+            empty_i = np.zeros(0, np.int64)
+            empty_f = np.zeros(0, np.float64)
+            return SheetWalls(empty_i, empty_f, empty_f, empty_i)
+        sheet_lo = triangles.lo[triangles.sheet_ids]
+        sheet_hi = triangles.hi[triangles.sheet_ids]
+        corner, nx, ny = _grid(box, cell)
+        half = cell / 2
+        near = (
+            (sheet_hi[:, 0] >= box[0] - half)
+            & (sheet_lo[:, 0] <= box[2] + half)
+            & (sheet_hi[:, 1] >= box[1] - half)
+            & (sheet_lo[:, 1] <= box[3] + half)
+        )
+        ids = triangles.sheet_ids[near]
+    else:
+        lo, hi = triangles.lo, triangles.hi
+        corner, nx, ny = _grid(box, cell)
+        half = cell / 2
+        near = triangles.sheet & (hi[:, 0] >= box[0] - half) & (lo[:, 0] <= box[2] + half)
+        ids = np.flatnonzero(near & (hi[:, 1] >= box[1] - half) & (lo[:, 1] <= box[3] + half))
+    if len(ids) == 0:
+        empty_i = np.zeros(0, np.int64)
+        empty_f = np.zeros(0, np.float64)
+        return SheetWalls(empty_i, empty_f, empty_f, empty_i)
     lo, hi = triangles.lo, triangles.hi
-    corner, nx, ny = _grid(box, cell)
-    half = cell / 2
-    near = triangles.sheet & (hi[:, 0] >= box[0] - half) & (lo[:, 0] <= box[2] + half)
-    ids = np.flatnonzero(near & (hi[:, 1] >= box[1] - half) & (lo[:, 1] <= box[3] + half))
     tri = triangles.tri[ids]
     if upright:
-        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+        if triangles.nz is not None:
+            nz = np.abs(triangles.nz[ids])
+        else:
+            normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
         keep = _is_wall(tri, nz) | ((nz < WALKABLE_NZ) & (_shadow_width(tri) < cell))
         ids, tri = ids[keep], tri[keep]
     first = np.maximum(np.ceil((lo[ids, :2] - half - corner) / cell).astype(np.int64), 0)
@@ -303,23 +386,22 @@ def tile_hits_many(
 ) -> list[TileHits]:
     """`tile_hits` of each of `boxes`, the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
-    lo, hi = triangles.lo, triangles.hi
+    nw_ids, nw_nz, lo, hi = _non_wall_index(triangles)
     prepared = []
     items = []
     for box in boxes:
         keep = (hi[:, 0] >= box[0]) & (lo[:, 0] <= box[2]) & (hi[:, 1] >= box[1]) & (lo[:, 1] <= box[3])
-        ids = np.flatnonzero(keep)
+        sel = np.flatnonzero(keep)
+        ids = nw_ids[sel]
+        nz = nw_nz[sel]
         tri = triangles.tri[ids]
         corner, nx, ny = _grid(box, cell)
         grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
-        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-        upright = _is_wall(tri, nz)
-        ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
         prepared.append((box, corner, nx, ny, ids, nz))
         items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
     hits_list = _vertical_hits_many(items, cell, workers=workers)
-    wall_workers = min(_raster_workers(workers), len(boxes))
+    has_sheets = triangles.sheet_ids is None or len(triangles.sheet_ids) > 0
+    wall_workers = min(_raster_workers(workers), len(boxes)) if has_sheets else 1
     if wall_workers > 1:
         with ThreadPoolExecutor(max_workers=wall_workers) as pool:
             walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
@@ -614,6 +696,169 @@ def _searched(
     return _Searched(mesh_triangles(mesh), (float(heights.min()) - 1.0, float(heights.max()) + 1.0), windows, solids)
 
 
+def _derive_sight_tiles(
+    whole: MeshTriangles,
+    sight: MeshTriangles,
+    whole_tiles: Sequence[TileHits],
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float,
+    *,
+    workers: int | None = None,
+) -> list[TileHits]:
+    """Build `tile_hits_many(sight, boxes, cell)` by reusing vertical hits of triangles shared with `whole`."""
+    if whole.own is None or sight.own is None or whole.own.shape != sight.own.shape:
+        return tile_hits_many(sight, boxes, cell, workers=workers)
+    n_mesh = len(whole.own)
+    sight_pos = np.full(n_mesh, -1, np.int64)
+    sight_pos[sight.own] = np.arange(len(sight.tri), dtype=np.int64)
+    whole_to_sight = sight_pos[whole.own]
+    shared_w = np.flatnonzero(whole_to_sight >= 0)
+    shared_s = whole_to_sight[shared_w]
+    if whole.width is not None and sight.width is not None and len(shared_w):
+        same_widen = (whole.width[shared_w] < cell) == (sight.width[shared_s] < cell)
+        if not same_widen.all():
+            whole_to_sight[shared_w[~same_widen]] = -1
+            shared_w = shared_w[same_widen]
+            shared_s = shared_s[same_widen]
+    covered_s = np.zeros(len(sight.tri), np.bool_)
+    covered_s[shared_s] = True
+    nw_ids, _, _, _ = _non_wall_index(sight)
+    if len(nw_ids) and not covered_s[nw_ids].all():
+        return tile_hits_many(sight, boxes, cell, workers=workers)
+    has_sheets = sight.sheet_ids is None or len(sight.sheet_ids) > 0
+    wall_workers = min(_raster_workers(workers), len(boxes)) if has_sheets else 1
+    if wall_workers > 1:
+        with ThreadPoolExecutor(max_workers=wall_workers) as pool:
+            walls_list = list(pool.map(lambda b: _upright_walls(sight, b, cell), boxes))
+    else:
+        walls_list = [_upright_walls(sight, box, cell) for box in boxes]
+    out: list[TileHits] = []
+    for wt, walls in zip(whole_tiles, walls_list, strict=True):
+        mapped = whole_to_sight[wt.ids]
+        keep = mapped >= 0
+        if keep.all():
+            out.append(
+                TileHits(
+                    wt.box,
+                    wt.cell,
+                    wt.origin,
+                    wt.nx,
+                    wt.ny,
+                    mapped,
+                    wt.nz,
+                    wt.rays,
+                    wt.faces,
+                    wt.heights,
+                    wt.inner,
+                    walls,
+                )
+            )
+            continue
+        renumber = np.cumsum(keep) - 1
+        hit_keep = keep[wt.faces]
+        out.append(
+            TileHits(
+                wt.box,
+                wt.cell,
+                wt.origin,
+                wt.nx,
+                wt.ny,
+                mapped[keep],
+                wt.nz[keep],
+                wt.rays[hit_keep],
+                renumber[wt.faces[hit_keep]],
+                wt.heights[hit_keep],
+                wt.inner[hit_keep],
+                walls,
+            )
+        )
+    return out
+
+
+def _merge_spans(spans: Spans) -> Spans:
+    """Merge overlapping spans in each column into disjoint sorted intervals."""
+    col, lo, hi = spans
+    if len(col) <= 1:
+        return spans
+    order = np.lexsort((lo, col))
+    col, lo, hi = col[order], lo[order], hi[order]
+    by_h = np.argsort(hi, kind="stable")
+    rank = np.empty(len(hi), np.int64)
+    rank[by_h] = np.arange(len(hi))
+    lift = col * len(hi)
+    top = hi[by_h[np.maximum.accumulate(rank + lift) - lift]]
+    fresh = np.ones(len(col), np.bool_)
+    fresh[1:] = (col[1:] != col[:-1]) | (lo[1:] > top[:-1])
+    at = np.flatnonzero(fresh)
+    return col[at], lo[at], np.maximum.reduceat(hi, at)
+
+
+def _maximal_windows(windows: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Drop any window wholly contained inside another window (for `over_all`, a wider window catches every cell)."""
+    kept: list[tuple[float, float]] = []
+    for i, (lo_i, hi_i) in enumerate(windows):
+        covered = False
+        for j, (lo_j, hi_j) in enumerate(windows):
+            if i != j and lo_j <= lo_i and hi_j >= hi_i and (lo_j < lo_i or hi_j > hi_i or j < i):
+                covered = True
+                break
+        if not covered:
+            kept.append((lo_i, hi_i))
+    return kept
+
+
+# Number of parts whose `solid_faces` queries are batched on the main thread before NumPy work runs in parallel.
+_PART_BATCH: Final = 8
+
+
+def _batch_part_inside_caches(
+    whole: MeshTriangles,
+    parts: Sequence[_Part],
+    windows: Sequence[tuple[float, float]],
+) -> list[dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]]:
+    """Compute `_part_inside_cache` for a batch of parts in one batched `solid_faces` call on the main thread."""
+    if whole.mesh is None or not parts or not windows:
+        return [{} for _ in parts]
+    shifts = np.array(list(itertools.product((0.0, CELL / 2), repeat=2)))
+    specs: list[tuple[npt.NDArray[np.float32], int, int, float, float]] = []
+    owners: list[tuple[int, int, tuple[float, float]]] = []
+    for p_idx, part in enumerate(parts):
+        for k, shift in enumerate(shifts):
+            box = part.box + np.tile(shift, 2)
+            corner, nx, ny = _grid(box, CELL)
+            origin = corner.astype(np.float32)
+            for z_span in windows:
+                specs.append((origin, nx, ny, CELL, float(z_span[1])))
+                owners.append((p_idx, k, z_span))
+    results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip)
+    caches: list[dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]] = [{} for _ in parts]
+    for (p_idx, k, z_span), res in zip(owners, results, strict=True):
+        caches[p_idx][k, z_span] = res
+    return caches
+
+
+def _run_parts_batched(
+    work: Callable[
+        [_Searched, _Part, dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None],
+        npt.NDArray[Any],
+    ],
+    parts: Sequence[_Part],
+    searched: _Searched,
+) -> list[npt.NDArray[Any]]:
+    """Run parts in memory-bounded batches: batched `solid_faces` on the main thread, pure NumPy across threads."""
+    n_workers = min(_raster_workers(), _PART_BATCH, len(parts))
+    out: list[npt.NDArray[Any]] = []
+    for start in range(0, len(parts), _PART_BATCH):
+        batch = parts[start : start + _PART_BATCH]
+        caches = _batch_part_inside_caches(searched.triangles, batch, searched.windows)
+        if n_workers > 1 and len(batch) > 1:
+            with ThreadPoolExecutor(max_workers=min(n_workers, len(batch))) as pool:
+                out.extend(pool.map(lambda pair: work(searched, pair[0], pair[1]), zip(batch, caches, strict=True)))
+        else:
+            out.extend(work(searched, part, cache) for part, cache in zip(batch, caches, strict=True))
+    return out
+
+
 def opening_cells(
     mesh: CollisionMesh,
     box: npt.NDArray[np.float64],
@@ -630,32 +875,124 @@ def opening_cells(
     and it may enter one above the window through a face that reaches into it, while the face it leaves by does not. A
     view's own grid is asked too: which narrow faces a line meets depends on the cell (`_may_widen`). The box is looked
     at in parts of `side` grid points a side, which changes the memory it takes and not the cells."""
-    found = in_parts(_cells_of_part, _parts(box, side), _searched, (mesh, windows, solids))
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    parts = _parts(box, side)
+    if map_workers() <= 1:
+        found = _run_parts_batched(_cells_of_part_single, parts, _searched(mesh, windows, solids))
+    else:
+        found = in_parts(_cells_of_part, parts, _searched, (mesh, windows, solids))
     near = np.array(list(itertools.product((-1, 0, 1), repeat=2)), np.int64)
     return np.unique((np.unique(np.concatenate(found), axis=0)[:, None] + near).reshape(-1, 2), axis=0)
 
 
-def _cells_of_part(searched: _Searched, part: _Part) -> npt.NDArray[np.int64]:
+def _cells_of_part_single(
+    searched: _Searched,
+    part: _Part,
+    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+) -> npt.NDArray[np.int64]:
+    return _cells_of_part(searched, part, raster_workers=1, inside_cache=inside_cache)
+
+
+def _part_inside_cache(
+    whole: MeshTriangles,
+    whole_tiles: Sequence[TileHits],
+    windows: Sequence[tuple[float, float]],
+) -> dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]:
+    """Batch `solid_faces` once across all shifted grids and height windows of one part."""
+    if whole.mesh is None:
+        return {}
+    specs: list[tuple[npt.NDArray[np.float32], int, int, float, float]] = []
+    keys: list[tuple[int, tuple[float, float]]] = []
+    for k, tile in enumerate(whole_tiles):
+        for z_span in windows:
+            specs.append((tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])))
+            keys.append((k, z_span))
+    results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip)
+    return dict(zip(keys, results, strict=True))
+
+
+def _half_grid_inside(
+    half_tile: TileHits,
+    shift_tiles: Sequence[TileHits],
+    shift_solids: Sequence[npt.NDArray[np.int64]],
+) -> tuple[npt.NDArray[np.int64], ...] | None:
+    """Gather `solid_faces` for the half-cell grid (`CELL / 2`) from its four `CELL` sub-grids when aligned."""
+    count = half_tile.nx * half_tile.ny
+    if count == 0:
+        return (np.zeros(0, np.int64),)
+    half_origin = half_tile.origin.astype(np.float64)
+    half_step = half_tile.cell
+    hi_idx, hj_idx = np.divmod(np.arange(count, dtype=np.int64), half_tile.ny)
+    a, b = hi_idx & 1, hj_idx & 1
+    i, j = hi_idx >> 1, hj_idx >> 1
+    out = np.full(count, -1, np.int64)
+    covered = np.zeros(count, np.bool_)
+    for k, (tile, solid) in enumerate(zip(shift_tiles, shift_solids, strict=True)):
+        ak, bk = divmod(k, 2)
+        expected = half_origin + np.array([ak * half_step, bk * half_step], np.float64)
+        if not np.array_equal(tile.origin.astype(np.float64), expected) or tile.cell != 2.0 * half_step:
+            return None
+        sel = (a == ak) & (b == bk) & (i < tile.nx) & (j < tile.ny)
+        out[sel] = solid[i[sel] * tile.ny + j[sel]]
+        covered[sel] = True
+    return (out,) if covered.all() else None
+
+
+def _cells_of_part(
+    searched: _Searched,
+    part: _Part,
+    *,
+    raster_workers: int | None = None,
+    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+) -> npt.NDArray[np.int64]:
     """The world cells of `opening_cells` with a column of `part`, without the cells beside them."""
     whole, over_all, windows, _ = searched
+    sight = sight_triangles(whole)
     grids = searched.grids_of(part)
     count = int(grids.size.prod()) * len(grids.shifts)
+    boxes = [part.box + np.tile(shift, 2) for shift in grids.shifts]
+    whole_tiles = tile_hits_many(whole, boxes, CELL, workers=raster_workers)
+    sight_tiles = _derive_sight_tiles(whole, sight, whole_tiles, boxes, CELL, workers=raster_workers)
+    half_tile = tile_hits_many(sight, [part.box], CELL / 2, workers=raster_workers)[0]
+    if inside_cache is None:
+        inside_cache = _part_inside_cache(whole, whole_tiles, windows)
+    half_inside = (
+        _half_grid_inside(half_tile, whole_tiles, [inside_cache[k, windows[-1]][0] for k in range(len(whole_tiles))])
+        if inside_cache and windows
+        else None
+    )
+    over_windows = _maximal_windows(windows)
     found: list[npt.NDArray[np.int64]] = []
-    for triangles, kinds in ((whole, (grids.seen, grids.clipped)), (sight_triangles(whole), (grids.seen,))):
-        for cell, shift, k in grids.rasters():
+    for triangles, kinds, tiles in (
+        (whole, (grids.seen, grids.clipped), whole_tiles),
+        (sight, (grids.seen,), sight_tiles),
+    ):
+        for cell, _, k in grids.rasters():
             if k is None and triangles is whole:
                 continue
             own = [grids.spans_of(k, spans) for spans in kinds]
-            real = own[0] if len(own) == 1 else both_spans(*own)
+            real = _merge_spans(own[0] if len(own) == 1 else both_spans(*own))
+            tile = half_tile if k is None else tiles[k]
             for z_span in (over_all, *windows) if k is not None else windows[-1:]:
-                hits = field_hits(triangles, part.box + np.tile(shift, 2), z_span, cell)
+                if k is None:
+                    cached = half_inside
+                elif (k, z_span) in inside_cache:
+                    cached = inside_cache[k, z_span] if triangles.clip else (inside_cache[k, z_span][0],)
+                elif z_span == over_all:
+                    # `over_all[1]` lies above every vertex of the mesh, so no point starts inside any solid.
+                    empty_inside = np.full(tile.nx * tile.ny, -1, np.int64)
+                    cached = (empty_inside, empty_inside) if triangles.clip else (empty_inside,)
+                else:
+                    cached = None
+                hits = _hits_over_with_inside(triangles, tile, z_span, inside=cached)
                 rays, top, low = solid_stretches(hits, z_span[0])
                 mine = part.owns(hits, cell)[rays]
                 rays, top, low = rays[mine], top[mine], low[mine]
                 column = grids.columns_of(k, hits)[rays]
-                for lowest, highest in windows if z_span is over_all else (z_span,):
+                for lowest, highest in over_windows if z_span is over_all else (z_span,):
                     held = column, np.clip(low, lowest, highest), np.clip(top, lowest, highest)
-                    found.append(_more_than(count, held, real) // len(grids.shifts))
+                    found.append(_more_than(count, held, real, other_merged=True) // len(grids.shifts))
     return grids.cells[np.unique(np.concatenate(found))]
 
 
@@ -671,8 +1008,22 @@ def unended_columns(
     none of the convex `solids` of the map (those that stop a view, and those that stop a mover alone), no crack between
     them and no upright displacement: nothing ended it. Both the field of the hull and that of a view, over each of
     `windows`. None in a mesh with the right openings. Looked at in parts, as in `opening_cells`."""
-    found = in_parts(_unended_of_part, _parts(box, side), _searched, (mesh, windows, solids))
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    parts = _parts(box, side)
+    if map_workers() <= 1:
+        found = _run_parts_batched(_unended_of_part_single, parts, _searched(mesh, windows, solids))
+    else:
+        found = in_parts(_unended_of_part, parts, _searched, (mesh, windows, solids))
     return np.unique(np.concatenate(found), axis=0)
+
+
+def _unended_of_part_single(
+    searched: _Searched,
+    part: _Part,
+    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+) -> npt.NDArray[np.float64]:
+    return _unended_of_part(searched, part, raster_workers=1, inside_cache=inside_cache)
 
 
 class _Suspects(NamedTuple):
@@ -688,20 +1039,48 @@ class _Suspects(NamedTuple):
     real: Spans
 
 
-def _unended_of_part(searched: _Searched, part: _Part) -> npt.NDArray[np.float64]:
+def _unended_of_part(
+    searched: _Searched,
+    part: _Part,
+    *,
+    raster_workers: int | None = None,
+    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+) -> npt.NDArray[np.float64]:
     """The columns of `unended_columns` that are `part`'s own."""
     whole, _, windows, solids = searched
+    sight = sight_triangles(whole)
     grids = searched.grids_of(part)
     count = int(grids.size.prod()) * len(grids.shifts)
+    boxes = [part.box + np.tile(shift, 2) for shift in grids.shifts]
+    whole_tiles = tile_hits_many(whole, boxes, CELL, workers=raster_workers)
+    sight_tiles = _derive_sight_tiles(whole, sight, whole_tiles, boxes, CELL, workers=raster_workers)
+    half_tile = tile_hits_many(sight, [part.box], CELL / 2, workers=raster_workers)[0]
+    if inside_cache is None:
+        inside_cache = _part_inside_cache(whole, whole_tiles, windows)
+    half_inside = (
+        _half_grid_inside(half_tile, whole_tiles, [inside_cache[k, windows[-1]][0] for k in range(len(whole_tiles))])
+        if inside_cache and windows
+        else None
+    )
     suspects: list[_Suspects] = []
-    for triangles, kinds in ((whole, (grids.seen, grids.clipped)), (sight_triangles(whole), (grids.seen,))):
+    for triangles, kinds, tiles in (
+        (whole, (grids.seen, grids.clipped), whole_tiles),
+        (sight, (grids.seen,), sight_tiles),
+    ):
         for cell, shift, k in grids.rasters():
             if k is None and triangles is whole:
                 continue
             own = part.box + np.tile(shift, 2)
             sheets = sheet_columns(triangles, own, cell)
+            tile = half_tile if k is None else tiles[k]
             for heights in windows if k is not None else windows[-1:]:
-                hits = field_hits(triangles, own, heights, cell)
+                if k is None:
+                    cached = half_inside
+                elif (k, heights) in inside_cache:
+                    cached = inside_cache[k, heights] if triangles.clip else (inside_cache[k, heights][0],)
+                else:
+                    cached = None
+                hits = _hits_over_with_inside(triangles, tile, heights, inside=cached)
                 column = grids.columns_of(k, hits)
                 rays, high, low = _to_the_bottom(*solid_stretches(hits, heights[0]), heights[0])
                 real = column[sheets.rays], sheets.low - _SAME, sheets.high + _SAME
@@ -752,20 +1131,139 @@ def _to_the_bottom(
     return rays[grounded], high[grounded], low[grounded]
 
 
-def _more_than(count: int, one: Spans, other: Spans) -> npt.NDArray[np.int64]:
+def _col_z_key(col: npt.NDArray[np.int64], z_val: npt.NDArray[np.float64]) -> npt.NDArray[np.uint64]:
+    """Order-preserving 64-bit sort key packing 24-bit column index and top 40 IEEE-754 bits of `z_val`."""
+    bits = z_val.view(np.uint64)
+    z_ord = np.where((bits >> np.uint64(63)).astype(np.bool_), ~bits, bits ^ np.uint64(1 << 63))
+    return (col.astype(np.uint64) << np.uint64(40)) | (z_ord >> np.uint64(24))
+
+
+def _drop_covered_spans(one: Spans, other: Spans) -> Spans:
+    """Drop spans of `one` wholly covered by a single span of disjoint, sorted `other`."""
+    idx = np.searchsorted(_col_z_key(other[0], other[1]), _col_z_key(one[0], one[1]), side="right") - 1
+    safe_idx = np.maximum(idx, 0)
+    covered = (
+        (idx >= 0) & (other[0][safe_idx] == one[0]) & (other[1][safe_idx] <= one[1]) & (other[2][safe_idx] >= one[2])
+    )
+    if not covered.any():
+        return one
+    keep_one = ~covered
+    return one[0][keep_one], one[1][keep_one], one[2][keep_one]
+
+
+def _more_than(count: int, one: Spans, other: Spans, *, other_merged: bool = False) -> npt.NDArray[np.int64]:
     """Which of `count` columns hold over `_SAME` units in a row that a span of `one` covers and none of `other`."""
+    pos = one[2] > one[1]
+    if not pos.all():
+        one = one[0][pos], one[1][pos], one[2][pos]
+    if len(one[0]) == 0:
+        return np.zeros(0, np.int64)
+    if other_merged and len(other[0]) and count < (1 << 24):
+        one = _drop_covered_spans(one, other)
+        if len(one[0]) == 0:
+            return np.zeros(0, np.int64)
+    n, m = len(one[0]), len(other[0])
+    if m == 0:
+        out: npt.NDArray[np.int64] = np.flatnonzero(np.bincount(one[0][one[2] - one[1] > _SAME], minlength=count))
+        return out
+    if n < m // 4:
+        active = np.zeros(count, np.bool_)
+        active[one[0]] = True
+        keep = active[other[0]]
+        other = other[0][keep], other[1][keep], other[2][keep]
+        m = len(other[0])
+        if m == 0:
+            out = np.flatnonzero(np.bincount(one[0][one[2] - one[1] > _SAME], minlength=count))
+            return out
     column = np.concatenate([one[0], one[0], other[0], other[0]])
     z = np.concatenate([one[1], one[2], other[1], other[2]])
-    n, m = len(one[0]), len(other[0])
-    order = np.lexsort((z, column))
-    column, z = column[order], z[order]
-    inside = [
-        np.cumsum(np.repeat(np.array(step, np.int8), (n, n, m, m))[order], dtype=np.int64)
-        for step in ((1, -1, 0, 0), (0, 0, 1, -1))
-    ]
-    alone = (inside[0][:-1] > 0) & (inside[1][:-1] == 0) & (column[1:] == column[:-1]) & (np.diff(z) > _SAME)
-    out: npt.NDArray[np.int64] = np.flatnonzero(np.bincount(column[:-1][alone], minlength=count))
+    if count < (1 << 24):
+        key = _col_z_key(column, z)
+        order = np.argsort(key, kind="quicksort")
+        sk = key[order]
+        if np.any((sk[1:] == sk[:-1]) & (z[order[1:]] < z[order[:-1]])):
+            order = np.lexsort((z, column))
+    else:
+        order = np.lexsort((z, column))
+    col_s, z_s = column[order], z[order]
+    shift = np.int64(1 << 30)
+    delta = np.repeat(np.array([1, -1, shift, -shift], np.int64), (n, n, m, m))
+    acc = np.cumsum(delta[order])
+    in1 = acc >> np.int64(30)
+    in0 = acc - (in1 << np.int64(30))
+    alone = (in0[:-1] > 0) & (in1[:-1] == 0) & (col_s[1:] == col_s[:-1]) & (np.diff(z_s) > _SAME)
+    out = np.flatnonzero(np.bincount(col_s[:-1][alone], minlength=count))
     return out
+
+
+# Maximum grid points batched into a single `solid_faces` call to keep peak memory bounded.
+_SOLID_BATCH_POINTS: Final = 262_144
+
+
+def _batch_solid_faces(
+    mesh: CollisionMesh,
+    specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float, float]],
+    *,
+    clip: bool,
+) -> list[tuple[npt.NDArray[np.int64], ...]]:
+    """Run `mesh.solid_faces` (or `inside_solid_faces` when `clip` is False) across many grids in bounded batches."""
+    if not specs:
+        return []
+    out: list[tuple[npt.NDArray[np.int64], ...]] = [
+        (np.zeros(0, np.int64), np.zeros(0, np.int64)) if clip else (np.zeros(0, np.int64),) for _ in specs
+    ]
+    batch_idx: list[int] = []
+    batch_counts: list[int] = []
+    batch_pts: list[npt.NDArray[np.float64]] = []
+    batch_total = 0
+
+    def flush() -> None:
+        nonlocal batch_total
+        if not batch_idx:
+            return
+        pts = np.concatenate(batch_pts, axis=0)
+        raw: tuple[npt.NDArray[np.int64], ...] = mesh.solid_faces(pts) if clip else (mesh.inside_solid_faces(pts),)
+        cuts = np.cumsum(batch_counts)[:-1]
+        split_raw = [np.split(arr, cuts) for arr in raw]
+        for pos, idx in enumerate(batch_idx):
+            out[idx] = tuple(parts[pos] for parts in split_raw)
+        batch_idx.clear()
+        batch_counts.clear()
+        batch_pts.clear()
+        batch_total = 0
+
+    for idx, (origin, nx, ny, cell, top) in enumerate(specs):
+        count = nx * ny
+        if count == 0:
+            continue
+        if batch_total > 0 and batch_total + count > _SOLID_BATCH_POINTS:
+            flush()
+        xy = origin.astype(np.float64) + np.stack(np.divmod(np.arange(count), ny), axis=1) * cell
+        batch_idx.append(idx)
+        batch_counts.append(count)
+        batch_pts.append(np.column_stack([xy, np.full(count, top)]))
+        batch_total += count
+    flush()
+    return out
+
+
+def _resolve_inside(
+    mesh: CollisionMesh,
+    hits: FieldHits,
+    top: float,
+    cell: float,
+    *,
+    clip: bool,
+    inside: tuple[npt.NDArray[np.int64], ...] | None,
+) -> tuple[npt.NDArray[np.int64], ...]:
+    """Return precomputed `inside` faces or evaluate them at the top of the field grid."""
+    if inside is not None:
+        return inside
+    count = hits.nx * hits.ny
+    # The field's own corner is rounded to 32 bits, exactly at these half units.
+    xy = hits.origin.astype(np.float64) + np.stack(np.divmod(np.arange(count), hits.ny), axis=1) * cell
+    pts = np.column_stack([xy, np.full(count, top)])
+    return mesh.solid_faces(pts) if clip else (mesh.inside_solid_faces(pts),)
 
 
 def _with_solids(
@@ -774,6 +1272,8 @@ def _with_solids(
     walls: SheetWalls,
     z_span: tuple[float, float],
     cell: float,
+    *,
+    inside: tuple[npt.NDArray[np.int64], ...] | None = None,
 ) -> FieldHits:
     """`hits` with what its faces do not tell. A solid that rises past the top of `z_span` has no face there that a line
     enters it by: a line that starts inside one gets that entry at the top. And each of `walls` gets a top, which a
@@ -790,20 +1290,14 @@ def _with_solids(
     known = triangles.material is not None
     keep = (walls.high >= z_span[0]) & (walls.low <= z_span[1])
     walls = SheetWalls(walls.rays[keep], walls.low[keep], walls.high[keep], walls.triangle[keep])
-    code = np.zeros(len(walls.rays), np.uint8)
-    if triangles.material is not None:
-        code = triangles.material[walls.triangle]
-    full = np.zeros(0, np.int64)
-    full_code = np.zeros(0, np.uint8)
+    code = np.zeros(len(walls.rays), np.uint8) if triangles.material is None else triangles.material[walls.triangle]
+    full, full_code = np.zeros(0, np.int64), np.zeros(0, np.uint8)
     if triangles.mesh is not None:
-        point = np.arange(count)
-        # The field's own corner is rounded to 32 bits, exactly at these half units.
-        xy = hits.origin.astype(np.float64) + np.stack(np.divmod(point, hits.ny), axis=1) * cell
-        inside = triangles.mesh.solid_faces(np.column_stack([xy, np.full(count, top)]))[: 2 if triangles.clip else 1]
+        resolved = _resolve_inside(triangles.mesh, hits, top, cell, clip=triangles.clip, inside=inside)
         # A solid entered through a face above the window is counted already.
         entered = np.zeros(count, np.int64)
         np.add.at(entered, hits.rays[over], hits.crossing[hits.faces[over]])
-        for k, face in enumerate(inside):
+        for k, face in enumerate(resolved):
             # A solid whose faces are not in this field (glass, for a view) is none that a line starts in: nothing would
             # end it but the underside of the next solid down.
             of_field = (
@@ -860,6 +1354,72 @@ def _with_solids(
     )
 
 
+def _hits_over_raw(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> FieldHits:
+    """Slice `tile` to the height window `z_span` before `_with_solids`."""
+    take = (triangles.hi[tile.ids, 2] >= z_span[0]) & (triangles.lo[tile.ids, 2] <= z_span[1])
+    if not take.any():
+        return _no_hits(triangles, tile.origin, tile.nx, tile.ny)
+    crossing, walkable = _faces(triangles.sheet[tile.ids][take], tile.nz[take])
+    renumber = np.cumsum(take) - 1
+    chosen = take[tile.faces]
+    faces = renumber[tile.faces[chosen]]
+    material = None if triangles.material is None else triangles.material[tile.ids][take]
+    heights = tile.heights[chosen]
+    return FieldHits(
+        tile.origin,
+        tile.nx,
+        tile.ny,
+        tile.rays[chosen],
+        faces,
+        heights,
+        crossing,
+        walkable,
+        material,
+        inner=tile.inner[chosen],
+    )
+
+
+def _hits_over_with_inside(
+    triangles: MeshTriangles,
+    tile: TileHits,
+    z_span: tuple[float, float],
+    *,
+    inside: tuple[npt.NDArray[np.int64], ...] | None = None,
+) -> FieldHits:
+    """`hits_over(triangles, tile, z_span)` using optional precomputed `solid_faces` results."""
+    walked = None if triangles.mesh is None else triangles.mesh.walked
+    raw = _hits_over_raw(triangles, tile, z_span)
+    return replace(
+        _with_solids(raw, triangles, tile.walls, z_span, tile.cell, inside=inside), cell=tile.cell, walked=walked
+    )
+
+
+def hits_over_many(
+    triangles: MeshTriangles,
+    items: Sequence[tuple[TileHits, tuple[float, float]]],
+) -> list[FieldHits]:
+    """`hits_over` for each ``(tile, z_span)``, batching `solid_faces` queries across all items."""
+    if not items:
+        return []
+    raw_list = [_hits_over_raw(triangles, tile, z_span) for tile, z_span in items]
+    walked = None if triangles.mesh is None else triangles.mesh.walked
+    if triangles.mesh is not None:
+        specs = [(tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])) for tile, z_span in items]
+        inside_list: Sequence[tuple[npt.NDArray[np.int64], ...] | None] = _batch_solid_faces(
+            triangles.mesh, specs, clip=triangles.clip
+        )
+    else:
+        inside_list = [None] * len(items)
+    return [
+        replace(
+            _with_solids(raw, triangles, tile.walls, z_span, tile.cell, inside=inside),
+            cell=tile.cell,
+            walked=walked,
+        )
+        for raw, (tile, z_span), inside in zip(raw_list, items, inside_list, strict=True)
+    ]
+
+
 def _no_hits(triangles: MeshTriangles, origin: npt.NDArray[np.float32], nx: int, ny: int) -> FieldHits:
     empty = np.zeros(0, np.int64)
     material = None if triangles.material is None else np.zeros(0, np.uint8)
@@ -890,11 +1450,11 @@ def field_hits_many(
 ) -> list[FieldHits]:
     """`field_hits` of each request (box, z_span), the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
+    nw_ids, nw_nz, lo, hi = _non_wall_index(triangles)
     out: list[FieldHits | None] = [None] * len(requests)
     pending: list[tuple[Any, ...]] = []
     items = []
     for k, (box, z_span) in enumerate(requests):
-        tri, lo, hi = triangles.tri, triangles.lo, triangles.hi
         keep = (
             (hi[:, 0] >= box[0])
             & (lo[:, 0] <= box[2])
@@ -903,29 +1463,21 @@ def field_hits_many(
             & (hi[:, 2] >= z_span[0])
             & (lo[:, 2] <= z_span[1])
         )
-        ids = np.flatnonzero(keep)
-        tri = tri[keep]
-        sheet = triangles.sheet[keep]
-        material = None if triangles.material is None else triangles.material[keep]
+        sel = np.flatnonzero(keep)
         # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two
         # brushes share would cross both their faces at one height, which the inside count reads as one
         # crossing.
         corner, nx, ny = _grid(box, cell)
         origin = corner.astype(np.float32)
         grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
-        if len(tri) == 0:
+        if len(sel) == 0:
             out[k] = _no_hits(triangles, origin, nx, ny)
             continue
-        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-        # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
-        # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
-        upright = _is_wall(tri, nz)
-        ids, tri, sheet, nz = ids[~upright], tri[~upright], sheet[~upright], nz[~upright]
-        material = None if material is None else material[~upright]
-        if len(tri) == 0:
-            out[k] = _no_hits(triangles, origin, nx, ny)
-            continue
+        ids = nw_ids[sel]
+        nz = nw_nz[sel]
+        tri = triangles.tri[ids]
+        sheet = triangles.sheet[ids]
+        material = None if triangles.material is None else triangles.material[ids]
         crossing, walkable = _faces(sheet, nz)
         items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
         pending.append((k, origin, nx, ny, crossing, walkable, material))
@@ -934,12 +1486,31 @@ def field_hits_many(
     ):
         out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable, material, inner=inner)
     walked = None if triangles.mesh is None else triangles.mesh.walked
+    has_sheets = triangles.sheet_ids is None or len(triangles.sheet_ids) > 0
+    wall_workers = min(_raster_workers(), len(requests)) if has_sheets else 1
+    if wall_workers > 1:
+        with ThreadPoolExecutor(max_workers=wall_workers) as pool:
+            walls_list = list(pool.map(lambda req: _upright_walls(triangles, req[0], cell), requests))
+    else:
+        walls_list = [_upright_walls(triangles, box, cell) for box, _ in requests]
+    ready = [hits for hits in out if hits is not None]
+    if triangles.mesh is not None and ready:
+        specs = [
+            (hits.origin, hits.nx, hits.ny, cell, float(z_span[1]))
+            for hits, (_, z_span) in zip(ready, requests, strict=True)
+        ]
+        inside_list: Sequence[tuple[npt.NDArray[np.int64], ...] | None] = _batch_solid_faces(
+            triangles.mesh, specs, clip=triangles.clip
+        )
+    else:
+        inside_list = [None] * len(ready)
     return [
         replace(
-            _with_solids(hits, triangles, _upright_walls(triangles, box, cell), z_span, cell), cell=cell, walked=walked
+            _with_solids(hits, triangles, walls, z_span, cell, inside=inside),
+            cell=cell,
+            walked=walked,
         )
-        for hits, (box, z_span) in zip(out, requests, strict=True)
-        if hits is not None
+        for hits, walls, (_, z_span), inside in zip(ready, walls_list, requests, inside_list, strict=True)
     ]
 
 
@@ -1246,6 +1817,25 @@ def _hit_order(
         return np.zeros(0, np.int64)
     # Added zero turns a rounded -0.0 into 0.0, so heights that round to the same thousandth always tie.
     depth = -np.round(heights, _TIE) + 0.0
+    if np.isfinite(depth).all():
+        q = np.rint(depth * (10**_TIE)).astype(np.int64)
+        q_min = int(q.min())
+        q_span = int(q.max()) - q_min + 1
+        max_ray = int(rays.max())
+        if q_span < (1 << 28) and max_ray < (1 << 34) and (max_ray + 1) * q_span < (1 << 62):
+            key = rays * q_span + (q - q_min)
+            order = np.argsort(key, kind="quicksort").astype(np.int64)
+            sk = key[order]
+            ties = np.flatnonzero(sk[1:] == sk[:-1])
+            if len(ties):
+                if len(ties) > 2048:
+                    return np.lexsort((faces, steps, depth, rays)).astype(np.int64)
+                starts = np.concatenate([[ties[0]], ties[1:][ties[1:] != ties[:-1] + 1]])
+                ends = np.concatenate([ties[:-1][ties[1:] != ties[:-1] + 1], [ties[-1]]]) + 2
+                for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
+                    sub = order[s:e]
+                    order[s:e] = sub[np.lexsort((faces[sub], steps[sub]))]
+            return order
     return np.lexsort((faces, steps, depth, rays)).astype(np.int64)
 
 

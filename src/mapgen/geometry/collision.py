@@ -1497,6 +1497,8 @@ class CollisionMesh:
         self._gpu_intersector: Any = None
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
+        self._gpu_inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
+        self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
         ground_faces = self.faces[~self.no_floor_faces]
         if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
             ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
@@ -1528,10 +1530,27 @@ class CollisionMesh:
         player clip alone (`clip_faces`)."""
         return self._inside_hits(points)[1], self._inside_hits(points, clip=True)[1]
 
+    def _inside_bounds(self, *, clip: bool) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+        """Axis-aligned bounding box of all closed solid faces (or clip closed solids when `clip` is True), or None."""
+        if clip not in self._inside_bounds_cache:
+            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+            if len(faces) == 0:
+                self._inside_bounds_cache[clip] = None
+            else:
+                v = self.vertices[self.faces[faces]]
+                self._inside_bounds_cache[clip] = (v.min(axis=(0, 1)), v.max(axis=(0, 1)))
+        return self._inside_bounds_cache[clip]
+
     def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         first = np.full(len(pts), -1, dtype=np.int64)
-        left = np.arange(len(pts))
+        if len(pts) == 0:
+            return first >= 0, first
+        bounds = self._inside_bounds(clip=clip)
+        if bounds is None:
+            return first >= 0, first
+        lo, hi = bounds
+        left = np.flatnonzero(((pts >= lo - _TOUCHING) & (pts <= hi + _TOUCHING)).all(axis=1))
         for n in range(len(_INSIDE_DIRECTIONS)):
             if len(left) == 0:
                 break
@@ -1548,7 +1567,11 @@ class CollisionMesh:
         around the point; -1 when it starts in no solid. Where two solids touch, the ray leaves one and enters the next
         at one place. It then goes on behind that place, so the order of the two faces does not matter."""
         direction = _INSIDE_DIRECTIONS[n]
-        sides = self._inside_sides(n, clip=clip)
+        sides = (
+            self._gpu_inside_sides(n, clip=clip)
+            if self._use_gpu_rays(len(points))
+            else self._inside_sides(n, clip=clip)
+        )
         face = np.full(len(points), -1, dtype=np.int64)
         start, at = points.copy(), np.arange(len(points))
         for _ in range(_MOST_TOUCHING):
@@ -1584,6 +1607,29 @@ class CollisionMesh:
             self._inside_casters[n, clip] = side(along > 0), side(along < 0)
         return self._inside_casters[n, clip]
 
+    def _gpu_inside_sides(self, n: int, *, clip: bool) -> tuple[_Side, _Side]:
+        """Device-resident BVH counterpart of `_inside_sides` for batched `solid_faces` queries."""
+        if (n, clip) not in self._gpu_inside_casters:
+            from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+            v = self.vertices[self.faces[faces]]
+            normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+            along = normals @ _INSIDE_DIRECTIONS[n]
+
+            def side(keep: NDArray[np.bool_]) -> _Side:
+                if not keep.any():
+                    return None, faces[keep], normals[keep], along[keep]
+                return (
+                    JaxRayIntersector(self.vertices, self.faces[faces[keep]]),
+                    faces[keep],
+                    normals[keep],
+                    along[keep],
+                )
+
+            self._gpu_inside_casters[n, clip] = side(along > 0), side(along < 0)
+        return self._gpu_inside_casters[n, clip]
+
     def _first_along(
         self, side: _Side, points: NDArray[np.float64], direction: NDArray[np.float64]
     ) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
@@ -1614,9 +1660,9 @@ class CollisionMesh:
         result[rays] = locations[:, 2]
         return result
 
-    def _use_gpu_sight(self, ray_count: int) -> bool:
-        """Whether batched JAX BVH raytracing should handle a sight query of ``ray_count`` rays."""
-        if len(self._sight_faces) == 0 or ray_count == 0:
+    def _use_gpu_rays(self, ray_count: int) -> bool:
+        """Whether batched JAX BVH raytracing should handle a query of ``ray_count`` rays."""
+        if ray_count == 0:
             return False
         raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
         if raw in ("0", "false", "off", "no"):
@@ -1626,6 +1672,12 @@ class CollisionMesh:
         except ImportError:
             return False
         return gpu_raytrace_enabled(ray_count=ray_count)
+
+    def _use_gpu_sight(self, ray_count: int) -> bool:
+        """Whether batched JAX BVH raytracing should handle a sight query of ``ray_count`` rays."""
+        if len(self._sight_faces) == 0:
+            return False
+        return self._use_gpu_rays(ray_count)
 
     def _get_gpu_intersector(self) -> Any:
         """Lazily build and cache the device-resident BVH intersector for sight faces."""
