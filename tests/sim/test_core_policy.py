@@ -438,8 +438,9 @@ def test_a_lower_model_of_another_training_is_refused(tmp_path: Path, caplog: py
     save_model(folder / LOWER_DIR, level="level0", seed=2)
     with pytest.raises(CoreModelError, match=f"lower is not the level-0 model .* {named['lower_checkpoint_digest']}"):
         load_core_model(folder)
-    save_model(folder, {"lower_checkpoint": str(trained)})
-    load_core_model(folder)
+    older = save_model(tmp_path / "older", {"lower_checkpoint": str(trained)})
+    shutil.copytree(trained, older / LOWER_DIR)
+    load_core_model(older)
     assert "names no digest of its level-0 model" in caplog.text
 
 

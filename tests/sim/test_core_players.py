@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -315,6 +316,7 @@ def test_map_files_that_are_not_those_of_the_training_give_one_warning(
     assert "files in its folder `maps` are others" in warning
     assert "core has changed since the training" in warning
     del meta["map_digests"]
-    save_model(folder, meta)
-    load_players(folder, game_of(sim))
+    older = save_model(tmp_path / "older", meta)
+    shutil.copytree(maps, older / MAPS_DIR)
+    load_players(older, game_of(sim))
     assert f"names no digest of {sim.map_name}" in caplog.text
