@@ -65,7 +65,7 @@
   }
 
   function pollProgress() {
-    return get("/api/progress").then(function (doc) {
+    return get("api/progress").then(function (doc) {
       Object.keys(doc.text).forEach(function (key) {
         var cell = document.querySelector('[data-field="' + key + '"]');
         if (cell) { cell.removeAttribute("title"); cell.textContent = doc.text[key]; }
@@ -163,7 +163,7 @@
 
   function pollMetrics() {
     if (!explorer) { return Promise.resolve(); }
-    return get("/api/metrics").then(function (doc) {
+    return get("api/metrics").then(function (doc) {
       if (!doc.keys.length && lastDoc && lastDoc.keys.length) { throw new Error("empty metrics"); }
       drawExplorer(doc);
     });

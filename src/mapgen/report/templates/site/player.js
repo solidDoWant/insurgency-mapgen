@@ -996,7 +996,7 @@
     var view = views[state.side];
     rebuild.hidden = true;
     inspectorNote.textContent = "Re-simulating, this can take a minute…";
-    var url = "/api/resim?step=" + encodeURIComponent(view.ck.step) + "&episode=" + encodeURIComponent(view.ep.index);
+    var url = "api/resim?step=" + encodeURIComponent(view.ck.step) + "&episode=" + encodeURIComponent(view.ep.index);
     fetch(url, { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (doc) {
       Object.keys(doc).forEach(function (key) { view.ep[key] = doc[key]; });
       inspect(); drawTimeline();

@@ -1579,6 +1579,12 @@ def load_exported_sources(
     return {name: RegionSource(sim, loaded[name][1]) for name, sim in pointed.items()}
 
 
+def load_drawn_map(folder: Path, name: str, *, allow_stale: bool = False) -> tuple[SimMap, CollisionMesh]:
+    """The map `name` of an export with its climbs and its mesh, which is all a picture of it needs. The checks of
+    what a hull passes are left out: they take minutes and only close links for routes."""
+    return _load_exported(_exported_files(folder, [name], allow_stale=allow_stale), _read_exported)[name]
+
+
 def with_checked_links(
     maps: Mapping[str, tuple[SimMap, CollisionMesh]],
     cache: Path,
@@ -1627,6 +1633,7 @@ __all__ = [
     "export_sources",
     "held_out_maps",
     "ladder_edge_held_out",
+    "load_drawn_map",
     "load_exported_maps",
     "load_exported_sources",
     "load_sources",

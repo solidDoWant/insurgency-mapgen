@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from mapgen.report import core_run, core_site, map3d, player, site
+from mapgen.report import core_run, core_site, map3d, map_cache, player, site, sweep_site
 from mapgen.report import dashboard as base
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
@@ -351,7 +351,7 @@ def _stage_facts(entry: dict[str, Any]) -> str:
     )
 
 
-def _metrics_page(name: str, viewer: bool) -> str:
+def _metrics_page(name: str, viewer: bool, crumb: tuple[str, str] | None = None) -> str:
     body = (
         "<h1>Metrics</h1>"
         '<p class="muted">Tick the metrics to draw. A shaded band is a plateau of a stage.</p>'
@@ -360,13 +360,13 @@ def _metrics_page(name: str, viewer: bool) -> str:
         '<div id="metric-list"></div><div id="metric-missing" class="muted"></div>'
         '<div id="metric-charts"></div></div>'
     )
-    return site.shell(name, None, "Metrics", "metrics.html", body, viewer=viewer)
+    return site.shell(name, crumb, "Metrics", "metrics.html", body, viewer=viewer)
 
 
-def render_pages(folder: Path, viewer: bool = False) -> dict[str, str]:
+def render_pages(folder: Path, viewer: bool = False, crumb: tuple[str, str] | None = None) -> dict[str, str]:
     """Every live page drawn from the folder now, by file name."""
     if core_run.is_core_run(folder):
-        return _render_core(folder, viewer)
+        return _render_core(folder, viewer, crumb)
     run = replace(site._load(folder, folder / "_live", live=True), viewer=viewer)
     pages = site.build_pages(run)
     name = str(run.config.get("name", run.folder.resolve().name))
@@ -399,9 +399,9 @@ def _live_page(page: str, extra: str, live_panel: bool) -> str:
     )
 
 
-def _render_core(folder: Path, viewer: bool) -> dict[str, str]:
-    pages = core_site.build_pages(folder, viewer=viewer)
-    pages["metrics.html"] = _metrics_page(folder.resolve().name, viewer)
+def _render_core(folder: Path, viewer: bool, crumb: tuple[str, str] | None = None) -> dict[str, str]:
+    pages = core_site.build_pages(folder, crumb, viewer=viewer)
+    pages["metrics.html"] = _metrics_page(folder.resolve().name, viewer, crumb)
     panel = _panel(
         _core_progress(folder, time.time()),
         (("Status", "state"), ("Step", "step"), ("Last sign of life", "seen")),
@@ -424,8 +424,15 @@ class PageCache:
     rebuild (a file half written) keeps the last good pages and is tried again at the next change.
     """
 
-    def __init__(self, folder: Path, interval: float = POLL_SECONDS, viewer: bool = False) -> None:
+    def __init__(
+        self,
+        folder: Path,
+        interval: float = POLL_SECONDS,
+        viewer: bool = False,
+        crumb: tuple[str, str] | None = None,
+    ) -> None:
         self.folder = folder
+        self.crumb = crumb
         self.viewer = viewer
         self.interval = interval
         self.pages: dict[str, str] = {}
@@ -440,7 +447,10 @@ class PageCache:
             revision = _revision(self.folder)
             if revision == self.revision and self.pages:
                 return
-            self.pages = render_pages(self.folder, True) if self.viewer else render_pages(self.folder)
+            if self.crumb is not None:
+                self.pages = render_pages(self.folder, self.viewer, self.crumb)
+            else:
+                self.pages = render_pages(self.folder, True) if self.viewer else render_pages(self.folder)
             self.revision = revision
             self.error = None
         except Exception as error:  # one bad rebuild must not stop the thread that rebuilds the pages
@@ -457,6 +467,32 @@ class PageCache:
     def _loop(self) -> None:
         while not self._stop.wait(self.interval):
             self.refresh()
+
+
+def level_runs(folder: Path) -> list[str]:
+    """The names of the run folders below `folder` when it is not a run itself: the levels of one training."""
+    if not folder.is_dir() or sweep_site.is_run(folder) or sweep_site.is_sweep(folder):
+        return []
+    return [
+        child.name
+        for child in sorted(folder.iterdir())
+        if sweep_site.SAFE_NAME.fullmatch(child.name) and child.is_dir() and core_run.is_core_run(child)
+    ]
+
+
+def is_level_root(folder: Path) -> bool:
+    """Whether `folder` holds core runs and nothing else that a sweep page would list."""
+    levels = level_runs(folder)
+    return bool(levels) and levels == [name for _, name, _ in sweep_site._children(folder)]
+
+
+def _levels_page(folder: Path) -> str:
+    rows = [("run", name, sweep_site._core_detail(folder / name)) for name in level_runs(folder)]
+    page = sweep_site._root_page(rows).replace("Sweeps and runs", "Levels")
+    if exams := core_run.read_exams(folder):
+        section = site._section("02", "Exams", core_site._exam_tables(exams))
+        page = page.replace("</main>", f"{section}</main>", 1)
+    return page.replace("<title>", '<meta http-equiv="refresh" content="10"><title>', 1)
 
 
 def _asset(path: str) -> tuple[bytes, str] | None:
@@ -504,7 +540,10 @@ class _Handler(BaseHTTPRequestHandler):
         path = unquote(urlsplit(self.path).path)
         folder = self.server.folder
         try:
-            self._route(folder, path)
+            if self.server.levels:
+                self._level(path)
+            else:
+                self._route(folder, path, self.server.cache)
         except (base.DashboardError, OSError) as error:
             self._send(
                 HTTPStatus.SERVICE_UNAVAILABLE,
@@ -512,7 +551,27 @@ class _Handler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
             )
 
-    def _route(self, folder: Path, path: str) -> None:
+    def _level(self, path: str) -> None:
+        """A parent of runs: its own page lists the levels, and each level is served below its name."""
+        if path in ("/", "/index.html"):
+            page = _levels_page(self.server.folder)
+            self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        name, slash, rest = path[1:].partition("/")
+        if name in level_runs(self.server.folder):
+            if not slash:
+                self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                self.send_header("Location", f"/{name}/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._route(self.server.folder / name, f"/{rest}", self.server.level_cache(name))
+        elif (asset := _asset(path)) is not None:
+            self._send(HTTPStatus.OK, *asset)
+        else:
+            self._missing()
+
+    def _route(self, folder: Path, path: str, cache: PageCache) -> None:
         if path == "/":
             path = "/index.html"
         if path == "/api/progress":
@@ -528,7 +587,6 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.server.viewer_folder is not None and self._viewer(path):
             return
         elif re.fullmatch(r"/[A-Za-z0-9_.-]+\.html", path):
-            cache = self.server.cache
             html = cache.pages.get(path[1:])
             if cache.error is not None:
                 raise base.DashboardError(cache.error)
@@ -546,6 +604,10 @@ class _Handler(BaseHTTPRequestHandler):
         names = {f"/{map3d.PAGE}", f"/{map3d.SCRIPT}", f"/{map3d.THREE}"}
         if path not in names and not re.fullmatch(rf"/{map3d.DATA_FOLDER}/[A-Za-z0-9_.-]+\.js", path):
             return False
+        name = path.removeprefix(f"/{map3d.DATA_FOLDER}/").removesuffix(".js")
+        if path not in names:
+            self._map_data(name)
+            return True
         target = root / path[1:]
         if not target.is_file():
             self._missing()
@@ -553,6 +615,21 @@ class _Handler(BaseHTTPRequestHandler):
         kind = "text/html" if path.endswith(".html") else "text/javascript"
         self._send(HTTPStatus.OK, target.read_bytes(), f"{kind}; charset=utf-8")
         return True
+
+    def _map_data(self, name: str) -> None:
+        """The 3D data of one map, built when the page first asks for it."""
+        if name not in self.server.map_names:
+            self._missing()
+            return
+        assert self.server.maps_dir is not None
+        try:
+            with self.server.map_lock:  # one build at a time: a map takes much memory
+                body = map_cache.map_data(self.server.maps_dir, name, self.server.map_cache)
+        except Exception as error:  # a broken export must answer, not drop the connection
+            message = f"The map {name} cannot be drawn: {error}\n".encode()
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, message, "text/plain; charset=utf-8")
+            return
+        self._send(HTTPStatus.OK, body, "text/javascript; charset=utf-8")
 
     def _resim(self, folder: Path, query: str) -> None:
         """Re-simulate one episode (`step` and `episode` in the query); the answer is what the player shows."""
@@ -587,21 +664,50 @@ class LiveServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(
-        self, folder: Path, port: int, host: str = HOST, maps_dir: Path | None = None, hosts: HostRule | None = None
+        self,
+        folder: Path,
+        port: int,
+        host: str = HOST,
+        maps_dir: Path | None = None,
+        hosts: HostRule | None = None,
+        *,
+        cache_dir: Path | None = None,
     ) -> None:
         self.hosts = hosts if hosts is not None else HostRule(host)
         super().__init__((host, port), _Handler)
         self.folder = folder
-        # The viewer files hold data derived from game content: they live in a temporary folder of this machine.
+        self.maps_dir = maps_dir
+        self.map_cache = cache_dir if cache_dir is not None else map_cache.default_folder()
+        self.map_names: frozenset[str] = frozenset()
+        self.map_lock = threading.Lock()
+        # The viewer page lives in a temporary folder of this machine; the data of a map is made on request.
         self._viewer_files = tempfile.TemporaryDirectory(prefix="map3d-") if maps_dir is not None else None
         self.viewer_folder = Path(self._viewer_files.name) if self._viewer_files is not None else None
         if maps_dir is not None and self.viewer_folder is not None:
             try:
-                map3d.write_viewer(maps_dir, self.viewer_folder, dashboard=True, allow_stale=True)
+                names = map3d.viewer_maps(maps_dir)
+                self.map_names = frozenset(names)
+                map3d.write_page(names, self.viewer_folder, dashboard=True)
             except BaseException:
                 self.server_close()
                 raise
-        self.cache = PageCache(folder, viewer=maps_dir is not None)
+        # A parent of runs has one page cache for each level, made when the level is first opened.
+        self.levels = bool(level_runs(folder))
+        self._level_caches: dict[str, PageCache] = {}
+        self._level_lock = threading.Lock()
+        self._serving = False
+        if not self.levels:
+            self.cache = PageCache(folder, viewer=maps_dir is not None)
+
+    def level_cache(self, name: str) -> PageCache:
+        with self._level_lock:
+            if name not in self._level_caches:
+                crumb = ("../index.html", "All levels")
+                cache = PageCache(self.folder / name, viewer=self.maps_dir is not None, crumb=crumb)
+                if self._serving:
+                    cache.start()
+                self._level_caches[name] = cache
+            return self._level_caches[name]
 
     def server_close(self) -> None:
         super().server_close()
@@ -609,15 +715,28 @@ class LiveServer(ThreadingHTTPServer):
             self._viewer_files.cleanup()
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
-        self.cache.start()
+        with self._level_lock:
+            self._serving = True
+            caches = list(self._level_caches.values()) if self.levels else [self.cache]
+            for cache in caches:
+                cache.start()
         try:
             super().serve_forever(poll_interval)
         finally:
-            self.cache.stop()
+            with self._level_lock:
+                self._serving = False
+                for cache in self._level_caches.values() if self.levels else [self.cache]:
+                    cache.stop()
 
 
 def make_server(
-    folder: Path, port: int = 8000, host: str = HOST, maps_dir: Path | None = None, hosts: HostRule | None = None
+    folder: Path,
+    port: int = 8000,
+    host: str = HOST,
+    maps_dir: Path | None = None,
+    hosts: HostRule | None = None,
+    *,
+    cache_dir: Path | None = None,
 ) -> LiveServer:
     """A server for the run folder, on 127.0.0.1 unless `host` says otherwise; port 0 picks a free port.
 
@@ -626,7 +745,7 @@ def make_server(
     """
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
-    return LiveServer(folder, port, host, maps_dir, hosts)
+    return LiveServer(folder, port, host, maps_dir, hosts, cache_dir=cache_dir)
 
 
 def serve(
@@ -637,9 +756,11 @@ def serve(
     maps_dir: Path | None = None,
     *,
     hosts: HostRule | None = None,
+    cache_dir: Path | None = None,
 ) -> None:
-    """Serve until Ctrl-C, then close the socket. `maps_dir` (the folder of `sim export-regions`) adds the 3D viewer."""
-    server = make_server(folder, port, host, maps_dir, hosts)
+    """Serve until Ctrl-C, then close the socket. `folder` is a run folder or a parent of the runs of the levels.
+    `maps_dir` (the folder of `sim export-regions`) adds the 3D viewer, whose map data is kept in `cache_dir`."""
+    server = make_server(folder, port, host, maps_dir, hosts, cache_dir=cache_dir)
     announce(f"http://{host}:{server.server_address[1]}/")
     try:
         server.serve_forever()
