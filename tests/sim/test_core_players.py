@@ -70,7 +70,17 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
         enemies=(Contact(40, (-100.0, -180.0, 0.0)),),
         objective=ObjectiveState(stage, objective.position, 0.0, contested=False, counterattack=False),
         gun=GunCount(20, 3, 30, False),
-        body=BodyState((30.0, 0.0, 0.0), 0, on_ground=True, stamina=0.9, lean=0.0, crouch_share=0.0, sights=0.0),
+        body=BodyState(
+            (30.0, 0.0, 0.0),
+            0,
+            on_ground=True,
+            stamina=0.9,
+            lean=0.0,
+            crouch_share=0.0,
+            sights=0.0,
+            frags=1,
+            throw_left=0.0,
+        ),
         sounds=(),
     )
 

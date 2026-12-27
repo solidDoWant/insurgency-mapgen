@@ -458,6 +458,7 @@ def _read_throw(raw: object, where: str) -> WireThrow | None:
         _number(raw.get("speed"), f"{where}.speed"),
         _number(raw.get("gravity"), where),
         None if weapon is None else str(weapon),
+        along_view=raw.get("along_view") is True,
     )
 
 

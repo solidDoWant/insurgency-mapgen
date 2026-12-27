@@ -36,8 +36,9 @@ from mapgen.sim.core.checkpoint import (
     compute_checkpoint_digest,
     load_core_policy,
 )
-from mapgen.sim.core.explosives import ORD_FRAG
+from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
+from mapgen.sim.core.movement import MAX_VIEW_PITCH
 from mapgen.sim.core.sight import cast_ray_ring_sdf
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
@@ -76,6 +77,8 @@ DEFAULT_DT: Final = 0.1
 SLOTS: Final = 64
 # In the folder of a level-1 model: the level-0 model that it steers.
 LOWER_DIR: Final = "lower"
+# The most frags that a player of core carries: its input counts them as a share of this.
+MOST_FRAGS: Final = DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG]
 # How far ahead of the puppet its walk point lies. The plugin stops a puppet within 16 units of the point.
 WALK_AHEAD: Final = 256.0
 
@@ -133,13 +136,8 @@ BODY_INPUTS: Final = (
     InputField("cache_health", 1, "the plugin doesn't report the health of a cache", 1.0),
     InputField("counterattack", reported=True),
     InputField("round_time"),
-    InputField(
-        "frag_stock",
-        1,
-        "the plugin doesn't report frag stock",
-        DEFAULT_FRAG_STOCK / DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG],
-    ),
-    InputField("throw_busy", 1, "the plugin doesn't report throw hand-busy time"),
+    InputField("frag_stock", stand_in=DEFAULT_FRAG_STOCK / MOST_FRAGS, reported=True),
+    InputField("throw_busy", reported=True),
 )
 TACTICAL_INPUTS: Final = (
     InputField("enemy_direction", 3),
@@ -169,7 +167,11 @@ CORE_OUTPUTS: Final = (
     OutputField("fire", ("fire",), "a teammate in the line of fire holds the shot"),
     OutputField("reload", ("reload",)),
     OutputField("sights", ("sights",)),
-    OutputField("throw_frag", (), "the plugin has no throw with a direction and a speed"),
+    OutputField(
+        "throw_frag",
+        ("throw_kind", "throw_view"),
+        "the frag leaves the hand after the draw and the pull, not at once, and no puppet sprints until then",
+    ),
     OutputField("detonate", ("detonate",)),
 )
 
@@ -197,7 +199,13 @@ def _report(o: Observation, name: str) -> Any:
         return None if o.objective is None else o.objective.counterattack
     if name in ("loudest_shot", "loudest_footstep"):
         return o.sounds
-    return None if o.body is None else getattr(o.body, name)
+    if o.body is None:
+        return None
+    if name == "frag_stock":
+        return None if o.body.frags is None else min(o.body.frags / MOST_FRAGS, 1.0)
+    if name == "throw_busy":
+        return None if o.body.throw_left is None else min(o.body.throw_left / DEFAULT_THROW_BUSY_SECONDS, 1.0)
+    return getattr(o.body, name)
 
 
 def unreported(observations: Sequence[Observation]) -> set[str]:
@@ -587,6 +595,8 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         area_idx=mine(area, a.area_idx),
         team=jnp.broadcast_to(jnp.where(own, team, enemy), a.team.shape).astype(a.team.dtype),
         active_mask=jnp.asarray(known.used),
+        frag_stock=mine(jnp.round(body["frag_stock"] * MOST_FRAGS), a.frag_stock),
+        throw_busy_timer=mine(body["throw_busy"] * DEFAULT_THROW_BUSY_SECONDS, a.throw_busy_timer),
         motor=a.motor._replace(
             stamina_max=jnp.ones_like(a.stamina),
             lean=mine(body["lean"], a.motor.lean),
@@ -685,13 +695,17 @@ def core_intents(
     if not observations:
         return []
     action = jax.device_get(_decoded(jnp.asarray(actions), actions.shape[0]))
-    move, combat = action.move, action.combat
+    move, combat, ordnance = action.move, action.combat, action.ordnance
     intents = []
     for row, o in enumerate(observations):
         stance = int(move.want_stance[row, 0])
         fast = MAX_SPEED if move.want_sprint[row, 0] else RUN_SPEED
         cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
         point, speed = _walk(o, move.move_xy[row, 0], cap)
+        throws = int(ordnance.throw_kind[row, 0]) == ORD_FRAG
+        # Core throws along the view after the turn of this tick. Its pitch is up, that of the plugin down.
+        yaw = o.view[0] + float(move.yaw_delta[row, 0])
+        pitch = float(np.clip(-o.view[1] + float(move.pitch_delta[row, 0]), -MAX_VIEW_PITCH, MAX_VIEW_PITCH))
         intents.append(
             Intent(
                 move_point=point,
@@ -706,7 +720,9 @@ def core_intents(
                 fire_along_view=True,
                 reload=bool(combat.reload[row, 0]),
                 sights=bool(combat.sights_up[row, 0]),
-                detonate=bool(action.ordnance.detonate_c4[row, 0]),
+                throw_kind="frag" if throws else None,
+                throw_view=(yaw, pitch, 0.0) if throws else None,
+                detonate=bool(ordnance.detonate_c4[row, 0]),
             )
         )
     return intents

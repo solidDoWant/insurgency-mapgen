@@ -1067,6 +1067,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     if (g_spawned[client])
     {
         ArmRack(client);
+        ThrowSpawn(client);
     }
     RoundRulesEvent("spawn", client, 0);
 }

@@ -273,7 +273,9 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     text = (SOURCEMOD / "mapgen_body.inc").read_text()
     assert "AddBody(observation, client);" in _body(source, "\nJSONObject Observe(")
     body = _body(text, "void AddBody(")
-    assert set(re.findall(r'body\.Set\w*\("(\w+)"', body)) == {f.name for f in fields(BodyState)}
+    assert "ThrowAddBody(body, client);" in body
+    throws = _body((SOURCEMOD / "mapgen_throw.inc").read_text(), "void ThrowAddBody(")
+    assert set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws)) == {f.name for f in fields(BodyState)}
     # Measured: a lean to the right counts down to -1 in the game.
     assert 'Clamp(-GetEntPropFloat(client, Prop_Send, "m_flLean"), -1.0, 1.0)' in body
     assert "up ? changed : 1.0 - changed" in body
