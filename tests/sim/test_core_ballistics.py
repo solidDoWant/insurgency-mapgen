@@ -21,6 +21,7 @@ from mapgen.sim.core.ballistics import (
 )
 from mapgen.sim.core.state import (
     STANCE_CROUCH,
+    STANCE_PRONE,
     STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
@@ -539,3 +540,61 @@ def test_spawn_area_friendly_fire_protection() -> None:
 
     for leaf in jax.tree_util.tree_leaves(out_both_out):
         assert leaf.dtype not in FORBIDDEN_64BIT_DTYPES
+
+
+def test_weapon_lowering_blocks_fire_when_lowered_or_in_prone_transition() -> None:
+    state, config = _setup_duel(batch_size=1, num_agents=4)
+    tables = _make_tables(default_ballistics_tables(), config.caps)
+    fire_0 = _zero_action(1, 4)._replace(
+        fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    key = jax.random.PRNGKey(88)
+
+    # 1. Active weapon_ready_timer > 0 blocks firing when enable_weapon_lowering=True.
+    ag_lowered = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
+        motor=state.agents.motor._replace(
+            weapon_ready_timer=state.agents.motor.weapon_ready_timer.at[:, 0].set(0.2),
+        ),
+    )
+    out_lowered = step_ballistics(key, ag_lowered, state.perception, fire_0, tables, config)
+    assert not bool(out_lowered.fired[0, 0])
+    assert int(out_lowered.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+    # With enable_weapon_lowering=False, the same agent fires normally.
+    config_off = SimConfig(dt=config.dt, caps=config.caps, enable_weapon_lowering=False)
+    out_off = step_ballistics(key, ag_lowered, state.perception, fire_0, tables, config_off)
+    assert bool(out_off.fired[0, 0])
+    assert int(out_off.agents.weapon.ammo_in_clip[0, 0]) == 29
+
+    # 2. Transitioning into or out of prone blocks firing even if weapon_ready_timer is 0.
+    ag_entering_prone = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
+        motor=state.agents.motor._replace(
+            stance_from=state.agents.motor.stance_from.at[:, 0].set(STANCE_STAND),
+            stance_timer=state.agents.motor.stance_timer.at[:, 0].set(0.3),
+        ),
+    )
+    out_enter = step_ballistics(key, ag_entering_prone, state.perception, fire_0, tables, config)
+    assert not bool(out_enter.fired[0, 0])
+    assert int(out_enter.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+    ag_leaving_prone = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(STANCE_STAND),
+        motor=state.agents.motor._replace(
+            stance_from=state.agents.motor.stance_from.at[:, 0].set(STANCE_PRONE),
+            stance_timer=state.agents.motor.stance_timer.at[:, 0].set(0.3),
+        ),
+    )
+    out_leave = step_ballistics(key, ag_leaving_prone, state.perception, fire_0, tables, config)
+    assert not bool(out_leave.fired[0, 0])
+    assert int(out_leave.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+    # 3. Stationary prone agent looking straight down at -89 degrees fires normally.
+    ag_stationary_prone = state.agents._replace(
+        stance=state.agents.stance.at[:, 0].set(STANCE_PRONE),
+        pitch=state.agents.pitch.at[:, 0].set(-89.0),
+    )
+    out_stat = step_ballistics(key, ag_stationary_prone, state.perception, fire_0, tables, config)
+    assert bool(out_stat.fired[0, 0])
+    assert int(out_stat.agents.weapon.ammo_in_clip[0, 0]) == 29

@@ -31,6 +31,8 @@ from mapgen.sim.core.state import (
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
     OUTCOME_TIMEOUT,
+    STANCE_CROUCH,
+    STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
 )
@@ -471,3 +473,76 @@ def test_attacker_timeout_truncation_scores_attacker_loss_and_defender_win() -> 
     # Stepping a truncated lane again without reset does not double-count the timeout penalty.
     _, out_2 = sim_step(jax.random.PRNGKey(43), state_1, action, tables, config, rules=rules, max_ticks=5)
     np.testing.assert_array_equal(np.asarray(out_2.reward[0]), np.zeros((4,), dtype=np.float32))
+
+
+def test_sim_step_prone_crawl_lowering_and_transition_fire_gating() -> None:
+    """Crawling prone lowers weapon and blocks fire; prone+fire freezes movement; stationary prone fires."""
+    caps = BucketCaps(agents=4, rays=0)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    tables = _make_tables(caps)
+    rules = ObjectiveRules(num_stages=1, capture_time=10.0, counterattack_disable=True, round_time_ticks=100)
+    state, _ = sim_reset(jax.random.PRNGKey(50), tables, config, batch_size=1, rules=rules)
+
+    # Agent 0: crawling prone; Agent 1: stationary prone looking down at -89 deg; Agent 2: standing -> prone.
+    agents = state.agents._replace(
+        stance=jnp.asarray([[STANCE_PRONE, STANCE_PRONE, 0, 0]], dtype=jnp.int8),
+        pitch=jnp.asarray([[0.0, -89.0, 0.0, 0.0]], dtype=jnp.float32),
+    )
+    state = state._replace(agents=agents)
+    start_clip_0 = int(state.agents.weapon.ammo_in_clip[0, 0])
+    start_clip_1 = int(state.agents.weapon.ammo_in_clip[0, 1])
+    start_clip_2 = int(state.agents.weapon.ammo_in_clip[0, 2])
+
+    # Crawl agent 0 for 0.3s (>= 0.25s) while agent 1 fires stationary prone at -89 deg.
+    crawl_act = idle_sim_action(1, 4)
+    crawl_act = crawl_act._replace(
+        move=crawl_act.move._replace(
+            move_xy=crawl_act.move.move_xy.at[0, 0].set(jnp.asarray([1.0, 0.0], dtype=jnp.float32)),
+            want_stance=jnp.asarray([[STANCE_PRONE, STANCE_PRONE, 0, 0]], dtype=jnp.int8),
+        ),
+        combat=crawl_act.combat._replace(
+            fire=jnp.asarray([[False, True, False, False]], dtype=jnp.bool_),
+        ),
+    )
+    cur = state
+    for i in range(3):
+        cur, _ = sim_step(jax.random.PRNGKey(51 + i), cur, crawl_act, tables, config, rules=rules)
+
+    # Agent 1 (stationary prone at -89 deg) fired normally; Agent 0 has lowered weapon from crawling.
+    assert int(cur.agents.weapon.ammo_in_clip[0, 1]) < start_clip_1
+    assert float(cur.agents.motor.weapon_ready_timer[0, 0]) > 0.0
+
+    # Agent 0 tries to fire while still ordering crawl + jump + crouch: freezes movement and fires 0 rounds.
+    # Agent 2 starts going prone while ordering fire: fires 0 rounds during transition.
+    fire_while_crawl = idle_sim_action(1, 4)
+    fire_while_crawl = fire_while_crawl._replace(
+        move=fire_while_crawl.move._replace(
+            move_xy=fire_while_crawl.move.move_xy.at[0, 0].set(jnp.asarray([1.0, 0.0], dtype=jnp.float32)),
+            want_stance=jnp.asarray([[STANCE_CROUCH, STANCE_PRONE, STANCE_PRONE, 0]], dtype=jnp.int8),
+            want_jump=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        ),
+        combat=fire_while_crawl.combat._replace(
+            fire=jnp.asarray([[True, False, True, False]], dtype=jnp.bool_),
+        ),
+    )
+    cur, _ = sim_step(jax.random.PRNGKey(60), cur, fire_while_crawl, tables, config, rules=rules)
+    assert int(cur.agents.weapon.ammo_in_clip[0, 0]) == start_clip_0
+    assert float(jnp.linalg.norm(cur.agents.vel[0, 0, :2])) == 0.0
+    assert int(cur.agents.stance[0, 0]) == STANCE_PRONE
+    assert bool(cur.agents.on_ground[0, 0])
+    assert int(cur.agents.weapon.ammo_in_clip[0, 2]) == start_clip_2
+
+    # Continue holding fire until weapon_ready_timer and prone transition complete; both then fire.
+    hold_fire = idle_sim_action(1, 4)
+    hold_fire = hold_fire._replace(
+        move=hold_fire.move._replace(
+            want_stance=jnp.asarray([[STANCE_PRONE, STANCE_PRONE, STANCE_PRONE, 0]], dtype=jnp.int8),
+        ),
+        combat=hold_fire.combat._replace(
+            fire=jnp.asarray([[True, False, True, False]], dtype=jnp.bool_),
+        ),
+    )
+    for i in range(6):
+        cur, _ = sim_step(jax.random.PRNGKey(61 + i), cur, hold_fire, tables, config, rules=rules)
+    assert int(cur.agents.weapon.ammo_in_clip[0, 0]) < start_clip_0
+    assert int(cur.agents.weapon.ammo_in_clip[0, 2]) < start_clip_2
