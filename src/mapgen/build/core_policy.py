@@ -146,6 +146,8 @@ BODY_INPUTS: Final = (
     InputField("frag_stock", stand_in=DEFAULT_FRAG_STOCK / MOST_FRAGS, reported=True),
     InputField("throw_busy", reported=True),
 )
+# A `reported` value that is no input of its own: it changes what the model hears while it is deaf.
+SENSE_VALUES: Final = (InputField("deaf_share", reported=True),)
 TACTICAL_INPUTS: Final = (
     InputField("enemy_direction", 3),
     InputField("enemy_distance"),
@@ -218,11 +220,11 @@ def _report(o: Observation, name: str) -> Any:
 
 
 def unreported(observations: Sequence[Observation]) -> set[str]:
-    """The `reported` inputs that a request leaves out, so that the model reads their stand-in value. Between two
+    """The `reported` values that a request leaves out, so that the model reads their stand-in value. Between two
     objectives there is no counterattack and no cache to report."""
     return {
         field.name
-        for field in (*BODY_INPUTS, *TACTICAL_INPUTS)
+        for field in (*BODY_INPUTS, *SENSE_VALUES, *TACTICAL_INPUTS)
         if field.reported
         for o in observations
         if _report(o, field.name) is None and (field.name not in OF_THE_OBJECTIVE or o.objective is not None)
@@ -523,7 +525,7 @@ class _Known(NamedTuple):
 def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]:
     """The `reported` inputs by name, one row per puppet, with the stand-in value for what a request leaves out."""
     values = {}
-    for field in BODY_INPUTS:
+    for field in (*BODY_INPUTS, *SENSE_VALUES):
         if field.reported:
             stand_in = (field.stand_in,) * field.width if field.width > 1 else field.stand_in
             rows = [_report(o, field.name) for o in observations]
@@ -635,12 +637,13 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         ),
     )
     sight = empty.perception.sight_matrix.at[:, 0].set(jnp.asarray(known.seen))
-    # Core only asks whether a player is still blind or deaf. A deaf one hears nothing.
+    # Core only asks whether a player is still blind or deaf. A deaf one hears by the share that it has left.
     p = empty.perception
     perception = p._replace(
         sight_matrix=sight,
         blind_ticks=mine(body["blind"] > 0, p.blind_ticks),
         deaf_ticks=mine(body["deaf"] > 0, p.deaf_ticks),
+        deaf_hearing_scale=mine(body["deaf_share"], p.deaf_hearing_scale),
         suppression=mine(body["suppression"] * MAX_LEVEL, p.suppression),
     )
     stand = tables.hull_sdf_stand

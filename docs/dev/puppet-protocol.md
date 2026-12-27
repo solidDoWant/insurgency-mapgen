@@ -376,7 +376,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
     "counterattack": false, "cache_health": 1.0},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
     "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0, "blind": 0.0, "deaf": 0.0,
-    "suppression": 0.0},
+    "deaf_share": 1.0, "suppression": 0.0},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
 
@@ -409,7 +409,10 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `lean`: from -1 (left) to 1 (right), also on the way.
   - `sights`: 0 at the hip to 1 with the sights up, also on the way.
   - `blind`: the seconds that a flash still lasts, by the game's own timer. It is 0 without a flash.
-  - `deaf`: the seconds that a flash still deafens the puppet, by the distance that the game takes for it.
+  - `deaf`: the seconds that a flash or a blast still deafens the puppet. A flash counts by the distance that the game takes
+    for it. A blast lasts 3 seconds, from 0.3 seconds after its damage.
+  - `deaf_share`: the share of its hearing range that a deaf puppet has left. It is 0 after a flash nearer than 600 units and
+    0.5 after a farther one or a blast. A puppet that is not deaf has 1.
   - `suppression`: the share of the game's highest level.
 - A contact can have a `stance`, with the numbers of the `stance` of `body`.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
@@ -541,7 +544,7 @@ The recording holds `schema_version`, the brain's `seed` and a list of `rounds`.
 model's outputs into an intent. The build option `puppet_model` lets such a model play the Security puppets.
 
 The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
-the plugin does not report is named in `BODY_INPUTS` and `TACTICAL_INPUTS`, with the value that the model reads
+the plugin does not report is named in `BODY_INPUTS`, `SENSE_VALUES` and `TACTICAL_INPUTS`, with the value that the model reads
 instead. At the load of a model, the log lists them. The values of `body`, `counterattack`, `cache_health` and `sounds` also
 have such stand-ins, because a request can lack them. The log names each one at the first request without it. A test compares both ways on the same situation. All
 other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
@@ -559,9 +562,15 @@ Some differences lie in how the game reports a value that both sides have:
   the game makes softer steps. The model hears them as in its training.
 - No gun of the training has a silencer. The model hears one by core's rule, but it never met one.
 - A launcher makes no sound in core, so the model does not hear it.
-- A deaf model hears nothing, as in core. In the game, a flash from more than 600 units away only halves the sounds.
-- A blast deafens a player of the game for 3 seconds. In core it does not, so `deaf` leaves it out.
-- The times of a flash and of the suppression are those of the game. In core they are different.
+- A deaf model hears by the rule of core. A flash nearer than 600 units leaves it nothing. A farther flash, up to 1000 units,
+  halves the ranges, and so does a blast. A fire deafens nobody. Without a `deaf_share`, a deaf model hears nothing.
+- In the game, a new flash or blast replaces the deafness before it, also a longer one. Core keeps the longer time with the new
+  share. When both go off in the same tick, core takes the longer time and the smaller share.
+- A blast deafens each player that it damages. The game starts this 0.3 seconds after the damage, and that of a flash 0.2
+  seconds after the bang. In core, both start with the bang.
+- The model gets the time of a flash and the level of the suppression from the game. Core counts them by the same numbers now:
+  the seconds by distance and side, and a hold of 1.1 seconds after a near miss. After a flash, core holds the level for 6
+  seconds. In a test, the game also held it for the 6 seconds that the test watched.
 - A spare magazine counts as full.
 - Core's weapon table leaves out the launchers. For these the model reads zeros. The training never shows it zeros.
 - For a gun that loads single rounds, the brain takes the loading from the stat table. A weapon that is not in the table
@@ -631,7 +640,7 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
   sprint, so the sprint stops. For the last 0.6 seconds before the release, the view belongs to the throw.
 - The hands are busy for 3.7 seconds, measured with an M67 and an M4A1. The simulator counts 2.9 seconds. The model then
   reads a full timer for the first 0.8 seconds.
-- The game adds the speed of the thrower to the frag. The simulator does not.
+- Both the game and the simulator add the speed of the thrower to the frag.
 - The fuse of the frag burns from the pull, about 0.4 seconds before the release. In the simulator, it starts at the release.
 - A puppet without a frag walks and shoots on, and the log says so once in each life.
 - No rule of the plugin holds a throw, also not with a teammate near the place where the frag lands.

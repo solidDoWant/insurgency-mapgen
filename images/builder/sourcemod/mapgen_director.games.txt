@@ -41,6 +41,12 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer6DeafenEf"
 			}
+			// The game deafens a player that a blast damaged: mapgen_puppet reads when.
+			"CINSPlayer::QueueDeafnessEffect"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer19QueueDeafnessEffectEv"
+			}
 			// The game's own test whether a line meets smoke or dust, and the pointer to the list that it asks:
 			// mapgen_puppet calls it as CINSBotVision::IsLineOfSightClear does.
 			"CVisibilityBlockers::DoesLineIntersectBlocker"
@@ -335,6 +341,13 @@
 		}
 		"Functions"
 		{
+			"CINSPlayer::QueueDeafnessEffect"
+			{
+				"signature"	"CINSPlayer::QueueDeafnessEffect"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"entity"
+			}
 			"CINSPlayer::Deafen"
 			{
 				"signature"	"CINSPlayer::Deafen"

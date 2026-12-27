@@ -84,6 +84,7 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
             throw_left=0.0,
             blind=0.0,
             deaf=0.0,
+            deaf_share=1.0,
             suppression=0.0,
         ),
         sounds=(),
