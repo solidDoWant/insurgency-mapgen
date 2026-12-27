@@ -64,6 +64,7 @@ _SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
     ".simray.npy",
     ".simhull.json",
     ".borderledges.json",
+    ".simmesh.npz",
 )
 _SAFE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
 

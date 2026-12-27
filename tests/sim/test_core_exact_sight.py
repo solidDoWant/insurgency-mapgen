@@ -34,7 +34,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.map import DEFAULT_SIM_CACHE, SIM_CACHE_ENV, build_sim_map, read_sim_map
+from mapgen.sim.map import DEFAULT_SIM_CACHE, SIM_CACHE_ENV, SimArea, SimMap, build_sim_map, read_sim_map
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 EMBASSY_PAIRS_FIXTURE = FIXTURES_DIR / "embassy_sight_pairs.json"
@@ -377,6 +377,87 @@ def test_map_bridge_builds_bvh_and_map_cache_round_trips(tmp_path: Path) -> None
     meta_path.write_text(json.dumps(meta_doc), encoding="utf-8")
     with pytest.raises(ValueError, match="schema_version"):
         load_map_spec_cache(prefix)
+
+
+def test_map_bridge_loads_simmesh_npz_sidecar_and_filters_see_through(tmp_path: Path) -> None:
+    # Synthetic two-area map shifted far from origin (x ~ 1000..1400) with no BSP on disk.
+    area0 = SimArea(
+        id=1,
+        center=(1000.0, 500.0, 0.0),
+        attributes=0,
+        corners=((950.0, 450.0, 0.0), (1050.0, 450.0, 0.0), (1050.0, 550.0, 0.0), (950.0, 550.0, 0.0)),
+        place=None,
+    )
+    area1 = SimArea(
+        id=2,
+        center=(1400.0, 500.0, 0.0),
+        attributes=0,
+        corners=((1350.0, 450.0, 0.0), (1450.0, 450.0, 0.0), (1450.0, 550.0, 0.0), (1350.0, 550.0, 0.0)),
+        place=None,
+    )
+    vis = np.packbits(np.ones((2, 2), dtype=np.uint8), axis=1)
+    sim_map = SimMap(
+        map_name="sidecar_test",
+        nav_sha256="0" * 64,
+        areas=(area0, area1),
+        edges=(),
+        visibility=vis,
+        stages=(),
+        attacking_team=TEAM_SECURITY,
+        bsp_path=None,
+    )
+
+    # Box 0 (solid wall at y in [400, 600], x in [1195, 1205], z in [0, 160]) blocks lane y=500.
+    # Boxes 1..4 (clip, glass, grate, pane at y in [650, 750]) must be filtered out so y=700 stays clear.
+    v_solid, f_solid = _box_mesh((1195.0, 400.0, 0.0, 1205.0, 600.0, 160.0))
+    v_clip, f_clip = _box_mesh((1195.0, 650.0, 0.0, 1205.0, 750.0, 160.0))
+    v_glass, f_glass = _box_mesh((1195.0, 650.0, 0.0, 1205.0, 750.0, 160.0))
+    v_grate, f_grate = _box_mesh((1195.0, 650.0, 0.0, 1205.0, 750.0, 160.0))
+    v_pane, f_pane = _box_mesh((1195.0, 650.0, 0.0, 1205.0, 750.0, 160.0))
+
+    verts = np.concatenate([v_solid, v_clip, v_glass, v_grate, v_pane], axis=0)
+    faces = np.concatenate(
+        [f_solid, f_clip + 8, f_glass + 16, f_grate + 24, f_pane + 32],
+        axis=0,
+    )
+    n_f = len(faces)
+    clip_faces = np.zeros(n_f, dtype=np.bool_)
+    glass_faces = np.zeros(n_f, dtype=np.bool_)
+    grate_faces = np.zeros(n_f, dtype=np.bool_)
+    pane_faces = np.zeros(n_f, dtype=np.bool_)
+    clip_faces[12:24] = True
+    glass_faces[24:36] = True
+    grate_faces[36:48] = True
+    pane_faces[48:60] = True
+
+    np.savez(
+        tmp_path / "sidecar_test.simmesh.npz",
+        vertices=verts,
+        faces=faces,
+        clip_faces=clip_faces,
+        glass_faces=glass_faces,
+        grate_faces=grate_faces,
+        pane_faces=pane_faces,
+        sheet_faces=np.zeros(n_f, dtype=np.bool_),
+        prop_faces=np.zeros(n_f, dtype=np.bool_),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=16, sim_cache=tmp_path)
+    bvh = spec.tables.sight_bvh
+    assert bvh is not None
+    assert int(bvh.bmin.shape[0]) > 0
+    _assert_only_32bit_or_narrower(bvh)
+
+    origin_xy = np.asarray(spec.origin_xy, dtype=np.float32)
+    # Segment across the solid wall at world y=500 (shifted by -origin_xy) is blocked.
+    p0_blk = jnp.asarray([[1000.0 - origin_xy[0], 500.0 - origin_xy[1], 64.0]], dtype=jnp.float32)
+    p1_blk = jnp.asarray([[1400.0 - origin_xy[0], 500.0 - origin_xy[1], 64.0]], dtype=jnp.float32)
+    assert bool(bvh_segments_blocked(bvh, p0_blk, p1_blk)[0]) is True
+
+    # Segment across the clip/glass/grate/pane boxes at world y=700 is clear.
+    p0_clr = jnp.asarray([[1000.0 - origin_xy[0], 700.0 - origin_xy[1], 64.0]], dtype=jnp.float32)
+    p1_clr = jnp.asarray([[1400.0 - origin_xy[0], 700.0 - origin_xy[1], 64.0]], dtype=jnp.float32)
+    assert bool(bvh_segments_blocked(bvh, p0_clr, p1_clr)[0]) is False
 
 
 def _find_embassy_simmap() -> Path | None:

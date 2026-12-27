@@ -61,6 +61,7 @@ from mapgen.sim.sightfield import SightField
 # Sidecar JSON files emitted alongside <map>.simmap.json containing unwalkable directed nav links.
 _HULL_LINKS_SUFFIX: Final = ".simhull.json"
 _BORDER_LEDGES_SUFFIX: Final = ".borderledges.json"
+_SIMMESH_SUFFIX: Final = ".simmesh.npz"
 _BLOCKED_LINKS_SUFFIXES: Final[tuple[str, ...]] = (_HULL_LINKS_SUFFIX, _BORDER_LEDGES_SUFFIX)
 
 # Edge flag bit positions matching SimEdge attributes.
@@ -1475,7 +1476,7 @@ def _build_sight_bvh_from_collision_mesh(
     exclude_breakables: bool = False,
 ) -> SightBVH | None:
     """Build a recentered ``float32``/``int32`` :class:`SightBVH` from sight-blocking faces."""
-    keep = (~mesh.clip_faces) & (~mesh.see_through_faces)
+    keep = (~mesh.clip_faces) & (~mesh.see_through_faces) & (~mesh.pane_faces)
     if mesh.face_sources is not None:
         if exclude_doors:
             keep = keep & (~np.isin(mesh.face_sources, ("func_door", "func_door_rotating")))
@@ -1488,6 +1489,60 @@ def _build_sight_bvh_from_collision_mesh(
     verts[:, 0] -= float(origin_shift[0])
     verts[:, 1] -= float(origin_shift[1])
     return build_sight_bvh(verts, faces)
+
+
+def _build_sight_bvh_from_simmesh_npz(
+    path: Path,
+    origin_shift: npt.NDArray[np.float32],
+) -> SightBVH | None:
+    """Build a recentered ``float32``/``int32`` :class:`SightBVH` from a ``<map>.simmesh.npz`` sidecar."""
+    with np.load(path, allow_pickle=False) as archive:
+        verts = np.asarray(archive["vertices"], dtype=np.float64).reshape(-1, 3)
+        faces = np.asarray(archive["faces"], dtype=np.int64).reshape(-1, 3)
+        if len(faces) == 0:
+            return None
+        keep = np.ones(len(faces), dtype=np.bool_)
+        for key in ("clip_faces", "glass_faces", "grate_faces", "pane_faces"):
+            if key in archive.files:
+                keep &= ~np.asarray(archive[key], dtype=np.bool_).reshape(-1)
+    sight_faces = faces[keep]
+    if len(sight_faces) == 0:
+        return None
+    verts_shifted = verts.copy()
+    verts_shifted[:, 0] -= float(origin_shift[0])
+    verts_shifted[:, 1] -= float(origin_shift[1])
+    return build_sight_bvh(verts_shifted, sight_faces)
+
+
+def _resolve_sight_bvh(
+    sim_map: SimMap,
+    *,
+    collision_mesh: CollisionMesh | None,
+    sim_cache: Path | None,
+    origin_shift: npt.NDArray[np.float32],
+    exclude_doors: bool,
+    exclude_breakables: bool,
+) -> SightBVH | None:
+    """Resolve static 3D sight BVH from explicit mesh, ``.simmesh.npz`` sidecar, or BSP fallback."""
+    if collision_mesh is not None:
+        return _build_sight_bvh_from_collision_mesh(
+            collision_mesh,
+            origin_shift,
+            exclude_doors=exclude_doors,
+            exclude_breakables=exclude_breakables,
+        )
+    if sim_cache is not None and sim_map.map_name and Path(sim_map.map_name).name == sim_map.map_name:
+        simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
+        if simmesh_path.is_file():
+            return _build_sight_bvh_from_simmesh_npz(simmesh_path, origin_shift)
+    if sim_map.bsp_path is not None and sim_map.bsp_path.is_file():
+        return _build_sight_bvh_from_collision_mesh(
+            sim_map.collision_mesh(),
+            origin_shift,
+            exclude_doors=exclude_doors,
+            exclude_breakables=exclude_breakables,
+        )
+    return None
 
 
 def map_spec_from_world(
@@ -1626,18 +1681,13 @@ def map_spec_from_world(
         resolved_caps,
         origin_shift,
     )
-    resolved_mesh = collision_mesh
-    if resolved_mesh is None and sim_map.bsp_path is not None and sim_map.bsp_path.is_file():
-        resolved_mesh = sim_map.collision_mesh()
-    sight_bvh = (
-        None
-        if resolved_mesh is None
-        else _build_sight_bvh_from_collision_mesh(
-            resolved_mesh,
-            origin_shift,
-            exclude_doors=num_doors > 0,
-            exclude_breakables=num_breakables > 0,
-        )
+    sight_bvh = _resolve_sight_bvh(
+        sim_map,
+        collision_mesh=collision_mesh,
+        sim_cache=sim_cache,
+        origin_shift=origin_shift,
+        exclude_doors=num_doors > 0,
+        exclude_breakables=num_breakables > 0,
     )
 
     tables = SimStaticTables(
