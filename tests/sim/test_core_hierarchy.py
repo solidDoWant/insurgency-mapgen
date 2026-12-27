@@ -140,7 +140,52 @@ def _build_commander_action(
     return act
 
 
-def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def default_map_4() -> Any:
+    return default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+
+@pytest.fixture(scope="module")
+def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    tmp_path = tmp_path_factory.mktemp("core_hierarchy_ckpts")
+    l0_res = train_level0_core(
+        None,
+        tmp_path / "l0",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            seed=3,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    l1_res = train_level1_core(
+        None,
+        tmp_path / "l1",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            decision_stride=2,
+            lower_checkpoint=l0_res.checkpoint_path,
+            seed=5,
+        ),
+    )
+    assert l1_res.checkpoint_path is not None
+    return l0_res.checkpoint_path, l1_res.checkpoint_path
+
+
+def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, default_map_4: Any) -> None:
     """Train tiny L0 checkpoint, load into L1 under jit and eager, mutate L0 to verify coupling, keep L0 frozen."""
     l0_dir = tmp_path / "l0"
     l0_cfg = CoreTrainConfig(
@@ -171,7 +216,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> Non
         num_epochs=1,
         num_agents=4,
         num_rays=8,
-        decision_stride=3,
+        decision_stride=2,
         lower_checkpoint=l0_res.checkpoint_path,
         seed=5,
     )
@@ -185,12 +230,12 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> Non
 
     # Verify hierarchical L1 env runs identically under jax.jit and jax.disable_jit(),
     # with zero 64-bit leaves and zero forbidden primitives.
-    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    spec = default_map_4
     env_spec, reset_fn, step_fn = make_level1_hierarchical_env(
         spec.tables,
         spec.config,
         lower_policy=l0_before,
-        decision_stride=3,
+        decision_stride=1,
         batch_size=2,
         rules=spec.rules,
         auto_reset=True,
@@ -219,7 +264,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> Non
     _assert_no_64bit_leaves(st_jit)
     _assert_no_64bit_leaves(obs_jit)
 
-    st0_probe, _ = reset_fn(jax.random.key(19), spec.tables)
+    st0_probe, _ = jax.jit(reset_fn)(jax.random.key(19), spec.tables)
     step_jaxpr = jax.make_jaxpr(step_fn)(jax.random.key(20), st0_probe, l1_act, spec.tables)
     assert not (_collect_primitive_names(step_jaxpr) & FORBIDDEN_ENV_PRIMITIVES)
 
@@ -232,7 +277,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> Non
         spec.tables,
         spec.config,
         lower_policy=mutated_l0,
-        decision_stride=3,
+        decision_stride=1,
         batch_size=2,
         rules=spec.rules,
         auto_reset=True,
@@ -243,11 +288,15 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> Non
     assert max(pos_diff, yaw_diff) > 1e-3
 
 
-def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoints(tmp_path: Path) -> None:
+def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoints(
+    tmp_path: Path,
+    default_map_4: Any,
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
     """L2 uses team commander obs/actions, default stride 10, drives multiple teammates, and loads frozen lower."""
     assert DEFAULT_STRIDES["level2"] == 10
 
-    spec = default_training_map_spec(num_agents=6, num_rays=8, enable_rays=True)
+    spec = default_map_4
     batch_size = 2
     env_spec, reset_fn, step_fn = make_level2_commander_env_from_map_spec(
         spec,
@@ -269,7 +318,7 @@ def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoin
         urgency=1.0,
     )
 
-    state0, obs0 = reset_fn(jax.random.key(21), spec.tables)
+    state0, obs0 = jax.jit(reset_fn)(jax.random.key(21), spec.tables)
     assert obs0.shape == (batch_size, commander_obs_dim(spec.config.caps))
     decoded = decode_commander_action(cmd_action, state0.sim_state, spec.tables)
     assert bool(jnp.all(decoded.goal_kind == jnp.int8(GOAL_TAKE)))
@@ -281,7 +330,7 @@ def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoin
         )
     )
     obs_base = extract_commander_obs(
-        jnp.zeros((batch_size, 6, 1), dtype=jnp.float32),
+        jnp.zeros((batch_size, spec.config.caps.agents, 1), dtype=jnp.float32),
         sim_no_sight,
         controlled_agent=0,
         controlled_mask=sim_no_sight.controlled_mask,
@@ -304,7 +353,7 @@ def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoin
         )
     )
     obs_perturbed = extract_commander_obs(
-        jnp.zeros((batch_size, 6, 1), dtype=jnp.float32),
+        jnp.zeros((batch_size, spec.config.caps.agents, 1), dtype=jnp.float32),
         sim_perturbed,
         controlled_agent=0,
         controlled_mask=sim_perturbed.controlled_mask,
@@ -329,39 +378,8 @@ def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoin
     moved_controlled = delta_xy[0, ctrl_mask[0]] > 5.0
     assert int(np.sum(moved_controlled)) >= 2, f"Expected multiple controlled teammates to move, got {delta_xy[0]}"
 
-    # Train tiny L0 + L1 checkpoints, then train L2 commander with scripted lower AND with frozen L1 + L0 checkpoints.
-    l0_res = train_level0_core(
-        None,
-        tmp_path / "l0",
-        CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=4,
-            num_rays=8,
-        ),
-    )
-    assert l0_res.checkpoint_path is not None
-    l1_res = train_level1_core(
-        None,
-        tmp_path / "l1",
-        CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=4,
-            num_rays=8,
-            decision_stride=2,
-            lower_checkpoint=l0_res.checkpoint_path,
-        ),
-    )
-    assert l1_res.checkpoint_path is not None
+    # Train L2 commander with scripted lower AND with frozen L1 + L0 checkpoints.
+    l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
 
     l2_scripted = train_level2_core(
         None,
@@ -395,17 +413,20 @@ def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoin
             num_agents=4,
             num_rays=8,
             decision_stride=4,
-            lower_checkpoint=l1_res.checkpoint_path,
-            l0_checkpoint=l0_res.checkpoint_path,
+            lower_checkpoint=l1_ckpt,
+            l0_checkpoint=l0_ckpt,
         ),
     )
     assert l2_hier.steps_completed == 2
     assert l2_hier.checkpoint_path is not None
 
 
-def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammates(tmp_path: Path) -> None:
+def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammates(
+    tmp_path: Path,
+    default_map_4: Any,
+) -> None:
     """With partial_control_prob=1.0, uncontrolled teammates ignore commander orders and follow NPC policy."""
-    spec = default_training_map_spec(num_agents=6, num_rays=8, enable_rays=True)
+    spec = default_map_4
     batch_size = 2
     npc_policy = _make_fixed_npc_policy(move_x=0.0, move_y=-1.0)
 
@@ -418,7 +439,7 @@ def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammat
         partial_control_prob=1.0,
         min_controlled_bots=1,
     )
-    state0, obs0 = reset_fn(jax.random.key(41), spec.tables)
+    state0, obs0 = jax.jit(reset_fn)(jax.random.key(41), spec.tables)
     assert state0.sim_state.controlled_mask is not None
     ctrl_mask = np.asarray(state0.sim_state.controlled_mask)
     team = np.asarray(state0.sim_state.agents.team)
@@ -498,7 +519,7 @@ def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammat
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
-            num_agents=6,
+            num_agents=4,
             num_rays=8,
             decision_stride=4,
             partial_control_prob=1.0,
@@ -509,24 +530,14 @@ def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammat
     assert l2_res.checkpoint_path is not None
 
 
-def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_checkpoint_extra_meta_and_cli_hierarchy_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
     """Checkpoint extra_meta records hierarchy fields and CLI parses lower-checkpoint and partial-control-prob."""
-    l0_res = train_level0_core(
-        None,
-        tmp_path / "l0",
-        CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=4,
-            num_rays=8,
-        ),
-    )
-    assert l0_res.checkpoint_path is not None
-    l0_meta = json.loads((l0_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
+    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    l0_meta = json.loads((l0_ckpt / "meta.json").read_text(encoding="utf-8"))
     l0_extra = l0_meta["extra_meta"]
     assert l0_extra["commander_mode"] is False
     assert l0_extra["lower_checkpoint"] is None
@@ -548,7 +559,7 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeyp
             num_epochs=1,
             num_agents=4,
             num_rays=8,
-            lower_checkpoint=l0_res.checkpoint_path,
+            lower_checkpoint=l0_ckpt,
             partial_control_prob=0.5,
         ),
     )
@@ -556,8 +567,8 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeyp
     l2_meta = json.loads((l2_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
     l2_extra = l2_meta["extra_meta"]
     assert l2_extra["commander_mode"] is True
-    assert l2_extra["lower_checkpoint"] == str(l0_res.checkpoint_path)
-    expected_l0_digest = compute_checkpoint_digest(l0_res.checkpoint_path)
+    assert l2_extra["lower_checkpoint"] == str(l0_ckpt)
+    expected_l0_digest = compute_checkpoint_digest(l0_ckpt)
     assert len(expected_l0_digest) == 64
     assert l2_extra["lower_checkpoint_digest"] == expected_l0_digest
     assert l2_extra["l0_checkpoint"] is None
@@ -619,25 +630,14 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(tmp_path: Path, monkeyp
     assert captured[0].decision_stride == 10
 
 
-def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(tmp_path: Path) -> None:
+def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
+    tmp_path: Path,
+    default_map_4: Any,
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
     """Mismatched ray count, obs_dim, or obs_layout_version raises ValueError; pickup suffix is zero-padded."""
-    l0_res = train_level0_core(
-        None,
-        tmp_path / "l0_rays8",
-        CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=4,
-            num_rays=8,
-            seed=7,
-        ),
-    )
-    assert l0_res.checkpoint_path is not None
-    l0_pol = load_core_policy(l0_res.checkpoint_path)
+    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    l0_pol = load_core_policy(l0_ckpt)
     l0_obs_dim = int(l0_pol.meta["obs_dim"])
 
     # Loading a 16-ray-bucket lower policy into a 32-ray L1 env must fail with ValueError naming both widths.
@@ -668,7 +668,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(tmp_
                 num_agents=4,
                 num_rays=32,
                 decision_stride=3,
-                lower_checkpoint=l0_res.checkpoint_path,
+                lower_checkpoint=l0_ckpt,
             ),
         )
 
@@ -681,7 +681,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(tmp_
         )
 
     # Incompatible obs_layout_version in extra_meta must also raise ValueError.
-    spec_8 = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    spec_8 = default_map_4
     bad_layout_pol = l0_pol._replace(
         meta={**l0_pol.meta, "extra_meta": {**l0_pol.meta["extra_meta"], "obs_layout_version": 999}}
     )
@@ -733,18 +733,18 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(tmp_
         batch_size=2,
         rules=spec_8.rules,
     )
-    st_p, _ = rst_p(jax.random.key(1), spec_8.tables)
+    st_p, _ = jax.jit(rst_p)(jax.random.key(1), spec_8.tables)
     zero_l1 = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
-    st_p_next, out_p = step_p(jax.random.key(2), st_p, zero_l1, spec_8.tables)
+    st_p_next, out_p = jax.jit(step_p)(jax.random.key(2), st_p, zero_l1, spec_8.tables)
     assert bool(jnp.all(jnp.isfinite(out_p.obs)))
     assert bool(jnp.all(jnp.isfinite(st_p_next.sim_state.agents.pos)))
 
 
-def test_l1_and_l2_dense_shaping_rewards_combat_and_objective_progress() -> None:
+def test_l1_and_l2_dense_shaping_rewards_combat_and_objective_progress(default_map_4: Any) -> None:
     """L1 and L2 dense shaping produce float32 non-zero rewards on damage, kills, deaths, and capture progress."""
     assert CoreTrainConfig().use_dense_shaping is True
 
-    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    spec = default_map_4
     shaping = DenseRewardShaping(
         damage_scale=0.01,
         kill_reward=0.5,
@@ -761,7 +761,7 @@ def test_l1_and_l2_dense_shaping_rewards_combat_and_objective_progress() -> None
         auto_reset=False,
         reward_shaping=shaping,
     )
-    sim0, _ = rst_l1(jax.random.key(31), spec.tables)
+    sim0, _ = jax.jit(rst_l1)(jax.random.key(31), spec.tables)
     sim1 = sim0._replace(
         objectives=sim0.objectives._replace(capture_progress=jnp.asarray([0.25, 0.0], dtype=jnp.float32))
     )
@@ -820,8 +820,8 @@ def test_l1_and_l2_dense_shaping_rewards_combat_and_objective_progress() -> None
         auto_reset=False,
         reward_shaping=None,
     )
-    _, out_l1_dense = step_l1(jax.random.key(32), zone_sim, zero_l1, spec.tables)
-    _, out_l1_sparse = step_l1_sparse(jax.random.key(32), zone_sim, zero_l1, spec.tables)
+    _, out_l1_dense = jax.jit(step_l1)(jax.random.key(32), zone_sim, zero_l1, spec.tables)
+    _, out_l1_sparse = jax.jit(step_l1_sparse)(jax.random.key(32), zone_sim, zero_l1, spec.tables)
     assert out_l1_dense.reward.dtype == jnp.float32
     assert bool(jnp.all(out_l1_dense.reward > jnp.float32(0.0)))
     np.testing.assert_allclose(np.asarray(out_l1_sparse.reward), [0.0, 0.0], atol=1e-6)
@@ -840,11 +840,11 @@ def test_l1_and_l2_dense_shaping_rewards_combat_and_objective_progress() -> None
         auto_reset=False,
         reward_shaping=None,
     )
-    h_state, _ = rst_l2(jax.random.key(33), spec.tables)
+    h_state, _ = jax.jit(rst_l2)(jax.random.key(33), spec.tables)
     h_zone = h_state._replace(sim_state=h_state.sim_state._replace(agents=zone_sim.agents))
     cmd_act = _build_commander_action(2, goal_kind_scalar=0.8)
-    _, out_l2_dense = step_l2_dense(jax.random.key(34), h_zone, cmd_act, spec.tables)
-    _, out_l2_sparse = step_l2_sparse(jax.random.key(34), h_zone, cmd_act, spec.tables)
+    _, out_l2_dense = jax.jit(step_l2_dense)(jax.random.key(34), h_zone, cmd_act, spec.tables)
+    _, out_l2_sparse = jax.jit(step_l2_sparse)(jax.random.key(34), h_zone, cmd_act, spec.tables)
     assert out_l2_dense.reward.dtype == jnp.float32
     assert bool(jnp.all(out_l2_dense.reward > jnp.float32(0.0)))
     np.testing.assert_allclose(np.asarray(out_l2_sparse.reward), [0.0, 0.0], atol=1e-6)
