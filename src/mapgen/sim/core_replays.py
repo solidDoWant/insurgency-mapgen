@@ -1,0 +1,494 @@
+"""Replays of the exam episodes of a run of the unified core, for the dashboard.
+
+    python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR
+
+RUN_DIR is a level folder (with `run.json`) or the folder that holds `l0/` and `l1/`. MAPS_DIR holds the
+`*.simmap.json` files. Each held-out map is played as `mapgen.sim.core.exams` plays it: the model plays agent 0,
+the scripted policy all others. The whole exam batch is played and the first `--keep` lanes are recorded, so a
+replay is one of the episodes the exam scored (on the same device; another device may round differently).
+
+Each level folder gets, in `replays/`: `step-N.json` (the trajectory file of the player, plus `players` with
+every agent), and for each episode a light record (`episode-light/1`) and a full one (`episode-full/1`), so
+no re-run is needed. Positions are in world coordinates. Level 2 is refused: the core exam can't play a commander.
+"""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import math
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.report.episode_schema import CORE_FIELDS, FULL_SCHEMA, LIGHT_SCHEMA, validate_full, validate_light
+from mapgen.sim.core import exams, train_runner
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
+from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
+from mapgen.sim.core.step import OBS_LAYOUT_VERSION, sim_reset, sim_step
+from mapgen.sim.map import SimMap, read_sim_map
+
+# The exam of the training runs: these maps are not trained on, and these are its numbers.
+HELD_OUT: Final = ("heights_coop", "revolt_coop", "siege_coop", "verticality_coop")
+EXAM_EPISODES: Final = 32
+EXAM_TICKS: Final = 600
+EXAM_SEED: Final = 42
+KEEP: Final = 2
+MAX_FRAMES: Final = 300
+MAP_SUFFIX: Final = ".simmap.json"
+STANCES: Final = ("stand", "crouch", "prone")
+OUTCOMES: Final = {
+    OUTCOME_ATTACK_WIN: "attackers won",
+    OUTCOME_DEFEND_WIN: "defenders won",
+    OUTCOME_TIMEOUT: "time ran out",
+}
+
+
+class CoreReplayError(ValueError):
+    """A run, checkpoint or map that no replay can be made of."""
+
+
+def _snapshot(state: SimState, keep: int) -> dict[str, jax.Array]:
+    agents, objectives = state.agents, state.objectives
+    return {
+        name: value[:keep]
+        for name, value in (
+            ("pos", agents.pos),
+            ("vel", agents.vel),
+            ("yaw", agents.yaw),
+            ("pitch", agents.pitch),
+            ("stance", agents.stance),
+            ("health", agents.health),
+            ("alive", agents.alive),
+            ("weapon", agents.weapon.weapon_id),
+            ("clip", agents.weapon.ammo_in_clip),
+            ("reserve", agents.weapon.ammo_reserve),
+            ("stage", objectives.stage),
+            ("progress", objectives.capture_progress),
+            ("outcome", objectives.outcome),
+        )
+    }
+
+
+@functools.partial(
+    jax.jit, static_argnames=("config", "rules", "episodes", "keep", "max_ticks", "policy_meta", "lower_meta")
+)
+def _rollout(
+    key: jax.Array,
+    tables: Any,
+    policy: Any,
+    lower: Any,
+    *,
+    config: Any,
+    rules: Any,
+    episodes: int,
+    keep: int,
+    max_ticks: int,
+    policy_meta: Any,
+    lower_meta: Any,
+) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
+    """The exam's rollout (the same keys, carry and action function), recording the first `keep` lanes."""
+    k_reset, k_scan = jax.random.split(key)
+    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules)
+    zero = jnp.zeros((episodes,), dtype=jnp.float32)
+    carry = exams._ExamCarry(
+        state=state,
+        policy_hidden=jnp.zeros((episodes, policy_meta.hidden_dim), dtype=jnp.float32),
+        lower_hidden=jnp.zeros((episodes, 1 if lower_meta is None else lower_meta.hidden_dim), dtype=jnp.float32),
+        last_policy_action=jnp.zeros((episodes, exams.FLAT_ACTION_DIM), dtype=jnp.float32),
+        total_reward=zero,
+        kills=zero,
+        deaths=zero,
+        objectives=zero,
+        damage_dealt=zero,
+    )
+
+    def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
+        step_key, action, pol_h, low_h, last = exams._select_exam_policy_action(
+            c,
+            tick_key,
+            tables,
+            config,
+            rules,
+            mode="policy",
+            max_ticks=max_ticks,
+            controlled_agent=0,
+            policy_params=policy[0],
+            policy_obs_norm=policy[1],
+            policy_meta=policy_meta,
+            lower_params=None if lower is None else lower[0],
+            lower_obs_norm=None if lower is None else lower[1],
+            lower_meta=lower_meta,
+        )
+        after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        frame = _snapshot(after, keep) | {
+            "kills": out.info["kills"][:keep],
+            "deaths": out.info["deaths"][:keep],
+            "damage": out.info["damage_dealt"][:keep],
+            "captured": out.info["stage_captured"][:keep],
+            "reward": out.reward[:keep, 0],
+        }
+        nxt = c._replace(state=after, policy_hidden=pol_h, lower_hidden=low_h, last_policy_action=last)
+        return nxt, frame
+
+    _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
+    first = _snapshot(state, keep) | {"team": state.agents.team[:keep], "active": state.agents.active_mask[:keep]}
+    return first, frames
+
+
+def _layout(meta: dict[str, Any]) -> dict[str, Any]:
+    """The extra metadata of a checkpoint; refuses one with another layout of the inputs than this build's."""
+    extra = meta.get("extra_meta")
+    extra = extra if isinstance(extra, dict) else meta
+    layout = extra.get("obs_layout_version")
+    if layout != OBS_LAYOUT_VERSION:
+        raise CoreReplayError(
+            f"the checkpoint has input layout {layout!r}, this build plays only layout {OBS_LAYOUT_VERSION}: "
+            "replay it with the commit that trained it, or train it again"
+        )
+    return extra
+
+
+def _events(frames: dict[str, np.ndarray[Any, Any]], shot: np.ndarray[Any, Any], frame_of: Any) -> list[dict[str, Any]]:
+    events = []
+    for kind, flags in (("shot", shot), ("hit", frames["damage"] > 0), ("kill", frames["kills"] > 0),
+                        ("death", frames["deaths"] > 0)):  # fmt: skip
+        events += [{"type": kind, "tick": frame_of(t + 1), "bot": int(b)} for t, b in np.argwhere(flags)]
+    events += [{"type": "capture", "tick": frame_of(int(t) + 1), "bot": 0} for t in np.flatnonzero(frames["captured"])]
+    return events
+
+
+def _of_players(events: list[dict[str, Any]], active: list[int]) -> list[dict[str, Any]]:
+    """The events of the agents that play, numbered as the replay numbers its bots."""
+    return [{**e, "bot": active.index(e["bot"])} for e in events if e["bot"] in active]
+
+
+def episode(
+    first: dict[str, np.ndarray[Any, Any]],
+    frames: dict[str, np.ndarray[Any, Any]],
+    origin: tuple[float, float],
+    max_frames: int = MAX_FRAMES,
+) -> dict[str, Any]:
+    """One lane as the dashboard draws it: ticks up to the round's end, thinned to about `max_frames` frames,
+    positions moved back to world coordinates."""
+    stride = max(1, math.ceil(len(frames["outcome"]) / max_frames))  # from the time limit: one for all episodes
+    over = np.flatnonzero(frames["outcome"] != 0)
+    ticks = int(over[0]) + 1 if over.size else len(frames["outcome"])
+    frames = {k: v[:ticks] for k, v in frames.items()}
+    full = {k: np.concatenate([first[k][None], frames[k]]) for k in frames if k in first}
+    picked = list(range(0, ticks + 1, stride))
+    if picked[-1] != ticks:
+        picked.append(ticks)
+
+    def frame_of(tick: int) -> int:
+        return min(math.ceil(tick / stride), len(picked) - 1)
+
+    spent = full["clip"][:-1].astype(np.int32) - full["clip"][1:]
+    same_gun = full["weapon"][:-1] == full["weapon"][1:]
+    # A capture refills magazines, so the smaller magazine after it is no shot.
+    shot = (spent > 0) & same_gun & full["alive"][:-1] & ~frames["captured"][:, None]
+    world = full["pos"].astype(np.float64) + np.array((origin[0], origin[1], 0.0))
+    active = [int(a) for a in np.flatnonzero(first["active"])]
+    shot_frames = np.zeros((len(picked), shot.shape[1]), dtype=bool)
+    hit_frames = np.zeros(len(picked), dtype=bool)
+    for t, b in np.argwhere(shot):
+        shot_frames[frame_of(int(t) + 1), b] = True
+    for t in np.flatnonzero(frames["damage"][:, 0] > 0):
+        hit_frames[frame_of(int(t) + 1)] = True
+    last = int(full["outcome"][-1])
+    return {
+        "stride": stride,
+        "picked": picked,
+        "active": active,
+        "teams": [int(first["team"][a]) for a in active],
+        "track": np.round(world[picked][:, active], 1),
+        "yaw": np.round(full["yaw"][picked][:, active].astype(np.float64), 1),
+        "pitch": np.round(full["pitch"][picked][:, active].astype(np.float64), 1),
+        "speed": np.round(np.linalg.norm(full["vel"][picked][:, active], axis=-1).astype(np.float64), 1),
+        "stance": full["stance"][picked][:, active].astype(int),
+        "health": np.round(full["health"][picked][:, active].astype(np.float64), 1),
+        "alive": full["alive"][picked][:, active].astype(int),
+        "clip": full["clip"][picked][:, active].astype(int),
+        "reserve": full["reserve"][picked][:, active].astype(int),
+        "shot": shot_frames[:, active].astype(int),
+        "hit": hit_frames.astype(int),
+        "objective_stage": full["stage"][picked].astype(int),
+        "progress": np.round(full["progress"][picked].astype(np.float64), 3),
+        "outcome": OUTCOMES.get(last, "still running at the last tick"),
+        "reward": float(frames["reward"].sum()),
+        "events": _of_players(_events(frames, shot, frame_of), active),
+    }
+
+
+def _area_map(sim_map: SimMap, name: str) -> dict[str, Any]:
+    index = {area.id: i for i, area in enumerate(sim_map.areas)}
+    links = [[index[e.source], index[e.target]] for e in sim_map.edges if e.source in index and e.target in index]
+    return {
+        "map_name": name,
+        "anchor": sim_map.areas[0].id,
+        "area_ids": [],  # the whole map: no region to outline
+        "areas": [[round(float(v), 1) for v in area.center] for area in sim_map.areas],
+        "links": links,
+    }
+
+
+def _commit() -> str:
+    try:
+        found = subprocess.run(
+            ["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return found.stdout.strip() or "unknown"
+
+
+def _dump(path: Path, document: Any) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(document, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def write_replays(
+    folder: Path,
+    step: int,
+    level: str,
+    *,
+    played: Sequence[tuple[dict[str, Any], int, int, list[list[float]], int, dict[str, Any]]],
+    area_maps: list[dict[str, Any]],
+    dt: float,
+) -> Path:
+    """The files of one checkpoint. `played` holds, per replay, `(episode, map index, seed, objectives,
+    attacking team, lane)`, all thinned alike."""
+    stage = f"core-{level}"
+    replays = folder / "replays"
+    replays.mkdir(parents=True, exist_ok=True)
+    stride = played[0][0]["stride"]
+    commit = _commit()
+    out: dict[str, Any] = {
+        k: [] for k in ("bot", "target_track", "route_points", "hits", "returns", "episode_map", "players")
+    }
+    for k, (e, map_index, seed, objectives, attacking, lane) in enumerate(played):
+        track = e["track"]
+        frames, players = len(track), track.shape[1]
+        learner = track[:, 0].tolist()
+        out["bot"].append(learner)
+        out["target_track"].append([learner[0]] * frames)  # no single target: the player then draws none
+        out["route_points"].append([])
+        out["hits"].append(e["hit"].tolist())
+        out["returns"].append(round(e["reward"], 3))
+        out["episode_map"].append(map_index)
+        out["players"].append(
+            {
+                "attacking_team": attacking,
+                "outcome": e["outcome"],
+                "objectives": objectives,
+                "stage": e["objective_stage"].tolist(),
+                "progress": e["progress"].tolist(),
+                "list": [
+                    {
+                        "team": e["teams"][p],
+                        "model": p == 0,
+                        "track": track[:, p].tolist(),
+                        **{n: e[n][:, p].tolist() for n in ("yaw", "pitch", "stance", "alive", "shot")},
+                    }
+                    for p in range(players)
+                ],
+            }
+        )
+        keyed = max(1, round(1.0 / (dt * e["stride"])))
+        light = {
+            "schema": LIGHT_SCHEMA,
+            "seed": seed,
+            "episode": lane,
+            "checkpoint_step": step,
+            "commit": commit,
+            "dt": dt * e["stride"],
+            "bots": players,
+            "actions": e["shot"].tolist(),  # bit 0: fired in this frame
+            "views": [[float(e["yaw"][t, 0]), float(e["pitch"][t, 0])] for t in range(frames)],
+            "keyframes": [{"tick": t, "positions": track[t].tolist()} for t in range(0, frames, keyed)],
+        }
+        validate_light(light)
+        _dump(replays / f"step-{step:08d}.episode-{k}.light.json", light)
+        full = {
+            "schema": FULL_SCHEMA,
+            "stage": stage,
+            "fields": list(CORE_FIELDS),
+            "ticks": [
+                [
+                    {
+                        "position": track[t, p].tolist(),
+                        "speed": float(e["speed"][t, p]),
+                        "stance": STANCES[e["stance"][t, p]],
+                        "health": float(e["health"][t, p]),
+                        "magazine": int(e["clip"][t, p]),
+                        "reserve": int(e["reserve"][t, p]),
+                        "alive": bool(e["alive"][t, p]),
+                        "aim": [float(e["yaw"][t, p]), float(e["pitch"][t, p])],
+                    }
+                    for p in range(players)
+                ]
+                for t in range(frames)
+            ],
+            "events": e["events"],
+            "resim": {"status": "ok", "max_keyframe_error": 0.0, "tolerance": 0.0},  # recorded, not re-run
+        }
+        validate_full(full, CORE_FIELDS)
+        _dump(replays / f"step-{step:08d}.episode-{k}.full.json", full)
+    path = replays / f"step-{step:08d}.json"
+    _dump(path, out | {"time_step": dt * stride, "stage": stage, "area_maps": area_maps})
+    return path
+
+
+def _lower_checkpoint(folder: Path, info: dict[str, Any], given: Path | None) -> Path:
+    """The frozen level 0 of a level 1 run: the given one, else the sibling folder's, else the recorded path."""
+    recorded = info.get("lower_checkpoint")
+    name = Path(recorded).name if isinstance(recorded, str) else "latest"
+    sibling = folder.resolve().parent / "l0" / "checkpoints" / name
+    tried = [given] if given else [sibling, Path(recorded)] if recorded else [sibling]
+    for path in tried:
+        if (path / "meta.json").is_file():
+            digest = info.get("lower_checkpoint_digest")
+            if digest and compute_checkpoint_digest(path) != digest:
+                print(f"warning: {path} is not the level 0 this run was trained on (other digest)", file=sys.stderr)
+            return path
+    raise CoreReplayError(f"level 1 needs its frozen level 0, not found at {', '.join(map(str, tried))}: give --l0")
+
+
+def export_level(
+    folder: Path,
+    maps_dir: Path,
+    *,
+    checkpoint: str = "latest",
+    l0: Path | None = None,
+    held_out: Sequence[str] = HELD_OUT,
+    episodes: int = EXAM_EPISODES,
+    keep: int = KEEP,
+    max_ticks: int = EXAM_TICKS,
+    seed: int = EXAM_SEED,
+    max_frames: int = MAX_FRAMES,
+) -> Path:
+    """Replays of one level folder; the path of the trajectory file."""
+    try:
+        info = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+        policy: LoadedCorePolicy = load_core_policy(folder / "checkpoints" / checkpoint)
+    except (OSError, ValueError) as error:
+        raise CoreReplayError(f"{folder}: {error}") from error
+    extra = _layout(policy.meta)
+    level = str(policy.meta.get("level"))
+    if level not in ("level0", "level1"):
+        raise CoreReplayError(f"{folder}: no replays of {level}: the core exam plays level 0 and level 1 only")
+    lower = None
+    if level == "level1":
+        lower = load_core_policy(_lower_checkpoint(folder, info, l0))
+        _layout(lower.meta)
+    if not 1 <= keep <= episodes:
+        raise CoreReplayError(f"--keep must be from 1 to the exam's {episodes} episodes")
+    caps: dict[str, Any] = extra.get("caps") or {}
+    num_agents = int(caps.get("agents") or info["num_agents"])
+    num_rays = int(caps.get("rays") or info["num_rays"])
+    paths = sorted(maps_dir / f"{name}{MAP_SUFFIX}" for name in held_out)
+    if missing := [p.name for p in paths if not p.is_file()]:
+        raise CoreReplayError(f"{maps_dir} lacks {', '.join(missing)}")
+    policy_meta = exams._extract_policy_meta(policy)
+    lower_meta = None if lower is None else exams._extract_policy_meta(lower)
+    played, area_maps, dt = [], [], 0.0
+    for index, path in enumerate(paths):  # the exam's order: its seed is `seed + index`
+        sim_map = read_sim_map(path)
+        spec: MapSpec = train_runner._resolve_map_specs(
+            [path], enable_rays=True, num_agents=num_agents, num_rays=num_rays
+        )[0]
+        first, frames = jax.device_get(
+            _rollout(
+                jax.random.PRNGKey(seed + index),
+                spec.tables,
+                (policy.params, policy.obs_norm),
+                None if lower is None else (lower.params, lower.obs_norm),
+                config=spec.config,
+                rules=spec.rules,
+                episodes=episodes,
+                keep=keep,
+                max_ticks=max_ticks,
+                policy_meta=policy_meta,
+                lower_meta=lower_meta,
+            )
+        )
+        origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
+        zones = np.asarray(spec.tables.objective_zones, dtype=np.float64).reshape(-1, 5)[: spec.rules.num_stages]
+        objectives = [
+            [round(z[0] + origin[0], 1), round(z[1] + origin[1], 1), round(z[2], 1), round(z[3], 1)]
+            for z in zones.tolist()
+        ]
+        area_maps.append(_area_map(sim_map, spec.map_name))
+        dt = float(spec.config.dt)
+        for lane in range(keep):
+            one = episode(
+                {k: np.asarray(v[lane]) for k, v in first.items()},
+                {k: np.asarray(v[:, lane]) for k, v in frames.items()},
+                origin,
+                max_frames,
+            )
+            played.append((one, index, seed + index, objectives, spec.rules.attacking_team, lane))
+    return write_replays(folder, int(policy.meta["step"]), level, played=played, area_maps=area_maps, dt=dt)
+
+
+def level_folders(run: Path) -> list[Path]:
+    if (run / "run.json").is_file():
+        return [run]
+    found = [run / name for name in ("l0", "l1", "l2") if (run / name / "run.json").is_file()]
+    if not found:
+        raise CoreReplayError(f"{run} is no run folder: no run.json in it, l0/, l1/ or l2/")
+    return found
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m mapgen.sim.core_replays", description=__doc__.splitlines()[0])
+    parser.add_argument("run", type=Path, help="a level folder, or the folder that holds l0/ and l1/")
+    parser.add_argument("maps", type=Path, help="the folder of the *.simmap.json files")
+    parser.add_argument("--checkpoint", default="latest", help="name under checkpoints/ (default: latest)")
+    parser.add_argument("--l0", type=Path, help="the frozen level 0 of a level 1 run")
+    parser.add_argument("--held-out", nargs="+", default=list(HELD_OUT), help="the exam's maps")
+    parser.add_argument("--episodes", type=int, default=EXAM_EPISODES, help="episodes per map of the exam")
+    parser.add_argument("--keep", type=int, default=KEEP, help="how many of them to record per map")
+    parser.add_argument("--max-ticks", type=int, default=EXAM_TICKS, help="length of an exam episode")
+    parser.add_argument("--seed", type=int, default=EXAM_SEED, help="the exam's seed")
+    parser.add_argument("--max-frames", type=int, default=MAX_FRAMES, help="thin longer episodes to about this")
+    a = parser.parse_args(argv)
+    status = 0
+    try:
+        folders = level_folders(a.run)
+    except CoreReplayError as error:
+        print(error, file=sys.stderr)
+        return 1
+    for folder in folders:
+        try:
+            path = export_level(
+                folder,
+                a.maps,
+                checkpoint=a.checkpoint,
+                l0=a.l0,
+                held_out=a.held_out,
+                episodes=a.episodes,
+                keep=a.keep,
+                max_ticks=a.max_ticks,
+                seed=a.seed,
+                max_frames=a.max_frames,
+            )
+        except CoreReplayError as error:
+            print(error, file=sys.stderr)
+            status = 1
+            continue
+        print(f"{path} ({path.stat().st_size / 1e6:.1f} MB)")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

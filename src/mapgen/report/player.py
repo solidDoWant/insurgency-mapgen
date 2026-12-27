@@ -25,7 +25,7 @@ from typing import Any, Final
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
+from mapgen.report.episode_schema import CORE_FIELDS, EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
 
 PAGE: Final = "player.html"
@@ -44,6 +44,7 @@ STAGE_TASKS: Final = (
     ("many-v-many", "Fight as a team against enemy bots."),
     ("one-v-one", "Fight one enemy bot."),
     ("skill", "Choose skills to fight enemy bots."),
+    ("core-level", "The model plays one player (ringed) in a Checkpoint round; the scripted bots play all others."),
     ("grenade", "Throw a grenade at the target."),
     ("positional", "Move to a position in cover and hit the target from there."),
     ("move-and-shoot", "Move along the route and hit the moving target."),
@@ -161,6 +162,62 @@ LEGEND: Final = (
     ("drop", "Drop", "the red dashed arrow is a drop from a higher area to a lower one"),
     ("height", "Height", "the label on the aim line gives the bot's and the target's height and their difference"),
 )
+
+
+# The marks of a replay that holds every player (a core run): (colour, name, what it means).
+TEAM_COLOURS: Final = {"attack": "#2f8cff", "defend": "#ff3b3b"}
+PLAYER_LEGEND: Final = (
+    (TEAM_COLOURS["attack"], "Attacker", "a player of the attacking team; the short line is where it looks"),
+    (TEAM_COLOURS["defend"], "Defender", "a player of the defending team"),
+    ("#ffffff", "Model", "the white ring marks the player the model plays"),
+    ("#777777", "Stance and death", "a smaller disc with a ring is crouched, a long one prone, a cross is dead"),
+    ("#fff36b", "Shot", "the yellow line shows a shot along the view; its length is not the range"),
+    ("#ffd60a", "Objective", "the yellow circle is the active objective, the arc round it its capture progress"),
+)
+
+
+def _series(value: Any, length: int) -> list[float] | None:
+    if not isinstance(value, list) or len(value) != length or not all(_is_num(v) for v in value):
+        return None
+    return value
+
+
+def _player(value: Any, length: int) -> dict[str, Any] | None:
+    """One player of the `players` block of an episode, or None when it is malformed."""
+    if not isinstance(value, dict) or not isinstance(value.get("model"), bool) or not _is_num(value.get("team")):
+        return None
+    track = _track(value.get("track"), length)
+    heights = _heights(value.get("track"), length)
+    series = {name: _series(value.get(name), length) for name in ("yaw", "pitch", "stance", "alive", "shot")}
+    if track is None or None in heights or None in series.values():
+        return None
+    points = [[*xy, z] for xy, z in zip(track, heights, strict=True)]
+    return {"team": value["team"], "model": value["model"], "track": points, **series}
+
+
+def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
+    """Every player, the objectives and the outcome of episode `index` of a core run; None for a replay without
+    them or with a malformed block."""
+    block = value[index] if isinstance(value, list) and index < len(value) else None
+    if (
+        not isinstance(block, dict)
+        or not isinstance(block.get("list"), list)
+        or not _is_num(block.get("attacking_team"))
+    ):
+        return None
+    found = [_player(p, length) for p in block["list"]]
+    stage, progress = _series(block.get("stage"), length), _series(block.get("progress"), length)
+    outcome = block.get("outcome")
+    if not found or None in found or stage is None or progress is None or not isinstance(outcome, str):
+        return None
+    return {
+        "attacking_team": block["attacking_team"],
+        "outcome": outcome,
+        "objectives": _boxes(block.get("objectives"), 4),
+        "stage": stage,
+        "progress": progress,
+        "list": found,
+    }
 
 
 def stage_kind(stage: str | None) -> str:
@@ -385,7 +442,8 @@ def _declared(folder: Path) -> dict[str, tuple[str, ...]]:
             return {str(s["name"]): tuple(s["fields"]) for s in stages}
     except (ValueError, KeyError, TypeError, OSError):
         pass
-    return {d.stage.name: tuple(d.fields) for d in CURRICULUM}
+    core = {f"core-level{n}": CORE_FIELDS for n in (0, 1)}
+    return core | {d.stage.name: tuple(d.fields) for d in CURRICULUM}
 
 
 def _full(
@@ -521,6 +579,8 @@ def player_data(folder: Path) -> dict[str, Any]:
             light = _read(light_path, folder)
             entry: dict[str, Any] = {**episode, "seed": None, "aim": [], "end": None}
             entry["goal_reached"] = _goal_reached(episode)
+            if players := _players(document.get("players"), k, len(episode["bot"])):
+                entry["players"] = players
             ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
             entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
             try:
@@ -626,12 +686,19 @@ def page_body(folder: Path, live: bool) -> str:
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
         '<p id="header-result"></p></div>'
     )
+    many = any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
     legend = (
         '<div class="panel" id="legend"><h2>Legend</h2><ul>'
         + "".join(
             f'<li title="{escape(text)}"{_needs_target(css)}><span class="swatch {css}"{_ramp_style(css)}></span> '
             f"{escape(name)}: {escape(text)}</li>"
             for css, name, text in LEGEND
+        )
+        + "".join(
+            f'<li title="{escape(text)}" data-needs-players hidden>'
+            f'<span class="swatch" style="background:{colour};border:1px solid gray"></span> '
+            f"{escape(name)}: {escape(text)}</li>"
+            for colour, name, text in (PLAYER_LEGEND if many else ())
         )
         + "</ul></div>"
     )

@@ -32,6 +32,69 @@
   var endFrozen = document.getElementById("end-frozen");
   var endNote = document.getElementById("end-note");
   var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
+  function namesOf(ep) {
+    if (!ep || !ep.players) { return BOT_NAMES; }
+    return ep.players.list.map(function (p, i) {
+      return "Player " + i + " (" + sideOf(ep.players, p) + (p.model ? ", model" : "") + ")";
+    });
+  }
+  function sideOf(pl, p) { return p.team === pl.attacking_team ? "attacker" : "defender"; }
+  function teamColour(pl, p) { return p.team === pl.attacking_team ? "#2f8cff" : "#ff3b3b"; }
+  var STANCE_NAMES = ["standing", "crouched", "prone"];
+  // Where the round stands at frame `i`: the outcome, the objective and who is alive.
+  function playersText(ep, i) {
+    var pl = ep.players, n = pl.objectives.length, stage = pl.stage[i];
+    var count = function (side) {
+      var all = pl.list.filter(function (p) { return sideOf(pl, p) === side; });
+      return all.filter(function (p) { return p.alive[i]; }).length + " of " + all.length;
+    };
+    var model = pl.list.filter(function (p) { return p.model; })[0];
+    return "Outcome: " + pl.outcome + " · " + (stage < n ? "objective " + String.fromCharCode(65 + stage) + " of " + n +
+      ", " + Math.round(pl.progress[i] * 100) + "% taken" : "all objectives taken") +
+      " · alive: attackers " + count("attacker") + ", defenders " + count("defender") +
+      (model ? " · model: " + (model.alive[i] ? STANCE_NAMES[model.stance[i]] || "alive" : "dead") : "");
+  }
+  function drawObjectives(g, pl, i, to, scale) {
+    pl.objectives.forEach(function (z, k) {
+      var c = to(z), r = Math.max(z[3] * scale, 10), active = k === pl.stage[i];
+      g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
+      if (active) { g.fillStyle = "rgba(255,214,10,.18)"; g.fill(); }
+      g.strokeStyle = active ? "#ffd60a" : "rgba(255,255,255,.5)"; g.lineWidth = active ? 2.5 : 1.5; g.stroke();
+      if (active && pl.progress[i] > 0) {
+        g.beginPath(); g.arc(c[0], c[1], r + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * pl.progress[i]);
+        g.strokeStyle = "#ffd60a"; g.lineWidth = 5; g.stroke();
+      }
+      var text = String.fromCharCode(65 + k) + (k < pl.stage[i] ? " taken" : active ? " " + Math.round(pl.progress[i] * 100) + "%" : "");
+      g.font = "600 12px sans-serif"; g.textBaseline = "bottom"; g.textAlign = "center";
+      g.fillStyle = active ? "#ffd60a" : "#ddd"; g.fillText(text, c[0], c[1] - r - 7); g.textAlign = "left";
+    });
+  }
+  // Every player at frame `i`, the dead first so that the living lie on top. Returns their screen points.
+  function drawPlayers(g, pl, i, to) {
+    var points = pl.list.map(function (p) { return to(p.track[i]); });
+    var order = pl.list.map(function (_, k) { return k; }).sort(function (a, b) { return pl.list[a].alive[i] - pl.list[b].alive[i]; });
+    order.forEach(function (k) {
+      var p = pl.list[k], at = points[k], colour = teamColour(pl, p);
+      var a = p.yaw[i] * Math.PI / 180, dx = Math.cos(a), dy = -Math.sin(a);
+      if (p.model) { dot(g, at, "#fff", 12, true); }
+      if (!p.alive[i]) {
+        [["#000", 5], [colour, 2.5]].forEach(function (s) {
+          line(g, [[at[0] - 6, at[1] - 6], [at[0] + 6, at[1] + 6]], s[0], s[1]);
+          line(g, [[at[0] - 6, at[1] + 6], [at[0] + 6, at[1] - 6]], s[0], s[1]);
+        });
+        return;
+      }
+      if (p.shot[i]) { line(g, [at, [at[0] + 55 * dx, at[1] + 55 * dy]], "#fff36b", 2); }
+      line(g, [at, [at[0] + 17 * dx, at[1] + 17 * dy]], "#000", 4);
+      line(g, [at, [at[0] + 17 * dx, at[1] + 17 * dy]], colour, 2);
+      g.beginPath();
+      if (p.stance[i] === 2) { g.ellipse(at[0], at[1], 10, 4, Math.atan2(dy, dx), 0, 2 * Math.PI); }
+      else { g.arc(at[0], at[1], p.stance[i] === 1 ? 4.5 : 7, 0, 2 * Math.PI); }
+      g.fillStyle = colour; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1.5; g.stroke();
+      if (p.stance[i] === 1) { dot(g, at, colour, 7.5, true); }
+    });
+    return points;
+  }
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
     a: { canvas: document.getElementById("canvas-a"), title: document.getElementById("title-a"),
@@ -71,7 +134,7 @@
       });
     });
     var ground = groundOf(views.a);
-    var region = ep.map_name && ground && ground.area_ids ?
+    var region = !ep.players && ep.map_name && ground && ground.area_ids ?
       { map_name: ep.map_name, anchor: ep.anchor, area_ids: ground.area_ids } : null;
     var drawn = { route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }),
       bot: bots[0].map(function (p, t) { return [p[0], p[1], zs[0][t]]; }),
@@ -81,7 +144,7 @@
       return { key: layer.key, name: layer.name, points: points,
         colours: points.map(function (_, t) { return shadeAt(layer, t, ep.bot.length); }) };
     });
-    return { kind: "episode", hasTarget: ep.has_target !== false, paths: paths, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+    return { kind: "episode", map: ep.map_name || null, players: ep.players || null, hasTarget: ep.has_target !== false, paths: paths, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
       bots: [0, 1].map(function (b) {
         return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
       }), hits: ep.hits, fire: ep.aim };
@@ -257,6 +320,8 @@
     }
     scrub.max = String(frames() - 1);
     state.frame = Math.min(state.frame, frames() - 1);
+    var shownNames = namesOf(views[state.side].ep);
+    if (state.bot >= shownNames.length) { state.bot = 0; }
     fillBots();
     drawHeader();
     history.replaceState(null, "", "?a=" + state.stepA + (state.stepB === null ? "" : "&b=" + state.stepB) +
@@ -267,6 +332,10 @@
 
   function resultText(view) {
     var s = view.ep.score, parts = [];
+    if (view.ep.players) {
+      return view.ep.players.outcome + ", " + (s.ticks * view.ck.dt).toFixed(1) + " s, the model's reward " +
+        (view.ep.return === null || view.ep.return === undefined ? "not recorded" : view.ep.return);
+    }
     if (view.ep.goal_reached !== null && view.ep.goal_reached !== undefined) {
       parts.push(view.ep.goal_reached ? "goal reached" : "goal not reached");
     }
@@ -277,6 +346,7 @@
   }
 
   function mapText(ep) {
+    if (ep.players) { return ep.map_name || "map unknown"; }
     return ep.map_name ? ep.map_name + ", region around area " + ep.anchor : "map unknown";
   }
   function drawHeader() {
@@ -350,7 +420,8 @@
     ["a", "b"].forEach(function (side) {
       var ep = views[side].ep;
       if (!ep) { return; }
-      [ep.bot, ep.target, ep.route, ep.goal ? [ep.goal] : []].forEach(function (track) {
+      [ep.bot, ep.target, ep.route, ep.goal ? [ep.goal] : []].concat(ep.players ?
+        ep.players.list.map(function (p) { return p.track; }) : []).forEach(function (track) {
         track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
       });
       var ground = groundOf(views[side]);
@@ -587,6 +658,8 @@
       return shown && views[side].ep && views[side].ep.has_target !== false;
     });
     document.querySelectorAll("[data-needs-target]").forEach(function (node) { node.hidden = !any; });
+    var many = ["a", "b"].some(function (side) { return views[side].ep && !!views[side].ep.players; });
+    document.querySelectorAll("[data-needs-players]").forEach(function (node) { node.hidden = !many; });
   }
   function draw() {
     showTargetControls();
@@ -648,17 +721,24 @@
         }
       }
       if (hasTarget) { g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12); }
-      dot(g, bot, "#2a5db0", 6, false);
+      var points = [bot, target];
+      if (v.ep.players) {
+        drawObjectives(g, v.ep.players, i, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
+        points = drawPlayers(g, v.ep.players, i, to);
+        v.score.textContent = playersText(v.ep, i);
+      } else { dot(g, bot, "#2a5db0", 6, false); }
       if (hasTarget && v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
-      var chosen = state.picked && state.side === side ? [bot, target][state.bot] : null;
+      var chosen = state.picked && state.side === side ? points[state.bot] : null;
       if (chosen) { dot(g, chosen, "#000", 11, true); }
       if (state.hover && state.hover.side === side && (state.hover.bot !== null)) {
-        dot(g, [bot, target][state.hover.bot], "#666", 15, true);
+        dot(g, points[state.hover.bot] || bot, "#666", 15, true);
       }
-      v.canvas._points = [bot, target];
-      v.canvas._marks = [
+      v.canvas._points = points;
+      v.canvas._marks = (v.ep.players ? namesOf(v.ep).map(function (name, k) {
+        return { p: points[k], text: name + ": click to inspect it" };
+      }) : [
         { p: bot, text: "Bot 0 (learner): click to inspect it" }
-      ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : []).concat([
+      ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : [])).concat([
         { p: start, text: "Start: where the bot began" }
       ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: the point the route is scored to" : "Goal: end of the drawn route (goal not recorded)" }] : []);
     });
@@ -677,7 +757,7 @@
   function fillBots() {
     pickBot.replaceChildren();
     if (!state.picked) { option(pickBot, "", "pick a bot"); }
-    BOT_NAMES.forEach(function (name, i) { option(pickBot, i, name); });
+    namesOf(views[state.side].ep).forEach(function (name, i) { option(pickBot, i, name); });
     pickBot.value = state.picked ? String(state.bot) : "";
     pickSide.value = state.side;
   }
@@ -709,7 +789,7 @@
         "This episode has not been re-simulated yet." + (CAN_REBUILD ? "" : " The static site cannot re-simulate it: run the dashboard with --serve to inspect this episode.");
       if (rebuild) { rebuild.hidden = !(CAN_REBUILD && ep.state === "not-built"); }
     } else {
-      inspectorNote.textContent = "Stage " + full.stage + ", " + BOT_NAMES[state.bot] + ", tick " + Math.floor(state.frame);
+      inspectorNote.textContent = "Stage " + full.stage + ", " + namesOf(ep)[state.bot] + ", tick " + Math.floor(state.frame);
     }
     if (!full) { return; }
     var row = full.ticks[Math.min(Math.floor(state.frame), full.ticks.length - 1)][state.bot];
@@ -812,7 +892,7 @@
       var near = null, bot = null;
       (canvas._marks || []).forEach(function (m, i) {
         var d = Math.hypot(m.p[0] - px, m.p[1] - py);
-        if (d <= 20 && (near === null || d < near.d)) { near = { d: d, text: m.text }; bot = i < 2 ? i : null; }
+        if (d <= 20 && (near === null || d < near.d)) { near = { d: d, text: m.text }; bot = i < (canvas._points || []).length ? i : null; }
       });
       var onPath = near ? null : pathPointAt(canvas, px, py);
       canvas.style.cursor = bot !== null || onPath ? "pointer" : "default";
@@ -830,7 +910,11 @@
     if (pickBot.value === "") { return; }
     state.bot = parseInt(pickBot.value, 10); state.picked = true; fillBots(); draw(); inspect();
   });
-  pickSide.addEventListener("change", function () { state.side = pickSide.value; draw(); inspect(); });
+  pickSide.addEventListener("change", function () {
+    state.side = pickSide.value;
+    if (state.bot >= namesOf(views[state.side].ep).length) { state.bot = 0; }
+    fillBots(); draw(); inspect();
+  });
   picks.a.addEventListener("change", function () { state.stepA = parseInt(picks.a.value, 10); fillEpisodes(); select(); });
   picks.b.addEventListener("change", function () {
     state.stepB = picks.b.value === "" ? null : parseInt(picks.b.value, 10);

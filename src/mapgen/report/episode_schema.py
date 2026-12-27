@@ -30,6 +30,8 @@ FULL_SCHEMA: Final = "episode-full/1"
 END_KINDS: Final = ("goal", "time")
 EVENT_TYPES: Final = ("shot", "hit", "kill", "death", "reload", "capture")
 RESIM_STATUS: Final = ("ok", "drifted")
+# The fields of a full record that `mapgen.sim.core_replays` writes, under the stage names "core-levelN".
+CORE_FIELDS: Final = ("position", "speed", "stance", "health", "magazine", "reserve", "alive", "aim")
 
 
 class EpisodeSchemaError(ValueError):
