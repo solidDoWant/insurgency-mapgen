@@ -21,6 +21,7 @@ from mapgen.sim.core.map_cache import (
     load_map_spec_cache,
     save_map_spec_cache,
 )
+from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     STANCE_CROUCH,
@@ -280,6 +281,45 @@ def test_corner_occlusion_and_jit_eager_parity() -> None:
     assert "pure_callback" not in text
     assert "io_callback" not in text
     assert "float64" not in text
+
+
+def test_bvh_pallas_matches_fallback_bit_exact() -> None:
+    # Multi-box scene spanning multiple BVH nodes/leaves, tested with a non-multiple-of-64 ray batch.
+    bvh = _merge_boxes(
+        [
+            (195.0, -200.0, 0.0, 205.0, 200.0, 48.0),
+            (195.0, -200.0, 96.0, 205.0, 200.0, 180.0),
+            (195.0, -200.0, 48.0, 205.0, -32.0, 96.0),
+            (195.0, 32.0, 48.0, 205.0, 200.0, 96.0),
+            (50.0, -120.0, 0.0, 90.0, -40.0, 140.0),
+            (310.0, 40.0, 0.0, 350.0, 140.0, 140.0),
+        ]
+    )
+    rng = np.random.default_rng(42)
+    num_rays = 150
+    p0 = jnp.asarray(rng.uniform([-50.0, -220.0, 5.0], [450.0, 220.0, 160.0], size=(num_rays, 3)), dtype=jnp.float32)
+    p1 = jnp.asarray(rng.uniform([-50.0, -220.0, 5.0], [450.0, 220.0, 160.0], size=(num_rays, 3)), dtype=jnp.float32)
+    # Include degenerate zero-length rays and masked-out rays.
+    p1 = p1.at[0].set(p0[0])
+    p1 = p1.at[73].set(p0[73])
+    active_mask = jnp.asarray(rng.random(num_rays) > 0.35, dtype=jnp.bool_)
+
+    use_interpret = not pallas_triton_available()
+    fn_fallback = jax.jit(lambda a, b, m: bvh_segments_blocked(bvh, a, b, active_mask=m, use_pallas=False))
+    fn_pallas = jax.jit(
+        lambda a, b, m: bvh_segments_blocked(bvh, a, b, active_mask=m, use_pallas=True, interpret=use_interpret)
+    )
+    out_fallback = fn_fallback(p0, p1, active_mask)
+    out_pallas = fn_pallas(p0, p1, active_mask)
+
+    _assert_only_32bit_or_narrower(out_pallas)
+    assert out_pallas.dtype == jnp.bool_
+    assert out_pallas.shape == (num_rays,)
+    np.testing.assert_array_equal(np.asarray(out_pallas), np.asarray(out_fallback))
+    # Verify both blocked and unblocked rays are exercised, and all inactive rays report False.
+    assert bool(np.any(np.asarray(out_pallas)))
+    assert bool(np.any(~np.asarray(out_pallas) & np.asarray(active_mask)))
+    assert not bool(np.any(np.asarray(out_pallas)[~np.asarray(active_mask)]))
 
 
 def test_bvh_empty_and_active_mask_skip() -> None:
