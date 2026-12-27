@@ -1573,6 +1573,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
     bool wantProne = g_stance[client] == STANCE_PRONE;
     bool pressProne = PressProne(client, prone, wantProne, view[0]);
+    bool pressCrouch = PressCrouch(client, prone);
+    // While a prone player presses the trigger, the game drops its crouch key.
+    fire = fire && !pressCrouch;
     // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
     // network client confirms it, and PlayerRunCommand then copies the player's old view over the
     // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing
@@ -1628,6 +1631,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         buttons |= INS_PRONE;
     }
+    if (pressCrouch)
+    {
+        buttons |= INS_DUCK;
+    }
     if (g_stance[client] == 1 && !prone && (!throwing || walks))
     {
         buttons |= INS_DUCK;
@@ -1668,13 +1675,23 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
 
 // Whether this command presses the prone key. Prone is a toggle: one command presses it, the next releases it, while the
 // stance is wrong. A puppet on its way down (it crouches first) needs no other press. A puppet that is not prone and whose
-// view (`pitch`, of this command) is too high for the game to let it lie down waits until it looks lower.
+// view (`pitch`, of this command) is too high for the game to let it lie down waits until it looks lower. A prone puppet
+// that should crouch does not press it: the prone key takes it all the way up (see PressCrouch).
 bool PressProne(int client, bool prone, bool wantProne, float pitch)
 {
     bool goesDown = wantProne && MeasureDesiredStance(client) == STANCE_PRONE;
     bool looksTooHigh = wantProne && pitch < -MAX_PRONE_ENTER_PITCH;
-    g_pronePressed[client] = prone != wantProne && !goesDown && !looksTooHigh && !g_pronePressed[client];
+    bool crouchesUp = prone && g_stance[client] == STANCE_CROUCH;
+    g_pronePressed[client] = prone != wantProne && !crouchesUp && !goesDown && !looksTooHigh && !g_pronePressed[client];
     return g_pronePressed[client];
+}
+
+// Whether this command presses the crouch key to get a prone puppet up into the crouch. The game takes only a new press,
+// and it refuses one for a short time after the puppet lay down, so one command presses the key and the next releases it.
+bool PressCrouch(int client, bool prone)
+{
+    g_crouchPressed[client] = prone && g_stance[client] == STANCE_CROUCH && !g_crouchPressed[client];
+    return g_crouchPressed[client];
 }
 
 // The view of a held command without an intent, with the same aim rules as an intent: after the

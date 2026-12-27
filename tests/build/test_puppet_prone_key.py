@@ -41,3 +41,22 @@ def test_a_puppet_on_its_way_down_does_not_press_again() -> None:
     assert "wantProne && MeasureDesiredStance(client) == STANCE_PRONE" in PRESS_PRONE
     assert "!goesDown &&" in PRESS_PRONE
     assert "!g_pronePressed[client]" in PRESS_PRONE
+
+
+def test_a_prone_puppet_that_should_crouch_presses_the_crouch_key_and_not_the_prone_key() -> None:
+    # The prone key takes a prone player all the way up, so the puppet would stand before it crouches.
+    assert "bool crouchesUp = prone && g_stance[client] == STANCE_CROUCH;" in PRESS_PRONE
+    assert "&& !crouchesUp &&" in PRESS_PRONE
+    (press,) = re.findall(r"\nbool PressCrouch\(.*?\)\n\{\n(.*?)\n\}\n", DRIVE, re.S)
+    # Every second command, as the game takes only a new press.
+    assert "= prone && g_stance[client] == STANCE_CROUCH && !g_crouchPressed[client];" in press
+    body = DRIVE[DRIVE.index("public Action OnPlayerRunCmd(") : DRIVE.index("\nbool PressProne(")]
+    assert re.search(r"if \(pressCrouch\)\n    \{\n        buttons \|= INS_DUCK;\n    \}", body)
+
+
+def test_the_command_that_presses_the_crouch_key_does_not_press_the_trigger() -> None:
+    # The game drops the crouch key of a prone player that presses the trigger, so the puppet would never get up.
+    body = DRIVE[DRIVE.index("public Action OnPlayerRunCmd(") : DRIVE.index("\nbool PressProne(")]
+    steps = ["PressCrouch(client, prone);", "fire = fire && !pressCrouch;", "TriggerButtons(client, fire);"]
+    places = [body.index(step) for step in steps]
+    assert places == sorted(places)
