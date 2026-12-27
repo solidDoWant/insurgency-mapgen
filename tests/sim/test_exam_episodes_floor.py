@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 import pytest
 
@@ -14,8 +15,14 @@ FLAT_SHARE = 0.07  # the smallest kind of the stock-map hold-out
 MIN_RATE_EPISODES = 50  # the episodes a rate rule needs; written out so the test does not read the code's value
 
 
-def _config(**update: object) -> TrainConfig:
-    return TrainConfig(curriculum="level0", episode_loadout=True, weapon_draw=True, **update)  # type: ignore[arg-type]
+class _Update(TypedDict, total=False):
+    region_files: str
+    exam_episodes: int
+    force_pass: bool
+
+
+def _config(**update: Unpack[_Update]) -> TrainConfig:
+    return TrainConfig(curriculum="level0", episode_loadout=True, weapon_draw=True, **update)
 
 
 def test_the_shipped_run_config_gives_flat_enough_episodes() -> None:

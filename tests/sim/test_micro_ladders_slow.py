@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import jax
 import jax.numpy as jnp
@@ -121,7 +121,11 @@ def _walk_to_the_floor(obs: level0env.Observation, key: jax.Array) -> IntentArra
 # --- test_ladder_observation ---
 
 
-def _ladder_observation_config(map_name: str, size: int, **extra: object) -> Level0Config:
+class _LadderExtra(TypedDict, total=False):
+    terrain_shares: dict[str, float]
+
+
+def _ladder_observation_config(map_name: str, size: int, **extra: Unpack[_LadderExtra]) -> Level0Config:
     return Level0Config(
         stage=LEVEL0_MOVEMENT.stage,
         batch=32,
