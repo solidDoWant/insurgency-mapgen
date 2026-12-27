@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -555,9 +556,8 @@ def test_embassy_real_game_sight_pairs_parity() -> None:
 
     origin_xy = np.asarray(spec.origin_xy, dtype=np.float32)
     area_centers = np.asarray(spec.tables.area_centers[: spec.valid_area_count], dtype=np.float32)
-    caps = BucketCaps(agents=16, rays=16)
-    config = SimConfig(caps=caps, enable_rays=False)
-    empty_state = init_empty_state(jax.random.PRNGKey(0), 1, caps)
+    config = dataclasses.replace(spec.config, enable_rays=False)
+    empty_state = init_empty_state(jax.random.PRNGKey(0), 1, config.caps)
     step_fn = jax.jit(lambda k, a, p, w: step_perception(k, a, p, w, spec.tables, config))
 
     total_pairs = 0
