@@ -207,6 +207,7 @@ def _assert_metrics_close(a: CoreExamMetrics, b: CoreExamMetrics) -> None:
     assert np.isclose(a.lives_ratio, b.lives_ratio, atol=1e-4)
     assert np.isclose(a.objectives_per_round, b.objectives_per_round, atol=1e-5)
     assert np.isclose(a.damage_dealt_per_episode, b.damage_dealt_per_episode, atol=1e-3)
+    assert np.isclose(a.extreme_pitch_frac, b.extreme_pitch_frac, atol=1e-5)
 
 
 def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
@@ -317,6 +318,8 @@ def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward() -> N
         damage_reward_scale=0.005,
         kill_reward=1.0,
         death_penalty=-1.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
     )
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
     assert spec.batch_size == batch_size
@@ -826,6 +829,8 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward() -> No
         damage_reward_scale=0.01,
         kill_reward=1.0,
         death_penalty=-0.25,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
     )
     state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(303), map_spec.tables)
     fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
@@ -883,6 +888,8 @@ def test_combat_env_auto_resets_lane_on_defender_elimination() -> None:
         npc_policy=_idle_npc_policy,
         aim_jitter_deg=0.0,
         enemy_spawn_jitter=0.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
     )
     auto_state, _ = jax.jit(reset_auto)(jax.random.PRNGKey(303), map_spec.tables)
     fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
@@ -1114,3 +1121,144 @@ def test_evaluate_exam_pass_zero_win_rate_regime() -> None:
     assert hs_sub is True
     assert bs_sub is False
     assert p_sub is False
+
+
+def test_combat_env_off_axis_prob_produces_wide_yaw_and_extreme_pitch() -> None:
+    """off_axis_prob=1.0 draws wide initial yaw across [-180, 180] and pitch across [-85, 85]."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    batch_size = 64
+    _, reset_fn, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=32,
+        batch_size=batch_size,
+        off_axis_prob=1.0,
+        occluded_prob=0.0,
+    )
+    state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(404), map_spec.tables)
+    ctrl_pos = np.asarray(jax.device_get(state.agents.pos[:, 0, :2]))
+    enemy_pos = np.asarray(jax.device_get(state.agents.pos[:, 2, :2]))
+    ctrl_yaw = np.asarray(jax.device_get(state.agents.yaw[:, 0]))
+    ctrl_pitch = np.asarray(jax.device_get(state.agents.pitch[:, 0]))
+
+    target_yaw = np.rad2deg(np.arctan2(enemy_pos[:, 1] - ctrl_pos[:, 1], enemy_pos[:, 0] - ctrl_pos[:, 0]))
+    yaw_err = ((ctrl_yaw - target_yaw + 180.0) % 360.0) - 180.0
+
+    assert float(np.max(np.abs(yaw_err))) > 90.0
+    assert float(np.std(ctrl_yaw)) > 50.0
+    assert bool(np.any(np.abs(ctrl_pitch) > 60.0))
+    assert bool(np.all(np.abs(ctrl_pitch) <= 85.0 + 1e-4))
+
+    with pytest.raises(ValueError, match="off_axis_prob"):
+        make_l0_combat_env_from_map_spec(map_spec, off_axis_prob=-0.1)
+    with pytest.raises(ValueError, match="occluded_prob"):
+        make_l0_combat_env_from_map_spec(map_spec, occluded_prob=1.5)
+
+
+def test_combat_env_occluded_prob_selects_non_los_engagement_pairs() -> None:
+    """occluded_prob=1.0 prefers non-LOS pairs in engagement_range while occluded_prob=0.0 prefers LOS."""
+    base = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    # Add an occluded in-range partner: area 2 at 400u from area 0 with sight_table[0, 2] == False.
+    centers = base.tables.area_centers.at[2].set(jnp.asarray([0.0, 400.0, 0.0], dtype=jnp.float32))
+    rects = base.tables.area_rects.at[2].set(jnp.asarray([-80.0, 320.0, 80.0, 480.0], dtype=jnp.float32))
+    walk_dist = base.tables.walk_dist.at[0, 2].set(400.0).at[2, 0].set(400.0)
+    assert base.tables.sight_table is not None
+    sight_table = base.tables.sight_table.at[0, 2].set(False).at[2, 0].set(False)
+    # Ensure (1, 2) is also out of range or occluded; set dist(1, 2) = 900 so only (0,1) vis and (0,2) occ are in range.
+    walk_dist = walk_dist.at[1, 2].set(900.0).at[2, 1].set(900.0)
+    tables = base.tables._replace(
+        area_centers=centers,
+        area_rects=rects,
+        walk_dist=walk_dist,
+        sight_table=sight_table,
+    )
+    map_spec = MapSpec(
+        map_name="mixed_los_occ",
+        tables=tables,
+        config=base.config,
+        rules=base.rules,
+        origin_xy=base.origin_xy,
+        cell_size=base.cell_size,
+        wall_flags=base.wall_flags,
+        cover_flags=base.cover_flags,
+        valid_area_count=base.valid_area_count,
+        valid_edge_count=base.valid_edge_count,
+        valid_door_count=base.valid_door_count,
+        valid_breakable_count=base.valid_breakable_count,
+    )
+
+    batch_size = 16
+    _, reset_occ, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        off_axis_prob=0.0,
+        occluded_prob=1.0,
+    )
+    state_occ, _ = jax.jit(reset_occ)(jax.random.PRNGKey(505), map_spec.tables)
+    ctrl_occ = np.asarray(jax.device_get(state_occ.agents.area_idx[:, 0]))
+    enemy_occ = np.asarray(jax.device_get(state_occ.agents.area_idx[:, 2]))
+    sight_np = np.asarray(jax.device_get(sight_table))
+    dist_np = np.asarray(jax.device_get(walk_dist))
+    for b in range(batch_size):
+        assert not bool(sight_np[ctrl_occ[b], enemy_occ[b]])
+        assert 200.0 <= float(dist_np[ctrl_occ[b], enemy_occ[b]]) <= 700.0
+
+    _, reset_vis, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+    )
+    state_vis, _ = jax.jit(reset_vis)(jax.random.PRNGKey(505), map_spec.tables)
+    ctrl_vis = np.asarray(jax.device_get(state_vis.agents.area_idx[:, 0]))
+    enemy_vis = np.asarray(jax.device_get(state_vis.agents.area_idx[:, 2]))
+    for b in range(batch_size):
+        assert bool(sight_np[ctrl_vis[b], enemy_vis[b]])
+
+
+def test_extreme_pitch_frac_diagnostic_level_vs_floor_or_sky(
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
+    """extreme_pitch_frac is ~0.0 for level viewing and >0.5 when staring at the sky or floor."""
+    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    base_pol = load_core_policy(l0_ckpt)
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=606)
+
+    # Idle level agents stay at pitch ~0 deg.
+    idle_exam = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle")
+    assert idle_exam.extreme_pitch_frac == 0.0
+
+    idle_combat = evaluate_l0_combat_on_map(
+        map_spec, None, cfg=cfg, mode="idle", max_ticks=30, off_axis_prob=0.0, occluded_prob=0.0
+    )
+    assert idle_combat.extreme_pitch_frac == 0.0
+
+    # Construct a deterministic policy that pitches steeply upward (+10 deg/tick) into the sky stop.
+    zero_pi_w = jnp.zeros_like(base_pol.params.pi_w)
+    sky_pi_b = jnp.zeros_like(base_pol.params.pi_b).at[3].set(jnp.float32(10.0))
+    sky_params = base_pol.params._replace(pi_w=zero_pi_w, pi_b=sky_pi_b)
+    sky_pol = base_pol.__class__(
+        params=sky_params,
+        obs_norm=base_pol.obs_norm,
+        popart_state=base_pol.popart_state,
+        meta=base_pol.meta,
+        act_fn=base_pol.act_fn,
+    )
+
+    sky_exam = evaluate_policy_on_map(map_spec, sky_pol, cfg=cfg, mode="policy")
+    assert sky_exam.extreme_pitch_frac > 0.5
+
+    sky_combat = evaluate_l0_combat_on_map(
+        map_spec,
+        sky_pol,
+        cfg=cfg,
+        mode="policy",
+        engagement_range=(1000.0, 2500.0),
+        max_ticks=30,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+    )
+    assert sky_combat.extreme_pitch_frac > 0.5

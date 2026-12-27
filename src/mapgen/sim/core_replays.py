@@ -112,6 +112,8 @@ def _rollout(
         deaths=zero,
         objectives=zero,
         damage_dealt=zero,
+        extreme_pitch_ticks=zero,
+        alive_ticks=zero,
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
