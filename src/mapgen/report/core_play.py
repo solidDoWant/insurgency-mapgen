@@ -53,10 +53,10 @@ GROUPS: Final = (
         ),
     ),
     (
-        "Bad habits",
+        "Habits",
         (
-            Measure("extreme_pitch_frac", "Share of extreme pitch", "lower"),
-            Measure("empty_mag_reload_frac", "Share of empty-magazine reloads", "lower"),
+            Measure("extreme_pitch_frac", "Time looking far up or down", "lower"),
+            Measure("empty_mag_reload_frac", "Reload ordered with an empty magazine", "higher"),
         ),
     ),
 )

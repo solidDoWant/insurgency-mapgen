@@ -52,7 +52,7 @@ A stage shows as passed only with an exam result in `exams.json`. That result al
 
 "How well it plays" reads `scores` in `exams.json`. Each stage has its own part, so a 1v1 exam and an 8v8 exam are never on one line. A part has three things:
 
-- Cards with the latest exam, the change since the exam before it and the best value so far. A change has a `+` or `-` sign, the word "better" or "worse" and a colour. Lower is better for deaths, damage taken, aim error, extreme pitch and empty-magazine reloads.
+- Cards with the latest exam, the change since the exam before it and the best value so far. A change has a `+` or `-` sign, the word "better" or "worse" and a colour. Lower is better for deaths, damage taken, aim error and time looking far up or down. Higher is better for the rest, also for the reload score: it is the share of the time with an empty magazine in which the bot orders a reload.
 - One chart over the training step for each score that the exams record.
 - A table of each map, from the keys `MAP_kills` and `MAP_obj`.
 

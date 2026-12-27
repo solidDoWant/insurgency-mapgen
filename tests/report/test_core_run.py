@@ -286,6 +286,16 @@ def test_a_change_on_a_map_is_signed_and_says_better_or_worse(tmp_path: Path) ->
     assert "scripted" not in page.lower()
 
 
+def test_more_reloads_with_an_empty_magazine_are_better(tmp_path: Path) -> None:
+    page = _play(
+        _run(tmp_path / "run"),
+        _played("step_000100", empty_mag_reload_frac=0.25, extreme_pitch_frac=0.5),
+        _played("step_000200", empty_mag_reload_frac=0.5, extreme_pitch_frac=0.625),
+    )
+    assert "+0.25 (better)</span> since step_000100" in page
+    assert "+0.125 (worse)</span> since step_000100" in page
+
+
 def test_the_training_curves_are_in_the_closed_part_below_the_play_results(tmp_path: Path) -> None:
     folder = _run(tmp_path / "run")
     index = _site(folder, tmp_path / "out")["index.html"]
