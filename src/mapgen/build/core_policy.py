@@ -136,12 +136,7 @@ CORE_OUTPUTS: Final = (
     OutputField("sprint", ("speed",), "a puppet sprints only ahead and without a fire order"),
     OutputField("jump", ("jump",)),
     OutputField("slide", ("slide",)),
-    OutputField(
-        "fire",
-        ("fire", "aim_at"),
-        "the plugin fires only at an enemy in sight, so the puppet aims at the one nearest to its view; "
-        "without one it holds its fire",
-    ),
+    OutputField("fire", ("fire",), "a teammate in the line of fire holds the shot"),
     OutputField("reload", ("reload",)),
     OutputField("sights", ("sights",)),
     OutputField("throw_frag", (), "the plugin has no throw with a direction and a speed"),
@@ -527,9 +522,6 @@ def core_intents(
         fast = MAX_SPEED if move.want_sprint[row, 0] else RUN_SPEED
         cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
         point, speed = _walk(o, move.move_xy[row, 0], cap)
-        target = None
-        if combat.fire[row, 0]:
-            target = max(_in_view(o), key=lambda c: _view_cosine(o, c), default=None)
         intents.append(
             Intent(
                 move_point=point,
@@ -540,8 +532,8 @@ def core_intents(
                 lean=int(move.want_lean[row, 0]),
                 jump=bool(move.want_jump[row, 0]),
                 slide=bool(move.want_slide[row, 0]),
-                aim_at=None if target is None else target.id,
-                fire=target is not None,
+                fire=bool(combat.fire[row, 0]),
+                fire_along_view=True,
                 reload=bool(combat.reload[row, 0]),
                 sights=bool(combat.sights_up[row, 0]),
                 detonate=bool(action.ordnance.detonate_c4[row, 0]),

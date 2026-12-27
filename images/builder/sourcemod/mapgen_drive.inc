@@ -569,9 +569,13 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         {
             OrderTurnStep(client, step, tick, view);
         }
-        if (aiming)
+        if (aiming || g_orderAlongView[client])
         {
             OrderErrorIn(client, g_intentAimError[client][0], g_intentAimError[client][1], view);
+        }
+        if (g_orderAlongView[client])
+        {
+            return g_intentFire[client];
         }
         return aiming && g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client]);
     }
@@ -588,12 +592,23 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), step);
         view[2] = 0.0;
     }
-    return false;
+    return g_orderAlongView[client] && g_intentFire[client];
 }
 
 public bool TraceSkipShooter(int entity, int mask, any shooter)
 {
     return entity != shooter;
+}
+
+// What ends the line of fire along a view: the world and a living enemy of `shooter`. A bullet goes through a window and
+// may go through a prop, so a teammate behind one is still in the line.
+public bool TraceViewLine(int entity, int mask, any shooter)
+{
+    if (entity < 1 || entity > MaxClients)
+    {
+        return entity == 0;
+    }
+    return IsClientInGame(entity) && IsPlayerAlive(entity) && GetClientTeam(entity) != GetClientTeam(shooter);
 }
 
 // Prepares what PelletsOf asks the game.
@@ -1032,6 +1047,72 @@ bool PointReached(int client, const float from[3], const float target[3])
     return hit == 0 && GetVectorDistance(stop, target) <= FIRE_CONTROL_TARGET_RADIUS;
 }
 
+// The end of the line of fire of `client` from `eye` along the view `angles` (see TraceViewLine).
+void ViewLineEnd(int client, const float eye[3], const float angles[3], float end[3])
+{
+    float heading[3];
+    GetAngleVectors(angles, heading, NULL_VECTOR, NULL_VECTOR);
+    ScaleVector(heading, VIEW_LINE_LENGTH);
+    AddVectors(eye, heading, end);
+    Handle trace = TR_TraceRayFilterEx(eye, end, MASK_SHOT, RayType_EndPoint, TraceViewLine, client);
+    TR_GetEndPosition(end, trace);
+    delete trace;
+}
+
+// Holds the shot of a puppet that fires along its view while a teammate stands in the line: along the bullets of this
+// command (g_cmdAim) and along the view it turns to. There is no target, so nothing else holds the shot.
+void CheckViewLine(int client, const float eye[3], const float view[3], bool &fire)
+{
+    if (!fire)
+    {
+        return;
+    }
+    float barrel[3];
+    float aimed[3];
+    ViewLineEnd(client, eye, g_cmdAim[client], barrel);
+    ViewLineEnd(client, eye, view, aimed);
+    g_range[client] = GetVectorDistance(eye, barrel);
+    float start[3];
+    float direction[3];
+    BulletPath(client, eye, start, direction);
+    int hit = ShotHit(client, start, direction, g_range[client], false, barrel);
+    if (hit > 0 && hit <= MaxClients && IsClientInGame(hit))
+    {
+        g_muzzleHit[client] = GetClientUserId(hit);
+    }
+    float miss;
+    int traced;
+    int blocker = TeammateInLineOfFire(client, eye, barrel, aimed, HeldFireRadius(client), miss, traced);
+    if (blocker == 0)
+    {
+        g_lastBlocker[client] = 0;
+        return;
+    }
+    fire = false;
+    NoteBlocker(client, blocker, 0, miss, traced);
+}
+
+// The line-of-fire radius of `client`, wider while a teammate blocked its shot in the last tick: the shot waits until the
+// teammates clear the margin too.
+float HeldFireRadius(int client)
+{
+    float radius = LineOfFireRadius(client);
+    return g_lastBlocker[client] == 0 ? radius : radius + LINE_OF_FIRE_RELEASE_MARGIN;
+}
+
+// Keeps the teammate that blocks the shot of `client` at the player of user id `userid` (0 along the view), with one line
+// each time a new teammate starts to block, not one per tick.
+void NoteBlocker(int client, int blocker, int userid, float miss, int traced)
+{
+    g_blockedBy[client] = GetClientUserId(blocker);
+    if (g_lastBlocker[client] != g_blockedBy[client])
+    {
+        g_lastBlocker[client] = g_blockedBy[client];
+        LogToGame("mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f",
+            GetClientUserId(client), g_blockedBy[client], GetClientTeam(blocker), userid, miss, traced, RoundTime());
+    }
+}
+
 // Records the agent `client` aims at for the diagnostic line, and holds the shot while a teammate
 // stands in the line of fire: `fire` turns false. With `mapgen_puppet_movement_helpers` the wished move
 // (`dx`, `dy`, `scale`) also steps sideways out of the line.
@@ -1051,6 +1132,12 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     g_muzzleErr[client] = -1.0;
     g_fireCone[client] = -1.0;
     g_range[client] = -1.0;
+    if (g_hasIntent[client] && g_orderAlongView[client])
+    {
+        g_steerTarget[client] = 0;
+        CheckViewLine(client, eye, view, fire);
+        return;
+    }
     int other = userid != 0 ? GetClientOfUserId(userid) : 0;
     float target[3];
     float direction[3];
@@ -1142,12 +1229,7 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     AddVectors(eye, heading, aimed);
     float miss;
     int traced;
-    float radius = LineOfFireRadius(client);
-    if (g_lastBlocker[client] != 0)
-    {
-        // Blocked in the last tick: hold until the teammates clear the margin too.
-        radius += LINE_OF_FIRE_RELEASE_MARGIN;
-    }
+    float radius = HeldFireRadius(client);
     int blocker = TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced);
     if (blocker == 0)
     {
@@ -1170,14 +1252,7 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     float at[3];
     GetClientEyePosition(blocker, at);
     fire = false;
-    g_blockedBy[client] = GetClientUserId(blocker);
-    if (g_lastBlocker[client] != g_blockedBy[client])
-    {
-        // One line each time a new teammate starts to block, not one per tick.
-        g_lastBlocker[client] = g_blockedBy[client];
-        LogToGame("mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f",
-            GetClientUserId(client), g_blockedBy[client], GetClientTeam(blocker), userid, miss, traced, RoundTime());
-    }
+    NoteBlocker(client, blocker, userid, miss, traced);
     if (g_movementHelpers.BoolValue)
     {
         Sidestep(eye, target, at, dx, dy);

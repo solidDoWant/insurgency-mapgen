@@ -18,6 +18,7 @@ from mapgen.build.core_policy import (
     LOWER_DIR,
     CoreModel,
     CoreModelError,
+    _in_view,
     core_inputs,
     core_intents,
     input_vectors,
@@ -245,13 +246,18 @@ def test_each_output_gives_the_orders_of_the_table(spec: MapSpec, situation: Sim
         assert output.orders or output.gap, output.name
 
 
-def test_the_puppet_fires_only_at_an_enemy_in_its_view(spec: MapSpec, situation: SimState) -> None:
+def test_the_puppet_fires_along_its_view_also_with_nobody_in_it(spec: MapSpec, situation: SimState) -> None:
     action = np.zeros((3, FLAT_ACTION_DIM), np.float32)
     action[:, 9] = 1.0
-    ahead, right, away = core_intents(jnp.asarray(action), reports(situation, spec))
-    assert (ahead.fire, right.fire, away.fire) == (True, True, False)
-    assert ahead.aim_at in {2, 3}
-    assert away.aim_at is None
+    seen = reports(situation, spec)
+    # The third puppet looks away from everybody.
+    assert [bool(_in_view(o)) for o in seen] == [True, True, False]
+    intents = core_intents(jnp.asarray(action), seen)
+    assert [i.fire for i in intents] == [True] * 3
+    intents += core_intents(jnp.zeros_like(action), seen)
+    assert [i.fire for i in intents[3:]] == [False] * 3
+    # An aim target would make the plugin hold the view for the reaction time.
+    assert {(i.fire_along_view, i.aim_at, i.aim_point, i.primitive) for i in intents} == {(True, None, None, None)}
 
 
 @pytest.mark.parametrize("move", [(1.0, 0.0), (-1.0, 0.0), (0.0, 0.5), (0.6, -0.8)])

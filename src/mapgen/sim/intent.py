@@ -36,6 +36,7 @@ FLAGS = (
     "take_back",
     "siderail",
     "night_vision",
+    "fire_along_view",
 )
 
 
@@ -86,6 +87,8 @@ class Intent:
     `detonate` asks to set off the bot's lying charge (`c4`); without one it does nothing. `plant` holds the plant
     button of a carried C4 down, and `take_back` presses use on the bot's own lying charge.
     `siderail` keeps the flashlight or laser of the gun in the hands on, and `night_vision` the goggles (`LightOrders`).
+    `fire_along_view`: `fire` shoots along the bot's own view, whatever is there, and the bot has no aim target. Without
+    it a puppet shoots only at `aim_at`.
     """
 
     move_to: int | None = None
@@ -118,6 +121,7 @@ class Intent:
     take_back: bool = False
     siderail: bool = False
     night_vision: bool = False
+    fire_along_view: bool = False
 
     def __post_init__(self) -> None:
         if (self.throw_kind is None) != (self.throw_area is None):
