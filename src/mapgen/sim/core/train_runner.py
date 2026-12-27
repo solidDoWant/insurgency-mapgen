@@ -211,6 +211,7 @@ class CoreTrainConfig:
     l1_opponent_mix_weights: tuple[float, ...] | None = None
     use_dense_shaping: bool = True
     dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
+    control_full_team: bool = False
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
 
@@ -219,6 +220,8 @@ class CoreTrainConfig:
             raise ValueError(f"partial_control_prob must be in [0.0, 1.0], got {self.partial_control_prob}")
         if self.min_controlled_bots < 1:
             raise ValueError(f"min_controlled_bots must be >= 1, got {self.min_controlled_bots}")
+        if self.control_full_team and self.num_agents < 2:
+            raise ValueError(f"control_full_team requires num_agents >= 2, got {self.num_agents}")
         if self.map_rotate_every < 0:
             raise ValueError(f"map_rotate_every must be >= 0, got {self.map_rotate_every}")
 
@@ -1075,6 +1078,8 @@ def _build_level_env(
     l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[Any, Any, Any]:
     """Construct ``(env_spec, reset_fn, step_fn)`` for ``level`` with optional hierarchy and pickup tracking."""
+    if cfg.control_full_team and level != "level1":
+        raise ValueError(f"control_full_team is only supported for level1, got {level!r}")
     if level == "level0":
         env_spec, raw_reset_fn, raw_step_fn = make_level0_env_from_map_spec(
             map_spec,
@@ -1103,6 +1108,7 @@ def _build_level_env(
                 auto_reset=True,
                 npc_policy=resolved_npc,
                 reward_shaping=shaping,
+                control_full_team=cfg.control_full_team,
             )
         else:
             env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
@@ -1114,6 +1120,7 @@ def _build_level_env(
                 auto_reset=True,
                 npc_policy=resolved_npc,
                 reward_shaping=shaping,
+                control_full_team=cfg.control_full_team,
             )
     else:
         shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
@@ -1271,6 +1278,8 @@ def _prepare_core_env(
         )
     if level == "level2":
         raise ValueError("use_pfsp is only supported for flat level0/level1 policies, not level2 Team Commander")
+    if cfg.control_full_team:
+        raise ValueError("control_full_team is not supported with use_pfsp=True")
     probe_spec, _, _ = _build_level_env(
         level,
         map_spec,
@@ -1452,6 +1461,7 @@ def _build_run_info(
         "l0_checkpoint_digest": l0_checkpoint_digest,
         "partial_control_prob": float(cfg.partial_control_prob),
         "min_controlled_bots": int(cfg.min_controlled_bots),
+        "control_full_team": bool(cfg.control_full_team),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
         ),
@@ -1497,9 +1507,10 @@ def _init_map_carry(
 ) -> RolloutCarry:
     """Allocate a fresh distinct-buffer :class:`RolloutCarry` for an additional training map."""
     env_state, obs = reset_fn(key, tables)
+    policy_batch = int(obs.shape[0])
     policy_state = RecurrentPolicyState(
-        init_gru_carry(cfg.batch_size, cfg.hidden_dim, jnp.float32),
-        jnp.zeros((cfg.batch_size,), dtype=jnp.bool_),
+        init_gru_carry(policy_batch, cfg.hidden_dim, jnp.float32),
+        jnp.zeros((policy_batch,), dtype=jnp.bool_),
     )
     return _clone_tree(RolloutCarry(env_state, obs, policy_state))
 
