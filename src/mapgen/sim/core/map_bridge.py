@@ -27,12 +27,14 @@ import numpy.typing as npt
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, shortest_path
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
     BallisticsTables,
     default_ballistics_tables,
 )
+from mapgen.sim.core.bvh import SightBVH, build_sight_bvh
 from mapgen.sim.core.objectives import DEFAULT_ZONE_RADIUS, ObjectiveRules
 from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
@@ -1465,11 +1467,35 @@ def load_blocked_links_sidecar(
     return frozenset(blocked)
 
 
+def _build_sight_bvh_from_collision_mesh(
+    mesh: CollisionMesh,
+    origin_shift: npt.NDArray[np.float32],
+    *,
+    exclude_doors: bool = False,
+    exclude_breakables: bool = False,
+) -> SightBVH | None:
+    """Build a recentered ``float32``/``int32`` :class:`SightBVH` from sight-blocking faces."""
+    keep = (~mesh.clip_faces) & (~mesh.see_through_faces)
+    if mesh.face_sources is not None:
+        if exclude_doors:
+            keep = keep & (~np.isin(mesh.face_sources, ("func_door", "func_door_rotating")))
+        if exclude_breakables:
+            keep = keep & (mesh.face_sources != "func_breakable")
+    faces = mesh.faces[keep]
+    if len(faces) == 0:
+        return None
+    verts = mesh.vertices.astype(np.float64, copy=True)
+    verts[:, 0] -= float(origin_shift[0])
+    verts[:, 1] -= float(origin_shift[1])
+    return build_sight_bvh(verts, faces)
+
+
 def map_spec_from_world(
     sim_map: SimMap,
     *,
     hull_field: HullField | None = None,
     sight_field: SightField | None = None,
+    collision_mesh: CollisionMesh | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -1600,6 +1626,19 @@ def map_spec_from_world(
         resolved_caps,
         origin_shift,
     )
+    resolved_mesh = collision_mesh
+    if resolved_mesh is None and sim_map.bsp_path is not None and sim_map.bsp_path.is_file():
+        resolved_mesh = sim_map.collision_mesh()
+    sight_bvh = (
+        None
+        if resolved_mesh is None
+        else _build_sight_bvh_from_collision_mesh(
+            resolved_mesh,
+            origin_shift,
+            exclude_doors=num_doors > 0,
+            exclude_breakables=num_breakables > 0,
+        )
+    )
 
     tables = SimStaticTables(
         area_centers=jnp.asarray(centers_pad, dtype=jnp.float32),
@@ -1631,6 +1670,7 @@ def map_spec_from_world(
         breakable_bounds=None if brk_bounds is None else jnp.asarray(brk_bounds, dtype=jnp.float32),
         breakable_kind=None if brk_kind is None else jnp.asarray(brk_kind, dtype=jnp.int8),
         breakable_valid=None if brk_valid is None else jnp.asarray(brk_valid, dtype=jnp.bool_),
+        sight_bvh=sight_bvh,
     )
 
     return MapSpec(
@@ -1652,6 +1692,7 @@ def map_spec_from_world(
 def map_spec_from_simmap(
     sim_map: SimMap,
     *,
+    collision_mesh: CollisionMesh | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -1668,6 +1709,7 @@ def map_spec_from_simmap(
         sim_map,
         hull_field=sim_map.hull_field,
         sight_field=None if sim_map.hull_field is None else sim_map.hull_field.sight,
+        collision_mesh=collision_mesh,
         weapon_stats_doc=weapon_stats_doc,
         num_agents=num_agents,
         num_rays=num_rays,

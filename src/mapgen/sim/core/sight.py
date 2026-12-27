@@ -5,10 +5,12 @@ Provides:
 - ``cast_ray_ring_sdf``: fixed-step sphere-tracing ``jax.lax.scan`` emitting world-aligned
   ``(norm_dist, norm_floor_delta, low_cover)`` features with branchless early wall stop.
 - ``step_perception``: batched ``(B, A, A)`` visibility matrix update combining bucketed
-  area tables, sight range, FOV cones, smoke/fire segment blocking, flash blind/deaf/suppression
-  timers, held obscurant look draws, ``last_seen`` memory, and staggered ray-ring refreshes.
+  area tables, optional exact 3D collision-mesh BVH eye-to-eye tracing, sight range,
+  FOV cones, smoke/fire segment blocking, flash blind/deaf/suppression timers, held
+  obscurant look draws, ``last_seen`` memory, and staggered ray-ring refreshes.
 
-All runtime functions avoid ``while_loop``, ``lax.cond``, ``float64``, and host callbacks.
+All runtime functions avoid ``lax.cond``, ``float64``, and host callbacks (exact 3D BVH
+traversal uses ``jax.lax.while_loop`` only when a non-empty ``tables.sight_bvh`` is present).
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from scipy.ndimage import distance_transform_edt
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.constants import TICK
+from mapgen.sim.core.bvh import SightBVH, bvh_segments_blocked
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
     active_door_blocks,
@@ -45,6 +48,8 @@ from mapgen.sim.core.rays_pallas import (
 )
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
+    STANCE_CROUCH,
+    STANCE_PRONE,
     AgentState,
     GearToggleState,
     PerceptionState,
@@ -71,6 +76,8 @@ DEFAULT_FIRE_RADIUS: Final = 128.0
 DEFAULT_FLASH_FULL_TICKS: Final = max(1, round(FLASH_SECONDS / TICK))
 DEFAULT_NIGHT_DARK_RANGE_SCALE: Final = 0.25
 DEFAULT_NIGHT_LIGHT_SPOT_SCALE: Final = 1.0
+_CROUCH_EYE_HEIGHT: Final = 44.0
+_PRONE_EYE_HEIGHT: Final = 16.0
 
 
 def _bake_sdf_2d(
@@ -519,6 +526,32 @@ def _dynamic_solid_blocks_pairs(
     return blocked
 
 
+def _bvh_blocks_pairs(
+    eyes: jax.Array,
+    cand_mask: jax.Array,
+    bvh: SightBVH,
+) -> jax.Array:
+    """Return ``(B, A, A)`` symmetric mask blocked by the 3D collision-mesh BVH.
+
+    Traces only upper-triangle pairs ``i < j`` where at least one direction passed all
+    fast filters (``cand_mask[i, j] | cand_mask[j, i]``), then scatters symmetrically.
+    """
+    batch, num_agents = eyes.shape[0], eyes.shape[1]
+    if num_agents <= 1 or int(bvh.bmin.shape[0]) == 0:
+        return jnp.zeros((batch, num_agents, num_agents), dtype=jnp.bool_)
+    tri_i, tri_j = np.triu_indices(num_agents, k=1)
+    idx_i = jnp.asarray(tri_i, dtype=jnp.int32)
+    idx_j = jnp.asarray(tri_j, dtype=jnp.int32)
+    p0 = eyes[:, idx_i, :]
+    p1 = eyes[:, idx_j, :]
+    need_trace = cand_mask[:, idx_i, idx_j] | cand_mask[:, idx_j, idx_i]
+    pair_blocked = bvh_segments_blocked(bvh, p0, p1, active_mask=need_trace)
+    blocked = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.bool_)
+    blocked = blocked.at[:, idx_i, idx_j].set(pair_blocked)
+    blocked = blocked.at[:, idx_j, idx_i].set(pair_blocked)
+    return blocked
+
+
 def _refresh_ray_rings(
     ray_ring: jax.Array,
     agents: AgentState,
@@ -611,6 +644,21 @@ def _night_pair_range(
     return jnp.where(viewer_aided[:, :, None] | target_lit, full_range, dark_range)
 
 
+def _agent_eyes(agents: AgentState) -> jax.Array:
+    """Compute world-space eye coordinates ``float32[B, A, 3]`` using motor or stance eye heights."""
+    stance_eye = jnp.where(
+        agents.stance == STANCE_PRONE,
+        jnp.float32(_PRONE_EYE_HEIGHT),
+        jnp.where(
+            agents.stance == STANCE_CROUCH,
+            jnp.float32(_CROUCH_EYE_HEIGHT),
+            jnp.float32(EYE_HEIGHT),
+        ),
+    )
+    eye_h = jnp.where(agents.motor.eye_height > jnp.float32(0.0), agents.motor.eye_height, stance_eye)
+    return jnp.concatenate([agents.pos[..., :2], (agents.pos[..., 2] + eye_h)[..., None]], axis=-1).astype(jnp.float32)
+
+
 def step_perception(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -633,20 +681,17 @@ def step_perception(  # noqa: PLR0917
 ) -> PerceptionState:
     """Update visibility matrix, obscurants, timers, sight memory, and optional SDF ray rings.
 
-    Pure JAX function with zero ``while_loop``, zero ``lax.cond``, zero ``float64``, and
-    zero host callbacks. Compatible with ``jax.jit``, ``donate_argnums``, and ``jax.vmap``.
+    Pure JAX function with zero ``lax.cond``, zero ``float64``, and zero host callbacks.
+    When ``tables.sight_bvh`` is present and non-empty, candidate pairs that pass the fast
+    area-visibility, range, FOV, and obscurant gates are checked with exact 3D eye-to-eye
+    BVH segment traversal. Compatible with ``jax.jit``, ``donate_argnums``, and ``jax.vmap``.
     """
     batch, num_agents = agents.pos.shape[0], agents.pos.shape[1]
     cur_tick = jnp.zeros((batch,), dtype=jnp.int32) if tick is None else tick.astype(jnp.int32)
     cur_tick = jnp.broadcast_to(cur_tick, (batch,)) if cur_tick.ndim == 0 else cur_tick
 
     live = agents.alive & agents.active_mask
-    eye_h = jnp.where(
-        agents.motor.eye_height > jnp.float32(0.0),
-        agents.motor.eye_height,
-        jnp.float32(EYE_HEIGHT),
-    )
-    eyes = jnp.concatenate([agents.pos[..., :2], (agents.pos[..., 2] + eye_h)[..., None]], axis=-1).astype(jnp.float32)
+    eyes = _agent_eyes(agents)
 
     # Base area-visibility lookup and range/FOV gating.
     eye_self = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
@@ -703,7 +748,12 @@ def step_perception(  # noqa: PLR0917
     next_held_ok = jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_))
     next_held_ttl = jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl).astype(jnp.int16)
 
-    new_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
+    pre_bvh_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
+    if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
+        geom_blocked = _bvh_blocks_pairs(eyes, pre_bvh_sight, tables.sight_bvh)
+        new_sight = pre_bvh_sight & (~geom_blocked)
+    else:
+        new_sight = pre_bvh_sight
 
     # Update sight memory for newly visible pairs.
     target_pos = agents.pos[:, None, :, :].astype(jnp.float32)

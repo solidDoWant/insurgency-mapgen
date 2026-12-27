@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import FULL_HEALTH, TICK
+from mapgen.sim.core.bvh import SightBVH
 
 # Minimum bucket capacities to limit XLA executable proliferation across maps.
 MIN_AREA_CAP: Final = 64
@@ -492,6 +493,8 @@ class SimStaticTables(NamedTuple):
     breakable_bounds: jax.Array | None = None  # float32[K, 6] or [B, K, 6]
     breakable_kind: jax.Array | None = None  # int8[K] or [B, K]  0=window, 1=crate
     breakable_valid: jax.Array | None = None  # bool[K] or [B, K]
+    # Optional static 3D collision-mesh BVH for exact eye-to-eye line-of-sight checks.
+    sight_bvh: SightBVH | None = None
 
 
 @dataclass(frozen=True, slots=True)

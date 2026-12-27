@@ -32,6 +32,7 @@ from mapgen.sim.core.adapters import (
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction, CombatStepOut, step_ballistics
+from mapgen.sim.core.bvh import SightBVH, build_sight_bvh, bvh_segments_blocked
 from mapgen.sim.core.calibrator import (
     DEFAULT_PARAM_SPECS,
     CalibrationParamSpec,
@@ -315,6 +316,7 @@ __all__ = [
     "ServerProfile",
     "SettingValue",
     "SettingsMap",
+    "SightBVH",
     "SimAction",
     "SimConfig",
     "SimMapMetrics",
@@ -331,6 +333,8 @@ __all__ = [
     "apply_damage_event",
     "bucket_caps_for",
     "build_obs",
+    "build_sight_bvh",
+    "bvh_segments_blocked",
     "calibrate_maps_gpu",
     "commander_obs_dim",
     "compose_extensions",
