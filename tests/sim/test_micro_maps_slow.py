@@ -205,7 +205,7 @@ class DrawnStage(Rehearsing):
     def save(self, state: Any) -> bytes:
         return json.dumps(state, sort_keys=True).encode()
 
-    def exam(self, _state: Any) -> dict[str, Any]:
+    def exam(self, state: Any) -> dict[str, Any]:
         score = 0.5 if self.trainer.env.exam_class == self.lagging else 0.9
         split = {"policy": {"score": score}, "scripted": {"score": THRESHOLD}, "spread": {"score": 0.0625}}
         return {"training": split, "holdout": split}

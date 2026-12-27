@@ -36,7 +36,9 @@ _STEP: Any = jax.jit(motor_step, static_argnames=("dt",))
 
 def _theater(key: str) -> float:
     values = theater_values.load()
-    return float(theater_values.stock_value(values, "player", "player_settings", f"stamina/{key}"))  # type: ignore[arg-type]
+    value = theater_values.stock_value(values, "player", "player_settings", f"stamina/{key}")
+    assert isinstance(value, int | float | str)
+    return float(value)
 
 
 def _intent(speed: float, **fields: Any) -> Any:

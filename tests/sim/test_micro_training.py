@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -148,7 +149,7 @@ def test_a_kind_one_split_never_played_has_no_gap() -> None:
 # --- test_rate_tie_band ---
 
 
-def _stage(metric: str, better: str) -> StageDeclaration:
+def _stage(metric: str, better: Literal["lower", "higher"]) -> StageDeclaration:
     return StageDeclaration(
         CurriculumStage(name="s", features=LEVEL0_STAGE.features),
         0,
@@ -174,7 +175,7 @@ def _exam(metric: str, policy: float, scripted: float, count: int) -> dict[str, 
     [("reach_rate_flat", "higher", 1.0, -1), ("fall_rate", "lower", 0.0, 1), ("hit_rate", "higher", 1.0, -1)],
 )
 def test_one_or_two_missed_episodes_are_not_measured_and_ten_fail(
-    count: int, metric: str, better: str, ref: float, sign: int
+    count: int, metric: str, better: Literal["lower", "higher"], ref: float, sign: int
 ) -> None:
     stage = _stage(metric, better)
     for misses in (1, 2):

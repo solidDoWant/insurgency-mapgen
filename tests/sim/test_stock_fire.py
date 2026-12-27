@@ -443,7 +443,7 @@ def test_the_second_round_of_a_tick_takes_the_punch_and_the_kick_of_the_first() 
 
     assert engagement._bullets is not None
     assert engagement._guns is not None
-    engagement._bullets.tick = spy  # type: ignore[method-assign]
+    engagement._bullets.tick = spy
     with pytest.raises(StopIteration):
         engagement._bullet_hits(
             core,

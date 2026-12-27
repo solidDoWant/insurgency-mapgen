@@ -60,10 +60,10 @@ def _never_climbs(obs: Observation, key: jax.Array) -> IntentArrays:
 
 
 @functools.cache
-def _sit(policy: object) -> dict[str, float]:
+def _sit(policy: level0env.Policy) -> dict[str, float]:
     """The scores of `policy` on the test maps, played once per policy: each test frees its compiled loops, so a
     second play of the same policy would compile them again."""
-    return movementexam.sit(policy, TRAINING, SEED, _maps())  # type: ignore[arg-type]
+    return movementexam.sit(policy, TRAINING, SEED, _maps())
 
 
 def test_each_edge_kind_gives_its_terrain_kind() -> None:
@@ -95,7 +95,7 @@ def test_the_exam_is_the_same_bytes_for_a_seed() -> None:
     assert movementexam.sit(scripted_policy, TRAINING, SEED, _maps()) == first
 
 
-def _rewards(policy: object, name: str, **weights: float) -> np.ndarray:
+def _rewards(policy: level0env.Policy, name: str, **weights: float) -> np.ndarray:
     config = Level0Config(
         episode_seconds=SECONDS,
         batch=32,
@@ -108,7 +108,7 @@ def _rewards(policy: object, name: str, **weights: float) -> np.ndarray:
         reward_weights={"path_error": 0.0, "hit": 0.0, **weights},
         fixed_maps=tuple(m for m in _maps() if m.map_name == name),
     )
-    played = level0env.rollout(jax.random.key(SEED), config, policy)  # type: ignore[arg-type]
+    played = level0env.rollout(jax.random.key(SEED), config, policy)
     return np.asarray(played.rewards).sum(axis=0)
 
 

@@ -44,7 +44,7 @@ def _ticks(state: MotorState, now: Any, count: Any, keys: tuple[Any, ...]) -> Mo
             jnp.bool_(False), jax.random.key(0),
         )  # fmt: skip
 
-    return jax.lax.fori_loop(0, count, tick, state)  # type: ignore[no-any-return]
+    return jax.lax.fori_loop(0, count, tick, state)
 
 
 def _step(
@@ -60,7 +60,7 @@ def _step(
 ) -> MotorState:
     switch = None if off is None else jnp.bool_(off)
     keys = (jnp.bool_(slide), jnp.bool_(crouch), jnp.bool_(move), switch, jnp.float32(speed))
-    return _ticks(state, jnp.float32(now), jnp.int32(count), keys)  # type: ignore[no-any-return]
+    return _ticks(state, jnp.float32(now), jnp.int32(count), keys)
 
 
 def _x(state: MotorState) -> float:
@@ -234,7 +234,7 @@ def _scan(state: Any, obs: Any, keys: jax.Array, slides: jax.Array) -> tuple[Any
         result = step(carry[0], intent._replace(slide=jnp.full(intent.slide.shape, slides)))
         return (result.state, result.observation), (carry[1], result.reward, result.info)
 
-    return jax.lax.scan(body, (state, obs), keys)[1]  # type: ignore[no-any-return]
+    return jax.lax.scan(body, (state, obs), keys)[1]
 
 
 def _played(config: Level0Config, slides: bool) -> tuple[Any, Any, Any]:
@@ -243,7 +243,7 @@ def _played(config: Level0Config, slides: bool) -> tuple[Any, Any, Any]:
     k_reset, k_policy = jax.random.split(jax.random.key(7))
     state, obs = reset(k_reset, config)
     keys = jax.random.split(k_policy, config.steps)
-    return _scan(state, obs, keys, jnp.bool_(slides))  # type: ignore[no-any-return]
+    return _scan(state, obs, keys, jnp.bool_(slides))
 
 
 def test_with_the_switch_off_a_slide_intent_changes_nothing() -> None:

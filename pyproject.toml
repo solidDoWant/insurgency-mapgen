@@ -132,35 +132,6 @@ blanket-ignore-comment = "error"
 redundant-condition-strict = "error"
 
 [[tool.ty.overrides]]
-# These tests pass `**options` or `**fields` (a `dict[str, object]`) to config models, and `ty` checks each value
-# against each field. Take a file off the list when its calls are typed; new test files are checked in full.
-include = [
-    "tests/sim/test_map.py",
-    "tests/sim/test_micro_calibration_slow.py",
-    "tests/sim/test_micro_level0_slow.py",
-    "tests/sim/test_micro_maps_slow.py",
-    "tests/sim/test_micro_training.py",
-    "tests/sim/test_micro_weapons_slow.py",
-    "tests/sim/test_micromap_ladders.py",
-    "tests/sim/test_motor_prone.py",
-    "tests/sim/test_motor_stamina.py",
-    "tests/sim/test_movementexam.py",
-    "tests/sim/test_movementexam_orders.py",
-    "tests/sim/test_movementexam_slide.py",
-    "tests/sim/test_observation_knowledge.py",
-    "tests/sim/test_policy.py",
-    "tests/sim/test_regions.py",
-    "tests/sim/test_ring_encoder.py",
-    "tests/sim/test_skillsources.py",
-    "tests/sim/test_stage_rank.py",
-    "tests/sim/test_target_styles.py",
-    "tests/sim/test_trainer.py",
-    "tests/sim/test_urgency_exams.py",
-    "tests/sim/test_weapon_exams.py",
-]
-rules = { invalid-argument-type = "ignore" }
-
-[[tool.ty.overrides]]
 # The source of a simulator model: any byte that changes needs a new model version, so its two findings
 # (`float` of a theater value typed `object`) are off here and not beside the lines.
 include = ["src/mapgen/sim/armour.py"]

@@ -1660,7 +1660,7 @@ def test_the_worker_heartbeats_while_it_makes_the_map_for_the_puppets(
         during.append(len(beats) - before)
         return two_route_map()
 
-    acts._puppet_sim_map = sim_map  # type: ignore[method-assign]
+    acts._puppet_sim_map = sim_map
     environment = ActivityEnvironment()
     environment.on_heartbeat = lambda *_: beats.append(None)
     req = PlaytestInput(build_id=BUILD, map_name=MAP, rounds=1, round_minutes=1, bots_per_team=6, puppets=3)

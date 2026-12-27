@@ -102,11 +102,12 @@ def test_the_level1_environment_observes_its_knowledge() -> None:
 def _level0() -> tuple[level0env.Knowledge, level0env.HostView, level0env.Observation]:
     config = level0env.Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, guns="aim")
     state, _ = level0env.reset(jax.random.PRNGKey(0), config)
-    episode = level0env.Level0State(
-        *(
-            value if name in level0env.SHARED_FIELDS else jax.tree.map(lambda a: a[0], value)
+    episode = state._replace(
+        **{
+            name: jax.tree.map(lambda a: a[0], value)
             for name, value in zip(state._fields, state, strict=True)
-        )
+            if name not in level0env.SHARED_FIELDS
+        }
     )
     known, host = level0env.knowledge(episode), level0env.host_view(episode)
     return known, host, level0env.observe(known, host)

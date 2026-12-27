@@ -178,7 +178,7 @@ def test_no_rays_means_conv_changes_nothing() -> None:
 def test_config_defaults_to_concat_and_rejects_unknown_encoders() -> None:
     assert TrainConfig().ring_encoder == "concat"
     with pytest.raises(ValueError, match="ring_encoder"):
-        TrainConfig(ring_encoder="lstm")  # type: ignore[arg-type]
+        TrainConfig.model_validate({"ring_encoder": "lstm"})
 
 
 def test_trainer_builds_its_conv_network_over_the_configured_rays(tmp_path: Any) -> None:

@@ -49,7 +49,7 @@ def test_the_level1_hook_gives_each_bot_the_draw_time_of_the_gun_it_holds() -> N
 
     # The guns' times reach the level 0 from the second tick on: the engagement hook publishes them at the first.
     env = _play(Level0Plug(probe), ticks=3)
-    jax.effects_barrier()  # type: ignore[no-untyped-call]
+    jax.effects_barrier()
     expected = [float(gun.draw or 0.0) for gun in kit_guns(attacker_weapons(env.learners))]
     assert any(abs(draw - DRAW_SECONDS) > 0.01 for draw in expected)
     # Each bot's own time, as the hook hands it on. The callbacks come in no fixed order, so of what the level 0 got

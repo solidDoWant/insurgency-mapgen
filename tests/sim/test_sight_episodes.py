@@ -35,7 +35,7 @@ def _region(name: str, open_sight: bool) -> Region:
 
 def _config(*regions: Region, **changes: object) -> Level0Config:
     config = Level0Config(batch=32, episode_seconds=3.0, fixed_maps=regions)
-    return replace(config, **changes)  # type: ignore[arg-type]
+    return replace(config, **changes)
 
 
 # One map where the walls hide everything and an open one, and no rule about sight.

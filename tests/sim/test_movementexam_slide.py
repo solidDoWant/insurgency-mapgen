@@ -64,9 +64,9 @@ def _sprints_then_crouches(after: float, *, turns: bool = True) -> Policy:
     return policy
 
 
-def _scores(policy: object) -> dict[str, float]:
+def _scores(policy: Policy) -> dict[str, float]:
     config = replace(CONFIG, fixed_maps=(_long_flat_line(),))
-    return movementexam.slide_scores(policy, config, 3)  # type: ignore[arg-type]
+    return movementexam.slide_scores(policy, config, 3)
 
 
 def test_a_sprint_then_crouch_slides_the_games_distance_in_the_games_time() -> None:

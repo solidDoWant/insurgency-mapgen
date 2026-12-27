@@ -84,7 +84,7 @@ def test_level_1_gives_each_bot_the_class_it_wears_and_the_weight_it_carries(
     monkeypatch.setattr(kit_values, "carried_weight", lambda kit, w: real(kit, SHOTGUN if w == heavy else w))
     env = _env_of(Level0Plug(scripted_level0, switches=OWN_KIT), armour_classes=armoured)
     env.step(no_action_batch(env))
-    jax.effects_barrier()  # type: ignore[no-untyped-call]
+    jax.effects_barrier()
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
     worn = np.zeros((env.config.rounds, len(learners)), int)
     if armoured:

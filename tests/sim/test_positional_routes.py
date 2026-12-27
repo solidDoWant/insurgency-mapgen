@@ -44,7 +44,7 @@ def _config(**changes: object) -> Level0Config:
         knob_ranges=_fast_knobs(),
         reward_weights={"path_error": 0.01, "hit": 1.0, "time": 0.5, "exposed": 0.2},
     )
-    return positionalexam.positional_config(replace(base, **changes))  # type: ignore[arg-type]
+    return positionalexam.positional_config(replace(base, **changes))
 
 
 def _quiet(obs: Observation, key: jax.Array) -> IntentArrays:

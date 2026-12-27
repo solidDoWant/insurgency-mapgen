@@ -41,7 +41,7 @@ from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, Pool
 from mapgen.sim.kits import kit_guns, secondary_guns, secondary_of
 from mapgen.sim.ladders import MOUNT_UP_SECONDS
-from mapgen.sim.level0env import Level0Config, Observation, rollout, scripted_policy
+from mapgen.sim.level0env import Level0Config, Observation, Policy, rollout, scripted_policy
 from mapgen.sim.level0exam import SETTINGS
 from mapgen.sim.level0hook import Level0Hook, Level0Switches
 from mapgen.sim.level0order import to_intents
@@ -430,7 +430,7 @@ def _never_asks(obs: Observation, key: Array) -> IntentArrays:
     return base._replace(reload=jnp.zeros_like(base.reload))
 
 
-def _scores(policy: object) -> dict[str, float]:
+def _scores(policy: Policy) -> dict[str, float]:
     played = rollout(jax.random.key(1), CONFIG, policy)
     return shootexam.reload_order_scores(played, CONFIG.dt)
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 from typing import Any
+from unittest import mock
 
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import best_exam
-from mapgen.sim.features import CurriculumStage
+from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.sweep_driver import _rank
 
 METRICS = (
@@ -18,7 +19,7 @@ METRICS = (
 
 def _decl(main_metric: str | None = None, rules: tuple[ExamRule, ...] | None = None) -> StageDeclaration:
     return StageDeclaration(
-        CurriculumStage(name="t", features=None),  # type: ignore[arg-type]
+        CurriculumStage(name="t", features=mock.Mock(spec=Features)),
         0,
         METRICS,
         rules or (ExamRule("error", "scripted", 0.0), ExamRule("falls", "scripted", 0.0)),

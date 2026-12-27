@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import jax
 import numpy as np
@@ -15,7 +16,7 @@ import pytest
 from mapgen.sim import level0draw, level0weapons, weapon_stats
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
-from mapgen.sim.features import CurriculumStage
+from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.level0env import Level0Config, Level0EnvError, _weapon_draws, reset, rollout, scripted_policy
 from mapgen.sim.weaponexam import exam_on_classes, exam_on_weapons
 
@@ -40,7 +41,7 @@ SMALL = Level0Config(
 
 def _decl() -> StageDeclaration:
     return StageDeclaration(
-        CurriculumStage(name="t", features=None),  # type: ignore[arg-type]
+        CurriculumStage(name="t", features=mock.Mock(spec=Features)),
         0,
         (StageMetric("error", "Error", "lower", " units"),),
         (ExamRule("error", "scripted", 0.0),),

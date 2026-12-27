@@ -251,10 +251,12 @@ def test_cli_writes_to_the_sim_cache_by_default(tmp_path: Path, monkeypatch: pyt
 
 
 def test_map_can_be_built_in_code() -> None:
+    origin = (0, 0, 0)
+    corners = (origin, origin, origin, origin)
     sim = SimMap(
         "tiny",
         2,
-        (SimArea(1, (0, 0, 0), 0, ((0, 0, 0),) * 4, None), SimArea(2, (64, 0, 0), 0, ((0, 0, 0),) * 4, None)),
+        (SimArea(1, (0, 0, 0), 0, corners, None), SimArea(2, (64, 0, 0), 0, corners, None)),
         (SimEdge(1, 2, 64.0, 0.3, "walk"),),
         visibility_matrix((1, 2), {1: (2,)}),
         (SimStage(0, SimObjective("cache", (64, 0, 0), (2,)), SimZone("a", 2, ((0, 0, 0),), (1,)), None),),

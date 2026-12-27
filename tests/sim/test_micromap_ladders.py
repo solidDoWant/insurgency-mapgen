@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+from typing import Literal
 
 import networkx as nx
 import numpy as np
@@ -101,9 +102,9 @@ def test_the_movement_exam_on_regions_keeps_the_ladder_maps_with_ladder_training
 
 
 def test_the_trainer_exam_environment_of_each_stage_names_its_stage() -> None:
-    def env_stage(stage: str) -> str:
+    def env_stage(stage: Literal["aim", "movement"]) -> str:
         trainer = object.__new__(Trainer)
-        trainer.config = TrainConfig(stage=stage)  # type: ignore[arg-type]
+        trainer.config = TrainConfig(stage=stage)
         trainer.sources = None
         trainer.community_names = ()
         return trainer._env(4).stage.name

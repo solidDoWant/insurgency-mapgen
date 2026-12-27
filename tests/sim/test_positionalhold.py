@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.usefixtures("free_compiled_loops_each_test"), pytest.m
 
 
 def _ordered(**changes: object) -> Level0Config:
-    return replace(_training(knob_ranges=_fast_knobs()), orders=True, order_stage="positional", **changes)  # type: ignore[arg-type]
+    return replace(_training(knob_ranges=_fast_knobs()), orders=True, order_stage="positional", **changes)
 
 
 def _walks_in(obs: Observation, key: jax.Array) -> IntentArrays:
