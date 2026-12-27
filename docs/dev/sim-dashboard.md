@@ -52,9 +52,9 @@ A stage shows as passed only with an exam result in `exams.json`. That result al
 
 ### Replays of a core run
 
-`python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR` plays the exam's held-out maps again from a saved checkpoint. RUN_DIR is a level folder or the folder above `l0` and `l1`. It plays the whole exam batch and records the first lanes. Use the exam's values for `--held-out`, `--episodes`, `--max-ticks` and `--seed` if they changed.
+`python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR` plays the exam's held-out maps again from a saved checkpoint. RUN_DIR is a level folder or the folder above `l0` and `l1`. It plays the whole exam batch and records the first lanes. The options `--held-out`, `--episodes`, `--max-ticks` and `--seed` must match the exam.
 
-Each level folder gets the files of the player in `replays/`. The core pages then include `player.html`. The player draws agent 0 only. The other agents are in the `players` list of `step-N.json`, and no page draws them yet. Level 2 is refused, because the core exam can't play a commander.
+Each level folder gets the files of the player in `replays/`. The core pages then include `player.html`. The player draws agent 0 only. The other agents are in the `players` list of `step-N.json`, and no page draws them yet. Level 2 is refused. The core exam cannot play a commander.
 
 ### Where the stages come from
 
