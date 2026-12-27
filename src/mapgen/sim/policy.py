@@ -149,9 +149,11 @@ class ObjectiveState:
     captured_fraction: float  # 0 to 1
     contested: bool
     counterattack: bool | None = None  # the defenders try to take it back; None where the world does not tell
+    cache_health: float | None = None  # the share that its cache has left, 1 without a cache; None as above
 
     def to_dict(self) -> dict[str, object]:
         return {
+            **({} if self.cache_health is None else {"cache_health": self.cache_health}),
             **({} if self.counterattack is None else {"counterattack": self.counterattack}),
             "captured_fraction": self.captured_fraction,
             "contested": self.contested,
@@ -168,12 +170,16 @@ class ObjectiveState:
         counterattack = d.get("counterattack")
         if counterattack is not None and not isinstance(counterattack, bool):
             raise PolicyFormatError(f"{where}.counterattack: expected a boolean")
+        cache = None if d.get("cache_health") is None else _number(d["cache_health"], f"{where}.cache_health")
+        if cache is not None and not 0.0 <= cache <= 1.0:
+            raise PolicyFormatError(f"{where}.cache_health: expected a number from 0 to 1")
         return cls(
             index=_int(d.get("index"), f"{where}.index"),
             position=_vec(d.get("position"), f"{where}.position"),
             captured_fraction=_number(d.get("captured_fraction"), f"{where}.captured_fraction"),
             contested=contested,
             counterattack=counterattack,
+            cache_health=cache,
         )
 
 

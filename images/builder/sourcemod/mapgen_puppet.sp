@@ -492,6 +492,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_flash.inc"
 #include "mapgen_light.inc"
 #include "mapgen_stock_fire.inc"
+#include "mapgen_cache.inc"
 #include "mapgen_measure_cache.inc"
 #include "mapgen_measure_suppression.inc"
 #include "mapgen_door.inc"
@@ -1150,7 +1151,7 @@ bool Sees(int observer, int target)
     Handle trace = TR_TraceRayFilterEx(from, to, MASK_VISIBLE, RayType_EndPoint, TraceWorldOnly);
     bool hit = TR_DidHit(trace);
     delete trace;
-    return !hit;
+    return !hit && !BodySmoke(from, to);
 }
 
 void AddContacts(JSONObject observation, int puppet)
@@ -1220,6 +1221,11 @@ void AddObjective(JSONObject observation)
     objective.Set("position", v);
     delete v;
     objective.SetFloat("captured_fraction", BodyCapture(resource, active));
+    float cacheHealth = BodyCacheHealth(position);
+    if (cacheHealth >= 0.0)
+    {
+        objective.SetFloat("cache_health", cacheHealth);
+    }
     objective.SetBool("contested", false);
     objective.SetBool("counterattack", GameRules_GetProp("m_bCounterAttack") != 0);
     observation.Set("objective", objective);

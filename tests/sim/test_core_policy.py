@@ -14,6 +14,8 @@ import pytest
 
 from mapgen.build.core_policy import (
     CORE_OUTPUTS,
+    FULL_CACHE,
+    OF_THE_OBJECTIVE,
     CoreModel,
     _in_view,
     core_inputs,
@@ -206,6 +208,7 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
                 float(state.objectives.capture_progress[row]),
                 contested=False,
                 counterattack=bool(state.objectives.counterattack[row]),
+                cache_health=float(state.objectives.cache_health[row]) / FULL_CACHE,
             ),
             body=BodyState(
                 velocity=(float(a.vel[row, 0, 0]), float(a.vel[row, 0, 1]), float(a.vel[row, 0, 2])),
@@ -375,12 +378,13 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     names = [name for name, (_, field) in places.items() if field.reported]
     field_of = {"frag_stock": "frags", "throw_busy": "throw_left"}
     fields = {field_of.get(name, name) for name in names}
-    assert fields == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack", "enemy_stance", *HEARD}
+    assert fields == {f.name for f in dataclasses.fields(BodyState)} | {*OF_THE_OBJECTIVE, "enemy_stance", *HEARD}
     # A rested puppet on the ground, not an exhausted one in the air.
-    assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground"}
+    assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground", "cache_health"}
     assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {
         "stamina",
         "on_ground",
+        "cache_health",
         "frag_stock",
     }
     mute = [replace(o, sounds=None) for o in seen]
@@ -389,8 +393,8 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     assert not vectors[:, [place for name in HEARD for place in _places(name)]].any()
     for name in sorted(set(names) - HEARD):
         less = [
-            replace(o, objective=replace(o.objective, counterattack=None))
-            if name == "counterattack" and o.objective is not None
+            replace(o, objective=replace(o.objective, **{name: None}))
+            if name in OF_THE_OBJECTIVE and o.objective is not None
             else replace(o, enemies=tuple(replace(c, stance=None) for c in o.enemies))
             if name == "enemy_stance"
             else replace(o, body=replace(o.body or BodyState(), **{field_of.get(name, name): None}))
@@ -404,8 +408,8 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         others = HEARD_PLACES if name == "deaf" else []
         changed = np.flatnonzero((vectors != full).any(axis=0)).tolist()
         assert changed == [*range(place.start, place.stop), *others], name
-    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack", "enemy_stance", *HEARD}
-    # Between two objectives there is no counterattack to report.
+    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {*OF_THE_OBJECTIVE, "enemy_stance", *HEARD}
+    # Between two objectives there is no counterattack and no cache to report.
     assert unreported([replace(o, objective=None) for o in seen]) == set()
 
 
