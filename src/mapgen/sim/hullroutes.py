@@ -820,6 +820,24 @@ def _run_of_tiles(
     return end, run
 
 
+def _iter_run_hits(
+    triangles: hullfield.MeshTriangles,
+    run: Mapping[tuple[float, float, float, float], int],
+    plan_slice: Sequence[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
+) -> Generator[tuple[list[int], int, float, hullfield.FieldHits]]:
+    """Yield `(members, strides, reach, hits)` one tile at a time with batched `solid_faces` and bounded RAM."""
+    shared_hits = hullfield.tile_hits_many(triangles, [np.array(key) for key in run])
+    inside_list = hullfield.batch_tile_inside(
+        triangles, [(shared_hits[run[_box_key(box)]], span) for _, _, _, box, span in plan_slice]
+    )
+    for idx, (members, strides, reach, box, span) in enumerate(plan_slice):
+        hits = hullfield._hits_over_with_inside(
+            triangles, shared_hits[run[_box_key(box)]], span, inside=inside_list[idx]
+        )
+        inside_list[idx] = None
+        yield members, strides, reach, hits
+
+
 def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map. With `exact`, a link that fails on the field is walked again with the player's
@@ -868,12 +886,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
         # run holds about `_stack_bytes` of fields. Tiles of one xy cell with several height bands share a box,
         # so the mesh is rasterised once per box.
         end, run = _run_of_tiles(plan, at)
-        boxes = [np.array(key) for key in run]
-        shared_hits = hullfield.tile_hits_many(triangles, boxes)
-        run_hits = hullfield.hits_over_many(
-            triangles, [(shared_hits[run[_box_key(box)]], span) for _, _, _, box, span in plan[at:end]]
-        )
-        for (members, strides, reach, _, _), hits in zip(plan[at:end], run_hits, strict=True):
+        for members, strides, reach, hits in _iter_run_hits(triangles, run, plan[at:end]):
             filling.append((members, strides, reach, hits))
             if sum(len(h.rays) for *_, h in filling) >= _fill_hits():
                 fill()
@@ -1301,6 +1314,8 @@ def _passable_through_doors(
     edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
     open_mesh = without_doors(sim, mesh, breakables=True)
     still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact)
+    del open_mesh
+    trim_heap()
     return (blocked - doored) | still
 
 

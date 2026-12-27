@@ -19,6 +19,7 @@ Precision and memory guarantees:
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from typing import Final
 
@@ -37,6 +38,11 @@ LEAF_SIZE: Final = 4
 RAY_CHUNK: Final = 65_536
 # Minimum padded ray batch size so XLA compiles only a small set of static shapes.
 MIN_RAY_BATCH: Final = 64
+# Minimum padded BVH node and leaf counts (power-of-two padded on device so similar meshes share one XLA program).
+MIN_BVH_NODES: Final = 64
+MIN_BVH_LEAVES: Final = 64
+# Serializes JAX device uploads and kernel launches so worker threads never race on the accelerator.
+_JAX_LOCK: Final = threading.Lock()
 # Auto-mode minimum batch size to amortize BVH build and device launch latency.
 AUTO_MIN_RAYS: Final = 256
 # Segment endpoint inset matching `mapgen.geometry.collision._RAY_EPSILON`.
@@ -422,9 +428,25 @@ def _trace_first_hit_kernel(  # noqa: PLR0917
     return final_face
 
 
+def _next_pow2(count: int, minimum: int) -> int:
+    """Round ``count`` up to the next power of two, at least ``minimum``."""
+    return max(minimum, 1 << max(count - 1, 0).bit_length())
+
+
 def _padded_batch_size(count: int) -> int:
     """Round ``count`` up to the next power of two, at least ``MIN_RAY_BATCH``."""
-    return max(MIN_RAY_BATCH, 1 << max(count - 1, 0).bit_length())
+    return _next_pow2(count, MIN_RAY_BATCH)
+
+
+def _ray_batch_size(count: int, chunk_size: int, *, fixed_chunk: bool | None = None) -> int:
+    """Padded ray batch size passed to compiled XLA kernels.
+
+    On an accelerator, always pads to the power-of-two ceiling of ``chunk_size`` (``RAY_CHUNK`` by
+    default) so tail chunks and shrinking iterative batches never trigger XLA recompilation. On CPU,
+    pads ``count`` to the next power of two (at least ``MIN_RAY_BATCH``) so tiny batches stay fast.
+    """
+    use_fixed = (jax.default_backend() != "cpu") if fixed_chunk is None else fixed_chunk
+    return _padded_batch_size(chunk_size) if use_fixed else _padded_batch_size(count)
 
 
 class JaxRayIntersector:
@@ -443,9 +465,20 @@ class JaxRayIntersector:
     def _arrays(self) -> tuple[jax.Array, ...]:
         if self._device_arrays is None:
             b = self._bvh
+            pad_nodes = _next_pow2(len(b.bmin), MIN_BVH_NODES) - len(b.bmin)
+            pad_leaves = _next_pow2(len(b.leaf_v0), MIN_BVH_LEAVES) - len(b.leaf_v0)
+            bmin = np.pad(b.bmin, ((0, pad_nodes), (0, 0))) if pad_nodes else b.bmin
+            bmax = np.pad(b.bmax, ((0, pad_nodes), (0, 0))) if pad_nodes else b.bmax
+            miss_next = np.pad(b.miss_next, (0, pad_nodes), constant_values=-1) if pad_nodes else b.miss_next
+            leaf_idx = np.pad(b.leaf_idx, (0, pad_nodes), constant_values=-1) if pad_nodes else b.leaf_idx
+            leaf_v0 = np.pad(b.leaf_v0, ((0, pad_leaves), (0, 0), (0, 0))) if pad_leaves else b.leaf_v0
+            leaf_e1 = np.pad(b.leaf_e1, ((0, pad_leaves), (0, 0), (0, 0))) if pad_leaves else b.leaf_e1
+            leaf_e2 = np.pad(b.leaf_e2, ((0, pad_leaves), (0, 0), (0, 0))) if pad_leaves else b.leaf_e2
+            leaf_faces = (
+                np.pad(b.leaf_faces, ((0, pad_leaves), (0, 0)), constant_values=-1) if pad_leaves else b.leaf_faces
+            )
             self._device_arrays = tuple(
-                jax.device_put(arr)
-                for arr in (b.bmin, b.bmax, b.miss_next, b.leaf_idx, b.leaf_v0, b.leaf_e1, b.leaf_e2, b.leaf_faces)
+                jax.device_put(arr) for arr in (bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces)
             )
         return self._device_arrays
 
@@ -468,20 +501,23 @@ class JaxRayIntersector:
         dirs_f32 = dirs_f64.astype(np.float32)
         t_maxs_f32 = (lengths[rays] - 2.0 * RAY_EPSILON).astype(np.float32)
 
-        bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, _ = self._arrays()
         step = max(1, int(chunk_size))
         hits = np.zeros(len(rays), dtype=np.bool_)
-        for first in range(0, len(rays), step):
-            n = min(step, len(rays) - first)
-            size = _padded_batch_size(n)
-            part = slice(first, first + n)
-            pad_n = size - n
-            o_pad = np.pad(origins_local[part], ((0, pad_n), (0, 0)))
-            d_pad = np.pad(dirs_f32[part], ((0, pad_n), (0, 0)), constant_values=1.0)
-            t_pad = np.pad(t_maxs_f32[part], (0, pad_n), constant_values=0.0)
-            o_dev, d_dev, t_dev = jax.device_put((o_pad, d_pad, t_pad))
-            out = _trace_any_hit_kernel(bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, o_dev, d_dev, t_dev)
-            hits[part] = np.asarray(out)[:n]
+        with _JAX_LOCK:
+            bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, _ = self._arrays()
+            for first in range(0, len(rays), step):
+                n = min(step, len(rays) - first)
+                size = _ray_batch_size(n, step)
+                part = slice(first, first + n)
+                pad_n = size - n
+                o_pad = np.pad(origins_local[part], ((0, pad_n), (0, 0)))
+                d_pad = np.pad(dirs_f32[part], ((0, pad_n), (0, 0)), constant_values=1.0)
+                t_pad = np.pad(t_maxs_f32[part], (0, pad_n), constant_values=0.0)
+                o_dev, d_dev, t_dev = jax.device_put((o_pad, d_pad, t_pad))
+                out = _trace_any_hit_kernel(
+                    bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, o_dev, d_dev, t_dev
+                )
+                hits[part] = np.asarray(out)[:n]
         result[rays[hits]] = False
         return result
 
@@ -509,22 +545,23 @@ class JaxRayIntersector:
         dirs_f32 = (dirs[rays] / norms[rays, None]).astype(np.float32)
         t_max_f32 = np.full(len(rays), np.float32(max_dist), dtype=np.float32)
 
-        bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces = self._arrays()
         step = max(1, int(chunk_size))
         found = np.full(len(rays), -1, dtype=np.int64)
-        for first in range(0, len(rays), step):
-            n = min(step, len(rays) - first)
-            size = _padded_batch_size(n)
-            part = slice(first, first + n)
-            pad_n = size - n
-            o_pad = np.pad(origins_local[part], ((0, pad_n), (0, 0)))
-            d_pad = np.pad(dirs_f32[part], ((0, pad_n), (0, 0)), constant_values=1.0)
-            t_pad = np.pad(t_max_f32[part], (0, pad_n), constant_values=0.0)
-            o_dev, d_dev, t_dev = jax.device_put((o_pad, d_pad, t_pad))
-            out = _trace_first_hit_kernel(
-                bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces, o_dev, d_dev, t_dev
-            )
-            found[part] = np.asarray(out)[:n].astype(np.int64)
+        with _JAX_LOCK:
+            bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces = self._arrays()
+            for first in range(0, len(rays), step):
+                n = min(step, len(rays) - first)
+                size = _ray_batch_size(n, step)
+                part = slice(first, first + n)
+                pad_n = size - n
+                o_pad = np.pad(origins_local[part], ((0, pad_n), (0, 0)))
+                d_pad = np.pad(dirs_f32[part], ((0, pad_n), (0, 0)), constant_values=1.0)
+                t_pad = np.pad(t_max_f32[part], (0, pad_n), constant_values=0.0)
+                o_dev, d_dev, t_dev = jax.device_put((o_pad, d_pad, t_pad))
+                out = _trace_first_hit_kernel(
+                    bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces, o_dev, d_dev, t_dev
+                )
+                found[part] = np.asarray(out)[:n].astype(np.int64)
         result[rays] = found
         return result
 
@@ -533,6 +570,8 @@ __all__ = [
     "AUTO_MIN_RAYS",
     "GPU_RAYTRACE_ENV",
     "LEAF_SIZE",
+    "MIN_BVH_LEAVES",
+    "MIN_BVH_NODES",
     "MIN_RAY_BATCH",
     "RAY_CHUNK",
     "RAY_EPSILON",

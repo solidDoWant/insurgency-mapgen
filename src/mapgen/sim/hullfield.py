@@ -83,6 +83,7 @@ from mapgen.sim._hullfield_build import (
     _hit_order,
     _Hits,  # noqa: F401
     _hits_chunk_np,  # noqa: F401
+    _hits_over_with_inside,  # noqa: F401
     _is_wall,  # noqa: F401
     _joined_walls,  # noqa: F401
     _left_inside,  # noqa: F401
@@ -104,6 +105,7 @@ from mapgen.sim._hullfield_build import (
     _vertical_hits,  # noqa: F401
     _vertical_hits_many,  # noqa: F401
     _with_solids,  # noqa: F401
+    batch_tile_inside,  # noqa: F401
     field_hits,
     field_hits_many,  # noqa: F401
     hits_over_many,

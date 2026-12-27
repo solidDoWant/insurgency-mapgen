@@ -73,6 +73,7 @@ import functools
 import itertools
 import os
 import struct
+import threading
 import weakref
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -178,6 +179,8 @@ _INSIDE_DIRECTIONS = tuple(
 _TOUCHING: Final = 0.01
 # The most touching solids that one ray goes through before it gives up on the point.
 _MOST_TOUCHING: Final = 16
+# Serializes lazy GPU BVH construction on CollisionMesh without attaching an unpicklable lock to instances.
+_GPU_LOCK: Final = threading.Lock()
 # The faces a ray may leave a solid by, or enter one by: their caster (None for no faces), their places in the mesh,
 # their normals and the part of each normal along the ray.
 _Side = tuple[Any, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
@@ -1609,26 +1612,27 @@ class CollisionMesh:
 
     def _gpu_inside_sides(self, n: int, *, clip: bool) -> tuple[_Side, _Side]:
         """Device-resident BVH counterpart of `_inside_sides` for batched `solid_faces` queries."""
-        if (n, clip) not in self._gpu_inside_casters:
-            from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+        with _GPU_LOCK:
+            if (n, clip) not in self._gpu_inside_casters:
+                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
 
-            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
-            v = self.vertices[self.faces[faces]]
-            normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-            along = normals @ _INSIDE_DIRECTIONS[n]
+                faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                v = self.vertices[self.faces[faces]]
+                normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+                along = normals @ _INSIDE_DIRECTIONS[n]
 
-            def side(keep: NDArray[np.bool_]) -> _Side:
-                if not keep.any():
-                    return None, faces[keep], normals[keep], along[keep]
-                return (
-                    JaxRayIntersector(self.vertices, self.faces[faces[keep]]),
-                    faces[keep],
-                    normals[keep],
-                    along[keep],
-                )
+                def side(keep: NDArray[np.bool_]) -> _Side:
+                    if not keep.any():
+                        return None, faces[keep], normals[keep], along[keep]
+                    return (
+                        JaxRayIntersector(self.vertices, self.faces[faces[keep]]),
+                        faces[keep],
+                        normals[keep],
+                        along[keep],
+                    )
 
-            self._gpu_inside_casters[n, clip] = side(along > 0), side(along < 0)
-        return self._gpu_inside_casters[n, clip]
+                self._gpu_inside_casters[n, clip] = side(along > 0), side(along < 0)
+            return self._gpu_inside_casters[n, clip]
 
     def _first_along(
         self, side: _Side, points: NDArray[np.float64], direction: NDArray[np.float64]
@@ -1681,11 +1685,12 @@ class CollisionMesh:
 
     def _get_gpu_intersector(self) -> Any:
         """Lazily build and cache the device-resident BVH intersector for sight faces."""
-        if self._gpu_intersector is None:
-            from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+        with _GPU_LOCK:
+            if self._gpu_intersector is None:
+                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
 
-            self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
-        return self._gpu_intersector
+                self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
+            return self._gpu_intersector
 
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""

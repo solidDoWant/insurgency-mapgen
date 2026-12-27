@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import itertools
 import os
 from collections.abc import Callable, Sequence
@@ -26,6 +27,7 @@ from mapgen.geometry.collision import (
     solids_over,
 )
 from mapgen.sim.mapparts import in_parts
+from mapgen.workerpool import trim_heap
 
 HULL_HALF_WIDTH: Final = 17.0
 # Hull heights by stance, in the order of `mapgen.sim.jaxmotor.STANCES` (stand, crouch, prone).
@@ -807,55 +809,112 @@ def _maximal_windows(windows: Sequence[tuple[float, float]]) -> list[tuple[float
     return kept
 
 
-# Number of parts whose `solid_faces` queries are batched on the main thread before NumPy work runs in parallel.
-_PART_BATCH: Final = 8
+# Maximum parts whose `solid_faces` queries are batched on the main thread before NumPy work runs in parallel.
+_PART_BATCH: Final = 4
+# Triangle-count thresholds that bound concurrent parts so large meshes stay within host RAM limits.
+_LARGE_MESH_TRIS: Final = 200_000
+_MEDIUM_MESH_TRIS: Final = 80_000
+
+_InsideCache = dict[tuple[int | None, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]
+
+
+def _part_batch_size(triangles: MeshTriangles) -> int:
+    """Memory-safe number of parts held in flight simultaneously by `_run_parts_batched`."""
+    n_tris = len(triangles.tri)
+    if n_tris >= _LARGE_MESH_TRIS:
+        return 2
+    if n_tris >= _MEDIUM_MESH_TRIS:
+        return 3
+    return _PART_BATCH
+
+
+def _half_grid_aligned(
+    half_origin: npt.NDArray[np.float32],
+    half_nx: int,
+    half_ny: int,
+    shift_grids: Sequence[tuple[npt.NDArray[np.float32], int, int]],
+) -> bool:
+    """Whether `_half_grid_inside` can gather every half-cell point from `shift_grids` without a mesh fallback."""
+    if half_nx * half_ny == 0:
+        return True
+    base = half_origin.astype(np.float64)
+    half_step = CELL / 2
+    for k, (origin, nx, ny) in enumerate(shift_grids):
+        ak, bk = divmod(k, 2)
+        expected = base + np.array([ak * half_step, bk * half_step], np.float64)
+        if not np.array_equal(origin.astype(np.float64), expected):
+            return False
+        if half_nx > ak and ((half_nx - 1 - ak) // 2) >= nx:
+            return False
+        if half_ny > bk and ((half_ny - 1 - bk) // 2) >= ny:
+            return False
+    return True
 
 
 def _batch_part_inside_caches(
     whole: MeshTriangles,
     parts: Sequence[_Part],
     windows: Sequence[tuple[float, float]],
-) -> list[dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]]:
+) -> list[_InsideCache]:
     """Compute `_part_inside_cache` for a batch of parts in one batched `solid_faces` call on the main thread."""
     if whole.mesh is None or not parts or not windows:
         return [{} for _ in parts]
     shifts = np.array(list(itertools.product((0.0, CELL / 2), repeat=2)))
     specs: list[tuple[npt.NDArray[np.float32], int, int, float, float]] = []
-    owners: list[tuple[int, int, tuple[float, float]]] = []
+    owners: list[tuple[int, int | None, tuple[float, float]]] = []
     for p_idx, part in enumerate(parts):
+        shift_grids: list[tuple[npt.NDArray[np.float32], int, int]] = []
         for k, shift in enumerate(shifts):
             box = part.box + np.tile(shift, 2)
             corner, nx, ny = _grid(box, CELL)
             origin = corner.astype(np.float32)
+            shift_grids.append((origin, nx, ny))
             for z_span in windows:
                 specs.append((origin, nx, ny, CELL, float(z_span[1])))
                 owners.append((p_idx, k, z_span))
+        half_corner, half_nx, half_ny = _grid(part.box, CELL / 2)
+        half_origin = half_corner.astype(np.float32)
+        if not _half_grid_aligned(half_origin, half_nx, half_ny, shift_grids):
+            specs.append((half_origin, half_nx, half_ny, CELL / 2, float(windows[-1][1])))
+            owners.append((p_idx, None, windows[-1]))
     results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip)
-    caches: list[dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]] = [{} for _ in parts]
+    caches: list[_InsideCache] = [{} for _ in parts]
     for (p_idx, k, z_span), res in zip(owners, results, strict=True):
         caches[p_idx][k, z_span] = res
     return caches
 
 
 def _run_parts_batched(
-    work: Callable[
-        [_Searched, _Part, dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None],
-        npt.NDArray[Any],
-    ],
+    work: Callable[[_Searched, _Part, _InsideCache | None], npt.NDArray[Any]],
     parts: Sequence[_Part],
     searched: _Searched,
 ) -> list[npt.NDArray[Any]]:
     """Run parts in memory-bounded batches: batched `solid_faces` on the main thread, pure NumPy across threads."""
-    n_workers = min(_raster_workers(), _PART_BATCH, len(parts))
+    if not parts:
+        return []
+    batch_size = _part_batch_size(searched.triangles)
+    n_workers = min(_raster_workers(), batch_size, len(parts))
     out: list[npt.NDArray[Any]] = []
-    for start in range(0, len(parts), _PART_BATCH):
-        batch = parts[start : start + _PART_BATCH]
-        caches = _batch_part_inside_caches(searched.triangles, batch, searched.windows)
-        if n_workers > 1 and len(batch) > 1:
-            with ThreadPoolExecutor(max_workers=min(n_workers, len(batch))) as pool:
-                out.extend(pool.map(lambda pair: work(searched, pair[0], pair[1]), zip(batch, caches, strict=True)))
-        else:
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            for start in range(0, len(parts), batch_size):
+                batch = parts[start : start + batch_size]
+                caches = _batch_part_inside_caches(searched.triangles, batch, searched.windows)
+                if len(batch) > 1:
+                    out.extend(pool.map(lambda pair: work(searched, pair[0], pair[1]), zip(batch, caches, strict=True)))
+                else:
+                    out.append(work(searched, batch[0], caches[0]))
+                del caches, batch
+                gc.collect()
+                trim_heap()
+    else:
+        for start in range(0, len(parts), batch_size):
+            batch = parts[start : start + batch_size]
+            caches = _batch_part_inside_caches(searched.triangles, batch, searched.windows)
             out.extend(work(searched, part, cache) for part, cache in zip(batch, caches, strict=True))
+            del caches, batch
+            gc.collect()
+            trim_heap()
     return out
 
 
@@ -889,7 +948,7 @@ def opening_cells(
 def _cells_of_part_single(
     searched: _Searched,
     part: _Part,
-    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+    inside_cache: _InsideCache | None = None,
 ) -> npt.NDArray[np.int64]:
     return _cells_of_part(searched, part, raster_workers=1, inside_cache=inside_cache)
 
@@ -898,12 +957,12 @@ def _part_inside_cache(
     whole: MeshTriangles,
     whole_tiles: Sequence[TileHits],
     windows: Sequence[tuple[float, float]],
-) -> dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]:
+) -> _InsideCache:
     """Batch `solid_faces` once across all shifted grids and height windows of one part."""
     if whole.mesh is None:
         return {}
     specs: list[tuple[npt.NDArray[np.float32], int, int, float, float]] = []
-    keys: list[tuple[int, tuple[float, float]]] = []
+    keys: list[tuple[int | None, tuple[float, float]]] = []
     for k, tile in enumerate(whole_tiles):
         for z_span in windows:
             specs.append((tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])))
@@ -939,12 +998,26 @@ def _half_grid_inside(
     return (out,) if covered.all() else None
 
 
+def _resolve_half_inside(
+    inside_cache: _InsideCache,
+    windows: Sequence[tuple[float, float]],
+    half_tile: TileHits,
+    whole_tiles: Sequence[TileHits],
+) -> tuple[npt.NDArray[np.int64], ...] | None:
+    """Resolve `solid_faces` for the half-cell grid from `inside_cache` (direct entry or gathered from 4 sub-grids)."""
+    if not inside_cache or not windows:
+        return None
+    if (None, windows[-1]) in inside_cache:
+        return (inside_cache[None, windows[-1]][0],)
+    return _half_grid_inside(half_tile, whole_tiles, [inside_cache[k, windows[-1]][0] for k in range(len(whole_tiles))])
+
+
 def _cells_of_part(
     searched: _Searched,
     part: _Part,
     *,
     raster_workers: int | None = None,
-    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+    inside_cache: _InsideCache | None = None,
 ) -> npt.NDArray[np.int64]:
     """The world cells of `opening_cells` with a column of `part`, without the cells beside them."""
     whole, over_all, windows, _ = searched
@@ -957,11 +1030,7 @@ def _cells_of_part(
     half_tile = tile_hits_many(sight, [part.box], CELL / 2, workers=raster_workers)[0]
     if inside_cache is None:
         inside_cache = _part_inside_cache(whole, whole_tiles, windows)
-    half_inside = (
-        _half_grid_inside(half_tile, whole_tiles, [inside_cache[k, windows[-1]][0] for k in range(len(whole_tiles))])
-        if inside_cache and windows
-        else None
-    )
+    half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
     over_windows = _maximal_windows(windows)
     found: list[npt.NDArray[np.int64]] = []
     for triangles, kinds, tiles in (
@@ -1021,7 +1090,7 @@ def unended_columns(
 def _unended_of_part_single(
     searched: _Searched,
     part: _Part,
-    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+    inside_cache: _InsideCache | None = None,
 ) -> npt.NDArray[np.float64]:
     return _unended_of_part(searched, part, raster_workers=1, inside_cache=inside_cache)
 
@@ -1044,7 +1113,7 @@ def _unended_of_part(
     part: _Part,
     *,
     raster_workers: int | None = None,
-    inside_cache: dict[tuple[int, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]] | None = None,
+    inside_cache: _InsideCache | None = None,
 ) -> npt.NDArray[np.float64]:
     """The columns of `unended_columns` that are `part`'s own."""
     whole, _, windows, solids = searched
@@ -1057,11 +1126,7 @@ def _unended_of_part(
     half_tile = tile_hits_many(sight, [part.box], CELL / 2, workers=raster_workers)[0]
     if inside_cache is None:
         inside_cache = _part_inside_cache(whole, whole_tiles, windows)
-    half_inside = (
-        _half_grid_inside(half_tile, whole_tiles, [inside_cache[k, windows[-1]][0] for k in range(len(whole_tiles))])
-        if inside_cache and windows
-        else None
-    )
+    half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
     suspects: list[_Suspects] = []
     for triangles, kinds, tiles in (
         (whole, (grids.seen, grids.clipped), whole_tiles),
@@ -1394,6 +1459,19 @@ def _hits_over_with_inside(
     )
 
 
+def batch_tile_inside(
+    triangles: MeshTriangles,
+    items: Sequence[tuple[TileHits, tuple[float, float]]],
+) -> list[tuple[npt.NDArray[np.int64], ...] | None]:
+    """Batch `solid_faces` queries across `(tile, z_span)` items without materializing their `FieldHits`."""
+    if not items:
+        return []
+    if triangles.mesh is None:
+        return [None] * len(items)
+    specs = [(tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])) for tile, z_span in items]
+    return list(_batch_solid_faces(triangles.mesh, specs, clip=triangles.clip))
+
+
 def hits_over_many(
     triangles: MeshTriangles,
     items: Sequence[tuple[TileHits, tuple[float, float]]],
@@ -1401,22 +1479,10 @@ def hits_over_many(
     """`hits_over` for each ``(tile, z_span)``, batching `solid_faces` queries across all items."""
     if not items:
         return []
-    raw_list = [_hits_over_raw(triangles, tile, z_span) for tile, z_span in items]
-    walked = None if triangles.mesh is None else triangles.mesh.walked
-    if triangles.mesh is not None:
-        specs = [(tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])) for tile, z_span in items]
-        inside_list: Sequence[tuple[npt.NDArray[np.int64], ...] | None] = _batch_solid_faces(
-            triangles.mesh, specs, clip=triangles.clip
-        )
-    else:
-        inside_list = [None] * len(items)
+    inside_list = batch_tile_inside(triangles, items)
     return [
-        replace(
-            _with_solids(raw, triangles, tile.walls, z_span, tile.cell, inside=inside),
-            cell=tile.cell,
-            walked=walked,
-        )
-        for raw, (tile, z_span), inside in zip(raw_list, items, inside_list, strict=True)
+        _hits_over_with_inside(triangles, tile, z_span, inside=inside)
+        for (tile, z_span), inside in zip(items, inside_list, strict=True)
     ]
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 
@@ -18,7 +19,11 @@ from mapgen.sim import borderledges, hullfield, hullroutes, sightfield
 from mapgen.sim.gpu_raytrace import (
     AUTO_MIN_RAYS,
     GPU_RAYTRACE_ENV,
+    MIN_BVH_LEAVES,
+    MIN_BVH_NODES,
+    RAY_CHUNK,
     JaxRayIntersector,
+    _ray_batch_size,
     gpu_raytrace_enabled,
     gpu_raytrace_mode,
 )
@@ -467,3 +472,75 @@ def test_fast_hit_order_and_more_than_match_reference() -> None:
     ref_cols = hfb._more_than(count, one, other, other_merged=False)
     got_cols = hfb._more_than(count, one, merged, other_merged=True)
     np.testing.assert_array_equal(got_cols, ref_cols)
+
+
+def test_gpu_bvh_pads_device_arrays_and_ray_chunks_for_single_compilation() -> None:
+    mesh = _multi_room_mesh()
+    full_intersector = JaxRayIntersector(mesh.vertices, mesh._sight_faces)
+    trimmed_intersector = JaxRayIntersector(mesh.vertices, mesh._sight_faces[:-2])
+
+    full_arrays = full_intersector._arrays()
+    trimmed_arrays = trimmed_intersector._arrays()
+    # Both meshes have different exact node/leaf counts, but power-of-two device padding gives identical XLA shapes.
+    for arr_a, arr_b in zip(full_arrays, trimmed_arrays, strict=True):
+        assert arr_a.shape == arr_b.shape
+    n_nodes = full_arrays[0].shape[0]
+    n_leaves = full_arrays[4].shape[0]
+    assert n_nodes >= MIN_BVH_NODES
+    assert (n_nodes & (n_nodes - 1)) == 0
+    assert n_leaves >= MIN_BVH_LEAVES
+    assert (n_leaves & (n_leaves - 1)) == 0
+
+    # On accelerators (fixed_chunk=True), every tail chunk pads to RAY_CHUNK so XLA compiles once.
+    for tail in (1, 17, 64, 513, 4096, RAY_CHUNK - 1, RAY_CHUNK):
+        assert _ray_batch_size(tail, RAY_CHUNK, fixed_chunk=True) == RAY_CHUNK
+    assert _ray_batch_size(17, RAY_CHUNK, fixed_chunk=False) == 64
+
+
+def test_part_batch_size_and_main_thread_only_solid_faces(monkeypatch: pytest.MonkeyPatch) -> None:
+    mesh = _multi_room_mesh()
+    triangles = hullfield.mesh_triangles(mesh)
+    assert hfb._part_batch_size(triangles) == hfb._PART_BATCH
+
+    # Synthetic triangle arrays at the medium and large thresholds bound concurrent parts.
+    empty_b = np.zeros((0, 3), dtype=np.float64)
+    empty_s = np.zeros(0, dtype=np.bool_)
+    medium = hfb.MeshTriangles(np.zeros((hfb._MEDIUM_MESH_TRIS, 3, 3)), empty_b, empty_b, empty_s)
+    large = hfb.MeshTriangles(np.zeros((hfb._LARGE_MESH_TRIS, 3, 3)), empty_b, empty_b, empty_s)
+    assert hfb._part_batch_size(medium) == 3
+    assert hfb._part_batch_size(large) == 2
+
+    # Ensure opening_cells and unended_columns NEVER invoke mesh.solid_faces / inside_solid_faces from worker threads.
+    orig_solid_faces = mesh.solid_faces
+    orig_inside_faces = mesh.inside_solid_faces
+    off_main_calls: list[str] = []
+
+    def checked_solid_faces(points: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+        if threading.current_thread() is not threading.main_thread():
+            off_main_calls.append("solid_faces")
+        return orig_solid_faces(points)
+
+    def checked_inside_faces(points: npt.ArrayLike) -> npt.NDArray[np.int64]:
+        if threading.current_thread() is not threading.main_thread():
+            off_main_calls.append("inside_solid_faces")
+        return orig_inside_faces(points)
+
+    monkeypatch.setattr(mesh, "solid_faces", checked_solid_faces)
+    monkeypatch.setattr(mesh, "inside_solid_faces", checked_inside_faces)
+
+    normals = np.array([[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0]], dtype=np.float64)
+    box_solid = Solid(
+        normals,
+        np.array([16.0, 0.0, 256.0, 256.0, 256.0, 256.0], dtype=np.float64),
+        np.array([-256.0, -256.0, -16.0], dtype=np.float64),
+        np.array([256.0, 256.0, 0.0], dtype=np.float64),
+    )
+    box = np.array([-256.0, -256.0, 256.0, 256.0], dtype=np.float64)
+    windows = ((-32.0, 128.0), (-32.0, 256.0))
+    solids: tuple[list[Solid], list[Solid]] = ([box_solid], [])
+
+    with _raytrace_env(monkeypatch, "1"):
+        hfb.opening_cells(mesh, box, windows, solids, side=16)
+        hfb.unended_columns(mesh, box, windows, solids, side=16)
+
+    assert off_main_calls == []
