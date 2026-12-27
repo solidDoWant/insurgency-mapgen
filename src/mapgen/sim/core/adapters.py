@@ -31,7 +31,8 @@ JAX array allocation at import time.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 import jax
@@ -56,6 +57,7 @@ from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     NO_INDEX,
+    OUTCOME_ONGOING,
     PICKUP_FIREARM,
     PICKUP_GRENADE,
     PICKUP_NONE,
@@ -144,6 +146,79 @@ DEFAULT_PICKUP_SPAWN_RADIUS: Final = 160.0
 DEFAULT_PICKUP_REWARD: Final = 1.0
 _PICKUP_REL_POS_SCALE: Final = 512.0
 _PICKUP_GRENADE_KINDS: Final[tuple[int, ...]] = (ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_INCENDIARY, ORD_C4)
+
+
+@dataclass(frozen=True, slots=True)
+class DenseRewardShaping:
+    """Configurable per-tick dense combat and objective reward shaping weights."""
+
+    damage_scale: float = 0.005
+    kill_reward: float = 0.5
+    death_penalty: float = -0.5
+    capture_progress_scale: float = 0.5
+    stage_complete_reward: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.damage_scale < 0.0:
+            raise ValueError(f"damage_scale must be >= 0.0, got {self.damage_scale}")
+        if self.kill_reward < 0.0:
+            raise ValueError(f"kill_reward must be >= 0.0, got {self.kill_reward}")
+        if self.death_penalty > 0.0:
+            raise ValueError(f"death_penalty must be <= 0.0, got {self.death_penalty}")
+        if self.capture_progress_scale < 0.0:
+            raise ValueError(f"capture_progress_scale must be >= 0.0, got {self.capture_progress_scale}")
+        if self.stage_complete_reward < 0.0:
+            raise ValueError(f"stage_complete_reward must be >= 0.0, got {self.stage_complete_reward}")
+
+
+DEFAULT_DENSE_SHAPING: Final = DenseRewardShaping()
+
+
+def compute_dense_step_shaping(
+    prev_state: SimState,
+    next_state: SimState,
+    step_info: Mapping[str, Any],
+    *,
+    controlled_agent: int,
+    attacking_team: int,
+    shaping: DenseRewardShaping,
+    controlled_mask: jax.Array | None = None,
+) -> jax.Array:
+    """Compute branchless float32 per-tick dense combat and objective shaping reward ``[B]``."""
+    was_terminal = prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
+    active_lane = (~was_terminal).astype(jnp.float32)
+
+    if controlled_mask is None:
+        dmg = step_info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
+        kills = step_info["kills"][:, controlled_agent].astype(jnp.float32)
+        deaths = step_info["deaths"][:, controlled_agent].astype(jnp.float32)
+    else:
+        mask_f = controlled_mask.astype(jnp.float32)
+        denom = jnp.maximum(jnp.sum(mask_f, axis=-1), jnp.float32(1.0))
+        dmg = jnp.sum(step_info["damage_dealt"].astype(jnp.float32) * mask_f, axis=-1) / denom
+        kills = jnp.sum(step_info["kills"].astype(jnp.float32) * mask_f, axis=-1) / denom
+        deaths = jnp.sum(step_info["deaths"].astype(jnp.float32) * mask_f, axis=-1) / denom
+
+    is_att = prev_state.agents.team[:, controlled_agent] == jnp.int8(attacking_team)
+    team_sign = jnp.where(is_att, jnp.float32(1.0), jnp.float32(-1.0))
+
+    stage_cap = step_info["stage_captured"].astype(jnp.bool_)
+    prev_prog = prev_state.objectives.capture_progress.astype(jnp.float32)
+    next_prog = next_state.objectives.capture_progress.astype(jnp.float32)
+    cap_delta = jnp.where(
+        stage_cap,
+        jnp.maximum(jnp.float32(1.0) - prev_prog, jnp.float32(0.0)),
+        next_prog - prev_prog,
+    )
+
+    shaped = (
+        jnp.float32(shaping.damage_scale) * dmg
+        + jnp.float32(shaping.kill_reward) * kills
+        + jnp.float32(shaping.death_penalty) * deaths
+        + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
+        + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
+    )
+    return (active_lane * shaped).astype(jnp.float32)
 
 
 class _StrideCarry(NamedTuple):
@@ -1111,6 +1186,7 @@ def _make_single_step_fn(
     enable_pickups: bool,
     pickup_reward: float,
     enable_gear_toggles: bool = False,
+    reward_shaping: DenseRewardShaping | None = None,
 ) -> StepFn[SimState, jax.Array, SimStaticTables]:
     """Build the single-tick flat step closure with optional pickup-order and gear-toggle tracking."""
 
@@ -1163,7 +1239,17 @@ def _make_single_step_fn(
             include_pickup_obs=enable_pickups,
             include_gear_obs=enable_gear_toggles,
         )
-        ctrl_reward = out.reward[:, controlled_agent]
+        ctrl_reward = out.reward[:, controlled_agent].astype(jnp.float32)
+        if reward_shaping is not None:
+            ctrl_reward = ctrl_reward + compute_dense_step_shaping(
+                state,
+                next_state,
+                out.info,
+                controlled_agent=controlled_agent,
+                attacking_team=active_rules.attacking_team,
+                shaping=reward_shaping,
+                controlled_mask=active_mask,
+            )
         info = _finalize_step_info(out.info, ctrl_obs, active_mask)
         if enable_pickups:
             ctrl_reward = _attach_pickup_reward_and_info(
@@ -1202,6 +1288,7 @@ def _make_flat_env(
     gear_toggles: bool = False,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    reward_shaping: DenseRewardShaping | None = None,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -1280,6 +1367,7 @@ def _make_flat_env(
         enable_pickups=enable_pickups,
         pickup_reward=pickup_reward,
         enable_gear_toggles=gear_toggles,
+        reward_shaping=reward_shaping,
     )
 
     def _raw_strided_step(
@@ -1350,7 +1438,17 @@ def _make_flat_env(
                 controlled_mask=active_mask,
                 include_gear_obs=gear_toggles,
             )
-            step_reward = out.reward[:, controlled_agent]
+            step_reward = out.reward[:, controlled_agent].astype(jnp.float32)
+            if reward_shaping is not None:
+                step_reward = step_reward + compute_dense_step_shaping(
+                    carry.state,
+                    stepped_state,
+                    out.info,
+                    controlled_agent=controlled_agent,
+                    attacking_team=active_rules.attacking_team,
+                    shaping=reward_shaping,
+                    controlled_mask=active_mask,
+                )
             next_state = _select_lane_mask(was_done, carry.state, stepped_state)
             next_obs = jnp.where(was_done[:, None], carry.final_obs, step_obs)
             next_reward = jnp.where(was_done, carry.reward, carry.reward + step_reward)
@@ -1464,6 +1562,7 @@ def make_level1_env(
     opponent_mix_weights: Sequence[float] | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 6-tick stride, 0.6 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     resolved_npc = _resolve_level1_npc_policy(npc_policy, opponent_mix, opponent_mix_weights)
@@ -1479,6 +1578,7 @@ def make_level1_env(
         npc_policy=resolved_npc,
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
+        reward_shaping=reward_shaping,
     )
 
 
@@ -1500,6 +1600,7 @@ def make_level2_env(
     gear_toggles: bool = False,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 10 ticks, 1.0 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -1519,6 +1620,7 @@ def make_level2_env(
         gear_toggles=gear_toggles,
         min_defenders=min_defenders,
         max_defenders=max_defenders,
+        reward_shaping=reward_shaping,
     )
 
 
@@ -1567,6 +1669,7 @@ def make_level1_env_from_map_spec(
     opponent_mix_weights: Sequence[float] | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
@@ -1583,6 +1686,7 @@ def make_level1_env_from_map_spec(
         opponent_mix_weights=opponent_mix_weights,
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
+        reward_shaping=reward_shaping,
     )
 
 
@@ -1602,6 +1706,7 @@ def make_level2_env_from_map_spec(
     gear_toggles: bool = False,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
@@ -1621,6 +1726,7 @@ def make_level2_env_from_map_spec(
         gear_toggles=gear_toggles,
         min_defenders=min_defenders,
         max_defenders=max_defenders,
+        reward_shaping=reward_shaping,
     )
 
 
@@ -1628,6 +1734,7 @@ __all__ = [
     "COMMANDER_ENEMY_SUMMARY_DIM",
     "COMMANDER_GLOBAL_DIM",
     "COMMANDER_TEAMMATE_STRIDE",
+    "DEFAULT_DENSE_SHAPING",
     "DEFAULT_PICKUP_GRENADE_PROB",
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
@@ -1640,9 +1747,11 @@ __all__ = [
     "PICKUP_ORDER_OBS_DIM",
     "TEAMMATE_OBS_STRIDE",
     "ControlledMaskFn",
+    "DenseRewardShaping",
     "NpcPolicyFn",
     "ThrowPolicyFn",
     "commander_obs_dim",
+    "compute_dense_step_shaping",
     "decode_flat_action",
     "extract_commander_obs",
     "gear_toggle_obs_dim",

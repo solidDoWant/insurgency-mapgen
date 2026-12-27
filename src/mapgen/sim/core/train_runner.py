@@ -12,6 +12,7 @@ simulator modules.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import time
@@ -26,11 +27,13 @@ import numpy as np
 
 from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import (
+    DEFAULT_DENSE_SHAPING,
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
     DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
+    DenseRewardShaping,
     NpcPolicyFn,
     _apply_variable_defenders,
     _attach_pickup_reward_and_info,
@@ -41,6 +44,7 @@ from mapgen.sim.core.adapters import (
     _sample_l0_pickup_state,
     _select_lane_mask,
     _validate_defender_range,
+    compute_dense_step_shaping,
     decode_flat_action,
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
@@ -82,6 +86,7 @@ from mapgen.sim.core.state import (
     OUTCOME_DEFEND_WIN,
     OUTCOME_TIMEOUT,
     TEAM_SECURITY,
+    BucketCaps,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -119,7 +124,7 @@ from mapgen.sim.rl_trainer_core import (
     TrainerConfig,
     ValueMode,
     init_train_state,
-    make_train_step,
+    make_train_step_with_params,
     pfsp_select_opponent,
 )
 
@@ -205,12 +210,17 @@ class CoreTrainConfig:
     min_defenders: int | None = None
     max_defenders: int | None = None
     l1_opponent_mix_weights: tuple[float, ...] | None = None
+    use_dense_shaping: bool = True
+    dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
+    map_rotate_every: int = 0
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
             raise ValueError(f"partial_control_prob must be in [0.0, 1.0], got {self.partial_control_prob}")
         if self.min_controlled_bots < 1:
             raise ValueError(f"min_controlled_bots must be >= 1, got {self.min_controlled_bots}")
+        if self.map_rotate_every < 0:
+            raise ValueError(f"map_rotate_every must be >= 0, got {self.map_rotate_every}")
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -454,6 +464,38 @@ def core_config_from_train_config(
     )
 
 
+def release_map_spec(
+    prev_spec: MapSpec | None,
+    next_caps: BucketCaps | None = None,
+    *,
+    force_clear_caches: bool = False,
+) -> bool:
+    """Release ``prev_spec`` host RAM via ``gc.collect()`` and only clear XLA caches on ``BucketCaps`` change.
+
+    Avoids redundant ``jax.clear_caches()`` calls when consecutive maps share the same
+    :class:`BucketCaps` so compiled PPO kernels stay warm across map rotations. Returns
+    ``True`` if ``jax.clear_caches()`` was invoked, ``False`` otherwise.
+    """
+    prev_caps = None if prev_spec is None else prev_spec.config.caps
+    should_clear = bool(
+        force_clear_caches or (prev_caps is not None and next_caps is not None and prev_caps != next_caps)
+    )
+    del prev_spec
+    gc.collect()
+    if should_clear:
+        jax.clear_caches()
+    return should_clear
+
+
+def _tables_cache_signature(spec: MapSpec) -> tuple[Any, ...]:
+    """Return a hashable compile-cache key capturing config, rules, and static table shapes/dtypes."""
+    leaf_sigs = tuple(
+        (leaf.shape, str(leaf.dtype)) if isinstance(leaf, (jax.Array, np.ndarray)) else type(leaf).__name__
+        for leaf in jax.tree_util.tree_leaves(spec.tables)
+    )
+    return (spec.config, spec.rules, leaf_sigs)
+
+
 def _clone_tree[T](tree: T) -> T:
     """Copy every JAX array leaf in ``tree`` so donated updates never alias pool snapshots."""
     return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
@@ -624,6 +666,7 @@ class _PfspEnvCtx:
     lower_policy: LoadedCorePolicy | None = None
     min_defenders: int | None = None
     max_defenders: int | None = None
+    reward_shaping: DenseRewardShaping | None = None
 
 
 def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
@@ -866,12 +909,23 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                 ctx.active_rules.attacking_team,
             )
             just_term = (~was_done) & out.terminated
+            tick_reward = out.reward[:, ctx.controlled_agent].astype(jnp.float32)
+            if ctx.reward_shaping is not None:
+                tick_reward = tick_reward + compute_dense_step_shaping(
+                    sc.state,
+                    stepped_state,
+                    out.info,
+                    controlled_agent=ctx.controlled_agent,
+                    attacking_team=ctx.active_rules.attacking_team,
+                    shaping=ctx.reward_shaping,
+                    controlled_mask=None,
+                )
             next_sc = _PfspStrideCarry(
                 state=_select_lane_mask(was_done, sc.state, stepped_state),
                 opp_hidden=jnp.where(was_done[:, None, None], sc.opp_hidden, tick_hidden),
                 lower_hidden=jnp.where(was_done[:, None], sc.lower_hidden, tick_lower_h),
                 final_obs=jnp.where(was_done[:, None], sc.final_obs, step_obs),
-                reward=jnp.where(was_done, sc.reward, sc.reward + out.reward[:, ctx.controlled_agent]),
+                reward=jnp.where(was_done, sc.reward, sc.reward + tick_reward),
                 terminated=jnp.where(was_done, sc.terminated, out.terminated),
                 truncated=jnp.where(was_done, sc.truncated, out.truncated),
                 done=was_done | out.terminated | out.truncated,
@@ -957,6 +1011,7 @@ def _build_pfsp_env(
         lower_policy=lower_policy,
         min_defenders=cfg.min_defenders if level == "level2" else None,
         max_defenders=cfg.max_defenders if level == "level2" else None,
+        reward_shaping=cfg.dense_shaping if (level != "level0" and cfg.use_dense_shaping) else None,
     )
 
     def pfsp_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PfspCarry, jax.Array]:
@@ -1054,6 +1109,7 @@ def _build_level_env(
             pickup_reward=cfg.pickup_reward,
         )
     elif level == "level1":
+        shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
         if lower_policy is not None:
             env_spec, raw_reset_fn, raw_step_fn = make_level1_hierarchical_env(
                 map_spec.tables,
@@ -1066,6 +1122,7 @@ def _build_level_env(
                 controlled_agent=cfg.controlled_agent,
                 auto_reset=True,
                 npc_policy=resolved_npc,
+                reward_shaping=shaping,
             )
         else:
             env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
@@ -1076,8 +1133,10 @@ def _build_level_env(
                 controlled_agent=cfg.controlled_agent,
                 auto_reset=True,
                 npc_policy=resolved_npc,
+                reward_shaping=shaping,
             )
     else:
+        shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
         env_spec, raw_reset_fn, raw_step_fn = make_level2_commander_env_from_map_spec(
             map_spec,
             decision_stride=stride,
@@ -1092,6 +1151,7 @@ def _build_level_env(
             l0_policy=l0_policy,
             min_defenders=cfg.min_defenders,
             max_defenders=cfg.max_defenders,
+            reward_shaping=shaping,
         )
     if track_pickups:
         reset_fn, step_fn = _wrap_pickup_metrics(
@@ -1502,9 +1562,49 @@ def _prepare_map_envs(
     return env_specs, reset_fns, step_fns
 
 
+def _select_map_idx(step_idx: int, num_maps: int, map_rotate_every: int) -> int:
+    """Select the active map index for 1-based ``step_idx``."""
+    if num_maps == 1:
+        return 0
+    if map_rotate_every > 0:
+        return ((step_idx - 1) // map_rotate_every) % num_maps
+    return (step_idx - 1) % num_maps
+
+
+def _compile_map_train_steps(
+    env_specs: Sequence[Any],
+    step_fns: Sequence[Any],
+    reset_fns: Sequence[Any],
+    map_specs: Sequence[MapSpec],
+    *,
+    rl_cfg: TrainerConfig,
+    cfg: CoreTrainConfig,
+) -> list[Any]:
+    """Compile one donated PPO step per unique map signature so matching buckets share kernels."""
+    compiled_by_sig: dict[tuple[Any, ...], Any] = {}
+    train_steps: list[Any] = []
+    for i, map_spec in enumerate(map_specs):
+        sig = _tables_cache_signature(map_spec)
+        compiled = compiled_by_sig.get(sig)
+        if compiled is None:
+            compiled = make_train_step_with_params(
+                env_specs[i],
+                step_fns[i],
+                reset_fns[i],
+                rl_cfg,
+                auto_reset=False,
+                use_her=cfg.use_her,
+                her_strategy=cfg.her_strategy,
+            )
+            compiled_by_sig[sig] = compiled
+        train_steps.append(compiled)
+    return train_steps
+
+
 def _run_training_loop(
     train_state: Any,
     train_steps: Sequence[Any],
+    map_specs: Sequence[MapSpec],
     map_carries: list[RolloutCarry] | None,
     *,
     level: CoreLevel,
@@ -1528,16 +1628,20 @@ def _run_training_loop(
     prev_ordered = [0.0] * num_maps
     prev_completed = [0.0] * num_maps
     metrics_mode = "a" if (cfg.resume_from is not None and metrics_path.is_file()) else "w"
+    prev_map_idx: int | None = None
 
     with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
         for step_idx in range(start_step + 1, end_step + 1):
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
-            map_idx = 0 if num_maps == 1 else (step_idx - 1) % num_maps
+            map_idx = _select_map_idx(step_idx, num_maps, cfg.map_rotate_every)
+            if cfg.map_rotate_every > 0 and prev_map_idx is not None and map_idx != prev_map_idx:
+                release_map_spec(map_specs[prev_map_idx], map_specs[map_idx].config.caps)
+            prev_map_idx = map_idx
             if map_carries is not None:
                 train_state = train_state._replace(carry=map_carries[map_idx])
             if league is not None:
                 train_state = league.inject_opponent(aux_key, train_state)
-            train_state, raw_metrics = train_steps[map_idx](step_key, train_state)
+            train_state, raw_metrics = train_steps[map_idx](step_key, train_state, map_specs[map_idx].tables)
             if map_carries is not None:
                 map_carries[map_idx] = train_state.carry
             row: dict[str, float] = {k: float(v) for k, v in jax.device_get(raw_metrics).items()}
@@ -1686,19 +1790,7 @@ def _train_core(
                 train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
                 last_step = start_step
 
-            train_steps = [
-                make_train_step(
-                    env_specs[i],
-                    step_fns[i],
-                    reset_fns[i],
-                    map_specs[i].tables,
-                    rl_cfg,
-                    auto_reset=False,
-                    use_her=cfg.use_her,
-                    her_strategy=cfg.her_strategy,
-                )
-                for i in range(num_maps)
-            ]
+            train_steps = _compile_map_train_steps(env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg)
             map_carries: list[RolloutCarry] | None = None
             if num_maps > 1:
                 map_carries = [train_state.carry] + [
@@ -1712,6 +1804,7 @@ def _train_core(
             train_state, loop_key, final_metrics = _run_training_loop(
                 train_state,
                 train_steps,
+                map_specs,
                 map_carries,
                 level=level,
                 cfg=cfg,
@@ -1821,6 +1914,7 @@ __all__ = [
     "MapSource",
     "core_config_from_train_config",
     "default_training_map_spec",
+    "release_map_spec",
     "train_level0_core",
     "train_level1_core",
     "train_level2_core",

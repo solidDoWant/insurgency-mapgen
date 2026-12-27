@@ -15,19 +15,23 @@ from mapgen import cli
 from mapgen.sim.core import (
     COMMANDER_ACTION_DIM,
     COMMANDER_TEAMMATE_STRIDE,
+    DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
     GOAL_LEAVE,
     GOAL_TAKE,
     PICKUP_ORDER_OBS_DIM,
     CoreTrainConfig,
     CoreTrainResult,
+    DenseRewardShaping,
     HierarchicalEnvState,
     commander_obs_dim,
     compute_checkpoint_digest,
+    compute_dense_step_shaping,
     decode_commander_action,
     default_training_map_spec,
     extract_commander_obs,
     load_core_policy,
+    make_level1_env_from_map_spec,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
     obs_dim,
@@ -733,3 +737,113 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(tmp_
     st_p_next, out_p = step_p(jax.random.key(2), st_p, zero_l1, spec_8.tables)
     assert bool(jnp.all(jnp.isfinite(out_p.obs)))
     assert bool(jnp.all(jnp.isfinite(st_p_next.sim_state.agents.pos)))
+
+
+def test_l1_and_l2_dense_shaping_rewards_combat_and_objective_progress() -> None:
+    """L1 and L2 dense shaping produce float32 non-zero rewards on damage, kills, deaths, and capture progress."""
+    assert CoreTrainConfig().use_dense_shaping is True
+
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    shaping = DenseRewardShaping(
+        damage_scale=0.01,
+        kill_reward=0.5,
+        death_penalty=-0.5,
+        capture_progress_scale=0.5,
+        stage_complete_reward=1.0,
+    )
+
+    # Unit check on compute_dense_step_shaping for damage, kills, deaths, capture progress, and stage completion.
+    _, rst_l1, step_l1 = make_level1_env_from_map_spec(
+        spec,
+        decision_stride=2,
+        batch_size=2,
+        auto_reset=False,
+        reward_shaping=shaping,
+    )
+    sim0, _ = rst_l1(jax.random.key(31), spec.tables)
+    sim1 = sim0._replace(
+        objectives=sim0.objectives._replace(capture_progress=jnp.asarray([0.25, 0.0], dtype=jnp.float32))
+    )
+    step_info = {
+        "damage_dealt": jnp.asarray([[40.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]], dtype=jnp.float32),
+        "kills": jnp.asarray([[1, 0, 0, 0], [0, 0, 0, 0]], dtype=jnp.int32),
+        "deaths": jnp.asarray([[0, 0, 0, 0], [1, 0, 0, 0]], dtype=jnp.int32),
+        "stage_captured": jnp.asarray([False, True], dtype=jnp.bool_),
+    }
+    shaped_l1 = compute_dense_step_shaping(
+        sim0,
+        sim1,
+        step_info,
+        controlled_agent=0,
+        attacking_team=TEAM_SECURITY,
+        shaping=shaping,
+        controlled_mask=None,
+    )
+    assert shaped_l1.dtype == jnp.float32
+    # Lane 0: 0.01*40 + 0.5*1 + 0.5*(0.25 - 0.0) = 1.025
+    # Lane 1: -0.5*1 + 0.5*(1.0 - 0.0) + 1.0*1 = 1.0
+    np.testing.assert_allclose(np.asarray(shaped_l1), [1.025, 1.0], atol=1e-5)
+
+    # L2 team-masked shaping averages combat across controlled teammates and preserves objective shaping.
+    ctrl_mask = jnp.asarray([[True, True, False, False], [True, True, False, False]], dtype=jnp.bool_)
+    shaped_l2 = compute_dense_step_shaping(
+        sim0,
+        sim1,
+        step_info,
+        controlled_agent=0,
+        attacking_team=TEAM_SECURITY,
+        shaping=shaping,
+        controlled_mask=ctrl_mask,
+    )
+    assert shaped_l2.dtype == jnp.float32
+    # Lane 0: (0.01*40 + 0.5*1)/2 + 0.5*0.25 = 0.575
+    # Lane 1: (-0.5*1)/2 + 0.5*1.0 + 1.0 = 1.25
+    np.testing.assert_allclose(np.asarray(shaped_l2), [0.575, 1.25], atol=1e-5)
+
+    # End-to-end L1 and L2 step inside the capture zone yields positive dense reward vs 0.0 when disabled.
+    assert spec.tables.objective_zones is not None
+    obj_xyz = spec.tables.objective_zones[0, :3]
+    is_att = sim0.agents.team == jnp.int8(TEAM_SECURITY)
+    att_on_zone_pos = jnp.where(
+        is_att[..., None],
+        jnp.broadcast_to(obj_xyz[None, None, :], sim0.agents.pos.shape),
+        jnp.broadcast_to(jnp.asarray([-200.0, 0.0, 0.0], dtype=jnp.float32), sim0.agents.pos.shape),
+    )
+    zone_sim = sim0._replace(agents=sim0.agents._replace(pos=att_on_zone_pos))
+    zero_l1 = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    _, _, step_l1_sparse = make_level1_env_from_map_spec(
+        spec,
+        decision_stride=2,
+        batch_size=2,
+        auto_reset=False,
+        reward_shaping=None,
+    )
+    _, out_l1_dense = step_l1(jax.random.key(32), zone_sim, zero_l1, spec.tables)
+    _, out_l1_sparse = step_l1_sparse(jax.random.key(32), zone_sim, zero_l1, spec.tables)
+    assert out_l1_dense.reward.dtype == jnp.float32
+    assert bool(jnp.all(out_l1_dense.reward > jnp.float32(0.0)))
+    np.testing.assert_allclose(np.asarray(out_l1_sparse.reward), [0.0, 0.0], atol=1e-6)
+
+    _, rst_l2, step_l2_dense = make_level2_commander_env_from_map_spec(
+        spec,
+        decision_stride=2,
+        batch_size=2,
+        auto_reset=False,
+        reward_shaping=DEFAULT_DENSE_SHAPING,
+    )
+    _, _, step_l2_sparse = make_level2_commander_env_from_map_spec(
+        spec,
+        decision_stride=2,
+        batch_size=2,
+        auto_reset=False,
+        reward_shaping=None,
+    )
+    h_state, _ = rst_l2(jax.random.key(33), spec.tables)
+    h_zone = h_state._replace(sim_state=h_state.sim_state._replace(agents=zone_sim.agents))
+    cmd_act = _build_commander_action(2, goal_kind_scalar=0.8)
+    _, out_l2_dense = step_l2_dense(jax.random.key(34), h_zone, cmd_act, spec.tables)
+    _, out_l2_sparse = step_l2_sparse(jax.random.key(34), h_zone, cmd_act, spec.tables)
+    assert out_l2_dense.reward.dtype == jnp.float32
+    assert bool(jnp.all(out_l2_dense.reward > jnp.float32(0.0)))
+    np.testing.assert_allclose(np.asarray(out_l2_sparse.reward), [0.0, 0.0], atol=1e-6)

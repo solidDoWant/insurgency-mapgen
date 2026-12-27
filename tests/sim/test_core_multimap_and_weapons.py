@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,11 @@ from mapgen.sim.core import (
     load_core_policy,
     map_spec_from_simmap,
     obs_dim,
+    release_map_spec,
     sim_reset,
     sim_step,
     train_level0_core,
+    train_level1_core,
 )
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.map_bridge import (
@@ -524,3 +527,74 @@ def test_bolt_action_and_pump_shotguns_included_with_positive_intervals() -> Non
     # Fallback when cocking timing is absent (weapon_ksg has fire_cycle and pump mode only).
     ksg_idx = name_to_idx["weapon_ksg"]
     assert float(wt.fire_interval[ksg_idx]) > float(weapons["weapon_ksg"]["values"]["fire_cycle"])
+
+
+def test_multimap_cache_clear_guard_only_clears_when_bucket_caps_differ(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-map rotation reclaims host RAM via gc.collect() and only clears XLA caches when BucketCaps differ."""
+    map_same_a = _make_two_area_spec("same_a", num_agents=4, num_rays=8, extra_areas=0, obj_x=150.0)
+    map_same_b = _make_two_area_spec("same_b", num_agents=4, num_rays=8, extra_areas=0, obj_x=220.0)
+    map_diff = _make_two_area_spec("diff_bucket", num_agents=4, num_rays=8, extra_areas=70, obj_x=1200.0)
+    assert map_same_a.config.caps == map_same_b.config.caps
+    assert map_same_a.config.caps != map_diff.config.caps
+
+    clear_calls = 0
+    gc_calls = 0
+    orig_gc_collect = gc.collect
+
+    def _counting_clear() -> None:
+        nonlocal clear_calls
+        clear_calls += 1
+
+    def _counting_gc() -> int:
+        nonlocal gc_calls
+        gc_calls += 1
+        return orig_gc_collect()
+
+    monkeypatch.setattr(jax, "clear_caches", _counting_clear)
+    monkeypatch.setattr(gc, "collect", _counting_gc)
+
+    # Direct release_map_spec guard checks.
+    assert release_map_spec(map_same_a, map_same_b.config.caps) is False
+    assert clear_calls == 0
+    assert gc_calls == 1
+
+    assert release_map_spec(map_same_a, map_diff.config.caps) is True
+    assert clear_calls == 1
+    assert gc_calls == 2
+
+    assert release_map_spec(map_same_a, map_same_b.config.caps, force_clear_caches=True) is True
+    assert clear_calls == 2
+    assert gc_calls == 3
+
+    # End-to-end rotating training across matching BucketCaps skips jax.clear_caches() while still running gc.collect().
+    clear_calls = 0
+    gc_calls = 0
+    cfg = CoreTrainConfig(
+        iterations=4,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=2,
+        checkpoint_every=0,
+        map_rotate_every=2,
+        seed=17,
+    )
+    res_same = train_level1_core([map_same_a, map_same_b], tmp_path / "rot_same", cfg)
+    assert res_same.steps_completed == 4
+    assert clear_calls == 0
+    assert gc_calls == 1
+
+    # Rotating across differing BucketCaps triggers jax.clear_caches() and gc.collect() on map swap.
+    clear_calls = 0
+    gc_calls = 0
+    res_diff = train_level1_core([map_same_a, map_diff], tmp_path / "rot_diff", cfg)
+    assert res_diff.steps_completed == 4
+    assert clear_calls == 1
+    assert gc_calls == 1

@@ -26,6 +26,7 @@ from mapgen.sim.core import (
     train_level1_core,
 )
 from mapgen.sim.core.exams import (
+    DEFAULT_EXAM_MAX_TICKS,
     CoreExamConfig,
     CoreExamMetrics,
     evaluate_policy_on_map,
@@ -421,3 +422,70 @@ def test_exams_module_ast_hygiene() -> None:
             raise AssertionError(f"Forbidden name {node.id!r} at line {node.lineno}")
         if isinstance(node, ast.Constant) and node.value == "jax_enable_x64":
             raise AssertionError(f"Forbidden jax_enable_x64 constant at line {node.lineno}")
+
+
+def test_exam_default_max_ticks_and_kill_death_aggregation() -> None:
+    """Default exam horizon is 1800 ticks and evaluate_policy_on_map accurately aggregates kills and deaths."""
+    assert DEFAULT_EXAM_MAX_TICKS == 1800
+    assert CoreExamConfig().max_ticks == 1800
+
+    # Build a tight open-sight arena where attackers and defenders spawn 160u apart with full sight.
+    caps = bucket_caps_for(areas=2, edges=2, agents=4, rays=16)
+    centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
+    centers = centers.at[0].set(jnp.asarray([-80.0, 0.0, 0.0], dtype=jnp.float32))
+    centers = centers.at[1].set(jnp.asarray([80.0, 0.0, 0.0], dtype=jnp.float32))
+    rects = jnp.zeros((caps.areas, 4), dtype=jnp.float32)
+    rects = rects.at[0].set(jnp.asarray([-160.0, -80.0, 0.0, 80.0], dtype=jnp.float32))
+    rects = rects.at[1].set(jnp.asarray([0.0, -80.0, 160.0, 80.0], dtype=jnp.float32))
+    edge_src = jnp.zeros((caps.edges,), dtype=jnp.int32).at[0].set(0).at[1].set(1)
+    edge_dst = jnp.zeros((caps.edges,), dtype=jnp.int32).at[0].set(1).at[1].set(0)
+    edge_flags = jnp.zeros((caps.edges,), dtype=jnp.int16).at[0].set(1).at[1].set(1)
+    walk_next = jnp.full((caps.areas, caps.areas), -1, dtype=jnp.int32)
+    walk_next = walk_next.at[0, 0].set(0).at[0, 1].set(1).at[1, 0].set(0).at[1, 1].set(1)
+    walk_dist = jnp.full((caps.areas, caps.areas), jnp.inf, dtype=jnp.float32)
+    walk_dist = walk_dist.at[0, 0].set(0.0).at[0, 1].set(160.0).at[1, 0].set(160.0).at[1, 1].set(0.0)
+    sight_table = jnp.zeros((caps.areas, caps.areas), dtype=jnp.bool_)
+    sight_table = sight_table.at[0, 0].set(True).at[0, 1].set(True).at[1, 0].set(True).at[1, 1].set(True)
+    wt = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(None))
+    tables = SimStaticTables(
+        area_centers=centers,
+        area_rects=rects,
+        area_heights=jnp.zeros((caps.areas, 2), dtype=jnp.float32),
+        edge_src=edge_src,
+        edge_dst=edge_dst,
+        edge_flags=edge_flags,
+        walk_next=walk_next,
+        walk_dist=walk_dist,
+        num_areas=jnp.asarray(2, dtype=jnp.int32),
+        num_edges=jnp.asarray(2, dtype=jnp.int32),
+        num_doors=jnp.asarray(0, dtype=jnp.int32),
+        num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        sight_table=sight_table,
+        weapon_tables=wt,
+        objective_zones=jnp.asarray([[80.0, 0.0, 0.0, 96.0, 0.0]], dtype=jnp.float32),
+        spawn_zones=jnp.asarray([[[-80.0, 0.0, 0.0], [80.0, 0.0, 0.0]]], dtype=jnp.float32),
+    )
+    arena = MapSpec(
+        map_name="close_duel",
+        tables=tables,
+        config=SimConfig(caps=caps, enable_rays=True),
+        rules=ObjectiveRules(num_stages=1, stage_is_cache=(False,), attacking_team=TEAM_SECURITY),
+        origin_xy=jnp.zeros((2,), dtype=jnp.float32),
+        cell_size=16.0,
+        wall_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        cover_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        valid_area_count=2,
+        valid_edge_count=2,
+        valid_door_count=0,
+        valid_breakable_count=0,
+    )
+
+    cfg = CoreExamConfig(episodes_per_map=8, max_ticks=80, seed=19)
+    scripted_m = evaluate_policy_on_map(arena, None, cfg=cfg, mode="scripted")
+    assert scripted_m.damage_dealt_per_episode > 0.0
+    assert scripted_m.kills_per_episode > 0.0
+    assert scripted_m.deaths_per_episode >= 0.0
+
+    # Random controlled agent facing scripted defenders at 160u dies reliably and reports deaths_per_episode > 0.
+    random_m = evaluate_policy_on_map(arena, None, cfg=cfg, mode="random")
+    assert random_m.deaths_per_episode > 0.0
