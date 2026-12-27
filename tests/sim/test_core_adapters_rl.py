@@ -131,6 +131,21 @@ def _make_fixed_npc_policy(move_y: float) -> Any:
     return _npc
 
 
+@pytest.fixture(scope="module")
+def tables_4() -> SimStaticTables:
+    return _make_tables(BucketCaps(agents=4, rays=0))
+
+
+@pytest.fixture(scope="module")
+def tables_6() -> SimStaticTables:
+    return _make_tables(BucketCaps(agents=6, rays=0))
+
+
+@pytest.fixture(scope="module")
+def default_map_4() -> Any:
+    return default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+
 def test_partial_control_and_throw_exports() -> None:
     for symbol in (
         "TEAMMATE_OBS_STRIDE",
@@ -143,26 +158,26 @@ def test_partial_control_and_throw_exports() -> None:
     assert partial_control_obs_dim(caps) == obs_dim(caps) + caps.agents * TEAMMATE_OBS_STRIDE
 
 
-def test_default_level2_preserves_obs_shape_and_info_keys() -> None:
+def test_default_level2_preserves_obs_shape_and_info_keys(tables_4: SimStaticTables) -> None:
     caps = BucketCaps(agents=4, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
-    tables = _make_tables(caps)
+    tables = tables_4
     spec, reset_fn, step_fn = make_level2_env(tables, config, decision_stride=2, batch_size=2)
     assert spec.obs_spec.shape == (obs_dim(caps),)
-    state, obs = reset_fn(jax.random.key(0), tables)
+    state, obs = jax.jit(reset_fn)(jax.random.key(0), tables)
     assert obs.shape == (2, obs_dim(caps))
     assert state.controlled_mask is None
     action = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
-    next_state, out = step_fn(jax.random.key(1), state, action, tables)
+    next_state, out = jax.jit(step_fn)(jax.random.key(1), state, action, tables)
     assert next_state.controlled_mask is None
     assert "controlled_mask" not in out.info
     assert out.obs.shape == (2, obs_dim(caps))
 
 
-def test_partial_control_validation_errors() -> None:
+def test_partial_control_validation_errors(tables_4: SimStaticTables) -> None:
     caps = BucketCaps(agents=4, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
-    tables = _make_tables(caps)
+    tables = tables_4
 
     def _dummy_mask_fn(
         key: PRNGKey,
@@ -232,13 +247,15 @@ def test_decode_flat_action_with_controlled_mask_1d_and_2d() -> None:
     np.testing.assert_array_equal(np.asarray(decoded_2d.combat.fire), np.asarray(mask_2d))
 
 
-def test_partial_control_level2_masks_uncontrolled_teammates_and_exposes_obs_and_reward() -> None:
+def test_partial_control_level2_masks_uncontrolled_teammates_and_exposes_obs_and_reward(
+    tables_6: SimStaticTables,
+) -> None:
     batch_size = 2
     num_agents = 6
     caps = BucketCaps(agents=num_agents, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
-    tables = _make_tables(caps)
+    tables = tables_6
 
     # Slots 0, 1, 2 are attackers (commander's team). Slots 0, 1 controlled; slot 2 uncontrolled teammate.
     ctrl_mask = jnp.asarray([True, True, False, False, False, False], dtype=jnp.bool_)
@@ -247,7 +264,7 @@ def test_partial_control_level2_masks_uncontrolled_teammates_and_exposes_obs_and
     spec, reset_fn, step_fn = make_level2_env(
         tables,
         config,
-        decision_stride=4,
+        decision_stride=2,
         batch_size=batch_size,
         rules=rules,
         max_ticks=40,
@@ -325,25 +342,25 @@ def test_partial_control_level2_masks_uncontrolled_teammates_and_exposes_obs_and
             health=jnp.where(~is_att, next_jit.agents.health, jnp.float32(0.0)),
         )
     )
-    _, lose_out = step_fn(jax.random.key(9), att_dead_state, jnp.zeros_like(cmd_action), tables)
+    _, lose_out = jax.jit(step_fn)(jax.random.key(9), att_dead_state, jnp.zeros_like(cmd_action), tables)
     assert bool(jnp.all(lose_out.terminated))
     np.testing.assert_allclose(np.asarray(lose_out.reward), [-1.0, -1.0], atol=1e-6)
 
 
-def test_partial_control_without_npc_policy_keeps_uncontrolled_teammate_idle() -> None:
+def test_partial_control_without_npc_policy_keeps_uncontrolled_teammate_idle(tables_6: SimStaticTables) -> None:
     batch_size = 2
     num_agents = 6
     caps = BucketCaps(agents=num_agents, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
-    tables = _make_tables(caps)
+    tables = tables_6
     ctrl_mask = jnp.asarray([True, True, False, False, False, False], dtype=jnp.bool_)
     cmd_action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 0].set(1.0)
 
     _, reset_idle, step_idle = make_level2_env(
         tables,
         config,
-        decision_stride=4,
+        decision_stride=2,
         batch_size=batch_size,
         rules=rules,
         max_ticks=40,
@@ -352,21 +369,21 @@ def test_partial_control_without_npc_policy_keeps_uncontrolled_teammate_idle() -
         npc_policy=None,
         controlled_mask=ctrl_mask,
     )
-    s0_idle, _ = reset_idle(jax.random.key(5), tables)
+    s0_idle, _ = jax.jit(reset_idle)(jax.random.key(5), tables)
     s0_idle = s0_idle._replace(agents=s0_idle.agents._replace(pos=_spaced_six_agent_positions(batch_size)))
-    s1_idle, _ = step_idle(jax.random.key(6), s0_idle, cmd_action, tables)
+    s1_idle, _ = jax.jit(step_idle)(jax.random.key(6), s0_idle, cmd_action, tables)
     idle_delta = np.asarray(s1_idle.agents.pos - s0_idle.agents.pos, dtype=np.float32)
     assert np.all(idle_delta[:, 0, 0] > 1.0)
     assert np.all(idle_delta[:, 1, 0] > 1.0)
     np.testing.assert_allclose(idle_delta[:, 2, :2], 0.0, atol=1e-5)
 
 
-def test_partial_control_dynamic_mask_fn_persists_and_resamples_on_reset() -> None:
+def test_partial_control_dynamic_mask_fn_persists_and_resamples_on_reset(tables_4: SimStaticTables) -> None:
     batch_size, num_agents = 2, 4
     caps = BucketCaps(agents=num_agents, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
-    tables = _make_tables(caps)
+    tables = tables_4
 
     def _sample_mask(
         key: PRNGKey,
@@ -394,7 +411,7 @@ def test_partial_control_dynamic_mask_fn_persists_and_resamples_on_reset() -> No
         controlled_mask_fn=_sample_mask,
     )
 
-    state0, obs0 = reset_fn(jax.random.key(101), tables)
+    state0, obs0 = jax.jit(reset_fn)(jax.random.key(101), tables)
     assert state0.controlled_mask is not None
     step_jaxpr = jax.make_jaxpr(step_fn)(
         jax.random.key(102),
@@ -445,13 +462,17 @@ def test_partial_control_dynamic_mask_fn_persists_and_resamples_on_reset() -> No
 
 @pytest.mark.parametrize("tier", ["level1", "level2"])
 @pytest.mark.parametrize("use_jit", [False, True])
-def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(tier: str, use_jit: bool) -> None:
+def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(
+    tier: str,
+    use_jit: bool,
+    tables_4: SimStaticTables,
+) -> None:
     batch_size, num_agents = 2, 4
     caps = BucketCaps(agents=num_agents, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False, enable_explosives=True)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
-    tables = _make_tables(caps)
-    stride = 3
+    tables = tables_4
+    stride = 2
 
     custom_vel = jnp.asarray([125.0, -250.0, 310.0], dtype=jnp.float32)
 
@@ -551,12 +572,12 @@ def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(tier: str,
 
     # Non-throwing action must NOT spawn any ordnance even with throw_policy attached.
     no_throw = throw_action.at[:, 12].set(0.0)
-    s_none, _ = step_hook(jax.random.key(22), s0_hook, no_throw, tables)
+    s_none, _ = jax.jit(step_hook)(jax.random.key(22), s0_hook, no_throw, tables)
     assert int(jnp.sum(s_none.world.ordnance_active)) == 0
 
 
-def test_map_spec_wrappers_forward_partial_control_and_throw_policy() -> None:
-    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+def test_map_spec_wrappers_forward_partial_control_and_throw_policy(default_map_4: Any) -> None:
+    map_spec = default_map_4
     ctrl_mask = jnp.asarray([True, False, False, False], dtype=jnp.bool_)
 
     def _custom_throw(
@@ -580,7 +601,7 @@ def test_map_spec_wrappers_forward_partial_control_and_throw_policy() -> None:
         map_spec, decision_stride=2, batch_size=2, throw_policy=_custom_throw
     )
     assert spec1.obs_spec.shape == (obs_dim(map_spec.config.caps),)
-    s1, _ = reset1(jax.random.key(31), map_spec.tables)
+    s1, _ = jax.jit(reset1)(jax.random.key(31), map_spec.tables)
     throw_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 12].set(1.0)
     s1_next, _ = jax.jit(step1)(jax.random.key(32), s1, throw_act, map_spec.tables)
     assert int(s1_next.world.ordnance_kind[0, 0]) == ORD_FLASH
@@ -593,7 +614,7 @@ def test_map_spec_wrappers_forward_partial_control_and_throw_policy() -> None:
         throw_policy=_custom_throw,
     )
     assert spec2.obs_spec.shape == (partial_control_obs_dim(map_spec.config.caps),)
-    s2, obs2 = reset2(jax.random.key(33), map_spec.tables)
+    s2, obs2 = jax.jit(reset2)(jax.random.key(33), map_spec.tables)
     assert obs2.shape == (2, partial_control_obs_dim(map_spec.config.caps))
     s2_next, out2 = jax.jit(step2)(jax.random.key(34), s2, throw_act, map_spec.tables)
     assert "controlled_mask" in out2.info

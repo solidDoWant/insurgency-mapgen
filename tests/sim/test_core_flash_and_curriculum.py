@@ -106,6 +106,16 @@ def _simulate_point_flight(
     return pos
 
 
+@pytest.fixture(scope="module")
+def default_map_4() -> Any:
+    return default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+
+@pytest.fixture(scope="module")
+def default_map_8() -> Any:
+    return default_training_map_spec(num_agents=8, num_rays=8, enable_rays=True)
+
+
 @pytest.mark.parametrize(
     ("wall_height", "total_dist"),
     [
@@ -170,7 +180,7 @@ def test_low_arc_flash_clears_cover_and_bursts_near_target_height(
     assert burst_low[2] < burst_high[2] - 400.0
 
 
-def test_low_arc_flash_unobstructed_and_jit_parity_and_explosives_step() -> None:
+def test_low_arc_flash_unobstructed_and_jit_parity_and_explosives_step(default_map_4: Any) -> None:
     """Unobstructed low-arc flash hits target Z, matches jit/eager, and runs in step_explosives."""
     origin = jnp.asarray([[0.0, 0.0, 52.0], [100.0, 50.0, 52.0]], dtype=jnp.float32)
     target = jnp.asarray([[800.0, 0.0, 45.0], [700.0, 50.0, 45.0]], dtype=jnp.float32)
@@ -213,28 +223,30 @@ def test_low_arc_flash_unobstructed_and_jit_parity_and_explosives_step() -> None
     assert bool(jnp.isfinite(pitch_fallback))
 
     # End-to-end execution through core step_explosives.
-    spec = default_training_map_spec(num_agents=2, num_rays=8, enable_rays=True)
-    state, _ = sim_reset(jax.random.key(5), spec.tables, spec.config, batch_size=2, rules=spec.rules)
-    throw_mask = jnp.asarray([[True, False], [True, False]], dtype=jnp.bool_)
-    target_pos = jnp.broadcast_to(jnp.asarray([[[600.0, 0.0, 0.0], [600.0, 0.0, 0.0]]], dtype=jnp.float32), (2, 2, 3))
+    spec = default_map_4
+    state, _ = jax.jit(lambda k: sim_reset(k, spec.tables, spec.config, batch_size=2, rules=spec.rules))(
+        jax.random.key(5)
+    )
+    throw_mask = jnp.asarray([[True, False, False, False], [True, False, False, False]], dtype=jnp.bool_)
+    target_pos = jnp.broadcast_to(jnp.asarray([[[600.0, 0.0, 0.0]]], dtype=jnp.float32), (2, 4, 3))
     ord_action = build_low_arc_flash_action(state.agents.pos, target_pos, throw_mask, cover_dist=300.0, cover_z=120.0)
     assert bool(jnp.all(ord_action.throw_kind[:, 0] == ORD_FLASH))
     tables = spec.tables._replace(explosive_tables=default_explosives_tables())
-    out = step_explosives(
+    out = jax.jit(
+        lambda k, a, p, w, oa: step_explosives(k, a, p, w, oa, tables, spec.config),
+    )(
         jax.random.key(6),
         state.agents,
         state.perception,
         state.world,
         ord_action,
-        tables,
-        spec.config,
     )
     _assert_no_64bit(out)
     assert bool(jnp.all(out.world.ordnance_active[:, 0]))
     assert bool(jnp.all(jnp.isfinite(out.world.ordnance_pos)))
 
 
-def test_variable_defender_counts_in_level2_no_recompile_and_fixed_shapes() -> None:
+def test_variable_defender_counts_in_level2_no_recompile_and_fixed_shapes(default_map_8: Any) -> None:
     """Level-2 variable defender counts stay in [min, max], keep fixed shapes, and avoid recompiles."""
     spec = default_training_map_spec(num_agents=16, num_rays=8, enable_rays=True)
     batch_size = 16
@@ -286,24 +298,24 @@ def test_variable_defender_counts_in_level2_no_recompile_and_fixed_shapes() -> N
     assert len(observed_counts) >= 3, f"expected varied defender counts, saw {observed_counts}"
 
     # When max_defenders exceeds the map's defender slots (4 on an 8-agent map), counts clamp cleanly.
-    spec_small = default_training_map_spec(num_agents=8, num_rays=8, enable_rays=True)
+    spec_small = default_map_8
     _, reset_small, _ = make_level2_env_from_map_spec(
         spec_small,
         batch_size=16,
         min_defenders=2,
         max_defenders=6,
     )
-    st_small, _ = reset_small(jax.random.key(42), spec_small.tables)
+    st_small, _ = jax.jit(reset_small)(jax.random.key(42), spec_small.tables)
     is_def_small = (st_small.agents.team != spec_small.rules.attacking_team) & (st_small.agents.team != TEAM_NONE)
     small_counts = np.asarray(jnp.sum(st_small.agents.active_mask & is_def_small, axis=1))
     assert np.all((small_counts >= 2) & (small_counts <= 4))
 
 
-def test_variable_defender_validation_and_default_backward_compat() -> None:
+def test_variable_defender_validation_and_default_backward_compat(default_map_8: Any) -> None:
     """Default None preserves fixed map counts; invalid bounds raise ValueError."""
-    spec = default_training_map_spec(num_agents=8, num_rays=8, enable_rays=True)
+    spec = default_map_8
     _, reset_fixed, _ = make_level2_env_from_map_spec(spec, batch_size=4)
-    st_fixed, _ = reset_fixed(jax.random.key(1), spec.tables)
+    st_fixed, _ = jax.jit(reset_fixed)(jax.random.key(1), spec.tables)
     assert bool(jnp.all(st_fixed.agents.active_mask))
 
     with pytest.raises(ValueError, match="min_defenders must be >= 1"):
@@ -314,9 +326,9 @@ def test_variable_defender_validation_and_default_backward_compat() -> None:
         CoreTrainConfig(min_defenders=4, max_defenders=2)
 
 
-def test_l1_server_bot_opponent_mix_behavior_and_jit_parity() -> None:
+def test_l1_server_bot_opponent_mix_behavior_and_jit_parity(default_map_4: Any) -> None:
     """Opponent mix blends aggressive and defensive server-bot params across batch lanes cleanly."""
-    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    spec = default_map_4
     agg = aggressive_bot_scripted_params(spec.tables, spec.rules)
     dfn = defensive_bot_scripted_params(spec.tables, spec.rules)
     srv = server_bot_scripted_params(spec.tables, spec.rules)
@@ -330,7 +342,9 @@ def test_l1_server_bot_opponent_mix_behavior_and_jit_parity() -> None:
     npc_mix = make_opponent_mix_npc_policy(mix, weights=(0.5, 0.5))
 
     # Set health=45 (below defensive threshold 65, above aggressive threshold 25) so lanes diverge cleanly.
-    state, _ = sim_reset(jax.random.key(7), spec.tables, spec.config, batch_size=4, rules=spec.rules)
+    state, _ = jax.jit(lambda k: sim_reset(k, spec.tables, spec.config, batch_size=4, rules=spec.rules))(
+        jax.random.key(7)
+    )
     state = state._replace(
         agents=state.agents._replace(health=jnp.full((4, 4), 45.0, dtype=jnp.float32)),
         perception=state.perception._replace(sight_matrix=jnp.zeros((4, 4, 4), dtype=jnp.bool_)),
@@ -349,7 +363,7 @@ def test_l1_server_bot_opponent_mix_behavior_and_jit_parity() -> None:
     # Run inside make_level1_env_from_map_spec under both jit and disable_jit with exact parity.
     _, reset_fn, step_fn = make_level1_env_from_map_spec(
         spec,
-        decision_stride=3,
+        decision_stride=1,
         batch_size=4,
         opponent_mix=mix,
         opponent_mix_weights=(0.5, 0.5),

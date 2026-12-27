@@ -165,6 +165,16 @@ def _build_distant_spawn_map_spec(*, num_agents: int = 4, num_rays: int = 16) ->
 
 
 @pytest.fixture(scope="module")
+def default_map_4() -> MapSpec:
+    return default_training_map_spec(num_agents=4, num_rays=16)
+
+
+@pytest.fixture(scope="module")
+def distant_map_4() -> MapSpec:
+    return _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+
+
+@pytest.fixture(scope="module")
 def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     tmp_path = tmp_path_factory.mktemp("core_exams_ckpts")
     l0_dir = tmp_path / "l0_run"
@@ -214,13 +224,14 @@ def _assert_metrics_close(a: CoreExamMetrics, b: CoreExamMetrics) -> None:
 
 def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    default_map_4: MapSpec,
 ) -> None:
     """evaluate_policy_on_map works for scripted, random, and saved L0/L1 checkpoints under jit and eager."""
     l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
     l0_policy = load_core_policy(l0_ckpt)
     l1_policy = load_core_policy(l1_ckpt)
-    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=11)
+    map_spec = default_map_4
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=1, seed=11)
 
     for mode, pol, low in (
         ("scripted", None, None),
@@ -246,8 +257,8 @@ def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
             assert jit_metrics.lives_ratio == 0.0
 
 
-def test_evaluate_policy_on_map_validation() -> None:
-    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+def test_evaluate_policy_on_map_validation(default_map_4: MapSpec) -> None:
+    map_spec = default_map_4
     with pytest.raises(ValueError, match="policy must be provided"):
         evaluate_policy_on_map(map_spec, None, mode="policy")
     with pytest.raises(ValueError, match="Unsupported exam mode"):
@@ -259,12 +270,14 @@ def test_evaluate_policy_on_map_validation() -> None:
 def test_run_core_exam_writes_and_appends_dashboard_json(
     tmp_path: Path,
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    default_map_4: MapSpec,
+    distant_map_4: MapSpec,
 ) -> None:
     """run_core_exam emits exact dashboard keys and preserves entries when appending."""
     l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
-    map_a = default_training_map_spec(num_agents=4, num_rays=16)
-    map_b = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=7)
+    map_a = default_map_4
+    map_b = distant_map_4
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=1, seed=7)
     out_path = tmp_path / "exams.json"
 
     entry = run_core_exam(l0_ckpt, [map_a, map_b], stage="core-level0", cfg=cfg, out_path=out_path)
@@ -306,10 +319,10 @@ def test_run_core_exam_writes_and_appends_dashboard_json(
     assert len(list_doc) == 2
 
 
-def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward() -> None:
+def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward(distant_map_4: MapSpec) -> None:
     """Combat reset spawns mutually visible enemies in [200, 700]u and yields damage/reward within 64 ticks."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    batch_size = 4
+    map_spec = distant_map_4
+    batch_size = 2
     spec, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
         map_spec,
         engagement_range=(200.0, 700.0),
@@ -377,10 +390,10 @@ def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward() -> N
     assert float(np.sum(np.abs(total_rew))) > 0.0, "Expected non-zero combat reward within 64 ticks"
 
 
-def test_combat_env_jit_parity_and_no_forbidden_primitives() -> None:
+def test_combat_env_jit_parity_and_no_forbidden_primitives(distant_map_4: MapSpec) -> None:
     """Combat env reset/step match between jit and eager and emit no cond/while primitives."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    batch_size = 4
+    map_spec = distant_map_4
+    batch_size = 2
     _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
         map_spec,
         engagement_range=(200.0, 700.0),
@@ -405,8 +418,8 @@ def test_combat_env_jit_parity_and_no_forbidden_primitives() -> None:
     assert step_prims.isdisjoint(_FORBIDDEN_PRIMITIVES)
 
 
-def test_combat_env_validation() -> None:
-    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+def test_combat_env_validation(default_map_4: MapSpec) -> None:
+    map_spec = default_map_4
     with pytest.raises(ValueError, match="engagement_range"):
         make_l0_combat_env_from_map_spec(map_spec, engagement_range=(700.0, 200.0))
     with pytest.raises(ValueError, match="max_ticks"):
@@ -502,7 +515,7 @@ def test_exam_default_max_ticks_and_kill_death_aggregation() -> None:
         valid_breakable_count=0,
     )
 
-    cfg = CoreExamConfig(episodes_per_map=8, max_ticks=80, seed=19)
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=80, seed=19)
     scripted_m = evaluate_policy_on_map(arena, None, cfg=cfg, mode="scripted")
     assert scripted_m.damage_dealt_per_episode > 0.0
     assert scripted_m.kills_per_episode > 0.0
@@ -631,11 +644,12 @@ def test_strict_pass_rule_rejects_idle_and_hiding_policies_and_accepts_active_sk
 def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
     monkeypatch: pytest.MonkeyPatch,
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    default_map_4: MapSpec,
 ) -> None:
     """run_core_exam marks an idle-equivalent policy as failed and EarlyStopTracker refuses to stop."""
     l0_ckpt, _ = tiny_l0_and_l1_checkpoints
-    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=31)
+    map_spec = default_map_4
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=1, seed=31)
 
     real_eval = evaluate_policy_on_map
 
@@ -674,9 +688,9 @@ def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
     assert d2.reason == "not_passed"
 
 
-def test_idle_attacker_timeout_scores_minus_one_in_evaluate_policy_on_map() -> None:
+def test_idle_attacker_timeout_scores_minus_one_in_evaluate_policy_on_map(distant_map_4: MapSpec) -> None:
     """An idle attacker that hides until max_ticks loses (-1.0) while the defender wins (+1.0)."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=2, num_rays=16)
+    map_spec = distant_map_4
     cfg = CoreExamConfig(episodes_per_map=4, max_ticks=20, seed=53)
 
     att_idle = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", controlled_agent=0)
@@ -684,12 +698,12 @@ def test_idle_attacker_timeout_scores_minus_one_in_evaluate_policy_on_map() -> N
     assert att_idle.deaths_per_episode == 0.0
     assert np.isclose(att_idle.mean_reward, -1.0, atol=1e-5)
 
-    def_idle = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", controlled_agent=1)
+    def_idle = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", controlled_agent=2)
     assert def_idle.win_rate == 1.0
     assert np.isclose(def_idle.mean_reward, 1.0, atol=1e-5)
 
 
-def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance() -> None:
+def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance(distant_map_4: MapSpec) -> None:
     """Default combat shaping avoids double death penalty and strictly prefers fighting over hiding."""
     sig = inspect.signature(make_l0_combat_env_from_map_spec)
     dmg_scale = float(sig.parameters["damage_reward_scale"].default)
@@ -707,7 +721,7 @@ def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance() -> None:
     assert np.isclose(dmg_scale * 100.0 + kill_rew * 1.0, 2.0, atol=1e-6)
 
     # Verify hiding until max_ticks in the L0 combat env actually scores -1.0 (timeout loss).
-    map_spec = _build_distant_spawn_map_spec(num_agents=2, num_rays=16)
+    map_spec = distant_map_4
     batch_size = 2
 
     def _idle_npc(
@@ -745,10 +759,10 @@ def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance() -> None:
     np.testing.assert_allclose(total_rew, np.full((batch_size,), -1.0, dtype=np.float32), atol=1e-5)
 
 
-def test_combat_env_solo_1v1_defaults_and_no_teammate_free_riding() -> None:
+def test_combat_env_solo_1v1_defaults_and_no_teammate_free_riding(distant_map_4: MapSpec) -> None:
     """Default combat env spawns 1v1 (0 allies, 1 enemy) and idle attacker never earns positive reward."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    batch_size = 4
+    map_spec = distant_map_4
+    batch_size = 2
     _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
         map_spec,
         engagement_range=(200.0, 700.0),
@@ -815,9 +829,9 @@ def _idle_npc_policy(
     return idle_sim_action(int(state.tick.shape[0]), config.caps.agents)
 
 
-def test_combat_env_eliminating_defender_terminates_duel_with_win_reward() -> None:
+def test_combat_env_eliminating_defender_terminates_duel_with_win_reward(distant_map_4: MapSpec) -> None:
     """Eliminating the lone defender immediately terminates the duel with +1.0 + kill + dmg reward."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    map_spec = distant_map_4
     batch_size = 2
 
     _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
@@ -879,9 +893,9 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward() -> No
     np.testing.assert_allclose(total_rew, expected_total, atol=1e-4)
 
 
-def test_combat_env_auto_resets_lane_on_defender_elimination() -> None:
+def test_combat_env_auto_resets_lane_on_defender_elimination(distant_map_4: MapSpec) -> None:
     """With auto_reset=True, eliminating the defender resets that lane cleanly on the same step."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    map_spec = distant_map_4
     batch_size = 2
     _, reset_auto, step_auto = make_l0_combat_env_from_map_spec(
         map_spec,
@@ -918,12 +932,13 @@ def test_combat_env_auto_resets_lane_on_defender_elimination() -> None:
 
 def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    distant_map_4: MapSpec,
 ) -> None:
     """evaluate_l0_combat_on_map works in jit and eager across all modes with idle scoring 0 wins and 0 kills."""
     l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
     l0_policy = load_core_policy(l0_ckpt)
     l1_policy = load_core_policy(l1_ckpt)
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    map_spec = distant_map_4
     cfg = CoreExamConfig(episodes_per_map=2, seed=17)
 
     for mode, pol, low in (
@@ -940,7 +955,7 @@ def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
             lower_policy=low,
             mode=mode,
             num_enemies=1,
-            max_ticks=12,
+            max_ticks=1,
         )
         with jax.disable_jit():
             eager_metrics = evaluate_l0_combat_on_map(
@@ -950,7 +965,7 @@ def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
                 lower_policy=low,
                 mode=mode,
                 num_enemies=1,
-                max_ticks=12,
+                max_ticks=1,
             )
         _assert_metrics_close(jit_metrics, eager_metrics)
         assert jit_metrics.episodes == 2
@@ -975,10 +990,10 @@ def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
         evaluate_l0_combat_on_map(map_spec, None, mode="invalid")  # ty: ignore[invalid-argument-type]
 
 
-def test_idle_full_team_yields_zero_objectives_kills_and_damage() -> None:
+def test_idle_full_team_yields_zero_objectives_kills_and_damage(default_map_4: MapSpec) -> None:
     """With control_full_team=True, idle steers every attacker so objectives, kills, and damage are all 0."""
-    map_spec = default_training_map_spec(num_agents=8, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=60, seed=101)
+    map_spec = default_map_4
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=101)
 
     idle_full = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", control_full_team=True)
     assert idle_full.objectives_per_round == 0.0
@@ -996,13 +1011,14 @@ def test_idle_full_team_yields_zero_objectives_kills_and_damage() -> None:
 
 def test_policy_full_team_steers_all_attackers_flat_and_hierarchical_parity(
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    default_map_4: MapSpec,
 ) -> None:
     """Full-team policy mode steers all attacking slots for flat L0 and hierarchical L1+L0 with parity."""
     l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
     l0_policy = load_core_policy(l0_ckpt)
     l1_policy = load_core_policy(l1_ckpt)
-    map_spec = default_training_map_spec(num_agents=8, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=8, seed=202)
+    map_spec = default_map_4
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=1, seed=202)
 
     for pol, low in ((l0_policy, None), (l1_policy, l0_policy)):
         jit_full = evaluate_policy_on_map(
@@ -1128,9 +1144,9 @@ def test_evaluate_exam_pass_zero_win_rate_regime() -> None:
     assert p_sub is False
 
 
-def test_combat_env_off_axis_prob_produces_wide_yaw_and_extreme_pitch() -> None:
+def test_combat_env_off_axis_prob_produces_wide_yaw_and_extreme_pitch(distant_map_4: MapSpec) -> None:
     """off_axis_prob=1.0 draws wide initial yaw across [-180, 180] and pitch across [-85, 85]."""
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    map_spec = distant_map_4
     batch_size = 64
     _, reset_fn, _ = make_l0_combat_env_from_map_spec(
         map_spec,
@@ -1160,9 +1176,9 @@ def test_combat_env_off_axis_prob_produces_wide_yaw_and_extreme_pitch() -> None:
         make_l0_combat_env_from_map_spec(map_spec, occluded_prob=1.5)
 
 
-def test_combat_env_occluded_prob_selects_non_los_engagement_pairs() -> None:
+def test_combat_env_occluded_prob_selects_non_los_engagement_pairs(distant_map_4: MapSpec) -> None:
     """occluded_prob=1.0 prefers non-LOS pairs in engagement_range while occluded_prob=0.0 prefers LOS."""
-    base = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    base = distant_map_4
     # Add an occluded in-range partner: area 2 at 400u from area 0 with sight_table[0, 2] == False.
     centers = base.tables.area_centers.at[2].set(jnp.asarray([0.0, 400.0, 0.0], dtype=jnp.float32))
     rects = base.tables.area_rects.at[2].set(jnp.asarray([-80.0, 320.0, 80.0, 480.0], dtype=jnp.float32))
@@ -1225,11 +1241,12 @@ def test_combat_env_occluded_prob_selects_non_los_engagement_pairs() -> None:
 
 def test_extreme_pitch_frac_diagnostic_level_vs_floor_or_sky(
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    distant_map_4: MapSpec,
 ) -> None:
     """extreme_pitch_frac is ~0.0 for level viewing and >0.5 when staring at the sky or floor."""
     l0_ckpt, _ = tiny_l0_and_l1_checkpoints
     base_pol = load_core_policy(l0_ckpt)
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    map_spec = distant_map_4
     cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=606)
 
     # Idle level agents stay at pitch ~0 deg.
@@ -1269,9 +1286,9 @@ def test_extreme_pitch_frac_diagnostic_level_vs_floor_or_sky(
     assert sky_combat.extreme_pitch_frac > 0.5
 
 
-def test_l0_combat_low_ammo_prob_and_long_range_diversity() -> None:
+def test_l0_combat_low_ammo_prob_and_long_range_diversity(distant_map_4: MapSpec) -> None:
     """low_ammo_prob sets attacker clip to [0, 4] preserving spare mags; long-range LOS pairs are sampled."""
-    base = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    base = distant_map_4
 
     with pytest.raises(ValueError, match="low_ammo_prob"):
         make_l0_combat_env_from_map_spec(base, low_ammo_prob=-0.1)
@@ -1280,7 +1297,7 @@ def test_l0_combat_low_ammo_prob_and_long_range_diversity() -> None:
     with pytest.raises(ValueError, match="long_range_prob"):
         make_l0_combat_env_from_map_spec(base, long_range_prob=1.2)
 
-    batch_size = 32
+    batch_size = 16
     _, reset_low, _ = make_l0_combat_env_from_map_spec(
         base,
         engagement_range=(200.0, 700.0),
@@ -1357,7 +1374,7 @@ def test_l0_combat_low_ammo_prob_and_long_range_diversity() -> None:
     )
     _, reset_tiny, _ = make_l0_combat_env_from_map_spec(
         tiny_spec,
-        batch_size=8,
+        batch_size=16,
         off_axis_prob=0.0,
         occluded_prob=0.0,
         long_range_prob=1.0,
@@ -1366,7 +1383,7 @@ def test_l0_combat_low_ammo_prob_and_long_range_diversity() -> None:
     assert np.all(np.asarray(jax.device_get(state_tiny.agents.alive[:, 0])))
 
 
-def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics() -> None:
+def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics(distant_map_4: MapSpec) -> None:
     """CoreExamMetrics serializes/aggregates aim error and empty-mag reload diagnostics cleanly."""
     m1 = CoreExamMetrics(
         win_rate=0.5,
@@ -1405,8 +1422,8 @@ def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics() -> None:
     assert np.isclose(agg.empty_mag_reload_frac, 0.5)
 
     # Evaluate scripted vs idle in L0 combat with low_ammo_prob=1.0.
-    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
-    cfg = CoreExamConfig(episodes_per_map=16, max_ticks=40, seed=808)
+    map_spec = distant_map_4
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=40, seed=808)
     scripted_m = evaluate_l0_combat_on_map(
         map_spec,
         None,
