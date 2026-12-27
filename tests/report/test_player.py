@@ -71,7 +71,7 @@ def test_compare_mode_has_a_second_view_a_picker_and_one_clock(run: Path, tmp_pa
         assert needle in page
     script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
     assert "innerHTML" not in script
-    assert "http" not in script.replace("/api/resim", "")
+    assert "http" not in script.replace("api/resim", "")
 
 
 def test_the_score_of_an_episode_counts_its_hits(run: Path, tmp_path: Path) -> None:
@@ -266,7 +266,7 @@ def test_the_live_page_has_the_resimulate_button(run: Path) -> None:
 
 def test_the_static_page_only_asks_the_server_through_the_rebuild_button(run: Path, tmp_path: Path) -> None:
     script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
-    assert script.count("/api/resim") == 1
+    assert script.count("api/resim") == 1
     assert "if (rebuild)" in script
 
 

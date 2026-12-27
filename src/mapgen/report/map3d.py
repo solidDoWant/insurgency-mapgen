@@ -26,7 +26,15 @@ import numpy.typing as npt
 
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.sim.map import MAX_RANGE, SimMap
-from mapgen.sim.regions import MAP_SUFFIX, RegionError, RegionSource, load_exported_sources, region_around
+from mapgen.sim.regions import (
+    MAP_SUFFIX,
+    MESH_SUFFIX,
+    RegionError,
+    RegionSource,
+    load_drawn_map,
+    load_exported_sources,
+    region_around,
+)
 
 SCHEMA: Final = "map3d/2"
 PAGE: Final = "map3d.html"
@@ -212,6 +220,42 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
     )
 
 
+def map_script(export_dir: Path, name: str, requests: Sequence[RegionRequest] = (), allow_stale: bool = False) -> str:
+    """The data file of one map of an export. Only an outlined region needs the map as the sampler reads it."""
+    regions: list[dict[str, object]] = []
+    if requests:
+        source = load_exported_sources(export_dir, [name], allow_stale=allow_stale)[name]
+        sim, mesh = source.sim, source.mesh
+        regions = region_documents(source, requests)
+    else:
+        sim, mesh = load_drawn_map(export_dir, name, allow_stale=allow_stale)
+    assert mesh is not None  # exported maps always carry a mesh
+    return _data_script(map_document(sim, mesh.vertices, mesh.faces, mesh.prop_faces, regions))
+
+
+def viewer_maps(export_dir: Path) -> list[str]:
+    """The maps of an export the viewer can draw; a folder with none, or a map with no mesh, is an error."""
+    names = exported_maps(export_dir)
+    if not names:
+        raise RegionError(f"{export_dir}: no exported maps ({MAP_SUFFIX} files)")
+    if missing := [n for n in names if not (export_dir / f"{n}{MESH_SUFFIX}").is_file()]:
+        raise RegionError(f"{export_dir}: {', '.join(missing)} missing from the exported region files")
+    return names
+
+
+def write_page(names: Sequence[str], out: Path, dashboard: bool = False) -> list[Path]:
+    """Write the viewer without the data of its maps; return the files written."""
+    (out / DATA_FOLDER).mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for asset in (THREE, SCRIPT, "site.css"):
+        (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
+        written.append(out / asset)
+    written.extend(write_icons(out))
+    (out / PAGE).write_text(page_html(names, dashboard), encoding="utf-8")
+    written.append(out / PAGE)
+    return written
+
+
 def write_viewer(
     export_dir: Path,
     out: Path,
@@ -224,37 +268,14 @@ def write_viewer(
     Each of `regions` is outlined, with its anchor, on its map. A region of a map that was not exported is an error.
     `dashboard` adds a link back to the dashboard page `index.html` beside it.
     `allow_stale` draws an export that other code wrote too."""
-    names = exported_maps(export_dir)
-    if not names:
-        raise RegionError(f"{export_dir}: no exported maps ({MAP_SUFFIX} files)")
+    names = viewer_maps(export_dir)
     unknown = sorted({r.map_name for r in regions} - set(names))
     if unknown:
         raise RegionError(f"{export_dir}: no exported map {', '.join(unknown)} for the regions asked")
-    sources = load_exported_sources(export_dir, names, allow_stale=allow_stale)
-    (out / DATA_FOLDER).mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
+    written = write_page(names, out, dashboard)
     for name in names:
-        source = sources[name]
-        mesh = source.mesh
-        assert mesh is not None  # exported sources always carry a mesh
         path = out / DATA_FOLDER / f"{name}.js"
-        path.write_text(
-            _data_script(
-                map_document(
-                    source.sim,
-                    mesh.vertices,
-                    mesh.faces,
-                    mesh.prop_faces,
-                    region_documents(source, [r for r in regions if r.map_name == name]),
-                )
-            ),
-            encoding="utf-8",
-        )
+        wanted = [r for r in regions if r.map_name == name]
+        path.write_text(map_script(export_dir, name, wanted, allow_stale), encoding="utf-8")
         written.append(path)
-    for asset in (THREE, SCRIPT, "site.css"):
-        (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
-        written.append(out / asset)
-    written.extend(write_icons(out))
-    (out / PAGE).write_text(page_html(names, dashboard), encoding="utf-8")
-    written.append(out / PAGE)
     return sorted(written)

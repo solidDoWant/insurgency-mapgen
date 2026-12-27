@@ -2321,6 +2321,10 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
             raise dashboard.DashboardError("--maps needs --site or --serve")
         hosts = host_rule.for_command(arguments.serve, arguments.host, arguments.allow_host, arguments.allow_all_hosts)
         above_runs = sweep_site.is_sweep(arguments.run_dir) or sweep_site.is_root(arguments.run_dir)
+        if arguments.serve and above_runs:
+            from mapgen.report import live  # noqa: PLC0415
+
+            above_runs = not live.is_level_root(arguments.run_dir)  # the levels of one training are served live
         if arguments.maps is not None and above_runs:
             raise dashboard.DashboardError("--maps works on one run folder, not on a sweep")
         if arguments.serve and above_runs:
@@ -2348,6 +2352,7 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
                 arguments.host,
                 arguments.maps,
                 hosts=hosts,
+                cache_dir=arguments.map_cache,
             )
             return 0
         if arguments.site:
@@ -2601,6 +2606,13 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
         default=None,
         help="a folder `sim export-regions` wrote: adds the 3D map viewer to --site or --serve. The viewer "
         "files hold data derived from game content, so write such a site only to a local folder",
+    )
+    parser.add_argument(
+        "--map-cache",
+        type=Path,
+        default=None,
+        help="the folder where --serve keeps the 3D map data it built (default: mapgen/map3d in the user's cache "
+        "folder)",
     )
     parser.set_defaults(handler=_sim_dashboard)
 
