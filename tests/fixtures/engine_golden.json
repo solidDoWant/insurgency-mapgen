@@ -2217,9 +2217,9 @@
     {
       "expected": 443.85,
       "name": "grenade_bounce.weapon_molotov.concrete.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle); the log sometimes starts one server tick later, and a tick of the flight is 15.6 units",
       "status": "measured",
-      "tolerance": 5
+      "tolerance": 16
     },
     {
       "expected": 28,
@@ -2244,9 +2244,9 @@
     {
       "expected": 443.85,
       "name": "grenade_bounce.weapon_molotov.dirt.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle); the log sometimes starts one server tick later, and a tick of the flight is 15.6 units",
       "status": "measured",
-      "tolerance": 5
+      "tolerance": 16
     },
     {
       "expected": 28,
@@ -2271,9 +2271,9 @@
     {
       "expected": 443.85,
       "name": "grenade_bounce.weapon_molotov.metal.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle); the log sometimes starts one server tick later, and a tick of the flight is 15.6 units",
       "status": "measured",
-      "tolerance": 5
+      "tolerance": 16
     },
     {
       "expected": 15,
@@ -2298,9 +2298,9 @@
     {
       "expected": 239.97,
       "name": "grenade_bounce.weapon_molotov.wall.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle); the log sometimes starts one server tick later, and a tick of the flight is 15.6 units",
       "status": "measured",
-      "tolerance": 5
+      "tolerance": 16
     },
     {
       "name": "grenade_cancel.weapon_anm14.switch.detonated",
