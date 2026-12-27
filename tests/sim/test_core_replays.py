@@ -116,7 +116,11 @@ def test_a_replay_is_the_episode_the_exam_counts(tmp_path: Path) -> None:
 
     attackers = spec.rules.attacking_team
     won = [e["outcome"] == ("attackers won" if e["teams"][0] == attackers else "defenders won") for e in played]
-    deaths = [sum(ev["type"] == "death" and ev["bot"] == 0 for ev in e["events"]) for e in played]
+    deaths = [
+        sum(ev["type"] == "death" and e["teams"][ev["bot"]] == attackers for ev in e["events"])
+        / max(sum(t == attackers for t in e["teams"]), 1)
+        for e in played
+    ]
     assert exam.win_rate == pytest.approx(np.mean(won))
     assert exam.deaths_per_episode == pytest.approx(np.mean(deaths))
     assert exam.mean_reward == pytest.approx(np.mean([e["reward"] for e in played]), abs=1e-4)

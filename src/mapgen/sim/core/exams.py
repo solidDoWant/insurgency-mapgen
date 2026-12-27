@@ -35,7 +35,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.core.adapters import (
+    _TERNARY_THRESHOLD,
+    _THROW_THRESHOLD,
     FLAT_ACTION_DIM,
+    MAX_PITCH_DELTA_DEG,
+    MAX_YAW_DELTA_DEG,
     NpcPolicyFn,
     _finalize_step_info,
     _merge_controlled_action,
@@ -44,16 +48,22 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
     extract_commander_obs,
 )
+from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
+from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.hierarchy import _align_lower_obs, modulate_l0_action_with_l1
 from mapgen.sim.core.map_bridge import MapSpec
-from mapgen.sim.core.movement import wrap_yaw
+from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
+    NO_INDEX,
     OUTCOME_ATTACK_WIN,
     OUTCOME_ONGOING,
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    STANCE_STAND,
     TEAM_NONE,
     SimConfig,
     SimState,
@@ -61,6 +71,7 @@ from mapgen.sim.core.state import (
     valid_mask,
 )
 from mapgen.sim.core.step import (
+    SimAction,
     _build_obs,
     _resolve_batch_size,
     obs_dim,
@@ -430,6 +441,219 @@ def _eval_policy_step(
     )
 
 
+def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
+    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` into a batched per-agent ``SimAction``."""
+    act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+    batch_size, num_agents, _ = act.shape
+    stance_raw = act[..., 4]
+    want_stance = jnp.where(
+        stance_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(STANCE_CROUCH),
+        jnp.where(
+            stance_raw > jnp.float32(_TERNARY_THRESHOLD),
+            jnp.int8(STANCE_PRONE),
+            jnp.int8(STANCE_STAND),
+        ),
+    )
+    lean_raw = act[..., 5]
+    want_lean = jnp.where(
+        lean_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(-1),
+        jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
+    )
+    throw_on = act[..., 12] > jnp.float32(_THROW_THRESHOLD)
+    move = MoveAction(
+        move_xy=act[..., 0:2],
+        yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
+        pitch_delta=act[..., 3] * jnp.float32(MAX_PITCH_DELTA_DEG),
+        want_stance=want_stance,
+        want_sprint=act[..., 6] > jnp.float32(0.0),
+        want_jump=act[..., 7] > jnp.float32(0.0),
+        want_slide=act[..., 8] > jnp.float32(0.0),
+        want_lean=want_lean,
+    )
+    combat = CombatAction(
+        fire=act[..., 9] > jnp.float32(0.0),
+        reload=act[..., 10] > jnp.float32(0.0),
+        switch_slot=jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+        sights_up=act[..., 11] > jnp.float32(0.0),
+        aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+    )
+    ordnance = OrdnanceAction(
+        throw_kind=jnp.where(throw_on, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)),
+        throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+        detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
+    )
+    return SimAction(move=move, combat=combat, ordnance=ordnance)
+
+
+def _team_control_mask(state: SimState, *, controlled_agent: int, control_full_team: bool) -> jax.Array:
+    """Return ``bool[B, A]`` mask of agent slots steered by the tested mode."""
+    batch_size, num_agents = state.agents.alive.shape
+    if not control_full_team:
+        slot = jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent)
+        return jnp.broadcast_to(slot[None, :], (batch_size, num_agents))
+    ctrl_team = state.agents.team[:, controlled_agent : controlled_agent + 1]
+    return state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != jnp.int8(TEAM_NONE))
+
+
+def _select_full_team_flat_actions(
+    carry: _ExamCarry,
+    act_key: PRNGKey,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    mode: ExamMode,
+    max_ticks: int,
+    policy_params: ActorCriticParams | None,
+    policy_obs_norm: RunningStats | None,
+    policy_meta: _PolicyStaticMeta | None,
+    lower_params: ActorCriticParams | None,
+    lower_obs_norm: RunningStats | None,
+    lower_meta: _PolicyStaticMeta | None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(flat_ctrl[B, A, D], next_pol_h, next_low_h, next_last_pol)`` for full-team mode."""
+    batch_size = int(carry.state.tick.shape[0])
+    num_agents = config.caps.agents
+    next_pol_h = carry.policy_hidden
+    next_low_h = carry.lower_hidden
+    next_last_pol = carry.last_policy_action
+
+    if mode == "random":
+        flat_ctrl_ba = jax.random.uniform(
+            act_key,
+            (batch_size, num_agents, FLAT_ACTION_DIM),
+            dtype=jnp.float32,
+            minval=-1.0,
+            maxval=1.0,
+        )
+        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol
+    if mode == "idle":
+        flat_ctrl_ba = jnp.zeros((batch_size, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32)
+        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol
+
+    assert policy_params is not None
+    assert policy_obs_norm is not None
+    assert policy_meta is not None
+    obs_all = _build_obs(carry.state, config, max_ticks=max_ticks, tables=tables)
+    obs_flat = obs_all.reshape(batch_size * num_agents, -1)
+    pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
+    done_b = carry.state.objectives.outcome != jnp.int8(0)
+    done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
+    cand_pol_act_flat, cand_pol_h_flat = _eval_policy_step(
+        policy_params,
+        policy_obs_norm,
+        obs_flat,
+        pol_h_flat,
+        done_b=done_flat,
+        p_meta=policy_meta,
+    )
+    cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, FLAT_ACTION_DIM)
+    cand_pol_h = cand_pol_h_flat.reshape(batch_size, num_agents, -1)
+    stride = max(1, policy_meta.decision_stride)
+    if stride > 1:
+        update_pol = (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
+        pol_act = jnp.where(update_pol[:, None, None], cand_pol_act, carry.last_policy_action)
+        next_pol_h = jnp.where(update_pol[:, None, None], cand_pol_h, carry.policy_hidden)
+    else:
+        pol_act = cand_pol_act
+        next_pol_h = cand_pol_h
+    next_last_pol = pol_act
+
+    if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
+        low_h_flat = carry.lower_hidden.reshape(batch_size * num_agents, -1)
+        l0_act_flat, next_low_h_flat = _eval_policy_step(
+            lower_params,
+            lower_obs_norm,
+            obs_flat,
+            low_h_flat,
+            done_b=done_flat,
+            p_meta=lower_meta,
+        )
+        pol_act_flat = pol_act.reshape(batch_size * num_agents, FLAT_ACTION_DIM)
+        flat_ctrl_ba = modulate_l0_action_with_l1(l0_act_flat, pol_act_flat).reshape(
+            batch_size, num_agents, FLAT_ACTION_DIM
+        )
+        next_low_h = next_low_h_flat.reshape(batch_size, num_agents, -1)
+    else:
+        flat_ctrl_ba = pol_act
+    return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol
+
+
+def _select_single_agent_flat_actions(
+    carry: _ExamCarry,
+    act_key: PRNGKey,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    mode: ExamMode,
+    max_ticks: int,
+    controlled_agent: int,
+    policy_params: ActorCriticParams | None,
+    policy_obs_norm: RunningStats | None,
+    policy_meta: _PolicyStaticMeta | None,
+    lower_params: ActorCriticParams | None,
+    lower_obs_norm: RunningStats | None,
+    lower_meta: _PolicyStaticMeta | None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(flat_ctrl[B, D], next_pol_h, next_low_h, next_last_pol)`` for single-agent mode."""
+    batch_size = int(carry.state.tick.shape[0])
+    next_pol_h = carry.policy_hidden
+    next_low_h = carry.lower_hidden
+    next_last_pol = carry.last_policy_action
+
+    if mode == "random":
+        flat_ctrl = jax.random.uniform(
+            act_key,
+            (batch_size, FLAT_ACTION_DIM),
+            dtype=jnp.float32,
+            minval=-1.0,
+            maxval=1.0,
+        )
+        return flat_ctrl, next_pol_h, next_low_h, next_last_pol
+    if mode == "idle":
+        flat_ctrl = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+        return flat_ctrl, next_pol_h, next_low_h, next_last_pol
+
+    assert policy_params is not None
+    assert policy_obs_norm is not None
+    assert policy_meta is not None
+    obs_all = _build_obs(carry.state, config, max_ticks=max_ticks, tables=tables)
+    ctrl_obs = obs_all[:, controlled_agent, :]
+    done_b = carry.state.objectives.outcome != jnp.int8(0)
+    cand_pol_act, cand_pol_h = _eval_policy_step(
+        policy_params,
+        policy_obs_norm,
+        ctrl_obs,
+        carry.policy_hidden,
+        done_b=done_b,
+        p_meta=policy_meta,
+    )
+    stride = max(1, policy_meta.decision_stride)
+    if stride > 1:
+        update_pol = (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
+        pol_act = jnp.where(update_pol[:, None], cand_pol_act, carry.last_policy_action)
+        next_pol_h = jnp.where(update_pol[:, None], cand_pol_h, carry.policy_hidden)
+    else:
+        pol_act = cand_pol_act
+        next_pol_h = cand_pol_h
+    next_last_pol = pol_act
+
+    if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
+        l0_act, next_low_h = _eval_policy_step(
+            lower_params,
+            lower_obs_norm,
+            ctrl_obs,
+            carry.lower_hidden,
+            done_b=done_b,
+            p_meta=lower_meta,
+        )
+        flat_ctrl = modulate_l0_action_with_l1(l0_act, pol_act)
+    else:
+        flat_ctrl = pol_act
+    return flat_ctrl, next_pol_h, next_low_h, next_last_pol
+
+
 def _select_exam_policy_action(
     carry: _ExamCarry,
     tick_key: PRNGKey,
@@ -440,6 +664,7 @@ def _select_exam_policy_action(
     mode: ExamMode,
     max_ticks: int,
     controlled_agent: int,
+    control_full_team: bool = True,
     policy_params: ActorCriticParams | None,
     policy_obs_norm: RunningStats | None,
     policy_meta: _PolicyStaticMeta | None,
@@ -457,58 +682,44 @@ def _select_exam_policy_action(
 
     npc_key, act_key, step_key = jax.random.split(tick_key, 3)
     npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
-    next_pol_h = carry.policy_hidden
-    next_low_h = carry.lower_hidden
-    next_last_pol = carry.last_policy_action
 
-    if mode == "random":
-        flat_ctrl = jax.random.uniform(
+    if control_full_team:
+        ctrl_mask = _team_control_mask(carry.state, controlled_agent=controlled_agent, control_full_team=True)
+        flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol = _select_full_team_flat_actions(
+            carry,
             act_key,
-            (batch_size, FLAT_ACTION_DIM),
-            dtype=jnp.float32,
-            minval=-1.0,
-            maxval=1.0,
+            tables,
+            config,
+            mode=mode,
+            max_ticks=max_ticks,
+            policy_params=policy_params,
+            policy_obs_norm=policy_obs_norm,
+            policy_meta=policy_meta,
+            lower_params=lower_params,
+            lower_obs_norm=lower_obs_norm,
+            lower_meta=lower_meta,
         )
-    elif mode == "idle":
-        flat_ctrl = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
-    else:
-        assert policy_params is not None
-        assert policy_obs_norm is not None
-        assert policy_meta is not None
-        obs_all = _build_obs(carry.state, config, max_ticks=max_ticks, tables=tables)
-        ctrl_obs = obs_all[:, controlled_agent, :]
-        done_b = carry.state.objectives.outcome != jnp.int8(0)
-        cand_pol_act, cand_pol_h = _eval_policy_step(
-            policy_params,
-            policy_obs_norm,
-            ctrl_obs,
-            carry.policy_hidden,
-            done_b=done_b,
-            p_meta=policy_meta,
+        ctrl_action = _decode_per_agent_flat_actions(flat_ctrl_ba)
+        merged = _merge_controlled_action(
+            ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
-        stride = max(1, policy_meta.decision_stride)
-        if stride > 1:
-            update_pol = (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
-            pol_act = jnp.where(update_pol[:, None], cand_pol_act, carry.last_policy_action)
-            next_pol_h = jnp.where(update_pol[:, None], cand_pol_h, carry.policy_hidden)
-        else:
-            pol_act = cand_pol_act
-            next_pol_h = cand_pol_h
-        next_last_pol = pol_act
+        return step_key, merged, next_pol_h, next_low_h, next_last_pol
 
-        if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
-            l0_act, next_low_h = _eval_policy_step(
-                lower_params,
-                lower_obs_norm,
-                ctrl_obs,
-                carry.lower_hidden,
-                done_b=done_b,
-                p_meta=lower_meta,
-            )
-            flat_ctrl = modulate_l0_action_with_l1(l0_act, pol_act)
-        else:
-            flat_ctrl = pol_act
-
+    flat_ctrl, next_pol_h, next_low_h, next_last_pol = _select_single_agent_flat_actions(
+        carry,
+        act_key,
+        tables,
+        config,
+        mode=mode,
+        max_ticks=max_ticks,
+        controlled_agent=controlled_agent,
+        policy_params=policy_params,
+        policy_obs_norm=policy_obs_norm,
+        policy_meta=policy_meta,
+        lower_params=lower_params,
+        lower_obs_norm=lower_obs_norm,
+        lower_meta=lower_meta,
+    )
     ctrl_action = decode_flat_action(flat_ctrl, batch_size, num_agents, controlled_agent=controlled_agent)
     merged = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
     return step_key, merged, next_pol_h, next_low_h, next_last_pol
@@ -523,6 +734,7 @@ def _select_exam_policy_action(
         "episodes_per_map",
         "max_ticks",
         "controlled_agent",
+        "control_full_team",
         "policy_meta",
         "lower_meta",
     ),
@@ -541,6 +753,7 @@ def _eval_exam_rollout_jit(
     episodes_per_map: int,
     max_ticks: int,
     controlled_agent: int,
+    control_full_team: bool = True,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
 ) -> _ExamBatchOut:
@@ -548,14 +761,27 @@ def _eval_exam_rollout_jit(
     k_reset, k_scan = jax.random.split(key)
     init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
     ctrl_team = init_state.agents.team[:, controlled_agent]
+    ctrl_mask = _team_control_mask(init_state, controlled_agent=controlled_agent, control_full_team=control_full_team)
+    ctrl_mask_f = ctrl_mask.astype(jnp.float32)
+    ctrl_count = jnp.maximum(jnp.sum(ctrl_mask_f, axis=-1), jnp.float32(1.0))
+    num_agents = config.caps.agents
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
 
+    if control_full_team:
+        init_pol_h = jnp.zeros((episodes_per_map, num_agents, pol_h_dim), dtype=jnp.float32)
+        init_low_h = jnp.zeros((episodes_per_map, num_agents, low_h_dim), dtype=jnp.float32)
+        init_last_pol = jnp.zeros((episodes_per_map, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32)
+    else:
+        init_pol_h = jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32)
+        init_low_h = jnp.zeros((episodes_per_map, low_h_dim), dtype=jnp.float32)
+        init_last_pol = jnp.zeros((episodes_per_map, FLAT_ACTION_DIM), dtype=jnp.float32)
+
     init_carry = _ExamCarry(
         state=init_state,
-        policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
-        lower_hidden=jnp.zeros((episodes_per_map, low_h_dim), dtype=jnp.float32),
-        last_policy_action=jnp.zeros((episodes_per_map, FLAT_ACTION_DIM), dtype=jnp.float32),
+        policy_hidden=init_pol_h,
+        lower_hidden=init_low_h,
+        last_policy_action=init_last_pol,
         total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -575,6 +801,7 @@ def _eval_exam_rollout_jit(
             mode=mode,
             max_ticks=max_ticks,
             controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
             policy_params=policy_params,
             policy_obs_norm=policy_obs_norm,
             policy_meta=policy_meta,
@@ -592,26 +819,36 @@ def _eval_exam_rollout_jit(
             max_ticks=max_ticks,
         )
         was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
-        died_ctrl = (
-            was_ongoing
-            & carry.state.agents.active_mask[:, controlled_agent]
-            & carry.state.agents.alive[:, controlled_agent]
-            & (~next_state.agents.alive[:, controlled_agent])
+        died_any = (
+            was_ongoing[:, None]
+            & carry.state.agents.active_mask
+            & carry.state.agents.alive
+            & (~next_state.agents.alive)
         )
-        tick_deaths = jnp.maximum(
-            out.info["deaths"][:, controlled_agent].astype(jnp.int32),
-            died_ctrl.astype(jnp.int32),
-        )
+        tick_deaths_all = jnp.maximum(
+            out.info["deaths"].astype(jnp.int32),
+            died_any.astype(jnp.int32),
+        ).astype(jnp.float32)
+        if control_full_team:
+            tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+            tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+            tick_deaths = jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count
+            tick_damage = jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+        else:
+            tick_reward = out.reward[:, controlled_agent].astype(jnp.float32)
+            tick_kills = out.info["kills"][:, controlled_agent].astype(jnp.float32)
+            tick_deaths = tick_deaths_all[:, controlled_agent]
+            tick_damage = out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
         next_carry = _ExamCarry(
             state=next_state,
             policy_hidden=next_pol_h,
             lower_hidden=next_low_h,
             last_policy_action=next_last_pol,
-            total_reward=carry.total_reward + out.reward[:, controlled_agent].astype(jnp.float32),
-            kills=carry.kills + out.info["kills"][:, controlled_agent].astype(jnp.float32),
-            deaths=carry.deaths + tick_deaths.astype(jnp.float32),
+            total_reward=carry.total_reward + tick_reward,
+            kills=carry.kills + tick_kills,
+            deaths=carry.deaths + tick_deaths,
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
-            damage_dealt=carry.damage_dealt + out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
+            damage_dealt=carry.damage_dealt + tick_damage,
         )
         return next_carry, None
 
@@ -638,6 +875,7 @@ def evaluate_policy_on_map(
     lower_policy: LoadedCorePolicy | None = None,
     mode: ExamMode = "policy",
     controlled_agent: int = 0,
+    control_full_team: bool = True,
 ) -> CoreExamMetrics:
     """Evaluate a policy, scripted benchmark, or random baseline on one ``MapSpec``."""
     if mode not in _VALID_EXAM_MODES:
@@ -680,6 +918,7 @@ def evaluate_policy_on_map(
         episodes_per_map=cfg.episodes_per_map,
         max_ticks=cfg.max_ticks,
         controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
         policy_meta=policy_meta,
         lower_meta=lower_meta,
     )
@@ -693,7 +932,7 @@ def evaluate_policy_on_map(
 
     kills_ep = float(np.mean(kills_np))
     deaths_ep = float(np.mean(deaths_np))
-    lives_ratio = (kills_ep + _LIVES_RATIO_EPS) / (deaths_ep + _LIVES_RATIO_EPS)
+    lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     return CoreExamMetrics(
         win_rate=float(np.mean(won_np)),
         mean_reward=float(np.mean(rew_np)),
@@ -717,7 +956,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     deaths_ep = sum(m.deaths_per_episode * m.episodes for m in items) / total_ep
     obj_ep = sum(m.objectives_per_round * m.episodes for m in items) / total_ep
     dmg_ep = sum(m.damage_dealt_per_episode * m.episodes for m in items) / total_ep
-    lives_ratio = (kills_ep + _LIVES_RATIO_EPS) / (deaths_ep + _LIVES_RATIO_EPS)
+    lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     return CoreExamMetrics(
         win_rate=float(win_rate),
         mean_reward=float(mean_reward),
@@ -770,21 +1009,41 @@ def _evaluate_exam_pass(
     cfg: CoreExamConfig,
 ) -> tuple[bool, bool, bool, bool, bool]:
     """Return ``(passed, beats_random, beats_idle, beats_scripted, has_combat_skill)``."""
-    beats_random = (policy_m.mean_reward > random_m.mean_reward + cfg.pass_reward_margin) and (
-        policy_m.win_rate >= random_m.win_rate or policy_m.lives_ratio > random_m.lives_ratio
+    all_metrics = (policy_m, scripted_m, random_m, idle_m)
+    has_win_or_reward_signal = any(
+        (m.win_rate > 0.0) or (not math.isclose(m.mean_reward, -1.0, abs_tol=1e-6)) for m in all_metrics
     )
-    beats_idle = (policy_m.mean_reward > idle_m.mean_reward + cfg.pass_reward_margin) and (
-        policy_m.win_rate >= idle_m.win_rate or policy_m.lives_ratio > idle_m.lives_ratio
-    )
-    beats_scripted = (policy_m.win_rate >= scripted_m.win_rate + cfg.pass_win_margin) and (
-        policy_m.mean_reward > scripted_m.mean_reward + cfg.pass_reward_margin
-    )
-    has_combat_skill = (
-        policy_m.kills_per_episode > max(idle_m.kills_per_episode, random_m.kills_per_episode) + cfg.min_kill_margin
-    ) and (
-        policy_m.objectives_per_round > idle_m.objectives_per_round + cfg.min_objective_margin
-        or policy_m.win_rate > scripted_m.win_rate + cfg.pass_win_margin
-    )
+    if has_win_or_reward_signal:
+        beats_random = (policy_m.mean_reward > random_m.mean_reward + cfg.pass_reward_margin) and (
+            policy_m.win_rate >= random_m.win_rate or policy_m.lives_ratio > random_m.lives_ratio
+        )
+        beats_idle = (policy_m.mean_reward > idle_m.mean_reward + cfg.pass_reward_margin) and (
+            policy_m.win_rate >= idle_m.win_rate or policy_m.lives_ratio > idle_m.lives_ratio
+        )
+        beats_scripted = (policy_m.win_rate >= scripted_m.win_rate + cfg.pass_win_margin) and (
+            policy_m.mean_reward > scripted_m.mean_reward + cfg.pass_reward_margin
+        )
+        has_combat_skill = (
+            policy_m.kills_per_episode > max(idle_m.kills_per_episode, random_m.kills_per_episode) + cfg.min_kill_margin
+        ) and (
+            policy_m.objectives_per_round > idle_m.objectives_per_round + cfg.min_objective_margin
+            or policy_m.win_rate > scripted_m.win_rate + cfg.pass_win_margin
+        )
+    else:
+        beats_idle = (policy_m.kills_per_episode > idle_m.kills_per_episode + cfg.min_kill_margin) and (
+            policy_m.objectives_per_round > idle_m.objectives_per_round + cfg.min_objective_margin
+        )
+        beats_random = (
+            (policy_m.kills_per_episode > random_m.kills_per_episode + cfg.min_kill_margin)
+            and (policy_m.objectives_per_round >= random_m.objectives_per_round)
+            and (policy_m.lives_ratio > random_m.lives_ratio)
+        )
+        beats_scripted = (
+            policy_m.objectives_per_round > scripted_m.objectives_per_round + cfg.min_objective_margin
+        ) and (policy_m.lives_ratio > scripted_m.lives_ratio)
+        has_combat_skill = (
+            policy_m.kills_per_episode > max(idle_m.kills_per_episode, random_m.kills_per_episode) + cfg.min_kill_margin
+        ) and (policy_m.objectives_per_round > idle_m.objectives_per_round + cfg.min_objective_margin)
     passed = bool(beats_random and beats_idle and beats_scripted and has_combat_skill)
     return passed, beats_random, beats_idle, beats_scripted, has_combat_skill
 
@@ -798,6 +1057,7 @@ def run_core_exam(
     lower_checkpoint: Path | None = None,
     out_path: Path | None = None,
     controlled_agent: int = 0,
+    control_full_team: bool = True,
 ) -> dict[str, Any]:
     """Run hold-out exam across ``map_specs`` and optionally write/append ``exams.json``."""
     if len(map_specs) == 0:
@@ -830,6 +1090,7 @@ def run_core_exam(
                 lower_policy=lower_policy,
                 mode="policy",
                 controlled_agent=controlled_agent,
+                control_full_team=control_full_team,
             )
         )
         scripted_results.append(
@@ -840,6 +1101,7 @@ def run_core_exam(
                 lower_policy=None,
                 mode="scripted",
                 controlled_agent=controlled_agent,
+                control_full_team=control_full_team,
             )
         )
         random_results.append(
@@ -850,6 +1112,7 @@ def run_core_exam(
                 lower_policy=None,
                 mode="random",
                 controlled_agent=controlled_agent,
+                control_full_team=control_full_team,
             )
         )
         idle_results.append(
@@ -860,6 +1123,7 @@ def run_core_exam(
                 lower_policy=None,
                 mode="idle",
                 controlled_agent=controlled_agent,
+                control_full_team=control_full_team,
             )
         )
 

@@ -232,13 +232,15 @@ def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
         _assert_metrics_close(jit_metrics, eager_metrics)
         assert jit_metrics.episodes == 2
         assert 0.0 <= jit_metrics.win_rate <= 1.0
-        assert jit_metrics.lives_ratio > 0.0
+        assert jit_metrics.lives_ratio >= 0.0
         assert jit_metrics.damage_dealt_per_episode >= 0.0
         assert jit_metrics.kills_per_episode >= 0.0
         assert jit_metrics.deaths_per_episode >= 0.0
         if mode == "idle":
+            assert jit_metrics.objectives_per_round == 0.0
             assert jit_metrics.kills_per_episode == 0.0
             assert jit_metrics.damage_dealt_per_episode == 0.0
+            assert jit_metrics.lives_ratio == 0.0
 
 
 def test_evaluate_policy_on_map_validation() -> None:
@@ -639,6 +641,7 @@ def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
         lower_policy: Any = None,
         mode: Any = "policy",
         controlled_agent: int = 0,
+        control_full_team: bool = True,
     ) -> CoreExamMetrics:
         effective_mode = "idle" if mode == "policy" else mode
         return real_eval(
@@ -648,6 +651,7 @@ def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
             lower_policy=None,
             mode=effective_mode,
             controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
         )
 
     monkeypatch.setattr("mapgen.sim.core.exams.evaluate_policy_on_map", _eval_with_idle_policy)
@@ -957,3 +961,156 @@ def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
         evaluate_l0_combat_on_map(map_spec, None, mode="policy")
     with pytest.raises(ValueError, match="Unsupported exam mode"):
         evaluate_l0_combat_on_map(map_spec, None, mode="invalid")  # ty: ignore[invalid-argument-type]
+
+
+def test_idle_full_team_yields_zero_objectives_kills_and_damage() -> None:
+    """With control_full_team=True, idle steers every attacker so objectives, kills, and damage are all 0."""
+    map_spec = default_training_map_spec(num_agents=8, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=60, seed=101)
+
+    idle_full = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", control_full_team=True)
+    assert idle_full.objectives_per_round == 0.0
+    assert idle_full.kills_per_episode == 0.0
+    assert idle_full.damage_dealt_per_episode == 0.0
+    assert idle_full.lives_ratio == 0.0
+
+    # Backwards-compatible single-agent mode remains supported when control_full_team=False.
+    idle_single = evaluate_policy_on_map(
+        map_spec, None, cfg=cfg, mode="idle", controlled_agent=0, control_full_team=False
+    )
+    assert idle_single.kills_per_episode == 0.0
+    assert idle_single.damage_dealt_per_episode == 0.0
+
+
+def test_policy_full_team_steers_all_attackers_flat_and_hierarchical_parity(
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
+    """Full-team policy mode steers all attacking slots for flat L0 and hierarchical L1+L0 with parity."""
+    l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
+    l0_policy = load_core_policy(l0_ckpt)
+    l1_policy = load_core_policy(l1_ckpt)
+    map_spec = default_training_map_spec(num_agents=8, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=8, seed=202)
+
+    for pol, low in ((l0_policy, None), (l1_policy, l0_policy)):
+        jit_full = evaluate_policy_on_map(
+            map_spec, pol, cfg=cfg, lower_policy=low, mode="policy", control_full_team=True
+        )
+        with jax.disable_jit():
+            eager_full = evaluate_policy_on_map(
+                map_spec, pol, cfg=cfg, lower_policy=low, mode="policy", control_full_team=True
+            )
+        _assert_metrics_close(jit_full, eager_full)
+        assert jit_full.episodes == 2
+        assert 0.0 <= jit_full.win_rate <= 1.0
+        assert jit_full.lives_ratio >= 0.0
+
+        # Backwards-compatible single-agent evaluation also preserves jit/eager parity.
+        jit_single = evaluate_policy_on_map(
+            map_spec, pol, cfg=cfg, lower_policy=low, mode="policy", controlled_agent=0, control_full_team=False
+        )
+        with jax.disable_jit():
+            eager_single = evaluate_policy_on_map(
+                map_spec, pol, cfg=cfg, lower_policy=low, mode="policy", controlled_agent=0, control_full_team=False
+            )
+        _assert_metrics_close(jit_single, eager_single)
+
+
+def test_evaluate_exam_pass_zero_win_rate_regime() -> None:
+    """When all baselines and policy have 0.0 win_rate and -1.0 reward, pass compares objectives and combat."""
+    cfg = CoreExamConfig()
+    idle_m = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=-1.0,
+        kills_per_episode=0.0,
+        deaths_per_episode=0.5,
+        lives_ratio=0.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=0.0,
+        episodes=32,
+    )
+    random_m = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=-1.0,
+        kills_per_episode=0.05,
+        deaths_per_episode=0.8,
+        lives_ratio=0.0625,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=8.0,
+        episodes=32,
+    )
+    scripted_m = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=-1.0,
+        kills_per_episode=0.80,
+        deaths_per_episode=0.90,
+        lives_ratio=0.80 / 0.90,
+        objectives_per_round=0.30,
+        damage_dealt_per_episode=120.0,
+        episodes=32,
+    )
+
+    # Strong policy beating idle, random, and scripted on objectives, kills, and lives_ratio passes.
+    strong = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=-1.0,
+        kills_per_episode=1.20,
+        deaths_per_episode=0.60,
+        lives_ratio=2.0,
+        objectives_per_round=0.45,
+        damage_dealt_per_episode=180.0,
+        episodes=32,
+    )
+    passed, beats_rand, beats_idle, beats_scr, has_skill = _evaluate_exam_pass(
+        strong, scripted_m, random_m, idle_m, cfg
+    )
+    assert beats_idle is True
+    assert beats_rand is True
+    assert beats_scr is True
+    assert has_skill is True
+    assert passed is True
+
+    # Idle policy always fails even with zero margins.
+    zero_cfg = CoreExamConfig(
+        pass_win_margin=0.0, pass_reward_margin=0.0, min_kill_margin=0.0, min_objective_margin=0.0
+    )
+    for test_cfg in (cfg, zero_cfg):
+        p_idle, _, bi_idle, _, hs_idle = _evaluate_exam_pass(idle_m, scripted_m, random_m, idle_m, test_cfg)
+        assert p_idle is False
+        assert bi_idle is False
+        assert hs_idle is False
+
+    # Passive policy with zero kills and zero objectives fails.
+    passive = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=-1.0,
+        kills_per_episode=0.0,
+        deaths_per_episode=0.0,
+        lives_ratio=0.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=0.0,
+        episodes=32,
+    )
+    p_pas, _, bi_pas, bs_pas, hs_pas = _evaluate_exam_pass(passive, scripted_m, random_m, idle_m, cfg)
+    assert p_pas is False
+    assert bi_pas is False
+    assert bs_pas is False
+    assert hs_pas is False
+
+    # Policy beating idle and random but not scripted on objectives fails beats_scripted.
+    below_scripted = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=-1.0,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.30,
+        damage_dealt_per_episode=140.0,
+        episodes=32,
+    )
+    p_sub, br_sub, bi_sub, bs_sub, hs_sub = _evaluate_exam_pass(below_scripted, scripted_m, random_m, idle_m, cfg)
+    assert bi_sub is True
+    assert br_sub is True
+    assert hs_sub is True
+    assert bs_sub is False
+    assert p_sub is False
