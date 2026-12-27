@@ -21,6 +21,7 @@ from mapgen.sim.core.doors import (
     active_door_blocks,
     ray_hits_aabb,
 )
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     CLOSED_DOOR_DAMAGE_SCALE,
@@ -38,7 +39,7 @@ from mapgen.sim.core.state import (
     in_team_spawn_area,
     init_spare_mags,
 )
-from mapgen.sim.hullfield import STANCE_HEIGHTS
+from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
 
 # Aim hitgroup indices matching CombatAction.aim_group.
@@ -81,6 +82,12 @@ _BIPOD_RECOIL_SCALE: Final = 0.35
 _BIPOD_SPREAD_SCALE: Final = 0.35
 _MAX_BALLISTIC_RANGE: Final = 4096.0
 
+# Barrel-obstruction weapon-lowering thresholds matching engine measurements.
+# Pitch uses negative-down / positive-up convention: prone looking down past -38 deg
+# or a forward barrel ray hitting solid geometry within 22 units lowers the weapon.
+PRONE_FLOOR_BLOCK_PITCH_DEG: Final = -38.0
+BARREL_BLOCK_DISTANCE: Final = 22.0
+
 
 class BallisticsTables(NamedTuple):
     """Read-only per-weapon and combat rule tables for ``step_ballistics``.
@@ -121,6 +128,9 @@ class BallisticsTables(NamedTuple):
     single_round: jax.Array | None = None  # bool[W]  True for shell/round-by-round loaders using loose reserve
     friendly_fire_spawn_scale: jax.Array | None = None  # float32[]  FF damage multiplier inside own spawn area
     is_shotgun: jax.Array | None = None  # bool[W]  True for shotguns / multi-pellet firearms
+    can_reload_crawl: jax.Array | None = None  # bool[W]  True when weapon may start reload while crawling
+    can_reload_sprint: jax.Array | None = None  # bool[W]  True when weapon may start/continue reload while sprinting
+    can_reload_jump: jax.Array | None = None  # bool[W]  True when weapon may start reload while airborne
 
 
 class CombatAction(NamedTuple):
@@ -178,6 +188,9 @@ def default_ballistics_tables() -> BallisticsTables:
         single_round=jnp.asarray([False], dtype=jnp.bool_),
         friendly_fire_spawn_scale=jnp.asarray(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
         is_shotgun=jnp.asarray([False], dtype=jnp.bool_),
+        can_reload_crawl=jnp.asarray([False], dtype=jnp.bool_),
+        can_reload_sprint=jnp.asarray([False], dtype=jnp.bool_),
+        can_reload_jump=jnp.asarray([False], dtype=jnp.bool_),
     )
 
 
@@ -245,6 +258,104 @@ def _view_forward(yaw_deg: jax.Array, pitch_deg: jax.Array) -> jax.Array:
     return jnp.stack([cos_p * jnp.cos(yaw_r), cos_p * jnp.sin(yaw_r), jnp.sin(pitch_r)], axis=-1)
 
 
+def _sample_sdf_bilinear_batched(
+    sdf_2d: jax.Array,
+    xy: jax.Array,
+    origin_xy: jax.Array,
+    cell_size: float,
+) -> jax.Array:
+    """Bilinearly interpolate a 2D clearance SDF at batched world coordinates ``xy[B, A, S, 2]``."""
+    w, h = int(sdf_2d.shape[0]), int(sdf_2d.shape[1])
+    cs = jnp.float32(cell_size)
+    ox = origin_xy[:, None, None, 0]
+    oy = origin_xy[:, None, None, 1]
+    x = xy[..., 0]
+    y = xy[..., 1]
+    u = (x - ox) / cs - jnp.float32(0.5)
+    v = (y - oy) / cs - jnp.float32(0.5)
+    inside = (x >= ox) & (x <= ox + jnp.float32(w * cell_size)) & (y >= oy) & (y <= oy + jnp.float32(h * cell_size))
+    i0 = jnp.clip(jnp.floor(u).astype(jnp.int32), 0, w - 1)
+    j0 = jnp.clip(jnp.floor(v).astype(jnp.int32), 0, h - 1)
+    i1 = jnp.clip(i0 + 1, 0, w - 1)
+    j1 = jnp.clip(j0 + 1, 0, h - 1)
+    fu = jnp.clip(u - jnp.floor(u), jnp.float32(0.0), jnp.float32(1.0))
+    fv = jnp.clip(v - jnp.floor(v), jnp.float32(0.0), jnp.float32(1.0))
+    c00 = sdf_2d[i0, j0].astype(jnp.float32)
+    c10 = sdf_2d[i1, j0].astype(jnp.float32)
+    c01 = sdf_2d[i0, j1].astype(jnp.float32)
+    c11 = sdf_2d[i1, j1].astype(jnp.float32)
+    val = (
+        (jnp.float32(1.0) - fu) * (jnp.float32(1.0) - fv) * c00
+        + fu * (jnp.float32(1.0) - fv) * c10
+        + (jnp.float32(1.0) - fu) * fv * c01
+        + fu * fv * c11
+    )
+    return jnp.where(inside, val, jnp.float32(-cell_size)).astype(jnp.float32)
+
+
+def _barrel_wall_blocked(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    origin_xy: jax.Array | None = None,
+    cell_size: float = CELL,
+) -> jax.Array:
+    """Return ``bool[B, A]`` when the forward barrel ray hits solid geometry within ``BARREL_BLOCK_DISTANCE``."""
+    batch_size, num_agents = agents.alive.shape
+    if tables.hull_sdf_stand is None and tables.hull_grid is None:
+        return jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+
+    if origin_xy is None:
+        orig = jnp.zeros((batch_size, 2), dtype=jnp.float32)
+    elif origin_xy.ndim == 1:
+        orig = jnp.broadcast_to(origin_xy.astype(jnp.float32)[None, :], (batch_size, 2))
+    else:
+        orig = origin_xy.astype(jnp.float32)
+
+    fwd = _view_forward(agents.yaw, agents.pitch)
+    dists = jnp.asarray([1.0 / 3.0, 2.0 / 3.0, 1.0], dtype=jnp.float32) * jnp.float32(BARREL_BLOCK_DISTANCE)
+    sample_xy = agents.pos[..., None, :2].astype(jnp.float32) + (dists[None, None, :, None] * fwd[..., None, :2])
+
+    if tables.hull_sdf_stand is not None:
+        sdf_raw = tables.hull_sdf_stand
+        sdf_2d = (sdf_raw[0] if sdf_raw.ndim == 3 else sdf_raw).astype(jnp.float32)
+        sdf_vals = _sample_sdf_bilinear_batched(sdf_2d, sample_xy, orig, cell_size)
+        return jnp.any(sdf_vals <= jnp.float32(0.0), axis=-1)
+
+    hull_grid = tables.hull_grid
+    assert hull_grid is not None
+    grid_w = int(hull_grid.shape[-2])
+    grid_h = int(hull_grid.shape[-1])
+    inv_cell = jnp.float32(1.0 / cell_size)
+    gx_f = jnp.floor((sample_xy[..., 0] - orig[:, None, None, 0]) * inv_cell).astype(jnp.int32)
+    gy_f = jnp.floor((sample_xy[..., 1] - orig[:, None, None, 1]) * inv_cell).astype(jnp.int32)
+    inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+    gx = jnp.clip(gx_f, 0, grid_w - 1)
+    gy = jnp.clip(gy_f, 0, grid_h - 1)
+    is_height_grid = bool(jnp.issubdtype(hull_grid.dtype, jnp.floating))
+
+    if is_height_grid and hull_grid.ndim >= 3:
+        if hull_grid.ndim == 4:
+            layers = jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(hull_grid, gx, gy).astype(
+                jnp.float32
+            )
+        else:
+            layers = jnp.moveaxis(hull_grid[:, gx, gy], 0, -1).astype(jnp.float32)
+        walkable = inside & jnp.any(jnp.isfinite(layers), axis=-1)
+        return jnp.any(~walkable, axis=-1)
+
+    if hull_grid.ndim == 3:
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None]
+        raw = hull_grid[b_idx, gx, gy]
+    else:
+        raw = hull_grid[gx, gy]
+    if is_height_grid:
+        walkable = inside & jnp.isfinite(raw.astype(jnp.float32))
+    else:
+        walkable = inside & (raw.astype(jnp.int32) > 0)
+    return jnp.any(~walkable, axis=-1)
+
+
 def _distance_falloff(
     dist: jax.Array,
     base_dmg: jax.Array,
@@ -263,6 +374,38 @@ def _engine_health_taken(raw_damage: jax.Array) -> jax.Array:
     return jnp.floor(jnp.minimum(raw_damage, jnp.float32(FULL_HEALTH)) + jnp.float32(0.5))
 
 
+def _reload_gating_masks(
+    agents: AgentState,
+    wt: BallisticsTables,
+    wid: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(sprint_cancel_reload[B, A], reload_blocked_start[B, A])`` from posture/motion and weapon flags."""
+    allow_crawl = (
+        jnp.zeros_like(wid, dtype=jnp.bool_)
+        if wt.can_reload_crawl is None
+        else wt.can_reload_crawl[wid].astype(jnp.bool_)
+    )
+    allow_sprint = (
+        jnp.zeros_like(wid, dtype=jnp.bool_)
+        if wt.can_reload_sprint is None
+        else wt.can_reload_sprint[wid].astype(jnp.bool_)
+    )
+    allow_jump = (
+        jnp.zeros_like(wid, dtype=jnp.bool_)
+        if wt.can_reload_jump is None
+        else wt.can_reload_jump[wid].astype(jnp.bool_)
+    )
+    is_sprinting = agents.motor.sprint_time > jnp.float32(0.0)
+    is_crawling = (agents.stance == STANCE_PRONE) & (
+        (agents.motor.crawl_time >= jnp.float32(CRAWL_LOWER_SECONDS))
+        | (agents.motor.weapon_ready_timer > jnp.float32(0.0))
+    )
+    is_airborne = ~agents.on_ground
+    sprint_cancel_reload = is_sprinting & (~allow_sprint)
+    reload_blocked_start = (is_crawling & (~allow_crawl)) | sprint_cancel_reload | (is_airborne & (~allow_jump))
+    return sprint_cancel_reload, reload_blocked_start
+
+
 def _step_reload_state(
     w: WeaponSubState,
     wt: BallisticsTables,
@@ -271,6 +414,8 @@ def _step_reload_state(
     valid_alive: jax.Array,
     has_weapon: jax.Array,
     wants_switch: jax.Array,
+    sprint_cancel_reload: jax.Array,
+    reload_blocked_start: jax.Array,
     draw_timer: jax.Array,
     reload_req: jax.Array,
     dt: jax.Array,
@@ -292,7 +437,8 @@ def _step_reload_state(
         w.spare_mags,
     )
 
-    reloading_before = (w.reload_kind > RELOAD_NONE) & ~wants_switch
+    cancel_reload = wants_switch | sprint_cancel_reload
+    reloading_before = (w.reload_kind > RELOAD_NONE) & (~cancel_reload)
     timer_ticked = jnp.where(
         reloading_before,
         jnp.maximum(w.reload_timer - dt, jnp.float32(0.0)),
@@ -328,7 +474,7 @@ def _step_reload_state(
     clip_after = jnp.where(reload_done, clip_done, w.ammo_in_clip)
     reserve_after = jnp.where(reload_done, reserve_done, w.ammo_reserve)
     spare_mags_after = jnp.where(reload_done[..., None], mags_done, effective_mags)
-    kind_after_done = jnp.where(wants_switch | reload_done, jnp.int8(RELOAD_NONE), w.reload_kind)
+    kind_after_done = jnp.where(cancel_reload | reload_done, jnp.int8(RELOAD_NONE), w.reload_kind)
 
     max_capacity = jnp.where(
         ~is_single_round & is_closed_bolt,
@@ -344,7 +490,8 @@ def _step_reload_state(
     can_start = (
         valid_alive
         & has_weapon
-        & ~wants_switch
+        & (~cancel_reload)
+        & (~reload_blocked_start)
         & (w.reload_kind == RELOAD_NONE)
         & (draw_timer <= jnp.float32(0.0))
         & has_spare
@@ -360,7 +507,7 @@ def _step_reload_state(
     new_timer = jnp.where(
         start_reload,
         jnp.where(is_dry, wt.reload_time_dry[wid], wt.reload_time_tactical[wid]),
-        jnp.where(wants_switch | reload_done, jnp.float32(0.0), timer_ticked),
+        jnp.where(cancel_reload | reload_done, jnp.float32(0.0), timer_ticked),
     )
     return clip_after, reserve_after, spare_mags_after, new_timer, new_kind, start_reload
 
@@ -371,6 +518,10 @@ def _update_weapon_lifecycle(
     wt: BallisticsTables,
     dt: jax.Array,
     config: SimConfig,
+    *,
+    tables: SimStaticTables,
+    origin_xy: jax.Array | None = None,
+    cell_size: float = CELL,
 ) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array]:
     """Advance switch, draw, reload, sights, and recoil/spread recovery timers.
 
@@ -394,6 +545,7 @@ def _update_weapon_lifecycle(
     draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     fire_cd_ticked = jnp.maximum(w.fire_cooldown - dt, jnp.float32(0.0))
 
+    sprint_cancel_reload, reload_blocked_start = _reload_gating_masks(agents, wt, wid)
     clip_after, reserve_after, spare_mags_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
         w,
         wt,
@@ -401,6 +553,8 @@ def _update_weapon_lifecycle(
         valid_alive=valid_alive,
         has_weapon=has_weapon,
         wants_switch=wants_switch,
+        sprint_cancel_reload=sprint_cancel_reload,
+        reload_blocked_start=reload_blocked_start,
         draw_timer=draw_timer,
         reload_req=action.reload,
         dt=dt,
@@ -423,7 +577,21 @@ def _update_weapon_lifecycle(
         prone_transition_lowering = (agents.motor.stance_timer > jnp.float32(0.0)) & (
             (agents.stance == STANCE_PRONE) | (agents.motor.stance_from == STANCE_PRONE)
         )
-        weapon_lowered = (agents.motor.weapon_ready_timer > jnp.float32(0.0)) | prone_transition_lowering
+        prone_floor_blocked = (agents.stance == STANCE_PRONE) & (
+            agents.pitch.astype(jnp.float32) < jnp.float32(PRONE_FLOOR_BLOCK_PITCH_DEG)
+        )
+        barrel_wall_blocked = _barrel_wall_blocked(
+            agents,
+            tables,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+        )
+        weapon_lowered = (
+            (agents.motor.weapon_ready_timer > jnp.float32(0.0))
+            | prone_transition_lowering
+            | prone_floor_blocked
+            | barrel_wall_blocked
+        )
     else:
         weapon_lowered = jnp.zeros_like(valid_alive)
     can_fire = (
@@ -880,6 +1048,8 @@ def step_ballistics(  # noqa: PLR0917
     world: WorldDynamicState | None = None,
     attacking_team: int = TEAM_SECURITY,
     stage_idx: jax.Array | None = None,
+    origin_xy: jax.Array | None = None,
+    cell_size: float = CELL,
 ) -> CombatStepOut:
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
 
@@ -889,7 +1059,16 @@ def step_ballistics(  # noqa: PLR0917
     dt = jnp.asarray(config.dt, dtype=jnp.float32)
     wt = _resolve_tables(tables)
 
-    weapon_mid, wid, fired, _ = _update_weapon_lifecycle(agents, action, wt, dt, config)
+    weapon_mid, wid, fired, _ = _update_weapon_lifecycle(
+        agents,
+        action,
+        wt,
+        dt,
+        config,
+        tables=tables,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+    )
     new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, deaths, supp_added, kick_pack, brk_dmg = (
         _resolve_pairwise_hits(
             key,
@@ -931,11 +1110,13 @@ def step_ballistics(  # noqa: PLR0917
 
 
 __all__ = [
+    "BARREL_BLOCK_DISTANCE",
     "DEFAULT_FRIENDLY_FIRE_SCALE",
     "DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE",
     "GROUP_CHEST",
     "GROUP_HEAD",
     "GROUP_LIMB",
+    "PRONE_FLOOR_BLOCK_PITCH_DEG",
     "RELOAD_DRY",
     "RELOAD_NONE",
     "RELOAD_TACTICAL",
