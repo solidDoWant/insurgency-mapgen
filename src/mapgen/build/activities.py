@@ -433,8 +433,8 @@ def _has_puppets(request: PlaytestInput) -> bool:
 
 
 def _insurgent_bots(request: PlaytestInput) -> int:
-    """How many bots play Insurgent: the stock count less the Insurgent puppets."""
-    return max(1, request.bots_per_team - request.puppets_insurgent)
+    """How many bots play Insurgent: the team's size less the Insurgent puppets."""
+    return max(1, request.insurgents - request.puppets_insurgent)
 
 
 class _RoundConsole:
@@ -1282,6 +1282,7 @@ class BuildActivities:
                     security_bots,
                     puppets=request.puppets > 0,
                     round_minutes=request.round_minutes,
+                    insurgents=request.insurgents,
                 )
             )
             if not started:
@@ -1486,6 +1487,7 @@ class BuildActivities:
             first_line,
             puppets=request.puppets > 0,
             round_minutes=request.round_minutes,
+            insurgents=request.insurgents,
         ):
             result.status = "bot_round_failed"
             result.errors.append("no bot joined after the map was loaded again; console tail:\n" + "\n".join(con.tail))
@@ -1622,6 +1624,7 @@ class BuildActivities:
         first_line: int = 0,
         puppets: bool = False,
         round_minutes: int = 15,
+        insurgents: int | None = None,
     ) -> bool:
         """Send the recipe, and re-send the round start until both teams have a bot; ``False`` on timeout.
 
@@ -1639,7 +1642,7 @@ class BuildActivities:
             ]
             return pt.count_bots([*con.log_lines[first_line:], *file_lines]).missing_team(puppets) is None
 
-        await con.send(pt.round_recipe(bots_per_team, security_bots, round_minutes))
+        await con.send(pt.round_recipe(bots_per_team, security_bots, round_minutes, insurgents))
         sent_at = self.clock()
         next_check = sent_at + timing.join_check_seconds
         resends = 0

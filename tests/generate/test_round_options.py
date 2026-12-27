@@ -52,6 +52,8 @@ def test_rounds_are_requested_with_the_default_director(
     assert seen[0]["director_security_bots"] == 6
     assert seen[0]["rounds"] == 3
     assert seen[0]["objective_check"] is True
+    # The count the stored stuck-rate baselines were played with.
+    assert seen[0]["insurgent_bots"] == 4
 
 
 class _Api:

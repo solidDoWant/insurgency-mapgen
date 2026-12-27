@@ -12,7 +12,7 @@ from typing import Final, Literal
 
 from mapgen.build.rules import ServerRules
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 # Baselines and engine checks run on their own queues, each served by its own worker group, so a
@@ -87,6 +87,8 @@ class BuildInput:
     rounds: int = 3  # 0-3; 0 compiles and generates the nav only
     round_minutes: int = 15  # 5-30
     bots_per_team: int = 6
+    # The Insurgent team's size, puppets included; ``bots_per_team`` when unset.
+    insurgent_bots: int | None = None
     timescale: int = 4  # 1-16; the Linux server's host_timescale once the bots have joined
     tickrate: int | None = None  # 16-66; the round server's -tickrate, none when unset
     # Complete each stage's objective by console command before the rounds, and record whether spawns moved.
@@ -99,7 +101,7 @@ class BuildInput:
     director_security_bots: int = DIRECTOR_SECURITY_BOTS
     # Security puppet players the puppet brain drives; 0 plays Security with bots.
     puppets: int = 0
-    # Insurgent puppet players; the Insurgent bots fill the other places up to ``bots_per_team``.
+    # Insurgent puppet players; the Insurgent bots fill the other places of the team.
     puppets_insurgent: int = 0
     # False sends every puppet command with fire off; the puppets still walk their route.
     puppet_fire: bool = True
@@ -152,6 +154,7 @@ class PlaytestInput:
     round_minutes: int
     bots_per_team: int
     timescale: int = 1
+    insurgent_bots: int | None = None
     objective_check: bool = False
     mode: RoundMode = "checkpoint"
     tickrate: int | None = None
@@ -171,6 +174,11 @@ class PlaytestInput:
     puppet_model_aim_spread: float = 0.0
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
+
+    @property
+    def insurgents(self) -> int:
+        """The Insurgent team's size."""
+        return self.bots_per_team if self.insurgent_bots is None else self.insurgent_bots
 
 
 @dataclass
@@ -502,6 +510,8 @@ class BuildSummary:
     rounds: list[RoundResult] = field(default_factory=list)
     # The game's time limit for each objective, in minutes.
     round_minutes: int = 0
+    # The rounds that did not play with the asked number of bots on a team; empty when every round did.
+    team_size_mismatches: list[str] = field(default_factory=list)
     # A baseline whose result says little about the map (see ``mapgen.build.suspect``), and why.
     suspect: bool = False
     suspect_reasons: list[str] = field(default_factory=list)

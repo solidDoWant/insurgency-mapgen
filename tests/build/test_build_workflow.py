@@ -10,7 +10,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -111,6 +111,7 @@ async def run_build(
     map_name: str = "mg_first_coop",
     workflow: str = "BuildMap",
     bots_per_team: int = 6,
+    insurgent_bots: int | None = None,
 ) -> tuple[BuildSummary, list[Any]]:
     env = await start_test_server()
     async with env:
@@ -130,6 +131,7 @@ async def run_build(
                     rounds=rounds,
                     round_minutes=round_minutes,
                     bots_per_team=bots_per_team,
+                    insurgent_bots=insurgent_bots,
                 ),
                 id=build_id,
                 task_queue=TASK_QUEUE,
@@ -252,7 +254,7 @@ def test_summary_json_is_versioned_and_byte_identical(tmp_path: Path) -> None:
     first = summary_json(summary)
     assert first == summary_json(summary)
     doc = json.loads(first)
-    assert doc["schema_version"] == 18
+    assert doc["schema_version"] == 19
     assert doc["failure"] == "leak"
     path = write_summary(summary, tmp_path / "build-X")
     assert path.read_text(encoding="utf-8") == first
@@ -566,3 +568,13 @@ def test_an_engine_check_from_the_gateways_builder_image_succeeds() -> None:
         run_engine_check(EngineCheckResult(status="ok", builder_tag="sha-newnewnewnew"), "sha-newnewnewnew")
     )
     assert summary.state == "succeeded"
+
+
+def test_the_summary_marks_a_round_that_played_with_another_team_size() -> None:
+    full = replace(OK_ROUND, security_bots=8, insurgent_bots=8)
+    short = replace(OK_ROUND, security_bots=8, insurgent_bots=4)
+    played = PlaytestResult(status="ok", rounds=[full, short])
+    summary, _ = run_baseline(Fakes(baseline_results=[played]), rounds=2, bots_per_team=8)
+    assert summary.team_size_mismatches == ["round 2: asked for 8 insurgent, 4 played"]
+    asked, _ = run_baseline(Fakes(baseline_results=[played]), rounds=2, bots_per_team=8, insurgent_bots=4)
+    assert asked.team_size_mismatches == ["round 1: asked for 4 insurgent, 8 played"]

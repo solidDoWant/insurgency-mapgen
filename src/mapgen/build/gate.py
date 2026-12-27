@@ -19,6 +19,8 @@ from typing import Any
 # The limit is twice the baseline median, but never below this many stuck events per bot-minute.
 LIMIT_FLOOR = 0.2
 LIMIT_FACTOR = 2.0
+# The Insurgent count the stored baselines were played with. A build that is compared with them asks for it.
+BASELINE_INSURGENT_BOTS = 4
 # Fewer rounds are never compared: single rounds swing too much.
 MIN_ROUNDS = 3
 
