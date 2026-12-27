@@ -351,6 +351,8 @@ int g_aimAgent[MAXPLAYERS + 1];
 float g_aimPoint[MAXPLAYERS + 1][3];
 bool g_fire[MAXPLAYERS + 1];
 bool g_pronePressed[MAXPLAYERS + 1];
+bool g_proneLowered[MAXPLAYERS + 1];  // the last command looked lower than ordered, to lie down
+float g_pronePitch[MAXPLAYERS + 1];  // the pitch it would have had
 
 // The intent a puppet holds, when its last command carried one.
 bool g_hasIntent[MAXPLAYERS + 1];
@@ -817,6 +819,7 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
+    g_proneLowered[client] = false;
     UseOrder(client, false);
     g_useLeft[client] = 0;
     ThrowReset(client);

@@ -1324,6 +1324,10 @@ bool GuardStuck(int client, float wished, float &dx, float &dy)
 // weapon it held. Meanwhile it stands still and holds fire. Each racked firearm gives one line:
 //   mapgen_puppet rack uid=U weapon=W t=S
 // A firearm that is not ready RACK_WEAPON_SECONDS after its draw is left unracked and gives no line.
+// The pitch of a command that lies down, when the ordered view is higher (up is negative). The game refuses to lie down while the
+// player looks more than 10 degrees up (CINSGameMovement::CanChangeStance, server_srv.so 0x227680), but not to look up once it lies.
+#define PRONE_PITCH -9.0
+
 #define RACK_WEAPONS 8
 // The longest measured rack is under 3 s (m40a1: 2.97 s from the draw).
 #define RACK_WEAPON_SECONDS 6.0
@@ -1495,6 +1499,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     GetClientEyePosition(client, eye);
     GetClientAbsOrigin(client, origin);
     GetClientEyeAngles(client, view);
+    if (g_proneLowered[client])
+    {
+        view[0] = g_pronePitch[client];
+        g_proneLowered[client] = false;
+    }
     float seen[3];
     seen = view;
 
@@ -1565,6 +1574,17 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         jump = GuardStuck(client, (dx != 0.0 || dy != 0.0) ? scale * MOVE_INPUT : 0.0, dx, dy);
     }
+    bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
+    bool wantProne = g_stance[client] == STANCE_PRONE;
+    bool pressProne = PressProne(client, prone, wantProne);
+    if (pressProne && wantProne && !throwing && view[0] < PRONE_PITCH)
+    {
+        // The view of this one command; the next one goes on from the ordered pitch.
+        g_pronePitch[client] = view[0];
+        g_proneLowered[client] = true;
+        view[0] = PRONE_PITCH;
+        fire = false;
+    }
     // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
     // network client confirms it, and PlayerRunCommand then copies the player's old view over the
     // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing
@@ -1616,17 +1636,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         buttons |= OrderRunButtons(client, (buttons & INS_FORWARD) != 0);
     }
 
-    // Prone is a toggle: press it for one tick, then release, while the stance is wrong.
-    bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
-    bool wantProne = g_stance[client] == STANCE_PRONE;
-    if (prone != wantProne && !g_pronePressed[client])
+    if (pressProne)
     {
         buttons |= INS_PRONE;
-        g_pronePressed[client] = true;
-    }
-    else
-    {
-        g_pronePressed[client] = false;
     }
     if (g_stance[client] == 1 && !prone && (!throwing || walks))
     {
@@ -1664,6 +1676,15 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     g_setAngles[client] = angles;
     StopCost(COST_RUN_CMD);
     return Plugin_Changed;
+}
+
+// Whether this command presses the prone key. Prone is a toggle: one command presses it, the next releases it, while the
+// stance is wrong. A puppet on its way down (it crouches first) needs no other press.
+bool PressProne(int client, bool prone, bool wantProne)
+{
+    bool goesDown = wantProne && MeasureDesiredStance(client) == STANCE_PRONE;
+    g_pronePressed[client] = prone != wantProne && !goesDown && !g_pronePressed[client];
+    return g_pronePressed[client];
 }
 
 // The view of a held command without an intent, with the same aim rules as an intent: after the

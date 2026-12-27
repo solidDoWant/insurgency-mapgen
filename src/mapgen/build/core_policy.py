@@ -68,7 +68,7 @@ from mapgen.sim.intent import Intent
 from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
-from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACTION
+from mapgen.sim.movement import PRONE_SPEED
 from mapgen.sim.policy import Contact, GunCount, Observation, Sound, Vec3
 from mapgen.sim.sight import IDLE_CONE
 
@@ -696,18 +696,14 @@ def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec,
 
 
 def _walk(o: Observation, move: npt.NDArray[np.float32], cap: float) -> tuple[Vec3 | None, float | None]:
-    """The point and the speed of a movement order, slower to the sides and back, as in the simulator."""
+    """The point and the speed of a movement order. The speed is the one straight ahead: the game itself makes a step to
+    the side or back slower, by the same fractions as the simulator."""
     length = float(np.hypot(*move))
     if length < 1e-3:
         return None, None
-    x, y = (float(v) / max(length, 1.0) for v in move)
-    yaw = math.radians(o.view[0])
-    along = x * math.cos(yaw) + y * math.sin(yaw)
-    across = x * math.sin(yaw) - y * math.cos(yaw)
-    along *= BACK_MOVE_FRACTION if along < 0 else 1.0
     ahead = WALK_AHEAD / length
     point = (o.position[0] + float(move[0]) * ahead, o.position[1] + float(move[1]) * ahead, o.position[2])
-    return point, cap * min(1.0, math.hypot(along, across * SIDE_MOVE_FRACTION))
+    return point, cap * min(1.0, length)
 
 
 @partial(jax.jit, static_argnames="rows")
