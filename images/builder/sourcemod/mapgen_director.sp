@@ -113,8 +113,6 @@
 #define ESCORT_ACTOR_OFFSET 0x1c
 #define ESCORT_TARGET_OFFSET 0x38
 // How far from a control point's position a cache counts as its cache (tug2 gg2_stats2.sp).
-#define CACHE_XY 160.0
-#define CACHE_Z 200.0
 // A capture zone counts as around the point within these margins (tug2 gg2_stats2.sp).
 #define ZONE_XY_MARGIN 32.0
 #define ZONE_Z_MARGIN 256.0
@@ -960,33 +958,6 @@ void ObjectiveTarget(float position[3], char[] source, int size)
         return;
     }
     strcopy(source, size, "cp_position");
-}
-
-// The entity of a class nearest `position` within the given horizontal and vertical distances, or
-// -1 (tug2's gg2_stats2.sp NearEntity).
-int NearEntity(const char[] classname, const float position[3], float maxXY, float maxZ)
-{
-    int best = -1;
-    int entity = -1;
-    float bestDistance = maxXY;
-    float origin[3];
-    while ((entity = FindEntityByClassname(entity, classname)) != -1)
-    {
-        if (!HasEntProp(entity, Prop_Data, "m_vecAbsOrigin"))
-        {
-            continue;
-        }
-        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", origin);
-        float dx = origin[0] - position[0];
-        float dy = origin[1] - position[1];
-        float distance = SquareRoot(dx * dx + dy * dy);
-        if (distance <= bestDistance && FloatAbs(origin[2] - position[2]) <= maxZ)
-        {
-            best = entity;
-            bestDistance = distance;
-        }
-    }
-    return best;
 }
 
 // A brush entity's world bounds as {min x, y, z, max x, y, z}: its origin plus its collision

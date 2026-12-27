@@ -296,7 +296,39 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
 
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
     names = {e.real_name for e in games.find_key("Games").find_key("insurgency").find_key("Signatures")}
-    assert set(re.findall(r'SDKConf_Signature, "([^"]+)"', text)) == {"CINSPlayer::GetStaminaMax"} <= names
+    assert set(re.findall(r'SDKConf_Signature, "([^"]+)"', text)) <= names
+    assert "g_VisibilityBlockers" in names
+
+
+def test_smoke_hides_a_player_from_a_puppet_by_the_game_s_own_test() -> None:
+    source = puppet_source()
+    text = (SOURCEMOD / "mapgen_body.inc").read_text()
+    assert "return !hit && !BodySmoke(from, to);" in _body(source, "\nbool Sees(")
+    smoke = _body(text, "bool BodySmoke(")
+    assert "GetVectorDistance(from, to) <= BODY_SMOKE_NEAR" in smoke
+    # The symbol is a pointer to the list, read at each call: the game may make another list.
+    assert "Address clouds = LoadFromAddress(g_bodySmokePointer, NumberType_Int32);" in smoke
+    assert "return clouds != Address_Null && SDKCall(g_bodySmokeBlocks, clouds, from, to);" in smoke
+    assert "#define BODY_SMOKE_NEAR 64.0" in text
+    assert 'g_bodySmokePointer = conf.GetMemSig("g_VisibilityBlockers");' in _body(text, "void BodyPrepare(")
+    games = (SOURCEMOD / "mapgen_director.games.txt").read_text()
+    assert "@_ZN19CVisibilityBlockers24DoesLineIntersectBlockerERK6VectorS2_" in games
+
+
+def test_the_plugin_reports_the_share_of_its_health_that_a_cache_has_left() -> None:
+    objective = _body(puppet_source(), "void AddObjective(")
+    assert objective.index("if (cacheHealth >= 0.0)") < objective.index('SetFloat("cache_health", cacheHealth);')
+    share = _body((SOURCEMOD / "mapgen_body.inc").read_text(), "float BodyCacheHealth(")
+    assert 'NearEntity("obj_weapon_cache", objective, CACHE_XY, CACHE_Z)' in share
+    assert "Clamp(left / float(full), 0.0, 1.0)" in share
+    assert share.index("return 1.0;") < share.index("CacheField(cache)") < share.index("return -1.0;")
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.1, True])
+def test_a_wrong_health_of_a_cache_is_refused(value: object) -> None:
+    objective = ObjectiveState(1, (4.0, 5.0, 6.0), 0.5, contested=False).to_dict()
+    with pytest.raises(PolicyFormatError, match="cache_health"):
+        ObjectiveState.from_dict({**objective, "cache_health": value})
 
 
 def test_the_plugin_reports_a_flash_by_the_values_of_the_game() -> None:
@@ -334,12 +366,12 @@ def test_a_contact_carries_its_stance() -> None:
 def test_a_request_carries_the_body_of_the_puppet_and_the_state_of_the_capture() -> None:
     body = BodyState((1.0, -2.0, 3.0), 2, on_ground=False, stamina=0.5, lean=-0.25, crouch_share=1.0, sights=0.75)
     body = replace(body, blind=2.5, deaf=1.5, suppression=0.25)
-    objective = ObjectiveState(1, (4.0, 5.0, 6.0), 0.5, contested=False, counterattack=True)
+    objective = ObjectiveState(1, (4.0, 5.0, 6.0), 0.5, contested=False, counterattack=True, cache_health=0.25)
     seen = Observation(0.1, 7, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, objective=objective, body=body)
     (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (seen,))), lambda _: 0).observations
     assert (read.body, read.objective) == (body, objective)
     # A request may leave out each of them.
-    part = replace(seen, body=BodyState(lean=1.0), objective=replace(objective, counterattack=None))
+    part = replace(seen, body=BodyState(lean=1.0), objective=replace(objective, counterattack=None, cache_health=None))
     (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (part,))), lambda _: 0).observations
     assert (read.body, read.objective) == (part.body, part.objective)
 

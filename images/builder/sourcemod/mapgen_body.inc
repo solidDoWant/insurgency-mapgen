@@ -28,7 +28,14 @@
 // Nearer than this: for how many seconds a flash deafens. The table of mapgen.sim.deafness.
 float BODY_DEAF[][2] = {{600.0, 1.6}, {800.0, 1.0}, {1000.0, 1.5}};
 
+// A stock bot sees through smoke up to this distance (server_srv.so, CINSBotVision::IsLineOfSightClear).
+#define BODY_SMOKE_NEAR 64.0
+
 Handle g_bodyStaminaMax;
+Handle g_bodySmokeBlocks;
+// Where the game keeps the pointer to its list of clouds.
+Address g_bodySmokePointer = Address_Null;
+bool g_bodyCacheMissing;
 bool g_bodyDeafens;
 float g_bodyDeafUntil[MAXPLAYERS + 1];
 int g_bodyFlash = -1;
@@ -43,6 +50,20 @@ void BodyPrepare(GameData conf)
     {
         PrepSDKCall_SetReturnInfo(SDKType_Float, SDKPass_Plain);
         g_bodyStaminaMax = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Raw);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CVisibilityBlockers::DoesLineIntersectBlocker"))
+    {
+        PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef);
+        PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef);
+        PrepSDKCall_SetReturnInfo(SDKType_Bool, SDKPass_Plain);
+        g_bodySmokeBlocks = EndPrepSDKCall();
+    }
+    g_bodySmokePointer = conf.GetMemSig("g_VisibilityBlockers");
+    if (g_bodySmokeBlocks == null || g_bodySmokePointer == Address_Null)
+    {
+        LogError("mapgen_puppet body: smoke_test=%d smoke_list=%d: a puppet sees through smoke", g_bodySmokeBlocks != null,
+            g_bodySmokePointer != Address_Null);
     }
     DynamicDetour deafen = DynamicDetour.FromConf(conf, "CINSPlayer::Deafen");
     g_bodyDeafens = deafen != null && deafen.Enable(Hook_Pre, BodyDeafen);
@@ -188,4 +209,40 @@ float BodyCapture(int resource, int active)
         LogError("mapgen_puppet body: the game gives no progress of a capture: each request says 0");
     }
     return 0.0;
+}
+
+// Whether smoke hides `to` from an eye at `from`, by the game's own test for its bots: the line meets a cloud of the game's
+// list. The list holds the smoke of grenades and, for a short time, the dust of blasts.
+bool BodySmoke(const float from[3], const float to[3])
+{
+    if (g_bodySmokeBlocks == null || g_bodySmokePointer == Address_Null || GetVectorDistance(from, to) <= BODY_SMOKE_NEAR)
+    {
+        return false;
+    }
+    // Read at each call, so a list that the game made anew is no dead address.
+    Address clouds = LoadFromAddress(g_bodySmokePointer, NumberType_Int32);
+    return clouds != Address_Null && SDKCall(g_bodySmokeBlocks, clouds, from, to);
+}
+
+// The share of its first health that the cache at `objective` has left. 1 for an objective without a cache, as in the
+// simulator's core. -1 when the cache's layout is not the one that CacheField knows.
+float BodyCacheHealth(const float objective[3])
+{
+    int cache = NearEntity("obj_weapon_cache", objective, CACHE_XY, CACHE_Z);
+    if (cache == -1)
+    {
+        return 1.0;
+    }
+    float left = CacheField(cache);
+    int full = CacheInitialHealth(cache);
+    if (left >= 0.0 && full > 0)
+    {
+        return Clamp(left / float(full), 0.0, 1.0);
+    }
+    if (!g_bodyCacheMissing)
+    {
+        g_bodyCacheMissing = true;
+        LogError("mapgen_puppet body: the health of a cache is not where it was: no request has it");
+    }
+    return -1.0;
 }

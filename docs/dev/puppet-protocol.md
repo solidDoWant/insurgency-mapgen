@@ -373,7 +373,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
    "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
   "enemies": [{"id": 4, "position": [x, y, z], "stance": 1}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
-    "counterattack": false},
+    "counterattack": false, "cache_health": 1.0},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
     "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0, "blind": 0.0, "deaf": 0.0,
     "suppression": 0.0},
@@ -384,9 +384,9 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 
 - Player ids are the user ids of the game (`GetClientUserId`). The ids in `enemies`, `allies` and an aim command are user ids too.
 - SourceMod cannot read the nav mesh, so the plugin sends no `nav_area`. `read_request` gets the area from the brain's `locate_area(position)` function.
-- `enemies` and `allies` hold the living players whose eyes the observer can see. The plugin tests this with a trace that only the world can block.
+- `enemies` and `allies` hold the living players whose eyes the observer can see. The plugin tests this with a trace that only the world can block. Then it asks the game's own test for its bots whether smoke hides the player (`CVisibilityBlockers::DoesLineIntersectBlocker`). Like a stock bot, a puppet sees through smoke up to 64 units.
 - The brain drops each enemy that is more than 4096 units (`MAX_RANGE`) from the observer before the policy reads the observation (`within_sight_range`). The visibility matrix of the simulator links no areas farther apart than that, so a simulated agent never sees such an enemy. Allies stay.
-- `objective` is the active point of `ins_objective_resource`. `captured_fraction` is the progress of the capture (`m_flLazyCapPerc`), from 0 to 1. `counterattack` is true while the defenders try to take the point back. `contested` is always false.
+- `objective` is the active point of `ins_objective_resource`. `captured_fraction` is the progress of the capture (`m_flLazyCapPerc`), from 0 to 1. `counterattack` is true while the defenders try to take the point back. `contested` is always false. `cache_health` is the share of its health that the weapon cache of the point has left, from 0 to 1. It is 1 at a point without a cache.
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
 - `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The game keeps the magazines of a gun that the puppet gave away, by ammunition type. They count for a picked-up gun of the same type. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
@@ -542,13 +542,15 @@ model's outputs into an intent. The build option `puppet_model` lets such a mode
 
 The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
 the plugin does not report is named in `BODY_INPUTS` and `TACTICAL_INPUTS`, with the value that the model reads
-instead. At the load of a model, the log lists them. The values of `body`, `counterattack` and `sounds` also
+instead. At the load of a model, the log lists them. The values of `body`, `counterattack`, `cache_health` and `sounds` also
 have such stand-ins, because a request can lack them. The log names each one at the first request without it. A test compares both ways on the same situation. All
 other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
 
 Some differences lie in how the game reports a value that both sides have:
 
-- Smoke and fire hide no enemy from a puppet.
+- Fire hides no enemy from a puppet. In core it does.
+- Smoke hides an enemy by the game's rule for its bots. Two things differ from core: up to 64 units a puppet sees through
+  smoke, and the dust of a blast hides an enemy for a short time.
 - A flash hides all enemies from the model at some steps, by core's rule. The longer it still lasts, the more often. The
   aim help of the plugin does not know it.
 - The model hears by the rule of core: the direction and the loudness of the loudest shot and of the loudest step. It never

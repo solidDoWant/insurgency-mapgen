@@ -68,7 +68,9 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
         view=(20.0 * time, -5.0),
         health=100,
         enemies=(Contact(40, (-100.0, -180.0, 0.0), 0),),
-        objective=ObjectiveState(stage, objective.position, 0.0, contested=False, counterattack=False),
+        objective=ObjectiveState(
+            stage, objective.position, 0.0, contested=False, counterattack=False, cache_health=1.0
+        ),
         gun=GunCount(20, 3, 30, False),
         body=BodyState(
             (30.0, 0.0, 0.0),

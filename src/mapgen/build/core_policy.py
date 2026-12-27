@@ -82,6 +82,10 @@ SLOTS: Final = 64
 LOWER_DIR: Final = "lower"
 # The most frags that a player of core carries: its input counts them as a share of this.
 MOST_FRAGS: Final = DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG]
+# Core's health of a new cache.
+FULL_CACHE: Final = 100.0
+# The `reported` inputs that belong to the active objective.
+OF_THE_OBJECTIVE: Final = frozenset({"counterattack", "cache_health"})
 # How far ahead of the puppet its walk point lies. The plugin stops a puppet within 16 units of the point.
 WALK_AHEAD: Final = 256.0
 
@@ -136,7 +140,7 @@ BODY_INPUTS: Final = (
     InputField("enemies_in_sight"),
     InputField("stage"),
     InputField("capture_progress"),
-    InputField("cache_health", 1, "the plugin doesn't report the health of a cache", 1.0),
+    InputField("cache_health", stand_in=1.0, reported=True),
     InputField("counterattack", reported=True),
     InputField("round_time"),
     InputField("frag_stock", stand_in=DEFAULT_FRAG_STOCK / MOST_FRAGS, reported=True),
@@ -198,8 +202,8 @@ def missing_inputs(rays: int) -> dict[int, InputField]:
 
 def _report(o: Observation, name: str) -> Any:
     """What the plugin says of a `reported` input, or None."""
-    if name == "counterattack":
-        return None if o.objective is None else o.objective.counterattack
+    if name in OF_THE_OBJECTIVE:
+        return None if o.objective is None else getattr(o.objective, name)
     if name in ("loudest_shot", "loudest_footstep"):
         return o.sounds
     if name == "enemy_stance":
@@ -215,13 +219,13 @@ def _report(o: Observation, name: str) -> Any:
 
 def unreported(observations: Sequence[Observation]) -> set[str]:
     """The `reported` inputs that a request leaves out, so that the model reads their stand-in value. Between two
-    objectives there is no counterattack to report."""
+    objectives there is no counterattack and no cache to report."""
     return {
         field.name
         for field in (*BODY_INPUTS, *TACTICAL_INPUTS)
         if field.reported
         for o in observations
-        if _report(o, field.name) is None and (field.name != "counterattack" or o.objective is not None)
+        if _report(o, field.name) is None and (field.name not in OF_THE_OBJECTIVE or o.objective is not None)
     }
 
 
@@ -657,7 +661,7 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         perception = perception._replace(ray_ring=perception.ray_ring.at[:, 0].set(jax.vmap(ring)(position[:, 0])))
     objectives = empty.objectives._replace(
         stage=jnp.asarray(known.stage),
-        cache_health=jnp.full_like(empty.objectives.cache_health, 100.0),
+        cache_health=jnp.asarray(body["cache_health"] * FULL_CACHE, empty.objectives.cache_health.dtype),
         capture_progress=jnp.asarray(known.capture_progress),
         counterattack=jnp.asarray(body["counterattack"]).astype(empty.objectives.counterattack.dtype),
     )

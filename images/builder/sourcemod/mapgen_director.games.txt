@@ -41,6 +41,18 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer6DeafenEf"
 			}
+			// The game's own test whether a line meets smoke or dust, and the pointer to the list that it asks:
+			// mapgen_puppet calls it as CINSBotVision::IsLineOfSightClear does.
+			"CVisibilityBlockers::DoesLineIntersectBlocker"
+			{
+				"library"	"server"
+				"linux"		"@_ZN19CVisibilityBlockers24DoesLineIntersectBlockerERK6VectorS2_"
+			}
+			"g_VisibilityBlockers"
+			{
+				"library"	"server"
+				"linux"		"@g_VisibilityBlockers"
+			}
 			"CINSPlayer::GetStaminaMax"
 			{
 				"library"	"server"
