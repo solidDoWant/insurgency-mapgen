@@ -224,6 +224,17 @@ def test_a_recording_replays_to_the_same_bytes(players: CorePlayers, sim: SimMap
         replay_recording(recording, sim, CorePlayers(other, sim))
 
 
+@pytest.mark.parametrize(("order", "stance"), [(-1.0, "crouch"), (0.0, "stand"), (1.0, "prone")])
+def test_a_stance_that_the_model_orders_reaches_the_plugin(
+    players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch, order: float, stance: str
+) -> None:
+    actions = np.zeros((2, FLAT_ACTION_DIM), np.float32)
+    actions[:, 4] = order
+    monkeypatch.setattr(players, "decide", lambda seen, hidden, fresh: (actions, hidden))
+    command = answers(attacker_brain(sim, SEED, model=players), 0.0, [report(sim, 5, 0.0)])[0]
+    assert command.stance == stance
+
+
 @pytest.mark.parametrize("spread", [0.0, 2.0])
 def test_the_aim_error_is_that_of_the_setting(
     players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch, spread: float
