@@ -197,7 +197,7 @@ def test_mid_stride_termination_and_truncation_preserve_final_obs() -> None:
     )
     state, _ = reset_fn(jax.random.PRNGKey(11), tables)
     # Lane 0: kill attackers -> terminates immediately on sub-tick 0 with reward -1.
-    # Lane 1: tick starts at 1 -> truncates mid-stride on sub-tick 2 (tick 3/3) with reward 0.
+    # Lane 1: tick starts at 1 -> truncates mid-stride on sub-tick 2 (tick 3/3) with attacker timeout loss -1.
     is_att = state.agents.team == TEAM_SECURITY
     alive = jnp.where(jnp.arange(batch_size)[:, None] == 0, ~is_att, state.agents.alive)
     health = jnp.where(alive, state.agents.health, jnp.float32(0.0))
@@ -214,7 +214,7 @@ def test_mid_stride_termination_and_truncation_preserve_final_obs() -> None:
     assert not bool(out.terminated[1])
     assert bool(out.truncated[1])
     assert bool(jnp.all(out.reset_mask))
-    np.testing.assert_allclose(np.asarray(out.reward), [-1.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(out.reward), [-1.0, -1.0], atol=1e-6)
 
     # Both lanes were reset cleanly at the end of the decision step.
     np.testing.assert_array_equal(np.asarray(next_state.tick), np.zeros((batch_size,), dtype=jnp.int32))
