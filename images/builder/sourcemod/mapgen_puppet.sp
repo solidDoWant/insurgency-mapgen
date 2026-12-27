@@ -80,6 +80,7 @@
 #include <sdktools>
 #include <sdkhooks>
 #include <profiler>
+#include <dhooks>
 #include <ripext>
 
 #pragma semicolon 1
@@ -1062,6 +1063,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
         return;
     }
     SoundForget(client);
+    BodyForget(client);
     int want = PuppetTeam(client);
     g_spawned[client] = want != 0 && GetClientTeam(client) == want;
     if (g_spawned[client])
@@ -1176,6 +1178,7 @@ void AddContacts(JSONObject observation, int puppet)
         JSONArray v = Vector(position);
         contact.Set("position", v);
         delete v;
+        contact.SetInt("stance", GetEntProp(other, Prop_Send, "m_iCurrentStance"));
         if (team == PuppetTeam(puppet))
         {
             allies.Push(contact);

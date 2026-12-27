@@ -84,20 +84,34 @@ def _check_version(document: Mapping[str, object], where: str) -> None:
         raise PolicyFormatError(f"{where}: schema_version must be {SCHEMA_VERSION}")
 
 
+def _stance(value: object, where: str) -> int | None:
+    if value is None:
+        return None
+    if _int(value, where) not in {0, 1, 2}:
+        raise PolicyFormatError(f"{where}: expected 0, 1 or 2")
+    return _int(value, where)
+
+
 @dataclass(frozen=True)
 class Contact:
     """A player the observer can see."""
 
     id: int
     position: Vec3
+    stance: int | None = None  # 0 standing, 1 crouched, 2 prone; None where the world does not tell it
 
     def to_dict(self) -> dict[str, object]:
-        return {"id": self.id, "position": list(self.position)}
+        known = {} if self.stance is None else {"stance": self.stance}
+        return {"id": self.id, "position": list(self.position), **known}
 
     @classmethod
     def from_dict(cls, data: object, where: str = "contact") -> "Contact":
         d = _mapping(data, where)
-        return cls(id=_int(d.get("id"), f"{where}.id"), position=_vec(d.get("position"), f"{where}.position"))
+        return cls(
+            id=_int(d.get("id"), f"{where}.id"),
+            position=_vec(d.get("position"), f"{where}.position"),
+            stance=_stance(d.get("stance"), f"{where}.stance"),
+        )
 
 
 @dataclass(frozen=True)
@@ -276,6 +290,9 @@ class BodyState:
     sights: float | None = None  # 0 at the hip to 1 with the sights up, on the way too
     frags: int | None = None  # that it carries, without the one of a running throw
     throw_left: float | None = None  # seconds until the hands are free of a throw
+    blind: float | None = None  # the seconds that a flash still blinds it
+    deaf: float | None = None  # the seconds that a flash still deafens it
+    suppression: float | None = None  # the share of the highest level
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form, with the known values only."""
@@ -285,23 +302,27 @@ class BodyState:
     @classmethod
     def from_dict(cls, data: object, where: str = "body") -> "BodyState":
         d = _mapping(data, where)
-        stance, on_ground = d.get("stance"), d.get("on_ground")
-        if stance is not None and _int(stance, f"{where}.stance") not in {0, 1, 2}:
-            raise PolicyFormatError(f"{where}.stance: expected 0, 1 or 2")
+        on_ground = d.get("on_ground")
         if on_ground is not None and not isinstance(on_ground, bool):
             raise PolicyFormatError(f"{where}.on_ground: expected a boolean")
         shares: dict[str, float] = {}
-        for name, low in (("stamina", 0.0), ("lean", -1.0), ("crouch_share", 0.0), ("sights", 0.0)):
+        shares_from = {"stamina": 0.0, "lean": -1.0, "crouch_share": 0.0, "sights": 0.0, "suppression": 0.0}
+        for name, low in shares_from.items():
             if d.get(name) is not None:
                 shares[name] = _number(d[name], f"{where}.{name}")
                 if not low <= shares[name] <= 1.0:
                     raise PolicyFormatError(f"{where}.{name}: expected a number from {low:g} to 1")
+        for name in ("blind", "deaf"):
+            if d.get(name) is not None:
+                shares[name] = _number(d[name], f"{where}.{name}")
+                if shares[name] < 0.0:
+                    raise PolicyFormatError(f"{where}.{name}: expected a number of seconds")
         frags, left = d.get("frags"), d.get("throw_left")
         return cls(
             frags=None if frags is None else _int(frags, f"{where}.frags"),
             throw_left=None if left is None else _number(left, f"{where}.throw_left"),
             velocity=None if d.get("velocity") is None else _vec(d["velocity"], f"{where}.velocity"),
-            stance=None if stance is None else _int(stance, f"{where}.stance"),
+            stance=_stance(d.get("stance"), f"{where}.stance"),
             on_ground=on_ground,
             **shares,
         )

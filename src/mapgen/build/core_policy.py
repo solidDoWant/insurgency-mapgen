@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, partial
@@ -22,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
@@ -39,7 +41,7 @@ from mapgen.sim.core.checkpoint import (
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.movement import MAX_VIEW_PITCH
-from mapgen.sim.core.sight import cast_ray_ring_sdf
+from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
     DEFAULT_RAYS,
@@ -63,6 +65,7 @@ from mapgen.sim.core.step import (
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 from mapgen.sim.guns import stat_row
 from mapgen.sim.intent import Intent
+from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACTION
@@ -127,9 +130,9 @@ BODY_INPUTS: Final = (
     InputField("rounds"),
     InputField("spare_rounds"),
     InputField("reloading"),
-    InputField("blind", 1, "the plugin doesn't report a flash"),
-    InputField("deaf", 1, "the plugin doesn't report a flash"),
-    InputField("suppression", 1, "the plugin reports it only in measurements"),
+    InputField("blind", reported=True),
+    InputField("deaf", reported=True),
+    InputField("suppression", reported=True),
     InputField("enemies_in_sight"),
     InputField("stage"),
     InputField("capture_progress"),
@@ -144,7 +147,7 @@ TACTICAL_INPUTS: Final = (
     InputField("enemy_distance"),
     InputField("enemy_yaw_error"),
     InputField("enemy_pitch_error"),
-    InputField("enemy_stance", 1, "a contact has no stance"),
+    InputField("enemy_stance", reported=True),
     InputField("objective", 4),
     InputField("way_point", 4),
     InputField("loudest_shot", 3, reported=True),
@@ -199,13 +202,15 @@ def _report(o: Observation, name: str) -> Any:
         return None if o.objective is None else o.objective.counterattack
     if name in ("loudest_shot", "loudest_footstep"):
         return o.sounds
+    if name == "enemy_stance":
+        return None if any(c.stance is None for c in o.enemies) else o.enemies
     if o.body is None:
         return None
-    if name == "frag_stock":
-        return None if o.body.frags is None else min(o.body.frags / MOST_FRAGS, 1.0)
-    if name == "throw_busy":
-        return None if o.body.throw_left is None else min(o.body.throw_left / DEFAULT_THROW_BUSY_SECONDS, 1.0)
-    return getattr(o.body, name)
+    field, most = {"frag_stock": ("frags", MOST_FRAGS), "throw_busy": ("throw_left", DEFAULT_THROW_BUSY_SECONDS)}.get(
+        name, (name, None)
+    )
+    value = getattr(o.body, field)
+    return value if value is None or most is None else min(value / most, 1.0)
 
 
 def unreported(observations: Sequence[Observation]) -> set[str]:
@@ -445,6 +450,13 @@ def weapon_ids() -> Mapping[str, int]:
     return {name: row for row, name in enumerate(names)}
 
 
+def _blinded(o: Observation) -> bool:
+    """Whether a flash hides every enemy at this step. Core draws it at each step: the longer the flash still lasts, the
+    more often. The same request gives the same draw."""
+    left = 0.0 if o.body is None else o.body.blind or 0.0
+    return left > 0.0 and random.Random(f"{o.player}/{o.time}").random() < left / (DEFAULT_FLASH_FULL_TICKS * TICK)
+
+
 def _heard_shot(sound: Sound, intervals: npt.NDArray[np.float32]) -> bool:
     """Whether core still hears the shot: in the step after it, and until the gun can fire again. `intervals` is the
     column of core's weapon table. Core has no sound for a launcher."""
@@ -490,6 +502,7 @@ class _Known(NamedTuple):
     shooting: npt.NDArray[np.bool_]  # rows x SLOTS
     silenced: npt.NDArray[np.bool_]  # rows x SLOTS
     speed: npt.NDArray[np.float32]  # rows x SLOTS: over the ground, for the steps of an enemy
+    stance: npt.NDArray[np.int8]  # rows x SLOTS: of an enemy that it sees
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
     health: npt.NDArray[np.float32]
@@ -527,8 +540,11 @@ def _known(
     position = np.zeros((rows, SLOTS, 3), np.float32)
     used, seen, shooting, silenced = (np.zeros((rows, SLOTS), np.bool_) for _ in range(4))
     speed = np.zeros((rows, SLOTS), np.float32)
+    stance = np.zeros((rows, SLOTS), np.int8)
     for row, o in enumerate(observations):
-        places = [o.position, *(c.position for c in _in_view(o))]
+        contacts = [] if _blinded(o) else _in_view(o)
+        places = [o.position, *(c.position for c in contacts)]
+        stance[row, 1 : len(places)] = [c.stance or 0 for c in contacts]
         seen[row, 1 : len(places)] = True
         near = sorted(o.sounds or (), key=lambda s: math.dist(o.position, s.position))
         for slot, sound in enumerate(near[: SLOTS - len(places)], len(places)):
@@ -546,6 +562,7 @@ def _known(
         shooting=shooting,
         silenced=silenced,
         speed=speed,
+        stance=stance,
         yaw=np.asarray([o.view[0] for o in observations], np.float32),
         # The plugin's pitch is the engine's, which grows downward.
         pitch=np.asarray([-o.view[1] for o in observations], np.float32),
@@ -587,7 +604,7 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         health=mine(known.health, jnp.full_like(a.health, 100.0)),
         alive=mine(known.health > 0, jnp.asarray(known.used)),
         vel=mine(body["velocity"], a.vel.at[..., 0].set(jnp.asarray(known.speed))),
-        stance=mine(body["stance"], a.stance),
+        stance=mine(body["stance"], jnp.asarray(known.stance, a.stance.dtype)),
         # The share of a full bar of 1.
         stamina=mine(body["stamina"], a.stamina),
         # The speed of an enemy is 0 in the air.
@@ -614,7 +631,14 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         ),
     )
     sight = empty.perception.sight_matrix.at[:, 0].set(jnp.asarray(known.seen))
-    perception = empty.perception._replace(sight_matrix=sight)
+    # Core only asks whether a player is still blind or deaf. A deaf one hears nothing.
+    p = empty.perception
+    perception = p._replace(
+        sight_matrix=sight,
+        blind_ticks=mine(body["blind"] > 0, p.blind_ticks),
+        deaf_ticks=mine(body["deaf"] > 0, p.deaf_ticks),
+        suppression=mine(body["suppression"] * MAX_LEVEL, p.suppression),
+    )
     stand = tables.hull_sdf_stand
     if config.caps.rays and stand is not None:
 

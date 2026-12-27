@@ -153,6 +153,12 @@ def test_the_director_logs_every_documented_line() -> None:
         assert re.search(rf"`mapgen_director {event}[ =]", readme), event
 
 
+def puppet_detours() -> set[str]:
+    """The functions of the director's gamedata file that mapgen_puppet detours: both plugins read that file."""
+    sources = [p.read_text() for p in SOURCEMOD.glob("*.inc")] + [(SOURCEMOD / "mapgen_puppet.sp").read_text()]
+    return {name for text in sources for name in re.findall(r'DynamicDetour\.FromConf\(conf, "([^"]+)"', text)}
+
+
 def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_return() -> None:
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
     insurgency = games.find_key("Games").find_key("insurgency")
@@ -161,7 +167,7 @@ def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_ret
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
     detoured = set(re.findall(r'Detour(?:Post)?\(conf, "([^"]+)"', source))
     assert detoured
-    assert detoured == set(functions)
+    assert detoured | puppet_detours() == set(functions)
     for function in functions.values():
         assert signatures[function["signature"]].startswith("@_Z")
         assert function["return"] in {"int", "void", "bool"}
@@ -170,7 +176,8 @@ def test_every_director_detour_is_in_its_gamedata_with_a_symbol_and_no_float_ret
 def director_callbacks() -> tuple[dict[str, Keyvalues], dict[str, list[str]]]:
     """The director's gamedata functions, and each one's callback parameter types."""
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
-    functions = {kv.real_name: kv for kv in games.find_key("Games").find_key("insurgency").find_key("Functions")}
+    every = {kv.real_name: kv for kv in games.find_key("Games").find_key("insurgency").find_key("Functions")}
+    functions = {name: function for name, function in every.items() if name not in puppet_detours()}
     source = (SOURCEMOD / "mapgen_director.sp").read_text()
     callbacks = dict(re.findall(r'Detour(?:Post)?\(conf, "([^"]+)", (\w+)\)', source))
     assert set(callbacks) == set(functions)

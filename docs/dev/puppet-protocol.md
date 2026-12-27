@@ -371,11 +371,12 @@ The plugin sends this document. `schema_version` is the version of the wire form
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
    "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
-  "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
+  "enemies": [{"id": 4, "position": [x, y, z], "stance": 1}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
     "counterattack": false},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
-    "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0},
+    "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0, "blind": 0.0, "deaf": 0.0,
+    "suppression": 0.0},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
 
@@ -407,6 +408,10 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `stamina`: the share of the full bar. The full bar depends on the weight that the puppet carries.
   - `lean`: from -1 (left) to 1 (right), also on the way.
   - `sights`: 0 at the hip to 1 with the sights up, also on the way.
+  - `blind`: the seconds that a flash still lasts, by the game's own timer. It is 0 without a flash.
+  - `deaf`: the seconds that a flash still deafens the puppet, by the distance that the game takes for it.
+  - `suppression`: the share of the game's highest level.
+- A contact can have a `stance`, with the numbers of the `stance` of `body`.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
 
@@ -543,14 +548,18 @@ other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
 
 Some differences lie in how the game reports a value that both sides have:
 
-- Smoke, fire and a flash hide no enemy from a puppet.
+- Smoke and fire hide no enemy from a puppet.
+- A flash hides all enemies from the model at some steps, by core's rule. The longer it still lasts, the more often. The
+  aim help of the plugin does not know it.
 - The model hears by the rule of core: the direction and the loudness of the loudest shot and of the loudest step. It never
   gets the place. A shot reaches 2800 units, with a silencer 980. Steps reach 1500 units. Walls change nothing.
 - Core hears the steps of all who move faster than 10 units per second on the ground. In a crouch,
   the game makes softer steps. The model hears them as in its training.
 - No gun of the training has a silencer. The model hears one by core's rule, but it never met one.
 - A launcher makes no sound in core, so the model does not hear it.
-- The plugin does not report that a puppet is deaf. Such a puppet hears on, and a deaf player of core hears nothing.
+- A deaf model hears nothing, as in core. In the game, a flash from more than 600 units away only halves the sounds.
+- A blast deafens a player of the game for 3 seconds. In core it does not, so `deaf` leaves it out.
+- The times of a flash and of the suppression are those of the game. In core they are different.
 - A spare magazine counts as full.
 - Core's weapon table leaves out the launchers. For these the model reads zeros. The training never shows it zeros.
 - For a gun that loads single rounds, the brain takes the loading from the stat table. A weapon that is not in the table

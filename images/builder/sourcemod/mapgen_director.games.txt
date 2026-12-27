@@ -35,6 +35,12 @@
 				"library"	"server"
 				"linux"		"@_ZNK10CINSWeapon11HasSilencerEv"
 			}
+			// The game deafens a player that a flashbang reached: mapgen_puppet reads the distance.
+			"CINSPlayer::Deafen"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer6DeafenEf"
+			}
 			"CINSPlayer::GetStaminaMax"
 			{
 				"library"	"server"
@@ -317,6 +323,20 @@
 		}
 		"Functions"
 		{
+			"CINSPlayer::Deafen"
+			{
+				"signature"	"CINSPlayer::Deafen"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"entity"
+				"arguments"
+				{
+					"distance"
+					{
+						"type"	"float"
+					}
+				}
+			}
 			"CINSNextBotManager::GetDesiredPushTypeObjective"
 			{
 				"signature"	"CINSNextBotManager::GetDesiredPushTypeObjective"
