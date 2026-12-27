@@ -1274,7 +1274,14 @@ def sim_step(
     cur_ext: ExtensionState | None = ext_before
 
     # 1. Kinematic movement and wall-slide collision (including closed doors and intact breakables).
-    agents_moved = step_movement(state.agents, action.move, tables, config, world=state.world)
+    agents_moved = step_movement(
+        state.agents,
+        action.move,
+        tables,
+        config,
+        world=state.world,
+        firing=action.combat.fire,
+    )
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
     perc_updated = step_perception(

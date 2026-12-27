@@ -208,7 +208,8 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path) -> Non
         st_eager, obs_eager = _rollout(reset_fn, step_fn)
     st_jit, obs_jit = jax.jit(lambda: _rollout(reset_fn, step_fn))()
 
-    np.testing.assert_allclose(np.asarray(obs_eager), np.asarray(obs_jit), rtol=1e-5, atol=1e-4)
+    # 2-ULP float32 FMA rounding at |pos| ~ 180 (~3.05e-5) divided by dt=0.1s yields ~3.05e-4 in derived vel.
+    np.testing.assert_allclose(np.asarray(obs_eager), np.asarray(obs_jit), rtol=1e-5, atol=1e-3)
     np.testing.assert_allclose(
         np.asarray(st_eager.sim_state.agents.pos),
         np.asarray(st_jit.sim_state.agents.pos),

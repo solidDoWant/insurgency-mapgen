@@ -8,8 +8,10 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.movement import (
+    CRAWL_LOWER_SECONDS,
     MAX_PRONE_ENTER_PITCH,
     MAX_VIEW_PITCH,
+    WEAPON_RAISE_SECONDS,
     MoveAction,
     idle_move_action,
     step_movement,
@@ -297,6 +299,133 @@ def test_prone_entry_blocked_when_looking_too_far_upward() -> None:
     assert int(nxt_prone.stance[0, 1]) == STANCE_PRONE
     assert float(nxt_prone.pitch[0, 0]) > 45.0
     assert float(nxt_prone.pitch[0, 1]) > 80.0
+
+
+def test_prone_firing_freezes_movement_and_drops_jump_and_stance_change() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    cur = agents._replace(
+        stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+        vel=jnp.asarray([[[PRONE_SPEED, 0.0, 0.0], [PRONE_SPEED, 0.0, 0.0]]], dtype=jnp.float32),
+        on_ground=jnp.ones((1, 2), dtype=jnp.bool_),
+    )
+    action = idle_move_action(1, 2)._replace(
+        move_xy=jnp.broadcast_to(jnp.asarray([1.0, 0.0], dtype=jnp.float32), (1, 2, 2)),
+        want_jump=jnp.ones((1, 2), dtype=jnp.bool_),
+        want_stance=jnp.asarray([[STANCE_CROUCH, STANCE_STAND]], dtype=jnp.int8),
+    )
+    firing = jnp.asarray([[True, False]], dtype=jnp.bool_)
+    nxt = step_movement(cur, action, tables, config, firing=firing)
+
+    # Agent 0 is prone and firing: horizontal velocity freezes, position holds, jump and stance change are dropped.
+    assert float(jnp.linalg.norm(nxt.vel[0, 0, :2])) == pytest.approx(0.0, abs=1e-5)
+    assert float(nxt.pos[0, 0, 0]) == pytest.approx(float(cur.pos[0, 0, 0]), abs=1e-4)
+    assert int(nxt.stance[0, 0]) == STANCE_PRONE
+    assert bool(nxt.on_ground[0, 0])
+    assert not bool(nxt.motor.airborne_jump[0, 0])
+
+    # Agent 1 is prone and not firing: allowed to rise to standing and move.
+    assert int(nxt.stance[0, 1]) == STANCE_STAND
+    assert float(jnp.linalg.norm(nxt.vel[0, 1, :2])) > 0.0
+
+
+def test_prone_entry_blocked_when_airborne() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    want_prone = idle_move_action(1, 2)._replace(
+        want_stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+    )
+
+    for start_stance in (STANCE_STAND, STANCE_CROUCH):
+        cur = agents._replace(
+            stance=jnp.full((1, 2), start_stance, dtype=jnp.int8),
+            on_ground=jnp.asarray([[False, True]], dtype=jnp.bool_),
+            pos=jnp.asarray([[[0.0, 0.0, 80.0], [500.0, 0.0, 0.0]]], dtype=jnp.float32),
+        )
+        nxt = step_movement(cur, want_prone, tables, config)
+        assert int(nxt.stance[0, 0]) == start_stance
+        assert int(nxt.stance[0, 1]) == STANCE_PRONE
+
+
+def test_stance_transition_cannot_be_reversed_midway() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+
+    # Start rising from prone to standing (prone_cooldown = 0).
+    cur = agents._replace(
+        stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+        on_ground=jnp.ones((1, 2), dtype=jnp.bool_),
+    )
+    want_stand = idle_move_action(1, 2)._replace(
+        want_stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+    )
+    mid = step_movement(cur, want_stand, tables, config)
+    assert int(mid.stance[0, 0]) == STANCE_STAND
+    assert int(mid.motor.stance_from[0, 0]) == STANCE_PRONE
+    assert float(mid.motor.stance_timer[0, 0]) > 0.0
+
+    # Ordering prone or crouch mid-transition must be ignored until stance_timer completes.
+    reverse = idle_move_action(1, 2)._replace(
+        want_stance=jnp.asarray([[STANCE_PRONE, STANCE_CROUCH]], dtype=jnp.int8),
+    )
+    while float(mid.motor.stance_timer[0, 0]) > 1e-3:
+        prev_timer = float(mid.motor.stance_timer[0, 0])
+        mid = step_movement(mid, reverse, tables, config)
+        assert int(mid.stance[0, 0]) == STANCE_STAND
+        assert int(mid.stance[0, 1]) == STANCE_STAND
+        assert float(mid.motor.stance_timer[0, 0]) < prev_timer
+
+    # Once stance_timer reaches 0, the next stance order is accepted.
+    done = step_movement(mid, reverse, tables, config)
+    assert int(done.stance[0, 0]) == STANCE_PRONE
+    assert int(done.stance[0, 1]) == STANCE_CROUCH
+
+
+def test_prone_crawl_and_transition_weapon_ready_timer() -> None:
+    caps = BucketCaps(agents=2)
+    config = SimConfig(dt=0.1, caps=caps, enable_weapon_lowering=True)
+    _, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+
+    # Crawling prone lowers weapon after >= CRAWL_LOWER_SECONDS (0.25s).
+    cur = agents._replace(stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8))
+    crawl_act = idle_move_action(1, 2)._replace(
+        move_xy=jnp.asarray([[[1.0, 0.0], [0.0, 0.0]]], dtype=jnp.float32),
+        want_stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+    )
+    # 0.2s of crawling (< 0.25s): weapon still ready.
+    for _ in range(2):
+        cur = step_movement(cur, crawl_act, tables, config)
+    assert float(cur.motor.crawl_time[0, 0]) < CRAWL_LOWER_SECONDS
+    assert float(cur.motor.weapon_ready_timer[0, 0]) == pytest.approx(0.0, abs=1e-5)
+
+    # 0.3s of crawling (>= 0.25s): weapon lowered for crawling agent, stationary prone agent remains ready.
+    cur = step_movement(cur, crawl_act, tables, config)
+    assert float(cur.motor.crawl_time[0, 0]) >= CRAWL_LOWER_SECONDS
+    assert float(cur.motor.weapon_ready_timer[0, 0]) == pytest.approx(WEAPON_RAISE_SECONDS, abs=1e-5)
+    assert float(cur.motor.weapon_ready_timer[0, 1]) == pytest.approx(0.0, abs=1e-5)
+
+    # Stopping crawl decelerates to rest and counts weapon_ready_timer down by dt back to 0.
+    stop_act = idle_move_action(1, 2)._replace(
+        want_stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+    )
+    for _ in range(4):
+        cur = step_movement(cur, stop_act, tables, config)
+    assert float(cur.motor.weapon_ready_timer[0, 0]) == pytest.approx(0.0, abs=1e-5)
+
+    # Entering prone lowers weapon for the duration of the prone transition.
+    stand_cur = agents._replace(stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8))
+    go_prone = idle_move_action(1, 2)._replace(
+        want_stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+    )
+    trans = step_movement(stand_cur, go_prone, tables, config)
+    assert float(trans.motor.stance_timer[0, 0]) > 0.0
+    assert float(trans.motor.weapon_ready_timer[0, 0]) > 0.0
+
+    # Disabling enable_weapon_lowering keeps weapon_ready_timer at 0.
+    config_off = SimConfig(dt=0.1, caps=caps, enable_weapon_lowering=False)
+    trans_off = step_movement(stand_cur, go_prone, tables, config_off)
+    assert float(trans_off.motor.weapon_ready_timer[0, 0]) == pytest.approx(0.0, abs=1e-5)
 
 
 def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:

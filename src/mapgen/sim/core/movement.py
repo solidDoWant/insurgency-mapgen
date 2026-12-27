@@ -83,9 +83,12 @@ SLIDE_END_SPEED: Final = (SLIDE_DISTANCE_UNITS - SLIDE_FAST_SPEED * SLIDE_FAST_S
 SLIDE_MIN_SPRINT_SECONDS: Final = 1.2
 SLIDE_EYE_HEIGHT: Final = 44.0
 
-# Prone stance wait thresholds from engine measurements.
+# Prone stance wait and weapon-lowering thresholds from engine measurements.
 PRONE_TO_CROUCH_SECONDS: Final = 0.5
 PRONE_THRESHOLD_SECONDS: Final = 0.85
+CRAWL_LOWER_SECONDS: Final = float(settings.GAME_VALUES.crawl_grace)
+CRAWL_MIN_SPEED: Final = 5.0
+WEAPON_RAISE_SECONDS: Final = 0.25
 
 # Default weight used when AgentState carries zero stamina_max.
 DEFAULT_LOADOUT_WEIGHT: Final = 60.0
@@ -628,15 +631,20 @@ def _update_stance_and_eye(
     rising = want_stance < cur_stance
     blocked_prone = rising & (cur_stance == STANCE_PRONE) & ((prone_cd > jnp.float32(TIME_SLACK)) | ~agents.on_ground)
     blocked_crouch = rising & (cur_stance == STANCE_CROUCH) & (prone_cd > jnp.float32(TIME_SLACK))
-    # Cannot enter prone from standing or crouching while looking more than 10 degrees upward.
+    # Cannot enter prone from standing or crouching while looking more than 10 degrees upward
+    # or while airborne.
     blocked_enter_prone = (
         (want_stance == STANCE_PRONE)
         & (cur_stance != STANCE_PRONE)
-        & (agents.pitch.astype(jnp.float32) > jnp.float32(MAX_PRONE_ENTER_PITCH))
+        & ((agents.pitch.astype(jnp.float32) > jnp.float32(MAX_PRONE_ENTER_PITCH)) | ~agents.on_ground)
     )
-    target_stance = jnp.where(blocked_prone | blocked_crouch | blocked_enter_prone, cur_stance, want_stance).astype(
-        jnp.int8
-    )
+    # Ignore new stance-change orders while a stance transition is still running.
+    blocked_transition = motor.stance_timer > jnp.float32(TIME_SLACK)
+    target_stance = jnp.where(
+        blocked_prone | blocked_crouch | blocked_enter_prone | blocked_transition,
+        cur_stance,
+        want_stance,
+    ).astype(jnp.int8)
 
     changed = live & (target_stance != cur_stance)
     goes_prone = changed & (target_stance == STANCE_PRONE)
@@ -711,12 +719,13 @@ def _update_view_and_lean(
     next_prone_yaw: jax.Array,
     sprinting: jax.Array,
     in_slide: jax.Array,
+    prone_firing: jax.Array,
     live: jax.Array,
     dt_f: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Update lean angle/offsets, turn-rate-limited view yaw/pitch, prone yaw anchor, and crawl time."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Update lean angle/offsets, turn-rate-limited view yaw/pitch, and prone yaw anchor."""
     motor = agents.motor
-    speed_xy = jnp.linalg.norm(agents.vel[..., :2], axis=-1)
+    speed_xy = jnp.where(prone_firing, jnp.float32(0.0), jnp.linalg.norm(agents.vel[..., :2], axis=-1))
     moving = speed_xy > jnp.float32(CRAWL_TURNS_BODY_ABOVE)
     if config.enable_lean:
         req_lean = jnp.clip(action.want_lean.astype(jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
@@ -764,9 +773,7 @@ def _update_view_and_lean(
     )
     next_yaw = jnp.where(live, wrap_yaw(agents.yaw + eff_yaw_d), agents.yaw)
     next_pitch = jnp.where(live, clamp_pitch(agents.pitch + req_pitch_d), agents.pitch)
-    crawling = live & (next_stance == STANCE_PRONE) & moving
-    next_crawl_time = jnp.where(crawling, motor.crawl_time + dt_f, jnp.float32(0.0))
-    return next_lean, next_lean_offsets, next_yaw, next_pitch, updated_prone_yaw, next_crawl_time
+    return next_lean, next_lean_offsets, next_yaw, next_pitch, updated_prone_yaw
 
 
 def _integrate_substeps(
@@ -932,6 +939,78 @@ def _compute_move_targets(
     return speed_cap, dir_scaled, wish_speed, next_heading
 
 
+def _apply_prone_fire_freeze(
+    agents: AgentState,
+    action: MoveAction,
+    firing: jax.Array | None,
+    live: jax.Array,
+) -> tuple[jax.Array, MoveAction, jax.Array, jax.Array]:
+    """Freeze prone movement and drop jump/stance/sprint/slide orders when firing while prone."""
+    is_firing = (
+        jnp.zeros(live.shape, dtype=jnp.bool_)
+        if firing is None
+        else jnp.broadcast_to(jnp.asarray(firing, dtype=jnp.bool_), live.shape)
+    )
+    prone_firing = live & (agents.stance == STANCE_PRONE) & is_firing
+    effective_action = action._replace(
+        want_stance=jnp.where(prone_firing, agents.stance.astype(jnp.int8), action.want_stance.astype(jnp.int8)),
+        want_jump=action.want_jump & (~prone_firing),
+        want_sprint=action.want_sprint & (~prone_firing),
+        want_slide=action.want_slide & (~prone_firing),
+    )
+    raw_move = effective_action.move_xy.astype(jnp.float32)
+    raw_norm = jnp.linalg.norm(raw_move, axis=-1, keepdims=True)
+    clamped_move = jnp.where(raw_norm > jnp.float32(1.0), raw_move / jnp.maximum(raw_norm, jnp.float32(1e-6)), raw_move)
+    clamped_move = jnp.where(prone_firing[..., None], jnp.float32(0.0), clamped_move)
+    has_move = jnp.linalg.norm(clamped_move, axis=-1) > jnp.float32(1e-3)
+    return prone_firing, effective_action, clamped_move, has_move
+
+
+def _update_crawl_and_weapon_ready(
+    motor_crawl_time: jax.Array,
+    motor_weapon_ready_timer: jax.Array,
+    vel_xy: jax.Array,
+    *,
+    next_stance: jax.Array,
+    next_stance_from: jax.Array,
+    next_stance_timer: jax.Array,
+    sep_live: jax.Array,
+    dt_f: jax.Array,
+    enable_weapon_lowering: bool,
+) -> tuple[jax.Array, jax.Array]:
+    """Update prone crawl duration and weapon-lowering ready timer for crawling and prone transitions."""
+    in_prone_transition = (next_stance_timer > jnp.float32(TIME_SLACK)) & (
+        (next_stance == STANCE_PRONE) | (next_stance_from == STANCE_PRONE)
+    )
+    post_speed_xy = jnp.linalg.norm(vel_xy, axis=-1)
+    is_crawling = (
+        sep_live
+        & (next_stance == STANCE_PRONE)
+        & (~in_prone_transition)
+        & (post_speed_xy > jnp.float32(CRAWL_MIN_SPEED))
+    )
+    next_crawl_time = jnp.where(is_crawling, motor_crawl_time + dt_f, jnp.float32(0.0)).astype(jnp.float32)
+    if not enable_weapon_lowering:
+        return next_crawl_time, jnp.zeros_like(motor_weapon_ready_timer)
+    ready_ticked = jnp.maximum(motor_weapon_ready_timer - dt_f, jnp.float32(0.0))
+    ready_from_trans = jnp.where(
+        in_prone_transition,
+        jnp.maximum(ready_ticked, next_stance_timer),
+        ready_ticked,
+    )
+    crawl_lowers_weapon = is_crawling & (next_crawl_time >= jnp.float32(CRAWL_LOWER_SECONDS - TIME_SLACK))
+    next_weapon_ready_timer = jnp.where(
+        sep_live,
+        jnp.where(
+            crawl_lowers_weapon,
+            jnp.maximum(ready_from_trans, jnp.float32(WEAPON_RAISE_SECONDS)),
+            ready_from_trans,
+        ),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+    return next_crawl_time, next_weapon_ready_timer
+
+
 def step_movement(
     agents: AgentState,
     action: MoveAction,
@@ -945,6 +1024,7 @@ def step_movement(
     ladder_mask: jax.Array | None = None,
     body_radius: float = HULL_HALF_WIDTH,
     separation_z_band: float = DEFAULT_SEPARATION_Z_BAND,
+    firing: jax.Array | None = None,
 ) -> AgentState:
     """Advance agent view, posture, stamina, velocity, collision, and nav area by one tick.
 
@@ -959,11 +1039,7 @@ def step_movement(
     live = agents.alive & agents.active_mask
     motor = agents.motor
     origin = _normalize_origin(origin_xy, int(agents.pos.shape[0]))
-
-    raw_move = action.move_xy.astype(jnp.float32)
-    raw_norm = jnp.linalg.norm(raw_move, axis=-1, keepdims=True)
-    clamped_move = jnp.where(raw_norm > jnp.float32(1.0), raw_move / jnp.maximum(raw_norm, jnp.float32(1e-6)), raw_move)
-    has_move = jnp.linalg.norm(clamped_move, axis=-1) > jnp.float32(1e-3)
+    prone_firing, effective_action, clamped_move, has_move = _apply_prone_fire_freeze(agents, action, firing, live)
 
     (
         next_stance,
@@ -973,12 +1049,12 @@ def step_movement(
         prone_yaw_after_stance,
         next_crouch_frac,
         next_eye,
-    ) = _update_stance_and_eye(agents, action, config, live, dt_f)
+    ) = _update_stance_and_eye(agents, effective_action, config, live, dt_f)
 
     on_ladder = live & (agents.on_ladder if ladder_mask is None else (agents.on_ladder | ladder_mask.astype(jnp.bool_)))
     sprinting, next_sprint_time, next_slide_ticks, in_slide, slide_speed = _update_sprint_slide(
         agents,
-        action,
+        effective_action,
         config,
         next_stance=next_stance,
         has_move=has_move,
@@ -988,14 +1064,15 @@ def step_movement(
         dt_f=dt_f,
     )
 
-    next_lean, next_lean_offsets, next_yaw, next_pitch, next_prone_yaw, next_crawl_time = _update_view_and_lean(
+    next_lean, next_lean_offsets, next_yaw, next_pitch, next_prone_yaw = _update_view_and_lean(
         agents,
-        action,
+        effective_action,
         config,
         next_stance=next_stance,
         next_prone_yaw=prone_yaw_after_stance,
         sprinting=sprinting,
         in_slide=in_slide,
+        prone_firing=prone_firing,
         live=live,
         dt_f=dt_f,
     )
@@ -1004,7 +1081,7 @@ def step_movement(
     takes_off = (
         jnp.bool_(config.enable_jump)
         & live
-        & action.want_jump
+        & effective_action.want_jump
         & (~motor.jump_held)
         & (jump_cd <= jnp.float32(TIME_SLACK))
         & (next_stance == STANCE_STAND)
@@ -1014,7 +1091,7 @@ def step_movement(
         & (~in_slide)
     )
     next_jump_cd = jnp.where(takes_off, jnp.float32(jumping.JUMP_WAIT), jump_cd)
-    next_jump_held = jnp.where(live, action.want_jump, motor.jump_held)
+    next_jump_held = jnp.where(live, effective_action.want_jump, motor.jump_held)
 
     default_stam_max = jnp.float32(stamina.stamina_max(DEFAULT_LOADOUT_WEIGHT))
     full_stamina = jnp.where(motor.stamina_max > jnp.float32(0.0), motor.stamina_max, default_stam_max)
@@ -1038,7 +1115,9 @@ def step_movement(
     )
 
     init_vel_xy = jnp.where(
-        live[..., None], agents.vel[..., :2].astype(jnp.float32), jnp.zeros_like(agents.vel[..., :2])
+        (live & (~prone_firing))[..., None],
+        agents.vel[..., :2].astype(jnp.float32),
+        jnp.zeros_like(agents.vel[..., :2]),
     )
     init_vz = jnp.where(live, jnp.where(takes_off, jnp.float32(jumping.TAKE_OFF_SPEED), agents.vel[..., 2]), 0.0)
     init_on_ground = agents.on_ground & (~takes_off) & (~on_ladder)
@@ -1112,6 +1191,18 @@ def step_movement(
         jnp.zeros_like(agents.vel),
     )
 
+    next_crawl_time, next_weapon_ready_timer = _update_crawl_and_weapon_ready(
+        motor.crawl_time,
+        motor.weapon_ready_timer,
+        vel_xy,
+        next_stance=next_stance,
+        next_stance_from=next_stance_from,
+        next_stance_timer=next_stance_timer,
+        sep_live=sep_live,
+        dt_f=dt_f,
+        enable_weapon_lowering=config.enable_weapon_lowering,
+    )
+
     next_motor = motor._replace(
         lean=next_lean,
         lean_offsets=next_lean_offsets,
@@ -1130,6 +1221,7 @@ def step_movement(
         airborne_jump=airborne_jump,
         fall_start_z=fall_start_z,
         heading=next_heading,
+        weapon_ready_timer=next_weapon_ready_timer,
     )
 
     return AgentState(
@@ -1154,6 +1246,8 @@ def step_movement(
 
 
 __all__ = [
+    "CRAWL_LOWER_SECONDS",
+    "CRAWL_MIN_SPEED",
     "CROUCH_EYE_HEIGHT",
     "CROUCH_SECONDS",
     "LEAN_SECONDS",
@@ -1169,6 +1263,7 @@ __all__ = [
     "STAND_EYE_HEIGHT",
     "STAND_UP_SECONDS",
     "TURN_LIMIT_ROWS",
+    "WEAPON_RAISE_SECONDS",
     "MoveAction",
     "clamp_pitch",
     "idle_move_action",
