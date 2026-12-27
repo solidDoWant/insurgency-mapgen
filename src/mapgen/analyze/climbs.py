@@ -78,9 +78,10 @@ HOP_HEIGHT = 54.0
 PLAY_MARGIN = 256.0
 OUTSIDE_DEPTH = 48.0
 # A patch whose faces fill less than this share of its bounding box is cut into rectangles; else its top is the box.
-# A square turned by any angle fills at least half of its box, so half keeps it; an L shape, a ring or a long slanted
-# strip with a mostly empty box is cut.
-MIN_BOX_FILL = 0.5
+# A turned top must keep its box: a square fills at least half of it at any angle, a 2:1 rectangle at 45 degrees 44%.
+# A higher limit drops more tops whose cut leaves no rectangle of the hull's width; a lower one keeps more boxes that
+# have no floor under their centre.
+MIN_BOX_FILL = 0.35
 # Such a patch is cut on a grid of this spacing, and of the lines through its own vertices.
 CUT_STEP = 4.0
 # A part of a grid cell that no face covers, but that is thinner than this, is rounding noise and not a gap.

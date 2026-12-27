@@ -224,9 +224,9 @@ def test_top_under_a_clip_roof_over_most_of_its_faces_is_not_listed() -> None:
 
 
 def _ring_top() -> CollisionMesh:
-    """One flat patch at z 40: a rim 40 wide around a hole x 150..470, y 60..380."""
-    outer = [(110, 20), (510, 20), (510, 420), (110, 420)]
-    inner = [(150, 60), (470, 60), (470, 380), (150, 380)]
+    """One flat patch at z 40: a rim 40 wide around a hole x 150..550, y 60..460."""
+    outer = [(110, 20), (590, 20), (590, 500), (110, 500)]
+    inner = [(150, 60), (550, 60), (550, 460), (150, 460)]
     vertices = np.array([(x, y, 40.0) for x, y in outer + inner])
     faces = [face for i in range(4) for j in [(i + 1) % 4] for face in ((i, j, 4 + j), (i, 4 + j, 4 + i))]
     return CollisionMesh(vertices, np.array(faces))
@@ -234,7 +234,7 @@ def _ring_top() -> CollisionMesh:
 
 @pytest.mark.parametrize(
     ("top", "notch", "area_of_faces"),
-    [(_l_shaped_top(), (250.0, 150.0), 480 * 40 + 40 * 240), (_ring_top(), (310.0, 220.0), 400 * 400 - 320 * 320)],
+    [(_l_shaped_top(), (250.0, 150.0), 480 * 40 + 40 * 240), (_ring_top(), (350.0, 260.0), 480 * 480 - 400 * 400)],
     ids=["l_shape", "ring"],
 )
 def test_no_surface_holds_a_spawn_point_in_the_notch_of_a_top(
@@ -278,14 +278,19 @@ def _corners(x0: float, y0: float, x1: float, y1: float, z: float) -> Any:
     return ((x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z))
 
 
-def test_turned_square_top_keeps_its_box() -> None:
-    # Turned by 30 degrees, a square of 200 fills 54% of its box.
-    turn = np.radians(30.0)
+@pytest.mark.parametrize(
+    ("width", "depth", "degrees", "side"),
+    [(200, 200, 30.0, 273.205), (200, 100, 45.0, 212.132)],  # 54% and 44% of the box
+    ids=["square", "two_to_one"],
+)
+def test_turned_rectangle_top_keeps_its_box(width: float, depth: float, degrees: float, side: float) -> None:
+    turn = np.radians(degrees)
     rotation = np.array([(np.cos(turn), -np.sin(turn)), (np.sin(turn), np.cos(turn))])
-    xy = np.array([(-100, -100), (100, -100), (100, 100), (-100, 100)]) @ rotation.T + (250, 150)
+    corners = np.array([(-width, -depth), (width, -depth), (width, depth), (-width, depth)]) / 2
+    xy = corners @ rotation.T + (230, 120)
     top = CollisionMesh(np.column_stack([xy, np.full(4, 40.0)]), np.array([(0, 1, 2), (0, 2, 3)]))
     (surface,) = reachable_surfaces(top, NAV)
-    assert surface["size"] == pytest.approx([273.205, 273.205], abs=0.01)
+    assert surface["size"] == pytest.approx([side, side], abs=0.01)
 
 
 def test_cut_covers_a_square_however_its_faces_lie() -> None:
