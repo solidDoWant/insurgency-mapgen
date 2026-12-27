@@ -24,6 +24,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables
+from mapgen.sim.core.explosives import sample_kit_frag_stock
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
     OUTCOME_ATTACK_WIN,
@@ -256,6 +257,7 @@ def _apply_capture_heal_and_respawn(
     new_stage: jax.Array,
     num_stages: int,
     rules: ObjectiveRules,
+    key: jax.Array | None = None,
 ) -> AgentState:
     """Heal living attackers by half missing health and respawn dead agents on stage advance."""
     missing = jnp.maximum(jnp.float32(FULL_HEALTH) - agents.health, jnp.float32(0.0))
@@ -312,9 +314,12 @@ def _apply_capture_heal_and_respawn(
     else:
         respawn_pos = agents.pos
 
-    respawn_frag_stock = jnp.where(do_respawn, jnp.int16(rules.resupply_frag_stock), agents.frag_stock).astype(
-        jnp.int16
+    fresh_frag_stock = (
+        sample_kit_frag_stock(key, agents.team, tables, attacking_team=rules.attacking_team)
+        if key is not None
+        else jnp.full_like(agents.frag_stock, jnp.int16(rules.resupply_frag_stock))
     )
+    respawn_frag_stock = jnp.where(do_respawn, fresh_frag_stock, agents.frag_stock).astype(jnp.int16)
     respawn_throw_busy = jnp.where(do_respawn, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32)
 
     return agents._replace(
@@ -383,6 +388,8 @@ def step_objectives(  # noqa: PLR0917
     tables: SimStaticTables,
     config: SimConfig,
     rules: ObjectiveRules | None = None,
+    *,
+    key: jax.Array | None = None,
 ) -> ObjectiveStepOut:
     """Advance checkpoint capture, caches, counterattacks, respawns, and round outcomes.
 
@@ -503,6 +510,7 @@ def step_objectives(  # noqa: PLR0917
         new_stage=new_stage,
         num_stages=num_stages,
         rules=active_rules,
+        key=key,
     )
     final_agents = _apply_resupply(agents_after_cap, tables, active_rules)
     round_over = new_outcome != OUTCOME_ONGOING

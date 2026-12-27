@@ -838,7 +838,12 @@ def _apply_throw_policy(
     """Delegate requested ordnance throws to ``throw_policy`` while keeping non-throw slots intact."""
     throw_key, step_key = jax.random.split(key)
     agent_indices = jnp.arange(num_agents, dtype=jnp.int32)
-    default_vel = view_throw_velocity(state.agents.yaw, state.agents.pitch, state.agents.stance)
+    default_vel = view_throw_velocity(
+        state.agents.yaw,
+        state.agents.pitch,
+        state.agents.stance,
+        thrower_vel=state.agents.vel,
+    )
     vel_sq = jnp.sum(action.ordnance.throw_vel * action.ordnance.throw_vel, axis=-1)
     eff_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.ordnance.throw_vel, default_vel)
     target_xy = state.agents.pos[..., :2] + eff_vel[..., :2]

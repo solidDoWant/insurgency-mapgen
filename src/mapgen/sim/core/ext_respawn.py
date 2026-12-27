@@ -19,6 +19,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.explosives import sample_kit_frag_stock
 from mapgen.sim.core.extensions import (
     DeathEvent,
     HookContext,
@@ -548,7 +549,7 @@ def _respawn_on_tick(
     defender_team = _get_int(ctx.settings, "defender_team", TEAM_INSURGENT)
     attacker_team = _get_int(ctx.settings, "attacker_team", TEAM_SECURITY)
 
-    k_refill, k_ca_roll, k_ca_dur, k_idle_jitter, k_spawn_next = jax.random.split(key, 5)
+    k_refill, k_ca_roll, k_ca_dur, k_idle_jitter, k_spawn_next, k_kit = jax.random.split(key, 6)
     active_obj, next_obj, prev_obj, is_final = _extract_obj_positions(ctx.tables, state.objectives.stage, batch_size)
     active_def_spawn, next_def_spawn = _extract_defender_spawns(
         ctx.tables, state.objectives.stage, batch_size, active_obj, next_obj
@@ -615,11 +616,14 @@ def _respawn_on_tick(
         num_agents=num_agents,
         settings=ctx.settings,
     )
+    fresh_frag_stock = sample_kit_frag_stock(k_kit, agents.team, ctx.tables, attacking_team=attacker_team)
     next_agents = agents._replace(
         pos=jnp.where(chosen[..., None], spawn_pos, agents.pos),
         vel=jnp.where(chosen[..., None], jnp.zeros_like(agents.vel), agents.vel),
         alive=jnp.where(chosen, jnp.bool_(True), next_alive),
         health=jnp.where(chosen, jnp.float32(FULL_HEALTH), next_health),
+        frag_stock=jnp.where(chosen, fresh_frag_stock, agents.frag_stock).astype(jnp.int16),
+        throw_busy_timer=jnp.where(chosen, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32),
     )
     next_ext = RespawnExtState(
         pool_size=rs.pool_size,

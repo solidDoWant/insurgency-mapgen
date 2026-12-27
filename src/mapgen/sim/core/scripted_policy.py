@@ -998,7 +998,12 @@ def _defender_investigation_target(
         & agents.active_mask[:, None, :]
         & agents.alive[:, None, :]
     )
-    not_deaf = perc.deaf_ticks <= jnp.int16(0)
+    hearing_scale = jnp.where(
+        perc.deaf_ticks > jnp.int16(0),
+        jnp.clip(perc.deaf_hearing_scale.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(1.0),
+    )
+    can_hear = hearing_scale > jnp.float32(0.0)
 
     # 1. Audible enemy gunshots.
     diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
@@ -1013,8 +1018,8 @@ def _defender_investigation_target(
         enemy_pair
         & src_shooting[:, None, :]
         & live[:, :, None]
-        & not_deaf[:, :, None]
-        & (dist_aa <= shot_max[:, None, :])
+        & can_hear[:, :, None]
+        & (dist_aa <= shot_max[:, None, :] * hearing_scale[:, :, None])
     )
     if not config.enable_sound_perception:
         shot_valid = jnp.zeros_like(shot_valid)
@@ -1052,8 +1057,8 @@ def _defender_investigation_target(
         ord_active[:, None, :]
         & owner_is_att[:, None, :]
         & live[:, :, None]
-        & not_deaf[:, :, None]
-        & (ord_dist <= jnp.float32(_PATROL_ORDNANCE_HEAR_DIST))
+        & can_hear[:, :, None]
+        & (ord_dist <= jnp.float32(_PATROL_ORDNANCE_HEAR_DIST) * hearing_scale[:, :, None])
     )
     if not config.enable_sound_perception:
         ord_valid = jnp.zeros_like(ord_valid)
