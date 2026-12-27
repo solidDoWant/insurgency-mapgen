@@ -375,7 +375,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
     "counterattack": false},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
-    "crouch_share": 0.0, "sights": 0.0},
+    "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
 
@@ -402,6 +402,8 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `velocity`: units per second along the axes of the map. `on_ground`: false in a jump or a fall.
   - `stance`: 0 standing, 1 crouched, 2 prone. It changes at the start of the move to the new stance.
   - `crouch_share`: 0 standing to 1 crouched, also on the way. Prone counts as 1.
+  - `frags`: the frags that the puppet carries, of all kinds of frag. The one of a running throw does not count.
+  - `throw_left`: the time in seconds that a throw still keeps the hands busy, counted down from 3.7 at the order. With a ready gun, it is 0.
   - `stamina`: the share of the full bar. The full bar depends on the weight that the puppet carries.
   - `lean`: from -1 (left) to 1 (right), also on the way.
   - `sights`: 0 at the hip to 1 with the sights up, also on the way.
@@ -446,6 +448,7 @@ The brain sends this document:
 
 - `reload` is optional and `true` when the puppet must press reload. The brain orders a reload by the rule of the simulator's scripted bots (`mapgen.sim.jaxmotor.scripted_reload`), from the `gun` of the observation. It repeats the order at each step until `reloading` is true. An intent has its own `reload`.
 - `throw` is optional and orders one throw: `{"kind": "frag", "arcs": [{"yaw": 90.0, "pitch": 12.0, "cook": 1.5, "flight": 1.1}, ...], "speed": 700.0, "gravity": 800.0}`. `kind` is one of `mapgen.build.puppet_throw.THROWN`, or `launcher`. A `pitch` is up. The brain makes the arcs with the rule of the simulator's thrower (`mapgen.sim.grenadeenv.scripted_policy`), the low arc first, from the place of the puppet to the middle of the ordered nav area. The plugin takes the first arc that nothing blocks. It stands the puppet still and upright, draws the grenade, turns the view, holds the attack button for `cook` seconds from the tick in which the game takes the press (`m_bPinPulled`), throws, and draws the gun again. The brain repeats the order with new arcs until the observation says `armed`. The plugin refuses an order when the puppet does not hold the kind or when every arc is blocked, and logs why (`mapgen_puppet throw`). For the kind `launcher` the order also has `weapon`, the classname of the launcher to fire. The brain picks it from `guns` of the observation: a launcher of its own first, then one under a barrel. There is one arc, the lowest one that brings the round down on the middle of the area. The brain makes it from the launcher table, with the drop, the drag and the thrust of the round. So a new launcher in the theater needs no change here. An empty launcher with a spare round reloads before the shot. The plugin taps the attack button until the round is gone, and keeps the view on the line until a rocket is out of the tube. Then the weapon that was in the hands before comes back. A launcher under a barrel that was already out goes back to its gun. After 1 second without a `throw` in the observation, the brain drops the order.
+  With `along_view` true, the order comes from a model of the simulator's core. It has one arc with a `cook` and a `flight` of 0, and the plugin checks no walls for it. The puppet walks on during the draw and the pull. From 1.2 seconds after the press, its view goes to the arc and stays there until the release.
 - `intent` is optional. When a command has it, the plugin runs the intent every tick (see [Intents](#intents)). The other fields of the command must still be valid.
 
 `read_response` applies the rules that the plugin applies. The plugin drops a command for a player that is not a puppet, and a command it cannot read.
@@ -609,6 +612,18 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
   walk still opened it, and a view 70 degrees beside it did not. A door that opens on touch needs no press. A locked door, and one that only the map opens, stay closed in
   the game. In core they open too.
 - A shot goes along the view, also with no enemy in sight. A teammate in the line of fire holds it.
+- An order to throw is a frag along the view that the model has after the turn of the same order, as in the simulator.
+  The puppet takes the game's overhand throw. It has 1000 units per second. Of a prone puppet, it has 620.
+- In the simulator, the frag leaves the hand at once. In the game, the draw and the pull come first. The frag then leaves
+  from the place where the puppet is by then, in the direction of the order.
+- The puppet walks, crouches and looks around as the model orders during a throw. The game refuses a throw in a
+  sprint, so the sprint stops. For the last 0.6 seconds before the release, the view belongs to the throw.
+- The hands are busy for 3.7 seconds, measured with an M67 and an M4A1. The simulator counts 2.9 seconds. The model then
+  reads a full timer for the first 0.8 seconds.
+- The game adds the speed of the thrower to the frag. The simulator does not.
+- The fuse of the frag burns from the pull, about 0.4 seconds before the release. In the simulator, it starts at the release.
+- A puppet without a frag walks and shoots on, and the log says so once in each life.
+- No rule of the plugin holds a throw, also not with a teammate near the place where the frag lands.
 
 The option `puppet_model_aim_spread` sets the aim error in degrees. The default is 0, because the training has no aim
 error. With 0, the puppets shoot better than people do. With another value, the error is that of the enemy in sight

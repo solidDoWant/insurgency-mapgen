@@ -30,8 +30,15 @@ from mapgen.build.core_policy import (
     weapon_ids,
 )
 from mapgen.sim.core import train_runner
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    MAX_PITCH_DELTA_DEG,
+    MAX_YAW_DELTA_DEG,
+    PICKUP_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
+)
 from mapgen.sim.core.checkpoint import META_NAME, compute_checkpoint_digest, load_core_policy, save_core_checkpoint
+from mapgen.sim.core.explosives import DEFAULT_THROW_SPEED, view_throw_velocity
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single
 from mapgen.sim.core.map_bridge import (
     MapSpec,
@@ -40,7 +47,7 @@ from mapgen.sim.core.map_bridge import (
     extract_weapon_row,
     map_spec_from_simmap,
 )
-from mapgen.sim.core.movement import _apply_view_fractions
+from mapgen.sim.core.movement import MAX_VIEW_PITCH, _apply_view_fractions
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
 from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
@@ -213,6 +220,8 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
                 lean=float(a.motor.lean[row, 0]),
                 crouch_share=float(a.motor.crouch_frac[row, 0]),
                 sights=float(a.weapon.sights_up[row, 0]),
+                frags=int(a.frag_stock[row, 0]),
+                throw_left=float(a.throw_busy_timer[row, 0]),
             ),
             gun=gun,
             guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
@@ -343,10 +352,16 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         places[field.name] = (slice(start, start + field.width), field)
         start += field.width
     names = [name for name, (_, field) in places.items() if field.reported]
-    assert set(names) == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack", *HEARD}
+    field_of = {"frag_stock": "frags", "throw_busy": "throw_left"}
+    fields = {field_of.get(name, name) for name in names}
+    assert fields == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack", *HEARD}
     # A rested puppet on the ground, not an exhausted one in the air.
     assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground"}
-    assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {"stamina", "on_ground"}
+    assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {
+        "stamina",
+        "on_ground",
+        "frag_stock",
+    }
     mute = [replace(o, sounds=None) for o in seen]
     assert unreported(mute) == HEARD
     vectors = np.asarray(input_vectors(mute, TEAM_SECURITY, spec, model))
@@ -355,7 +370,7 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         less = [
             replace(o, objective=replace(o.objective, counterattack=None))
             if name == "counterattack" and o.objective is not None
-            else replace(o, body=replace(o.body or BodyState(), **{name: None}))
+            else replace(o, body=replace(o.body or BodyState(), **{field_of.get(name, name): None}))
             for o in seen
         ]
         assert unreported(less) == {name}
@@ -366,6 +381,17 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack", *HEARD}
     # Between two objectives there is no counterattack to report.
     assert unreported([replace(o, objective=None) for o in seen]) == set()
+
+
+def test_a_longer_throw_and_more_frags_than_core_knows_fill_their_inputs(
+    spec: MapSpec, model: CoreModel, situation: SimState
+) -> None:
+    (seen, *_) = reports(situation, spec)
+    assert seen.body is not None
+    rows = [replace(seen, body=replace(seen.body, frags=n, throw_left=left)) for n, left in ((9, 3.7), (0, 0.0))]
+    place = [field.name for field in core_inputs(RAYS) for _ in range(field.width)].index("frag_stock")
+    read = np.asarray(input_vectors(rows, TEAM_SECURITY, spec, model))[:, place : place + 2]
+    assert read == pytest.approx(np.asarray([[1.0, 1.0], [0.0, 0.0]]))
 
 
 def test_a_dead_puppet_stands_still(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
@@ -389,6 +415,28 @@ def test_each_output_gives_the_orders_of_the_table(spec: MapSpec, situation: Sim
             changed |= {name for name in vars(before) if getattr(before, name) != getattr(after, name)}
         assert changed == set(output.orders), output.name
         assert output.orders or output.gap, output.name
+
+
+def test_an_order_to_throw_goes_along_the_view_of_core(spec: MapSpec, situation: SimState) -> None:
+    action = np.zeros((2, FLAT_ACTION_DIM), np.float32)
+    action[:, 2], action[:, 3], action[:, 12] = 0.6, 0.5, (0.6, 0.4)
+    seen = [replace(o, view=(170.0, 20.0)) for o in reports(situation, spec)[:2]]
+    thrown, kept = core_intents(jnp.asarray(action), seen, ticks=3.0)
+    # After the turn of one tick of core, and up: the plugin's 20 degrees are down.
+    assert thrown.throw_kind == "frag"
+    assert thrown.throw_view is not None
+    assert thrown.throw_view == pytest.approx((170.0 + 0.6 * MAX_YAW_DELTA_DEG, -20.0 + 0.5 * MAX_PITCH_DELTA_DEG, 0.0))
+    assert (kept.throw_kind, kept.throw_view) == (None, None)
+    yaw, pitch = (jnp.full((1, 1), v) for v in thrown.throw_view[:2])
+    velocity = np.asarray(view_throw_velocity(yaw, pitch))[0, 0]
+    assert velocity[2] < 0.0
+    assert float(np.linalg.norm(velocity)) == pytest.approx(DEFAULT_THROW_SPEED, abs=0.1)
+    # Core stops the view before it is straight down.
+    up = action[:1].copy()
+    up[0, 3] = -1.0
+    (steep,) = core_intents(jnp.asarray(up), [replace(seen[0], view=(0.0, 88.0))])
+    assert steep.throw_view is not None
+    assert steep.throw_view[1] == -MAX_VIEW_PITCH
 
 
 def test_the_puppet_fires_along_its_view_also_with_nobody_in_it(spec: MapSpec, situation: SimState) -> None:

@@ -7,6 +7,12 @@
 //
 // The brain sends new arcs until the pin is out, because the puppet still slides when the order comes. The arc is
 // chosen in the tick of the press. A kind the puppet does not hold, or no clear arc, ends the order with a log line.
+//
+// An order with `along_view` comes from a model of the simulator's core: a throw along the view of the order, with no target.
+// The puppet walks, crouches or lies and looks as the model orders while it draws and pulls. Only a sprint ends, because the
+// game refuses a throw in one. Its view goes to the line of the throw shortly before the release (`THROW_AIM_SECONDS`), and it lets go there. No wall in the
+// way stops the throw (an arc with no flight). An order that can't start changes nothing: the puppet walks and shoots on. An
+// empty kit gets one log line a life.
 
 #define THROW_ARCS 2
 // As the simulator's check of an arc (`mapgen.sim.explosives`): the grenade starts THROW_FORWARD along the view, and
@@ -46,9 +52,17 @@
 // The owner of a charge takes it back with use from this far (`level0order.TAKE_BACK_REACH`).
 #define TAKE_BACK_REACH 88.0
 
+// The hands are busy this long from the order to the gun ready again (measured with an M67 and an M4A1: 1.2 s to draw the
+// frag, 1.78 s to throw it, 0.7 s to draw the gun). The simulator's core counts 2.9 s.
+#define THROW_BUSY_SECONDS 3.7
+// The game says `m_bPinPulled` as it takes the press. A frag leaves the hand 1.78 s later, and 0.13 s after the button comes up if
+// that is later. So a throw along an ordered view takes the view this long after the press, in time for the turn.
+#define THROW_AIM_SECONDS 1.2
+
 enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 
 char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "c4", "launcher"};
+#define THROW_FRAG 0
 #define THROW_CHARGE 5
 #define THROW_LAUNCHER 6
 // The classnames of the theater's throwables of each kind, each between two spaces, in the order of THROW_KINDS. The
@@ -76,6 +90,11 @@ int g_throwWeapon[MAXPLAYERS + 1];
 int g_throwOld[MAXPLAYERS + 1];
 bool g_throwReleased[MAXPLAYERS + 1];
 bool g_throwPin[MAXPLAYERS + 1];
+bool g_throwFree[MAXPLAYERS + 1];
+// Whether the log has already said that an order along the view found nothing to throw or no switch.
+bool g_throwLacks[MAXPLAYERS + 1];
+// When the hands are free again, as `THROW_BUSY_SECONDS` tells, or 0.
+float g_throwBusyUntil[MAXPLAYERS + 1];
 int g_throwUsed[MAXPLAYERS + 1];
 // The time from which the puppet has the trigger of its charge in the hands, or -1, whether it is to press it, the time
 // of the release, and the weapon it had in the hands before.
@@ -91,6 +110,13 @@ float g_plantPress[MAXPLAYERS + 1] = {-1.0, ...};
 bool g_plantDraws[MAXPLAYERS + 1];
 float g_plantUntil[MAXPLAYERS + 1];
 float g_takeUntil[MAXPLAYERS + 1];
+
+// A new life: the log tells again of an empty kit, and the hands are free.
+void ThrowSpawn(int client)
+{
+    g_throwLacks[client] = false;
+    g_throwBusyUntil[client] = 0.0;
+}
 
 void ThrowReset(int client)
 {
@@ -161,6 +187,64 @@ bool ThrowIsKind(const char[] name, int kind)
 bool ChargeBusy(int client)
 {
     return g_chargeSince[client] >= 0.0 || g_plantSince[client] >= 0.0;
+}
+
+// Whether the running throw lets the puppet walk, crouch and lie as its model orders.
+bool ThrowWalks(int client)
+{
+    return g_throwState[client] != THROW_NONE && g_throwFree[client];
+}
+
+// Whether the running throw has the view of the puppet.
+bool ThrowAims(int client)
+{
+    return g_throwState[client] != THROW_NONE && (!g_throwFree[client] || g_throwState[client] == THROW_LET_GO
+        || (g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS));
+}
+
+// The seconds until the hands are free again after a throw, 0 with free hands. A throw that takes longer than
+// `THROW_BUSY_SECONDS` has a tenth of a second left until the gun is ready.
+float ThrowLeft(int client)
+{
+    if (g_throwBusyUntil[client] <= 0.0)
+    {
+        return 0.0;
+    }
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (g_throwState[client] == THROW_NONE && held > 0 && MeasureRackReady(client, held))
+    {
+        g_throwBusyUntil[client] = 0.0;
+        return 0.0;
+    }
+    float left = g_throwBusyUntil[client] - GetGameTime();
+    return left > 0.1 ? left : 0.1;
+}
+
+// Adds the frags that the puppet carries and the time left of its throw to `body`. The simulator takes the frag at the
+// order, so the one of a running throw does not count.
+void ThrowAddBody(JSONObject body, int client)
+{
+    body.SetFloat("throw_left", ThrowLeft(client));
+    if (!g_throwNamed)
+    {
+        return;
+    }
+    int frags = 0;
+    char name[64];
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon <= 0 || !IsValidEntity(weapon))
+        {
+            continue;
+        }
+        GetEntityClassname(weapon, name, sizeof(name));
+        int left = ThrowIsKind(name, THROW_FRAG) ? MeasureReserve(client, weapon) : 0;
+        frags += left > 0 ? left : 0;
+    }
+    bool out = g_throwState[client] != THROW_NONE && g_throwKind[client] == THROW_FRAG && !g_throwReleased[client];
+    body.SetInt("frags", out && frags > 0 ? frags - 1 : frags);
 }
 
 // What an observation says of the puppet's throw; false when it makes none.
@@ -437,6 +521,7 @@ bool ReadThrow(JSONObject command, int client)
     int kind = IndexOf(name, THROW_KINDS, sizeof(THROW_KINDS));
     float speed = order.GetFloat("speed");
     float gravity = order.GetFloat("gravity");
+    bool along = order.HasKey("along_view") && order.GetBool("along_view");
     float arcs[THROW_ARCS][4];
     int count = 0;
     char launcher[64];
@@ -470,6 +555,10 @@ bool ReadThrow(JSONObject command, int client)
     }
     if (g_throwState[client] == THROW_NONE)
     {
+        if (along && (g_plantSince[client] >= 0.0 || (g_throwLacks[client] && ThrowFind(client, kind) == -1)))
+        {
+            return true;
+        }
         int weapon = kind == THROW_CHARGE && ChargeOwned(client) != -1 ? -1 : ThrowFind(client, kind, launcher);
         g_throwKind[client] = kind;
         int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
@@ -482,6 +571,11 @@ bool ReadThrow(JSONObject command, int client)
         // The game refuses a change to the weapon in the hands.
         if (weapon == -1 || (held != weapon && MeasureSwitch(client, weapon) == -1))
         {
+            if (along && g_throwLacks[client])
+            {
+                return true;
+            }
+            g_throwLacks[client] = along;
             ThrowEnd(client, weapon == -1 ? "none_held" : "no_switch");
             return true;
         }
@@ -489,6 +583,9 @@ bool ReadThrow(JSONObject command, int client)
         g_throwSince[client] = GetGameTime();
         g_throwReleased[client] = false;
         g_throwState[client] = THROW_DRAW;
+        g_throwFree[client] = along;
+        g_throwPin[client] = false;
+        g_throwBusyUntil[client] = GetGameTime() + THROW_BUSY_SECONDS;
     }
     if (g_throwState[client] == THROW_DRAW)
     {
@@ -509,6 +606,10 @@ bool ReadThrow(JSONObject command, int client)
 // Whether nothing of the world stands in the way of arc `index` from `eye` to its target.
 bool ThrowClear(int client, int index, const float eye[3])
 {
+    if (g_throwArc[client][index][3] <= 0.0)
+    {
+        return true;
+    }
     float view[3];
     float forth[3];
     view[0] = g_throwArc[client][index][0];
@@ -618,6 +719,22 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
         {
             arc++;
         }
+        if (g_throwFree[client])
+        {
+            // The game takes the press when the draw and the sprint are over.
+            if (MeasureRackReady(client, weapon))
+            {
+                g_throwView[client][0] = g_throwArc[client][0][0];
+                g_throwView[client][1] = g_throwArc[client][0][1];
+                g_throwView[client][2] = 0.0;
+                g_throwCook[client] = g_throwArc[client][0][2];
+                g_throwSince[client] = now;
+                g_throwState[client] = THROW_HOLD;
+                g_throwUsed[client] = 0;
+                buttons |= INS_ATTACK1;
+            }
+            return true;
+        }
         // While it still slides, an arc may be blocked that is clear from where it stops.
         bool blocked = arc == g_throwArcs[client];
         arc = blocked ? 0 : arc;
@@ -658,7 +775,21 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
         buttons |= INS_ATTACK1;
         return true;
     }
-    view = g_throwView[client];
+    bool onLine = true;
+    if (g_throwFree[client])
+    {
+        // The model has the view until `ThrowAims`. Then it turns to the line at the pace of a puppet.
+        float turn = TurnStep(client, GetTickInterval());
+        view[0] = TurnToward(view[0], g_throwView[client][0], turn);
+        view[1] = TurnToward(view[1], g_throwView[client][1], turn);
+        view[2] = 0.0;
+        onLine = FloatAbs(view[0] - g_throwView[client][0]) <= THROW_AIM_DEGREES
+            && FloatAbs(TurnToward(0.0, g_throwView[client][1] - view[1], 180.0)) <= THROW_AIM_DEGREES && ThrowAims(client);
+    }
+    else
+    {
+        view = g_throwView[client];
+    }
     // The game reports a charge as a thrown grenade too, but its thrower keeps the trigger (`THROW_CHARGE` below).
     if (g_throwReleased[client] && g_throwKind[client] != THROW_CHARGE)
     {
@@ -713,11 +844,11 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
             g_throwPin[client] = true;
             g_throwSince[client] = now;
             LogToGame("mapgen_puppet throw uid=%d kind=%s result=pin arc=%d pitch=%.2f yaw=%.2f cook=%.2f eye=%.1f,%.1f,%.1f t=%.2f",
-                GetClientUserId(client), THROW_KINDS[g_throwKind[client]], g_throwUsed[client], view[0], view[1],
+                GetClientUserId(client), THROW_KINDS[g_throwKind[client]], g_throwUsed[client], g_throwView[client][0], g_throwView[client][1],
                 g_throwCook[client], eye[0], eye[1], eye[2], RoundTime());
             return true;
         }
-        if (now - g_throwSince[client] < g_throwCook[client])
+        if (!onLine || now - g_throwSince[client] < g_throwCook[client])
         {
             buttons |= INS_ATTACK1;
             return true;

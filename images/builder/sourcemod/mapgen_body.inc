@@ -91,6 +91,7 @@ void AddBody(JSONObject observation, int client)
         bool up = (GetEntProp(client, Prop_Send, "m_iPlayerFlags") & BODY_SIGHTS_FLAG) != 0;
         body.SetFloat("sights", up ? changed : 1.0 - changed);
     }
+    ThrowAddBody(body, client);
     observation.Set("body", body);
     delete body;
 }

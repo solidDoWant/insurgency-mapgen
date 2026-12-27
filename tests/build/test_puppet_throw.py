@@ -40,10 +40,12 @@ from mapgen.build.puppet_throw import (
     charges,
     launcher_to_fire,
     throwables,
+    view_throw,
     wire_throw,
 )
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import theater_reads
+from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.explosives import ARC_SEGMENTS, LAND_HEIGHT, START_FORWARD, explosive_facts
 from mapgen.sim.grenadeenv import CHARGE_THROW_SPEED, PLANT_SECONDS, THROW_SPEED, TRIGGER_READY
@@ -54,7 +56,8 @@ from mapgen.sim.launcher_flight import RoundValues, round_values, row_of
 from mapgen.sim.launchers import launcher_weapons, load_table
 from mapgen.sim.level0order import TAKE_BACK_REACH
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import CarriedGun, GunCount, Observation, PolicyFormatError, StageState, Vec3
+from mapgen.sim.policy import BodyState, CarriedGun, GunCount, Observation, PolicyFormatError, StageState, Vec3
+from mapgen.sim.throwtimes import measurements
 from tests.build.puppet_source import SOURCEMOD
 from tests.sim.test_scripted import ATTACK, two_route_map
 
@@ -266,8 +269,9 @@ def test_the_plugin_fires_the_launcher_that_the_order_names() -> None:
     assert step.index("INS_RELOAD : 0;") < step.index("buttons |= INS_ATTACK1;")
     assert "(g_throwKind[client] == THROW_LAUNCHER && MeasureClip(weapon) == 0)" in step
     # The round leaves along the view of the command before the press.
-    assert step.index("- g_cmdAim[client][0]) > THROW_AIM_DEGREES") < step.index("g_throwState[client] = THROW_HOLD;")
-    assert step.index("- g_cmdAim[client][1], 180.0)) > THROW_AIM_DEGREES") < step.index("= THROW_HOLD;")
+    press = step.index("= THROW_HOLD;", step.index("> THROW_STILL_SPEED"))
+    assert step.index("- g_cmdAim[client][0]) > THROW_AIM_DEGREES") < press
+    assert step.index("- g_cmdAim[client][1], 180.0)) > THROW_AIM_DEGREES") < press
 
 
 def _step(
@@ -318,6 +322,24 @@ def test_a_throw_and_its_state_survive_the_wire() -> None:
         read_request(write_request(replace(step, throw_states=(None, "gone"))), lambda _: 0)
 
 
+class _Tosses:
+    """A model whose every puppet orders a frag along `view`."""
+
+    digest = "tosses"
+
+    def __init__(self, view: Vec3) -> None:
+        self.order, self.sim_map = Intent(throw_kind="frag", throw_view=view), two_route_map()
+
+    def team(self, team: int) -> _Tosses:
+        return self
+
+    def restart(self) -> None:
+        pass
+
+    def intents(self, observations: Sequence[Observation]) -> list[Intent]:
+        return [self.order for _ in observations]
+
+
 class _Throws:
     """A JAX policy factory whose every puppet orders a throw of `kind` on `area`."""
 
@@ -366,3 +388,110 @@ def test_the_plugin_has_the_kinds_the_states_and_the_arc_check_of_the_brain() ->
 
 def test_the_service_takes_an_upload_of_the_whole_plugin() -> None:
     assert sum(bool(SOURCE_NAME.fullmatch(p.name)) for p in SOURCEMOD.iterdir()) <= MAX_PLUGIN_FILES
+
+
+def _toss(orders: ThrowOrders, time: float, state: str | None, view: Vec3 | None) -> WireThrow | None:
+    intent = Intent() if view is None else Intent(throw_kind="frag", throw_view=view)
+    return orders.step(7, intent, state, time=time, position=(0.0, 0.0, 0.0), center=lambda _: THERE)
+
+
+def test_an_ordered_view_is_an_overhand_throw_along_it_without_a_cook() -> None:
+    throw = view_throw("frag", (30.0, -12.5, 0.0))
+    (arc,) = throw.arcs
+    assert (throw.speed, throw.along_view) == (THROW_SPEED, True)
+    assert (arc.yaw, arc.pitch, arc.cook, arc.flight) == (30.0, -12.5, 0.0, 0.0)
+
+
+def test_an_ordered_view_counts_for_as_long_as_it_stands() -> None:
+    orders, ahead, left = ThrowOrders(), (0.0, 5.0, 0.0), (90.0, 5.0, 0.0)
+    assert _toss(orders, 0.0, None, ahead) == view_throw("frag", ahead)
+    assert _toss(orders, 0.1, None, left) == view_throw("frag", left)
+    assert _toss(orders, 0.2, None, None) is None
+    # A throw that runs keeps its direction.
+    assert _toss(orders, 0.4, DRAWING, ahead) is None
+    assert _toss(orders, 0.5, ARMED, ahead) is None
+    assert _toss(orders, 3.0, None, ahead) == view_throw("frag", ahead)
+
+
+def test_the_brain_sends_the_throw_of_a_model() -> None:
+    ahead: Vec3 = (40.0, 10.0, 0.0)
+    seen = Observation(time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(0.0, 0.0), health=100)
+    request = write_request(PuppetStep(ATTACK, 0.1, (seen,)))
+    (command,) = read_response(PuppetBrain(two_route_map(), _Tosses(ahead), 7).handle(request))
+    assert command.throw == view_throw("frag", ahead)
+    assert command.intent is not None
+    assert command.intent.throw_view is None
+
+
+def test_a_throw_along_the_view_and_its_intent_survive_their_json() -> None:
+    intent = Intent(throw_kind="frag", throw_view=(1.0, 2.0, 0.0))
+    assert Intent.from_dict(json.loads(json.dumps(intent.to_dict())), "intent") == intent
+    with pytest.raises(PolicyFormatError, match="either throw_area or throw_view"):
+        Intent(throw_kind="frag", throw_view=(1.0, 2.0, 0.0), throw_area=3)
+    command = WireCommand(7, "stop", "stand", None, False, throw=view_throw("frag", (4.0, 0.0, 0.0)))
+    assert read_response(write_response([command])) == [command]
+    at_area = wire_throw("frag", (0.0, 0.0, 0.0), THERE)
+    assert at_area is not None
+    assert "along_view" not in at_area.to_dict()
+
+
+def test_an_order_along_the_view_that_can_not_start_changes_nothing() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    read = source[source.index("bool ReadThrow(") : source.index("bool ThrowClear(")]
+    empty = read.index("(g_throwLacks[client] && ThrowFind(client, kind) == -1)")
+    assert empty < read.index("MeasureSwitch(client, weapon)") < read.index("= THROW_DRAW;")
+    # An empty kit has one line a life.
+    assert read.index("if (along && g_throwLacks[client])") < read.index("g_throwLacks[client] = along;")
+    life = source[source.index("void ThrowSpawn(") : source.index("void ThrowReset(")]
+    assert "g_throwLacks[client] = false;" in life
+    plugin = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    spawn = plugin[plugin.index("void Event_PlayerSpawn(") : plugin.index("void Event_PlayerDeath(")]
+    assert "        ThrowSpawn(client);\n" in spawn
+    # An arc without a flight is not checked for walls.
+    clear = source[source.index("bool ThrowClear(") :]
+    assert clear.index("[index][3] <= 0.0)") < clear.index("TR_TraceRayFilterEx(")
+
+
+def test_a_puppet_of_a_model_walks_during_its_throw_and_lets_go_on_the_line() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    step = source[source.index("bool ThrowStep(") :]
+    # It presses before the checks of a thrower that stands still and upright.
+    assert step.index("if (g_throwFree[client])") < step.index("> THROW_STILL_SPEED")
+    # The model has the view until shortly before the release, and the button comes up only on the line.
+    aims = source[source.index("bool ThrowAims(") : source.index("float ThrowLeft(")]
+    assert "(!g_throwFree[client] || g_throwState[client] == THROW_LET_GO" in aims
+    assert "(g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS)" in aims
+    assert "<= THROW_AIM_DEGREES && ThrowAims(client);" in step
+    # The turn starts before the button may come up without a later release.
+    aim = re.search(r"#define THROW_AIM_SECONDS ([\d.]+)", source)
+    assert aim is not None
+    assert float(aim[1]) < measurements()["weapon_f1"]["release"][0] - 0.13
+    assert "if (!onLine || now - g_throwSince[client] < g_throwCook[client])" in step
+    drive = (SOURCEMOD / "mapgen_drive.inc").read_text()
+    walks = drive[drive.index("    if (walks)\n") : drive.index("    else if (throwing)\n")]
+    assert walks.index("if (ThrowAims(client))") < walks.index("view = seen;") < walks.index("fire = false;")
+    assert "dx" not in walks
+    # The game refuses a throw in a sprint. The aim key and the bipod key are other throws.
+    keys = drive[drive.index("bool walks = throwing && ThrowWalks(client);") :]
+    run = keys.index("OrderRunButtons(client")
+    assert "if (!throwing)\n" in keys[run - 200 : run]
+    aim = keys.index("OrderBipodKey(client)")
+    assert "if (!throwing)\n" in keys[aim - 60 : aim]
+    assert "!prone && (!throwing || walks)" in keys
+
+
+def test_the_plugin_reports_the_frags_and_the_rest_of_the_throw() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    # Measured. Core has less, and its input ends at 1.
+    assert "#define THROW_BUSY_SECONDS 3.7\n" in source
+    assert DEFAULT_THROW_BUSY_SECONDS <= 3.7
+    kinds = source[source.index("char THROW_KINDS[][] = {") :]
+    assert kinds.startswith('char THROW_KINDS[][] = {"frag"')
+    assert "#define THROW_FRAG 0\n" in source
+    assert 'body.SetInt("frags", out && frags > 0 ? frags - 1 : frags);' in source
+    assert "GetGameTime() + THROW_BUSY_SECONDS;" in source
+    life = source[source.index("void ThrowSpawn(") : source.index("void ThrowReset(")]
+    assert "g_throwBusyUntil[client] = 0.0;" in life
+    assert "    ThrowAddBody(body, client);\n" in (SOURCEMOD / "mapgen_body.inc").read_text()
+    body = BodyState(frags=2, throw_left=1.5)
+    assert BodyState.from_dict(body.to_dict()) == body

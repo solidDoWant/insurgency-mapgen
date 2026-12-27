@@ -72,7 +72,9 @@ class Intent:
     dropped item that the game's use search finds from the agent's eye and view (`mapgen.sim.jaxdrops`);
     it does nothing when drops are off. `throw_kind` (one of
     `mapgen.sim.explosive_use.KINDS` or `FIRE_KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
-    on that area; they come together, and level 0 refuses a throw the bot cannot make. `prone` overrides `crouch`.
+    on that area; they come together, and level 0 refuses a throw the bot cannot make. `throw_view` stands in place
+    of the area: the yaw and the pitch (up, the third number is 0) of the view along which it leaves the hand. Only a
+    puppet's brain reads it, and the order counts for as long as it stands. `prone` overrides `crouch`.
     `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, or
     `OWN_MODE` for the mode that the gun starts in; None orders none. `weapon_place` takes
     out the gun at that place of the gun list (0 the primary, 1 the secondary), `switch` takes the launcher out or puts
@@ -103,6 +105,7 @@ class Intent:
     pickup: bool = False
     throw_kind: str | None = None
     throw_area: int | None = None
+    throw_view: Vec3 | None = None
     prone: bool = False
     lean: int = 0
     fire_mode: str | None = None
@@ -124,8 +127,10 @@ class Intent:
     fire_along_view: bool = False
 
     def __post_init__(self) -> None:
-        if (self.throw_kind is None) != (self.throw_area is None):
-            raise PolicyFormatError("intent: throw_kind and throw_area come together")
+        if (self.throw_kind is not None) != ((self.throw_area is None) != (self.throw_view is None)):
+            raise PolicyFormatError("intent: throw_kind comes with either throw_area or throw_view")
+        if self.throw_kind is None and self.throw_area is not None:
+            raise PolicyFormatError("intent: throw_area without throw_kind")
         kinds = (*KINDS, *FIRE_KINDS)
         if self.throw_kind is not None and self.throw_kind not in kinds:
             raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {kinds}")
@@ -147,7 +152,8 @@ class Intent:
             extra["pickup"] = True
         if self.throw_kind is not None:
             extra["throw_kind"] = self.throw_kind
-            extra["throw_area"] = self.throw_area
+            at = self.throw_view
+            extra |= {"throw_area": self.throw_area} if at is None else {"throw_view": list(at)}
         for key in FLAGS:
             if getattr(self, key):
                 extra[key] = True
@@ -227,6 +233,7 @@ class Intent:
             pickup=bool(d.get("pickup", False)),
             throw_kind=throw_kind,
             throw_area=opt_int("throw_area"),
+            throw_view=opt_vec("throw_view"),
             lean=opt_int("lean") or 0,
             fire_mode=fire_mode,
             weapon_place=opt_int("weapon_place"),

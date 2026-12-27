@@ -1530,7 +1530,18 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     int throwButtons = 0;
     bool throwing = ThrowStep(client, eye, seen, throwButtons);
-    if (throwing)
+    // Only the hands and, near the release, the view: a throw of a model of the simulator's core.
+    bool walks = throwing && ThrowWalks(client);
+    if (walks)
+    {
+        if (ThrowAims(client))
+        {
+            OrderErrorForget(client);
+            view = seen;
+        }
+        fire = false;
+    }
+    else if (throwing)
     {
         // The throw has the hands, the feet and the view.
         OrderErrorForget(client);
@@ -1617,14 +1628,17 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         g_pronePressed[client] = false;
     }
-    if (g_stance[client] == 1 && !prone && !throwing)
+    if (g_stance[client] == 1 && !prone && (!throwing || walks))
     {
         buttons |= INS_DUCK;
     }
-    if (!throwing)
+    if (!throwing || walks)
     {
         buttons |= OrderJumpKey(client, prone || wantProne);
         buttons |= OrderLeanKey(client, prone || wantProne);
+    }
+    if (!throwing)
+    {
         buttons |= OrderBipodKey(client);
         buttons |= OrderAimKey(client, buttons);
         buttons |= OrderLightKey(client);

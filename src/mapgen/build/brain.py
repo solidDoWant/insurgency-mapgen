@@ -259,7 +259,7 @@ def _shot_key(intent: Intent, observation: Observation) -> AimKey:
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
     """The intent as the plugin reads it: a walk to a nav area becomes a walk to its next waypoint, and a throw goes
     and a press of use go into the command (`mapgen.build.puppet_throw`)."""
-    intent = replace(intent, throw_kind=None, throw_area=None, use=False)
+    intent = replace(intent, throw_kind=None, throw_area=None, throw_view=None, use=False)
     if intent.move_to is None:
         return intent
     point = intent.move_point if intent.move_point is not None else waypoint(player, PathToArea(intent.move_to))

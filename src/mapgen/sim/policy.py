@@ -274,6 +274,8 @@ class BodyState:
     lean: float | None = None  # from -1, all the way to the left, to 1
     crouch_share: float | None = None  # 0 standing to 1 down in the crouch, on the way too
     sights: float | None = None  # 0 at the hip to 1 with the sights up, on the way too
+    frags: int | None = None  # that it carries, without the one of a running throw
+    throw_left: float | None = None  # seconds until the hands are free of a throw
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form, with the known values only."""
@@ -294,7 +296,10 @@ class BodyState:
                 shares[name] = _number(d[name], f"{where}.{name}")
                 if not low <= shares[name] <= 1.0:
                     raise PolicyFormatError(f"{where}.{name}: expected a number from {low:g} to 1")
+        frags, left = d.get("frags"), d.get("throw_left")
         return cls(
+            frags=None if frags is None else _int(frags, f"{where}.frags"),
+            throw_left=None if left is None else _number(left, f"{where}.throw_left"),
             velocity=None if d.get("velocity") is None else _vec(d["velocity"], f"{where}.velocity"),
             stance=None if stance is None else _int(stance, f"{where}.stance"),
             on_ground=on_ground,

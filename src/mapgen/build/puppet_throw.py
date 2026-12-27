@@ -9,6 +9,9 @@ not at all. The plugin does the same, with traces in the running game instead of
 The puppet stands still from the order to the release, as the thrower of the landing table does. It is still a step away
 from where it will stand when the order comes, and it needs time to draw the grenade. So the brain keeps the order open
 and sends new arcs with every answer until the plugin says that the pin is out (`ARMED`).
+
+A model of the simulator's core orders a view in place of an area (`Intent.throw_view`). The puppet then throws overhand
+along that view (`view_throw`), and walks on meanwhile. Nothing checks the way: the model decides.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from mapgen.sim.grenadeenv import (
     GRAVITIES,
     OPEN,
     OVER,
+    THROW_SPEED,
     Episode,
     landing_time,
     scripted_policy,
@@ -84,6 +88,8 @@ class WireThrow:
     speed: float
     gravity: float = 0.0
     weapon: str | None = None  # the class name of the launcher to fire, for the kind `LAUNCHER` alone
+    # An order of a model of the simulator's core: the puppet walks on, and the plugin looks for no wall in the way.
+    along_view: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -92,6 +98,7 @@ class WireThrow:
             "gravity": self.gravity,
             "kind": self.kind,
             "speed": self.speed,
+            **({"along_view": True} if self.along_view else {}),
         }
 
 
@@ -191,6 +198,13 @@ def _shot(weapon: str, position: Vec3, target: Vec3) -> WireThrow | None:
     return WireThrow(LAUNCHER, (line,), speed=round(speed, FLOAT_PLACES), gravity=v.gravity, weapon=weapon)
 
 
+def view_throw(kind: str, view: Vec3) -> WireThrow:
+    """The overhand throw of `kind` along `view`, the yaw and the pitch (up) in degrees."""
+    arc = ThrowArc(round(view[0], FLOAT_PLACES), round(view[1], FLOAT_PLACES), 0.0, 0.0)
+    gravity = GRAVITIES[list(ENTITIES).index(THROWN[kind])]
+    return WireThrow(kind, (arc,), THROW_SPEED, gravity, along_view=True)
+
+
 @dataclass
 class _Open:
     kind: str
@@ -201,7 +215,8 @@ class _Open:
 
 class ThrowOrders:
     """The open throw of each puppet of a round. An order counts once, when it appears or changes, as level 0's press
-    does in the simulator."""
+    does in the simulator. An order with a view counts for as long as it stands, as in core: it goes out with each
+    answer while the puppet has no throw, and the plugin starts it when it can."""
 
     def __init__(self) -> None:
         self._open: dict[int, _Open] = {}
@@ -236,4 +251,8 @@ class ThrowOrders:
                 del self._open[player]
         if running is None and order is not None and order != before and state is None:
             running = self._open[player] = _Open(*order, since=time)
-        return None if running is None else wire_throw(running.kind, position, center(running.area), guns)
+        if running is not None:
+            return wire_throw(running.kind, position, center(running.area), guns)
+        if kind is None or intent.throw_view is None or state is not None:
+            return None
+        return view_throw(kind, intent.throw_view)

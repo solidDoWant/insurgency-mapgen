@@ -60,7 +60,7 @@ MADE_FROM: Final[dict[str, str]] = {"aim_heights": "aim_group", "weapon_place": 
 BESIDE: Final[dict[str, str]] = {"siderail": "siderail", "night_vision": "night_vision"}
 
 # Field of the wire's `Intent` that only a model of the core sets (`mapgen.build.core_policy`): its wire key.
-CORE_ONLY: Final[dict[str, str]] = {"fire_along_view": "fire_along_view"}
+CORE_ONLY: Final[dict[str, str]] = {"fire_along_view": "fire_along_view", "throw_view": "throw"}
 
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
 NOT_NEEDED: Final[dict[str, str]] = {
