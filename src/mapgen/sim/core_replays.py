@@ -114,6 +114,12 @@ def _rollout(
         damage_dealt=zero,
         extreme_pitch_ticks=zero,
         alive_ticks=zero,
+        visible_enemy_streak=jnp.zeros((episodes, num_agents), dtype=jnp.int32),
+        aim_yaw_error_sum=zero,
+        aim_pitch_error_sum=zero,
+        aim_visible_ticks=zero,
+        empty_mag_reload_ticks=zero,
+        empty_mag_ticks=zero,
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
