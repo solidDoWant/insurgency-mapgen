@@ -31,6 +31,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     WorldDynamicState,
+    in_team_spawn_area,
 )
 from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
 from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, FLASH_RADIUS, FLASH_SECONDS, SIDE_SECONDS
@@ -56,6 +57,7 @@ DEFAULT_GRAVITY: Final = 800.0
 DEFAULT_RESTITUTION: Final = 0.45
 DEFAULT_FRICTION: Final = 0.65
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
+DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE: Final = 0.0
 # Measured overhand frag pin pull + release (1.80 s) plus gun holster and redraw (~0.55 s each).
 DEFAULT_THROW_BUSY_SECONDS: Final = 2.90
 # Engine overhand throw speeds (world units/s): standing/crouch 1000, prone 620.
@@ -208,6 +210,7 @@ class ExplosivesTables(NamedTuple):
     use_sight_cover: bool = False  # if True, mask blasts by perception.sight_matrix[owner, target]
     cache_pos: jax.Array | None = None  # float32[3] or float32[B, 3] active cache position
     wall_bounds: jax.Array | None = None  # float32[4] optional (x_min, x_max, y_min, y_max)
+    friendly_fire_spawn_scale: jax.Array | None = None  # float32[]  FF scale when thrower/victim in own spawn
 
 
 class OrdnanceAction(NamedTuple):
@@ -249,6 +252,7 @@ def default_explosives_tables() -> ExplosivesTables:
         attacking_team=jnp.asarray(TEAM_SECURITY, dtype=jnp.int8),
         cache_damage_mult=jnp.asarray(1.0, dtype=jnp.float32),
         use_sight_cover=False,
+        friendly_fire_spawn_scale=jnp.asarray(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
     )
 
 
@@ -656,6 +660,22 @@ def _resolve_detonations(
     )
     hit_lethal = detonating[:, :, None] & is_lethal_kind[:, :, None] & in_radius & cover_clear & target_alive
 
+    att_team = et.attacking_team if attacking_team is None else attacking_team
+    in_spawn = in_team_spawn_area(
+        agents,
+        tables,
+        stage_idx=stage_idx,
+        attacking_team=att_team,
+    )
+    owner_in_spawn = valid_owner & in_spawn[b_idx, safe_owner]
+    either_in_spawn = owner_in_spawn[:, :, None] | in_spawn[:, None, :]
+    spawn_ff_scale = (
+        jnp.float32(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE)
+        if et.friendly_fire_spawn_scale is None
+        else et.friendly_fire_spawn_scale.astype(jnp.float32)
+    )
+    ff_scale = jnp.where(either_in_spawn, spawn_ff_scale, et.friendly_fire_scale)
+
     falloff = jnp.clip(
         jnp.float32(1.0) - dist / jnp.maximum(radius[:, :, None], jnp.float32(1e-6)),
         jnp.float32(0.0),
@@ -668,7 +688,7 @@ def _resolve_detonations(
         & (owner_team[:, :, None] == agents.team[:, None, :])
         & (agents.team[:, None, :] != TEAM_NONE)
     )
-    scaled_dmg = jnp.where(is_teammate, raw_dmg * et.friendly_fire_scale, raw_dmg)
+    scaled_dmg = jnp.where(is_teammate, raw_dmg * ff_scale, raw_dmg)
     ord_blast_dmg = jnp.sum(jnp.where(hit_lethal, scaled_dmg, jnp.float32(0.0)), axis=1)
 
     # Concussive blasts (frag, C4, rocket; excluding incendiaries) deafen affected agents for BLAST_SECONDS.
@@ -708,7 +728,6 @@ def _resolve_detonations(
 
     blast_supp = jnp.where(hit_lethal, jnp.float32(BLAST_RISE), jnp.float32(0.0))
     supp_add = jnp.minimum(jnp.sum(blast_supp + flash_supp, axis=1), jnp.float32(MAX_LEVEL))
-    att_team = et.attacking_team if attacking_team is None else attacking_team
     cache_dmg = _resolve_cache_damage(
         world,
         detonating=detonating,
@@ -957,6 +976,7 @@ __all__ = [
     "DEFAULT_FRICTION",
     "DEFAULT_GRAVITY",
     "DEFAULT_RESTITUTION",
+    "DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE",
     "DEFAULT_SUPPRESSION_RESISTANCE",
     "DEFAULT_THROW_BUSY_SECONDS",
     "DEFAULT_THROW_SPEED",

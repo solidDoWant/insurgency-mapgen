@@ -1291,6 +1291,7 @@ def sim_step(
         config,
         world=state.world,
         attacking_team=active_rules.attacking_team,
+        stage_idx=state.objectives.stage,
     )
     bullet_suppressed = combat_out.suppression_added > jnp.float32(0.0)
     perc_after_combat = perc_updated._replace(

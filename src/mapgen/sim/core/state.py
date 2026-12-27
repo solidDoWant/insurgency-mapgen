@@ -65,6 +65,8 @@ DEFAULT_BREAKABLE_CRATE_HP: Final = 100.0
 
 # Default reach distance (world units) for picking up a ground item.
 PICKUP_RANGE: Final = 64.0
+# Default radius (world units) of a team's active spawn area when spawn_zones omits a 4th radius column.
+DEFAULT_SPAWN_ZONE_RADIUS: Final = 160.0
 # Default width of per-agent ordnance stock vector matching ordnance kind codes.
 DEFAULT_ORD_STOCK_KINDS: Final = 7
 # Default starting frag grenade stock per agent matching standard kit loadout.
@@ -755,6 +757,53 @@ def init_spare_mags(
     rem = jnp.maximum(res_i32[..., None] - slot_idx * safe_clip[..., None], jnp.int32(0))
     packed = jnp.minimum(rem, safe_clip[..., None])
     return jnp.where(valid_clip[..., None], packed, jnp.int32(0)).astype(jnp.int16)
+
+
+def in_team_spawn_area(
+    agents: AgentState,
+    tables: SimStaticTables | None,
+    *,
+    stage_idx: jax.Array | None = None,
+    attacking_team: int | jax.Array = TEAM_SECURITY,
+    default_radius: float = DEFAULT_SPAWN_ZONE_RADIUS,
+) -> jax.Array:
+    """Return ``bool[B, A]`` marking agents currently inside their own team's active spawn area."""
+    batch_size, num_agents = agents.alive.shape
+    if tables is None or tables.spawn_zones is None:
+        return jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+    spawns = tables.spawn_zones
+    if spawns.ndim < 3 or int(spawns.shape[-3]) == 0:
+        return jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+
+    num_stages = int(spawns.shape[-3])
+    stage_vec = (
+        jnp.zeros((batch_size,), dtype=jnp.int32)
+        if stage_idx is None
+        else jnp.broadcast_to(jnp.asarray(stage_idx, dtype=jnp.int32), (batch_size,))
+    )
+    safe_stage = jnp.clip(stage_vec, 0, num_stages - 1)
+    if spawns.ndim == 4:
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+        pair = spawns[b_idx, safe_stage]
+    else:
+        pair = spawns[safe_stage]
+
+    att_center = pair[:, 0, :3].astype(jnp.float32)
+    def_center = pair[:, 1, :3].astype(jnp.float32)
+    if int(pair.shape[-1]) >= 4:
+        att_radius = pair[:, 0, 3].astype(jnp.float32)
+        def_radius = pair[:, 1, 3].astype(jnp.float32)
+    else:
+        att_radius = jnp.full((batch_size,), default_radius, dtype=jnp.float32)
+        def_radius = jnp.full((batch_size,), default_radius, dtype=jnp.float32)
+
+    att_code = jnp.asarray(attacking_team, dtype=jnp.int8)
+    is_att = agents.team == att_code
+    has_team = agents.team != jnp.int8(TEAM_NONE)
+    own_center = jnp.where(is_att[..., None], att_center[:, None, :], def_center[:, None, :])
+    own_radius = jnp.where(is_att, att_radius[:, None], def_radius[:, None])
+    dist = jnp.linalg.norm(agents.pos.astype(jnp.float32) - own_center, axis=-1)
+    return (has_team & (dist <= own_radius)).astype(jnp.bool_)
 
 
 def state_nbytes(state: object) -> int:
