@@ -68,6 +68,7 @@ from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
+    OUTCOME_TIMEOUT,
     PICKUP_GRENADE,
     PICKUP_NONE,
     PICKUP_RANGE,
@@ -1011,17 +1012,24 @@ def _outcome_reward(
     *,
     was_terminal: jax.Array,
     next_outcome: jax.Array,
+    just_truncated: jax.Array,
     active_mask: jax.Array,
     team: jax.Array,
     attacking_team: int,
 ) -> jax.Array:
-    """Compute strictly outcome-only sparse terminal reward in ``{-1.0, 0.0, +1.0}``."""
+    """Compute strictly outcome-only sparse terminal reward in ``{-1.0, 0.0, +1.0}``.
+
+    Round clock expiration (``OUTCOME_TIMEOUT`` or ``max_ticks`` truncation without
+    termination) is scored as a defender win (``+1.0`` defenders, ``-1.0`` attackers).
+    """
     just_terminated = (~was_terminal) & (next_outcome != OUTCOME_ONGOING)
     att_team = jnp.int8(attacking_team)
     is_att = active_mask & (team == att_team)
     is_def = active_mask & (team != att_team) & (team != TEAM_NONE)
     att_won = just_terminated & (next_outcome == OUTCOME_ATTACK_WIN)
-    def_won = just_terminated & (next_outcome == OUTCOME_DEFEND_WIN)
+    def_won = (
+        just_terminated & ((next_outcome == OUTCOME_DEFEND_WIN) | (next_outcome == OUTCOME_TIMEOUT))
+    ) | just_truncated
     att_rew = jnp.where(is_att, jnp.float32(1.0), jnp.where(is_def, jnp.float32(-1.0), jnp.float32(0.0)))
     def_rew = jnp.where(is_def, jnp.float32(1.0), jnp.where(is_att, jnp.float32(-1.0), jnp.float32(0.0)))
     return (
@@ -1399,15 +1407,23 @@ def sim_step(
         )
 
     # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
+    next_tick = state.tick + jnp.int32(1)
+    just_truncated = (
+        (~was_terminal)
+        & (work_state.objectives.outcome == OUTCOME_ONGOING)
+        & (state.tick < jnp.int32(resolved_max))
+        & (next_tick >= jnp.int32(resolved_max))
+    )
     reward = _outcome_reward(
         was_terminal=was_terminal,
         next_outcome=work_state.objectives.outcome,
+        just_truncated=just_truncated,
         active_mask=work_state.agents.active_mask,
         team=work_state.agents.team,
         attacking_team=active_rules.attacking_team,
     )
     stepped_state = work_state._replace(
-        tick=state.tick + jnp.int32(1),
+        tick=next_tick,
         episode_return=state.episode_return + reward,
         rng_key=next_rng_keys,
         ext_state=cur_ext,

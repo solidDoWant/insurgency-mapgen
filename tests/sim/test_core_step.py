@@ -361,18 +361,21 @@ def test_terminal_lane_freeze_and_outcome_only_rewards() -> None:
         np.asarray(out_1.info["outcome"]),
         np.asarray([OUTCOME_ONGOING, OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT], dtype=np.int8),
     )
-    # Ongoing and timeout lanes earn strictly 0.0 (no shaping).
+    # Ongoing lane earns strictly 0.0 (no shaping).
     np.testing.assert_array_equal(np.asarray(out_1.reward[0]), np.zeros((4,), dtype=np.float32))
-    np.testing.assert_array_equal(np.asarray(out_1.reward[3]), np.zeros((4,), dtype=np.float32))
     # Attack win: +1 attackers, -1 defenders.
     np.testing.assert_array_equal(
         np.asarray(out_1.reward[1]),
         np.where(np.asarray(is_att[1]), 1.0, np.where(np.asarray(is_def[1]), -1.0, 0.0)).astype(np.float32),
     )
-    # Defend win: +1 defenders, -1 attackers.
+    # Defend win and round timeout: +1 defenders, -1 attackers.
     np.testing.assert_array_equal(
         np.asarray(out_1.reward[2]),
         np.where(np.asarray(is_def[2]), 1.0, np.where(np.asarray(is_att[2]), -1.0, 0.0)).astype(np.float32),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(out_1.reward[3]),
+        np.where(np.asarray(is_def[3]), 1.0, np.where(np.asarray(is_att[3]), -1.0, 0.0)).astype(np.float32),
     )
     assert bool(jnp.all(jnp.isin(out_1.reward, jnp.asarray([-1.0, 0.0, 1.0], dtype=jnp.float32))))
 
@@ -421,3 +424,50 @@ def test_flash_timers_decrement_by_one_per_step() -> None:
     next_state, _ = sim_step(jax.random.PRNGKey(32), state, action, tables, config)
     np.testing.assert_array_equal(np.asarray(next_state.perception.blind_ticks), np.full((2, 4), 9, dtype=np.int16))
     np.testing.assert_array_equal(np.asarray(next_state.perception.deaf_ticks), np.full((2, 4), 6, dtype=np.int16))
+
+
+def test_attacker_timeout_truncation_scores_attacker_loss_and_defender_win() -> None:
+    """Expiring max_ticks without termination awards -1.0 to attackers and +1.0 to defenders once."""
+    batch_size = 2
+    caps = BucketCaps(agents=4, rays=0)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    obj_zones = jnp.asarray([[0.0, 0.0, 0.0, 200.0, 0.0]], dtype=jnp.float32)
+    tables = _make_tables(caps, objective_zones=obj_zones)
+    rules = ObjectiveRules(num_stages=1, capture_time=1.0, counterattack_disable=True, round_time_ticks=100)
+
+    state, _ = sim_reset(jax.random.PRNGKey(41), tables, config, batch_size=batch_size, rules=rules)
+    is_att = np.asarray(state.agents.team == TEAM_SECURITY)
+    is_def = np.asarray(state.agents.team == TEAM_INSURGENT)
+
+    # Lane 0: reaches max_ticks=5 without terminating -> truncated attacker loss (-1.0) / defender win (+1.0).
+    # Lane 1: captures on exact max_ticks=5 -> terminated attack win (+1.0 attackers / -1.0 defenders).
+    pos = state.agents.pos
+    pos = pos.at[0, :2].set(jnp.asarray([-1000.0, 0.0, 0.0], dtype=jnp.float32))
+    pos = pos.at[0, 2:].set(jnp.asarray([1000.0, 0.0, 0.0], dtype=jnp.float32))
+    pos = pos.at[1, :2].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32))
+    pos = pos.at[1, 2:].set(jnp.asarray([1000.0, 0.0, 0.0], dtype=jnp.float32))
+    state = state._replace(
+        tick=jnp.asarray([4, 4], dtype=jnp.int32),
+        agents=state.agents._replace(pos=pos),
+        objectives=state.objectives._replace(capture_progress=jnp.asarray([0.0, 0.99], dtype=jnp.float32)),
+    )
+
+    action = idle_sim_action(batch_size, 4)
+    state_1, out_1 = sim_step(jax.random.PRNGKey(42), state, action, tables, config, rules=rules, max_ticks=5)
+
+    assert not bool(out_1.terminated[0])
+    assert bool(out_1.truncated[0])
+    assert int(out_1.info["outcome"][0]) == OUTCOME_ONGOING
+    expected_timeout_rew = np.where(is_def[0], 1.0, np.where(is_att[0], -1.0, 0.0)).astype(np.float32)
+    np.testing.assert_array_equal(np.asarray(out_1.reward[0]), expected_timeout_rew)
+    np.testing.assert_array_equal(np.asarray(state_1.episode_return[0]), expected_timeout_rew)
+
+    assert bool(out_1.terminated[1])
+    assert not bool(out_1.truncated[1])
+    assert int(out_1.info["outcome"][1]) == OUTCOME_ATTACK_WIN
+    expected_win_rew = np.where(is_att[1], 1.0, np.where(is_def[1], -1.0, 0.0)).astype(np.float32)
+    np.testing.assert_array_equal(np.asarray(out_1.reward[1]), expected_win_rew)
+
+    # Stepping a truncated lane again without reset does not double-count the timeout penalty.
+    _, out_2 = sim_step(jax.random.PRNGKey(43), state_1, action, tables, config, rules=rules, max_ticks=5)
+    np.testing.assert_array_equal(np.asarray(out_2.reward[0]), np.zeros((4,), dtype=np.float32))
