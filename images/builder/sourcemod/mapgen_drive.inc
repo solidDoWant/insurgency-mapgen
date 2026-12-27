@@ -199,10 +199,33 @@ bool ReloadPress(int client, int weapon, int rounds)
     return true;
 }
 
+// Whether `client` lies still to fire. The game stops a prone player while the attack key is down, and it lowers the gun
+// of one that crawls. The puppet taps the key, so without this it would crawl on between two shots and never fire. With an
+// empty gun, or while it reloads, its key is up and it may crawl.
+bool FiresProne(int client, bool fire)
+{
+    if (!fire || GetEntProp(client, Prop_Send, "m_iCurrentStance") != STANCE_PRONE)
+    {
+        return false;
+    }
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    return weapon != -1 && LoadedRounds(weapon, clip) != 0 && !InReload(weapon);
+}
+
+// Whether the trigger that the last command of a prone puppet pressed stays down: until the gun has fired a round.
+// Not with an empty chamber: the game works the pump of a gun only while the attack key is up.
+bool ProneTriggerHeld(int client, int weapon, int rounds)
+{
+    return g_triggerDown[client] && g_roundsSincePress[client] == 0 && rounds > 0 && !InReload(weapon)
+        && MagazineChambered(weapon) != 0 && GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
+}
+
 // The trigger and reload buttons of one user command. A held trigger fires a semi-automatic or pump
 // weapon only once, so the trigger goes down only when it was up in the previous command and the
 // weapon can fire again: every weapon then fires at its own cycle rate, an automatic one too. An
-// order to reload comes before the trigger. The rounds read here are the ones NoteShot compares.
+// order to reload comes before the trigger. The rounds read here are the ones NoteShot compares. A prone
+// puppet keeps the trigger down until its gun has fired: after a crawl the gun is lowered at first.
 int TriggerButtons(int client, bool fire)
 {
     int clip;
@@ -240,6 +263,10 @@ int TriggerButtons(int client, bool fire)
                 GetClientWeapon(client, name, sizeof(name));
                 LogToGame("mapgen_puppet fire_mode uid=%d weapon=%s t=%.2f", GetClientUserId(client), name, RoundTime());
             }
+        }
+        else if (fire && ProneTriggerHeld(client, weapon, rounds))
+        {
+            buttons |= INS_ATTACK1;
         }
         else if (fire && !g_triggerDown[client] && CanFire(client, weapon))
         {
@@ -1559,6 +1586,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     bool triggering = !throwing && (ChargeStep(client, throwButtons) || PlantStep(client, throwButtons));
     fire = fire && !triggering;
     CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
+    if (FiresProne(client, fire))
+    {
+        dx = 0.0;
+        dy = 0.0;
+    }
     if (fireControl)
     {
         // The test's shooter keeps its station: a sidestep would clear the line it tests.
@@ -1573,6 +1605,9 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
     bool wantProne = g_stance[client] == STANCE_PRONE;
     bool pressProne = PressProne(client, prone, wantProne, view[0]);
+    bool pressCrouch = PressCrouch(client, prone);
+    // While a prone player presses the trigger, the game drops its crouch key.
+    fire = fire && !pressCrouch;
     // A fake client's view is the engine's own: after a spawn its fix-angle flag stays set, as no
     // network client confirms it, and PlayerRunCommand then copies the player's old view over the
     // command's angles, so the puppet would keep walking and shooting along its spawn view. Writing
@@ -1628,6 +1663,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         buttons |= INS_PRONE;
     }
+    if (pressCrouch)
+    {
+        buttons |= INS_DUCK;
+    }
     if (g_stance[client] == 1 && !prone && (!throwing || walks))
     {
         buttons |= INS_DUCK;
@@ -1668,13 +1707,23 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
 
 // Whether this command presses the prone key. Prone is a toggle: one command presses it, the next releases it, while the
 // stance is wrong. A puppet on its way down (it crouches first) needs no other press. A puppet that is not prone and whose
-// view (`pitch`, of this command) is too high for the game to let it lie down waits until it looks lower.
+// view (`pitch`, of this command) is too high for the game to let it lie down waits until it looks lower. A prone puppet
+// that should crouch does not press it: the prone key takes it all the way up (see PressCrouch).
 bool PressProne(int client, bool prone, bool wantProne, float pitch)
 {
     bool goesDown = wantProne && MeasureDesiredStance(client) == STANCE_PRONE;
     bool looksTooHigh = wantProne && pitch < -MAX_PRONE_ENTER_PITCH;
-    g_pronePressed[client] = prone != wantProne && !goesDown && !looksTooHigh && !g_pronePressed[client];
+    bool crouchesUp = prone && g_stance[client] == STANCE_CROUCH;
+    g_pronePressed[client] = prone != wantProne && !crouchesUp && !goesDown && !looksTooHigh && !g_pronePressed[client];
     return g_pronePressed[client];
+}
+
+// Whether this command presses the crouch key to get a prone puppet up into the crouch. The game takes only a new press,
+// and it refuses one for a short time after the puppet lay down, so one command presses the key and the next releases it.
+bool PressCrouch(int client, bool prone)
+{
+    g_crouchPressed[client] = prone && g_stance[client] == STANCE_CROUCH && !g_crouchPressed[client];
+    return g_crouchPressed[client];
 }
 
 // The view of a held command without an intent, with the same aim rules as an intent: after the

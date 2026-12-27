@@ -108,6 +108,7 @@
 #define CHARGE_GRACE 2.0
 #define ARRIVE_DISTANCE 16.0
 #define MOVE_INPUT 400.0
+#define STANCE_CROUCH 1
 #define STANCE_PRONE 2
 #define CREATE_RETRY 1.0
 // Game seconds a puppet may take to enter the game before the plugin kicks it and makes it again.
@@ -351,6 +352,8 @@ int g_aimAgent[MAXPLAYERS + 1];
 float g_aimPoint[MAXPLAYERS + 1][3];
 bool g_fire[MAXPLAYERS + 1];
 bool g_pronePressed[MAXPLAYERS + 1];
+// Whether the last command pressed the crouch key to get a prone puppet up into the crouch.
+bool g_crouchPressed[MAXPLAYERS + 1];
 
 // The intent a puppet holds, when its last command carried one.
 bool g_hasIntent[MAXPLAYERS + 1];
@@ -817,6 +820,7 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
+    g_crouchPressed[client] = false;
     UseOrder(client, false);
     g_useLeft[client] = 0;
     ThrowReset(client);
