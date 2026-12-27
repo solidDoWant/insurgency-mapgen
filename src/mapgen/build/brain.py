@@ -739,7 +739,7 @@ class PuppetBrain:
                     w,
                     intent=self._kept_apart(_wire_intent(o.player, i, waypoint), o),
                     aim_error=aim_errors.error_for(o.player, key, _aim_distance(o, key), o.time),
-                    stance="prone" if i.prone else w.stance,
+                    stance="prone" if i.prone else "crouch" if i.crouch else w.stance,
                     use=i.use,
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)

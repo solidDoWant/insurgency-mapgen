@@ -489,11 +489,15 @@ def test_a_puppet_walks_as_fast_as_in_core(spec: MapSpec, situation: SimState, m
     action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
     action[0, :2] = move
     intent = core_intents(jnp.asarray(action), [o])[0]
-    share = float(jnp.linalg.norm(_apply_view_fractions(jnp.asarray(move), jnp.float32(30.0))))
-    assert intent.speed == pytest.approx(share * RUN_SPEED, rel=1e-4)
     assert intent.move_point is not None
+    assert intent.speed is not None
     way = np.subtract(intent.move_point, o.position)[:2]
-    assert way / np.hypot(*way) == pytest.approx(np.asarray(move) / np.hypot(*move), abs=1e-4)
+    way /= np.hypot(*way)
+    assert way == pytest.approx(np.asarray(move) / np.hypot(*move), abs=1e-4)
+    # The game itself slows a step to the side or back, so the order must not.
+    game = intent.speed * _apply_view_fractions(jnp.asarray(way, jnp.float32), jnp.float32(30.0))
+    core = RUN_SPEED * _apply_view_fractions(jnp.asarray(move), jnp.float32(30.0))
+    assert np.asarray(game) == pytest.approx(np.asarray(core), rel=1e-3, abs=1e-2)
 
 
 def test_loose_rounds_count_one_by_one(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
