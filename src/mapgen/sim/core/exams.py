@@ -83,9 +83,9 @@ from mapgen.sim.rl_norm import RunningStats, normalize_obs
 from mapgen.sim.rl_rnn import GRUCellBlock
 from mapgen.sim.rl_trainer_core import ActorCriticParams
 
-type ExamMode = Literal["policy", "scripted", "random"]
+type ExamMode = Literal["policy", "scripted", "random", "idle"]
 
-_VALID_EXAM_MODES: Final[frozenset[str]] = frozenset({"policy", "scripted", "random"})
+_VALID_EXAM_MODES: Final[frozenset[str]] = frozenset({"policy", "scripted", "random", "idle"})
 _LIVES_RATIO_EPS: Final[float] = 1e-6
 _ELO_BASE: Final[float] = 1000.0
 _ELO_SCALE: Final[float] = 400.0
@@ -105,6 +105,8 @@ class CoreExamConfig:
     seed: int = 42
     pass_win_margin: float = 0.05
     pass_reward_margin: float = 0.01
+    min_kill_margin: float = 0.25
+    min_objective_margin: float = 0.05
 
     def __post_init__(self) -> None:
         if self.episodes_per_map < 1:
@@ -115,6 +117,10 @@ class CoreExamConfig:
             raise ValueError(f"pass_win_margin must be >= 0.0, got {self.pass_win_margin}")
         if self.pass_reward_margin < 0.0:
             raise ValueError(f"pass_reward_margin must be >= 0.0, got {self.pass_reward_margin}")
+        if self.min_kill_margin < 0.0 or not math.isfinite(self.min_kill_margin):
+            raise ValueError(f"min_kill_margin must be finite and >= 0.0, got {self.min_kill_margin}")
+        if self.min_objective_margin < 0.0 or not math.isfinite(self.min_objective_margin):
+            raise ValueError(f"min_objective_margin must be finite and >= 0.0, got {self.min_objective_margin}")
 
 
 DEFAULT_EXAM_CONFIG: Final = CoreExamConfig()
@@ -464,6 +470,8 @@ def _select_exam_policy_action(
             minval=-1.0,
             maxval=1.0,
         )
+    elif mode == "idle":
+        flat_ctrl = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     else:
         assert policy_params is not None
         assert policy_obs_norm is not None
@@ -754,6 +762,33 @@ def _write_exam_json(out_path: Path, entry: dict[str, Any]) -> None:
         raise
 
 
+def _evaluate_exam_pass(
+    policy_m: CoreExamMetrics,
+    scripted_m: CoreExamMetrics,
+    random_m: CoreExamMetrics,
+    idle_m: CoreExamMetrics,
+    cfg: CoreExamConfig,
+) -> tuple[bool, bool, bool, bool, bool]:
+    """Return ``(passed, beats_random, beats_idle, beats_scripted, has_combat_skill)``."""
+    beats_random = (policy_m.mean_reward > random_m.mean_reward + cfg.pass_reward_margin) and (
+        policy_m.win_rate >= random_m.win_rate or policy_m.lives_ratio > random_m.lives_ratio
+    )
+    beats_idle = (policy_m.mean_reward > idle_m.mean_reward + cfg.pass_reward_margin) and (
+        policy_m.win_rate >= idle_m.win_rate or policy_m.lives_ratio > idle_m.lives_ratio
+    )
+    beats_scripted = (policy_m.win_rate >= scripted_m.win_rate + cfg.pass_win_margin) and (
+        policy_m.mean_reward > scripted_m.mean_reward + cfg.pass_reward_margin
+    )
+    has_combat_skill = (
+        policy_m.kills_per_episode > max(idle_m.kills_per_episode, random_m.kills_per_episode) + cfg.min_kill_margin
+    ) and (
+        policy_m.objectives_per_round > idle_m.objectives_per_round + cfg.min_objective_margin
+        or policy_m.win_rate > scripted_m.win_rate + cfg.pass_win_margin
+    )
+    passed = bool(beats_random and beats_idle and beats_scripted and has_combat_skill)
+    return passed, beats_random, beats_idle, beats_scripted, has_combat_skill
+
+
 def run_core_exam(
     checkpoint_dir: Path,
     map_specs: Sequence[MapSpec],
@@ -775,6 +810,7 @@ def run_core_exam(
     policy_results: list[CoreExamMetrics] = []
     scripted_results: list[CoreExamMetrics] = []
     random_results: list[CoreExamMetrics] = []
+    idle_results: list[CoreExamMetrics] = []
 
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
@@ -783,6 +819,8 @@ def run_core_exam(
             seed=cfg.seed + idx,
             pass_win_margin=cfg.pass_win_margin,
             pass_reward_margin=cfg.pass_reward_margin,
+            min_kill_margin=cfg.min_kill_margin,
+            min_objective_margin=cfg.min_objective_margin,
         )
         policy_results.append(
             evaluate_policy_on_map(
@@ -814,25 +852,36 @@ def run_core_exam(
                 controlled_agent=controlled_agent,
             )
         )
+        idle_results.append(
+            evaluate_policy_on_map(
+                map_spec,
+                None,
+                cfg=map_cfg,
+                lower_policy=None,
+                mode="idle",
+                controlled_agent=controlled_agent,
+            )
+        )
 
     policy_m = _aggregate_exam_metrics(policy_results)
     scripted_m = _aggregate_exam_metrics(scripted_results)
     random_m = _aggregate_exam_metrics(random_results)
+    idle_m = _aggregate_exam_metrics(idle_results)
 
-    beats_random = (policy_m.mean_reward >= random_m.mean_reward + cfg.pass_reward_margin) and (
-        policy_m.win_rate >= random_m.win_rate or policy_m.lives_ratio > random_m.lives_ratio
+    passed, beats_random, beats_idle, beats_scripted, has_combat_skill = _evaluate_exam_pass(
+        policy_m,
+        scripted_m,
+        random_m,
+        idle_m,
+        cfg,
     )
-    beats_scripted = (policy_m.win_rate >= scripted_m.win_rate + cfg.pass_win_margin) and (
-        policy_m.mean_reward >= scripted_m.mean_reward + cfg.pass_reward_margin
-    )
-    passed = bool(beats_random and beats_scripted)
 
     entry: dict[str, Any] = {
         "checkpoint": ckpt_path.name,
         "stage": str(stage),
         "summary": (
             f"win_rate={policy_m.win_rate:.2f} "
-            f"(scripted={scripted_m.win_rate:.2f}, random={random_m.win_rate:.2f}), "
+            f"(scripted={scripted_m.win_rate:.2f}, random={random_m.win_rate:.2f}, idle={idle_m.win_rate:.2f}), "
             f"lives_ratio={policy_m.lives_ratio:.2f}"
         ),
         "scores": {
@@ -847,8 +896,12 @@ def run_core_exam(
             "baseline.scripted.mean_reward": scripted_m.mean_reward,
             "baseline.random.win_rate": random_m.win_rate,
             "baseline.random.mean_reward": random_m.mean_reward,
+            "baseline.idle.win_rate": idle_m.win_rate,
+            "baseline.idle.mean_reward": idle_m.mean_reward,
             "pass.beats_random": 1.0 if beats_random else 0.0,
             "pass.beats_scripted": 1.0 if beats_scripted else 0.0,
+            "pass.beats_idle": 1.0 if beats_idle else 0.0,
+            "pass.has_combat_skill": 1.0 if has_combat_skill else 0.0,
         },
         "elo": _anchored_elo(policy_m.win_rate, scripted_m.win_rate),
         "passed": passed,

@@ -187,11 +187,8 @@ test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 test-sim-unit-fast: ## Run fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --extra $(NON_SIM_JAX_UNIT_TESTS)); \
-	if [ $${#files[@]} -eq 0 ]; then \
-		echo "test-sim-unit-fast: no files selected"; \
-	else \
-		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
-	fi
+	files+=(tests/ci/test_sim_groups.py); \
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"
 
 .PHONY: test-unit-fast
 test-unit-fast: test-unit-core test-build-unit test-ci-unit test-sim-unit-fast ## Run core unit, build-unit, ci-tests, and fast simulator rule tests (local convenience target).

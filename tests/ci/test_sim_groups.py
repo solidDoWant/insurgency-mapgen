@@ -306,3 +306,10 @@ def test_list_stage_files_disjoint_and_excludes_slow_and_paused() -> None:
     assert sim_set.isdisjoint(paused_set)
     for rel in (*jit_files, *sim_files):
         assert (root / rel).is_file(), rel
+
+
+def test_sim_unit_stage_runs_sim_groups_guard_on_sim_test_changes() -> None:
+    makefile = (sc.ROOT / "Makefile").read_text(encoding="utf-8")
+    target = re.search(r"^test-sim-unit-fast:.*\n((?:\t.*\n)+)", makefile, re.M)
+    assert target is not None
+    assert "tests/ci/test_sim_groups.py" in target.group(1)

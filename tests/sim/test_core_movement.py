@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.movement import (
+    MAX_PRONE_ENTER_PITCH,
     MAX_VIEW_PITCH,
     MoveAction,
     idle_move_action,
@@ -253,6 +254,49 @@ def test_area_index_update_ignores_padded_buckets() -> None:
     nxt = step_movement(cur, idle_move_action(1, 2), tables, config)
     assert int(nxt.area_idx[0, 0]) == 2
     assert int(nxt.area_idx[0, 1]) == 0
+
+
+def test_prone_entry_blocked_when_looking_too_far_upward() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    want_prone = idle_move_action(1, 2)._replace(
+        want_stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+    )
+
+    # Standing or crouching while looking > 10 degrees upward ignores the prone order.
+    for start_stance in (STANCE_STAND, STANCE_CROUCH):
+        cur = agents._replace(
+            stance=jnp.full((1, 2), start_stance, dtype=jnp.int8),
+            pitch=jnp.asarray([[MAX_PRONE_ENTER_PITCH + 0.1, 45.0]], dtype=jnp.float32),
+        )
+        nxt = step_movement(cur, want_prone, tables, config)
+        assert int(nxt.stance[0, 0]) == start_stance
+        assert int(nxt.stance[0, 1]) == start_stance
+
+    # Looking at or below 10 degrees upward (10, 0, or downward) allows entering prone.
+    for start_stance in (STANCE_STAND, STANCE_CROUCH):
+        for pitch_pair in ([MAX_PRONE_ENTER_PITCH, 0.0], [-30.0, -89.0]):
+            cur = agents._replace(
+                stance=jnp.full((1, 2), start_stance, dtype=jnp.int8),
+                pitch=jnp.asarray([pitch_pair], dtype=jnp.float32),
+            )
+            nxt = step_movement(cur, want_prone, tables, config)
+            assert int(nxt.stance[0, 0]) == STANCE_PRONE
+            assert int(nxt.stance[0, 1]) == STANCE_PRONE
+
+    # Already prone agents may look upward past 10 degrees without being forced out of prone.
+    cur_prone = agents._replace(
+        stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+        pitch=jnp.asarray([[45.0, 80.0]], dtype=jnp.float32),
+    )
+    look_up_prone = want_prone._replace(
+        pitch_delta=jnp.full((1, 2), 5.0, dtype=jnp.float32),
+    )
+    nxt_prone = step_movement(cur_prone, look_up_prone, tables, config)
+    assert int(nxt_prone.stance[0, 0]) == STANCE_PRONE
+    assert int(nxt_prone.stance[0, 1]) == STANCE_PRONE
+    assert float(nxt_prone.pitch[0, 0]) > 45.0
+    assert float(nxt_prone.pitch[0, 1]) > 80.0
 
 
 def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:

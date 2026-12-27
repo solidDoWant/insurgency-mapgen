@@ -46,6 +46,7 @@ from mapgen.sim.policy import STANCES
 
 # View clamping and body-facing thresholds.
 MAX_VIEW_PITCH: Final = 89.0
+MAX_PRONE_ENTER_PITCH: Final = 10.0
 MAX_STEP_UP: Final[float] = 24.0
 CRAWL_TURNS_BODY_ABOVE: Final = 1.0
 TIME_SLACK: Final = 1e-3
@@ -627,7 +628,15 @@ def _update_stance_and_eye(
     rising = want_stance < cur_stance
     blocked_prone = rising & (cur_stance == STANCE_PRONE) & ((prone_cd > jnp.float32(TIME_SLACK)) | ~agents.on_ground)
     blocked_crouch = rising & (cur_stance == STANCE_CROUCH) & (prone_cd > jnp.float32(TIME_SLACK))
-    target_stance = jnp.where(blocked_prone | blocked_crouch, cur_stance, want_stance).astype(jnp.int8)
+    # Cannot enter prone from standing or crouching while looking more than 10 degrees upward.
+    blocked_enter_prone = (
+        (want_stance == STANCE_PRONE)
+        & (cur_stance != STANCE_PRONE)
+        & (agents.pitch.astype(jnp.float32) > jnp.float32(MAX_PRONE_ENTER_PITCH))
+    )
+    target_stance = jnp.where(blocked_prone | blocked_crouch | blocked_enter_prone, cur_stance, want_stance).astype(
+        jnp.int8
+    )
 
     changed = live & (target_stance != cur_stance)
     goes_prone = changed & (target_stance == STANCE_PRONE)
@@ -1149,6 +1158,7 @@ __all__ = [
     "CROUCH_SECONDS",
     "LEAN_SECONDS",
     "LEAN_SPEED",
+    "MAX_PRONE_ENTER_PITCH",
     "MAX_STEP_UP",
     "MAX_VIEW_PITCH",
     "PRONE_EYE_HEIGHT",
