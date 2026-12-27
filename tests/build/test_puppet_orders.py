@@ -26,7 +26,7 @@ from mapgen.build.puppet_protocol import (
 )
 from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.deafness import FLASH_ROWS
+from mapgen.sim.deafness import BLAST_DELAY, BLAST_SECONDS, FLASH_ROWS, MUFFLED
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders
 from mapgen.sim.jaxguns import best_gun
 from mapgen.sim.jaxmotor import (
@@ -338,11 +338,13 @@ def test_the_plugin_reports_a_flash_by_the_values_of_the_game() -> None:
     assert "float over = end - length + GetEntDataFloat(client, g_bodyFlash);" in blind
     # The game ends a flash with its timer, also before that sum is over.
     assert "if (over > end)\n    {\n        over = end;\n    }\n    float left = over - GetGameTime();" in blind
-    rows = re.search(r"BODY_DEAF\[\]\[2\] = \{(.*)\};", text)
+    rows = re.search(r"BODY_DEAF\[\]\[3\] = \{(.*)\};", text)
     assert rows is not None
-    told = [tuple(map(float, row)) for row in re.findall(r"\{([\d.]+), ([\d.]+)\}", rows.group(1))]
-    assert told == [(near, seconds) for near, seconds, _ in FLASH_ROWS]
-    assert "distance < BODY_DEAF[i][0]" in _body(text, "MRESReturn BodyDeafen(")
+    told = [tuple(map(float, row)) for row in re.findall(r"\{([\d.]+), ([\d.]+), ([\d.]+)\}", rows.group(1))]
+    assert told == list(FLASH_ROWS)
+    deafen = _body(text, "MRESReturn BodyDeafen(")
+    assert "distance < BODY_DEAF[i][0]" in deafen
+    assert "g_bodyDeafShare[client] = BODY_DEAF[i][2];" in deafen
     assert "    BodyForget(client);" in _body(puppet_source(), "void Event_PlayerSpawn(")
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
     game = games.find_key("Games").find_key("insurgency")
@@ -350,6 +352,34 @@ def test_the_plugin_reports_a_flash_by_the_values_of_the_game() -> None:
     detour = game.find_key("Functions").find_key("CINSPlayer::Deafen")
     assert (detour["this"], detour["return"]) == ("entity", "void")
     assert [e.find_key("type").value for e in detour.find_key("arguments")] == ["float"]
+
+
+def test_the_plugin_reports_the_deafness_of_a_blast_by_the_game_s_own_call() -> None:
+    text = (SOURCEMOD / "mapgen_body.inc").read_text()
+    told = dict(re.findall(r"#define BODY_BLAST_(\w+) ([\d.]+)", text))
+    assert {k: float(v) for k, v in told.items()} == {"DELAY": BLAST_DELAY, "SECONDS": BLAST_SECONDS, "SHARE": MUFFLED}
+    # The hook is on the call that asks for the preset, so a fire, for which the game does not call it, is none.
+    name = "CINSPlayer::QueueDeafnessEffect"
+    prepare = _body(text, "void BodyPrepare(")
+    assert f'DynamicDetour.FromConf(conf, "{name}")' in prepare
+    assert "blast.Enable(Hook_Pre, BodyBlast)" in prepare
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    game = games.find_key("Games").find_key("insurgency")
+    assert "@_ZN10CINSPlayer19QueueDeafnessEffectEv" in str(game.find_key("Signatures").find_key(name))
+    detour = game.find_key("Functions").find_key(name)
+    assert (detour["this"], detour["return"]) == ("entity", "void")
+    # The preset starts after its delay and takes the place of the one before.
+    assert "g_bodyBlastAt[client] = GetGameTime() + BODY_BLAST_DELAY;" in _body(text, "MRESReturn BodyBlast(")
+    starts = _body(text, "void BodyBlastStarts(")
+    assert "g_bodyDeafUntil[client] = g_bodyBlastAt[client] + BODY_BLAST_SECONDS;" in starts
+    assert "g_bodyDeafShare[client] = BODY_BLAST_SHARE;" in starts
+    # What waits starts first, before another effect and before each report.
+    for user, then in (("MRESReturn BodyBlast(", "BODY_BLAST_DELAY"), ("MRESReturn BodyDeafen(", "BODY_DEAF[i][1]")):
+        assert _body(text, user).index("BodyBlastStarts(client);") < _body(text, user).index(then)
+    senses = _body(text, "void AddSenses(")
+    assert senses.index("BodyBlastStarts(client);") < senses.index("g_bodyDeafUntil[client]")
+    assert 'body.SetFloat("deaf_share", left > 0.0 ? g_bodyDeafShare[client] : 1.0);' in senses
+    assert "g_bodyBlastAt[client] = 0.0;" in _body(text, "void BodyForget(")
 
 
 def test_a_contact_carries_its_stance() -> None:
@@ -365,7 +395,7 @@ def test_a_contact_carries_its_stance() -> None:
 
 def test_a_request_carries_the_body_of_the_puppet_and_the_state_of_the_capture() -> None:
     body = BodyState((1.0, -2.0, 3.0), 2, on_ground=False, stamina=0.5, lean=-0.25, crouch_share=1.0, sights=0.75)
-    body = replace(body, blind=2.5, deaf=1.5, suppression=0.25)
+    body = replace(body, blind=2.5, deaf=1.5, deaf_share=0.5, suppression=0.25)
     objective = ObjectiveState(1, (4.0, 5.0, 6.0), 0.5, contested=False, counterattack=True, cache_health=0.25)
     seen = Observation(0.1, 7, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, objective=objective, body=body)
     (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (seen,))), lambda _: 0).observations
@@ -387,6 +417,7 @@ def test_a_request_carries_the_body_of_the_puppet_and_the_state_of_the_capture()
         ("sights", -0.1),
         ("blind", -0.1),
         ("deaf", -0.1),
+        ("deaf_share", 1.1),
         ("suppression", 1.1),
         ("velocity", [1.0]),
     ],

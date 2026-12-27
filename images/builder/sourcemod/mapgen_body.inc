@@ -11,8 +11,12 @@
 // - `blind`: the seconds that a flash still lasts, 0 without one. The game's own sum: a CountdownTimer starts with each
 //   flash, and m_flFlashDuration is how long it lasts (server_srv.so, CINSPlayer::Blind). The server sets that to 0 when
 //   the timer ends, so a flash from far away ends with the timer, before its duration is over.
-// - `deaf`: the seconds that a flash still deafens the player. The server only asks the player's game for a sound preset and
-//   keeps no time, so the plugin takes the time of the preset, by the distance that the server gives (CINSPlayer::Deafen).
+// - `deaf`: the seconds that a flash or a blast still deafens the player. The server only asks the player's game for a sound
+//   preset and keeps no time, so the plugin takes the time of the preset. A flash has one by the distance that the server
+//   gives (CINSPlayer::Deafen). A blast has the same one for each player that it damages, a moment later
+//   (CINSPlayer::QueueDeafnessEffect, which only CINSRules::RadiusDamage calls, and not for a fire).
+// - `deaf_share`: the share of its hearing range that the player has left meanwhile, by the gain of the preset. 1 when it is
+//   not deaf.
 // - `suppression`: the share of the game's highest level.
 // - `sights`: 0 at the hip to 1 with the sights up, by the part of the change that is over.
 
@@ -25,8 +29,13 @@
 
 // The timer of a flash stands before m_flFlashDuration (CINSPlayer::Blind: 0x1818 and 0x1828).
 #define BODY_FLASH_TIMER -0x10
-// Nearer than this: for how many seconds a flash deafens. The table of mapgen.sim.deafness.
-float BODY_DEAF[][2] = {{600.0, 1.6}, {800.0, 1.0}, {1000.0, 1.5}};
+// Nearer than this: for how many seconds a flash deafens, and the share of the hearing range that is left. The table of
+// mapgen.sim.deafness.
+float BODY_DEAF[][3] = {{600.0, 1.6, 0.0}, {800.0, 1.0, 0.5}, {1000.0, 1.5, 0.5}};
+// The same for a blast, and the seconds from the damage to its preset.
+#define BODY_BLAST_DELAY 0.3
+#define BODY_BLAST_SECONDS 3.0
+#define BODY_BLAST_SHARE 0.5
 
 // A stock bot sees through smoke up to this distance (server_srv.so, CINSBotVision::IsLineOfSightClear).
 #define BODY_SMOKE_NEAR 64.0
@@ -38,6 +47,9 @@ Address g_bodySmokePointer = Address_Null;
 bool g_bodyCacheMissing;
 bool g_bodyDeafens;
 float g_bodyDeafUntil[MAXPLAYERS + 1];
+float g_bodyDeafShare[MAXPLAYERS + 1];
+// When the preset of the last blast starts. 0: none waits.
+float g_bodyBlastAt[MAXPLAYERS + 1];
 int g_bodyFlash = -1;
 int g_bodySightsTimer = -1;
 int g_bodyStanceTimer = -1;
@@ -66,7 +78,10 @@ void BodyPrepare(GameData conf)
             g_bodySmokePointer != Address_Null);
     }
     DynamicDetour deafen = DynamicDetour.FromConf(conf, "CINSPlayer::Deafen");
-    g_bodyDeafens = deafen != null && deafen.Enable(Hook_Pre, BodyDeafen);
+    DynamicDetour blast = DynamicDetour.FromConf(conf, "CINSPlayer::QueueDeafnessEffect");
+    // Without one of the two, a 0 would be no news of the player's ears.
+    g_bodyDeafens = deafen != null && deafen.Enable(Hook_Pre, BodyDeafen) && blast != null
+        && blast.Enable(Hook_Pre, BodyBlast);
     g_bodyFlash = FindSendPropInfo("CINSPlayer", "m_flFlashDuration");
     if (!g_bodyDeafens || g_bodyFlash <= 0)
     {
@@ -93,15 +108,43 @@ float BodyChanged(int client, int offset)
     return 1.0 - Clamp((end - GetGameTime()) / duration, 0.0, 1.0);
 }
 
-// The game deafens `client`, `distance` from a flashbang. A new preset takes the place of the one before.
+// The preset of a blast starts once its time has come.
+void BodyBlastStarts(int client)
+{
+    if (g_bodyBlastAt[client] > 0.0 && g_bodyBlastAt[client] <= GetGameTime())
+    {
+        g_bodyDeafUntil[client] = g_bodyBlastAt[client] + BODY_BLAST_SECONDS;
+        g_bodyDeafShare[client] = BODY_BLAST_SHARE;
+        g_bodyBlastAt[client] = 0.0;
+    }
+}
+
+// A blast damaged `client`. The game keeps one waiting preset: another blast before it starts puts it off.
+public MRESReturn BodyBlast(int client)
+{
+    if (client > 0 && client <= MaxClients)
+    {
+        BodyBlastStarts(client);
+        g_bodyBlastAt[client] = GetGameTime() + BODY_BLAST_DELAY;
+    }
+    return MRES_Ignored;
+}
+
+// The game deafens `client`, `distance` from a flashbang. A new preset takes the place of the one before, also of a longer
+// one. The preset of a blast that still waits comes after it.
 public MRESReturn BodyDeafen(int client, DHookParam params)
 {
+    if (client > 0 && client <= MaxClients)
+    {
+        BodyBlastStarts(client);
+    }
     float distance = params.Get(1);
     for (int i = 0; client > 0 && client <= MaxClients && i < sizeof(BODY_DEAF); i++)
     {
         if (distance < BODY_DEAF[i][0])
         {
             g_bodyDeafUntil[client] = GetGameTime() + BODY_DEAF[i][1];
+            g_bodyDeafShare[client] = BODY_DEAF[i][2];
             break;
         }
     }
@@ -111,6 +154,7 @@ public MRESReturn BodyDeafen(int client, DHookParam params)
 void BodyForget(int client)
 {
     g_bodyDeafUntil[client] = 0.0;
+    g_bodyBlastAt[client] = 0.0;
 }
 
 // The seconds that the last flash still blinds `client`.
@@ -139,8 +183,10 @@ void AddSenses(JSONObject body, int client)
     }
     if (g_bodyDeafens)
     {
+        BodyBlastStarts(client);
         float left = g_bodyDeafUntil[client] - GetGameTime();
         body.SetFloat("deaf", left > 0.0 ? left : 0.0);
+        body.SetFloat("deaf_share", left > 0.0 ? g_bodyDeafShare[client] : 1.0);
     }
     // The level has no name in the game. Another build of the game can have something else at its place.
     float level = SuppressionLevel(client);

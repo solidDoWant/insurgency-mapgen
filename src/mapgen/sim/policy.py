@@ -297,7 +297,8 @@ class BodyState:
     frags: int | None = None  # that it carries, without the one of a running throw
     throw_left: float | None = None  # seconds until the hands are free of a throw
     blind: float | None = None  # the seconds that a flash still blinds it
-    deaf: float | None = None  # the seconds that a flash still deafens it
+    deaf: float | None = None  # the seconds that a flash or a blast still deafens it
+    deaf_share: float | None = None  # the share of its hearing range that it has left meanwhile
     suppression: float | None = None  # the share of the highest level
 
     def to_dict(self) -> dict[str, object]:
@@ -312,7 +313,8 @@ class BodyState:
         if on_ground is not None and not isinstance(on_ground, bool):
             raise PolicyFormatError(f"{where}.on_ground: expected a boolean")
         shares: dict[str, float] = {}
-        shares_from = {"stamina": 0.0, "lean": -1.0, "crouch_share": 0.0, "sights": 0.0, "suppression": 0.0}
+        shares_from = dict.fromkeys(("stamina", "crouch_share", "sights", "deaf_share", "suppression"), 0.0)
+        shares_from["lean"] = -1.0
         for name, low in shares_from.items():
             if d.get(name) is not None:
                 shares[name] = _number(d[name], f"{where}.{name}")
