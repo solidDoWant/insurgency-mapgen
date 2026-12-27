@@ -1,37 +1,43 @@
-"""The game refuses to lie down while a player looks more than 10 degrees up, so a puppet that looks higher lowers its
-view for the command that presses the prone key."""
+"""The game refuses to lie down while a player looks more than 10 degrees up, as the simulator's core does, so a puppet
+that looks higher does not press the prone key."""
 
 import re
 from pathlib import Path
 
+from mapgen.sim.core.movement import MAX_PRONE_ENTER_PITCH
+
 DRIVE = (Path(__file__).resolve().parents[2] / "images" / "builder" / "sourcemod" / "mapgen_drive.inc").read_text()
-REFUSED_ABOVE = -10.0
+(PRESS_PRONE,) = re.findall(r"\nbool PressProne\(.*?\)\n\{\n(.*?)\n\}\n", DRIVE, re.S)
 
 
-def test_the_pitch_of_a_command_that_lies_down_is_one_the_game_accepts() -> None:
-    (pitch,) = re.findall(r"#define PRONE_PITCH (\S+)", DRIVE)
-    assert REFUSED_ABOVE < float(pitch) <= 0.0
+def test_the_plugin_has_the_limit_of_the_simulator() -> None:
+    (limit,) = re.findall(r"#define MAX_PRONE_ENTER_PITCH (\S+)", DRIVE)
+    assert float(limit) == MAX_PRONE_ENTER_PITCH
 
 
-def test_the_view_is_lowered_before_the_player_gets_it_and_restored_in_the_next_command() -> None:
+def test_a_puppet_that_looks_too_high_does_not_press_to_lie_down() -> None:
+    # Up is negative in the game. Exactly the limit is allowed, and getting up has no limit.
+    assert "bool looksTooHigh = wantProne && pitch < -MAX_PRONE_ENTER_PITCH;" in PRESS_PRONE
+    assert "&& !looksTooHigh &&" in PRESS_PRONE
+
+
+def test_the_limit_is_judged_on_the_view_that_the_command_gives_the_player() -> None:
     body = DRIVE[DRIVE.index("public Action OnPlayerRunCmd(") :]
     steps = [
-        "GetClientEyeAngles(client, view);",
-        "view[0] = g_pronePitch[client];",
-        "seen = view;",
-        "PressProne(client, prone, wantProne);",
-        "g_pronePitch[client] = view[0];",
-        "view[0] = PRONE_PITCH;",
-        "fire = false;\n    }\n    // A fake client's view",
+        "bool throwing = ThrowStep(",
+        "PressProne(client, prone, wantProne, view[0]);",
         "TeleportEntity(client, NULL_VECTOR, view, NULL_VECTOR);",
-        "angles = view;",
-        "buttons |= INS_PRONE;",
     ]
     places = [body.index(step) for step in steps]
     assert places == sorted(places)
 
 
+def test_the_plugin_does_not_change_the_view_to_lie_down() -> None:
+    body = DRIVE[DRIVE.index("public Action OnPlayerRunCmd(") : DRIVE.index("\nbool PressProne(")]
+    assert re.findall(r"view\[0\] = ", body) == []
+
+
 def test_a_puppet_on_its_way_down_does_not_press_again() -> None:
-    (body,) = re.findall(r"\nbool PressProne\(.*?\)\n\{\n(.*?)\n\}\n", DRIVE, re.S)
-    assert "wantProne && MeasureDesiredStance(client) == STANCE_PRONE" in body
-    assert "!goesDown && !g_pronePressed[client]" in body
+    assert "wantProne && MeasureDesiredStance(client) == STANCE_PRONE" in PRESS_PRONE
+    assert "!goesDown &&" in PRESS_PRONE
+    assert "!g_pronePressed[client]" in PRESS_PRONE
