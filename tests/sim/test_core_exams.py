@@ -22,6 +22,7 @@ from mapgen.sim.core import (
     SimStaticTables,
     bucket_caps_for,
     default_training_map_spec,
+    evaluate_l0_combat_on_map,
     idle_sim_action,
     load_core_policy,
     train_level0_core,
@@ -732,3 +733,227 @@ def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance() -> None:
     assert bool(np.all(np.asarray(jax.device_get(last_out.truncated))))
     assert not bool(np.any(np.asarray(jax.device_get(last_out.terminated))))
     np.testing.assert_allclose(total_rew, np.full((batch_size,), -1.0, dtype=np.float32), atol=1e-5)
+
+
+def test_combat_env_solo_1v1_defaults_and_no_teammate_free_riding() -> None:
+    """Default combat env spawns 1v1 (0 allies, 1 enemy) and idle attacker never earns positive reward."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    batch_size = 4
+    _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=40,
+        batch_size=batch_size,
+        auto_reset=False,
+    )
+    state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(91), map_spec.tables)
+    active = np.asarray(jax.device_get(state.agents.active_mask))
+    alive = np.asarray(jax.device_get(state.agents.alive))
+    health = np.asarray(jax.device_get(state.agents.health))
+    sight = np.asarray(jax.device_get(state.perception.sight_matrix))
+
+    # Agent 0 (controlled attacker) and Agent 2 (first defender) are active & alive;
+    # Agent 1 (ally) and Agent 3 (second defender) are deactivated with 0 health.
+    expected_mask = np.broadcast_to(np.asarray([[True, False, True, False]]), (batch_size, 4))
+    np.testing.assert_array_equal(active, expected_mask)
+    np.testing.assert_array_equal(alive, expected_mask)
+    np.testing.assert_allclose(health[:, 1], 0.0)
+    np.testing.assert_allclose(health[:, 3], 0.0)
+    assert not bool(np.any(sight[:, 0, 1]))
+    assert not bool(np.any(sight[:, 0, 3]))
+
+    # Keeping num_allies=1 and num_enemies=None preserves all 4 agents (backwards compatible).
+    _, reset_all, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=40,
+        batch_size=batch_size,
+        num_allies=1,
+        num_enemies=None,
+    )
+    state_all, _ = jax.jit(reset_all)(jax.random.PRNGKey(91), map_spec.tables)
+    assert bool(np.all(np.asarray(jax.device_get(state_all.agents.active_mask))))
+    assert bool(np.all(np.asarray(jax.device_get(state_all.agents.alive))))
+
+    # Idle controlled agent against live scripted defender NEVER wins or earns positive reward.
+    zero_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+    jitted_step = jax.jit(step_fn)
+    total_rew = np.zeros((batch_size,), dtype=np.float32)
+    total_kills = np.zeros((batch_size,), dtype=np.float32)
+    total_dmg = np.zeros((batch_size,), dtype=np.float32)
+    cur_state = state
+    for t in range(40):
+        cur_state, out = jitted_step(jax.random.PRNGKey(200 + t), cur_state, zero_act, map_spec.tables)
+        total_rew += np.asarray(jax.device_get(out.reward), dtype=np.float32)
+        total_kills += np.asarray(jax.device_get(out.info["kills"][:, 0]), dtype=np.float32)
+        total_dmg += np.asarray(jax.device_get(out.info["damage_dealt"][:, 0]), dtype=np.float32)
+
+    assert bool(np.all(total_rew <= 0.0)), f"Idle attacker earned positive reward: {total_rew}"
+    np.testing.assert_allclose(total_kills, 0.0)
+    np.testing.assert_allclose(total_dmg, 0.0)
+
+
+def _idle_npc_policy(
+    key: jax.Array,
+    state: Any,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    rules: ObjectiveRules | None = None,
+) -> Any:
+    del key, tables, rules
+    return idle_sim_action(int(state.tick.shape[0]), config.caps.agents)
+
+
+def test_combat_env_eliminating_defender_terminates_duel_with_win_reward() -> None:
+    """Eliminating the lone defender immediately terminates the duel with +1.0 + kill + dmg reward."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    batch_size = 2
+
+    _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=120,
+        batch_size=batch_size,
+        auto_reset=False,
+        npc_policy=_idle_npc_policy,
+        aim_jitter_deg=0.0,
+        enemy_spawn_jitter=0.0,
+        damage_reward_scale=0.01,
+        kill_reward=1.0,
+        death_penalty=-0.25,
+    )
+    state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(303), map_spec.tables)
+    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
+    jitted_step = jax.jit(step_fn)
+
+    won_tick = np.full((batch_size,), -1, dtype=np.int32)
+    win_outcome_rew = np.zeros((batch_size,), dtype=np.float32)
+    total_rew = np.zeros((batch_size,), dtype=np.float32)
+    total_kills = np.zeros((batch_size,), dtype=np.float32)
+    total_dmg = np.zeros((batch_size,), dtype=np.float32)
+
+    cur_state = state
+    for t in range(120):
+        cur_state, out = jitted_step(jax.random.PRNGKey(400 + t), cur_state, fire_act, map_spec.tables)
+        term = np.asarray(jax.device_get(out.terminated))
+        trunc = np.asarray(jax.device_get(out.truncated))
+        rew = np.asarray(jax.device_get(out.reward), dtype=np.float32)
+        out_rew = np.asarray(jax.device_get(out.info["outcome_reward"]), dtype=np.float32)
+        kills = np.asarray(jax.device_get(out.info["kills"][:, 0]), dtype=np.float32)
+        dmg = np.asarray(jax.device_get(out.info["damage_dealt"][:, 0]), dtype=np.float32)
+        for b in range(batch_size):
+            if won_tick[b] < 0:
+                total_rew[b] += rew[b]
+                total_kills[b] += kills[b]
+                total_dmg[b] += dmg[b]
+                if term[b]:
+                    won_tick[b] = t
+                    win_outcome_rew[b] = out_rew[b]
+                    assert not trunc[b]
+        if np.all(won_tick >= 0):
+            # Step one more tick to ensure no double-counting of +1.0 after termination.
+            _, post_out = jitted_step(jax.random.PRNGKey(999), cur_state, fire_act, map_spec.tables)
+            np.testing.assert_allclose(np.asarray(jax.device_get(post_out.info["outcome_reward"])), 0.0, atol=1e-6)
+            break
+
+    assert bool(np.all(won_tick >= 0)), "Expected defender elimination before max_ticks"
+    assert bool(np.all(won_tick < 119)), f"Expected early termination on kill, got won_tick={won_tick}"
+    np.testing.assert_allclose(win_outcome_rew, 1.0, atol=1e-5)
+    np.testing.assert_allclose(total_kills, 1.0, atol=1e-5)
+    assert bool(np.all(total_dmg >= 100.0))
+    expected_total = 1.0 + 1.0 * total_kills + 0.01 * total_dmg
+    np.testing.assert_allclose(total_rew, expected_total, atol=1e-4)
+
+
+def test_combat_env_auto_resets_lane_on_defender_elimination() -> None:
+    """With auto_reset=True, eliminating the defender resets that lane cleanly on the same step."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    batch_size = 2
+    _, reset_auto, step_auto = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=120,
+        batch_size=batch_size,
+        auto_reset=True,
+        npc_policy=_idle_npc_policy,
+        aim_jitter_deg=0.0,
+        enemy_spawn_jitter=0.0,
+    )
+    auto_state, _ = jax.jit(reset_auto)(jax.random.PRNGKey(303), map_spec.tables)
+    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
+    jitted_auto_step = jax.jit(step_auto)
+    saw_reset = False
+    for t in range(120):
+        auto_state, out = jitted_auto_step(jax.random.PRNGKey(400 + t), auto_state, fire_act, map_spec.tables)
+        term = np.asarray(jax.device_get(out.terminated))
+        if np.any(term):
+            ticks = np.asarray(jax.device_get(auto_state.tick))
+            alive = np.asarray(jax.device_get(auto_state.agents.alive))
+            for b in range(batch_size):
+                if term[b]:
+                    assert int(ticks[b]) == 0
+                    assert bool(alive[b, 0])
+                    assert bool(alive[b, 2])
+            saw_reset = True
+            break
+    assert saw_reset
+
+
+def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+) -> None:
+    """evaluate_l0_combat_on_map works in jit and eager across all modes with idle scoring 0 wins and 0 kills."""
+    l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
+    l0_policy = load_core_policy(l0_ckpt)
+    l1_policy = load_core_policy(l1_ckpt)
+    map_spec = _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=2, seed=17)
+
+    for mode, pol, low in (
+        ("policy", l0_policy, None),
+        ("policy", l1_policy, l0_policy),
+        ("scripted", None, None),
+        ("random", None, None),
+        ("idle", None, None),
+    ):
+        jit_metrics = evaluate_l0_combat_on_map(
+            map_spec,
+            pol,
+            cfg=cfg,
+            lower_policy=low,
+            mode=mode,
+            num_enemies=1,
+            max_ticks=12,
+        )
+        with jax.disable_jit():
+            eager_metrics = evaluate_l0_combat_on_map(
+                map_spec,
+                pol,
+                cfg=cfg,
+                lower_policy=low,
+                mode=mode,
+                num_enemies=1,
+                max_ticks=12,
+            )
+        _assert_metrics_close(jit_metrics, eager_metrics)
+        assert jit_metrics.episodes == 2
+        assert 0.0 <= jit_metrics.win_rate <= 1.0
+        assert jit_metrics.kills_per_episode >= 0.0
+        assert jit_metrics.deaths_per_episode >= 0.0
+        assert jit_metrics.damage_dealt_per_episode >= 0.0
+        if mode == "idle":
+            assert jit_metrics.win_rate == 0.0
+            assert jit_metrics.kills_per_episode == 0.0
+            assert jit_metrics.damage_dealt_per_episode == 0.0
+            assert jit_metrics.mean_reward <= -1.0
+
+    # Validation checks on combat duel parameters.
+    with pytest.raises(ValueError, match="num_allies"):
+        make_l0_combat_env_from_map_spec(map_spec, num_allies=-1)
+    with pytest.raises(ValueError, match="num_enemies"):
+        make_l0_combat_env_from_map_spec(map_spec, num_enemies=0)
+    with pytest.raises(ValueError, match="policy must be provided"):
+        evaluate_l0_combat_on_map(map_spec, None, mode="policy")
+    with pytest.raises(ValueError, match="Unsupported exam mode"):
+        evaluate_l0_combat_on_map(map_spec, None, mode="invalid")  # ty: ignore[invalid-argument-type]
