@@ -505,7 +505,8 @@ def test_part_batch_size_and_threaded_opening_and_field_parity(monkeypatch: pyte
     empty_b = np.zeros((0, 3), dtype=np.float64)
     empty_s = np.zeros(0, dtype=np.bool_)
     large = hfb.MeshTriangles(np.zeros((hfb._LARGE_MESH_TRIS, 3, 3)), empty_b, empty_b, empty_s)
-    assert hfb._part_batch_size(large) == 6
+    assert hfb._part_batch_size(large) == 2
+    assert hfb._PART_BATCH == 2
 
     # Verify solid_faces uses CPU Embree (never JaxRayIntersector) even when MAPGEN_GPU_RAYTRACE=1.
     def fail_if_called(*_args: object, **_kwargs: object) -> None:
@@ -549,3 +550,58 @@ def test_part_batch_size_and_threaded_opening_and_field_parity(monkeypatch: pyte
     for got_f, ref_f in zip(threaded_fields, serial_fields, strict=True):
         np.testing.assert_array_equal(got_f.floors, ref_f.floors)
         np.testing.assert_array_equal(got_f.free, ref_f.free)
+
+
+def test_tile_field_workers_default_and_streaming_ram_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(hfb._TILE_WORKERS_ENV, raising=False)
+    monkeypatch.delenv(hfb._WORKERS_CAP_ENV, raising=False)
+    monkeypatch.setenv(hfb._RAY_THREADS_ENV, "16")
+    # Default cap stays conservative (<= 2) even when ray threads or host CPUs are large.
+    assert hfb._tile_field_workers() == hfb._DEFAULT_MAX_TILE_WORKERS == 2
+
+    monkeypatch.setenv(hfb._WORKERS_CAP_ENV, "1")
+    assert hfb._tile_field_workers() == 1
+
+    monkeypatch.delenv(hfb._WORKERS_CAP_ENV, raising=False)
+    monkeypatch.setenv(hfb._TILE_WORKERS_ENV, "3")
+    assert hfb._tile_field_workers() <= 3
+    assert hfb._tile_field_workers() >= 1
+
+    # Verify _fields_for_requests streams requests in bounded batches and matches reference output.
+    mesh = _multi_room_mesh()
+    triangles = hullfield.mesh_triangles(mesh)
+    requests = [
+        (np.array([-256.0, -256.0, 0.0, 0.0], dtype=np.float64), (-32.0, 128.0)),
+        (np.array([0.0, 0.0, 256.0, 256.0], dtype=np.float64), (-32.0, 128.0)),
+        (np.array([-256.0, 0.0, 0.0, 256.0], dtype=np.float64), (-32.0, 256.0)),
+        (np.array([0.0, -256.0, 256.0, 0.0], dtype=np.float64), (-32.0, 256.0)),
+        (np.array([-128.0, -128.0, 128.0, 128.0], dtype=np.float64), (-32.0, 256.0)),
+    ]
+    monkeypatch.setenv(hfb._TILE_WORKERS_ENV, "2")
+    seen_batch_sizes: list[int] = []
+    orig_field_hits_many = hullfield.field_hits_many
+
+    def tracked_field_hits_many(
+        m: CollisionMesh | hullfield.MeshTriangles,
+        reqs: list[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+        cell: float = hullfield.CELL,
+    ) -> list[hullfield.FieldHits]:
+        seen_batch_sizes.append(len(reqs))
+        return orig_field_hits_many(m, reqs, cell)
+
+    monkeypatch.setattr(hullfield, "field_hits_many", tracked_field_hits_many)
+    streamed = hullroutes._fields_for_requests(triangles, requests)
+    assert max(seen_batch_sizes) <= 2
+
+    ref_fields = hullfield.fields_from_hits(orig_field_hits_many(triangles, requests))
+    for got_f, ref_f in zip(streamed, ref_fields, strict=True):
+        np.testing.assert_array_equal(got_f.floors, ref_f.floors)
+        np.testing.assert_array_equal(got_f.free, ref_f.free)
+
+    # Verify blocked_links parity between serial and bounded threaded tile-field builds.
+    sim = _multi_room_sim()
+    monkeypatch.setenv(hfb._TILE_WORKERS_ENV, "1")
+    serial_blocked = hullroutes.blocked_links(sim, mesh, exact=True)
+    monkeypatch.setenv(hfb._TILE_WORKERS_ENV, "2")
+    threaded_blocked = hullroutes.blocked_links(sim, mesh, exact=True)
+    assert threaded_blocked == serial_blocked

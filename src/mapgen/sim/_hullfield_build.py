@@ -403,7 +403,7 @@ def tile_hits_many(
         items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
     hits_list = _vertical_hits_many(items, cell, workers=workers)
     has_sheets = triangles.sheet_ids is None or len(triangles.sheet_ids) > 0
-    wall_workers = min(_raster_workers(workers), len(boxes)) if has_sheets else 1
+    wall_workers = min(_tile_field_workers(workers), len(boxes)) if has_sheets else 1
     if wall_workers > 1:
         with ThreadPoolExecutor(max_workers=wall_workers) as pool:
             walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
@@ -728,7 +728,7 @@ def _derive_sight_tiles(
     if len(nw_ids) and not covered_s[nw_ids].all():
         return tile_hits_many(sight, boxes, cell, workers=workers)
     has_sheets = sight.sheet_ids is None or len(sight.sheet_ids) > 0
-    wall_workers = min(_raster_workers(workers), len(boxes)) if has_sheets else 1
+    wall_workers = min(_tile_field_workers(workers), len(boxes)) if has_sheets else 1
     if wall_workers > 1:
         with ThreadPoolExecutor(max_workers=wall_workers) as pool:
             walls_list = list(pool.map(lambda b: _upright_walls(sight, b, cell), boxes))
@@ -809,9 +809,9 @@ def _maximal_windows(windows: Sequence[tuple[float, float]]) -> list[tuple[float
     return kept
 
 
-# Maximum parts processed concurrently by `_run_parts_batched` (bounded to keep peak RAM well under 18 GiB).
-_PART_BATCH: Final = 8
-# Triangle-count threshold above which concurrent parts are capped slightly lower for peak RAM headroom.
+# Maximum parts processed concurrently by `_run_parts_batched` (bounded to keep peak host RAM low).
+_PART_BATCH: Final = 2
+# Triangle-count threshold above which concurrent parts are capped for peak RAM headroom.
 _LARGE_MESH_TRIS: Final = 200_000
 
 _InsideCache = dict[tuple[int | None, tuple[float, float]], tuple[npt.NDArray[np.int64], ...]]
@@ -820,7 +820,7 @@ _InsideCache = dict[tuple[int | None, tuple[float, float]], tuple[npt.NDArray[np
 def _part_batch_size(triangles: MeshTriangles) -> int:
     """Memory-safe number of parts held in flight simultaneously by `_run_parts_batched`."""
     if len(triangles.tri) >= _LARGE_MESH_TRIS:
-        return 6
+        return 2
     return _PART_BATCH
 
 
@@ -833,7 +833,7 @@ def _run_parts_batched(
     if not parts:
         return []
     batch_size = _part_batch_size(searched.triangles)
-    n_workers = min(_DEFAULT_MAX_RASTER_WORKERS, _raster_workers(), batch_size, len(parts))
+    n_workers = min(_tile_field_workers(), batch_size, len(parts))
     if searched.triangles.mesh is not None:
         searched.triangles.mesh.warm_inside_casters(clip=searched.triangles.clip)
     out: list[npt.NDArray[Any]] = []
@@ -1217,7 +1217,7 @@ def _batch_solid_faces(
     """Run `mesh.solid_faces` (or `inside_solid_faces` when `clip` is False) across many grids in parallel."""
     if not specs:
         return []
-    n_workers = min(_DEFAULT_MAX_RASTER_WORKERS, _raster_workers(workers), len(specs))
+    n_workers = min(_tile_field_workers(workers), len(specs))
 
     def eval_one(spec: tuple[npt.NDArray[np.float32], int, int, float, float]) -> tuple[npt.NDArray[np.int64], ...]:
         origin, nx, ny, cell, top = spec
@@ -1512,7 +1512,7 @@ def field_hits_many(
         out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable, material, inner=inner)
     walked = None if triangles.mesh is None else triangles.mesh.walked
     has_sheets = triangles.sheet_ids is None or len(triangles.sheet_ids) > 0
-    wall_workers = min(_raster_workers(), len(requests)) if has_sheets else 1
+    wall_workers = min(_tile_field_workers(), len(requests)) if has_sheets else 1
     if wall_workers > 1:
         with ThreadPoolExecutor(max_workers=wall_workers) as pool:
             walls_list = list(pool.map(lambda req: _upright_walls(triangles, req[0], cell), requests))
@@ -1641,8 +1641,12 @@ def _row_grids(
 _WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
 # Environment variable set by the export pool to partition CPU cores across worker processes.
 _RAY_THREADS_ENV: Final = "MAPGEN_RAY_THREADS"
+# Environment variable overriding the conservative concurrency cap for tile-field and part workers.
+_TILE_WORKERS_ENV: Final = "MAPGEN_TILE_FIELD_WORKERS"
 # Default upper bound on threads used by a lone process during chunked rasterization.
 _DEFAULT_MAX_RASTER_WORKERS: Final = 8
+# Conservative default upper bound on concurrent tile/part/field worker threads to keep host RAM bounded.
+_DEFAULT_MAX_TILE_WORKERS: Final = 2
 
 
 def _raster_workers(workers: int | None = None) -> int:
@@ -1664,6 +1668,28 @@ def _raster_workers(workers: int | None = None) -> int:
     if budget.isdigit():
         return max(1, int(budget))
     return max(1, min(_DEFAULT_MAX_RASTER_WORKERS, os.cpu_count() or 1))
+
+
+def _tile_field_workers(workers: int | None = None) -> int:
+    """Thread count for memory-heavy tile, part, and field builders.
+
+    Defaults to at most `_DEFAULT_MAX_TILE_WORKERS` so concurrent tile buffers stay RAM-bounded on large maps.
+    Honors explicit `workers`, then `MAPGEN_TILE_FIELD_WORKERS` (bounded by `MAPGEN_HULL_LINK_WORKERS`,
+    `MAPGEN_RAY_THREADS`, and CPU count when set).
+    """
+    if workers is not None:
+        return max(1, workers)
+    override = os.environ.get(_TILE_WORKERS_ENV, "").strip()
+    if override.isdigit():
+        limit = max(1, min(int(override), os.cpu_count() or 1))
+        cap = os.environ.get(_WORKERS_CAP_ENV, "")
+        if cap.isdigit():
+            limit = min(limit, max(1, int(cap)))
+        budget = os.environ.get(_RAY_THREADS_ENV, "")
+        if budget.isdigit():
+            limit = min(limit, max(1, int(budget)))
+        return max(1, limit)
+    return max(1, min(_DEFAULT_MAX_TILE_WORKERS, _raster_workers()))
 
 
 def _hits_chunk_np(
@@ -1798,7 +1824,7 @@ def _vertical_hits_many(
             cell_f=cell_f,
         )
 
-    n_workers = min(_raster_workers(workers), len(ranges))
+    n_workers = min(_tile_field_workers(workers), len(ranges))
     if n_workers > 1:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             results = list(pool.map(run_range, ranges))

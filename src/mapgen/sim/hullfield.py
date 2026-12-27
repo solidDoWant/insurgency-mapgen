@@ -47,7 +47,8 @@ if TYPE_CHECKING:
 from mapgen.sim._hullfield_build import (
     _AREA_BLOCK,  # noqa: F401
     _CLIP_BLOCK,  # noqa: F401
-    _DEFAULT_MAX_RASTER_WORKERS,
+    _DEFAULT_MAX_RASTER_WORKERS,  # noqa: F401
+    _DEFAULT_MAX_TILE_WORKERS,  # noqa: F401
     _EDGE,  # noqa: F401
     _FLAT_NZ,  # noqa: F401
     _HEIGHT_DIGITS,  # noqa: F401
@@ -95,7 +96,7 @@ from mapgen.sim._hullfield_build import (
     _open_undersides,  # noqa: F401
     _ordered,  # noqa: F401
     _ranked,  # noqa: F401
-    _raster_workers,
+    _raster_workers,  # noqa: F401
     _repeats,  # noqa: F401
     _row_grids,  # noqa: F401
     _scan_layers_np,  # noqa: F401
@@ -103,6 +104,7 @@ from mapgen.sim._hullfield_build import (
     _side_widths,  # noqa: F401
     _split_hits,  # noqa: F401
     _store_kept,  # noqa: F401
+    _tile_field_workers,
     _to_the_bottom,  # noqa: F401
     _upright_walls,  # noqa: F401
     _vertical_hits,  # noqa: F401
@@ -220,15 +222,18 @@ def _field_from_hits_one(p: FieldHits) -> HullField:
 
 
 def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
-    """The field of each of `parts`. Each part is sorted and scanned independently in parallel across CPU threads
-    so large tile runs keep memory bounded, sort keys compact, and multi-core utilization high."""
+    """The field of each of `parts`. Each part is sorted and scanned independently in memory-bounded batches
+    across CPU threads so large tile runs keep peak host RAM strictly bounded."""
     if len(parts) <= 1:
         return [_field_from_hits_one(p) for p in parts]
-    n_workers = min(_DEFAULT_MAX_RASTER_WORKERS, _raster_workers(), len(parts))
+    n_workers = min(_tile_field_workers(), len(parts))
     if n_workers <= 1:
         return [_field_from_hits_one(p) for p in parts]
+    out: list[HullField] = []
     with ThreadPoolExecutor(max_workers=n_workers) as pool:
-        return list(pool.map(_field_from_hits_one, parts))
+        for start in range(0, len(parts), n_workers):
+            out.extend(pool.map(_field_from_hits_one, parts[start : start + n_workers]))
+    return out
 
 
 def pack_fields(

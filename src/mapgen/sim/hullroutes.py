@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
+import gc
 import hashlib
 import json
 import logging
@@ -690,6 +691,27 @@ def _box_key(box: npt.NDArray[np.float64]) -> tuple[float, float, float, float]:
     return (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
 
 
+def _fields_for_requests(
+    triangles: hullfield.MeshTriangles,
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    cell: float = hullfield.CELL,
+) -> list[hullfield.HullField]:
+    """Build a `HullField` for each `(box, z_span)` in small batches so `FieldHits` never accumulate across all
+    requests."""
+    if not requests:
+        return []
+    batch_size = max(1, hullfield._tile_field_workers())
+    out: list[hullfield.HullField] = []
+    for start in range(0, len(requests), batch_size):
+        parts = hullfield.field_hits_many(triangles, requests[start : start + batch_size], cell)
+        out.extend(hullfield.fields_from_hits(parts))
+        del parts
+    if len(requests) > batch_size:
+        gc.collect()
+        trim_heap()
+    return out
+
+
 def _walk_tiles(
     tiles: list[_Tile],
     triangles: hullfield.MeshTriangles,
@@ -738,15 +760,15 @@ def _walk_tiles(
                 owners.append((ids, tile.strides))
         if not requests:
             break
-        # The hits of a round are found together, so the device gets few large calls.
-        parts = hullfield.field_hits_many(triangles, requests)
-        # The fields of a round are filled together, so the device gets few large calls.
+        moved_fields = _fields_for_requests(triangles, requests)
         shifted = [
             ((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
-            for moved, (ids, strides) in zip(_fields(parts), owners, strict=True)
+            for moved, (ids, strides) in zip(moved_fields, owners, strict=True)
         ]
+        del moved_fields
         for (ids, _), result in zip(owners, _walk_jobs(shifted), strict=True):
             passes[ids] = result
+        del shifted
         failed = [[k for k in missed if not passes[k]] for missed in failed]
     # A link the straight walk fails may still be walked through the border of its two areas.
     for fraction in range(len(_PORTAL_FRACTIONS)):
@@ -774,6 +796,7 @@ def _walk_tiles(
             passes[ids] |= out & walked[2 * n + 1]
         failed = [[k for k in missed if not passes[k]] for missed in failed]
     tiles.clear()
+    gc.collect()
     trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
 
 
@@ -827,36 +850,61 @@ def _build_tile_field(
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
     """Build one tile's `(floors, free, origin)` from its `TileHits` and immediately drop `FieldHits`."""
     hits = hullfield._hits_over_with_inside(triangles, tile, span)
-    field = hullfield._field_from_hits_one(hits)
-    return field.floors, field.free, field.origin
+    try:
+        field = hullfield._field_from_hits_one(hits)
+        return field.floors, field.free, field.origin
+    finally:
+        del hits
 
 
 def _iter_run_fields(
     triangles: hullfield.MeshTriangles,
-    run: Mapping[tuple[float, float, float, float], int],
     plan_slice: Sequence[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
 ) -> Generator[_Tile]:
-    """Build `_Tile` fields for `plan_slice` in memory-bounded batches across CPU threads (NumPy + Embree)."""
-    shared_hits = hullfield.tile_hits_many(triangles, [np.array(key) for key in run])
+    """Build `_Tile` fields for `plan_slice` one distinct box at a time with bounded worker concurrency.
+
+    Rasterizing one box at a time and freeing its `TileHits` before yielding guarantees that neither `TileHits`
+    nor `FieldHits` accumulate across boxes or remain pinned in memory while `_walk_tiles` runs.
+    """
+    if not plan_slice:
+        return
     if triangles.mesh is not None:
         triangles.mesh.warm_inside_casters(clip=triangles.clip)
-    n_workers = min(hullfield._DEFAULT_MAX_RASTER_WORKERS, hullfield._raster_workers(), len(plan_slice))
-    if n_workers > 1:
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            for start in range(0, len(plan_slice), n_workers):
-                batch = plan_slice[start : start + n_workers]
-                grids = list(
-                    pool.map(
-                        lambda item: _build_tile_field(triangles, shared_hits[run[_box_key(item[3])]], item[4]),
-                        batch,
+    by_box: dict[
+        tuple[float, float, float, float],
+        list[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
+    ] = {}
+    for item in plan_slice:
+        by_box.setdefault(_box_key(item[3]), []).append(item)
+    max_workers = hullfield._tile_field_workers()
+    need_pool = max_workers > 1 and any(len(items) > 1 for items in by_box.values())
+    with contextlib.ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=max_workers)) if need_pool else None
+        for box_key, box_items in by_box.items():
+            box_hits = hullfield.tile_hits(triangles, np.array(box_key))
+            built: list[_Tile] = []
+            if pool is not None and len(box_items) > 1:
+                for start in range(0, len(box_items), max_workers):
+                    batch = box_items[start : start + max_workers]
+                    grids = list(
+                        pool.map(
+                            lambda item, bh=box_hits: _build_tile_field(triangles, bh, item[4]),
+                            batch,
+                        )
                     )
-                )
-                for (members, strides, reach, _, _), grid in zip(batch, grids, strict=True):
-                    yield _Tile(members, strides, reach, grid)
-    else:
-        for members, strides, reach, box, span in plan_slice:
-            grid = _build_tile_field(triangles, shared_hits[run[_box_key(box)]], span)
-            yield _Tile(members, strides, reach, grid)
+                    built.extend(
+                        _Tile(members, strides, reach, grid)
+                        for (members, strides, reach, _, _), grid in zip(batch, grids, strict=True)
+                    )
+                    del batch, grids
+            else:
+                for members, strides, reach, _, span in box_items:
+                    built.append(_Tile(members, strides, reach, _build_tile_field(triangles, box_hits, span)))
+            del box_hits
+            gc.collect()
+            trim_heap()
+            yield from built
+            del built
 
 
 def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> frozenset[tuple[int, int]]:
@@ -893,10 +941,10 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
     progress = Ticker(f"hull links of {sim.map_name}, tiles")
     while at < len(plan):
         progress(at, len(plan))
-        # The hits over the boxes of a run of tiles are found together; tiles of one xy cell with several
-        # height bands share a box, so the mesh is rasterised once per box and fields build in parallel across threads.
-        end, run = _run_of_tiles(plan, at)
-        for tile in _iter_run_fields(triangles, run, plan[at:end]):
+        # Tiles of one xy cell with several height bands share a box, so the mesh is rasterised once per box
+        # and each box's `TileHits` is freed before yielding its compact fields.
+        end, _ = _run_of_tiles(plan, at)
+        for tile in _iter_run_fields(triangles, plan[at:end]):
             pending.append(tile)
             floors = tile.grid[0]
             held += 2 * floors.shape[0] * floors.shape[1] * hullfield.LAYERS * np.dtype(np.float32).itemsize
@@ -1093,7 +1141,7 @@ def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tu
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
 
     if map_workers() <= 1:
-        n_workers = min(hullfield._DEFAULT_MAX_RASTER_WORKERS, hullfield._raster_workers(), len(parts))
+        n_workers = min(hullfield._tile_field_workers(), len(parts))
         if n_workers > 1:
             with ThreadPoolExecutor(max_workers=n_workers) as pool:
                 return list(pool.map(lambda part: work(given, part), parts))
@@ -1148,7 +1196,7 @@ def _fields_about(
     around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1) + np.tile(shift, 2)
     spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
     requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
-    return _fields(hullfield.field_hits_many(triangles, requests))
+    return _fields_for_requests(triangles, requests)
 
 
 def _walked_exactly(
