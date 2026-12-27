@@ -26,8 +26,9 @@ from mapgen.build.core_policy import (
     missing_inputs,
     weapon_ids,
 )
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM
-from mapgen.sim.core.checkpoint import META_NAME, save_core_checkpoint
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
+from mapgen.sim.core.checkpoint import META_NAME, load_core_policy, save_core_checkpoint
+from mapgen.sim.core.hierarchy import eval_frozen_policy_single
 from mapgen.sim.core.map_bridge import (
     MapSpec,
     default_game_weapon_stats_doc,
@@ -51,6 +52,9 @@ MAGAZINE = 30
 # In the hands of player 0 in each round.
 GUNS = ("weapon_akm", "weapon_svd", "weapon_m249")
 WIDTH = obs_dim(BucketCaps(rays=RAYS))
+# The inputs and outputs of a level-0 model without and with pick-up orders.
+PLAIN = (WIDTH, FLAT_ACTION_DIM)
+PICKUP = (WIDTH + PICKUP_ORDER_OBS_DIM, PICKUP_ACTION_DIM)
 
 
 ENV = EnvSpec(
@@ -68,19 +72,28 @@ def save_model(
     dist: ActionDistMode = "tanh_gaussian",
     level: CoreLevel = "level1",
     seed: int = 0,
+    *,
+    sizes: tuple[int, int] = PLAIN,
 ) -> Path:
     """A tiny untrained model in core's own format."""
+    inputs, outputs = sizes
 
     def reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
-        return jnp.zeros(1), jnp.zeros((1, WIDTH), jnp.float32)
+        return jnp.zeros(1), jnp.zeros((1, inputs), jnp.float32)
 
-    state = init_train_state(jax.random.key(seed), ENV, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
+    env = replace(
+        ENV, obs_spec=replace(ENV.obs_spec, shape=(inputs,)), action_spec=replace(ENV.action_spec, shape=(outputs,))
+    )
+    state = init_train_state(jax.random.key(seed), env, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
+    # Inputs whose mean in the training is not 0, as after a real run.
+    mean = jnp.linspace(-0.5, 0.5, inputs)
+    state = state._replace(obs_stats=state.obs_stats._replace(mean=mean, var=jnp.full(inputs, 0.25)))
     return save_core_checkpoint(
         path,
         state,
         level=level,
-        obs_dim=WIDTH,
-        action_dim=FLAT_ACTION_DIM,
+        obs_dim=inputs,
+        action_dim=outputs,
         config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8, action_dist=dist),
         step=1,
         prng_key=jax.random.key(1),
@@ -342,6 +355,55 @@ def test_a_model_that_does_not_fit_is_refused(
     (tmp_path / META_NAME).write_text(json.dumps(meta))
     with pytest.raises(CoreModelError, match=message):
         load_core_model(tmp_path)
+
+
+@pytest.mark.parametrize("dist", ["tanh_gaussian", "beta"])
+@pytest.mark.parametrize("sizes", [PLAIN, PICKUP], ids=["plain", "pick-up orders"])
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "lower"])
+def test_a_level_0_model_acts_as_in_core(
+    tmp_path: Path,
+    spec: MapSpec,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    dist: ActionDistMode,
+    sizes: tuple[int, int],
+    below: bool,
+) -> None:
+    folder = tmp_path / LOWER_DIR if below else tmp_path
+    if below:
+        save_model(tmp_path, {"lower_checkpoint": "/runs/l0/latest"})
+    save_model(folder, _build_checkpoint_extra_meta([spec], stride=1, max_ticks=1200), dist, "level0", sizes=sizes)
+    loaded = load_core_model(tmp_path)
+    model = loaded.lower if below else loaded
+    assert model is not None
+    assert caplog.text.count("pick-up output is not carried out") == (sizes == PICKUP)
+
+    seen = jax.random.normal(jax.random.key(2), (4, WIDTH))
+    hidden = jax.random.normal(jax.random.key(3), (4, 8))
+    fresh = jnp.asarray([True, False, False, True])
+    actions, after, _ = model.policy.act_fn(seen, hidden, prev_done=fresh)
+    # Core's own function fills in the missing order, and its environment reads only the first actions as movement.
+    wanted, wanted_after = eval_frozen_policy_single(load_core_policy(folder), seen, hidden, fresh)
+    assert wanted.shape == (4, sizes[1])
+    assert actions.shape == (4, FLAT_ACTION_DIM)
+    np.testing.assert_allclose(actions, wanted[:, :FLAT_ACTION_DIM], atol=1e-6)
+    np.testing.assert_allclose(after, wanted_after, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("level", "sizes", "message"),
+    [
+        ("level0", (PICKUP[0], PLAIN[1]), f"outputs, expected {PICKUP[1]} for its"),
+        ("level0", (PLAIN[0], PICKUP[1]), f"outputs, expected {PLAIN[1]} for its"),
+        ("level0", (WIDTH + 1, PLAIN[1]), "inputs, expected"),
+        ("level1", PICKUP, "inputs, expected .* for level1"),
+    ],
+)
+def test_a_model_with_half_of_the_pickup_orders_is_refused(
+    tmp_path: Path, level: CoreLevel, sizes: tuple[int, int], message: str
+) -> None:
+    with pytest.raises(CoreModelError, match=message):
+        load_core_model(save_model(tmp_path / "latest", level=level, sizes=sizes))
 
 
 def test_a_commander_that_core_saves_is_refused(tmp_path: Path, spec: MapSpec) -> None:

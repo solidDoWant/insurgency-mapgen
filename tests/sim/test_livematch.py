@@ -13,7 +13,7 @@ from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.livematch import METRICS, LiveMatchError, Round, compare, game_round, game_rounds, simulate, table_text
 from mapgen_trace.record import SAMPLE_SECONDS
 from tests.sim.test_core_map_bridge import _corridor_simmap
-from tests.sim.test_core_policy import RAYS, save_model
+from tests.sim.test_core_policy import PICKUP, PLAIN, RAYS, save_model
 
 HEAD = "L 12/26/2026 - 22:00:00: "
 
@@ -102,14 +102,17 @@ def spec() -> MapSpec:
     return corridor._replace(rules=replace(corridor.rules, round_time_ticks=60))
 
 
-@pytest.mark.parametrize("player", ["scripted", "level0", "level1 above level0"])
+@pytest.mark.parametrize(
+    "player", ["scripted", "level0", "level1 above level0", "level1 above level0 with pick-up orders"]
+)
 def test_the_simulator_plays_rounds_to_their_end(spec: MapSpec, tmp_path: Path, player: str) -> None:
     model = None
     if player == "level0":
         model = load_core_model(save_model(tmp_path / "m", {"stride": 1}, level="level0"))
     elif player != "scripted":
         save_model(tmp_path / "m", {"stride": 6, "lower_checkpoint": "l0"})
-        save_model(tmp_path / "m" / "lower", {"stride": 1}, level="level0", seed=1)
+        sizes = PICKUP if "pick-up" in player else PLAIN
+        save_model(tmp_path / "m" / "lower", {"stride": 1}, level="level0", seed=1, sizes=sizes)
         model = load_core_model(tmp_path / "m")
         assert model.lower is not None
     played = simulate(spec, model, attackers=1, defenders=2, rounds=3)

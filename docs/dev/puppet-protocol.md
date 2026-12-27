@@ -529,6 +529,10 @@ The loader refuses a model with another schema, level, input layout or number of
 file names no input layout, the loader also refuses the action distribution `beta`. Such a file is from a trainer that
 kept the actions in 0..1, and core reads them as -1..1.
 
+A level-0 model can be trained with pick-up orders. It then has more inputs and one more output. The loader takes such a
+model too, alone or as `lower`. In the game it never gets a pick-up order, and its pick-up output is not carried out. The
+log says so.
+
 The loader reads what the training run writes into `extra_meta`: `obs_layout_version`, `caps`, `dt`, `stride` and
 `max_ticks`. For a missing `stride` or `max_ticks` it reads the settings of the run, then it takes the value of today. The
 log names a missing layout, `dt` or `stride`.
