@@ -25,7 +25,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
@@ -132,6 +132,202 @@ class CoreExamMetrics:
     objectives_per_round: float
     damage_dealt_per_episode: float
     episodes: int
+
+
+@dataclass(frozen=True, slots=True)
+class EarlyStopConfig:
+    """Configuration for exam-gated early stopping across multi-pass training loops."""
+
+    patience_exams: int = 2
+    min_reward_delta: float = 0.01
+    stop_on_pass_and_plateau: bool = True
+    min_steps: int = 0
+    min_win_rate_delta: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.patience_exams < 1:
+            raise ValueError(f"patience_exams must be >= 1, got {self.patience_exams}")
+        if self.min_reward_delta < 0.0 or not math.isfinite(self.min_reward_delta):
+            raise ValueError(f"min_reward_delta must be finite and >= 0.0, got {self.min_reward_delta}")
+        if self.min_steps < 0:
+            raise ValueError(f"min_steps must be >= 0, got {self.min_steps}")
+        if self.min_win_rate_delta < 0.0 or not math.isfinite(self.min_win_rate_delta):
+            raise ValueError(f"min_win_rate_delta must be finite and >= 0.0, got {self.min_win_rate_delta}")
+
+
+DEFAULT_EARLY_STOP_CONFIG: Final = EarlyStopConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class EarlyStopDecision:
+    """Structured outcome returned after evaluating one hold-out exam."""
+
+    should_stop: bool
+    reason: str
+    exams_seen: int
+    stale_exams: int
+    passed: bool
+    best_mean_reward: float
+    best_win_rate: float
+    step: int
+
+
+class EarlyStopTracker:
+    """Stateful exam-gated early-stopping tracker for multi-pass training loops.
+
+    Tracks the best hold-out exam ``mean_reward`` (and optional ``win_rate``) across
+    consecutive exams. When ``stop_on_pass_and_plateau=True``, training stops once the
+    latest exam passes AND ``patience_exams`` consecutive exams fail to improve by at
+    least ``min_reward_delta`` (after reaching ``min_steps``). When
+    ``stop_on_pass_and_plateau=False``, training stops after ``patience_exams``
+    consecutive non-improving exams regardless of pass status (after ``min_steps``).
+    """
+
+    def __init__(self, config: EarlyStopConfig | None = None) -> None:
+        self._config: EarlyStopConfig = DEFAULT_EARLY_STOP_CONFIG if config is None else config
+        self._exams_seen: int = 0
+        self._stale_exams: int = 0
+        self._best_mean_reward: float = -math.inf
+        self._best_win_rate: float = -math.inf
+        self._last_decision: EarlyStopDecision | None = None
+
+    @property
+    def config(self) -> EarlyStopConfig:
+        """Return the immutable :class:`EarlyStopConfig` governing this tracker."""
+        return self._config
+
+    @property
+    def exams_seen(self) -> int:
+        """Return the number of hold-out exams recorded so far."""
+        return self._exams_seen
+
+    @property
+    def stale_exams(self) -> int:
+        """Return the count of consecutive exams without sufficient improvement."""
+        return self._stale_exams
+
+    @property
+    def best_mean_reward(self) -> float:
+        """Return the best ``mean_reward`` observed so far (``-inf`` before the first exam)."""
+        return self._best_mean_reward
+
+    @property
+    def best_win_rate(self) -> float:
+        """Return the best ``win_rate`` observed so far (``-inf`` before the first exam)."""
+        return self._best_win_rate
+
+    @property
+    def last_decision(self) -> EarlyStopDecision | None:
+        """Return the most recent :class:`EarlyStopDecision`, or ``None`` if no exam recorded."""
+        return self._last_decision
+
+    @property
+    def should_stop(self) -> bool:
+        """Return ``True`` if the most recent exam triggered early stopping."""
+        return False if self._last_decision is None else self._last_decision.should_stop
+
+    def reset(self) -> None:
+        """Clear all accumulated exam state."""
+        self._exams_seen = 0
+        self._stale_exams = 0
+        self._best_mean_reward = -math.inf
+        self._best_win_rate = -math.inf
+        self._last_decision = None
+
+    def _is_improved(self, mean_reward: float, win_rate: float) -> bool:
+        if self._exams_seen == 1:
+            return True
+        reward_improved = (
+            mean_reward > self._best_mean_reward
+            if self._config.min_reward_delta == 0.0
+            else (mean_reward - self._best_mean_reward) >= self._config.min_reward_delta
+        )
+        win_rate_improved = (
+            self._config.min_win_rate_delta > 0.0
+            and (win_rate - self._best_win_rate) >= self._config.min_win_rate_delta
+        )
+        return reward_improved or win_rate_improved
+
+    def record(
+        self,
+        *,
+        passed: bool,
+        mean_reward: float,
+        win_rate: float = 0.0,
+        step: int = 0,
+    ) -> EarlyStopDecision:
+        """Record one exam result and return the resulting :class:`EarlyStopDecision`."""
+        if step < 0:
+            raise ValueError(f"step must be >= 0, got {step}")
+        reward_f = float(mean_reward)
+        win_f = float(win_rate)
+        passed_b = bool(passed)
+
+        self._exams_seen += 1
+        if self._is_improved(reward_f, win_f):
+            self._best_mean_reward = max(self._best_mean_reward, reward_f)
+            self._best_win_rate = max(self._best_win_rate, win_f)
+            self._stale_exams = 0
+        else:
+            self._best_win_rate = max(self._best_win_rate, win_f)
+            self._stale_exams += 1
+
+        plateaued = self._stale_exams >= self._config.patience_exams
+        if step < self._config.min_steps:
+            should_stop = False
+            reason = "below_min_steps"
+        elif self._config.stop_on_pass_and_plateau:
+            if passed_b and plateaued:
+                should_stop = True
+                reason = "passed_and_plateaued"
+            elif passed_b:
+                should_stop = False
+                reason = "passed_improving" if self._stale_exams == 0 else "passed_waiting_patience"
+            else:
+                should_stop = False
+                reason = "not_passed"
+        elif plateaued:
+            should_stop = True
+            reason = "plateaued"
+        else:
+            should_stop = False
+            reason = "improving" if self._stale_exams == 0 else "waiting_patience"
+
+        decision = EarlyStopDecision(
+            should_stop=should_stop,
+            reason=reason,
+            exams_seen=self._exams_seen,
+            stale_exams=self._stale_exams,
+            passed=passed_b,
+            best_mean_reward=self._best_mean_reward,
+            best_win_rate=self._best_win_rate,
+            step=int(step),
+        )
+        self._last_decision = decision
+        return decision
+
+    def record_exam(self, exam_entry: Mapping[str, Any], *, step: int = 0) -> EarlyStopDecision:
+        """Record an exam result dict returned by :func:`run_core_exam`."""
+        scores = exam_entry.get("scores", {})
+        if not isinstance(scores, Mapping):
+            raise ValueError("exam_entry['scores'] must be a mapping")
+        return self.record(
+            passed=bool(exam_entry.get("passed", False)),
+            mean_reward=float(scores.get("mean_reward", 0.0)),
+            win_rate=float(scores.get("win_rate", 0.0)),
+            step=step,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable summary of tracker state."""
+        return {
+            "exams_seen": self._exams_seen,
+            "stale_exams": self._stale_exams,
+            "best_mean_reward": None if not math.isfinite(self._best_mean_reward) else self._best_mean_reward,
+            "best_win_rate": None if not math.isfinite(self._best_win_rate) else self._best_win_rate,
+            "should_stop": self.should_stop,
+            "reason": None if self._last_decision is None else self._last_decision.reason,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -1002,10 +1198,14 @@ def make_l0_combat_env_from_map_spec(
 
 
 __all__ = [
+    "DEFAULT_EARLY_STOP_CONFIG",
     "DEFAULT_EXAM_CONFIG",
     "DEFAULT_EXAM_MAX_TICKS",
     "CoreExamConfig",
     "CoreExamMetrics",
+    "EarlyStopConfig",
+    "EarlyStopDecision",
+    "EarlyStopTracker",
     "ExamMode",
     "evaluate_policy_on_map",
     "make_l0_combat_env_from_map_spec",

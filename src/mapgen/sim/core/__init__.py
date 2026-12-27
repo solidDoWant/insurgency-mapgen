@@ -61,6 +61,12 @@ from mapgen.sim.core.checkpoint import (
     load_core_policy,
     save_core_checkpoint,
 )
+from mapgen.sim.core.exams import (
+    DEFAULT_EARLY_STOP_CONFIG,
+    EarlyStopConfig,
+    EarlyStopDecision,
+    EarlyStopTracker,
+)
 from mapgen.sim.core.explosives import ExplosivesStepOut, OrdnanceAction, step_explosives
 from mapgen.sim.core.extensions import (
     VALID_EXTENSION_HOOKS,
@@ -122,6 +128,18 @@ from mapgen.sim.core.map_bridge import (
     map_spec_from_simmap,
     map_spec_from_world,
     resolve_weapon_stats_doc,
+)
+from mapgen.sim.core.map_cache import (
+    MAPSPEC_CACHE_ENV_VAR,
+    MAPSPEC_CACHE_SCHEMA_VERSION,
+    MAPSPEC_META_SUFFIX,
+    MAPSPEC_NPZ_SUFFIX,
+    MapSpecPrefetcher,
+    load_map_spec_cache,
+    load_or_build_map_spec,
+    map_spec_cache_key,
+    resolve_map_cache_dir,
+    save_map_spec_cache,
 )
 from mapgen.sim.core.movement import MoveAction, idle_move_action, step_movement
 from mapgen.sim.core.objectives import ObjectiveRules, ObjectiveStepOut, step_objectives
@@ -212,6 +230,7 @@ __all__ = [
     "DEFAULT_BREAKABLE_CRATE_HP",
     "DEFAULT_BREAKABLE_WINDOW_HP",
     "DEFAULT_DENSE_SHAPING",
+    "DEFAULT_EARLY_STOP_CONFIG",
     "DEFAULT_GRENADE_CARRY_LIMITS",
     "DEFAULT_PARAM_SPECS",
     "DEFAULT_PICKUPS",
@@ -226,6 +245,10 @@ __all__ = [
     "GOAL_MOVE",
     "GOAL_TAKE",
     "INTACT_CRATE_DAMAGE_SCALE",
+    "MAPSPEC_CACHE_ENV_VAR",
+    "MAPSPEC_CACHE_SCHEMA_VERSION",
+    "MAPSPEC_META_SUFFIX",
+    "MAPSPEC_NPZ_SUFFIX",
     "MAX_COMMANDER_GROUPS",
     "MAX_SPARE_MAGS",
     "META_NAME",
@@ -259,6 +282,9 @@ __all__ = [
     "DeathEvent",
     "DeathHookFn",
     "DenseRewardShaping",
+    "EarlyStopConfig",
+    "EarlyStopDecision",
+    "EarlyStopTracker",
     "EngineMapStats",
     "ExplosivesStepOut",
     "ExtensionState",
@@ -269,6 +295,7 @@ __all__ = [
     "LossWeights",
     "MapSpec",
     "MapSpecLoader",
+    "MapSpecPrefetcher",
     "MapSpecSource",
     "MotorSubState",
     "MoveAction",
@@ -329,8 +356,10 @@ __all__ = [
     "load_core_policy",
     "load_engine_dataset",
     "load_engine_map_stats",
+    "load_map_spec_cache",
     "load_map_spec_from_path",
     "load_map_specs_from_cache",
+    "load_or_build_map_spec",
     "make_level0_env",
     "make_level0_env_from_map_spec",
     "make_level1_env",
@@ -345,6 +374,7 @@ __all__ = [
     "make_scripted_flat_policy",
     "make_scripted_sim_policy",
     "make_sim_env",
+    "map_spec_cache_key",
     "map_spec_from_simmap",
     "map_spec_from_world",
     "modulate_l0_action_with_l1",
@@ -356,6 +386,7 @@ __all__ = [
     "ray_open",
     "read_cache_num_stages",
     "release_map_spec",
+    "resolve_map_cache_dir",
     "resolve_weapon_stats_doc",
     "run_on_damage",
     "run_on_death",
@@ -363,6 +394,7 @@ __all__ = [
     "run_on_spawn",
     "run_on_tick",
     "save_core_checkpoint",
+    "save_map_spec_cache",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
     "scripted_sim_action",
