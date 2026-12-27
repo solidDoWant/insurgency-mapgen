@@ -59,9 +59,9 @@
   function num(s) { var v = parseFloat(String(s).replace(/[^0-9eE+.\-]/g, "")); return isFinite(v) ? v : null; }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
 
-  var REF_ORDER = ["bench", "warm", "thr"];
-  var REF_NAMES = { bench: "Scripted benchmark", warm: "Warm start", thr: "Pass threshold" };
-  var REF_LABELS = { bench: "scripted benchmark", warm: "warm start", thr: "pass threshold" };
+  var REF_ORDER = ["idle", "random", "bench", "warm", "thr"]; // of equal lines, the later one gives the style
+  var REF_NAMES = { idle: "Idle baseline", random: "Random baseline", bench: "Scripted benchmark", warm: "Warm start", thr: "Pass threshold" };
+  var REF_LABELS = { idle: "idle baseline", random: "random baseline", bench: "scripted benchmark", warm: "warm start", thr: "pass threshold" };
 
   function swatch(kind, isRef) {
     var s = '<svg viewBox="0 0 26 12" aria-hidden="true">';
@@ -155,12 +155,14 @@
     d.series.forEach(function (s) { s.pts.forEach(function (p) { all.push(p.y); }); });
     refs.forEach(function (r) { all.push(r.v); });
     var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all);
+    // a chart of a share or a count that cannot be negative starts at zero, unless a value is below it
+    var fromZero = ds.floorZero !== undefined && lo >= 0;
+    if (fromZero) { lo = 0; if (hi === 0) hi = 1; }
     // a flat line is not zoomed into its noise: the axis spans at least 10 % of the largest value
     var span = Math.max(hi - lo, 0.1 * Math.max(Math.abs(hi), Math.abs(lo)), 1e-9);
     var st = niceStep(span * 1.15, narrow ? 4 : 5);
     var y0 = Math.floor((lo - span * 0.06) / st) * st, y1 = Math.ceil((hi + span * 0.06) / st) * st;
-    // a chart of a share that cannot be negative starts at zero, unless a value is below it
-    if (ds.floorZero !== undefined && lo >= 0) y0 = 0;
+    if (fromZero) y0 = 0;
     var dec = decimals(st);
 
     var xmin = d.xs[0].x, xmax = d.xs[d.xs.length - 1].x;
