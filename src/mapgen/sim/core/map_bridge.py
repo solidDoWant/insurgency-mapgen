@@ -29,6 +29,7 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, shor
 
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
+    DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
     BallisticsTables,
     default_ballistics_tables,
 )
@@ -1305,6 +1306,7 @@ def extract_weapon_row(
         "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
         "closed_bolt": _safe_float(vals.get("closed_bolt"), 1.0) != 0.0,
         "single_round": _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0,
+        "is_shotgun": (w_entry.get("class") == "shotgun") or (_safe_float(ammo.get("bulletcount"), 1.0) > 1.0),
     }
 
 
@@ -1367,6 +1369,8 @@ def _build_ballistics_from_weapon_stats(
         friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
         closed_bolt=jnp.asarray([r["closed_bolt"] for r in rows], dtype=jnp.bool_),
         single_round=jnp.asarray([r["single_round"] for r in rows], dtype=jnp.bool_),
+        friendly_fire_spawn_scale=jnp.asarray(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
+        is_shotgun=jnp.asarray([r["is_shotgun"] for r in rows], dtype=jnp.bool_),
     )
 
 

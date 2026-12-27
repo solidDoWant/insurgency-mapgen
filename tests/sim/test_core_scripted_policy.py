@@ -24,8 +24,10 @@ from mapgen.sim.core.state import (
     STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    BucketCaps,
     SimState,
 )
+from mapgen.sim.core.step import idle_sim_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 
 
@@ -362,3 +364,171 @@ def test_scripted_bot_hit_rate_at_300u_under_jit_and_eager() -> None:
     )
     out_det = step_ballistics(k_shot, aimed_det, det_state.perception, act_det.combat, zero_tables, spec.config)
     assert float(jnp.mean(out_det.damage_dealt[:, 0] == 45.0)) == 1.0
+
+
+def test_scripted_lof_holds_fire_for_teammate_and_shotgun_clearance() -> None:
+    """Scripted bots hold fire when a teammate is within 32u (64u for shotgun) of the line of fire."""
+    spec = map_spec_from_simmap(_roof_island_simmap(), caps=BucketCaps(agents=4, rays=16))
+    state, _ = sim_reset(jax.random.key(60), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+
+    # Agent 0 = Security shooter at (0, 0, 0), agent 1 = Insurgent target at (400, 0, 0),
+    # agent 2 = Security teammate, agent 3 = inactive.
+    alive = jnp.asarray([[True, True, True, False]], dtype=jnp.bool_)
+    team = jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT, TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8)
+    sight = jnp.zeros((1, 4, 4), dtype=jnp.bool_).at[0, 0, 1].set(True)
+    wt_pair = default_ballistics_tables()._replace(
+        clip_size=jnp.asarray([30, 8], dtype=jnp.int16),
+        fire_interval=jnp.asarray([0.1, 0.5], dtype=jnp.float32),
+        reload_time_tactical=jnp.asarray([2.0, 2.5], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([2.5, 3.0], dtype=jnp.float32),
+        draw_time=jnp.asarray([0.5, 0.5], dtype=jnp.float32),
+        sights_time=jnp.asarray([0.2, 0.2], dtype=jnp.float32),
+        base_damage=jnp.asarray([45.0, 60.0], dtype=jnp.float32),
+        min_damage=jnp.asarray([20.0, 15.0], dtype=jnp.float32),
+        falloff_start=jnp.asarray([500.0, 200.0], dtype=jnp.float32),
+        falloff_end=jnp.asarray([2500.0, 1000.0], dtype=jnp.float32),
+        hitgroup_mult=jnp.asarray([[1.0, 4.0, 0.7], [1.0, 2.0, 0.7]], dtype=jnp.float32),
+        penetration_power=jnp.asarray([100.0, 40.0], dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.asarray([1.0, 3.0], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([0.5, 1.0], dtype=jnp.float32),
+        recoil_recover_rate=jnp.asarray([6.0, 4.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.03, 0.08], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.004, 0.05], dtype=jnp.float32),
+        spread_per_shot=jnp.asarray([0.01, 0.02], dtype=jnp.float32),
+        spread_recover_rate=jnp.asarray([0.08, 0.08], dtype=jnp.float32),
+        suppression_increment=jnp.asarray([35.0, 35.0], dtype=jnp.float32),
+        closed_bolt=jnp.asarray([True, True], dtype=jnp.bool_),
+        single_round=jnp.asarray([False, True], dtype=jnp.bool_),
+        is_shotgun=jnp.asarray([False, True], dtype=jnp.bool_),
+    )
+    tables = spec.tables._replace(weapon_tables=wt_pair)
+    params = default_scripted_params(tables, spec.rules)._replace(aim_error_deg=0.0)
+    act_jit = jax.jit(
+        lambda st: scripted_sim_action(jax.random.key(61), st, tables, spec.config, rules=spec.rules, params=params)
+    )
+
+    def _will_fire(mate_xyz: tuple[float, float, float], *, weapon_id: int = 0, mate_alive: bool = True) -> bool:
+        pos = jnp.asarray(
+            [[[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], list(mate_xyz), [900.0, 900.0, 0.0]]],
+            dtype=jnp.float32,
+        )
+        cur_alive = alive.at[0, 2].set(mate_alive)
+        st = state._replace(
+            agents=state.agents._replace(
+                pos=pos,
+                yaw=jnp.zeros((1, 4), dtype=jnp.float32),
+                pitch=jnp.zeros((1, 4), dtype=jnp.float32),
+                alive=cur_alive,
+                active_mask=alive,
+                team=team,
+                weapon=state.agents.weapon._replace(
+                    weapon_id=jnp.full((1, 4), weapon_id, dtype=jnp.int32),
+                    ammo_in_clip=jnp.full((1, 4), 8, dtype=jnp.int16),
+                    ammo_reserve=jnp.full((1, 4), 30, dtype=jnp.int16),
+                ),
+            ),
+            perception=state.perception._replace(sight_matrix=sight),
+        )
+        return bool(act_jit(st).combat.fire[0, 0])
+
+    # Normal weapon (32u clearance):
+    assert _will_fire((200.0, 20.0, 0.0), weapon_id=0) is False  # inside 32u clearance
+    assert _will_fire((200.0, 45.0, 0.0), weapon_id=0) is True  # outside 32u clearance
+    assert _will_fire((500.0, 0.0, 0.0), weapon_id=0) is True  # behind target (t > L)
+    assert _will_fire((-100.0, 0.0, 0.0), weapon_id=0) is True  # behind shooter (t < 0)
+    assert _will_fire((200.0, 0.0, 0.0), weapon_id=0, mate_alive=False) is True  # dead teammate ignored
+
+    # Shotgun (64u clearance):
+    assert _will_fire((200.0, 45.0, 0.0), weapon_id=1) is False  # between 32u and 64u -> held for shotgun
+    assert _will_fire((200.0, 80.0, 0.0), weapon_id=1) is True  # outside 64u clearance -> fires
+
+
+def test_eight_vs_eight_scripted_defenders_zero_deaths_against_passive_attackers() -> None:
+    """With passive attackers over 600 ticks (30s at 20Hz), 8 scripted defenders suffer 0 deaths."""
+    # Open 3-tile corridor with full visibility so defenders actively spot and shoot passive attackers.
+    areas = (
+        _tile(100, 120.0, 120.0, 0.0, half=120.0, place="att_spawn"),
+        _tile(101, 360.0, 120.0, 0.0, half=120.0, place="mid_lane"),
+        _tile(102, 600.0, 120.0, 0.0, half=120.0, place="def_spawn"),
+    )
+    edges = (
+        SimEdge(source=100, target=101, distance=240.0, seconds=1.0, kind="walk"),
+        SimEdge(source=101, target=100, distance=240.0, seconds=1.0, kind="walk"),
+        SimEdge(source=101, target=102, distance=240.0, seconds=1.0, kind="walk"),
+        SimEdge(source=102, target=101, distance=240.0, seconds=1.0, kind="walk"),
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_8v8_passive_attackers",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(360.0, 120.0, 0.0), nav_areas=(101,)),
+                attacker_spawn=SimZone(
+                    name="att",
+                    team=TEAM_SECURITY,
+                    spawn_points=((120.0, 120.0, 0.0),),
+                    nav_areas=(100,),
+                ),
+                defender_spawn=SimZone(
+                    name="def",
+                    team=TEAM_INSURGENT,
+                    spawn_points=((600.0, 120.0, 0.0),),
+                    nav_areas=(102,),
+                ),
+            ),
+        ),
+    )
+    spec = map_spec_from_simmap(sim_map, caps=BucketCaps(agents=16, rays=16))
+    config = spec.config.__class__(
+        dt=0.05,
+        max_move_substeps=spec.config.max_move_substeps,
+        max_bounce_substeps=spec.config.max_bounce_substeps,
+        caps=spec.config.caps,
+    )
+    state, _ = sim_reset(jax.random.key(70), spec.tables, config, batch_size=1, rules=spec.rules)
+    params = default_scripted_params(spec.tables, spec.rules)
+    is_defender = state.agents.team == TEAM_INSURGENT
+
+    def _scan_body(carry: tuple[SimState, jax.Array], _: None) -> tuple[tuple[SimState, jax.Array], jax.Array]:
+        cur_state, rng = carry
+        rng, k_pol, k_step = jax.random.split(rng, 3)
+        scripted_act = scripted_sim_action(k_pol, cur_state, spec.tables, config, rules=spec.rules, params=params)
+        passive_act = idle_sim_action(1, config.caps.agents)
+        # Defenders run scripted policy; attackers remain passive (non-shooting, stationary).
+        combined_act = jax.tree_util.tree_map(
+            lambda d_leaf, a_leaf: (
+                d_leaf
+                if d_leaf is None
+                else jnp.where(
+                    is_defender.reshape((1, 16) + (1,) * (d_leaf.ndim - 2)),
+                    d_leaf,
+                    a_leaf,
+                )
+            ),
+            scripted_act,
+            passive_act,
+        )
+        next_state, _step_out = sim_step(
+            k_step,
+            cur_state,
+            combined_act,
+            spec.tables,
+            config,
+            rules=spec.rules,
+            max_ticks=700,
+        )
+        def_fired = jnp.sum(combined_act.combat.fire & is_defender)
+        return (next_state, rng), def_fired
+
+    (final_state, _), fired_per_tick = jax.jit(lambda st, k: jax.lax.scan(_scan_body, (st, k), None, length=600))(
+        state, jax.random.key(71)
+    )
+
+    # Defenders actively engaged the passive attackers, and zero defenders died.
+    assert int(jnp.sum(fired_per_tick)) > 0
+    assert int(jnp.sum(final_state.agents.alive[0, 8:])) == 8

@@ -25,7 +25,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, MAX_PITCH_DELTA_DEG, MAX_YAW_DELTA_DEG
-from mapgen.sim.core.ballistics import CombatAction, agent_eye_heights, stance_chest_heights
+from mapgen.sim.core.ballistics import BallisticsTables, CombatAction, agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_C4, ORD_FLASH, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
@@ -36,6 +36,7 @@ from mapgen.sim.core.state import (
     STANCE_STAND,
     TEAM_NONE,
     TEAM_SECURITY,
+    AgentState,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -126,6 +127,9 @@ _PATROL_GUNSHOT_SUPPRESSED_SCALE: Final = 0.35
 _PATROL_ORDNANCE_HEAR_DIST: Final = 2400.0
 _PATROL_CONTEST_RADIUS_MULT: Final = 2.0
 _PATROL_HOLD_RADIUS: Final = 64.0
+# Line-of-fire teammate clearance (Hammer units) for scripted bots.
+_LOF_CLEARANCE_NORMAL: Final = 32.0
+_LOF_CLEARANCE_SHOTGUN: Final = 64.0
 
 
 class ScriptedPolicyParams(NamedTuple):
@@ -1300,6 +1304,56 @@ def _nav_goal_direction(
     return move_dir, need_move, want_jump
 
 
+def _is_shotgun_active(agents: AgentState, tables: SimStaticTables) -> jax.Array:
+    """Return ``bool[B, A]`` marking agents whose active weapon is a shotgun."""
+    wt = tables.weapon_tables
+    if not isinstance(wt, BallisticsTables) or wt.is_shotgun is None:
+        return jnp.zeros_like(agents.alive, dtype=jnp.bool_)
+    num_weapons = int(wt.is_shotgun.shape[0])
+    if num_weapons == 0:
+        return jnp.zeros_like(agents.alive, dtype=jnp.bool_)
+    has_weapon = agents.weapon.weapon_id >= jnp.int32(0)
+    wid = jnp.clip(agents.weapon.weapon_id, 0, num_weapons - 1)
+    return (has_weapon & wt.is_shotgun[wid].astype(jnp.bool_)).astype(jnp.bool_)
+
+
+def _teammate_in_line_of_fire(
+    agents: AgentState,
+    target_pos: jax.Array,
+    tables: SimStaticTables,
+) -> jax.Array:
+    """Return ``bool[B, A]`` when any alive teammate lies within LOF clearance between shooter and target."""
+    num_agents = int(agents.alive.shape[1])
+    shooter_pos = agents.pos.astype(jnp.float32)
+    d = target_pos.astype(jnp.float32) - shooter_pos
+    seg_len = jnp.linalg.norm(d, axis=-1)
+    u = d / jnp.maximum(seg_len[..., None], jnp.float32(1e-6))
+
+    # Vector from shooter i (axis 1) to teammate k (axis 2).
+    w = shooter_pos[:, None, :, :] - shooter_pos[:, :, None, :]
+    t = jnp.sum(w * u[:, :, None, :], axis=-1)
+    perp_vec = w - t[..., None] * u[:, :, None, :]
+    perp = jnp.linalg.norm(perp_vec, axis=-1)
+
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    not_self = agent_idx[None, :, None] != agent_idx[None, None, :]
+    same_team = (
+        not_self
+        & (agents.team[:, :, None] == agents.team[:, None, :])
+        & (agents.team[:, :, None] != jnp.int8(TEAM_NONE))
+    )
+    teammate_alive = agents.active_mask[:, None, :] & agents.alive[:, None, :]
+    in_segment = (t > jnp.float32(0.0)) & (t < seg_len[:, :, None])
+
+    clearance = jnp.where(
+        _is_shotgun_active(agents, tables),
+        jnp.float32(_LOF_CLEARANCE_SHOTGUN),
+        jnp.float32(_LOF_CLEARANCE_NORMAL),
+    )
+    blocked = same_team & teammate_alive & in_segment & (perp <= clearance[:, :, None])
+    return jnp.any(blocked, axis=-1).astype(jnp.bool_)
+
+
 def _scripted_gear_toggles(
     state: SimState,
     live: jax.Array,
@@ -1414,7 +1468,8 @@ def scripted_sim_action(
     )
 
     on_target = jnp.abs(yaw_err) <= jnp.float32(cfg.fire_angle_deg)
-    fire_cmd = live & sees_enemy & on_target & has_clip & (~reloading) & (perc.blind_ticks <= 0)
+    teammate_in_lof = _teammate_in_line_of_fire(agents, enemy_pos, tables)
+    fire_cmd = live & sees_enemy & on_target & (~teammate_in_lof) & has_clip & (~reloading) & (perc.blind_ticks <= 0)
     reload_cmd = (
         live & (~reloading) & has_res & ((~has_clip) | ((~sees_enemy) & (agents.weapon.ammo_in_clip < jnp.int16(6))))
     )

@@ -581,3 +581,41 @@ def test_frag_blast_deafens_nearby_agents_for_three_seconds() -> None:
         jax.random.PRNGKey(91), agents, state.perception, inc_world, _zero_action(1), tables, config
     )
     assert int(out_inc.perception.deaf_ticks[0, 1]) == 0
+
+
+def test_spawn_area_frag_friendly_fire_protection() -> None:
+    """Frag blasts deal 0 FF damage when thrower or teammate victim is in own spawn, 0.25x outside."""
+    state, config = _setup_state(batch_size=1)
+    spawns = jnp.asarray([[[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]]], dtype=jnp.float32)
+    tables = _make_tables(default_explosives_tables(), config.caps)._replace(spawn_zones=spawns)
+    idle = _zero_action(1)
+    key = jax.random.PRNGKey(95)
+    step_jit = jax.jit(lambda ag, wd: step_explosives(key, ag, state.perception, wd, idle, tables, config))
+
+    def _run_frag(thrower_x: float, victim_x: float, frag_x: float, victim_team: int = TEAM_SECURITY) -> float:
+        pos = state.agents.pos.at[0, 0].set(jnp.asarray([thrower_x, 0.0, 0.0], dtype=jnp.float32))
+        pos = pos.at[0, 1].set(jnp.asarray([victim_x, 0.0, 0.0], dtype=jnp.float32))
+        pos = pos.at[0, 2].set(jnp.asarray([5000.0, 0.0, 0.0], dtype=jnp.float32))
+        team = state.agents.team.at[0, 0].set(TEAM_SECURITY).at[0, 1].set(victim_team)
+        agents = state.agents._replace(pos=pos, team=team)
+        world = state.world._replace(
+            ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+            ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([frag_x, 0.0, 0.0], dtype=jnp.float32)),
+            ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_FRAG),
+            ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(1),
+            ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+        )
+        out = step_jit(agents, world)
+        return float(out.blast_damage[0, 1])
+
+    # 1. Thrower in own spawn (x=0), teammate victim outside spawn (x=500) -> 0 FF damage.
+    assert _run_frag(0.0, 500.0, 500.0) == 0.0
+
+    # 2. Thrower outside spawn (x=500), teammate victim inside own spawn (x=0) -> 0 FF damage.
+    assert _run_frag(500.0, 0.0, 0.0) == 0.0
+
+    # 3. Both outside spawn (x=400, x=500) -> normal 0.25x FF damage (~45.0 at dist~0).
+    np.testing.assert_allclose(_run_frag(400.0, 500.0, 500.0), 45.0, atol=0.1)
+
+    # 4. Enemy victim inside enemy spawn (x=2000) still takes full 1.0x damage (~180.0).
+    np.testing.assert_allclose(_run_frag(1700.0, 2000.0, 2000.0, victim_team=TEAM_INSURGENT), 180.0, atol=0.2)

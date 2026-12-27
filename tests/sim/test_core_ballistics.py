@@ -481,3 +481,61 @@ def test_defender_damage_and_spread_scaling_respects_attacking_team() -> None:
     att_hits_unit = int(jnp.sum(out_unit.damage_dealt[:, 0] > 0.0))
     att_hits_wide_rev = int(jnp.sum(out_wide_rev.damage_dealt[:, 0] > 0.0))
     assert att_hits_wide_rev < att_hits_unit
+
+
+def test_spawn_area_friendly_fire_protection() -> None:
+    """Friendly-fire bullets deal 0 damage when shooter or victim is in own spawn, 0.25x outside."""
+    state, config = _setup_duel(batch_size=1, num_agents=4, target_team=TEAM_SECURITY, target_pos_x=250.0)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        min_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    # Security (attackers) spawn at x=0 (radius 160u); Insurgent (defenders) spawn at x=2000.
+    spawns = jnp.asarray([[[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]]], dtype=jnp.float32)
+    tables = _make_tables(wt, config.caps)._replace(spawn_zones=spawns)
+
+    chest_pitch = math.degrees(math.atan2(43.2 - 64.0, 250.0))
+    fire_0 = _zero_action(1, 4)._replace(
+        fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        aim_group=jnp.full((1, 4), GROUP_CHEST, dtype=jnp.int8),
+    )
+    key = jax.random.PRNGKey(77)
+    step_jit = jax.jit(lambda ag: step_ballistics(key, ag, state.perception, fire_0, tables, config))
+
+    def _with_positions(x0: float, x1: float, team1: int = TEAM_SECURITY) -> object:
+        pos = state.agents.pos.at[0, 0, 0].set(x0).at[0, 1, 0].set(x1)
+        team = state.agents.team.at[0, 1].set(team1)
+        return state.agents._replace(
+            pos=pos,
+            team=team,
+            yaw=jnp.zeros((1, 4), dtype=jnp.float32),
+            pitch=jnp.asarray([[chest_pitch, 0.0, 0.0, 0.0]], dtype=jnp.float32),
+            weapon=state.agents.weapon._replace(spread=jnp.zeros((1, 4), dtype=jnp.float32)),
+        )
+
+    # 1. Shooter inside own spawn (x=0), teammate victim outside spawn (x=250) -> 0 FF damage.
+    out_shooter_in = step_jit(_with_positions(0.0, 250.0))
+    assert float(out_shooter_in.damage_taken[0, 1]) == 0.0
+    assert float(out_shooter_in.team_damage[0, 0]) == 0.0
+    assert float(out_shooter_in.agents.health[0, 1]) == 100.0
+
+    # 2. Shooter outside own spawn (x=-250), teammate victim inside spawn (x=0) -> 0 FF damage.
+    out_victim_in = step_jit(_with_positions(-250.0, 0.0))
+    assert float(out_victim_in.damage_taken[0, 1]) == 0.0
+    assert float(out_victim_in.team_damage[0, 0]) == 0.0
+
+    # 3. Both shooter (x=400) and teammate victim (x=650) outside spawn -> normal 0.25x FF damage (10.0).
+    out_both_out = step_jit(_with_positions(400.0, 650.0))
+    assert float(out_both_out.damage_taken[0, 1]) == 10.0
+    assert float(out_both_out.team_damage[0, 0]) == 10.0
+    assert float(out_both_out.agents.health[0, 1]) == 90.0
+
+    # 4. Enemy victim inside enemy's spawn (x=2000) still takes full 1.0x damage (40.0).
+    out_enemy_in = step_jit(_with_positions(1750.0, 2000.0, team1=TEAM_INSURGENT))
+    assert float(out_enemy_in.damage_taken[0, 1]) == 40.0
+    assert float(out_enemy_in.team_damage[0, 0]) == 0.0
+
+    for leaf in jax.tree_util.tree_leaves(out_both_out):
+        assert leaf.dtype not in FORBIDDEN_64BIT_DTYPES

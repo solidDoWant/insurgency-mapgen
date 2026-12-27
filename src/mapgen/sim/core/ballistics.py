@@ -35,6 +35,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     WeaponSubState,
     WorldDynamicState,
+    in_team_spawn_area,
     init_spare_mags,
 )
 from mapgen.sim.hullfield import STANCE_HEIGHTS
@@ -68,8 +69,10 @@ _CHEST_AIM_FRAC_STAND: Final = 0.60
 _CHEST_AIM_FRAC_CROUCH: Final = 0.59
 _CHEST_AIM_FRAC_PRONE: Final = 0.525
 
-# Engine default friendly-fire damage scale (mp_friendlyfire_damage = 0.25).
+# Engine default friendly-fire damage scales (mp_friendlyfire_damage = 0.25,
+# mp_friendlyfire_damage_spawnarea = 0.0).
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
+DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE: Final = 0.0
 
 # Recoil and spread multipliers when aiming down sights, crouching, or resting on a bipod.
 _ADS_RECOIL_SCALE: Final = 0.45
@@ -116,6 +119,8 @@ class BallisticsTables(NamedTuple):
     defender_spread_scale: jax.Array | None = None  # float32[]  spread multiplier for non-attackers (default 1.0)
     closed_bolt: jax.Array | None = None  # bool[W]  True when gun keeps a chambered round on tactical reload
     single_round: jax.Array | None = None  # bool[W]  True for shell/round-by-round loaders using loose reserve
+    friendly_fire_spawn_scale: jax.Array | None = None  # float32[]  FF damage multiplier inside own spawn area
+    is_shotgun: jax.Array | None = None  # bool[W]  True for shotguns / multi-pellet firearms
 
 
 class CombatAction(NamedTuple):
@@ -171,6 +176,8 @@ def default_ballistics_tables() -> BallisticsTables:
         friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
         closed_bolt=jnp.asarray([True], dtype=jnp.bool_),
         single_round=jnp.asarray([False], dtype=jnp.bool_),
+        friendly_fire_spawn_scale=jnp.asarray(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
+        is_shotgun=jnp.asarray([False], dtype=jnp.bool_),
     )
 
 
@@ -473,6 +480,7 @@ def _compute_damage_matrix(
     group_idx: jax.Array,
     hit_mask: jax.Array,
     same_team: jax.Array,
+    either_in_spawn: jax.Array | None = None,
     attacking_team: int = TEAM_SECURITY,
     pen_scale: jax.Array | None = None,
 ) -> jax.Array:
@@ -499,7 +507,17 @@ def _compute_damage_matrix(
     if wt.defender_damage_scale is not None:
         is_defender = (agents.team != jnp.int8(attacking_team))[:, :, None]
         raw_dmg = jnp.where(is_defender, raw_dmg * wt.defender_damage_scale.astype(jnp.float32), raw_dmg)
-    scaled_dmg = jnp.where(same_team, raw_dmg * wt.friendly_fire_scale, raw_dmg)
+    spawn_ff_scale = (
+        jnp.float32(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE)
+        if wt.friendly_fire_spawn_scale is None
+        else wt.friendly_fire_spawn_scale.astype(jnp.float32)
+    )
+    ff_scale = (
+        wt.friendly_fire_scale
+        if either_in_spawn is None
+        else jnp.where(either_in_spawn, spawn_ff_scale, wt.friendly_fire_scale)
+    )
+    scaled_dmg = jnp.where(same_team, raw_dmg * ff_scale, raw_dmg)
     return jnp.where(hit_mask, _engine_health_taken(scaled_dmg), jnp.float32(0.0))
 
 
@@ -689,6 +707,7 @@ def _resolve_pairwise_hits(
     world: WorldDynamicState | None = None,
     tables: SimStaticTables | None = None,
     attacking_team: int = TEAM_SECURITY,
+    stage_idx: jax.Array | None = None,
 ) -> tuple[
     jax.Array,
     jax.Array,
@@ -779,6 +798,14 @@ def _resolve_pairwise_hits(
         )
     )
 
+    in_spawn = in_team_spawn_area(
+        agents,
+        tables,
+        stage_idx=stage_idx,
+        attacking_team=attacking_team,
+    )
+    either_in_spawn = in_spawn[:, :, None] | in_spawn[:, None, :]
+
     dmg_matrix = _compute_damage_matrix(
         agents,
         wt,
@@ -787,6 +814,7 @@ def _resolve_pairwise_hits(
         group_idx=hit_group,
         hit_mask=hit_mask,
         same_team=same_team,
+        either_in_spawn=either_in_spawn,
         attacking_team=attacking_team,
         pen_scale=pen_scale,
     )
@@ -843,6 +871,7 @@ def step_ballistics(  # noqa: PLR0917
     *,
     world: WorldDynamicState | None = None,
     attacking_team: int = TEAM_SECURITY,
+    stage_idx: jax.Array | None = None,
 ) -> CombatStepOut:
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
 
@@ -866,6 +895,7 @@ def step_ballistics(  # noqa: PLR0917
             world=world,
             tables=tables,
             attacking_team=attacking_team,
+            stage_idx=stage_idx,
         )
     )
 
@@ -894,6 +924,7 @@ def step_ballistics(  # noqa: PLR0917
 
 __all__ = [
     "DEFAULT_FRIENDLY_FIRE_SCALE",
+    "DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE",
     "GROUP_CHEST",
     "GROUP_HEAD",
     "GROUP_LIMB",
