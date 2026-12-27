@@ -26,6 +26,7 @@ from mapgen.build.puppet_protocol import (
 )
 from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.deafness import FLASH_ROWS
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders
 from mapgen.sim.jaxguns import best_gun
 from mapgen.sim.jaxmotor import (
@@ -274,8 +275,11 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     assert "AddBody(observation, client);" in _body(source, "\nJSONObject Observe(")
     body = _body(text, "void AddBody(")
     assert "ThrowAddBody(body, client);" in body
+    assert "AddSenses(body, client);" in body
     throws = _body((SOURCEMOD / "mapgen_throw.inc").read_text(), "void ThrowAddBody(")
-    assert set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws)) == {f.name for f in fields(BodyState)}
+    senses = _body(text, "void AddSenses(")
+    reported = set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws + senses))
+    assert reported == {f.name for f in fields(BodyState)}
     # Measured: a lean to the right counts down to -1 in the game.
     assert 'Clamp(-GetEntPropFloat(client, Prop_Send, "m_flLean"), -1.0, 1.0)' in body
     assert "up ? changed : 1.0 - changed" in body
@@ -283,6 +287,8 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     # What the library lacks is left out, not sent as 0.
     for value, known in (("stamina", "g_bodyStaminaMax != null"), ("sights", "g_bodySightsTimer > 0")):
         assert body.index(f"if ({known}") < body.index(f'("{value}"')
+    for value, known in (("blind", "g_bodyFlash > 0"), ("deaf", "g_bodyDeafens"), ("suppression", "level >= 0.0")):
+        assert senses.index(f"if ({known}") < senses.index(f'("{value}"')
     objective = _body(source, "void AddObjective(")
     assert 'SetFloat("captured_fraction", BodyCapture(resource, active));' in objective
     assert 'SetBool("counterattack", GameRules_GetProp("m_bCounterAttack") != 0);' in objective
@@ -293,8 +299,41 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     assert set(re.findall(r'SDKConf_Signature, "([^"]+)"', text)) == {"CINSPlayer::GetStaminaMax"} <= names
 
 
+def test_the_plugin_reports_a_flash_by_the_values_of_the_game() -> None:
+    text = (SOURCEMOD / "mapgen_body.inc").read_text()
+    # The game's own sum of what is left of the flash before.
+    blind = _body(text, "float BodyBlind(")
+    assert "float over = end - length + GetEntDataFloat(client, g_bodyFlash);" in blind
+    # The game ends a flash with its timer, also before that sum is over.
+    assert "if (over > end)\n    {\n        over = end;\n    }\n    float left = over - GetGameTime();" in blind
+    rows = re.search(r"BODY_DEAF\[\]\[2\] = \{(.*)\};", text)
+    assert rows is not None
+    told = [tuple(map(float, row)) for row in re.findall(r"\{([\d.]+), ([\d.]+)\}", rows.group(1))]
+    assert told == [(near, seconds) for near, seconds, _ in FLASH_ROWS]
+    assert "distance < BODY_DEAF[i][0]" in _body(text, "MRESReturn BodyDeafen(")
+    assert "    BodyForget(client);" in _body(puppet_source(), "void Event_PlayerSpawn(")
+    games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
+    game = games.find_key("Games").find_key("insurgency")
+    assert "@_ZN10CINSPlayer6DeafenEf" in str(game.find_key("Signatures").find_key("CINSPlayer::Deafen"))
+    detour = game.find_key("Functions").find_key("CINSPlayer::Deafen")
+    assert (detour["this"], detour["return"]) == ("entity", "void")
+    assert [e.find_key("type").value for e in detour.find_key("arguments")] == ["float"]
+
+
+def test_a_contact_carries_its_stance() -> None:
+    contacts = _body(puppet_source(), "void AddContacts(")
+    assert 'contact.SetInt("stance", GetEntProp(other, Prop_Send, "m_iCurrentStance"));' in contacts
+    enemies = (Contact(3, (1.0, 2.0, 3.0), 2), Contact(4, (4.0, 5.0, 6.0)))
+    seen = Observation(0.1, 7, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, enemies)
+    (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (seen,))), lambda _: 0).observations
+    assert read.enemies == seen.enemies
+    with pytest.raises(PolicyFormatError, match="stance"):
+        Contact.from_dict({"id": 3, "position": [0, 0, 0], "stance": 3})
+
+
 def test_a_request_carries_the_body_of_the_puppet_and_the_state_of_the_capture() -> None:
     body = BodyState((1.0, -2.0, 3.0), 2, on_ground=False, stamina=0.5, lean=-0.25, crouch_share=1.0, sights=0.75)
+    body = replace(body, blind=2.5, deaf=1.5, suppression=0.25)
     objective = ObjectiveState(1, (4.0, 5.0, 6.0), 0.5, contested=False, counterattack=True)
     seen = Observation(0.1, 7, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, objective=objective, body=body)
     (read,) = read_request(write_request(PuppetStep(ATTACK, 0.1, (seen,))), lambda _: 0).observations
@@ -314,6 +353,9 @@ def test_a_request_carries_the_body_of_the_puppet_and_the_state_of_the_capture()
         ("stamina", 1.1),
         ("lean", -1.1),
         ("sights", -0.1),
+        ("blind", -0.1),
+        ("deaf", -0.1),
+        ("suppression", 1.1),
         ("velocity", [1.0]),
     ],
 )

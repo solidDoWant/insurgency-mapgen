@@ -8,6 +8,12 @@
 // - `crouch_share`: 0 standing to 1 in the crouch, by the part of the change that is over. Prone counts as down.
 // - `lean`: the game counts to the left, the simulator to the right.
 // - `stamina`: the share of the full bar, which depends on the carried weight.
+// - `blind`: the seconds that a flash still lasts, 0 without one. The game's own sum: a CountdownTimer starts with each
+//   flash, and m_flFlashDuration is how long it lasts (server_srv.so, CINSPlayer::Blind). The server sets that to 0 when
+//   the timer ends, so a flash from far away ends with the timer, before its duration is over.
+// - `deaf`: the seconds that a flash still deafens the player. The server only asks the player's game for a sound preset and
+//   keeps no time, so the plugin takes the time of the preset, by the distance that the server gives (CINSPlayer::Deafen).
+// - `suppression`: the share of the game's highest level.
 // - `sights`: 0 at the hip to 1 with the sights up, by the part of the change that is over.
 
 // The bit of m_iPlayerFlags that says that the sights are up or on their way up.
@@ -17,7 +23,15 @@
 #define BODY_TIMER_DURATION 4
 #define BODY_TIMER_END 8
 
+// The timer of a flash stands before m_flFlashDuration (CINSPlayer::Blind: 0x1818 and 0x1828).
+#define BODY_FLASH_TIMER -0x10
+// Nearer than this: for how many seconds a flash deafens. The table of mapgen.sim.deafness.
+float BODY_DEAF[][2] = {{600.0, 1.6}, {800.0, 1.0}, {1000.0, 1.5}};
+
 Handle g_bodyStaminaMax;
+bool g_bodyDeafens;
+float g_bodyDeafUntil[MAXPLAYERS + 1];
+int g_bodyFlash = -1;
 int g_bodySightsTimer = -1;
 int g_bodyStanceTimer = -1;
 bool g_bodyCaptureMissing;
@@ -29,6 +43,13 @@ void BodyPrepare(GameData conf)
     {
         PrepSDKCall_SetReturnInfo(SDKType_Float, SDKPass_Plain);
         g_bodyStaminaMax = EndPrepSDKCall();
+    }
+    DynamicDetour deafen = DynamicDetour.FromConf(conf, "CINSPlayer::Deafen");
+    g_bodyDeafens = deafen != null && deafen.Enable(Hook_Pre, BodyDeafen);
+    g_bodyFlash = FindSendPropInfo("CINSPlayer", "m_flFlashDuration");
+    if (!g_bodyDeafens || g_bodyFlash <= 0)
+    {
+        LogError("mapgen_puppet body: deafens=%d flash=%d: a request lacks what needs them", g_bodyDeafens, g_bodyFlash);
     }
     g_bodySightsTimer = FindSendPropInfo("CINSPlayer", "m_IronsightTransitionTimer");
     g_bodyStanceTimer = FindSendPropInfo("CINSPlayer", "m_StanceTransitionTimer");
@@ -49,6 +70,63 @@ float BodyChanged(int client, int offset)
         return 1.0;
     }
     return 1.0 - Clamp((end - GetGameTime()) / duration, 0.0, 1.0);
+}
+
+// The game deafens `client`, `distance` from a flashbang. A new preset takes the place of the one before.
+public MRESReturn BodyDeafen(int client, DHookParam params)
+{
+    float distance = params.Get(1);
+    for (int i = 0; client > 0 && client <= MaxClients && i < sizeof(BODY_DEAF); i++)
+    {
+        if (distance < BODY_DEAF[i][0])
+        {
+            g_bodyDeafUntil[client] = GetGameTime() + BODY_DEAF[i][1];
+            break;
+        }
+    }
+    return MRES_Ignored;
+}
+
+void BodyForget(int client)
+{
+    g_bodyDeafUntil[client] = 0.0;
+}
+
+// The seconds that the last flash still blinds `client`.
+float BodyBlind(int client)
+{
+    float length = GetEntDataFloat(client, g_bodyFlash + BODY_FLASH_TIMER + BODY_TIMER_DURATION);
+    float end = GetEntDataFloat(client, g_bodyFlash + BODY_FLASH_TIMER + BODY_TIMER_END);
+    if (end <= 0.0)
+    {
+        return 0.0;
+    }
+    float over = end - length + GetEntDataFloat(client, g_bodyFlash);
+    if (over > end)
+    {
+        over = end;
+    }
+    float left = over - GetGameTime();
+    return left > 0.0 ? left : 0.0;
+}
+
+void AddSenses(JSONObject body, int client)
+{
+    if (g_bodyFlash > 0)
+    {
+        body.SetFloat("blind", BodyBlind(client));
+    }
+    if (g_bodyDeafens)
+    {
+        float left = g_bodyDeafUntil[client] - GetGameTime();
+        body.SetFloat("deaf", left > 0.0 ? left : 0.0);
+    }
+    // The level has no name in the game. Another build of the game can have something else at its place.
+    float level = SuppressionLevel(client);
+    if (level >= 0.0 && level <= MEASURE_SUPPRESSION_MAX_LEVEL)
+    {
+        body.SetFloat("suppression", level / MEASURE_SUPPRESSION_MAX_LEVEL);
+    }
 }
 
 void AddBody(JSONObject observation, int client)
@@ -92,6 +170,7 @@ void AddBody(JSONObject observation, int client)
         body.SetFloat("sights", up ? changed : 1.0 - changed);
     }
     ThrowAddBody(body, client);
+    AddSenses(body, client);
     observation.Set("body", body);
     delete body;
 }

@@ -24,6 +24,7 @@ from mapgen.build.core_policy import (
     unreported,
     weapon_ids,
 )
+from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     MAX_PITCH_DELTA_DEG,
@@ -41,11 +42,12 @@ from mapgen.sim.core.map_bridge import (
     map_spec_from_simmap,
 )
 from mapgen.sim.core.movement import MAX_VIEW_PITCH, _apply_view_fractions
-from mapgen.sim.core.sight import step_perception
+from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, step_perception
 from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
 from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
+from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.policy import BodyState, CarriedGun, Contact, GunCount, ObjectiveState, Observation, Shot, Sound
 from mapgen.sim.rl_trainer_core import ActionDistMode, TrainerConfig, init_train_state
@@ -196,7 +198,7 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
             nav_area=0,
             view=(float(a.yaw[row, 0]), -float(a.pitch[row, 0])),
             health=int(a.health[row, 0]),
-            enemies=tuple(Contact(slot, place(row, slot)) for slot in (2, 3)),
+            enemies=tuple(Contact(slot, place(row, slot), int(a.stance[row, slot])) for slot in (2, 3)),
             allies=(Contact(1, place(row, 1)),),
             objective=ObjectiveState(
                 int(state.objectives.stage[row]),
@@ -215,6 +217,10 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
                 sights=float(a.weapon.sights_up[row, 0]),
                 frags=int(a.frag_stock[row, 0]),
                 throw_left=float(a.throw_busy_timer[row, 0]),
+                # So near its end, a flash hides nobody.
+                blind=1e-9 * int(state.perception.blind_ticks[row, 0]),
+                deaf=spec.config.dt * int(state.perception.deaf_ticks[row, 0]),
+                suppression=float(state.perception.suppression[row, 0]) / MAX_LEVEL,
             ),
             gun=gun,
             guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
@@ -263,11 +269,9 @@ def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: Co
     game = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, spec, model))
     missing = missing_inputs(RAYS)
     differs = {int(i) for i in np.flatnonzero((np.abs(core - game) > 1e-4).any(axis=0))}
-    # A deaf player of core hears nothing, and the plugin doesn't tell that a puppet is deaf.
-    heard = _places("loudest_shot") + _places("loudest_footstep")
-    assert differs == set(missing) | set(heard)
-    np.testing.assert_allclose(core[[0, 2]][:, heard], game[[0, 2]][:, heard], atol=1e-4)
-    assert not core[1, heard].any()
+    assert differs == set(missing)
+    # A deaf player hears nothing, on both sides.
+    assert [bool(row.any()) for row in core[:, HEARD_PLACES]] == [True, False, True]
     for place, field in missing.items():
         # Without an enemy in sight, core gives no stance either.
         assert set(game[:, place].tolist()) == {field.stand_in}, field.name
@@ -286,6 +290,28 @@ def _places(name: str) -> list[int]:
             return list(range(start, start + field.width))
         start += field.width
     raise KeyError(name)
+
+
+HEARD_PLACES = _places("loudest_shot") + _places("loudest_footstep")
+
+
+def test_a_flash_hides_the_enemies_as_often_as_in_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    seen = reports(situation, spec)[0]
+
+    def share(blind: float) -> float:
+        """How often the puppet still sees an enemy."""
+        body = seen.body
+        assert body is not None
+        steps = [replace(seen, time=k / 10, body=replace(body, blind=blind)) for k in range(400)]
+        vectors = np.asarray(input_vectors(steps, TEAM_SECURITY, spec, model))
+        assert vectors[:, _places("blind")].all() == (blind > 0)
+        sees, near = (vectors[:, _places(name)].any(axis=1) for name in ("enemies_in_sight", "enemy_distance"))
+        assert (sees == near).all()
+        return float(near.mean())
+
+    assert share(0.0) == 1.0
+    assert share(DEFAULT_FLASH_FULL_TICKS * TICK) == 0.0
+    assert share(DEFAULT_FLASH_FULL_TICKS * TICK / 4) == pytest.approx(0.75, abs=0.07)
 
 
 def _hears(spec: MapSpec, model: CoreModel, o: Observation, *sounds: Sound) -> tuple[list[float], list[float]]:
@@ -330,6 +356,8 @@ def test_a_puppet_hears_by_the_rule_of_core(spec: MapSpec, model: CoreModel, sit
     far, near = Sound(3, (x + 900.0, y, z), 90.0, ak), Sound(3, (x, y + 300.0, z), 90.0)
     assert _hears(spec, model, me, near, far)[0][:2] == pytest.approx([1.0, 0.0], abs=1e-3)
     assert _hears(spec, model, me, far, near)[1][:2] == pytest.approx([0.0, -1.0], abs=1e-3)
+    deaf = replace(me, body=replace(me.body or BodyState(), deaf=0.05), sounds=(near, far))
+    assert not np.asarray(input_vectors([deaf], TEAM_SECURITY, spec, model))[0][HEARD_PLACES].any()
     dead = np.asarray(input_vectors([replace(me, health=0, sounds=(near, far))], TEAM_SECURITY, spec, model))[0]
     assert not dead[_places("loudest_shot") + _places("loudest_footstep")].any()
 
@@ -347,7 +375,7 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     names = [name for name, (_, field) in places.items() if field.reported]
     field_of = {"frag_stock": "frags", "throw_busy": "throw_left"}
     fields = {field_of.get(name, name) for name in names}
-    assert fields == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack", *HEARD}
+    assert fields == {f.name for f in dataclasses.fields(BodyState)} | {"counterattack", "enemy_stance", *HEARD}
     # A rested puppet on the ground, not an exhausted one in the air.
     assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground"}
     assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {
@@ -363,6 +391,8 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         less = [
             replace(o, objective=replace(o.objective, counterattack=None))
             if name == "counterattack" and o.objective is not None
+            else replace(o, enemies=tuple(replace(c, stance=None) for c in o.enemies))
+            if name == "enemy_stance"
             else replace(o, body=replace(o.body or BodyState(), **{field_of.get(name, name): None}))
             for o in seen
         ]
@@ -370,8 +400,11 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         vectors = np.asarray(input_vectors(less, TEAM_SECURITY, spec, model))
         place, field = places[name]
         assert set(vectors[:, place].ravel().tolist()) == {field.stand_in}, name
-        assert np.flatnonzero((vectors != full).any(axis=0)).tolist() == list(range(place.start, place.stop)), name
-    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack", *HEARD}
+        # The deaf puppet hears again.
+        others = HEARD_PLACES if name == "deaf" else []
+        changed = np.flatnonzero((vectors != full).any(axis=0)).tolist()
+        assert changed == [*range(place.start, place.stop), *others], name
+    assert unreported([replace(o, body=None) for o in seen]) == set(names) - {"counterattack", "enemy_stance", *HEARD}
     # Between two objectives there is no counterattack to report.
     assert unreported([replace(o, objective=None) for o in seen]) == set()
 
