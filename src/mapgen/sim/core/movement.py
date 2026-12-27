@@ -1242,6 +1242,10 @@ def step_movement(
         weapon=agents.weapon,
         frag_stock=agents.frag_stock,
         throw_busy_timer=agents.throw_busy_timer,
+        life_age=agents.life_age,
+        resupply_cooldown=agents.resupply_cooldown,
+        resupply_count=agents.resupply_count,
+        left_resupply_zone=agents.left_resupply_zone,
     )
 
 

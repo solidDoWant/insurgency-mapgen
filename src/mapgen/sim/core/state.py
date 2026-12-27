@@ -350,6 +350,10 @@ class AgentState(NamedTuple):
     weapon: WeaponSubState
     frag_stock: jax.Array  # int16[B, A]  remaining frag grenades carried
     throw_busy_timer: jax.Array  # float32[B, A]  seconds remaining while hands are busy throwing
+    life_age: jax.Array  # float32[B, A]  seconds lived in current life
+    resupply_cooldown: jax.Array  # float32[B, A]  seconds until next resupply is allowed
+    resupply_count: jax.Array  # int16[B, A]  resupplies used in current life
+    left_resupply_zone: jax.Array  # bool[B, A]  True once agent has left own resupply zone this life
 
 
 class PerceptionState(NamedTuple):
@@ -623,6 +627,10 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         weapon=weapon,
         frag_stock=jnp.full((b, a), DEFAULT_FRAG_STOCK, dtype=jnp.int16),
         throw_busy_timer=jnp.zeros((b, a), dtype=jnp.float32),
+        life_age=jnp.zeros((b, a), dtype=jnp.float32),
+        resupply_cooldown=jnp.zeros((b, a), dtype=jnp.float32),
+        resupply_count=jnp.zeros((b, a), dtype=jnp.int16),
+        left_resupply_zone=jnp.zeros((b, a), dtype=jnp.bool_),
     )
 
     perception = PerceptionState(

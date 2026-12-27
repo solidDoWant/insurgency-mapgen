@@ -233,3 +233,180 @@ def test_time_limit_counterattack_and_resupply_and_no_while_loop() -> None:
     assert "while" not in str(jaxpr)
     for leaf in jax.tree_util.tree_leaves(c3):
         assert np.dtype(leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+
+
+def test_resupply_grace_refills_then_delay_blocks_per_tick_refill() -> None:
+    state, config = _setup_state()
+    obj_zones = jnp.asarray([[0.0, 0.0, 0.0, 150.0, 0.0]], dtype=jnp.float32)
+    resupply_zones = jnp.asarray(
+        [
+            [1000.0, 1000.0, 1000.0, 100.0],
+            [-1000.0, -1000.0, -1000.0, 100.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(config.caps, objective_zones=obj_zones, resupply_zones=resupply_zones)
+    rules = ObjectiveRules(num_stages=1, resupply_clip=30, resupply_reserve=120)
+    zero_cache = jnp.zeros((1,), dtype=jnp.float32)
+
+    agents = state.agents
+    obj = state.objectives
+
+    # First 4 grace refills early in life work with 0.5s (5 ticks at dt=0.1) between them.
+    for refill_num in range(1, 5):
+        agents = agents._replace(
+            weapon=agents.weapon._replace(
+                ammo_in_clip=agents.weapon.ammo_in_clip.at[0, 0].set(jnp.int16(10)),
+            )
+        )
+        out = step_objectives(agents, obj, zero_cache, tables, config, rules)
+        agents, obj = out.agents, out.objectives
+        assert int(agents.weapon.ammo_in_clip[0, 0]) == 30
+        assert int(agents.resupply_count[0, 0]) == refill_num
+        expected_cd = 0.5 if refill_num < 4 else 15.0
+        assert np.isclose(float(agents.resupply_cooldown[0, 0]), expected_cd, atol=1e-5)
+
+        if refill_num < 4:
+            # Deplete ammo immediately on the next tick: cooldown blocks per-tick refills for 4 ticks.
+            agents = agents._replace(
+                weapon=agents.weapon._replace(
+                    ammo_in_clip=agents.weapon.ammo_in_clip.at[0, 0].set(jnp.int16(10)),
+                )
+            )
+            for _ in range(4):
+                out = step_objectives(agents, obj, zero_cache, tables, config, rules)
+                agents, obj = out.agents, out.objectives
+                assert int(agents.weapon.ammo_in_clip[0, 0]) == 10
+                assert int(agents.resupply_count[0, 0]) == refill_num
+
+    # After 4 grace refills are spent, standing in the resupply zone does NOT refill for 149 ticks (14.9s).
+    agents = agents._replace(
+        weapon=agents.weapon._replace(
+            ammo_in_clip=agents.weapon.ammo_in_clip.at[0, 0].set(jnp.int16(10)),
+        )
+    )
+    for _ in range(149):
+        out = step_objectives(agents, obj, zero_cache, tables, config, rules)
+        agents, obj = out.agents, out.objectives
+        assert int(agents.weapon.ammo_in_clip[0, 0]) == 10
+        assert int(agents.resupply_count[0, 0]) == 4
+
+    # On tick 150 (15.0s elapsed), the 5th resupply succeeds and resets cooldown to 15.0s.
+    out = step_objectives(agents, obj, zero_cache, tables, config, rules)
+    assert int(out.agents.weapon.ammo_in_clip[0, 0]) == 30
+    assert int(out.agents.resupply_count[0, 0]) == 5
+    assert np.isclose(float(out.agents.resupply_cooldown[0, 0]), 15.0, atol=1e-5)
+
+
+def test_resupply_health_requires_sixty_second_life_age() -> None:
+    state, config = _setup_state()
+    obj_zones = jnp.asarray([[0.0, 0.0, 0.0, 150.0, 0.0]], dtype=jnp.float32)
+    resupply_zones = jnp.asarray(
+        [
+            [1000.0, 1000.0, 1000.0, 100.0],
+            [-1000.0, -1000.0, -1000.0, 100.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(config.caps, objective_zones=obj_zones, resupply_zones=resupply_zones)
+    rules = ObjectiveRules(num_stages=1, resupply_clip=30, resupply_reserve=120)
+    zero_cache = jnp.zeros((1,), dtype=jnp.float32)
+
+    # Young life (10s < 60s): ammo refills, health does NOT refill.
+    young_agents = state.agents._replace(
+        health=state.agents.health.at[0, 0].set(jnp.float32(45.0)),
+        life_age=state.agents.life_age.at[0, 0].set(jnp.float32(10.0)),
+        weapon=state.agents.weapon._replace(
+            ammo_in_clip=state.agents.weapon.ammo_in_clip.at[0, 0].set(jnp.int16(10)),
+        ),
+    )
+    out_young = step_objectives(young_agents, state.objectives, zero_cache, tables, config, rules)
+    assert int(out_young.agents.weapon.ammo_in_clip[0, 0]) == 30
+    assert float(out_young.agents.health[0, 0]) == 45.0
+
+    # At 59.8s -> 59.9s (still < 60s) with full ammo: no heal and cooldown is not wasted.
+    almost_old = state.agents._replace(
+        health=state.agents.health.at[0, 0].set(jnp.float32(45.0)),
+        life_age=state.agents.life_age.at[0, 0].set(jnp.float32(59.8)),
+        weapon=state.agents.weapon._replace(
+            ammo_in_clip=state.agents.weapon.ammo_in_clip.at[0, 0].set(jnp.int16(30)),
+            ammo_reserve=state.agents.weapon.ammo_reserve.at[0, 0].set(jnp.int16(120)),
+        ),
+    )
+    out_59_9 = step_objectives(almost_old, state.objectives, zero_cache, tables, config, rules)
+    assert float(out_59_9.agents.health[0, 0]) == 45.0
+    assert int(out_59_9.agents.resupply_count[0, 0]) == 0
+    assert float(out_59_9.agents.resupply_cooldown[0, 0]) == 0.0
+
+    # Next tick reaches 60.0s (>= 60s): health is restored to full and cooldown engages.
+    out_60 = step_objectives(out_59_9.agents, out_59_9.objectives, zero_cache, tables, config, rules)
+    assert float(out_60.agents.health[0, 0]) == 100.0
+    assert int(out_60.agents.resupply_count[0, 0]) == 1
+    assert np.isclose(float(out_60.agents.resupply_cooldown[0, 0]), 15.0, atol=1e-5)
+
+    # Taking damage on the next tick does NOT heal while resupply cooldown is active.
+    damaged_again = out_60.agents._replace(health=out_60.agents.health.at[0, 0].set(jnp.float32(50.0)))
+    out_blocked = step_objectives(damaged_again, out_60.objectives, zero_cache, tables, config, rules)
+    assert float(out_blocked.agents.health[0, 0]) == 50.0
+
+
+def test_respawn_resets_life_age_resupply_grace_and_cooldown() -> None:
+    state, config = _setup_state()
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 150.0, 0.0],
+            [500.0, 0.0, 0.0, 150.0, 0.0],
+        ],
+        dtype=jnp.float32,
+    )
+    spawn_zones = jnp.asarray(
+        [
+            [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+            [[250.0, 50.0, 0.0], [650.0, 50.0, 0.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    resupply_zones = jnp.asarray(
+        [
+            [250.0, 50.0, 0.0, 100.0],
+            [650.0, 50.0, 0.0, 100.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(
+        config.caps, objective_zones=obj_zones, spawn_zones=spawn_zones, resupply_zones=resupply_zones
+    )
+    rules = ObjectiveRules(num_stages=2, capture_time=10.0, resupply_clip=30, resupply_reserve=120)
+    zero_cache = jnp.zeros((1,), dtype=jnp.float32)
+
+    # Attacker 0 captures stage 0; dead Attacker 1 had aged life, spent grace refills, and active cooldown.
+    pos = state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0]))
+    alive = jnp.asarray([[True, False, True, True]], dtype=jnp.bool_)
+    agents = state.agents._replace(
+        pos=pos,
+        alive=alive,
+        life_age=state.agents.life_age.at[0, 1].set(jnp.float32(90.0)),
+        resupply_cooldown=state.agents.resupply_cooldown.at[0, 1].set(jnp.float32(12.0)),
+        resupply_count=state.agents.resupply_count.at[0, 1].set(jnp.int16(4)),
+        left_resupply_zone=state.agents.left_resupply_zone.at[0, 1].set(True),
+    )
+    obj = state.objectives._replace(capture_progress=jnp.asarray([0.995], dtype=jnp.float32))
+
+    with jax.disable_jit():
+        eager_out = step_objectives(agents, obj, zero_cache, tables, config, rules)
+    jit_out = jax.jit(lambda a, o, cd: step_objectives(a, o, cd, tables, config, rules))(agents, obj, zero_cache)
+
+    assert bool(jit_out.stage_captured[0]) is True
+    assert bool(jit_out.agents.alive[0, 1]) is True
+    assert float(jit_out.agents.life_age[0, 1]) == 0.0
+    assert float(jit_out.agents.resupply_cooldown[0, 1]) == 0.0
+    assert int(jit_out.agents.resupply_count[0, 1]) == 0
+    assert bool(jit_out.agents.left_resupply_zone[0, 1]) is False
+
+    for e_leaf, j_leaf in zip(
+        jax.tree_util.tree_leaves(eager_out),
+        jax.tree_util.tree_leaves(jit_out),
+        strict=True,
+    ):
+        assert np.dtype(j_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+        np.testing.assert_allclose(np.asarray(j_leaf), np.asarray(e_leaf), rtol=1e-5, atol=1e-5)

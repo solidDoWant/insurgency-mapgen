@@ -1002,3 +1002,99 @@ def test_view_kick_magnitude_matches_level0recoil_curves() -> None:
     out_crouch_ads = step_ballistics(key, crouch_ads_ag, state.perception, ads_fire_0, tables, config)
     crouch_ads_kick = float(out_crouch_ads.agents.pitch[0, 0])
     assert 0.35 <= crouch_ads_kick <= 0.70
+
+
+def test_sights_lower_during_reload_crawl_and_stance_change_and_raise_after() -> None:
+    state, config = _setup_duel(batch_size=1, num_agents=4)
+    wt = default_ballistics_tables()._replace(
+        sights_time=jnp.asarray([0.2], dtype=jnp.float32),
+        reload_time_tactical=jnp.asarray([0.2], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    key = jax.random.PRNGKey(41)
+
+    hold_sights = _zero_action(1, 4)._replace(sights_up=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    start_reload_act = hold_sights._replace(reload=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+
+    aimed_agents = state.agents._replace(
+        weapon=state.agents.weapon._replace(
+            ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(jnp.int16(10)),
+            sights_up=state.agents.weapon.sights_up.at[:, 0].set(jnp.float32(1.0)),
+        ),
+    )
+
+    # 1. Reload lowers sights while active, then raises them again once reload finishes.
+    r1 = step_ballistics(key, aimed_agents, state.perception, start_reload_act, tables, config)
+    assert float(r1.agents.weapon.reload_timer[0, 0]) > 0.0
+    assert np.isclose(float(r1.agents.weapon.sights_up[0, 0]), 0.5, atol=1e-5)
+
+    r2 = step_ballistics(key, r1.agents, state.perception, hold_sights, tables, config)
+    assert float(r2.agents.weapon.reload_timer[0, 0]) > 0.0
+    assert np.isclose(float(r2.agents.weapon.sights_up[0, 0]), 0.0, atol=1e-5)
+
+    r3 = step_ballistics(key, r2.agents, state.perception, hold_sights, tables, config)
+    assert float(r3.agents.weapon.reload_timer[0, 0]) == 0.0
+    assert np.isclose(float(r3.agents.weapon.sights_up[0, 0]), 0.5, atol=1e-5)
+
+    r4 = step_ballistics(key, r3.agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(r4.agents.weapon.sights_up[0, 0]), 1.0, atol=1e-5)
+
+    # 2. Crawling lowers sights while prone crawl is active, then raises them once stopped.
+    crawl_agents = aimed_agents._replace(
+        stance=aimed_agents.stance.at[:, 0].set(jnp.int8(STANCE_PRONE)),
+        motor=aimed_agents.motor._replace(
+            crawl_time=aimed_agents.motor.crawl_time.at[:, 0].set(jnp.float32(CRAWL_LOWER_SECONDS)),
+        ),
+    )
+    c1 = step_ballistics(key, crawl_agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(c1.agents.weapon.sights_up[0, 0]), 0.5, atol=1e-5)
+    c2 = step_ballistics(key, c1.agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(c2.agents.weapon.sights_up[0, 0]), 0.0, atol=1e-5)
+
+    stopped_crawl = c2.agents._replace(
+        motor=c2.agents.motor._replace(
+            crawl_time=jnp.zeros_like(c2.agents.motor.crawl_time),
+            weapon_ready_timer=jnp.zeros_like(c2.agents.motor.weapon_ready_timer),
+        ),
+    )
+    c3 = step_ballistics(key, stopped_crawl, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(c3.agents.weapon.sights_up[0, 0]), 0.5, atol=1e-5)
+    c4 = step_ballistics(key, c3.agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(c4.agents.weapon.sights_up[0, 0]), 1.0, atol=1e-5)
+
+    # 3. Stance change lowers sights while stance_timer > 0, then raises them once finished.
+    stance_agents = aimed_agents._replace(
+        motor=aimed_agents.motor._replace(
+            stance_timer=aimed_agents.motor.stance_timer.at[:, 0].set(jnp.float32(0.2)),
+        ),
+    )
+    s1 = step_ballistics(key, stance_agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(s1.agents.weapon.sights_up[0, 0]), 0.5, atol=1e-5)
+    s2 = step_ballistics(key, s1.agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(s2.agents.weapon.sights_up[0, 0]), 0.0, atol=1e-5)
+
+    stance_done = s2.agents._replace(
+        motor=s2.agents.motor._replace(stance_timer=jnp.zeros_like(s2.agents.motor.stance_timer)),
+    )
+    s3 = step_ballistics(key, stance_done, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(s3.agents.weapon.sights_up[0, 0]), 0.5, atol=1e-5)
+    s4 = step_ballistics(key, s3.agents, state.perception, hold_sights, tables, config)
+    assert np.isclose(float(s4.agents.weapon.sights_up[0, 0]), 1.0, atol=1e-5)
+
+    # 4. JIT/eager parity across reload, crawl, and stance-change lowering.
+    jitted_step = jax.jit(lambda k, a, p, act: step_ballistics(k, a, p, act, tables, config))
+    for test_agents, test_act in (
+        (aimed_agents, start_reload_act),
+        (crawl_agents, hold_sights),
+        (stance_agents, hold_sights),
+    ):
+        with jax.disable_jit():
+            eager_out = step_ballistics(key, test_agents, state.perception, test_act, tables, config)
+        jit_out = jitted_step(key, test_agents, state.perception, test_act)
+        for e_leaf, j_leaf in zip(
+            jax.tree_util.tree_leaves(eager_out),
+            jax.tree_util.tree_leaves(jit_out),
+            strict=True,
+        ):
+            assert np.dtype(j_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+            np.testing.assert_allclose(np.asarray(j_leaf), np.asarray(e_leaf), rtol=1e-5, atol=1e-5)

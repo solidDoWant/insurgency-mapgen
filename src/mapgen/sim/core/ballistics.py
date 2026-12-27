@@ -401,8 +401,8 @@ def _reload_gating_masks(
     agents: AgentState,
     wt: BallisticsTables,
     wid: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Return ``(sprint_cancel_reload[B, A], reload_blocked_start[B, A])`` from posture/motion and weapon flags."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return ``(sprint_cancel_reload, reload_blocked_start, is_crawling)`` masks from posture and weapon flags."""
     allow_crawl = (
         jnp.zeros_like(wid, dtype=jnp.bool_)
         if wt.can_reload_crawl is None
@@ -426,7 +426,7 @@ def _reload_gating_masks(
     is_airborne = ~agents.on_ground
     sprint_cancel_reload = is_sprinting & (~allow_sprint)
     reload_blocked_start = (is_crawling & (~allow_crawl)) | sprint_cancel_reload | (is_airborne & (~allow_jump))
-    return sprint_cancel_reload, reload_blocked_start
+    return sprint_cancel_reload, reload_blocked_start, is_crawling
 
 
 def _step_reload_state(
@@ -568,7 +568,7 @@ def _update_weapon_lifecycle(
     draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     fire_cd_ticked = jnp.maximum(w.fire_cooldown - dt, jnp.float32(0.0))
 
-    sprint_cancel_reload, reload_blocked_start = _reload_gating_masks(agents, wt, wid)
+    sprint_cancel_reload, reload_blocked_start, is_crawling = _reload_gating_masks(agents, wt, wid)
     clip_after, reserve_after, spare_mags_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
         w,
         wt,
@@ -585,7 +585,14 @@ def _update_weapon_lifecycle(
 
     if config.enable_sights:
         sights_step = dt / jnp.maximum(wt.sights_time[wid], dt)
-        sights_target = jnp.where(action.sights_up & valid_alive & ~wants_switch, jnp.float32(1.0), jnp.float32(0.0))
+        sights_blocked = (
+            (new_reload_timer > jnp.float32(0.0)) | is_crawling | (agents.motor.stance_timer > jnp.float32(0.0))
+        )
+        sights_target = jnp.where(
+            action.sights_up & valid_alive & ~wants_switch & ~sights_blocked,
+            jnp.float32(1.0),
+            jnp.float32(0.0),
+        )
         sights_moved = jnp.clip(
             w.sights_up + jnp.clip(sights_target - w.sights_up, -sights_step, sights_step), 0.0, 1.0
         )

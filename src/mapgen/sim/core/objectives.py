@@ -44,6 +44,24 @@ from mapgen.sim.core.state import (
 _RELOAD_NONE: Final = 0
 # Default checkpoint zone radius (world units) when zones omit explicit radii.
 DEFAULT_ZONE_RADIUS: Final = 160.0
+# Default checkpoint resupply delay (seconds) between refills after grace refills expire.
+DEFAULT_RESUPPLY_DELAY: Final = 15.0
+# Default checkpoint maximum resupply delay (seconds).
+DEFAULT_RESUPPLY_DELAY_MAX: Final = 15.0
+# Default checkpoint per-resupply delay penalty (seconds).
+DEFAULT_RESUPPLY_DELAY_PENALTY: Final = 0.0
+# Number of quick grace refills allowed early in a life.
+DEFAULT_RESUPPLY_GRACE_COUNT: Final = 4
+# Short delay (seconds) between quick grace refills early in a life.
+DEFAULT_RESUPPLY_GRACE_DELAY: Final = 0.5
+# Life-age window (seconds) for quick grace refills after leaving the spawn/resupply zone.
+DEFAULT_RESUPPLY_GRACE_WINDOW: Final = 15.0
+# Life-age window (seconds) for quick grace refills while remaining in the spawn/resupply zone.
+DEFAULT_RESUPPLY_GRACE_INITIAL_WINDOW: Final = 30.0
+# Minimum life age (seconds) before a resupply restores health.
+DEFAULT_RESUPPLY_HEALTH_MIN_AGE: Final = 60.0
+# Float32 tolerance for exact tick multiples against cooldown and life-age thresholds.
+_TIMER_EPS: Final = 1e-5
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,12 +86,38 @@ class ObjectiveRules:
     resupply_reserve: int = 120
     resupply_frag_stock: int = DEFAULT_FRAG_STOCK
     resupply_heal: bool = True
+    resupply_delay: float = DEFAULT_RESUPPLY_DELAY
+    resupply_delay_max: float = DEFAULT_RESUPPLY_DELAY_MAX
+    resupply_delay_penalty: float = DEFAULT_RESUPPLY_DELAY_PENALTY
+    resupply_grace_count: int = DEFAULT_RESUPPLY_GRACE_COUNT
+    resupply_grace_delay: float = DEFAULT_RESUPPLY_GRACE_DELAY
+    resupply_grace_window: float = DEFAULT_RESUPPLY_GRACE_WINDOW
+    resupply_grace_initial_window: float = DEFAULT_RESUPPLY_GRACE_INITIAL_WINDOW
+    resupply_health_min_age: float = DEFAULT_RESUPPLY_HEALTH_MIN_AGE
 
     def __post_init__(self) -> None:
         if self.num_stages < 1:
             raise ValueError(f"ObjectiveRules.num_stages must be >= 1, got {self.num_stages}")
         if self.capture_time <= 0.0:
             raise ValueError(f"ObjectiveRules.capture_time must be > 0, got {self.capture_time}")
+        if self.resupply_delay < 0.0:
+            raise ValueError(f"ObjectiveRules.resupply_delay must be >= 0, got {self.resupply_delay}")
+        if self.resupply_delay_max < 0.0:
+            raise ValueError(f"ObjectiveRules.resupply_delay_max must be >= 0, got {self.resupply_delay_max}")
+        if self.resupply_delay_penalty < 0.0:
+            raise ValueError(f"ObjectiveRules.resupply_delay_penalty must be >= 0, got {self.resupply_delay_penalty}")
+        if self.resupply_grace_count < 0:
+            raise ValueError(f"ObjectiveRules.resupply_grace_count must be >= 0, got {self.resupply_grace_count}")
+        if self.resupply_grace_delay < 0.0:
+            raise ValueError(f"ObjectiveRules.resupply_grace_delay must be >= 0, got {self.resupply_grace_delay}")
+        if self.resupply_grace_window < 0.0:
+            raise ValueError(f"ObjectiveRules.resupply_grace_window must be >= 0, got {self.resupply_grace_window}")
+        if self.resupply_grace_initial_window < 0.0:
+            raise ValueError(
+                f"ObjectiveRules.resupply_grace_initial_window must be >= 0, got {self.resupply_grace_initial_window}"
+            )
+        if self.resupply_health_min_age < 0.0:
+            raise ValueError(f"ObjectiveRules.resupply_health_min_age must be >= 0, got {self.resupply_health_min_age}")
 
 
 class ObjectiveStepOut(NamedTuple):
@@ -176,11 +220,23 @@ def _apply_resupply(
     agents: AgentState,
     tables: SimStaticTables,
     rules: ObjectiveRules,
+    *,
+    dt: jax.Array,
+    respawned: jax.Array,
 ) -> AgentState:
-    """Refresh ammo (and optionally health) for living agents inside own resupply zone."""
+    """Advance life/resupply timers and refresh ammo (and eligible health) in own resupply zone."""
+    live_existing = agents.active_mask & agents.alive & ~respawned
+    life_age = jnp.where(live_existing, agents.life_age + dt, agents.life_age).astype(jnp.float32)
+    raw_cd = jnp.where(
+        live_existing,
+        jnp.maximum(agents.resupply_cooldown - dt, jnp.float32(0.0)),
+        agents.resupply_cooldown,
+    )
+    resupply_cd = jnp.where(raw_cd <= jnp.float32(_TIMER_EPS), jnp.float32(0.0), raw_cd).astype(jnp.float32)
+
     zones = tables.resupply_zones
     if zones is None:
-        return agents
+        return agents._replace(life_age=life_age, resupply_cooldown=resupply_cd)
 
     batch_size = agents.alive.shape[0]
     if zones.ndim == 3:
@@ -199,16 +255,40 @@ def _apply_resupply(
     own_radius = jnp.where(is_att, att_r[:, None], def_r[:, None])
 
     dist = jnp.linalg.norm(agents.pos - own_center, axis=-1)
-    in_own_resupply = agents.active_mask & agents.alive & (agents.team != TEAM_NONE) & (dist <= own_radius)
+    live_team = agents.active_mask & agents.alive & (agents.team != TEAM_NONE)
+    in_own_resupply = live_team & (dist <= own_radius)
+    left_resupply_zone = agents.left_resupply_zone | (live_team & ~in_own_resupply)
 
     clip_cap, is_single_round = _weapon_reload_meta(agents, tables, rules.resupply_clip)
+    target_spares = init_spare_mags(
+        jnp.full_like(agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
+        clip_cap,
+        max_mags=agents.weapon.spare_mags.shape[-1],
+    )
+    target_reserve = jnp.where(
+        is_single_round,
+        jnp.int16(rules.resupply_reserve),
+        jnp.sum(target_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
+    )
+
+    can_heal = jnp.bool_(rules.resupply_heal) & (
+        (life_age + jnp.float32(_TIMER_EPS)) >= jnp.float32(rules.resupply_health_min_age)
+    )
+    needs_resupply = (
+        (agents.weapon.ammo_in_clip < clip_cap)
+        | (agents.weapon.ammo_reserve < target_reserve)
+        | (agents.frag_stock < jnp.int16(rules.resupply_frag_stock))
+        | (can_heal & (agents.health < jnp.float32(FULL_HEALTH)))
+    )
+    do_resupply = in_own_resupply & (resupply_cd <= jnp.float32(0.0)) & needs_resupply
+
     new_clip = jnp.where(
-        in_own_resupply,
+        do_resupply,
         jnp.maximum(agents.weapon.ammo_in_clip, clip_cap),
         agents.weapon.ammo_in_clip,
     )
     raw_reserve = jnp.where(
-        in_own_resupply,
+        do_resupply,
         jnp.maximum(agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
         agents.weapon.ammo_reserve,
     )
@@ -218,23 +298,40 @@ def _apply_resupply(
         max_mags=agents.weapon.spare_mags.shape[-1],
     )
     new_spare_mags = jnp.where(
-        (in_own_resupply & ~is_single_round)[..., None],
+        (do_resupply & ~is_single_round)[..., None],
         fresh_spares,
         agents.weapon.spare_mags,
     )
     new_reserve = jnp.where(
-        in_own_resupply & ~is_single_round,
+        do_resupply & ~is_single_round,
         jnp.sum(new_spare_mags.astype(jnp.int32), axis=-1).astype(jnp.int16),
         raw_reserve,
     )
-    new_health = (
-        jnp.where(in_own_resupply, jnp.float32(FULL_HEALTH), agents.health) if rules.resupply_heal else agents.health
-    )
+    new_health = jnp.where(do_resupply & can_heal, jnp.float32(FULL_HEALTH), agents.health)
     new_frag_stock = jnp.where(
-        in_own_resupply,
+        do_resupply,
         jnp.maximum(agents.frag_stock, jnp.int16(rules.resupply_frag_stock)),
         agents.frag_stock,
     ).astype(jnp.int16)
+
+    new_count = jnp.where(
+        do_resupply,
+        (agents.resupply_count.astype(jnp.int32) + jnp.int32(1)).astype(jnp.int16),
+        agents.resupply_count,
+    )
+    in_grace_window = (life_age < jnp.float32(rules.resupply_grace_window)) | (
+        (~left_resupply_zone) & (life_age <= jnp.float32(rules.resupply_grace_initial_window))
+    )
+    use_grace = (new_count.astype(jnp.int32) < jnp.int32(rules.resupply_grace_count)) & in_grace_window
+    eff_max_delay = jnp.float32(max(rules.resupply_delay, rules.resupply_delay_max))
+    slow_delay = jnp.minimum(
+        jnp.float32(rules.resupply_delay) + jnp.float32(rules.resupply_delay_penalty) * new_count.astype(jnp.float32),
+        eff_max_delay,
+    )
+    quick_delay = jnp.minimum(jnp.float32(rules.resupply_grace_delay), slow_delay)
+    next_delay = jnp.where(use_grace, quick_delay, slow_delay)
+    new_cooldown = jnp.where(do_resupply, next_delay, resupply_cd).astype(jnp.float32)
+
     return agents._replace(
         health=new_health,
         weapon=agents.weapon._replace(
@@ -243,6 +340,10 @@ def _apply_resupply(
             spare_mags=new_spare_mags,
         ),
         frag_stock=new_frag_stock,
+        life_age=life_age,
+        resupply_cooldown=new_cooldown,
+        resupply_count=new_count,
+        left_resupply_zone=left_resupply_zone,
     )
 
 
@@ -258,7 +359,7 @@ def _apply_capture_heal_and_respawn(
     num_stages: int,
     rules: ObjectiveRules,
     key: jax.Array | None = None,
-) -> AgentState:
+) -> tuple[AgentState, jax.Array]:
     """Heal living attackers by half missing health and respawn dead agents on stage advance."""
     missing = jnp.maximum(jnp.float32(FULL_HEALTH) - agents.health, jnp.float32(0.0))
     heal_amount = jnp.floor(missing * jnp.float32(0.5))
@@ -321,8 +422,12 @@ def _apply_capture_heal_and_respawn(
     )
     respawn_frag_stock = jnp.where(do_respawn, fresh_frag_stock, agents.frag_stock).astype(jnp.int16)
     respawn_throw_busy = jnp.where(do_respawn, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32)
+    respawn_life_age = jnp.where(do_respawn, jnp.float32(0.0), agents.life_age).astype(jnp.float32)
+    respawn_resupply_cd = jnp.where(do_respawn, jnp.float32(0.0), agents.resupply_cooldown).astype(jnp.float32)
+    respawn_resupply_count = jnp.where(do_respawn, jnp.int16(0), agents.resupply_count).astype(jnp.int16)
+    respawn_left_zone = jnp.where(do_respawn, jnp.bool_(False), agents.left_resupply_zone)
 
-    return agents._replace(
+    updated = agents._replace(
         pos=respawn_pos,
         vel=respawn_vel,
         health=respawn_hp,
@@ -330,7 +435,12 @@ def _apply_capture_heal_and_respawn(
         weapon=respawn_weapon,
         frag_stock=respawn_frag_stock,
         throw_busy_timer=respawn_throw_busy,
+        life_age=respawn_life_age,
+        resupply_cooldown=respawn_resupply_cd,
+        resupply_count=respawn_resupply_count,
+        left_resupply_zone=respawn_left_zone,
     )
+    return updated, do_respawn
 
 
 def _advance_capture_progress(
@@ -500,7 +610,7 @@ def step_objectives(  # noqa: PLR0917
         outcome=new_outcome,
     )
 
-    agents_after_cap = _apply_capture_heal_and_respawn(
+    agents_after_cap, respawned = _apply_capture_heal_and_respawn(
         agents,
         tables,
         is_attacker=is_attacker,
@@ -512,7 +622,7 @@ def step_objectives(  # noqa: PLR0917
         rules=active_rules,
         key=key,
     )
-    final_agents = _apply_resupply(agents_after_cap, tables, active_rules)
+    final_agents = _apply_resupply(agents_after_cap, tables, active_rules, dt=dt, respawned=respawned)
     round_over = new_outcome != OUTCOME_ONGOING
 
     return ObjectiveStepOut(
@@ -524,6 +634,14 @@ def step_objectives(  # noqa: PLR0917
 
 
 __all__ = [
+    "DEFAULT_RESUPPLY_DELAY",
+    "DEFAULT_RESUPPLY_DELAY_MAX",
+    "DEFAULT_RESUPPLY_DELAY_PENALTY",
+    "DEFAULT_RESUPPLY_GRACE_COUNT",
+    "DEFAULT_RESUPPLY_GRACE_DELAY",
+    "DEFAULT_RESUPPLY_GRACE_INITIAL_WINDOW",
+    "DEFAULT_RESUPPLY_GRACE_WINDOW",
+    "DEFAULT_RESUPPLY_HEALTH_MIN_AGE",
     "DEFAULT_ZONE_RADIUS",
     "ObjectiveRules",
     "ObjectiveStepOut",
