@@ -60,3 +60,45 @@ def test_the_command_that_presses_the_crouch_key_does_not_press_the_trigger() ->
     steps = ["PressCrouch(client, prone);", "fire = fire && !pressCrouch;", "TriggerButtons(client, fire);"]
     places = [body.index(step) for step in steps]
     assert places == sorted(places)
+
+
+def _function(name: str) -> str:
+    (body,) = re.findall(rf"\n(?:bool|int) {name}\(.*?\)\n\{{\n(.*?)\n\}}\n", DRIVE, re.S)
+    return body
+
+
+def test_a_prone_puppet_with_a_fire_order_does_not_crawl() -> None:
+    # The game lowers the gun of a player that crawls, so a puppet that crawls on between two taps never fires.
+    body = DRIVE[DRIVE.index("public Action OnPlayerRunCmd(") : DRIVE.index("\nbool PressProne(")]
+    assert re.search(r"if \(FiresProne\(client, fire\)\)\n    \{\n        dx = 0\.0;\n        dy = 0\.0;\n    \}", body)
+    # After the check that holds a shot for a teammate: then the key is up and the puppet may crawl. Before the guard
+    # against a stuck puppet, which would take the stop for a wall.
+    steps = [
+        "CheckLineOfFire(client, eye, view, fire, dx, dy, scale);",
+        "FiresProne(client, fire)",
+        "GuardStuck(client,",
+        "TriggerButtons(client, fire);",
+    ]
+    places = [body.index(step) for step in steps]
+    assert places == sorted(places)
+
+
+def test_only_a_prone_puppet_that_can_press_the_trigger_lies_still() -> None:
+    fires = _function("FiresProne")
+    assert 'if (!fire || GetEntProp(client, Prop_Send, "m_iCurrentStance") != STANCE_PRONE)' in fires
+    assert "LoadedRounds(weapon, clip) != 0 && !InReload(weapon);" in fires
+
+
+def test_a_prone_puppet_keeps_the_trigger_down_until_the_gun_has_fired() -> None:
+    held = _function("ProneTriggerHeld")
+    assert "g_triggerDown[client] && g_roundsSincePress[client] == 0 && rounds > 0 && !InReload(weapon)" in held
+    assert 'GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE' in held
+    # The game works a pump only while the attack key is up, so a held key would end the fire after one shot.
+    assert "&& MagazineChambered(weapon) != 0 &&" in held
+    trigger = _function("TriggerButtons")
+    hold = "else if (fire && ProneTriggerHeld(client, weapon, rounds))"
+    assert re.search(re.escape(hold) + r"\n        \{\n            buttons \|= INS_ATTACK1;\n", trigger)
+    # The tapping goes on after the shot, and an order to reload or an empty gun still comes first.
+    tap = "else if (fire && !g_triggerDown[client] && CanFire(client, weapon))"
+    places = [trigger.index(step) for step in ("ReloadPress(", "rounds == 0", hold, tap)]
+    assert places == sorted(places)
