@@ -431,10 +431,14 @@ def _build_map_spec_from_path(
     num_rays: int,
     enable_rays: bool,
     weapon_stats_doc: Mapping[str, Any] | object | None,
+    read_sim_map_fn: Callable[[Path], SimMap] | None = None,
+    map_spec_from_simmap_fn: Callable[..., MapSpec] | None = None,
 ) -> MapSpec:
     """Parse ``map_path``, build a :class:`MapSpec`, and immediately release intermediates."""
-    sim_map = read_sim_map(map_path)
-    spec = map_spec_from_simmap(
+    reader = read_sim_map if read_sim_map_fn is None else read_sim_map_fn
+    builder = map_spec_from_simmap if map_spec_from_simmap_fn is None else map_spec_from_simmap_fn
+    sim_map = reader(map_path)
+    spec = builder(
         sim_map,
         weapon_stats_doc=weapon_stats_doc,
         num_agents=num_agents,
@@ -456,6 +460,8 @@ def load_or_build_map_spec(
     num_rays: int = DEFAULT_RAYS,
     enable_rays: bool = True,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    read_sim_map_fn: Callable[[Path], SimMap] | None = None,
+    map_spec_from_simmap_fn: Callable[..., MapSpec] | None = None,
 ) -> MapSpec:
     """Load a :class:`MapSpec` from disk cache when valid, otherwise build and cache it.
 
@@ -471,6 +477,8 @@ def load_or_build_map_spec(
             num_rays=num_rays,
             enable_rays=enable_rays,
             weapon_stats_doc=weapon_stats_doc,
+            read_sim_map_fn=read_sim_map_fn,
+            map_spec_from_simmap_fn=map_spec_from_simmap_fn,
         )
 
     key = map_spec_cache_key(
@@ -496,6 +504,8 @@ def load_or_build_map_spec(
         num_rays=num_rays,
         enable_rays=enable_rays,
         weapon_stats_doc=weapon_stats_doc,
+        read_sim_map_fn=read_sim_map_fn,
+        map_spec_from_simmap_fn=map_spec_from_simmap_fn,
     )
     save_map_spec_cache(spec, meta_path, cache_key=key)
     return spec

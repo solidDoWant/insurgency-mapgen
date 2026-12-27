@@ -110,7 +110,7 @@ from mapgen.sim.env_contract import (
     make_step_out,
 )
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
 from mapgen.sim.rl_norm import RunningStats, init_running_stats
@@ -395,6 +395,8 @@ def _resolve_map_specs(
                 num_rays=num_rays,
                 enable_rays=enable_rays,
                 weapon_stats_doc=weapon_stats_doc,
+                read_sim_map_fn=read_sim_map,
+                map_spec_from_simmap_fn=map_spec_from_simmap,
             )
         else:
             spec = map_spec_from_simmap(
