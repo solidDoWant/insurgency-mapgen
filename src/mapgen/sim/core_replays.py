@@ -98,17 +98,22 @@ def _rollout(
     """The exam's rollout (the same keys, carry and action function), recording the first `keep` lanes."""
     k_reset, k_scan = jax.random.split(key)
     state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules)
+    num_agents = config.caps.agents
     zero = jnp.zeros((episodes,), dtype=jnp.float32)
     carry = exams._ExamCarry(
         state=state,
-        policy_hidden=jnp.zeros((episodes, policy_meta.hidden_dim), dtype=jnp.float32),
-        lower_hidden=jnp.zeros((episodes, 1 if lower_meta is None else lower_meta.hidden_dim), dtype=jnp.float32),
-        last_policy_action=jnp.zeros((episodes, exams.FLAT_ACTION_DIM), dtype=jnp.float32),
+        policy_hidden=jnp.zeros((episodes, num_agents, policy_meta.hidden_dim), dtype=jnp.float32),
+        lower_hidden=jnp.zeros(
+            (episodes, num_agents, 1 if lower_meta is None else lower_meta.hidden_dim), dtype=jnp.float32
+        ),
+        last_policy_action=jnp.zeros((episodes, num_agents, exams.FLAT_ACTION_DIM), dtype=jnp.float32),
         total_reward=zero,
         kills=zero,
         deaths=zero,
         objectives=zero,
         damage_dealt=zero,
+        extreme_pitch_ticks=zero,
+        alive_ticks=zero,
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
@@ -121,6 +126,7 @@ def _rollout(
             mode="policy",
             max_ticks=max_ticks,
             controlled_agent=0,
+            control_full_team=True,
             policy_params=policy[0],
             policy_obs_norm=policy[1],
             policy_meta=policy_meta,
