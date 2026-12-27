@@ -519,11 +519,10 @@ def _resolve_her_goals(
     return achieved, desired
 
 
-def make_train_step[StateT, EnvParamsT](
+def _build_train_step_body[StateT, EnvParamsT](
     spec: EnvSpec,
     step_fn: StepFn[StateT, jax.Array, EnvParamsT],
     reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
-    env_params: EnvParamsT,
     config: TrainerConfig,
     *,
     auto_reset: bool = False,
@@ -533,13 +532,13 @@ def make_train_step[StateT, EnvParamsT](
     her_goal_tolerance: float = 1e-3,
     her_achieved_goal_key: str | None = None,
     her_desired_goal_key: str | None = None,
-) -> Callable[[PRNGKey, TrainState], tuple[TrainState, dict[str, jax.Array]]]:
-    """Build a single ``jax.jit`` rollout+update step donating ``TrainState`` buffers."""
+) -> Callable[[PRNGKey, TrainState, EnvParamsT], tuple[TrainState, dict[str, jax.Array]]]:
+    """Build the pure rollout+PPO update function accepting ``env_params`` dynamically."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
     chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
     wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
 
-    def _train_step(key: PRNGKey, state: TrainState) -> tuple[TrainState, dict[str, jax.Array]]:
+    def _train_step(key: PRNGKey, state: TrainState, env_params: EnvParamsT) -> tuple[TrainState, dict[str, jax.Array]]:
         if use_her:
             k_roll, k_her, k_upd = jax.random.split(key, 3)
         else:
@@ -625,7 +624,74 @@ def make_train_step[StateT, EnvParamsT](
         metrics |= her_metrics
         return TrainState(new_p, new_opt, new_obs_stats, new_pa, final_carry, state.step + jnp.int32(1)), metrics
 
-    return make_donated_update(_train_step, donate_argnums=(1,))
+    return _train_step
+
+
+def make_train_step_with_params[StateT, EnvParamsT](
+    spec: EnvSpec,
+    step_fn: StepFn[StateT, jax.Array, EnvParamsT],
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    config: TrainerConfig,
+    *,
+    auto_reset: bool = False,
+    use_her: bool = False,
+    her_strategy: HERStrategy = "future",
+    her_relabel_prob: float = 0.8,
+    her_goal_tolerance: float = 1e-3,
+    her_achieved_goal_key: str | None = None,
+    her_desired_goal_key: str | None = None,
+) -> Callable[[PRNGKey, TrainState, EnvParamsT], tuple[TrainState, dict[str, jax.Array]]]:
+    """Build a donated ``jax.jit`` rollout+update step accepting ``env_params`` as a dynamic argument."""
+    body = _build_train_step_body(
+        spec,
+        step_fn,
+        reset_fn,
+        config,
+        auto_reset=auto_reset,
+        use_her=use_her,
+        her_strategy=her_strategy,
+        her_relabel_prob=her_relabel_prob,
+        her_goal_tolerance=her_goal_tolerance,
+        her_achieved_goal_key=her_achieved_goal_key,
+        her_desired_goal_key=her_desired_goal_key,
+    )
+    return make_donated_update(body, donate_argnums=(1,))
+
+
+def make_train_step[StateT, EnvParamsT](
+    spec: EnvSpec,
+    step_fn: StepFn[StateT, jax.Array, EnvParamsT],
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    env_params: EnvParamsT,
+    config: TrainerConfig,
+    *,
+    auto_reset: bool = False,
+    use_her: bool = False,
+    her_strategy: HERStrategy = "future",
+    her_relabel_prob: float = 0.8,
+    her_goal_tolerance: float = 1e-3,
+    her_achieved_goal_key: str | None = None,
+    her_desired_goal_key: str | None = None,
+) -> Callable[[PRNGKey, TrainState], tuple[TrainState, dict[str, jax.Array]]]:
+    """Build a single ``jax.jit`` rollout+update step donating ``TrainState`` buffers."""
+    body = _build_train_step_body(
+        spec,
+        step_fn,
+        reset_fn,
+        config,
+        auto_reset=auto_reset,
+        use_her=use_her,
+        her_strategy=her_strategy,
+        her_relabel_prob=her_relabel_prob,
+        her_goal_tolerance=her_goal_tolerance,
+        her_achieved_goal_key=her_achieved_goal_key,
+        her_desired_goal_key=her_desired_goal_key,
+    )
+
+    def _bound_step(key: PRNGKey, state: TrainState) -> tuple[TrainState, dict[str, jax.Array]]:
+        return body(key, state, env_params)
+
+    return make_donated_update(_bound_step, donate_argnums=(1,))
 
 
 def pfsp_select_opponent(

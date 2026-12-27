@@ -1328,12 +1328,17 @@ def sim_step(
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
     obs = _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
+    died_any = active_lane[:, None] & state.agents.active_mask & state.agents.alive & (~agents_post_combat.alive)
+    all_deaths = jnp.maximum(
+        jnp.where(active_lane[:, None], combat_out.deaths, jnp.int32(0)),
+        died_any.astype(jnp.int32),
+    )
     info = {
         "outcome": next_state.objectives.outcome,
         "tick": next_state.tick,
         "stage_captured": active_lane & obj_out.stage_captured,
         "kills": jnp.where(active_lane[:, None], combat_out.kills, jnp.int32(0)),
-        "deaths": jnp.where(active_lane[:, None], combat_out.deaths, jnp.int32(0)),
+        "deaths": all_deaths,
         "damage_dealt": jnp.where(active_lane[:, None], combat_out.damage_dealt, jnp.float32(0.0)),
         "blast_damage": jnp.where(active_lane[:, None], expl_out.blast_damage, jnp.float32(0.0)),
         "cache_damage": jnp.where(active_lane, eff_cache_damage, jnp.float32(0.0)),

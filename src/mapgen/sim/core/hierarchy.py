@@ -33,9 +33,11 @@ if TYPE_CHECKING:
     from mapgen.sim.core.map_bridge import MapSpec
 
 from mapgen.sim.core.adapters import (
+    DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
     ControlledMaskFn,
+    DenseRewardShaping,
     NpcPolicyFn,
     ThrowPolicyFn,
     _apply_variable_defenders,
@@ -47,6 +49,7 @@ from mapgen.sim.core.adapters import (
     _validate_controlled_agent,
     _validate_defender_range,
     commander_obs_dim,
+    compute_dense_step_shaping,
     decode_flat_action,
     extract_commander_obs,
     pickup_order_obs_dim,
@@ -814,6 +817,31 @@ def _init_hier_stride_carry(
     )
 
 
+def _compute_hier_step_reward(
+    prev_state: SimState,
+    stepped_state: SimState,
+    out: StepOut,
+    *,
+    controlled_agent: int,
+    attacking_team: int,
+    reward_shaping: DenseRewardShaping | None,
+    controlled_mask: jax.Array | None = None,
+) -> jax.Array:
+    """Compute per-tick reward combining outcome reward and optional dense shaping."""
+    step_reward = out.reward[:, controlled_agent].astype(jnp.float32)
+    if reward_shaping is None:
+        return step_reward
+    return step_reward + compute_dense_step_shaping(
+        prev_state,
+        stepped_state,
+        out.info,
+        controlled_agent=controlled_agent,
+        attacking_team=attacking_team,
+        shaping=reward_shaping,
+        controlled_mask=controlled_mask,
+    )
+
+
 def _update_hier_stride_carry(
     carry: _HierStrideCarry,
     *,
@@ -858,6 +886,7 @@ def make_level1_hierarchical_env(
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -951,13 +980,22 @@ def make_level1_hierarchical_env(
             step_obs = extract_commander_obs(
                 out.obs, stepped_state, controlled_agent=controlled_agent, controlled_mask=None
             )
+            step_reward = _compute_hier_step_reward(
+                carry.state,
+                stepped_state,
+                out,
+                controlled_agent=controlled_agent,
+                attacking_team=active_rules.attacking_team,
+                reward_shaping=reward_shaping,
+                controlled_mask=None,
+            )
             next_carry = _update_hier_stride_carry(
                 carry,
                 stepped_state=stepped_state,
                 next_lower_h=next_lower_h,
                 next_l0_h=carry.l0_hidden,
                 step_obs=step_obs,
-                step_reward=out.reward[:, controlled_agent],
+                step_reward=step_reward,
                 out=out,
             )
             return next_carry, None
@@ -1103,6 +1141,7 @@ def make_level2_commander_env(
     throw_policy: ThrowPolicyFn | None = None,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1284,7 +1323,15 @@ def make_level2_commander_env(
                 next_lower_h=next_lower_h,
                 next_l0_h=next_l0_h,
                 step_obs=step_obs,
-                step_reward=out.reward[:, controlled_agent],
+                step_reward=_compute_hier_step_reward(
+                    carry.state,
+                    stepped_state,
+                    out,
+                    controlled_agent=controlled_agent,
+                    attacking_team=active_rules.attacking_team,
+                    reward_shaping=reward_shaping,
+                    controlled_mask=active_mask,
+                ),
                 out=out,
             )
             return next_carry, None
@@ -1339,6 +1386,7 @@ def make_level2_commander_env_from_map_spec(
     throw_policy: ThrowPolicyFn | None = None,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1363,6 +1411,7 @@ def make_level2_commander_env_from_map_spec(
         throw_policy=throw_policy,
         min_defenders=min_defenders,
         max_defenders=max_defenders,
+        reward_shaping=reward_shaping,
     )
 
 

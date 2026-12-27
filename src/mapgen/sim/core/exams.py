@@ -54,6 +54,7 @@ from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
+    OUTCOME_ONGOING,
     TEAM_NONE,
     SimConfig,
     SimState,
@@ -92,6 +93,7 @@ _ELO_PROB_CLIP: Final[float] = 0.01
 _DEFAULT_LEVEL1_STRIDE: Final[int] = 6
 _COMBAT_RECT_MARGIN: Final[float] = 16.0
 _COMBAT_MIN_DIST_XY: Final[float] = 1e-3
+DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +101,7 @@ class CoreExamConfig:
     """Configuration for hold-out exam rollouts and pass thresholds."""
 
     episodes_per_map: int = 32
-    max_ticks: int = 600
+    max_ticks: int = DEFAULT_EXAM_MAX_TICKS
     seed: int = 42
     pass_win_margin: float = 0.05
     pass_reward_margin: float = 0.01
@@ -386,6 +388,17 @@ def _eval_exam_rollout_jit(
             rules=rules,
             max_ticks=max_ticks,
         )
+        was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
+        died_ctrl = (
+            was_ongoing
+            & carry.state.agents.active_mask[:, controlled_agent]
+            & carry.state.agents.alive[:, controlled_agent]
+            & (~next_state.agents.alive[:, controlled_agent])
+        )
+        tick_deaths = jnp.maximum(
+            out.info["deaths"][:, controlled_agent].astype(jnp.int32),
+            died_ctrl.astype(jnp.int32),
+        )
         next_carry = _ExamCarry(
             state=next_state,
             policy_hidden=next_pol_h,
@@ -393,7 +406,7 @@ def _eval_exam_rollout_jit(
             last_policy_action=next_last_pol,
             total_reward=carry.total_reward + out.reward[:, controlled_agent].astype(jnp.float32),
             kills=carry.kills + out.info["kills"][:, controlled_agent].astype(jnp.float32),
-            deaths=carry.deaths + out.info["deaths"][:, controlled_agent].astype(jnp.float32),
+            deaths=carry.deaths + tick_deaths.astype(jnp.float32),
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt + out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
         )
@@ -983,6 +996,8 @@ def make_l0_combat_env_from_map_spec(
 
 
 __all__ = [
+    "DEFAULT_EXAM_CONFIG",
+    "DEFAULT_EXAM_MAX_TICKS",
     "CoreExamConfig",
     "CoreExamMetrics",
     "ExamMode",
