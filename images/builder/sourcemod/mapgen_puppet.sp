@@ -1403,6 +1403,8 @@ public Action Timer_Step(Handle timer)
     request.SetInt("schema_version", WIRE_SCHEMA_VERSION);
     request.SetInt("team", SECURITY_TEAM);
     request.SetFloat("time", t);
+    // False in the freeze before the round, when players can only turn, and after its end.
+    request.SetBool("running", GameRules_GetProp("m_iGameState") == RR_GAME_RUNNING);
     request.Set("observations", observations);
     AddSkill(request);
     AddCharge(request);

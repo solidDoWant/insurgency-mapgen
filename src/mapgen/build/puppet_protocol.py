@@ -120,6 +120,8 @@ class PuppetStep:
     # What each observation's puppet does with its throw (`THROW_STATES`), None for no throw. Empty: nobody throws.
     throw_states: tuple[str | None, ...] = ()
     skill: PluginSkill = PluginSkill()
+    # Whether the round runs: false in the freeze before it and after its end. None from a plugin that does not say.
+    running: bool | None = None
 
     def team_of(self, index: int) -> int:
         """The team (2 or 3) of the puppet that observation `index` belongs to."""
@@ -210,6 +212,9 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         full = {**raw, "nav_area": locate_area(position), "schema_version": POLICY_SCHEMA_VERSION}
         heard = None if sounds is None else tuple(s for s in sounds if s.team != own_team)
         observations.append(replace(Observation.from_dict(full, where), sounds=heard))
+    running = document.get("running")
+    if running is not None and not isinstance(running, bool):
+        raise PolicyFormatError("request.running: expected true or false")
     return PuppetStep(
         team=team,
         time=_number(document.get("time"), "request.time"),
@@ -219,6 +224,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         doors=_read_doors(document.get("doors", []), "request.doors"),
         throw_states=tuple(throws) if any(throws) else (),
         skill=_read_skill(document.get("skill"), "request.skill"),
+        running=running,
     )
 
 
@@ -313,6 +319,8 @@ def write_request(step: PuppetStep) -> bytes:
             {k: v for k, v in asdict(sound).items() if v is not None}
             for sound in dict.fromkeys(sound for sounds in told for sound in sounds)
         ]
+    if step.running is not None:
+        document["running"] = step.running
     if step.charge is not None:
         document["charge"] = {"position": list(step.charge.position), "radius": step.charge.radius}
     if step.doors:

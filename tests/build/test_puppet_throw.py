@@ -336,7 +336,7 @@ class _Tosses:
     def restart(self) -> None:
         pass
 
-    def intents(self, observations: Sequence[Observation]) -> list[Intent]:
+    def intents(self, observations: Sequence[Observation], running: bool | None = None) -> list[Intent]:
         return [self.order for _ in observations]
 
 

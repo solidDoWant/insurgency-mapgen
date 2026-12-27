@@ -2,9 +2,10 @@
 
 `CorePlayers` is what every round of a build shares: the model, the tables of the map and the compiled functions.
 `CoreTeam` is one team in one round server. As in the training, a hidden state starts at zero in a new round, and
-neither a death nor a new stage resets it. The plugin sends nothing for a dead puppet, so the model goes on with the
-last report of it, with no health and nobody in sight. The model decides every `stride` ticks and the puppet repeats
-the action in between.
+neither a death nor a new stage resets it. The training has no freeze before a round, so the model does not decide
+until the round runs, and its round clock starts at 0 then. The plugin sends nothing for a dead puppet, so the model
+goes on with the last report of it, with no health and nobody in sight. The model decides every `stride` ticks and the
+puppet repeats the action in between.
 
 A level-1 model that was trained above a level-0 model only shifts the actions of that one. So the level-0 model decides
 at each request with a memory of its own, and core's `modulate_l0_action_with_l1` puts both together.
@@ -209,6 +210,20 @@ class CoreTeam:
         self._last: list[Observation | None] = [None] * ROWS
         self._due = np.zeros(ROWS)
         self._held: np.ndarray | None = None
+        # The request time at 0 of the model's clock; None before the round runs.
+        self._start: float | None = None
+        self._waited = False
+
+    def _clock(self, time: float, running: bool | None) -> float | None:
+        """The model's round clock at the request time `time`, or None while the model waits for the round. Once the
+        round ran, the model plays on to the next round: the plugin would keep the last orders without new ones. A
+        plugin that does not say whether the round runs gets the time of the request."""
+        if self._start is None:
+            if running is False:
+                self._waited = True
+                return None
+            self._start = time if running and self._waited else 0.0
+        return time - self._start
 
     def _row(self, player: int, present: set[int]) -> int:
         """The row of a puppet. When all rows are taken, a new puppet gets the one that was silent for the longest."""
@@ -230,11 +245,14 @@ class CoreTeam:
         last = self._last[row]
         return -1.0 if last is None else last.time
 
-    def intents(self, observations: Sequence[Observation]) -> list[Intent]:
-        """The orders of the puppets that the plugin reports, in their order."""
+    def intents(self, observations: Sequence[Observation], running: bool | None = None) -> list[Intent] | None:
+        """The orders of the puppets that the plugin reports, in their order; None for no orders, while the round does
+        not run yet. `running` is what the plugin says of the round, None when it does not say."""
         if not observations:
             return []
-        now = observations[0].time
+        now = self._clock(observations[0].time, running)
+        if now is None:
+            return None
         self._players.check_stage(observations[0])
         self._players.check_reports(observations)
         present = {o.player for o in observations}

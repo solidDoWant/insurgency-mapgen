@@ -135,7 +135,9 @@ class ModelTeam(Protocol):
 
     def restart(self) -> None: ...
 
-    def intents(self, observations: Sequence[Observation]) -> list[Intent]: ...
+    def intents(self, observations: Sequence[Observation], running: bool | None = None) -> list[Intent] | None:
+        """None: no orders for these puppets."""
+        ...
 
 
 @runtime_checkable
@@ -566,7 +568,8 @@ class PuppetBrain:
         wire: list[WireCommand | None] = [None] * len(step.observations)
         for team in sorted({step.team_of(i) for i in range(len(step.observations))}):
             rows = [i for i in range(len(step.observations)) if step.team_of(i) == team]
-            for i, command in zip(rows, self._team_commands(step, team, rows), strict=True):
+            decided = self._team_commands(step, team, rows)
+            for i, command in zip(rows, decided, strict=True) if decided is not None else ():
                 # A puppet that a model plays moves only as the model decides.
                 if team == SECURITY_TEAM and step.charge is not None and not self._hold and self._model is None:
                     wire[i] = self._clear_blast(command, step.observations[i], step.charge)
@@ -672,12 +675,15 @@ class PuppetBrain:
         """`_spaced`, with `movement_helpers` only."""
         return _spaced(intent, observation) if self.movement_helpers else intent
 
-    def _decided(self, team: int, observations: Sequence[Observation]) -> tuple[list[Command], list[Intent] | None]:
-        """What one team's policy or model decides, with the game's user ids."""
+    def _decided(
+        self, team: int, observations: Sequence[Observation], running: bool | None
+    ) -> tuple[list[Command], list[Intent] | None] | None:
+        """What one team's policy or model decides, with the game's user ids; None when a model gives no orders."""
         if self._model is not None:
             if team not in self._model_teams:
                 self._model_teams[team] = self._model.team(team)
-            return [Command() for _ in observations], self._model_teams[team].intents(observations)
+            orders = self._model_teams[team].intents(observations, running)
+            return None if orders is None else ([Command() for _ in observations], orders)
         policy = self._policy(team)
         if team not in self._restarted:
             policy.restart([derive_seed(self._round_base, team)])
@@ -688,13 +694,17 @@ class PuppetBrain:
             intents = [replace(i, aim_at=None if i.aim_at is None else slots.user[i.aim_at]) for i in intents]
         return [self._user_ids(slots, c) for c in commands], intents
 
-    def _team_commands(self, step: PuppetStep, team: int, rows: Sequence[int]) -> list[WireCommand]:
-        """The wire commands of one team's puppets, the observations `rows`, from that team's own policy and slots."""
+    def _team_commands(self, step: PuppetStep, team: int, rows: Sequence[int]) -> list[WireCommand] | None:
+        """The wire commands of one team's puppets, the observations `rows`, from that team's own policy and slots;
+        None for no commands."""
         observations = [step.observations[i] for i in rows]
         if team not in self._aim_errors:
             self._aim_errors[team] = AimErrors(derive_seed(self._round_base, team) + 2, self.knobs.aim_spread)
         aim_errors = self._aim_errors[team]
-        commands, intents = self._decided(team, observations)
+        decided = self._decided(team, observations, step.running)
+        if decided is None:
+            return None
+        commands, intents = decided
         commands = [
             _fire_command(c, self._decide(_aim_agent(c), o) if c.fire and self._fire else FireDecision(False))
             for o, c in zip(observations, commands, strict=True)
