@@ -694,8 +694,9 @@ def page_body(folder: Path, live: bool) -> str:
             for css, name, text in LEGEND
         )
         + "".join(
-            f'<li title="{escape(text)}" data-needs-players hidden><span class="swatch" style="background:{colour};border:1px solid #888">'
-            f"</span> {escape(name)}: {escape(text)}</li>"
+            f'<li title="{escape(text)}" data-needs-players hidden>'
+            f'<span class="swatch" style="background:{colour};border:1px solid gray"></span> '
+            f"{escape(name)}: {escape(text)}</li>"
             for colour, name, text in PLAYER_LEGEND
         )
         + "</ul></div>"
