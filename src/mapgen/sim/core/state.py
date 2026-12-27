@@ -477,6 +477,7 @@ class SimStaticTables(NamedTuple):
     # Each bounds row stores axis-aligned ``[x_min, y_min, z_min, x_max, y_max, z_max]``.
     door_bounds: jax.Array | None = None  # float32[D, 6] or [B, D, 6]
     door_valid: jax.Array | None = None  # bool[D] or [B, D]
+    door_player_openable: jax.Array | None = None  # bool[D] or [B, D]
     breakable_bounds: jax.Array | None = None  # float32[K, 6] or [B, K, 6]
     breakable_kind: jax.Array | None = None  # int8[K] or [B, K]  0=window, 1=crate
     breakable_valid: jax.Array | None = None  # bool[K] or [B, K]

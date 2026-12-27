@@ -83,6 +83,16 @@ def resolve_door_tables(tables: SimStaticTables, batch_size: int) -> tuple[jax.A
     return bounds, valid
 
 
+def _resolve_door_openable(tables: SimStaticTables, door_valid: jax.Array, batch_size: int) -> jax.Array:
+    """Return batched ``bool[B, D]`` mask of valid doors that players may open."""
+    if tables.door_player_openable is None:
+        return door_valid
+    arr = tables.door_player_openable.astype(jnp.bool_)
+    if arr.ndim == 1:
+        arr = jnp.broadcast_to(arr[None, :], (batch_size, int(door_valid.shape[1])))
+    return door_valid & arr
+
+
 def resolve_breakable_tables(
     tables: SimStaticTables,
     batch_size: int,
@@ -238,10 +248,14 @@ def step_doors_and_breakables(
 ) -> WorldDynamicState:
     """Update dynamic door open states and breakable hit points without branching.
 
-    Closed valid doors open when any alive, active agent enters ``door_interact_range``
-    (or when ``stage_advanced`` is ``True`` for the lane). Intact valid breakables take
-    accumulated bullet and explosive blast damage and clamp at ``0.0`` once broken.
-    Returns ``world`` unchanged when both optional geometry tables are ``None``.
+    Closed valid player-openable doors open when any alive, active agent enters
+    ``door_interact_range`` (or when ``stage_advanced`` is ``True`` for the lane).
+    Non-openable doors (where ``tables.door_player_openable`` is ``False``) remain
+    closed even on proximity or stage advance. When ``tables.door_player_openable``
+    is ``None``, all valid doors are treated as player-openable. Intact valid
+    breakables take accumulated bullet and explosive blast damage and clamp at
+    ``0.0`` once broken. Returns ``world`` unchanged when both optional geometry
+    tables are ``None``.
     """
     if tables.door_bounds is None and tables.breakable_bounds is None:
         return world
@@ -252,6 +266,7 @@ def step_doors_and_breakables(
 
     if tables.door_bounds is not None:
         door_bounds, door_valid = resolve_door_tables(tables, batch_size)
+        can_open = _resolve_door_openable(tables, door_valid, batch_size)
         live = agents.active_mask & agents.alive
         torso = agents.pos.astype(jnp.float32) + jnp.asarray([0.0, 0.0, _INTERACT_HEIGHT], dtype=jnp.float32)
         dist_sq = point_to_aabb_dist_sq(torso[:, :, None, :], door_bounds[:, None, :, :])
@@ -263,7 +278,7 @@ def step_doors_and_breakables(
         else:
             should_open = agent_opens
         next_door_open = jnp.where(
-            door_valid,
+            can_open,
             world.door_open.astype(jnp.bool_) | should_open,
             world.door_open.astype(jnp.bool_),
         ).astype(jnp.bool_)

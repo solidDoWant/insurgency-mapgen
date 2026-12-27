@@ -49,6 +49,7 @@ from mapgen.sim.core.state import (
     pad_to_cap,
 )
 from mapgen.sim.core.step import WEAPON_OBS_COLUMNS
+from mapgen.sim.doors import player_can_open
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, HullField
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
@@ -1071,6 +1072,7 @@ def _build_door_and_breakable_arrays(
 ) -> tuple[
     npt.NDArray[np.float32] | None,
     npt.NDArray[np.bool_] | None,
+    npt.NDArray[np.bool_] | None,
     npt.NDArray[np.float32] | None,
     npt.NDArray[np.int8] | None,
     npt.NDArray[np.bool_] | None,
@@ -1082,6 +1084,7 @@ def _build_door_and_breakable_arrays(
 
     door_bounds: npt.NDArray[np.float32] | None = None
     door_valid: npt.NDArray[np.bool_] | None = None
+    door_player_openable: npt.NDArray[np.bool_] | None = None
     if door_entries:
         raw_bounds = np.asarray(
             [
@@ -1098,8 +1101,10 @@ def _build_door_and_breakable_arrays(
             dtype=np.float32,
         )
         raw_valid = np.ones((len(door_entries),), dtype=np.bool_)
+        raw_openable = np.asarray([player_can_open(d) for d in door_entries], dtype=np.bool_)
         door_bounds = pad_to_cap(raw_bounds, caps.doors, axis=0, fill_value=0.0).astype(np.float32)
         door_valid = pad_to_cap(raw_valid, caps.doors, axis=0, fill_value=False).astype(np.bool_)
+        door_player_openable = pad_to_cap(raw_openable, caps.doors, axis=0, fill_value=False).astype(np.bool_)
 
     brk_bounds: npt.NDArray[np.float32] | None = None
     brk_kind: npt.NDArray[np.int8] | None = None
@@ -1128,7 +1133,7 @@ def _build_door_and_breakable_arrays(
         brk_kind = pad_to_cap(raw_b_kind, caps.breakables, axis=0, fill_value=0).astype(np.int8)
         brk_valid = pad_to_cap(raw_b_valid, caps.breakables, axis=0, fill_value=False).astype(np.bool_)
 
-    return door_bounds, door_valid, brk_bounds, brk_kind, brk_valid
+    return door_bounds, door_valid, door_player_openable, brk_bounds, brk_kind, brk_valid
 
 
 def _safe_float(value: Any, default: float) -> float:
@@ -1582,7 +1587,7 @@ def map_spec_from_world(
         target_indices=target_indices,
     )
     weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
-    door_bounds, door_valid, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
+    door_bounds, door_valid, door_player_openable, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
         sim_map.doors,
         resolved_caps,
         origin_shift,
@@ -1612,6 +1617,9 @@ def map_spec_from_world(
         resupply_zones=jnp.asarray(resupply_zones, dtype=jnp.float32),
         door_bounds=None if door_bounds is None else jnp.asarray(door_bounds, dtype=jnp.float32),
         door_valid=None if door_valid is None else jnp.asarray(door_valid, dtype=jnp.bool_),
+        door_player_openable=(
+            None if door_player_openable is None else jnp.asarray(door_player_openable, dtype=jnp.bool_)
+        ),
         breakable_bounds=None if brk_bounds is None else jnp.asarray(brk_bounds, dtype=jnp.float32),
         breakable_kind=None if brk_kind is None else jnp.asarray(brk_kind, dtype=jnp.int8),
         breakable_valid=None if brk_valid is None else jnp.asarray(brk_valid, dtype=jnp.bool_),

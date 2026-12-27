@@ -73,6 +73,7 @@ def _make_tables(
     *,
     door_bounds: jax.Array | None = None,
     door_valid: jax.Array | None = None,
+    door_player_openable: jax.Array | None = None,
     breakable_bounds: jax.Array | None = None,
     breakable_kind: jax.Array | None = None,
     breakable_valid: jax.Array | None = None,
@@ -103,6 +104,7 @@ def _make_tables(
         objective_zones=objective_zones,
         door_bounds=door_bounds,
         door_valid=door_valid,
+        door_player_openable=door_player_openable,
         breakable_bounds=breakable_bounds,
         breakable_kind=breakable_kind,
         breakable_valid=breakable_valid,
@@ -446,6 +448,7 @@ def test_map_bridge_packs_doors_and_breakables_and_leaves_absent_none() -> None:
     )
     spec_empty = map_spec_from_simmap(empty_map, num_agents=2, num_rays=0)
     assert spec_empty.tables.door_bounds is None
+    assert spec_empty.tables.door_player_openable is None
     assert spec_empty.tables.breakable_bounds is None
 
     doors = (
@@ -494,7 +497,10 @@ def test_map_bridge_packs_doors_and_breakables_and_leaves_absent_none() -> None:
     spec_doors = map_spec_from_simmap(door_map, num_agents=2, num_rays=0)
     assert spec_doors.tables.door_bounds is not None
     assert spec_doors.tables.door_valid is not None
+    assert spec_doors.tables.door_player_openable is not None
     assert int(jnp.sum(spec_doors.tables.door_valid.astype(jnp.int32))) == 1
+    assert bool(spec_doors.tables.door_player_openable[0])
+    assert not bool(spec_doors.tables.door_player_openable[1])
     assert spec_doors.tables.breakable_bounds is not None
     assert spec_doors.tables.breakable_kind is not None
     assert spec_doors.tables.breakable_valid is not None
@@ -559,3 +565,165 @@ def test_backward_compat_none_tables_and_jit_parity_without_forbidden_primitives
         else:
             np.testing.assert_allclose(np.asarray(e_leaf), np.asarray(j_leaf), rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(np.asarray(eager_out.obs), np.asarray(jit_out.obs), rtol=1e-5, atol=1e-5)
+
+
+def test_map_bridge_sets_door_player_openable_by_mode_and_lock() -> None:
+    areas = (
+        SimArea(
+            id=1,
+            center=(100.0, 100.0, 0.0),
+            attributes=0,
+            corners=((0.0, 0.0, 0.0), (200.0, 0.0, 0.0), (200.0, 200.0, 0.0), (0.0, 200.0, 0.0)),
+            place="a",
+        ),
+        SimArea(
+            id=2,
+            center=(300.0, 100.0, 0.0),
+            attributes=0,
+            corners=((200.0, 0.0, 0.0), (400.0, 0.0, 0.0), (400.0, 200.0, 0.0), (200.0, 200.0, 0.0)),
+            place="b",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=1, distance=200.0, seconds=1.0, kind="walk"),
+    )
+    vis = np.full((2, 1), 0xC0, dtype=np.uint8)
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=(300.0, 100.0, 0.0), nav_areas=(2,)),
+            attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((100.0, 100.0, 0.0),), nav_areas=(1,)),
+            defender_spawn=SimZone(
+                name="def", team=TEAM_INSURGENT, spawn_points=((300.0, 100.0, 0.0),), nav_areas=(2,)
+            ),
+        ),
+    )
+    doors = (
+        SimDoor(
+            entity=1,
+            kind="door",
+            mins=(195.0, 60.0, 0.0),
+            maxs=(205.0, 140.0, 96.0),
+            opening_mode="touch",
+            locked=False,
+            closed=True,
+            crossings=((1, 2),),
+        ),
+        SimDoor(
+            entity=2,
+            kind="door",
+            mins=(215.0, 60.0, 0.0),
+            maxs=(225.0, 140.0, 96.0),
+            opening_mode="use",
+            locked=False,
+            closed=True,
+            crossings=((1, 2),),
+        ),
+        SimDoor(
+            entity=3,
+            kind="door",
+            mins=(235.0, 60.0, 0.0),
+            maxs=(245.0, 140.0, 96.0),
+            opening_mode="none",
+            locked=False,
+            closed=True,
+            crossings=((1, 2),),
+        ),
+        SimDoor(
+            entity=4,
+            kind="door",
+            mins=(255.0, 60.0, 0.0),
+            maxs=(265.0, 140.0, 96.0),
+            opening_mode="touch",
+            locked=True,
+            closed=True,
+            crossings=((1, 2),),
+        ),
+        SimDoor(
+            entity=5,
+            kind="door",
+            mins=(275.0, 60.0, 0.0),
+            maxs=(285.0, 140.0, 96.0),
+            opening_mode="use",
+            locked=True,
+            closed=True,
+            crossings=((1, 2),),
+        ),
+    )
+    sim_map = SimMap(
+        map_name="door_modes",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=vis,
+        stages=stages,
+        doors=doors,
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0)
+    assert spec.tables.door_valid is not None
+    assert spec.tables.door_player_openable is not None
+    np.testing.assert_array_equal(
+        np.asarray(spec.tables.door_valid[:6]),
+        np.asarray([True, True, True, True, True, False]),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(spec.tables.door_player_openable[:6]),
+        np.asarray([True, True, False, False, False, False]),
+    )
+
+
+def test_non_openable_doors_stay_closed_and_blocking_while_openable_doors_open() -> None:
+    caps = BucketCaps(agents=2, doors=16, breakables=16, rays=0)
+    config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
+    door_bounds = jnp.zeros((caps.doors, 6), dtype=jnp.float32)
+    door_bounds = door_bounds.at[0].set(jnp.asarray((95.0, -40.0, 0.0, 105.0, 40.0, 96.0), dtype=jnp.float32))
+    door_bounds = door_bounds.at[1].set(jnp.asarray((95.0, 100.0, 0.0, 105.0, 180.0, 96.0), dtype=jnp.float32))
+    door_valid = jnp.zeros((caps.doors,), dtype=jnp.bool_).at[0].set(True).at[1].set(True)
+    door_openable = jnp.zeros((caps.doors,), dtype=jnp.bool_).at[0].set(False).at[1].set(True)
+    tables = _make_tables(
+        caps,
+        door_bounds=door_bounds,
+        door_valid=door_valid,
+        door_player_openable=door_openable,
+    )
+    state = _facing_pair_state(config, tables, batch_size=2, x0=70.0, x1=200.0)
+
+    # Living player within DOOR_INTERACT_RANGE of the non-openable door (slot 0) cannot open it.
+    world_near_locked = step_doors_and_breakables(state.agents, state.world, tables)
+    assert not bool(jnp.any(world_near_locked.door_open[:, 0]))
+    assert not bool(jnp.any(world_near_locked.door_open[:, 1]))
+
+    # Living player within range of the openable door (slot 1) opens slot 1 only.
+    near_openable = state.agents._replace(pos=state.agents.pos.at[:, 0, 1].set(140.0))
+    world_near_openable = step_doors_and_breakables(near_openable, state.world, tables)
+    assert not bool(jnp.any(world_near_openable.door_open[:, 0]))
+    assert bool(jnp.all(world_near_openable.door_open[:, 1]))
+
+    # Stage advance opens the openable door (slot 1) on the advancing lane, never the non-openable door (slot 0).
+    world_stage = step_doors_and_breakables(
+        state.agents,
+        state.world,
+        tables,
+        stage_advanced=jnp.asarray([True, False], dtype=jnp.bool_),
+    )
+    assert not bool(jnp.any(world_stage.door_open[:, 0]))
+    assert bool(world_stage.door_open[0, 1])
+    assert not bool(world_stage.door_open[1, 1])
+
+    # Non-openable door continues to block sight, attenuate bullets, and block movement after proximity + stage advance.
+    perc = step_perception(jax.random.key(1), state.agents, state.perception, world_stage, tables, config)
+    assert not bool(perc.sight_matrix[0, 0, 1])
+    assert not bool(perc.sight_matrix[0, 1, 0])
+
+    forced_sight = state.perception._replace(sight_matrix=jnp.ones((2, 2, 2), dtype=jnp.bool_))
+    shot = step_ballistics(
+        jax.random.key(2), state.agents, forced_sight, _fire_agent0(batch_size=2), tables, config, world=world_stage
+    )
+    assert float(shot.damage_dealt[0, 0]) == 40.0 * CLOSED_DOOR_DAMAGE_SCALE
+
+    ag = state.agents
+    move_act = _walk_plus_x(batch_size=2)
+    for _ in range(12):
+        ag = step_movement(ag, move_act, tables, config, world=world_stage)
+    assert float(ag.pos[0, 0, 0]) < 95.0
