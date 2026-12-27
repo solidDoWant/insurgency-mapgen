@@ -175,7 +175,7 @@ With `movement_helpers`, the brain also spaces out puppets that walk in single f
 ### Line of fire along the view
 
 A puppet with `fire_along_view` has no target, so the checks of the target do not apply. Nothing holds its shot, also not
-a teammate in the line or beside the puppet. The model decides when to fire, as a player does. The simulator has no such
+a teammate in the line or beside the puppet. The model decides about each shot, as a player does. The simulator has no such
 check either. The game applies its own damage factor to a hit on a teammate.
 
 The plugin looks along the aim direction of the command only to fill the `muzzle_hit` and `range` fields of the shot line.
