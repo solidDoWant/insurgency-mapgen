@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from mapgen.sim.core import (
     SimStaticTables,
     bucket_caps_for,
     default_training_map_spec,
+    idle_sim_action,
     load_core_policy,
     train_level0_core,
     train_level1_core,
@@ -659,3 +661,74 @@ def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
     assert d1.should_stop is False
     assert d2.should_stop is False
     assert d2.reason == "not_passed"
+
+
+def test_idle_attacker_timeout_scores_minus_one_in_evaluate_policy_on_map() -> None:
+    """An idle attacker that hides until max_ticks loses (-1.0) while the defender wins (+1.0)."""
+    map_spec = _build_distant_spawn_map_spec(num_agents=2, num_rays=16)
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=20, seed=53)
+
+    att_idle = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", controlled_agent=0)
+    assert att_idle.win_rate == 0.0
+    assert att_idle.deaths_per_episode == 0.0
+    assert np.isclose(att_idle.mean_reward, -1.0, atol=1e-5)
+
+    def_idle = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", controlled_agent=1)
+    assert def_idle.win_rate == 1.0
+    assert np.isclose(def_idle.mean_reward, 1.0, atol=1e-5)
+
+
+def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance() -> None:
+    """Default combat shaping avoids double death penalty and strictly prefers fighting over hiding."""
+    sig = inspect.signature(make_l0_combat_env_from_map_spec)
+    dmg_scale = float(sig.parameters["damage_reward_scale"].default)
+    kill_rew = float(sig.parameters["kill_reward"].default)
+    death_pen = float(sig.parameters["death_penalty"].default)
+    assert dmg_scale == 0.01
+    assert kill_rew == 1.0
+    assert death_pen == -0.25
+
+    # Engaging, dealing 50 damage, and dying (-0.75) strictly beats hiding until timeout (-1.0).
+    engage_and_die = -1.0 + dmg_scale * 50.0 + death_pen
+    assert np.isclose(engage_and_die, -0.75, atol=1e-6)
+    assert engage_and_die > -1.0
+    # Dealing 100 damage and scoring a kill earns +2.0 combat shaping.
+    assert np.isclose(dmg_scale * 100.0 + kill_rew * 1.0, 2.0, atol=1e-6)
+
+    # Verify hiding until max_ticks in the L0 combat env actually scores -1.0 (timeout loss).
+    map_spec = _build_distant_spawn_map_spec(num_agents=2, num_rays=16)
+    batch_size = 2
+
+    def _idle_npc(
+        key: jax.Array,
+        state: Any,
+        tables: SimStaticTables,
+        config: SimConfig,
+        *,
+        rules: ObjectiveRules | None = None,
+    ) -> Any:
+        del key, tables, rules
+        return idle_sim_action(int(state.tick.shape[0]), config.caps.agents)
+
+    _, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        max_ticks=4,
+        batch_size=batch_size,
+        auto_reset=False,
+        npc_policy=_idle_npc,
+    )
+    state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(71), map_spec.tables)
+    zero_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+    jitted_step = jax.jit(step_fn)
+
+    total_rew = np.zeros((batch_size,), dtype=np.float32)
+    last_out: Any = None
+    for t in range(4):
+        state, last_out = jitted_step(jax.random.PRNGKey(80 + t), state, zero_act, map_spec.tables)
+        total_rew += np.asarray(jax.device_get(last_out.reward), dtype=np.float32)
+
+    assert last_out is not None
+    assert bool(np.all(np.asarray(jax.device_get(last_out.truncated))))
+    assert not bool(np.any(np.asarray(jax.device_get(last_out.terminated))))
+    np.testing.assert_allclose(total_rew, np.full((batch_size,), -1.0, dtype=np.float32), atol=1e-5)

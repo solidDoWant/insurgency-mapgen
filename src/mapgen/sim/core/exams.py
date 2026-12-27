@@ -53,7 +53,6 @@ from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
-    OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
     TEAM_NONE,
     SimConfig,
@@ -619,7 +618,8 @@ def _eval_exam_rollout_jit(
     final_carry, _ = jax.lax.scan(_body, init_carry, tick_keys)
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
-    won = (is_att & (outcome == jnp.int8(OUTCOME_ATTACK_WIN))) | ((~is_att) & (outcome == jnp.int8(OUTCOME_DEFEND_WIN)))
+    is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
+    won = (is_att & (outcome == jnp.int8(OUTCOME_ATTACK_WIN))) | (is_def & (outcome != jnp.int8(OUTCOME_ATTACK_WIN)))
     return _ExamBatchOut(
         won=won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
@@ -1134,9 +1134,9 @@ def make_l0_combat_env_from_map_spec(
     controlled_agent: int = 0,
     auto_reset: bool = True,
     npc_policy: NpcPolicyFn | None = None,
-    damage_reward_scale: float = 0.005,
+    damage_reward_scale: float = 0.01,
     kill_reward: float = 1.0,
-    death_penalty: float = -1.0,
+    death_penalty: float = -0.25,
     aim_jitter_deg: float = 20.0,
     enemy_spawn_jitter: float = 16.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
