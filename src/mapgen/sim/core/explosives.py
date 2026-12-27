@@ -10,12 +10,16 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
+from functools import lru_cache
+from pathlib import Path
 from typing import Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
 from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
@@ -28,7 +32,8 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     WorldDynamicState,
 )
-from mapgen.sim.flash import FACING_ANGLES, SIDE_SECONDS
+from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
+from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, FLASH_RADIUS, FLASH_SECONDS, SIDE_SECONDS
 from mapgen.sim.hullfield import CELL
 from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, MAX_LEVEL
 
@@ -56,6 +61,126 @@ DEFAULT_THROW_BUSY_SECONDS: Final = 2.90
 # Engine overhand throw speeds (world units/s): standing/crouch 1000, prone 620.
 DEFAULT_THROW_SPEED: Final = 1000.0
 PRONE_THROW_SPEED: Final = 620.0
+# Player suppression resistance from the live server theater.
+DEFAULT_SUPPRESSION_RESISTANCE: Final = 0.15
+# Measured kit shares JSON path shared by kit_frag_table loaders.
+_KIT_SHARES_PATH: Final = Path(__file__).resolve().parents[1] / "kit_shares.json"
+# Flash hold-to-duration ratio matching CINSPlayer::Blind timer vs client flash fade.
+_FLASH_HOLD_RATIO: Final = FLASH_HOLD / FLASH_SECONDS
+
+
+class KitFragTable(NamedTuple):
+    """Read-only per-team and per-class starting frag probability and stock table.
+
+    Built on the host from ``src/mapgen/sim/kit_shares.json`` via
+    ``default_kit_frag_table`` or ``kit_frag_table_for_classes``.
+    """
+
+    attacker_frag_prob: jax.Array  # float32[]  overall attacker M67 probability
+    defender_class_weights: jax.Array  # float32[K_def]  normalized stock-bot spawn shares
+    defender_class_frag_stock: jax.Array  # int16[K_def]  starting frag stock per stock-bot class
+    agent_frag_prob: jax.Array | None = None  # optional float32[A] per-agent override (<0 uses team default)
+
+
+@lru_cache(maxsize=1)
+def _load_kit_frag_shares() -> tuple[float, dict[str, float], tuple[str, ...], tuple[float, ...], tuple[int, ...]]:
+    """Read starting frag probabilities and stock-bot frag counts from ``kit_shares.json``."""
+    doc = json.loads(_KIT_SHARES_PATH.read_text(encoding="utf-8"))
+    expl = doc["explosive"]
+    overall_att_prob = float(expl["all"].get("weapon_m67", 0.0)) / 100.0
+    att_class_probs: dict[str, float] = {}
+    for cls_name, counts in expl.items():
+        if cls_name == "all" or not isinstance(counts, dict):
+            continue
+        att_class_probs[str(cls_name)] = float(counts.get("weapon_m67", 0.0)) / 100.0
+
+    stock_bots = doc["stock_bots"]
+    def_names: list[str] = []
+    def_shares: list[float] = []
+    def_stocks: list[int] = []
+    for bot_name in sorted(stock_bots):
+        entry = stock_bots[bot_name]
+        def_names.append(str(bot_name))
+        def_shares.append(max(0.0, float(entry.get("share", 0.0))))
+        bot_expl = entry.get("explosives", {})
+        frag_count = int(bot_expl.get("weapon_f1", 0)) + int(bot_expl.get("weapon_m67", 0))
+        def_stocks.append(max(0, frag_count))
+    total_share = sum(def_shares)
+    norm_shares = tuple(s / total_share for s in def_shares) if total_share > 0.0 else (1.0,) * len(def_shares)
+    return overall_att_prob, att_class_probs, tuple(def_names), norm_shares, tuple(def_stocks)
+
+
+def default_kit_frag_table() -> KitFragTable:
+    """Build the default ``KitFragTable`` from ``kit_shares.json``."""
+    overall_att_prob, _, _, norm_shares, def_stocks = _load_kit_frag_shares()
+    return KitFragTable(
+        attacker_frag_prob=jnp.asarray(overall_att_prob, dtype=jnp.float32),
+        defender_class_weights=jnp.asarray(norm_shares, dtype=jnp.float32),
+        defender_class_frag_stock=jnp.asarray(def_stocks, dtype=jnp.int16),
+    )
+
+
+def kit_frag_table_for_classes(agent_classes: Sequence[str | None]) -> KitFragTable:
+    """Build a ``KitFragTable`` with per-agent starting frag probabilities for named classes.
+
+    Recognizes attacker template names under ``explosive`` and defender stock-bot names
+    under ``stock_bots`` in ``kit_shares.json``. Entries of ``None`` fall back to the
+    agent's team distribution.
+    """
+    overall_att_prob, att_class_probs, def_names, norm_shares, def_stocks = _load_kit_frag_shares()
+    def_stock_map = dict(zip(def_names, def_stocks, strict=True))
+    probs: list[float] = []
+    for cls_name in agent_classes:
+        if cls_name is None:
+            probs.append(-1.0)
+        elif cls_name in att_class_probs:
+            probs.append(att_class_probs[cls_name])
+        elif cls_name in def_stock_map:
+            probs.append(1.0 if def_stock_map[cls_name] > 0 else 0.0)
+        else:
+            raise ValueError(f"unknown kit class template {cls_name!r}")
+    return KitFragTable(
+        attacker_frag_prob=jnp.asarray(overall_att_prob, dtype=jnp.float32),
+        defender_class_weights=jnp.asarray(norm_shares, dtype=jnp.float32),
+        defender_class_frag_stock=jnp.asarray(def_stocks, dtype=jnp.int16),
+        agent_frag_prob=jnp.asarray(probs, dtype=jnp.float32),
+    )
+
+
+def sample_kit_frag_stock(
+    key: jax.Array,
+    team: jax.Array,
+    tables: SimStaticTables,
+    *,
+    attacking_team: int = TEAM_SECURITY,
+) -> jax.Array:
+    """Draw pure-JAX ``int16[B, A]`` starting frag stock from ``tables.kit_table`` or ``kit_shares.json``."""
+    kt = tables.kit_table if isinstance(tables.kit_table, KitFragTable) else default_kit_frag_table()
+    shape = team.shape
+    k_att, k_def = jax.random.split(key)
+
+    u_att = jax.random.uniform(k_att, shape, dtype=jnp.float32)
+    att_stock = (u_att < kt.attacker_frag_prob.astype(jnp.float32)).astype(jnp.int16)
+
+    u_def = jax.random.uniform(k_def, shape, dtype=jnp.float32)
+    cdf = jnp.cumsum(kt.defender_class_weights.astype(jnp.float32))
+    num_def = int(kt.defender_class_frag_stock.shape[0])
+    cls_idx = jnp.clip(jnp.sum(u_def[..., None] >= cdf[None, None, :], axis=-1), 0, max(num_def - 1, 0))
+    def_stock = kt.defender_class_frag_stock[cls_idx].astype(jnp.int16)
+
+    att_code = jnp.int8(attacking_team)
+    is_att = team == att_code
+    is_def = (team != att_code) & (team != jnp.int8(TEAM_NONE))
+    stock = jnp.where(is_att, att_stock, jnp.where(is_def, def_stock, jnp.int16(0)))
+
+    if kt.agent_frag_prob is not None:
+        per_agent = kt.agent_frag_prob.astype(jnp.float32)
+        if per_agent.ndim == 1:
+            per_agent = per_agent[None, :]
+        has_override = per_agent >= jnp.float32(0.0)
+        override_stock = (u_att < per_agent).astype(jnp.int16)
+        stock = jnp.where(has_override, override_stock, stock)
+    return stock.astype(jnp.int16)
 
 
 class ExplosivesTables(NamedTuple):
@@ -108,7 +233,7 @@ def default_explosives_tables() -> ExplosivesTables:
     """Build default ``ExplosivesTables`` aligned with engine grenade/rocket values."""
     return ExplosivesTables(
         fuse_ticks=jnp.asarray([0, 35, 30, 15, 25, 0, 100], dtype=jnp.int16),
-        blast_radius=jnp.asarray([0.0, 350.0, 0.0, 750.0, 180.0, 420.0, 300.0], dtype=jnp.float32),
+        blast_radius=jnp.asarray([0.0, 350.0, 0.0, float(FLASH_RADIUS), 180.0, 420.0, 300.0], dtype=jnp.float32),
         blast_damage=jnp.asarray([0.0, 180.0, 0.0, 0.0, 30.0, 260.0, 220.0], dtype=jnp.float32),
         smoke_ttl_ticks=jnp.asarray(250, dtype=jnp.int16),
         fire_ttl_ticks=jnp.asarray(180, dtype=jnp.int16),
@@ -119,8 +244,8 @@ def default_explosives_tables() -> ExplosivesTables:
         bounce_restitution=jnp.asarray(DEFAULT_RESTITUTION, dtype=jnp.float32),
         ground_friction=jnp.asarray(DEFAULT_FRICTION, dtype=jnp.float32),
         friendly_fire_scale=jnp.asarray(DEFAULT_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
-        flash_max_blind_ticks=jnp.asarray(50, dtype=jnp.int16),
-        flash_max_deaf_ticks=jnp.asarray(40, dtype=jnp.int16),
+        flash_max_blind_ticks=jnp.asarray(round(FLASH_SECONDS / TICK), dtype=jnp.int16),
+        flash_max_deaf_ticks=jnp.asarray(round(FLASH_ROWS[0][1] / TICK), dtype=jnp.int16),
         attacking_team=jnp.asarray(TEAM_SECURITY, dtype=jnp.int8),
         cache_damage_mult=jnp.asarray(1.0, dtype=jnp.float32),
         use_sight_cover=False,
@@ -152,8 +277,9 @@ def view_throw_velocity(
     *,
     speed: float = DEFAULT_THROW_SPEED,
     prone_speed: float = PRONE_THROW_SPEED,
+    thrower_vel: jax.Array | None = None,
 ) -> jax.Array:
-    """Compute 3D grenade launch velocity ``float32[..., 3]`` along the agent's view direction."""
+    """Compute 3D grenade launch velocity ``float32[..., 3]`` along view plus optional thrower velocity."""
     yaw_r = jnp.deg2rad(yaw_deg.astype(jnp.float32))
     pitch_r = jnp.deg2rad(pitch_deg.astype(jnp.float32))
     cos_p = jnp.cos(pitch_r)
@@ -166,7 +292,10 @@ def view_throw_velocity(
             jnp.float32(prone_speed),
             jnp.float32(speed),
         )[..., None]
-    return (view_dir * launch_speed).astype(jnp.float32)
+    vel = (view_dir * launch_speed).astype(jnp.float32)
+    if thrower_vel is not None:
+        vel = (vel + thrower_vel.astype(jnp.float32)).astype(jnp.float32)
+    return vel
 
 
 def _spawn_ordnance(
@@ -196,8 +325,8 @@ def _spawn_ordnance(
     agent_threw = jnp.any(assign, axis=1)  # [B, A]
     src_agent = jnp.argmax(assign.astype(jnp.int32), axis=2)  # [B, K_ord]
 
-    # When throw_vel is zero (unspecified), derive launch velocity from the thrower's 3D view.
-    default_vel = view_throw_velocity(agents.yaw, agents.pitch, agents.stance)
+    # When throw_vel is zero (unspecified), derive launch velocity from view direction plus thrower velocity.
+    default_vel = view_throw_velocity(agents.yaw, agents.pitch, agents.stance, thrower_vel=agents.vel)
     vel_sq = jnp.sum(action.throw_vel * action.throw_vel, axis=-1)
     resolved_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.throw_vel, default_vel)
 
@@ -387,8 +516,9 @@ def _resolve_flash_effects(
     dist: jax.Array,
     radius: jax.Array,
     et: ExplosivesTables,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Compute flashbang blind ticks, deaf ticks, and suppression with facing attenuation."""
+    dt: float,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute flashbang blind ticks, deaf ticks, deaf hearing scale, and suppression."""
     to_ord_xy = world.ordnance_pos[:, :, None, :2] - agents.pos[:, None, :, :2]
     flat_dist = jnp.linalg.norm(to_ord_xy, axis=-1)
     yaw_rad = jnp.deg2rad(agents.yaw[:, None, :])
@@ -409,18 +539,34 @@ def _resolve_flash_effects(
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
+    base_blind = et.flash_max_blind_ticks.astype(jnp.float32)
+    dur_ticks = base_blind * dist_scale * side_secs
+    stop_ticks = base_blind * (jnp.float32(_FLASH_HOLD_RATIO) * falloff + jnp.float32(0.5) * dist_scale) * side_secs
     blind_pair = jnp.where(
         hit_flash,
-        jnp.round(et.flash_max_blind_ticks.astype(jnp.float32) * dist_scale * side_secs).astype(jnp.int16),
+        jnp.round(jnp.minimum(dur_ticks, stop_ticks)).astype(jnp.int16),
         jnp.int16(0),
     )
+
+    # Piecewise flash deafness duration and hearing range multiplier from FLASH_ROWS.
+    deaf_sec = jnp.zeros_like(dist, dtype=jnp.float32)
+    deaf_share = jnp.ones_like(dist, dtype=jnp.float32)
+    for max_dist, seconds, share in reversed(FLASH_ROWS):
+        within = dist < jnp.float32(max_dist)
+        deaf_sec = jnp.where(within, jnp.float32(seconds), deaf_sec)
+        deaf_share = jnp.where(within, jnp.float32(share), deaf_share)
     deaf_pair = jnp.where(
         hit_flash,
-        jnp.round(et.flash_max_deaf_ticks.astype(jnp.float32) * falloff).astype(jnp.int16),
+        jnp.round(deaf_sec / jnp.float32(dt)).astype(jnp.int16),
         jnp.int16(0),
     )
-    flash_supp = jnp.where(hit_flash, jnp.float32(FLASH_RISE) * falloff * side_supp, jnp.float32(0.0))
-    return jnp.sum(blind_pair, axis=1, dtype=jnp.int16), jnp.sum(deaf_pair, axis=1, dtype=jnp.int16), flash_supp
+    active_deaf = hit_flash & (deaf_pair > jnp.int16(0))
+    flash_deaf_ticks = jnp.max(deaf_pair, axis=1).astype(jnp.int16)
+    flash_deaf_scale = jnp.min(jnp.where(active_deaf, deaf_share, jnp.float32(1.0)), axis=1).astype(jnp.float32)
+
+    supp_resist = jnp.float32(1.0 - DEFAULT_SUPPRESSION_RESISTANCE)
+    flash_supp = jnp.where(hit_flash, jnp.float32(FLASH_RISE) * supp_resist * falloff * side_supp, jnp.float32(0.0))
+    return jnp.sum(blind_pair, axis=1, dtype=jnp.int16), flash_deaf_ticks, flash_deaf_scale, flash_supp
 
 
 def _resolve_cache_damage(
@@ -473,10 +619,11 @@ def _resolve_detonations(
     *,
     et: ExplosivesTables,
     tables: SimStaticTables,
+    dt: float,
     stage_idx: jax.Array | None = None,
     attacking_team: jax.Array | None = None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Evaluate dense masked ``(B, K_ord, A)`` blasts, flashes, suppression, and cache damage."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Evaluate dense masked ``(B, K_ord, A)`` blasts, flashes, suppression, deafness, and cache damage."""
     batch_size, num_agents = agents.alive.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     kind_idx = jnp.clip(world.ordnance_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
@@ -524,10 +671,19 @@ def _resolve_detonations(
     scaled_dmg = jnp.where(is_teammate, raw_dmg * et.friendly_fire_scale, raw_dmg)
     ord_blast_dmg = jnp.sum(jnp.where(hit_lethal, scaled_dmg, jnp.float32(0.0)), axis=1)
 
+    # Concussive blasts (frag, C4, rocket; excluding incendiaries) deafen affected agents for BLAST_SECONDS.
+    is_blast_deaf_kind = (
+        (world.ordnance_kind == ORD_FRAG) | (world.ordnance_kind == ORD_C4) | (world.ordnance_kind == ORD_ROCKET)
+    )
+    hit_blast_deaf = detonating[:, :, None] & is_blast_deaf_kind[:, :, None] & in_radius & cover_clear & target_alive
+    any_blast_deaf = jnp.any(hit_blast_deaf, axis=1)
+    blast_deaf_ticks = jnp.int16(round(BLAST_SECONDS / dt))
+
     hit_flash = (
         detonating[:, :, None] & (world.ordnance_kind == ORD_FLASH)[:, :, None] & in_radius & cover_clear & target_alive
     )
-    blind_add, deaf_add, flash_supp = _resolve_flash_effects(
+    flash_hit_any = jnp.any(hit_flash, axis=1)
+    blind_add, flash_deaf_ticks, flash_deaf_scale, flash_supp = _resolve_flash_effects(
         agents,
         world,
         hit_flash=hit_flash,
@@ -535,7 +691,21 @@ def _resolve_detonations(
         dist=dist,
         radius=radius,
         et=et,
+        dt=dt,
     )
+    any_flash_deaf = flash_deaf_ticks > jnp.int16(0)
+    deaf_event = any_flash_deaf | any_blast_deaf
+    deaf_add = jnp.maximum(
+        flash_deaf_ticks,
+        jnp.where(any_blast_deaf, blast_deaf_ticks, jnp.int16(0)),
+    ).astype(jnp.int16)
+    blast_scale = jnp.where(any_blast_deaf, jnp.float32(MUFFLED), jnp.float32(1.0))
+    deaf_scale = jnp.where(
+        any_flash_deaf,
+        jnp.minimum(flash_deaf_scale, blast_scale),
+        jnp.where(any_blast_deaf, jnp.float32(MUFFLED), jnp.float32(SILENT)),
+    ).astype(jnp.float32)
+
     blast_supp = jnp.where(hit_lethal, jnp.float32(BLAST_RISE), jnp.float32(0.0))
     supp_add = jnp.minimum(jnp.sum(blast_supp + flash_supp, axis=1), jnp.float32(MAX_LEVEL))
     att_team = et.attacking_team if attacking_team is None else attacking_team
@@ -550,7 +720,7 @@ def _resolve_detonations(
         tables=tables,
         stage_idx=stage_idx,
     )
-    return ord_blast_dmg, blind_add, deaf_add, supp_add, cache_dmg
+    return ord_blast_dmg, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg
 
 
 def _resolve_breakable_blast_damage(
@@ -672,15 +842,18 @@ def step_explosives(  # noqa: PLR0917
 
     # 4. Dense masked (B, K_ord, A) blast, flash, suppression, cache, and breakable damage.
     att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
-    ord_blast_dmg, blind_add, deaf_add, supp_add, cache_dmg = _resolve_detonations(
-        agents,
-        perception,
-        world_moved,
-        detonating,
-        et=et,
-        tables=tables,
-        stage_idx=stage_idx,
-        attacking_team=att_team,
+    ord_blast_dmg, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg = (
+        _resolve_detonations(
+            agents,
+            perception,
+            world_moved,
+            detonating,
+            et=et,
+            tables=tables,
+            dt=config.dt,
+            stage_idx=stage_idx,
+            attacking_team=att_team,
+        )
     )
     brk_blast_dmg = _resolve_breakable_blast_damage(
         world_moved,
@@ -748,17 +921,26 @@ def step_explosives(  # noqa: PLR0917
         throw_busy_timer=new_throw_busy,
     )
 
-    # Decay existing flash timers when running standalone, and add new flash hits.
+    # Decay existing flash timers when running standalone, and apply new flash/blast hits.
     if decay_timers:
         blind_base = jnp.maximum(perception.blind_ticks - jnp.int16(1), jnp.int16(0))
         deaf_base = jnp.maximum(perception.deaf_ticks - jnp.int16(1), jnp.int16(0))
     else:
         blind_base = perception.blind_ticks
         deaf_base = perception.deaf_ticks
+    next_deaf_ticks = jnp.where(deaf_event, jnp.maximum(deaf_base, deaf_add), deaf_base).astype(jnp.int16)
+    next_deaf_scale = jnp.where(deaf_event, deaf_scale, perception.deaf_hearing_scale).astype(jnp.float32)
+    next_hold = jnp.where(
+        flash_hit_any,
+        jnp.maximum(perception.suppression_hold_timer, jnp.float32(FLASH_HOLD)),
+        perception.suppression_hold_timer,
+    ).astype(jnp.float32)
     new_perception = perception._replace(
         blind_ticks=(blind_base + blind_add).astype(jnp.int16),
-        deaf_ticks=(deaf_base + deaf_add).astype(jnp.int16),
+        deaf_ticks=next_deaf_ticks,
         suppression=jnp.minimum(perception.suppression + supp_add, jnp.float32(MAX_LEVEL)),
+        suppression_hold_timer=next_hold,
+        deaf_hearing_scale=next_deaf_scale,
     )
 
     return ExplosivesStepOut(
@@ -775,6 +957,7 @@ __all__ = [
     "DEFAULT_FRICTION",
     "DEFAULT_GRAVITY",
     "DEFAULT_RESTITUTION",
+    "DEFAULT_SUPPRESSION_RESISTANCE",
     "DEFAULT_THROW_BUSY_SECONDS",
     "DEFAULT_THROW_SPEED",
     "NUM_ORD_KINDS",
@@ -788,8 +971,12 @@ __all__ = [
     "PRONE_THROW_SPEED",
     "ExplosivesStepOut",
     "ExplosivesTables",
+    "KitFragTable",
     "OrdnanceAction",
     "default_explosives_tables",
+    "default_kit_frag_table",
+    "kit_frag_table_for_classes",
+    "sample_kit_frag_stock",
     "step_explosives",
     "view_throw_velocity",
 ]

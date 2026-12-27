@@ -8,17 +8,21 @@ import numpy as np
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
 from mapgen.sim.core.explosives import (
+    DEFAULT_GRAVITY,
     DEFAULT_THROW_BUSY_SECONDS,
     DEFAULT_THROW_SPEED,
     NUM_ORD_KINDS,
     ORD_FRAG,
     ORD_NONE,
+    KitFragTable,
     OrdnanceAction,
     default_explosives_tables,
+    kit_frag_table_for_classes,
     step_explosives,
     view_throw_velocity,
 )
-from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.ext_respawn import make_respawn_extension
+from mapgen.sim.core.objectives import ObjectiveRules, step_objectives
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
     PICKUP_GRENADE,
@@ -44,6 +48,9 @@ def _make_tables(
     caps: BucketCaps,
     *,
     resupply_zones: jax.Array | None = None,
+    kit_table: KitFragTable | None = None,
+    objective_zones: jax.Array | None = None,
+    spawn_zones: jax.Array | None = None,
 ) -> SimStaticTables:
     centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
     centers = centers.at[0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32))
@@ -62,6 +69,9 @@ def _make_tables(
         num_doors=jnp.asarray(0, dtype=jnp.int32),
         num_breakables=jnp.asarray(0, dtype=jnp.int32),
         explosive_tables=default_explosives_tables(),
+        kit_table=kit_table,
+        objective_zones=objective_zones,
+        spawn_zones=spawn_zones,
         resupply_zones=resupply_zones,
     )
 
@@ -76,7 +86,9 @@ def test_frag_stock_depletes_blocks_empty_throws_and_restores_on_resupply_and_pi
         ],
         dtype=jnp.float32,
     )
-    tables = _make_tables(caps, resupply_zones=resupply)
+    # Give both agents guaranteed starting frag stock via a deterministic kit table.
+    guaranteed_kit = kit_frag_table_for_classes(["template_coop_fighter", "template_coop_fighter"])
+    tables = _make_tables(caps, resupply_zones=resupply, kit_table=guaranteed_kit)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=200, resupply_frag_stock=DEFAULT_FRAG_STOCK)
     state, obs0 = sim_reset(jax.random.PRNGKey(0), tables, config, batch_size=1, rules=rules)
 
@@ -209,6 +221,7 @@ def test_throw_follows_view_yaw_and_pitch_regardless_of_walk_input() -> None:
         agents=base_state.agents._replace(
             yaw=jnp.full((1, 2), yaw_deg, dtype=jnp.float32),
             pitch=jnp.full((1, 2), pitch_up_deg, dtype=jnp.float32),
+            frag_stock=jnp.full((1, 2), 1, dtype=jnp.int16),
         )
     )
     # Flat action: walk sideways/backward (-1, -1) and throw_frag=1.0, zero yaw/pitch deltas.
@@ -225,19 +238,26 @@ def test_throw_follows_view_yaw_and_pitch_regardless_of_walk_input() -> None:
     s_walk, _ = sim_step(jax.random.PRNGKey(31), state_up, act_walk, tables, config, rules=rules)
     s_still, _ = sim_step(jax.random.PRNGKey(31), state_up, act_still, tables, config, rules=rules)
 
-    # Both throws go along +Y (view yaw=90 deg) with positive upward velocity, not along move_xy=(-1, -1).
-    for s_res in (s_walk, s_still):
-        vel = np.asarray(s_res.world.ordnance_vel[0, 0], dtype=np.float32)
-        assert abs(vel[0]) < 1e-2, f"expected ~0 vx when facing +Y, got {vel}"
-        assert vel[1] > 700.0, f"expected strong +vy along view yaw=90, got {vel}"
-        # After 1 tick of gravity (800 * 0.1 = 80), vz = 1000*sin(30) - 80 = 420 > 0.
-        assert vel[2] > 350.0, f"expected positive vz when looking up 30 deg, got {vel}"
+    # Standing still throws purely along +Y (view yaw=90 deg) with positive upward velocity.
+    vel_still = np.asarray(s_still.world.ordnance_vel[0, 0], dtype=np.float32)
+    assert abs(vel_still[0]) < 1e-2, f"expected ~0 vx when standing still facing +Y, got {vel_still}"
+    assert vel_still[1] > 700.0, f"expected strong +vy along view yaw=90, got {vel_still}"
+    # After 1 tick of gravity (800 * 0.1 = 80), vz = 1000*sin(30) - 80 = 420 > 0.
+    assert vel_still[2] > 350.0, f"expected positive vz when looking up 30 deg, got {vel_still}"
+
+    # Walking thrower adds its full velocity vector on top of the view-aligned launch velocity.
+    vel_walk = np.asarray(s_walk.world.ordnance_vel[0, 0], dtype=np.float32)
+    thrower_vel = np.asarray(s_walk.agents.vel[0, 0], dtype=np.float32)
+    assert np.linalg.norm(thrower_vel[:2]) > 10.0, f"expected nonzero thrower vel while walking, got {thrower_vel}"
+    np.testing.assert_allclose(vel_walk, vel_still + thrower_vel, atol=1e-3)
+    assert vel_walk[1] > 700.0, f"expected strong +vy along view yaw=90 even while walking back, got {vel_walk}"
 
     # Looking down throws shorter/lower than looking up.
     state_down = base_state._replace(
         agents=base_state.agents._replace(
             yaw=jnp.full((1, 2), yaw_deg, dtype=jnp.float32),
             pitch=jnp.full((1, 2), pitch_down_deg, dtype=jnp.float32),
+            frag_stock=jnp.full((1, 2), 1, dtype=jnp.int16),
         )
     )
     out_up = step_explosives(
@@ -284,3 +304,173 @@ def test_throw_follows_view_yaw_and_pitch_regardless_of_walk_input() -> None:
     )
     np.testing.assert_allclose(np.asarray(decoded_with_view.ordnance.throw_vel[0, 0]), np.asarray(expected), atol=1e-4)
     assert OBS_LAYOUT_VERSION == 3
+
+
+def test_kit_frag_stock_matches_kit_shares_on_reset() -> None:
+    batch_size = 1024
+    caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=0, pickups=0)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    rules = ObjectiveRules(num_stages=1, round_time_ticks=200)
+
+    # Default kit_table draws overall attacker M67 share (~16.6%) and stock-bot F1 share (~23.9%).
+    default_tables = _make_tables(caps)
+    state_def, _ = sim_reset(jax.random.PRNGKey(42), default_tables, config, batch_size=batch_size, rules=rules)
+    att_rate = float(jnp.mean(state_def.agents.frag_stock[:, :2]))
+    def_rate = float(jnp.mean(state_def.agents.frag_stock[:, 2:]))
+    assert 0.13 < att_rate < 0.21, f"expected attacker M67 share ~0.166, got {att_rate:.4f}"
+    assert 0.20 < def_rate < 0.28, f"expected defender stock-bot F1 share ~0.239, got {def_rate:.4f}"
+
+    # Per-class kit table: medic (~7.5%), breacher (~38.5%), fighter (1), machinegunner (0).
+    class_kit = kit_frag_table_for_classes(
+        [
+            "template_combat_medic",
+            "template_breacher_security_coop",
+            "template_coop_fighter",
+            "template_coop_machinegunner",
+        ]
+    )
+    class_tables = _make_tables(caps, kit_table=class_kit)
+    state_cls, _ = sim_reset(jax.random.PRNGKey(43), class_tables, config, batch_size=batch_size, rules=rules)
+    medic_rate = float(jnp.mean(state_cls.agents.frag_stock[:, 0]))
+    breacher_rate = float(jnp.mean(state_cls.agents.frag_stock[:, 1]))
+    assert 0.04 < medic_rate < 0.12, f"expected medic M67 share ~0.075, got {medic_rate:.4f}"
+    assert 0.33 < breacher_rate < 0.44, f"expected breacher M67 share ~0.385, got {breacher_rate:.4f}"
+    assert breacher_rate > medic_rate + 0.20
+    assert bool(jnp.all(state_cls.agents.frag_stock[:, 2] == 1))
+    assert bool(jnp.all(state_cls.agents.frag_stock[:, 3] == 0))
+
+    # Heavy gunner starts with 1 F1; sapper starts with 0.
+    bot_kit = kit_frag_table_for_classes(
+        [
+            "template_coop_heavygunner",
+            "template_coop_sapper",
+            "template_coop_fighter",
+            "template_coop_machinegunner",
+        ]
+    )
+    bot_tables = _make_tables(caps, kit_table=bot_kit)
+    state_bots, _ = sim_reset(jax.random.PRNGKey(44), bot_tables, config, batch_size=16, rules=rules)
+    assert bool(jnp.all(state_bots.agents.frag_stock[:, 0] == 1))
+    assert bool(jnp.all(state_bots.agents.frag_stock[:, 1] == 0))
+    assert bool(jnp.all(state_bots.agents.frag_stock[:, 2] == 1))
+    assert bool(jnp.all(state_bots.agents.frag_stock[:, 3] == 0))
+
+
+def test_kit_frag_stock_applied_on_capture_respawn_and_bot_respawn() -> None:
+    caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=0, pickups=0)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 200.0, 0.0],
+            [600.0, 0.0, 0.0, 200.0, 0.0],
+        ],
+        dtype=jnp.float32,
+    )
+    spawn_zones = jnp.asarray(
+        [
+            [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]],
+            [[300.0, 0.0, 0.0], [800.0, 0.0, 0.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    class_kit = kit_frag_table_for_classes(
+        [
+            "template_coop_fighter",
+            "template_coop_machinegunner",
+            "template_coop_heavygunner",
+            "template_coop_sapper",
+        ]
+    )
+    tables = _make_tables(caps, kit_table=class_kit, objective_zones=obj_zones, spawn_zones=spawn_zones)
+    rules = ObjectiveRules(num_stages=2, capture_time=0.1, counterattack_disable=True, round_time_ticks=200)
+    state, _ = sim_reset(jax.random.PRNGKey(50), tables, config, batch_size=1, rules=rules)
+
+    # Capture respawn: kill agents 1 (machinegunner -> 0) and 2 (heavygunner -> 1) and clear their stocks.
+    agents_cap = state.agents._replace(
+        pos=state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+        alive=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        health=jnp.asarray([[100.0, 0.0, 0.0, 0.0]], dtype=jnp.float32),
+        frag_stock=jnp.asarray([[1, 2, 0, 2]], dtype=jnp.int16),
+    )
+    obj_near = state.objectives._replace(capture_progress=jnp.asarray([0.95], dtype=jnp.float32))
+    out_obj = step_objectives(
+        agents_cap,
+        obj_near,
+        jnp.zeros((1,), dtype=jnp.float32),
+        tables,
+        config,
+        rules,
+        key=jax.random.PRNGKey(51),
+    )
+    assert bool(out_obj.stage_captured[0])
+    assert bool(jnp.all(out_obj.agents.alive[0]))
+    assert int(out_obj.agents.frag_stock[0, 1]) == 0
+    assert int(out_obj.agents.frag_stock[0, 2]) == 1
+    assert int(out_obj.agents.frag_stock[0, 3]) == 0
+
+    # Defender bot respawn via bm2_respawn extension restores kit-based frag stock.
+    respawn_ext = make_respawn_extension()
+    rules_ext = ObjectiveRules(num_stages=2, capture_time=10.0, counterattack_disable=True, round_time_ticks=200)
+    s_ext, _ = sim_reset(
+        jax.random.PRNGKey(52),
+        tables,
+        config,
+        batch_size=1,
+        rules=rules_ext,
+        extensions=(respawn_ext,),
+    )
+    # Mark defender agent 2 (heavygunner -> 1) dead with 0 frag stock and pending immediate respawn.
+    rs = s_ext.ext_state.states[0]
+    rs = rs._replace(
+        remaining=jnp.asarray([4], dtype=jnp.int32),
+        pending_respawn_timer=rs.pending_respawn_timer.at[0, 2].set(jnp.float32(0.0)),
+        last_bot_respawn_sec=jnp.asarray([-1], dtype=jnp.int32),
+    )
+    s_ext = s_ext._replace(
+        tick=jnp.asarray([20], dtype=jnp.int32),
+        agents=s_ext.agents._replace(
+            alive=jnp.asarray([[True, True, False, True]], dtype=jnp.bool_),
+            health=jnp.asarray([[100.0, 100.0, 0.0, 100.0]], dtype=jnp.float32),
+            frag_stock=jnp.asarray([[1, 0, 0, 1]], dtype=jnp.int16),
+        ),
+        ext_state=s_ext.ext_state._replace(states=(rs,)),
+    )
+    s_after, _ = sim_step(
+        jax.random.PRNGKey(53),
+        s_ext,
+        idle_sim_action(1, 4),
+        tables,
+        config,
+        rules=rules_ext,
+        extensions=(respawn_ext,),
+    )
+    assert bool(s_after.agents.alive[0, 2])
+    assert int(s_after.agents.frag_stock[0, 2]) == 1
+
+
+def test_thrower_velocity_added_to_grenade_launch() -> None:
+    yaw = jnp.asarray([0.0], dtype=jnp.float32)
+    pitch = jnp.asarray([15.0], dtype=jnp.float32)
+    thrower_vel = jnp.asarray([[180.0, -90.0, 40.0]], dtype=jnp.float32)
+    base_vel = view_throw_velocity(yaw, pitch, speed=DEFAULT_THROW_SPEED)
+    combined_vel = view_throw_velocity(yaw, pitch, speed=DEFAULT_THROW_SPEED, thrower_vel=thrower_vel)
+    np.testing.assert_allclose(np.asarray(combined_vel), np.asarray(base_vel + thrower_vel), atol=1e-4)
+
+    caps = BucketCaps(agents=2, ordnance=8, smoke=4, fire=4, rays=0, pickups=0)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    tables = _make_tables(caps)
+    state, _ = sim_reset(jax.random.PRNGKey(60), tables, config, batch_size=1)
+    agents = state.agents._replace(
+        yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+        pitch=jnp.full((1, 2), 15.0, dtype=jnp.float32),
+        vel=jnp.asarray([[[180.0, -90.0, 40.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32),
+        frag_stock=jnp.full((1, 2), 1, dtype=jnp.int16),
+    )
+    act = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 2, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 2), dtype=jnp.bool_),
+    )
+    out = step_explosives(jax.random.PRNGKey(61), agents, state.perception, state.world, act, tables, config)
+    expected_after_gravity = np.asarray(combined_vel[0]) - np.array([0.0, 0.0, DEFAULT_GRAVITY * config.dt])
+    np.testing.assert_allclose(np.asarray(out.world.ordnance_vel[0, 0]), expected_after_gravity, atol=1e-3)

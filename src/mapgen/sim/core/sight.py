@@ -680,8 +680,17 @@ def step_perception(  # noqa: PLR0917
 
     next_blind = jnp.maximum(blind_ticks_in - jnp.int16(1), jnp.int16(0)).astype(jnp.int16)
     next_deaf = jnp.maximum(perception.deaf_ticks.astype(jnp.int16) - jnp.int16(1), jnp.int16(0)).astype(jnp.int16)
+    hold_in = perception.suppression_hold_timer.astype(jnp.float32)
+    dt_f = jnp.float32(config.dt)
+    falling_dt = jnp.maximum(dt_f - hold_in, jnp.float32(0.0))
+    next_hold = jnp.maximum(hold_in - dt_f, jnp.float32(0.0)).astype(jnp.float32)
     next_suppression = jnp.maximum(
-        perception.suppression.astype(jnp.float32) - jnp.float32(DECAY_PER_SECOND * config.dt),
+        perception.suppression.astype(jnp.float32) - jnp.float32(DECAY_PER_SECOND) * falling_dt,
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+    next_deaf_scale = jnp.where(
+        next_deaf > jnp.int16(0),
+        perception.deaf_hearing_scale.astype(jnp.float32),
         jnp.float32(0.0),
     ).astype(jnp.float32)
 
@@ -723,6 +732,8 @@ def step_perception(  # noqa: PLR0917
         blind_ticks=next_blind.astype(jnp.int16),
         deaf_ticks=next_deaf.astype(jnp.int16),
         suppression=next_suppression.astype(jnp.float32),
+        suppression_hold_timer=next_hold.astype(jnp.float32),
+        deaf_hearing_scale=next_deaf_scale.astype(jnp.float32),
     )
 
 

@@ -361,6 +361,8 @@ class PerceptionState(NamedTuple):
     blind_ticks: jax.Array  # int16[B, A]  remaining flash blindness ticks
     deaf_ticks: jax.Array  # int16[B, A]  remaining concussion deafness ticks
     suppression: jax.Array  # float32[B, A]  accumulated incoming suppression
+    suppression_hold_timer: jax.Array  # float32[B, A]  seconds left before suppression decays
+    deaf_hearing_scale: jax.Array  # float32[B, A]  hearing range multiplier while deafened
 
 
 class WorldDynamicState(NamedTuple):
@@ -628,6 +630,8 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         blind_ticks=jnp.zeros((b, a), dtype=jnp.int16),
         deaf_ticks=jnp.zeros((b, a), dtype=jnp.int16),
         suppression=jnp.zeros((b, a), dtype=jnp.float32),
+        suppression_hold_timer=jnp.zeros((b, a), dtype=jnp.float32),
+        deaf_hearing_scale=jnp.zeros((b, a), dtype=jnp.float32),
     )
 
     world = WorldDynamicState(

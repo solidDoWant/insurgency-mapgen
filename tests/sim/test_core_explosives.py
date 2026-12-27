@@ -21,6 +21,7 @@ from mapgen.sim.core.explosives import (
     step_explosives,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     TEAM_INSURGENT,
     TEAM_SECURITY,
@@ -30,7 +31,16 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.step import idle_sim_action, sim_reset, sim_step
+from mapgen.sim.core.step import (
+    GUNSHOT_MAX_DIST,
+    _build_hearing_obs,
+    idle_sim_action,
+    sim_reset,
+    sim_step,
+)
+from mapgen.sim.deafness import BLAST_SECONDS, MUFFLED, SILENT
+from mapgen.sim.flash import FLASH_HOLD
+from mapgen.sim.jaxsuppression import DECAY_PER_SECOND, HOLD_SECONDS, MAX_LEVEL
 
 FORBIDDEN_64BIT_DTYPES = {np.dtype("float64"), np.dtype("int64"), np.dtype("uint64")}
 
@@ -420,3 +430,154 @@ def test_non_default_attacking_team_damages_cache() -> None:
     )
     _, step_out = sim_step(jax.random.PRNGKey(15), sim_state, sim_act, tables, config, rules=rules, max_ticks=60)
     assert float(step_out.info["cache_damage"][0]) > 200.0
+
+
+def test_flashbang_distance_curve_at_90_degrees_and_partial_deafness() -> None:
+    caps = BucketCaps(agents=8, ordnance=8, smoke=4, fire=4, rays=0)
+    config = SimConfig(dt=0.1, max_bounce_substeps=4, caps=caps, enable_rays=False)
+    state = init_empty_state(jax.random.PRNGKey(70), 1, caps)
+    tables = _make_tables(default_explosives_tables(), caps)
+
+    # Flash detonates at origin; targets stand at 300, 700, 900, 1150, and 1600u along +X facing +Y (90 deg off-axis).
+    dists = [300.0, 700.0, 900.0, 1150.0, 1600.0]
+    pos = jnp.zeros((1, 8, 3), dtype=jnp.float32)
+    for i, d in enumerate(dists):
+        pos = pos.at[0, i].set(jnp.asarray([d, 0.0, 0.0], dtype=jnp.float32))
+    alive = jnp.asarray([[True, True, True, True, True, False, False, False]], dtype=jnp.bool_)
+    team = jnp.full((1, 8), TEAM_INSURGENT, dtype=jnp.int8).at[0, 5].set(TEAM_SECURITY)
+    agents = state.agents._replace(
+        pos=pos,
+        yaw=jnp.full((1, 8), 90.0, dtype=jnp.float32),
+        alive=alive,
+        active_mask=alive,
+        team=team,
+    )
+    flash_world = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_FLASH),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(1),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(5),
+    )
+    out = step_explosives(
+        jax.random.PRNGKey(71),
+        agents,
+        state.perception,
+        flash_world,
+        OrdnanceAction(
+            throw_kind=jnp.zeros((1, 8), dtype=jnp.int8),
+            throw_vel=jnp.zeros((1, 8, 3), dtype=jnp.float32),
+            detonate_c4=jnp.zeros((1, 8), dtype=jnp.bool_),
+        ),
+        tables,
+        config,
+    )
+    blind_sec = np.asarray(out.perception.blind_ticks[0, :5], dtype=np.float32) * config.dt
+    deaf_sec = np.asarray(out.perception.deaf_ticks[0, :5], dtype=np.float32) * config.dt
+    supp_norm = np.asarray(out.perception.suppression[0, :5], dtype=np.float32) / float(MAX_LEVEL)
+    deaf_scale = np.asarray(out.perception.deaf_hearing_scale[0, :5], dtype=np.float32)
+    hold_sec = np.asarray(out.perception.suppression_hold_timer[0, :5], dtype=np.float32)
+
+    # Measured game curve at 90 deg:
+    # 300u: blind ~5.8s, deaf 1.6s (silent), supp ~0.48
+    # 700u: blind ~4.9s, deaf 1.0s (muffled 0.5), supp ~0.32
+    # 900u: blind ~4.0s, deaf 1.5s (muffled 0.5), supp ~0.24
+    # 1150u: blind ~3.0s, deaf 0.0s, supp ~0.14
+    # 1600u (beyond 1500u range): all 0
+    np.testing.assert_allclose(blind_sec, [5.8, 4.9, 4.1, 3.0, 0.0], atol=0.15)
+    np.testing.assert_allclose(deaf_sec, [1.6, 1.0, 1.5, 0.0, 0.0], atol=0.05)
+    np.testing.assert_allclose(supp_norm, [0.48, 0.32, 0.24, 0.14, 0.0], atol=0.015)
+    np.testing.assert_allclose(deaf_scale[:3], [SILENT, MUFFLED, MUFFLED], atol=1e-6)
+    np.testing.assert_allclose(hold_sec[:4], [FLASH_HOLD] * 4, atol=1e-5)
+    assert float(hold_sec[4]) == 0.0
+
+    # Verify 600u+ muffled deafness halves gunshot hearing range while <600u flash zeroes hearing completely.
+    # Place a firing enemy at 40% of GUNSHOT_MAX_DIST (audible when muffled) and 60% (inaudible when muffled).
+    fwd_xy = jnp.broadcast_to(jnp.asarray([1.0, 0.0], dtype=jnp.float32), (1, 8, 2))
+    right_xy = jnp.broadcast_to(jnp.asarray([0.0, -1.0], dtype=jnp.float32), (1, 8, 2))
+    for shooter_dist, expect_muffled_audible in [(0.4 * GUNSHOT_MAX_DIST, True), (0.6 * GUNSHOT_MAX_DIST, False)]:
+        hear_pos = jnp.zeros((1, 8, 3), dtype=jnp.float32)
+        hear_pos = hear_pos.at[0, 5].set(jnp.asarray([shooter_dist, 0.0, 0.0], dtype=jnp.float32))
+        hear_alive = jnp.asarray([[True, True, False, False, False, True, False, False]], dtype=jnp.bool_)
+        hear_agents = out.agents._replace(pos=hear_pos, alive=hear_alive, active_mask=hear_alive)
+        fired = jnp.zeros((1, 8), dtype=jnp.bool_).at[0, 5].set(True)
+        hear_state = state._replace(agents=hear_agents, perception=out.perception)
+        h_obs = np.asarray(
+            _build_hearing_obs(hear_state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy),
+            dtype=np.float32,
+        )
+        # Agent 0 (<600u flash, SILENT) hears nothing at either distance.
+        assert float(h_obs[0, 0, 2]) == 0.0
+        # Agent 1 (700u flash, MUFFLED=0.5) hears at 40% max dist but not at 60% max dist.
+        if expect_muffled_audible:
+            assert float(h_obs[0, 1, 2]) > 0.0
+        else:
+            assert float(h_obs[0, 1, 2]) == 0.0
+
+
+def test_suppression_holds_before_decaying_for_near_miss_and_flash() -> None:
+    caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=0)
+    config = SimConfig(dt=0.1, max_bounce_substeps=4, caps=caps, enable_rays=False)
+    tables = _make_tables(default_explosives_tables(), caps)
+    state = init_empty_state(jax.random.PRNGKey(80), 1, caps)
+    alive = jnp.asarray([[True, True, False, False]], dtype=jnp.bool_)
+    agents = state.agents._replace(alive=alive, active_mask=alive)
+
+    # Agent 0 has bullet near-miss hold (1.1093s); agent 1 has flash hold (6.0s).
+    perc = state.perception._replace(
+        suppression=jnp.asarray([[50.0, 48.0, 0.0, 0.0]], dtype=jnp.float32),
+        suppression_hold_timer=jnp.asarray([[HOLD_SECONDS, FLASH_HOLD, 0.0, 0.0]], dtype=jnp.float32),
+    )
+    # First 11 ticks (1.1s): both hold completely steady.
+    for t in range(11):
+        perc = step_perception(jax.random.PRNGKey(81 + t), agents, perc, state.world, tables, config)
+        np.testing.assert_allclose(float(perc.suppression[0, 0]), 50.0, atol=1e-5)
+        np.testing.assert_allclose(float(perc.suppression[0, 1]), 48.0, atol=1e-5)
+
+    # Tick 12..21 (another 1.0s): agent 0 decays at ~DECAY_PER_SECOND, while agent 1 still holds steady.
+    for t in range(10):
+        perc = step_perception(jax.random.PRNGKey(100 + t), agents, perc, state.world, tables, config)
+    expected_a0 = 50.0 - DECAY_PER_SECOND * (2.1 - HOLD_SECONDS)
+    np.testing.assert_allclose(float(perc.suppression[0, 0]), expected_a0, atol=1e-3)
+    np.testing.assert_allclose(float(perc.suppression[0, 1]), 48.0, atol=1e-5)
+
+    # Advance through the rest of the 6.0s flash hold (39 more ticks -> 6.0s total): agent 1 still holds.
+    for t in range(39):
+        perc = step_perception(jax.random.PRNGKey(120 + t), agents, perc, state.world, tables, config)
+    np.testing.assert_allclose(float(perc.suppression[0, 1]), 48.0, atol=1e-5)
+
+    # One more tick past 6.0s: agent 1 now decays by DECAY_PER_SECOND * dt.
+    perc = step_perception(jax.random.PRNGKey(200), agents, perc, state.world, tables, config)
+    np.testing.assert_allclose(float(perc.suppression[0, 1]), 48.0 - DECAY_PER_SECOND * config.dt, atol=1e-4)
+
+
+def test_frag_blast_deafens_nearby_agents_for_three_seconds() -> None:
+    state, config = _setup_state(batch_size=1)
+    tables = _make_tables(default_explosives_tables(), config.caps)
+    # Agent 1 is 250u away (inside 350u frag radius, survives blast); agent 2 is 500u away (outside radius).
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([250.0, 0.0, 0.0], dtype=jnp.float32))
+    pos = pos.at[0, 2].set(jnp.asarray([500.0, 0.0, 0.0], dtype=jnp.float32))
+    agents = state.agents._replace(pos=pos)
+
+    frag_world = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_FRAG),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(1),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    out = step_explosives(jax.random.PRNGKey(90), agents, state.perception, frag_world, _zero_action(1), tables, config)
+    assert bool(out.agents.alive[0, 1])
+    assert int(out.perception.deaf_ticks[0, 1]) == round(BLAST_SECONDS / config.dt)
+    np.testing.assert_allclose(float(out.perception.deaf_hearing_scale[0, 1]), MUFFLED, atol=1e-6)
+    assert int(out.perception.deaf_ticks[0, 2]) == 0
+
+    # Incendiary detonation does NOT deafen nearby agents.
+    inc_world = frag_world._replace(
+        ordnance_kind=frag_world.ordnance_kind.at[0, 0].set(ORD_INCENDIARY),
+        ordnance_pos=frag_world.ordnance_pos.at[0, 0].set(jnp.asarray([200.0, 0.0, 0.0], dtype=jnp.float32)),
+    )
+    out_inc = step_explosives(
+        jax.random.PRNGKey(91), agents, state.perception, inc_world, _zero_action(1), tables, config
+    )
+    assert int(out_inc.perception.deaf_ticks[0, 1]) == 0

@@ -32,6 +32,7 @@ from mapgen.sim.core.explosives import (
     ORD_NONE,
     ExplosivesStepOut,
     OrdnanceAction,
+    sample_kit_frag_stock,
     step_explosives,
 )
 from mapgen.sim.core.extensions import (
@@ -98,7 +99,7 @@ from mapgen.sim.env_contract import (
     StepOut,
     make_step_out,
 )
-from mapgen.sim.jaxsuppression import MAX_LEVEL
+from mapgen.sim.jaxsuppression import HOLD_SECONDS, MAX_LEVEL
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.stamina import stamina_max
 
@@ -545,8 +546,12 @@ def _build_hearing_obs(
         & (agents.team[:, None, :] != TEAM_NONE)
         & agents.active_mask[:, None, :]
     )
-    not_deaf = state.perception.deaf_ticks <= jnp.int16(0)
-    listener_ok = agents.active_mask & agents.alive & not_deaf
+    hearing_scale = jnp.where(
+        state.perception.deaf_ticks > jnp.int16(0),
+        jnp.clip(state.perception.deaf_hearing_scale.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(1.0),
+    )
+    listener_ok = agents.active_mask & agents.alive & (hearing_scale > jnp.float32(0.0))
 
     diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
     dx = diff_aa[..., 0]
@@ -574,7 +579,8 @@ def _build_hearing_obs(
         jnp.float32(GUNSHOT_MAX_DIST),
     )
     shot_raw = jnp.clip(
-        jnp.float32(1.0) - dist_aa / jnp.maximum(shot_max_per_src[:, None, :], jnp.float32(1.0)),
+        jnp.float32(1.0)
+        - dist_aa / jnp.maximum(shot_max_per_src[:, None, :] * hearing_scale[:, :, None], jnp.float32(1.0)),
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
@@ -592,13 +598,14 @@ def _build_hearing_obs(
     vel_xy = agents.vel[..., :2].astype(jnp.float32)
     horiz_speed = jnp.sqrt(jnp.maximum(jnp.sum(vel_xy * vel_xy, axis=-1), jnp.float32(0.0)))
     src_stepping = agents.alive & agents.on_ground & (horiz_speed > jnp.float32(FOOTSTEP_MIN_SPEED))
+    eff_step_max = jnp.float32(FOOTSTEP_MAX_DIST) * hearing_scale[:, :, None]
     step_lin = jnp.clip(
-        jnp.float32(1.0) - dist_aa / jnp.float32(FOOTSTEP_MAX_DIST),
+        jnp.float32(1.0) - dist_aa / jnp.maximum(eff_step_max, jnp.float32(1.0)),
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
     step_raw = jnp.where(
-        dist_aa < jnp.float32(FOOTSTEP_MAX_DIST),
+        dist_aa < eff_step_max,
         jnp.power(jnp.maximum(step_lin, jnp.float32(1e-6)), jnp.float32(FOOTSTEP_ATTEN_EXP)),
         jnp.float32(0.0),
     )
@@ -900,7 +907,7 @@ def sim_reset(
     caps = config.caps
     a = caps.agents
 
-    k_state, k_jitter = jax.random.split(key)
+    k_state, k_jitter, k_kit = jax.random.split(key, 3)
     empty = init_empty_state(k_state, b, caps)
 
     att_team = active_rules.attacking_team
@@ -942,6 +949,7 @@ def sim_reset(
         num_agents=a,
         resupply_reserve=active_rules.resupply_reserve,
     )
+    frag_stock = sample_kit_frag_stock(k_kit, team, tables, attacking_team=active_rules.attacking_team)
     agents = empty.agents._replace(
         pos=pos,
         yaw=yaw,
@@ -953,6 +961,7 @@ def sim_reset(
         active_mask=jnp.ones((b, a), dtype=jnp.bool_),
         motor=motor,
         weapon=weapon,
+        frag_stock=frag_stock,
     )
     objectives = empty.objectives._replace(
         cache_health=jnp.full((b,), active_rules.initial_cache_health, dtype=jnp.float32),
@@ -1240,7 +1249,7 @@ def sim_step(
     """
     active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
     batch_size = int(state.tick.shape[0])
-    k_perc, k_ball, k_expl, k_next = jax.random.split(key, 4)
+    k_perc, k_ball, k_expl, k_obj, k_next = jax.random.split(key, 5)
     next_rng_keys = jax.random.split(k_next, batch_size)
 
     was_terminal = state.objectives.outcome != OUTCOME_ONGOING
@@ -1283,8 +1292,14 @@ def sim_step(
         world=state.world,
         attacking_team=active_rules.attacking_team,
     )
+    bullet_suppressed = combat_out.suppression_added > jnp.float32(0.0)
     perc_after_combat = perc_updated._replace(
         suppression=jnp.minimum(perc_updated.suppression + combat_out.suppression_added, jnp.float32(MAX_LEVEL)),
+        suppression_hold_timer=jnp.where(
+            bullet_suppressed,
+            jnp.maximum(perc_updated.suppression_hold_timer, jnp.float32(HOLD_SECONDS)),
+            perc_updated.suppression_hold_timer,
+        ).astype(jnp.float32),
     )
 
     # 4. Ordnance pools, smoke/fire clouds, blasts, flashes, and cache damage.
@@ -1329,6 +1344,7 @@ def sim_step(
         tables,
         config,
         active_rules,
+        key=k_obj,
     )
 
     # 5a. Dynamic door opening (proximity / stage advance) and breakable HP updates.

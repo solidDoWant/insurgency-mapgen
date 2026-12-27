@@ -208,8 +208,7 @@ def test_partial_control_validation_errors() -> None:
 
 
 def test_decode_flat_action_with_controlled_mask_1d_and_2d() -> None:
-    batch_size = 2
-    num_agents = 4
+    batch_size, num_agents = 2, 4
     act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     act = act.at[:, 0].set(1.0)
     act = act.at[:, 9].set(1.0)
@@ -363,8 +362,7 @@ def test_partial_control_without_npc_policy_keeps_uncontrolled_teammate_idle() -
 
 
 def test_partial_control_dynamic_mask_fn_persists_and_resamples_on_reset() -> None:
-    batch_size = 2
-    num_agents = 4
+    batch_size, num_agents = 2, 4
     caps = BucketCaps(agents=num_agents, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
@@ -448,8 +446,7 @@ def test_partial_control_dynamic_mask_fn_persists_and_resamples_on_reset() -> No
 @pytest.mark.parametrize("tier", ["level1", "level2"])
 @pytest.mark.parametrize("use_jit", [False, True])
 def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(tier: str, use_jit: bool) -> None:
-    batch_size = 2
-    num_agents = 4
+    batch_size, num_agents = 2, 4
     caps = BucketCaps(agents=num_agents, rays=0)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=False, enable_explosives=True)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
@@ -513,6 +510,7 @@ def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(tier: str,
 
     def _run(reset_fn: Any, step_fn: Any) -> tuple[SimState, SimState]:
         s0, _ = reset_fn(jax.random.key(21), tables)
+        s0 = s0._replace(agents=s0.agents._replace(frag_stock=jnp.ones_like(s0.agents.frag_stock)))
         s1, _ = step_fn(jax.random.key(22), s0, throw_action, tables)
         return s0, s1
 
