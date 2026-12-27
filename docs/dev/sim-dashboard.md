@@ -54,7 +54,9 @@ A stage shows as passed only with an exam result in `exams.json`. That result al
 
 `python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR` plays the exam's held-out maps again from a saved checkpoint. RUN_DIR is a level folder or the folder above `l0` and `l1`. It plays the whole exam batch and records the first lanes. The options `--held-out`, `--episodes`, `--max-ticks` and `--seed` must match the exam.
 
-Each level folder gets the files of the player in `replays/`. The core pages then include `player.html`. The player draws agent 0 only. The other agents are in the `players` list of `step-N.json`, and no page draws them yet. Level 2 is refused. The core exam cannot play a commander.
+Each level folder gets the files of the player in `replays/`. The core pages then include `player.html`. Level 2 is refused. The core exam cannot play a commander.
+
+The player draws every player of the `players` list in `step-N.json`. Attackers are blue and defenders red. A white ring marks the player that the model plays. A dead player is a cross. A crouched player is a smaller disc with a ring, and a prone player is a long disc. The short line shows the view, and a yellow line shows a shot. The active objective is a yellow circle with its capture progress. The text below the map gives the outcome, the objective and who is alive. The 3D view shows the same players on the map of the chosen replay. A replay without `players` looks as before. The 3D view needs the live server with `--maps`.
 
 ### Where the stages come from
 
