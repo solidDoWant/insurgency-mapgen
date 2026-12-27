@@ -478,21 +478,18 @@ def test_the_plugin_logs_a_line_each_time_a_teammate_starts_to_block_the_shot() 
     assert '"mapgen_puppet line_of_fire uid=%d blocker=%d team=%d target=%d miss=%.1f trace=%d t=%.2f"' in note
     assert "if (g_lastBlocker[client] != g_blockedBy[client])" in note
     assert "NoteBlocker(client, blocker, userid, miss, traced);" in _function(source, "CheckLineOfFire")
-    assert "NoteBlocker(client, blocker, 0, miss, traced);" in _function(source, "CheckViewLine")
 
 
 def test_the_plugin_widens_the_radius_by_the_release_margin_after_a_block() -> None:
     source = puppet_source()
-    check, view = _function(source, "CheckLineOfFire"), _function(source, "CheckViewLine")
+    check = _function(source, "CheckLineOfFire")
 
     held = "return g_lastBlocker[client] == 0 ? radius : radius + LINE_OF_FIRE_RELEASE_MARGIN;"
     assert held in _function(source, "HeldFireRadius")
     widen = check.index("float radius = HeldFireRadius(client);")
     assert widen < check.index("TeammateInLineOfFire(client, eye, target, aimed, radius, miss, traced)")
-    assert "TeammateInLineOfFire(client, eye, barrel, aimed, HeldFireRadius(client), miss, traced)" in view
     # Clearing the block resets the hold, so the plain radius applies again.
     assert "g_lastBlocker[client] = 0;" in check
-    assert "g_lastBlocker[client] = 0;" in view
 
 
 def test_the_plugin_logs_the_aimed_agent_with_its_team_target_and_angles() -> None:

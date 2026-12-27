@@ -174,12 +174,13 @@ With `movement_helpers`, the brain also spaces out puppets that walk in single f
 
 ### Line of fire along the view
 
-A puppet with `fire_along_view` has no target, so the checks of the target do not apply. Only a teammate in the line holds
-its shot. The plugin looks along two lines from the eye: the aim direction of the command and the view that the puppet
-holds. A line ends at the world or at a living enemy, at most 8192 units away (`VIEW_LINE_LENGTH`). A window or a prop
-does not end it, because a bullet can go through. The radius, the wait after a block and the log line are those above.
-The `target` of the line is 0. The brain passes such an order on without a check of its own. It knows the teammates
-and the view only from the last request.
+A puppet with `fire_along_view` has no target, so the checks of the target do not apply. Nothing holds its shot, also not
+a teammate in the line or beside the puppet. The model decides about each shot, as a player does. The simulator has no such
+check either. The game applies its own damage factor to a hit on a teammate.
+
+The plugin looks along the aim direction of the command only to fill the `muzzle_hit` and `range` fields of the shot line.
+That line ends at the world or at a living enemy, at most 8192 units away (`VIEW_LINE_LENGTH`). A bullet can go through a
+window or a prop, so neither ends it.
 
 ## Trigger and reload
 
@@ -505,7 +506,7 @@ The plugin keeps the last intent of each puppet. In each tick, in `OnPlayerRunCm
 
 - Move. The puppet walks toward `move_point` at `speed`. The speed is cut to the speed of the game for the stance. A primitive replaces the walk. The plugin computes the point where the primitive puts the puppet in this tick, with the constants of the simulator, and steers to it.
 - Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, or an agent target comes back into sight, the view does not turn for `mapgen_puppet_reaction_time` game seconds. Then it turns so that the barrel points at the lagged target plus `aim_error` (see [Barrel aim](#barrel-aim)), at most the turn limit of the puppet's state (see [Turn limit](#turn-limit)). The view never jumps. The puppet fires only when the barrel points inside the fire cone (see [Barrel aim](#barrel-aim)).
-- Fire. With `fire_along_view`, `fire` alone decides, unless a teammate is in the line. Without it, the puppet fires only when `fire` is true, the target is an `aim_at` player of the other team that is alive and in sight, and the view is within 5 degrees of the target.
+- Fire. With `fire_along_view`, `fire` alone decides. Without it, the puppet fires only when `fire` is true, the target is an `aim_at` player of the other team that is alive and in sight, and the view is within 5 degrees of the target.
 
 When no good answer comes for 1.0 game second, the plugin stops the walk, the primitive and the fire of the intent. The aim stays. `mapgen.build.puppet_level0` is the Python form of the aim in each tick. Its tests show that the view turns no faster than the aim model allows. A test also makes sure that the constants in the plugin source are the constants of the simulator.
 
@@ -633,7 +634,7 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
   of the model. The game opens the door only for a puppet that looks toward it. In a test, a view 50 degrees beside the
   walk still opened it, and a view 70 degrees beside it did not. A door that opens on touch needs no press. A locked door, and one that only the map opens, stay closed in
   the game. In core they open too.
-- A shot goes along the view, also with no enemy in sight. A teammate in the line of fire holds it.
+- A shot goes along the view, also with no enemy in sight. A teammate in the line of fire does not hold it.
 - An order to throw is a frag along the view that the model has after the turn of the same order, as in the simulator.
   The puppet takes the game's overhand throw. It has 1000 units per second. Of a prone puppet, it has 620.
 - In the simulator, the frag leaves the hand at once. In the game, the draw and the pull come first. The frag then leaves
