@@ -21,7 +21,7 @@ from mapgen.sim.core.doors import (
     active_door_blocks,
     ray_hits_aabb,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, clamp_pitch, wrap_yaw
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     CLOSED_DOOR_DAMAGE_SCALE,
@@ -75,11 +75,18 @@ _CHEST_AIM_FRAC_PRONE: Final = 0.525
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
 DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE: Final = 0.0
 
-# Recoil and spread multipliers when aiming down sights, crouching, or resting on a bipod.
+# Recoil and spread multipliers when aiming down sights, crouching, prone, moving, or resting on a bipod.
 _ADS_RECOIL_SCALE: Final = 0.45
 _CROUCH_RECOIL_SCALE: Final = 0.75
+_PRONE_RECOIL_SCALE: Final = 0.40
 _BIPOD_RECOIL_SCALE: Final = 0.35
 _BIPOD_SPREAD_SCALE: Final = 0.35
+_DEFAULT_RECOIL_AIM_PUNCH: Final = 0.55
+_DEFAULT_RECOIL_MOVE_SCALE: Final = 1.6
+_DEFAULT_RECOIL_MAX_SCALE: Final = 2.0
+_RECOIL_MOVE_FULL_SPEED: Final = 180.0
+_RECOIL_LEAN_DEAD: Final = 0.01
+_RECOIL_LEAN_GAIN: Final = 1.0101
 _MAX_BALLISTIC_RANGE: Final = 4096.0
 
 # Barrel-obstruction weapon-lowering thresholds matching engine measurements.
@@ -131,6 +138,14 @@ class BallisticsTables(NamedTuple):
     can_reload_crawl: jax.Array | None = None  # bool[W]  True when weapon may start reload while crawling
     can_reload_sprint: jax.Array | None = None  # bool[W]  True when weapon may start/continue reload while sprinting
     can_reload_jump: jax.Array | None = None  # bool[W]  True when weapon may start reload while airborne
+    recoil_aim_punch: jax.Array | None = None  # float32[W]  share of vertical kick going to aim punch [0, 1]
+    recoil_base_scale: jax.Array | None = None  # float32[W]  RecoilBaseFracByWeight at carried weight
+    recoil_move_scale: jax.Array | None = None  # float32[W]  RecoilMoveFracByWeight at carried weight
+    recoil_stand_scale: jax.Array | None = None  # float32[W]  RecoilStandFracByWeight at carried weight
+    recoil_crouch_scale: jax.Array | None = None  # float32[W]  RecoilCrouchFracByWeight at carried weight
+    recoil_prone_scale: jax.Array | None = None  # float32[W]  RecoilProneFracByWeight at carried weight
+    recoil_max_scale: jax.Array | None = None  # float32[W]  RecoilMaxFracByWeight scale cap
+    recoil_bipod_scale: jax.Array | None = None  # float32[W]  RecoilBipodFracByWeight when bipod deployed
 
 
 class CombatAction(NamedTuple):
@@ -191,6 +206,14 @@ def default_ballistics_tables() -> BallisticsTables:
         can_reload_crawl=jnp.asarray([False], dtype=jnp.bool_),
         can_reload_sprint=jnp.asarray([False], dtype=jnp.bool_),
         can_reload_jump=jnp.asarray([False], dtype=jnp.bool_),
+        recoil_aim_punch=jnp.asarray([_DEFAULT_RECOIL_AIM_PUNCH], dtype=jnp.float32),
+        recoil_base_scale=jnp.asarray([1.0], dtype=jnp.float32),
+        recoil_move_scale=jnp.asarray([_DEFAULT_RECOIL_MOVE_SCALE], dtype=jnp.float32),
+        recoil_stand_scale=jnp.asarray([1.0], dtype=jnp.float32),
+        recoil_crouch_scale=jnp.asarray([_CROUCH_RECOIL_SCALE], dtype=jnp.float32),
+        recoil_prone_scale=jnp.asarray([_PRONE_RECOIL_SCALE], dtype=jnp.float32),
+        recoil_max_scale=jnp.asarray([_DEFAULT_RECOIL_MAX_SCALE], dtype=jnp.float32),
+        recoil_bipod_scale=jnp.asarray([_BIPOD_RECOIL_SCALE], dtype=jnp.float32),
     )
 
 
@@ -870,6 +893,80 @@ def _resolve_dynamic_obstacle_effects(
     return pen_scale, breakable_damage
 
 
+def _weapon_curve_or_default(table_arr: jax.Array | None, wid: jax.Array, default: float) -> jax.Array:
+    """Gather a per-weapon float32 recoil curve value or fill with ``default`` when absent."""
+    if table_arr is None:
+        return jnp.full_like(wid, default, dtype=jnp.float32)
+    return table_arr[wid].astype(jnp.float32)
+
+
+def _compute_shot_kick_pack(
+    k_yaw: jax.Array,
+    agents: AgentState,
+    weapon: WeaponSubState,
+    *,
+    wt: BallisticsTables,
+    wid: jax.Array,
+    fired: jax.Array,
+    is_view_kick: jax.Array,
+) -> jax.Array:
+    """Compute per-agent ``(pitch_kick, yaw_kick, spread_kick)`` in ``float32[B, A, 3]``.
+
+    Applies the theater ``Recoil*FracByWeight`` curves (base, movement speed, stance, lean,
+    sights, bipod, capped by ``recoil_max_scale``) and splits vertical/lateral kick by
+    ``recoil_aim_punch``: view-kick agents receive ``(1 - aim_punch)`` while stock-bot
+    defenders accumulate ``aim_punch``.
+    """
+    base_scale = _weapon_curve_or_default(wt.recoil_base_scale, wid, 1.0)
+    move_scale = _weapon_curve_or_default(wt.recoil_move_scale, wid, 1.0)
+    stand_scale = _weapon_curve_or_default(wt.recoil_stand_scale, wid, 1.0)
+    crouch_scale = _weapon_curve_or_default(wt.recoil_crouch_scale, wid, _CROUCH_RECOIL_SCALE)
+    prone_scale = _weapon_curve_or_default(wt.recoil_prone_scale, wid, _PRONE_RECOIL_SCALE)
+    max_scale = _weapon_curve_or_default(wt.recoil_max_scale, wid, _DEFAULT_RECOIL_MAX_SCALE)
+    bipod_scale = _weapon_curve_or_default(wt.recoil_bipod_scale, wid, _BIPOD_RECOIL_SCALE)
+
+    speed = jnp.linalg.norm(agents.vel.astype(jnp.float32), axis=-1)
+    moving = jnp.clip(speed / jnp.float32(_RECOIL_MOVE_FULL_SPEED), jnp.float32(0.0), jnp.float32(1.0))
+    leaning = jnp.clip(
+        (jnp.abs(agents.motor.lean.astype(jnp.float32)) - jnp.float32(_RECOIL_LEAN_DEAD))
+        * jnp.float32(_RECOIL_LEAN_GAIN),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    stance_scale = jnp.where(
+        agents.stance == STANCE_PRONE,
+        prone_scale,
+        jnp.where(agents.stance == STANCE_CROUCH, crouch_scale, stand_scale),
+    )
+    sights_factor = jnp.float32(1.0) - jnp.float32(_ADS_RECOIL_SCALE) * weapon.sights_up
+    bipod_factor = jnp.where(weapon.bipod_deployed, bipod_scale, jnp.float32(1.0))
+    raw_scale = (
+        base_scale
+        * (jnp.float32(1.0) + (move_scale - jnp.float32(1.0)) * moving)
+        * stance_scale
+        * (jnp.float32(1.0) + (base_scale - jnp.float32(1.0)) * leaning)
+        * sights_factor
+        * bipod_factor
+    )
+    recoil_scale = jnp.clip(raw_scale, jnp.float32(0.0), max_scale)
+
+    if wt.recoil_aim_punch is None:
+        kick_share = jnp.ones_like(wid, dtype=jnp.float32)
+    else:
+        punch_share = jnp.clip(wt.recoil_aim_punch[wid].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+        kick_share = jnp.where(is_view_kick, jnp.float32(1.0) - punch_share, punch_share)
+
+    yaw_draw = jax.random.uniform(k_yaw, agents.alive.shape, dtype=jnp.float32, minval=-1.0, maxval=1.0)
+    return jnp.stack(
+        [
+            jnp.where(fired, wt.recoil_pitch_per_shot[wid] * recoil_scale * kick_share, jnp.float32(0.0)),
+            jnp.where(fired, yaw_draw * wt.recoil_yaw_per_shot[wid] * recoil_scale * kick_share, jnp.float32(0.0)),
+            jnp.where(fired, wt.spread_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
+        ],
+        axis=-1,
+    )
+
+
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -900,33 +997,19 @@ def _resolve_pairwise_hits(
     del action
     batch_size, num_agents = agents.alive.shape
     k_yaw, k_shot = jax.random.split(key)
-
-    stance_recoil_scale = jnp.where(
-        agents.stance == STANCE_CROUCH,
-        jnp.float32(_CROUCH_RECOIL_SCALE),
-        jnp.float32(1.0),
-    )
-    recoil_scale = (
-        (jnp.float32(1.0) - jnp.float32(_ADS_RECOIL_SCALE) * weapon.sights_up)
-        * stance_recoil_scale
-        * jnp.where(
-            weapon.bipod_deployed,
-            jnp.float32(_BIPOD_RECOIL_SCALE),
-            jnp.float32(1.0),
-        )
-    )
-    yaw_draw = jax.random.uniform(k_yaw, (batch_size, num_agents), dtype=jnp.float32, minval=-1.0, maxval=1.0)
-    kick_pack = jnp.stack(
-        [
-            jnp.where(fired, wt.recoil_pitch_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
-            jnp.where(fired, yaw_draw * wt.recoil_yaw_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
-            jnp.where(fired, wt.spread_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
-        ],
-        axis=-1,
+    is_view_kick = agents.team == jnp.int8(attacking_team)
+    kick_pack = _compute_shot_kick_pack(
+        k_yaw,
+        agents,
+        weapon,
+        wt=wt,
+        wid=wid,
+        fired=fired,
+        is_view_kick=is_view_kick,
     )
 
-    eff_yaw = agents.yaw + weapon.recoil_yaw
-    eff_pitch = agents.pitch + weapon.recoil_pitch
+    eff_yaw = jnp.where(is_view_kick, agents.yaw, agents.yaw + weapon.recoil_yaw)
+    eff_pitch = jnp.where(is_view_kick, agents.pitch, agents.pitch + weapon.recoil_pitch)
     fwd = _view_forward(eff_yaw, eff_pitch)
     jitter_angles = jax.random.normal(k_shot, (batch_size, num_agents, 2), dtype=jnp.float32)
     spread_rad = _effective_spread_rad(weapon, wt, agents.team, attacking_team)
@@ -1086,12 +1169,25 @@ def step_ballistics(  # noqa: PLR0917
         )
     )
 
+    is_view_kick = agents.team == jnp.int8(attacking_team)
+    new_pitch = jnp.where(
+        is_view_kick & fired,
+        clamp_pitch(agents.pitch + kick_pack[..., 0]),
+        agents.pitch,
+    )
+    new_yaw = jnp.where(
+        is_view_kick & fired,
+        wrap_yaw(agents.yaw + kick_pack[..., 1]),
+        agents.yaw,
+    )
     new_weapon = weapon_mid._replace(
-        recoil_pitch=weapon_mid.recoil_pitch + kick_pack[..., 0],
-        recoil_yaw=weapon_mid.recoil_yaw + kick_pack[..., 1],
+        recoil_pitch=jnp.where(is_view_kick, jnp.float32(0.0), weapon_mid.recoil_pitch + kick_pack[..., 0]),
+        recoil_yaw=jnp.where(is_view_kick, jnp.float32(0.0), weapon_mid.recoil_yaw + kick_pack[..., 1]),
         spread=weapon_mid.spread + kick_pack[..., 2],
     )
     new_agents = agents._replace(
+        yaw=new_yaw,
+        pitch=new_pitch,
         health=new_health,
         alive=new_alive,
         weapon=new_weapon,

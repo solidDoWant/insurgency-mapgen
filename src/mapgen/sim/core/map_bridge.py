@@ -35,6 +35,7 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
 )
 from mapgen.sim.core.bvh import SightBVH, build_sight_bvh
+from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT
 from mapgen.sim.core.objectives import DEFAULT_ZONE_RADIUS, ObjectiveRules
 from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
@@ -1190,6 +1191,14 @@ def _sorted_distance_values(mapping: Mapping[str, Any], prefix: str) -> list[tup
     return pairs
 
 
+def _interp_curve(mapping: Mapping[str, Any], prefix: str, x: float, default: float) -> float:
+    """Evaluate a theater curve ``<prefix><weight>`` at ``x`` with endpoint clamping."""
+    pairs = _sorted_distance_values(mapping, prefix)
+    if not pairs:
+        return default
+    return float(np.interp(x, [p[0] for p in pairs], [p[1] for p in pairs]))
+
+
 def _cocking_seconds_for(
     weapon_name: str | None,
     w_entry: Mapping[str, Any],
@@ -1283,6 +1292,14 @@ def extract_weapon_row(
     recoil_pitch = max(0.0, _extract_range_mean(vals.get("recoil/recoil_vertical_range"), _DEFAULT_RECOIL_PITCH))
     recoil_yaw = max(0.0, _extract_range_max_abs(vals.get("recoil/recoil_lateral_range"), _DEFAULT_RECOIL_YAW))
     recoil_recover = max(0.1, _safe_float(vals.get("recoil/recoil_rest_rate"), _DEFAULT_RECOIL_RECOVER))
+    recoil_aim_punch = max(0.0, min(1.0, _extract_range_mean(vals.get("recoil/recoil_aim_punch"), 0.0)))
+    recoil_base = max(0.0, _interp_curve(vals, "recoil/recoilbasefracbyweight/", DEFAULT_LOADOUT_WEIGHT, 1.0))
+    recoil_move = max(0.0, _interp_curve(vals, "recoil/recoilmovefracbyweight/", DEFAULT_LOADOUT_WEIGHT, 1.0))
+    recoil_stand = max(0.0, _interp_curve(vals, "recoil/recoilstandfracbyweight/", DEFAULT_LOADOUT_WEIGHT, 1.0))
+    recoil_crouch = max(0.0, _interp_curve(vals, "recoil/recoilcrouchfracbyweight/", DEFAULT_LOADOUT_WEIGHT, 0.75))
+    recoil_prone = max(0.0, _interp_curve(vals, "recoil/recoilpronefracbyweight/", DEFAULT_LOADOUT_WEIGHT, 0.40))
+    recoil_max = max(0.0, _interp_curve(vals, "recoil/recoilmaxfracbyweight/", DEFAULT_LOADOUT_WEIGHT, 2.0))
+    recoil_bipod = max(0.0, _interp_curve(vals, "recoil/recoilbipodfracbyweight/", DEFAULT_LOADOUT_WEIGHT, 0.35))
     reload_speed = _safe_float(vals.get("reload_speed"), 1.0)
     if reload_speed <= 0.0:
         reload_speed = 1.0
@@ -1304,6 +1321,14 @@ def extract_weapon_row(
         "recoil_pitch": recoil_pitch,
         "recoil_yaw": recoil_yaw,
         "recoil_recover": recoil_recover,
+        "recoil_aim_punch": recoil_aim_punch,
+        "recoil_base": recoil_base,
+        "recoil_move": recoil_move,
+        "recoil_stand": recoil_stand,
+        "recoil_crouch": recoil_crouch,
+        "recoil_prone": recoil_prone,
+        "recoil_max": recoil_max,
+        "recoil_bipod": recoil_bipod,
         "spread_hip": spread_hip,
         "spread_ads": spread_ads,
         "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
@@ -1390,6 +1415,14 @@ def _build_ballistics_from_weapon_stats(
         can_reload_crawl=jnp.asarray([r["can_reload_crawl"] for r in rows], dtype=jnp.bool_),
         can_reload_sprint=jnp.asarray([r["can_reload_sprint"] for r in rows], dtype=jnp.bool_),
         can_reload_jump=jnp.asarray([r["can_reload_jump"] for r in rows], dtype=jnp.bool_),
+        recoil_aim_punch=jnp.asarray([r["recoil_aim_punch"] for r in rows], dtype=jnp.float32),
+        recoil_base_scale=jnp.asarray([r["recoil_base"] for r in rows], dtype=jnp.float32),
+        recoil_move_scale=jnp.asarray([r["recoil_move"] for r in rows], dtype=jnp.float32),
+        recoil_stand_scale=jnp.asarray([r["recoil_stand"] for r in rows], dtype=jnp.float32),
+        recoil_crouch_scale=jnp.asarray([r["recoil_crouch"] for r in rows], dtype=jnp.float32),
+        recoil_prone_scale=jnp.asarray([r["recoil_prone"] for r in rows], dtype=jnp.float32),
+        recoil_max_scale=jnp.asarray([r["recoil_max"] for r in rows], dtype=jnp.float32),
+        recoil_bipod_scale=jnp.asarray([r["recoil_bipod"] for r in rows], dtype=jnp.float32),
     )
 
 

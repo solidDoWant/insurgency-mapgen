@@ -323,8 +323,10 @@ def test_crouch_reduces_recoil_compared_to_stand() -> None:
     crouch_ag = state.agents._replace(stance=state.agents.stance.at[:, 0].set(jnp.int8(STANCE_CROUCH)))
     out_stand = step_ballistics(key, stand_ag, state.perception, act, tables, config)
     out_crouch = step_ballistics(key, crouch_ag, state.perception, act, tables, config)
-    ratio = float(out_crouch.agents.weapon.recoil_pitch[0, 0]) / float(out_stand.agents.weapon.recoil_pitch[0, 0])
+    ratio = float(out_crouch.agents.pitch[0, 0]) / float(out_stand.agents.pitch[0, 0])
     assert np.isclose(ratio, 0.75, atol=1e-5)
+    assert float(out_stand.agents.weapon.recoil_pitch[0, 0]) == 0.0
+    assert float(out_crouch.agents.weapon.recoil_pitch[0, 0]) == 0.0
 
 
 def test_friendly_fire_quarter_damage_and_suppression() -> None:
@@ -365,7 +367,9 @@ def test_sights_up_reduces_recoil_and_spread() -> None:
     out_hip = step_ballistics(key, state.agents, state.perception, hip_act, tables, config)
     out_ads = step_ballistics(key, state.agents, state.perception, ads_act, tables, config)
 
-    assert float(out_ads.agents.weapon.recoil_pitch[0, 0]) < float(out_hip.agents.weapon.recoil_pitch[0, 0])
+    assert float(out_ads.agents.pitch[0, 0]) < float(out_hip.agents.pitch[0, 0])
+    assert float(out_ads.agents.weapon.recoil_pitch[0, 0]) == 0.0
+    assert float(out_hip.agents.weapon.recoil_pitch[0, 0]) == 0.0
     assert float(out_ads.agents.weapon.spread[0, 0]) < float(out_hip.agents.weapon.spread[0, 0])
 
 
@@ -811,3 +815,190 @@ def test_reload_gating_crawl_airborne_sprint_and_weapon_overrides() -> None:
     np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_crawl), np.asarray([False, True]))
     np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_sprint), np.asarray([False, True]))
     np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_jump), np.asarray([False, True]))
+
+
+def test_attacker_recoil_kicks_view_without_auto_return_or_bullet_offset() -> None:
+    """Attacker shots leave along (yaw, pitch), kick view up/laterally, and never auto-return."""
+    state, config = _setup_duel(target_pos_x=200.0)
+    wt = default_ballistics_tables()._replace(
+        fire_interval=jnp.asarray([0.05], dtype=jnp.float32),
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.asarray([15.0], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([3.0], dtype=jnp.float32),
+        recoil_recover_rate=jnp.asarray([20.0], dtype=jnp.float32),
+        recoil_aim_punch=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_per_shot=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    chest_pitch = _pitch_to_z(64.0, 45.0, 200.0 - 16.0)
+    # Seed a large stale weapon.recoil_pitch to confirm attacker bullets ignore it.
+    agents = state.agents._replace(
+        yaw=state.agents.yaw.at[:, 0].set(0.0),
+        pitch=state.agents.pitch.at[:, 0].set(chest_pitch),
+        weapon=state.agents.weapon._replace(
+            recoil_pitch=state.agents.weapon.recoil_pitch.at[:, 0].set(30.0),
+            recoil_yaw=state.agents.weapon.recoil_yaw.at[:, 0].set(25.0),
+        ),
+    )
+    fire_0 = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    idle = _zero_action(1, 4)
+
+    # First shot leaves strictly along (yaw, pitch), hits chest, kicks view up/laterally, and zeros recoil offset.
+    out1 = step_ballistics(jax.random.PRNGKey(21), agents, state.perception, fire_0, tables, config)
+    assert bool(out1.fired[0, 0])
+    assert float(out1.damage_dealt[0, 0]) == 40.0
+    kicked_pitch = float(out1.agents.pitch[0, 0])
+    kicked_yaw = float(out1.agents.yaw[0, 0])
+    assert np.isclose(kicked_pitch, chest_pitch + 15.0, atol=1e-4)
+    assert kicked_yaw != 0.0
+    assert abs(kicked_yaw) <= 3.0
+    assert float(out1.agents.weapon.recoil_pitch[0, 0]) == 0.0
+    assert float(out1.agents.weapon.recoil_yaw[0, 0]) == 0.0
+
+    # Non-firing ticks must NOT auto-return the kicked view.
+    cur = out1.agents
+    for i in range(5):
+        out_idle = step_ballistics(jax.random.PRNGKey(30 + i), cur, state.perception, idle, tables, config)
+        cur = out_idle.agents
+        assert float(cur.pitch[0, 0]) == kicked_pitch
+        assert float(cur.yaw[0, 0]) == kicked_yaw
+        assert float(cur.weapon.recoil_pitch[0, 0]) == 0.0
+        assert float(cur.weapon.recoil_yaw[0, 0]) == 0.0
+
+    # Second shot fires along the kicked view (+15 deg up) and overshoots the target.
+    out2 = step_ballistics(jax.random.PRNGKey(40), cur, state.perception, fire_0, tables, config)
+    assert bool(out2.fired[0, 0])
+    assert float(out2.damage_dealt[0, 0]) == 0.0
+    assert np.isclose(float(out2.agents.pitch[0, 0]), kicked_pitch + 15.0, atol=1e-4)
+
+    # View kick clamps pitch to [-89, 89] and wraps yaw into [-180, 180).
+    edge_agents = agents._replace(
+        pitch=agents.pitch.at[:, 0].set(85.0),
+        yaw=agents.yaw.at[:, 0].set(179.5),
+    )
+    out_edge = step_ballistics(jax.random.PRNGKey(41), edge_agents, state.perception, fire_0, tables, config)
+    assert float(out_edge.agents.pitch[0, 0]) == 89.0
+    assert -180.0 <= float(out_edge.agents.yaw[0, 0]) < 180.0
+
+
+def test_defender_recoil_uses_aim_punch_offset_and_recovers() -> None:
+    """Stock-bot defenders keep fixed view angles, accumulate aim-punch offset on bullets, and recover."""
+    state, config = _setup_duel(target_team=TEAM_INSURGENT, target_pos_x=200.0)
+    wt = default_ballistics_tables()._replace(
+        fire_interval=jnp.asarray([0.05], dtype=jnp.float32),
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.asarray([30.0], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([0.0], dtype=jnp.float32),
+        recoil_recover_rate=jnp.asarray([50.0], dtype=jnp.float32),
+        recoil_aim_punch=jnp.asarray([0.5], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_per_shot=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    chest_pitch_f32 = float(jnp.float32(_pitch_to_z(64.0, 45.0, 200.0 - 16.0)))
+    # Agent 1 (Insurgent defender) faces Agent 0 (Security attacker) along -x (yaw=180).
+    agents = state.agents._replace(
+        yaw=jnp.asarray([[0.0, 180.0, 0.0, 0.0]], dtype=jnp.float32),
+        pitch=jnp.asarray([[chest_pitch_f32, chest_pitch_f32, 0.0, 0.0]], dtype=jnp.float32),
+    )
+    fire_1 = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 1].set(True))
+    idle = _zero_action(1, 4)
+
+    # First shot hits cleanly; view stays fixed while aim-punch offset accumulates.
+    out1 = step_ballistics(jax.random.PRNGKey(51), agents, state.perception, fire_1, tables, config)
+    assert bool(out1.fired[0, 1])
+    assert float(out1.damage_dealt[0, 1]) == 40.0
+    assert float(out1.agents.pitch[0, 1]) == chest_pitch_f32
+    assert float(out1.agents.yaw[0, 1]) == 180.0
+    assert np.isclose(float(out1.agents.weapon.recoil_pitch[0, 1]), 15.0, atol=1e-4)
+
+    # Second shot is offset upward by remaining aim punch (15 - 50*0.1 = 10 deg) and misses over head.
+    out2 = step_ballistics(jax.random.PRNGKey(52), out1.agents, state.perception, fire_1, tables, config)
+    assert bool(out2.fired[0, 1])
+    assert float(out2.damage_dealt[0, 1]) == 0.0
+    assert float(out2.agents.pitch[0, 1]) == chest_pitch_f32
+    assert float(out2.agents.yaw[0, 1]) == 180.0
+    assert np.isclose(float(out2.agents.weapon.recoil_pitch[0, 1]), 25.0, atol=1e-4)
+
+    # Non-firing ticks recover weapon.recoil_pitch back to 0 without rotating defender view.
+    cur = out2.agents
+    for i in range(6):
+        cur = step_ballistics(jax.random.PRNGKey(60 + i), cur, state.perception, idle, tables, config).agents
+    assert float(cur.weapon.recoil_pitch[0, 1]) == 0.0
+    assert float(cur.pitch[0, 1]) == chest_pitch_f32
+    assert float(cur.yaw[0, 1]) == 180.0
+
+    # Swapping attacking_team to TEAM_INSURGENT gives Agent 1 view-kick and Agent 0 aim-punch.
+    fire_both = _zero_action(1, 4)._replace(fire=jnp.asarray([[True, True, False, False]], dtype=jnp.bool_))
+    out_swapped = step_ballistics(
+        jax.random.PRNGKey(70),
+        agents,
+        state.perception,
+        fire_both,
+        tables,
+        config,
+        attacking_team=TEAM_INSURGENT,
+    )
+    assert float(out_swapped.agents.pitch[0, 0]) == chest_pitch_f32
+    assert np.isclose(float(out_swapped.agents.weapon.recoil_pitch[0, 0]), 15.0, atol=1e-4)
+    assert np.isclose(float(out_swapped.agents.pitch[0, 1]), chest_pitch_f32 + 15.0, atol=1e-4)
+    assert float(out_swapped.agents.weapon.recoil_pitch[0, 1]) == 0.0
+
+
+def test_view_kick_magnitude_matches_level0recoil_curves() -> None:
+    """Theater-loaded view kick applies (1 - recoil_aim_punch) and Recoil*FracByWeight curves."""
+    from mapgen.sim import level0recoil  # noqa: PLC0415
+    from mapgen.sim.core.map_bridge import default_game_weapon_stats_doc  # noqa: PLC0415
+
+    doc = default_game_weapon_stats_doc()
+    single_doc = {"weapons": {"weapon_m4a1": doc["weapons"]["weapon_m4a1"]}, "ammo": doc["ammo"]}
+    wt = _build_ballistics_from_weapon_stats(single_doc)
+    ref = level0recoil.table_of("weapon_m4a1")
+    assert ref.by_weight is not None
+    v_mean = float(np.mean(np.asarray(ref.vertical)))
+    punch_mean = float(np.mean(np.asarray(ref.aim_punch)))
+
+    state, config = _setup_duel()
+    tables = _make_tables(wt, config.caps)
+    base_agents = state.agents._replace(
+        pitch=jnp.zeros_like(state.agents.pitch),
+        weapon=state.agents.weapon._replace(
+            weapon_id=state.agents.weapon.weapon_id.at[:, 0].set(jnp.int32(0)),
+        ),
+    )
+    fire_0 = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    key = jax.random.PRNGKey(81)
+
+    cases = (
+        (STANCE_STAND, False, False, 0.0),
+        (STANCE_CROUCH, True, False, 0.0),
+        (STANCE_PRONE, False, True, 0.0),
+        (STANCE_STAND, False, False, 180.0),
+    )
+    for stance_code, crouched, prone, speed in cases:
+        ag = base_agents._replace(
+            stance=base_agents.stance.at[:, 0].set(jnp.int8(stance_code)),
+            vel=base_agents.vel.at[:, 0, 0].set(jnp.float32(speed)),
+        )
+        out = step_ballistics(key, ag, state.perception, fire_0, tables, config)
+        got_kick = float(out.agents.pitch[0, 0])
+        ref_scale = float(level0recoil.recoil_scale(ref.by_weight, crouched, speed, prone=prone))
+        expected_kick = (1.0 - punch_mean) * v_mean * ref_scale
+        assert np.isclose(got_kick, expected_kick, rtol=1e-4, atol=1e-4), (
+            f"stance={stance_code} speed={speed}: got={got_kick} expected={expected_kick}"
+        )
+
+    # Crouched ADS kick on M4A1 is ~0.5 deg per round (not raw 2.7-4.0 deg).
+    crouch_ads_ag = base_agents._replace(
+        stance=base_agents.stance.at[:, 0].set(jnp.int8(STANCE_CROUCH)),
+        weapon=base_agents.weapon._replace(
+            sights_up=base_agents.weapon.sights_up.at[:, 0].set(jnp.float32(1.0)),
+        ),
+    )
+    ads_fire_0 = fire_0._replace(sights_up=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    out_crouch_ads = step_ballistics(key, crouch_ads_ag, state.perception, ads_fire_0, tables, config)
+    crouch_ads_kick = float(out_crouch_ads.agents.pitch[0, 0])
+    assert 0.35 <= crouch_ads_kick <= 0.70
