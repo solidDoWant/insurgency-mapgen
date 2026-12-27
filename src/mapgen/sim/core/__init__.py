@@ -66,6 +66,7 @@ from mapgen.sim.core.exams import (
     EarlyStopConfig,
     EarlyStopDecision,
     EarlyStopTracker,
+    evaluate_l0_combat_on_map,
 )
 from mapgen.sim.core.explosives import ExplosivesStepOut, OrdnanceAction, step_explosives
 from mapgen.sim.core.extensions import (
@@ -344,6 +345,7 @@ __all__ = [
     "default_training_map_spec",
     "discover_map_paths_from_cache",
     "ensure_extension_state",
+    "evaluate_l0_combat_on_map",
     "extension_state_by_name",
     "extract_commander_obs",
     "idle_move_action",

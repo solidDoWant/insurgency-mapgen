@@ -1044,8 +1044,10 @@ def _reposition_for_combat(
     aim_jitter_deg: float,
     enemy_spawn_jitter: float,
     max_ticks: int,
+    num_allies: int | None = 0,
+    num_enemies: int | None = 1,
 ) -> tuple[SimState, jax.Array]:
-    """Reposition teams to walkable engagement-range areas and refresh tick-0 perception."""
+    """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
     batch_size, num_agents = state.agents.alive.shape
     k_ctrl, k_enemy, k_jit, k_aim, k_perc = jax.random.split(key, 5)
 
@@ -1060,8 +1062,28 @@ def _reposition_for_combat(
     enemy_rect = rects[b_idx, enemy_area, :]
 
     ctrl_team = state.agents.team[:, controlled_agent : controlled_agent + 1]
-    is_ctrl_team = state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != TEAM_NONE)
-    is_enemy = state.agents.active_mask & (state.agents.team != ctrl_team) & (state.agents.team != TEAM_NONE)
+    raw_ctrl_team = state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != TEAM_NONE)
+    raw_enemy = state.agents.active_mask & (state.agents.team != ctrl_team) & (state.agents.team != TEAM_NONE)
+
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+    is_ctrl = raw_ctrl_team & (agent_idx == jnp.int32(controlled_agent))
+    raw_ally = raw_ctrl_team & (~is_ctrl)
+    if num_allies is not None:
+        keep_ally = raw_ally & (jnp.cumsum(raw_ally.astype(jnp.int32), axis=1) <= jnp.int32(num_allies))
+    else:
+        keep_ally = raw_ally
+    if num_enemies is not None:
+        keep_enemy = raw_enemy & (jnp.cumsum(raw_enemy.astype(jnp.int32), axis=1) <= jnp.int32(num_enemies))
+    else:
+        keep_enemy = raw_enemy
+
+    is_ctrl_team = is_ctrl | keep_ally
+    is_enemy = keep_enemy
+    keep_mask = is_ctrl_team | is_enemy
+
+    new_active_mask = state.agents.active_mask & keep_mask
+    new_alive = state.agents.alive & keep_mask
+    new_health = jnp.where(keep_mask, state.agents.health, jnp.float32(0.0)).astype(jnp.float32)
 
     jitter_xy = jax.random.uniform(
         k_jit,
@@ -1108,12 +1130,21 @@ def _reposition_for_combat(
         vel=new_vel,
         yaw=new_yaw,
         pitch=new_pitch,
+        health=new_health,
+        alive=new_alive,
         area_idx=new_area,
+        active_mask=new_active_mask,
+    )
+    clean_perc = state.perception._replace(
+        sight_matrix=jnp.zeros_like(state.perception.sight_matrix),
+        held_look_ttl=jnp.zeros_like(state.perception.held_look_ttl),
+        last_seen_pos=jnp.zeros_like(state.perception.last_seen_pos),
+        last_seen_tick=jnp.full_like(state.perception.last_seen_tick, jnp.int32(-1)),
     )
     perc = step_perception(
         k_perc,
         agents,
-        state.perception,
+        clean_perc,
         state.world,
         tables,
         config,
@@ -1123,6 +1154,110 @@ def _reposition_for_combat(
     new_state = state._replace(agents=agents, perception=perc)
     obs = _build_obs(new_state, config, max_ticks=max_ticks, tables=tables)
     return new_state, obs
+
+
+class _DuelStepOutcome(NamedTuple):
+    """Per-lane combat duel termination and shaped reward outputs."""
+
+    outcome_reward: jax.Array  # float32[B]
+    shaped_reward: jax.Array  # float32[B]
+    duel_terminated: jax.Array  # bool[B]
+    duel_truncated: jax.Array  # bool[B]
+    duel_win: jax.Array  # bool[B]
+
+
+def _compute_duel_step_outcome(
+    prev_state: SimState,
+    next_state: SimState,
+    out: StepOut,
+    *,
+    controlled_agent: int,
+    damage_reward_scale: float,
+    kill_reward: float,
+    death_penalty: float,
+) -> _DuelStepOutcome:
+    """Compute duel termination, sparse win/loss outcome reward, and dense combat shaping."""
+    ctrl_team = next_state.agents.team[:, controlled_agent : controlled_agent + 1]
+    is_enemy_mask = (next_state.agents.team != ctrl_team) & (next_state.agents.team != TEAM_NONE)
+    prev_ctrl_team = prev_state.agents.team[:, controlled_agent : controlled_agent + 1]
+    prev_enemy_mask = (prev_state.agents.team != prev_ctrl_team) & (prev_state.agents.team != TEAM_NONE)
+
+    was_duel_done = (
+        (prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING))
+        | (~jnp.any(prev_state.agents.active_mask & prev_state.agents.alive & prev_enemy_mask, axis=1))
+        | (~prev_state.agents.alive[:, controlled_agent])
+    )
+    all_enemies_dead = ~jnp.any(next_state.agents.active_mask & next_state.agents.alive & is_enemy_mask, axis=1)
+    ctrl_dead = ~next_state.agents.alive[:, controlled_agent]
+    duel_terminated = out.terminated | all_enemies_dead | ctrl_dead
+    duel_truncated = out.truncated & (~duel_terminated)
+
+    raw_outcome_reward = out.reward[:, controlled_agent].astype(jnp.float32)
+    duel_win = (~was_duel_done) & all_enemies_dead & (~ctrl_dead)
+    duel_loss_death = (~was_duel_done) & ctrl_dead & (~all_enemies_dead)
+    duel_timeout = (~was_duel_done) & duel_truncated
+    outcome_reward = jnp.where(
+        duel_win,
+        jnp.float32(1.0),
+        jnp.where(
+            duel_timeout,
+            jnp.float32(-1.0),
+            jnp.where(
+                duel_loss_death,
+                jnp.float32(-1.0),
+                jnp.where(was_duel_done, jnp.float32(0.0), raw_outcome_reward),
+            ),
+        ),
+    ).astype(jnp.float32)
+
+    dmg = out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
+    kills = out.info["kills"][:, controlled_agent].astype(jnp.float32)
+    deaths = out.info["deaths"][:, controlled_agent].astype(jnp.float32)
+    shaped_reward = (
+        outcome_reward
+        + jnp.float32(damage_reward_scale) * dmg
+        + jnp.float32(kill_reward) * kills
+        + jnp.float32(death_penalty) * deaths
+    ).astype(jnp.float32)
+    return _DuelStepOutcome(
+        outcome_reward=outcome_reward,
+        shaped_reward=shaped_reward,
+        duel_terminated=duel_terminated,
+        duel_truncated=duel_truncated,
+        duel_win=duel_win,
+    )
+
+
+def _validate_combat_env_args(
+    map_spec: MapSpec,
+    *,
+    engagement_range: tuple[float, float],
+    max_ticks: int,
+    aim_jitter_deg: float,
+    enemy_spawn_jitter: float,
+    num_allies: int | None,
+    num_enemies: int | None,
+) -> tuple[float, float]:
+    """Validate common L0 combat duel arguments and return ``(lo, hi)``."""
+    lo, hi = float(engagement_range[0]), float(engagement_range[1])
+    if lo < 0.0 or hi <= 0.0 or lo > hi:
+        raise ValueError(f"engagement_range must satisfy 0 <= lo <= hi and hi > 0, got {engagement_range}")
+    if max_ticks < 1:
+        raise ValueError(f"max_ticks must be >= 1, got {max_ticks}")
+    if aim_jitter_deg < 0.0:
+        raise ValueError(f"aim_jitter_deg must be >= 0.0, got {aim_jitter_deg}")
+    if enemy_spawn_jitter < 0.0:
+        raise ValueError(f"enemy_spawn_jitter must be >= 0.0, got {enemy_spawn_jitter}")
+    if num_allies is not None and num_allies < 0:
+        raise ValueError(f"num_allies must be >= 0 or None, got {num_allies}")
+    if num_enemies is not None and num_enemies < 1:
+        raise ValueError(f"num_enemies must be >= 1 or None, got {num_enemies}")
+    if not map_spec.config.enable_rays or map_spec.config.caps.rays < 1:
+        raise ValueError(
+            f"make_l0_combat_env_from_map_spec requires enable_rays=True and caps.rays >= 1, "
+            f"got enable_rays={map_spec.config.enable_rays}, rays={map_spec.config.caps.rays}"
+        )
+    return lo, hi
 
 
 def make_l0_combat_env_from_map_spec(
@@ -1139,28 +1274,26 @@ def make_l0_combat_env_from_map_spec(
     death_penalty: float = -0.25,
     aim_jitter_deg: float = 20.0,
     enemy_spawn_jitter: float = 16.0,
+    num_allies: int | None = 0,
+    num_enemies: int | None = 1,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
-    """Build a pure-JAX L0 combat env spawning enemies within ``engagement_range`` on reset.
+    """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
-    Uses ``tables.area_centers`` and ``tables.walk_dist`` (plus ``tables.sight_table`` when 2D/3D)
-    strictly branchlessly so bots immediately encounter dense aiming, recoil, and kill/death
-    feedback inside short rollouts. Applies optional dense-to-sparse combat shaping via
-    ``damage_reward_scale``, ``kill_reward``, and ``death_penalty``.
+    Defaults to a solo 1v1 combat duel (``num_allies=0, num_enemies=1``) so the controlled
+    agent cannot free-ride on scripted teammates. Eliminating all active enemies immediately
+    terminates the duel with a ``+1.0`` win reward, while timing out at ``max_ticks`` awards
+    ``-1.0``. Applies optional dense-to-sparse combat shaping via ``damage_reward_scale``,
+    ``kill_reward``, and ``death_penalty``.
     """
-    lo, hi = float(engagement_range[0]), float(engagement_range[1])
-    if lo < 0.0 or hi <= 0.0 or lo > hi:
-        raise ValueError(f"engagement_range must satisfy 0 <= lo <= hi and hi > 0, got {engagement_range}")
-    if max_ticks < 1:
-        raise ValueError(f"max_ticks must be >= 1, got {max_ticks}")
-    if aim_jitter_deg < 0.0:
-        raise ValueError(f"aim_jitter_deg must be >= 0.0, got {aim_jitter_deg}")
-    if enemy_spawn_jitter < 0.0:
-        raise ValueError(f"enemy_spawn_jitter must be >= 0.0, got {enemy_spawn_jitter}")
-    if not map_spec.config.enable_rays or map_spec.config.caps.rays < 1:
-        raise ValueError(
-            f"make_l0_combat_env_from_map_spec requires enable_rays=True and caps.rays >= 1, "
-            f"got enable_rays={map_spec.config.enable_rays}, rays={map_spec.config.caps.rays}"
-        )
+    lo, hi = _validate_combat_env_args(
+        map_spec,
+        engagement_range=engagement_range,
+        max_ticks=max_ticks,
+        aim_jitter_deg=aim_jitter_deg,
+        enemy_spawn_jitter=enemy_spawn_jitter,
+        num_allies=num_allies,
+        num_enemies=num_enemies,
+    )
 
     config = map_spec.config
     rules = map_spec.rules
@@ -1193,6 +1326,8 @@ def make_l0_combat_env_from_map_spec(
             aim_jitter_deg=aim_jitter_deg,
             enemy_spawn_jitter=enemy_spawn_jitter,
             max_ticks=max_ticks,
+            num_allies=num_allies,
+            num_enemies=num_enemies,
         )
         ctrl_obs = extract_commander_obs(
             full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None
@@ -1229,25 +1364,327 @@ def make_l0_combat_env_from_map_spec(
             max_ticks=max_ticks,
         )
         ctrl_obs = extract_commander_obs(out.obs, next_state, controlled_agent=controlled_agent, controlled_mask=None)
-        outcome_reward = out.reward[:, controlled_agent].astype(jnp.float32)
-        dmg = out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
-        kills = out.info["kills"][:, controlled_agent].astype(jnp.float32)
-        deaths = out.info["deaths"][:, controlled_agent].astype(jnp.float32)
-        shaped_reward = (
-            outcome_reward
-            + jnp.float32(damage_reward_scale) * dmg
-            + jnp.float32(kill_reward) * kills
-            + jnp.float32(death_penalty) * deaths
+        duel_out = _compute_duel_step_outcome(
+            state,
+            next_state,
+            out,
+            controlled_agent=controlled_agent,
+            damage_reward_scale=damage_reward_scale,
+            kill_reward=kill_reward,
+            death_penalty=death_penalty,
         )
         info = _finalize_step_info(out.info, ctrl_obs, None)
-        info["outcome_reward"] = outcome_reward
-        info["combat_reward"] = shaped_reward
-        return next_state, make_step_out(ctrl_obs, shaped_reward, out.terminated, out.truncated, info=info)
+        info["outcome_reward"] = duel_out.outcome_reward
+        info["combat_reward"] = duel_out.shaped_reward
+        return next_state, make_step_out(
+            ctrl_obs,
+            duel_out.shaped_reward,
+            duel_out.duel_terminated,
+            duel_out.duel_truncated,
+            info=info,
+        )
 
     step_fn: StepFn[SimState, jax.Array, SimStaticTables] = (
         auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
     )
     return spec, reset_fn, step_fn
+
+
+class _CombatExamCarry(NamedTuple):
+    """Pure-JAX ``jax.lax.scan`` carry for a batched L0 combat duel exam rollout."""
+
+    state: SimState
+    policy_hidden: jax.Array  # float32[B, H_pol]
+    lower_hidden: jax.Array  # float32[B, H_low]
+    last_policy_action: jax.Array  # float32[B, FLAT_ACTION_DIM]
+    done: jax.Array  # bool[B]
+    won: jax.Array  # bool[B]
+    total_reward: jax.Array  # float32[B]
+    kills: jax.Array  # float32[B]
+    deaths: jax.Array  # float32[B]
+    objectives: jax.Array  # float32[B]
+    damage_dealt: jax.Array  # float32[B]
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "config",
+        "rules",
+        "mode",
+        "episodes_per_map",
+        "max_ticks",
+        "controlled_agent",
+        "lo",
+        "hi",
+        "aim_jitter_deg",
+        "enemy_spawn_jitter",
+        "num_allies",
+        "num_enemies",
+        "damage_reward_scale",
+        "kill_reward",
+        "death_penalty",
+        "policy_meta",
+        "lower_meta",
+    ),
+)
+def _eval_l0_combat_rollout_jit(
+    key: PRNGKey,
+    tables: SimStaticTables,
+    policy_params: ActorCriticParams | None,
+    policy_obs_norm: RunningStats | None,
+    *,
+    lower_params: ActorCriticParams | None,
+    lower_obs_norm: RunningStats | None,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    mode: ExamMode,
+    episodes_per_map: int,
+    max_ticks: int,
+    controlled_agent: int,
+    lo: float,
+    hi: float,
+    aim_jitter_deg: float,
+    enemy_spawn_jitter: float,
+    num_allies: int | None,
+    num_enemies: int | None,
+    damage_reward_scale: float,
+    kill_reward: float,
+    death_penalty: float,
+    policy_meta: _PolicyStaticMeta | None,
+    lower_meta: _PolicyStaticMeta | None,
+) -> _ExamBatchOut:
+    """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
+    k_reset, k_combat, k_scan = jax.random.split(key, 3)
+    base_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    init_state, _ = _reposition_for_combat(
+        k_combat,
+        base_state,
+        tables,
+        config,
+        controlled_agent=controlled_agent,
+        lo=lo,
+        hi=hi,
+        aim_jitter_deg=aim_jitter_deg,
+        enemy_spawn_jitter=enemy_spawn_jitter,
+        max_ticks=max_ticks,
+        num_allies=num_allies,
+        num_enemies=num_enemies,
+    )
+    pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
+    low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
+
+    init_carry = _CombatExamCarry(
+        state=init_state,
+        policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
+        lower_hidden=jnp.zeros((episodes_per_map, low_h_dim), dtype=jnp.float32),
+        last_policy_action=jnp.zeros((episodes_per_map, FLAT_ACTION_DIM), dtype=jnp.float32),
+        done=jnp.zeros((episodes_per_map,), dtype=jnp.bool_),
+        won=jnp.zeros((episodes_per_map,), dtype=jnp.bool_),
+        total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+    )
+
+    tick_keys = jax.random.split(k_scan, max_ticks)
+
+    def _body(carry: _CombatExamCarry, tick_key: PRNGKey) -> tuple[_CombatExamCarry, None]:
+        exam_view = _ExamCarry(
+            state=carry.state,
+            policy_hidden=carry.policy_hidden,
+            lower_hidden=carry.lower_hidden,
+            last_policy_action=carry.last_policy_action,
+            total_reward=carry.total_reward,
+            kills=carry.kills,
+            deaths=carry.deaths,
+            objectives=carry.objectives,
+            damage_dealt=carry.damage_dealt,
+        )
+        step_key, action, next_pol_h, next_low_h, next_last_pol = _select_exam_policy_action(
+            exam_view,
+            tick_key,
+            tables,
+            config,
+            rules,
+            mode=mode,
+            max_ticks=max_ticks,
+            controlled_agent=controlled_agent,
+            policy_params=policy_params,
+            policy_obs_norm=policy_obs_norm,
+            policy_meta=policy_meta,
+            lower_params=lower_params,
+            lower_obs_norm=lower_obs_norm,
+            lower_meta=lower_meta,
+        )
+        next_state, out = sim_step(
+            step_key,
+            carry.state,
+            action,
+            tables,
+            config,
+            rules=rules,
+            max_ticks=max_ticks,
+        )
+        duel_out = _compute_duel_step_outcome(
+            carry.state,
+            next_state,
+            out,
+            controlled_agent=controlled_agent,
+            damage_reward_scale=damage_reward_scale,
+            kill_reward=kill_reward,
+            death_penalty=death_penalty,
+        )
+        active_lane = ~carry.done
+        lane_f = active_lane.astype(jnp.float32)
+        died_ctrl = (
+            active_lane
+            & carry.state.agents.active_mask[:, controlled_agent]
+            & carry.state.agents.alive[:, controlled_agent]
+            & (~next_state.agents.alive[:, controlled_agent])
+        )
+        tick_deaths = jnp.maximum(
+            out.info["deaths"][:, controlled_agent].astype(jnp.int32),
+            died_ctrl.astype(jnp.int32),
+        )
+        tick_won = duel_out.duel_win | (out.terminated & (duel_out.outcome_reward > jnp.float32(0.0)))
+        next_won = carry.won | (active_lane & tick_won)
+        next_done = carry.done | duel_out.duel_terminated | duel_out.duel_truncated
+
+        def _freeze_lane(prev_leaf: jax.Array, next_leaf: jax.Array) -> jax.Array:
+            mask = carry.done.reshape((episodes_per_map,) + (1,) * (prev_leaf.ndim - 1))
+            return jnp.where(mask, prev_leaf, next_leaf)
+
+        frozen_state = jax.tree.map(_freeze_lane, carry.state, next_state)
+        next_carry = _CombatExamCarry(
+            state=frozen_state,
+            policy_hidden=jnp.where(carry.done[:, None], carry.policy_hidden, next_pol_h),
+            lower_hidden=jnp.where(carry.done[:, None], carry.lower_hidden, next_low_h),
+            last_policy_action=jnp.where(carry.done[:, None], carry.last_policy_action, next_last_pol),
+            done=next_done,
+            won=next_won,
+            total_reward=carry.total_reward + lane_f * duel_out.shaped_reward,
+            kills=carry.kills + lane_f * out.info["kills"][:, controlled_agent].astype(jnp.float32),
+            deaths=carry.deaths + lane_f * tick_deaths.astype(jnp.float32),
+            objectives=carry.objectives + lane_f * out.info["stage_captured"].astype(jnp.float32),
+            damage_dealt=carry.damage_dealt
+            + lane_f * out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
+        )
+        return next_carry, None
+
+    final_carry, _ = jax.lax.scan(_body, init_carry, tick_keys)
+    return _ExamBatchOut(
+        won=final_carry.won.astype(jnp.float32),
+        total_reward=final_carry.total_reward,
+        kills=final_carry.kills,
+        deaths=final_carry.deaths,
+        objectives=final_carry.objectives,
+        damage_dealt=final_carry.damage_dealt,
+    )
+
+
+def evaluate_l0_combat_on_map(
+    map_spec: MapSpec,
+    policy: LoadedCorePolicy | None,
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    lower_policy: LoadedCorePolicy | None = None,
+    mode: ExamMode = "policy",
+    controlled_agent: int = 0,
+    num_allies: int | None = 0,
+    num_enemies: int | None = 1,
+    engagement_range: tuple[float, float] = (200.0, 700.0),
+    max_ticks: int = 300,
+    damage_reward_scale: float = 0.01,
+    kill_reward: float = 1.0,
+    death_penalty: float = -0.25,
+    aim_jitter_deg: float = 20.0,
+    enemy_spawn_jitter: float = 16.0,
+) -> CoreExamMetrics:
+    """Evaluate a policy or baseline in the pure-JAX L0 1v1 combat duel env on ``map_spec``."""
+    if mode not in _VALID_EXAM_MODES:
+        raise ValueError(f"Unsupported exam mode {mode!r}; expected one of {sorted(_VALID_EXAM_MODES)}")
+    _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
+    lo, hi = _validate_combat_env_args(
+        map_spec,
+        engagement_range=engagement_range,
+        max_ticks=max_ticks,
+        aim_jitter_deg=aim_jitter_deg,
+        enemy_spawn_jitter=enemy_spawn_jitter,
+        num_allies=num_allies,
+        num_enemies=num_enemies,
+    )
+
+    if mode == "policy":
+        if policy is None:
+            raise ValueError("policy must be provided when mode='policy'")
+        policy_params: ActorCriticParams | None = policy.params
+        policy_obs_norm: RunningStats | None = policy.obs_norm
+        policy_meta: _PolicyStaticMeta | None = _extract_policy_meta(policy)
+        if lower_policy is not None:
+            lower_params: ActorCriticParams | None = lower_policy.params
+            lower_obs_norm: RunningStats | None = lower_policy.obs_norm
+            lower_meta: _PolicyStaticMeta | None = _extract_policy_meta(lower_policy)
+        else:
+            lower_params = None
+            lower_obs_norm = None
+            lower_meta = None
+    else:
+        policy_params = None
+        policy_obs_norm = None
+        policy_meta = None
+        lower_params = None
+        lower_obs_norm = None
+        lower_meta = None
+
+    key = jax.random.PRNGKey(int(cfg.seed))
+    batch_out = _eval_l0_combat_rollout_jit(
+        key,
+        map_spec.tables,
+        policy_params,
+        policy_obs_norm,
+        lower_params=lower_params,
+        lower_obs_norm=lower_obs_norm,
+        config=map_spec.config,
+        rules=map_spec.rules,
+        mode=mode,
+        episodes_per_map=cfg.episodes_per_map,
+        max_ticks=int(max_ticks),
+        controlled_agent=controlled_agent,
+        lo=lo,
+        hi=hi,
+        aim_jitter_deg=float(aim_jitter_deg),
+        enemy_spawn_jitter=float(enemy_spawn_jitter),
+        num_allies=num_allies,
+        num_enemies=num_enemies,
+        damage_reward_scale=float(damage_reward_scale),
+        kill_reward=float(kill_reward),
+        death_penalty=float(death_penalty),
+        policy_meta=policy_meta,
+        lower_meta=lower_meta,
+    )
+
+    won_np = np.asarray(jax.device_get(batch_out.won), dtype=np.float32)
+    rew_np = np.asarray(jax.device_get(batch_out.total_reward), dtype=np.float32)
+    kills_np = np.asarray(jax.device_get(batch_out.kills), dtype=np.float32)
+    deaths_np = np.asarray(jax.device_get(batch_out.deaths), dtype=np.float32)
+    obj_np = np.asarray(jax.device_get(batch_out.objectives), dtype=np.float32)
+    dmg_np = np.asarray(jax.device_get(batch_out.damage_dealt), dtype=np.float32)
+
+    kills_ep = float(np.mean(kills_np))
+    deaths_ep = float(np.mean(deaths_np))
+    lives_ratio = (kills_ep + _LIVES_RATIO_EPS) / (deaths_ep + _LIVES_RATIO_EPS)
+    return CoreExamMetrics(
+        win_rate=float(np.mean(won_np)),
+        mean_reward=float(np.mean(rew_np)),
+        kills_per_episode=kills_ep,
+        deaths_per_episode=deaths_ep,
+        lives_ratio=float(lives_ratio),
+        objectives_per_round=float(np.mean(obj_np)),
+        damage_dealt_per_episode=float(np.mean(dmg_np)),
+        episodes=int(cfg.episodes_per_map),
+    )
 
 
 __all__ = [
@@ -1260,6 +1697,7 @@ __all__ = [
     "EarlyStopDecision",
     "EarlyStopTracker",
     "ExamMode",
+    "evaluate_l0_combat_on_map",
     "evaluate_policy_on_map",
     "make_l0_combat_env_from_map_spec",
     "run_core_exam",
