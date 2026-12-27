@@ -109,8 +109,8 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
 
 
 def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
-    assert OBS_LAYOUT_VERSION == 2
-    assert BASE_OBS_DIM == 31
+    assert OBS_LAYOUT_VERSION == 3
+    assert BASE_OBS_DIM == 33
     assert WEAPON_OBS_DIM == 10
     assert TACTICAL_OBS_DIM == ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
     for rays in (0, 16, 32):

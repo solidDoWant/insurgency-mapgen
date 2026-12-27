@@ -52,6 +52,7 @@ from mapgen.sim.core.explosives import (
     ORD_NONE,
     ORD_SMOKE,
     OrdnanceAction,
+    view_throw_velocity,
 )
 from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.objectives import ObjectiveRules
@@ -108,15 +109,13 @@ from mapgen.sim.env_contract import (
 #   9: fire             > 0.0 -> True
 #  10: reload           > 0.0 -> True
 #  11: sights_up        > 0.0 -> True
-#  12: throw_frag       > 0.5 -> ORD_FRAG with XY direction from (move_x, move_y)
+#  12: throw_frag       > 0.5 -> ORD_FRAG along the agent's 3D view direction (yaw, pitch)
 #  13: detonate_c4      > 0.5 -> True
 FLAT_ACTION_DIM: Final = 14
 
-# Scaling constants for continuous view deltas and ordnance launch velocity.
+# Scaling constants for continuous view deltas and discrete action thresholds.
 MAX_YAW_DELTA_DEG: Final = 15.0
 MAX_PITCH_DELTA_DEG: Final = 10.0
-_ORDNANCE_THROW_XY_SPEED: Final = 400.0
-_ORDNANCE_THROW_Z_SPEED: Final = 200.0
 _TERNARY_THRESHOLD: Final = 1.0 / 3.0
 _THROW_THRESHOLD: Final = 0.5
 # Per-slot teammate observation block appended when partial control is active:
@@ -669,12 +668,17 @@ def decode_flat_action(
     controlled_agent: int = 0,
     *,
     controlled_mask: jax.Array | None = None,
+    yaw_deg: jax.Array | None = None,
+    pitch_deg: jax.Array | None = None,
 ) -> SimAction:
     """Decode ``float32[B, FLAT_ACTION_DIM]`` into a ``SimAction`` for controlled agent slots.
 
     Values outside ``[-1.0, 1.0]`` are clipped safely before decoding. When ``controlled_mask``
     is provided (shape ``(A,)`` or ``(B, A)``), all True slots receive the decoded action and
     False slots stay idle; otherwise only ``controlled_agent`` receives the decoded action.
+    When ``yaw_deg`` or ``pitch_deg`` is provided, frag throw velocity is computed along that
+    3D view direction; otherwise ``throw_vel`` is left zero so ``step_explosives`` derives it
+    from the thrower's post-movement view direction.
     """
     _validate_controlled_agent(controlled_agent, num_agents)
     if batch_size < 1:
@@ -716,13 +720,25 @@ def decode_flat_action(
     sights_one = act[:, 11] > jnp.float32(0.0)
     throw_on = act[:, 12] > jnp.float32(_THROW_THRESHOLD)
     throw_kind_one = jnp.where(throw_on, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE))
-    throw_vel_xy = move_xy_one * jnp.float32(_ORDNANCE_THROW_XY_SPEED)
-    throw_vel_z = jnp.full((batch_size, 1), jnp.float32(_ORDNANCE_THROW_Z_SPEED), dtype=jnp.float32)
-    throw_vel_one = jnp.where(
-        throw_on[:, None],
-        jnp.concatenate([throw_vel_xy, throw_vel_z], axis=-1),
-        jnp.zeros((batch_size, 3), dtype=jnp.float32),
-    )
+    if yaw_deg is not None or pitch_deg is not None:
+        yaw_arr = (
+            jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+            if yaw_deg is None
+            else jnp.broadcast_to(jnp.asarray(yaw_deg, dtype=jnp.float32), (batch_size, num_agents))
+        )
+        pitch_arr = (
+            jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+            if pitch_deg is None
+            else jnp.broadcast_to(jnp.asarray(pitch_deg, dtype=jnp.float32), (batch_size, num_agents))
+        )
+        view_vel = view_throw_velocity(yaw_arr, pitch_arr)
+        throw_vel_grid = jnp.where(
+            (slot_mask & throw_on[:, None])[..., None],
+            view_vel,
+            jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+        )
+    else:
+        throw_vel_grid = jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32)
     detonate_one = act[:, 13] > jnp.float32(_THROW_THRESHOLD)
 
     base_move = idle_move_action(batch_size, num_agents)
@@ -745,11 +761,7 @@ def decode_flat_action(
     )
     ordnance = OrdnanceAction(
         throw_kind=jnp.where(slot_mask, throw_kind_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.int8)),
-        throw_vel=jnp.where(
-            slot_mask[..., None],
-            throw_vel_one[:, None, :],
-            jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
-        ),
+        throw_vel=throw_vel_grid,
         detonate_c4=jnp.where(slot_mask, detonate_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
     )
     return SimAction(move=move, combat=combat, ordnance=ordnance)
@@ -826,7 +838,10 @@ def _apply_throw_policy(
     """Delegate requested ordnance throws to ``throw_policy`` while keeping non-throw slots intact."""
     throw_key, step_key = jax.random.split(key)
     agent_indices = jnp.arange(num_agents, dtype=jnp.int32)
-    target_xy = state.agents.pos[..., :2] + action.ordnance.throw_vel[..., :2]
+    default_vel = view_throw_velocity(state.agents.yaw, state.agents.pitch, state.agents.stance)
+    vel_sq = jnp.sum(action.ordnance.throw_vel * action.ordnance.throw_vel, axis=-1)
+    eff_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.ordnance.throw_vel, default_vel)
+    target_xy = state.agents.pos[..., :2] + eff_vel[..., :2]
     override = throw_policy(state, throw_key, agent_indices, target_xy)
     wants_throw = action.ordnance.throw_kind > jnp.int8(ORD_NONE)
     new_ordnance = OrdnanceAction(

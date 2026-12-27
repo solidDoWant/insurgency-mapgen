@@ -25,6 +25,7 @@ import jax.numpy as jnp
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables
 from mapgen.sim.core.state import (
+    DEFAULT_FRAG_STOCK,
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
@@ -64,6 +65,7 @@ class ObjectiveRules:
     capture_respawns: bool = True
     resupply_clip: int = 30
     resupply_reserve: int = 120
+    resupply_frag_stock: int = DEFAULT_FRAG_STOCK
     resupply_heal: bool = True
 
     def __post_init__(self) -> None:
@@ -227,6 +229,11 @@ def _apply_resupply(
     new_health = (
         jnp.where(in_own_resupply, jnp.float32(FULL_HEALTH), agents.health) if rules.resupply_heal else agents.health
     )
+    new_frag_stock = jnp.where(
+        in_own_resupply,
+        jnp.maximum(agents.frag_stock, jnp.int16(rules.resupply_frag_stock)),
+        agents.frag_stock,
+    ).astype(jnp.int16)
     return agents._replace(
         health=new_health,
         weapon=agents.weapon._replace(
@@ -234,6 +241,7 @@ def _apply_resupply(
             ammo_reserve=new_reserve,
             spare_mags=new_spare_mags,
         ),
+        frag_stock=new_frag_stock,
     )
 
 
@@ -304,12 +312,19 @@ def _apply_capture_heal_and_respawn(
     else:
         respawn_pos = agents.pos
 
+    respawn_frag_stock = jnp.where(do_respawn, jnp.int16(rules.resupply_frag_stock), agents.frag_stock).astype(
+        jnp.int16
+    )
+    respawn_throw_busy = jnp.where(do_respawn, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32)
+
     return agents._replace(
         pos=respawn_pos,
         vel=respawn_vel,
         health=respawn_hp,
         alive=respawn_alive,
         weapon=respawn_weapon,
+        frag_stock=respawn_frag_stock,
+        throw_busy_timer=respawn_throw_busy,
     )
 
 

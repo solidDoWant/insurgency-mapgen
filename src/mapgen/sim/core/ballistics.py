@@ -411,11 +411,13 @@ def _update_weapon_lifecycle(
 
     bipod_active = w.bipod_deployed & ~wants_switch if config.enable_bipod else jnp.zeros_like(w.bipod_deployed)
 
+    hands_busy = agents.throw_busy_timer > jnp.float32(0.0)
     can_fire = (
         valid_alive
         & has_weapon
         & ~wants_switch
         & ~start_reload
+        & ~hands_busy
         & (w.reload_kind == RELOAD_NONE)
         & (draw_timer <= jnp.float32(0.0))
         & (fire_cd_ticked <= jnp.float32(0.0))

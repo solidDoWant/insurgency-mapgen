@@ -155,6 +155,8 @@ def rounds(spec: MapSpec) -> SimState:
             reload_kind=a.weapon.reload_kind.at[:, 0].set(jnp.asarray([0, 1, 0], jnp.int8)),
             fire_cooldown=jnp.where(enemies, 0.05, 0.0) * jnp.ones_like(a.weapon.fire_cooldown),
         ),
+        frag_stock=jnp.full_like(a.frag_stock, 3),
+        throw_busy_timer=jnp.full_like(a.throw_busy_timer, 1.0),
     )
     seen = step_perception(
         jax.random.key(9), agents, state.perception, state.world, spec.tables, spec.config, tick=state.tick

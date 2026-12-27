@@ -25,7 +25,15 @@ from mapgen.sim.core.ballistics import (
     step_ballistics,
 )
 from mapgen.sim.core.doors import initial_breakable_hp, step_doors_and_breakables
-from mapgen.sim.core.explosives import ExplosivesStepOut, OrdnanceAction, step_explosives
+from mapgen.sim.core.explosives import (
+    DEFAULT_THROW_BUSY_SECONDS,
+    NUM_ORD_KINDS,
+    ORD_FRAG,
+    ORD_NONE,
+    ExplosivesStepOut,
+    OrdnanceAction,
+    step_explosives,
+)
 from mapgen.sim.core.extensions import (
     ComposedExtensions,
     DamageEvent,
@@ -95,9 +103,12 @@ from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.stamina import stamina_max
 
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
-OBS_LAYOUT_VERSION: Final[int] = 2
+OBS_LAYOUT_VERSION: Final[int] = 3
 # Fixed count of non-ray scalar features emitted per agent in the flat observation.
-BASE_OBS_DIM: Final = 31
+BASE_OBS_DIM: Final = 33
+# Flat observation indices for normalized frag stock and throw hand-busy timer.
+OBS_FRAG_STOCK_IDX: Final = 31
+OBS_THROW_BUSY_IDX: Final = 32
 # Appended ego-relative tactical and directional hearing feature block widths (placed after the ray ring
 # so existing scalar indices and ray-ring start offset remain unchanged).
 ENEMY_OBS_DIM: Final = 7
@@ -231,7 +242,13 @@ def step_pickups(
         axis=2,
     )
     is_grenade_item = pickups.item_kind == jnp.int8(PICKUP_GRENADE)
-    can_carry = (~is_grenade_item[:, None, :]) | (agent_stock_for_item < item_limit[:, None, :])
+    is_frag_item = is_grenade_item & (safe_item_ord == jnp.int32(ORD_FRAG))
+    effective_stock = jnp.where(
+        is_frag_item[:, None, :],
+        jnp.maximum(agent_stock_for_item, agents.frag_stock[:, :, None]),
+        agent_stock_for_item,
+    )
+    can_carry = (~is_grenade_item[:, None, :]) | (effective_stock < item_limit[:, None, :])
 
     candidate = want_agent[:, :, None] & item_avail[:, None, :] & in_range & can_carry
     masked_dist_sq = jnp.where(candidate, dist_sq, jnp.float32(jnp.inf))
@@ -708,6 +725,16 @@ def build_obs(
             cache_bc,
             ctr_bc,
             tick_bc,
+            jnp.clip(
+                agents.frag_stock.astype(jnp.float32) / jnp.float32(max(DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG], 1)),
+                jnp.float32(0.0),
+                jnp.float32(1.0),
+            ),
+            jnp.clip(
+                agents.throw_busy_timer.astype(jnp.float32) / jnp.float32(DEFAULT_THROW_BUSY_SECONDS),
+                jnp.float32(0.0),
+                jnp.float32(1.0),
+            ),
         ],
         axis=-1,
     ).astype(jnp.float32)
@@ -1143,6 +1170,55 @@ def _run_post_step_ext_hooks(
     return work_state, cur_ext
 
 
+def _mask_fire_on_throw_start(
+    agents: AgentState,
+    action: SimAction,
+    config: SimConfig,
+) -> CombatAction:
+    """Block firing on the tick an agent initiates a valid ordnance throw."""
+    if not config.enable_explosives:
+        return action.combat
+    is_frag_req = action.ordnance.throw_kind == jnp.int8(ORD_FRAG)
+    has_frag_stock = (~is_frag_req) | (agents.frag_stock > jnp.int16(0))
+    will_start_throw = (
+        agents.active_mask
+        & agents.alive
+        & (agents.throw_busy_timer <= jnp.float32(0.0))
+        & (action.ordnance.throw_kind > jnp.int8(ORD_NONE))
+        & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
+        & has_frag_stock
+    )
+    return action.combat._replace(fire=action.combat.fire & ~will_start_throw)
+
+
+def _apply_frag_pickup_stock(
+    agents: AgentState,
+    prev_pickups: PickupState,
+    next_pickups: PickupState,
+) -> AgentState:
+    """Increment ``agents.frag_stock`` for newly picked-up ground frag grenades up to the carry cap."""
+    picked_frag_delta = jnp.maximum(
+        next_pickups.grenade_stock[:, :, ORD_FRAG] - prev_pickups.grenade_stock[:, :, ORD_FRAG],
+        jnp.int16(0),
+    )
+    max_frag = jnp.int16(DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG])
+    updated_frag_stock = jnp.minimum(agents.frag_stock + picked_frag_delta, max_frag).astype(jnp.int16)
+    return agents._replace(frag_stock=updated_frag_stock)
+
+
+def _step_optional_pickups(
+    agents: AgentState,
+    pickups: PickupState | None,
+    pickup_action: jax.Array | None,
+) -> tuple[AgentState, PickupState | None, PickupStepOut | None]:
+    """Advance optional ground pickups and sync picked-up frag counts into ``agents.frag_stock``."""
+    if pickups is None:
+        return agents, None, None
+    pickup_out = step_pickups(agents, pickups, pickup_action)
+    next_pickups = pickup_out.pickups
+    return _apply_frag_pickup_stock(agents, pickups, next_pickups), next_pickups, pickup_out
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -1196,11 +1272,12 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
+    combat_action = _mask_fire_on_throw_start(agents_moved, action, config)
     combat_out = step_ballistics(
         k_ball,
         agents_moved,
         perc_updated,
-        action.combat,
+        combat_action,
         tables,
         config,
         world=state.world,
@@ -1265,15 +1342,11 @@ def sim_step(
     )
 
     # 5b. Optional ground item pickups and per-episode pickup-order tracking.
-    pickup_out: PickupStepOut | None = None
-    next_pickups: PickupState | None = state.pickups
-    if state.pickups is not None:
-        pickup_out = step_pickups(obj_out.agents, state.pickups, action.pickup)
-        next_pickups = pickup_out.pickups
+    agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(obj_out.agents, state.pickups, action.pickup)
 
     # 5c. Optional weapon light, laser, and NVG toggles (alive agents only).
     next_gear: GearToggleState | None = (
-        step_gear_toggles(obj_out.agents, gear_before, action.gear_toggles) if gear_before is not None else None
+        step_gear_toggles(agents_post_pickup, gear_before, action.gear_toggles) if gear_before is not None else None
     )
 
     # 5d. Optional plugin spawn and tick hooks (zero overhead when extensions is empty).
@@ -1283,7 +1356,7 @@ def sim_step(
         tick=state.tick,
         episode_return=state.episode_return,
         rng_key=next_rng_keys,
-        agents=obj_out.agents,
+        agents=agents_post_pickup,
         perception=perc_post_combat,
         world=next_world,
         objectives=obj_out.objectives,
@@ -1433,7 +1506,9 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
+    "OBS_FRAG_STOCK_IDX",
     "OBS_LAYOUT_VERSION",
+    "OBS_THROW_BUSY_IDX",
     "TACTICAL_OBS_DIM",
     "WEAPON_OBS_COLUMNS",
     "WEAPON_OBS_DIM",

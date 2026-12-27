@@ -506,7 +506,7 @@ def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(tier: str,
     _, reset_def, step_def = _build(None)
     _, reset_hook, step_hook = _build(_custom_throw_policy)
 
-    # Action asks agent 0 to throw with move_xy=[1.0, 0.0]; default emits ORD_FRAG at [400, 0, 200].
+    # Action asks agent 0 to throw; default emits a single ORD_FRAG along agent 0's view direction.
     throw_action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     throw_action = throw_action.at[:, 0].set(1.0)
     throw_action = throw_action.at[:, 12].set(1.0)
@@ -529,11 +529,13 @@ def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(tier: str,
     assert not (_collect_primitive_names(step_jaxpr) & FORBIDDEN_ENV_PRIMITIVES)
     _assert_no_64bit_leaves(s1_hook)
 
-    # Default spawns one ORD_FRAG per sub-tick (stride=3) with +X velocity (slot 0 only).
-    assert int(jnp.sum(s1_def.world.ordnance_active[0])) == stride
+    # Default spawns exactly one ORD_FRAG across the stride (finite stock + throw cooldown) along view yaw.
+    assert int(jnp.sum(s1_def.world.ordnance_active[0])) == 1
     assert int(s1_def.world.ordnance_kind[0, 0]) == ORD_FRAG
-    assert float(s1_def.world.ordnance_vel[0, 0, 0]) > 300.0
-    assert float(jnp.abs(s1_def.world.ordnance_vel[0, 0, 1])) < 1e-4
+    yaw0_rad = float(jnp.deg2rad(s0_def.agents.yaw[0, 0]))
+    vel_xy = np.asarray(s1_def.world.ordnance_vel[0, 0, :2], dtype=np.float32)
+    vel_xy_unit = vel_xy / np.linalg.norm(vel_xy)
+    np.testing.assert_allclose(vel_xy_unit, np.array([np.cos(yaw0_rad), np.sin(yaw0_rad)]), atol=1e-2)
 
     # Hooked run spawned exactly one ORD_FLASH per lane (non-throwing slots unaffected).
     for lane in range(batch_size):
