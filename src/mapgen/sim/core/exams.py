@@ -689,7 +689,11 @@ def _broadcast_area_tables(
     tables: SimStaticTables,
     batch_size: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]:
-    """Return ``(centers[B,N,3], rects[B,N,4], walk_dist[B,N,N], valid[B,N], sight_2d_3d_or_None)``."""
+    """Return ``(centers[B,N,3], rects[B,N,4], walk_dist[1|B,N,N], valid[1|B,N], sight[1|B,N,N]_or_None)``.
+
+    Single-map tables keep a leading axis of size 1 for the ``N x N`` matrices so
+    engagement-area selection never materialises ``[B, N, N]`` copies on device.
+    """
     centers_raw = tables.area_centers.astype(jnp.float32)
     rects_raw = tables.area_rects.astype(jnp.float32)
     walk_raw = tables.walk_dist.astype(jnp.float32)
@@ -700,16 +704,12 @@ def _broadcast_area_tables(
         jnp.broadcast_to(centers_raw[None, ...], (batch_size, area_cap, 3)) if centers_raw.ndim == 2 else centers_raw
     )
     rects = jnp.broadcast_to(rects_raw[None, ...], (batch_size, area_cap, 4)) if rects_raw.ndim == 2 else rects_raw
-    walk_dist = (
-        jnp.broadcast_to(walk_raw[None, ...], (batch_size, area_cap, area_cap)) if walk_raw.ndim == 2 else walk_raw
-    )
-    area_valid = jnp.broadcast_to(valid_raw[None, ...], (batch_size, area_cap)) if valid_raw.ndim == 1 else valid_raw
+    walk_dist = walk_raw[None, ...] if walk_raw.ndim == 2 else walk_raw
+    area_valid = valid_raw[None, ...] if valid_raw.ndim == 1 else valid_raw
 
     sight = tables.sight_table
     if sight is not None and sight.ndim == 2:
-        sight_b: jax.Array | None = jnp.broadcast_to(
-            sight.astype(jnp.bool_)[None, ...], (batch_size, area_cap, area_cap)
-        )
+        sight_b: jax.Array | None = sight.astype(jnp.bool_)[None, ...]
     elif sight is not None and sight.ndim == 3:
         sight_b = sight.astype(jnp.bool_)
     else:
@@ -724,11 +724,12 @@ def _select_engagement_areas(
     area_valid: jax.Array,
     sight_b: jax.Array | None,
     *,
+    batch_size: int,
     lo: float,
     hi: float,
 ) -> tuple[jax.Array, jax.Array]:
     """Select ``(ctrl_area[B], enemy_area[B])`` preferring mutually visible pairs within ``[lo, hi]``."""
-    batch_size, area_cap = area_valid.shape
+    area_cap = int(area_valid.shape[-1])
     pair_valid = area_valid[:, :, None] & area_valid[:, None, :]
     eye = jnp.eye(area_cap, dtype=jnp.bool_)[None, :, :]
     pair_diff = pair_valid & (~eye) & jnp.isfinite(walk_dist)
@@ -751,19 +752,22 @@ def _select_engagement_areas(
             jnp.where(jnp.any(ctrl_t3, axis=1, keepdims=True), ctrl_t3, area_valid),
         ),
     )
-    ctrl_area = _sample_from_tier(k_ctrl, ctrl_cand)
+    ctrl_cand_b = jnp.broadcast_to(ctrl_cand, (batch_size, area_cap))
+    ctrl_area = _sample_from_tier(k_ctrl, ctrl_cand_b)
 
-    b_idx = jnp.arange(batch_size, dtype=jnp.int32)
-    e_t1 = pair_vis_in_range[b_idx, ctrl_area, :]
-    e_t2 = pair_in_range[b_idx, ctrl_area, :]
-    e_t3 = pair_diff[b_idx, ctrl_area, :]
+    pair_batch = int(pair_diff.shape[0])
+    b_pair = jnp.zeros((batch_size,), dtype=jnp.int32) if pair_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
+    e_t1 = pair_vis_in_range[b_pair, ctrl_area, :]
+    e_t2 = pair_in_range[b_pair, ctrl_area, :]
+    e_t3 = pair_diff[b_pair, ctrl_area, :]
+    area_valid_b = jnp.broadcast_to(area_valid, (batch_size, area_cap))
     enemy_cand = jnp.where(
         jnp.any(e_t1, axis=1, keepdims=True),
         e_t1,
         jnp.where(
             jnp.any(e_t2, axis=1, keepdims=True),
             e_t2,
-            jnp.where(jnp.any(e_t3, axis=1, keepdims=True), e_t3, area_valid),
+            jnp.where(jnp.any(e_t3, axis=1, keepdims=True), e_t3, area_valid_b),
         ),
     )
     enemy_area = _sample_from_tier(k_enemy, enemy_cand)
@@ -797,7 +801,9 @@ def _reposition_for_combat(
     k_ctrl, k_enemy, k_jit, k_aim, k_perc = jax.random.split(key, 5)
 
     centers, rects, walk_dist, area_valid, sight_b = _broadcast_area_tables(tables, batch_size)
-    ctrl_area, enemy_area = _select_engagement_areas(k_ctrl, k_enemy, walk_dist, area_valid, sight_b, lo=lo, hi=hi)
+    ctrl_area, enemy_area = _select_engagement_areas(
+        k_ctrl, k_enemy, walk_dist, area_valid, sight_b, batch_size=batch_size, lo=lo, hi=hi
+    )
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)
     ctrl_center = centers[b_idx, ctrl_area, :]
     ctrl_rect = rects[b_idx, ctrl_area, :]
