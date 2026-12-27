@@ -221,7 +221,8 @@ def _leaf_triangles_hit(
     """Moller-Trumbore intersection test across ``LEAF_SIZE`` triangles per ray."""
     zero = jnp.float32(0.0)
     one = jnp.float32(1.0)
-    bary_eps = jnp.float32(_BARY_EPS)
+    neg_bary_eps = jnp.float32(-_BARY_EPS)
+    one_plus_bary_eps = jnp.float32(1.0 + _BARY_EPS)
     det_eps = jnp.float32(_DET_EPS)
     pvec = jnp.cross(dirs[:, None, :], e2)
     det = jnp.sum(e1 * pvec, axis=-1)
@@ -234,9 +235,9 @@ def _leaf_triangles_hit(
     t = jnp.sum(e2 * qvec, axis=-1) * inv_det
     tri_hit = (
         valid_det
-        & (u >= -bary_eps)
-        & (v >= -bary_eps)
-        & (u + v <= one + bary_eps)
+        & (u >= neg_bary_eps)
+        & (v >= neg_bary_eps)
+        & (u + v <= one_plus_bary_eps)
         & (t >= zero)
         & (t < t_maxs[:, None])
     )
@@ -264,7 +265,8 @@ def _pallas_load_tri_hit(
     dx, dy, dz = ray_dir
     zero = jnp.float32(0.0)
     one = jnp.float32(1.0)
-    bary_eps = jnp.float32(_BARY_EPS)
+    neg_bary_eps = jnp.float32(-_BARY_EPS)
+    one_plus_bary_eps = jnp.float32(1.0 + _BARY_EPS)
     det_eps = jnp.float32(_DET_EPS)
     hit_any = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
 
@@ -301,9 +303,9 @@ def _pallas_load_tri_hit(
         tri_hit = (
             lane_mask
             & valid_det
-            & (u >= -bary_eps)
-            & (v >= -bary_eps)
-            & (u + v <= one + bary_eps)
+            & (u >= neg_bary_eps)
+            & (v >= neg_bary_eps)
+            & (u + v <= one_plus_bary_eps)
             & (t >= zero)
             & (t < tmax)
         )
