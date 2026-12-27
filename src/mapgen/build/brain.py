@@ -117,6 +117,9 @@ BLOCKED_UNITS = 24.0
 AGENT_SLOTS = 64
 # A puppet presses use at a door when it is this near the door's box on the floor plan, in units.
 USE_REACH = 64.0
+# The box of a standing player: half its width and its height.
+BODY_HALF_WIDTH = 16.0
+BODY_HEIGHT = 72.0
 # The states in which pressing use opens a door; during `opening` a press would close it again.
 PRESS_STATES = ("closed", "closing")
 
@@ -322,6 +325,30 @@ def _plan_gap(position: Vec3, door: SimDoor) -> float:
     dx = max(door.mins[0] - position[0], position[0] - door.maxs[0], 0.0)
     dy = max(door.mins[1] - position[1], position[1] - door.maxs[1], 0.0)
     return math.hypot(dx, dy)
+
+
+def _walks_at(position: Vec3, point: Vec3, door: SimDoor) -> bool:
+    """Whether a walk from `position` toward `point` meets the door within `USE_REACH`, with the player's own width and
+    height."""
+    if door.maxs[2] < position[2] or door.mins[2] > position[2] + BODY_HEIGHT:
+        return False
+    way = np.subtract(point[:2], position[:2])
+    length = float(np.hypot(*way))
+    low, high = np.asarray(door.mins[:2]) - BODY_HALF_WIDTH, np.asarray(door.maxs[:2]) + BODY_HALF_WIDTH
+    nearest = np.clip(position[:2], door.mins[:2], door.maxs[:2])
+    if length < 1e-6 or float(np.dot(way, nearest - np.asarray(position[:2]))) <= 0.0:
+        return False
+    # The part of the way inside the box, axis by axis.
+    enter, leave = 0.0, USE_REACH
+    for axis in range(2):
+        step, start = float(way[axis]) / length, position[axis]
+        if abs(step) < 1e-9:
+            if not low[axis] <= start <= high[axis]:
+                return False
+            continue
+        near, far = sorted(((low[axis] - start) / step, (high[axis] - start) / step))
+        enter, leave = max(enter, near), min(leave, far)
+    return enter <= leave
 
 
 def _inside(point: Vec3, charge: PlantedCharge) -> bool:
@@ -591,19 +618,25 @@ class PuppetBrain:
                     avoided.update(((a, b), (b, a)))
         return avoided
 
+    def _use_doors(self) -> list[SimDoor]:
+        """The doors that open on a press of use."""
+        return [d for d in self.sim_map.doors if d.kind == "door" and not d.locked and d.opening_mode == "use"]
+
+    def _open_ahead(self, wire: WireCommand, o: Observation) -> WireCommand:
+        """The command of a puppet that a model plays, with a press of use while it walks at a closed door. The
+        simulator's core opens a door for a player who is near it, and the model has no order for that. Its walk and its
+        view stay as the model decides."""
+        point = None if wire.intent is None else wire.intent.move_point
+        if point is None:
+            return wire
+        shut = (d for d in self._use_doors() if self._state(d) in PRESS_STATES)
+        return replace(wire, use=True) if any(_walks_at(o.position, point, d) for d in shut) else wire
+
     def _pass_door(self, wire: WireCommand, o: Observation, edge: tuple[int, int]) -> WireCommand:
         """The command at a door on the puppet's next step: walk into a touch door, wait at a use door and
         press use while the door is closed; with the door open, or no door, the command stays."""
         crossed = (min(edge), max(edge))
-        doors = [
-            d
-            for d in self.sim_map.doors
-            if d.kind == "door"
-            and crossed in d.crossings
-            and self._state(d) != "open"
-            and not d.locked
-            and d.opening_mode == "use"
-        ]
+        doors = [d for d in self._use_doors() if crossed in d.crossings and self._state(d) != "open"]
         if not doors:
             return wire
         door = min(doors, key=lambda d: (_plan_gap(o.position, d), d.entity))
@@ -735,6 +768,8 @@ class PuppetBrain:
                 self._pass_door(w, o, steps[o.player]) if o.player in steps else w
                 for o, w in zip(observations, wire, strict=True)
             ]
+            if self._model is not None:
+                wire = [self._open_ahead(w, o) for o, w in zip(observations, wire, strict=True)]
         return wire
 
     def _area_center(self, area: int) -> Vec3:

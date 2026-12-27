@@ -2,10 +2,19 @@
 
 import json
 from dataclasses import replace
+from typing import Any
 
+import jax.numpy as jnp
 import pytest
 
-from mapgen.build.brain import USE_REACH, PuppetBrain, recorded_answers, replay_recording
+from mapgen.build.brain import (
+    BODY_HALF_WIDTH,
+    PUPPET_SLOTS,
+    USE_REACH,
+    PuppetBrain,
+    recorded_answers,
+    replay_recording,
+)
 from mapgen.build.puppet_protocol import (
     DoorReport,
     PuppetStep,
@@ -16,10 +25,12 @@ from mapgen.build.puppet_protocol import (
     write_request,
     write_response,
 )
+from mapgen.sim.intent import Intent
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory
 from mapgen.sim.map import SimDoor, SimMap
 from mapgen.sim.policy import PolicyFormatError, Vec3
 from tests.build.test_puppet_brain import SEED, _observation
+from tests.build.test_puppet_orders import _Model, _Orders
 from tests.sim.test_scripted import ATTACK, two_route_map
 
 HAMMERID = 4711
@@ -78,6 +89,112 @@ def test_a_puppet_presses_use_at_a_closed_use_door_only_within_reach(extra: floa
 
     assert command.use is presses
     assert (command.move == "stop") is presses
+
+
+@pytest.mark.parametrize(
+    ("way", "away", "presses"),
+    [
+        ((100.0, 0.0), 63.0 - BODY_HALF_WIDTH, True),
+        ((100.0, 0.0), 65.0 + BODY_HALF_WIDTH, False),
+        ((100.0, 30.0), 40.0, True),
+        # Along the wall, past the door, and away from it, also with the shoulder at the door.
+        ((0.0, 100.0), 40.0, False),
+        ((100.0, 200.0), 40.0, False),
+        ((-100.0, 0.0), 40.0, False),
+        ((-100.0, 0.0), 10.0, False),
+        ((100.0, 0.0), 10.0, True),
+    ],
+)
+def test_a_puppet_of_a_model_presses_use_while_it_walks_at_a_closed_door(
+    way: tuple[float, float], away: float, presses: bool
+) -> None:
+    sim = _with("door", "use")
+    x, y = sim.doors[0].mins[0] - away, (sim.doors[0].mins[1] + sim.doors[0].maxs[1]) / 2
+    point = (x + way[0], y + way[1], 0.0)
+    model = _Model(Intent(move_point=point, view_change=(1.0, 0.0, 0.0)))
+    model.sim_map = sim
+
+    (command,) = _commands(PuppetBrain(sim, model, SEED), _step(0.1, x, (DoorReport("closed", HAMMERID),), y=y))
+
+    assert command.use is presses
+    # The model alone walks and looks.
+    assert command.intent is not None
+    assert (command.intent.move_point, command.intent.view_change) == (point, (1.0, 0.0, 0.0))
+    assert (command.intent.aim_point, command.aim) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("changes", "state", "presses"),
+    [
+        ({}, "closing", True),
+        ({}, "opening", False),
+        ({}, "open", False),
+        ({"opening_mode": "touch"}, "closed", False),
+        ({"opening_mode": "none"}, "closed", False),
+        ({"locked": True}, "closed", False),
+        ({"kind": "breakable"}, "closed", False),
+    ],
+)
+def test_a_puppet_of_a_model_presses_only_at_a_shut_door_that_opens_on_use(
+    changes: dict[str, Any], state: str, presses: bool
+) -> None:
+    sim = _with("door", "use")
+    sim = replace(sim, doors=(replace(sim.doors[0], **changes),))
+    x, y = sim.doors[0].mins[0] - 40.0, (sim.doors[0].mins[1] + sim.doors[0].maxs[1]) / 2
+    model = _Model(Intent(move_point=(x + 100.0, y, 0.0)))
+    model.sim_map = sim
+    (command,) = _commands(PuppetBrain(sim, model, SEED), _step(0.1, x, (DoorReport(state, HAMMERID),), y=y))
+    assert command.use is presses
+
+
+@pytest.mark.parametrize(("beside", "presses"), [(BODY_HALF_WIDTH - 1.0, True), (BODY_HALF_WIDTH + 1.0, False)])
+@pytest.mark.parametrize("left", [True, False])
+def test_a_shoulder_at_the_door_is_enough(beside: float, presses: bool, left: bool) -> None:
+    sim = _with("door", "use")
+    door = sim.doors[0]
+    x, y = door.mins[0] - 40.0, door.maxs[1] + beside if left else door.mins[1] - beside
+    model = _Model(Intent(move_point=(x + 100.0, y, 0.0)))
+    model.sim_map = sim
+    (command,) = _commands(PuppetBrain(sim, model, SEED), _step(0.1, x, (DoorReport("closed", HAMMERID),), y=y))
+    assert command.use is presses
+
+
+def test_only_the_puppet_of_a_model_gets_the_press_at_a_door_off_its_route() -> None:
+    sim = _with("door", "use")
+    sim = replace(sim, doors=(replace(sim.doors[0], crossings=()),))
+    door = sim.doors[0]
+    x, y = door.mins[0] - 40.0, (door.mins[1] + door.maxs[1]) / 2
+    point = (x + 100.0, y, 0.0)
+    model = _Model(Intent(move_point=point))
+    model.sim_map = sim
+    scripted = _Orders(has_move_point=True, move_point=jnp.tile(jnp.asarray(point), (PUPPET_SLOTS, 1)))
+    for factory, presses in ((model, True), (scripted, False)):
+        (command,) = _commands(PuppetBrain(sim, factory, SEED), _step(0.1, x, (DoorReport("closed", HAMMERID),), y=y))
+        assert command.intent is not None
+        assert command.intent.move_point == pytest.approx(point)
+        assert command.use is presses
+
+
+def test_a_puppet_of_a_model_presses_no_door_on_another_floor_or_without_a_walk() -> None:
+    sim = _with("door", "use")
+    door = sim.doors[0]
+    x, y = door.mins[0] - 40.0, (door.mins[1] + door.maxs[1]) / 2
+    for shift, point, presses in (
+        (0.0, (x + 100.0, y, 0.0), True),
+        (0.0, None, False),
+        (73.0, (x + 100.0, y, 0.0), False),
+        (-73.0, (x + 100.0, y, 0.0), False),
+    ):
+        moved = replace(
+            door,
+            mins=(door.mins[0], door.mins[1], door.mins[2] + shift),
+            maxs=(door.maxs[0], door.maxs[1], door.maxs[2] + shift),
+        )
+        model = _Model(Intent(move_point=point))
+        model.sim_map = replace(sim, doors=(moved,))
+        brain = PuppetBrain(model.sim_map, model, SEED)
+        (command,) = _commands(brain, _step(0.1, x, (DoorReport("closed", HAMMERID),), y=y))
+        assert command.use is presses, (shift, point)
 
 
 def test_a_puppet_does_not_press_use_on_a_door_that_is_opening_and_waits_for_it() -> None:
