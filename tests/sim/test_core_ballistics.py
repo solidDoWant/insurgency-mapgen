@@ -160,8 +160,10 @@ def test_tactical_and_dry_reload_completion_and_switch_cancel() -> None:
     assert int(r2.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
     r3 = step_ballistics(key, r2.agents, state.perception, idle_act, tables, config)
     assert int(r3.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
-    assert int(r3.agents.weapon.ammo_in_clip[0, 0]) == 30
-    assert int(r3.agents.weapon.ammo_reserve[0, 0]) == 25
+    # Closed-bolt swap: 30-round spare + 1 chambered = 31; 14-round old mag returned alongside 10-round spare.
+    assert int(r3.agents.weapon.ammo_in_clip[0, 0]) == 31
+    assert int(r3.agents.weapon.ammo_reserve[0, 0]) == 24
+    assert sorted(int(v) for v in np.asarray(r3.agents.weapon.spare_mags[0, 0]) if v > 0) == [10, 14]
 
     # Dry reload (0 left in clip, 10 in reserve) interrupted by switch.
     w_dry = state.agents.weapon._replace(

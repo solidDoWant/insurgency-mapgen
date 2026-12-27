@@ -41,6 +41,8 @@ DEFAULT_PICKUPS: Final = 4
 
 # Maximum distinct vertical floor layers stored per (x, y) grid cell.
 MAX_FLOOR_LAYERS: Final[int] = 4
+# Fixed capacity for per-agent spare magazines (covers tactical carrier loadouts).
+MAX_SPARE_MAGS: Final = 12
 
 # Ground pickup item kind codes shared by PickupState.item_kind.
 PICKUP_NONE: Final = 0
@@ -298,6 +300,7 @@ class WeaponSubState(NamedTuple):
     pending_weapon_id: jax.Array  # int32[B, A]  queued replacement on respawn (-1 for none)
     ammo_in_clip: jax.Array  # int16[B, A]  rounds in active gun including chambered
     ammo_reserve: jax.Array  # int16[B, A]  total spare rounds for active gun
+    spare_mags: jax.Array  # int16[B, A, MAX_SPARE_MAGS]  rounds held in each spare magazine
     ammo_estimate: jax.Array  # float32[B, A]  agent's noisy belief of clip count
     fire_cooldown: jax.Array  # float32[B, A]  seconds until gun can fire again
     reload_timer: jax.Array  # float32[B, A]  seconds left in active reload phase
@@ -565,6 +568,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         pending_weapon_id=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
         ammo_in_clip=jnp.zeros((b, a), dtype=jnp.int16),
         ammo_reserve=jnp.zeros((b, a), dtype=jnp.int16),
+        spare_mags=jnp.zeros((b, a, MAX_SPARE_MAGS), dtype=jnp.int16),
         ammo_estimate=jnp.zeros((b, a), dtype=jnp.float32),
         fire_cooldown=jnp.zeros((b, a), dtype=jnp.float32),
         reload_timer=jnp.zeros((b, a), dtype=jnp.float32),
@@ -717,6 +721,29 @@ def init_gear_state(
         has_laser=_resolve_has(has_laser),
         has_nvg=_resolve_has(has_nvg),
     )
+
+
+def init_spare_mags(
+    reserve: jax.Array,
+    clip_size: jax.Array,
+    *,
+    max_mags: int = MAX_SPARE_MAGS,
+) -> jax.Array:
+    """Pack ``reserve`` rounds into ``int16[..., max_mags]`` spare magazines of size ``clip_size``.
+
+    Full magazines fill the lowest slot indices first, followed by any partial remainder
+    and trailing zeros. Pure JAX, branchless, and strictly 32-bit or narrower.
+    """
+    if max_mags < 1:
+        raise ValueError(f"max_mags must be >= 1, got {max_mags}")
+    res_i32 = jnp.maximum(jnp.asarray(reserve, dtype=jnp.int32), jnp.int32(0))
+    clip_i32 = jnp.asarray(clip_size, dtype=jnp.int32)
+    valid_clip = clip_i32 > jnp.int32(0)
+    safe_clip = jnp.maximum(clip_i32, jnp.int32(1))
+    slot_idx = jnp.arange(max_mags, dtype=jnp.int32)
+    rem = jnp.maximum(res_i32[..., None] - slot_idx * safe_clip[..., None], jnp.int32(0))
+    packed = jnp.minimum(rem, safe_clip[..., None])
+    return jnp.where(valid_clip[..., None], packed, jnp.int32(0)).astype(jnp.int16)
 
 
 def state_nbytes(state: object) -> int:
