@@ -1086,18 +1086,12 @@ void ViewLineEnd(int client, const float eye[3], const float angles[3], float en
     delete trace;
 }
 
-// Holds the shot of a puppet that fires along its view while a teammate stands in the line: along the bullets of this
-// command (g_cmdAim) and along the view it turns to. There is no target, so nothing else holds the shot.
-void CheckViewLine(int client, const float eye[3], const float view[3], bool &fire)
+// Notes what the shot of a puppet that fires along its view would hit, for the shot line. Nothing holds that shot: whether
+// to fire past or into a teammate is the decision of the model, as in the simulator and for a player.
+void NoteViewLine(int client, const float eye[3])
 {
-    if (!fire)
-    {
-        return;
-    }
     float barrel[3];
-    float aimed[3];
     ViewLineEnd(client, eye, g_cmdAim[client], barrel);
-    ViewLineEnd(client, eye, view, aimed);
     g_range[client] = GetVectorDistance(eye, barrel);
     float start[3];
     float direction[3];
@@ -1107,16 +1101,6 @@ void CheckViewLine(int client, const float eye[3], const float view[3], bool &fi
     {
         g_muzzleHit[client] = GetClientUserId(hit);
     }
-    float miss;
-    int traced;
-    int blocker = TeammateInLineOfFire(client, eye, barrel, aimed, HeldFireRadius(client), miss, traced);
-    if (blocker == 0)
-    {
-        g_lastBlocker[client] = 0;
-        return;
-    }
-    fire = false;
-    NoteBlocker(client, blocker, 0, miss, traced);
 }
 
 // The line-of-fire radius of `client`, wider while a teammate blocked its shot in the last tick: the shot waits until the
@@ -1127,7 +1111,7 @@ float HeldFireRadius(int client)
     return g_lastBlocker[client] == 0 ? radius : radius + LINE_OF_FIRE_RELEASE_MARGIN;
 }
 
-// Keeps the teammate that blocks the shot of `client` at the player of user id `userid` (0 along the view), with one line
+// Keeps the teammate that blocks the shot of `client` at the player of user id `userid`, with one line
 // each time a new teammate starts to block, not one per tick.
 void NoteBlocker(int client, int blocker, int userid, float miss, int traced)
 {
@@ -1162,7 +1146,11 @@ void CheckLineOfFire(int client, const float eye[3], const float view[3], bool &
     if (g_hasIntent[client] && g_orderAlongView[client])
     {
         g_steerTarget[client] = 0;
-        CheckViewLine(client, eye, view, fire);
+        g_lastBlocker[client] = 0;
+        if (fire)
+        {
+            NoteViewLine(client, eye);
+        }
         return;
     }
     int other = userid != 0 ? GetClientOfUserId(userid) : 0;

@@ -176,23 +176,20 @@ def test_a_puppet_that_fires_along_its_view_needs_no_target_and_waits_for_none()
     assert run.count("g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(") == 2
 
 
-def test_a_teammate_in_the_line_holds_a_shot_along_the_view() -> None:
+def test_no_teammate_holds_a_shot_along_the_view() -> None:
     source = puppet_source()
     check = _body(source, "void CheckLineOfFire(")
     begin = check.index("if (g_hasIntent[client] && g_orderAlongView[client])")
-    branch = check[begin : check.index("}", begin)]
-    assert "CheckViewLine(client, eye, view, fire);" in branch
-    assert "return;" in branch
-    assert begin < check.index("if (other == 0 ||")
-    line = _body(source, "void CheckViewLine(")
-    # Both the bullets of this command and the view that it turns to.
-    assert "ViewLineEnd(client, eye, g_cmdAim[client], barrel);" in line
-    assert "ViewLineEnd(client, eye, view, aimed);" in line
-    assert line.index("TeammateInLineOfFire(client, eye, barrel, aimed,") < line.rindex("fire = false;")
-    # Neither a teammate nor glass ends the line, so a teammate behind either is seen.
-    ends = _body(source, "public bool TraceViewLine(")
-    assert "return entity == 0;" in ends
-    assert "GetClientTeam(entity) != GetClientTeam(shooter)" in ends
+    end = check.index("return;", begin)
+    # The branch leaves before every check of a teammate, and hands the order on as it came.
+    assert end < check.index("if (other == 0 ||") < check.index("TeammateInLineOfFire(")
+    assert "NoteViewLine(client, eye);" in check[begin:end]
+    assert "fire = " not in check[begin:end]
+    # The note is for the shot line only: it gets no order to change, and asks for no teammate.
+    assert "void NoteViewLine(int client, const float eye[3])" in source
+    note = _body(source, "void NoteViewLine(")
+    assert "TeammateInLineOfFire(" not in note
+    assert "g_muzzleHit[client] = GetClientUserId(hit);" in note
 
 
 class _Model:
