@@ -147,7 +147,7 @@ def test_a_narrow_area_gets_a_wall_inside_its_own_rectangle_and_the_links_stay_c
     boxes = lowcover.cover_boxes(region)
     assert len(boxes) == 3
     assert np.isfinite(boxes).all()
-    for area, box in enumerate(boxes):
+    for area, box in enumerate(map(np.asarray, boxes)):
         x0, y0, x1, y1 = bounds[area]
         assert x0 <= box[0] < box[3] <= x1
         assert y0 <= box[1] < box[4] <= y1

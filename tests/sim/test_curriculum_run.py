@@ -57,7 +57,7 @@ def _release_compiled_programs() -> Iterator[None]:
     """Each run compiles every stage's programs; dropping them after a test keeps the worker's memory from
     growing with each run (the peak of this file alone fell by about a sixth)."""
     yield
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     gc.collect()
     trim_heap()
 

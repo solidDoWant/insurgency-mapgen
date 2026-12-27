@@ -63,7 +63,7 @@ def _drawn(stage: str, batch: int, placed: tuple[tuple[str, bool], ...]) -> Orde
 
 
 def _sample(stage: str, batch: int = 64, **placed: bool) -> Order:
-    return jax.tree.map(np.asarray, _drawn(stage, batch, tuple(placed.items())))  # type: ignore[no-any-return]
+    return jax.tree.map(np.asarray, _drawn(stage, batch, tuple(placed.items())))
 
 
 def test_the_movement_stage_orders_a_move_to_the_goal_and_nothing_else() -> None:

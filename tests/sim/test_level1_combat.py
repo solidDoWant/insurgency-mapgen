@@ -231,7 +231,7 @@ def _kill_learner_in_engagement(env: Level1Env, victim: int) -> None:
         core = {**core, "alive": core["alive"].at[victim].set(False), "health": core["health"].at[victim].set(0.0)}
         return core, own
 
-    hook.tick = tick  # type: ignore[method-assign]
+    hook.tick = tick
     # The batch finds its compiled tick by the hooks' settings, which this patch does not change: it would play the
     # plain tick of an earlier env, or leave the patched one for a later env. So this env gets a program of its own.
     assert batch.one_program
@@ -679,7 +679,7 @@ def test_a_hit_mark_keeps_its_direction_when_the_player_turns_and_moves() -> Non
     before = _mark(env)
     yaw = np.full_like(np.asarray(env.batch.hook_state[0]["perceived.view_yaw"]), np.radians(-45.0))
     env.batch.hook_state[0]["perceived.view_yaw"] = yaw
-    env.batch.state["positions"] = np.asarray(env.batch.state["positions"]) + np.float32([-400.0, 300.0, 0.0])
+    env.batch.state["positions"] = np.asarray(env.batch.state["positions"]) + np.array([-400.0, 300.0, 0.0], np.float32)
     assert np.array_equal(_mark(env), before)
     assert np.allclose(before[:, 1], (-1.0, 0.0), atol=1e-6)
 

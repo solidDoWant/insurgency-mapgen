@@ -72,7 +72,7 @@ def gate_config() -> TrainConfig:
 
 def _free_programs() -> None:
     """Drop the programs a stage compiled. Kept over the whole sequence they fill a CI pod's memory."""
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     gc.collect()
     trim_heap()
 
@@ -86,7 +86,7 @@ def _leave_out_the_scripted_bots(env: Any, params: Any) -> None:
             played = skillexam.play(env.skill, env._exam_config(holdout), seed, env._act, params)
             return dict(zip(("numbers", "groups"), played, strict=True))
 
-        env._scripted = SimpleNamespace(get=own_table)  # type: ignore[assignment]
+        env._scripted = SimpleNamespace(get=own_table)
         return
     if not hasattr(env, "_score"):  # the movement stage's exam belongs to its trainer
         return

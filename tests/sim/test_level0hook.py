@@ -314,7 +314,7 @@ def _one_of(level0s: dict[str, tuple[Level0, str | None]]) -> Level0:
     branches = [play(name, *entry) for name, entry in level0s.items()]
 
     def level0(params: Any, carry: _Memory, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
-        return jax.lax.switch(carry.which, branches, params, carry, own, order)  # type: ignore[no-any-return]
+        return jax.lax.switch(carry.which, branches, params, carry, own, order)
 
     return level0
 

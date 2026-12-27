@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -23,12 +24,13 @@ from mapgen.sim.calibrate import (
     require_two_runs,
     spread_floors,
 )
+from mapgen.sim.map import SimMap
 from mapgen_trace.record import RoundRecord
 from tests.sim.test_calibrate import build, quick
 
 
 def _item(name: str, runs: int) -> MapInput:
-    return MapInput(name, None, None, tuple(EngineRun(f"run-{i}", ()) for i in range(runs)), 2, 2)  # type: ignore[arg-type]
+    return MapInput(name, mock.Mock(spec=SimMap), None, tuple(EngineRun(f"run-{i}", ()) for i in range(runs)), 2, 2)
 
 
 def _spreads(values: dict[str, float | None]) -> dict[str, dict[str, float | None]]:
@@ -80,7 +82,7 @@ def test_calibrate_stops_on_a_one_run_fit_map_before_any_fit_work(tmp_path: Path
 def test_the_spread_of_two_runs_is_their_distance_on_fit_cells() -> None:
     near = RoundRecord(((10.0, 10.0), (100.0, 10.0)), (), (), (), None)
     far = RoundRecord(((60.0, 10.0), (300.0, 10.0)), (), (), (), None)
-    item = MapInput("m", None, None, (EngineRun("a", (near,)), EngineRun("b", (far,))), 2, 2)  # type: ignore[arg-type]
+    item = MapInput("m", mock.Mock(spec=SimMap), None, (EngineRun("a", (near,)), EngineRun("b", (far,))), 2, 2)
     fit = emd(distributions([near], FIT_CELL), distributions([far], FIT_CELL), FIT_CELL)["occupancy"]
     fine = emd(distributions([near]), distributions([far]))["occupancy"]
     assert fit != pytest.approx(fine)

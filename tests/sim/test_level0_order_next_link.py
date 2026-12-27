@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -86,8 +87,8 @@ def _hook_links(positions: np.ndarray, there: np.ndarray, edges: tuple[SimEdge, 
     sim = _sim_map()
     sim = replace(sim, ray_visibility=sim.visibility, edges=sim.edges if edges is None else edges)
     batch = JaxBatch(sim, [AgentSpec(0, ((0,),))], seed=1, rounds=1, time_limit=10.0, hooks=(), ends_on_arrival=False)
-    hook = SimpleNamespace(policies=SimpleNamespace(_ids=jnp.arange(2)), _jumps=_jump_tables(batch))
-    links = Level0Hook._next_links(hook, batch, jnp.asarray(positions), jnp.asarray(there, jnp.int32))  # type: ignore[arg-type]
+    hook = mock.Mock(spec=Level0Hook, policies=SimpleNamespace(_ids=jnp.arange(2)), _jumps=_jump_tables(batch))
+    links = Level0Hook._next_links(hook, batch, jnp.asarray(positions), jnp.asarray(there, jnp.int32))
     return np.asarray(links)
 
 

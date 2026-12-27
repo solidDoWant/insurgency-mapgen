@@ -26,7 +26,7 @@ def _temp_bytes(compiled: jax.stages.Compiled) -> int:
 def test_the_positional_draw_stays_within_its_memory_bound_at_the_full_batch() -> None:
     config = _config()
     tables = level0env.map_tables(config)
-    kinds = jax.ShapeDtypeStruct((BATCH,), jnp.int32)  # type: ignore[no-untyped-call]
+    kinds = jax.ShapeDtypeStruct((BATCH,), jnp.int32)
     draw = jax.jit(lambda key, k, t, r: positionalexam._stripped_reset(config, key, k, t, r))
     compiled = draw.lower(jax.random.key(0), kinds, tables, level0env.knob_range_array(config)).compile()
     # The setup attempts run in one loop body, so the program holds one draw's batch x 256 candidate buffers (about
@@ -43,7 +43,7 @@ def test_the_step_stays_within_its_memory_bound_at_the_full_batch() -> None:
         tables,
         level0env.knob_range_array(config),
     )
-    action = jax.tree.map(lambda x: jax.ShapeDtypeStruct((x.shape[0], *x.shape[2:]), x.dtype), state.history)  # type: ignore[no-untyped-call]
+    action = jax.tree.map(lambda x: jax.ShapeDtypeStruct((x.shape[0], *x.shape[2:]), x.dtype), state.history)
     compiled = jax.jit(level0env._step_batch).lower(state, action).compile()
     assert _temp_bytes(compiled) < 1024 * MIB
 
@@ -57,7 +57,7 @@ def _step_temp_bytes(batch: int) -> int:
         tables,
         level0env.knob_range_array(config),
     )
-    action = jax.tree.map(lambda x: jax.ShapeDtypeStruct((x.shape[0], *x.shape[2:]), x.dtype), state.history)  # type: ignore[no-untyped-call]
+    action = jax.tree.map(lambda x: jax.ShapeDtypeStruct((x.shape[0], *x.shape[2:]), x.dtype), state.history)
     return _temp_bytes(jax.jit(level0env._step_batch).lower(state, action).compile())
 
 

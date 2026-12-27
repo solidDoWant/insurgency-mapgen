@@ -502,8 +502,8 @@ def _wall_the_player_falls_through() -> CollisionMesh:
     return CollisionMesh(np.concatenate([ground.vertices, wall.vertices]), faces, no_floor_faces=flagged)
 
 
-def _link_over(triangles: object) -> bool:
-    field = build_field(triangles, BOX, (-100.0, 300.0))  # type: ignore[arg-type]
+def _link_over(triangles: MeshTriangles) -> bool:
+    field = build_field(triangles, BOX, (-100.0, 300.0))
     return _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
 
 
@@ -514,7 +514,7 @@ def test_a_surface_a_player_falls_through_does_not_block_the_hull() -> None:
 
 
 def test_building_a_field_compiles_no_jax_programs() -> None:
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     drain_compiles()
     build_field(_boxes(GROUND, (0.0, 0.0, 0.0, 40.0, 40.0, 60.0)), BOX, (-100.0, 300.0))
     compiled = drain_compiles().get("compiled", {})

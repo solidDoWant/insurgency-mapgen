@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from typing import Any
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +14,7 @@ import pytest
 
 from mapgen.sim import bipod, level0order, level0recoil
 from mapgen.sim.hullfield import HullField, build_field
+from mapgen.sim.jaxbatch import JaxPolicies
 from mapgen.sim.jaxmotor import (
     BIPOD_EYE_SPEED,
     NEVER,
@@ -414,9 +416,9 @@ def test_a_learner_without_a_bipod_weapon_has_no_bipod_state() -> None:
 def test_a_bot_at_a_ledge_in_the_hook_takes_the_order_from_level_one() -> None:
     ledge = _field((16.0, -100.0, 0.0, 40.0, 100.0, 40.0))
     hook = Level0Hook(
-        None,  # type: ignore[arg-type]
+        mock.Mock(spec=JaxPolicies),
         team=2,
-        level0=lambda *_: None,  # type: ignore[arg-type]
+        level0=mock.Mock(return_value=None),
         carry=None,
         latency=0,
         field=ledge,

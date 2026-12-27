@@ -209,7 +209,7 @@ def test_a_bot_hit_for_sixty_and_then_killed_loses_a_hundred_in_all() -> None:
             h[0, 0], alive[0, 0] = 0.0, False
         env.batch.state["health"], env.batch.state["alive"] = h, alive
 
-    env.batch.step = fake_tick  # type: ignore[method-assign]
+    env.batch.step = fake_tick
     first = env.step(None)
     phase["now"] = "kill"
     second = env.step(None)

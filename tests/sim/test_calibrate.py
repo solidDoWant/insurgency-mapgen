@@ -375,7 +375,7 @@ def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_t
 
     def counting(prepared: Any) -> Any:
         gc.collect()
-        live = jax.live_arrays()  # type: ignore[no-untyped-call]
+        live = jax.live_arrays()
         sight = [a for a in live if a.shape == (areas, areas) and a.dtype == bool]
         rows = len(prepared[0].policies.targets)
         # The number of edges of each walk: two bytes a value.

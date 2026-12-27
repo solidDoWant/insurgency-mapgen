@@ -107,7 +107,7 @@ def test_a_name_that_no_exam_gives_is_found(throws: tuple[StageDeclaration, list
     assert missing(replace(stage, main_metric="error_open_frag"), exams[0]) == {"error_open_frag"}
     first = stage.rules[0]
     for change in ({"metric": "success_frag"}, {"count_key": "throws_frag"}, {"sample_key": "few_throws"}):
-        wrong = replace(first, **change)  # type: ignore[arg-type]
+        wrong = replace(first, **change)
         assert missing(replace(stage, rules=(wrong,)), exams[0]) == set(change.values())
 
 

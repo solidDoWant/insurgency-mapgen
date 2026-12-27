@@ -38,7 +38,7 @@ def _host(script: Script, start: float) -> list[float]:
     for k, (aim, lives) in enumerate(script):
         agents = {a: tuple(PLACES[a].tolist()) for a in (ENEMY, OTHER) if lives or a != ENEMY}
         intent = Intent(aim_at=None if aim < 0 else aim)
-        yaws.append(float(motor.step(intent, start + k * DT, DT, agents, {}).yaw))  # type: ignore[arg-type]
+        yaws.append(float(motor.step(intent, start + k * DT, DT, agents, {}).yaw))
     return yaws
 
 

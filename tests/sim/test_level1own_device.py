@@ -168,7 +168,7 @@ def _disturbed(env: Level1Env, hand: _ByHand, rng: np.random.Generator) -> None:
             positions[..., 0] += pushed.pop() * 60.0
             env.batch.state["positions"] = jnp.asarray(positions)
 
-    env.batch.step = shoved  # type: ignore[method-assign]
+    env.batch.step = shoved
     for moment in range(MOMENTS):
         shape = np.asarray(env.batch.state["alive"]).shape
         if moment % 4 == 1:
@@ -252,7 +252,7 @@ def _wound(env: Level1Env, rng: np.random.Generator) -> None:
         if rng.random() < 0.2:
             _kill(env, rng)
 
-    env.batch.step = shot  # type: ignore[method-assign]
+    env.batch.step = shot
 
 
 def test_the_step_s_credit_and_killers_are_the_host_s(monkeypatch: pytest.MonkeyPatch) -> None:
