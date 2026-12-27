@@ -493,7 +493,7 @@ def test_the_rules_table_shows_best_possible_scaled_bars_and_a_headline_that_is_
 ) -> None:
     with browser.open((margins_site / "stage-level0-1-movement.html").as_uri(), 1920, 1080) as page:
         rows = page.evaluate(ROWS)
-        fall = next(v for k, v in rows.items() if "Fall rate on flat" in k)
+        fall = next(v for k, v in rows.items() if "Health lost to falls on flat" in k)
         time_ = next(v for k, v in rows.items() if "Time to goal on flat" in k)
         reach = next(v for k, v in rows.items() if "Reach rate on flat" in k)
         assert "best possible" in fall[0]

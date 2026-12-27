@@ -69,7 +69,11 @@
         # The headless browser for scripts/screenshot-dashboard.sh. A package, not
         # a dev shell tool: the CI image is built from the dev shell and has no
         # use for a browser.
-        packages.dashboard-browser = pkgs.chromium;
+        # A machine without /etc/fonts (the test machine) has no font at all, and Chromium exits on some pages.
+        packages.dashboard-browser = pkgs.writeShellScriptBin "chromium" ''
+          [ -e /etc/fonts/fonts.conf ] || export FONTCONFIG_FILE="''${FONTCONFIG_FILE:-${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}}"
+          exec ${pkgs.chromium}/bin/chromium "$@"
+        '';
 
         devShells.default = requireGitSource (pkgs.mkShell {
           packages = [

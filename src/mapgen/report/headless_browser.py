@@ -3,15 +3,23 @@
 Developer tool: the dashboard screenshots (`scripts/screenshot-dashboard.sh`) and the browser tests use it. Pages
 run their JavaScript. `find_browser` returns the binary named by `MAPGEN_BROWSER`, or `chromium` on the path,
 and `None` when neither exists, so tests skip on a machine with no browser (CI has none).
+
+No wait lasts longer than `TIMEOUT_SECONDS`. Chromium reserves far more address space than it uses, and under an
+address space limit (`ulimit -v`) its renderer dies. So the browser lifts the soft limit for itself. A hard limit
+stays, and then the error says so.
 """
 
 import base64
+import contextlib
 import fcntl
 import json
 import os
+import resource
+import select
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,6 +27,15 @@ from typing import IO, Any
 
 BROWSER_ENV = "MAPGEN_BROWSER"
 SETTLE_MS = 1500  # after the load event, for scripts that draw (the replay player's canvas)
+TIMEOUT_SECONDS = 120.0  # for one answer or one event; the 3D views are drawn in software and take seconds
+STOP_SECONDS = 30.0
+
+
+def _limit_note() -> str:
+    hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+    if hard == resource.RLIM_INFINITY:
+        return ""
+    return f" (the address space is limited to {hard >> 30} GiB by a hard `ulimit -v`, too little for Chromium)"
 
 
 def find_browser() -> str | None:
@@ -110,12 +127,18 @@ class Browser:
         to_browser_r, to_browser_w = os.pipe()
         from_browser_r, from_browser_w = os.pipe()
         # Park the child's ends above fd 4, so moving them onto 3 and 4 cannot overwrite one another.
+        # The low ones must be closed: a write end that stays open here would hide that the browser has died.
+        low = (to_browser_r, from_browser_w)
         to_browser_r = fcntl.fcntl(to_browser_r, fcntl.F_DUPFD, 10)
         from_browser_w = fcntl.fcntl(from_browser_w, fcntl.F_DUPFD, 10)
+        for descriptor in low:
+            os.close(descriptor)
 
         def wire() -> None:  # the DevTools pipe protocol reads fd 3 and writes fd 4
             os.dup2(to_browser_r, 3)
             os.dup2(from_browser_w, 4)
+            hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+            resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
 
         self._proc = subprocess.Popen(
             [
@@ -144,14 +167,21 @@ class Browser:
         self._buffer = b""
         self._events: list[str] = []
 
-    def _read(self) -> dict[str, Any]:
+    def _read(self, deadline: float, waiting_for: str) -> dict[str, Any]:
         while b"\0" not in self._buffer:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([self._in], [], [], left)[0]:
+                raise TimeoutError(
+                    f"the browser did not send {waiting_for} within {TIMEOUT_SECONDS:g} s{_limit_note()}"
+                )
             chunk = os.read(self._in.fileno(), 1 << 20)
             if not chunk:
-                raise RuntimeError("the browser closed its DevTools pipe")
+                raise RuntimeError(f"the browser closed its DevTools pipe{_limit_note()}")
             self._buffer += chunk
         raw, self._buffer = self._buffer.split(b"\0", 1)
         message: dict[str, Any] = json.loads(raw)
+        if message.get("method") == "Inspector.targetCrashed":
+            raise RuntimeError(f"the page crashed while the browser was waited on for {waiting_for}{_limit_note()}")
         if "method" in message:
             self._events.append(str(message["method"]))
         return message
@@ -163,8 +193,9 @@ class Browser:
             request["sessionId"] = session
         self._out.write(json.dumps(request).encode() + b"\0")
         self._out.flush()
+        deadline = time.monotonic() + TIMEOUT_SECONDS
         while True:
-            message = self._read()
+            message = self._read(deadline, f"an answer to {method}")
             if message.get("id") == self._next_id:
                 if "error" in message:
                     raise RuntimeError(f"{method}: {message['error']}")
@@ -175,11 +206,9 @@ class Browser:
         self._events.clear()
 
     def wait_event(self, name: str) -> None:
-        self._wait_event(name)
-
-    def _wait_event(self, name: str) -> None:
+        deadline = time.monotonic() + TIMEOUT_SECONDS
         while name not in self._events:
-            self._read()
+            self._read(deadline, f"the event {name}")
         self._events.clear()
 
     @contextmanager
@@ -188,6 +217,7 @@ class Browser:
         target = self.call("Target.createTarget", {"url": "about:blank"})["targetId"]
         session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
         try:
+            self.call("Inspector.enable", session=session)  # reports a crash of the page
             self.call("Page.enable", session=session)
             self.call(
                 "Emulation.setDeviceMetricsOverride",
@@ -198,24 +228,31 @@ class Browser:
                 self.call("Emulation.setTimezoneOverride", {"timezoneId": timezone}, session)
             self._events.clear()
             self.call("Page.navigate", {"url": url}, session)
-            self._wait_event("Page.loadEventFired")
+            self.wait_event("Page.loadEventFired")
             page = Page(self, target, session)
             page.settle()
             yield page
         finally:
-            self.call("Target.closeTarget", {"targetId": target})
+            with contextlib.suppress(RuntimeError, OSError):  # would hide the error that brought us here
+                self.call("Target.closeTarget", {"targetId": target})
 
     def close(self) -> None:
         self._proc.terminate()
-        self._proc.wait(timeout=30)
-        self._out.close()
+        try:
+            self._proc.wait(timeout=STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.wait(timeout=STOP_SECONDS)
+        with contextlib.suppress(BrokenPipeError):
+            self._out.close()
         self._in.close()
 
 
 @contextmanager
 def launch(binary: str) -> Generator[Browser]:
     """Start the browser with a throwaway profile; stop it on exit."""
-    with tempfile.TemporaryDirectory() as profile:
+    # A child of the browser may still write to the profile while it goes away.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         browser = Browser(binary, profile)
         try:
             yield browser
