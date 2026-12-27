@@ -27,12 +27,14 @@ import numpy.typing as npt
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, shortest_path
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
     BallisticsTables,
     default_ballistics_tables,
 )
+from mapgen.sim.core.bvh import SightBVH, build_sight_bvh
 from mapgen.sim.core.objectives import DEFAULT_ZONE_RADIUS, ObjectiveRules
 from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
@@ -59,6 +61,7 @@ from mapgen.sim.sightfield import SightField
 # Sidecar JSON files emitted alongside <map>.simmap.json containing unwalkable directed nav links.
 _HULL_LINKS_SUFFIX: Final = ".simhull.json"
 _BORDER_LEDGES_SUFFIX: Final = ".borderledges.json"
+_SIMMESH_SUFFIX: Final = ".simmesh.npz"
 _BLOCKED_LINKS_SUFFIXES: Final[tuple[str, ...]] = (_HULL_LINKS_SUFFIX, _BORDER_LEDGES_SUFFIX)
 
 # Edge flag bit positions matching SimEdge attributes.
@@ -1465,11 +1468,89 @@ def load_blocked_links_sidecar(
     return frozenset(blocked)
 
 
+def _build_sight_bvh_from_collision_mesh(
+    mesh: CollisionMesh,
+    origin_shift: npt.NDArray[np.float32],
+    *,
+    exclude_doors: bool = False,
+    exclude_breakables: bool = False,
+) -> SightBVH | None:
+    """Build a recentered ``float32``/``int32`` :class:`SightBVH` from sight-blocking faces."""
+    keep = (~mesh.clip_faces) & (~mesh.see_through_faces) & (~mesh.pane_faces)
+    if mesh.face_sources is not None:
+        if exclude_doors:
+            keep = keep & (~np.isin(mesh.face_sources, ("func_door", "func_door_rotating")))
+        if exclude_breakables:
+            keep = keep & (mesh.face_sources != "func_breakable")
+    faces = mesh.faces[keep]
+    if len(faces) == 0:
+        return None
+    verts = mesh.vertices.astype(np.float64, copy=True)
+    verts[:, 0] -= float(origin_shift[0])
+    verts[:, 1] -= float(origin_shift[1])
+    return build_sight_bvh(verts, faces)
+
+
+def _build_sight_bvh_from_simmesh_npz(
+    path: Path,
+    origin_shift: npt.NDArray[np.float32],
+) -> SightBVH | None:
+    """Build a recentered ``float32``/``int32`` :class:`SightBVH` from a ``<map>.simmesh.npz`` sidecar."""
+    with np.load(path, allow_pickle=False) as archive:
+        verts = np.asarray(archive["vertices"], dtype=np.float64).reshape(-1, 3)
+        faces = np.asarray(archive["faces"], dtype=np.int64).reshape(-1, 3)
+        if len(faces) == 0:
+            return None
+        keep = np.ones(len(faces), dtype=np.bool_)
+        for key in ("clip_faces", "glass_faces", "grate_faces", "pane_faces"):
+            if key in archive.files:
+                keep &= ~np.asarray(archive[key], dtype=np.bool_).reshape(-1)
+    sight_faces = faces[keep]
+    if len(sight_faces) == 0:
+        return None
+    verts_shifted = verts.copy()
+    verts_shifted[:, 0] -= float(origin_shift[0])
+    verts_shifted[:, 1] -= float(origin_shift[1])
+    return build_sight_bvh(verts_shifted, sight_faces)
+
+
+def _resolve_sight_bvh(
+    sim_map: SimMap,
+    *,
+    collision_mesh: CollisionMesh | None,
+    sim_cache: Path | None,
+    origin_shift: npt.NDArray[np.float32],
+    exclude_doors: bool,
+    exclude_breakables: bool,
+) -> SightBVH | None:
+    """Resolve static 3D sight BVH from explicit mesh, ``.simmesh.npz`` sidecar, or BSP fallback."""
+    if collision_mesh is not None:
+        return _build_sight_bvh_from_collision_mesh(
+            collision_mesh,
+            origin_shift,
+            exclude_doors=exclude_doors,
+            exclude_breakables=exclude_breakables,
+        )
+    if sim_cache is not None and sim_map.map_name and Path(sim_map.map_name).name == sim_map.map_name:
+        simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
+        if simmesh_path.is_file():
+            return _build_sight_bvh_from_simmesh_npz(simmesh_path, origin_shift)
+    if sim_map.bsp_path is not None and sim_map.bsp_path.is_file():
+        return _build_sight_bvh_from_collision_mesh(
+            sim_map.collision_mesh(),
+            origin_shift,
+            exclude_doors=exclude_doors,
+            exclude_breakables=exclude_breakables,
+        )
+    return None
+
+
 def map_spec_from_world(
     sim_map: SimMap,
     *,
     hull_field: HullField | None = None,
     sight_field: SightField | None = None,
+    collision_mesh: CollisionMesh | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -1600,6 +1681,14 @@ def map_spec_from_world(
         resolved_caps,
         origin_shift,
     )
+    sight_bvh = _resolve_sight_bvh(
+        sim_map,
+        collision_mesh=collision_mesh,
+        sim_cache=sim_cache,
+        origin_shift=origin_shift,
+        exclude_doors=num_doors > 0,
+        exclude_breakables=num_breakables > 0,
+    )
 
     tables = SimStaticTables(
         area_centers=jnp.asarray(centers_pad, dtype=jnp.float32),
@@ -1631,6 +1720,7 @@ def map_spec_from_world(
         breakable_bounds=None if brk_bounds is None else jnp.asarray(brk_bounds, dtype=jnp.float32),
         breakable_kind=None if brk_kind is None else jnp.asarray(brk_kind, dtype=jnp.int8),
         breakable_valid=None if brk_valid is None else jnp.asarray(brk_valid, dtype=jnp.bool_),
+        sight_bvh=sight_bvh,
     )
 
     return MapSpec(
@@ -1652,6 +1742,7 @@ def map_spec_from_world(
 def map_spec_from_simmap(
     sim_map: SimMap,
     *,
+    collision_mesh: CollisionMesh | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -1668,6 +1759,7 @@ def map_spec_from_simmap(
         sim_map,
         hull_field=sim_map.hull_field,
         sight_field=None if sim_map.hull_field is None else sim_map.hull_field.sight,
+        collision_mesh=collision_mesh,
         weapon_stats_doc=weapon_stats_doc,
         num_agents=num_agents,
         num_rays=num_rays,

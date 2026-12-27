@@ -35,6 +35,7 @@ import numpy as np
 
 from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.ballistics import BallisticsTables
+from mapgen.sim.core.bvh import SightBVH
 from mapgen.sim.core.explosives import ExplosivesTables
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
@@ -52,7 +53,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.map import SimMap, read_sim_map
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 1
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 2
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
@@ -63,6 +64,7 @@ _SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
     ".simray.npy",
     ".simhull.json",
     ".borderledges.json",
+    ".simmesh.npz",
 )
 _SAFE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -70,6 +72,7 @@ _NAMEDTUPLE_REGISTRY: Final[dict[str, type[Any]]] = {
     "SimStaticTables": SimStaticTables,
     "BallisticsTables": BallisticsTables,
     "ExplosivesTables": ExplosivesTables,
+    "SightBVH": SightBVH,
 }
 
 _SCALAR_PARSERS: Final[dict[str, Callable[[Any], Any]]] = {
