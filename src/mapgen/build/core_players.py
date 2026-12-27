@@ -34,8 +34,9 @@ from mapgen.build.core_policy import (
     unreported,
 )
 from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
-from mapgen.sim.core.map_bridge import load_blocked_links_sidecar, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.train_runner import _compute_single_map_digest
 from mapgen.sim.intent import Intent
 from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path
 from mapgen.sim.policy import Observation, PolicyFormatError
@@ -68,6 +69,7 @@ class CorePlayers:
         self.sim_map = sim_map
         with jax.default_device(jax.devices("cpu")[0]):
             self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays, sim_cache=sim_cache)
+            _check_map(model, self.spec)
             self._act = jax.jit(model.policy.act_fn)
             self._act_lower = None if model.lower is None else jax.jit(model.lower.policy.act_fn)
             self._modulate = jax.jit(modulate_l0_action_with_l1)
@@ -130,6 +132,28 @@ class CorePlayers:
             vectors = input_vectors(observations, self.model.team, self.spec, self.model)
             actions, after, _ = self._act_lower(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(self._modulate(actions, jnp.asarray(orders))), np.asarray(after)
+
+
+def _check_map(model: CoreModel, spec: MapSpec) -> None:
+    """Warn when the tables of a map of the training are others than those of the training.
+
+    That is no reason to refuse the model: core's digest also covers the weapon table and the way core reads a map, so
+    after a change of core it differs for each older model, also with the right files.
+    The model may name more maps than its folder holds: only the played map is compared.
+    """
+    if spec.map_name not in model.maps:
+        return
+    trained = model.map_digests.get(spec.map_name)
+    if trained is None:
+        log.warning("the model names no digest of %s: its map files may be others than in the training", spec.map_name)
+    elif _compute_single_map_digest(spec) != trained:
+        log.warning(
+            "the tables of %s are not those that the model was trained on, so it may play worse. Either the files in "
+            "its folder `%s` are others, or core has changed since the training (its weapon table, or how it reads a "
+            "map)",
+            spec.map_name,
+            MAPS_DIR,
+        )
 
 
 def load_players(folder: Path, game: GameMap) -> CorePlayers:

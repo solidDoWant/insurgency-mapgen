@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -20,11 +21,13 @@ from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single, modulate_l0_action_with_l1, policy_hidden_dim
+from mapgen.sim.core.map_bridge import map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta
 from mapgen.sim.map import SimMap, source_stamp_path, write_sim_map
 from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
 from tests.sim.test_core_map_bridge import _corridor_simmap, _detour_simmap
-from tests.sim.test_core_policy import save_model
+from tests.sim.test_core_policy import RAYS, save_model
 
 SEED = 7
 STRIDE = 2
@@ -297,3 +300,40 @@ def test_on_a_map_of_its_training_a_model_walks_with_the_files_of_the_training(
     other = save_model(tmp_path / "other", {"dt": 0.1, "stride": STRIDE, "maps": ["elsewhere"]})
     assert int(load_players(other, game).spec.tables.walk_next[0, 3]) == 3
     assert built.pop() is sim
+
+
+def test_map_files_that_are_not_those_of_the_training_give_one_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(core_players, "ROWS", 1)
+    sim = _detour_simmap()
+    training = tmp_path / "training"
+    lists = f"{sim.map_name}.simhull.json"
+    hull = {"map": sim.map_name, "nav_sha256": sim.nav_sha256, "blocked": [[10, 13]]}
+    write_sim_map(sim, training)
+    (training / lists).write_text(json.dumps(hull))
+    # The trainer's own metadata, from another number of players than the brain has. The second map is not copied.
+    specs = [
+        map_spec_from_simmap(sim, num_agents=4, num_rays=RAYS, sim_cache=training),
+        map_spec_from_simmap(_corridor_simmap(), num_agents=4, num_rays=RAYS),
+    ]
+    meta = _build_checkpoint_extra_meta(specs, stride=STRIDE, max_ticks=900)
+    assert len(meta["map_digests"]) == 2
+    folder = save_model(tmp_path / "latest", meta)
+    maps = folder / MAPS_DIR
+    source_stamp_path(write_sim_map(sim, maps)).write_text(json.dumps({"bsp_sha256": "game-bsp"}))
+    (maps / lists).write_text(json.dumps(hull))
+    load_players(folder, game_of(sim))
+    assert "digest" not in caplog.text
+    # The same nav mesh, but the list of the links that a player can't walk is another.
+    (maps / lists).write_text(json.dumps({**hull, "blocked": []}))
+    load_players(folder, game_of(sim))
+    (warning,) = [r.getMessage() for r in caplog.records if "not those that the model was trained on" in r.getMessage()]
+    assert sim.map_name in warning
+    assert "files in its folder `maps` are others" in warning
+    assert "core has changed since the training" in warning
+    del meta["map_digests"]
+    older = save_model(tmp_path / "older", meta)
+    shutil.copytree(maps, older / MAPS_DIR)
+    load_players(older, game_of(sim))
+    assert f"names no digest of {sim.map_name}" in caplog.text
