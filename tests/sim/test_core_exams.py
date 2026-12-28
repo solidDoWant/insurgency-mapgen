@@ -220,6 +220,7 @@ def _assert_metrics_close(a: CoreExamMetrics, b: CoreExamMetrics) -> None:
     assert np.isclose(a.objectives_per_round, b.objectives_per_round, atol=1e-5)
     assert np.isclose(a.damage_dealt_per_episode, b.damage_dealt_per_episode, atol=1e-3)
     assert np.isclose(a.extreme_pitch_frac, b.extreme_pitch_frac, atol=1e-5)
+    assert np.isclose(a.no_vis_extreme_pitch_frac, b.no_vis_extreme_pitch_frac, atol=1e-5)
 
 
 def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
@@ -1460,3 +1461,160 @@ def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics(distant_ma
     assert np.isfinite(exam_m.aim_yaw_error_deg)
     assert np.isfinite(exam_m.aim_pitch_error_deg)
     assert 0.0 <= exam_m.empty_mag_reload_frac <= 1.0
+
+
+def test_combat_env_pitch_stop_prob_initializes_extreme_pitch_and_preserves_default(distant_map_4: MapSpec) -> None:
+    """pitch_stop_prob=1.0 initializes controlled pitch to +/-85 deg facing the visible enemy; 0.0 is unchanged."""
+    map_spec = distant_map_4
+
+    with pytest.raises(ValueError, match="pitch_stop_prob"):
+        make_l0_combat_env_from_map_spec(map_spec, pitch_stop_prob=-0.1)
+    with pytest.raises(ValueError, match="pitch_stop_prob"):
+        make_l0_combat_env_from_map_spec(map_spec, pitch_stop_prob=1.5)
+    with pytest.raises(ValueError, match="pitch_stop_prob"):
+        make_l0_combat_env_from_map_spec(map_spec, pitch_stop_prob=float("nan"))
+
+    batch_size = 16
+    _, reset_default, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        aim_jitter_deg=5.0,
+        enemy_spawn_jitter=8.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+    )
+    _, reset_zero, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        aim_jitter_deg=5.0,
+        enemy_spawn_jitter=8.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+        pitch_stop_prob=0.0,
+    )
+    _, reset_stop, _ = make_l0_combat_env_from_map_spec(
+        map_spec,
+        engagement_range=(200.0, 700.0),
+        batch_size=batch_size,
+        aim_jitter_deg=5.0,
+        enemy_spawn_jitter=8.0,
+        off_axis_prob=0.5,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+        pitch_stop_prob=1.0,
+    )
+
+    key = jax.random.PRNGKey(909)
+    state_default, _ = jax.jit(reset_default)(key, map_spec.tables)
+    state_zero, _ = jax.jit(reset_zero)(key, map_spec.tables)
+    state_stop, _ = jax.jit(reset_stop)(key, map_spec.tables)
+    _assert_no_64bit_leaves(state_stop)
+
+    # pitch_stop_prob=0.0 is bit-identical to default behavior (near-level pitch and tick-0 sight).
+    np.testing.assert_array_equal(
+        np.asarray(jax.device_get(state_default.agents.pitch)),
+        np.asarray(jax.device_get(state_zero.agents.pitch)),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(jax.device_get(state_default.agents.yaw)),
+        np.asarray(jax.device_get(state_zero.agents.yaw)),
+    )
+    assert bool(np.all(np.abs(np.asarray(jax.device_get(state_zero.agents.pitch[:, 0]))) < 10.0))
+    assert bool(np.all(np.asarray(jax.device_get(state_zero.perception.sight_matrix[:, 0, 2]))))
+
+    # pitch_stop_prob=1.0 places controlled agent at +/-85 deg (both signs), yaw facing enemy, enemy in LOS.
+    ctrl_pitch = np.asarray(jax.device_get(state_stop.agents.pitch[:, 0]))
+    enemy_pitch = np.asarray(jax.device_get(state_stop.agents.pitch[:, 2]))
+    np.testing.assert_allclose(np.abs(ctrl_pitch), 85.0, atol=1e-4)
+    assert bool(np.any(ctrl_pitch > 0.0))
+    assert bool(np.any(ctrl_pitch < 0.0))
+    assert bool(np.all(np.abs(enemy_pitch) < 10.0))
+
+    ctrl_pos = np.asarray(jax.device_get(state_stop.agents.pos[:, 0, :2]))
+    enemy_pos = np.asarray(jax.device_get(state_stop.agents.pos[:, 2, :2]))
+    ctrl_yaw = np.asarray(jax.device_get(state_stop.agents.yaw[:, 0]))
+    target_yaw = np.rad2deg(np.arctan2(enemy_pos[:, 1] - ctrl_pos[:, 1], enemy_pos[:, 0] - ctrl_pos[:, 0]))
+    yaw_err = ((ctrl_yaw - target_yaw + 180.0) % 360.0) - 180.0
+    assert bool(np.all(np.abs(yaw_err) <= 15.0))
+
+    assert map_spec.tables.sight_table is not None
+    sight_np = np.asarray(jax.device_get(map_spec.tables.sight_table))
+    ctrl_areas = np.asarray(jax.device_get(state_stop.agents.area_idx[:, 0]))
+    enemy_areas = np.asarray(jax.device_get(state_stop.agents.area_idx[:, 2]))
+    for b in range(batch_size):
+        assert bool(sight_np[ctrl_areas[b], enemy_areas[b]])
+    assert bool(np.all(np.asarray(jax.device_get(state_stop.perception.sight_matrix[:, 2, 0]))))
+
+
+def test_no_vis_extreme_pitch_frac_diagnostic_and_aggregation(
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    distant_map_4: MapSpec,
+) -> None:
+    """CoreExamMetrics.no_vis_extreme_pitch_frac is computed in [0, 1] and aggregated by episode count."""
+    m1 = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=0.1,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=50.0,
+        episodes=10,
+        extreme_pitch_frac=0.4,
+        no_vis_extreme_pitch_frac=0.2,
+    )
+    m2 = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=0.1,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=50.0,
+        episodes=30,
+        extreme_pitch_frac=0.8,
+        no_vis_extreme_pitch_frac=0.6,
+    )
+    assert asdict(m1)["no_vis_extreme_pitch_frac"] == 0.2
+    agg = _aggregate_exam_metrics([m1, m2])
+    assert np.isclose(agg.no_vis_extreme_pitch_frac, 0.5)
+    assert np.isclose(agg.extreme_pitch_frac, 0.7)
+
+    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    base_pol = load_core_policy(l0_ckpt)
+    zero_pi_w = jnp.zeros_like(base_pol.params.pi_w)
+    sky_pi_b = jnp.zeros_like(base_pol.params.pi_b).at[3].set(jnp.float32(10.0))
+    sky_pol = base_pol.__class__(
+        params=base_pol.params._replace(pi_w=zero_pi_w, pi_b=sky_pi_b),
+        obs_norm=base_pol.obs_norm,
+        popart_state=base_pol.popart_state,
+        meta=base_pol.meta,
+        act_fn=base_pol.act_fn,
+    )
+
+    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=606)
+    idle_exam = evaluate_policy_on_map(distant_map_4, None, cfg=cfg, mode="idle")
+    assert idle_exam.no_vis_extreme_pitch_frac == 0.0
+
+    sky_exam = evaluate_policy_on_map(distant_map_4, sky_pol, cfg=cfg, mode="policy")
+    assert 0.5 < sky_exam.no_vis_extreme_pitch_frac <= 1.0
+
+    with jax.disable_jit():
+        idle_stop_combat = evaluate_l0_combat_on_map(
+            distant_map_4,
+            None,
+            cfg=CoreExamConfig(episodes_per_map=2, max_ticks=4, seed=606),
+            mode="idle",
+            engagement_range=(200.0, 700.0),
+            max_ticks=4,
+            off_axis_prob=0.0,
+            occluded_prob=0.0,
+            pitch_stop_prob=1.0,
+        )
+    assert 0.0 <= idle_stop_combat.no_vis_extreme_pitch_frac <= 1.0
+    assert np.isclose(idle_stop_combat.no_vis_extreme_pitch_frac, 1.0, atol=1e-5)
+    assert np.isclose(idle_stop_combat.extreme_pitch_frac, 1.0, atol=1e-5)
