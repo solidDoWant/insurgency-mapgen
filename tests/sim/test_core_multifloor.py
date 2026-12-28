@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.explosives import (
     ORD_C4,
     ORD_NONE,
@@ -19,9 +20,13 @@ from mapgen.sim.core.explosives import (
 )
 from mapgen.sim.core.map_bridge import (
     FLOOR_LAYER_MERGE_Z,
+    _build_tiled_hull_field,
+    _compute_walk_matrices,
+    _compute_walk_matrices_jax,
     _extract_hull_grids,
     _extract_hull_grids_with_free,
     _rasterize_areas_grid,
+    _stamp_nav_areas_and_links_onto_hull,
     map_spec_from_simmap,
 )
 from mapgen.sim.core.movement import (
@@ -40,7 +45,15 @@ from mapgen.sim.core.state import (
     init_empty_state,
 )
 from mapgen.sim.core.step import sim_reset
-from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField
+from mapgen.sim.hullfield import (
+    CELL,
+    HULL_HALF_WIDTH,
+    LAYERS,
+    HullField,
+    field_hits,
+    fields_from_hits,
+    mesh_triangles,
+)
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 
 _CORE_DIR = Path(__file__).resolve().parents[2] / "src" / "mapgen" / "sim" / "core"
@@ -580,3 +593,151 @@ def test_upper_floor_wall_over_doorway_blocks_upper_bot_allows_lower_bot_and_ope
     y_ledge, z_ledge = _walk_south((128.0, 160.0, 144.0), ticks=35)
     assert y_ledge < 100.0, f"Upper-floor bot blocked by open ledge: y={y_ledge:.1f}"
     assert abs(z_ledge - 0.0) < 2.0, f"Upper-floor bot did not fall to lower floor: z={z_ledge:.1f}"
+
+
+def _box_collision_mesh(boxes: list[tuple[float, float, float, float, float, float]]) -> CollisionMesh:
+    verts_list: list[np.ndarray] = []
+    faces_list: list[np.ndarray] = []
+    quad_tris = np.asarray(
+        [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ],
+        dtype=np.int64,
+    )
+    for x0, y0, z0, x1, y1, z1 in boxes:
+        base = len(verts_list) * 8
+        corners = np.asarray(
+            [
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ],
+            dtype=np.float64,
+        )
+        verts_list.append(corners)
+        faces_list.append(quad_tris + base)
+    verts = np.concatenate(verts_list, axis=0)
+    faces = np.concatenate(faces_list, axis=0)
+    return CollisionMesh(vertices=verts, faces=faces)
+
+
+def test_tiled_hull_field_matches_untiled_field() -> None:
+    """Tiled HullField rasterization matches a single-pass build bit-for-bit."""
+    mesh = _box_collision_mesh(
+        [
+            (0.0, 0.0, -16.0, 200.0, 200.0, 0.0),
+            (40.0, 40.0, 128.0, 160.0, 160.0, 144.0),
+            (96.0, 0.0, 0.0, 112.0, 200.0, 96.0),
+        ]
+    )
+    box = np.asarray([0.0, 0.0, 200.0, 200.0], dtype=np.float64)
+    z_span = (-64.0, 256.0)
+    untiled = fields_from_hits([field_hits(mesh_triangles(mesh), box, z_span, CELL)])[0]
+    tiled = _build_tiled_hull_field(mesh, box, z_span, cell=CELL, tile_cells=8)
+    np.testing.assert_array_equal(tiled.origin, untiled.origin)
+    np.testing.assert_array_equal(tiled.floors, untiled.floors)
+    np.testing.assert_array_equal(tiled.free, untiled.free)
+    assert tiled.sight is None
+
+
+def test_stamp_nav_areas_onto_hull_opens_narrow_passages_and_preserves_ceilings() -> None:
+    """Stamping nav areas onto a HullField opens narrow obstacles while preserving real ceilings."""
+    cell = CELL
+    nx, ny = 32, 32
+    floor_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
+    free_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
+
+    # Lower storey at z=0 with real ceiling height 110 (upper wall above z=110).
+    floor_grid[0, :, :] = 0.0
+    free_grid[0, :, :] = 110.0
+    # Upper storey floor at z=144 only for y_idx >= 16 (y >= 128).
+    floor_grid[1, :, 16:] = 144.0
+    free_grid[1, :, 16:] = 200.0
+    # Punch a single-cell obstacle hole at (10, 8) (world ~80, 64) on the lower storey.
+    floor_grid[0, 10, 8] = np.float32(np.nan)
+    free_grid[0, 10, 8] = np.float32(np.nan)
+
+    lower_a = _rect_area(1, (48.0, 48.0, 112.0, 112.0), 0.0, "lower_a")
+    lower_b = _rect_area(2, (128.0, 48.0, 192.0, 112.0), 0.0, "lower_b")
+    upper_a = _rect_area(3, (48.0, 144.0, 192.0, 224.0), 144.0, "upper_a")
+    edges = (SimEdge(source=1, target=2, distance=80.0, seconds=0.5, kind="walk"),)
+
+    _stamp_nav_areas_and_links_onto_hull(
+        floor_grid,
+        free_grid,
+        (lower_a, lower_b, upper_a),
+        edges,
+        frozenset(),
+        min_x=0.0,
+        min_y=0.0,
+        cell_size=cell,
+    )
+
+    # 1. Lower nav area center (80, 64, 0) is now walkable despite the single-cell mesh hole.
+    ok_low, _ = _sample_grid_floor(
+        jnp.asarray(floor_grid),
+        jnp.asarray([[[80.0, 64.0]]], dtype=jnp.float32),
+        jnp.asarray([[0.0]], dtype=jnp.float32),
+        origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
+        cell_size=cell,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=jnp.asarray(free_grid),
+    )
+    assert bool(ok_low[0, 0])
+
+    # 2. Lower storey ceiling under the upper-floor wall (y=112, z=0) stays capped at <= 110,
+    #    so an upper-floor standing bot at (80, 112, 144) is still blocked by the wall.
+    ok_upper_over_wall, _ = _sample_grid_floor(
+        jnp.asarray(floor_grid),
+        jnp.asarray([[[80.0, 112.0]]], dtype=jnp.float32),
+        jnp.asarray([[144.0]], dtype=jnp.float32),
+        origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
+        cell_size=cell,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=jnp.asarray(free_grid),
+    )
+    assert not bool(ok_upper_over_wall[0, 0])
+
+
+def test_compute_walk_matrices_jax_matches_dense_numpy() -> None:
+    """Sparse JAX walk-matrix scatter matches dense NumPy output for large-map target routing."""
+    edge_src = np.asarray([0, 0, 1, 2, 3, 1], dtype=np.int32)
+    edge_dst = np.asarray([1, 1, 2, 3, 4, 3], dtype=np.int32)
+    edge_dist = np.asarray([10.0, 4.0, 5.0, 6.0, 3.0, 20.0], dtype=np.float32)
+
+    wn_np, wd_np = _compute_walk_matrices(
+        5,
+        edge_src,
+        edge_dst,
+        edge_dist,
+        8,
+        max_all_pairs_areas=2,
+        target_indices=[3, 4],
+    )
+    wn_j, wd_j = _compute_walk_matrices_jax(
+        5,
+        edge_src,
+        edge_dst,
+        edge_dist,
+        8,
+        max_all_pairs_areas=2,
+        target_indices=[3, 4],
+    )
+    np.testing.assert_array_equal(np.asarray(wn_j), wn_np)
+    np.testing.assert_allclose(np.asarray(wd_j), wd_np, rtol=0.0, atol=0.0)
