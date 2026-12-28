@@ -190,6 +190,8 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         "#layers{position:relative}#layers summary{cursor:pointer}"
         "#layers .menu{position:absolute;z-index:30;top:1.6rem;left:0;display:grid;gap:.25rem;padding:.5rem .7rem;"
         "background:var(--panel,#fff);border:1px solid var(--line,gray);border-radius:6px;white-space:nowrap}"
+        "#layers .menu{box-sizing:border-box;max-width:calc(100vw - 1.5rem)}#layers .menu>span{white-space:normal}"
+        "@media (max-width:520px){.bar{flex-wrap:wrap}}"
         "#info{padding:.15rem .6rem;font-size:.8rem;min-height:1.2rem}</style></head><body>"
         '<script>if(window.parent!==window)document.documentElement.className="embedded"</script>'
         '<div class="bar" id="help" title="Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
@@ -209,6 +211,8 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
         '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
         '<label hidden><input type="checkbox" id="hide-dead"> hide the dead</label>'
+        '<label hidden title="The weapon\'s spread from the replay, without the effect of stance, sights or recoil">'
+        '<input type="checkbox" id="show-cone"> spread cone of the picked player</label>'
         '<label hidden><input type="checkbox" id="sight-debug"> sight debug (click an area)</label>'
         f"<span>Connections: {kinds}</span></div></details>"
         '<label><input type="checkbox" id="cut-on" checked> height cut</label>'

@@ -471,10 +471,11 @@
   // cube at the last frame.
   var CHEVRON_GAP = 700;
   function buildPaths(parent) {
-    var out = [];
-    (replay.ep.paths || []).forEach(function (path) {
+    return (replay.ep.paths || []).map(function (path) { return buildPath(parent, path); }).filter(Boolean);
+  }
+  function buildPath(parent, path) {
       var pts = path.points, cols = path.colours.map(function (c) { return new T.Color(c); }), holder = new T.Group();
-      if (!pts.length) { return; }
+      if (!pts.length) { return null; }
       var lifted = pts.map(function (p) { return [p[0], p[1], p[2] + 4]; });
       var pos = [], col = [];
       lifted.forEach(function (p, i) { pos.push(p[0], p[1], p[2]); col.push(cols[i].r, cols[i].g, cols[i].b); });
@@ -513,9 +514,28 @@
       holder.add(startMark); holder.add(endMark);
       holder.visible = document.getElementById("show-path-" + path.key).checked;
       parent.add(holder);
-      out.push({ key: path.key, name: path.name, holder: holder, line: lineObject });
+      return { key: path.key, name: path.name, holder: holder, line: lineObject };
+  }
+  // With every player in the replay the learner path is the path of the followed one, not always that of player 0.
+  function followPath() {
+    var parts = replay.parts, k = followed();
+    if (parts.pathOf === k) { return; }
+    parts.pathOf = k;
+    var name = parts.ids[k] + " path";
+    document.getElementById("show-path-bot").parentNode.lastChild.textContent = " " + name;
+    var source = (replay.ep.paths || []).filter(function (p) { return p.key === "bot"; })[0];
+    if (!source) { return; }
+    parts.paths = parts.paths.filter(function (path) {
+      if (path.key !== "bot") { return true; }
+      replay.group.remove(path.holder);
+      path.holder.traverse(function (o) {
+        if (o.geometry) { o.geometry.dispose(); }
+        if (o.material) { o.material.dispose(); }
+      });
+      return false;
     });
-    return out;
+    var built = buildPath(replay.group, { key: "bot", name: name, points: replay.ep.players.list[k].track, colours: source.colours });
+    if (built) { parts.paths.push(built); }
   }
   // The path vertex under the mouse: its layer name and frame, or null.
   function pathPointAt(event) {
@@ -706,6 +726,44 @@
     parts.arcKey = null;
     parts.ring = ring(40, 4, 0x19e6ff);
     parts.ring.visible = false; group.add(parts.ring);
+    parts.cone = buildCone();
+    group.add(parts.cone);
+  }
+  // A cone of length 1 and end radius 1 from the origin along x: faint sides, with the end circle and four edges
+  // drawn through walls.
+  function buildCone() {
+    var shell = new T.ConeGeometry(1, 1, 32, 1, true);
+    shell.translate(0, -0.5, 0);
+    shell.rotateZ(Math.PI / 2);
+    var cone = new T.Mesh(shell, new T.MeshBasicMaterial({ color: 0x19e6ff, transparent: true, opacity: 0.18,
+      side: T.DoubleSide, depthWrite: false }));
+    var points = [], at = function (k) { return new T.Vector3(1, Math.cos(k * Math.PI / 16), Math.sin(k * Math.PI / 16)); };
+    for (var k = 0; k < 32; k++) { points.push(at(k), at(k + 1)); }
+    for (var e = 0; e < 32; e += 8) { points.push(new T.Vector3(), at(e)); }
+    var edges = new T.LineSegments(new T.BufferGeometry().setFromPoints(points),
+      new T.LineBasicMaterial({ color: 0x19e6ff, depthTest: false, transparent: true }));
+    edges.renderOrder = 19;
+    cone.add(edges);
+    cone.visible = false;
+    return cone;
+  }
+  // The spread of the picked player's weapon as the replay gives it, degrees from the aim to the edge of the cone;
+  // null when nobody is picked, the player is dead or the replay has no spread for the weapon.
+  var CONE_LENGTH = 1500;
+  function spreadOf(f) {
+    var pl = replay.ep.players, p = replay.selected === null ? null : pl.list[replay.selected];
+    var w = p && p.alive[f] && p.weapon && pl.weapons && pl.weapons[p.weapon[f]];
+    return w && w.spread > 0 && w.spread < 90 ? w.spread : null;
+  }
+  function showCone(f) {
+    var cone = replay.parts.cone, spread = document.getElementById("show-cone").checked ? spreadOf(f) : null;
+    cone.visible = spread !== null;
+    if (spread === null) { return null; }
+    var p = replay.ep.players.list[replay.selected], radius = CONE_LENGTH * Math.tan(spread * Math.PI / 180);
+    cone.position.copy(eyeOf(p, f));
+    cone.quaternion.setFromUnitVectors(new T.Vector3(1, 0, 0), lookOf(p, f));
+    cone.scale.set(CONE_LENGTH, radius, radius);
+    return { spread: spread, length: CONE_LENGTH, radius: Math.round(radius * 100) / 100 };
   }
   function showObjectives(f) {
     var parts = replay.parts, pl = replay.ep.players, stage = pl.stage[f];
@@ -778,7 +836,9 @@
   // The frame of a replay that holds every player.
   function showCore(f) {
     var ep = replay.ep, pl = ep.players, parts = replay.parts, me = pl.list[followed()];
-    var shapes = showPlayers(f);
+    var shapes = showPlayers(f), cone = showCone(f);
+    followPath();
+    var path = parts.paths.filter(function (p) { return p.key === "bot"; })[0];
     parts.ring.visible = replay.selected !== null && replay.mode !== "eye";
     if (replay.selected !== null) {
       var q = pl.list[replay.selected].track[f];
@@ -798,7 +858,9 @@
       look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
       botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
       cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(),
-      halos: parts.players.length, sight: null, selected: replay.selected, followed: followed(),
+      halos: parts.players.length, sight: null, selected: replay.selected, followed: followed(), cone: cone,
+      path: path ? { name: path.name, shown: path.holder.visible,
+        end: Array.prototype.slice.call(path.line.geometry.getAttribute("position").array, -3) } : null,
       hidden: parts.players.map(function (item) { return !item.body.visible; }), stances: [stanceName(me, f)], fired: !!me.shot[f],
       players: pl.list.map(function (p) { return p.track[f].concat(p.alive[f]); }), ids: parts.ids, shapes: shapes,
       badges: pl.list.map(function (p) { return badgeOf(p, f); }), hit: !!ep.hits[f], yaw: [me.yaw[f]],
@@ -822,11 +884,13 @@
   // A replay with every player hides what belongs to the two-bot replays, and starts without the nav overlay.
   var coreMode = false, navShown = null;
   function setCoreMode(on) {
-    ["focus-region", "pick-map", "show-regions", "show-path-route", "hide-outside", "hide-dead"].forEach(function (id) {
+    ["focus-region", "pick-map", "show-regions", "show-path-route", "hide-outside", "hide-dead", "show-cone"].forEach(function (id) {
       var node = document.getElementById(id);
-      (id === "focus-region" ? node : node.parentNode).hidden = id === "hide-dead" ? !on : on;
+      var coreOnly = id === "hide-dead" || id === "show-cone";
+      (id === "focus-region" ? node : node.parentNode).hidden = coreOnly ? !on : on;
     });
     ["cut-auto", "sight-debug"].forEach(function (id) { document.getElementById(id).parentNode.hidden = !on; });
+    if (!on) { document.getElementById("show-path-bot").parentNode.lastChild.textContent = " learner path"; }
     if (on === coreMode) { return; }
     coreMode = on;
     var boxes = [document.getElementById("show-areas")].concat(
@@ -1147,7 +1211,9 @@
     });
   });
   document.getElementById("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
-  document.getElementById("hide-dead").addEventListener("change", function () { showFrame(); });
+  ["hide-dead", "show-cone"].forEach(function (id) {
+    document.getElementById(id).addEventListener("change", function () { showFrame(); });
+  });
   document.getElementById("cut-on").addEventListener("change", function (e) {
     var c = state.area === null ? null : state.doc.areas[state.area].center;
     if (e.target.checked && c) { setCut(c[2] + CUT_ABOVE_FLOOR); } else { applyCut(); }
