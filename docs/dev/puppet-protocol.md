@@ -662,9 +662,11 @@ The option `puppet_model` names a folder in `core-models` on the artifacts volum
 
 An older model has no digests. It still loads, and the log says what was not compared.
 
-A level-1 model above a level-0 model gives no actions of its own. It shifts the actions of the level-0 model. That one
-decides at each request, with a memory of its own, and core's function puts both together. Without the folder `lower`,
-the model is refused.
+A level-1 model above a level-0 model gives no actions of its own. It gives a directive: a place to go to, a direction to
+watch, the urgency and the wish to throw. The brain keeps the directive in the places of the map. At each request it turns
+the directive into the view of the puppet, as extra inputs of the level-0 model. Only the level-0 model gives the actions.
+It decides at each request, with a memory of its own. Without the folder `lower`, the model is refused. A level-0 model that
+plays alone reads "no directive".
 
 A level-2 model is refused too. Its outputs are orders for groups of bots, not the actions of one bot.
 
