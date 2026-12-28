@@ -33,7 +33,14 @@ from mapgen.build.core_policy import CoreModel, load_core_model
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
-from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
+from mapgen.sim.core.hierarchy import (
+    L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
+    L1Directive,
+    decode_l1_directive,
+    empty_l1_directive,
+    project_l1_directive_obs,
+)
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.scripted_policy import scripted_sim_action, server_bot_scripted_params
 from mapgen.sim.core.state import DEFAULT_RAYS, SimState
@@ -175,6 +182,7 @@ class _Carry(NamedTuple):
     hidden: jax.Array
     lower: jax.Array
     held: jax.Array
+    directive: L1Directive
     tally: _Tally
 
 
@@ -182,19 +190,33 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     """Every player acts as the model would in its place. The caller keeps the actions of the attackers."""
     batch, agents = c.state.agents.alive.shape
     seen = build_obs(c.state, spec.config, max_ticks=_max_ticks(model, spec), tables=spec.tables)
-    seen = seen.reshape(batch * agents, -1)
+    seen_flat = seen.reshape(batch * agents, -1)
     tick = jnp.repeat(c.state.tick, agents)
     fresh = tick == 0
-    wanted, after, _ = model.policy.act_fn(seen, c.hidden, prev_done=fresh)
+    wanted, after, _ = model.policy.act_fn(seen_flat, c.hidden, prev_done=fresh)
     due = (tick % model.stride == 0)[:, None]
     held, hidden, lower = jnp.where(due, wanted, c.held), jnp.where(due, after, c.hidden), c.lower
-    flat = held
+    directive = c.directive
     if model.lower is not None:
-        low, lower, _ = model.lower.policy.act_fn(seen, c.lower, prev_done=fresh)
-        flat = modulate_l0_action_with_l1(low, held)
-    each = decode_flat_action(flat, batch * agents, 1)
+        cand_dir = decode_l1_directive(wanted[:, :L1_ACTION_DIM].reshape(batch, agents, L1_ACTION_DIM), c.state.agents)
+        due_b = (c.state.tick % model.stride) == 0
+        directive = jax.tree.map(
+            lambda a, b: jnp.where(due_b.reshape((batch,) + (1,) * (a.ndim - 1)), a, b),
+            cand_dir,
+            c.directive,
+        )
+        lower_obs_dim = int(model.lower.policy.meta["obs_dim"])
+        if int(seen_flat.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
+            dir_obs = project_l1_directive_obs(directive, c.state.agents).reshape(batch * agents, L1_DIRECTIVE_DIM)
+            l0_in = jnp.concatenate([seen_flat, dir_obs], axis=-1)
+        else:
+            l0_in = seen_flat
+        flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh)
+    else:
+        flat = held
+    each = decode_flat_action(flat[:, :FLAT_ACTION_DIM], batch * agents, 1)
     action = jax.tree.map(lambda x: x.reshape((batch, agents, *x.shape[2:])), each)
-    return action, c._replace(hidden=hidden, lower=lower, held=held)
+    return action, c._replace(hidden=hidden, lower=lower, held=held, directive=directive)
 
 
 def _max_ticks(model: CoreModel | None, spec: MapSpec) -> int:
@@ -279,8 +301,18 @@ def simulate(
 
     zero = jnp.zeros((rounds,), jnp.int32)
     tally = _Tally(jnp.zeros((rounds, 2), jnp.int32), zero - 1, zero, zero)
-    actions = jnp.zeros((rows, FLAT_ACTION_DIM), jnp.float32)
-    carry = _Carry(key, state, memory(model), memory(None if model is None else model.lower), actions, tally)
+    act_dim = FLAT_ACTION_DIM if model is None else int(model.policy.meta["action_dim"])
+    actions = jnp.zeros((rows, act_dim), jnp.float32)
+    directive = empty_l1_directive(rounds, int(state.agents.alive.shape[1]))
+    carry = _Carry(
+        key,
+        state,
+        memory(model),
+        memory(None if model is None else model.lower),
+        actions,
+        directive,
+        tally,
+    )
     game = _Game(model, spec)
     # Each objective has its own clock, so every round ends within this.
     for _ in range(math.ceil(spec.rules.round_time_ticks * spec.rules.num_stages / CHUNK) + 1):

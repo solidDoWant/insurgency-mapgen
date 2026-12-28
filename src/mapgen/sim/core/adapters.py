@@ -1725,12 +1725,41 @@ def make_level0_env(
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
     gear_toggles: bool = False,
-) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    include_l1_directive: bool = False,
+    directive_renew_ticks: int = 0,
+) -> tuple[EnvSpec, ResetFn[Any, jax.Array, SimStaticTables], StepFn[Any, jax.Array, SimStaticTables]]:
     """Build a single-tick flat-action environment with local ray ring enabled."""
     if not config.enable_rays or config.caps.rays < 1:
         raise ValueError(
             f"make_level0_env requires enable_rays=True and caps.rays >= 1, "
             f"got enable_rays={config.enable_rays}, rays={config.caps.rays}"
+        )
+    if include_l1_directive:
+        from mapgen.sim.core.hierarchy import wrap_level0_env_with_synthetic_directives  # noqa: PLC0415
+
+        base_spec, base_reset, base_step = _make_flat_env(
+            tables,
+            config,
+            decision_stride=1,
+            batch_size=batch_size,
+            rules=rules,
+            max_ticks=max_ticks,
+            controlled_agent=controlled_agent,
+            auto_reset=False,
+            npc_policy=npc_policy,
+            pickup_order_prob=pickup_order_prob,
+            pickup_grenade_prob=pickup_grenade_prob,
+            pickup_spawn_radius=pickup_spawn_radius,
+            pickup_reward=pickup_reward,
+            gear_toggles=gear_toggles,
+        )
+        return wrap_level0_env_with_synthetic_directives(
+            base_spec,
+            base_reset,
+            base_step,
+            controlled_agent=controlled_agent,
+            auto_reset=auto_reset,
+            directive_renew_ticks=directive_renew_ticks,
         )
     return _make_flat_env(
         tables,
@@ -2133,7 +2162,9 @@ def make_level0_env_from_map_spec(
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
     gear_toggles: bool = False,
-) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    include_l1_directive: bool = False,
+    directive_renew_ticks: int = 0,
+) -> tuple[EnvSpec, ResetFn[Any, jax.Array, SimStaticTables], StepFn[Any, jax.Array, SimStaticTables]]:
     """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level0_env(
         spec.tables,
@@ -2149,6 +2180,8 @@ def make_level0_env_from_map_spec(
         pickup_spawn_radius=pickup_spawn_radius,
         pickup_reward=pickup_reward,
         gear_toggles=gear_toggles,
+        include_l1_directive=include_l1_directive,
+        directive_renew_ticks=directive_renew_ticks,
     )
 
 

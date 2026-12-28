@@ -166,8 +166,9 @@ def test_exam_obs_max_ticks_decoupled_from_rollout_cap() -> None:
         policy_hidden=jnp.zeros((1, 8), dtype=jnp.float32),
         lower_hidden=jnp.zeros((1, 1), dtype=jnp.float32),
         last_policy_action=jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32),
+        active_directive=None,
     )
-    act_9000, _, _, _ = _select_single_agent_flat_actions(
+    act_9000, _, _, _, _ = _select_single_agent_flat_actions(
         carry,  # ty: ignore[invalid-argument-type]
         jax.random.key(8),
         map_spec.tables,
@@ -182,7 +183,7 @@ def test_exam_obs_max_ticks_decoupled_from_rollout_cap() -> None:
         lower_obs_norm=None,
         lower_meta=None,
     )
-    act_1800, _, _, _ = _select_single_agent_flat_actions(
+    act_1800, _, _, _, _ = _select_single_agent_flat_actions(
         carry,  # ty: ignore[invalid-argument-type]
         jax.random.key(8),
         map_spec.tables,

@@ -7,8 +7,9 @@ until the round runs, and its round clock starts at 0 then. The plugin sends not
 goes on with the last report of it, with no health and nobody in sight. The model decides every `stride` ticks and the
 puppet repeats the action in between.
 
-A level-1 model that was trained above a level-0 model only shifts the actions of that one. So the level-0 model decides
-at each request with a memory of its own, and core's `modulate_l0_action_with_l1` puts both together.
+A level-1 model that was trained above a level-0 model outputs 6-dim tactical directives anchored in world frame
+at each L1 stride tick and re-projected into each puppet's body frame at every 0.1 s tick for the level-0 model,
+which alone outputs the raw 10 Hz controls (zero action blending).
 """
 
 from __future__ import annotations
@@ -34,7 +35,13 @@ from mapgen.build.core_policy import (
     load_core_model,
     unreported,
 )
-from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
+from mapgen.sim.core.hierarchy import (
+    L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
+    L1Directive,
+    decode_l1_directive_xy_yaw,
+    project_l1_directive_obs_xy_yaw,
+)
 from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_SECURITY
 from mapgen.sim.core.train_runner import _compute_single_map_digest
@@ -73,13 +80,15 @@ class CorePlayers:
             _check_map(model, self.spec)
             self._act = jax.jit(model.policy.act_fn)
             self._act_lower = None if model.lower is None else jax.jit(model.lower.policy.act_fn)
-            self._modulate = jax.jit(modulate_l0_action_with_l1)
+            self._decode_directive = jax.jit(decode_l1_directive_xy_yaw)
+            self._project_directive = jax.jit(project_l1_directive_obs_xy_yaw)
             # Compile now, so the first request of a round is not late.
             nobody = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 0)
             everybody, fresh = [nobody] * ROWS, np.ones(ROWS, np.bool_)
             actions, _ = self.decide(everybody, self.no_memory(), fresh)
             if model.lower is not None:
-                actions, _ = self.act_lower(everybody, self.no_memory(model.lower), fresh, actions)
+                directives = self.anchor_directives(everybody, actions)
+                actions, _ = self.act_lower(everybody, self.no_memory(model.lower), fresh, directives)
             core_intents(actions, [nobody])
         if model.maps and self.spec.map_name not in model.maps:
             log.warning("the model was trained on %s, this map is %s", ", ".join(model.maps), self.spec.map_name)
@@ -124,15 +133,35 @@ class CorePlayers:
             actions, after, _ = self._act(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(actions), np.asarray(after)
 
+    def anchor_directives(self, observations: Sequence[Observation], l1_actions: np.ndarray) -> L1Directive:
+        """Anchor L1 6-dim directive outputs into world frame at the issue tick."""
+        pos_xy = np.asarray([[o.position[0], o.position[1]] for o in observations], np.float32)
+        yaw = np.asarray([o.view[0] for o in observations], np.float32)
+        with jax.default_device(jax.devices("cpu")[0]):
+            return self._decode_directive(
+                jnp.asarray(l1_actions[..., :L1_ACTION_DIM], dtype=jnp.float32),
+                jnp.asarray(pos_xy),
+                jnp.asarray(yaw),
+            )
+
     def act_lower(
-        self, observations: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray, orders: np.ndarray
+        self, observations: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray, directive: L1Directive
     ) -> tuple[np.ndarray, np.ndarray]:
-        """The actions of the lower model, shifted by the `orders` of the upper one, and its next hidden states."""
+        """Re-project world-anchored ``directive`` into body frame and evaluate the lower L0 model."""
         assert self._act_lower is not None
+        assert self.model.lower is not None
+        pos_xy = np.asarray([[o.position[0], o.position[1]] for o in observations], np.float32)
+        yaw = np.asarray([o.view[0] for o in observations], np.float32)
+        lower_obs_dim = int(self.model.lower.policy.meta["obs_dim"])
         with jax.default_device(jax.devices("cpu")[0]):
             vectors = input_vectors(observations, self.model.team, self.spec, self.model)
-            actions, after, _ = self._act_lower(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
-            return np.asarray(self._modulate(actions, jnp.asarray(orders))), np.asarray(after)
+            if int(vectors.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
+                dir_obs = self._project_directive(directive, jnp.asarray(pos_xy), jnp.asarray(yaw))
+                l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
+            else:
+                l0_in = vectors
+            actions, after, _ = self._act_lower(l0_in, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
+            return np.asarray(actions), np.asarray(after)
 
 
 def _check_map(model: CoreModel, spec: MapSpec) -> None:
@@ -210,6 +239,7 @@ class CoreTeam:
         self._last: list[Observation | None] = [None] * ROWS
         self._due = np.zeros(ROWS)
         self._held: np.ndarray | None = None
+        self._held_directive: L1Directive | None = None
         # The request time at 0 of the model's clock; None before the round runs.
         self._start: float | None = None
         self._waited = False
@@ -278,13 +308,27 @@ class CoreTeam:
         if due.any():
             actions, after = self._players.decide(timed, self._hidden, self._fresh)
             self._held = actions if self._held is None else np.where(due[:, None], actions, self._held)
+            if self._lower_hidden is not None:
+                cand_dir = self._players.anchor_directives(timed, actions)
+                if self._held_directive is None:
+                    self._held_directive = cand_dir
+                else:
+                    due_j = jnp.asarray(due)
+                    self._held_directive = jax.tree.map(
+                        lambda a, b: jnp.where(due_j.reshape((ROWS,) + (1,) * (a.ndim - 1)), a, b),
+                        cand_dir,
+                        self._held_directive,
+                    )
             self._hidden = np.where(due[:, None], after, self._hidden)
             self._due = np.where(due, now + self._period, self._due)
             self._fresh = self._fresh & ~due
         assert self._held is not None
         actions = self._held
         if self._lower_hidden is not None:
-            actions, self._lower_hidden = self._players.act_lower(timed, self._lower_hidden, fresh, actions)
+            assert self._held_directive is not None
+            actions, self._lower_hidden = self._players.act_lower(
+                timed, self._lower_hidden, fresh, self._held_directive
+            )
         # All rows, the asked ones first: the decoder is compiled for one size only.
         order = [*rows, *(row for row in range(ROWS) if row not in reports)]
         return core_intents(actions[order], observations, ticks=REQUEST_SECONDS / self._players.model.dt)

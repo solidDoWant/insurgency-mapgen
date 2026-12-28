@@ -57,11 +57,15 @@ from mapgen.sim.core.checkpoint import (
     save_core_checkpoint,
 )
 from mapgen.sim.core.hierarchy import (
+    HIERARCHY_VERSION,
+    L1_ACTION_DIM,
+    build_differential_lr_optimizer,
+    decode_l1_directive,
     eval_frozen_policy_single,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
-    modulate_l0_action_with_l1,
     policy_hidden_dim,
+    project_l1_directive_obs,
     validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.map_bridge import (
@@ -229,6 +233,9 @@ class CoreTrainConfig:
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
     action_init_bias: tuple[float, ...] | None = None
+    include_l1_directive: bool = False
+    directive_renew_ticks: int = 0
+    unfreeze_lower_lr_scale: float = 0.0
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -239,6 +246,10 @@ class CoreTrainConfig:
             raise ValueError(f"control_full_team requires num_agents >= 2, got {self.num_agents}")
         if self.map_rotate_every < 0:
             raise ValueError(f"map_rotate_every must be >= 0, got {self.map_rotate_every}")
+        if self.directive_renew_ticks < 0:
+            raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
+        if self.unfreeze_lower_lr_scale < 0.0:
+            raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -279,7 +290,8 @@ class CoreTrainConfig:
         resolved_bias = self.action_init_bias
         if resolved_bias is None and level != "level2":
             dim = FLAT_ACTION_DIM if action_dim is None else action_dim
-            resolved_bias = default_flat_action_init_bias(dim)
+            if dim >= FLAT_ACTION_DIM:
+                resolved_bias = default_flat_action_init_bias(dim)
         return TrainerConfig(
             horizon=self.horizon,
             hidden_dim=self.hidden_dim,
@@ -863,17 +875,28 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
         key: PRNGKey, state: _PfspCarry, action: jax.Array, params: SimStaticTables
     ) -> tuple[_PfspCarry, StepOut]:
         k_scan, k_rst = jax.random.split(key)
-        static_ctrl_action = _decode_step_action(
-            action,
-            resolved_batch=ctx.batch_size,
-            step_action_dim=ctx.step_action_dim,
-            num_agents=ctx.num_agents,
-            controlled_agent=ctx.controlled_agent,
-            active_mask=None,
-            enable_pickups=False,
-        )
-        if state.env_state.gear is None:
-            static_ctrl_action = static_ctrl_action._replace(gear_toggles=None)
+        anchored_directive = None
+        if ctx.lower_policy is not None:
+            l1_act = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+            l1_full = (
+                jnp.zeros((ctx.batch_size, ctx.num_agents, L1_ACTION_DIM), dtype=jnp.float32)
+                .at[:, ctx.controlled_agent, :]
+                .set(l1_act)
+            )
+            anchored_directive = decode_l1_directive(l1_full, state.env_state.agents)
+            static_ctrl_action = None
+        else:
+            static_ctrl_action = _decode_step_action(
+                action,
+                resolved_batch=ctx.batch_size,
+                step_action_dim=ctx.step_action_dim,
+                num_agents=ctx.num_agents,
+                controlled_agent=ctx.controlled_agent,
+                active_mask=None,
+                enable_pickups=False,
+            )
+            if state.env_state.gear is None:
+                static_ctrl_action = static_ctrl_action._replace(gear_toggles=None)
         init_sc = _PfspStrideCarry(
             state=state.env_state,
             opp_hidden=state.opp_hidden,
@@ -890,13 +913,14 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
         def _body(sc: _PfspStrideCarry, tick_key: PRNGKey) -> tuple[_PfspStrideCarry, None]:
             k_npc, k_sim = jax.random.split(tick_key)
             if ctx.lower_policy is not None:
+                assert anchored_directive is not None
                 obs_all = _build_obs(sc.state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
+                dir_obs = project_l1_directive_obs(anchored_directive, sc.state.agents)[:, ctx.controlled_agent, :]
                 l0_act, tick_lower_h = eval_frozen_policy_single(
-                    ctx.lower_policy, obs_all[:, ctx.controlled_agent, :], sc.lower_hidden, sc.done
+                    ctx.lower_policy, obs_all[:, ctx.controlled_agent, :], sc.lower_hidden, sc.done, suffix=dir_obs
                 )
-                blended_flat = modulate_l0_action_with_l1(l0_act, action)
                 tick_ctrl_action = decode_flat_action(
-                    blended_flat,
+                    l0_act[:, :FLAT_ACTION_DIM],
                     ctx.batch_size,
                     ctx.num_agents,
                     controlled_agent=ctx.controlled_agent,
@@ -904,6 +928,7 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                 if sc.state.gear is None:
                     tick_ctrl_action = tick_ctrl_action._replace(gear_toggles=None)
             else:
+                assert static_ctrl_action is not None
                 tick_ctrl_action = static_ctrl_action
                 tick_lower_h = sc.lower_hidden
             opp_action, tick_hidden = _pfsp_compute_opp_action(
@@ -996,7 +1021,10 @@ def _build_pfsp_env(
     active_rules, resolved_max = _resolve_rules_and_max_ticks(map_spec.rules, cfg.max_ticks)
     enable_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
     step_obs_dim = pickup_order_obs_dim(caps) if enable_pickups else obs_dim(caps)
-    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    if level == "level1" and lower_policy is not None:
+        step_action_dim = L1_ACTION_DIM
+    else:
+        step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
     lower_h_dim = policy_hidden_dim(lower_policy)
     env_spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
@@ -1125,6 +1153,8 @@ def _build_level_env(
             pickup_grenade_prob=cfg.pickup_grenade_prob,
             pickup_spawn_radius=cfg.pickup_spawn_radius,
             pickup_reward=cfg.pickup_reward,
+            include_l1_directive=cfg.include_l1_directive,
+            directive_renew_ticks=cfg.directive_renew_ticks,
         )
     elif level == "level1":
         shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
@@ -1430,8 +1460,17 @@ def _build_checkpoint_extra_meta(
     per_map_digests = [_compute_single_map_digest(spec) for spec in map_specs]
     map_digests = {spec.map_name: digest for spec, digest in zip(map_specs, per_map_digests, strict=True)}
     partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
+    include_l1_directive = False if cfg is None else bool(cfg.include_l1_directive)
+    unfreeze_lower_lr_scale = 0.0 if cfg is None else float(cfg.unfreeze_lower_lr_scale)
+    if is_commander:
+        action_space = "commander_orders"
+    elif level == "level1" and lower_checkpoint is not None:
+        action_space = "l1_directive"
+    else:
+        action_space = "flat_bot"
     return {
         "obs_layout_version": OBS_LAYOUT_VERSION,
+        "hierarchy_version": HIERARCHY_VERSION,
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": _combine_map_digests(per_map_digests),
         "map_digests": map_digests,
@@ -1452,7 +1491,9 @@ def _build_checkpoint_extra_meta(
         "l0_checkpoint": l0_checkpoint,
         "l0_checkpoint_digest": resolved_l0_digest,
         "partial_control_prob": partial_control_prob,
-        "action_space": "commander_orders" if is_commander else "flat_bot",
+        "include_l1_directive": include_l1_directive,
+        "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
+        "action_space": action_space,
     }
 
 
@@ -1474,8 +1515,11 @@ def _build_run_info(
     run_info: dict[str, Any] = {
         "schema": RUN_SCHEMA,
         "version": RUN_SCHEMA_VERSION,
+        "hierarchy_version": HIERARCHY_VERSION,
         "backend": "core",
         "level": level,
+        "include_l1_directive": cfg.include_l1_directive,
+        "unfreeze_lower_lr_scale": cfg.unfreeze_lower_lr_scale,
         "map_name": primary.map_name,
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": map_digest,
@@ -1770,9 +1814,14 @@ def _train_core(
     )
     num_maps = len(map_specs)
 
+    resolved_action_dim = (
+        L1_ACTION_DIM
+        if (level == "level1" and cfg.lower_checkpoint is not None)
+        else (PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM)
+    )
     rl_cfg = cfg.to_rl_trainer_config(
         level=level,
-        action_dim=PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM,
+        action_dim=resolved_action_dim,
     )
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
@@ -1954,6 +2003,7 @@ __all__ = [
     "CoreTrainConfig",
     "CoreTrainResult",
     "MapSource",
+    "build_differential_lr_optimizer",
     "core_config_from_train_config",
     "default_flat_action_init_bias",
     "default_training_map_spec",
