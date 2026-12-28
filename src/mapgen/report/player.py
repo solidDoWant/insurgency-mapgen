@@ -98,6 +98,8 @@ SHORTCUTS: Final = (
 SWATCH_LAYER: Final = {"path": "bot", "route": "route", "tpath": "target"}
 
 
+# The legend marks of the two-bot replays: a replay that holds every player draws none of them.
+OLD_ONLY_MARKS: Final = frozenset({"path", "route", "start", "goal", "outside", "outline", "wall", "drop"})
 # The legend marks that only mean something when the episode has a target.
 TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
 
@@ -105,6 +107,11 @@ TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
 def _needs_target(css: str) -> str:
     """The attribute that lets the page hide a legend mark while no shown episode has a target."""
     return " data-needs-target" if css in TARGET_MARKS else ""
+
+
+def _old_only(css: str) -> str:
+    """The attribute that lets the page hide a legend mark while the replays on show hold every player."""
+    return " data-old-only" if css in OLD_ONLY_MARKS else ""
 
 
 def _ramp_style(css: str) -> str:
@@ -173,7 +180,12 @@ PLAYER_LEGEND: Final = (
     (TEAM_COLOURS["attack"], "Attacker", "a player of the attacking team; the short line is where it looks"),
     (TEAM_COLOURS["defend"], "Defender", "a player of the defending team"),
     ("#ffffff", "Model", "the white ring marks a player the model plays"),
-    ("#777777", "Stance and death", "a smaller disc with a ring is crouched, a long one prone, a cross is dead"),
+    (
+        "#777777",
+        "Stance and death",
+        "a disc stands, a smaller disc with a ring is crouched, a long body with a head is prone, a cross is dead",
+    ),
+    ("#ffd60a", "RLD, EMPTY", "beside a player's name: it is reloading, or its magazine is empty"),
     ("#fff36b", "Shot", "the yellow line shows a shot along the view; its length is not the range"),
     ("#ffd60a", "Objective", "the yellow circle is the active objective, the arc round it its capture progress"),
 )
@@ -691,8 +703,9 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
         '<label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
         '<span id="frame-text"></span> '
-        '<label><input type="checkbox" id="past-end"> Play past the end</label> '
-        '<label>Walls <select id="wall-pin"><option value="follow">follow the bot</option></select></label> '
+        '<label data-old-only><input type="checkbox" id="past-end"> Play past the end</label> '
+        '<label data-old-only>Walls <select id="wall-pin">'
+        '<option value="follow">follow the bot</option></select></label> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
         "</select></label> "
@@ -716,7 +729,8 @@ def page_body(folder: Path, live: bool) -> str:
     legend = (
         '<div class="panel" id="legend"><h2>Legend</h2><ul>'
         + "".join(
-            f'<li title="{escape(text)}"{_needs_target(css)}><span class="swatch {css}"{_ramp_style(css)}></span> '
+            f'<li title="{escape(text)}"{_needs_target(css)}{_old_only(css)}>'
+            f'<span class="swatch {css}"{_ramp_style(css)}></span> '
             f"{escape(name)}: {escape(text)}</li>"
             for css, name, text in LEGEND
         )
@@ -742,14 +756,15 @@ def page_body(folder: Path, live: bool) -> str:
         '<span id="camera-tools" class="seg" role="group" aria-label="3D camera">'
         '<label><input type="checkbox" id="cam-follow" checked> Follow</label>'
         '<label><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
-        '<button type="button" class="btn" id="focus-region">Focus region</button>'
+        '<button type="button" class="btn" id="focus-region" data-old-only>Focus region</button>'
         '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
         '<button type="button" class="btn" id="focus-target" data-needs-target>Focus target</button></span>'
     )
     layers = (
         '<span id="layer-tools" class="seg" role="group" aria-label="Path layers">'
         + "".join(
-            f"<label{' data-needs-target' if key == 'target' else ''}>"
+            f"<label{' data-needs-target' if key == 'target' else ''}"
+            f"{' data-old-only' if key == 'route' else ''}>"
             f'<input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
             for key, name, _stops in PATH_LAYERS
         )
@@ -787,6 +802,7 @@ def page_body(folder: Path, live: bool) -> str:
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
         f"{header}{bar}{keys_help}{end_strip}"
+        '<div class="panel" id="match-banner" hidden><p id="match-line"></p><p id="bot-card" hidden></p></div>'
         f'<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"

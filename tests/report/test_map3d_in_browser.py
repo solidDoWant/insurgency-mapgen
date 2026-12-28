@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -48,6 +49,46 @@ def test_the_geometry_and_areas_draw(browser: Browser, viewer: Path) -> None:
         assert page.evaluate("map3d.state().meshFaces") == 4
         assert page.evaluate("map3d.state().areaCount") == 4
         assert page.evaluate("map3d.state().edgeCounts.ladder") == 1
+
+
+def _core_episode(extra: dict[str, object]) -> dict[str, object]:
+    """The message of a replay that holds every player: one standing, one prone and reloading, one dead."""
+    one = {"team": 2, "model": True, "track": [[0, 0, 0]] * 2, "yaw": [0, 0], "pitch": [0, 0],
+           "stance": [0, 0], "alive": [1, 1], "shot": [0, 0]}  # fmt: skip
+    players = [one, one | {"team": 3, "model": False, "stance": [2, 2]} | extra, one | {"alive": [1, 0]}]
+    return {
+        "kind": "episode", "map": map3d_fixture.NAME, "hasTarget": False, "paths": [], "dt": 0.1, "region": None,
+        "eyeHeights": {"stand": 64, "crouch": 44, "prone": 16}, "hits": [0, 0], "fire": [0, 0],
+        "bots": [{"points": [[0, 0, 0]] * 2, "look": []}] * 2,
+        "players": {"attacking_team": 2, "outcome": "time ran out", "objectives": [[100, 0, 0, 50]], "stage": [0, 0],
+                    "progress": [0, 0.5], "list": players, "events": []},
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("extra", "badge"),
+    [
+        ({}, ""),  # a replay from before health and ammunition: no badge, not a wrong one
+        ({"clip": [0, 0], "clip_size": [30, 30], "reload_kind": [0, 0]}, "EMPTY"),
+        ({"clip": [0, 0], "clip_size": [30, 30], "reload_kind": [1, 1]}, "RLD"),
+    ],
+)
+def test_a_replay_with_every_player_names_them_and_shows_their_state(
+    browser: Browser, viewer: Path, extra: dict[str, object], badge: str
+) -> None:
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        # A page with no frame is its own parent, so it can send itself what the player page sends.
+        page.evaluate(f"window.postMessage({json.dumps(_core_episode(extra))}, '*')")
+        page.evaluate("window.postMessage({kind: 'frame', frame: 1, selected: 1}, '*')")
+        page.settle()
+        state = page.evaluate("map3d.replayState()")
+        assert state["ids"] == ["A0", "D0", "A1"]
+        assert state["shapes"] == ["stand", "prone", "dead"]
+        assert state["badges"] == ["", badge, ""]
+        assert page.evaluate("document.getElementById('show-areas').checked") is False
+        assert page.count("#focus-region") == 0
+        assert "D0: prone" in page.text("#info")
 
 
 def test_clicking_an_area_highlights_the_areas_it_sees(browser: Browser, viewer: Path) -> None:

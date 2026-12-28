@@ -34,9 +34,22 @@
   var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
   function namesOf(ep) {
     if (!ep || !ep.players) { return BOT_NAMES; }
+    var ids = idsOf(ep.players);
     return ep.players.list.map(function (p, i) {
-      return "Player " + i + " (" + sideOf(ep.players, p) + (p.model ? ", model" : "") + ")";
+      return ids[i] + " (" + sideOf(ep.players, p) + (p.model ? ", model" : "") + ")";
     });
+  }
+  // A0, A1, ... for the attacking team and D0, D1, ... for the defending one, in the order of the list. The 3D viewer
+  // names the players the same way.
+  function idsOf(pl) {
+    var n = { A: 0, D: 0 };
+    return pl.list.map(function (p) { var side = p.team === pl.attacking_team ? "A" : "D"; return side + n[side]++; });
+  }
+  // "RLD" while reloading, "EMPTY" with no round in the magazine; nothing when the replay holds neither.
+  function badgeOf(p, i) {
+    if (!p.alive[i]) { return ""; }
+    if (p.reload_kind && p.reload_kind[i]) { return "RLD"; }
+    return p.clip && p.clip[i] === 0 && !(p.clip_size && p.clip_size[i] === 0) ? "EMPTY" : "";
   }
   function sideOf(pl, p) { return p.team === pl.attacking_team ? "attacker" : "defender"; }
   function teamColour(pl, p) { return p.team === pl.attacking_team ? "#2f8cff" : "#ff3b3b"; }
@@ -73,30 +86,87 @@
     });
   }
   // Every player at frame `i`, the dead first so that the living lie on top. Returns their screen points.
+  // Standing is a disc, crouched a small disc in a ring, prone a long body with a head along the view, dead a cross.
   function drawPlayers(g, pl, i, to) {
-    var points = pl.list.map(function (p) { return to(p.track[i]); });
+    var points = pl.list.map(function (p) { return to(p.track[i]); }), ids = idsOf(pl);
     var order = pl.list.map(function (_, k) { return k; }).sort(function (a, b) { return pl.list[a].alive[i] - pl.list[b].alive[i]; });
     order.forEach(function (k) {
       var p = pl.list[k], at = points[k], colour = teamColour(pl, p);
       var a = p.yaw[i] * Math.PI / 180, dx = Math.cos(a), dy = -Math.sin(a);
-      if (p.model) { dot(g, at, "#fff", 12, true); }
+      var along = function (d) { return [at[0] + d * dx, at[1] + d * dy]; };
+      if (p.model) { dot(g, at, "#fff", p.stance[i] === 2 && p.alive[i] ? 15 : 12, true); }
       if (!p.alive[i]) {
+        g.globalAlpha = 0.6;
         [["#000", 5], [colour, 2.5]].forEach(function (s) {
           line(g, [[at[0] - 6, at[1] - 6], [at[0] + 6, at[1] + 6]], s[0], s[1]);
           line(g, [[at[0] - 6, at[1] + 6], [at[0] + 6, at[1] - 6]], s[0], s[1]);
         });
+        g.globalAlpha = 1;
         return;
       }
-      if (p.shot[i]) { line(g, [at, [at[0] + 55 * dx, at[1] + 55 * dy]], "#fff36b", 2); }
-      line(g, [at, [at[0] + 17 * dx, at[1] + 17 * dy]], "#000", 4);
-      line(g, [at, [at[0] + 17 * dx, at[1] + 17 * dy]], colour, 2);
-      g.beginPath();
-      if (p.stance[i] === 2) { g.ellipse(at[0], at[1], 10, 4, Math.atan2(dy, dx), 0, 2 * Math.PI); }
-      else { g.arc(at[0], at[1], p.stance[i] === 1 ? 4.5 : 7, 0, 2 * Math.PI); }
+      if (p.shot[i]) { line(g, [at, along(55)], "#fff36b", 2); }
+      g.lineCap = "round";
+      if (p.stance[i] === 2) {
+        line(g, [along(-11), along(7)], "#000", 10);
+        line(g, [along(-11), along(7)], colour, 7);
+        g.beginPath(); g.arc(at[0] + 13 * dx, at[1] + 13 * dy, 4, 0, 2 * Math.PI);
+      } else {
+        line(g, [at, along(17)], "#000", 4);
+        line(g, [at, along(17)], colour, 2);
+        g.beginPath(); g.arc(at[0], at[1], p.stance[i] === 1 ? 4.5 : 7, 0, 2 * Math.PI);
+      }
+      g.lineCap = "butt";
       g.fillStyle = colour; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1.5; g.stroke();
-      if (p.stance[i] === 1) { dot(g, at, colour, 7.5, true); }
+      if (p.stance[i] === 1) { dot(g, at, colour, 8.5, true); }
+    });
+    // The names go on top of every body.
+    order.forEach(function (k) {
+      var p = pl.list[k], at = points[k], badge = badgeOf(p, i);
+      var text = ids[k] + (badge ? " " + badge : "");
+      g.font = "600 11px sans-serif"; g.textBaseline = "middle"; g.lineJoin = "round";
+      g.strokeStyle = "#000"; g.lineWidth = 3; g.strokeText(text, at[0] + 10, at[1] - 11);
+      g.fillStyle = !p.alive[i] ? "#999" : badge ? "#ffd60a" : "#fff"; g.fillText(text, at[0] + 10, at[1] - 11);
     });
     return points;
+  }
+  // The match banner and the card of the picked player sit above both views, so they show in 3D alone too.
+  function matchText(view, i) {
+    var pl = view.ep.players, n = pl.objectives.length, stage = pl.stage[i];
+    var count = function (side) {
+      var all = pl.list.filter(function (p) { return sideOf(pl, p) === side; });
+      return all.filter(function (p) { return p.alive[i]; }).length + "/" + all.length;
+    };
+    return (stage < n ? "Objective " + String.fromCharCode(65 + stage) + " of " + n + ": " +
+      Math.round(pl.progress[i] * 100) + "%" : "All objectives taken") + " · attackers " + count("attacker") +
+      " alive · defenders " + count("defender") + " alive · " + (i * view.ck.dt).toFixed(1) + " s" +
+      (i >= view.ep.bot.length - 1 ? " · " + pl.outcome : "");
+  }
+  function cardText(ep, k, i) {
+    var p = ep.players.list[k], parts = [namesOf(ep)[k]], badge = badgeOf(p, i);
+    if (!p.alive[i]) { parts.push("dead"); return parts.join(" · "); }
+    if (p.health) { parts.push("HP " + Math.round(p.health[i])); }
+    if (p.clip) { parts.push("ammo " + p.clip[i] + (p.reserve ? " + " + p.reserve[i] : "")); }
+    parts.push(STANCE_NAMES[p.stance[i]] || "standing");
+    if (p.speed) { parts.push("speed " + Math.round(p.speed[i])); }
+    if (badge) { parts.push(badge === "RLD" ? "reloading" : "magazine empty"); }
+    return parts.join(" · ");
+  }
+  function drawBanner() {
+    var lines = [];
+    ["a", "b"].forEach(function (side) {
+      var v = views[side];
+      if (!v.ep || !v.ep.players) { return; }
+      var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
+      lines.push((views.b.ep ? "Step " + v.ck.step + ": " : "") + matchText(v, i));
+    });
+    var box = document.getElementById("match-banner"), card = document.getElementById("bot-card");
+    var ep = views[state.side].ep, chosen = !!(state.picked && ep && ep.players);
+    var changed = box.hidden !== !lines.length || card.hidden !== !chosen;
+    box.hidden = !lines.length;
+    document.getElementById("match-line").textContent = lines.join("  |  ");
+    card.hidden = !chosen;
+    card.textContent = chosen ? cardText(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)) : "";
+    if (changed) { fitStage(); }
   }
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
@@ -663,9 +733,14 @@
     document.querySelectorAll("[data-needs-target]").forEach(function (node) { node.hidden = !any; });
     var many = ["a", "b"].some(function (side) { return views[side].ep && !!views[side].ep.players; });
     document.querySelectorAll("[data-needs-players]").forEach(function (node) { node.hidden = !many; });
+    // Controls and marks of the two-bot replays are hidden while every episode on show holds its players.
+    var allMany = many && ["a", "b"].every(function (side) { return !views[side].ep || !!views[side].ep.players; });
+    document.querySelectorAll("[data-old-only]").forEach(function (node) { node.hidden = allMany; });
+    pickSide.hidden = allMany && state.stepB === null;
   }
   function draw() {
     showTargetControls();
+    drawBanner();
     var b = bounds();
     ["a", "b"].forEach(function (side) {
       var v = views[side];
@@ -697,7 +772,7 @@
       var bot = to(v.ep.bot[i]), hasTarget = v.ep.has_target !== false;
       var target = hasTarget ? to(v.ep.target[i]) : bot;
       var start = to(v.ep.bot[0]);
-      dot(g, start, "#1a8a3a", 11, true);
+      if (!v.ep.players) { dot(g, start, "#1a8a3a", 11, true); }
       var goalAt = v.ep.goal || (v.ep.route.length ? v.ep.route[v.ep.route.length - 1] : null);
       var goal = goalAt ? to(goalAt) : null;
       if (goal) {
@@ -741,7 +816,7 @@
         return { p: points[k], text: name + ": click to inspect it" };
       }) : [
         { p: bot, text: "Bot 0 (learner): click to inspect it" }
-      ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : [])).concat([
+      ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : [])).concat(v.ep.players ? [] : [
         { p: start, text: "Start: where the bot began" }
       ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: the point the route is scored to" : "Goal: end of the drawn route (goal not recorded)" }] : []);
     });

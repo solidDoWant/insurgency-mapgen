@@ -589,6 +589,17 @@ def test_an_aim_stage_name_reads_as_the_aim_task() -> None:
     assert player.task_text("level0-2-aim") == "Aim at the target and hit it."
 
 
+def test_the_page_marks_what_only_a_two_bot_replay_uses_and_has_a_match_banner(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for marked in ('<label data-old-only><input type="checkbox" id="past-end">', 'id="focus-region" data-old-only',
+                   '<label data-old-only><input type="checkbox" id="layer-route"'):  # fmt: skip
+        assert marked in page
+    for css in player.OLD_ONLY_MARKS:
+        assert re.search(rf'data-old-only><span class="swatch {css}"', page)
+    assert 'id="match-banner" hidden' in page
+    assert 'id="bot-card" hidden' in page
+
+
 def test_the_player_page_offers_a_wall_slice_pin_that_follows_the_bot_by_default(run: Path, tmp_path: Path) -> None:
     page = _page(run, tmp_path)
     assert re.search(r'<select id="wall-pin"><option value="follow">follow the bot</option>', page)
