@@ -157,6 +157,8 @@ class DenseRewardShaping:
     death_penalty: float = -0.5
     capture_progress_scale: float = 0.5
     stage_complete_reward: float = 1.0
+    team_damage_penalty: float = -0.002
+    team_kill_penalty: float = -0.25
 
     def __post_init__(self) -> None:
         if self.damage_scale < 0.0:
@@ -169,6 +171,10 @@ class DenseRewardShaping:
             raise ValueError(f"capture_progress_scale must be >= 0.0, got {self.capture_progress_scale}")
         if self.stage_complete_reward < 0.0:
             raise ValueError(f"stage_complete_reward must be >= 0.0, got {self.stage_complete_reward}")
+        if self.team_damage_penalty > 0.0:
+            raise ValueError(f"team_damage_penalty must be <= 0.0, got {self.team_damage_penalty}")
+        if self.team_kill_penalty > 0.0:
+            raise ValueError(f"team_kill_penalty must be <= 0.0, got {self.team_kill_penalty}")
 
 
 DEFAULT_DENSE_SHAPING: Final = DenseRewardShaping()
@@ -188,16 +194,36 @@ def compute_dense_step_shaping(
     was_terminal = prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
     active_lane = (~was_terminal).astype(jnp.float32)
 
+    raw_team_dmg = step_info.get("team_damage")
+    raw_team_kills = step_info.get("team_kills")
     if controlled_mask is None:
         dmg = step_info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
         kills = step_info["kills"][:, controlled_agent].astype(jnp.float32)
         deaths = step_info["deaths"][:, controlled_agent].astype(jnp.float32)
+        team_dmg = (
+            raw_team_dmg[:, controlled_agent].astype(jnp.float32) if raw_team_dmg is not None else jnp.zeros_like(dmg)
+        )
+        team_kills = (
+            raw_team_kills[:, controlled_agent].astype(jnp.float32)
+            if raw_team_kills is not None
+            else jnp.zeros_like(kills)
+        )
     else:
         mask_f = controlled_mask.astype(jnp.float32)
         denom = jnp.maximum(jnp.sum(mask_f, axis=-1), jnp.float32(1.0))
         dmg = jnp.sum(step_info["damage_dealt"].astype(jnp.float32) * mask_f, axis=-1) / denom
         kills = jnp.sum(step_info["kills"].astype(jnp.float32) * mask_f, axis=-1) / denom
         deaths = jnp.sum(step_info["deaths"].astype(jnp.float32) * mask_f, axis=-1) / denom
+        team_dmg = (
+            jnp.sum(raw_team_dmg.astype(jnp.float32) * mask_f, axis=-1) / denom
+            if raw_team_dmg is not None
+            else jnp.zeros_like(dmg)
+        )
+        team_kills = (
+            jnp.sum(raw_team_kills.astype(jnp.float32) * mask_f, axis=-1) / denom
+            if raw_team_kills is not None
+            else jnp.zeros_like(kills)
+        )
 
     is_att = prev_state.agents.team[:, controlled_agent] == jnp.int8(attacking_team)
     team_sign = jnp.where(is_att, jnp.float32(1.0), jnp.float32(-1.0))
@@ -215,6 +241,8 @@ def compute_dense_step_shaping(
         jnp.float32(shaping.damage_scale) * dmg
         + jnp.float32(shaping.kill_reward) * kills
         + jnp.float32(shaping.death_penalty) * deaths
+        + jnp.float32(shaping.team_damage_penalty) * team_dmg
+        + jnp.float32(shaping.team_kill_penalty) * team_kills
         + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
     )
@@ -236,6 +264,10 @@ def compute_dense_step_shaping_per_agent(
     dmg = step_info["damage_dealt"].astype(jnp.float32)
     kills = step_info["kills"].astype(jnp.float32)
     deaths = step_info["deaths"].astype(jnp.float32)
+    raw_team_dmg = step_info.get("team_damage")
+    raw_team_kills = step_info.get("team_kills")
+    team_dmg = raw_team_dmg.astype(jnp.float32) if raw_team_dmg is not None else jnp.zeros_like(dmg)
+    team_kills = raw_team_kills.astype(jnp.float32) if raw_team_kills is not None else jnp.zeros_like(kills)
 
     is_att = prev_state.agents.team == jnp.int8(attacking_team)
     is_def = (prev_state.agents.team != jnp.int8(attacking_team)) & (prev_state.agents.team != jnp.int8(TEAM_NONE))
@@ -254,6 +286,8 @@ def compute_dense_step_shaping_per_agent(
         jnp.float32(shaping.damage_scale) * dmg
         + jnp.float32(shaping.kill_reward) * kills
         + jnp.float32(shaping.death_penalty) * deaths
+        + jnp.float32(shaping.team_damage_penalty) * team_dmg
+        + jnp.float32(shaping.team_kill_penalty) * team_kills
         + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
     )
@@ -272,8 +306,10 @@ class _StrideCarry(NamedTuple):
     done: jax.Array
     stage_captured: jax.Array
     kills: jax.Array
+    team_kills: jax.Array
     deaths: jax.Array
     damage_dealt: jax.Array
+    team_damage: jax.Array
     blast_damage: jax.Array
     cache_damage: jax.Array
 
@@ -1523,8 +1559,10 @@ def _make_flat_env(
             done=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
             stage_captured=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
             kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+            team_kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
             deaths=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
             damage_dealt=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+            team_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
             blast_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
             cache_damage=jnp.zeros((resolved_batch,), dtype=jnp.float32),
         )
@@ -1587,11 +1625,17 @@ def _make_flat_env(
                 done=next_done,
                 stage_captured=carry.stage_captured | (active & out.info["stage_captured"]),
                 kills=jnp.where(active[:, None], carry.kills + out.info["kills"], carry.kills),
+                team_kills=jnp.where(active[:, None], carry.team_kills + out.info["team_kills"], carry.team_kills),
                 deaths=jnp.where(active[:, None], carry.deaths + out.info["deaths"], carry.deaths),
                 damage_dealt=jnp.where(
                     active[:, None],
                     carry.damage_dealt + out.info["damage_dealt"],
                     carry.damage_dealt,
+                ),
+                team_damage=jnp.where(
+                    active[:, None],
+                    carry.team_damage + out.info["team_damage"],
+                    carry.team_damage,
                 ),
                 blast_damage=jnp.where(
                     active[:, None],
@@ -1608,8 +1652,10 @@ def _make_flat_env(
             "tick": final_carry.state.tick,
             "stage_captured": final_carry.stage_captured,
             "kills": final_carry.kills,
+            "team_kills": final_carry.team_kills,
             "deaths": final_carry.deaths,
             "damage_dealt": final_carry.damage_dealt,
+            "team_damage": final_carry.team_damage,
             "blast_damage": final_carry.blast_damage,
             "cache_damage": final_carry.cache_damage,
             "episode_return": final_carry.state.episode_return,
@@ -1729,8 +1775,10 @@ def _init_team_stride_carry(
         done=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
         stage_captured=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
         kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        team_kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
         deaths=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
         damage_dealt=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        team_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
         blast_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
         cache_damage=jnp.zeros((resolved_batch,), dtype=jnp.float32),
     )
@@ -1771,8 +1819,10 @@ def _finalize_team_step_out[StateT](
         "tick": final_carry.state.tick,
         "stage_captured": final_carry.stage_captured,
         "kills": final_carry.kills,
+        "team_kills": final_carry.team_kills,
         "deaths": final_carry.deaths,
         "damage_dealt": final_carry.damage_dealt,
+        "team_damage": final_carry.team_damage,
         "blast_damage": final_carry.blast_damage,
         "cache_damage": final_carry.cache_damage,
         "episode_return": final_carry.state.episode_return,
@@ -1908,10 +1958,12 @@ def _make_flat_team_env(
                 done=jnp.logical_or(was_done, jnp.logical_or(out.terminated, out.truncated)),
                 stage_captured=carry.stage_captured | (active & out.info["stage_captured"]),
                 kills=jnp.where(active[:, None], carry.kills + out.info["kills"], carry.kills),
+                team_kills=jnp.where(active[:, None], carry.team_kills + out.info["team_kills"], carry.team_kills),
                 deaths=jnp.where(active[:, None], carry.deaths + out.info["deaths"], carry.deaths),
                 damage_dealt=jnp.where(
                     active[:, None], carry.damage_dealt + out.info["damage_dealt"], carry.damage_dealt
                 ),
+                team_damage=jnp.where(active[:, None], carry.team_damage + out.info["team_damage"], carry.team_damage),
                 blast_damage=jnp.where(
                     active[:, None], carry.blast_damage + out.info["blast_damage"], carry.blast_damage
                 ),

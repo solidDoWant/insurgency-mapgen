@@ -1242,8 +1242,8 @@ def _run_post_combat_ext_hooks(
             blast_damage=expl_out.blast_damage,
             cache_damage=eff_cache_damage,
             pre_health=agents_moved.health,
-            team_damage=combat_out.team_damage,
-            damage_dealt=combat_out.damage_dealt,
+            team_damage=combat_out.team_damage + expl_out.team_damage,
+            damage_dealt=combat_out.damage_dealt + expl_out.damage_dealt,
         )
         dmg_ev, cur_ext = run_on_damage(composed_ext, k_dmg, work_state, dmg_ev, cur_ext, tables=tables, config=config)
         agents_reconciled = apply_damage_event(
@@ -1583,9 +1583,13 @@ def sim_step(
         "outcome": next_state.objectives.outcome,
         "tick": next_state.tick,
         "stage_captured": active_lane & obj_out.stage_captured,
-        "kills": jnp.where(active_lane[:, None], combat_out.kills, jnp.int32(0)),
+        "kills": jnp.where(active_lane[:, None], combat_out.kills + expl_out.kills, jnp.int32(0)),
+        "team_kills": jnp.where(active_lane[:, None], combat_out.team_kills + expl_out.team_kills, jnp.int32(0)),
         "deaths": all_deaths,
-        "damage_dealt": jnp.where(active_lane[:, None], combat_out.damage_dealt, jnp.float32(0.0)),
+        "damage_dealt": jnp.where(
+            active_lane[:, None], combat_out.damage_dealt + expl_out.damage_dealt, jnp.float32(0.0)
+        ),
+        "team_damage": jnp.where(active_lane[:, None], combat_out.team_damage + expl_out.team_damage, jnp.float32(0.0)),
         "blast_damage": jnp.where(active_lane[:, None], expl_out.blast_damage, jnp.float32(0.0)),
         "cache_damage": jnp.where(active_lane, eff_cache_damage, jnp.float32(0.0)),
         "episode_return": next_state.episode_return,

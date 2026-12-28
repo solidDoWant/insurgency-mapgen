@@ -188,6 +188,7 @@ class CoreExamMetrics:
     aim_yaw_error_deg: float = 0.0
     aim_pitch_error_deg: float = 0.0
     empty_mag_reload_frac: float = 0.0
+    team_kills_per_episode: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -409,6 +410,7 @@ class _ExamCarry(NamedTuple):
     last_policy_action: jax.Array  # float32[B, FLAT_ACTION_DIM] or float32[B, A, FLAT_ACTION_DIM]
     total_reward: jax.Array  # float32[B]
     kills: jax.Array  # float32[B]
+    team_kills: jax.Array  # float32[B]
     deaths: jax.Array  # float32[B]
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
@@ -430,6 +432,7 @@ class _ExamBatchOut(NamedTuple):
     won: jax.Array  # float32[B]
     total_reward: jax.Array  # float32[B]
     kills: jax.Array  # float32[B]
+    team_kills: jax.Array  # float32[B]
     deaths: jax.Array  # float32[B]
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
@@ -535,6 +538,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
     won_np = np.asarray(jax.device_get(batch_out.won), dtype=np.float32)
     rew_np = np.asarray(jax.device_get(batch_out.total_reward), dtype=np.float32)
     kills_np = np.asarray(jax.device_get(batch_out.kills), dtype=np.float32)
+    team_kills_np = np.asarray(jax.device_get(batch_out.team_kills), dtype=np.float32)
     deaths_np = np.asarray(jax.device_get(batch_out.deaths), dtype=np.float32)
     obj_np = np.asarray(jax.device_get(batch_out.objectives), dtype=np.float32)
     dmg_np = np.asarray(jax.device_get(batch_out.damage_dealt), dtype=np.float32)
@@ -576,6 +580,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         aim_yaw_error_deg=float(aim_yaw_error_deg),
         aim_pitch_error_deg=float(aim_pitch_error_deg),
         empty_mag_reload_frac=float(empty_mag_reload_frac),
+        team_kills_per_episode=float(np.mean(team_kills_np)),
     )
 
 
@@ -976,14 +981,10 @@ def _eval_exam_rollout_jit(
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
 
-    if control_full_team:
-        init_pol_h = jnp.zeros((episodes_per_map, num_agents, pol_h_dim), dtype=jnp.float32)
-        init_low_h = jnp.zeros((episodes_per_map, num_agents, low_h_dim), dtype=jnp.float32)
-        init_last_pol = jnp.zeros((episodes_per_map, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32)
-    else:
-        init_pol_h = jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32)
-        init_low_h = jnp.zeros((episodes_per_map, low_h_dim), dtype=jnp.float32)
-        init_last_pol = jnp.zeros((episodes_per_map, FLAT_ACTION_DIM), dtype=jnp.float32)
+    h_prefix = (episodes_per_map, num_agents) if control_full_team else (episodes_per_map,)
+    init_pol_h = jnp.zeros((*h_prefix, pol_h_dim), dtype=jnp.float32)
+    init_low_h = jnp.zeros((*h_prefix, low_h_dim), dtype=jnp.float32)
+    init_last_pol = jnp.zeros((*h_prefix, FLAT_ACTION_DIM), dtype=jnp.float32)
 
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
 
@@ -994,6 +995,7 @@ def _eval_exam_rollout_jit(
         last_policy_action=init_last_pol,
         total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        team_kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -1074,11 +1076,13 @@ def _eval_exam_rollout_jit(
         if control_full_team:
             tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
             tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+            tick_team_kills = jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
             tick_deaths = jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count
             tick_damage = jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
         else:
             tick_reward = out.reward[:, controlled_agent].astype(jnp.float32)
             tick_kills = out.info["kills"][:, controlled_agent].astype(jnp.float32)
+            tick_team_kills = out.info["team_kills"][:, controlled_agent].astype(jnp.float32)
             tick_deaths = tick_deaths_all[:, controlled_agent]
             tick_damage = out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
         next_carry = _ExamCarry(
@@ -1088,6 +1092,7 @@ def _eval_exam_rollout_jit(
             last_policy_action=next_last_pol,
             total_reward=carry.total_reward + tick_reward,
             kills=carry.kills + tick_kills,
+            team_kills=carry.team_kills + tick_team_kills,
             deaths=carry.deaths + tick_deaths,
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt + tick_damage,
@@ -1113,6 +1118,7 @@ def _eval_exam_rollout_jit(
         won=won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
         kills=final_carry.kills,
+        team_kills=final_carry.team_kills,
         deaths=final_carry.deaths,
         objectives=final_carry.objectives,
         damage_dealt=final_carry.damage_dealt,
@@ -1197,6 +1203,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     win_rate = sum(m.win_rate * m.episodes for m in items) / total_ep
     mean_reward = sum(m.mean_reward * m.episodes for m in items) / total_ep
     kills_ep = sum(m.kills_per_episode * m.episodes for m in items) / total_ep
+    team_kills_ep = sum(m.team_kills_per_episode * m.episodes for m in items) / total_ep
     deaths_ep = sum(m.deaths_per_episode * m.episodes for m in items) / total_ep
     obj_ep = sum(m.objectives_per_round * m.episodes for m in items) / total_ep
     dmg_ep = sum(m.damage_dealt_per_episode * m.episodes for m in items) / total_ep
@@ -1220,6 +1227,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         aim_yaw_error_deg=float(aim_yaw_error_deg),
         aim_pitch_error_deg=float(aim_pitch_error_deg),
         empty_mag_reload_frac=float(empty_mag_reload_frac),
+        team_kills_per_episode=float(team_kills_ep),
     )
 
 
@@ -1407,6 +1415,7 @@ def run_core_exam(
             "mean_reward": policy_m.mean_reward,
             "lives_ratio": policy_m.lives_ratio,
             "kills_per_episode": policy_m.kills_per_episode,
+            "team_kills_per_episode": policy_m.team_kills_per_episode,
             "deaths_per_episode": policy_m.deaths_per_episode,
             "objectives_per_round": policy_m.objectives_per_round,
             "damage_dealt_per_episode": policy_m.damage_dealt_per_episode,
@@ -2580,6 +2589,7 @@ class _CombatExamCarry(NamedTuple):
     won: jax.Array  # bool[B]
     total_reward: jax.Array  # float32[B]
     kills: jax.Array  # float32[B]
+    team_kills: jax.Array  # float32[B]
     deaths: jax.Array  # float32[B]
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
@@ -2688,6 +2698,7 @@ def _eval_l0_combat_rollout_jit(
         won=jnp.zeros((episodes_per_map,), dtype=jnp.bool_),
         total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        team_kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -2713,6 +2724,7 @@ def _eval_l0_combat_rollout_jit(
             last_policy_action=carry.last_policy_action,
             total_reward=carry.total_reward,
             kills=carry.kills,
+            team_kills=carry.team_kills,
             deaths=carry.deaths,
             objectives=carry.objectives,
             damage_dealt=carry.damage_dealt,
@@ -2815,6 +2827,7 @@ def _eval_l0_combat_rollout_jit(
             won=next_won,
             total_reward=carry.total_reward + lane_f * duel_out.shaped_reward,
             kills=carry.kills + lane_f * out.info["kills"][:, controlled_agent].astype(jnp.float32),
+            team_kills=carry.team_kills + lane_f * out.info["team_kills"][:, controlled_agent].astype(jnp.float32),
             deaths=carry.deaths + lane_f * tick_deaths.astype(jnp.float32),
             objectives=carry.objectives + lane_f * out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt
@@ -2837,6 +2850,7 @@ def _eval_l0_combat_rollout_jit(
         won=final_carry.won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
         kills=final_carry.kills,
+        team_kills=final_carry.team_kills,
         deaths=final_carry.deaths,
         objectives=final_carry.objectives,
         damage_dealt=final_carry.damage_dealt,
