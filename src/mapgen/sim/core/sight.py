@@ -552,6 +552,27 @@ def _bvh_blocks_pairs(
     return blocked
 
 
+def geometric_los_pairs(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    cand_mask: jax.Array | None = None,
+) -> jax.Array:
+    """Return ``(B, A, A)`` geometric line-of-sight using area visibility and optional 3D BVH.
+
+    Ignores visual obscurants (smoke, fire, flash blindness, darkness, FOV) and dynamic
+    opaque obstacles (closed doors, intact crates) so ballistic traces respect static map
+    walls without making visual obscurants or penetrable obstacles bulletproof.
+    """
+    area_vis = _lookup_area_sight(agents, tables)
+    if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
+        eyes = _agent_eyes(agents)
+        trace_mask = area_vis if cand_mask is None else (area_vis & cand_mask)
+        geom_blocked = _bvh_blocks_pairs(eyes, trace_mask, tables.sight_bvh)
+        return area_vis & (~geom_blocked)
+    return area_vis
+
+
 def _refresh_ray_rings(
     ray_ring: jax.Array,
     agents: AgentState,
@@ -645,7 +666,7 @@ def _night_pair_range(
 
 
 def _agent_eyes(agents: AgentState) -> jax.Array:
-    """Compute world-space eye coordinates ``float32[B, A, 3]`` using motor or stance eye heights."""
+    """Compute world-space eye coordinates ``float32[B, A, 3]`` with stance height and lean offsets."""
     stance_eye = jnp.where(
         agents.stance == STANCE_PRONE,
         jnp.float32(_PRONE_EYE_HEIGHT),
@@ -656,7 +677,13 @@ def _agent_eyes(agents: AgentState) -> jax.Array:
         ),
     )
     eye_h = jnp.where(agents.motor.eye_height > jnp.float32(0.0), agents.motor.eye_height, stance_eye)
-    return jnp.concatenate([agents.pos[..., :2], (agents.pos[..., 2] + eye_h)[..., None]], axis=-1).astype(jnp.float32)
+    rad = jnp.deg2rad(agents.yaw.astype(jnp.float32))
+    shot_y = agents.motor.lean_offsets[..., 0].astype(jnp.float32)
+    shot_z = agents.motor.lean_offsets[..., 1].astype(jnp.float32)
+    eye_x = agents.pos[..., 0] - jnp.sin(rad) * shot_y
+    eye_y = agents.pos[..., 1] + jnp.cos(rad) * shot_y
+    eye_z = agents.pos[..., 2] + eye_h + shot_z
+    return jnp.stack([eye_x, eye_y, eye_z], axis=-1).astype(jnp.float32)
 
 
 def step_perception(  # noqa: PLR0917
@@ -745,8 +772,16 @@ def step_perception(  # noqa: PLR0917
     dec_ttl = (perception.held_look_ttl.astype(jnp.int16) - jnp.int16(1)).astype(jnp.int16)
     redraw = dec_ttl <= 0
     fresh_ok = jax.random.uniform(key_look, (batch, num_agents, num_agents), dtype=jnp.float32) < chance
-    next_held_ok = jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_))
-    next_held_ttl = jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl).astype(jnp.int16)
+    next_held_ok = jnp.where(
+        obscured,
+        jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_)),
+        jnp.bool_(True),
+    )
+    next_held_ttl = jnp.where(
+        obscured,
+        jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl),
+        jnp.int16(0),
+    ).astype(jnp.int16)
 
     pre_bvh_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
     if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
@@ -802,6 +837,7 @@ __all__ = [
     "RayKind",
     "bake_clearance_sdf",
     "cast_ray_ring_sdf",
+    "geometric_los_pairs",
     "ray_open",
     "step_perception",
 ]

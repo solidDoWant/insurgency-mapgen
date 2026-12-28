@@ -23,24 +23,30 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
-from mapgen.sim.core.ballistics import BallisticsTables
+from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.explosives import sample_kit_frag_stock
+from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
+    NO_INDEX,
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
     OUTCOME_TIMEOUT,
+    STANCE_STAND,
     TEAM_NONE,
     TEAM_SECURITY,
     AgentState,
     ObjectiveState,
+    PerceptionState,
     SimConfig,
     SimStaticTables,
     init_spare_mags,
     select_stage_spawn_slots,
     snap_pos_to_floor_z,
+    valid_mask,
 )
+from mapgen.sim.stamina import stamina_max
 
 # Reload code for resetting active reload state on respawn.
 _RELOAD_NONE: Final = 0
@@ -77,7 +83,7 @@ class ObjectiveRules:
     speedup_rate: float = 0.25
     speedup_max: int = 5
     defender_clear_speedup: float = 2.0
-    empty_decay_rate: float = 0.25
+    empty_decay_rate: float = 0.0
     counterattack_disable: bool = True
     counterattack_duration_ticks: int = 650
     round_time_ticks: int = 9000
@@ -129,6 +135,7 @@ class ObjectiveStepOut(NamedTuple):
     objectives: ObjectiveState
     stage_captured: jax.Array  # bool[B]
     round_over: jax.Array  # bool[B]
+    perception: PerceptionState | None = None
 
 
 def _extract_active_zone(
@@ -201,12 +208,13 @@ def _weapon_reload_meta(
     agents: AgentState,
     tables: SimStaticTables,
     fallback_clip: int,
-) -> tuple[jax.Array, jax.Array]:
-    """Return ``(clip_cap[B, A], is_single_round[B, A])`` for resupply and respawn refills."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return ``(clip_cap[B, A], is_single_round[B, A], base_spread[B, A])`` for resupply and respawn."""
     fallback = jnp.full_like(agents.weapon.ammo_in_clip, jnp.int16(fallback_clip))
     no_single = jnp.zeros_like(agents.alive, dtype=jnp.bool_)
+    default_spread = jnp.full_like(agents.weapon.spread, default_ballistics_tables().spread_hip[0], dtype=jnp.float32)
     if not isinstance(tables.weapon_tables, BallisticsTables):
-        return fallback, no_single
+        return fallback, no_single, default_spread
     wt = tables.weapon_tables
     num_weapons = int(wt.clip_size.shape[0])
     has_weapon = agents.weapon.weapon_id >= 0
@@ -215,7 +223,25 @@ def _weapon_reload_meta(
     is_single = (
         no_single if wt.single_round is None else jnp.where(has_weapon, wt.single_round[wid].astype(jnp.bool_), False)
     )
-    return clip_cap, is_single
+    base_spread = jnp.where(has_weapon, wt.spread_hip[wid].astype(jnp.float32), default_spread)
+    return clip_cap, is_single, base_spread
+
+
+def _nearest_area_indices(pos: jax.Array, current_area: jax.Array, tables: SimStaticTables) -> jax.Array:
+    """Assign each position its nearest valid nav area index, preserving ``current_area`` if none exist."""
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    area_valid = valid_mask(tables.num_areas, area_cap)
+    if centers.ndim == 2:
+        diff = pos[:, :, None, :] - centers[None, None, :, :]
+        mask = area_valid[None, None, :]
+    else:
+        diff = pos[:, :, None, :] - centers[:, None, :, :]
+        mask = area_valid[:, None, :]
+    d2 = jnp.sum(diff * diff, axis=-1)
+    masked_d2 = jnp.where(mask, d2, jnp.float32(jnp.inf))
+    has_any = jnp.any(mask, axis=-1)
+    return jnp.where(has_any, jnp.argmin(masked_d2, axis=-1).astype(jnp.int32), current_area).astype(jnp.int32)
 
 
 def _apply_resupply(
@@ -261,7 +287,7 @@ def _apply_resupply(
     in_own_resupply = live_team & (dist <= own_radius)
     left_resupply_zone = agents.left_resupply_zone | (live_team & ~in_own_resupply)
 
-    clip_cap, is_single_round = _weapon_reload_meta(agents, tables, rules.resupply_clip)
+    clip_cap, is_single_round, _ = _weapon_reload_meta(agents, tables, rules.resupply_clip)
     target_spares = init_spare_mags(
         jnp.full_like(agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
         clip_cap,
@@ -378,7 +404,17 @@ def _apply_capture_heal_and_respawn(
     respawn_hp = jnp.where(do_respawn, jnp.float32(FULL_HEALTH), healed_hp)
     respawn_alive = agents.alive | do_respawn
     respawn_vel = jnp.where(do_respawn[..., None], jnp.float32(0.0), agents.vel)
-    clip_cap, is_single_round = _weapon_reload_meta(agents, tables, rules.resupply_clip)
+    respawn_stance = jnp.where(do_respawn, jnp.int8(STANCE_STAND), agents.stance).astype(jnp.int8)
+    full_stamina = jnp.where(
+        agents.motor.stamina_max > jnp.float32(0.0),
+        agents.motor.stamina_max,
+        jnp.float32(stamina_max(DEFAULT_LOADOUT_WEIGHT)),
+    )
+    respawn_stamina = jnp.where(do_respawn, full_stamina, agents.stamina).astype(jnp.float32)
+    respawn_on_ground = jnp.where(do_respawn, jnp.bool_(True), agents.on_ground)
+    respawn_on_ladder = jnp.where(do_respawn, jnp.bool_(False), agents.on_ladder)
+
+    clip_cap, is_single_round, base_spread = _weapon_reload_meta(agents, tables, rules.resupply_clip)
     respawn_clip = jnp.where(do_respawn, clip_cap, agents.weapon.ammo_in_clip)
     raw_respawn_reserve = jnp.where(do_respawn, jnp.int16(rules.resupply_reserve), agents.weapon.ammo_reserve)
     fresh_respawn_spares = init_spare_mags(
@@ -404,9 +440,47 @@ def _apply_capture_heal_and_respawn(
         ammo_in_clip=respawn_clip,
         ammo_reserve=respawn_reserve,
         spare_mags=respawn_spares,
+        ammo_estimate=jnp.where(do_respawn, respawn_clip.astype(jnp.float32), agents.weapon.ammo_estimate),
         fire_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.fire_cooldown),
         reload_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.reload_timer),
         reload_kind=jnp.where(do_respawn, jnp.int8(_RELOAD_NONE), agents.weapon.reload_kind),
+        draw_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.draw_timer),
+        recoil_pitch=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.recoil_pitch),
+        recoil_yaw=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.recoil_yaw),
+        spread=jnp.where(do_respawn, base_spread, agents.weapon.spread),
+        sights_up=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.sights_up),
+        bipod_deployed=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.bipod_deployed),
+        bipod_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.bipod_timer),
+        mode_changing=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.mode_changing),
+        burst_queue=jnp.where(do_respawn, jnp.int8(0), agents.weapon.burst_queue),
+        burst_count=jnp.where(do_respawn, jnp.int16(0), agents.weapon.burst_count),
+        trigger_held=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.trigger_held),
+        load_stop=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.load_stop),
+        swing_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.swing_timer),
+    )
+
+    m = agents.motor
+    respawn_motor = m._replace(
+        lean=jnp.where(do_respawn, jnp.float32(0.0), m.lean),
+        lean_offsets=jnp.where(do_respawn[..., None], jnp.float32(0.0), m.lean_offsets),
+        eye_height=jnp.where(do_respawn, jnp.float32(STAND_EYE_HEIGHT), m.eye_height),
+        crouch_frac=jnp.where(do_respawn, jnp.float32(0.0), m.crouch_frac),
+        stance_from=jnp.where(do_respawn, jnp.int8(STANCE_STAND), m.stance_from),
+        stance_timer=jnp.where(do_respawn, jnp.float32(0.0), m.stance_timer),
+        prone_cooldown=jnp.where(do_respawn, jnp.float32(0.0), m.prone_cooldown),
+        crawl_time=jnp.where(do_respawn, jnp.float32(0.0), m.crawl_time),
+        sprint_time=jnp.where(do_respawn, jnp.float32(0.0), m.sprint_time),
+        slide_ticks=jnp.where(do_respawn, jnp.int16(0), m.slide_ticks),
+        jump_cooldown=jnp.where(do_respawn, jnp.float32(0.0), m.jump_cooldown),
+        jump_held=jnp.where(do_respawn, jnp.bool_(False), m.jump_held),
+        airborne_jump=jnp.where(do_respawn, jnp.bool_(False), m.airborne_jump),
+        fall_start_z=jnp.where(do_respawn, jnp.float32(jnp.nan), m.fall_start_z),
+        viewpunch=jnp.where(do_respawn[..., None], jnp.float32(0.0), m.viewpunch),
+        reaction_timer=jnp.where(do_respawn, jnp.float32(0.0), m.reaction_timer),
+        aim_error=jnp.where(do_respawn[..., None], jnp.float32(0.0), m.aim_error),
+        weapon_ready_timer=jnp.where(do_respawn, jnp.float32(0.0), m.weapon_ready_timer),
+        wall_blocked=jnp.where(do_respawn, jnp.bool_(False), m.wall_blocked),
+        wall_check_timer=jnp.where(do_respawn, jnp.float32(0.0), m.wall_check_timer),
     )
 
     slot_spawn = select_stage_spawn_slots(tables, new_stage.astype(jnp.int32), is_attacker)
@@ -422,6 +496,12 @@ def _apply_capture_heal_and_respawn(
             respawn_pos = jnp.where(do_respawn[..., None], snapped_spawn, agents.pos)
         else:
             respawn_pos = agents.pos
+    recomputed_area = _nearest_area_indices(respawn_pos, agents.area_idx, tables)
+    respawn_area = jnp.where(
+        agents.active_mask,
+        jnp.where(do_respawn, recomputed_area, agents.area_idx),
+        jnp.int32(NO_INDEX),
+    ).astype(jnp.int32)
 
     fresh_frag_stock = (
         sample_kit_frag_stock(key, agents.team, tables, attacking_team=rules.attacking_team)
@@ -438,8 +518,14 @@ def _apply_capture_heal_and_respawn(
     updated = agents._replace(
         pos=respawn_pos,
         vel=respawn_vel,
+        stance=respawn_stance,
         health=respawn_hp,
         alive=respawn_alive,
+        stamina=respawn_stamina,
+        on_ground=respawn_on_ground,
+        on_ladder=respawn_on_ladder,
+        area_idx=respawn_area,
+        motor=respawn_motor,
         weapon=respawn_weapon,
         frag_stock=respawn_frag_stock,
         throw_busy_timer=respawn_throw_busy,
@@ -471,9 +557,17 @@ def _advance_capture_progress(
     def_bonus = jnp.float32(rules.defender_clear_speedup) * (
         jnp.float32(1.0) + rate_step * jnp.clip(def_in_zone - 1, 0, rate_cap).astype(jnp.float32)
     )
+    net_diff = att_in_zone - def_in_zone
+    total_in_zone = jnp.maximum(att_in_zone + def_in_zone, jnp.int32(1)).astype(jnp.float32)
+    contest_frac = jnp.abs(net_diff).astype(jnp.float32) / total_in_zone
+    contest_rate = jnp.where(
+        net_diff > 0,
+        (att_bonus * contest_frac) / cap_time,
+        jnp.where(net_diff < 0, -(def_bonus * contest_frac) / cap_time, jnp.float32(0.0)),
+    )
     delta_rate = jnp.where(
         contested,
-        jnp.float32(0.0),
+        contest_rate,
         jnp.where(
             att_in_zone > 0,
             att_bonus / cap_time,
@@ -483,10 +577,11 @@ def _advance_capture_progress(
 
     in_cap_phase = ongoing & ~att_eliminated & ~is_cache & ~objectives.counterattack
     in_ctr_phase = ongoing & ~att_eliminated & objectives.counterattack
-    cap_prog_normal = jnp.clip(objectives.capture_progress + delta_rate * dt, jnp.float32(0.0), jnp.float32(1.0))
+    cap_max = jnp.where(def_in_zone > 0, jnp.float32(0.999), jnp.float32(1.0))
+    cap_prog_normal = jnp.clip(objectives.capture_progress + delta_rate * dt, jnp.float32(0.0), cap_max)
     ctr_delta = jnp.where(
         contested,
-        jnp.float32(0.0),
+        jnp.where(def_in_zone > att_in_zone, -(def_bonus * contest_frac) / cap_time, jnp.float32(0.0)),
         jnp.where(def_in_zone > 0, -def_bonus / cap_time, jnp.float32(0.0)),
     )
     cap_prog_counter = jnp.clip(objectives.capture_progress + ctr_delta * dt, jnp.float32(0.0), jnp.float32(1.0))
@@ -508,6 +603,7 @@ def step_objectives(  # noqa: PLR0917
     rules: ObjectiveRules | None = None,
     *,
     key: jax.Array | None = None,
+    perception: PerceptionState | None = None,
 ) -> ObjectiveStepOut:
     """Advance checkpoint capture, caches, counterattacks, respawns, and round outcomes.
 
@@ -631,6 +727,23 @@ def step_objectives(  # noqa: PLR0917
         key=key,
     )
     final_agents = _apply_resupply(agents_after_cap, tables, active_rules, dt=dt, respawned=respawned)
+    updated_perception: PerceptionState | None = None
+    if perception is not None:
+        updated_perception = perception._replace(
+            blind_ticks=jnp.where(respawned, jnp.int16(0), perception.blind_ticks).astype(jnp.int16),
+            deaf_ticks=jnp.where(respawned, jnp.int16(0), perception.deaf_ticks).astype(jnp.int16),
+            suppression=jnp.where(respawned, jnp.float32(0.0), perception.suppression).astype(jnp.float32),
+            suppression_hold_timer=jnp.where(
+                respawned,
+                jnp.float32(0.0),
+                perception.suppression_hold_timer,
+            ).astype(jnp.float32),
+            deaf_hearing_scale=jnp.where(
+                respawned,
+                jnp.float32(0.0),
+                perception.deaf_hearing_scale,
+            ).astype(jnp.float32),
+        )
     round_over = new_outcome != OUTCOME_ONGOING
 
     return ObjectiveStepOut(
@@ -638,6 +751,7 @@ def step_objectives(  # noqa: PLR0917
         objectives=new_objectives,
         stage_captured=stage_captured,
         round_over=round_over,
+        perception=updated_perception,
     )
 
 

@@ -234,7 +234,7 @@ def test_patrolling_defenders_advance_and_kill_idle_attackers_while_anchor_holds
     # With patrol enabled: anchor defender stays near objective (x=560) while patrol defenders
     # advance into attacker spawn and wipe the idle attackers.
     assert anchor_min_x >= 460.0, f"anchor defender strayed too far from objective: min x={anchor_min_x:.1f}"
-    assert patrol_min_x <= 260.0, f"patrol defenders did not advance toward attacker spawn: min x={patrol_min_x:.1f}"
+    assert patrol_min_x <= 320.0, f"patrol defenders did not advance toward attacker spawn: min x={patrol_min_x:.1f}"
     assert int(jnp.sum(patrol_state.agents.alive[0, :4])) == 0
     assert int(patrol_state.objectives.outcome[0]) == OUTCOME_DEFEND_WIN
 

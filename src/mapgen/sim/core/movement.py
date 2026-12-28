@@ -89,6 +89,8 @@ PRONE_THRESHOLD_SECONDS: Final = 0.85
 CRAWL_LOWER_SECONDS: Final = float(settings.GAME_VALUES.crawl_grace)
 CRAWL_MIN_SPEED: Final = 5.0
 WEAPON_RAISE_SECONDS: Final = 0.25
+ADS_SPEED_SCALE: Final = 0.6
+RELOAD_SPEED_SCALE: Final = 0.75
 
 # Default weight used when AgentState carries zero stamina_max.
 DEFAULT_LOADOUT_WEIGHT: Final = 60.0
@@ -550,6 +552,8 @@ def _update_ground_velocity(
 def _pairwise_separation(
     pos: jax.Array,
     live: jax.Array,
+    team: jax.Array,
+    *,
     dt: float,
     body_radius: float,
     z_band: float,
@@ -559,6 +563,7 @@ def _pairwise_separation(
     eye = jnp.eye(count, dtype=jnp.bool_)[None, :, :]
     same_z = jnp.abs(pos[:, :, None, 2] - pos[:, None, :, 2]) <= jnp.float32(z_band)
     pair_ok = live[:, :, None] & live[:, None, :] & (~eye) & same_z
+    enemy_pair = team[:, :, None] != team[:, None, :]
 
     delta = pos[:, :, None, :2] - pos[:, None, :, :2]  # [B, A, A, 2]
     dist_sq = jnp.sum(delta * delta, axis=-1)
@@ -570,7 +575,7 @@ def _pairwise_separation(
     tie_dir = jnp.stack([tie_dir_x, jnp.zeros_like(tie_dir_x)], axis=-1)[None, :, :, :]
     dir_xy = jnp.where((dist > jnp.float32(1e-4))[..., None], delta / dist[..., None], tie_dir)
 
-    # Soft keepapart repulsion within KEEPAPART_REACH plus hard overlap separation inside 2 * radius.
+    # Soft keepapart repulsion within KEEPAPART_REACH plus enemy-only hard overlap separation inside 2 * radius.
     soft_w = jnp.where(
         pair_ok & (dist < jnp.float32(KEEPAPART_REACH)),
         jnp.float32(1.0) - dist / jnp.float32(KEEPAPART_REACH),
@@ -585,7 +590,7 @@ def _pairwise_separation(
     ) * jnp.float32(KEEPAPART_PUSH * dt)
 
     min_sep = jnp.float32(2.0 * body_radius)
-    overlap = jnp.where(pair_ok & (dist < min_sep), min_sep - dist, jnp.float32(0.0))
+    overlap = jnp.where(pair_ok & enemy_pair & (dist < min_sep), min_sep - dist, jnp.float32(0.0))
     hard_push = jnp.sum(dir_xy * (jnp.float32(0.5) * overlap)[..., None], axis=2)
     return (soft_push + hard_push).astype(jnp.float32)
 
@@ -883,7 +888,9 @@ def _update_sprint_slide(
     config: SimConfig,
     *,
     next_stance: jax.Array,
+    clamped_move: jax.Array,
     has_move: jax.Array,
+    is_firing: jax.Array,
     on_ladder: jax.Array,
     live: jax.Array,
     dt: float,
@@ -892,7 +899,22 @@ def _update_sprint_slide(
     """Advance sprint duration and slide countdown/speed."""
     motor = agents.motor
     sliding_now = motor.slide_ticks > 0
-    sprinting = live & action.want_sprint & (next_stance == STANCE_STAND) & has_move & (~sliding_now) & (~on_ladder)
+    rad = jnp.radians(agents.yaw.astype(jnp.float32))
+    fwd = jnp.stack([jnp.cos(rad), jnp.sin(rad)], axis=-1)
+    along = jnp.sum(clamped_move * fwd, axis=-1)
+    moving_forward = along > jnp.float32(1e-3)
+    sprinting = (
+        live
+        & action.want_sprint
+        & agents.on_ground
+        & (next_stance == STANCE_STAND)
+        & has_move
+        & moving_forward
+        & (~is_firing)
+        & (~(agents.weapon.sights_up > jnp.float32(0.0)))
+        & (~sliding_now)
+        & (~on_ladder)
+    )
     next_sprint_time = jnp.where(sprinting, motor.sprint_time + dt_f, jnp.float32(0.0))
 
     slide_ticks_total = max(1, round(SLIDE_DURATION_SECONDS / dt))
@@ -931,6 +953,8 @@ def _compute_move_targets(
     in_slide: jax.Array,
     slide_speed: jax.Array,
     has_move: jax.Array,
+    sights_up: jax.Array,
+    reload_kind: jax.Array,
     weight_factor: jax.Array | None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute stance/weight-limited speed cap, wish direction, wish speed, and heading."""
@@ -948,7 +972,17 @@ def _compute_move_targets(
             jnp.where(sprinting, jnp.float32(MAX_SPEED), jnp.float32(RUN_SPEED)),
         ),
     )
-    speed_cap = jnp.where(in_slide, slide_speed, stance_cap) * w_factor
+    ads_scale = jnp.where(
+        (~in_slide) & (sights_up > jnp.float32(0.0)),
+        jnp.float32(ADS_SPEED_SCALE),
+        jnp.float32(1.0),
+    )
+    reload_scale = jnp.where(
+        (~in_slide) & (reload_kind > jnp.int8(0)),
+        jnp.float32(RELOAD_SPEED_SCALE),
+        jnp.float32(1.0),
+    )
+    speed_cap = jnp.where(in_slide, slide_speed, stance_cap) * w_factor * ads_scale * reload_scale
     dir_scaled = jnp.where(in_slide[..., None], motor_heading, _apply_view_fractions(clamped_move, next_yaw))
     wish_speed = jnp.minimum(
         jnp.where(in_slide, speed_cap, jnp.linalg.norm(dir_scaled, axis=-1) * speed_cap),
@@ -964,7 +998,7 @@ def _apply_prone_fire_freeze(
     action: MoveAction,
     firing: jax.Array | None,
     live: jax.Array,
-) -> tuple[jax.Array, MoveAction, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, MoveAction, jax.Array, jax.Array]:
     """Freeze prone movement and drop jump/sprint/slide orders when firing while prone.
 
     Preserves ``action.want_stance`` so a prone player holding fire can still rise out of prone.
@@ -985,7 +1019,7 @@ def _apply_prone_fire_freeze(
     clamped_move = jnp.where(raw_norm > jnp.float32(1.0), raw_move / jnp.maximum(raw_norm, jnp.float32(1e-6)), raw_move)
     clamped_move = jnp.where(prone_firing[..., None], jnp.float32(0.0), clamped_move)
     has_move = jnp.linalg.norm(clamped_move, axis=-1) > jnp.float32(1e-3)
-    return prone_firing, effective_action, clamped_move, has_move
+    return is_firing, prone_firing, effective_action, clamped_move, has_move
 
 
 def _update_crawl_and_weapon_ready(
@@ -996,11 +1030,13 @@ def _update_crawl_and_weapon_ready(
     next_stance: jax.Array,
     next_stance_from: jax.Array,
     next_stance_timer: jax.Array,
+    sprinting: jax.Array,
+    in_slide: jax.Array,
     sep_live: jax.Array,
     dt_f: jax.Array,
     enable_weapon_lowering: bool,
 ) -> tuple[jax.Array, jax.Array]:
-    """Update prone crawl duration and weapon-lowering ready timer for crawling and prone transitions."""
+    """Update prone crawl duration and weapon-ready timer for crawling, sprint, slide, and prone transitions."""
     in_prone_transition = (next_stance_timer > jnp.float32(TIME_SLACK)) & (
         (next_stance == STANCE_PRONE) | (next_stance_from == STANCE_PRONE)
     )
@@ -1021,10 +1057,11 @@ def _update_crawl_and_weapon_ready(
         ready_ticked,
     )
     crawl_lowers_weapon = is_crawling & (next_crawl_time >= jnp.float32(CRAWL_LOWER_SECONDS - TIME_SLACK))
+    lowers_weapon = crawl_lowers_weapon | sprinting | in_slide
     next_weapon_ready_timer = jnp.where(
         sep_live,
         jnp.where(
-            crawl_lowers_weapon,
+            lowers_weapon,
             jnp.maximum(ready_from_trans, jnp.float32(WEAPON_RAISE_SECONDS)),
             ready_from_trans,
         ),
@@ -1061,7 +1098,9 @@ def step_movement(
     live = agents.alive & agents.active_mask
     motor = agents.motor
     origin = _normalize_origin(origin_xy, int(agents.pos.shape[0]))
-    prone_firing, effective_action, clamped_move, has_move = _apply_prone_fire_freeze(agents, action, firing, live)
+    is_firing, prone_firing, effective_action, clamped_move, has_move = _apply_prone_fire_freeze(
+        agents, action, firing, live
+    )
 
     (
         next_stance,
@@ -1079,7 +1118,9 @@ def step_movement(
         effective_action,
         config,
         next_stance=next_stance,
+        clamped_move=clamped_move,
         has_move=has_move,
+        is_firing=is_firing,
         on_ladder=on_ladder,
         live=live,
         dt=dt,
@@ -1135,6 +1176,8 @@ def step_movement(
         in_slide=in_slide,
         slide_speed=slide_speed,
         has_move=has_move,
+        sights_up=agents.weapon.sights_up,
+        reload_kind=agents.weapon.reload_kind,
         weight_factor=weight_factor,
     )
 
@@ -1192,7 +1235,14 @@ def step_movement(
     next_alive = agents.alive & ((~agents.active_mask) | (next_health > jnp.float32(0.0)))
 
     sep_live = live & next_alive
-    sep_delta = _pairwise_separation(pos, sep_live, dt, body_radius, separation_z_band)
+    sep_delta = _pairwise_separation(
+        pos,
+        sep_live,
+        agents.team,
+        dt=dt,
+        body_radius=body_radius,
+        z_band=separation_z_band,
+    )
     sep_xy, sep_floor_z, _ = _wall_slide_step(
         pos[..., :2],
         sep_delta,
@@ -1224,6 +1274,8 @@ def step_movement(
         next_stance=next_stance,
         next_stance_from=next_stance_from,
         next_stance_timer=next_stance_timer,
+        sprinting=sprinting,
+        in_slide=in_slide,
         sep_live=sep_live,
         dt_f=dt_f,
         enable_weapon_lowering=config.enable_weapon_lowering,
@@ -1276,6 +1328,7 @@ def step_movement(
 
 
 __all__ = [
+    "ADS_SPEED_SCALE",
     "CRAWL_LOWER_SECONDS",
     "CRAWL_MIN_SPEED",
     "CROUCH_EYE_HEIGHT",
@@ -1286,6 +1339,7 @@ __all__ = [
     "MAX_STEP_UP",
     "MAX_VIEW_PITCH",
     "PRONE_EYE_HEIGHT",
+    "RELOAD_SPEED_SCALE",
     "SLIDE_DURATION_SECONDS",
     "SLIDE_END_SPEED",
     "SLIDE_FAST_SPEED",

@@ -21,6 +21,8 @@ from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_PRONE,
     STANCE_STAND,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
     AgentState,
     BucketCaps,
     SimConfig,
@@ -218,9 +220,10 @@ def test_pairwise_separation_on_slope_updates_floor_z() -> None:
     tables = _make_tables(hull_grid=jnp.asarray(floor_grid))
     config, agents = _make_agents(batch=1, num_agents=2)
 
-    # Start both agents overlapping on the flat section so separation pushes agent 1 onto the z=14 step.
+    # Start both agents overlapping on the flat section so enemy separation pushes agent 1 onto the z=14 step.
     cur = agents._replace(
         pos=jnp.asarray([[[160.0, 160.0, 0.0], [162.0, 160.0, 0.0]]], dtype=jnp.float32),
+        team=jnp.asarray([[2, 3]], dtype=jnp.int8),
         on_ground=jnp.ones((1, 2), dtype=jnp.bool_),
     )
     after_sep = step_movement(cur, idle_move_action(1, 2), tables, config)
@@ -293,9 +296,10 @@ def test_ladder_climb_vertical() -> None:
 def test_pairwise_agent_separation() -> None:
     config, agents = _make_agents(batch=1, num_agents=2)
     tables = _make_tables()
-    # Place both agents almost on top of each other in the same z band.
+    # Place opposing-team agents almost on top of each other in the same z band.
     cur = agents._replace(
         pos=jnp.asarray([[[100.0, 100.0, 0.0], [105.0, 100.0, 0.0]]], dtype=jnp.float32),
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
     )
     nxt = step_movement(cur, idle_move_action(1, 2), tables, config)
     gap = float(jnp.linalg.norm(nxt.pos[0, 0, :2] - nxt.pos[0, 1, :2]))

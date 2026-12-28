@@ -20,6 +20,8 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH, TICK
+from mapgen.sim.core.ballistics import _eye_positions, agent_eye_heights
+from mapgen.sim.core.bvh import bvh_segments_blocked
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
 from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
@@ -48,12 +50,10 @@ ORD_C4: Final = 5
 ORD_ROCKET: Final = 6
 NUM_ORD_KINDS: Final = 7
 
-# Launch offset above agent feet (world units) when throwing or firing ordnance.
-_THROW_HEIGHT: Final = 52.0
 # Minimum vertical speed after a bounce before a grenade settles onto the floor.
 _SETTLE_SPEED: Final = 15.0
-# Default Source-engine gravity (units/s^2) and bounce damping.
-DEFAULT_GRAVITY: Final = 800.0
+# Default Source Insurgency grenade gravity (0.85 * 800 units/s^2) and bounce damping.
+DEFAULT_GRAVITY: Final = 680.0
 DEFAULT_RESTITUTION: Final = 0.45
 DEFAULT_FRICTION: Final = 0.65
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
@@ -319,6 +319,9 @@ def _spawn_ordnance(
     is_frag = action.throw_kind == jnp.int8(ORD_FRAG)
     has_stock = (~is_frag) | (agents.frag_stock > jnp.int16(0))
     not_busy = agents.throw_busy_timer <= jnp.float32(0.0)
+    cannot_throw = (
+        (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
+    )
     want_throw = (
         agents.active_mask
         & agents.alive
@@ -326,6 +329,7 @@ def _spawn_ordnance(
         & (action.throw_kind < NUM_ORD_KINDS)
         & has_stock
         & not_busy
+        & (~cannot_throw)
     )
     free_mask = ~world.ordnance_active
     assign = _assign_free_slots(free_mask, want_throw)  # [B, K_ord, A]
@@ -339,7 +343,12 @@ def _spawn_ordnance(
     resolved_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.throw_vel, default_vel)
 
     b_idx = jnp.arange(agents.alive.shape[0], dtype=jnp.int32)[:, None]
-    spawn_pos = agents.pos[b_idx, src_agent] + jnp.asarray([0.0, 0.0, _THROW_HEIGHT], dtype=jnp.float32)
+    eye_h = agent_eye_heights(agents)
+    src_eye_h = eye_h[b_idx, src_agent]
+    spawn_pos = agents.pos[b_idx, src_agent] + jnp.stack(
+        [jnp.zeros_like(src_eye_h), jnp.zeros_like(src_eye_h), src_eye_h],
+        axis=-1,
+    )
     spawn_vel = resolved_vel[b_idx, src_agent]
     spawn_kind = action.throw_kind[b_idx, src_agent].astype(jnp.int8)
     spawn_fuse = et.fuse_ticks[jnp.clip(spawn_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)]
@@ -409,6 +418,89 @@ def _sample_local_floor_z(
     return jnp.where(valid, raw, fallback).astype(jnp.float32)
 
 
+def _is_walkable_cell(
+    pos_xy: jax.Array,
+    hull_grid: jax.Array | None,
+    hull_sdf_stand: jax.Array | None,
+) -> jax.Array:
+    """Return ``bool[B, K_ord]`` marking whether XY positions fall in walkable interior cells."""
+    inv_cell = jnp.float32(1.0 / CELL)
+    if hull_grid is not None:
+        grid_w = int(hull_grid.shape[-2])
+        grid_h = int(hull_grid.shape[-1])
+        gx_f = jnp.floor(pos_xy[..., 0].astype(jnp.float32) * inv_cell).astype(jnp.int32)
+        gy_f = jnp.floor(pos_xy[..., 1].astype(jnp.float32) * inv_cell).astype(jnp.int32)
+        inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+        gx = jnp.clip(gx_f, 0, grid_w - 1)
+        gy = jnp.clip(gy_f, 0, grid_h - 1)
+        is_height_grid = bool(jnp.issubdtype(hull_grid.dtype, jnp.floating))
+        if is_height_grid and hull_grid.ndim >= 3:
+            if hull_grid.ndim == 4:
+                layers = jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(hull_grid, gx, gy).astype(
+                    jnp.float32
+                )
+            else:
+                layers = jnp.moveaxis(hull_grid[:, gx, gy], 0, -1).astype(jnp.float32)
+            return inside & jnp.any(jnp.isfinite(layers), axis=-1)
+        if hull_grid.ndim == 3:
+            b_idx = jnp.arange(pos_xy.shape[0], dtype=jnp.int32)[:, None]
+            raw = hull_grid[b_idx, gx, gy]
+        else:
+            raw = hull_grid[gx, gy]
+        if is_height_grid:
+            return inside & jnp.isfinite(raw.astype(jnp.float32))
+        return inside & (raw.astype(jnp.int32) > 0)
+
+    if hull_sdf_stand is not None:
+        sdf_2d = (hull_sdf_stand[0] if hull_sdf_stand.ndim == 3 else hull_sdf_stand).astype(jnp.float32)
+        grid_w = int(sdf_2d.shape[-2])
+        grid_h = int(sdf_2d.shape[-1])
+        gx_f = jnp.floor(pos_xy[..., 0].astype(jnp.float32) * inv_cell).astype(jnp.int32)
+        gy_f = jnp.floor(pos_xy[..., 1].astype(jnp.float32) * inv_cell).astype(jnp.int32)
+        inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+        vals = sdf_2d[jnp.clip(gx_f, 0, grid_w - 1), jnp.clip(gy_f, 0, grid_h - 1)]
+        return inside & (vals > jnp.float32(0.0))
+
+    return jnp.ones(pos_xy.shape[:-1], dtype=jnp.bool_)
+
+
+def _collide_interior_grid(
+    pos: jax.Array,
+    pos_next: jax.Array,
+    vel_step: jax.Array,
+    *,
+    active: jax.Array,
+    stick_on_hit: jax.Array,
+    restitution: jax.Array,
+    hull_grid: jax.Array | None,
+    hull_sdf_stand: jax.Array | None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Bounce or stick horizontal ordnance travel against non-walkable interior grid cells."""
+    ok_full = _is_walkable_cell(pos_next[..., :2], hull_grid, hull_sdf_stand)
+    hit_grid_wall = active & (~ok_full)
+    ok_x = _is_walkable_cell(jnp.stack([pos_next[..., 0], pos[..., 1]], axis=-1), hull_grid, hull_sdf_stand)
+    ok_y = _is_walkable_cell(jnp.stack([pos[..., 0], pos_next[..., 1]], axis=-1), hull_grid, hull_sdf_stand)
+    hit_grid_x = hit_grid_wall & ((~ok_x) | (ok_x & ok_y))
+    hit_grid_y = hit_grid_wall & ((~ok_y) | (ok_x & ok_y))
+
+    gx_pos = jnp.where(hit_grid_x, pos[..., 0], pos_next[..., 0])
+    gy_pos = jnp.where(hit_grid_y, pos[..., 1], pos_next[..., 1])
+    out_pos = jnp.stack([gx_pos, gy_pos, pos_next[..., 2]], axis=-1)
+
+    gvx = jnp.where(
+        hit_grid_wall & stick_on_hit,
+        jnp.float32(0.0),
+        jnp.where(hit_grid_x, -vel_step[..., 0] * restitution, vel_step[..., 0]),
+    )
+    gvy = jnp.where(
+        hit_grid_wall & stick_on_hit,
+        jnp.float32(0.0),
+        jnp.where(hit_grid_y, -vel_step[..., 1] * restitution, vel_step[..., 1]),
+    )
+    gvz = jnp.where(hit_grid_wall & stick_on_hit, jnp.float32(0.0), vel_step[..., 2])
+    return out_pos, jnp.stack([gvx, gvy, gvz], axis=-1), hit_grid_wall
+
+
 def _advance_ballistics(
     world: WorldDynamicState,
     et: ExplosivesTables,
@@ -416,6 +508,7 @@ def _advance_ballistics(
     substeps: int,
     *,
     hull_grid: jax.Array | None = None,
+    hull_sdf_stand: jax.Array | None = None,
 ) -> tuple[WorldDynamicState, jax.Array]:
     """Integrate active ordnance with statically unrolled bounce substeps.
 
@@ -428,6 +521,7 @@ def _advance_ballistics(
     pos = world.ordnance_pos
     vel = world.ordnance_vel
     rocket_impact = jnp.zeros_like(active)
+    has_interior_grid = (hull_grid is not None) or (hull_sdf_stand is not None)
 
     # Static Python unroll of bounded bounce substeps (zero while_loop in jaxpr).
     for _ in range(substeps):
@@ -435,6 +529,21 @@ def _advance_ballistics(
         vz_new = jnp.where(active & ~is_rocket, vel[..., 2] - et.gravity * sub_dt, vel[..., 2])
         vel_step = jnp.stack([vel[..., 0], vel[..., 1], vz_new], axis=-1)
         pos_next = jnp.where(active[..., None], pos + vel_step * sub_dt, pos)
+
+        # Interior-wall collision against non-walkable hull cells before floor sampling.
+        wall_hit = jnp.zeros_like(active)
+        if has_interior_grid:
+            pos_next, vel_step, grid_hit = _collide_interior_grid(
+                pos,
+                pos_next,
+                vel_step,
+                active=active,
+                stick_on_hit=is_c4 | is_rocket,
+                restitution=et.bounce_restitution,
+                hull_grid=hull_grid,
+                hull_sdf_stand=hull_sdf_stand,
+            )
+            wall_hit = wall_hit | grid_hit
 
         # Floor collision and damping (C4 sticks on contact; rockets explode on contact).
         local_floor = _sample_local_floor_z(pos_next[..., :2], hull_grid, et.floor_z, cur_z=pos[..., 2])
@@ -457,7 +566,6 @@ def _advance_ballistics(
             vel_step,
         )
 
-        wall_hit = jnp.zeros_like(active)
         if et.wall_bounds is not None:
             x_min, x_max, y_min, y_max = et.wall_bounds[0], et.wall_bounds[1], et.wall_bounds[2], et.wall_bounds[3]
             hit_x_lo = active & (pos_next[..., 0] < x_min)
@@ -466,7 +574,7 @@ def _advance_ballistics(
             hit_y_hi = active & (pos_next[..., 1] > y_max)
             hit_x = hit_x_lo | hit_x_hi
             hit_y = hit_y_lo | hit_y_hi
-            wall_hit = hit_x | hit_y
+            wall_hit = wall_hit | hit_x | hit_y
 
             x_new = jnp.where(hit_x_lo, x_min, jnp.where(hit_x_hi, x_max, pos_next[..., 0]))
             y_new = jnp.where(hit_y_lo, y_min, jnp.where(hit_y_hi, y_max, pos_next[..., 1]))
@@ -619,6 +727,37 @@ def _resolve_cache_damage(
     return jnp.sum(jnp.where(cache_hit, damage * cache_falloff * et.cache_damage_mult, jnp.float32(0.0)), axis=1)
 
 
+def _detonation_cover_clear(
+    agents: AgentState,
+    perception: PerceptionState,
+    world: WorldDynamicState,
+    *,
+    detonating: jax.Array,
+    is_affecting_kind: jax.Array,
+    in_radius: jax.Array,
+    target_alive: jax.Array,
+    is_self: jax.Array,
+    safe_owner: jax.Array,
+    et: ExplosivesTables,
+    tables: SimStaticTables,
+) -> jax.Array:
+    """Return ``bool[B, K_ord, A]`` line-of-sight clearance from detonation origin to each victim."""
+    batch_size, num_agents = agents.alive.shape
+    k_ord = int(world.ordnance_active.shape[1])
+    if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
+        victim_eyes = _eye_positions(agents)
+        p0 = jnp.broadcast_to(world.ordnance_pos[:, :, None, :], (batch_size, k_ord, num_agents, 3))
+        p1 = jnp.broadcast_to(victim_eyes[:, None, :, :], (batch_size, k_ord, num_agents, 3))
+        need_cover_trace = detonating[:, :, None] & is_affecting_kind[:, :, None] & in_radius & target_alive
+        return ~bvh_segments_blocked(tables.sight_bvh, p0, p1, active_mask=need_cover_trace)
+    if et.use_sight_cover:
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+        agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+        owner_sees = perception.sight_matrix[b_idx[:, :, None], safe_owner[:, :, None], agent_idx[None, None, :]]
+        return is_self | owner_sees
+    return jnp.ones((batch_size, k_ord, num_agents), dtype=jnp.bool_)
+
+
 def _resolve_detonations(
     agents: AgentState,
     perception: PerceptionState,
@@ -649,12 +788,6 @@ def _resolve_detonations(
 
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
     is_self = valid_owner[:, :, None] & (safe_owner[:, :, None] == agent_idx[None, None, :])
-    if et.use_sight_cover:
-        owner_sees = perception.sight_matrix[b_idx[:, :, None], safe_owner[:, :, None], agent_idx[None, None, :]]
-        cover_clear = is_self | owner_sees
-    else:
-        cover_clear = jnp.ones((batch_size, world.ordnance_active.shape[1], num_agents), dtype=jnp.bool_)
-
     target_alive = (agents.active_mask & agents.alive)[:, None, :]
     is_lethal_kind = (
         (world.ordnance_kind == ORD_FRAG)
@@ -662,6 +795,20 @@ def _resolve_detonations(
         | (world.ordnance_kind == ORD_C4)
         | (world.ordnance_kind == ORD_ROCKET)
     )
+    cover_clear = _detonation_cover_clear(
+        agents,
+        perception,
+        world,
+        detonating=detonating,
+        is_affecting_kind=is_lethal_kind | (world.ordnance_kind == ORD_FLASH),
+        in_radius=in_radius,
+        target_alive=target_alive,
+        is_self=is_self,
+        safe_owner=safe_owner,
+        et=et,
+        tables=tables,
+    )
+
     hit_lethal = detonating[:, :, None] & is_lethal_kind[:, :, None] & in_radius & cover_clear & target_alive
 
     att_team = et.attacking_team if attacking_team is None else attacking_team
@@ -885,6 +1032,7 @@ def step_explosives(  # noqa: PLR0917
         config.dt,
         substeps,
         hull_grid=tables.hull_grid,
+        hull_sdf_stand=tables.hull_sdf_stand,
     )
 
     # 3. Fuse countdown and manual C4 trigger detection.
