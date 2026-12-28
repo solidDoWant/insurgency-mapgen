@@ -192,9 +192,10 @@ def _idle_action(batch_size: int, num_agents: int) -> SimAction:
 
 
 def _mask_action_for_defenders(full_action: SimAction, idle_action: SimAction, is_def: jax.Array) -> SimAction:
-    def _pick(def_leaf: jax.Array, idle_leaf: jax.Array) -> jax.Array:
+    def _pick(def_leaf: jax.Array, idle_leaf: jax.Array | None) -> jax.Array:
         mask = is_def.reshape(is_def.shape + (1,) * (def_leaf.ndim - is_def.ndim))
-        return jnp.where(mask, def_leaf, idle_leaf)
+        idle_arr = jnp.zeros_like(def_leaf) if idle_leaf is None else idle_leaf
+        return jnp.where(mask, def_leaf, idle_arr)
 
     return jax.tree_util.tree_map(_pick, full_action, idle_action)
 
