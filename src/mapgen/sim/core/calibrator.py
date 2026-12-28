@@ -24,6 +24,8 @@ from typing import Any, Final, Literal, NamedTuple, cast
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 from scipy.stats import kendalltau
 
 from mapgen.sim import gpu_calibrate
@@ -47,6 +49,12 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import sim_reset, sim_step
 
 _MAP_SUFFIX: Final = ".simmap.json"
+_PARQUET_METADATA_KEY: Final = b"trace"
+_PARQUET_TABLE_SUFFIXES: Final = (".samples.parquet", ".events.parquet", ".players.parquet")
+_PARQUET_COPY_SUFFIX: Final = ".trace.parquet"
+_PARQUET_INTERP_GAP_S: Final = 2.0
+_PARQUET_NEAREST_TOL_S: Final = 1.0
+_PARQUET_SHOT_FALLBACK_S: Final = 0.5
 _SURVIVAL_END_SLACK_S: Final = 10.0
 _MAX_TELEMETRY_LINES: Final = 200_000
 _ATTACKER_WINNER_NAMES: Final = frozenset({"security", "attack", "attackers", "attacker", "blue", "win"})
@@ -116,6 +124,22 @@ class EngineMapStats:
     win_rate: float | None
     attacker_count: int | None = None
     defender_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DefenderEngagementSummary:
+    """Summary of defender bot kill distances and first-contact timings from Parquet traces."""
+
+    map_name: str | None
+    num_rounds: int
+    num_defender_kills: int
+    kill_distance_p25: float | None
+    kill_distance_median: float | None
+    kill_distance_p75: float | None
+    num_first_contacts: int
+    first_contact_p25_s: float | None
+    first_contact_median_s: float | None
+    first_contact_p75_s: float | None
 
 
 class SimMapMetrics(NamedTuple):
@@ -427,6 +451,601 @@ def load_engine_dataset(
     if not dataset:
         raise FileNotFoundError(f"no usable engine map runs found under {engine_dir}")
     return dataset
+
+
+class _ParquetTriplet(NamedTuple):
+    samples: Path
+    events: Path
+    players: Path
+
+
+class _ParquetMapAccumulator:
+    __slots__ = (
+        "attacker_counts",
+        "defender_counts",
+        "durations",
+        "kills",
+        "num_rounds",
+        "progress",
+        "sessions",
+        "survivals",
+        "wins",
+    )
+
+    def __init__(self) -> None:
+        self.sessions: set[str] = set()
+        self.num_rounds: int = 0
+        self.durations: list[float] = []
+        self.survivals: list[float] = []
+        self.kills: list[float] = []
+        self.progress: list[float] = []
+        self.wins: list[float] = []
+        self.attacker_counts: list[int] = []
+        self.defender_counts: list[int] = []
+
+
+def _parquet_prefix(path: Path) -> Path | None:
+    name = path.name
+    for suffix in (*_PARQUET_TABLE_SUFFIXES, _PARQUET_COPY_SUFFIX):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return path.with_name(name[: -len(suffix)])
+    return None
+
+
+def _discover_parquet_triplets(trace_root: Path) -> list[_ParquetTriplet]:
+    """Recursively find complete ``(samples, events, players)`` Parquet triplets under ``trace_root``."""
+    if not trace_root.is_dir():
+        raise FileNotFoundError(f"trace directory not found: {trace_root}")
+    prefixes: set[Path] = set()
+    for path in trace_root.rglob("*.parquet"):
+        if not path.is_file():
+            continue
+        prefix = _parquet_prefix(path)
+        if prefix is not None:
+            prefixes.add(prefix)
+    triplets: list[_ParquetTriplet] = []
+    for prefix in sorted(prefixes):
+        samples = prefix.with_name(prefix.name + ".samples.parquet")
+        events = prefix.with_name(prefix.name + ".events.parquet")
+        players = prefix.with_name(prefix.name + ".players.parquet")
+        if samples.is_file() and events.is_file() and players.is_file():
+            triplets.append(_ParquetTriplet(samples=samples, events=events, players=players))
+    return triplets
+
+
+def _read_parquet_trace_metadata(path: Path) -> dict[str, Any] | None:
+    """Read and decode the ``trace`` JSON metadata header from a Parquet file without loading rows."""
+    try:
+        with pq.ParquetFile(path) as parquet:
+            raw = (parquet.schema_arrow.metadata or {}).get(_PARQUET_METADATA_KEY)
+    except (OSError, pa.ArrowException):
+        return None
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    return doc
+
+
+def _validate_parquet_triplet_metadata(triplet: _ParquetTriplet) -> dict[str, Any] | None:
+    """Validate that all three Parquet files are readable and share valid trace metadata."""
+    meta = _read_parquet_trace_metadata(triplet.events)
+    if meta is None:
+        return None
+    map_val = meta.get("map")
+    if not isinstance(map_val, str) or not map_val:
+        return None
+    players_meta = _read_parquet_trace_metadata(triplet.players)
+    samples_meta = _read_parquet_trace_metadata(triplet.samples)
+    if players_meta is None or samples_meta is None:
+        return None
+    if players_meta.get("map") != map_val or samples_meta.get("map") != map_val:
+        return None
+    return meta
+
+
+def _infer_attacking_team(
+    player_meta: Mapping[str, tuple[bool, int]],
+    explicit_team: int | None,
+) -> int:
+    if explicit_team is not None:
+        return explicit_team
+    human_team_counts: dict[int, int] = {}
+    for is_bot, team in player_meta.values():
+        if not is_bot:
+            human_team_counts[team] = human_team_counts.get(team, 0) + 1
+    if not human_team_counts:
+        return TEAM_SECURITY
+    return min(human_team_counts, key=lambda t: (-human_team_counts[t], t))
+
+
+def _read_parquet_players(
+    path: Path,
+) -> tuple[dict[str, tuple[bool, int]], dict[str, tuple[int, float, bool]]] | None:
+    """Read minimal player metadata and final-life status from ``<round>.players.parquet``."""
+    try:
+        table = pq.read_table(path, columns=["player", "bot", "team", "life", "end", "died"])
+    except (OSError, pa.ArrowException, KeyError):
+        return None
+    pids = table.column("player").to_pylist()
+    bots = table.column("bot").to_pylist()
+    teams = table.column("team").to_pylist()
+    lives = table.column("life").to_pylist()
+    ends = table.column("end").to_pylist()
+    dieds = table.column("died").to_pylist()
+
+    player_meta: dict[str, tuple[bool, int]] = {}
+    last_life: dict[str, tuple[int, float, bool]] = {}
+    for pid, bot, team, life, end, died in zip(pids, bots, teams, lives, ends, dieds, strict=True):
+        if not isinstance(pid, str) or not isinstance(bot, bool) or isinstance(team, bool) or not isinstance(team, int):
+            continue
+        player_meta[pid] = (bot, team)
+        if life is None or isinstance(life, bool) or not isinstance(life, int):
+            continue
+        end_f = _as_finite_float(end)
+        if end_f is None or not isinstance(died, bool):
+            continue
+        prev = last_life.get(pid)
+        if prev is None or life >= prev[0]:
+            last_life[pid] = (life, end_f, died)
+    return player_meta, last_life
+
+
+def _scan_parquet_round_events(
+    events: pa.Table,
+    player_meta: Mapping[str, tuple[bool, int]],
+    eff_att_team: int,
+) -> tuple[float | None, float | None, str | None, float | None, int, set[int]]:
+    """Scan minimal event columns for timing, attacker kills, completed stages, and outcome."""
+    round_start_t: float | None = None
+    round_end_t: float | None = None
+    round_end_reason: str | None = None
+    max_event_t: float | None = None
+    att_kills = 0
+    completed_stages: set[int] = set()
+
+    for t_raw, ev_type, att_pid, vic_pid, stage_val, reason in zip(
+        events.column("t").to_pylist(),
+        events.column("type").to_pylist(),
+        events.column("attacker").to_pylist(),
+        events.column("victim").to_pylist(),
+        events.column("stage").to_pylist(),
+        events.column("reason").to_pylist(),
+        strict=True,
+    ):
+        t_val = _as_finite_float(t_raw)
+        if t_val is not None:
+            max_event_t = t_val if max_event_t is None else max(max_event_t, t_val)
+        if ev_type == "round_start" and round_start_t is None and t_val is not None:
+            round_start_t = t_val
+        elif ev_type == "round_end":
+            round_end_t = t_val if t_val is not None else round_end_t
+            round_end_reason = reason if isinstance(reason, str) else round_end_reason
+        elif (
+            ev_type == "kill"
+            and isinstance(att_pid, str)
+            and isinstance(vic_pid, str)
+            and att_pid in player_meta
+            and vic_pid in player_meta
+            and player_meta[att_pid][1] == eff_att_team
+            and player_meta[vic_pid][1] != eff_att_team
+        ):
+            att_kills += 1
+        elif (
+            ev_type in {"capture_end", "cache_destroyed"}
+            and not isinstance(stage_val, bool)
+            and isinstance(stage_val, int)
+        ):
+            completed_stages.add(stage_val)
+    return round_start_t, round_end_t, round_end_reason, max_event_t, att_kills, completed_stages
+
+
+def _compute_parquet_attacker_survival(
+    spawned_attackers: Sequence[str],
+    last_life: Mapping[str, tuple[int, float, bool]],
+    end_ref: float | None,
+) -> float | None:
+    if not spawned_attackers:
+        return None
+    alive_count = sum(
+        1
+        for pid in spawned_attackers
+        if not last_life[pid][2] and (end_ref is None or last_life[pid][1] >= end_ref - _SURVIVAL_END_SLACK_S)
+    )
+    return float(alive_count) / float(len(spawned_attackers))
+
+
+def _parse_parquet_round_metrics(
+    triplet: _ParquetTriplet,
+    meta: Mapping[str, Any],
+    *,
+    attacking_team: int | None,
+) -> (
+    tuple[
+        float | None,
+        float | None,
+        float,
+        float | None,
+        float | None,
+        int | None,
+        int | None,
+    ]
+    | None
+):
+    """Extract round-level metrics from one validated Parquet triplet."""
+    players_out = _read_parquet_players(triplet.players)
+    if players_out is None:
+        return None
+    player_meta, last_life = players_out
+    eff_att_team = _infer_attacking_team(player_meta, attacking_team)
+
+    try:
+        events = pq.read_table(
+            triplet.events,
+            columns=["t", "type", "attacker", "victim", "stage", "reason"],
+        )
+    except (OSError, pa.ArrowException, KeyError):
+        return None
+
+    round_start_t, round_end_t, round_end_reason, max_event_t, att_kills, completed_stages = _scan_parquet_round_events(
+        events, player_meta, eff_att_team
+    )
+
+    start_ref = 0.0 if round_start_t is None else round_start_t
+    meta_round_s = _as_finite_float(meta.get("round_seconds"))
+    end_ref = round_end_t
+    if end_ref is None and meta_round_s is not None and meta_round_s > start_ref:
+        end_ref = meta_round_s
+    if end_ref is None and max_event_t is not None and max_event_t > start_ref:
+        end_ref = max_event_t
+    duration_s = (end_ref - start_ref) if (end_ref is not None and end_ref > start_ref) else None
+
+    spawned_attackers = [pid for pid, (_, team) in player_meta.items() if team == eff_att_team and pid in last_life]
+    spawned_defenders = [pid for pid, (_, team) in player_meta.items() if team != eff_att_team and pid in last_life]
+    survival = _compute_parquet_attacker_survival(spawned_attackers, last_life, end_ref)
+
+    num_stages = _as_pos_int(meta.get("stages"))
+    progress: float | None = None
+    if num_stages is not None:
+        progress = max(0.0, min(1.0, float(len(completed_stages)) / float(num_stages)))
+    elif completed_stages:
+        progress = 1.0
+
+    win = 1.0 if round_end_reason == "capture" else (0.0 if round_end_reason in {"wipe", "time"} else None)
+    att_count = len(spawned_attackers) if spawned_attackers else None
+    def_count = len(spawned_defenders) if spawned_defenders else None
+    return duration_s, survival, float(att_kills), progress, win, att_count, def_count
+
+
+def load_parquet_trace_distributions(
+    trace_root: Path,
+    *,
+    map_name: str | None = None,
+    attacking_team: int | None = None,
+) -> dict[str, EngineMapStats]:
+    """Load round-level target distributions from ingested v2 Parquet traces.
+
+    Recursively discovers ``<round>.samples.parquet`` / ``<round>.events.parquet`` /
+    ``<round>.players.parquet`` triplets under ``trace_root``, reads only the minimal
+    metadata and columns needed (skipping the bulk ``samples`` rows), and returns
+    :class:`EngineMapStats` grouped by map name for direct use with :func:`calibrate_maps_gpu`.
+
+    Incomplete or malformed Parquet triplets are skipped gracefully.
+    """
+    triplets = _discover_parquet_triplets(trace_root)
+    accumulators: dict[str, _ParquetMapAccumulator] = {}
+
+    for triplet in triplets:
+        meta = _validate_parquet_triplet_metadata(triplet)
+        if meta is None:
+            continue
+        round_map = str(meta["map"])
+        if map_name is not None and round_map != map_name:
+            continue
+        parsed = _parse_parquet_round_metrics(triplet, meta, attacking_team=attacking_team)
+        if parsed is None:
+            continue
+        duration_s, survival, kills, progress, win, att_count, def_count = parsed
+        acc = accumulators.setdefault(round_map, _ParquetMapAccumulator())
+        acc.num_rounds += 1
+        session_id = meta.get("session")
+        if isinstance(session_id, str) and session_id:
+            acc.sessions.add(session_id)
+        if duration_s is not None:
+            acc.durations.append(duration_s)
+        if survival is not None:
+            acc.survivals.append(survival)
+        acc.kills.append(kills)
+        if progress is not None:
+            acc.progress.append(progress)
+        if win is not None:
+            acc.wins.append(win)
+        if att_count is not None:
+            acc.attacker_counts.append(att_count)
+        if def_count is not None:
+            acc.defender_counts.append(def_count)
+
+    results: dict[str, EngineMapStats] = {}
+    for name in sorted(accumulators):
+        acc = accumulators[name]
+        win_rate = float(sum(acc.wins) / len(acc.wins)) if acc.wins else None
+        att_med = round(float(np.median(acc.attacker_counts))) if acc.attacker_counts else None
+        def_med = round(float(np.median(acc.defender_counts))) if acc.defender_counts else None
+        results[name] = EngineMapStats(
+            map_name=name,
+            num_runs=len(acc.sessions) if acc.sessions else acc.num_rounds,
+            num_rounds=acc.num_rounds,
+            durations_s=tuple(acc.durations),
+            attacker_survival=tuple(acc.survivals),
+            attacker_kills=tuple(acc.kills),
+            objective_progress=tuple(acc.progress),
+            win_rate=win_rate,
+            attacker_count=att_med,
+            defender_count=def_med,
+        )
+    return results
+
+
+def load_parquet_trace_map_stats(
+    trace_root: Path,
+    map_name: str,
+    *,
+    attacking_team: int | None = None,
+) -> EngineMapStats:
+    """Load :class:`EngineMapStats` for a single map from ingested v2 Parquet traces."""
+    dataset = load_parquet_trace_distributions(trace_root, map_name=map_name, attacking_team=attacking_team)
+    stats = dataset.get(map_name)
+    if stats is None:
+        raise FileNotFoundError(f"no usable parquet traces for map {map_name!r} under {trace_root}")
+    return stats
+
+
+def _interpolate_player_pos(
+    track: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    target_t: float,
+) -> tuple[float, float, float] | None:
+    if track is None or track[0].size == 0:
+        return None
+    ts, xs, ys, zs = track
+    n = ts.size
+    idx = int(np.searchsorted(ts, target_t))
+    if idx == 0 or idx >= n:
+        edge = 0 if idx == 0 else n - 1
+        if abs(float(ts[edge]) - target_t) <= _PARQUET_NEAREST_TOL_S:
+            return float(xs[edge]), float(ys[edge]), float(zs[edge])
+        return None
+    t0 = float(ts[idx - 1])
+    t1 = float(ts[idx])
+    gap = t1 - t0
+    if 0.0 < gap <= _PARQUET_INTERP_GAP_S:
+        alpha = (target_t - t0) / gap
+        return (
+            float(xs[idx - 1]) + alpha * (float(xs[idx]) - float(xs[idx - 1])),
+            float(ys[idx - 1]) + alpha * (float(ys[idx]) - float(ys[idx - 1])),
+            float(zs[idx - 1]) + alpha * (float(zs[idx]) - float(zs[idx - 1])),
+        )
+    best = idx - 1 if abs(target_t - t0) <= abs(t1 - target_t) else idx
+    if abs(float(ts[best]) - target_t) <= _PARQUET_NEAREST_TOL_S:
+        return float(xs[best]), float(ys[best]), float(zs[best])
+    return None
+
+
+def _load_sample_tracks(
+    samples_path: Path,
+    player_ids: set[str],
+) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    if not player_ids:
+        return {}
+    try:
+        table = pq.read_table(
+            samples_path,
+            columns=["player", "t", "x", "y", "z"],
+            filters=[("player", "in", sorted(player_ids))],
+        )
+    except (OSError, pa.ArrowException, KeyError):
+        return {}
+    buckets: dict[str, list[tuple[float, float, float, float]]] = {}
+    for pid, t_val, x_val, y_val, z_val in zip(
+        table.column("player").to_pylist(),
+        table.column("t").to_pylist(),
+        table.column("x").to_pylist(),
+        table.column("y").to_pylist(),
+        table.column("z").to_pylist(),
+        strict=True,
+    ):
+        if not isinstance(pid, str):
+            continue
+        tf = _as_finite_float(t_val)
+        xf = _as_finite_float(x_val)
+        yf = _as_finite_float(y_val)
+        zf = _as_finite_float(z_val)
+        if tf is None or xf is None or yf is None or zf is None:
+            continue
+        buckets.setdefault(pid, []).append((tf, xf, yf, zf))
+
+    tracks: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for pid, rows in buckets.items():
+        rows.sort(key=lambda r: r[0])
+        arr = np.asarray(rows, dtype=np.float64)
+        tracks[pid] = (arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3])
+    return tracks
+
+
+def _fallback_shot_origin(
+    shots: Sequence[tuple[float, tuple[float, float, float]]] | None,
+    kill_t: float,
+) -> tuple[float, float, float] | None:
+    if not shots:
+        return None
+    best_pos: tuple[float, float, float] | None = None
+    best_dt = _PARQUET_SHOT_FALLBACK_S
+    for shot_t, origin in shots:
+        dt = kill_t - shot_t
+        if -0.05 <= dt <= best_dt:
+            best_dt = max(dt, 0.0)
+            best_pos = origin
+    return best_pos
+
+
+def _parse_origin_xyz(origin: object) -> tuple[float, float, float] | None:
+    if not isinstance(origin, list) or len(origin) != 3:
+        return None
+    ox = _as_finite_float(origin[0])
+    oy = _as_finite_float(origin[1])
+    oz = _as_finite_float(origin[2])
+    if ox is None or oy is None or oz is None:
+        return None
+    return ox, oy, oz
+
+
+def _scan_engagement_events(
+    events: pa.Table,
+    defenders: set[str],
+    attackers: set[str],
+) -> tuple[
+    float | None, float | None, list[tuple[float, str, str]], dict[str, list[tuple[float, tuple[float, float, float]]]]
+]:
+    round_start_t: float | None = None
+    first_contact_t: float | None = None
+    defender_kills: list[tuple[float, str, str]] = []
+    defender_shots: dict[str, list[tuple[float, tuple[float, float, float]]]] = {}
+
+    for t_raw, ev_type, player_pid, att_pid, vic_pid, origin in zip(
+        events.column("t").to_pylist(),
+        events.column("type").to_pylist(),
+        events.column("player").to_pylist(),
+        events.column("attacker").to_pylist(),
+        events.column("victim").to_pylist(),
+        events.column("origin").to_pylist(),
+        strict=True,
+    ):
+        t_val = _as_finite_float(t_raw)
+        if t_val is None:
+            continue
+        if ev_type == "round_start" and round_start_t is None:
+            round_start_t = t_val
+            continue
+        if ev_type == "shot" and isinstance(player_pid, str) and player_pid in defenders:
+            pos = _parse_origin_xyz(origin)
+            if pos is not None:
+                defender_shots.setdefault(player_pid, []).append((t_val, pos))
+            continue
+        if ev_type in {"damage", "kill"} and isinstance(att_pid, str) and isinstance(vic_pid, str):
+            is_def_vs_att = att_pid in defenders and vic_pid in attackers
+            is_att_vs_def = att_pid in attackers and vic_pid in defenders
+            if (
+                (is_def_vs_att or is_att_vs_def)
+                and (round_start_t is None or t_val >= round_start_t)
+                and (first_contact_t is None or t_val < first_contact_t)
+            ):
+                first_contact_t = t_val
+            if ev_type == "kill" and is_def_vs_att:
+                defender_kills.append((t_val, att_pid, vic_pid))
+    return round_start_t, first_contact_t, defender_kills, defender_shots
+
+
+def _extract_round_defender_engagement(
+    triplet: _ParquetTriplet,
+    *,
+    attacking_team: int | None,
+) -> tuple[list[float], float | None] | None:
+    players_out = _read_parquet_players(triplet.players)
+    if players_out is None:
+        return None
+    player_meta, _ = players_out
+    eff_att_team = _infer_attacking_team(player_meta, attacking_team)
+    defenders = {pid for pid, (is_bot, team) in player_meta.items() if is_bot and team != eff_att_team}
+    attackers = {pid for pid, (_, team) in player_meta.items() if team == eff_att_team}
+
+    try:
+        events = pq.read_table(
+            triplet.events,
+            columns=["t", "type", "player", "attacker", "victim", "origin"],
+        )
+    except (OSError, pa.ArrowException, KeyError):
+        return None
+
+    round_start_t, first_contact_t, defender_kills, defender_shots = _scan_engagement_events(
+        events, defenders, attackers
+    )
+    start_ref = 0.0 if round_start_t is None else round_start_t
+    first_contact_s = (
+        (first_contact_t - start_ref) if (first_contact_t is not None and first_contact_t >= start_ref) else None
+    )
+
+    distances: list[float] = []
+    if defender_kills:
+        needed_pids = {pid for _, att_pid, vic_pid in defender_kills for pid in (att_pid, vic_pid)}
+        tracks = _load_sample_tracks(triplet.samples, needed_pids)
+        for kill_t, att_pid, vic_pid in defender_kills:
+            att_pos = _interpolate_player_pos(tracks.get(att_pid), kill_t) or _fallback_shot_origin(
+                defender_shots.get(att_pid), kill_t
+            )
+            vic_pos = _interpolate_player_pos(tracks.get(vic_pid), kill_t)
+            if att_pos is not None and vic_pos is not None:
+                dist = math.dist(att_pos, vic_pos)
+                if math.isfinite(dist):
+                    distances.append(dist)
+    return distances, first_contact_s
+
+
+def _percentiles_25_50_75(values: Sequence[float]) -> tuple[float | None, float | None, float | None]:
+    if not values:
+        return None, None, None
+    p25, p50, p75 = np.percentile(np.asarray(values, dtype=np.float64), [25.0, 50.0, 75.0])
+    return float(p25), float(p50), float(p75)
+
+
+def summarize_defender_engagement_from_parquet(
+    trace_root: Path,
+    *,
+    map_name: str | None = None,
+    attacking_team: int | None = None,
+) -> DefenderEngagementSummary:
+    """Summarize defender bot kill distances and first-contact timings from Parquet traces.
+
+    Measures 3D kill distances (Hammer units) for ``bot == True`` defenders killing attackers
+    and first-contact elapsed seconds (from ``round_start`` to the first damage/kill event
+    between a defender bot and an attacker). Malformed or incomplete triplets are skipped.
+    """
+    triplets = _discover_parquet_triplets(trace_root)
+    num_rounds = 0
+    kill_distances: list[float] = []
+    first_contacts: list[float] = []
+
+    for triplet in triplets:
+        meta = _validate_parquet_triplet_metadata(triplet)
+        if meta is None:
+            continue
+        if map_name is not None and str(meta["map"]) != map_name:
+            continue
+        extracted = _extract_round_defender_engagement(triplet, attacking_team=attacking_team)
+        if extracted is None:
+            continue
+        round_dists, round_fc = extracted
+        num_rounds += 1
+        kill_distances.extend(round_dists)
+        if round_fc is not None:
+            first_contacts.append(round_fc)
+
+    kd_p25, kd_med, kd_p75 = _percentiles_25_50_75(kill_distances)
+    fc_p25, fc_med, fc_p75 = _percentiles_25_50_75(first_contacts)
+    return DefenderEngagementSummary(
+        map_name=map_name,
+        num_rounds=num_rounds,
+        num_defender_kills=len(kill_distances),
+        kill_distance_p25=kd_p25,
+        kill_distance_median=kd_med,
+        kill_distance_p75=kd_p75,
+        num_first_contacts=len(first_contacts),
+        first_contact_p25_s=fc_p25,
+        first_contact_median_s=fc_med,
+        first_contact_p75_s=fc_p75,
+    )
 
 
 def discover_map_paths_from_cache(
@@ -1500,6 +2119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 __all__ = [
     "DEFAULT_PARAM_SPECS",
     "CalibrationParamSpec",
+    "DefenderEngagementSummary",
     "EngineMapStats",
     "LossWeights",
     "MapSpecLoader",
@@ -1513,9 +2133,12 @@ __all__ = [
     "load_engine_map_stats",
     "load_map_spec_from_path",
     "load_map_specs_from_cache",
+    "load_parquet_trace_distributions",
+    "load_parquet_trace_map_stats",
     "main",
     "make_map_spec_loaders_from_cache",
     "read_cache_num_stages",
+    "summarize_defender_engagement_from_parquet",
 ]
 
 
