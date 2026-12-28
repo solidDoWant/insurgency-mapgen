@@ -1200,19 +1200,13 @@ void AddContacts(JSONObject observation, int puppet)
     delete allies;
 }
 
-// The active objective from ins_objective_resource, as mapgen_director reads it. Nothing reads who else is in the zone, so
-// contested is false.
+// The active objective from ins_objective_resource, as mapgen_director reads it. BodyStep found both for this step.
 void AddObjective(JSONObject observation)
 {
-    int resource = FindEntityByClassname(-1, "ins_objective_resource");
-    if (resource == -1 || !HasEntProp(resource, Prop_Send, "m_nActivePushPointIndex")
-        || !HasEntProp(resource, Prop_Send, "m_vCPPositions"))
-    {
-        observation.SetNull("objective");
-        return;
-    }
-    int active = GetEntProp(resource, Prop_Send, "m_nActivePushPointIndex");
-    if (active < 0 || active >= GetEntPropArraySize(resource, Prop_Send, "m_vCPPositions"))
+    int resource = g_bodyResource;
+    int active = g_bodyActive;
+    if (resource == -1 || !HasEntProp(resource, Prop_Send, "m_vCPPositions") || active < 0
+        || active >= GetEntPropArraySize(resource, Prop_Send, "m_vCPPositions"))
     {
         observation.SetNull("objective");
         return;
@@ -1225,13 +1219,17 @@ void AddObjective(JSONObject observation)
     objective.Set("position", v);
     delete v;
     objective.SetFloat("captured_fraction", BodyCapture(resource, active));
-    float cacheHealth = BodyCacheHealth(position);
+    bool isCache;
+    float cacheHealth = BodyCacheHealth(position, isCache);
+    objective.SetBool("is_cache", isCache);
     if (cacheHealth >= 0.0)
     {
         objective.SetFloat("cache_health", cacheHealth);
     }
-    objective.SetBool("contested", false);
-    objective.SetBool("counterattack", GameRules_GetProp("m_bCounterAttack") != 0);
+    objective.SetBool("contested", BodyContested(resource, active));
+    bool counterattack = GameRules_GetProp("m_bCounterAttack") != 0;
+    objective.SetBool("counterattack", counterattack);
+    BodyAddClocks(objective, counterattack);
     observation.Set("objective", objective);
     delete objective;
 }
@@ -1342,6 +1340,7 @@ JSONObject Observe(int client, float t)
     observation.Set("view", view);
     delete view;
     observation.SetInt("health", GetClientHealth(client));
+    observation.SetInt("team_alive", g_bodyAlive[PuppetTeam(client)]);
     AddGun(observation, client);
     AddGuns(observation, client);
     AddBody(observation, client);
@@ -1383,6 +1382,7 @@ public Action Timer_Step(Handle timer)
         return Plugin_Continue;
     }
     float t = RoundTime();
+    BodyStep();
     JSONArray observations = new JSONArray();
     for (int i = 0; i < g_puppetCount; i++)
     {

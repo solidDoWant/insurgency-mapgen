@@ -370,14 +370,15 @@ The plugin sends this document. `schema_version` is the version of the wire form
 {"schema_version": 2, "team": 2, "time": 12.3, "running": true,
  "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
-   "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
+   "health": 100, "team_alive": 6, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
    "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
   "enemies": [{"id": 4, "position": [x, y, z], "stance": 1}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
-    "counterattack": false, "cache_health": 1.0},
+    "counterattack": false, "cache_health": 1.0, "is_cache": false, "round_left": 412.5, "counterattack_left": 0.0},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
     "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0, "blind": 0.0, "deaf": 0.0,
-    "deaf_share": 1.0, "suppression": 0.0},
+    "deaf_share": 1.0, "suppression": 0.0, "on_ladder": false, "stance_changing": false, "gun_lowered": false,
+    "fire_left": 0.0, "reload_time": 0.0, "crawl_blocks_reload": false, "in_zone": false},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
 
@@ -387,7 +388,13 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 - SourceMod cannot read the nav mesh, so the plugin sends no `nav_area`. `read_request` gets the area from the brain's `locate_area(position)` function.
 - `enemies` and `allies` hold the living players whose eyes the observer can see. The plugin tests this with a trace that only the world can block. Then it asks the game's own test for its bots whether smoke hides the player (`CVisibilityBlockers::DoesLineIntersectBlocker`). Like a stock bot, a puppet sees through smoke up to 64 units.
 - The brain drops each enemy that is more than 4096 units (`MAX_RANGE`) from the observer before the policy reads the observation (`within_sight_range`). The visibility matrix of the simulator links no areas farther apart than that, so a simulated agent never sees such an enemy. Allies stay.
-- `objective` is the active point of `ins_objective_resource`. `captured_fraction` is the progress of the capture (`m_flLazyCapPerc`), from 0 to 1. `counterattack` is true while the defenders try to take the point back. `contested` is always false. `cache_health` is the share of its health that the weapon cache of the point has left, from 0 to 1. It is 1 at a point without a cache.
+- `objective` is the active point of `ins_objective_resource`. `captured_fraction` is the progress of the capture (`m_flLazyCapPerc`), from 0 to 1. `counterattack` is true while the defenders try to take the point back. `contested` is true while living players of both teams stand in the capture zone. The zone counts them itself (`m_nSecurityCount` and `m_nInsurgentCount`). `cache_health` is the share of its health that the weapon cache of the point has left, from 0 to 1. It is 1 at a point without a cache. The fields below are optional:
+  - `is_cache`: a weapon cache that stands is the objective.
+  - `round_left` and `counterattack_left`: the seconds that are left. The game has one clock, and it starts anew with each
+    counterattack and after it. So one of the two values is always 0. Before the round and after it, both are 0. The plugin
+    does the sum of `CINSRules::GetRoundRemainingTime`. The game's client draws the same sum as minutes and seconds in
+    checkpoint. This was read in the files of the game, not seen on a screen.
+- `team_alive` is the number of living players of the puppet's team, itself too. It is optional.
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
 - `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The game keeps the magazines of a gun that the puppet gave away, by ammunition type. They count for a picked-up gun of the same type. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
@@ -415,6 +422,19 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `deaf_share`: the share of its hearing range that a deaf puppet has left. It is 0 after a flash nearer than 600 units and
     0.5 after a farther one or a blast. A puppet that is not deaf has 1.
   - `suppression`: the share of the game's highest level.
+  - `on_ladder`: the puppet climbs, by its move type.
+  - `stance_changing`: the game's timer of a stance change runs.
+  - `gun_lowered`: the game holds the gun down and refuses a shot (`m_iIdleState` is not 0). It does so at a wall, in a
+    sprint, a crawl or a jump, and in a change to or from prone.
+  - `fire_left`: the seconds until the gun can fire. The plugin works it out. It is the longest of the next attack time of
+    the gun, the draw, and a stance change to or from prone. A wall and a crawl have no known end, so the value can be 0
+    with a lowered gun. The next attack time also covers the pause between two shots and a running reload.
+  - `reload_time`: the seconds since the reload of the held gun began, 0 without a reload. The game keeps no start time, so
+    the plugin counts from the first request with the reload. The value can be about one step too small.
+  - `crawl_blocks_reload`: the puppet crawls for longer than `sv_crawl_grace_timer`, and its gun cannot reload in a crawl.
+    The plugin calls the two tests of the game (`CINSPlayer::IsFullyCrawling`, `CINSWeapon::CanReloadCrawl`).
+  - `in_zone`: the puppet touches the capture zone of the active point. The game's player resource says so
+    (`m_iActiveControlPoint`), at most 0.1 seconds late. No radius is used.
 - A contact can have a `stance`, with the numbers of the `stance` of `body`.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.

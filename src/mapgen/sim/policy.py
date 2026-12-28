@@ -140,6 +140,10 @@ class Event:
         )
 
 
+# The clocks of `ObjectiveState`, in seconds.
+OBJECTIVE_CLOCKS = ("round_left", "counterattack_left")
+
+
 @dataclass(frozen=True)
 class ObjectiveState:
     """The active objective as the observer sees it."""
@@ -150,9 +154,15 @@ class ObjectiveState:
     contested: bool
     counterattack: bool | None = None  # the defenders try to take it back; None where the world does not tell
     cache_health: float | None = None  # the share that its cache has left, 1 without a cache; None as above
+    is_cache: bool | None = None  # a weapon cache that stands is the objective; None as above
+    round_left: float | None = None  # seconds of the round clock, 0 in a counterattack; None as above
+    counterattack_left: float | None = None  # seconds of the counterattack's clock, 0 without one; None as above
 
     def to_dict(self) -> dict[str, object]:
         return {
+            **({} if self.is_cache is None else {"is_cache": self.is_cache}),
+            **({} if self.round_left is None else {"round_left": self.round_left}),
+            **({} if self.counterattack_left is None else {"counterattack_left": self.counterattack_left}),
             **({} if self.cache_health is None else {"cache_health": self.cache_health}),
             **({} if self.counterattack is None else {"counterattack": self.counterattack}),
             "captured_fraction": self.captured_fraction,
@@ -173,6 +183,13 @@ class ObjectiveState:
         cache = None if d.get("cache_health") is None else _number(d["cache_health"], f"{where}.cache_health")
         if cache is not None and not 0.0 <= cache <= 1.0:
             raise PolicyFormatError(f"{where}.cache_health: expected a number from 0 to 1")
+        is_cache = d.get("is_cache")
+        if is_cache is not None and not isinstance(is_cache, bool):
+            raise PolicyFormatError(f"{where}.is_cache: expected a boolean")
+        clocks = {name: _optional(d.get(name), f"{where}.{name}", _number) for name in OBJECTIVE_CLOCKS}
+        for name, left in clocks.items():
+            if left is not None and left < 0.0:
+                raise PolicyFormatError(f"{where}.{name}: expected a number of seconds")
         return cls(
             index=_int(d.get("index"), f"{where}.index"),
             position=_vec(d.get("position"), f"{where}.position"),
@@ -180,11 +197,20 @@ class ObjectiveState:
             contested=contested,
             counterattack=counterattack,
             cache_health=cache,
+            is_cache=is_cache,
+            **clocks,
         )
 
 
 def _numbers(value: object, where: str) -> tuple[float, ...]:
     return tuple(_number(item, where) for item in _list(value, where))
+
+
+def _count(value: object, where: str) -> int:
+    count = _int(value, where)
+    if count < 0:
+        raise PolicyFormatError(f"{where}: expected a count")
+    return count
 
 
 def _optional(value: object, where: str, read: Any) -> Any:
@@ -300,6 +326,13 @@ class BodyState:
     deaf: float | None = None  # the seconds that a flash or a blast still deafens it
     deaf_share: float | None = None  # the share of its hearing range that it has left meanwhile
     suppression: float | None = None  # the share of the highest level
+    on_ladder: bool | None = None
+    stance_changing: bool | None = None  # a change of the stance is under way
+    gun_lowered: bool | None = None  # the game refuses a shot: a wall, a sprint, a crawl, a stance change, a jump
+    fire_left: float | None = None  # seconds until the gun can fire, where the end is known; during a reload its end
+    reload_time: float | None = None  # seconds since the reload of the held gun started, 0 without one
+    crawl_blocks_reload: bool | None = None  # it crawls, and its gun cannot start a reload meanwhile
+    in_zone: bool | None = None  # it touches the capture zone of the active point
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form, with the known values only."""
@@ -309,9 +342,14 @@ class BodyState:
     @classmethod
     def from_dict(cls, data: object, where: str = "body") -> "BodyState":
         d = _mapping(data, where)
-        on_ground = d.get("on_ground")
-        if on_ground is not None and not isinstance(on_ground, bool):
-            raise PolicyFormatError(f"{where}.on_ground: expected a boolean")
+        flags: dict[str, bool] = {}
+        for name in ("on_ground", "on_ladder", "stance_changing", "gun_lowered", "crawl_blocks_reload", "in_zone"):
+            flag = d.get(name)
+            if flag is None:
+                continue
+            if not isinstance(flag, bool):
+                raise PolicyFormatError(f"{where}.{name}: expected a boolean")
+            flags[name] = flag
         shares: dict[str, float] = {}
         shares_from = dict.fromkeys(("stamina", "crouch_share", "sights", "deaf_share", "suppression"), 0.0)
         shares_from["lean"] = -1.0
@@ -320,7 +358,7 @@ class BodyState:
                 shares[name] = _number(d[name], f"{where}.{name}")
                 if not low <= shares[name] <= 1.0:
                     raise PolicyFormatError(f"{where}.{name}: expected a number from {low:g} to 1")
-        for name in ("blind", "deaf"):
+        for name in ("blind", "deaf", "fire_left", "reload_time"):
             if d.get(name) is not None:
                 shares[name] = _number(d[name], f"{where}.{name}")
                 if shares[name] < 0.0:
@@ -331,7 +369,7 @@ class BodyState:
             throw_left=None if left is None else _number(left, f"{where}.throw_left"),
             velocity=None if d.get("velocity") is None else _vec(d["velocity"], f"{where}.velocity"),
             stance=_stance(d.get("stance"), f"{where}.stance"),
-            on_ground=on_ground,
+            **flags,
             **shares,
         )
 
@@ -427,13 +465,15 @@ class Observation:
     # What the enemies do that can be heard, None where the world tells no sounds. Not in the JSON form: a request holds
     # one list for all its players.
     sounds: tuple[Sound, ...] | None = None
+    team_alive: int | None = None  # the living players of its team, itself too; None where the world does not tell
 
     def to_dict(self) -> dict[str, object]:
-        """The JSON form. `gun`, `guns` and `body` appear only when they are known."""
+        """The JSON form. `gun`, `guns`, `body` and `team_alive` appear only when they are known."""
         return {
             **({} if self.body is None else {"body": self.body.to_dict()}),
             **({} if self.gun is None else {"gun": self.gun.to_dict()}),
             **({} if self.guns is None else {"guns": [g.to_dict() for g in self.guns]}),
+            **({} if self.team_alive is None else {"team_alive": self.team_alive}),
             "allies": [c.to_dict() for c in self.allies],
             "enemies": [c.to_dict() for c in self.enemies],
             "events": [e.to_dict() for e in self.events],
@@ -478,6 +518,7 @@ class Observation:
             if d.get("guns") is None
             else tuple(CarriedGun.from_dict(g, f"{where}.guns") for g in _list(d["guns"], f"{where}.guns")),
             body=None if d.get("body") is None else BodyState.from_dict(d["body"], f"{where}.body"),
+            team_alive=_optional(d.get("team_alive"), f"{where}.team_alive", _count),
         )
 
 
