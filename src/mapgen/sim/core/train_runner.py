@@ -960,6 +960,8 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                     attacking_team=ctx.active_rules.attacking_team,
                     shaping=ctx.reward_shaping,
                     controlled_mask=None,
+                    tables=params,
+                    max_ticks=ctx.resolved_max,
                 )
             next_sc = _PfspStrideCarry(
                 state=_select_lane_mask(was_done, sc.state, stepped_state),

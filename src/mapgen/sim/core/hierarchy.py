@@ -1703,6 +1703,8 @@ def _make_level1_hierarchical_team_env(
                         out.info,
                         attacking_team=active_rules.attacking_team,
                         shaping=reward_shaping,
+                        tables=params,
+                        max_ticks=resolved_max_ticks,
                     )[:, :n_att]
                 )
             next_carry = _HierStrideCarry(
