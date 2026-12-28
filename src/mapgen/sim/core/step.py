@@ -934,7 +934,7 @@ def sim_reset(
     caps = config.caps
     a = caps.agents
 
-    k_state, _k_spawn, k_kit = jax.random.split(key, 3)
+    k_state, _k_spawn, k_kit, k_perc = jax.random.split(key, 4)
     empty = init_empty_state(k_state, b, caps)
 
     att_team = active_rules.attacking_team
@@ -1019,6 +1019,17 @@ def sim_reset(
                 composed_ext, k_ext_spawn, state, spawn_ev, ext_state, tables=tables, config=config
             )
         state = state._replace(ext_state=ext_state)
+    perc_init = step_perception(
+        k_perc,
+        state.agents,
+        state.perception,
+        state.world,
+        tables,
+        config,
+        tick=state.tick,
+        gear=state.gear,
+    )
+    state = state._replace(perception=perc_init)
     obs = _build_obs(state, config, max_ticks=resolved_max, tables=tables)
     return state, obs
 
@@ -1033,6 +1044,7 @@ def randomize_episode_stage(
     rules: ObjectiveRules,
     *,
     counterattack_prob: float = _DEFAULT_COUNTERATTACK_RESET_PROB,
+    config: SimConfig | None = None,
 ) -> SimState:
     """Uniformly sample an active objective stage and reposition teams to its spawns.
 
@@ -1101,7 +1113,21 @@ def randomize_episode_stage(
         counterattack=counterattack,
         counter_ticks=counter_ticks,
     )
-    return state._replace(agents=agents, objectives=objectives)
+    next_state = state._replace(agents=agents, objectives=objectives)
+    if config is not None:
+        k_perc = jax.random.fold_in(key, 1)
+        perc_updated = step_perception(
+            k_perc,
+            next_state.agents,
+            next_state.perception,
+            next_state.world,
+            tables,
+            config,
+            tick=next_state.tick,
+            gear=next_state.gear,
+        )
+        next_state = next_state._replace(perception=perc_updated)
+    return next_state
 
 
 def _freeze_terminal_lanes[TreeT](was_terminal: jax.Array, prev_tree: TreeT, next_tree: TreeT) -> TreeT:

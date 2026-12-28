@@ -691,6 +691,17 @@ def _team_control_mask(state: SimState, *, controlled_agent: int, control_full_t
     return state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != jnp.int8(TEAM_NONE))
 
 
+def _resolve_obs_max_ticks(policy: LoadedCorePolicy | None, rules: ObjectiveRules) -> int:
+    """Resolve the observation clock normalization denominator from policy metadata or round length."""
+    if policy is not None:
+        extra_meta = policy.meta.get("extra_meta")
+        if isinstance(extra_meta, Mapping):
+            raw_max_ticks = extra_meta.get("max_ticks")
+            if isinstance(raw_max_ticks, int) and not isinstance(raw_max_ticks, bool) and raw_max_ticks >= 1:
+                return int(raw_max_ticks)
+    return max(1, int(rules.round_time_ticks))
+
+
 def _select_full_team_flat_actions(
     carry: _ExamCarry,
     act_key: PRNGKey,
@@ -698,7 +709,7 @@ def _select_full_team_flat_actions(
     config: SimConfig,
     *,
     mode: ExamMode,
-    max_ticks: int,
+    obs_max_ticks: int,
     policy_params: ActorCriticParams | None,
     policy_obs_norm: RunningStats | None,
     policy_meta: _PolicyStaticMeta | None,
@@ -729,7 +740,7 @@ def _select_full_team_flat_actions(
     assert policy_params is not None
     assert policy_obs_norm is not None
     assert policy_meta is not None
-    obs_all = _build_obs(carry.state, config, max_ticks=max_ticks, tables=tables)
+    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     obs_flat = obs_all.reshape(batch_size * num_agents, -1)
     pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
@@ -781,7 +792,7 @@ def _select_single_agent_flat_actions(
     config: SimConfig,
     *,
     mode: ExamMode,
-    max_ticks: int,
+    obs_max_ticks: int,
     controlled_agent: int,
     policy_params: ActorCriticParams | None,
     policy_obs_norm: RunningStats | None,
@@ -812,7 +823,7 @@ def _select_single_agent_flat_actions(
     assert policy_params is not None
     assert policy_obs_norm is not None
     assert policy_meta is not None
-    obs_all = _build_obs(carry.state, config, max_ticks=max_ticks, tables=tables)
+    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     ctrl_obs = obs_all[:, controlled_agent, :]
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     cand_pol_act, cand_pol_h = _eval_policy_step(
@@ -856,7 +867,7 @@ def _select_exam_policy_action(
     rules: ObjectiveRules,
     *,
     mode: ExamMode,
-    max_ticks: int,
+    obs_max_ticks: int,
     controlled_agent: int,
     control_full_team: bool = True,
     policy_params: ActorCriticParams | None,
@@ -885,7 +896,7 @@ def _select_exam_policy_action(
             tables,
             config,
             mode=mode,
-            max_ticks=max_ticks,
+            obs_max_ticks=obs_max_ticks,
             policy_params=policy_params,
             policy_obs_norm=policy_obs_norm,
             policy_meta=policy_meta,
@@ -905,7 +916,7 @@ def _select_exam_policy_action(
         tables,
         config,
         mode=mode,
-        max_ticks=max_ticks,
+        obs_max_ticks=obs_max_ticks,
         controlled_agent=controlled_agent,
         policy_params=policy_params,
         policy_obs_norm=policy_obs_norm,
@@ -927,6 +938,7 @@ def _select_exam_policy_action(
         "mode",
         "episodes_per_map",
         "max_ticks",
+        "obs_max_ticks",
         "controlled_agent",
         "control_full_team",
         "policy_meta",
@@ -946,12 +958,14 @@ def _eval_exam_rollout_jit(
     mode: ExamMode,
     episodes_per_map: int,
     max_ticks: int,
+    obs_max_ticks: int | None = None,
     controlled_agent: int,
     control_full_team: bool = True,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
 ) -> _ExamBatchOut:
     """Module-level compiled batched exam rollout (zero nested ``jax.jit``)."""
+    resolved_obs_max_ticks = max(1, int(rules.round_time_ticks)) if obs_max_ticks is None else int(obs_max_ticks)
     k_reset, k_scan = jax.random.split(key)
     init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
     ctrl_team = init_state.agents.team[:, controlled_agent]
@@ -1005,7 +1019,7 @@ def _eval_exam_rollout_jit(
             config,
             rules,
             mode=mode,
-            max_ticks=max_ticks,
+            obs_max_ticks=resolved_obs_max_ticks,
             controlled_agent=controlled_agent,
             control_full_team=control_full_team,
             policy_params=policy_params,
@@ -1151,6 +1165,7 @@ def evaluate_policy_on_map(
         lower_obs_norm = None
         lower_meta = None
 
+    obs_max_ticks = _resolve_obs_max_ticks(policy if mode == "policy" else None, map_spec.rules)
     key = jax.random.PRNGKey(int(cfg.seed))
     batch_out = _eval_exam_rollout_jit(
         key,
@@ -1164,6 +1179,7 @@ def evaluate_policy_on_map(
         mode=mode,
         episodes_per_map=cfg.episodes_per_map,
         max_ticks=cfg.max_ticks,
+        obs_max_ticks=obs_max_ticks,
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
         policy_meta=policy_meta,
@@ -2718,7 +2734,7 @@ def _eval_l0_combat_rollout_jit(
             config,
             rules,
             mode=mode,
-            max_ticks=max_ticks,
+            obs_max_ticks=max_ticks,
             controlled_agent=controlled_agent,
             control_full_team=False,
             policy_params=policy_params,

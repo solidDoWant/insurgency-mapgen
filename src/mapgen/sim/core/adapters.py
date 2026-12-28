@@ -1136,7 +1136,7 @@ def _make_reset_fn(
         obs_dirty = False
         if randomize_stage and active_rules.num_stages > 1:
             k_stage = jax.random.fold_in(key, 7)
-            state = randomize_episode_stage(k_stage, state, params, active_rules)
+            state = randomize_episode_stage(k_stage, state, params, active_rules, config=config)
             obs_dirty = True
         if var_defenders:
             state = _apply_variable_defenders(
@@ -1834,7 +1834,7 @@ def _make_flat_team_env(
         state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
         if randomize_stage and active_rules.num_stages > 1:
             k_stage = jax.random.fold_in(key, 7)
-            state = randomize_episode_stage(k_stage, state, params, active_rules)
+            state = randomize_episode_stage(k_stage, state, params, active_rules, config=config)
             full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
         if gear_toggles:
             state = state._replace(gear=init_gear_state(resolved_batch, config.caps))

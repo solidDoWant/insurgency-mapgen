@@ -148,7 +148,7 @@ def _rollout(
             config,
             rules,
             mode="policy",
-            max_ticks=max_ticks,
+            obs_max_ticks=max_ticks,
             controlled_agent=0,
             control_full_team=True,
             policy_params=policy[0],

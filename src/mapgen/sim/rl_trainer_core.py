@@ -89,6 +89,7 @@ class TrainerConfig:
     normalize_advantages: bool = True
     log_std_min: float = -5.0
     log_std_max: float = 0.5
+    action_init_bias: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.horizon < 1 or self.hidden_dim < 1:
@@ -105,6 +106,8 @@ class TrainerConfig:
             raise ValueError(f"log_std_max ({self.log_std_max}) must exceed log_std_min ({self.log_std_min})")
         if self.chunk_len is not None and (self.chunk_len < 1 or self.horizon % self.chunk_len != 0):
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
+        if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
+            raise ValueError("action_init_bias entries must all be finite")
 
     # fmt: off
     def ppo_hyperparams(self) -> PPOHyperParams:
@@ -276,6 +279,17 @@ class RecurrentActorCritic:
         ew1, eb1 = _init_linear(k_e1, self.obs_dim, h, math.sqrt(2.0))
         ew2, eb2 = _init_linear(k_e2, h, h, math.sqrt(2.0))
         pw, pb = _init_linear(k_pi, h, pi_d, 0.01)
+        if self.config.action_init_bias is not None:
+            if len(self.config.action_init_bias) != self.action_dim:
+                raise ValueError(
+                    f"action_init_bias length ({len(self.config.action_init_bias)}) "
+                    f"must match action_dim ({self.action_dim})"
+                )
+            bias_arr = jnp.asarray(self.config.action_init_bias, dtype=jnp.float32)
+            if not self.is_discrete and self.config.action_dist == "beta":
+                pb = jnp.concatenate([bias_arr, -bias_arr], axis=0)
+            else:
+                pb = bias_arr
         vw, vb = _init_linear(k_v, h, v_d, 1.0)
         return ActorCriticParams(ew1, eb1, ew2, eb2, gru_params, pw, pb, log_std, vw, vb)
 

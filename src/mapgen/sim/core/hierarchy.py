@@ -1009,7 +1009,7 @@ def _make_level1_hierarchical_team_env(
         sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
         if randomize_stage and active_rules.num_stages > 1:
             k_stage = jax.random.fold_in(key, 7)
-            sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules)
+            sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules, config=config)
             full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
         hier_state = HierarchicalEnvState(
             sim_state=sim_state,
@@ -1191,7 +1191,7 @@ def make_level1_hierarchical_env(
         sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
         if randomize_stage and active_rules.num_stages > 1:
             k_stage = jax.random.fold_in(key, 7)
-            sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules)
+            sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules, config=config)
             full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
         obs = extract_commander_obs(full_obs, sim_state, controlled_agent=controlled_agent, controlled_mask=None)
         hier_state = HierarchicalEnvState(
@@ -1448,7 +1448,7 @@ def _reset_commander_sim_state(
     obs_dirty = False
     if randomize_stage and ctx.active_rules.num_stages > 1:
         k_stage = jax.random.fold_in(key, 7)
-        sim_state = randomize_episode_stage(k_stage, sim_state, params, ctx.active_rules)
+        sim_state = randomize_episode_stage(k_stage, sim_state, params, ctx.active_rules, config=ctx.config)
         obs_dirty = True
     if var_defenders:
         sim_state = _apply_variable_defenders(
