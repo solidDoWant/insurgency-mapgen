@@ -370,7 +370,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
 {"schema_version": 2, "team": 2, "time": 12.3, "running": true,
  "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
-   "health": 100, "team_alive": 6, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
+   "health": 100, "team_alive": 6, "team_size": 8, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
    "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
   "enemies": [{"id": 4, "position": [x, y, z], "stance": 1}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
@@ -378,7 +378,8 @@ The plugin sends this document. `schema_version` is the version of the wire form
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
     "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0, "blind": 0.0, "deaf": 0.0,
     "deaf_share": 1.0, "suppression": 0.0, "on_ladder": false, "stance_changing": false, "gun_lowered": false,
-    "fire_left": 0.0, "reload_time": 0.0, "crawl_blocks_reload": false, "in_zone": false},
+    "fire_left": 0.0, "reload_time": 0.0, "crawl_blocks_reload": false, "in_zone": false,
+    "has_light": true, "light_on": false},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
 
@@ -395,6 +396,8 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     does the sum of `CINSRules::GetRoundRemainingTime`. The game's client draws the same sum as minutes and seconds in
     checkpoint. This was read in the files of the game, not seen on a screen.
 - `team_alive` is the number of living players of the puppet's team, itself too. It is optional.
+- `team_size` is the number of players of the puppet's team, living and dead, itself too. The plugin counts it as it counts
+  `team_alive`: spectators and players without a team are in neither. It is optional.
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
 - `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The game keeps the magazines of a gun that the puppet gave away, by ammunition type. They count for a picked-up gun of the same type. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
@@ -435,6 +438,13 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     The plugin calls the two tests of the game (`CINSPlayer::IsFullyCrawling`, `CINSWeapon::CanReloadCrawl`).
   - `in_zone`: the puppet touches the capture zone of the active point. The game's player resource says so
     (`m_iActiveControlPoint`), at most 0.1 seconds late. No radius is used.
+  - `has_light`: the gun in the hands has a flashlight that the puppet can switch on. The plugin asks the game
+    (`CINSWeapon::HasFlashlight`), which looks for this ability in the upgrades of the gun and in the gun itself, as the
+    theater gives them. No name of a weapon or an upgrade is used. A laser is no light. With a launcher under a barrel in
+    the hands, the game answers for its gun.
+  - `light_on`: that flashlight is switched on now (`CINSWeapon::IsFlashlightOn`), whatever the last order was. It is
+    false without a flashlight. The value is the switch of the gun: during a draw or a holster it can be true while the
+    game shows no beam yet or any more.
 - A contact can have a `stance`, with the numbers of the `stance` of `body`.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
@@ -803,7 +813,7 @@ The `round-rules` run of the engine check (`mapgen_round_rules.inc`) logs these 
 
 - `mapgen_puppet round_setting name=N value=V`: one rule cvar, with the value that the tries play with.
 - `mapgen_puppet round_wait case=C puppets=N state=S`: the plugin waits for its puppets before a try. `N` is the number of living puppets, and `S` is the state of the game.
-- `mapgen_puppet round_state case=C round=R t=T since=S active=A captime=D percent=P lazy=L deteriorate=E capping=K owner=O zone_security=Z zone_insurgent=I alive_security=G alive_insurgent=J counter=F waves_security=U waves_insurgent=W health=H game_state=Q`: the state at each 0.1 s of a try. `C` is the case, and `R` counts the rounds of tries from 1. `T` is the game seconds from the start of the try. `S` is the game seconds from the capture, or -1 before it. `L` is the progress of the capture, from 0 to 1. `F` is 1 during a counterattack. `H` is the health of the first attacker. The other fields are the netprops of the objective resource and the living players of each team.
+- `mapgen_puppet round_state case=C round=R t=T since=S active=A captime=D percent=P lazy=L deteriorate=E capping=K owner=O zone_security=Z zone_insurgent=I alive_security=G alive_insurgent=J counter=F waves_security=U waves_insurgent=W health=H game_state=Q`: the state at each 0.1 s of a try. `C` is the case, and `R` counts the rounds of tries from 1. `T` is the game seconds from the start of the try. `S` is the game seconds from the capture, or -1 before it. `L` is the progress of the capture, from 0 to 1. `F` is 1 during a counterattack. `H` is the health of the first attacker. The other fields are the netprops of the objective resource and the living players of each team. Each of the game's two zone counts holds the players of the other team, so `zone_security` is the netprop `m_nInsurgentCount` and `zone_insurgent` is `m_nSecurityCount`.
 - `mapgen_puppet round_event case=C round=R t=T since=S name=N slot=I team=M number=V`: something that happened in a try. `N` is `begin`, `spawn`, `death`, `captured` or `round_end`. `I` is the slot of the puppet, or -1.
 
 ### Counterattack lines

@@ -279,6 +279,12 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     hands = _body(text, "void BodyAddHands(")
     reported = set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws + senses + hands))
     assert reported == {f.name for f in fields(BodyState)}
+    # The light is what the game says of the gun and its upgrades, and its switch is the game's, not the last order.
+    assert "SDKCall(g_orderHasFlashlight, weapon)" in hands
+    assert "light && SDKCall(g_orderFlashlightOn, weapon)" in hands
+    assert "g_orderSwitch" not in hands
+    assert "g_bodySize[team]++;" in _body(text, "void BodyStep(")
+    assert 'observation.SetInt("team_size", g_bodySize[PuppetTeam(client)]);' in _body(source, "\nJSONObject Observe(")
     # Measured: a lean to the right counts down to -1 in the game.
     assert 'Clamp(-GetEntPropFloat(client, Prop_Send, "m_flLean"), -1.0, 1.0)' in body
     assert "up ? changed : 1.0 - changed" in body

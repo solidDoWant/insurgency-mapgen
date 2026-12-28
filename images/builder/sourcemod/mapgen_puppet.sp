@@ -1341,6 +1341,7 @@ JSONObject Observe(int client, float t)
     delete view;
     observation.SetInt("health", GetClientHealth(client));
     observation.SetInt("team_alive", g_bodyAlive[PuppetTeam(client)]);
+    observation.SetInt("team_size", g_bodySize[PuppetTeam(client)]);
     AddGun(observation, client);
     AddGuns(observation, client);
     AddBody(observation, client);

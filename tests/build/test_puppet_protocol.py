@@ -2461,6 +2461,8 @@ OBS_V2_BODY: dict[str, object] = {
     "reload_time": 1.5,
     "crawl_blocks_reload": False,
     "in_zone": True,
+    "has_light": True,
+    "light_on": False,
 }
 OBS_V2_OBJECTIVE: dict[str, object] = {"is_cache": False, "round_left": 412.5, "counterattack_left": 0.0}
 
@@ -2489,13 +2491,14 @@ def _obs_v2_request(
 
 
 def test_a_request_can_say_the_ladder_the_hands_the_zone_and_the_clocks() -> None:
-    step = read_request(_obs_v2_request(OBS_V2_BODY, OBS_V2_OBJECTIVE, team_alive=6), lambda _: 7)
+    step = read_request(_obs_v2_request(OBS_V2_BODY, OBS_V2_OBJECTIVE, team_alive=6, team_size=8), lambda _: 7)
     (seen,) = step.observations
     assert seen.body is not None
     assert seen.objective is not None
     assert {name: getattr(seen.body, name) for name in OBS_V2_BODY} == OBS_V2_BODY
     assert {name: getattr(seen.objective, name) for name in OBS_V2_OBJECTIVE} == OBS_V2_OBJECTIVE
     assert seen.team_alive == 6
+    assert seen.team_size == 8
     assert seen.objective.contested
     assert read_request(write_request(step), lambda _: 7) == step
 
@@ -2506,21 +2509,27 @@ def test_a_request_without_the_new_fields_reads_as_before() -> None:
     assert seen.objective is not None
     assert seen.body.to_dict() == {"on_ground": True}
     assert not set(seen.objective.to_dict()) & set(OBS_V2_OBJECTIVE)
-    assert "team_alive" not in seen.to_dict()
+    assert not {"team_alive", "team_size"} & set(seen.to_dict())
 
 
 @pytest.mark.parametrize(
-    ("body", "objective", "alive"),
+    ("body", "objective", "counts"),
     [
-        ({"on_ladder": 1}, {}, 1),
-        ({"in_zone": "yes"}, {}, 1),
-        ({"fire_left": -0.1}, {}, 1),
-        ({"reload_time": True}, {}, 1),
-        ({}, {"is_cache": 0}, 1),
-        ({}, {"round_left": -1.0}, 1),
-        ({}, {}, -1),
+        ({"on_ladder": 1}, {}, {}),
+        ({"in_zone": "yes"}, {}, {}),
+        ({"has_light": 1}, {}, {}),
+        ({"light_on": "on"}, {}, {}),
+        ({"fire_left": -0.1}, {}, {}),
+        ({"reload_time": True}, {}, {}),
+        ({}, {"is_cache": 0}, {}),
+        ({}, {"round_left": -1.0}, {}),
+        ({}, {}, {"team_alive": -1}),
+        ({}, {}, {"team_size": -1}),
+        ({}, {}, {"team_size": 1.5}),
     ],
 )
-def test_a_wrong_new_field_is_refused(body: dict[str, object], objective: dict[str, object], alive: int) -> None:
+def test_a_wrong_new_field_is_refused(
+    body: dict[str, object], objective: dict[str, object], counts: dict[str, object]
+) -> None:
     with pytest.raises(PolicyFormatError):
-        read_request(_obs_v2_request(body, objective, team_alive=alive), lambda _: 7)
+        read_request(_obs_v2_request(body, objective, **counts), lambda _: 7)

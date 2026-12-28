@@ -319,7 +319,7 @@
 				"linux"		"@_ZN10CINSPlayer13GetGearInSlotEi"
 			}
 			// The light and the laser of a gun (bool, no arguments but `this`): whether the gun has one, by the
-			// ability of its upgrades, and whether it is on. Called with SDKCall by mapgen_puppet's orders.
+			// ability of its upgrades, and whether it is on. Called with SDKCall by mapgen_puppet's orders and requests.
 			"CINSWeapon::HasFlashlight"
 			{
 				"library"	"server"
