@@ -666,7 +666,7 @@ def _night_pair_range(
 
 
 def _agent_eyes(agents: AgentState) -> jax.Array:
-    """Compute world-space eye coordinates ``float32[B, A, 3]`` using motor or stance eye heights."""
+    """Compute world-space eye coordinates ``float32[B, A, 3]`` with stance height and lean offsets."""
     stance_eye = jnp.where(
         agents.stance == STANCE_PRONE,
         jnp.float32(_PRONE_EYE_HEIGHT),
@@ -677,7 +677,13 @@ def _agent_eyes(agents: AgentState) -> jax.Array:
         ),
     )
     eye_h = jnp.where(agents.motor.eye_height > jnp.float32(0.0), agents.motor.eye_height, stance_eye)
-    return jnp.concatenate([agents.pos[..., :2], (agents.pos[..., 2] + eye_h)[..., None]], axis=-1).astype(jnp.float32)
+    rad = jnp.deg2rad(agents.yaw.astype(jnp.float32))
+    shot_y = agents.motor.lean_offsets[..., 0].astype(jnp.float32)
+    shot_z = agents.motor.lean_offsets[..., 1].astype(jnp.float32)
+    eye_x = agents.pos[..., 0] - jnp.sin(rad) * shot_y
+    eye_y = agents.pos[..., 1] + jnp.cos(rad) * shot_y
+    eye_z = agents.pos[..., 2] + eye_h + shot_z
+    return jnp.stack([eye_x, eye_y, eye_z], axis=-1).astype(jnp.float32)
 
 
 def step_perception(  # noqa: PLR0917

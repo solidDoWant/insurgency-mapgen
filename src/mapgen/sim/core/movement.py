@@ -552,6 +552,8 @@ def _update_ground_velocity(
 def _pairwise_separation(
     pos: jax.Array,
     live: jax.Array,
+    team: jax.Array,
+    *,
     dt: float,
     body_radius: float,
     z_band: float,
@@ -561,6 +563,7 @@ def _pairwise_separation(
     eye = jnp.eye(count, dtype=jnp.bool_)[None, :, :]
     same_z = jnp.abs(pos[:, :, None, 2] - pos[:, None, :, 2]) <= jnp.float32(z_band)
     pair_ok = live[:, :, None] & live[:, None, :] & (~eye) & same_z
+    enemy_pair = team[:, :, None] != team[:, None, :]
 
     delta = pos[:, :, None, :2] - pos[:, None, :, :2]  # [B, A, A, 2]
     dist_sq = jnp.sum(delta * delta, axis=-1)
@@ -572,7 +575,7 @@ def _pairwise_separation(
     tie_dir = jnp.stack([tie_dir_x, jnp.zeros_like(tie_dir_x)], axis=-1)[None, :, :, :]
     dir_xy = jnp.where((dist > jnp.float32(1e-4))[..., None], delta / dist[..., None], tie_dir)
 
-    # Soft keepapart repulsion within KEEPAPART_REACH plus hard overlap separation inside 2 * radius.
+    # Soft keepapart repulsion within KEEPAPART_REACH plus enemy-only hard overlap separation inside 2 * radius.
     soft_w = jnp.where(
         pair_ok & (dist < jnp.float32(KEEPAPART_REACH)),
         jnp.float32(1.0) - dist / jnp.float32(KEEPAPART_REACH),
@@ -587,7 +590,7 @@ def _pairwise_separation(
     ) * jnp.float32(KEEPAPART_PUSH * dt)
 
     min_sep = jnp.float32(2.0 * body_radius)
-    overlap = jnp.where(pair_ok & (dist < min_sep), min_sep - dist, jnp.float32(0.0))
+    overlap = jnp.where(pair_ok & enemy_pair & (dist < min_sep), min_sep - dist, jnp.float32(0.0))
     hard_push = jnp.sum(dir_xy * (jnp.float32(0.5) * overlap)[..., None], axis=2)
     return (soft_push + hard_push).astype(jnp.float32)
 
@@ -1232,7 +1235,14 @@ def step_movement(
     next_alive = agents.alive & ((~agents.active_mask) | (next_health > jnp.float32(0.0)))
 
     sep_live = live & next_alive
-    sep_delta = _pairwise_separation(pos, sep_live, dt, body_radius, separation_z_band)
+    sep_delta = _pairwise_separation(
+        pos,
+        sep_live,
+        agents.team,
+        dt=dt,
+        body_radius=body_radius,
+        z_band=separation_z_band,
+    )
     sep_xy, sep_floor_z, _ = _wall_slide_step(
         pos[..., :2],
         sep_delta,

@@ -267,12 +267,15 @@ def stance_chest_heights(stance: jax.Array) -> jax.Array:
 
 
 def _eye_positions(agents: AgentState) -> jax.Array:
-    """Compute world-space eye coordinates ``float32[B, A, 3]``."""
+    """Compute world-space eye coordinates ``float32[B, A, 3]`` with lean offsets."""
     eye_h = agent_eye_heights(agents)
-    return agents.pos + jnp.stack(
-        [jnp.zeros_like(eye_h), jnp.zeros_like(eye_h), eye_h],
-        axis=-1,
-    )
+    rad = jnp.deg2rad(agents.yaw.astype(jnp.float32))
+    shot_y = agents.motor.lean_offsets[..., 0].astype(jnp.float32)
+    shot_z = agents.motor.lean_offsets[..., 1].astype(jnp.float32)
+    eye_x = agents.pos[..., 0] - jnp.sin(rad) * shot_y
+    eye_y = agents.pos[..., 1] + jnp.cos(rad) * shot_y
+    eye_z = agents.pos[..., 2] + eye_h + shot_z
+    return jnp.stack([eye_x, eye_y, eye_z], axis=-1).astype(jnp.float32)
 
 
 def _view_forward(yaw_deg: jax.Array, pitch_deg: jax.Array) -> jax.Array:
@@ -774,21 +777,19 @@ def _effective_spread_rad(
     return jnp.arctan(eff_spread)
 
 
-def _intersect_body_cylinders(
+def _intersect_vertical_cylinder(
     eyes: jax.Array,
     shot_dir: jax.Array,
-    target_pos: jax.Array,
-    target_stance: jax.Array,
-    target_eye_h: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Intersect pairwise rays ``(B, A, 3)`` against vertical target body cylinders.
-
-    Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])`` spanning
-    ``[target_feet_z, target_feet_z + body_height]`` with radius ``_BODY_RADIUS``.
-    """
-    radius = jnp.float32(_BODY_RADIUS)
-    ox = eyes[:, :, None, 0] - target_pos[:, None, :, 0]
-    oy = eyes[:, :, None, 1] - target_pos[:, None, :, 1]
+    cyl_xy: jax.Array,
+    *,
+    z_lo: jax.Array,
+    z_hi: jax.Array,
+    radius: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Intersect pairwise rays ``(B, A, 3)`` against vertical cylinders ``cyl_xy[B, A, 2]``."""
+    r = jnp.float32(radius)
+    ox = eyes[:, :, None, 0] - cyl_xy[:, None, :, 0]
+    oy = eyes[:, :, None, 1] - cyl_xy[:, None, :, 1]
     oz = eyes[:, :, None, 2]
     dx = shot_dir[:, :, None, 0]
     dy = shot_dir[:, :, None, 1]
@@ -796,7 +797,7 @@ def _intersect_body_cylinders(
 
     a = dx * dx + dy * dy
     b = ox * dx + oy * dy
-    c = ox * ox + oy * oy - radius * radius
+    c = ox * ox + oy * oy - r * r
     has_xy = a > jnp.float32(1e-8)
     a_safe = jnp.where(has_xy, a, jnp.float32(1.0))
     disc = b * b - a * c
@@ -816,16 +817,11 @@ def _intersect_body_cylinders(
     )
     cyl_ok = jnp.where(has_xy, (disc >= jnp.float32(0.0)) & (t1 >= jnp.float32(0.0)), in_xy_flat)
 
-    feet_z = target_pos[:, None, :, 2]
-    eye_h = target_eye_h[:, None, :]
-    body_h = jnp.maximum(stance_body_heights(target_stance)[:, None, :], eye_h + jnp.float32(_HEAD_CLEARANCE))
-    top_z = feet_z + body_h
-
     has_dz = jnp.abs(dz) > jnp.float32(1e-6)
     safe_dz = jnp.where(has_dz, dz, jnp.float32(1.0))
-    tz0 = (feet_z - oz) / safe_dz
-    tz1 = (top_z - oz) / safe_dz
-    in_z_flat = (oz >= feet_z) & (oz <= top_z)
+    tz0 = (z_lo - oz) / safe_dz
+    tz1 = (z_hi - oz) / safe_dz
+    in_z_flat = (oz >= z_lo) & (oz <= z_hi)
     tz_lo = jnp.where(
         has_dz,
         jnp.minimum(tz0, tz1),
@@ -839,17 +835,75 @@ def _intersect_body_cylinders(
 
     t_hit = jnp.maximum(txy_lo, tz_lo)
     t_exit = jnp.minimum(txy_hi, tz_hi)
-    body_hit = cyl_ok & (t_hit <= t_exit) & (t_exit >= jnp.float32(0.0)) & (t_hit <= jnp.float32(_MAX_BALLISTIC_RANGE))
+    hit = cyl_ok & (t_hit <= t_exit) & (t_exit >= jnp.float32(0.0)) & (t_hit <= jnp.float32(_MAX_BALLISTIC_RANGE))
+    return hit, jnp.maximum(t_hit, jnp.float32(0.0))
 
-    t_safe = jnp.maximum(t_hit, jnp.float32(0.0))
-    rel_z = jnp.clip(oz + t_safe * dz - feet_z, jnp.float32(0.0), body_h)
+
+def _intersect_body_cylinders(
+    eyes: jax.Array,
+    shot_dir: jax.Array,
+    target_pos: jax.Array,
+    target_stance: jax.Array,
+    target_eye_h: jax.Array,
+    *,
+    target_yaw: jax.Array | None = None,
+    target_lean_offsets: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Intersect pairwise rays ``(B, A, 3)`` against vertical torso/limb and lean-shifted head cylinders.
+
+    Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])`` with radius
+    ``_BODY_RADIUS``. When ``target_lean_offsets`` is non-zero, the head cylinder shifts
+    laterally by ``lean_offsets[..., 2]`` along the target's left axis and vertically by
+    ``lean_offsets[..., 1]``.
+    """
+    feet_z = target_pos[:, None, :, 2]
+    eye_h = target_eye_h[:, None, :]
+    body_h = jnp.maximum(stance_body_heights(target_stance)[:, None, :], eye_h + jnp.float32(_HEAD_CLEARANCE))
     head_lo = jnp.maximum(eye_h - jnp.float32(_HEAD_BELOW_EYE), jnp.float32(_HEAD_MIN_FRAC) * body_h)
     chest_lo = jnp.float32(_CHEST_MIN_FRAC) * body_h
-    hit_group = jnp.where(
-        rel_z >= head_lo,
-        jnp.int32(GROUP_HEAD),
-        jnp.where(rel_z >= chest_lo, jnp.int32(GROUP_CHEST), jnp.int32(GROUP_LIMB)),
+
+    torso_hit, torso_t = _intersect_vertical_cylinder(
+        eyes,
+        shot_dir,
+        target_pos[..., :2],
+        z_lo=feet_z,
+        z_hi=feet_z + head_lo,
+        radius=_BODY_RADIUS,
     )
+
+    if target_yaw is not None and target_lean_offsets is not None:
+        rad = jnp.deg2rad(target_yaw.astype(jnp.float32))
+        head_y = target_lean_offsets[..., 2].astype(jnp.float32)
+        shot_z = target_lean_offsets[..., 1].astype(jnp.float32)[:, None, :]
+        head_xy = jnp.stack(
+            [target_pos[..., 0] - jnp.sin(rad) * head_y, target_pos[..., 1] + jnp.cos(rad) * head_y],
+            axis=-1,
+        )
+        head_z_lo = jnp.maximum(feet_z, feet_z + head_lo + shot_z)
+        head_z_hi = jnp.maximum(head_z_lo + jnp.float32(1.0), feet_z + body_h + shot_z)
+    else:
+        head_xy = target_pos[..., :2]
+        head_z_lo = feet_z + head_lo
+        head_z_hi = feet_z + body_h
+
+    head_hit, head_t = _intersect_vertical_cylinder(
+        eyes,
+        shot_dir,
+        head_xy,
+        z_lo=head_z_lo,
+        z_hi=head_z_hi,
+        radius=_BODY_RADIUS,
+    )
+
+    oz = eyes[:, :, None, 2]
+    dz = shot_dir[:, :, None, 2]
+    torso_rel_z = jnp.clip(oz + torso_t * dz - feet_z, jnp.float32(0.0), head_lo)
+    torso_group = jnp.where(torso_rel_z >= chest_lo, jnp.int32(GROUP_CHEST), jnp.int32(GROUP_LIMB))
+
+    choose_head = head_hit & ((~torso_hit) | (head_t <= torso_t))
+    body_hit = torso_hit | head_hit
+    t_safe = jnp.where(choose_head, head_t, torso_t)
+    hit_group = jnp.where(choose_head, jnp.int32(GROUP_HEAD), torso_group)
     return body_hit, t_safe, hit_group
 
 
@@ -1090,6 +1144,8 @@ def _resolve_pairwise_hits(
         agents.pos,
         agents.stance,
         eye_h,
+        target_yaw=agents.yaw,
+        target_lean_offsets=agents.motor.lean_offsets,
     )
 
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)

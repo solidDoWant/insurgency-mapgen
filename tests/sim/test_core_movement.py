@@ -21,6 +21,8 @@ from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_PRONE,
     STANCE_STAND,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
     AgentState,
     BucketCaps,
     SimConfig,
@@ -293,9 +295,10 @@ def test_ladder_climb_vertical() -> None:
 def test_pairwise_agent_separation() -> None:
     config, agents = _make_agents(batch=1, num_agents=2)
     tables = _make_tables()
-    # Place both agents almost on top of each other in the same z band.
+    # Place opposing-team agents almost on top of each other in the same z band.
     cur = agents._replace(
         pos=jnp.asarray([[[100.0, 100.0, 0.0], [105.0, 100.0, 0.0]]], dtype=jnp.float32),
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
     )
     nxt = step_movement(cur, idle_move_action(1, 2), tables, config)
     gap = float(jnp.linalg.norm(nxt.pos[0, 0, :2] - nxt.pos[0, 1, :2]))
