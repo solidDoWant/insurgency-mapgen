@@ -16,7 +16,7 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
@@ -359,7 +359,7 @@ def default_training_map_spec(
         objective_zones=jnp.asarray([[200.0, 0.0, 0.0, 96.0, 0.0]], dtype=jnp.float32),
         spawn_zones=jnp.asarray([[[-200.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
     )
-    config = SimConfig(caps=caps, enable_rays=enable_rays)
+    config = SimConfig(caps=caps, enable_rays=enable_rays, enable_gear_toggles=True)
     rules = ObjectiveRules(
         num_stages=1,
         stage_is_cache=(False,),
@@ -1006,7 +1006,7 @@ def _build_pfsp_env(
         max_episode_steps=max(1, (resolved_max + stride - 1) // stride),
     )
     ctx = _PfspEnvCtx(
-        config=map_spec.config,
+        config=replace(map_spec.config, enable_gear_toggles=True),
         active_rules=active_rules,
         resolved_max=resolved_max,
         batch_size=cfg.batch_size,

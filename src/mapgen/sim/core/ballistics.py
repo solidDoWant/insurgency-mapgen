@@ -557,30 +557,49 @@ def _resolve_slot_swap(
     action: CombatAction,
     wt: BallisticsTables,
     valid_alive: jax.Array,
-) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[
+    WeaponSubState,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
     """Resolve active/inactive loadout slot switching and return swapped weapon state and metadata."""
-    wants_switch = valid_alive & (action.switch_slot >= 0) & (action.switch_slot != w.slot)
-    new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
-    swap_other = (
-        wants_switch
-        & (w.other_slot_weapon_id >= jnp.int32(0))
-        & (
-            ((w.slot == jnp.int8(0)) & (action.switch_slot == jnp.int8(1)))
-            | ((w.slot == jnp.int8(1)) & (action.switch_slot == jnp.int8(0)))
-        )
+    raw_switch = valid_alive & (action.switch_slot >= jnp.int8(0)) & (action.switch_slot != w.slot)
+    is_01_swap = ((w.slot == jnp.int8(0)) & (action.switch_slot == jnp.int8(1))) | (
+        (w.slot == jnp.int8(1)) & (action.switch_slot == jnp.int8(0))
     )
+    has_other_slot = is_01_swap & (w.other_slot_weapon_id >= jnp.int32(0))
     if wt.slot_weapon_id is not None:
-        safe_slot = jnp.clip(new_slot.astype(jnp.int32), 0, int(wt.slot_weapon_id.shape[0]) - 1)
-        fallback_weapon_id = jnp.where(wants_switch, wt.slot_weapon_id[safe_slot], w.weapon_id)
+        num_slots = int(wt.slot_weapon_id.shape[0])
+        target_slot_i32 = action.switch_slot.astype(jnp.int32)
+        in_table = (target_slot_i32 >= jnp.int32(0)) & (target_slot_i32 < jnp.int32(num_slots))
+        safe_slot = jnp.clip(target_slot_i32, 0, max(0, num_slots - 1))
+        table_wid = wt.slot_weapon_id[safe_slot]
+        has_table_weapon = in_table & (table_wid >= jnp.int32(0))
+        has_target_weapon = has_other_slot | has_table_weapon
     else:
-        fallback_weapon_id = w.weapon_id
+        table_wid = w.weapon_id
+        has_target_weapon = has_other_slot
+
+    wants_switch = raw_switch & has_target_weapon
+    new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
+    swap_other = wants_switch & has_other_slot
+    fallback_weapon_id = (
+        jnp.where(wants_switch, table_wid, w.weapon_id) if wt.slot_weapon_id is not None else w.weapon_id
+    )
     new_weapon_id = jnp.where(swap_other, w.other_slot_weapon_id, fallback_weapon_id)
     new_other_weapon_id = jnp.where(swap_other, w.weapon_id, w.other_slot_weapon_id)
     swapped_clip = jnp.where(swap_other, w.other_slot_clip, w.ammo_in_clip)
     swapped_reserve = jnp.where(swap_other, w.other_slot_reserve, w.ammo_reserve)
-    swapped_spare_mags = jnp.where(swap_other[..., None], jnp.zeros_like(w.spare_mags), w.spare_mags)
+    swapped_spare_mags = jnp.where(swap_other[..., None], w.other_slot_spare_mags, w.spare_mags)
     new_other_clip = jnp.where(swap_other, w.ammo_in_clip, w.other_slot_clip)
     new_other_reserve = jnp.where(swap_other, w.ammo_reserve, w.other_slot_reserve)
+    new_other_spare_mags = jnp.where(swap_other[..., None], w.spare_mags, w.other_slot_spare_mags)
     w_swapped = w._replace(
         ammo_in_clip=swapped_clip,
         ammo_reserve=swapped_reserve,
@@ -594,6 +613,7 @@ def _resolve_slot_swap(
         new_other_weapon_id,
         new_other_clip,
         new_other_reserve,
+        new_other_spare_mags,
         new_weapon_id >= 0,
     )
 
@@ -626,6 +646,7 @@ def _update_weapon_lifecycle(
         new_other_weapon_id,
         new_other_clip,
         new_other_reserve,
+        new_other_spare_mags,
         has_weapon,
     ) = _resolve_slot_swap(w, action, wt, valid_alive)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
@@ -766,6 +787,7 @@ def _update_weapon_lifecycle(
         other_slot_weapon_id=new_other_weapon_id,
         other_slot_clip=new_other_clip,
         other_slot_reserve=new_other_reserve,
+        other_slot_spare_mags=new_other_spare_mags,
         draw_timer=draw_timer,
         recoil_pitch=rec_pitch,
         recoil_yaw=rec_yaw,

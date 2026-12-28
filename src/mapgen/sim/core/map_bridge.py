@@ -1985,7 +1985,9 @@ def map_spec_from_world(
         )
     )
     resolved_config = (
-        config if config is not None else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0)
+        config
+        if config is not None
+        else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0, enable_gear_toggles=True)
     )
 
     (

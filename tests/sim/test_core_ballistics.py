@@ -171,10 +171,13 @@ def test_tactical_and_dry_reload_completion_and_switch_cancel() -> None:
     assert int(r3.agents.weapon.ammo_reserve[0, 0]) == 24
     assert sorted(int(v) for v in np.asarray(r3.agents.weapon.spare_mags[0, 0]) if v > 0) == [10, 14]
 
-    # Dry reload (0 left in clip, 10 in reserve) interrupted by switch.
+    # Dry reload (0 left in clip, 10 in reserve) interrupted by switch to a populated secondary slot.
     w_dry = state.agents.weapon._replace(
         ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(0),
         ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(10),
+        other_slot_weapon_id=state.agents.weapon.other_slot_weapon_id.at[:, 0].set(0),
+        other_slot_clip=state.agents.weapon.other_slot_clip.at[:, 0].set(15),
+        other_slot_reserve=state.agents.weapon.other_slot_reserve.at[:, 0].set(30),
     )
     ag_dry = state.agents._replace(weapon=w_dry)
     d1 = step_ballistics(key, ag_dry, state.perception, reload_act, tables, config)

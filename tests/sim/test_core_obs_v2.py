@@ -363,6 +363,9 @@ def test_reload_elapsed_increments_and_resets_on_cancel_and_complete() -> None:
             weapon_id=jnp.zeros((1, 2), dtype=jnp.int32),
             ammo_in_clip=jnp.asarray([[5, 30]], dtype=jnp.int16),
             ammo_reserve=jnp.asarray([[60, 60]], dtype=jnp.int16),
+            other_slot_weapon_id=jnp.asarray([[1, NO_INDEX]], dtype=jnp.int32),
+            other_slot_clip=jnp.asarray([[12, 0]], dtype=jnp.int16),
+            other_slot_reserve=jnp.asarray([[24, 0]], dtype=jnp.int16),
         ),
     )
 

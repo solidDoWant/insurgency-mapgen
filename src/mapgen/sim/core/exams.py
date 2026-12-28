@@ -26,7 +26,7 @@ import math
 import os
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
@@ -2472,7 +2472,7 @@ def make_l0_combat_env_from_map_spec(
         max_contact_delay_ticks=max_contact_delay_ticks,
     )
 
-    config = map_spec.config
+    config = replace(map_spec.config, enable_gear_toggles=True)
     rules = map_spec.rules
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)

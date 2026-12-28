@@ -18,6 +18,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import (
+    PRONE_FLOOR_BLOCK_PITCH_DEG,
     BallisticsTables,
     CombatAction,
     CombatStepOut,
@@ -827,6 +828,9 @@ def _weapon_posture_obs_features(
         (agents.motor.crawl_time >= jnp.float32(CRAWL_LOWER_SECONDS))
         | (agents.motor.weapon_ready_timer > jnp.float32(0.0))
     )
+    prone_floor_blocked = (agents.stance == STANCE_PRONE) & (
+        agents.pitch.astype(jnp.float32) < jnp.float32(PRONE_FLOOR_BLOCK_PITCH_DEG)
+    )
     gun_lowered = (
         (agents.motor.weapon_ready_timer > jnp.float32(0.0))
         | (agents.weapon.draw_timer > jnp.float32(0.0))
@@ -835,6 +839,7 @@ def _weapon_posture_obs_features(
         | (agents.motor.sprint_time > jnp.float32(0.0))
         | (~agents.on_ground)
         | is_crawling
+        | prone_floor_blocked
     )
     wt = (
         tables.weapon_tables
@@ -1139,12 +1144,49 @@ def _init_agent_weapons(
         raw_reserve,
         jnp.sum(init_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
     )
+    k_sec_has = jax.random.fold_in(k_state, 2)
+    has_secondary = jax.random.uniform(k_sec_has, (batch_size, num_agents), dtype=jnp.float32) < jnp.float32(0.75)
+    if num_weapons > 1:
+        k_sec_wid = jax.random.fold_in(k_state, 3)
+        sec_offset = jax.random.randint(
+            k_sec_wid, (batch_size, num_agents), minval=1, maxval=num_weapons, dtype=jnp.int32
+        )
+        sec_wid = ((weapon_id + sec_offset) % jnp.int32(num_weapons)).astype(jnp.int32)
+    else:
+        sec_wid = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
+    other_slot_weapon_id = jnp.where(has_secondary, sec_wid, jnp.int32(NO_INDEX))
+    sec_clip_cap = wt.clip_size[sec_wid].astype(jnp.int16)
+    other_slot_clip = jnp.where(has_secondary, sec_clip_cap, jnp.int16(0))
+    sec_raw_reserve = (sec_clip_cap.astype(jnp.int32) * jnp.int32(2)).astype(jnp.int16)
+    sec_is_single_round = (
+        jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+        if wt.single_round is None
+        else wt.single_round[sec_wid].astype(jnp.bool_)
+    )
+    sec_spares = jnp.where(
+        (has_secondary & ~sec_is_single_round)[..., None],
+        init_spare_mags(sec_raw_reserve, sec_clip_cap, max_mags=empty_weapon.spare_mags.shape[-1]),
+        jnp.zeros((batch_size, num_agents, empty_weapon.spare_mags.shape[-1]), dtype=jnp.int16),
+    )
+    other_slot_reserve = jnp.where(
+        has_secondary,
+        jnp.where(
+            sec_is_single_round,
+            sec_raw_reserve,
+            jnp.sum(sec_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
+        ),
+        jnp.int16(0),
+    )
     return empty_weapon._replace(
         weapon_id=weapon_id,
         ammo_in_clip=init_clip,
         ammo_reserve=init_reserve,
         spare_mags=init_spares,
         ammo_estimate=init_clip.astype(jnp.float32),
+        other_slot_weapon_id=other_slot_weapon_id,
+        other_slot_clip=other_slot_clip,
+        other_slot_reserve=other_slot_reserve,
+        other_slot_spare_mags=sec_spares,
         spread=init_spread,
     )
 
@@ -1260,7 +1302,13 @@ def sim_reset(
         if tables.breakable_bounds is None
         else empty.world._replace(breakable_hp=initial_breakable_hp(tables, b, caps.breakables))
     )
-    state = empty._replace(agents=agents, world=world, objectives=objectives)
+    if config.enable_gear_toggles:
+        k_gear = jax.random.fold_in(k_state, 4)
+        has_light = jax.random.uniform(k_gear, (b, a), dtype=jnp.float32) < jnp.float32(0.5)
+        gear: GearToggleState | None = init_gear_state(b, caps, has_light=has_light, has_laser=False, has_nvg=False)
+    else:
+        gear = None
+    state = empty._replace(agents=agents, world=world, objectives=objectives, gear=gear)
     if extensions:
         composed_ext = compose_extensions(extensions)
         k_ext_init, k_ext_round, k_ext_spawn = jax.random.split(jax.random.split(k_state, 2)[1], 3)

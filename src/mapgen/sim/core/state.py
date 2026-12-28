@@ -320,6 +320,7 @@ class WeaponSubState(NamedTuple):
     other_slot_weapon_id: jax.Array  # int32[B, A]  inactive loadout slot weapon_id (-1 for none)
     other_slot_clip: jax.Array  # int16[B, A]  rounds in inactive slot clip
     other_slot_reserve: jax.Array  # int16[B, A]  spare rounds for inactive slot
+    other_slot_spare_mags: jax.Array  # int16[B, A, MAX_SPARE_MAGS]  rounds held in each inactive slot spare magazine
     draw_timer: jax.Array  # float32[B, A]  seconds until draw/redraw completes
     recoil_pitch: jax.Array  # float32[B, A]  accumulated recoil pitch (deg)
     recoil_yaw: jax.Array  # float32[B, A]  accumulated recoil yaw (deg)
@@ -532,6 +533,7 @@ class SimConfig:
     enable_explosives: bool = True
     enable_rays: bool = True
     enable_sound_perception: bool = True
+    enable_gear_toggles: bool = False
     is_night_map: bool = False
 
     def __post_init__(self) -> None:
@@ -605,6 +607,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         other_slot_weapon_id=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
         other_slot_clip=jnp.zeros((b, a), dtype=jnp.int16),
         other_slot_reserve=jnp.zeros((b, a), dtype=jnp.int16),
+        other_slot_spare_mags=jnp.zeros((b, a, MAX_SPARE_MAGS), dtype=jnp.int16),
         draw_timer=jnp.zeros((b, a), dtype=jnp.float32),
         recoil_pitch=jnp.zeros((b, a), dtype=jnp.float32),
         recoil_yaw=jnp.zeros((b, a), dtype=jnp.float32),
