@@ -335,7 +335,7 @@ def _assert_stage_batch_invariants(
         for a_i in range(pos.shape[1]):
             is_att = int(team[b, a_i]) == TEAM_SECURITY
             expected_xy = spawn_zones[s, 0 if is_att else 1, :2]
-            assert float(np.max(np.abs(pos[b, a_i, :2] - expected_xy))) <= 16.0
+            assert float(np.max(np.abs(pos[b, a_i, :2] - expected_xy))) <= 100.0
             assert int(area_idx[b, a_i]) == (2 * s if is_att else 2 * s + 1)
     return stage, ctr, is_cache
 

@@ -45,6 +45,9 @@ from mapgen.sim.core.state import (
     DEFAULT_RAYS,
     MAX_FLOOR_LAYERS,
     NO_INDEX,
+    SPAWN_FLOOR_MAX_ABOVE_Z,
+    SPAWN_FLOOR_MAX_BELOW_Z,
+    SPAWN_SLOT_MIN_SPACING,
     TEAM_SECURITY,
     BucketCaps,
     SimConfig,
@@ -54,7 +57,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import WEAPON_OBS_COLUMNS
 from mapgen.sim.doors import player_can_open
-from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, HullField
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, STEP_HEIGHT, HullField
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
@@ -805,6 +808,205 @@ def _closest_walkable_to(
     return np.asarray(valid_pts[int(np.argmin(d2))], dtype=np.float32)
 
 
+def _snap_local_point_to_floor(
+    x: float,
+    y: float,
+    z: float,
+    *,
+    floor_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> tuple[bool, float]:
+    """Snap local ``(x, y, z)`` onto the closest matching walkable storey in ``floor_grid``.
+
+    Returns ``(matched, snapped_z)``. Never snaps upward onto a roof
+    (``> z + SPAWN_FLOOR_MAX_ABOVE_Z``) or downward into a distant storey / void
+    (``< z - SPAWN_FLOOR_MAX_BELOW_Z``).
+    """
+    if floor_grid is None or floor_grid.ndim not in (2, 3) or floor_grid.size == 0 or cell_size <= 0.0:
+        return False, float(z)
+    w, h = int(floor_grid.shape[-2]), int(floor_grid.shape[-1])
+    ox = float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0
+    oy = float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0
+    sx, sy = float(origin_shift[0]), float(origin_shift[1])
+    ix = math.floor((float(x) + sx - ox) / cell_size)
+    iy = math.floor((float(y) + sy - oy) / cell_size)
+    if ix < 0 or ix >= w or iy < 0 or iy >= h:
+        return False, float(z)
+    lo_z = float(z) - SPAWN_FLOOR_MAX_BELOW_Z
+    hi_z = float(z) + SPAWN_FLOOR_MAX_ABOVE_Z
+    col = np.asarray([floor_grid[ix, iy]], dtype=np.float32) if floor_grid.ndim == 2 else floor_grid[:, ix, iy]
+    finite = col[np.isfinite(col)]
+    in_band = finite[(finite >= np.float32(lo_z)) & (finite <= np.float32(hi_z))]
+    if in_band.size == 0:
+        return False, float(z)
+    best_idx = int(np.argmin(np.abs(in_band - np.float32(z))))
+    return True, float(in_band[best_idx])
+
+
+def _footprint_fits_on_floor(
+    x: float,
+    y: float,
+    z: float,
+    *,
+    floor_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> tuple[bool, float]:
+    """Verify center and four ``±HULL_HALF_WIDTH`` hull corners sit on a matching walkable floor."""
+    ok_c, floor_z = _snap_local_point_to_floor(
+        x, y, z, floor_grid=floor_grid, origin_xy=origin_xy, origin_shift=origin_shift, cell_size=cell_size
+    )
+    if not ok_c:
+        return False, float(z)
+    r = float(HULL_HALF_WIDTH)
+    for dx, dy in ((r, r), (r, -r), (-r, r), (-r, -r)):
+        ok_k, fz_k = _snap_local_point_to_floor(
+            x + dx,
+            y + dy,
+            floor_z,
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if not ok_k or abs(fz_k - floor_z) > float(STEP_HEIGHT):
+            return False, float(z)
+    return True, floor_z
+
+
+def _ring_grid_offsets(spacing: float, max_ring: int = 4) -> list[tuple[float, float]]:
+    """Return concentric square-lattice XY offsets around ``(0, 0)`` ordered by radius."""
+    offsets: list[tuple[float, float]] = []
+    for ring in range(1, max_ring + 1):
+        ring_pts: list[tuple[int, int]] = []
+        for ix in range(-ring, ring + 1):
+            for iy in range(-ring, ring + 1):
+                if max(abs(ix), abs(iy)) == ring:
+                    ring_pts.append((ix, iy))
+        ring_pts.sort(key=lambda p: (p[0] * p[0] + p[1] * p[1], abs(p[0]), p[0], p[1]))
+        offsets.extend((float(ix) * spacing, float(iy) * spacing) for ix, iy in ring_pts)
+    return offsets
+
+
+def _try_append_spawn_slot(
+    selected: list[npt.NDArray[np.float32]],
+    point: tuple[float, float, float],
+    *,
+    min_sq: float,
+    require_floor: bool,
+    require_footprint: bool,
+    floor_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> bool:
+    """Append ``point`` to ``selected`` if sufficiently spaced and (when required) floor-valid."""
+    px, py, pz = point
+    if not all((px - float(s[0])) ** 2 + (py - float(s[1])) ** 2 >= min_sq for s in selected):
+        return False
+    use_z = pz
+    if floor_grid is not None:
+        if require_footprint:
+            ok, snapped_z = _footprint_fits_on_floor(
+                px, py, pz, floor_grid=floor_grid, origin_xy=origin_xy, origin_shift=origin_shift, cell_size=cell_size
+            )
+        else:
+            ok, snapped_z = _snap_local_point_to_floor(
+                px, py, pz, floor_grid=floor_grid, origin_xy=origin_xy, origin_shift=origin_shift, cell_size=cell_size
+            )
+        if require_floor and not ok:
+            return False
+        if ok:
+            use_z = snapped_z
+    selected.append(np.asarray([px, py, use_z], dtype=np.float32))
+    return True
+
+
+def _build_spawn_slots(
+    points: Sequence[tuple[float, float, float]],
+    area_ids: Sequence[int],
+    area_id_to_idx: Mapping[int, int],
+    centers_shifted: npt.NDArray[np.float32],
+    center: npt.NDArray[np.float32],
+    *,
+    num_slots: int,
+    origin_shift: npt.NDArray[np.float32],
+    floor_grid: npt.NDArray[np.float32] | None = None,
+    origin_xy: npt.NDArray[np.float32] | None = None,
+    cell_size: float = CELL,
+    min_spacing: float = SPAWN_SLOT_MIN_SPACING,
+) -> npt.NDArray[np.float32]:
+    """Select ``num_slots`` non-overlapping floor-snapped spawn positions for one stage/team."""
+    target_n = max(1, int(num_slots))
+    sx, sy = float(origin_shift[0]), float(origin_shift[1])
+    min_sq = float(min_spacing) * float(min_spacing) - 1e-3
+    selected: list[npt.NDArray[np.float32]] = []
+    cx, cy, cz = float(center[0]), float(center[1]), float(center[2])
+
+    def _fill(
+        candidates: Iterable[tuple[float, float, float]],
+        *,
+        require_floor: bool,
+        require_footprint: bool,
+    ) -> None:
+        for cand in candidates:
+            if len(selected) >= target_n:
+                break
+            _try_append_spawn_slot(
+                selected,
+                cand,
+                min_sq=min_sq,
+                require_floor=require_floor,
+                require_footprint=require_footprint,
+                floor_grid=floor_grid,
+                origin_xy=origin_xy,
+                origin_shift=origin_shift,
+                cell_size=cell_size,
+            )
+
+    # 1. Prefer distinct walkable raw map spawn points snapped to their local floor storey.
+    _fill(
+        ((float(pt[0]) - sx, float(pt[1]) - sy, float(pt[2])) for pt in points),
+        require_floor=True,
+        require_footprint=False,
+    )
+    # 2. Ensure the resolved zone center is included when raw points were empty or unwalkable.
+    _fill(((cx, cy, cz),), require_floor=False, require_footprint=False)
+
+    # 3. Expand along a walkable concentric ring/grid around center spaced by >= min_spacing.
+    ring_offsets = _ring_grid_offsets(min_spacing, max_ring=4)
+    if floor_grid is not None:
+        _fill(((cx + dx, cy + dy, cz) for dx, dy in ring_offsets), require_floor=True, require_footprint=True)
+        _fill(((cx + dx, cy + dy, cz) for dx, dy in ring_offsets), require_floor=True, require_footprint=False)
+
+    # 4. Try distinct walkable nav area centers belonging to the spawn zone.
+    nav_cands = [
+        (
+            float(centers_shifted[area_id_to_idx[aid]][0]),
+            float(centers_shifted[area_id_to_idx[aid]][1]),
+            float(centers_shifted[area_id_to_idx[aid]][2]),
+        )
+        for aid in area_ids
+        if aid in area_id_to_idx
+    ]
+    _fill(nav_cands, require_floor=floor_grid is not None, require_footprint=False)
+
+    # 5. Final non-overlapping lattice fallback so no two agents ever overlap at reset.
+    ring = 1
+    while len(selected) < target_n:
+        _fill(
+            ((cx + dx, cy + dy, cz) for dx, dy in _ring_grid_offsets(min_spacing, max_ring=ring)),
+            require_floor=False,
+            require_footprint=False,
+        )
+        ring += 1
+
+    return np.stack(selected[:target_n], axis=0).astype(np.float32)
+
+
 def _zone_center(
     points: Sequence[tuple[float, float, float]],
     area_ids: Sequence[int],
@@ -830,7 +1032,20 @@ def _zone_center(
         pools = (zone_centers, centers_shifted)
         mean = zone_centers.mean(axis=0).astype(np.float32)
     else:
-        return fallback.copy()
+        out = fallback.copy()
+        if floor_grid is not None:
+            ok, snapped_z = _snap_local_point_to_floor(
+                float(out[0]),
+                float(out[1]),
+                float(out[2]),
+                floor_grid=floor_grid,
+                origin_xy=origin_xy,
+                origin_shift=origin_shift,
+                cell_size=cell_size,
+            )
+            if ok:
+                out[2] = np.float32(snapped_z)
+        return out
 
     if floor_grid is None:
         return mean
@@ -844,7 +1059,19 @@ def _zone_center(
             cell_size=cell_size,
         )
         if picked is not None:
-            return picked
+            snapped = picked.copy()
+            ok, snapped_z = _snap_local_point_to_floor(
+                float(snapped[0]),
+                float(snapped[1]),
+                float(snapped[2]),
+                floor_grid=floor_grid,
+                origin_xy=origin_xy,
+                origin_shift=origin_shift,
+                cell_size=cell_size,
+            )
+            if ok:
+                snapped[2] = np.float32(snapped_z)
+            return snapped
     return mean
 
 
@@ -855,14 +1082,45 @@ def _build_zones_and_rules(
     origin_shift: npt.NDArray[np.float32],
     *,
     num_areas: int,
+    num_spawn_slots: int = max(1, DEFAULT_AGENTS // 2),
     floor_grid: npt.NDArray[np.float32] | None = None,
     origin_xy: npt.NDArray[np.float32] | None = None,
     cell_size: float = CELL,
-) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32], ObjectiveRules]:
-    """Convert ``sim_map.stages`` into objective, spawn, and resupply arrays plus ``ObjectiveRules``."""
+) -> tuple[
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    ObjectiveRules,
+]:
+    """Convert ``sim_map.stages`` into objective, spawn, spawn-slot, and resupply arrays plus ``ObjectiveRules``."""
     sx, sy = float(origin_shift[0]), float(origin_shift[1])
-    first_center = centers_shifted[0] if num_areas > 0 else np.zeros((3,), dtype=np.float32)
-    last_center = centers_shifted[max(0, num_areas - 1)] if num_areas > 0 else np.zeros((3,), dtype=np.float32)
+    slot_count = max(1, int(num_spawn_slots))
+    first_center = centers_shifted[0].copy() if num_areas > 0 else np.zeros((3,), dtype=np.float32)
+    last_center = centers_shifted[max(0, num_areas - 1)].copy() if num_areas > 0 else np.zeros((3,), dtype=np.float32)
+    if floor_grid is not None:
+        ok_f, z_f = _snap_local_point_to_floor(
+            float(first_center[0]),
+            float(first_center[1]),
+            float(first_center[2]),
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if ok_f:
+            first_center[2] = np.float32(z_f)
+        ok_l, z_l = _snap_local_point_to_floor(
+            float(last_center[0]),
+            float(last_center[1]),
+            float(last_center[2]),
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if ok_l:
+            last_center[2] = np.float32(z_l)
 
     stages = sim_map.stages
     attacking_team = int(sim_map.attacking_team) if sim_map.attacking_team is not None else TEAM_SECURITY
@@ -871,6 +1129,31 @@ def _build_zones_and_rules(
         mid = 0.5 * (first_center + last_center)
         obj_zones = np.asarray([[mid[0], mid[1], mid[2], DEFAULT_ZONE_RADIUS, 0.0]], dtype=np.float32)
         spawns = np.asarray([[first_center, last_center]], dtype=np.float32)
+        att_slots = _build_spawn_slots(
+            (),
+            (),
+            area_id_to_idx,
+            centers_shifted,
+            first_center,
+            num_slots=slot_count,
+            origin_shift=origin_shift,
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+        )
+        def_slots = _build_spawn_slots(
+            (),
+            (),
+            area_id_to_idx,
+            centers_shifted,
+            last_center,
+            num_slots=slot_count,
+            origin_shift=origin_shift,
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+        )
+        spawn_pts = np.asarray([[att_slots, def_slots]], dtype=np.float32)
         resupply = np.asarray(
             [
                 [first_center[0], first_center[1], first_center[2], DEFAULT_ZONE_RADIUS],
@@ -879,11 +1162,12 @@ def _build_zones_and_rules(
             dtype=np.float32,
         )
         rules = ObjectiveRules(num_stages=1, stage_is_cache=(False,), attacking_team=attacking_team)
-        return obj_zones, spawns, resupply, rules
+        return obj_zones, spawns, spawn_pts, resupply, rules
 
     num_stages = len(stages)
     obj_zones = np.zeros((num_stages, 5), dtype=np.float32)
     spawns = np.zeros((num_stages, 2, 3), dtype=np.float32)
+    spawn_pts = np.zeros((num_stages, 2, slot_count, 3), dtype=np.float32)
     cache_flags: list[bool] = []
 
     for i, stage in enumerate(stages):
@@ -931,6 +1215,30 @@ def _build_zones_and_rules(
         )
         spawns[i, 0] = att_xyz
         spawns[i, 1] = def_xyz
+        spawn_pts[i, 0] = _build_spawn_slots(
+            () if att_zone is None else att_zone.spawn_points,
+            () if att_zone is None else att_zone.nav_areas,
+            area_id_to_idx,
+            centers_shifted,
+            att_xyz,
+            num_slots=slot_count,
+            origin_shift=origin_shift,
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+        )
+        spawn_pts[i, 1] = _build_spawn_slots(
+            () if def_zone is None else def_zone.spawn_points,
+            () if def_zone is None else def_zone.nav_areas,
+            area_id_to_idx,
+            centers_shifted,
+            def_xyz,
+            num_slots=slot_count,
+            origin_shift=origin_shift,
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+        )
 
     resupply = np.asarray(
         [
@@ -944,7 +1252,7 @@ def _build_zones_and_rules(
         stage_is_cache=tuple(cache_flags),
         attacking_team=attacking_team,
     )
-    return obj_zones, spawns, resupply, rules
+    return obj_zones, spawns, spawn_pts, resupply, rules
 
 
 def _weighted_d2(
@@ -1694,12 +2002,13 @@ def map_spec_from_world(
     num_areas = len(sim_map.areas)
     centers_valid = centers_pad[:num_areas]
     sight_table = _build_sight_table(sim_map, num_areas, resolved_caps.areas)
-    obj_zones, spawn_zones, resupply_zones, rules = _build_zones_and_rules(
+    obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
         area_id_to_idx,
         centers_valid,
         origin_shift,
         num_areas=num_areas,
+        num_spawn_slots=max(DEFAULT_AGENTS // 2, resolved_caps.agents // 2),
         floor_grid=floor_grid,
         origin_xy=raw_origin,
         cell_size=cell_size,
@@ -1770,6 +2079,7 @@ def map_spec_from_world(
         breakable_kind=None if brk_kind is None else jnp.asarray(brk_kind, dtype=jnp.int8),
         breakable_valid=None if brk_valid is None else jnp.asarray(brk_valid, dtype=jnp.bool_),
         sight_bvh=sight_bvh,
+        spawn_points=jnp.asarray(spawn_points, dtype=jnp.float32),
     )
 
     return MapSpec(
