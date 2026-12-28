@@ -520,6 +520,48 @@ def test_prone_crawl_and_transition_weapon_ready_timer() -> None:
     assert float(trans_off.motor.weapon_ready_timer[0, 0]) == pytest.approx(0.0, abs=1e-5)
 
 
+def test_lean_refused_during_stance_change_airborne_and_ladder() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    want_lean_act = idle_move_action(1, 2)._replace(
+        want_lean=jnp.ones((1, 2), dtype=jnp.int8),
+    )
+
+    # 1. Stance transition (agent 0 starts crouching while agent 1 stays standing as control).
+    stance_act = want_lean_act._replace(
+        want_stance=jnp.asarray([[STANCE_CROUCH, STANCE_STAND]], dtype=jnp.int8),
+    )
+    nxt_trans = step_movement(agents, stance_act, tables, config)
+    assert float(nxt_trans.motor.stance_timer[0, 0]) > 0.0
+    assert float(nxt_trans.motor.lean[0, 0]) == pytest.approx(0.0, abs=1e-6)
+    assert float(nxt_trans.motor.lean[0, 1]) > 0.0
+
+    # 2. Airborne (agent 0) and on a ladder (agent 1): both stay at lean 0.
+    air_and_ladder = agents._replace(
+        on_ground=jnp.asarray([[False, True]], dtype=jnp.bool_),
+        on_ladder=jnp.asarray([[False, True]], dtype=jnp.bool_),
+        pos=jnp.asarray([[[0.0, 0.0, 80.0], [500.0, 0.0, 0.0]]], dtype=jnp.float32),
+    )
+    nxt_refused = step_movement(air_and_ladder, want_lean_act, tables, config)
+    assert float(nxt_refused.motor.lean[0, 0]) == pytest.approx(0.0, abs=1e-6)
+    assert float(nxt_refused.motor.lean[0, 1]) == pytest.approx(0.0, abs=1e-6)
+
+    # 3. Already leaning (lean=1.0): smoothly returns toward 0 during stance transition, airborne, and ladder.
+    leaning = agents._replace(
+        motor=agents.motor._replace(lean=jnp.ones((1, 2), dtype=jnp.float32)),
+    )
+    nxt_trans_ret = step_movement(leaning, stance_act, tables, config)
+    assert 0.0 <= float(nxt_trans_ret.motor.lean[0, 0]) < 1.0
+    assert float(nxt_trans_ret.motor.lean[0, 1]) == pytest.approx(1.0, abs=1e-5)
+
+    leaning_air_ladder = air_and_ladder._replace(
+        motor=air_and_ladder.motor._replace(lean=jnp.ones((1, 2), dtype=jnp.float32)),
+    )
+    nxt_al_ret = step_movement(leaning_air_ladder, want_lean_act, tables, config)
+    assert 0.0 <= float(nxt_al_ret.motor.lean[0, 0]) < 1.0
+    assert 0.0 <= float(nxt_al_ret.motor.lean[0, 1]) < 1.0
+
+
 def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:
     config, agents = _make_agents(batch=4, num_agents=2)
     tables = _make_tables(hull_grid=jnp.ones((64, 64), dtype=jnp.bool_))
