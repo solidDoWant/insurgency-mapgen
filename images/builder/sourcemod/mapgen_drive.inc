@@ -199,9 +199,10 @@ bool ReloadPress(int client, int weapon, int rounds)
     return true;
 }
 
-// Whether `client` lies still to fire. The game stops a prone player while the attack key is down, and it lowers the gun
-// of one that crawls. The puppet taps the key, so without this it would crawl on between two shots and never fire. With an
-// empty gun, or while it reloads, its key is up and it may crawl.
+// Whether `client` lies still for its fire order. The game stops a prone player while the attack key is down, and it lowers
+// the gun of one that crawls. The puppet taps the key, so without this it would crawl on between two shots and never fire.
+// The game asks for neither the rounds nor a reload: a player who holds the trigger of an empty gun lies still too. A
+// crawling player can't start a reload, so a puppet that crawled on with an empty gun would never load it.
 bool FiresProne(int client, bool fire)
 {
     if (!fire || GetEntProp(client, Prop_Send, "m_iCurrentStance") != STANCE_PRONE)
@@ -209,8 +210,7 @@ bool FiresProne(int client, bool fire)
         return false;
     }
     int clip;
-    int weapon = ActiveWeapon(client, clip);
-    return weapon != -1 && LoadedRounds(weapon, clip) != 0 && !InReload(weapon);
+    return ActiveWeapon(client, clip) != -1;
 }
 
 // Whether the trigger that the last command of a prone puppet pressed stays down: until the gun has fired a round.
