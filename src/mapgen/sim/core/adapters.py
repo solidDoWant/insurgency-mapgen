@@ -220,6 +220,46 @@ def compute_dense_step_shaping(
     return (active_lane * shaped).astype(jnp.float32)
 
 
+def compute_dense_step_shaping_per_agent(
+    prev_state: SimState,
+    next_state: SimState,
+    step_info: Mapping[str, Any],
+    *,
+    attacking_team: int,
+    shaping: DenseRewardShaping,
+) -> jax.Array:
+    """Compute branchless float32 per-agent combat and shared objective shaping ``[B, A]``."""
+    was_terminal = prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
+    active_lane = (~was_terminal).astype(jnp.float32)[:, None]
+
+    dmg = step_info["damage_dealt"].astype(jnp.float32)
+    kills = step_info["kills"].astype(jnp.float32)
+    deaths = step_info["deaths"].astype(jnp.float32)
+
+    is_att = prev_state.agents.team == jnp.int8(attacking_team)
+    is_def = (prev_state.agents.team != jnp.int8(attacking_team)) & (prev_state.agents.team != jnp.int8(TEAM_NONE))
+    team_sign = jnp.where(is_att, jnp.float32(1.0), jnp.where(is_def, jnp.float32(-1.0), jnp.float32(0.0)))
+
+    stage_cap = step_info["stage_captured"].astype(jnp.bool_)[:, None]
+    prev_prog = prev_state.objectives.capture_progress.astype(jnp.float32)[:, None]
+    next_prog = next_state.objectives.capture_progress.astype(jnp.float32)[:, None]
+    cap_delta = jnp.where(
+        stage_cap,
+        jnp.maximum(jnp.float32(1.0) - prev_prog, jnp.float32(0.0)),
+        next_prog - prev_prog,
+    )
+
+    shaped = (
+        jnp.float32(shaping.damage_scale) * dmg
+        + jnp.float32(shaping.kill_reward) * kills
+        + jnp.float32(shaping.death_penalty) * deaths
+        + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
+        + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
+    )
+    active_agent = prev_state.agents.active_mask.astype(jnp.float32)
+    return (active_lane * active_agent * shaped).astype(jnp.float32)
+
+
 class _StrideCarry(NamedTuple):
     """Loop carry threaded across ticks inside a multi-tick decision ``jax.lax.scan``."""
 
@@ -765,6 +805,58 @@ def decode_flat_action(
         detonate_c4=jnp.where(slot_mask, detonate_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
     )
     return SimAction(move=move, combat=combat, ordnance=ordnance)
+
+
+def decode_per_agent_flat_actions(
+    flat_actions: jax.Array,
+    *,
+    gear_toggles: jax.Array | None = None,
+) -> SimAction:
+    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` into a batched multi-agent :class:`SimAction`."""
+    act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+    if act.ndim != 3 or act.shape[-1] != FLAT_ACTION_DIM:
+        raise ValueError(f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}), got {act.shape}")
+    batch_size, num_agents, _ = act.shape
+    stance_raw = act[..., 4]
+    want_stance = jnp.where(
+        stance_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(STANCE_CROUCH),
+        jnp.where(
+            stance_raw > jnp.float32(_TERNARY_THRESHOLD),
+            jnp.int8(STANCE_PRONE),
+            jnp.int8(STANCE_STAND),
+        ),
+    )
+    lean_raw = act[..., 5]
+    want_lean = jnp.where(
+        lean_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(-1),
+        jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
+    )
+    throw_on = act[..., 12] > jnp.float32(_THROW_THRESHOLD)
+    move = MoveAction(
+        move_xy=act[..., 0:2],
+        yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
+        pitch_delta=act[..., 3] * jnp.float32(MAX_PITCH_DELTA_DEG),
+        want_stance=want_stance,
+        want_sprint=act[..., 6] > jnp.float32(0.0),
+        want_jump=act[..., 7] > jnp.float32(0.0),
+        want_slide=act[..., 8] > jnp.float32(0.0),
+        want_lean=want_lean,
+    )
+    combat = CombatAction(
+        fire=act[..., 9] > jnp.float32(0.0),
+        reload=act[..., 10] > jnp.float32(0.0),
+        switch_slot=jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+        sights_up=act[..., 11] > jnp.float32(0.0),
+        aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+    )
+    ordnance = OrdnanceAction(
+        throw_kind=jnp.where(throw_on, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)),
+        throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+        detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
+    )
+    return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
 
 
 def _select_lane_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -> TreeT:
@@ -1567,6 +1659,261 @@ def make_level0_env(
     )
 
 
+def _build_team_gear_obs(state: SimState, n_att: int) -> jax.Array:
+    """Build ``float32[B, N_att, GEAR_OBS_DIM]`` flags ``[light_on, laser_on, nvg_on]`` for attackers."""
+    batch_size = int(state.tick.shape[0])
+    gear = state.gear
+    if gear is None:
+        return jnp.zeros((batch_size, n_att, GEAR_OBS_DIM), dtype=jnp.float32)
+    return jnp.stack(
+        [
+            gear.light_on[:, :n_att].astype(jnp.float32),
+            gear.laser_on[:, :n_att].astype(jnp.float32),
+            gear.nvg_on[:, :n_att].astype(jnp.float32),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def _decode_team_step_action(
+    action: jax.Array,
+    *,
+    resolved_batch: int,
+    n_att: int,
+    num_agents: int,
+    step_action_dim: int,
+    enable_gear_toggles: bool = False,
+) -> SimAction:
+    """Decode ``float32[B * N_att, step_action_dim]`` into a multi-agent ``SimAction`` over ``[B, A]``."""
+    policy_batch = resolved_batch * n_att
+    act_arr = jnp.asarray(action, dtype=jnp.float32)
+    if act_arr.shape != (policy_batch, step_action_dim):
+        raise ValueError(f"Expected action shape {(policy_batch, step_action_dim)}, got {act_arr.shape}")
+    att_act = act_arr.reshape((resolved_batch, n_att, step_action_dim))
+    pad_slots = num_agents - n_att
+    full_flat = jnp.pad(att_act[..., :FLAT_ACTION_DIM], [(0, 0), (0, pad_slots), (0, 0)])
+    gear_mask: jax.Array | None = None
+    if enable_gear_toggles:
+        att_gear = att_act[..., FLAT_ACTION_DIM : FLAT_ACTION_DIM + GEAR_TOGGLE_DIM] > jnp.float32(0.5)
+        gear_mask = jnp.pad(att_gear, [(0, 0), (0, pad_slots), (0, 0)], constant_values=False)
+    return decode_per_agent_flat_actions(full_flat, gear_toggles=gear_mask)
+
+
+def _init_team_stride_carry(
+    state: SimState,
+    *,
+    resolved_batch: int,
+    n_att: int,
+    step_obs_dim: int,
+    num_agents: int,
+) -> _StrideCarry:
+    """Create initial zeroed :class:`_StrideCarry` for a full-team decision stride."""
+    return _StrideCarry(
+        state=state,
+        final_obs=jnp.zeros((resolved_batch, n_att, step_obs_dim), dtype=jnp.float32),
+        reward=jnp.zeros((resolved_batch, n_att), dtype=jnp.float32),
+        terminated=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        truncated=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        done=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        stage_captured=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        deaths=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        damage_dealt=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        blast_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        cache_damage=jnp.zeros((resolved_batch,), dtype=jnp.float32),
+    )
+
+
+def _finalize_team_step_out[StateT](
+    final_carry: _StrideCarry,
+    post_state: StateT,
+    *,
+    resolved_batch: int,
+    n_att: int,
+    step_obs_dim: int,
+    auto_reset: bool,
+    reset_key: PRNGKey,
+    reset_fn: ResetFn[StateT, jax.Array, SimStaticTables],
+    params: SimStaticTables,
+) -> tuple[StateT, StepOut]:
+    """Flatten full-team stride outputs to ``B * N_att`` lanes and apply optional auto-reset."""
+    policy_batch = resolved_batch * n_att
+    final_obs_flat = final_carry.final_obs.reshape((policy_batch, step_obs_dim))
+    reward_flat = final_carry.reward.reshape((policy_batch,))
+    term_flat = jnp.broadcast_to(final_carry.terminated[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+    trunc_flat = jnp.broadcast_to(final_carry.truncated[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+
+    if auto_reset:
+        done_b = jnp.logical_or(final_carry.terminated, final_carry.truncated)
+        done_flat = jnp.logical_or(term_flat, trunc_flat)
+        reset_state, reset_obs_flat = reset_fn(reset_key, params)
+        next_state = _select_lane_mask(done_b, reset_state, post_state)
+        next_obs_flat = jnp.where(done_flat[:, None], reset_obs_flat, final_obs_flat)
+    else:
+        next_state = post_state
+        next_obs_flat = final_obs_flat
+
+    base_info: dict[str, Any] = {
+        "outcome": final_carry.state.objectives.outcome,
+        "tick": final_carry.state.tick,
+        "stage_captured": final_carry.stage_captured,
+        "kills": final_carry.kills,
+        "deaths": final_carry.deaths,
+        "damage_dealt": final_carry.damage_dealt,
+        "blast_damage": final_carry.blast_damage,
+        "cache_damage": final_carry.cache_damage,
+        "episode_return": final_carry.state.episode_return,
+    }
+    info = _finalize_step_info(base_info, final_obs_flat, None)
+    return next_state, make_step_out(next_obs_flat, reward_flat, term_flat, trunc_flat, info=info)
+
+
+def _make_flat_team_env(
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    decision_stride: int,
+    batch_size: int | None,
+    rules: ObjectiveRules | None,
+    max_ticks: int | None,
+    auto_reset: bool,
+    npc_policy: NpcPolicyFn | None = None,
+    throw_policy: ThrowPolicyFn | None = None,
+    gear_toggles: bool = False,
+    reward_shaping: DenseRewardShaping | None = None,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    """Build a parameter-shared full-team attacking-side flat-action environment.
+
+    Exposes all ``N_att = A // 2`` attacking-team slots as ``B * N_att`` policy lanes so
+    standard single-agent PPO trains one shared policy across the entire attacking team
+    while ``npc_policy`` drives defending-team slots only.
+    """
+    if decision_stride < 1:
+        raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    num_agents = config.caps.agents
+    n_att = num_agents // 2
+    if n_att < 1:
+        raise ValueError(f"control_full_team requires num_agents >= 2, got {num_agents}")
+
+    resolved_batch = _resolve_batch_size(tables, batch_size)
+    policy_batch = resolved_batch * n_att
+    active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
+    step_obs_dim = obs_dim(config.caps) + (GEAR_OBS_DIM if gear_toggles else 0)
+    step_action_dim = FLAT_ACTION_DIM + (GEAR_TOGGLE_DIM if gear_toggles else 0)
+
+    spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=policy_batch,
+        num_agents=1,
+        max_episode_steps=max(1, math.ceil(resolved_max_ticks / decision_stride)),
+        feature_mask_dims=config.caps.feature_mask_dims(),
+    )
+
+    def _extract_team_obs(full_obs: jax.Array, state: SimState) -> jax.Array:
+        att_obs = full_obs[:, :n_att, :]
+        return att_obs if not gear_toggles else jnp.concatenate([att_obs, _build_team_gear_obs(state, n_att)], axis=-1)
+
+    def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
+        state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
+        if gear_toggles:
+            state = state._replace(gear=init_gear_state(resolved_batch, config.caps))
+        return state, _extract_team_obs(full_obs, state).reshape((policy_batch, step_obs_dim))
+
+    def step_fn(
+        key: PRNGKey,
+        state: SimState,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[SimState, StepOut]:
+        scan_key, reset_key = jax.random.split(key) if auto_reset else (key, key)
+        ctrl_action = _decode_team_step_action(
+            action,
+            resolved_batch=resolved_batch,
+            n_att=n_att,
+            num_agents=num_agents,
+            step_action_dim=step_action_dim,
+            enable_gear_toggles=gear_toggles,
+        )
+        init_carry = _init_team_stride_carry(
+            state,
+            resolved_batch=resolved_batch,
+            n_att=n_att,
+            step_obs_dim=step_obs_dim,
+            num_agents=num_agents,
+        )
+
+        def _body(carry: _StrideCarry, tick_key: PRNGKey) -> tuple[_StrideCarry, None]:
+            att_mask = carry.state.agents.active_mask & (
+                carry.state.agents.team == jnp.int8(active_rules.attacking_team)
+            )
+            step_key, tick_action = _resolve_tick_action(
+                tick_key,
+                carry.state,
+                ctrl_action,
+                params,
+                config=config,
+                active_rules=active_rules,
+                num_agents=num_agents,
+                controlled_agent=0,
+                controlled_mask=att_mask,
+                npc_policy=npc_policy,
+                throw_policy=throw_policy,
+            )
+            stepped_state, out = sim_step(
+                step_key, carry.state, tick_action, params, config, rules=active_rules, max_ticks=resolved_max_ticks
+            )
+            was_done = carry.done
+            active = ~was_done
+            step_obs = _extract_team_obs(out.obs, stepped_state)
+            step_reward = out.reward[:, :n_att].astype(jnp.float32)
+            if reward_shaping is not None:
+                step_reward = (
+                    step_reward
+                    + compute_dense_step_shaping_per_agent(
+                        carry.state,
+                        stepped_state,
+                        out.info,
+                        attacking_team=active_rules.attacking_team,
+                        shaping=reward_shaping,
+                    )[:, :n_att]
+                )
+            next_carry = _StrideCarry(
+                state=_select_lane_mask(was_done, carry.state, stepped_state),
+                final_obs=jnp.where(was_done[:, None, None], carry.final_obs, step_obs),
+                reward=jnp.where(was_done[:, None], carry.reward, carry.reward + step_reward),
+                terminated=jnp.where(was_done, carry.terminated, out.terminated),
+                truncated=jnp.where(was_done, carry.truncated, out.truncated),
+                done=jnp.logical_or(was_done, jnp.logical_or(out.terminated, out.truncated)),
+                stage_captured=carry.stage_captured | (active & out.info["stage_captured"]),
+                kills=jnp.where(active[:, None], carry.kills + out.info["kills"], carry.kills),
+                deaths=jnp.where(active[:, None], carry.deaths + out.info["deaths"], carry.deaths),
+                damage_dealt=jnp.where(
+                    active[:, None], carry.damage_dealt + out.info["damage_dealt"], carry.damage_dealt
+                ),
+                blast_damage=jnp.where(
+                    active[:, None], carry.blast_damage + out.info["blast_damage"], carry.blast_damage
+                ),
+                cache_damage=jnp.where(active, carry.cache_damage + out.info["cache_damage"], carry.cache_damage),
+            )
+            return next_carry, None
+
+        final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
+        return _finalize_team_step_out(
+            final_carry,
+            final_carry.state,
+            resolved_batch=resolved_batch,
+            n_att=n_att,
+            step_obs_dim=step_obs_dim,
+            auto_reset=auto_reset,
+            reset_key=reset_key,
+            reset_fn=reset_fn,
+            params=params,
+        )
+
+    return spec, reset_fn, step_fn
+
+
 def make_level1_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -1583,9 +1930,24 @@ def make_level1_env(
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    control_full_team: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 6-tick stride, 0.6 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     resolved_npc = _resolve_level1_npc_policy(npc_policy, opponent_mix, opponent_mix_weights)
+    if control_full_team:
+        return _make_flat_team_env(
+            tables,
+            config,
+            decision_stride=decision_stride,
+            batch_size=batch_size,
+            rules=rules,
+            max_ticks=max_ticks,
+            auto_reset=auto_reset,
+            npc_policy=resolved_npc,
+            throw_policy=throw_policy,
+            gear_toggles=gear_toggles,
+            reward_shaping=reward_shaping,
+        )
     return _make_flat_env(
         tables,
         config,
@@ -1690,6 +2052,7 @@ def make_level1_env_from_map_spec(
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    control_full_team: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
@@ -1707,6 +2070,7 @@ def make_level1_env_from_map_spec(
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
         reward_shaping=reward_shaping,
+        control_full_team=control_full_team,
     )
 
 
@@ -1772,7 +2136,9 @@ __all__ = [
     "ThrowPolicyFn",
     "commander_obs_dim",
     "compute_dense_step_shaping",
+    "compute_dense_step_shaping_per_agent",
     "decode_flat_action",
+    "decode_per_agent_flat_actions",
     "extract_commander_obs",
     "gear_toggle_obs_dim",
     "make_level0_env",

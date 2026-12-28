@@ -50,7 +50,9 @@ from mapgen.sim.core.adapters import (
     _validate_defender_range,
     commander_obs_dim,
     compute_dense_step_shaping,
+    compute_dense_step_shaping_per_agent,
     decode_flat_action,
+    decode_per_agent_flat_actions,
     extract_commander_obs,
     pickup_order_obs_dim,
 )
@@ -873,6 +875,238 @@ def _update_hier_stride_carry(
     )
 
 
+def _init_hier_team_stride_carry(
+    env_state: HierarchicalEnvState,
+    *,
+    resolved_batch: int,
+    n_att: int,
+    step_obs_dim: int,
+    num_agents: int,
+) -> _HierStrideCarry:
+    """Create initial zeroed :class:`_HierStrideCarry` for a full-team Level-1 stride."""
+    return _HierStrideCarry(
+        state=env_state.sim_state,
+        lower_hidden=env_state.lower_hidden,
+        l0_hidden=env_state.l0_hidden,
+        final_obs=jnp.zeros((resolved_batch, n_att, step_obs_dim), dtype=jnp.float32),
+        reward=jnp.zeros((resolved_batch, n_att), dtype=jnp.float32),
+        terminated=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        truncated=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        done=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        stage_captured=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
+        kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        deaths=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        damage_dealt=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        blast_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        cache_damage=jnp.zeros((resolved_batch,), dtype=jnp.float32),
+    )
+
+
+def _finalize_hier_team_step_out(
+    final_carry: _HierStrideCarry,
+    active_orders: BotOrder,
+    *,
+    resolved_batch: int,
+    n_att: int,
+    step_obs_dim: int,
+    auto_reset: bool,
+    reset_key: PRNGKey,
+    reset_fn: ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
+    params: SimStaticTables,
+) -> tuple[HierarchicalEnvState, StepOut]:
+    """Flatten hierarchical full-team stride outputs to ``B * N_att`` lanes with optional auto-reset."""
+    policy_batch = resolved_batch * n_att
+    post_hier = HierarchicalEnvState(
+        sim_state=final_carry.state,
+        lower_hidden=final_carry.lower_hidden,
+        l0_hidden=final_carry.l0_hidden,
+        active_orders=active_orders,
+    )
+    final_obs_flat = final_carry.final_obs.reshape((policy_batch, step_obs_dim))
+    reward_flat = final_carry.reward.reshape((policy_batch,))
+    term_flat = jnp.broadcast_to(final_carry.terminated[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+    trunc_flat = jnp.broadcast_to(final_carry.truncated[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+
+    if auto_reset:
+        done_b = jnp.logical_or(final_carry.terminated, final_carry.truncated)
+        done_flat = jnp.logical_or(term_flat, trunc_flat)
+        reset_hier, reset_obs_flat = reset_fn(reset_key, params)
+        next_hier = _select_lane_mask(done_b, reset_hier, post_hier)
+        next_obs_flat = jnp.where(done_flat[:, None], reset_obs_flat, final_obs_flat)
+    else:
+        next_hier = post_hier
+        next_obs_flat = final_obs_flat
+
+    base_info: dict[str, Any] = {
+        "outcome": final_carry.state.objectives.outcome,
+        "tick": final_carry.state.tick,
+        "stage_captured": final_carry.stage_captured,
+        "kills": final_carry.kills,
+        "deaths": final_carry.deaths,
+        "damage_dealt": final_carry.damage_dealt,
+        "blast_damage": final_carry.blast_damage,
+        "cache_damage": final_carry.cache_damage,
+        "episode_return": final_carry.state.episode_return,
+    }
+    info = _finalize_step_info(base_info, final_obs_flat, None)
+    return next_hier, make_step_out(next_obs_flat, reward_flat, term_flat, trunc_flat, info=info)
+
+
+def _make_level1_hierarchical_team_env(
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    lower_policy: LoadedCorePolicy,
+    decision_stride: int,
+    batch_size: int | None,
+    rules: ObjectiveRules | None,
+    max_ticks: int | None,
+    auto_reset: bool,
+    npc_policy: NpcPolicyFn | None,
+    throw_policy: ThrowPolicyFn | None,
+    reward_shaping: DenseRewardShaping | None,
+) -> tuple[
+    EnvSpec,
+    ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
+    StepFn[HierarchicalEnvState, jax.Array, SimStaticTables],
+]:
+    """Build a parameter-shared full-team Level-1 environment with frozen per-attacker Level-0."""
+    num_agents = config.caps.agents
+    n_att = num_agents // 2
+    if n_att < 1:
+        raise ValueError(f"control_full_team requires num_agents >= 2, got {num_agents}")
+    validate_lower_policy_obs_dim(lower_policy, config.caps, role="lower policy")
+    resolved_batch = _resolve_batch_size(tables, batch_size)
+    policy_batch = resolved_batch * n_att
+    active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
+    step_obs_dim = obs_dim(config.caps)
+    lower_h_dim = policy_hidden_dim(lower_policy)
+    pad_slots = num_agents - n_att
+
+    spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=policy_batch,
+        num_agents=1,
+        max_episode_steps=max(1, math.ceil(resolved_max_ticks / decision_stride)),
+        feature_mask_dims=config.caps.feature_mask_dims(),
+    )
+
+    def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[HierarchicalEnvState, jax.Array]:
+        sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
+        hier_state = HierarchicalEnvState(
+            sim_state=sim_state,
+            lower_hidden=jnp.zeros((resolved_batch, num_agents, lower_h_dim), dtype=jnp.float32),
+            l0_hidden=jnp.zeros((resolved_batch, num_agents, 1), dtype=jnp.float32),
+            active_orders=empty_bot_order(resolved_batch, num_agents),
+        )
+        return hier_state, full_obs[:, :n_att, :].reshape((policy_batch, step_obs_dim))
+
+    def step_fn(
+        key: PRNGKey,
+        state: HierarchicalEnvState,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[HierarchicalEnvState, StepOut]:
+        l1_act_flat = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+        if l1_act_flat.shape != (policy_batch, FLAT_ACTION_DIM):
+            raise ValueError(f"Expected action shape {(policy_batch, FLAT_ACTION_DIM)}, got {l1_act_flat.shape}")
+
+        scan_key, reset_key = jax.random.split(key) if auto_reset else (key, key)
+        init_carry = _init_hier_team_stride_carry(
+            state,
+            resolved_batch=resolved_batch,
+            n_att=n_att,
+            step_obs_dim=step_obs_dim,
+            num_agents=num_agents,
+        )
+
+        def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
+            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=params)
+            att_obs_flat = obs_all[:, :n_att, :].reshape((policy_batch, step_obs_dim))
+            att_h_flat = carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim))
+            done_att_flat = jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+            l0_act_flat, next_att_h_flat = eval_frozen_policy_single(
+                lower_policy, att_obs_flat, att_h_flat, done_att_flat
+            )
+            next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
+                next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
+            )
+            blended_att = modulate_l0_action_with_l1(l0_act_flat, l1_act_flat).reshape(
+                (resolved_batch, n_att, FLAT_ACTION_DIM)
+            )
+            ctrl_action = decode_per_agent_flat_actions(jnp.pad(blended_att, [(0, 0), (0, pad_slots), (0, 0)]))
+            att_mask = carry.state.agents.active_mask & (
+                carry.state.agents.team == jnp.int8(active_rules.attacking_team)
+            )
+            step_key, tick_action = _resolve_tick_action(
+                tick_key,
+                carry.state,
+                ctrl_action,
+                params,
+                config=config,
+                active_rules=active_rules,
+                num_agents=num_agents,
+                controlled_agent=0,
+                controlled_mask=att_mask,
+                npc_policy=npc_policy,
+                throw_policy=throw_policy,
+            )
+            stepped_state, out = sim_step(
+                step_key, carry.state, tick_action, params, config, rules=active_rules, max_ticks=resolved_max_ticks
+            )
+            was_done = carry.done
+            active = ~was_done
+            step_reward = out.reward[:, :n_att].astype(jnp.float32)
+            if reward_shaping is not None:
+                step_reward = (
+                    step_reward
+                    + compute_dense_step_shaping_per_agent(
+                        carry.state,
+                        stepped_state,
+                        out.info,
+                        attacking_team=active_rules.attacking_team,
+                        shaping=reward_shaping,
+                    )[:, :n_att]
+                )
+            next_carry = _HierStrideCarry(
+                state=_select_lane_mask(was_done, carry.state, stepped_state),
+                lower_hidden=jnp.where(was_done[:, None, None], carry.lower_hidden, next_lower_h),
+                l0_hidden=carry.l0_hidden,
+                final_obs=jnp.where(was_done[:, None, None], carry.final_obs, out.obs[:, :n_att, :]),
+                reward=jnp.where(was_done[:, None], carry.reward, carry.reward + step_reward),
+                terminated=jnp.where(was_done, carry.terminated, out.terminated),
+                truncated=jnp.where(was_done, carry.truncated, out.truncated),
+                done=jnp.logical_or(was_done, jnp.logical_or(out.terminated, out.truncated)),
+                stage_captured=carry.stage_captured | (active & out.info["stage_captured"]),
+                kills=jnp.where(active[:, None], carry.kills + out.info["kills"], carry.kills),
+                deaths=jnp.where(active[:, None], carry.deaths + out.info["deaths"], carry.deaths),
+                damage_dealt=jnp.where(
+                    active[:, None], carry.damage_dealt + out.info["damage_dealt"], carry.damage_dealt
+                ),
+                blast_damage=jnp.where(
+                    active[:, None], carry.blast_damage + out.info["blast_damage"], carry.blast_damage
+                ),
+                cache_damage=jnp.where(active, carry.cache_damage + out.info["cache_damage"], carry.cache_damage),
+            )
+            return next_carry, None
+
+        final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
+        return _finalize_hier_team_step_out(
+            final_carry,
+            state.active_orders,
+            resolved_batch=resolved_batch,
+            n_att=n_att,
+            step_obs_dim=step_obs_dim,
+            auto_reset=auto_reset,
+            reset_key=reset_key,
+            reset_fn=reset_fn,
+            params=params,
+        )
+
+    return spec, reset_fn, step_fn
+
+
 def make_level1_hierarchical_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -887,6 +1121,7 @@ def make_level1_hierarchical_env(
     npc_policy: NpcPolicyFn | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    control_full_team: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -895,6 +1130,20 @@ def make_level1_hierarchical_env(
     """Build a Level-1 environment that runs a frozen Level-0 policy at every inner 0.1 s tick."""
     if decision_stride < 1:
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    if control_full_team:
+        return _make_level1_hierarchical_team_env(
+            tables,
+            config,
+            lower_policy=lower_policy,
+            decision_stride=decision_stride,
+            batch_size=batch_size,
+            rules=rules,
+            max_ticks=max_ticks,
+            auto_reset=auto_reset,
+            npc_policy=npc_policy,
+            throw_policy=throw_policy,
+            reward_shaping=reward_shaping,
+        )
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
     validate_lower_policy_obs_dim(lower_policy, config.caps, role="lower policy")
